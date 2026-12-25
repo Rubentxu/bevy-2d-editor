@@ -17,7 +17,7 @@
  *   findRepoRoot would fall back to tmpRoot anyway, but passing it
  *   explicitly avoids any ambiguity.
  *
- * Assertion coverage (11 ids, matching check.ts ASSERTIONS array):
+ * Assertion coverage (12 ids, matching check.ts ASSERTIONS array):
  *   A1: editor-bevy/Cargo.toml declares bevy = "0.20.1"
  *   A2: editor-bevy/src/lib.rs exists
  *   B1: editor-model purity (no bevy:: in src; no bevy/wasm-bindgen/web-sys/
@@ -34,6 +34,9 @@
  *       editor-application root (excluding wasm.rs) has zero wasm imports
  *   B9: no-direct-scene-mutation (setScene called only in useSceneState,
  *       scene-session/, or EditorGateway)
+ *   C1: EditorSession domain split (TASK-339) — per-domain session-port
+ *       impls under crates/editor-application/src/session/, no inline
+ *       sub-state aggregates in session.rs
  */
 
 import { execSync } from "node:child_process";
@@ -141,6 +144,25 @@ function happyPathFixture(): void {
     join(tmpRoot, "crates/editor-application/src/wasm.rs"),
     "// sanctioned WASM composition root\n",
   );
+  // EditorSession composition root + per-domain modules (C1, TASK-339)
+  writeFileSync(
+    join(tmpRoot, "crates/editor-application/src/session.rs"),
+    "// composition root: EditorSession composes the four domains\npub struct EditorSession;\n",
+  );
+  mkdirSync(join(tmpRoot, "crates/editor-application/src/session"), {
+    recursive: true,
+  });
+  for (const [file, port] of [
+    ["scene.rs", "SceneSessionPort"],
+    ["asset.rs", "AssetSessionPort"],
+    ["logic.rs", "LogicSessionPort"],
+    ["runtime.rs", "RuntimeSessionPort"],
+  ] as const) {
+    writeFileSync(
+      join(tmpRoot, "crates/editor-application/src/session", file),
+      `impl ${port} for EditorSession {}\n`,
+    );
+  }
 
   // editor-protocol: pure wire-types (B7, B8)
   mkdirSync(join(tmpRoot, "crates/editor-protocol/src"), { recursive: true });
@@ -203,7 +225,7 @@ function happyPathFixture(): void {
 
 const tests: TestCase[] = [
   {
-    name: "happy path: all 11 assertions pass",
+    name: "happy path: all 12 assertions pass",
     violationsExpected: 0,
     fixture: happyPathFixture,
   },
@@ -430,6 +452,29 @@ const tests: TestCase[] = [
       );
     },
   },
+
+  // ── C1: EditorSession per-domain ports (TASK-339) ────────────────────────
+  {
+    name: "C1: scene domain module missing",
+    violationsExpected: 1,
+    fixture: () => {
+      happyPathFixture();
+      rmSync(join(tmpRoot, "crates/editor-application/src/session/scene.rs"), {
+        force: true,
+      });
+    },
+  },
+  {
+    name: "C1: sub-state aggregate defined inline in session.rs",
+    violationsExpected: 1,
+    fixture: () => {
+      happyPathFixture();
+      writeFileSync(
+        join(tmpRoot, "crates/editor-application/src/session.rs"),
+        "// composition root\npub struct EditorSession;\nstruct SceneSubState;\n",
+      );
+    },
+  },
 ];
 
 let failed = 0;
@@ -453,22 +498,22 @@ for (const t of tests) {
 
 // ── List-mode tests ────────────────────────────────────────────────────────
 
-// Test: --list prints all 11 ids
+// Test: --list prints all 12 ids
 {
   rmSync(join(tmpRoot, "crates"), { recursive: true, force: true });
   rmSync(join(tmpRoot, "frontend"), { recursive: true, force: true });
   happyPathFixture();
   const { code, stdout } = runArchCheckList(tmpRoot);
-  const expectedIds = ["A1", "A2", "B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8", "B9"];
+  const expectedIds = ["A1", "A2", "B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8", "B9", "C1"];
   const missing = expectedIds.filter((id) => !stdout.includes(`] ${id} —`));
   if (code !== 0 || missing.length > 0) {
     failed += 1;
     process.stderr.write(
-      `FAIL --list: expected all 11 ids in output, missing: ${missing.join(", ")}\n` +
+      `FAIL --list: expected all 12 ids in output, missing: ${missing.join(", ")}\n` +
         `stdout: ${stdout}\n`,
     );
   } else {
-    process.stdout.write(`PASS --list: prints all 11 ids\n`);
+    process.stdout.write(`PASS --list: prints all 12 ids\n`);
   }
 }
 

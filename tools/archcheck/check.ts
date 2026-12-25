@@ -471,6 +471,52 @@ const ASSERTIONS: Assertion[] = [
       }
     },
   },
+  // ── C1 (TASK-339): EditorSession per-domain ports ─────────────────────────
+  {
+    id: "C1",
+    description:
+      "EditorSession domain split (TASK-339): scene/asset/logic/runtime " +
+      "domain modules under crates/editor-application/src/session/ each " +
+      "host their session-port impl, and session.rs no longer defines the " +
+      "per-domain sub-state aggregates inline (coupling drop registered)",
+    run() {
+      const sessionDir = join(root, "crates/editor-application/src/session");
+      const domains: Array<{ file: string; port: string }> = [
+        { file: "scene.rs", port: "SceneSessionPort" },
+        { file: "asset.rs", port: "AssetSessionPort" },
+        { file: "logic.rs", port: "LogicSessionPort" },
+        { file: "runtime.rs", port: "RuntimeSessionPort" },
+      ];
+      for (const d of domains) {
+        const domainPath = join(sessionDir, d.file);
+        if (!existsSync(domainPath)) {
+          failures.push(
+            `Assertion failed: ${this.description} — file not found: ${domainPath}`,
+          );
+          continue;
+        }
+        const content = readFileSync(domainPath, "utf8");
+        if (!new RegExp(`impl\\s+${d.port}\\s+for\\s+EditorSession`).test(content)) {
+          failures.push(
+            `Assertion failed: ${this.description} — ${d.port} impl not found in ${domainPath}`,
+          );
+        }
+      }
+      const sessionPath = join(root, "crates/editor-application/src/session.rs");
+      if (existsSync(sessionPath)) {
+        const content = readFileSync(sessionPath, "utf8");
+        if (/^struct (SceneSubState|AssetSubState|LogicSubState)\b/m.test(content)) {
+          failures.push(
+            `Assertion failed: ${this.description} — per-domain sub-state aggregate defined inline in ${sessionPath} (must live in its domain module)`,
+          );
+        }
+      } else {
+        failures.push(
+          `Assertion failed: ${this.description} — file not found: ${sessionPath}`,
+        );
+      }
+    },
+  },
 ];
 
 // ─────────────────────────────────────────────────────────────────────────────

@@ -1,5 +1,15 @@
 //! Explicit application-level owner of mutable editing state (ADR-0031).
 //!
+//! TASK-339: `EditorSession` only composes the per-domain aggregates —
+//! [`SceneDomain`](scene::SceneDomain),
+//! [`AssetDomain`](asset::AssetDomain),
+//! [`LogicDomain`](logic::LogicDomain), and
+//! [`RuntimeDomain`](runtime::RuntimeDomain) — each owning its state and
+//! its `editor_model` session-port impl in its own module. This file keeps
+//! only the session-wide core (store, clock, active document, history
+//! scopes, caches, registries) plus compatibility inherent methods that
+//! delegate to the domains.
+//!
 //! # ADR-0031 Rules Honored
 //!
 //! - **Caches have named owners and invalidation methods**: see [`CacheEntry`].
@@ -17,27 +27,41 @@ use editor_model::time::{Clock, Timestamp};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
-use crate::RuntimeDelta;
 use crate::extension::ExtensionRegistry;
 use crate::importer_registry::ImporterRegistry;
 use crate::ports::project_store::ProjectStore;
 use crate::registry::UserSchemaRegistry;
-use editor_model::CausalityEdge;
-use editor_model::{
-    AssetSessionPort, LogicSessionPort, RuntimeSessionPort, SceneSessionPort,
-};
-use editor_model::PendingChangeSet;
-use editor_model::RebuildCause;
-use editor_model::StableId;
+use crate::RuntimeDelta;
 use editor_model::ids::DocumentPath;
-use editor_model::logic_activation::{LogicActivationEvent, LogicActivationRing, ring_push};
+use editor_model::logic_activation::{LogicActivationEvent, LogicActivationRing};
 use editor_model::ports::ExtensionRegistryPort;
 use editor_model::ports::ImporterRegistryPort;
 use editor_model::ports::UserSchemaRegistryPort;
-// H2.5 Block A — runtime coordination types (ADR-0030)
-use editor_model::runtime::{
-    ActuatorBus, ActuatorOutput, HotReloadRequest, LinearBus, PlayModeRequest, PortValue,
-};
+use editor_model::PendingChangeSet;
+use editor_model::RebuildCause;
+use editor_model::{AssetSessionPort, SceneSessionPort};
+
+// Per-domain aggregates (TASK-339). Each module owns its domain state and
+// the `editor_model` sub-port impl for `EditorSession`.
+pub(crate) mod asset;
+pub(crate) mod logic;
+pub(crate) mod runtime;
+pub(crate) mod scene;
+
+use asset::AssetDomain;
+use logic::LogicDomain;
+use runtime::RuntimeDomain;
+use scene::SceneDomain;
+
+/// Preview inspector + source-files state (moved to the runtime domain,
+/// TASK-339; path preserved via re-export).
+pub use runtime::PreviewSessionState;
+/// Play-mode runtime state (moved to the runtime domain, TASK-339; path
+/// preserved via re-export).
+pub use runtime::RuntimeSessionState;
+/// Recent change-set summary buffer (moved to the scene domain, TASK-339;
+/// re-exported here to preserve the `session::RecentChangeSetsBuffer` path).
+pub use scene::RecentChangeSetsBuffer;
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -118,241 +142,48 @@ impl CacheEntry {
 }
 
 // ---------------------------------------------------------------------------
-// Sub-state types (ADR-0031 — PR2a consolidation)
+// Sub-state type aliases (defined in `editor_model::session`)
 // ---------------------------------------------------------------------------
-//
-// PR2a progress: LocalSceneSessionState.document now uses real SceneDocument
-// from editor_model. The operation log is kept as Value (OperationLog
-// lives in editor-core — full migration to editor_model is future work).
-//
-// RecentChangeSetsBuffer uses ChangeSetSummary from editor_application::transaction.
 
 use crate::transaction::ChangeSetSummary;
 
 /// Session state for one active scene document (PR2a real types).
 ///
-/// v0.90 PR4: this type is now defined in `editor_model::session` (single
-/// source of truth). The local struct is removed; any downstream consumer
-/// that used the old field names must be updated to the new ones
-/// (`focus`, `reload_count` instead of `document`, `log`). TASK-282: the
-/// focused scene's doc/log/dirty live in `focus` (per-path map entry).
+/// Defined in `editor_model::session` (single source of truth). The focused
+/// scene's doc/log/dirty live in `focus` (per-path map entry).
 pub type LocalSceneSessionState = editor_model::SceneSessionState;
 
 /// Session state for the scene asset subsystem (PR2a).
 ///
-/// v0.90 PR4: type now defined in `editor_model::session`. Old field names
-/// (`active_document`, `body_cache`, `resync_reports`, `validation_issues`)
-/// are replaced by `asset_bodies`.
+/// Defined in `editor_model::session`.
 pub type LocalAssetSessionState = editor_model::AssetSessionState;
 
 /// Session state for the logic graph subsystem (PR2a).
 ///
-/// v0.90 PR4: type now defined in `editor_model::session`. Old field names
-/// (`active_graph`, `catalog`) are replaced by `graph_docs`.
+/// Defined in `editor_model::session`.
 pub type LocalLogicSessionState = editor_model::LogicSessionState;
 
-/// Recent change-set summary buffer (capped at
-/// `editor_model::RECENT_CHANGE_SETS_CAP` entries per scene path).
-///
-/// Populated by polling `OperationLog::recent_change_sets_for` per scene path.
-/// The UI uses this for the Change Workbench history view.
-#[derive(Debug, Clone)]
-pub struct RecentChangeSetsBuffer {
-    entries: VecDeque<ChangeSetSummary>,
-    capacity: usize,
-    /// Cursor: the highest `change_id` already pushed to the buffer.
-    /// New entries with `change_id <= last_seen_change_id` are skipped (dedup).
-    last_seen_change_id: Option<u64>,
-}
-
-impl RecentChangeSetsBuffer {
-    /// Construct a new buffer with the given capacity.
-    pub fn new(capacity: usize) -> Self {
-        Self {
-            entries: VecDeque::new(),
-            capacity,
-            last_seen_change_id: None,
-        }
-    }
-
-    /// Push a new entry, evicting the oldest if over capacity.
-    /// Skips entries whose `change_id` is at or below `last_seen_change_id`.
-    pub fn push(&mut self, summary: ChangeSetSummary) {
-        let change_id = summary.change_id;
-        if let Some(cutoff) = self.last_seen_change_id {
-            if change_id <= cutoff {
-                return; // dedup — already seen this entry
-            }
-        }
-        if self.entries.len() >= self.capacity {
-            self.entries.pop_front();
-        }
-        self.entries.push_back(summary);
-        self.last_seen_change_id = Some(change_id);
-    }
-
-    /// Drain entries and replace with a new set of summaries (used for rebuild).
-    pub fn refresh(&mut self, summaries: Vec<ChangeSetSummary>) {
-        self.entries.clear();
-        for summary in summaries {
-            self.push(summary);
-        }
-    }
-
-    /// Returns a copy of all entries (most recent first).
-    pub fn entries(&self) -> Vec<ChangeSetSummary> {
-        self.entries.iter().cloned().collect()
-    }
-
-    /// Number of entries currently stored.
-    pub fn len(&self) -> usize {
-        self.entries.len()
-    }
-
-    /// Whether the buffer is empty.
-    pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
-    }
-}
-
-impl Default for RecentChangeSetsBuffer {
-    fn default() -> Self {
-        Self::new(editor_model::RECENT_CHANGE_SETS_CAP)
-    }
-}
-
 // ---------------------------------------------------------------------------
-// Sub-state structs (ADR-0031 — MEDIUM-5 god-class split)
+// ChangeSetsSessionState — pending ChangeWorkbench ChangeSets (session-wide)
 // ---------------------------------------------------------------------------
 //
-// Split from EditorSession to reduce its 16-field / 43-method surface area.
-// Each sub-struct groups fields that share a domain theme; EditorSession
-// holds them as public fields so call sites access session.preview.xxx directly.
-//
-// | Sub-struct              | Fields grouped                        |
-// |-------------------------|---------------------------------------|
-// | PreviewSessionState     | preview_inspector + source_files      |
-// | ChangeSetsSessionState  | recent_change_sets + pending_*       |
-// | RuntimeSessionState     | runtime_delta_buffer + tunable_baselines |
+// TASK-339: the recent-change-set buffers moved to the scene domain and the
+// pending causality edges moved to the runtime domain. What remains here is
+// the session-wide pending ChangeSets awaiting user approval (ADR-0039).
 
-/// Session state for the runtime preview inspector and source-file cache.
-///
-/// Groups the preview inspector (live runtime data) with the source-file
-/// contents cache, both of which are read frequently during play-mode.
-#[derive(Debug, Clone, Default)]
-pub struct PreviewSessionState {
-    /// Live runtime metrics, ID mapping, and provenance.
-    pub preview_inspector: editor_model::PreviewInspectorState,
-    /// In-memory contents of source files (keyed by project-relative path).
-    pub source_files: editor_model::SourceFilesCache,
-}
-
-impl PreviewSessionState {
-    /// Construct a default preview state.
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Returns a reference to the preview inspector state.
-    pub fn preview_inspector(&self) -> &editor_model::PreviewInspectorState {
-        &self.preview_inspector
-    }
-
-    /// Returns a mutable reference to the preview inspector state.
-    pub fn preview_inspector_mut(&mut self) -> &mut editor_model::PreviewInspectorState {
-        &mut self.preview_inspector
-    }
-
-    /// Returns a reference to the source files cache.
-    pub fn source_files(&self) -> &editor_model::SourceFilesCache {
-        &self.source_files
-    }
-
-    /// Returns a mutable reference to the source files cache.
-    pub fn source_files_mut(&mut self) -> &mut editor_model::SourceFilesCache {
-        &mut self.source_files
-    }
-
-    /// Returns the last rebuild cause recorded by §6.
-    pub fn last_rebuild_cause(&self) -> Option<&RebuildCause> {
-        self.preview_inspector.last_rebuild_cause.as_ref()
-    }
-
-    /// Records a rebuild cause (§6).
-    pub fn set_last_rebuild_cause(&mut self, cause: RebuildCause) {
-        self.preview_inspector.last_rebuild_cause = Some(cause);
-    }
-}
-
-// ---------------------------------------------------------------------------
-// ChangeSetsSessionState — recent change sets + pending causality + pending changes
-// ---------------------------------------------------------------------------
-
-/// Session state for ChangeWorkbench and causality tracking.
-///
-/// Groups three related concerns: per-scene recent-change-set buffers,
-/// pending causality edges from play-mode, and pending ChangeSets awaiting
-/// user approval in the ChangeWorkbench (ADR-0039).
+/// Session state for the ChangeWorkbench pending-approval queue.
 #[derive(Debug, Clone, Default)]
 pub struct ChangeSetsSessionState {
-    /// Recent change-set summaries per scene path (capped at
-    /// `editor_model::RECENT_CHANGE_SETS_CAP` per scene).
-    pub recent_change_sets: BTreeMap<DocumentPath, RecentChangeSetsBuffer>,
-    /// Pending causality edges collected during a preview rebuild.
-    /// Keyed by target StableId; drained and applied to `PreviewProvenance`
-    /// at the end of each rebuild.
-    pub pending_causality_edges: BTreeMap<StableId, Vec<CausalityEdge>>,
     /// Pending ChangeSets awaiting user approval in the ChangeWorkbench (ADR-0039).
     /// Key = change-set ID (e.g. "agent:12345" or "cmd:1234567890").
     pub pending_change_sets: BTreeMap<String, PendingChangeSet>,
 }
 
 impl ChangeSetsSessionState {
-    /// Construct a default instance with empty maps.
+    /// Construct a default instance with an empty pending map.
     pub fn new() -> Self {
         Self::default()
     }
-
-    // ─── Recent change sets ─────────────────────────────────────────────────
-
-    /// Returns the recent change-set summaries for the given scene path.
-    /// Returns an empty buffer if no entries have been recorded for this path.
-    pub fn recent_change_sets_for(&self, scene_path: &DocumentPath) -> Vec<ChangeSetSummary> {
-        self.recent_change_sets
-            .get(scene_path)
-            .map(|b| b.entries())
-            .unwrap_or_default()
-    }
-
-    /// Push a `ChangeSetSummary` to the per-scene buffer.
-    /// The buffer is capped at `editor_model::RECENT_CHANGE_SETS_CAP`
-    /// entries per scene path; the oldest entry
-    /// is evicted on overflow.
-    pub fn push_recent_change_set(&mut self, scene_path: &DocumentPath, summary: ChangeSetSummary) {
-        self.recent_change_sets
-            .entry(scene_path.clone())
-            .or_insert_with(|| RecentChangeSetsBuffer::new(editor_model::RECENT_CHANGE_SETS_CAP))
-            .push(summary);
-    }
-
-    /// Returns all `ChangeSetSummary` entries across all scene paths
-    /// (most recent first).
-    pub fn all_recent_change_sets(&self) -> Vec<editor_model::ChangeSetSummary> {
-        let mut all = Vec::new();
-        for buf in self.recent_change_sets.values() {
-            all.extend(buf.entries());
-        }
-        all
-    }
-
-    // ─── Pending causality edges ─────────────────────────────────────────────
-
-    /// Returns a mutable reference to the pending causality edges map.
-    pub fn pending_causality_edges_mut(&mut self) -> &mut BTreeMap<StableId, Vec<CausalityEdge>> {
-        &mut self.pending_causality_edges
-    }
-
-    // ─── Pending ChangeSets ─────────────────────────────────────────────────
 
     /// Returns a mutable reference to the pending ChangeSets map.
     pub fn pending_change_sets_mut(&mut self) -> &mut BTreeMap<String, PendingChangeSet> {
@@ -366,151 +197,7 @@ impl ChangeSetsSessionState {
 }
 
 // ---------------------------------------------------------------------------
-// RuntimeSessionState — runtime deltas + tunable baselines
-// ---------------------------------------------------------------------------
-
-/// Session state for play-mode runtime data.
-///
-/// Groups the runtime delta buffer (play-mode apply-back) with the tunable
-/// baselines captured on PlayModeEnter. H2.5 Block A also owns the command
-/// bus, event bus, actuator output bus, and pending hot-reload/play-mode
-/// requests here so EditorSession (not thread-local) is the single owner.
-#[derive(Debug, Clone, Default)]
-pub struct RuntimeSessionState {
-    /// Runtime delta buffer for play-mode apply-back (capped at RUNTIME_DELTA_BUFFER_CAP).
-    pub runtime_delta_buffer: VecDeque<RuntimeDelta>,
-    /// Baseline values for Tunable fields, captured on PlayModeEnter.
-    /// Key = composite `"instance_id|component_type_id|field_path"`.
-    pub tunable_baselines: BTreeMap<String, serde_json::Value>,
-    /// H2.5 Block A — command bus owned by the session (replaces COMMAND_BUS thread-local).
-    pub command_bus: LinearBus,
-    /// H2.5 Block A — event bus owned by the session (replaces EVENT_BUS thread-local).
-    pub event_bus: LinearBus,
-    /// H2.5 Block A — actuator output queue owned by the session.
-    pub actuator_outputs: ActuatorBus,
-    /// H2.5 Block A — pending hot-reload requests to process.
-    pub hot_reload_requests: Vec<HotReloadRequest>,
-    /// H2.5 Block A — pending play-mode request (enter/exit).
-    pub play_mode_request: Option<PlayModeRequest>,
-}
-
-impl RuntimeSessionState {
-    /// Construct with capacity pre-allocated for the delta buffer.
-    pub fn new() -> Self {
-        Self {
-            runtime_delta_buffer: VecDeque::with_capacity(
-                crate::runtime_delta::RUNTIME_DELTA_BUFFER_CAP,
-            ),
-            tunable_baselines: BTreeMap::new(),
-            command_bus: LinearBus::new(),
-            event_bus: LinearBus::new(),
-            actuator_outputs: ActuatorBus::new(),
-            hot_reload_requests: Vec::new(),
-            play_mode_request: None,
-        }
-    }
-
-    // ─── Runtime delta buffer ────────────────────────────────────────────────
-
-    /// Returns a reference to the delta buffer.
-    pub fn runtime_delta_buffer(&self) -> &VecDeque<RuntimeDelta> {
-        &self.runtime_delta_buffer
-    }
-
-    /// Returns a mutable reference to the delta buffer, with cap enforcement.
-    pub fn runtime_delta_buffer_mut(&mut self) -> &mut VecDeque<RuntimeDelta> {
-        while self.runtime_delta_buffer.len() > crate::runtime_delta::RUNTIME_DELTA_BUFFER_CAP {
-            self.runtime_delta_buffer.pop_front();
-        }
-        &mut self.runtime_delta_buffer
-    }
-
-    // ─── Tunable baselines ───────────────────────────────────────────────────
-
-    /// Capture the authoring baseline for every field marked Tunable.
-    pub fn snapshot_tunable_baselines(&mut self, baselines: BTreeMap<String, serde_json::Value>) {
-        self.tunable_baselines = baselines;
-    }
-
-    /// Returns a reference to the tunable baselines map.
-    pub fn tunable_baselines(&self) -> &BTreeMap<String, serde_json::Value> {
-        &self.tunable_baselines
-    }
-
-    /// Returns a mutable reference to the tunable baselines map.
-    pub fn tunable_baselines_mut(&mut self) -> &mut BTreeMap<String, serde_json::Value> {
-        &mut self.tunable_baselines
-    }
-
-    /// Clear all tunable baselines.
-    pub fn clear_tunable_baselines(&mut self) {
-        self.tunable_baselines.clear();
-    }
-
-    // ─── H2.5 Block A — session-owned runtime buses ──────────────────────────
-
-    /// Returns a mutable reference to the command bus.
-    pub fn command_bus_mut(&mut self) -> &mut LinearBus {
-        &mut self.command_bus
-    }
-
-    /// Returns a mutable reference to the event bus.
-    pub fn event_bus_mut(&mut self) -> &mut LinearBus {
-        &mut self.event_bus
-    }
-
-    /// Returns a mutable reference to the actuator output bus.
-    pub fn actuator_outputs_mut(&mut self) -> &mut ActuatorBus {
-        &mut self.actuator_outputs
-    }
-
-    /// Drain and return all pending hot-reload requests.
-    pub fn drain_hot_reload_requests(&mut self) -> Vec<HotReloadRequest> {
-        std::mem::take(&mut self.hot_reload_requests)
-    }
-
-    /// Drain and return the pending play-mode request.
-    pub fn drain_play_mode_request(&mut self) -> Option<PlayModeRequest> {
-        self.play_mode_request.take()
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Per-domain sub-state aggregates (TASK-282)
-// ---------------------------------------------------------------------------
-//
-// Each aggregate groups one domain's per-path map with its focused-path
-// key. The focused scene/asset slot itself lives in the map entry
-// (`SceneSessionState::focus` / `AssetSessionState::focus`); the aggregate
-// stores only *which* path is focused, so the focus is derived from the
-// map (single source of truth) instead of duplicating the document and
-// its operation log in a singleton field.
-
-/// Scene domain aggregate: per-scene + per-world maps and the focused
-/// scene key (the focused document's scene id).
-#[derive(Debug, Default)]
-struct SceneSubState {
-    states: BTreeMap<DocumentPath, LocalSceneSessionState>,
-    focused_path: Option<DocumentPath>,
-    worlds: BTreeMap<DocumentPath, editor_model::WorldSessionState>,
-}
-
-/// Asset domain aggregate: per-asset map and the focused asset key
-/// (the focused document's logical path).
-#[derive(Debug, Default)]
-struct AssetSubState {
-    states: BTreeMap<DocumentPath, LocalAssetSessionState>,
-    focused_path: Option<DocumentPath>,
-}
-
-/// Logic domain aggregate: per-logic-graph map.
-#[derive(Debug, Default)]
-struct LogicSubState {
-    states: BTreeMap<DocumentPath, LocalLogicSessionState>,
-}
-
-// ---------------------------------------------------------------------------
-// EditorSession
+// EditorSession — composition root (TASK-339: composes the four domains)
 // ---------------------------------------------------------------------------
 
 /// Explicit application-level owner of mutable editing state.
@@ -520,6 +207,10 @@ struct LogicSubState {
 ///
 /// The WASM composition root holds exactly one `EditorSession` — it is not
 /// shared, not cloned, and not registered in any global store.
+///
+/// Per-domain state lives in the composed domain aggregates (scene, asset,
+/// logic, runtime — see their modules); this struct holds only session-wide
+/// core state plus one field per domain.
 ///
 /// # Example
 ///
@@ -553,23 +244,17 @@ pub struct EditorSession {
     /// Named caches with owner tracking (ADR-0031 rule: "caches have named
     /// owners and invalidation methods").
     caches: BTreeMap<String, CacheEntry>,
-    // ─── Per-domain sub-state aggregates (TASK-282) ──────────────────────────
-    /// Scene domain: per-scene/per-world maps + focused scene key. The
-    /// focused scene's doc/log/dirty slot lives in the map entry
-    /// (`SceneSessionState::focus`) — derived, never duplicated.
-    scenes: SceneSubState,
-    /// Asset domain: per-asset map + focused asset key (see `scenes`).
-    assets: AssetSubState,
-    /// Logic domain: per-logic-graph session state (LOGIC_GRAPH_DOC etc.).
-    logic: LogicSubState,
-    /// Runtime preview inspector + source files (PREVIEW_METRICS etc.).
-    preview_state: PreviewSessionState,
-    /// Change-workbench and causality tracking state.
+    // ─── Per-domain aggregates (TASK-339) ────────────────────────────────────
+    /// Scene domain: per-scene/per-world maps, focused key, recent buffers.
+    scenes: SceneDomain,
+    /// Asset domain: per-asset map + focused key.
+    assets: AssetDomain,
+    /// Logic domain: per-logic-graph map + activation ring.
+    logic: LogicDomain,
+    /// Runtime domain: preview/source-files, play-mode state, causality edges.
+    runtime: RuntimeDomain,
+    /// Session-wide pending ChangeWorkbench ChangeSets (ADR-0039).
     change_sets: ChangeSetsSessionState,
-    /// Runtime delta buffer and tunable baselines.
-    runtime: RuntimeSessionState,
-    /// Logic activation event ring — capped at 64 entries (§6).
-    logic_activation_ring: LogicActivationRing,
     /// Extension registry (ADR-0040 — v0.92 SDK).
     extension_registry: Arc<Mutex<dyn ExtensionRegistryPort>>,
     /// Importer registry (ADR-0040 step 3 + ADR-0041 — v0.93 external source importers).
@@ -603,13 +288,9 @@ impl std::fmt::Debug for EditorSession {
             .field("scenes", &self.scenes)
             .field("assets", &self.assets)
             .field("logic", &self.logic)
-            .field("preview_state", &self.preview_state)
-            .field("change_sets", &self.change_sets)
             .field("runtime", &self.runtime)
-            .field(
-                "logic_activation_ring_len",
-                &self.logic_activation_ring.len(),
-            )
+            .field("change_sets", &self.change_sets)
+            .field("logic_activation_ring_len", &self.logic.ring_len())
             .field("extension_registry_len", &ext_count)
             .field("importer_registry_len", &imp_count)
             .finish()
@@ -629,16 +310,11 @@ impl EditorSession {
             active_document: None,
             history_scopes: BTreeMap::new(),
             caches: BTreeMap::new(),
-            // Per-domain aggregates (empty; populated on first access)
-            scenes: SceneSubState::default(),
-            assets: AssetSubState::default(),
-            logic: LogicSubState::default(),
-            preview_state: PreviewSessionState::new(),
+            scenes: SceneDomain::new(),
+            assets: AssetDomain::new(),
+            logic: LogicDomain::new(),
+            runtime: RuntimeDomain::new(),
             change_sets: ChangeSetsSessionState::new(),
-            runtime: RuntimeSessionState::new(),
-            logic_activation_ring: VecDeque::with_capacity(
-                editor_model::logic_activation::LOGIC_ACTIVATION_RING_CAP,
-            ),
             extension_registry: Arc::new(Mutex::new(ExtensionRegistry::empty())),
             importer_registry: Arc::new(Mutex::new(ImporterRegistry::empty())),
             user_schemas: Arc::new(Mutex::new(UserSchemaRegistry::new())),
@@ -659,15 +335,11 @@ impl EditorSession {
             active_document: None,
             history_scopes: BTreeMap::new(),
             caches: BTreeMap::new(),
-            scenes: SceneSubState::default(),
-            assets: AssetSubState::default(),
-            logic: LogicSubState::default(),
-            preview_state: PreviewSessionState::new(),
+            scenes: SceneDomain::new(),
+            assets: AssetDomain::new(),
+            logic: LogicDomain::new(),
+            runtime: RuntimeDomain::new(),
             change_sets: ChangeSetsSessionState::new(),
-            runtime: RuntimeSessionState::new(),
-            logic_activation_ring: VecDeque::with_capacity(
-                editor_model::logic_activation::LOGIC_ACTIVATION_RING_CAP,
-            ),
             extension_registry: Arc::new(Mutex::new(ExtensionRegistry::with_builtins())),
             importer_registry: Arc::new(Mutex::new(ImporterRegistry::with_builtins())),
             user_schemas: Arc::new(Mutex::new(
@@ -722,59 +394,59 @@ impl EditorSession {
     pub(crate) fn user_schemas_mut(&mut self) -> &mut Arc<Mutex<dyn UserSchemaRegistryPort>> {
         &mut self.user_schemas
     }
+}
 
-    // ─── Sub-state accessors (PR2a; focus derivation TASK-282) ───────────────
+// ─── Domain delegations (TASK-339 compatibility surface) ────────────────────
+//
+// These inherent methods preserve the pre-TASK-339 public contract of
+// `EditorSession` (consumers call them directly); each one is a one-line
+// delegation to the owning domain. New code should prefer the
+// `editor_model` sub-port traits, whose impls live with their domains.
 
+impl EditorSession {
     /// Returns a mutable reference to the scene session state for the given path,
     /// creating it if absent (idempotent).
     pub fn scene_state_mut(&mut self, path: &DocumentPath) -> &mut LocalSceneSessionState {
-        self.scenes
-            .states
-            .entry(path.clone())
-            .or_insert_with(LocalSceneSessionState::default)
+        self.scenes.state_mut(path)
     }
 
     /// Returns the scene session state for the given path without creating it.
     pub fn scene_state(&self, path: &DocumentPath) -> Option<&LocalSceneSessionState> {
-        self.scenes.states.get(path)
+        self.scenes.state(path)
     }
 
     /// Returns a mutable reference to the asset session state for the given path,
     /// creating it if absent.
     pub fn asset_state_mut(&mut self, path: &DocumentPath) -> &mut LocalAssetSessionState {
-        self.assets
-            .states
-            .entry(path.clone())
-            .or_insert_with(LocalAssetSessionState::default)
+        self.assets.state_mut(path)
     }
 
     /// Returns the asset session state for the given path without creating it.
     pub fn asset_state(&self, path: &DocumentPath) -> Option<&LocalAssetSessionState> {
-        self.assets.states.get(path)
+        self.assets.state(path)
     }
 
     /// Focused scene key (the focused document's scene id), if any. The
     /// focused slot itself lives in `scenes.states[key].focus`.
     pub fn focused_scene_path(&self) -> Option<&DocumentPath> {
-        self.scenes.focused_path.as_ref()
+        self.scenes.focused_path()
     }
 
     /// Focused asset key (the focused document's logical path), if any.
     pub fn focused_asset_path(&self) -> Option<&DocumentPath> {
-        self.assets.focused_path.as_ref()
+        self.assets.focused_path()
     }
 
     /// Returns a mutable reference to the scene focus slot for `path`,
     /// creating the entry if absent.
     pub fn scene_focus_mut(&mut self, path: &DocumentPath) -> &mut editor_model::SceneFocus {
-        &mut self.scene_state_mut(path).focus
+        self.scenes.focus_mut(path)
     }
 
     /// Returns a mutable reference to the currently-focused scene slot,
     /// derived from the per-scene map. `None` when no scene is focused.
     pub fn focused_scene_mut(&mut self) -> Option<&mut editor_model::SceneFocus> {
-        let path = self.scenes.focused_path.clone()?;
-        Some(self.scene_focus_mut(&path))
+        self.scenes.focused_focus_mut()
     }
 
     /// Returns a reference to the currently-focused scene slot, if any.
@@ -799,30 +471,24 @@ impl EditorSession {
 
     /// Store `focus` in the scene entry for `path` and focus that path.
     pub fn focus_scene_at(&mut self, path: &DocumentPath, focus: editor_model::SceneFocus) {
-        self.scene_state_mut(path).focus = focus;
-        self.scenes.focused_path = Some(path.clone());
+        self.scenes.focus_at(path, focus)
     }
 
     /// Drop the scene focus (entry remains as cache with an `Empty` focus).
     pub fn unfocus_scene(&mut self) {
-        if let Some(path) = self.scenes.focused_path.take() {
-            if let Some(state) = self.scenes.states.get_mut(&path) {
-                state.focus = editor_model::SceneFocus::Empty;
-            }
-        }
+        self.scenes.unfocus()
     }
 
     /// Returns a mutable reference to the asset focus slot for `path`,
     /// creating the entry if absent.
     pub fn asset_focus_mut(&mut self, path: &DocumentPath) -> &mut editor_model::AssetFocus {
-        &mut self.asset_state_mut(path).focus
+        self.assets.focus_mut(path)
     }
 
     /// Returns a mutable reference to the currently-focused asset slot,
     /// derived from the per-asset map. `None` when no asset is focused.
     pub fn focused_asset_mut(&mut self) -> Option<&mut editor_model::AssetFocus> {
-        let path = self.assets.focused_path.clone()?;
-        Some(self.asset_focus_mut(&path))
+        self.assets.focused_focus_mut()
     }
 
     /// Returns a reference to the currently-focused asset slot, if any.
@@ -847,60 +513,46 @@ impl EditorSession {
 
     /// Store `focus` in the asset entry for `path` and focus that path.
     pub fn focus_asset_at(&mut self, path: &DocumentPath, focus: editor_model::AssetFocus) {
-        self.asset_state_mut(path).focus = focus;
-        self.assets.focused_path = Some(path.clone());
+        self.assets.focus_at(path, focus)
     }
 
     /// Drop the asset focus, returning the taken slot (`None` if unfocused).
     pub fn unfocus_asset(&mut self) -> Option<editor_model::AssetFocus> {
-        let path = self.assets.focused_path.take()?;
-        Some(
-            self.assets
-                .states
-                .get_mut(&path)
-                .map(|s| std::mem::take(&mut s.focus))
-                .unwrap_or_default(),
-        )
+        self.assets.unfocus()
     }
 
     /// Returns a mutable reference to the logic session state for the given path,
     /// creating it if absent.
     pub fn logic_state_mut(&mut self, path: &DocumentPath) -> &mut LocalLogicSessionState {
-        self.logic
-            .states
-            .entry(path.clone())
-            .or_insert_with(LocalLogicSessionState::default)
+        self.logic.state_mut(path)
     }
 
     /// Returns the logic session state for the given path without creating it.
     pub fn logic_state(&self, path: &DocumentPath) -> Option<&LocalLogicSessionState> {
-        self.logic.states.get(path)
+        self.logic.state(path)
     }
 
     /// Returns a mutable reference to the world session state for the given path,
     /// creating it if absent (create-on-write, parallel to `scene_state_mut`).
     pub fn world_state_mut(&mut self, path: &DocumentPath) -> &mut editor_model::WorldSessionState {
-        self.scenes
-            .worlds
-            .entry(path.clone())
-            .or_insert_with(editor_model::WorldSessionState::default)
+        self.scenes.world_mut(path)
     }
 
     /// Returns the world session state for the given path without creating it.
     pub fn world_state(&self, path: &DocumentPath) -> Option<&editor_model::WorldSessionState> {
-        self.scenes.worlds.get(path)
+        self.scenes.world(path)
     }
 
     /// Returns the recent change-set summaries for the given scene path.
     ///
     /// Returns an empty buffer if no entries have been recorded for this path.
     pub fn recent_change_sets_for(&self, scene_path: &DocumentPath) -> Vec<ChangeSetSummary> {
-        self.change_sets.recent_change_sets_for(scene_path)
+        self.scenes.recent_change_sets_for(scene_path)
     }
 
     /// Returns a reference to the runtime delta buffer.
     pub fn runtime_delta_buffer(&self) -> &VecDeque<RuntimeDelta> {
-        RuntimeSessionState::runtime_delta_buffer(&self.runtime)
+        self.runtime.runtime_delta_buffer()
     }
 
     /// Returns a mutable reference to the runtime delta buffer.
@@ -918,7 +570,7 @@ impl EditorSession {
 
     /// Returns a reference to the tunable baselines map.
     pub fn tunable_baselines(&self) -> &BTreeMap<String, serde_json::Value> {
-        RuntimeSessionState::tunable_baselines(&self.runtime)
+        self.runtime.tunable_baselines()
     }
 
     /// Clear all tunable baselines (called after PlayModeExit delta computation).
@@ -928,34 +580,34 @@ impl EditorSession {
 
     /// Returns a reference to the source files cache.
     pub fn source_files(&self) -> &editor_model::SourceFilesCache {
-        self.preview_state.source_files()
+        self.runtime.source_files()
     }
 
     /// Returns a mutable reference to the source files cache.
     pub fn source_files_mut(&mut self) -> &mut editor_model::SourceFilesCache {
-        self.preview_state.source_files_mut()
+        self.runtime.source_files_mut()
     }
 
     /// Returns a reference to the preview inspector state.
     pub fn preview_inspector(&self) -> &editor_model::PreviewInspectorState {
-        self.preview_state.preview_inspector()
+        self.runtime.preview_inspector()
     }
 
     /// Returns a mutable reference to the preview inspector state.
     pub fn preview_inspector_mut(&mut self) -> &mut editor_model::PreviewInspectorState {
-        self.preview_state.preview_inspector_mut()
+        self.runtime.preview_inspector_mut()
     }
 
-    // ─── §6 Runtime Causality accessors ────────────────────────────────────────
+    // ─── §6 Runtime Causality accessors (logic domain, TASK-339) ─────────────
 
     /// Returns a reference to the logic activation ring.
     pub fn logic_activation_ring(&self) -> &LogicActivationRing {
-        &self.logic_activation_ring
+        self.logic.ring()
     }
 
     /// Push an event onto the logic activation ring, evicting the oldest if at cap.
     pub fn push_logic_activation(&mut self, event: LogicActivationEvent) {
-        ring_push(&mut self.logic_activation_ring, event);
+        self.logic.push_activation(event);
     }
 
     /// Push a `ChangeSetSummary` to the per-scene buffer (v0.91 PR1).
@@ -966,24 +618,26 @@ impl EditorSession {
     /// entries per scene path; the
     /// oldest entry is evicted on overflow.
     pub fn push_recent_change_set(&mut self, scene_path: &DocumentPath, summary: ChangeSetSummary) {
-        self.change_sets.push_recent_change_set(scene_path, summary);
+        self.scenes.push_recent_change_set(scene_path, summary);
     }
 
     /// Returns all `ChangeSetSummary` entries for the given scene path
     /// (most recent first). Empty Vec if no entries (or session not initialized).
     pub fn all_recent_change_sets(&self) -> Vec<editor_model::ChangeSetSummary> {
-        self.change_sets.all_recent_change_sets()
+        self.scenes.all_recent_change_sets()
     }
 
     /// Returns the last rebuild cause recorded by §6.
     pub fn last_rebuild_cause(&self) -> Option<&RebuildCause> {
-        self.preview_state.last_rebuild_cause()
+        self.runtime.last_rebuild_cause()
     }
 
     /// Records a rebuild cause (§6).
     pub fn set_last_rebuild_cause(&mut self, cause: RebuildCause) {
-        self.preview_state.set_last_rebuild_cause(cause);
+        self.runtime.set_last_rebuild_cause(cause);
     }
+
+    // ─── Session-wide core ───────────────────────────────────────────────────
 
     /// Returns a reference to the project store.
     pub fn store(&self) -> &dyn ProjectStore {
@@ -1185,7 +839,9 @@ mod tests {
 
         // Bump revision
         {
-            let scope = session.history_scope_mut(&editor_model::ids::DocumentPath::new("scene.json")).unwrap();
+            let scope = session
+                .history_scope_mut(&editor_model::ids::DocumentPath::new("scene.json"))
+                .unwrap();
             scope.next_revision();
             assert_eq!(scope.revision(), 1);
         }
@@ -1274,183 +930,27 @@ mod tests {
             .expect("read should succeed");
         assert_eq!(bytes, b"hello world");
     }
-}
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Sub-port impls (v0.90 PR1; split by sub-state TASK-282)
-// ─────────────────────────────────────────────────────────────────────────────
-//
-// editor-core (Bevy systems) accesses the session through the sub-port
-// traits via `editor_model::ports::with_scene_mut` / `with_asset_mut` /
-// `with_logic_mut` / `with_runtime_mut` (or the composite
-// `with_session_mut` at the border). The traits are in editor-model so
-// editor-core can import them without depending on editor-application.
-// The dyn-trait objects also let the global registry hold a type-erased
-// session. `EditorSessionPort` itself is the blanket composite of the
-// four impls below.
+    // -------------------------------------------------------------------------
+    // Test 8 (TASK-339): domains are independent — focusing one domain's
+    // document does not focus another domain's.
+    // -------------------------------------------------------------------------
+    #[test]
+    fn test_domains_are_independent() {
+        let (mut session, _store, _clock) = make_session();
+        let scene_path = editor_model::ids::DocumentPath::new("scene.json");
+        let asset_path = editor_model::ids::DocumentPath::new("asset.json");
 
-impl SceneSessionPort for EditorSession {
-    fn scene_state_mut(&mut self, path: &DocumentPath) -> &mut editor_model::SceneSessionState {
-        self.scene_state_mut(path)
-    }
+        session.focus_scene_at(&scene_path, editor_model::SceneFocus::Empty);
+        assert_eq!(session.focused_scene_path(), Some(&scene_path));
+        assert!(session.focused_asset_path().is_none());
 
-    fn scene_state(&self, path: &DocumentPath) -> Option<&editor_model::SceneSessionState> {
-        self.scene_state(path)
-    }
+        session.focus_asset_at(&asset_path, editor_model::AssetFocus::Empty);
+        assert_eq!(session.focused_asset_path(), Some(&asset_path));
+        assert_eq!(session.focused_scene_path(), Some(&scene_path));
 
-    fn focused_scene_path(&self) -> Option<DocumentPath> {
-        self.scenes.focused_path.clone()
-    }
-
-    fn focus_scene_at(&mut self, path: &DocumentPath, focus: editor_model::SceneFocus) {
-        self.focus_scene_at(path, focus)
-    }
-
-    fn unfocus_scene(&mut self) {
-        self.unfocus_scene()
-    }
-
-    fn recent_change_sets_for(&self, scene_path: &DocumentPath) -> Vec<editor_model::ChangeSetSummary> {
-        self.recent_change_sets_for(scene_path)
-    }
-
-    fn all_recent_change_sets(&self) -> Vec<editor_model::ChangeSetSummary> {
-        self.all_recent_change_sets()
-    }
-
-    fn active_document_path(&self) -> Option<&DocumentPath> {
-        self.active_document.as_ref().map(|sel| sel.path())
-    }
-
-    fn push_recent_change_set(
-        &mut self,
-        scene_path: &DocumentPath,
-        summary: editor_model::ChangeSetSummary,
-    ) {
-        self.push_recent_change_set(scene_path, summary);
-    }
-
-    fn world_state_mut(&mut self, path: &DocumentPath) -> &mut editor_model::WorldSessionState {
-        self.world_state_mut(path)
-    }
-
-    fn world_state(&self, path: &DocumentPath) -> Option<&editor_model::WorldSessionState> {
-        self.world_state(path)
-    }
-}
-
-impl AssetSessionPort for EditorSession {
-    fn asset_state_mut(&mut self, path: &DocumentPath) -> &mut editor_model::AssetSessionState {
-        self.asset_state_mut(path)
-    }
-
-    fn asset_state(&self, path: &DocumentPath) -> Option<&editor_model::AssetSessionState> {
-        self.asset_state(path)
-    }
-
-    fn focused_asset_path(&self) -> Option<DocumentPath> {
-        self.assets.focused_path.clone()
-    }
-
-    fn focus_asset_at(&mut self, path: &DocumentPath, focus: editor_model::AssetFocus) {
-        self.focus_asset_at(path, focus)
-    }
-
-    fn unfocus_asset(&mut self) -> Option<editor_model::AssetFocus> {
-        self.unfocus_asset()
-    }
-}
-
-impl LogicSessionPort for EditorSession {
-    fn logic_state_mut(&mut self, path: &DocumentPath) -> &mut editor_model::LogicSessionState {
-        self.logic_state_mut(path)
-    }
-
-    fn logic_state(&self, path: &DocumentPath) -> Option<&editor_model::LogicSessionState> {
-        self.logic_state(path)
-    }
-
-    fn logic_activation_ring_mut(
-        &mut self,
-    ) -> &mut VecDeque<editor_model::logic_activation::LogicActivationEvent> {
-        &mut self.logic_activation_ring
-    }
-
-    fn logic_activation_ring(&self) -> &VecDeque<editor_model::logic_activation::LogicActivationEvent> {
-        self.logic_activation_ring()
-    }
-}
-
-impl RuntimeSessionPort for EditorSession {
-    fn preview_inspector_mut(&mut self) -> &mut editor_model::PreviewInspectorState {
-        self.preview_inspector_mut()
-    }
-
-    fn preview_inspector(&self) -> &editor_model::PreviewInspectorState {
-        self.preview_inspector()
-    }
-
-    fn source_files_mut(&mut self) -> &mut editor_model::SourceFilesCache {
-        self.source_files_mut()
-    }
-
-    fn source_files(&self) -> &editor_model::SourceFilesCache {
-        self.source_files()
-    }
-
-    fn tunable_baselines_mut(&mut self) -> &mut BTreeMap<String, serde_json::Value> {
-        self.runtime.tunable_baselines_mut()
-    }
-
-    fn tunable_baselines(&self) -> &BTreeMap<String, serde_json::Value> {
-        self.tunable_baselines()
-    }
-
-    fn last_rebuild_cause_mut(&mut self) -> &mut Option<RebuildCause> {
-        &mut self.preview_state.preview_inspector.last_rebuild_cause
-    }
-
-    fn last_rebuild_cause(&self) -> Option<&RebuildCause> {
-        self.last_rebuild_cause()
-    }
-
-    fn pending_causality_edges_mut(&mut self) -> &mut BTreeMap<StableId, Vec<CausalityEdge>> {
-        self.change_sets.pending_causality_edges_mut()
-    }
-
-    fn runtime_delta_buffer_mut(&mut self) -> &mut VecDeque<RuntimeDelta> {
-        self.runtime.runtime_delta_buffer_mut()
-    }
-
-    fn runtime_delta_buffer(&self) -> &VecDeque<RuntimeDelta> {
-        self.runtime_delta_buffer()
-    }
-
-    fn runtime_command_bus_mut(&mut self) -> &mut editor_model::runtime::LinearBus {
-        self.runtime.command_bus_mut()
-    }
-
-    fn runtime_event_bus_mut(&mut self) -> &mut editor_model::runtime::LinearBus {
-        self.runtime.event_bus_mut()
-    }
-
-    fn runtime_actuator_outputs_mut(&mut self) -> &mut editor_model::runtime::ActuatorBus {
-        self.runtime.actuator_outputs_mut()
-    }
-
-    fn runtime_hot_reload_requests_mut(
-        &mut self,
-    ) -> &mut Vec<editor_model::runtime::HotReloadRequest> {
-        &mut self.runtime.hot_reload_requests
-    }
-
-    fn runtime_play_mode_request_mut(
-        &mut self,
-    ) -> &mut Option<editor_model::runtime::PlayModeRequest> {
-        &mut self.runtime.play_mode_request
-    }
-
-    fn runtime_play_mode_request(&self) -> Option<&editor_model::runtime::PlayModeRequest> {
-        self.runtime.play_mode_request.as_ref()
+        session.unfocus_scene();
+        assert!(session.focused_scene_path().is_none());
+        assert_eq!(session.focused_asset_path(), Some(&asset_path));
     }
 }
