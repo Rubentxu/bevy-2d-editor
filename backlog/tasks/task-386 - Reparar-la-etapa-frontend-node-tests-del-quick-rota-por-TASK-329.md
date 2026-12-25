@@ -1,10 +1,10 @@
 ---
 id: TASK-386
 title: Reparar la etapa frontend-node-tests del quick rota por TASK-329
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-25T03:17:52Z'
-updated_date: '2026-12-25T03:18:12Z'
+updated_date: '2026-12-25T03:23:52Z'
 labels:
   - testing
 dependencies: []
@@ -20,6 +20,12 @@ TASK-334 midio el quick y lo encontro rojo antes de llegar a Rust: el stage fron
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 quick completo en verde (frontend-node-tests incluido) en caliente
-- [ ] #2 window.__editorTest__ sigue gateado a DEV y la sonda de produccion de TASK-329 sigue intacta
+- [x] #1 quick completo en verde (frontend-node-tests incluido) en caliente
+- [x] #2 window.__editorTest__ sigue gateado a DEV y la sonda de produccion de TASK-329 sigue intacta
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Verificado por supervision: quick completo SUCCESS en 8.673s (<=30s TASK-334) con frontend-node-tests via esbuild; engine-bridge intacto (invariantes dev/prod de 329 por construccion + sonda del worker). Esto desbloquea la AC1 condicionada de TASK-334
+<!-- SECTION:FINAL_SUMMARY:END -->
