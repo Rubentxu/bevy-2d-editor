@@ -3,9 +3,10 @@ id: TASK-401
 title: >-
   Accesores mutables restantes de sesión: asset, logic, runtime y pending
   ChangeSets
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-25T11:45:19Z'
+updated_date: '2026-12-25T12:30:42Z'
 labels:
   - deuda-tecnica
 dependencies: []
