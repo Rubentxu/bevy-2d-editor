@@ -19,6 +19,7 @@ export const PROFILES = {
     "frontend/src/services/bridge-call.test.ts",
     "frontend/src/hooks/scene-state-controller.test.ts",
     "frontend/src/hooks/scene-assets-controller.test.ts",
+    "frontend/src/hooks/code-file-list-controller.test.ts",
   ],
   all: null,
 };

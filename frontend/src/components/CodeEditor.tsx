@@ -87,6 +87,7 @@ export default function CodeEditor({
 }: CodeEditorProps = {}) {
   const {
     files,
+    listError,
     currentId,
     content,
     dirty,
@@ -388,7 +389,28 @@ export default function CodeEditor({
           boxSizing: "border-box",
         }}
       >
-        <span style={{ maxWidth: 420 }}>No source files yet</span>
+        {/* TASK-471: a failed list read is not an empty folder —
+            say so instead of claiming there are no files yet. */}
+        {listError && (
+          <div
+            data-testid="code-list-error"
+            role="alert"
+            style={{
+              maxWidth: 420,
+              padding: "6px 12px",
+              background: "#5a2d0c",
+              color: "#ffd9a0",
+              fontSize: 12,
+            }}
+          >
+            Couldn’t refresh the source file list: {listError}
+          </div>
+        )}
+        <span style={{ maxWidth: 420 }}>
+          {listError
+            ? "Source file list unavailable"
+            : "No source files yet"}
+        </span>
         <button
           onClick={handleNewClick}
           style={{ padding: "4px 12px", cursor: "pointer" }}
@@ -449,6 +471,24 @@ export default function CodeEditor({
         >
           Source Files
         </div>
+
+        {/* TASK-471: on a failed refresh the list below is the last
+            known one — flag it instead of silently presenting it
+            as current (or, worse, as empty). */}
+        {listError && (
+          <div
+            data-testid="code-list-error"
+            role="alert"
+            style={{
+              padding: "6px 12px",
+              background: "#5a2d0c",
+              color: "#ffd9a0",
+              fontSize: 12,
+            }}
+          >
+            Couldn’t refresh the source file list: {listError}
+          </div>
+        )}
 
         {/* File list */}
         <div style={{ flex: 1, overflowY: "auto" }}>

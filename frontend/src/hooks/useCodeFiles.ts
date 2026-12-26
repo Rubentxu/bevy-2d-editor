@@ -1,6 +1,12 @@
-import { useEffect, useState, useCallback, useRef } from "react";
 import {
-  SourceFile,
+  useEffect,
+  useState,
+  useCallback,
+  useRef,
+  useSyncExternalStore,
+} from "react";
+import { CodeFileListController } from "./code-file-list-controller";
+import {
   listSourceFiles,
   readSourceFile,
   writeSourceFile,
@@ -33,6 +39,15 @@ import {
  * rejects, it surfaces the cause through `error` instead.
  * - `deleteFile` reads current id from a ref (not closure) to avoid stale read on rapid switch
  * - `refresh` does NOT clear errors from other operations (toast flicker prevention)
+ * - TASK-471: the list and its poll live in `CodeFileListController`.
+ *   A failed read keeps the last good list and records the cause in
+ *   `listError` (consuming the service's normalized shape — no
+ *   reinterpretation, no matching on the error text); a valid empty
+ *   list is a success with `listError: null`. Hiding/unmounting
+ *   during a read leaves zero timers and drops the result; coming
+ *   back starts one read. Own create/delete refresh immediately
+ *   through the same single-flight chain (coalesced, never
+ *   concurrent with a poll read).
  * - TASK-470: every open/create-open takes the next request number;
  *   only the latest request may replace the document or set/clear
  *   `error`. A late response from a superseded request is dropped
@@ -59,7 +74,19 @@ type OpenOutcome =
   | { applied: false };
 
 export function useCodeFiles() {
-  const [files, setFiles] = useState<SourceFile[]>([]);
+  // TASK-471: list + polling state lives in the controller; this
+  // hook only wires it to React and owns the document operations.
+  const listControllerRef = useRef<CodeFileListController | null>(null);
+  if (listControllerRef.current === null) {
+    listControllerRef.current = new CodeFileListController({
+      fetchList: listSourceFiles,
+    });
+  }
+  const listController = listControllerRef.current;
+  const { files, listError } = useSyncExternalStore(
+    listController.subscribe,
+    listController.getSnapshot,
+  );
   const [currentId, setCurrentId] = useState<string | null>(null);
   const [content, setContentState] = useState<string>("");
   const [error, setError] = useState<string | null>(null);
@@ -106,69 +133,16 @@ export function useCodeFiles() {
   const openRequestSeqRef = useRef(0);
 
   /**
-   * Refresh the file list from the backend. Does NOT clear errors.
-   * Defensively tolerates string-or-object shape from listSourceFiles.
-   * When the sources/ directory is empty, logs a warning instead of an error
-   * to avoid console error flood (per design.md §T2.3).
+   * TASK-471: immediate list refresh (own create/delete call this).
+   * Delegates to the controller's single-flight chain: resolves
+   * after a read launched at-or-after the call settles, never runs
+   * a query concurrently with a poll read, and never clears the
+   * operation `error` — a failed read lands in `listError` instead.
    */
-  // TASK-340: equality guard — an unchanged list keeps the previous
-  // reference so degraded polls never re-render consumers.
-  const applyFiles = useCallback((list: SourceFile[]) => {
-    setFiles((prev) =>
-      JSON.stringify(prev) === JSON.stringify(list) ? prev : list,
-    );
-  }, []);
-
-  const refresh = useCallback(async () => {
-    try {
-      const raw = await listSourceFiles();
-      // Defensive: tolerate string-or-object shape. The Rust binding may return
-      // the array directly or as a JSON-serialized string depending on the
-      // serde path taken in the WASM binding.
-      let list: SourceFile[];
-      if (typeof raw === "string") {
-        try {
-          list = JSON.parse(raw) as SourceFile[];
-        } catch {
-          // If parsing fails, treat as empty to avoid flooding the console.
-          console.warn("useCodeFiles: refresh received unparseable raw:", raw);
-          list = [];
-        }
-      } else if (Array.isArray(raw)) {
-        list = raw as SourceFile[];
-      } else {
-        console.warn(
-          "useCodeFiles: refresh received unexpected shape:",
-          typeof raw,
-        );
-        list = [];
-      }
-      applyFiles(list);
-    } catch (e) {
-      // Only log as error if we genuinely cannot reach the backend.
-      // Empty OPFS is NOT an error — it simply means no source files exist yet.
-      const rawMsg = e instanceof Error ? e.message : String(e);
-      // Normalize: if the error is an empty object or empty string, treat it as
-      // "no source files yet" rather than a real error (WASM bindings sometimes
-      // throw plain objects without a message property).
-      const isEmptyError =
-        rawMsg === "{}" ||
-        rawMsg === "[object Object]" ||
-        rawMsg === "" ||
-        rawMsg.includes("empty") ||
-        rawMsg.includes("ENOENT") ||
-        rawMsg.includes("not found") ||
-        rawMsg.includes("source");
-
-      if (isEmptyError) {
-        console.warn("useCodeFiles: no source files yet:", rawMsg);
-        applyFiles([]);
-      } else {
-        console.error("useCodeFiles: refresh failed:", e);
-        setError(rawMsg);
-      }
-    }
-  }, [applyFiles]);
+  const refresh = useCallback(
+    () => listController.refreshNow(),
+    [listController],
+  );
 
   /**
    * TASK-470: issue one open request and apply its response only
@@ -380,6 +354,8 @@ export function useCodeFiles() {
           applyLastSaved("");
         }
         await refresh();
+        // Clears only the operation error: a refresh failure from
+        // that read stays visible in `listError` (TASK-471).
         setError(null);
       } catch (e) {
         console.error("useCodeFiles: delete failed:", e);
@@ -389,56 +365,36 @@ export function useCodeFiles() {
     [refresh, applyLastSaved],
   );
 
-  // Initial fetch + polling refresh.
-  // TASK-340: the fast cadence rises from 500 ms to 1000 ms — no
-  // sub-second polling of the bridge. Justification for keeping any
-  // poll: the file list can change outside this hook's own
-  // create/delete/save handlers (e.g. another editor surface writing
-  // OPFS) with no JS event, so a ≥1 s degraded poll bounds staleness;
-  // own mutations still refresh immediately. When no source files
-  // exist, clamp the interval to 5s. Pause entirely on blur to avoid
-  // background activity when the tab is inactive (per design.md §T2.3).
+  // TASK-471: initial fetch + polling live in the controller (1 s
+  // fast cadence when files exist, 5 s while the known list is empty
+  // — TASK-340 degraded poll: the list can change outside this
+  // hook's own handlers, e.g. another surface writing OPFS, with no
+  // JS event; own mutations refresh immediately via `refresh`).
+  // This effect only maps mount/visibility onto start/stop/
+  // setVisible, so hiding or unmounting during a read leaves zero
+  // timers and no settle-after-exit can reschedule (the old effect
+  // re-created itself on every length change and its in-flight
+  // `.then(scheduleNext)` survived both hide and unmount).
   useEffect(() => {
-    refresh();
-    let intervalId: ReturnType<typeof setInterval> | null = null;
-    const FAST_INTERVAL = 1000;
-    const SLOW_INTERVAL = 5000;
-
-    const scheduleNext = () => {
-      if (intervalId !== null) return;
-      const delay = files.length === 0 ? SLOW_INTERVAL : FAST_INTERVAL;
-      intervalId = setTimeout(() => {
-        intervalId = null;
-        refresh().then(scheduleNext);
-      }, delay);
-    };
-
-    // Pause on blur, resume on focus.
     const handleVisibility = () => {
-      if (document.visibilityState === "visible") {
-        refresh().then(scheduleNext);
-      } else {
-        // Clear any pending timeout when hiding.
-        if (intervalId !== null) {
-          clearTimeout(intervalId);
-          intervalId = null;
-        }
-      }
+      listController.setVisible(document.visibilityState === "visible");
     };
+    handleVisibility();
+    listController.start();
     document.addEventListener("visibilitychange", handleVisibility);
-
-    // Kick off the first poll after the initial refresh.
-    scheduleNext();
-
     return () => {
-      if (intervalId !== null) clearTimeout(intervalId);
       document.removeEventListener("visibilitychange", handleVisibility);
+      listController.stop();
     };
-  }, [refresh, files.length]);
+  }, [listController]);
 
   return {
     // State
     files,
+    // TASK-471: last list-read failure (verbatim cause); null when
+    // the last read succeeded — including a valid empty list. A
+    // non-null value means `files` is the last known good list.
+    listError,
     currentId,
     content,
     dirty,
