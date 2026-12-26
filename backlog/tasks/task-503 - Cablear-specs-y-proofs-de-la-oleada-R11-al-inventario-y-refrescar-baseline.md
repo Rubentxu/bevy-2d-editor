@@ -1,10 +1,10 @@
 ---
 id: TASK-503
 title: Cablear specs y proofs de la oleada R11 al inventario y refrescar baseline
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-26T15:24:39Z'
-updated_date: '2026-12-26T15:24:57Z'
+updated_date: '2026-12-26T15:30:04Z'
 labels:
   - deuda-tecnica
   - consolidacion-r11
@@ -25,7 +25,13 @@ Derivada de cierre de TASK-484/489/502 (patron TASK-449/468/489): al terminar R1
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Trio inventory/orphans/budget PASS sin huerfanas de la oleada R11
-- [ ] #2 Baseline rustIgnoredUnwired refrescada a 15 con nota de metodo
-- [ ] #3 inventory.test.mjs en verde completo
+- [x] #1 Trio inventory/orphans/budget PASS sin huerfanas de la oleada R11
+- [x] #2 Baseline rustIgnoredUnwired refrescada a 15 con nota de metodo
+- [x] #3 inventory.test.mjs en verde completo
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Supervision reverifico: trio PASS e inventory.test.mjs 74/74 sobre 8d7a2a6. Las 3 specs de la oleada cableadas a domain/full, proofs code-file-intent y scene-list-reconciliation en quick, baseline rustIgnoredUnwired 14->15 con nota del bench TASK-497. Ejecucion en navegador de las cableadas no revalidada aqui (solo descubrimiento/inventario): declarado.
+<!-- SECTION:FINAL_SUMMARY:END -->
