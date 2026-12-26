@@ -1,9 +1,10 @@
 ---
 id: TASK-504
 title: Confirmar guardado sobre la revisión persistida sin recargar otras escenas
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T18:05:25Z'
+updated_date: '2026-12-26T18:20:53Z'
 labels:
   - deuda-tecnica
   - r12-backlog
