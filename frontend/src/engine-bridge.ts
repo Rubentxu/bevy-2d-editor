@@ -102,6 +102,147 @@ export function getLogicCapability(): LogicCapability {
   };
 }
 
+// TASK-483: per-capability read health for the logic reading surface
+// (graph / log state / node descriptors). The three exports below are
+// members of the single TASK-459 catalog above — this mapping only
+// names which capability each read feeds; there is no second catalog
+// of export names. Availability is derived from the TASK-459
+// detection (`logicCapability.missing`); runtime read outcomes
+// (binding destroyed after connect, or a thrown read) are recorded
+// per capability via `noteLogicReadOutcome`. One shared snapshot is
+// observed by App, the inspector and the logic editor through
+// `useSyncExternalStore`, so a missing export is represented once
+// per capability with an aggregated cause instead of one console
+// error per mounted hook per attempt.
+export const LOGIC_READ_EXPORTS = {
+  graph: "get_logic_graph",
+  logState: "get_logic_log_state",
+  descriptors: "get_node_descriptors",
+} as const;
+
+export type LogicReadCapability = keyof typeof LOGIC_READ_EXPORTS;
+
+export type LogicReadStatus = "available" | "unavailable" | "failed";
+
+export interface LogicReadHealthEntry {
+  status: LogicReadStatus;
+  /** Aggregated cause; `null` while available. */
+  cause: string | null;
+}
+
+export type LogicReadHealth = Record<
+  LogicReadCapability,
+  LogicReadHealthEntry
+>;
+
+export interface LogicReadOutcome {
+  status: "unavailable" | "failed";
+  cause: string;
+}
+
+/**
+ * Pure derivation of one capability's health: connect-detection
+ * absence dominates (cause names the missing export); otherwise the
+ * recorded runtime outcome stands; otherwise the read is available
+ * (an empty payload — no graph open, no descriptors — is a
+ * legitimate available state, distinguished by the data itself).
+ */
+export function logicReadHealthEntry(
+  cap: LogicReadCapability,
+  capability: LogicCapability,
+  outcome?: LogicReadOutcome,
+): LogicReadHealthEntry {
+  const exportName = LOGIC_READ_EXPORTS[cap];
+  if (capability.missing.includes(exportName)) {
+    return {
+      status: "unavailable",
+      cause: `${exportName} export not available`,
+    };
+  }
+  if (outcome) return { status: outcome.status, cause: outcome.cause };
+  return { status: "available", cause: null };
+}
+
+let logicReadOutcomes: Partial<Record<LogicReadCapability, LogicReadOutcome>> =
+  {};
+const logicReadListeners = new Set<() => void>();
+let logicReadHealthCache: LogicReadHealth | null = null;
+
+function invalidateLogicReadHealth(): void {
+  logicReadHealthCache = null;
+  for (const listener of logicReadListeners) listener();
+}
+
+/** Shared logic-read health snapshot (stable identity while unchanged). */
+export function getLogicReadHealth(): LogicReadHealth {
+  if (!logicReadHealthCache) {
+    logicReadHealthCache = {
+      graph: logicReadHealthEntry(
+        "graph",
+        logicCapability,
+        logicReadOutcomes.graph,
+      ),
+      logState: logicReadHealthEntry(
+        "logState",
+        logicCapability,
+        logicReadOutcomes.logState,
+      ),
+      descriptors: logicReadHealthEntry(
+        "descriptors",
+        logicCapability,
+        logicReadOutcomes.descriptors,
+      ),
+    };
+  }
+  return logicReadHealthCache;
+}
+
+/** Subscribe to logic-read health changes (React `useSyncExternalStore`). */
+export function subscribeLogicReadHealth(
+  listener: () => void,
+): () => void {
+  logicReadListeners.add(listener);
+  return () => {
+    logicReadListeners.delete(listener);
+  };
+}
+
+/**
+ * Record (or clear, with `null`) one capability's runtime read
+ * outcome. Identical repeats are silent no-ops: three mounted hooks
+ * reporting the same failure produce one aggregated log line (for
+ * `failed`; `unavailable` is carried by the health snapshot itself,
+ * beside the single connect-episode warning) and one subscriber
+ * notification per actual change.
+ */
+export function noteLogicReadOutcome(
+  cap: LogicReadCapability,
+  outcome: LogicReadOutcome | null,
+): void {
+  const current = logicReadOutcomes[cap];
+  if (
+    (outcome === null && current === undefined) ||
+    (outcome !== null &&
+      current !== undefined &&
+      current.status === outcome.status &&
+      current.cause === outcome.cause)
+  ) {
+    return;
+  }
+  if (outcome === null) {
+    delete logicReadOutcomes[cap];
+  } else {
+    logicReadOutcomes[cap] = outcome;
+    if (outcome.status === "failed") {
+      console.error(
+        `[bridge] Logic read "${cap}" failed: ${outcome.cause} ` +
+          `(logic reading is degraded for this connection; scene editing remains operational)`,
+      );
+    }
+  }
+  invalidateLogicReadHealth();
+}
+
 /**
  * TASK-459 episode notice: runs once per module connection. An
  * incomplete module produces exactly one warning identifying the
@@ -111,8 +252,14 @@ export function getLogicCapability(): LogicCapability {
  * a complete module clears the episode, an incomplete one starts
  * a fresh episode with its single warning.
  */
-function noteLogicCapability(cap: LogicCapability): void {
+export function noteLogicCapability(cap: LogicCapability): void {
   logicCapability = cap;
+  // TASK-483: a new connection starts a fresh read-health episode —
+  // runtime outcomes from the previous module never survive it, so
+  // recovery after reconnect re-derives from detection alone and
+  // repopulates from fresh reads, never from stale outcomes.
+  logicReadOutcomes = {};
+  invalidateLogicReadHealth();
   if (cap.available) {
     logicUnavailableNotified = false;
     return;
@@ -204,6 +351,8 @@ interface EditorTestNamespace {
   bootPhaseMs?: () => Record<string, number>;
   /** TASK-459: logic capability detected in the loaded WASM module. */
   getLogicCapability?: () => LogicCapability;
+  /** TASK-483: shared per-capability logic read health snapshot. */
+  getLogicReadHealth?: () => LogicReadHealth;
   rehydrateProjectStore?: () => unknown;
   initProjectStore?: () => unknown;
   getEditorMode?: () => string;
@@ -364,6 +513,7 @@ async function doInitEngine(
   if (testNamespace) {
     testNamespace.bootPhaseMs = () => ({ ...bootPhaseMs });
     testNamespace.getLogicCapability = () => getLogicCapability();
+    testNamespace.getLogicReadHealth = () => getLogicReadHealth();
   }
 
   // ── Test bridge: expose WASM exports on window AFTER init_project_store.

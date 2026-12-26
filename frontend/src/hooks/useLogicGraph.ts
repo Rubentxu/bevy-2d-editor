@@ -1,4 +1,10 @@
-import { useEffect, useState, useCallback, useRef } from "react";
+import {
+  useEffect,
+  useState,
+  useCallback,
+  useRef,
+  useSyncExternalStore,
+} from "react";
 import {
   openLogicGraphAsset,
   listLogicGraphAssets,
@@ -10,6 +16,15 @@ import {
 import { waitForEditorReady } from "../editor-ready/wait";
 import { callBridge, callBridgeSync } from "../services/bridge-call";
 import { opfsLoadFile, opfsSaveFile } from "../opfs-bridge";
+import {
+  getLogicReadHealth,
+  noteLogicReadOutcome,
+  subscribeLogicReadHealth,
+  type LogicReadOutcome,
+} from "../engine-bridge";
+import { isExportUnavailableError } from "../services/EditorGateway";
+
+export type { LogicReadHealth } from "../engine-bridge";
 
 /**
  * LogicGraph node representation for React Flow.
@@ -101,6 +116,23 @@ const DEFAULT_LOG_STATE: LogicLogState = {
 };
 
 /**
+ * TASK-483: classify a failed logic read onto the shared per-
+ * capability health (engine-bridge). Absence is decided by the
+ * Gateway's `isExportUnavailableError` — the same classifier the
+ * mutation lanes use — never by a local export catalog. Reads never
+ * `console.error` from the hook: unavailable is represented by the
+ * health snapshot (beside the single connect-episode warning), and
+ * failures are logged once, aggregated, by the bridge store.
+ */
+function classifyLogicReadError(e: unknown): LogicReadOutcome {
+  const cause = e instanceof Error ? e.message : String(e);
+  return {
+    status: isExportUnavailableError(cause) ? "unavailable" : "failed",
+    cause,
+  };
+}
+
+/**
  * OPFS path of a logic graph body — mirrors the Rust
  * `persistence::logic_graph_path` (`logic_graphs/<logical_path>.logic.json`),
  * which `open_logic_graph_asset` reads back. Both sides write through the
@@ -156,6 +188,17 @@ export function useLogicGraph() {
   const [logState, setLogState] = useState<LogicLogState>(DEFAULT_LOG_STATE);
   const [descriptors, setDescriptors] = useState<NodeDescriptor[]>([]);
 
+  // TASK-483: the one shared logic-read health, observed identically
+  // by every mounted instance (App, inspector, logic editor). Empty
+  // legitimate data (no graph open, empty descriptors/log) reads as
+  // `available` with the empty payload; absence and failure surface
+  // as `unavailable`/`failed` with the aggregated cause.
+  const health = useSyncExternalStore(
+    subscribeLogicReadHealth,
+    getLogicReadHealth,
+    getLogicReadHealth,
+  );
+
   /**
    * Wait for the WASM engine to be ready before issuing bridge calls.
    * Uses the single readiness signal published by engine-bridge once
@@ -193,14 +236,24 @@ export function useLogicGraph() {
 
   /**
    * Refresh the logic log state from WASM.
+   *
+   * TASK-483: outcomes land on the shared per-capability health
+   * instead of a per-instance `console.error` — unavailable clears
+   * the published state (nothing stale is presented as current),
+   * failure keeps the last known state under a `failed` health, and
+   * success clears any recorded outcome. The bridge store dedupes
+   * reporting across every mounted hook instance.
    */
   const refreshLogState = useCallback(async () => {
     try {
       await waitForEngineReady();
       const stateJson = (await callBridge("get_logic_log_state")) as string;
       setLogState(JSON.parse(stateJson));
+      noteLogicReadOutcome("logState", null);
     } catch (e) {
-      console.error("useLogicGraph: refreshLogState failed:", e);
+      const outcome = classifyLogicReadError(e);
+      if (outcome.status === "unavailable") setLogState(DEFAULT_LOG_STATE);
+      noteLogicReadOutcome("logState", outcome);
     }
   }, [waitForEngineReady]);
 
@@ -212,18 +265,23 @@ export function useLogicGraph() {
       await waitForEngineReady();
       const graphJson = (await callBridge("get_logic_graph")) as string;
       setGraph(JSON.parse(graphJson));
+      noteLogicReadOutcome("graph", null);
     } catch (e) {
       // TASK-367: "No logic graph open" is the normal startup state
       // (no graph focused yet), not a failure — `logic-api.getActive`
       // already resolves it to null. Every hook instance mounts with
       // a refresh, so logging it as an error put two false errors in
       // the Console tab on every boot while Problems correctly read
-      // clean. Treat it as the empty state; real failures still log.
+      // clean. Treat it as the empty state (health stays available).
       if (String(e).includes("No logic graph open")) {
+        noteLogicReadOutcome("graph", null);
         setGraph(null);
         return;
       }
-      console.error("useLogicGraph: refreshGraph failed:", e);
+      // TASK-483: unavailable/failed are health, not hook errors.
+      const outcome = classifyLogicReadError(e);
+      if (outcome.status === "unavailable") setGraph(null);
+      noteLogicReadOutcome("graph", outcome);
     }
   }, [waitForEngineReady]);
 
@@ -235,8 +293,11 @@ export function useLogicGraph() {
       await waitForEngineReady();
       const descJson = (await callBridge("get_node_descriptors")) as string;
       setDescriptors(JSON.parse(descJson));
+      noteLogicReadOutcome("descriptors", null);
     } catch (e) {
-      console.error("useLogicGraph: refreshDescriptors failed:", e);
+      const outcome = classifyLogicReadError(e);
+      if (outcome.status === "unavailable") setDescriptors([]);
+      noteLogicReadOutcome("descriptors", outcome);
     }
   }, [waitForEngineReady]);
 
@@ -502,6 +563,8 @@ export function useLogicGraph() {
     graph,
     logState,
     descriptors,
+    /** TASK-483: shared logic-read health (same snapshot in every instance). */
+    health,
 
     // Operations
     refresh,

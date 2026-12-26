@@ -14,6 +14,7 @@ import { useState, useCallback, useEffect, useRef } from "react";
 import InspectorSection from "../InspectorSection";
 import RecipePicker from "../RecipePicker";
 import { useToastsOptional } from "../../hooks/useToasts";
+import type { LogicReadHealth } from "../../hooks/useLogicGraph";
 
 // TASK-84 (TASK-70 pattern): bind/unbind/field-override failures surface
 // via the shared toast queue instead of console-only catches.
@@ -62,6 +63,13 @@ export interface LogicBindingSectionProps {
   onOpenGraph?: (graphAssetId: string) => void;
   /** Whether the section is currently loading (disable buttons). */
   loading?: boolean;
+  /**
+   * TASK-483: shared logic-read health (same snapshot the App and
+   * the logic editor observe). When graph reading is unavailable or
+   * failed, the section shows the aggregated cause once instead of
+   * presenting empty/stale binding reads as current.
+   */
+  readHealth?: LogicReadHealth;
 }
 
 /**
@@ -293,6 +301,7 @@ export default function LogicBindingSection({
   onFieldOverride,
   onOpenGraph,
   loading = false,
+  readHealth,
 }: LogicBindingSectionProps) {
   const [showPicker, setShowPicker] = useState(false);
   const { addToast } = useToastsOptional();
@@ -321,6 +330,16 @@ export default function LogicBindingSection({
       defaultCollapsed={false}
       badge={bindings.length > 0 ? bindings.length : undefined}
     >
+      {readHealth && readHealth.graph.status !== "available" ? (
+        <div
+          className="panel-empty"
+          data-testid="logic-binding-read-health"
+          style={{ color: "#6b4e00" }}
+        >
+          Logic graph reading {readHealth.graph.status}:{" "}
+          {readHealth.graph.cause} — scene editing is unaffected.
+        </div>
+      ) : null}
       {bindings.length === 0 ? (
         <div className="panel-empty" data-testid="lb-empty">
           {mode === "direct"

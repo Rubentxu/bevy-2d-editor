@@ -1770,6 +1770,7 @@ export default function InspectorPanel({
             <LogicBindingSection
               instanceId={entity.id}
               bindings={logicBindings}
+              readHealth={logicGraph.health}
               onBind={async (instanceId, recipeId, fieldOverrides) => {
                 const bindingId = await logicGraph.bind(
                   instanceId,
@@ -1830,6 +1831,7 @@ export default function InspectorPanel({
               mode="direct"
               instanceId={entity.id}
               bindings={directLogicBindings}
+              readHealth={logicGraph.health}
               onBind={async (_entityId, recipeId) => {
                 // TASK-467: changing the link is ONE confirmed
                 // operation. Each step is awaited and then proven

@@ -369,8 +369,14 @@ function AppInner() {
     : (autoLayers[0] ?? null);
 
   // ── AI Assistant ─────────────────────────────────────────────────────────
-  // Hito 4 Order 6: logic graph state for multi-source context
-  const { graph: activeLogicGraph } = useLogicGraph();
+  // Hito 4 Order 6: logic graph state for multi-source context.
+  // TASK-483: the same shared read health the inspector and logic
+  // editor observe gates publication — while graph reading is
+  // unavailable/failed the AI context sees no graph rather than a
+  // stale or empty-as-current one; scene editing is unaffected.
+  const { graph: activeLogicGraphRaw, health } = useLogicGraph();
+  const activeLogicGraph =
+    health.graph.status === "available" ? activeLogicGraphRaw : null;
 
   // Hito 4 Order 6: logic graph catalog entries for ProjectAssetBrowser
   const [logicGraphEntries, setLogicGraphEntries] = useState<

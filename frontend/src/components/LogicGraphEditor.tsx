@@ -189,6 +189,7 @@ export default function LogicGraphEditor({
     graph,
     logState,
     descriptors,
+    health,
     dispatch,
     undo,
     redo,
@@ -821,6 +822,42 @@ export default function LogicGraphEditor({
       </div>
     ) : null;
 
+  // TASK-483: shared logic-read health, shown once per affected
+  // capability with its aggregated cause. Empty legitimate data
+  // (available health, null graph / no descriptors) stays silent.
+  const logicReadHealthLines = (
+    [
+      ["graph", "graph"],
+      ["logState", "log state"],
+      ["descriptors", "node descriptors"],
+    ] as const
+  )
+    .filter(([cap]) => health[cap].status !== "available")
+    .map(([cap, label]) => {
+      const entry = health[cap];
+      return entry.status === "unavailable"
+        ? `Logic ${label} reading unavailable: ${entry.cause ?? "export not available"}`
+        : `Logic ${label} reading failed: ${entry.cause ?? "unknown failure"}`;
+    });
+  const logicReadHealthBanner =
+    logicReadHealthLines.length > 0 ? (
+      <div
+        data-testid="logic-read-health"
+        style={{
+          padding: "6px 10px",
+          fontSize: 12,
+          color: "#6b4e00",
+          background: "#fff8e1",
+          borderBottom: "1px solid #e5cf8a",
+        }}
+      >
+        {logicReadHealthLines.map((line) => (
+          <div key={line}>{line}</div>
+        ))}
+        <div>Scene editing remains operational.</div>
+      </div>
+    ) : null;
+
   if (!pickerDone) {
     return renderSurface(
       <div
@@ -834,6 +871,7 @@ export default function LogicGraphEditor({
         data-logic-state="recipe-picker"
       >
         {graphErrorBanner}
+        {logicReadHealthBanner}
         <RecipePicker
           onSelect={handleRecipeSelect}
           onStartBlank={handleStartBlank}
@@ -1026,6 +1064,7 @@ export default function LogicGraphEditor({
         }}
       >
         {graphErrorBanner}
+        {logicReadHealthBanner}
         <div
           style={{
             display: "flex",
