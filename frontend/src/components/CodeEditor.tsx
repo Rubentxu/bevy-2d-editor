@@ -15,6 +15,7 @@ import { useCodeFiles } from "../hooks/useCodeFiles";
 import type { SourceFile } from "../services/code-files";
 import PromptDialog from "./PromptDialog";
 import ConfirmDialog from "./ConfirmDialog";
+import CodeUnsavedChangesDialog from "./CodeUnsavedChangesDialog";
 import type { NavigationTarget } from "../types/navigation";
 
 /**
@@ -28,6 +29,15 @@ export interface CodeEditorActions {
   save: () => Promise<void>;
   discard: () => Promise<void>;
 }
+
+/**
+ * TASK-470: a file-switch/create intent deferred behind the
+ * unsaved-changes decision. Nothing is issued (no read, no
+ * create) until the user saves, discards or cancels.
+ */
+type PendingFileIntent =
+  | { kind: "open"; id: string }
+  | { kind: "create"; name: string };
 
 /**
  * Props for CodeEditor — extends the hook's state with navigation support.
@@ -147,7 +157,9 @@ export default function CodeEditor({
       save: () => saveRef.current(),
       discard: async () => {
         const id = currentIdForDiscardRef.current;
-        if (id) await openRef.current(id);
+        // TASK-470: explicit reload — bypass the dirty guard that
+        // now protects the draft on ordinary opens.
+        if (id) await openRef.current(id, { forceReload: true });
       },
     });
     return () => registerCodeActions?.(null);
@@ -188,6 +200,10 @@ export default function CodeEditor({
 
   // T3.2 — dialog state (replaces window.prompt/confirm)
   const [createFileDialogOpen, setCreateFileDialogOpen] = useState(false);
+  // TASK-470: deferred open/create intent behind the unsaved decision.
+  const [pendingIntent, setPendingIntent] = useState<PendingFileIntent | null>(
+    null,
+  );
   const [deleteFileId, setDeleteFileId] = useState<string | null>(null);
   const [deleteFileName, setDeleteFileName] = useState("");
 
@@ -236,17 +252,94 @@ export default function CodeEditor({
   // Extensions for CodeMirror: Rust language + VS Code dark theme.
   const extensions = useMemo<Extension[]>(() => [rust()], []);
 
-  const handleCreateFileSubmit = useCallback(
-    async (name: string) => {
-      setCreateFileDialogOpen(false);
+  const runCreate = useCallback(
+    async (name: string, force: boolean) => {
       try {
-        await create(name);
+        await create(name, { force });
       } catch (e) {
         console.error("CodeEditor: create failed:", e);
       }
     },
     [create],
   );
+
+  // TASK-470: guarded file open. Reopening the active file keeps
+  // the draft untouched; switching away from a dirty draft defers
+  // behind the save/discard/cancel decision (no read issued yet);
+  // a clean switch opens directly.
+  const requestOpen = useCallback(
+    async (id: string) => {
+      if (id === currentId) return;
+      if (dirty) {
+        setPendingIntent({ kind: "open", id });
+        return;
+      }
+      try {
+        await open(id);
+      } catch (e) {
+        console.error("CodeEditor: open failed:", e);
+      }
+    },
+    [currentId, dirty, open],
+  );
+
+  const handleCreateFileSubmit = useCallback(
+    async (name: string) => {
+      setCreateFileDialogOpen(false);
+      // TASK-470: with a dirty draft, ask first — the file is not
+      // created until the user saves or discards (cancel creates
+      // nothing).
+      if (dirty && currentId) {
+        setPendingIntent({ kind: "create", name });
+        return;
+      }
+      await runCreate(name, false);
+    },
+    [dirty, currentId, runCreate],
+  );
+
+  // TASK-470: resolve the deferred intent reusing the TASK-469
+  // strict save — a rejected save keeps dialog, intent and draft
+  // (the cause surfaces in the editor error bar); discard forces
+  // the switch/creation past the hook dirty guard.
+  const handlePendingSave = useCallback(async () => {
+    if (!pendingIntent) return;
+    try {
+      await save();
+    } catch {
+      return;
+    }
+    const intent = pendingIntent;
+    setPendingIntent(null);
+    if (intent.kind === "open") {
+      try {
+        await open(intent.id);
+      } catch (e) {
+        console.error("CodeEditor: open failed:", e);
+      }
+    } else {
+      await runCreate(intent.name, false);
+    }
+  }, [pendingIntent, save, open, runCreate]);
+
+  const handlePendingDiscard = useCallback(async () => {
+    if (!pendingIntent) return;
+    const intent = pendingIntent;
+    setPendingIntent(null);
+    if (intent.kind === "open") {
+      try {
+        await open(intent.id, { forceReload: true });
+      } catch (e) {
+        console.error("CodeEditor: open failed:", e);
+      }
+    } else {
+      await runCreate(intent.name, true);
+    }
+  }, [pendingIntent, open, runCreate]);
+
+  const handlePendingCancel = useCallback(() => {
+    setPendingIntent(null);
+  }, []);
 
   const handleDeleteFile = useCallback(
     (id: string) => {
@@ -315,6 +408,14 @@ export default function CodeEditor({
             onCancel={() => setCreateFileDialogOpen(false)}
           />
         )}
+        {pendingIntent && (
+          <CodeUnsavedChangesDialog
+            logicalPath={currentFileName ?? "source file"}
+            onSave={() => void handlePendingSave()}
+            onDiscard={() => void handlePendingDiscard()}
+            onCancel={handlePendingCancel}
+          />
+        )}
       </div>,
     );
   }
@@ -356,7 +457,7 @@ export default function CodeEditor({
               key={file.id}
               file={file}
               isActive={file.id === currentId}
-              onOpen={() => void open(file.id)}
+              onOpen={() => void requestOpen(file.id)}
               onDelete={() => void handleDeleteFile(file.id)}
             />
           ))}
@@ -464,6 +565,15 @@ export default function CodeEditor({
           defaultValue="main.rs"
           onConfirm={handleCreateFileSubmit}
           onCancel={() => setCreateFileDialogOpen(false)}
+        />
+      )}
+
+      {pendingIntent && (
+        <CodeUnsavedChangesDialog
+          logicalPath={currentFileName ?? "source file"}
+          onSave={() => void handlePendingSave()}
+          onDiscard={() => void handlePendingDiscard()}
+          onCancel={handlePendingCancel}
         />
       )}
 

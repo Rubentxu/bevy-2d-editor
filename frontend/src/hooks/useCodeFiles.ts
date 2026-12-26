@@ -33,7 +33,31 @@ import {
  * rejects, it surfaces the cause through `error` instead.
  * - `deleteFile` reads current id from a ref (not closure) to avoid stale read on rapid switch
  * - `refresh` does NOT clear errors from other operations (toast flicker prevention)
+ * - TASK-470: every open/create-open takes the next request number;
+ *   only the latest request may replace the document or set/clear
+ *   `error`. A late response from a superseded request is dropped
+ *   whole (no document swap, no error set, no error cleared).
+ *   Opening a different file over a dirty draft is refused unless
+ *   forced: the caller must first resolve the TASK-469 save/discard
+ *   decision (save strictly confirms the draft; discard is the
+ *   explicit force). Reopening the active file is a no-op that
+ *   keeps the draft.
  */
+/** Options for `open`: `forceReload` skips the dirty guard (explicit discard/reload). */
+export interface OpenOptions {
+  forceReload?: boolean;
+}
+
+/** Options for `create`: `force` skips the dirty guard (explicit discard after the guard). */
+export interface CreateOptions {
+  force?: boolean;
+}
+
+type OpenOutcome =
+  | { applied: true; ok: true }
+  | { applied: true; ok: false; error: string }
+  | { applied: false };
+
 export function useCodeFiles() {
   const [files, setFiles] = useState<SourceFile[]>([]);
   const [currentId, setCurrentId] = useState<string | null>(null);
@@ -69,6 +93,17 @@ export function useCodeFiles() {
     key: string;
     promise: Promise<void>;
   } | null>(null);
+  // TASK-470: synchronous mirror of lastSavedContent so the open/
+  // create dirty guard reads the draft state at call time, not the
+  // last rendered state.
+  const lastSavedRef = useRef("");
+  const applyLastSaved = useCallback((value: string) => {
+    lastSavedRef.current = value;
+    setLastSavedContent(value);
+  }, []);
+  // TASK-470: open request identity. Each issued request takes the
+  // next number; only the latest number may apply its response.
+  const openRequestSeqRef = useRef(0);
 
   /**
    * Refresh the file list from the backend. Does NOT clear errors.
@@ -136,15 +171,37 @@ export function useCodeFiles() {
   }, [applyFiles]);
 
   /**
-   * Open a source file by id, loading its content from OPFS.
-   * @param id - The source file's id (path)
+   * TASK-470: issue one open request and apply its response only
+   * if it is still the latest request when it lands. A superseded
+   * response changes nothing — it neither replaces the document
+   * nor sets/clears `error` (so it cannot erase a newer error).
+   * The unforced path refuses to replace a dirty draft and treats
+   * reopening the active file as a no-op (draft preserved, no
+   * request issued).
    */
-  const open = useCallback(async (id: string) => {
-    try {
-      const result = await readSourceFile(id);
+  const performOpen = useCallback(
+    async (id: string, opts: { force: boolean }): Promise<OpenOutcome> => {
+      if (!opts.force) {
+        if (id === currentIdRef.current) return { applied: false };
+        if (contentRef.current !== lastSavedRef.current) {
+          throw new Error("Unsaved changes in the active source file.");
+        }
+      }
+      const seq = ++openRequestSeqRef.current;
+      let result: Awaited<ReturnType<typeof readSourceFile>>;
+      try {
+        result = await readSourceFile(id);
+      } catch (e) {
+        if (seq !== openRequestSeqRef.current) return { applied: false };
+        const message = e instanceof Error ? e.message : String(e);
+        console.error("useCodeFiles: open failed:", e);
+        setError(message);
+        return { applied: true, ok: false, error: message };
+      }
+      if (seq !== openRequestSeqRef.current) return { applied: false };
       if (!result.ok) {
         setError(result.error);
-        return;
+        return { applied: true, ok: false, error: result.error };
       }
       // New draft identity: an in-flight save of the previous file
       // must not confirm (or mark clean) this one.
@@ -152,13 +209,26 @@ export function useCodeFiles() {
       contentRef.current = result.value;
       setCurrentId(id);
       setContentState(result.value);
-      setLastSavedContent(result.value);
+      applyLastSaved(result.value);
       setError(null);
-    } catch (e) {
-      console.error("useCodeFiles: open failed:", e);
-      setError(e instanceof Error ? e.message : String(e));
-    }
-  }, []);
+      return { applied: true, ok: true };
+    },
+    [applyLastSaved],
+  );
+
+  /**
+   * Open a source file by id, loading its content from OPFS.
+   * Reopening the active file keeps the current draft; opening a
+   * different file over unsaved changes rejects unless
+   * `forceReload` is set (the explicit discard path).
+   * @param id - The source file's id (path)
+   */
+  const open = useCallback(
+    async (id: string, options?: OpenOptions) => {
+      await performOpen(id, { force: options?.forceReload ?? false });
+    },
+    [performOpen],
+  );
 
   /**
    * TASK-469: strict save for the navigation guard ("Save and
@@ -203,7 +273,7 @@ export function useCodeFiles() {
       // Record what was really written first, so `dirty` keeps the
       // difference against storage when the text moved on mid-write.
       // Returning to the snapshot text leaves nothing unsaved.
-      setLastSavedContent(snapshot);
+      applyLastSaved(snapshot);
       if (contentRef.current !== snapshot) {
         const message =
           "The document changed during save. Review and save again.";
@@ -223,7 +293,7 @@ export function useCodeFiles() {
     };
     promise.then(clearInFlight, clearInFlight);
     return promise;
-  }, [currentId, content]);
+  }, [currentId, content, applyLastSaved]);
 
   // A shortcut has no navigation guard to report the failure:
   // convert the strict rejection into the editor error state.
@@ -237,24 +307,47 @@ export function useCodeFiles() {
   }, [currentId, save]);
 
   /**
-   * Create a new source file and open it.
+   * TASK-470: create a new source file and open it — once.
+   * Refuses before creating anything while the active draft is
+   * dirty (unless `force`, the explicit discard path), so a
+   * pending navigation decision can never leak a created file.
+   * If creation succeeds but the open fails (or is superseded),
+   * the cause stays visible naming the created file; create is
+   * never retried implicitly, so no duplicate is triggered — the
+   * refreshed list offers the existing file to open instead.
    * @param name - Display name (e.g., "main.rs")
    */
   const create = useCallback(
-    async (name: string) => {
+    async (name: string, options?: CreateOptions) => {
+      const force = options?.force ?? false;
+      if (!force && contentRef.current !== lastSavedRef.current) {
+        const message = "Unsaved changes in the active source file.";
+        setError(message);
+        throw new Error(message);
+      }
+      let id: string;
       try {
-        const id = await createSourceFile(name);
-        await refresh();
-        await open(id);
-        setError(null);
+        id = await createSourceFile(name);
       } catch (e) {
         console.error("useCodeFiles: create failed:", e);
         setError(e instanceof Error ? e.message : String(e));
-        // Note: create does NOT call refresh() on error — stale error state
-        // is preferred over flicker from a failed refresh (per refresh guard).
+        return;
+      }
+      await refresh();
+      if (!force && contentRef.current !== lastSavedRef.current) {
+        setError(
+          `Created "${name}" but did not open it because the active file has unsaved changes. Open it from the file list to continue.`,
+        );
+        return;
+      }
+      const outcome = await performOpen(id, { force: true });
+      if (outcome.applied && !outcome.ok) {
+        setError(
+          `Created "${name}" but could not open it: ${outcome.error}`,
+        );
       }
     },
-    [refresh, open],
+    [refresh, performOpen],
   );
 
   /**
@@ -284,7 +377,7 @@ export function useCodeFiles() {
           contentRef.current = "";
           setCurrentId(null);
           setContentState("");
-          setLastSavedContent("");
+          applyLastSaved("");
         }
         await refresh();
         setError(null);
@@ -293,7 +386,7 @@ export function useCodeFiles() {
         setError(e instanceof Error ? e.message : String(e));
       }
     },
-    [refresh],
+    [refresh, applyLastSaved],
   );
 
   // Initial fetch + polling refresh.
