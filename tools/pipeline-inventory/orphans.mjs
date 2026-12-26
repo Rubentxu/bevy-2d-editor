@@ -15,7 +15,9 @@ const unexpected = orphans.filter((spec) => !(spec.split("/").pop() in KNOWN_EXC
 const known = orphans.filter((spec) => spec.split("/").pop() in KNOWN_EXCLUDED);
 
 console.log(`specs on disk: ${specs.length}`);
-console.log(`specs executed by pipelines: ${coveredBy.size}`);
+// TASK-501: coveredBy is static DECLARATION (pipeline wiring), never
+// discovery or execution evidence; the labels say so.
+console.log(`specs declared covered by pipelines: ${coveredBy.size} (static declaration; discovery/execution not claimed)`);
 console.log(`known exclusions: ${known.length}`);
 for (const spec of known) console.log(`  KNOWN-EXCLUDED ${spec} -- ${KNOWN_EXCLUDED[spec.split("/").pop()]}`);
 console.log(`unreferenced configs (info): ${unreferencedConfigs.length}`);

@@ -64,6 +64,22 @@
 // selects the FULL workspace command and never leaks focal steps accrued
 // earlier in the same plan. The selector only prints the plan; executing
 // the full gate stays a supervisor step.
+// TASK-501 (R11-L): declaration, discovery and execution are kept
+// epistemically separate in every focal plan. The selector emits
+// only DECLARED lanes (static intent from spec<->config resolution)
+// upgraded to DISCOVERED when a real Playwright --list proves >=1
+// case for that exact pair (one --list per config per invocation,
+// cached; Quick itself never lists — verification lives here and in
+// the Full discovery contrast). Discovery is never execution: the
+// plan records focal.declared / focal.discovered / focal.unverified
+// and claims execution of nothing. A pair that cannot be verified
+// (name/config mismatch, ambiguous resolution, missing files,
+// --list error, zero discovered cases, no local Playwright) either
+// escalates the whole plan to full or is named in focal.unverified;
+// it is never counted as covered. The R11-CI-02 probe showed
+// non-witness pairs emitting "really contains" with zero discovery
+// checks; since TASK-501 every focal lane goes through the single
+// pushFocalLane verification path.
 // Receipt reuse (TASK-390 identity; TASK-402 shared contract): with
 // caller-supplied head+treeKey (tools/pipeline-receipts/tree-key.sh; the
 // fingerprint is never recomputed here) the plan reports the quick
@@ -79,7 +95,7 @@ import { readFileSync, readdirSync, existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { discoverNodeProofs, nodeProofCommand } from "./node-proofs.mjs";
-import { configProjects, globToRegExp, listFiles } from "./spec-coverage.mjs";
+import { configProjects, globToRegExp, listFiles, specTags } from "./spec-coverage.mjs";
 import { parseListJson, realLister } from "./playwright-discovery.mjs";
 import { readReceipt, receiptProblems } from "../pipeline-receipts/receipt-contract.mjs";
 
@@ -237,6 +253,16 @@ const FOCAL_SPEC_LANES = {
 // spec->config pairs, for the one shared-config anomaly derivation
 // cannot see (task438 runs under the task428 config). Cohort configs
 // (domain/full/...) never claim focally: their lane is the cohort.
+// TASK-501 (R11-L): the project NAME is only a hint, never proof of
+// declaration. A stem-named project claims the spec only when its
+// declaration actually covers it (explicit testMatch match, or no
+// testMatch at all), the project does not testIgnore it, and its
+// grep (if any) matches the spec's static tags. A stem-named config
+// whose project does NOT declare the spec is a name/config mismatch:
+// resolveFocalConfig reports it ({mismatch}) so the caller escalates
+// instead of emitting a focal lane from the name alone (R11-CI-02
+// probe: a renamed testMatch left the stem claiming a spec
+// Playwright would never discover there).
 const diskPlaywrightConfigs = (root) => {
   const dir = join(root, "frontend");
   if (!existsSync(dir)) return [];
@@ -244,86 +270,146 @@ const diskPlaywrightConfigs = (root) => {
 };
 const DEDICATED_CONFIG_RE = /^playwright\.task\d+\.config\.ts$/;
 const specStem = (base) => base.match(/^(task\d+)-/)?.[1] ?? null;
-const matchesAnyPattern = (patterns, relToTests, base) =>
-  (patterns ?? []).some((p) => {
-    const re = globToRegExp(p);
-    return re.test(relToTests) || re.test(base);
-  });
+const patternHit = (pattern, relToTests, base) => {
+  const re = globToRegExp(pattern);
+  return re.test(relToTests) || re.test(base);
+};
+const matchesAnyPattern = (patterns, relToTests, base) => (patterns ?? []).some((p) => patternHit(p, relToTests, base));
+
+// Static declaration check for one project of a dedicated config
+// against one spec (TASK-501): returns {declared, via} where via is
+// "explicit" (testMatch match), "stem" (name match with no explicit
+// testMatch — Playwright discovery by convention, still to be proven
+// by --list), or null when the project does not declare the spec
+// (testMatch mismatch, testIgnored, or grep without the spec's tag).
+// `tags` is the spec's static tag set (specTags) or null when the
+// spec file is unreadable/missing: a grep-filtered project then
+// cannot declare it.
+function projectDeclaration(project, relToTests, base, tags) {
+  if (matchesAnyPattern(project.testIgnore, relToTests, base)) return { declared: false, via: null };
+  if (project.grep && !(tags?.has(project.grep) ?? false)) return { declared: false, via: null };
+  if (project.testMatch !== null && project.testMatch !== undefined) {
+    return matchesAnyPattern(project.testMatch, relToTests, base)
+      ? { declared: true, via: "explicit" }
+      : { declared: false, via: null };
+  }
+  return project.name === specStem(base) ? { declared: true, via: "stem" } : { declared: false, via: null };
+}
+
+function specStaticTags(root, specPath) {
+  try {
+    return specTags(readFileSync(join(root, specPath), "utf8"));
+  } catch {
+    return null;
+  }
+}
 
 export function resolveFocalConfig(root, specPath) {
   const base = specPath.split("/").pop();
   const relToTests = specPath.replace(/^frontend\/tests\//, "");
   const stem = specStem(base);
-  const stemHits = [];
-  const explicitHits = [];
+  const tags = specStaticTags(root, specPath);
+  const declared = []; // {config, via}
+  const mismatches = [];
   for (const config of diskPlaywrightConfigs(root).filter((c) => DEDICATED_CONFIG_RE.test(c))) {
     const { projects } = configProjects(root, config);
-    if (stem && projects.some((p) => p.name === stem)) stemHits.push(config);
-    else if (projects.some((p) => matchesAnyPattern(p.testMatch, relToTests, base))) explicitHits.push(config);
+    const evals = projects.map((p) => ({ project: p, ...projectDeclaration(p, relToTests, base, tags) }));
+    const hit = evals.find((e) => e.declared);
+    if (hit) {
+      declared.push({ config, via: hit.via });
+      continue;
+    }
+    if (stem && projects.some((p) => p.name === stem)) {
+      const named = evals.find((e) => e.project.name === stem);
+      const why = matchesAnyPattern(named.project.testIgnore, relToTests, base)
+        ? "its project testIgnores the spec"
+        : named.project.grep && !(tags?.has(named.project.grep) ?? false)
+          ? `its project greps @${named.project.grep} which the spec does not carry`
+          : "its project testMatch does not declare the spec";
+      mismatches.push(`${config} (project "${stem}" matches the spec name but ${why})`);
+    }
   }
-  if (stemHits.length === 1) return { config: stemHits[0], via: "stem" };
-  if (stemHits.length > 1) return { ambiguous: stemHits };
-  if (explicitHits.length === 1) return { config: explicitHits[0], via: "explicit" };
-  if (explicitHits.length > 1) return { ambiguous: explicitHits };
+  if (declared.length === 1) return { config: declared[0].config, via: declared[0].via };
+  if (declared.length > 1) return { ambiguous: declared.map((d) => d.config) };
   for (const [configPath, command] of Object.entries(FOCAL_SPEC_LANES)) {
     const files = [...command.matchAll(/tests\/([\w\-./]+\.spec\.ts)/g)].map((m) => m[1]);
     if (files.includes(base)) return { config: configPath.replace(/^frontend\//, ""), via: "legacy-table" };
   }
+  if (mismatches.length > 0) return { mismatch: mismatches };
   return null;
 }
 
-// Specs a dedicated config declares: explicit testMatch hits plus
-// stem hits, against the specs actually on disk (TASK-478 model).
+// Specs a dedicated config declares, against the specs actually on
+// disk (TASK-478 model), through the same TASK-501 declaration check
+// as resolveFocalConfig: testIgnored or grep-filtered specs are not
+// declared lanes.
 export function specsForConfig(root, config) {
   const testsDir = join(root, "frontend", "tests");
   if (!existsSync(testsDir)) return [];
   const specs = listFiles(testsDir, ".spec.ts");
   const { projects } = configProjects(root, config);
-  const stems = new Set(projects.map((p) => p.name).filter((n) => /^task\d+$/.test(n ?? "")));
   return specs.filter((spec) => {
     const base = spec.split("/").pop();
-    return stems.has(specStem(base)) || projects.some((p) => matchesAnyPattern(p.testMatch, spec, base));
+    const tags = specStaticTags(root, `frontend/tests/${spec}`);
+    return projects.some((p) => projectDeclaration(p, spec, base, tags).declared);
   });
 }
 
 // TASK-478 reuse: bare-config --list results are cached per
 // (root, config) for the life of this process (selector CLI runs are
 // short-lived; fixture roots never collide with the real repo).
+// TASK-501: injected checkers are cached too (WeakMap keyed by the
+// checker function, so distinct fixture listers against the same
+// root never cross-contaminate): one --list per config per
+// invocation, whoever the lister is (AC2).
 const bareListCache = new Map();
+const checkerListCache = new WeakMap();
 function bareList(root, config, listChecker) {
-  if (listChecker) return listChecker(config);
   const key = `${root}::${config}`;
+  if (listChecker) {
+    let perRoot = checkerListCache.get(listChecker);
+    if (!perRoot) checkerListCache.set(listChecker, (perRoot = new Map()));
+    if (!perRoot.has(key)) perRoot.set(key, listChecker(config));
+    return perRoot.get(key);
+  }
   if (!bareListCache.has(key)) bareListCache.set(key, realLister(root, config));
   return bareListCache.get(key);
 }
 
-// Returns null when Playwright discovery proves >=1 case for the
-// (config, spec) pair, else an escalation problem: list-error,
-// zero-tests, unparseable JSON, Playwright errors, or no lister at
-// all (coverage undeterminable). Injected checkers receive the bare
-// config name, exactly like playwright-discovery's lister.
-export function focalPairProblem(root, config, specBase, listChecker = null) {
+// TASK-501: the single focal-pair discovery check. Returns
+// {problem: null, tests: n} when Playwright discovery proves >=1
+// case for the (config, spec) pair, else {problem} naming the
+// escalation cause: list-error, zero-tests, unparseable JSON,
+// Playwright errors, or no lister at all (coverage
+// undeterminable). Discovery is NOT execution: a --list never runs
+// a test. Injected checkers receive the bare config name, exactly
+// like playwright-discovery's lister (TASK-500 contract unchanged).
+function focalPairDiscovery(root, config, specBase, listChecker = null) {
   if (!listChecker && !existsSync(join(root, "frontend", "node_modules", ".bin", "playwright")))
-    return `cannot determine coverage for ${config} :: ${specBase}: playwright not installed under ${root}/frontend (cannot run --list)`;
+    return { problem: `cannot determine coverage for ${config} :: ${specBase}: playwright not installed under ${root}/frontend (cannot run --list)`, tests: 0 };
   const listed = bareList(root, config, listChecker);
   if (listed.status !== 0) {
     const tail = (listed.stderr || listed.stdout || "").trim().split("\n").slice(-3).join(" | ");
-    return `cannot determine coverage for ${config} :: ${specBase}: --list exit ${listed.status}: ${tail}`;
+    return { problem: `cannot determine coverage for ${config} :: ${specBase}: --list exit ${listed.status}: ${tail}`, tests: 0 };
   }
   let parsed;
   try {
     parsed = parseListJson(listed.stdout);
   } catch (err) {
-    return `cannot determine coverage for ${config} :: ${specBase}: unparseable --list JSON: ${err.message}`;
+    return { problem: `cannot determine coverage for ${config} :: ${specBase}: unparseable --list JSON: ${err.message}`, tests: 0 };
   }
   if (parsed.errors.length > 0) {
     const first = parsed.errors[0];
-    return `cannot determine coverage for ${config} :: ${specBase}: playwright errors: ${first.message ?? JSON.stringify(first)}`;
+    return { problem: `cannot determine coverage for ${config} :: ${specBase}: playwright errors: ${first.message ?? JSON.stringify(first)}`, tests: 0 };
   }
   let count = 0;
   for (const [key, n] of parsed.pairs) if (key.slice(key.indexOf("::") + 2) === specBase) count += n;
-  if (count === 0) return `cannot determine coverage for ${config} :: ${specBase}: Playwright discovers zero tests for the declared pair`;
-  return null;
+  if (count === 0) return { problem: `cannot determine coverage for ${config} :: ${specBase}: Playwright discovers zero tests for the declared pair`, tests: 0 };
+  return { problem: null, tests: count };
+}
+
+export function focalPairProblem(root, config, specBase, listChecker = null) {
+  return focalPairDiscovery(root, config, specBase, listChecker).problem;
 }
 
 // TASK-425: the only test-target source is cargo metadata
@@ -554,11 +640,27 @@ export function quickReceiptStatus(root, { head = null, treeKey = null } = {}) {
 export function planSelection(root, files, { full = false, head = null, treeKey = null, metadataLoader = null, listChecker = null } = {}) {
   const receipt = quickReceiptStatus(root, { head, treeKey });
   const norm = files.map((f) => f.replace(/^\.\//, "")).filter(Boolean);
+  // TASK-501 (R11-L): declaration vs discovery vs execution records.
+  // `declared` = pairs the static model resolves (intent); `discovered`
+  // = pairs a real --list proved >=1 case for in THIS plan (never
+  // execution: listing runs no test); `unverified` = focal lanes
+  // emitted without a (config, spec) pair to verify, named as such
+  // and never counted as covered. On a full fallback the plan claims
+  // no discovered pair at all.
+  const focalDeclared = [];
+  const focalDiscovered = [];
+  const focalUnverified = [];
+  const focalSnapshot = (discovered) => ({
+    declared: [...focalDeclared],
+    discovered,
+    unverified: [...focalUnverified],
+  });
   const fallback = (reason) => ({
     mode: "full",
     reason,
     receipt,
     impact: null,
+    focal: focalSnapshot([]),
     steps: [
       { level: "FULL", command: FULL_COMMAND, reason },
       { level: "L0", command: INVENTORY_COMMAND, reason: "suite inventory accompanies every selection" },
@@ -579,23 +681,61 @@ export function planSelection(root, files, { full = false, head = null, treeKey 
   const cratesTouched = new Set();
   const impact = { crates: {}, capabilityWitnesses: [], galleryWitnesses: [], guiWitnesses: [], courseWitnesses: [], focalWitnesses: [] };
 
-  // TASK-466: course regression push with its AC2 existence gate.
-  // Returns an escalation problem (caller returns fallback()) or
-  // null after pushing; push dedups, so the lane is selected once.
-  const pushCourseRegression = (p, detail) => {
-    const missing = COURSE_REQUIRED_FILES.filter((f) => !existsSync(join(root, f)));
-    if (missing.length > 0)
-      return `course regression (TASK-447) required by ${p} but missing on disk: ${missing.join(", ")}; cannot verify impact`;
-    if (push("L3", COURSE_REGRESSION_COMMAND, `course regression: ${detail} (TASK-447/466, outside quick)`))
-      impact.courseWitnesses.push(COURSE_REGRESSION_COMMAND);
+  // TASK-501: the SINGLE verified focal-lane path (R11-L). Every
+  // (config, spec) lane the selector emits — bridge witnesses,
+  // course regression, derived focal lanes, GUI witness — goes
+  // through here: config+spec existence and a real --list proving
+  // >=1 discovered case per spec are proven BEFORE the lane is
+  // emitted; any failure escalates to full (caller returns
+  // fallback()), never a silent drop and never a coverage claim.
+  // Already-selected lanes skip re-verification (dedup by command;
+  // the --list itself is cached per config). Returns an escalation
+  // problem or null after pushing. `via` records the declaration
+  // path in focal.declared; `label` prefixes the step reason.
+  const pushFocalLane = ({ config, specBases, command, triggerPath, label, via = null }) => {
+    if (seen.has(command)) return null;
+    for (const specBase of specBases) {
+      const required = [`frontend/${config}`, `frontend/tests/${specBase}`];
+      const missing = required.filter((f) => !existsSync(join(root, f)));
+      if (missing.length > 0)
+        return `${label} (${config} :: ${specBase}) required by ${triggerPath} but missing on disk: ${missing.join(", ")}; cannot verify impact`;
+    }
+    for (const specBase of specBases) {
+      const { problem, tests } = focalPairDiscovery(root, config, specBase, listChecker);
+      if (problem) return `${problem} (required by ${triggerPath}); escalating to full`;
+      focalDeclared.push({ config, spec: specBase, via });
+      focalDiscovered.push({ config, spec: specBase, tests });
+    }
+    push("L3", command, `${label}: ${config} :: ${specBases.join(", ")} declared${via ? ` (${via})` : ""}, discovered >=1 case each via --list (TASK-501; plan only, NOT execution) for changed: ${triggerPath} (outside quick)`);
     return null;
   };
 
-  // TASK-487: verified witness lane. Existence of config+spec and a
-  // non-null Playwright --list for the pair are proven BEFORE the
-  // lane is emitted; any failure escalates to full (caller returns
-  // fallback()), never a silent drop. Already-selected lanes skip
-  // re-verification (dedup by command).
+  // TASK-466: course regression push with its AC2 existence gate.
+  // TASK-501: the pair is also --list-verified like every focal lane
+  // (existence of all three required files first, as before).
+  // Returns an escalation problem (caller returns fallback()) or
+  // null after pushing; push dedups, so the lane is selected once.
+  const pushCourseRegression = (p, detail) => {
+    if (seen.has(COURSE_REGRESSION_COMMAND)) return null;
+    const missing = COURSE_REQUIRED_FILES.filter((f) => !existsSync(join(root, f)));
+    if (missing.length > 0)
+      return `course regression (TASK-447) required by ${p} but missing on disk: ${missing.join(", ")}; cannot verify impact`;
+    const problem = pushFocalLane({
+      config: "playwright.task447.config.ts",
+      specBases: ["task447-course-add-component.spec.ts"],
+      command: COURSE_REGRESSION_COMMAND,
+      triggerPath: `${p} (${detail})`,
+      label: "course regression (TASK-447/466)",
+    });
+    if (problem) return problem;
+    impact.courseWitnesses.push(COURSE_REGRESSION_COMMAND);
+    return null;
+  };
+
+  // TASK-487: verified witness lane (bridge/E-014). Existence of
+  // config+spec (its historic message) and --list discovery are
+  // proven BEFORE emission via pushFocalLane; any failure escalates
+  // to full (caller returns fallback()), never a silent drop.
   const pushWitnessLane = (witness, triggerPath) => {
     const command = focalLaneCommand(witness.config, witness.spec);
     if (seen.has(command)) return null;
@@ -603,9 +743,14 @@ export function planSelection(root, files, { full = false, head = null, treeKey 
     const missing = required.filter((f) => !existsSync(join(root, f)));
     if (missing.length > 0)
       return `bridge witness (${witness.config} :: ${witness.spec}) required by ${triggerPath} but missing on disk: ${missing.join(", ")}; cannot verify impact`;
-    const problem = focalPairProblem(root, witness.config, witness.spec, listChecker);
-    if (problem) return `${problem} (required by ${triggerPath}); escalating to full`;
-    push("L3", command, `bridge/E-014 witness: ${witness.config} :: ${witness.spec} for changed: ${triggerPath} (TASK-487, --list verified, outside quick)`);
+    const problem = pushFocalLane({
+      config: witness.config,
+      specBases: [witness.spec],
+      command,
+      triggerPath,
+      label: "bridge/E-014 witness (TASK-487)",
+    });
+    if (problem) return problem;
     impact.focalWitnesses.push(command);
     return null;
   };
@@ -843,35 +988,51 @@ export function planSelection(root, files, { full = false, head = null, treeKey 
       continue;
     }
     // TASK-487: a spec change resolves the dedicated config that
-    // REALLY contains it (derived above) and selects that lane —
-    // never the generic no-config order, whose grep-filtered
-    // projects discover zero tests for untagged focal specs (R10
-    // probe: task455/459 listed 0). Witness pairs (442/455/459) are
-    // --list-verified; a missing spec or ambiguous resolution
-    // escalates to full. Specs with no dedicated config keep the
-    // generic lane below.
+    // declares it (derived above) and selects that lane — never the
+    // generic no-config order, whose grep-filtered projects discover
+    // zero tests for untagged focal specs (R10 probe: task455/459
+    // listed 0). TASK-501: EVERY resolved pair is --list-verified
+    // through pushFocalLane before emission (the R11-CI-02 probe
+    // showed non-witness pairs claiming "really contains" with zero
+    // discovery checks); a name/config mismatch, ambiguity, missing
+    // spec or failed discovery escalates to full. Specs no dedicated
+    // config declares keep the generic lane below, NAMED unverified
+    // (declaration only — the plan claims no coverage for them).
     if (p.startsWith("frontend/tests/") && p.endsWith(".spec.ts")) {
       const resolved = resolveFocalConfig(root, p);
       if (resolved?.ambiguous)
         return fallback(`spec ${p} is claimed by multiple dedicated configs (${resolved.ambiguous.join(", ")}); cannot determine its containing config`);
+      if (resolved?.mismatch)
+        return fallback(`spec ${p} name/config mismatch: ${resolved.mismatch.join("; ")}; no dedicated config verifiably declares it, escalating to full`);
       if (resolved) {
+        const base = p.split("/").pop();
         const witness = WITNESS_BY_CONFIG.get(resolved.config);
-        if (witness && witness.spec === p.split("/").pop()) {
+        if (witness && witness.spec === base) {
           const problem = pushWitnessLane(witness, p);
           if (problem) return fallback(problem);
         } else {
-          if (!existsSync(join(root, p)))
-            return fallback(`focal spec ${p} resolved to ${resolved.config} but is missing on disk; cannot verify impact`);
-          const base = p.split("/").pop();
           const command =
             resolved.via === "legacy-table"
               ? FOCAL_SPEC_LANES[`frontend/${resolved.config}`]
               : focalLaneCommand(resolved.config, base);
-          push("L3", command, `focal lane: ${resolved.config} really contains ${base} (${resolved.via} declaration, TASK-487) for changed: ${p} (outside quick)`);
+          const specBases =
+            resolved.via === "legacy-table"
+              ? [...command.matchAll(/tests\/([\w\-./]+\.spec\.ts)/g)].map((m) => m[1])
+              : [base];
+          const problem = pushFocalLane({
+            config: resolved.config,
+            specBases,
+            command,
+            triggerPath: p,
+            label: "focal lane (TASK-487/501)",
+            via: resolved.via,
+          });
+          if (problem) return fallback(problem);
         }
         continue;
       }
-      push("L3", `cd frontend && npx playwright test ${p.slice("frontend/".length)}`, `Playwright spec changed: ${p} (UX-real level only)`);
+      focalUnverified.push({ config: null, spec: p, reason: "no dedicated config declares this spec; declaration only, discovery not checked, coverage NOT claimed" });
+      push("L3", `cd frontend && npx playwright test ${p.slice("frontend/".length)}`, `Playwright spec changed: ${p} (UX-real level only; UNVERIFIED focal pair — no dedicated config declares it, coverage not claimed, TASK-501)`);
       continue;
     }
     // TASK-449: dedicated focal configs are not specs themselves; a
@@ -879,13 +1040,27 @@ export function planSelection(root, files, { full = false, head = null, treeKey 
     // TASK-487: witness configs go through the verified lane; other
     // dedicated configs (taskNNN, incl. wave specs added after the
     // table froze) derive their declared specs from disk.
+    // TASK-501: table lanes and derived lanes are --list-verified
+    // through pushFocalLane like every other focal pair (each spec
+    // named in the lane command for table lanes).
     if (FOCAL_SPEC_LANES[p]) {
-      const witness = WITNESS_BY_CONFIG.get(p.split("/").pop());
+      const configBase = p.split("/").pop();
+      const witness = WITNESS_BY_CONFIG.get(configBase);
       if (witness) {
         const problem = pushWitnessLane(witness, p);
         if (problem) return fallback(problem);
       } else {
-        push("L3", FOCAL_SPEC_LANES[p], `focal spec lane for changed: ${p} (TASK-449, outside quick)`);
+        const command = FOCAL_SPEC_LANES[p];
+        const specBases = [...command.matchAll(/tests\/([\w\-./]+\.spec\.ts)/g)].map((m) => m[1]);
+        const problem = pushFocalLane({
+          config: configBase,
+          specBases,
+          command,
+          triggerPath: p,
+          label: "focal spec lane (TASK-449/501)",
+          via: "legacy-table",
+        });
+        if (problem) return fallback(problem);
       }
       continue;
     }
@@ -896,8 +1071,16 @@ export function planSelection(root, files, { full = false, head = null, treeKey 
       const specs = specsForConfig(root, base);
       if (specs.length === 0)
         return fallback(`dedicated focal config ${p} declares no spec on disk; cannot determine coverage`);
-      for (const spec of specs)
-        push("L3", focalLaneCommand(base, spec.split("/").pop()), `derived focal lane: ${base} declares ${spec} (TASK-478 declaration, TASK-487) for changed: ${p} (outside quick)`);
+      for (const spec of specs) {
+        const problem = pushFocalLane({
+          config: base,
+          specBases: [spec.split("/").pop()],
+          command: focalLaneCommand(base, spec.split("/").pop()),
+          triggerPath: p,
+          label: "derived focal lane (TASK-487/501)",
+        });
+        if (problem) return fallback(problem);
+      }
       continue;
     }
     if (p.startsWith("frontend/src/")) {
@@ -909,11 +1092,20 @@ export function planSelection(root, files, { full = false, head = null, treeKey 
       // TASK-404: rendered UI (.tsx) selection also picks its existing
       // functional witness (capabilities smoke under the smoke config).
       // Missing witness spec = uncertainty -> full, never a silent drop.
+      // TASK-501: the smoke pair is --list-verified like every focal
+      // lane before emission.
       if (p.endsWith(".tsx") && !p.includes(".test.")) {
         if (!existsSync(join(root, GUI_WITNESS_SPEC)))
           return fallback(`GUI source changed but functional witness frontend/tests/capabilities-smoke.spec.ts is missing; cannot verify impact: ${p}`);
-        if (push("L3", GUI_WITNESS_COMMAND, `GUI functional witness: capabilities-smoke spec (smoke config) for rendered UI change ${p}`))
-          impact.guiWitnesses.push(GUI_WITNESS_COMMAND);
+        const problem = pushFocalLane({
+          config: "playwright.smoke.config.ts",
+          specBases: ["capabilities-smoke.spec.ts"],
+          command: GUI_WITNESS_COMMAND,
+          triggerPath: p,
+          label: "GUI functional witness (TASK-404/501)",
+        });
+        if (problem) return fallback(problem);
+        if (!impact.guiWitnesses.includes(GUI_WITNESS_COMMAND)) impact.guiWitnesses.push(GUI_WITNESS_COMMAND);
       }
       // TASK-466: every exact frontend node of the Add Component
       // route (button, handler, verifier/controller, gateway)
@@ -963,7 +1155,7 @@ export function planSelection(root, files, { full = false, head = null, treeKey 
   if (cratesTouched.size > 2) return fallback(`changes span ${cratesTouched.size} crates; uncertainty falls back to full`);
   push("L0", INVENTORY_COMMAND, "suite inventory accompanies every selection");
   steps.sort((a, b) => a.level.localeCompare(b.level) || a.command.localeCompare(b.command));
-  return { mode: "focal", reason: `${norm.length} changed path(s), ${cratesTouched.size} crate(s)`, receipt, impact, steps };
+  return { mode: "focal", reason: `${norm.length} changed path(s), ${cratesTouched.size} crate(s)`, receipt, impact, focal: focalSnapshot(focalDiscovered), steps };
 }
 
 const isMain = process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1];

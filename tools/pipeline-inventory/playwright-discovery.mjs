@@ -117,20 +117,25 @@ function contrastOne(root, config, lister, cov) {
       declaredFiles.add(f);
     }
   }
+  // TASK-501 (R11-L): every result carries the DECLARED pair count
+  // beside the discovered one, so a receipt never conflates the
+  // static declaration with --list discovery (and neither is ever
+  // execution: listed tests are reported skipped by Playwright).
+  const declaredPairs = expected.size;
   const listed = lister(config);
   if (listed.status !== 0) {
     const tail = (listed.stderr || listed.stdout || "").trim().split("\n").slice(-3).join(" | ");
-    return { config, state: "list-error", detail: `exit ${listed.status}: ${tail}`, zeroTests: [], unexpected: [], intentMissing: [], discoveredPairs: 0, tests: 0 };
+    return { config, state: "list-error", detail: `exit ${listed.status}: ${tail}`, zeroTests: [], unexpected: [], intentMissing: [], declaredPairs, discoveredPairs: 0, tests: 0 };
   }
   let parsed;
   try {
     parsed = parseListJson(listed.stdout);
   } catch (err) {
-    return { config, state: "list-error", detail: `unparseable --list JSON: ${err.message}`, zeroTests: [], unexpected: [], intentMissing: [], discoveredPairs: 0, tests: 0 };
+    return { config, state: "list-error", detail: `unparseable --list JSON: ${err.message}`, zeroTests: [], unexpected: [], intentMissing: [], declaredPairs, discoveredPairs: 0, tests: 0 };
   }
   if (parsed.errors.length > 0) {
     const first = parsed.errors[0];
-    return { config, state: "list-error", detail: `playwright errors: ${first.message ?? JSON.stringify(first)}`, zeroTests: [], unexpected: [], intentMissing: [], discoveredPairs: 0, tests: 0 };
+    return { config, state: "list-error", detail: `playwright errors: ${first.message ?? JSON.stringify(first)}`, zeroTests: [], unexpected: [], intentMissing: [], declaredPairs, discoveredPairs: 0, tests: 0 };
   }
   const discovered = new Set(parsed.pairs.keys());
   const zeroTests = [...expected].filter((k) => !discovered.has(k)).sort();
@@ -151,7 +156,7 @@ function contrastOne(root, config, lister, cov) {
   }
   const tests = [...parsed.pairs.values()].reduce((a, b) => a + b, 0);
   const ok = zeroTests.length === 0 && unexpected.length === 0 && intentMissing.length === 0;
-  return { config, state: ok ? "discovered" : "mismatch", detail: "", zeroTests, unexpected, intentMissing: intentMissing.sort(), discoveredPairs: discovered.size, tests };
+  return { config, state: ok ? "discovered" : "mismatch", detail: "", zeroTests, unexpected, intentMissing: intentMissing.sort(), declaredPairs, discoveredPairs: discovered.size, tests };
 }
 
 export function runContrast(root, configs = DEFAULT_CONFIGS, lister = (config) => realLister(root, config), cov = null) {
@@ -175,12 +180,12 @@ if (isMain) {
       console.log(`LIST-ERROR ${r.config}: ${r.detail}`);
     } else if (r.state === "mismatch") {
       failed = true;
-      console.log(`MISMATCH ${r.config}: discovered ${r.discoveredPairs} pairs / ${r.tests} tests`);
+      console.log(`MISMATCH ${r.config}: declared ${r.declaredPairs} pairs, discovered ${r.discoveredPairs} pairs / ${r.tests} tests (discovery only, not execution)`);
       for (const k of r.zeroTests) console.log(`  ZERO-TESTS ${k} (declared, Playwright discovers nothing)`);
       for (const k of r.unexpected) console.log(`  UNEXPECTED ${k} (discovered, not declared by any project)`);
       for (const s of r.intentMissing) console.log(`  INTENT-MISSING ${s}`);
     } else {
-      console.log(`DISCOVERED ${r.config}: ${r.discoveredPairs} pairs / ${r.tests} tests match the declaration`);
+      console.log(`DISCOVERED ${r.config}: declared ${r.declaredPairs} pairs == discovered ${r.discoveredPairs} pairs / ${r.tests} tests (execution not claimed)`);
     }
   }
   if (failed) {

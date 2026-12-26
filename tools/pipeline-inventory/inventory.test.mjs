@@ -10,7 +10,7 @@ import { readFileSync } from "node:fs";
 import { inventory } from "./inventory.mjs";
 import { configProjects, projectDeclarations, specCoverage, specTags } from "./spec-coverage.mjs";
 import { localPlaywrightBin, parseListJson, realLister, runContrast } from "./playwright-discovery.mjs";
-import { planSelection, focalPairProblem, resolveFocalConfig } from "./selection.mjs";
+import { planSelection, focalPairProblem, resolveFocalConfig, specsForConfig } from "./selection.mjs";
 import * as selectionModule from "./selection.mjs";
 import { compareCounts, BASELINE_PATH, GALLERY_CORPUS_WARM_BUDGET_S } from "./budget.mjs";
 import { RUST_COHORT_PILOT, cohortCommand } from "./rust-cohorts.mjs";
@@ -820,8 +820,12 @@ test("TASK-404 missing capability witness target escalates to full without leaks
   assert.match(plan.reason, /capability witness target editor-application:scene_cli not declared in cargo metadata/);
 });
 
+// TASK-501: logic tests inject the lister (hermetic, no subprocess);
+// real --list discovery is proven by the skip-guarded real tests.
+const guiLister501 = () => ({ status: 0, stdout: listJson([["chromium", "capabilities-smoke.spec.ts"]]), stderr: "" });
+
 test("TASK-404 rendered UI change selects the existing GUI functional witness; plain .ts does not", () => {
-  const gui = planSelection(REPO, ["frontend/src/App.tsx"]);
+  const gui = planSelection(REPO, ["frontend/src/App.tsx"], { listChecker: guiLister501 });
   assert.equal(gui.mode, "focal");
   assert.ok(
     gui.steps.some(
@@ -934,6 +938,21 @@ const COURSE_COMMAND_466 =
 const TASK442_COMMAND_466 =
   "cd frontend && npx playwright test --config=playwright.task442.config.ts tests/task442-wasm-availability.spec.ts";
 
+// TASK-501: the course and TASK-442 pairs are --list-verified like
+// every focal lane; inject discovery so this logic test stays
+// hermetic (real discovery is covered by skip-guarded real tests).
+const courseLister501 = () => ({
+  status: 0,
+  stdout: listJson([
+    ["task447", "task447-course-add-component.spec.ts"],
+    ["task442", "task442-wasm-availability.spec.ts"],
+    // AddComponentButton.tsx is also a rendered-UI (.tsx) witness
+    // trigger: TASK-501 verifies the smoke pair on the same plan.
+    ["chromium", "capabilities-smoke.spec.ts"],
+  ]),
+  stderr: "",
+});
+
 test("TASK-466 every Add Component route node selects the course regression exactly once", () => {
   const routeFiles = [
     "frontend/src/components/AddComponentButton.tsx",
@@ -949,7 +968,7 @@ test("TASK-466 every Add Component route node selects the course regression exac
     "frontend/tests/task447-course-add-component.spec.ts",
   ];
   for (const f of routeFiles) {
-    const plan = planSelection(REPO, [f]);
+    const plan = planSelection(REPO, [f], { listChecker: courseLister501 });
     assert.equal(plan.mode, "focal", f);
     const hits = plan.steps.filter((s) => s.command === COURSE_COMMAND_466);
     assert.equal(hits.length, 1, `course lane once for ${f}`);
@@ -959,10 +978,10 @@ test("TASK-466 every Add Component route node selects the course regression exac
     );
   }
   // All frontend route nodes together: still exactly one selection.
-  const combined = planSelection(REPO, routeFiles.slice(0, 4));
+  const combined = planSelection(REPO, routeFiles.slice(0, 4), { listChecker: courseLister501 });
   assert.equal(combined.steps.filter((s) => s.command === COURSE_COMMAND_466).length, 1);
   // Sister spec TASK-442 keeps its dedicated-config lane (no generic lane).
-  const plan442 = planSelection(REPO, ["frontend/tests/task442-wasm-availability.spec.ts"]);
+  const plan442 = planSelection(REPO, ["frontend/tests/task442-wasm-availability.spec.ts"], { listChecker: courseLister501 });
   assert.equal(plan442.steps.filter((s) => s.command === TASK442_COMMAND_466).length, 1);
   assert.ok(!plan442.steps.some((s) => s.command === COURSE_COMMAND_466));
 });
@@ -974,7 +993,7 @@ test("TASK-466 unrelated changes select no course regression", () => {
     "crates/editor-model/src/rig.rs",
   ];
   for (const f of unrelated) {
-    const plan = planSelection(REPO, [f]);
+    const plan = planSelection(REPO, [f], { listChecker: guiLister501 });
     assert.ok(!plan.steps.some((s) => s.command.includes("task447")), `no course lane for ${f}`);
   }
 });
@@ -1301,13 +1320,23 @@ test("TASK-487 dedicated resolution derives from the TASK-478 declaration, incl.
   }
   // task469/task483 configs are absent from the frozen FOCAL_SPEC_LANES
   // table: only derivation from on-disk declarations can select them.
-  const plan469 = planSelection(REPO, [spec469]);
+  // TASK-501 injects discovery (hermetic); real --list is proven by
+  // the skip-guarded real test below.
+  const waveLister501 = () => ({
+    status: 0,
+    stdout: listJson([
+      ["task469", "task469-save-failure-keeps-draft.spec.ts"],
+      ["task483", "task483-logic-read-health.spec.ts"],
+    ]),
+    stderr: "",
+  });
+  const plan469 = planSelection(REPO, [spec469], { listChecker: waveLister501 });
   assert.equal(
     laneHits487(plan469, "cd frontend && npx playwright test --config=playwright.task469.config.ts tests/task469-save-failure-keeps-draft.spec.ts"),
     1,
     "spec469 derives its task469 config without a manual entry",
   );
-  const plan483 = planSelection(REPO, [config483]);
+  const plan483 = planSelection(REPO, [config483], { listChecker: waveLister501 });
   assert.equal(
     laneHits487(plan483, "cd frontend && npx playwright test --config=playwright.task483.config.ts tests/task483-logic-read-health.spec.ts"),
     1,
@@ -1349,5 +1378,189 @@ test("TASK-487 real --list discovers each new pair with non-null cases", (t) => 
   for (const witness of Object.values(WITNESS_PAIRS_487)) {
     const config = Object.keys(WITNESS_PAIRS_487).find((c) => WITNESS_PAIRS_487[c] === witness);
     assert.equal(focalPairProblem(REPO, config, witness[1]), null, `${config} :: ${witness[1]} discovers >=1 case`);
+  }
+});
+
+// TASK-501 (R11-L): every focal pair verified against real discovery;
+// declaration, discovery and execution kept separate. Regression for
+// the R11-CI-02 probe: a non-witness pair (task484) emitted a focal
+// plan claiming the config "really contains" the spec while never
+// invoking the lister, even when discovery would find zero tests.
+function makeFocalFixture(t, files) {
+  const root = mkdtempSync(join(tmpdir(), "focal501-test-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  for (const [rel, content] of Object.entries(files)) {
+    const path = join(root, rel);
+    mkdirSync(join(path, ".."), { recursive: true });
+    writeFileSync(path, content);
+  }
+  return root;
+}
+const config501 = (body) => `export default defineConfig({\n${body}\n});\n`;
+
+test("TASK-501 zero-discovery focal pair escalates; exactly one --list per config", () => {
+  const calls = [];
+  const zero = (config) => {
+    calls.push(config);
+    return { status: 0, stdout: listJson([]), stderr: "" };
+  };
+  const spec = "frontend/tests/task484-undo-redo-real.spec.ts";
+  const plan = planSelection(REPO, [spec], { listChecker: zero });
+  assertNoFocalLeak(plan);
+  assert.match(plan.reason, /playwright\.task484\.config\.ts :: task484-undo-redo-real\.spec\.ts: Playwright discovers zero tests/);
+  assert.deepEqual(plan.focal.discovered, [], "full plan claims no discovered pair");
+  assert.deepEqual(calls, ["playwright.task484.config.ts"], "lister invoked once for the config");
+  // Spec+config triggers in one plan still list the config once
+  // (fresh lister: the cache is per-checker for the process life).
+  const calls2 = [];
+  const zero2 = (config) => {
+    calls2.push(config);
+    return { status: 0, stdout: listJson([]), stderr: "" };
+  };
+  const combined = planSelection(REPO, [spec, "frontend/playwright.task484.config.ts"], { listChecker: zero2 });
+  assertNoFocalLeak(combined);
+  assert.deepEqual(calls2, ["playwright.task484.config.ts"], "one --list per config per invocation (cached)");
+});
+
+test("TASK-501 verified focal pair records declared vs discovered, never execution", () => {
+  let calls = 0;
+  const ok484 = () => {
+    calls++;
+    return { status: 0, stdout: listJson([["task484", "task484-undo-redo-real.spec.ts"]]), stderr: "" };
+  };
+  const plan = planSelection(REPO, ["frontend/tests/task484-undo-redo-real.spec.ts"], { listChecker: ok484 });
+  assert.equal(calls, 1, "one --list for the config");
+  // Spec+config triggers together in one plan still list once.
+  const both = planSelection(
+    REPO,
+    ["frontend/tests/task484-undo-redo-real.spec.ts", "frontend/playwright.task484.config.ts"],
+    { listChecker: ok484 },
+  );
+  assert.equal(both.mode, "focal");
+  assert.equal(calls, 1, "cached per config within the process: no second --list");
+  assert.equal(plan.mode, "focal");
+  assert.deepEqual(plan.focal.declared, [{ config: "playwright.task484.config.ts", spec: "task484-undo-redo-real.spec.ts", via: "stem" }]);
+  assert.deepEqual(plan.focal.discovered, [{ config: "playwright.task484.config.ts", spec: "task484-undo-redo-real.spec.ts", tests: 1 }]);
+  assert.deepEqual(plan.focal.unverified, []);
+  const lane = plan.steps.find((s) => s.command.includes("playwright.task484.config.ts"));
+  assert.ok(lane, "verified lane emitted");
+  assert.match(lane.reason, /declared \(stem\), discovered >=1 case each via --list/);
+  assert.match(lane.reason, /NOT execution/);
+  assert.ok(!plan.steps.some((s) => /really contains/.test(s.reason)), "no unverified containment claim");
+});
+
+test("TASK-501 spec with no declaring config is named unverified, never counted covered", () => {
+  let calls = 0;
+  const counting = () => {
+    calls++;
+    return { status: 0, stdout: listJson([["chromium", "rig-studio.spec.ts"]]), stderr: "" };
+  };
+  const plan = planSelection(REPO, ["frontend/tests/rig-studio.spec.ts"], { listChecker: counting });
+  assert.equal(plan.mode, "focal");
+  assert.equal(calls, 0, "no pair to verify: no --list subprocess for the generic lane");
+  assert.deepEqual(plan.focal.discovered, []);
+  assert.equal(plan.focal.unverified.length, 1);
+  assert.match(plan.focal.unverified[0].reason, /coverage NOT claimed/);
+  const lane = plan.steps.find((s) => s.command.includes("playwright test tests/rig-studio.spec.ts"));
+  assert.match(lane.reason, /UNVERIFIED/);
+});
+
+test("TASK-501 name/config mismatch escalates instead of trusting the stem", (t) => {
+  const root = makeFocalFixture(t, {
+    "frontend/playwright.task999.config.ts": config501(
+      '  projects: [{ name: "task999", testMatch: ["someone-else.spec.ts"] }],',
+    ),
+    "frontend/tests/task999-thing.spec.ts": "test('x', () => {});\n",
+    "frontend/tests/someone-else.spec.ts": "test('y', () => {});\n",
+  });
+  const resolved = resolveFocalConfig(root, "frontend/tests/task999-thing.spec.ts");
+  assert.ok(resolved?.mismatch, `stem alone must not resolve: ${JSON.stringify(resolved)}`);
+  assert.match(resolved.mismatch.join(" "), /testMatch does not declare/);
+  const plan = planSelection(root, ["frontend/tests/task999-thing.spec.ts"], {
+    listChecker: () => ({ status: 0, stdout: listJson([["task999", "task999-thing.spec.ts"]]), stderr: "" }),
+  });
+  assertNoFocalLeak(plan);
+  assert.match(plan.reason, /name\/config mismatch/);
+});
+
+test("TASK-501 testIgnored spec is not declared (resolver and declarations)", (t) => {
+  const root = makeFocalFixture(t, {
+    "frontend/playwright.task998.config.ts": config501(
+      '  projects: [{ name: "task998", testIgnore: ["task998-thing.spec.ts"] }],',
+    ),
+    "frontend/tests/task998-thing.spec.ts": "test('x', () => {});\n",
+    "frontend/tests/other.spec.ts": "test('y', () => {});\n",
+  });
+  const resolved = resolveFocalConfig(root, "frontend/tests/task998-thing.spec.ts");
+  assert.ok(resolved?.mismatch, `ignored spec must not resolve via stem: ${JSON.stringify(resolved)}`);
+  assert.deepEqual(specsForConfig(root, "playwright.task998.config.ts"), []);
+  const decls = projectDeclarations(root, "playwright.task998.config.ts");
+  assert.ok(!decls[0].files.includes("task998-thing.spec.ts"), "ignored file excluded from declaration");
+});
+
+test("TASK-501 grep without the spec tag does not declare the pair", (t) => {
+  const root = makeFocalFixture(t, {
+    "frontend/playwright.task997.config.ts": config501(
+      '  projects: [{ name: "task997", grep: /@domain/ }],',
+    ),
+    "frontend/tests/task997-thing.spec.ts": "test('untagged', () => {});\n",
+  });
+  const resolved = resolveFocalConfig(root, "frontend/tests/task997-thing.spec.ts");
+  assert.ok(resolved?.mismatch, `grep-filtered spec must not resolve: ${JSON.stringify(resolved)}`);
+  assert.match(resolved.mismatch.join(" "), /greps @domain/);
+  const plan = planSelection(root, ["frontend/tests/task997-thing.spec.ts"], {
+    listChecker: () => ({ status: 0, stdout: listJson([["task997", "task997-thing.spec.ts"]]), stderr: "" }),
+  });
+  assertNoFocalLeak(plan);
+});
+
+test("TASK-501 quoted tag in a comment is not a tag; explicit-file step must intersect testMatch", (t) => {
+  assert.equal(specTags('// "@domain" in a header comment\ntest("x", () => {});\n').has("domain"), false);
+  assert.equal(specTags('/* @domain */\ntest("x @domain", () => {});\n').has("domain"), true, "real title tag survives comment stripping");
+  const root = makeFocalFixture(t, {
+    "frontend/playwright.domain.config.ts": config501(
+      '  projects: [{ name: "chromium", testMatch: ["wired.spec.ts"] }],',
+    ),
+    "frontend/tests/wired.spec.ts": "test('wired', () => {});\n",
+    "frontend/tests/contra.spec.ts": "test('contra', () => {});\n",
+    "pipelines/ci/full.pipeline.kts":
+      'sh("npx playwright test --config=playwright.domain.config.ts tests/contra.spec.ts tests/wired.spec.ts")\n',
+    "pipelines/ci/quick.pipeline.kts": 'sh("true")\n',
+    "pipelines/gates/contracts.pipeline.kts": 'sh("true")\n',
+    "pipelines/maintenance/performance.pipeline.kts": 'sh("true")\n',
+  });
+  const cov = specCoverage(root);
+  assert.equal(cov.coveredBy.has("wired.spec.ts"), true, "explicit file intersecting testMatch is declared covered");
+  assert.equal(cov.coveredBy.has("contra.spec.ts"), false, "explicit file contradicting testMatch is an orphan, not covered");
+});
+
+test("TASK-501 discovery contrast reports declared beside discovered pairs", (t) => {
+  const root = makeDiscoveryFixture(t, { declared: ["task443-boot-menus.spec.ts"], specText: TASK443_TAGGED });
+  const { results } = runContrast(root, ["playwright.domain.config.ts"], () => ({
+    status: 0,
+    stdout: listJson([["chromium", "task443-boot-menus.spec.ts"]]),
+    stderr: "",
+  }));
+  assert.equal(results[0].declaredPairs, 1);
+  assert.equal(results[0].discoveredPairs, 1);
+  assert.equal(results[0].state, "discovered", "discovered state never claims execution");
+});
+
+test("TASK-501 real --list discovers each sampled focal pair (non-null sample)", (t) => {
+  if (!existsSync(join(REPO, "frontend/node_modules/.bin/playwright"))) {
+    t.skip("playwright not installed (frontend/node_modules missing)");
+    return;
+  }
+  const sample = [
+    ["playwright.task484.config.ts", "task484-undo-redo-real.spec.ts"],
+    ["playwright.task469.config.ts", "task469-save-failure-keeps-draft.spec.ts"],
+    ["playwright.task483.config.ts", "task483-logic-read-health.spec.ts"],
+    ["playwright.task447.config.ts", "task447-course-add-component.spec.ts"],
+    ["playwright.smoke.config.ts", "capabilities-smoke.spec.ts"],
+  ];
+  for (const [config, spec] of sample) {
+    const start = performance.now();
+    assert.equal(focalPairProblem(REPO, config, spec), null, `${config} :: ${spec} discovers >=1 case for real`);
+    t.diagnostic(`${config} :: ${spec} real --list ${(performance.now() - start).toFixed(0)} ms`);
   }
 });

@@ -119,33 +119,63 @@ export function configInfo(root, configRelPath) {
 // counts: under a grep-filtered project it would claim coverage for
 // tests Playwright never discovers. The dynamic --list contrast
 // (playwright-discovery.mjs) remains the final truth.
+// TASK-501 (R11-L): epistemic separation — specTags feeds only the
+// DECLARATION side (what the static model believes a project
+// declares). It is a heuristic over source text, never discovery or
+// execution evidence: comments are stripped first (a quoted "@tag"
+// inside a comment must not count, CI-04) but the strip is not
+// string-aware, so a "//" inside a string literal can still hide or
+// expose a title heuristically. Only a real --list (discovery) and a
+// real gate run (execution) upgrade a declaration.
+function stripComments(text) {
+  return text
+    .replace(/\/\*[\s\S]*?\*\//g, " ")
+    .split("\n")
+    .map((line) => {
+      const at = line.indexOf("//");
+      return at >= 0 ? line.slice(0, at) : line;
+    })
+    .join("\n");
+}
+
 export function specTags(text) {
+  const code = stripComments(text);
   return new Set(
     TAGS.filter(
       (tag) =>
-        new RegExp(`tag:\\s*\\[[^\\]]*@${tag}\\b`).test(text) ||
-        new RegExp(`tag:\\s*["'\`]@${tag}\\b`).test(text) ||
-        new RegExp(`["'\`][^"'\\\`\\n]*@${tag}\\b`).test(text),
+        new RegExp(`tag:\\s*\\[[^\\]]*@${tag}\\b`).test(code) ||
+        new RegExp(`tag:\\s*["'\`]@${tag}\\b`).test(code) ||
+        new RegExp(`["'\`][^"'\\\`\\n]*@${tag}\\b`).test(code),
     ),
   );
 }
 
 // Declared (project, file) pairs for one config, expanded against
 // the specs on disk: a project with no testMatch declares every spec.
-// Used by the discovery contrast as its expected side.
+// Used by the discovery contrast as its expected side. This is the
+// DECLARATION side only (TASK-501): pairs listed here are what the
+// config intends, not what Playwright discovers or executes.
+// testIgnore is honoured (TASK-501, CI-04): an ignored file is not
+// declared by that project, because Playwright cannot discover it
+// there by construction. grep is deliberately NOT applied here: a
+// declared pair whose grep matches no case must surface in the
+// discovery contrast as zero-tests (mismatch), never be silently
+// dropped from the expected side.
 export function projectDeclarations(root, configRelPath) {
   const { projects } = configProjects(root, configRelPath);
   const specs = listFiles(join(root, "frontend", "tests"), ".spec.ts");
   return projects.map((p) => {
-    if (p.testMatch === null) return { name: p.name, grep: p.grep, files: [...specs] };
+    const ignored = (spec) => (p.testIgnore ?? []).some((pattern) => globToRegExp(pattern).test(spec));
+    if (p.testMatch === null) return { name: p.name, grep: p.grep, testIgnore: p.testIgnore, files: specs.filter((s) => !ignored(s)) };
     const files = specs.filter((spec) => {
+      if (ignored(spec)) return false;
       const base = spec.split("/").pop();
       return p.testMatch.some((pattern) => {
         const re = globToRegExp(pattern);
         return re.test(spec) || re.test(base);
       });
     });
-    return { name: p.name, grep: p.grep, files };
+    return { name: p.name, grep: p.grep, testIgnore: p.testIgnore, files };
   });
 }
 
@@ -176,8 +206,14 @@ export function specCoverage(root) {
   // Coverage is per project (TASK-478): a spec is covered by a bare
   // cohort step when some project of the config both declares it
   // (testMatch) and does not filter it out (grep tag, testIgnore).
-  // A step naming explicit files keeps the historical semantics
-  // (the file list replaces testMatch; grep/testIgnore still apply).
+  // TASK-501 (CI-04): a step naming explicit files INTERSECTS with
+  // each project's testMatch instead of replacing it — a CLI file
+  // filter cannot make Playwright discover a file the project does
+  // not declare, so a file contradicting every project's testMatch
+  // is uncovered (orphan), never credited. This map is the static
+  // DECLARATION of coverage; discovery (playwright-discovery.mjs)
+  // and execution (the gate runs themselves) are separate evidence
+  // and are never inferred from this map.
   // A step whose config file is missing covers nothing: the old
   // reader treated it as match-everything and hid the breakage.
   const projectsCache = new Map();
@@ -192,7 +228,7 @@ export function specCoverage(root) {
       const base = spec.split("/").pop();
       if (step.files.length > 0 && !step.files.includes(spec)) continue;
       const hit = projects.some((info) => {
-        if (step.files.length === 0 && info.testMatch) {
+        if (info.testMatch) {
           const matches = info.testMatch.some((pattern) => {
             const re = globToRegExp(pattern);
             return re.test(spec) || re.test(base);

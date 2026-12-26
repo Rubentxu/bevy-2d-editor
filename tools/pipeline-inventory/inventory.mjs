@@ -333,7 +333,10 @@ const isMain = process.argv[1] && fileURLToPath(import.meta.url) === process.arg
 if (isMain) {
   const root = process.argv[2] ?? join(fileURLToPath(import.meta.url), "..", "..", "..");
   const inv = inventory(root);
-  console.log(`playwright specs: ${inv.specs.covered}/${inv.specs.total} executed by pipelines`);
+  // TASK-501: this static count is DECLARATION (pipeline wiring), not
+  // discovery or execution; --list discovery lives in
+  // playwright-discovery.mjs (Full) and execution in the gate runs.
+  console.log(`playwright specs: ${inv.specs.covered}/${inv.specs.total} declared covered by pipelines (static declaration; discovery/execution not claimed)`);
   console.log(`rust test targets: ${inv.rust.total} (${inv.rust.orphans.length} orphans)`);
   const unwiredIgnoredTests = inv.rust.ignoredUnwired.reduce((sum, t) => sum + t.ignored, 0);
   console.log(
