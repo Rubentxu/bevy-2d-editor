@@ -48,13 +48,18 @@ interface Props {
   scene: SceneDocument | null;
   selectedId: string | null;
   onRename: (entityId: string, newName: string) => void;
+  // TASK-467: these handlers resolve only after their dispatch has
+  // been applied and its snapshot published, so guided surfaces can
+  // await each step and then verify the published scene instead of
+  // firing blind. Local `void` call sites may still ignore the
+  // returned promise.
   onSetField: (
     entityId: string,
     typeId: string,
     fieldPath: string,
     value: any,
-  ) => void;
-  onRemoveComponent: (entityId: string, typeId: string) => void;
+  ) => Promise<void>;
+  onRemoveComponent: (entityId: string, typeId: string) => Promise<void>;
   // TASK-73: optional initial values so a guided surface can create a
   // component already carrying its fields (SetComponentField requires
   // the keys to exist; AddComponent does not materialize schema defaults).
@@ -62,7 +67,7 @@ interface Props {
     entityId: string,
     typeId: string,
     values?: Record<string, unknown>,
-  ) => void;
+  ) => Promise<void>;
   // v0.82 P2 (ADR-0025): when more than one id is selected, the
   // inspector swaps to a multi-edit view that calls this when a
   // homogeneous field is committed. Without it, the multi-select view
@@ -852,6 +857,48 @@ export default function InspectorPanel({
   const hasSprite2D = !!entity?.components.some(
     (c) => c.type_id === "editor.Sprite2D",
   );
+
+  // TASK-467: snapshot confirmation for the direct logic-binding
+  // change below. The scene handlers resolve after their dispatch
+  // publishes its snapshot, but they report failures only as toasts
+  // and never reject — so "awaited" alone cannot confirm a step. The
+  // published `scene` prop is the proof: keep the latest one in a ref
+  // and poll it briefly after each step (the publish lands with the
+  // dispatch, so this settles in a frame or two; on failure it times
+  // out and the caller aborts/rolls back instead of reporting
+  // success). The kernel pushes on AddComponent and removes only the
+  // first match, so an unconfirmed remove followed by an add would
+  // leave TWO editor.LogicBinding components — exactly what the
+  // confirmation gates below prevent.
+  const latestSceneRef = useRef(scene);
+  useEffect(() => {
+    latestSceneRef.current = scene;
+  }, [scene]);
+
+  const logicBindingValuesInLatestScene = (
+    entityId: string,
+  ): Array<Record<string, unknown>> =>
+    latestSceneRef.current?.entities
+      .find((e) => e.id === entityId)
+      ?.components.filter((c) => c.type_id === "editor.LogicBinding")
+      .map((c) => (c.values ?? {}) as Record<string, unknown>) ?? [];
+
+  const waitForLogicBindingState = async (
+    entityId: string,
+    predicate: (
+      values: Array<Record<string, unknown>>,
+    ) => boolean,
+  ): Promise<boolean> => {
+    // 120 x 25ms = 3s ceiling; the success path exits as soon as the
+    // published snapshot satisfies the predicate.
+    for (let attempt = 0; attempt < 120; attempt++) {
+      if (predicate(logicBindingValuesInLatestScene(entityId))) {
+        return true;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    return predicate(logicBindingValuesInLatestScene(entityId));
+  };
 
   /**
    * 4-step pipeline: load asset → resolve effective values → fetch override index.
@@ -1755,33 +1802,169 @@ export default function InspectorPanel({
               instanceId={entity.id}
               bindings={directLogicBindings}
               onBind={async (_entityId, recipeId) => {
+                // TASK-467: changing the link is ONE confirmed
+                // operation. Each step is awaited and then proven
+                // against the published scene snapshot before the
+                // next one starts; any unconfirmed step throws, so
+                // LogicBindingSection reports failure and the
+                // previous binding stays visible. Partial success is
+                // never reported as success: field changes roll back
+                // to the previous values, a failed remove aborts
+                // before any add (the kernel would push a second
+                // LogicBinding), and a failed add after a confirmed
+                // remove best-effort restores the previous component.
                 const values = { asset_id: recipeId, version: 1 };
                 const existing = directBindingComponent;
+                const prevValues = (existing?.values ?? {}) as Record<
+                  string,
+                  unknown
+                >;
                 const hasBindingFields =
                   existing &&
-                  "asset_id" in (existing.values ?? {}) &&
-                  "version" in (existing.values ?? {});
+                  "asset_id" in prevValues &&
+                  "version" in prevValues;
                 if (hasBindingFields) {
-                  onSetField(
-                    entity.id,
-                    "editor.LogicBinding",
-                    "asset_id",
-                    recipeId,
-                  );
-                  onSetField(entity.id, "editor.LogicBinding", "version", 1);
+                  // In-place update: dispatch only fields that
+                  // actually differ (re-picking the bound graph or
+                  // re-setting version 1 over version 1 would add
+                  // undo steps without changing anything), then
+                  // verify the confirmed end state as a whole.
+                  const changed: Array<"asset_id" | "version"> = [];
+                  try {
+                    if (prevValues.asset_id !== recipeId) {
+                      changed.push("asset_id");
+                      await onSetField(
+                        entity.id,
+                        "editor.LogicBinding",
+                        "asset_id",
+                        recipeId,
+                      );
+                      const confirmed = await waitForLogicBindingState(
+                        entity.id,
+                        (v) =>
+                          v.length === 1 && v[0]?.asset_id === recipeId,
+                      );
+                      if (!confirmed) {
+                        throw new Error(
+                          "logic binding asset_id change was not confirmed in the scene snapshot",
+                        );
+                      }
+                    }
+                    if (prevValues.version !== 1) {
+                      changed.push("version");
+                      await onSetField(
+                        entity.id,
+                        "editor.LogicBinding",
+                        "version",
+                        1,
+                      );
+                      const confirmed = await waitForLogicBindingState(
+                        entity.id,
+                        (v) =>
+                          v.length === 1 &&
+                          v[0]?.asset_id === recipeId &&
+                          v[0]?.version === 1,
+                      );
+                      if (!confirmed) {
+                        throw new Error(
+                          "logic binding version change was not confirmed in the scene snapshot",
+                        );
+                      }
+                    }
+                  } catch (e) {
+                    // Roll back only fields whose published value
+                    // actually diverges from the previous binding, so
+                    // a step that never landed is not re-dispatched.
+                    for (const field of changed) {
+                      const current =
+                        logicBindingValuesInLatestScene(entity.id)[0];
+                      if (current && current[field] !== prevValues[field]) {
+                        await onSetField(
+                          entity.id,
+                          "editor.LogicBinding",
+                          field,
+                          prevValues[field],
+                        );
+                      }
+                    }
+                    throw e;
+                  }
                 } else if (existing) {
                   // Component added generically with empty values: the
                   // keys SetComponentField requires do not exist yet, so
-                  // recreate it carrying the binding fields.
-                  onRemoveComponent(entity.id, "editor.LogicBinding");
-                  onAddComponent(entity.id, "editor.LogicBinding", values);
+                  // recreate it carrying the binding fields — but only
+                  // after the remove is confirmed in the snapshot.
+                  await onRemoveComponent(entity.id, "editor.LogicBinding");
+                  const removed = await waitForLogicBindingState(
+                    entity.id,
+                    (v) => v.length === 0,
+                  );
+                  if (!removed) {
+                    throw new Error(
+                      "removing the previous logic binding was not confirmed in the scene snapshot; the previous binding stays and no new binding was added",
+                    );
+                  }
+                  await onAddComponent(
+                    entity.id,
+                    "editor.LogicBinding",
+                    values,
+                  );
+                  const added = await waitForLogicBindingState(
+                    entity.id,
+                    (v) =>
+                      v.length === 1 &&
+                      v[0]?.asset_id === recipeId &&
+                      v[0]?.version === 1,
+                  );
+                  if (!added) {
+                    // Best-effort restore of the previous component
+                    // exactly as it was; the failure is reported
+                    // either way, never silently swallowed.
+                    await onAddComponent(
+                      entity.id,
+                      "editor.LogicBinding",
+                      { ...prevValues },
+                    );
+                    await waitForLogicBindingState(
+                      entity.id,
+                      (v) => v.length === 1,
+                    );
+                    throw new Error(
+                      "adding the new logic binding was not confirmed in the scene snapshot",
+                    );
+                  }
                 } else {
-                  onAddComponent(entity.id, "editor.LogicBinding", values);
+                  await onAddComponent(
+                    entity.id,
+                    "editor.LogicBinding",
+                    values,
+                  );
+                  const added = await waitForLogicBindingState(
+                    entity.id,
+                    (v) =>
+                      v.length === 1 &&
+                      v[0]?.asset_id === recipeId &&
+                      v[0]?.version === 1,
+                  );
+                  if (!added) {
+                    throw new Error(
+                      "adding the new logic binding was not confirmed in the scene snapshot",
+                    );
+                  }
                 }
                 return "direct";
               }}
               onUnbind={async () => {
-                onRemoveComponent(entity.id, "editor.LogicBinding");
+                await onRemoveComponent(entity.id, "editor.LogicBinding");
+                const removed = await waitForLogicBindingState(
+                  entity.id,
+                  (v) => v.length === 0,
+                );
+                if (!removed) {
+                  throw new Error(
+                    "removing the logic binding was not confirmed in the scene snapshot; the binding stays",
+                  );
+                }
               }}
             />
           )}
