@@ -1,9 +1,10 @@
 ---
 id: TASK-460
 title: Verificar los valores solicitados al añadir un componente
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T00:59:35Z'
+updated_date: '2026-12-26T01:01:50Z'
 labels:
   - deuda-tecnica
   - consolidacion-r8

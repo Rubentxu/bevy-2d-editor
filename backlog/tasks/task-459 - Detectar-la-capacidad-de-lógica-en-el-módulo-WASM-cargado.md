@@ -1,9 +1,10 @@
 ---
 id: TASK-459
 title: Detectar la capacidad de lógica en el módulo WASM cargado
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T00:59:26Z'
+updated_date: '2026-12-26T01:01:49Z'
 labels:
   - deuda-tecnica
   - consolidacion-r8
