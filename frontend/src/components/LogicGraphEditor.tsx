@@ -299,8 +299,11 @@ export default function LogicGraphEditor({
       setError(null);
       try {
         if (assetId !== null) {
-          // Load the selected recipe graph
-          await open(assetId);
+          // Load the selected recipe graph. TASK-511: a superseded
+          // outcome means a newer selection owns the picker now —
+          // leave it to that selection instead of advancing past it.
+          const outcome = await open(assetId);
+          if (!outcome.applied) return;
         } else {
           // Blank graph — create default
           await createDefault();

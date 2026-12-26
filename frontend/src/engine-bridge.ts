@@ -370,6 +370,11 @@ export function publishLogicRead(
   action: LogicReadDataAction,
   outcome: LogicReadOutcome | null,
 ): boolean {
+  // TASK-511: a token minted for one capability never publishes
+  // another's slot — `isCurrentLogicRead` only validates the token
+  // against its OWN capability lane, so the cross-capability check
+  // must be explicit here.
+  if (token.cap !== cap) return false;
   if (!isCurrentLogicRead(token)) return false;
   let dataChanged = false;
   if (action.kind === "set") {
@@ -424,6 +429,95 @@ export function joinLogicRead<T>(
   return { token, promise };
 }
 
+// TASK-511: activation intent lane, separate from read freshness.
+// Opening a graph is a user navigation fact with its OWN monotonic
+// identity; before this lane it minted a graph *read* token, so any
+// ordinary refresh/poll that began while the open was in flight
+// superseded the read token and the opened document's publication
+// was silently rejected (the store kept the previous graph). Now:
+// reads never mint into or invalidate this lane, and an accepted
+// activation publication supersedes in-flight graph reads instead
+// (their pre-activation tokens stop being current). A reconnect
+// (`noteLogicCapability`) resets every read lane but deliberately
+// RETAINS the pending intent: its dead-connection result cannot
+// publish, yet the intent stays named (`getPendingLogicActivation`)
+// until the consumer re-applies it once after recovery or abandons
+// it explicitly — never applied twice, never dropped in silence.
+export interface LogicActivationIntent {
+  readonly intentId: number;
+  readonly assetId: string;
+  readonly epoch: number;
+}
+
+let logicActivationSeq = 0;
+let pendingLogicActivation: LogicActivationIntent | null = null;
+
+/** Mint a new activation intent, superseding any pending one. */
+export function beginLogicActivation(
+  assetId: string,
+): LogicActivationIntent {
+  const intent: LogicActivationIntent = {
+    intentId: ++logicActivationSeq,
+    assetId,
+    epoch: logicConnectionEpoch,
+  };
+  pendingLogicActivation = intent;
+  return intent;
+}
+
+/** The pending (not yet applied or abandoned) activation intent, if any. */
+export function getPendingLogicActivation(): LogicActivationIntent | null {
+  return pendingLogicActivation;
+}
+
+/** True only while `intent` is pending and minted in the current connection. */
+export function isCurrentLogicActivation(
+  intent: LogicActivationIntent,
+): boolean {
+  return (
+    pendingLogicActivation?.intentId === intent.intentId &&
+    intent.epoch === logicConnectionEpoch
+  );
+}
+
+/**
+ * Publish an opened graph as the active observation. Accepted only
+ * for the latest pending intent in the current connection epoch:
+ * superseded intents and dead-connection results publish nothing
+ * (the intent stays pending across a reconnect until re-applied or
+ * abandoned). On acceptance the intent is consumed (applied once)
+ * and in-flight graph reads minted before this publication are
+ * superseded, so a late read cannot overwrite the opened graph.
+ */
+export function publishLogicActivation(
+  intent: LogicActivationIntent,
+  value: unknown,
+): boolean {
+  if (pendingLogicActivation?.intentId !== intent.intentId) return false;
+  if (intent.epoch !== logicConnectionEpoch) return false;
+  logicReadSeq.graph += 1;
+  pendingLogicActivation = null;
+  if (logicReadData.graph !== value) {
+    logicReadData.graph = value;
+    delete logicReadObservationCache.graph;
+  }
+  const outcomeChanged = applyLogicReadOutcome("graph", null);
+  if (!outcomeChanged) notifyLogicObservationListeners();
+  return true;
+}
+
+/**
+ * Explicitly abandon a pending intent (consumer gave up applying it).
+ * Returns whether the intent was still pending.
+ */
+export function abandonLogicActivation(
+  intent: LogicActivationIntent,
+): boolean {
+  if (pendingLogicActivation?.intentId !== intent.intentId) return false;
+  pendingLogicActivation = null;
+  return true;
+}
+
 /**
  * TASK-459 episode notice: runs once per module connection. An
  * incomplete module produces exactly one warning identifying the
@@ -442,6 +536,10 @@ export function noteLogicCapability(cap: LogicCapability): void {
   // TASK-495: the epoch bump also invalidates every in-flight read
   // token and drops every published data slot, so consumers never see
   // the previous module's payload under the new connection's health.
+  // TASK-511: the pending activation intent is NOT dropped here — it
+  // is a user fact, not a read; it stays pending (unpublishable from
+  // the dead connection) until re-applied after recovery or named
+  // abandoned via `abandonLogicActivation`.
   logicConnectionEpoch += 1;
   logicReadInFlight = {};
   for (const capKey of Object.keys(logicReadData) as LogicReadCapability[]) {

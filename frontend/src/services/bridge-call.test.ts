@@ -33,12 +33,16 @@ import {
   type WindowWithBridge,
 } from "./EditorGateway";
 import {
+  abandonLogicActivation,
+  beginLogicActivation,
   beginLogicRead,
   detectLogicCapability,
   getEngineBridge,
   getLogicConnectionEpoch,
   getLogicReadHealth,
   getLogicReadObservation,
+  getPendingLogicActivation,
+  isCurrentLogicActivation,
   isCurrentLogicRead,
   joinLogicRead,
   logicReadHealthEntry,
@@ -46,6 +50,7 @@ import {
   LOGIC_READ_EXPORTS,
   noteLogicCapability,
   noteLogicReadOutcome,
+  publishLogicActivation,
   publishLogicRead,
   subscribeLogicReadHealth,
   subscribeLogicReadObservation,
@@ -888,6 +893,146 @@ async function proofLogicObservation495(): Promise<void> {
   }
 }
 
+// ── TASK-511: activation intent separate from reads/capability ─────────
+
+async function proofLogicActivation511(): Promise<void> {
+  noteLogicCapability({ available: true, missing: [] });
+  const tBase = beginLogicRead("graph");
+  publishLogicRead("graph", tBase, { kind: "set", value: "prev-graph" }, null);
+
+  // (1) A read/poll during an in-flight open does not invalidate the
+  // intent; on completion only the opened asset publishes, and a
+  // read minted before that publication can no longer overwrite it.
+  const intentA = beginLogicActivation("asset-a");
+  const readDuringOpen = beginLogicRead("graph");
+  check(
+    publishLogicRead(
+      "graph",
+      readDuringOpen,
+      { kind: "set", value: "prev-graph-2" },
+      null,
+    ) &&
+      isCurrentLogicActivation(intentA),
+    "TASK-511 intent: refresh during open publishes its read without invalidating the intent",
+  );
+  const lateRead = beginLogicRead("graph");
+  check(
+    publishLogicActivation(intentA, "opened-a") &&
+      getLogicReadObservation("graph").data === "opened-a" &&
+      getLogicReadObservation("graph").health.status === "available" &&
+      getPendingLogicActivation() === null,
+    "TASK-511 intent: opened asset publishes once completion lands",
+  );
+  check(
+    publishLogicRead(
+      "graph",
+      lateRead,
+      { kind: "set", value: "stale-read" },
+      null,
+    ) === false &&
+      getLogicReadObservation("graph").data === "opened-a",
+    "TASK-511 intent: pre-activation read token cannot overwrite the opened graph",
+  );
+  check(
+    publishLogicActivation(intentA, "opened-a-again") === false &&
+      getLogicReadObservation("graph").data === "opened-a",
+    "TASK-511 intent: same intent never applies twice",
+  );
+
+  // (2) Two navigations in flight: only the latest intent applies.
+  const intentB1 = beginLogicActivation("asset-b1");
+  const intentB2 = beginLogicActivation("asset-b2");
+  check(
+    publishLogicActivation(intentB1, "opened-b1") === false &&
+      getLogicReadObservation("graph").data === "opened-a" &&
+      isCurrentLogicActivation(intentB2),
+    "TASK-511 intent: superseded intent publishes nothing, newer intent stands",
+  );
+  check(
+    publishLogicActivation(intentB2, "opened-b2") &&
+      getLogicReadObservation("graph").data === "opened-b2",
+    "TASK-511 intent: latest navigation applies",
+  );
+
+  // (3) A token of another capability never publishes this slot.
+  const tokenLogState = beginLogicRead("logState");
+  const tokenGraph = beginLogicRead("graph");
+  check(
+    publishLogicRead(
+      "graph",
+      tokenLogState,
+      { kind: "set", value: "polluted" },
+      null,
+    ) === false &&
+      publishLogicRead(
+        "logState",
+        tokenGraph,
+        { kind: "set", value: "polluted" },
+        null,
+      ) === false &&
+      getLogicReadObservation("graph").data === "opened-b2",
+    "TASK-511 token: cross-capability tokens are rejected, slot unpolluted",
+  );
+
+  // (4) Deferred open across a capability recovery: the intent
+  // survives the reconnect named (dead-connection result rejected),
+  // then applies exactly once when re-applied after recovery.
+  const gate = deferred495<string>();
+  const intentC = beginLogicActivation("asset-c");
+  const openResult = gate.promise.then((body) =>
+    publishLogicActivation(intentC, body),
+  );
+  const epochBefore = getLogicConnectionEpoch();
+  noteLogicCapability({ available: true, missing: [] });
+  gate.resolve("opened-c-dead-connection");
+  check(
+    (await openResult) === false &&
+      getLogicConnectionEpoch() === epochBefore + 1 &&
+      getPendingLogicActivation() === intentC &&
+      !isCurrentLogicActivation(intentC),
+    "TASK-511 recovery: stale-epoch result rejected, intent retained pending by name",
+  );
+  const intentCRetry = beginLogicActivation("asset-c");
+  check(
+    publishLogicActivation(intentCRetry, "opened-c") &&
+      getLogicReadObservation("graph").data === "opened-c" &&
+      getPendingLogicActivation() === null,
+    "TASK-511 recovery: re-applied intent publishes once after recovery",
+  );
+  check(
+    publishLogicActivation(intentCRetry, "opened-c-twice") === false,
+    "TASK-511 recovery: recovered navigation never applies twice",
+  );
+
+  // (5) Explicit abandonment: named, and the intent can no longer apply.
+  const intentD = beginLogicActivation("asset-d");
+  check(
+    abandonLogicActivation(intentD) &&
+      !abandonLogicActivation(intentD) &&
+      publishLogicActivation(intentD, "opened-d") === false &&
+      getLogicReadObservation("graph").data === "opened-c",
+    "TASK-511 abandon: explicit abandonment clears the intent; late publish rejected",
+  );
+
+  // (6) A recent failure is not cleared by a stale read, and an
+  // accepted activation (the newest user fact) recovers health.
+  const recentFail = beginLogicRead("graph");
+  publishLogicRead(
+    "graph",
+    recentFail,
+    { kind: "keep" },
+    { status: "failed", cause: "boom511" },
+  );
+  const intentE = beginLogicActivation("asset-e");
+  check(
+    publishLogicActivation(intentE, "opened-e") &&
+      getLogicReadObservation("graph").data === "opened-e" &&
+      getLogicReadObservation("graph").health.status === "available",
+    "TASK-511 health: accepted activation publishes opened graph with recovered health",
+  );
+  noteLogicCapability({ available: true, missing: [] });
+}
+
 // ── run ────────────────────────────────────────────────────────────────────
 
 async function main(): Promise<void> {
@@ -901,6 +1046,7 @@ async function main(): Promise<void> {
   proofLogicCapabilityAndClassifier();
   proofLogicReadHealth();
   await proofLogicObservation495();
+  await proofLogicActivation511();
   console.log(`BRIDGE-CALL NODE PROOF: PASS (${assertions} assertions)`);
 }
 

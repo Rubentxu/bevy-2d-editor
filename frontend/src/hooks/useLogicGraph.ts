@@ -11,10 +11,13 @@ import { waitForEditorReady } from "../editor-ready/wait";
 import { callBridge, callBridgeSync } from "../services/bridge-call";
 import { opfsLoadFile, opfsSaveFile } from "../opfs-bridge";
 import {
-  beginLogicRead,
+  abandonLogicActivation,
+  beginLogicActivation,
   getLogicReadHealth,
   getLogicReadObservation,
+  getPendingLogicActivation,
   joinLogicRead,
+  publishLogicActivation,
   publishLogicRead,
   subscribeLogicReadObservation,
   type LogicReadDataAction,
@@ -24,6 +27,22 @@ import {
 import { isExportUnavailableError } from "../services/EditorGateway";
 
 export type { LogicReadHealth } from "../engine-bridge";
+
+/**
+ * TASK-511: named outcome of an activation (open) intent. `applied`
+ * means the opened document is the published active graph.
+ * `superseded` means a newer navigation intent replaced this one
+ * while it was in flight — the newer intent owns the outcome, this
+ * one is abandoned by name, never silently dropped. A
+ * dead-connection (stale-epoch) result is retried once against the
+ * recovered connection inside `open`; only if that also fails does
+ * `open` throw, naming the failure to the caller.
+ */
+export interface LogicOpenOutcome {
+  applied: boolean;
+  assetId: string;
+  reason?: "superseded";
+}
 
 /**
  * LogicGraph node representation for React Flow.
@@ -438,28 +457,53 @@ export function useLogicGraph() {
    * Open an existing logic graph asset from OPFS.
    * Loads the catalog entry and body into the active graph slot.
    */
-  const open = useCallback(async (assetId: string) => {
-    // TASK-495: minting the token supersedes any in-flight graph read,
-    // so a late response can never publish over the just-opened graph;
-    // the opened document publishes through the shared observation.
-    const token = beginLogicRead("graph");
-    try {
-      const graphJson = await openLogicGraphAsset(assetId);
-      publishLogicRead(
-        "graph",
-        token,
-        {
-          kind: "set",
-          value: JSON.parse(graphJson) as LogicGraphAsset,
-        },
-        null,
-      );
-      await refreshLogStateShared(true);
-    } catch (e) {
-      console.error("useLogicGraph: open failed:", e);
-      throw e;
-    }
-  }, []);
+  const open = useCallback(
+    async (assetId: string): Promise<LogicOpenOutcome> => {
+      // TASK-511: the activation intent lives in its own lane —
+      // ordinary graph reads/refreshes beginning or completing while
+      // this open is in flight never invalidate it (before, they
+      // minted the shared read sequence and the opened document was
+      // silently rejected). A reconnect during the await makes the
+      // result stale-epoch: the intent stays pending and the open is
+      // re-applied ONCE against the recovered connection; a second
+      // stale result (or a thrown retry) abandons the intent by name
+      // and throws. A newer intent superseding this one returns a
+      // named `superseded` outcome instead of publishing or throwing.
+      let intent = beginLogicActivation(assetId);
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        try {
+          const graphJson = await openLogicGraphAsset(assetId);
+          if (
+            publishLogicActivation(
+              intent,
+              JSON.parse(graphJson) as LogicGraphAsset,
+            )
+          ) {
+            await refreshLogStateShared(true);
+            return { applied: true, assetId };
+          }
+          if (getPendingLogicActivation()?.intentId !== intent.intentId) {
+            return { applied: false, assetId, reason: "superseded" };
+          }
+          if (attempt === 0) {
+            intent = beginLogicActivation(assetId);
+            continue;
+          }
+          abandonLogicActivation(intent);
+          throw new Error(
+            `Could not open logic graph "${assetId}": connection changed twice while opening`,
+          );
+        } catch (e) {
+          abandonLogicActivation(intent);
+          console.error("useLogicGraph: open failed:", e);
+          throw e;
+        }
+      }
+      // Unreachable: every path returns or throws inside the loop.
+      return { applied: false, assetId, reason: "superseded" };
+    },
+    [],
+  );
 
   /**
    * Create a new empty logic graph.
