@@ -1,10 +1,10 @@
 ---
 id: TASK-486
 title: Fijar cardinalidad e identidad de componentes del inspector
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-26T10:02:21Z'
-updated_date: '2026-12-26T11:15:29Z'
+updated_date: '2026-12-26T11:32:26Z'
 labels:
   - deuda-tecnica
   - r10-backlog
@@ -25,7 +25,13 @@ R10-F · TASK-451,460. InspectorPanel.tsx:1465–1468 y processor.rs:676–726. 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Con dos componentes del mismo tipo y valores distintos caracterizar edición, borrado e inversa. Acordar singleton por esquema o identidad persistente si el dominio admite múltiples
-- [ ] #2 Si singleton, alta duplicada rechazada y documentos existentes reciben diagnóstico con reconciliación explícita. Si múltiple, órdenes identifican instancia sin ambigüedad
-- [ ] #3 Una prueba Rust caracteriza restauración de valor y orden; una prueba GUI confirma tarjeta, campo y destino. Mantener schemas extensibles
+- [x] #1 Con dos componentes del mismo tipo y valores distintos caracterizar edición, borrado e inversa. Acordar singleton por esquema o identidad persistente si el dominio admite múltiples
+- [x] #2 Si singleton, alta duplicada rechazada y documentos existentes reciben diagnóstico con reconciliación explícita. Si múltiple, órdenes identifican instancia sin ambigüedad
+- [x] #3 Una prueba Rust caracteriza restauración de valor y orden; una prueba GUI confirma tarjeta, campo y destino. Mantener schemas extensibles
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Supervision reverifico: task486 5 passed y tsc 0 sobre 3907eaf+ecc4087. Caracterizacion ejecutada: editar/borrar desde la segunda tarjeta golpeaba la primera (find-first), deshacer un alta borraba la preexistente. Politica fijada en la capa duena: singleton por type_id (unicidad ECS + export BTreeMap ya singleton), DuplicateComponent tipado sin mutar, duplicados legados con diagnostico y reconciliacion explicita; TASK-485 puede asumir maximo un LogicBinding por entidad. Rechazo del procesador dentro del WASM sin verificar (artefacto no reconstruido) y undo-de-reconciliacion con duplicados restantes falla tipado: declarado.
+<!-- SECTION:FINAL_SUMMARY:END -->

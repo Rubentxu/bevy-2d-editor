@@ -1,9 +1,10 @@
 ---
 id: TASK-488
 title: Diferenciar escena abierta provisional de escena registrada
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T10:02:37Z'
+updated_date: '2026-12-26T11:32:28Z'
 labels:
   - deuda-tecnica
   - r10-backlog

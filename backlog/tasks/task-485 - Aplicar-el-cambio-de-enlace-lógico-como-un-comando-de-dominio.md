@@ -1,10 +1,10 @@
 ---
 id: TASK-485
 title: Aplicar el cambio de enlace lógico como un comando de dominio
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T10:02:13Z'
-updated_date: '2026-12-26T10:02:45Z'
+updated_date: '2026-12-26T11:32:27Z'
 labels:
   - deuda-tecnica
   - r10-backlog
