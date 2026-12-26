@@ -339,6 +339,25 @@ export interface PendingSwitch {
   source: string | null;
 }
 
+// TASK-538: an Open Sample intent rides the SAME single dirty gate
+// as scene-tab switches — `PendingSwitch.id` holds
+// `sample:<SampleId>` instead of a scene id while the
+// UnsavedChangesDialog is open, and the Save/Discard continuations
+// branch to the sample opener. One dialog, one resolution
+// semantics (receipt-confirmed save, real discard, cancel keeps
+// editing); no second dialog or parallel guard state.
+const SAMPLE_SWITCH_PREFIX = "sample:";
+
+function sampleSwitchId(id: SampleId): string {
+  return `${SAMPLE_SWITCH_PREFIX}${id}`;
+}
+
+function sampleIdOfSwitch(switchId: string | null): SampleId | null {
+  if (!switchId?.startsWith(SAMPLE_SWITCH_PREFIX)) return null;
+  const id = switchId.slice(SAMPLE_SWITCH_PREFIX.length);
+  return id in SAMPLES ? (id as SampleId) : null;
+}
+
 export interface SceneHandlersContext {
   scene: SceneStateApi;
   workspace: WorkspaceApi;
@@ -651,6 +670,49 @@ export function useSceneHandlers(
     documentGenerationRef.current += 1;
   }, []);
 
+  // TASK-148: open a registered repo example (e.g. demo-plataformas)
+  // from the GUI. Mounts the example files into OPFS (textures via
+  // the GUI import path), rehydrates the engine mirror, then runs the
+  // same load_project + refresh sequence as handleLoad. Raw
+  // continuation — the dirty-guard resolutions land here directly,
+  // mirroring switchSceneNow vs handleTabClick. Defined early
+  // because handleSaveConfirm's dependency array references it.
+  const openSampleNow = useCallback(
+    async (id: SampleId) => {
+      const mountResult = await mountSample(id);
+      if (!mountResult.ok) {
+        addToast(
+          `Open example failed: ${mountResult.errors.join("; ")}`,
+          "error",
+        );
+        return;
+      }
+      const intentBefore = intentAtDispatch();
+      try {
+        await callBridge("load_project");
+        // TASK-537: same list re-observation as handleLoad.
+        await scenes.refresh();
+        await scene.refresh();
+        // TASK-512: same reload guard as handleLoad.
+        bumpDocumentGeneration();
+        if (!selectionSetMoved(intentBefore, intentAtDispatch())) {
+          workspace.setSelectedEntityId(null);
+        }
+        addToast(`Opened ${SAMPLES[id].label} example`, "success");
+      } catch (e) {
+        addToast(`Open example failed: ${e}`, "error");
+      }
+    },
+    [
+      scene,
+      scenes,
+      workspace,
+      addToast,
+      intentAtDispatch,
+      bumpDocumentGeneration,
+    ],
+  );
+
   // ── TASK-28: the single guarded document-switch entry point ──────────
   // Every production path that changes the active document funnels
   // through `requestMode` (tab click, Ctrl+1..4, menus, command
@@ -880,6 +942,16 @@ export function useSceneHandlers(
       const switchTarget = pendingSwitchAfterSaveRef.current;
       pendingSwitchAfterSaveRef.current = null;
       if (saved && switchTarget) {
+        // TASK-538: a deferred Open Sample intent (provisional /
+        // name-anchored current scene routed through this naming
+        // modal) opens the sample instead of switching scenes; the
+        // pending switch was already cleared when the modal opened
+        // and openSampleNow surfaces failures by toast.
+        const sampleId = sampleIdOfSwitch(switchTarget);
+        if (sampleId) {
+          await openSampleNow(sampleId);
+          return;
+        }
         try {
           await sceneSwitchCommit(switchTarget);
         } catch (e) {
@@ -892,7 +964,7 @@ export function useSceneHandlers(
         await scenes.refresh();
       }
     },
-    [dialogs, saveSceneByName, scene, scenes, addToast],
+    [dialogs, saveSceneByName, scene, scenes, addToast, openSampleNow],
   );
 
   // TASK-493 AC3: naming-modal Cancel. Drops any deferred
@@ -975,44 +1047,29 @@ export function useSceneHandlers(
     bumpDocumentGeneration,
   ]);
 
-  // TASK-148: open a registered repo example (e.g. demo-plataformas)
-  // from the GUI. Mounts the example files into OPFS (textures via
-  // the GUI import path), rehydrates the engine mirror, then runs the
-  // same load_project + refresh sequence as handleLoad.
+  // TASK-538: public Open Sample entry. With a dirty scene document
+  // the mount + load_project in openSampleNow would silently
+  // replace the edited document (UX audit shots 51-52), so the
+  // intent defers behind the SAME UnsavedChangesDialog gate as
+  // scene-tab switches (sampleSwitchId in PendingSwitch.id): Save
+  // persists then opens, Discard opens without saving, Cancel
+  // keeps the document, its dirty state and focus untouched. A
+  // clean document opens directly. While any guard dialog is
+  // already open the request is dropped, like handleTabClick.
   const handleOpenSample = useCallback(
     async (id: SampleId) => {
-      const mountResult = await mountSample(id);
-      if (!mountResult.ok) {
-        addToast(
-          `Open example failed: ${mountResult.errors.join("; ")}`,
-          "error",
+      if (guardDialogOpen) return;
+      if (scenes.currentDirty) {
+        const current = scenes.scenes.find((s) => s.id === scenes.currentId);
+        dialogs.setPendingSwitchId(sampleSwitchId(id));
+        dialogs.setPendingSwitchSource(
+          current?.name ?? scenes.currentId ?? "Current scene",
         );
         return;
       }
-      const intentBefore = intentAtDispatch();
-      try {
-        await callBridge("load_project");
-        // TASK-537: same list re-observation as handleLoad.
-        await scenes.refresh();
-        await scene.refresh();
-        // TASK-512: same reload guard as handleLoad.
-        bumpDocumentGeneration();
-        if (!selectionSetMoved(intentBefore, intentAtDispatch())) {
-          workspace.setSelectedEntityId(null);
-        }
-        addToast(`Opened ${SAMPLES[id].label} example`, "success");
-      } catch (e) {
-        addToast(`Open example failed: ${e}`, "error");
-      }
+      await openSampleNow(id);
     },
-    [
-      scene,
-      scenes,
-      workspace,
-      addToast,
-      intentAtDispatch,
-      bumpDocumentGeneration,
-    ],
+    [guardDialogOpen, scenes, dialogs, openSampleNow],
   );
 
   // ── Entity field rename / set-field / add-remove component ──────────────
@@ -1592,15 +1649,58 @@ export function useSceneHandlers(
         return;
       }
     }
+    // TASK-538: Open Sample intent — the save just confirmed, so
+    // open the example instead of switching scenes (the
+    // provisional/name-anchored route returns above into the
+    // naming modal; its confirm continues in handleSaveConfirm).
+    // Clear the gate before opening: the mount is async and
+    // openSampleNow surfaces failures by toast, so the dialog
+    // must not linger over the example.
+    const sampleId = sampleIdOfSwitch(pendingSwitch.id);
+    if (sampleId) {
+      dialogs.setPendingSwitchId(null);
+      dialogs.setPendingSwitchSource(null);
+      await openSampleNow(sampleId);
+      return;
+    }
     await sceneSwitchCommit(pendingSwitch.id);
     dialogs.setPendingSwitchId(null);
     dialogs.setPendingSwitchSource(null);
     await scene.refresh();
     await scenes.refresh();
-  }, [pendingSwitch, scenes, scene, dialogs, addToast, saveSceneByName]);
+  }, [
+    pendingSwitch,
+    scenes,
+    scene,
+    dialogs,
+    addToast,
+    saveSceneByName,
+    openSampleNow,
+  ]);
 
   const handleDiscardAndSwitch = useCallback(async () => {
     if (!pendingSwitch.id) return;
+    // TASK-538: Open Sample intent — Discard opens the example
+    // WITHOUT saving: revert a registered current scene to its
+    // saved baseline first (a provisional document has no baseline
+    // to revert to; load_project simply replaces it). A
+    // failed discard keeps the dialog open, like the switch path.
+    const sampleId = sampleIdOfSwitch(pendingSwitch.id);
+    if (sampleId) {
+      const current = scenes.scenes.find((s) => s.id === scenes.currentId);
+      if (scenes.currentId && !current?.provisional) {
+        try {
+          await sceneDiscardChanges(scenes.currentId);
+        } catch (e) {
+          addToast(`Discard failed: ${e}`, "error");
+          return;
+        }
+      }
+      dialogs.setPendingSwitchId(null);
+      dialogs.setPendingSwitchSource(null);
+      await openSampleNow(sampleId);
+      return;
+    }
     try {
       // TASK-138 (D137-A): real Discard — the backend reverts the
       // current scene to its saved baseline before switching. The
@@ -1615,7 +1715,7 @@ export function useSceneHandlers(
     dialogs.setPendingSwitchSource(null);
     await scene.refresh();
     await scenes.refresh();
-  }, [pendingSwitch, scenes, scene, dialogs, addToast]);
+  }, [pendingSwitch, scenes, scene, dialogs, addToast, openSampleNow]);
 
   // TASK-458 (E-006): single-scene dirty guard. With one scene open
   // there is no switch target and LAST_SCENE forbids deletion, so
