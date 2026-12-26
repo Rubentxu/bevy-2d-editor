@@ -1,10 +1,10 @@
 ---
 id: TASK-487
 title: Resolver el testigo focal desde la configuración que realmente lo contiene
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T10:02:29Z'
-updated_date: '2026-12-26T10:02:46Z'
+updated_date: '2026-12-26T11:32:40Z'
 labels:
   - deuda-tecnica
   - r10-backlog
