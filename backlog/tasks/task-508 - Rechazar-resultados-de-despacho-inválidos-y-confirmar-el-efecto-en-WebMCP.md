@@ -1,9 +1,10 @@
 ---
 id: TASK-508
 title: Rechazar resultados de despacho inválidos y confirmar el efecto en WebMCP
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T18:06:00Z'
+updated_date: '2026-12-26T18:46:08Z'
 labels:
   - deuda-tecnica
   - r12-backlog

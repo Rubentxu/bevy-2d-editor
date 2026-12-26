@@ -1,9 +1,10 @@
 ---
 id: TASK-507
 title: Separar autoridad del historial y comandos públicos de edición
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T18:05:52Z'
+updated_date: '2026-12-26T18:46:07Z'
 labels:
   - deuda-tecnica
   - r12-backlog
