@@ -292,10 +292,16 @@ export default function ModeContextBar({
             </button>
           )}
 
-        {/* Back to Scene — asset-authoring + logic (TASK-74: Logic
-            previously exposed no action here, so there was no
-            visible way out of the mode) */}
-        {(editorMode === "asset-authoring" || editorMode === "logic") &&
+        {/* Back to Scene — asset-authoring + logic + code (TASK-74:
+            Logic previously exposed no action here, so there was no
+            visible way out of the mode; TASK-549: code had the same
+            gap — count=0, the only exits were DocumentTabs or
+            closing the tab. In code mode the routed handler is the
+            guarded document request, so a dirty file defers behind
+            the TASK-510 code-leave dialog instead of bypassing it.) */}
+        {(editorMode === "asset-authoring" ||
+          editorMode === "logic" ||
+          editorMode === "code") &&
           onBackToScene && (
             <button
               type="button"

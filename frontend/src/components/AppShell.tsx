@@ -324,7 +324,14 @@ export function AppShell(props: AppShellProps) {
                     // way back as asset-authoring (guarded request to
                     // scene); previously the mode bar exposed no
                     // action in Logic, forcing bridge exits.
-                    editorMode === "logic"
+                    // TASK-549: code mode gets that same visible way
+                    // back. It routes through the same guarded
+                    // request (requestMode) Logic uses — never a
+                    // second exit: clean code switches straight to
+                    // scene, dirty code defers behind the TASK-510
+                    // code-leave dialog (Save and Leave / Discard and
+                    // Leave / Cancel, single-resolution gate).
+                    editorMode === "logic" || editorMode === "code"
                     ? () => handlers.handleActivateDocumentTab("scene")
                     : undefined
               }
