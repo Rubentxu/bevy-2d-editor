@@ -1,10 +1,10 @@
 ---
 id: TASK-510
 title: Reutilizar la resolución única del diálogo al salir del modo de código
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-26T18:06:17Z'
-updated_date: '2026-12-26T18:08:36Z'
+updated_date: '2026-12-26T18:25:57Z'
 labels:
   - deuda-tecnica
   - r12-backlog
@@ -25,7 +25,13 @@ AppShell.tsx:750–756 y useSceneHandlers.ts:1821–1841 conservan continuación
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Cancelar/Escape durante guardado impide navegación ya solicitada, aunque termine escritura; doble intento no navega dos veces.
-- [ ] #2 Fallo mantiene diálogo, borrador y destino; botón muestra espera y permite política explícita de cancelación.
-- [ ] #3 Matriz de promesas del gate existente y un viaje real de salida de modo, manteniendo 492.
+- [x] #1 Cancelar/Escape durante guardado impide navegación ya solicitada, aunque termine escritura; doble intento no navega dos veces.
+- [x] #2 Fallo mantiene diálogo, borrador y destino; botón muestra espera y permite política explícita de cancelación.
+- [x] #3 Matriz de promesas del gate existente y un viaje real de salida de modo, manteniendo 492.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Supervision reverifico: tsc 0 sobre el arbol con 239111a (worker: proof 65 aserciones, Playwright focal 4 passed, regresion 492 verde). Escape durante el guardado diferido NO impedia salir: la continuacion capturada en clausura navegaba igual, y AppShell no pasaba busy. El trio handleCode* reutiliza el PendingIntentGate de TASK-492 sin segundo mecanismo; el arbol combinado con los hunks de TASK-504 compila (tsc de supervision). Cancel en vuelo de discard solo en matriz pura: declarado.
+<!-- SECTION:FINAL_SUMMARY:END -->

@@ -1,9 +1,10 @@
 ---
 id: TASK-511
 title: Separar intención de navegación de lecturas y tokens de capacidad lógica
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T18:06:26Z'
+updated_date: '2026-12-26T18:25:59Z'
 labels:
   - deuda-tecnica
   - r12-backlog

@@ -3,9 +3,10 @@ id: TASK-506
 title: >-
   Aplicar una única política de cardinalidad de componentes en todas las
   interfaces
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T18:05:43Z'
+updated_date: '2026-12-26T18:25:58Z'
 labels:
   - deuda-tecnica
   - r12-backlog
