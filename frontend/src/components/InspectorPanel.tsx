@@ -786,6 +786,8 @@ export default function InspectorPanel({
     };
   }, [sceneEntity, selectedId, instances, syntheticEntity]);
   const [nameDraft, setNameDraft] = useState(entity?.name ?? "");
+  // TASK-540 AC3: inline feedback when an empty entity name is reverted.
+  const [nameError, setNameError] = useState<string | null>(null);
   const [componentQuery, setComponentQuery] = useState("");
   const [showSchemaPanel, setShowSchemaPanel] = useState(false);
   const [schemaRefreshKey, setSchemaRefreshKey] = useState(0);
@@ -960,6 +962,7 @@ export default function InspectorPanel({
 
   useEffect(() => {
     setNameDraft(entity?.name ?? "");
+    setNameError(null);
   }, [entity?.id, entity?.name]);
 
   // TASK-31 AC1: conflict issues are the actionable ones — expand the
@@ -1323,8 +1326,22 @@ export default function InspectorPanel({
                 className="entity-name"
                 aria-label="Entity name"
                 value={nameDraft}
-                onChange={(e) => setNameDraft(e.target.value)}
+                onChange={(e) => {
+                  setNameDraft(e.target.value);
+                  setNameError(null);
+                }}
                 onBlur={() => {
+                  // TASK-540 AC3: empty/whitespace name reverts to the
+                  // current name with an inline message; it is never
+                  // dispatched (handleRename also guards), so the
+                  // inspector draft and the hierarchy row cannot diverge.
+                  if (nameDraft.trim() === "") {
+                    setNameDraft(entity.name);
+                    setNameError(
+                      `Entity name must not be empty; kept "${entity.name}".`,
+                    );
+                    return;
+                  }
                   if (nameDraft !== entity.name) {
                     onRename(entity.id, nameDraft);
                   }
@@ -1336,11 +1353,27 @@ export default function InspectorPanel({
                     (e.target as HTMLInputElement).blur();
                   } else if (e.key === "Escape") {
                     setNameDraft(entity.name);
+                    setNameError(null);
                     restoreNameFocus();
                   }
                 }}
+                aria-invalid={nameError !== null || undefined}
+                aria-describedby={
+                  nameError !== null ? "entity-name-error-msg" : undefined
+                }
                 data-testid={`entity-name-${entity.id}`}
               />
+              {nameError && (
+                <span
+                  role="alert"
+                  className="field-error"
+                  style={{ color: "var(--color-error-text)" }}
+                  id="entity-name-error-msg"
+                  data-testid={`entity-name-error-${entity.id}`}
+                >
+                  {nameError}
+                </span>
+              )}
               {/* TASK-366: raw id is secondary detail (tooltip), not
                   headline text next to the name. */}
               <span

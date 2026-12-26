@@ -1,5 +1,21 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { focusEntityRow, useEscapeFocusRestore } from "./entityFocus";
+import {
+  clampColorChannel,
+  isEmptyEntityName,
+  isValidScaleAxis,
+  parseDraftNumber,
+} from "./fieldValidation";
+
+/**
+ * TASK-540: validation messages sit on their own wrapped line under
+ * the inputs (flexBasis 100% inside the wrapping .field row) so they
+ * stay readable and never cover the field they describe.
+ */
+const FIELD_ERROR_STYLE = {
+  flexBasis: "100%",
+  color: "var(--color-error-text)",
+} as const;
 
 const ANCHOR_VALUES = [
   "Center",
@@ -159,8 +175,16 @@ function isColorLike(v: any): boolean {
 }
 
 function Vec2Editor({ fieldPath, value, onCommit, entityId }: FieldProps) {
-  const [x, setX] = useState(value.x);
-  const [y, setY] = useState(value.y);
+  // TASK-540: drafts are the raw typed text, validated at commit.
+  // Numeric drafts turned "abc"/cleared (value reads "") into a
+  // silent 0 via Number(""); string drafts let commit distinguish
+  // "typed 0" from "typed nothing valid" and keep the prior value.
+  const [x, setX] = useState(String(value.x));
+  const [y, setY] = useState(String(value.y));
+  const [error, setError] = useState<{ axis: "x" | "y"; message: string } | null>(
+    null,
+  );
+  const errorId = `field-${fieldPath}-error-msg`;
   // TASK-92: last value this editor committed. A blur that leaves the
   // value untouched (e.g. clicking the Edit menu after Tab committed
   // x and focus landed on y) must not log a redundant operation:
@@ -175,70 +199,152 @@ function Vec2Editor({ fieldPath, value, onCommit, entityId }: FieldProps) {
     const synced = syncedValue.current;
     if (value.x === synced.x && value.y === synced.y) return;
     syncedValue.current = { x: value.x, y: value.y };
+    // TASK-540: an incoming value equal to what we just committed is
+    // our own echo — it must not clear a validation message shown by
+    // that very commit (e.g. a clamped channel). Only a genuinely
+    // external change (undo/redo to another value) clears it.
+    const ownEcho =
+      value.x === lastCommitted.current.x &&
+      value.y === lastCommitted.current.y;
     if (value.x !== synced.x) {
       lastCommitted.current.x = value.x;
-      setX(value.x);
+      setX(String(value.x));
     }
     if (value.y !== synced.y) {
       lastCommitted.current.y = value.y;
-      setY(value.y);
+      setY(String(value.y));
     }
+    if (!ownEcho) setError(null);
   }, [value.x, value.y]);
   const commitIfChanged = () => {
-    if (x === lastCommitted.current.x && y === lastCommitted.current.y) {
+    // TASK-540: validate each axis at commit. A non-numeric draft or
+    // a non-positive scale axis keeps the previously committed value
+    // and explains inline; the other (valid) axis still commits.
+    const prev = lastCommitted.current;
+    const parsedX = parseDraftNumber(x);
+    const parsedY = parseDraftNumber(y);
+    let nextX = prev.x;
+    let nextY = prev.y;
+    let firstError: { axis: "x" | "y"; message: string } | null = null;
+    if (parsedX === null) {
+      setX(String(prev.x));
+      firstError = {
+        axis: "x",
+        message: `${fieldPath} x must be a number; kept ${prev.x}.`,
+      };
+    } else if (fieldPath === "scale" && !isValidScaleAxis(parsedX)) {
+      setX(String(prev.x));
+      firstError = {
+        axis: "x",
+        message: `${fieldPath} x must be greater than 0; kept ${prev.x}.`,
+      };
+    } else {
+      nextX = parsedX;
+    }
+    if (parsedY === null) {
+      setY(String(prev.y));
+      firstError ??= {
+        axis: "y",
+        message: `${fieldPath} y must be a number; kept ${prev.y}.`,
+      };
+    } else if (fieldPath === "scale" && !isValidScaleAxis(parsedY)) {
+      setY(String(prev.y));
+      firstError ??= {
+        axis: "y",
+        message: `${fieldPath} y must be greater than 0; kept ${prev.y}.`,
+      };
+    } else {
+      nextY = parsedY;
+    }
+    if (firstError) setError(firstError);
+    if (nextX === prev.x && nextY === prev.y) {
       return;
     }
-    lastCommitted.current = { x, y };
-    onCommit({ x, y });
+    lastCommitted.current = { x: nextX, y: nextY };
+    setX(String(nextX));
+    setY(String(nextY));
+    onCommit({ x: nextX, y: nextY });
   };
   // TASK-114: Escape cancels the draft and returns focus to the
   // invoker row instead of leaving the edit live (or dropping focus).
   const restoreFocus = useEscapeFocusRestore(entityId);
   const cancelEdit = () => {
-    setX(lastCommitted.current.x);
-    setY(lastCommitted.current.y);
+    setX(String(lastCommitted.current.x));
+    setY(String(lastCommitted.current.y));
+    setError(null);
     restoreFocus();
   };
   return (
-    <div className="field" data-testid={`field-${fieldPath}`}>
+    <div
+      className="field"
+      style={error ? { flexWrap: "wrap" } : undefined}
+      data-testid={`field-${fieldPath}`}
+    >
       <span className="field-label">{fieldPath}</span>
       <div className="vec2-fields">
         <input
           type="number"
           step="any"
           value={x}
-          onChange={(e) => setX(Number(e.target.value))}
+          onChange={(e) => {
+            setX(e.target.value);
+            if (error?.axis === "x") setError(null);
+          }}
           onBlur={commitIfChanged}
           onKeyDown={(e) => {
             if (e.key === "Escape") cancelEdit();
             else commitOnEnterBlur(e);
           }}
           aria-label={`${fieldPath} x`}
+          aria-invalid={error?.axis === "x" || undefined}
+          aria-describedby={error?.axis === "x" ? errorId : undefined}
           data-testid={`field-${fieldPath}-x`}
         />
         <input
           type="number"
           step="any"
           value={y}
-          onChange={(e) => setY(Number(e.target.value))}
+          onChange={(e) => {
+            setY(e.target.value);
+            if (error?.axis === "y") setError(null);
+          }}
           onBlur={commitIfChanged}
           onKeyDown={(e) => {
             if (e.key === "Escape") cancelEdit();
             else commitOnEnterBlur(e);
           }}
           aria-label={`${fieldPath} y`}
+          aria-invalid={error?.axis === "y" || undefined}
+          aria-describedby={error?.axis === "y" ? errorId : undefined}
           data-testid={`field-${fieldPath}-y`}
         />
       </div>
+      {error && (
+        <span
+          role="alert"
+          className="field-error"
+          style={FIELD_ERROR_STYLE}
+          id={errorId}
+          data-testid={`field-${fieldPath}-error`}
+        >
+          {error.message}
+        </span>
+      )}
     </div>
   );
 }
 
 function ColorEditor({ fieldPath, value, onCommit, entityId }: FieldProps) {
-  const [r, setR] = useState(value.r);
-  const [g, setG] = useState(value.g);
-  const [b, setB] = useState(value.b);
-  const [a, setA] = useState(value.a);
+  // TASK-540: raw-text drafts + commit-time validation (see Vec2Editor).
+  const [r, setR] = useState(String(value.r));
+  const [g, setG] = useState(String(value.g));
+  const [b, setB] = useState(String(value.b));
+  const [a, setA] = useState(String(value.a));
+  const [error, setError] = useState<{
+    channel: "r" | "g" | "b" | "a";
+    message: string;
+  } | null>(null);
+  const errorId = `field-${fieldPath}-error-msg`;
   // TASK-92 ghost-commit guard, same as Vec2Editor.
   const lastCommitted = useRef({
     r: value.r,
@@ -270,42 +376,85 @@ function ColorEditor({ fieldPath, value, onCommit, entityId }: FieldProps) {
       b: value.b,
       a: value.a,
     };
+    // TASK-540: own-commit echo must not clear the clamp message
+    // shown by the commit that caused it (see Vec2Editor).
+    const ownEcho =
+      value.r === lastCommitted.current.r &&
+      value.g === lastCommitted.current.g &&
+      value.b === lastCommitted.current.b &&
+      value.a === lastCommitted.current.a;
     if (value.r !== synced.r) {
       lastCommitted.current.r = value.r;
-      setR(value.r);
+      setR(String(value.r));
     }
     if (value.g !== synced.g) {
       lastCommitted.current.g = value.g;
-      setG(value.g);
+      setG(String(value.g));
     }
     if (value.b !== synced.b) {
       lastCommitted.current.b = value.b;
-      setB(value.b);
+      setB(String(value.b));
     }
     if (value.a !== synced.a) {
       lastCommitted.current.a = value.a;
-      setA(value.a);
+      setA(String(value.a));
     }
+    if (!ownEcho) setError(null);
   }, [value.r, value.g, value.b, value.a]);
   const commitIfChanged = () => {
+    // TASK-540: non-numeric channels keep the prior value with an
+    // inline message; numeric channels outside the declared [0, 1]
+    // range clamp to the bound and say so (min/max attributes alone
+    // were ignored on blur commits, e.g. r=5).
+    const prev = lastCommitted.current;
+    const drafts = { r, g, b, a };
+    const setters = { r: setR, g: setG, b: setB, a: setA };
+    const next = { ...prev };
+    let firstError: { channel: "r" | "g" | "b" | "a"; message: string } | null =
+      null;
+    (Object.keys(drafts) as Array<"r" | "g" | "b" | "a">).forEach((ch) => {
+      const parsed = parseDraftNumber(drafts[ch]);
+      if (parsed === null) {
+        setters[ch](String(prev[ch]));
+        firstError ??= {
+          channel: ch,
+          message: `${fieldPath} ${ch} must be a number; kept ${prev[ch]}.`,
+        };
+        return;
+      }
+      const clamped = clampColorChannel(parsed);
+      next[ch] = clamped;
+      if (clamped !== parsed) {
+        firstError ??= {
+          channel: ch,
+          message: `${fieldPath} ${ch} clamped to ${clamped} (range 0-1).`,
+        };
+      }
+    });
+    if (firstError) setError(firstError);
     if (
-      r === lastCommitted.current.r &&
-      g === lastCommitted.current.g &&
-      b === lastCommitted.current.b &&
-      a === lastCommitted.current.a
+      next.r === prev.r &&
+      next.g === prev.g &&
+      next.b === prev.b &&
+      next.a === prev.a
     ) {
       return;
     }
-    lastCommitted.current = { r, g, b, a };
-    onCommit({ r, g, b, a });
+    lastCommitted.current = next;
+    setR(String(next.r));
+    setG(String(next.g));
+    setB(String(next.b));
+    setA(String(next.a));
+    onCommit(next);
   };
   // TASK-114: Escape cancels the draft back to the invoker row.
   const restoreFocus = useEscapeFocusRestore(entityId);
   const cancelEdit = () => {
-    setR(lastCommitted.current.r);
-    setG(lastCommitted.current.g);
-    setB(lastCommitted.current.b);
-    setA(lastCommitted.current.a);
+    setR(String(lastCommitted.current.r));
+    setG(String(lastCommitted.current.g));
+    setB(String(lastCommitted.current.b));
+    setA(String(lastCommitted.current.a));
+    setError(null);
     restoreFocus();
   };
   const onEscapeKey = (e: KeyboardEvent<HTMLInputElement>) => {
@@ -313,7 +462,11 @@ function ColorEditor({ fieldPath, value, onCommit, entityId }: FieldProps) {
     else commitOnEnterBlur(e);
   };
   return (
-    <div className="field" data-testid={`field-${fieldPath}`}>
+    <div
+      className="field"
+      style={error ? { flexWrap: "wrap" } : undefined}
+      data-testid={`field-${fieldPath}`}
+    >
       <span className="field-label">{fieldPath}</span>
       <div className="color-fields">
         <input
@@ -322,11 +475,17 @@ function ColorEditor({ fieldPath, value, onCommit, entityId }: FieldProps) {
           min="0"
           max="1"
           value={r}
-          onChange={(e) => setR(Number(e.target.value))}
+          onChange={(e) => {
+            setR(e.target.value);
+            if (error?.channel === "r") setError(null);
+          }}
           onBlur={commitIfChanged}
           onKeyDown={onEscapeKey}
           title="R"
           aria-label={`${fieldPath} r`}
+          aria-invalid={error?.channel === "r" || undefined}
+          aria-describedby={error?.channel === "r" ? errorId : undefined}
+          data-testid={`field-${fieldPath}-r`}
         />
         <input
           type="number"
@@ -334,11 +493,17 @@ function ColorEditor({ fieldPath, value, onCommit, entityId }: FieldProps) {
           min="0"
           max="1"
           value={g}
-          onChange={(e) => setG(Number(e.target.value))}
+          onChange={(e) => {
+            setG(e.target.value);
+            if (error?.channel === "g") setError(null);
+          }}
           onBlur={commitIfChanged}
           onKeyDown={onEscapeKey}
           title="G"
           aria-label={`${fieldPath} g`}
+          aria-invalid={error?.channel === "g" || undefined}
+          aria-describedby={error?.channel === "g" ? errorId : undefined}
+          data-testid={`field-${fieldPath}-g`}
         />
         <input
           type="number"
@@ -346,11 +511,17 @@ function ColorEditor({ fieldPath, value, onCommit, entityId }: FieldProps) {
           min="0"
           max="1"
           value={b}
-          onChange={(e) => setB(Number(e.target.value))}
+          onChange={(e) => {
+            setB(e.target.value);
+            if (error?.channel === "b") setError(null);
+          }}
           onBlur={commitIfChanged}
           onKeyDown={onEscapeKey}
           title="B"
           aria-label={`${fieldPath} b`}
+          aria-invalid={error?.channel === "b" || undefined}
+          aria-describedby={error?.channel === "b" ? errorId : undefined}
+          data-testid={`field-${fieldPath}-b`}
         />
         <input
           type="number"
@@ -358,13 +529,30 @@ function ColorEditor({ fieldPath, value, onCommit, entityId }: FieldProps) {
           min="0"
           max="1"
           value={a}
-          onChange={(e) => setA(Number(e.target.value))}
+          onChange={(e) => {
+            setA(e.target.value);
+            if (error?.channel === "a") setError(null);
+          }}
           onBlur={commitIfChanged}
           onKeyDown={onEscapeKey}
           title="A"
           aria-label={`${fieldPath} a`}
+          aria-invalid={error?.channel === "a" || undefined}
+          aria-describedby={error?.channel === "a" ? errorId : undefined}
+          data-testid={`field-${fieldPath}-a`}
         />
       </div>
+      {error && (
+        <span
+          role="alert"
+          className="field-error"
+          style={FIELD_ERROR_STYLE}
+          id={errorId}
+          data-testid={`field-${fieldPath}-error`}
+        >
+          {error.message}
+        </span>
+      )}
     </div>
   );
 }
@@ -394,7 +582,12 @@ function AnchorEditor({ fieldPath, value, onCommit, entityId }: FieldProps) {
 }
 
 function NumberEditor({ fieldPath, value, onCommit, entityId }: FieldProps) {
-  const [local, setLocal] = useState(value);
+  // TASK-540: raw-text draft + commit-time validation (see Vec2Editor).
+  // No range is enforced here: none is declared for plain number
+  // fields, and TASK-540 forbids inventing limits.
+  const [local, setLocal] = useState(String(value));
+  const [error, setError] = useState<string | null>(null);
+  const errorId = `field-${fieldPath}-error-msg`;
   // TASK-92 ghost-commit guard, same as Vec2Editor.
   const lastCommitted = useRef(value);
   // TASK-363: sync external changes (undo/redo) into the draft.
@@ -403,33 +596,65 @@ function NumberEditor({ fieldPath, value, onCommit, entityId }: FieldProps) {
     if (value === syncedValue.current) return;
     syncedValue.current = value;
     lastCommitted.current = value;
-    setLocal(value);
+    setLocal(String(value));
+    setError(null);
   }, [value]);
   const restoreFocus = useEscapeFocusRestore(entityId);
   const commitIfChanged = () => {
-    if (local === lastCommitted.current) {
+    const parsed = parseDraftNumber(local);
+    if (parsed === null) {
+      setLocal(String(lastCommitted.current));
+      setError(
+        `${fieldPath} must be a number; kept ${lastCommitted.current}.`,
+      );
       return;
     }
-    lastCommitted.current = local;
-    onCommit(local);
+    setLocal(String(parsed));
+    if (parsed === lastCommitted.current) {
+      return;
+    }
+    lastCommitted.current = parsed;
+    onCommit(parsed);
   };
   return (
-    <div className="field" data-testid={`field-${fieldPath}`}>
+    <div
+      className="field"
+      style={error ? { flexWrap: "wrap" } : undefined}
+      data-testid={`field-${fieldPath}`}
+    >
       <span className="field-label">{fieldPath}</span>
       <input
         type="number"
         step="any"
         value={local}
-        onChange={(e) => setLocal(Number(e.target.value))}
+        onChange={(e) => {
+          setLocal(e.target.value);
+          setError(null);
+        }}
         onBlur={commitIfChanged}
         onKeyDown={(e) => {
           if (e.key === "Escape") {
-            setLocal(lastCommitted.current);
+            setLocal(String(lastCommitted.current));
+            setError(null);
             restoreFocus();
           } else commitOnEnterBlur(e);
         }}
         aria-label={fieldPath}
+        aria-invalid={error !== null || undefined}
+        aria-describedby={error !== null ? errorId : undefined}
+        data-testid={`field-${fieldPath}-input`}
       />
+      {error && (
+        <span
+          role="alert"
+          className="field-error"
+          style={FIELD_ERROR_STYLE}
+          id={errorId}
+          data-testid={`field-${fieldPath}-error`}
+        >
+          {error}
+        </span>
+      )}
     </div>
   );
 }
@@ -453,6 +678,12 @@ function BoolEditor({ fieldPath, value, onCommit, entityId }: FieldProps) {
 
 function StringEditor({ fieldPath, value, onCommit, entityId }: FieldProps) {
   const [local, setLocal] = useState(value);
+  // TASK-540 AC3: the `name` field is the entity name (editor.Name);
+  // an empty commit reverts to the current name with an inline
+  // message instead of diverging inspector vs hierarchy. Other
+  // string fields keep accepting empty values unchanged.
+  const [error, setError] = useState<string | null>(null);
+  const errorId = `field-${fieldPath}-error-msg`;
   // TASK-92 ghost-commit guard, same as Vec2Editor.
   const lastCommitted = useRef(value);
   // TASK-363: sync external changes (undo/redo) into the draft.
@@ -462,9 +693,17 @@ function StringEditor({ fieldPath, value, onCommit, entityId }: FieldProps) {
     syncedValue.current = value;
     lastCommitted.current = value;
     setLocal(value);
+    setError(null);
   }, [value]);
   const restoreFocus = useEscapeFocusRestore(entityId);
   const commitIfChanged = () => {
+    if (fieldPath === "name" && isEmptyEntityName(local)) {
+      setLocal(lastCommitted.current);
+      setError(
+        `Entity name must not be empty; kept "${lastCommitted.current}".`,
+      );
+      return;
+    }
     if (local === lastCommitted.current) {
       return;
     }
@@ -472,21 +711,42 @@ function StringEditor({ fieldPath, value, onCommit, entityId }: FieldProps) {
     onCommit(local);
   };
   return (
-    <div className="field" data-testid={`field-${fieldPath}`}>
+    <div
+      className="field"
+      style={error ? { flexWrap: "wrap" } : undefined}
+      data-testid={`field-${fieldPath}`}
+    >
       <span className="field-label">{fieldPath}</span>
       <input
         type="text"
         value={local}
-        onChange={(e) => setLocal(e.target.value)}
+        onChange={(e) => {
+          setLocal(e.target.value);
+          setError(null);
+        }}
         onBlur={commitIfChanged}
         onKeyDown={(e) => {
           if (e.key === "Escape") {
             setLocal(lastCommitted.current);
+            setError(null);
             restoreFocus();
           } else commitOnEnterBlur(e);
         }}
         aria-label={fieldPath}
+        aria-invalid={error !== null || undefined}
+        aria-describedby={error !== null ? errorId : undefined}
       />
+      {error && (
+        <span
+          role="alert"
+          className="field-error"
+          style={FIELD_ERROR_STYLE}
+          id={errorId}
+          data-testid={`field-${fieldPath}-error`}
+        >
+          {error}
+        </span>
+      )}
     </div>
   );
 }
