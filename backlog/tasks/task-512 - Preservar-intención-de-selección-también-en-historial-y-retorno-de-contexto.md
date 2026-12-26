@@ -1,9 +1,10 @@
 ---
 id: TASK-512
 title: Preservar intención de selección también en historial y retorno de contexto
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T18:06:35Z'
+updated_date: '2026-12-26T19:04:08Z'
 labels:
   - deuda-tecnica
   - r12-backlog

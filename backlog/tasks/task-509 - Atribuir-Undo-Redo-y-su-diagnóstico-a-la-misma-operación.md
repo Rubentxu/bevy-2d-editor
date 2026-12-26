@@ -1,9 +1,10 @@
 ---
 id: TASK-509
 title: Atribuir Undo/Redo y su diagnóstico a la misma operación
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T18:06:09Z'
+updated_date: '2026-12-26T19:04:07Z'
 labels:
   - deuda-tecnica
   - r12-backlog
