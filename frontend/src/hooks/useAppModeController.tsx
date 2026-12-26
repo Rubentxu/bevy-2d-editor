@@ -306,6 +306,7 @@ export function useAppModeController(
                   ? findEditorCommand(editorCommands, "edit.new-entity")
                   : undefined
               }
+              onOpenSample={handlers.handleOpenSample}
             />
           </>
         )}

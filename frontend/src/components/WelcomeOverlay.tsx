@@ -24,6 +24,10 @@
  * Controls (truthful about persistence):
  *   - "Skip — don't show again" / "×" / backdrop click → closes the
  *     overlay AND persists the dismissal, so it never reappears.
+ *   - "Open <featured> example" (TASK-543) → closes the overlay for
+ *     this session (no persisted dismissal, like the tour) and opens
+ *     the bundled example through `onOpenSample` — the same guarded
+ *     route the File menu uses (TASK-538), never a direct loader.
  *   - "Take the tour" → closes the overlay and invokes `onTakeTour`.
  *     It does not persist the dismissal: after the tour finishes the
  *     overlay reappears once with the tour button greyed out
@@ -32,6 +36,11 @@
 
 import { useEffect, useState } from "react";
 import { opfsLoadFile, opfsSaveFile } from "../opfs-bridge";
+import {
+  FEATURED_SAMPLE_ID,
+  SAMPLES,
+  type SampleId,
+} from "../services/sampleLoader";
 
 const FLAGS_PATH = "welcome-dismissed.json";
 const WELCOME_DISMISSED_LS_KEY = "bevy-2d-editor:welcome-dismissed";
@@ -194,9 +203,19 @@ const WORKFLOW_CARDS: {
 interface Props {
   onTakeTour?: () => void;
   onSkip?: () => void;
+  /**
+   * TASK-543: open a bundled example through the guarded sample
+   * route (`handleOpenSample`, TASK-538). Absent = no example CTA
+   * (standalone renders).
+   */
+  onOpenSample?: (id: SampleId) => void;
 }
 
-export default function WelcomeOverlay({ onTakeTour, onSkip }: Props) {
+export default function WelcomeOverlay({
+  onTakeTour,
+  onSkip,
+  onOpenSample,
+}: Props) {
   const [hydrated, setHydrated] = useState(false);
   // Local dismissed state — set to true when user clicks Skip or Take the tour
   // so the overlay closes immediately without waiting for parent re-render.
@@ -280,6 +299,17 @@ export default function WelcomeOverlay({ onTakeTour, onSkip }: Props) {
     onTakeTour?.();
   };
 
+  // TASK-543: same session-close semantics as the tour — the overlay
+  // leaves the screen so the loaded example (or its TASK-538 dirty
+  // guard dialog, z-index above this backdrop) is never hidden
+  // behind it, but the persisted dismissal is left to Skip. The
+  // sample itself is opened ONLY through `onOpenSample`, i.e.
+  // `handleOpenSample` with its Guardar/Descartar/Cancelar guard.
+  const handleOpenExample = () => {
+    setDismissed(true);
+    onOpenSample?.(FEATURED_SAMPLE_ID);
+  };
+
   return (
     <div
       className="welcome-overlay-backdrop"
@@ -336,6 +366,16 @@ export default function WelcomeOverlay({ onTakeTour, onSkip }: Props) {
             tour anytime.
           </span>
           <div className="welcome-overlay-actions-right">
+            {onOpenSample && (
+              <button
+                type="button"
+                className="welcome-overlay-button welcome-overlay-button-example"
+                onClick={handleOpenExample}
+                data-testid="welcome-open-example-btn"
+              >
+                Open {SAMPLES[FEATURED_SAMPLE_ID].label} example
+              </button>
+            )}
             <button
               type="button"
               className="welcome-overlay-button ghost"

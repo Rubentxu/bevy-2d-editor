@@ -8,6 +8,11 @@ import {
 } from "../services/scene-assets";
 import { buildHierarchyIndex, searchVisibleEntities } from "./hierarchy-index";
 import type { EditorCommandDescriptor } from "../commands/editorCommands";
+import {
+  FEATURED_SAMPLE_ID,
+  SAMPLES,
+  type SampleId,
+} from "../services/sampleLoader";
 
 /**
  * TASK-36 — row-windowing gate. Above this many visible rows the
@@ -100,6 +105,13 @@ interface Props {
    * below.
    */
   addEntityCommand?: EditorCommandDescriptor;
+  /**
+   * TASK-543: open a bundled example through the guarded sample
+   * route (`handleOpenSample`, TASK-538). Rendered only in the
+   * empty state, beside the Add Entity CTA. Absent = no example
+   * CTA (standalone renders).
+   */
+  onOpenSample?: (id: SampleId) => void;
 }
 
 /** TASK-79: parent segment of an asset local path ("/root/door" -> "/root"). */
@@ -268,6 +280,7 @@ export default function HierarchyPanel({
   onInspectRuntimeLogic,
   deleteEntityCommand,
   addEntityCommand,
+  onOpenSample,
 }: Props) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editValue, setEditValue] = useState("");
@@ -1163,6 +1176,21 @@ export default function HierarchyPanel({
               "add-entity-btn-empty",
               "add-entity-btn add-entity-btn-cta",
             )}
+          {onOpenSample && (
+            <>
+              <div className="panel-empty-subtitle">
+                or explore a complete scene first
+              </div>
+              <button
+                type="button"
+                className="add-entity-btn"
+                data-testid="hierarchy-empty-open-example-btn"
+                onClick={() => onOpenSample(FEATURED_SAMPLE_ID)}
+              >
+                Open {SAMPLES[FEATURED_SAMPLE_ID].label} example
+              </button>
+            </>
+          )}
         </div>
       </div>
     );

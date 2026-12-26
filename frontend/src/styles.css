@@ -5182,6 +5182,19 @@ button.status-segment:last-of-type,
   color: var(--color-ink-muted);
 }
 
+/* TASK-543: the one-click example CTA — outlined accent so it reads
+   as the primary first-run path without competing with the solid
+   tour button beside it. */
+.welcome-overlay-button-example {
+  background: transparent;
+  color: var(--color-ink);
+  border: 1px solid var(--color-accent);
+}
+
+.welcome-overlay-button-example:hover {
+  background: var(--color-surface-hi);
+}
+
 .welcome-overlay-button.ghost:hover {
   background: var(--color-surface-hi);
   color: var(--color-ink);

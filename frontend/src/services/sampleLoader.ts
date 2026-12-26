@@ -160,6 +160,16 @@ export const SAMPLES: Readonly<Record<SampleId, SampleDefinition>> = {
 };
 
 /**
+ * TASK-543: the single featured example behind the one-click CTAs
+ * (WelcomeOverlay and the empty Hierarchy). One id, one source: both
+ * surfaces call the same guarded `handleOpenSample` with this id, so
+ * the first-run guidance can never drift between entry points. The
+ * other registered example stays reachable from the File menu and
+ * the no-saved-project dialog (TASK-542).
+ */
+export const FEATURED_SAMPLE_ID: SampleId = "demo-plataformas";
+
+/**
  * The tour sample's files, kept under the historical name: tests and
  * the Node-side helper share this exact mapping table.
  */

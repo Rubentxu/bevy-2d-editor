@@ -803,6 +803,7 @@ export function AppShell(props: AppShellProps) {
       <WelcomeOverlay
         onTakeTour={() => setTourOpen(true)}
         onSkip={() => undefined}
+        onOpenSample={handlers.handleOpenSample}
       />
       <TutorialStepper open={tourOpen} onClose={() => setTourOpen(false)} />
       <Toasts />

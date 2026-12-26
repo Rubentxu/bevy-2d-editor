@@ -62,7 +62,7 @@ export const TUTORIAL_STEPS: readonly TutorialStep[] = [
     id: 2,
     title: "Build Levels",
     caption:
-      "Place entities on the canvas and tune their transforms. The Hierarchy panel shows the entity tree of the open scene; each instance can override its base values.",
+      "Place entities on the canvas and tune their transforms. The Hierarchy panel shows the entity tree of the open scene; each instance can override its base values. Prefer to explore before building? Open a bundled example — from the welcome screen, the empty Hierarchy, or File → Open … Example — and navigate a complete scene.",
     focusTestId: "hierarchy-panel",
   },
   {
