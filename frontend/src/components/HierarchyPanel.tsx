@@ -297,6 +297,8 @@ export default function HierarchyPanel({
   const [panelCapPx, setPanelCapPx] = useState<number | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
   const zoneRef = useRef<HTMLDivElement | null>(null);
+  // TASK-545: refocused after the no-results "clear search" action.
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
   const scrollRafRef = useRef<number | null>(null);
   // TASK-30: bumped whenever the next committed render must move
   // DOM focus to the focused row (keyboard move, rename return,
@@ -572,6 +574,14 @@ export default function HierarchyPanel({
     }
     return visibleEntities.filter((entity) => !hidden.has(entity.id));
   }, [visibleEntities, hierarchyIndex, collapsedIds]);
+
+  // TASK-545: a non-blank query with zero visible entities is the
+  // no-results state (message + clear action below), distinct from
+  // the empty-scene CTA state (`allEntities.length === 0` branch,
+  // TASK-543), which this never replaces.
+  const trimmedSearchQuery = searchQuery.trim();
+  const noSearchResults =
+    trimmedSearchQuery !== "" && visibleEntities.length === 0;
 
   // TASK-30 (APG flat treeview): aria-setsize/posinset over the
   // visible sibling set (same resolved parent). Computed over the
@@ -1123,8 +1133,16 @@ export default function HierarchyPanel({
     </>
   );
 
+  // TASK-545: clear the filter and return focus to the search box
+  // (the clear button unmounts with the no-results message).
+  const clearSearch = () => {
+    setSearchQuery("");
+    searchInputRef.current?.focus();
+  };
+
   const renderSearch = () => (
     <input
+      ref={searchInputRef}
       type="search"
       className="panel-search"
       data-testid="hierarchy-search"
@@ -1308,6 +1326,28 @@ export default function HierarchyPanel({
           setDragOverId(null);
         }}
       >
+        {noSearchResults && (
+          <div
+            className="panel-empty panel-empty-cta"
+            data-testid="hierarchy-search-empty"
+            aria-live="polite"
+          >
+            <div className="panel-empty-title">
+              Ninguna entidad coincide con {trimmedSearchQuery}
+            </div>
+            <button
+              type="button"
+              className="add-entity-btn"
+              data-testid="hierarchy-search-clear-btn"
+              onClick={(event) => {
+                event.stopPropagation();
+                clearSearch();
+              }}
+            >
+              Limpiar búsqueda
+            </button>
+          </div>
+        )}
         {virtualized && (
           <div aria-hidden="true" style={{ height: windowStart * rowHeight }} />
         )}
