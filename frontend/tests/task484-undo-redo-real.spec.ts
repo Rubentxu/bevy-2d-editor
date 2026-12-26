@@ -40,21 +40,35 @@
  *
  * Every bridge undo/redo call is wrapped so a trap surfaces as
  * `{ok:false, error:"<exact>"}` in the TASK484[...] log lines
- * instead of an opaque Playwright failure (AC3 evidence), and the
- * suite logs the exact WASM artifact it ran against
- * (`TASK484[artifact]`, sha256 + size of
- * `src/wasm/editor_application_bg.wasm`).
+ * instead of an opaque Playwright failure (AC3 evidence).
+ *
+ * TASK-514 (R12-K): the suite additionally proves — once per
+ * cohort/server in `beforeAll`, never at collection — that the
+ * WASM bytes the server actually serves are the artifact of THIS
+ * checkout. Expected identity (disk sha256/bytes of
+ * `src/wasm/editor_application_bg.wasm`, cross-checked against
+ * the `.pipeline-stamp` packaging receipt) is compared with the
+ * sha256/bytes recomputed over `GET <baseURL>/src/wasm/...`, the
+ * URL the glue instantiates in the browser; the full receipt
+ * (`TASK484[served-artifact]`: expected, served, match/reasons,
+ * git HEAD+tree) is logged before any test runs. A mismatch (e.g.
+ * a reused :5173 server from another checkout/copy) fails the
+ * suite named, and a missing expected artifact is NOT_RUN —
+ * neither can pass as evidence for this revision. The former
+ * collection-time disk hash (`TASK484[artifact]`) is gone:
+ * `--list` does no WASM I/O and emits clean JSON.
  *
  * Run (own port 53184, shared :5173 untouched):
  *   ./node_modules/.bin/playwright test \
  *     tests/task484-undo-redo-real.spec.ts \
  *     --config=playwright.task484.config.ts
  */
-import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
-import { resolve } from "node:path";
 import { test, expect, type Page } from "@playwright/test";
 import { waitForEditorReady } from "./helpers/waitForEditorReady";
+import {
+  verifyServedWasmOnce,
+  type ServedWasmReceipt,
+} from "./helpers/servedWasm";
 
 const WASM_LOAD_TIMEOUT = 120_000;
 const P = "t484-p";
@@ -75,20 +89,6 @@ const EMPTY_REDO_ERROR =
 function log484(name: string, data: Record<string, unknown>): void {
   // eslint-disable-next-line no-console
   console.log(`TASK484[${name}] ` + JSON.stringify(data));
-}
-
-/** Identify the exact WASM artifact under test (sha256 + size). */
-function wasmArtifactId(): Record<string, unknown> {
-  const rel = "src/wasm/editor_application_bg.wasm";
-  const abs = resolve(process.cwd(), rel);
-  if (!existsSync(abs)) return { present: false, path: rel };
-  const buf = readFileSync(abs);
-  return {
-    present: true,
-    path: rel,
-    bytes: buf.byteLength,
-    sha256: createHash("sha256").update(buf).digest("hex"),
-  };
 }
 
 type LogState = {
@@ -381,7 +381,29 @@ async function focusRow(page: Page, id: string): Promise<void> {
 }
 
 test.describe("TASK-484 real Undo/Redo over current WASM artifact", { tag: ["@domain"] }, () => {
-  log484("artifact", wasmArtifactId());
+  // TASK-514 (R12-K): verify ONCE per cohort/server (this hook,
+  // memoised in the helper) that the bytes served at baseURL are
+  // this checkout's packaged artifact. Collection above stays
+  // I/O-free; `--list` never reaches this hook. A reused server
+  // serving another checkout's WASM fails here, named, before any
+  // undo/redo evidence is produced.
+  let servedReceipt: ServedWasmReceipt;
+  test.beforeAll(async ({ baseURL }) => {
+    const origin = baseURL ?? "http://localhost:5173";
+    servedReceipt = await verifyServedWasmOnce(origin);
+    log484(
+      "served-artifact",
+      servedReceipt as unknown as Record<string, unknown>,
+    );
+    expect(
+      servedReceipt.expected.present,
+      `TASK-514 NOT_RUN: expected WASM artifact missing under this checkout; served evidence cannot be attributed: ${JSON.stringify(servedReceipt.reasons)}`,
+    ).toBe(true);
+    expect(
+      servedReceipt.match,
+      `TASK-514 served WASM identity mismatch (served artifact is not this checkout's artifact): ${servedReceipt.reasons.join("; ")}`,
+    ).toBe(true);
+  });
 
   test("empty history: undo and redo fail with exact typed causes and change nothing", async ({ page }) => {
     await loadScene(page, "task484-empty");
