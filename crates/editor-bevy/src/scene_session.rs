@@ -244,6 +244,15 @@ impl std::error::Error for ApplyError {}
 pub enum SceneSessionError {
     SessionUnavailable,
     Focus(SceneFocusError),
+    /// TASK-505: refused BEFORE touching session/registry because a
+    /// detached focus is pending custody on this thread. Load /
+    /// scene-change / discard while pending could evict or shadow the
+    /// custodied origin (e.g. `swap_scene` fabricating a scratch doc
+    /// into the origin registry slot when the focused slot was taken).
+    /// Nothing ran; restore the pending custody first.
+    PendingCustody {
+        origin_path: Option<DocumentPath>,
+    },
 }
 
 impl std::fmt::Display for SceneSessionError {
@@ -251,6 +260,11 @@ impl std::fmt::Display for SceneSessionError {
         match self {
             Self::SessionUnavailable => write!(f, "editor session unavailable"),
             Self::Focus(m) => write!(f, "focus: {m}"),
+            Self::PendingCustody { origin_path } => write!(
+                f,
+                "detached custody pending for origin '{}'; restore pending custody first — operation did not run",
+                origin_path.as_ref().map(|p| p.as_str()).unwrap_or("<unknown>")
+            ),
         }
     }
 }
@@ -290,6 +304,10 @@ where
 /// is responsible for either keeping it or resetting it; this is the contract
 /// used by `load_scene_json`).
 pub fn replace_active_doc(mut doc: SceneDocument) -> Result<(), SceneSessionError> {
+    // TASK-505: loading while custody is pending is incompatible —
+    // it would replace/shadow the focused slot and registry entry the
+    // custodied origin must land back into. Refuse before any mutation.
+    pending_custody_guard()?;
     // TASK-58: materialize Sprite2D material-preset defaults on load so
     // legacy scenes (without the optional keys) stay Inspector-editable
     // through SetComponentField. Authored values are never overwritten.
@@ -747,6 +765,20 @@ impl CustodyStatus {
     }
 }
 
+/// TASK-505 guard for load / scene-change / discard seams: while a
+/// detached focus is pending custody those operations must not take,
+/// replace or store the focused scene (origin + history stay exactly
+/// as custodied, no substitute scene is fabricated). The check is a
+/// thread-local peek — no session lock is touched on refusal.
+fn pending_custody_guard() -> Result<(), SceneSessionError> {
+    match pending_custody_status() {
+        CustodyStatus::Pending(info) => Err(SceneSessionError::PendingCustody {
+            origin_path: info.origin_path,
+        }),
+        CustodyStatus::Clear => Ok(()),
+    }
+}
+
 /// Current custody status on this thread (TASK-490).
 pub fn pending_custody_status() -> CustodyStatus {
     PENDING_DETACHED_FOCUS.with(|cell| {
@@ -941,10 +973,20 @@ impl std::error::Error for PendingRestoreError {}
 /// different focused scene. On refusal the focus is RE-CUSTODIED
 /// and [`PendingRestoreError::StillPending`] is returned — the
 /// only copy is never handed out for the caller to drop.
+/// TASK-505: an effective landing marks the preview dirty (existing
+/// rebuild invalidation); a clear/`StillPending` attempt does not.
 pub fn restore_pending_detached_focus() -> Result<(), PendingRestoreError> {
     let detached = take_pending_detached_focus().ok_or(PendingRestoreError::NoPending)?;
     match write_back_detached(detached) {
-        Ok(()) => Ok(()),
+        Ok(()) => {
+            // TASK-505: only an EFFECTIVE recovery (a focus actually
+            // landed) schedules the preview/observation rebuild, via
+            // the existing preview-dirty invalidation. `NoPending`
+            // (clear) and `StillPending` land nothing and leave the
+            // preview flag untouched.
+            scene_state::mark_dirty();
+            Ok(())
+        }
         Err(failure) => {
             // Retain custody. The slot is empty here: we took the
             // occupant above and `write_back_detached` never touches
@@ -1567,6 +1609,10 @@ pub fn mark_active_saved() -> Result<(), SceneSessionError> {
 /// and focus to the baseline document with a fresh log. Returns the
 /// current registry id when an entry backed the focus, else `None`.
 pub fn discard_active_scene() -> Result<Option<String>, SceneSessionError> {
+    // TASK-505: discard while custody is pending is incompatible — it
+    // would reset the registry/focus the custodied origin must land
+    // back into. Refuse before any mutation.
+    pending_custody_guard()?;
     let Some(current) = with_registry(|r| r.current_id()) else {
         return Ok(None);
     };
@@ -1592,6 +1638,12 @@ pub fn discard_active_scene() -> Result<Option<String>, SceneSessionError> {
 /// `old_id` and load whatever is in `new_id` (or an empty scratch doc if
 /// the slot is empty) into the active focus.
 pub fn swap_scene(old_id: &str, new_id: &str) -> Result<(), SceneSessionError> {
+    // TASK-505: scene change while custody is pending is incompatible.
+    // Phase 1 below takes the focused scene directly (outside the
+    // extraction guard); with the origin detached that take yields the
+    // empty slot and the swap would fabricate a scratch scene into the
+    // origin registry slot. Refuse before any take/store.
+    pending_custody_guard()?;
     // Phase 1: take the current focus and stash into the registry's old_id slot.
     // TASK-337: distinguish "session unreachable" (error) from
     // "session reachable, nothing focused" (scratch doc below).

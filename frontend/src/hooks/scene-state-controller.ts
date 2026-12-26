@@ -1,8 +1,15 @@
 import type {
+  CustodyStatus,
   EditorGateway,
+  RestoreCustodyResult,
   SceneObservation,
 } from "../services/EditorGateway";
-import { isExportUnavailableError } from "../services/EditorGateway";
+import {
+  CUSTODY_PENDING_CODE,
+  isExportUnavailableError,
+} from "../services/EditorGateway";
+
+export type { CustodyStatus, RestoreCustodyResult };
 
 /** One atlas frame rectangle (TASK-59), top-left origin in pixels. */
 export interface AtlasRect {
@@ -62,6 +69,9 @@ export interface DispatchResult {
 export interface SceneStateCallbacks {
   onScene(document: SceneDocument | null): void;
   onError(message: string | null): void;
+  /** TASK-505: pending-custody transitions (delivered once per
+   * distinct status; bridges without the custody export never fire). */
+  onCustody?(status: CustodyStatus): void;
 }
 
 /** Parse a Rust revision token `"{counter}:{scene_id}"` (TASK-53). */
@@ -123,6 +133,13 @@ const OBSERVE_ATTEMPTS = 3;
  *   has landed synchronously.
  * - After `unmount()`, nothing publishes and in-flight work
  *   abandons its result.
+ * - TASK-505: a known pending detached custody blocks new edits
+ *   (`custody_pending`, command never reaches the core) until the
+ *   explicit `restorePendingCustody()` lands it — without repeating
+ *   the producing command — and refetches the observation so the
+ *   published document is the restored one. A refused restore
+ *   retains the pending origin/history; custody state is observable
+ *   via `getCustodyStatus()`/`onCustody`.
  */
 export class SceneStateController {
   private readonly gateway: EditorGateway;
@@ -138,6 +155,12 @@ export class SceneStateController {
    * The degraded poll re-observes on a fixed cadence; an unchanged
    * failure must be surfaced once, not re-emitted every tick. */
   private lastSurfacedErrorKey: string | null = null;
+  /** TASK-505: last known pending-custody state. Defaults to clear
+   * for legacy bridges without the custody export (their dispatch
+   * lane is unguarded, exactly as before); a KNOWN pending state
+   * blocks new edits until an explicit restore lands. */
+  private custody: CustodyStatus = { status: "clear" };
+  private lastCustodyKey: string | null = null;
 
   constructor(gateway: EditorGateway, callbacks: SceneStateCallbacks) {
     this.gateway = gateway;
@@ -155,6 +178,82 @@ export class SceneStateController {
   /** Published revision token (`null` = unknown/unpublished). */
   getLastRevision(): string | null {
     return this.lastRevision;
+  }
+
+  /** TASK-505: last known pending-custody state (gateway-observed). */
+  getCustodyStatus(): CustodyStatus {
+    return this.custody;
+  }
+
+  /** TASK-505: whether editing is currently blocked by pending custody. */
+  isCustodyPending(): boolean {
+    return this.custody.status === "pending";
+  }
+
+  private custodyKey(status: CustodyStatus): string {
+    return status.status === "pending"
+      ? `pending\n${status.originPath ?? ""}\n${status.sceneId ?? ""}\n${status.revision}`
+      : "clear";
+  }
+
+  private setCustody(status: CustodyStatus): void {
+    this.custody = status;
+    const key = this.custodyKey(status);
+    if (key === this.lastCustodyKey) return;
+    this.lastCustodyKey = key;
+    this.callbacks.onCustody?.(status);
+  }
+
+  /**
+   * TASK-505: probe the core custody status and remember it
+   * (notifying `onCustody` once per distinct state). A failed probe
+   * (export unavailable / unreadable answer) retains the last known
+   * state — unknown is never rewritten as a fabricated clear; on a
+   * legacy bridge the default clear simply never changes.
+   */
+  async syncCustodyStatus(): Promise<CustodyStatus> {
+    try {
+      const result = await this.gateway.getPendingCustodyStatus();
+      if (result.ok && this.mounted) {
+        this.setCustody(result.value);
+      }
+    } catch {
+      // The gateway contract returns ReadResult errors instead of
+      // throwing; a throwing gateway keeps the last known state.
+    }
+    return this.custody;
+  }
+
+  /**
+   * TASK-505: explicit custody recovery. NEVER repeats the command
+   * that produced the custodied focus — it only lands it through
+   * the gateway. On an effective landing the observation is
+   * refetched through the existing coherent lane, so the published
+   * document is the RESTORED one (never the pre-custody one); when
+   * the origin is not the focused scene, the published view stays
+   * the focused scene's. On `clear` nothing publishes. On failure
+   * custody is retained (re-probed, origin preserved), the cause is
+   * surfaced once, and the caller may retry the RESTORE later.
+   */
+  async restorePendingCustody(): Promise<RestoreCustodyResult> {
+    const result = await this.gateway.restorePendingCustody();
+    if (result.custody === "restored") {
+      this.setCustody({ status: "clear" });
+      if (this.mounted) {
+        await this.fetchSnapshot();
+      }
+    } else if (result.custody === "clear") {
+      this.setCustody({ status: "clear" });
+    } else {
+      await this.syncCustodyStatus();
+      if (this.mounted) {
+        this.surfaceError(
+          result.error ?? "pending custody restore failed",
+          result.code,
+        );
+      }
+    }
+    return result;
   }
 
   private publish(
@@ -267,6 +366,11 @@ export class SceneStateController {
    */
   async checkRevision(): Promise<void> {
     if (!this.mounted) return;
+    // TASK-505: keep the observable custody state current on every
+    // revision check (event/focus/poll lane), without acting on it:
+    // recovery stays the explicit `restorePendingCustody()`.
+    await this.syncCustodyStatus();
+    if (!this.mounted) return;
     try {
       const rev = await this.gateway.getSceneRevision();
       if (!this.mounted) return;
@@ -324,6 +428,21 @@ export class SceneStateController {
     // `dispatch_command`, and the handler must see the flag up.
     this.dispatchInFlight = true;
     try {
+      // TASK-505: editing is blocked ONLY while custody is pending.
+      // Probe first; a known pending custody refuses BEFORE the
+      // command reaches the core (it did not run — retrying it after
+      // restore is no repeat). A failed probe (legacy bridge without
+      // the export) keeps the pre-existing unguarded lane.
+      await this.syncCustodyStatus();
+      if (this.custody.status === "pending") {
+        const pending = this.custody;
+        return {
+          error:
+            `edit blocked: detached custody pending for origin '${pending.originPath ?? "<unknown>"}' ` +
+            "— restore pending custody first; command did not run",
+          code: CUSTODY_PENDING_CODE,
+        };
+      }
       const parsed = await this.gateway.dispatchCommand(envelope);
       if (parsed.snapshot) {
         const document = parsed.snapshot as SceneDocument;

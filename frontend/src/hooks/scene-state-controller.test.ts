@@ -45,6 +45,13 @@
  *   collapsing legacy bracket; `poisoned` surfaces one persistent
  *   named error; recovery publishes one coherent pair; the valid
  *   empty pair (`access: "present"`, `"0:"`) still publishes
+ * - TASK-505 custody: pending status typed at the gateway (absent/
+ *   malformed never fabricate clear); known pending blocks dispatch
+ *   before the bridge (`custody_pending`); explicit restore lands
+ *   without repeating the command and republishes the restored
+ *   document (other-scene origin preserves the focused view);
+ *   failed restore retains origin, surfaces once, retry lands;
+ *   second restore is clear; legacy bridges dispatch unchanged
  * - TASK-482 same-token recovery: a `contended` gap that heals
  *   with NO mutation (scalar token unchanged) still refetches
  *   once via `checkRevision`, clears the warning and republishes
@@ -56,9 +63,11 @@
 import {
   __resetEditorGatewayForTests,
   createEditorGateway,
+  CUSTODY_PENDING_CODE,
   EXPORT_NOT_AVAILABLE_CODE,
   SESSION_POISONED_CODE,
   isExportUnavailableError,
+  type CustodyStatus,
   type EditorGateway,
   type WindowWithBridge,
 } from "../services/EditorGateway";
@@ -139,15 +148,35 @@ interface ControlledHooks {
    * cannot-form-pair lanes). */
   observationEnvelope?: (bridge: ControlledBridge) => unknown;
   throwOnObservation?: boolean;
+  /** TASK-505: refuse the custody restore (StillPending lane). */
+  failCustodyRestore?: boolean;
+  /** TASK-505: override the raw custody-status answer. */
+  custodyStatusEnvelope?: (bridge: ControlledBridge) => unknown;
+  /** TASK-505: when false, a landed restore does not move the
+   * FOCUSED scene counter (origin is another scene's slot). */
+  custodyRestoreMutatesFocused?: boolean;
 }
 
 class ControlledBridge {
   sceneId = "proof-scene";
   counter = 1;
-  calls = { snap: 0, rev: 0, dispatch: 0, obs: 0 };
+  calls = {
+    snap: 0,
+    rev: 0,
+    dispatch: 0,
+    obs: 0,
+    custodyStatus: 0,
+    custodyRestore: 0,
+  };
   hooks: ControlledHooks = {};
   /** TASK-438: expose the single-read coherent export. */
   coherent = false;
+  /** TASK-505: expose the custody exports + pending state. */
+  custodyAvailable = false;
+  custodyPending = false;
+  custodyOriginPath: string | null = "proof-scene";
+  custodySceneId: string | null = "proof-scene";
+  custodyRevision = 7;
   /** Test wiring: sync SCENE_CHANGED emit into the controller. */
   emitSceneChanged: (() => void) | null = null;
 
@@ -209,6 +238,41 @@ class ControlledBridge {
         return this.applyDispatch();
       },
     };
+    if (this.custodyAvailable) {
+      bridge.get_pending_custody_status = () => {
+        this.calls.custodyStatus += 1;
+        if (this.hooks.custodyStatusEnvelope) {
+          return this.hooks.custodyStatusEnvelope(this) as string;
+        }
+        return this.custodyPending
+          ? JSON.stringify({
+              custody: "pending",
+              origin_path: this.custodyOriginPath,
+              scene_id: this.custodySceneId,
+              revision: this.custodyRevision,
+            })
+          : JSON.stringify({ custody: "clear" });
+      };
+      bridge.restore_pending_detached_focus = () => {
+        this.calls.custodyRestore += 1;
+        if (!this.custodyPending) {
+          return JSON.stringify({ custody: "clear" });
+        }
+        if (this.hooks.failCustodyRestore) {
+          throw new Error(
+            "pending detached focus could not be restored (focus conflict: origin scene was re-established); custody retained — restore again later, do not repeat the operation",
+          );
+        }
+        this.custodyPending = false;
+        if (this.hooks.custodyRestoreMutatesFocused !== false) {
+          // Effective landing into the focused scene: its document
+          // and history move, so the observation token advances.
+          this.mutate();
+        }
+        this.emitSceneChanged?.();
+        return JSON.stringify({ custody: "restored" });
+      };
+    }
     if (this.coherent) {
       bridge.get_scene_observation = () => {
         this.calls.obs += 1;
@@ -237,18 +301,21 @@ interface Harness {
   controller: SceneStateController;
   published: SceneDocument[];
   errors: (string | null)[];
+  custodyStates: CustodyStatus[];
 }
 
 function harness(gateway: EditorGateway): Harness {
   const published: SceneDocument[] = [];
   const errors: (string | null)[] = [];
+  const custodyStates: CustodyStatus[] = [];
   const controller = new SceneStateController(gateway, {
     onScene: (document) => {
       if (document !== null) published.push(document);
     },
     onError: (message) => errors.push(message),
+    onCustody: (status) => custodyStates.push(status),
   });
-  return { controller, published, errors };
+  return { controller, published, errors, custodyStates };
 }
 
 function checkCoherentPair(h: Harness, label: string): void {
@@ -2005,6 +2072,227 @@ async function proofSelectionIntent496(): Promise<void> {
   );
 }
 
+// ── TASK-505: pending-custody recovery + preview refresh ─────────────
+
+async function proofCustodyPending505(): Promise<void> {
+  // Gateway decode: clear / pending typed / absent export / malformed.
+  {
+    const clearBridge = new ControlledBridge();
+    clearBridge.custodyAvailable = true;
+    const gwClear = createEditorGateway(clearBridge.asBridge());
+    const clear = await gwClear.getPendingCustodyStatus();
+    check(
+      clear.ok && clear.value.status === "clear",
+      "505-gateway: clear status",
+    );
+
+    const pendingBridge = new ControlledBridge();
+    pendingBridge.custodyAvailable = true;
+    pendingBridge.custodyPending = true;
+    const gwPending = createEditorGateway(pendingBridge.asBridge());
+    const pending = await gwPending.getPendingCustodyStatus();
+    check(
+      pending.ok &&
+        pending.value.status === "pending" &&
+        pending.value.originPath === "proof-scene" &&
+        pending.value.sceneId === "proof-scene" &&
+        pending.value.revision === 7,
+      "505-gateway: pending status carries origin identity",
+    );
+
+    const absent = await createEditorGateway({}).getPendingCustodyStatus();
+    check(
+      !absent.ok && absent.code === EXPORT_NOT_AVAILABLE_CODE,
+      "505-gateway: absent export is export_not_available, never a fabricated clear",
+    );
+
+    const malformedBridge = new ControlledBridge();
+    malformedBridge.custodyAvailable = true;
+    malformedBridge.hooks.custodyStatusEnvelope = () =>
+      JSON.stringify({ custody: "bogus" });
+    const malformed = await createEditorGateway(
+      malformedBridge.asBridge(),
+    ).getPendingCustodyStatus();
+    check(
+      !malformed.ok,
+      "505-gateway: malformed status answer is an explicit error",
+    );
+
+    const noRestore = await createEditorGateway({}).restorePendingCustody();
+    check(
+      noRestore.custody === "failed" &&
+        noRestore.code === EXPORT_NOT_AVAILABLE_CODE,
+      "505-gateway: absent restore export fails typed",
+    );
+  }
+
+  // Controller: known pending custody blocks edits ONLY while pending;
+  // restore lands without repeating the command and republishes the
+  // restored document; a second restore is clear and publishes nothing.
+  {
+    const bridge = new ControlledBridge();
+    bridge.custodyAvailable = true;
+    const gw = createEditorGateway(bridge.asBridge());
+    const h = harness(gw);
+    bridge.emitSceneChanged = () => h.controller.onSceneChangedEvent();
+    h.controller.mount();
+    await h.controller.fetchSnapshot();
+    check(
+      docTag(h.published[h.published.length - 1]) === 1,
+      "505: initial publish rev-1",
+    );
+
+    bridge.custodyPending = true;
+    const synced = await h.controller.syncCustodyStatus();
+    check(
+      synced.status === "pending" && h.controller.isCustodyPending(),
+      "505: pending custody observable by the controller",
+    );
+    check(
+      h.custodyStates.length === 1 && h.custodyStates[0].status === "pending",
+      "505: onCustody fired once for the pending transition",
+    );
+
+    const blocked = await h.controller.dispatch({ command: "x" });
+    check(
+      blocked.code === CUSTODY_PENDING_CODE &&
+        (blocked.error ?? "").includes("command did not run"),
+      "505: dispatch refused as custody_pending before running",
+    );
+    check(
+      bridge.calls.dispatch === 0,
+      "505: blocked command never reached the bridge",
+    );
+
+    const restored = await h.controller.restorePendingCustody();
+    check(restored.custody === "restored", "505: explicit restore lands");
+    check(
+      bridge.calls.custodyRestore === 1,
+      "505: restore called exactly once",
+    );
+    check(
+      bridge.calls.dispatch === 0,
+      "505: restore never repeats the command",
+    );
+    check(!h.controller.isCustodyPending(), "505: custody clear after landing");
+    check(
+      docTag(h.published[h.published.length - 1]) === 2 &&
+        h.controller.getLastRevision() === "2:proof-scene",
+      "505: published document is the RESTORED one (rev-2), not the pre-custody one",
+    );
+    check(
+      h.custodyStates.length === 2 && h.custodyStates[1].status === "clear",
+      "505: onCustody fired for the clear transition",
+    );
+
+    const publishedCount = h.published.length;
+    const again = await h.controller.restorePendingCustody();
+    check(again.custody === "clear", "505: second restore reports clear");
+    check(
+      h.published.length === publishedCount,
+      "505: clear restore publishes nothing new",
+    );
+
+    // Editing unblocked once custody resolved.
+    const after = await h.controller.dispatch({ command: "y" });
+    check(
+      after.error === undefined && bridge.calls.dispatch === 1,
+      "505: dispatch flows after restore",
+    );
+  }
+
+  // Failed restore: custody (origin) retained, cause surfaced once,
+  // nothing publishes; retrying the RESTORE (never the command) lands.
+  {
+    const bridge = new ControlledBridge();
+    bridge.custodyAvailable = true;
+    bridge.custodyPending = true;
+    bridge.hooks.failCustodyRestore = true;
+    const gw = createEditorGateway(bridge.asBridge());
+    const h = harness(gw);
+    h.controller.mount();
+    await h.controller.fetchSnapshot();
+    await h.controller.syncCustodyStatus();
+    check(h.controller.isCustodyPending(), "505-fail: pending before restore");
+
+    const publishedCount = h.published.length;
+    const failed = await h.controller.restorePendingCustody();
+    check(
+      failed.custody === "failed" &&
+        (failed.error ?? "").includes("custody retained"),
+      "505-fail: refused restore reports retained custody",
+    );
+    const kept = h.controller.getCustodyStatus();
+    check(
+      kept.status === "pending" &&
+        kept.originPath === "proof-scene" &&
+        kept.revision === 7,
+      "505-fail: origin/history identity preserved after failed restore",
+    );
+    check(
+      h.published.length === publishedCount,
+      "505-fail: failed restore publishes nothing",
+    );
+    check(
+      h.errors.filter((e) => e !== null).length === 1,
+      "505-fail: cause surfaced exactly once",
+    );
+
+    bridge.hooks.failCustodyRestore = false;
+    const retried = await h.controller.restorePendingCustody();
+    check(retried.custody === "restored", "505-fail: retried restore lands");
+    check(bridge.calls.dispatch === 0, "505-fail: command never repeated");
+    check(
+      docTag(h.published[h.published.length - 1]) === 2,
+      "505-fail: restored document published after retry",
+    );
+  }
+
+  // Origin is another scene: restore lands in its slot; the focused
+  // view (proof-scene) is preserved, never replaced by the origin doc.
+  {
+    const bridge = new ControlledBridge();
+    bridge.custodyAvailable = true;
+    bridge.custodyPending = true;
+    bridge.custodyOriginPath = "other-scene";
+    bridge.custodySceneId = "other-scene";
+    bridge.hooks.custodyRestoreMutatesFocused = false;
+    const gw = createEditorGateway(bridge.asBridge());
+    const h = harness(gw);
+    h.controller.mount();
+    await h.controller.fetchSnapshot();
+    const outcome = await h.controller.restorePendingCustody();
+    check(
+      outcome.custody === "restored",
+      "505-other: restore lands in origin slot",
+    );
+    check(!h.controller.isCustodyPending(), "505-other: custody cleared");
+    check(
+      docTag(h.published[h.published.length - 1]) === 1 &&
+        h.published[h.published.length - 1].scene_id === "proof-scene",
+      "505-other: focused scene view preserved (origin not focused)",
+    );
+  }
+
+  // Legacy bridge without custody exports: dispatch lane unchanged.
+  {
+    const bridge = new ControlledBridge();
+    const gw = createEditorGateway(bridge.asBridge());
+    const h = harness(gw);
+    h.controller.mount();
+    await h.controller.fetchSnapshot();
+    const result = await h.controller.dispatch({ command: "legacy" });
+    check(
+      result.error === undefined && bridge.calls.dispatch === 1,
+      "505-legacy: bridge without custody export dispatches as before",
+    );
+    check(
+      !h.controller.isCustodyPending(),
+      "505-legacy: no fabricated pending state",
+    );
+  }
+}
+
 // ── run ────────────────────────────────────────────────────────────────
 
 async function main(): Promise<void> {
@@ -2022,6 +2310,7 @@ async function main(): Promise<void> {
   await proofAddComponentVerification();
   await proofEntityMutationVerification472();
   await proofSelectionIntent496();
+  await proofCustodyPending505();
   __resetEditorGatewayForTests();
   console.log(`SCENE-OBSERVATION NODE PROOF: PASS (${assertions} assertions)`);
 }

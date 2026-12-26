@@ -40,12 +40,13 @@ use std::time::{Duration, Instant};
 use editor_bevy::document::{Entity, LocalId, SceneDocument};
 use editor_bevy::operation_log::ProcessorApply;
 use editor_bevy::scene_session::{
-    apply_command, has_pending_detached_focus, log_state_snapshot, pending_custody_status,
-    redo_typed, replace_active_doc, restore_focused_scene, restore_focused_scene_replacing,
-    restore_pending_detached_focus, snapshot_active_doc, stash_detached_focus,
-    take_focused_detached, take_pending_detached_focus, undo, undo_redo_failure_message,
-    undo_typed, write_back_detached, ApplyError, CustodyStatus, DetachedFocus,
-    FocusWriteBackFailure, PendingRestoreError, SessionAccessKind, TakeFocusError, UndoRedoError,
+    apply_command, clear_dirty, discard_active_scene, has_pending_detached_focus, is_dirty,
+    log_state_snapshot, pending_custody_status, redo_typed, replace_active_doc,
+    restore_focused_scene, restore_focused_scene_replacing, restore_pending_detached_focus,
+    snapshot_active_doc, stash_detached_focus, swap_scene, take_focused_detached,
+    take_pending_detached_focus, undo, undo_redo_failure_message, undo_typed,
+    write_back_detached, ApplyError, CustodyStatus, DetachedFocus, FocusWriteBackFailure,
+    PendingRestoreError, SceneSessionError, SessionAccessKind, TakeFocusError, UndoRedoError,
     UndoRedoOp,
 };
 use editor_bevy::StableId;
@@ -816,4 +817,173 @@ fn task490_poisoned_undo_then_new_undo_rejected_preserving_pending() {
         return;
     }
     panic!("holder never poisoned mid-window in 25 attempts");
+}
+
+/// TASK-505 AC#2 (preview): only an EFFECTIVE recovery programs the
+/// preview rebuild. With the preview flag clean, a landed restore
+/// marks it dirty (document + history + origin land exactly once,
+/// the producing operation is never repeated); a second restore
+/// attempt finds custody clear and leaves the flag clean.
+#[test]
+fn task505_effective_restore_marks_preview_dirty_clear_restore_does_not() {
+    let _ = take_pending_detached_focus();
+    let arc = fresh_session_arc();
+    install(&arc);
+    replace_active_doc(doc("scene-a", "a", 2)).expect("install A");
+
+    let _ = stash_detached_focus(DetachedFocus {
+        focus: focus_with_history("scene-a", "pend", 2, "pend-new"),
+        origin_path: Some(DocumentPath::new("scene-a")),
+    });
+    assert!(has_pending_detached_focus(), "custody pending");
+
+    // Make the A slot landable (occupant vacated) and the flag clean.
+    {
+        let mut guard = arc.lock().unwrap();
+        let _ = std::mem::take(&mut guard.scene_state_mut(&DocumentPath::new("scene-a")).focus);
+    }
+    clear_dirty();
+    assert!(!is_dirty(), "preview flag clean before recovery");
+
+    restore_pending_detached_focus().expect("effective restore lands");
+    assert!(is_dirty(), "effective recovery must program the preview rebuild");
+    assert!(!has_pending_detached_focus(), "custody cleared by the landing");
+
+    let snap = snapshot_active_doc().expect("restored doc focused");
+    assert_eq!(snap.scene_id, "scene-a");
+    assert_eq!(
+        snap.entities
+            .iter()
+            .filter(|e| e.id.as_str() == "pend-new")
+            .count(),
+        1,
+        "restored exactly once — the operation is never repeated"
+    );
+    assert_eq!(log_state_snapshot().size, 1, "pending history landed");
+
+    clear_dirty();
+    let again = restore_pending_detached_focus();
+    assert!(
+        matches!(again, Err(PendingRestoreError::NoPending)),
+        "second restore must report NoPending (custody clear), got {again:?}"
+    );
+    assert!(!is_dirty(), "a clear restore lands nothing and must not rebuild");
+}
+
+/// TASK-505 AC#1/#2 (failed restore): a refused restore RETAINS the
+/// custody (origin + history) and does not program a preview rebuild.
+#[test]
+fn task505_failed_restore_retains_custody_and_preview_clean() {
+    let _ = take_pending_detached_focus();
+    let arc = fresh_session_arc();
+    install(&arc);
+    replace_active_doc(doc("scene-a", "occupant", 5)).expect("occupant A");
+
+    let _ = stash_detached_focus(DetachedFocus {
+        focus: focus_with_history("scene-a", "pend", 2, "pend-new"),
+        origin_path: Some(DocumentPath::new("scene-a")),
+    });
+
+    clear_dirty();
+    let res = restore_pending_detached_focus();
+    assert!(
+        matches!(
+            res,
+            Err(PendingRestoreError::StillPending {
+                access: SessionAccessKind::FocusConflict,
+                ..
+            })
+        ),
+        "conflicting occupant must refuse as StillPending, got {res:?}"
+    );
+    assert!(!is_dirty(), "a refused restore lands nothing — no rebuild");
+    match pending_custody_status() {
+        CustodyStatus::Pending(info) => {
+            assert_eq!(info.origin_path.as_ref().map(|p| p.as_str()), Some("scene-a"));
+            assert_eq!(info.scene_id.as_deref(), Some("scene-a"));
+        }
+        CustodyStatus::Clear => panic!("failed restore must retain custody"),
+    }
+
+    let pending = take_pending_detached_focus().expect("custody retained");
+    assert_eq!(pending.focus.doc().expect("pending doc").entities.len(), 3);
+    assert_eq!(
+        pending.focus.log().map(|l| l.get_log_size()),
+        Some(1),
+        "pending history preserved"
+    );
+}
+
+/// TASK-505 AC#1 (load/change/discard): while custody is pending,
+/// `replace_active_doc` (load), `swap_scene` (scene change) and
+/// `discard_active_scene` are refused BEFORE touching session or
+/// registry — origin and history preserved, no substitute/scratch
+/// scene fabricated, focused scene untouched.
+#[test]
+fn task505_load_swap_discard_refused_while_pending_preserving_origin() {
+    let _ = take_pending_detached_focus();
+    let arc = fresh_session_arc();
+    install(&arc);
+    replace_active_doc(doc("scene-b", "b", 2)).expect("install B");
+    apply_command(&create("b-new")).expect("seed B history"); // B: 3 ents, log 1
+    let b_before = snapshot_active_doc().expect("B focused");
+
+    let _ = stash_detached_focus(DetachedFocus {
+        focus: focus_with_history("scene-a", "a", 2, "a-new"),
+        origin_path: Some(DocumentPath::new("scene-a")),
+    });
+    assert!(has_pending_detached_focus(), "custody pending");
+
+    let loaded = replace_active_doc(doc("scene-c", "c", 1));
+    assert!(
+        matches!(
+            loaded,
+            Err(SceneSessionError::PendingCustody {
+                origin_path: Some(ref p)
+            }) if p.as_str() == "scene-a"
+        ),
+        "load while pending must refuse naming the origin, got {loaded:?}"
+    );
+
+    let swapped = swap_scene("scene-a", "scene-b");
+    assert!(
+        matches!(swapped, Err(SceneSessionError::PendingCustody { .. })),
+        "scene change while pending must refuse, got {swapped:?}"
+    );
+
+    let discarded = discard_active_scene();
+    assert!(
+        matches!(discarded, Err(SceneSessionError::PendingCustody { .. })),
+        "discard while pending must refuse, got {discarded:?}"
+    );
+
+    // Focused scene (B) untouched: doc + history identical.
+    assert_eq!(snapshot_active_doc(), Some(b_before), "B doc unchanged");
+    assert_eq!(log_state_snapshot().size, 1, "B history unchanged");
+
+    // No scratch/substitute scene was fabricated into the origin slot:
+    // restoring lands the ORIGINAL custodied origin (scene-a + a-new),
+    // never a scratch doc. B stays focused, so read the A slot.
+    restore_pending_detached_focus().expect("origin still restorable after refusals");
+    assert!(!has_pending_detached_focus(), "custody cleared by the landing");
+    {
+        let guard = arc.lock().unwrap();
+        let restored = slot_doc(&guard, "scene-a");
+        assert_eq!(restored.scene_id, "scene-a", "original origin, never a scratch substitute");
+        assert_eq!(
+            restored
+                .entities
+                .iter()
+                .filter(|e| e.id.as_str() == "a-new")
+                .count(),
+            1,
+            "pending history landed exactly once"
+        );
+        assert_eq!(slot_log_size(&guard, "scene-a"), 1, "pending history landed");
+        assert_eq!(
+            guard.focused_scene_path().map(|p| p.as_str().to_string()),
+            Some("scene-b".to_string()),
+            "restore must not steal the focus from scene-b"
+        );
+    }
 }

@@ -133,6 +133,45 @@ export type SceneObservation =
 /** TASK-462 cause code for a poisoned session lock. */
 export const SESSION_POISONED_CODE = "session_poisoned";
 
+/**
+ * TASK-505 cause code: an edit was refused BEFORE running because a
+ * detached focus is pending custody (gateway-local synthetic code,
+ * never a Rust `ErrorCode`). The producing command did not run, so
+ * retrying it AFTER a successful custody restore is no repeat.
+ */
+export const CUSTODY_PENDING_CODE = "custody_pending";
+
+/**
+ * TASK-505: pending detached-custody state (TASK-490 core:
+ * `get_pending_custody_status`). `clear` = no detached focus awaits
+ * restore; `pending` names the custodied origin identity WITHOUT
+ * taking the focus. Distinct from the operation outcome
+ * (applied/rejected/not-run) carried by dispatch errors:
+ * consumers branch on this typed state, never on error text.
+ */
+export type CustodyStatus =
+  | { status: "clear" }
+  | {
+      status: "pending";
+      originPath: string | null;
+      sceneId: string | null;
+      revision: number;
+    };
+
+/**
+ * TASK-505: outcome of an explicit custody restore
+ * (`restore_pending_detached_focus`). `restored` = the custodied
+ * document + history landed in their origin slot (the producing
+ * operation was NOT repeated); `clear` = nothing was pending;
+ * `failed` = the landing was refused (custody retained — the error
+ * names it) or the export is unavailable (`export_not_available`).
+ */
+export interface RestoreCustodyResult {
+  custody: "restored" | "clear" | "failed";
+  error?: string;
+  code?: string;
+}
+
 export interface SceneAssetCatalogSnapshot {
   entries: ReadonlyArray<{
     asset_id: string;
@@ -510,6 +549,22 @@ export interface EditorGateway {
    * `SceneObservation`.
    */
   observeSceneSnapshot(maxAttempts?: number): Promise<SceneObservation>;
+  /**
+   * TASK-505: pending detached-custody status from the core
+   * (`get_pending_custody_status`): `clear`, or the custodied
+   * origin identity while a restore is pending. A missing export
+   * or malformed answer is an explicit `ReadResult` error — never
+   * a fabricated `clear`.
+   */
+  getPendingCustodyStatus(): Promise<ReadResult<CustodyStatus>>;
+  /**
+   * TASK-505: explicitly restore the pending custody WITHOUT
+   * repeating the command that produced it. `restored` lands
+   * document + history in the origin slot; `clear` means nothing
+   * was pending; `failed` retains custody (retry the restore,
+   * never the operation) or names the missing export.
+   */
+  restorePendingCustody(): Promise<RestoreCustodyResult>;
   dispatchCommand(envelope: unknown): Promise<DispatchResult>;
   loadScene(json: string): Promise<ReadResult<unknown>>;
   /** Scene Asset catalog + body access. */
@@ -616,6 +671,8 @@ export interface WindowWithBridge {
   get_scene_observation?: () => Promise<string> | string;
   undo?: () => Promise<string> | string;
   redo?: () => Promise<string> | string;
+  get_pending_custody_status?: () => Promise<string> | string;
+  restore_pending_detached_focus?: () => Promise<string> | string;
   get_log_state?: () => Promise<string> | string;
   scene_create?: (name: string) => Promise<string> | string;
   scene_delete?: (id: string) => Promise<string> | string;
@@ -1591,6 +1648,122 @@ export function createEditorGateway(bridge?: WindowWithBridge): EditorGateway {
         w?.load_scene_json ? () => w.load_scene_json!(json) : undefined,
         "void",
       );
+    },
+    // TASK-505: typed custody surface over the TASK-490 exports.
+    // Wire shapes (Rust JSON strings):
+    //   status:  { custody: "clear" } |
+    //            { custody: "pending", origin_path, scene_id, revision }
+    //   restore: { custody: "restored" | "clear" } (throws when refused)
+    // Unknown/malformed answers are explicit errors, never a
+    // fabricated clear — a consumer must never conclude "no custody
+    // pending" from an answer it could not read.
+    getPendingCustodyStatus: async () => {
+      await ensureReady();
+      const w = bridgeRef();
+      const result = await callNoArg<unknown>(w?.get_pending_custody_status);
+      if (!result.ok) return result as ReadResult<CustodyStatus>;
+      const raw = result.value;
+      if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+        return {
+          ok: false,
+          error:
+            "get_pending_custody_status: incompatible custody status shape",
+        };
+      }
+      const envelope = raw as Record<string, unknown>;
+      if (envelope.custody === "clear") {
+        return { ok: true, value: { status: "clear" } };
+      }
+      if (envelope.custody !== "pending") {
+        return {
+          ok: false,
+          error:
+            "get_pending_custody_status: incompatible custody status shape",
+        };
+      }
+      const originPath =
+        typeof envelope.origin_path === "string" ? envelope.origin_path : null;
+      if (
+        envelope.origin_path !== null &&
+        envelope.origin_path !== undefined &&
+        originPath === null
+      ) {
+        return {
+          ok: false,
+          error:
+            "get_pending_custody_status: incompatible custody status shape",
+        };
+      }
+      const sceneId =
+        typeof envelope.scene_id === "string" ? envelope.scene_id : null;
+      if (
+        envelope.scene_id !== null &&
+        envelope.scene_id !== undefined &&
+        sceneId === null
+      ) {
+        return {
+          ok: false,
+          error:
+            "get_pending_custody_status: incompatible custody status shape",
+        };
+      }
+      const revision = envelope.revision;
+      if (
+        typeof revision !== "number" ||
+        !Number.isFinite(revision) ||
+        revision < 0
+      ) {
+        return {
+          ok: false,
+          error:
+            "get_pending_custody_status: incompatible custody status shape",
+        };
+      }
+      return {
+        ok: true,
+        value: { status: "pending", originPath, sceneId, revision },
+      };
+    },
+    restorePendingCustody: async (): Promise<RestoreCustodyResult> => {
+      await ensureReady();
+      const w = bridgeRef();
+      if (!w?.restore_pending_detached_focus) {
+        return {
+          custody: "failed",
+          error: "restore_pending_detached_focus export not available",
+          code: EXPORT_NOT_AVAILABLE_CODE,
+        };
+      }
+      try {
+        const raw = await w.restore_pending_detached_focus();
+        const decoded = decodeBridgeResult<{ custody?: unknown }>(
+          raw,
+          "json",
+          "restore_pending_detached_focus",
+        );
+        if (!decoded.ok) {
+          return {
+            custody: "failed",
+            error: decoded.error,
+            code: decoded.code,
+          };
+        }
+        const custody = decoded.value?.custody;
+        if (custody === "restored" || custody === "clear") {
+          return { custody };
+        }
+        return {
+          custody: "failed",
+          error:
+            "restore_pending_detached_focus: incompatible custody outcome shape",
+        };
+      } catch (e) {
+        // Refused landing (StillPending): custody is RETAINED in the
+        // core; the error names it. Retry the restore later — never
+        // repeat the operation that produced the custodied focus.
+        const { error, code } = wasmThrownError(e);
+        return { custody: "failed", error, code };
+      }
     },
     getSceneAssetCatalog: async () => {
       await ensureReady();

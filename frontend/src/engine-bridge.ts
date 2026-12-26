@@ -784,6 +784,34 @@ async function doInitEngine(
     emitSceneChanged();
     return result;
   };
+  // TASK-505: pending-custody recovery (TASK-490 WASM exports
+  // `get_pending_custody_status` / `restore_pending_detached_focus`).
+  // Registered only when the loaded module actually exposes them
+  // (TASK-459 pattern): a stale module leaves both bindings absent
+  // and the gateway takes the export-unavailable lane instead of a
+  // callable-looking TypeError. Restore never repeats the command
+  // that produced the custodied focus — it only lands it.
+  if (typeof wasm.get_pending_custody_status === "function") {
+    bridgeApi.get_pending_custody_status = () =>
+      wasm.get_pending_custody_status();
+  }
+  if (typeof wasm.restore_pending_detached_focus === "function") {
+    bridgeApi.restore_pending_detached_focus = () => {
+      const result = wasm.restore_pending_detached_focus();
+      // Existing invalidation (`bevy-scene-changed`): only an
+      // EFFECTIVE landing changes the document/history the preview
+      // and observation must show. A clear (nothing pending) emits
+      // nothing; a thrown still-pending never reaches this line.
+      let custody: unknown;
+      try {
+        custody = (JSON.parse(result) as { custody?: unknown }).custody;
+      } catch {
+        custody = undefined;
+      }
+      if (custody === "restored") emitSceneChanged();
+      return result;
+    };
+  }
   bridgeApi.get_log_state = () => wasm.get_log_state();
   // Expose OPFS persistence for testing
   bridgeApi.save_scene = (name: string) => emitOnSuccess(wasm.save_scene(name));
@@ -1879,6 +1907,55 @@ export async function undo(): Promise<string> {
  */
 export async function redo(): Promise<string> {
   return callBridgeLocal<string>("redo");
+}
+
+/**
+ * Pending detached-custody status (TASK-505, TASK-490 core export):
+ * `{ custody: "clear" }` or the pending origin identity
+ * (`origin_path` / `scene_id` / `revision`) WITHOUT taking the
+ * custodied focus. Consumers distinguish pending vs restored
+ * custody from this typed result, never by parsing error text.
+ */
+export type PendingCustodyStatus =
+  | { custody: "clear" }
+  | {
+      custody: "pending";
+      origin_path: string | null;
+      scene_id: string | null;
+      revision: number;
+    };
+
+export async function getPendingCustodyStatus(): Promise<PendingCustodyStatus> {
+  const raw = callBridgeLocal<string>("get_pending_custody_status");
+  const parsed = JSON.parse(raw) as PendingCustodyStatus;
+  if (parsed?.custody !== "clear" && parsed?.custody !== "pending") {
+    throw new Error(
+      "get_pending_custody_status returned an unknown custody state",
+    );
+  }
+  return parsed;
+}
+
+/**
+ * Restore a pending detached custody (TASK-505): lands the
+ * custodied document + history in their origin slot WITHOUT
+ * repeating the command/undo/redo that produced them. Returns
+ * `{ custody: "restored" }` for an effective landing or
+ * `{ custody: "clear" }` when nothing was pending. A refused
+ * restore throws (custody retained) — retry the restore later,
+ * never repeat the operation.
+ */
+export async function restorePendingCustody(): Promise<{
+  custody: "restored" | "clear";
+}> {
+  const raw = callBridgeLocal<string>("restore_pending_detached_focus");
+  const parsed = JSON.parse(raw) as { custody?: unknown };
+  if (parsed?.custody !== "restored" && parsed?.custody !== "clear") {
+    throw new Error(
+      "restore_pending_detached_focus returned an unknown custody outcome",
+    );
+  }
+  return parsed as { custody: "restored" | "clear" };
 }
 
 /**
