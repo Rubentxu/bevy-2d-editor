@@ -287,6 +287,11 @@ export default function HierarchyPanel({
   // a later Space drops it on the then-focused row. Same onReparent
   // intent as mouse drag (TASK-16 envelope downstream).
   const [grabbedId, setGrabbedId] = useState<string | null>(null);
+  // TASK-465: local (pre-send) reparent rejection reason, rendered
+  // inline with role=alert. Cleared on the next grab/send.
+  const [reparentRejection, setReparentRejection] = useState<string | null>(
+    null,
+  );
   // TASK-45: row context menu (delete projection) anchor.
   const [contextMenu, setContextMenu] = useState<{
     id: string;
@@ -708,6 +713,7 @@ export default function HierarchyPanel({
       !allEntities.some((entity) => entity.id === grabbedId)
     ) {
       setGrabbedId(null);
+      setReparentRejection(null);
     }
   }, [grabbedId, allEntities]);
 
@@ -795,12 +801,59 @@ export default function HierarchyPanel({
     scrollZoneToIndex(index);
   };
 
+  // TASK-465: the ONE destination validation shared by the three
+  // reparent gestures — Space grab/drop (dropGrabbed below), whole-row
+  // HTML5 drag, and the context-menu "Move to scene root". UI policy
+  // only: origin and destination must be real scene-document rows;
+  // synthetic projected rows (TASK-79 instance children, absent from
+  // scene.entities) and self-drops are rejected here with ZERO sends.
+  // Cycle safety stays Rust-owned (processor.rs would_create_cycle ->
+  // WouldCreateCycle + downstream toast); that semantic is
+  // intentionally NOT duplicated in the panel.
+  const reparentDestValid = (
+    entityId: string,
+    newParent: string | null,
+  ): boolean => {
+    if (entityId === newParent) return false;
+    const inScene = (id: string) =>
+      scene?.entities.some((entity) => entity.id === id) ?? false;
+    if (!inScene(entityId)) return false;
+    if (newParent !== null && !inScene(newParent)) return false;
+    return true;
+  };
+
+  // Returns true when the intent was sent downstream. On a local
+  // rejection nothing is sent and the reason is shown inline.
+  const requestReparent = (
+    entityId: string,
+    newParent: string | null,
+  ): boolean => {
+    if (!reparentDestValid(entityId, newParent)) {
+      const nameOf = (id: string) =>
+        labeledEntities.find((e) => e.id === id)?.name ?? id;
+      setReparentRejection(
+        entityId === newParent
+          ? `Cannot move ${nameOf(entityId)} under itself.`
+          : `Cannot move ${nameOf(entityId)}${newParent !== null ? ` under ${nameOf(newParent)}` : ""}: only real scene entities can be reparented (projected rows are read-only).`,
+      );
+      return false;
+    }
+    setReparentRejection(null);
+    onReparent(entityId, newParent);
+    return true;
+  };
+
   // TASK-30 keyboard reparent drop: same onReparent intent as
   // mouse drag (TASK-16 SceneApi envelope + toast downstream).
   // Dropping on a collapsed target expands it so the moved row
   // stays visible.
   const dropGrabbed = (newParent: string | null) => {
     if (grabbedId === null) return;
+    // TASK-465: route through the same shared gate as drag/menu
+    // (previously this called onReparent directly, bypassing the
+    // projected-row validation). A locally rejected drop keeps the
+    // grab and DOM focus so another destination can be chosen.
+    if (!requestReparent(grabbedId, newParent)) return;
     if (newParent !== null && collapsedIds.has(newParent)) {
       setCollapsedIds((prev) => {
         const next = new Set(prev);
@@ -808,7 +861,6 @@ export default function HierarchyPanel({
         return next;
       });
     }
-    onReparent(grabbedId, newParent);
     setGrabbedId(null);
   };
 
@@ -844,7 +896,10 @@ export default function HierarchyPanel({
       event.preventDefault();
       event.stopPropagation();
       if (grabbedId === null) {
-        if (!event.shiftKey) setGrabbedId(current.id);
+        if (!event.shiftKey) {
+          setGrabbedId(current.id);
+          setReparentRejection(null);
+        }
       } else if (event.shiftKey) {
         dropGrabbed(null);
       } else if (grabbedId === current.id) {
@@ -859,6 +914,7 @@ export default function HierarchyPanel({
         event.preventDefault();
         event.stopPropagation();
         setGrabbedId(null);
+        setReparentRejection(null);
       } else if (searchQuery !== "") {
         event.preventDefault();
         event.stopPropagation();
@@ -994,18 +1050,9 @@ export default function HierarchyPanel({
     }
   };
 
-  // TASK-16: delegate to the parent, which routes through SceneApi.
-  // The envelope, dispatch and error surfacing (toast) live there.
-  const reparent = (entityId: string, newParent: string | null) => {
-    // TASK-79: synthetic instance children (and drops onto them) are a
-    // read-only projection of the asset; scene reparenting does not
-    // apply. Real doc entities keep the TASK-16 path unchanged.
-    const inScene = (id: string) =>
-      scene?.entities.some((entity) => entity.id === id) ?? false;
-    if (!inScene(entityId)) return;
-    if (newParent !== null && !inScene(newParent)) return;
-    onReparent(entityId, newParent);
-  };
+  // TASK-465: the former drag/menu-only reparent() gate now lives
+  // above dropGrabbed as reparentDestValid/requestReparent, shared by
+  // all three gestures (keyboard, drag, menu).
 
   const renderSearch = () => (
     <input
@@ -1172,6 +1219,16 @@ export default function HierarchyPanel({
           the scene root, Escape cancels.
         </div>
       )}
+      {reparentRejection !== null && (
+        <div
+          className="hierarchy-reparent-rejected"
+          data-testid="hierarchy-reparent-rejected"
+          role="alert"
+          style={{ color: "var(--color-error)", padding: "8px 16px" }}
+        >
+          {reparentRejection}
+        </div>
+      )}
       {/* TASK-445: permanent discoverability hint for the two real
           reparent gestures — whole-row HTML5 drag (the row itself is
           the drag source; there is no dedicated grab handle element
@@ -1204,7 +1261,7 @@ export default function HierarchyPanel({
         onDrop={(e) => {
           e.preventDefault();
           if (draggedId) {
-            reparent(draggedId, null);
+            requestReparent(draggedId, null);
           }
           setDraggedId(null);
           setDragOverId(null);
@@ -1288,8 +1345,16 @@ export default function HierarchyPanel({
               onDragOver={(e) => {
                 e.preventDefault();
                 e.stopPropagation();
-                if (draggedId !== entity.id) {
+                // TASK-465: highlight only destinations the shared
+                // gate would send (external drags keep the old cue).
+                if (
+                  draggedId !== entity.id &&
+                  (draggedId === null ||
+                    reparentDestValid(draggedId, entity.id))
+                ) {
                   setDragOverId(entity.id);
+                } else if (dragOverId === entity.id) {
+                  setDragOverId(null);
                 }
               }}
               onDragLeave={(e) => {
@@ -1300,12 +1365,8 @@ export default function HierarchyPanel({
               onDrop={(e) => {
                 e.preventDefault();
                 e.stopPropagation();
-                if (
-                  draggedId &&
-                  draggedId !== entity.id &&
-                  scene.entities.some((e) => e.id === draggedId)
-                ) {
-                  reparent(draggedId, entity.id);
+                if (draggedId) {
+                  requestReparent(draggedId, entity.id);
                 }
                 setDraggedId(null);
                 setDragOverId(null);
@@ -1455,8 +1516,9 @@ export default function HierarchyPanel({
           onClick={(e) => e.stopPropagation()}
         >
           {/* TASK-445: menu route to reparent without dragging — sends
-              the target to the scene root through the same reparent()
-              → onReparent → SceneApi path as drag and keyboard drop
+              the target to the scene root through the same
+              requestReparent() → onReparent → SceneApi path as drag
+              and keyboard drop (TASK-465 shared gate)
               (errors surface via the downstream toast; a root move
               cannot create a cycle). Shown only for parented doc
               entities; root rows have nothing to move. */}
@@ -1473,7 +1535,7 @@ export default function HierarchyPanel({
                   const targetId = contextMenu.id;
                   setContextMenu(null);
                   setContextMenuPos(null);
-                  reparent(targetId, null);
+                  requestReparent(targetId, null);
                 }}
               >
                 Move to scene root

@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>TASK-465 HierarchyPanel reparent harness</title>
+    <!-- Panel-scoped styles copied from the task36 harness so the panel
+         renders as in the app without the WASM build. -->
+    <style>
+      body {
+        margin: 0;
+        font-family: sans-serif;
+        background: #1a1a2e;
+        color: #eee;
+      }
+      .panel {
+        width: 320px;
+        height: 100vh;
+        display: flex;
+        flex-direction: column;
+      }
+      .panel-header {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 8px;
+      }
+      .panel-search {
+        margin: 8px;
+        padding: 6px;
+      }
+      .panel-empty {
+        padding: 16px;
+      }
+      .hierarchy-root-zone {
+        flex: 1;
+        overflow-y: auto;
+      }
+      .entity {
+        padding: 6px 8px;
+        cursor: pointer;
+        border-radius: 4px;
+        font-size: 13px;
+        display: flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .entity:hover {
+        background: rgba(255, 255, 255, 0.05);
+      }
+      .entity.selected {
+        background: #0f3460;
+      }
+      .entity.keyboard-grabbed {
+        outline: 2px dashed #ed8936;
+      }
+      .entity-type-icon {
+        width: 18px;
+        flex-shrink: 0;
+        color: #a0aec0;
+        text-align: center;
+      }
+      .entity .name {
+        flex: 1;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .entity .id {
+        color: #666;
+        font-size: 11px;
+        font-family: monospace;
+      }
+      .entity.drag-over {
+        outline: 2px solid #3b82f6;
+        background-color: rgba(59, 130, 246, 0.1);
+      }
+      .badge {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="./task465-harness.tsx"></script>
+  </body>
+</html>
