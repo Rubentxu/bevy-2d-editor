@@ -1,6 +1,7 @@
 import { useEffect, useState, useCallback } from "react";
 import { listScenesExtended, getCurrentSceneId } from "../services/scenes";
 import { SCENE_CHANGED_EVENT } from "../services/EditorGateway";
+import { callBridgeSync } from "../services/bridge-call";
 
 export interface SceneInfo {
   id: string;
@@ -25,6 +26,35 @@ const DEFAULT_SCENES: SceneInfo[] = [];
 const DEGRADED_POLL_MS = 5000;
 
 /**
+ * TASK-454 (E-011): read the active working document's identity
+ * (name + scene_id) straight from the engine snapshot. Same
+ * guarded synchronous-read pattern as the Ctrl+S fallback in
+ * useSceneHandlers; any failure (binding missing, no document)
+ * yields null and the caller keeps the registry list untouched.
+ */
+function readActiveSceneIdentity(): { name?: string; sceneId?: string } | null {
+  try {
+    const raw = callBridgeSync("get_scene_snapshot");
+    const doc =
+      typeof raw === "string" ? JSON.parse(raw) : (raw as unknown);
+    if (doc === null || typeof doc !== "object" || Array.isArray(doc)) {
+      return null;
+    }
+    const name = (doc as { name?: unknown }).name;
+    const sceneId = (doc as { scene_id?: unknown }).scene_id;
+    return {
+      name: typeof name === "string" && name.length > 0 ? name : undefined,
+      sceneId:
+        typeof sceneId === "string" && sceneId.length > 0
+          ? sceneId
+          : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
  * React hook for multi-scene state.
  *
  * Returns `{ scenes, currentId, refresh, error, stale }`. A failed
@@ -44,12 +74,54 @@ export function useScenes() {
         listScenesExtended(),
         getCurrentSceneId(),
       ]);
+      // TASK-454 (E-011): anchor the tab list to the OPEN documents,
+      // not only to the backend registry. The active working scene
+      // may have no registry entry yet (fresh editor, pre-first-save
+      // "Untitled") or the registry current may point at the doc's
+      // internal scene_id after a plain load_project — in both cases
+      // the raw list renders ZERO tabs for the scene the user is
+      // looking at ("solo se ve la escena activa" in the breadcrumb).
+      // Reconcile against the snapshot identity: match by name when
+      // the registry holds the scene under its persisted name,
+      // otherwise surface the active scene as its own tab so
+      // navigation and dirty state stay visible for it. The
+      // synthetic entry's id equals the effective current id, so
+      // tab activation on it is the existing no-op path.
+      let effectiveList = sceneList;
+      let effectiveId = id;
+      const hasCurrent =
+        id !== null && sceneList.some((s) => s.id === id);
+      if (!hasCurrent) {
+        const identity = readActiveSceneIdentity();
+        if (identity?.name) {
+          const byName = sceneList.find((s) => s.name === identity.name);
+          if (byName) {
+            effectiveId = byName.id;
+          } else {
+            const sid = id ?? identity.sceneId ?? identity.name;
+            effectiveList = [
+              ...sceneList,
+              { id: sid, name: identity.name, is_dirty: false, is_active: true },
+            ];
+            effectiveId = sid;
+          }
+        } else if (id !== null) {
+          effectiveList = [
+            ...sceneList,
+            { id, name: id, is_dirty: false, is_active: true },
+          ];
+        }
+      }
       // Equality guards: identical payloads keep the previous
       // references so idle polls/events never re-render consumers.
       setScenes((prev) =>
-        JSON.stringify(prev) === JSON.stringify(sceneList) ? prev : sceneList,
+        JSON.stringify(prev) === JSON.stringify(effectiveList)
+          ? prev
+          : effectiveList,
       );
-      setCurrentId((prev) => (prev === id ? prev : id));
+      setCurrentId((prev) =>
+        prev === effectiveId ? prev : effectiveId,
+      );
       setError(null);
       setStale(false);
     } catch (e) {
