@@ -1,9 +1,12 @@
-import { useEffect, useState, useCallback } from "react";
 import {
-  SceneAssetCatalogEntry,
-  AssetLogState,
+  useEffect,
+  useState,
+  useCallback,
+  useRef,
+  useSyncExternalStore,
+} from "react";
+import {
   SceneAssetDocument,
-  SceneInstance,
   listSceneAssets,
   openSceneAsset,
   closeSceneAsset,
@@ -26,17 +29,9 @@ import {
   getEditorGateway,
   SCENE_CHANGED_EVENT,
 } from "../services/EditorGateway";
+import { SceneAssetsController } from "./scene-assets-controller";
 
-const DEFAULT_ENTRIES: SceneAssetCatalogEntry[] = [];
 const DEFAULT_DOC: SceneAssetDocument | null = null;
-const DEFAULT_LOG_STATE: AssetLogState = {
-  size: 0,
-  can_undo: false,
-  can_redo: false,
-  cursor: 0,
-  dirty: false,
-};
-const DEFAULT_INSTANCES: Record<string, SceneInstance> = {};
 
 /**
  * React hook for Scene Asset state and operations.
@@ -48,78 +43,63 @@ const DEFAULT_INSTANCES: Record<string, SceneInstance> = {};
  * - Event-driven refresh (TASK-340): own CRUD/dispatch/undo/redo/save
  *   already refresh inline, `SCENE_CHANGED_EVENT` covers bridge-side
  *   scene moves, and a degraded 5 s poll bounds Rust-internal drift.
- *   Failures surface in `error` (typed state) instead of console-only.
+ *   Failures surface per resource in `errors` (TASK-473): a successful
+ *   read clears only its own diagnostic and a failed one keeps the
+ *   last good value, so a catalog failure survives a later successful
+ *   log/instances refresh. The legacy shared `error` remains as the
+ *   first failing resource in catalog → logState → instances →
+ *   document order. Refresh state lives in `SceneAssetsController`;
+ *   this hook is its React wiring.
  */
 export function useSceneAssets() {
-  const [entries, setEntries] =
-    useState<SceneAssetCatalogEntry[]>(DEFAULT_ENTRIES);
+  // TASK-473: per-resource refresh state (catalog/logState/instances/
+  // document) lives in the controller; identical outcomes publish no
+  // new snapshot, so unchanged refreshes force no extra render.
+  const controllerRef = useRef<SceneAssetsController | null>(null);
+  if (controllerRef.current === null) {
+    controllerRef.current = new SceneAssetsController({
+      fetchCatalog: () => getEditorGateway().getSceneAssetCatalog(),
+      fetchLogState: getAssetLogState,
+      fetchInstances: getSceneInstances,
+    });
+  }
+  const controller = controllerRef.current;
+  const snapshot = useSyncExternalStore(
+    controller.subscribe,
+    controller.getSnapshot,
+  );
+  const { entries, logState, instances, errors } = snapshot;
+  // Legacy shared diagnostic: first failing resource in fixed
+  // priority order, so it never depends on completion order either.
+  const error =
+    errors.catalog ?? errors.logState ?? errors.instances ?? errors.document;
+
+  useEffect(() => () => controller.invalidate(), [controller]);
+
   const [assetDoc, setAssetDoc] = useState<SceneAssetDocument | null>(
     DEFAULT_DOC,
   );
   const [activeAssetId, setActiveAssetId] = useState<string | null>(null);
-  const [logState, setLogState] = useState<AssetLogState>(DEFAULT_LOG_STATE);
-  const [instances, setInstances] =
-    useState<Record<string, SceneInstance>>(DEFAULT_INSTANCES);
   const [refreshTrigger, setRefreshTrigger] = useState(0);
-  // TASK-340: last refresh failure cause (catalog/log/instances), or
-  // null after a successful read — consumed by UI surfaces instead
-  // of console-only errors.
-  const [error, setError] = useState<string | null>(null);
 
   /**
    * Refresh the catalog entries from the backend. Uses the typed
    * `EditorGateway` for the read; the rest of the asset operations
    * still go through `services/scene-assets` until Wave D2/D3.
    */
-  const refreshCatalog = useCallback(async () => {
-    try {
-      const gateway = getEditorGateway();
-      const result = await gateway.getSceneAssetCatalog();
-      if (!result.ok) {
-        setError(
-          typeof result.error === "string"
-            ? result.error
-            : "useSceneAssets: refreshCatalog failed",
-        );
-        return;
-      }
-      const raw = result.value as unknown;
-      // Backend returns a plain array (get_scene_asset_catalog_json);
-      // accept both shapes defensively.
-      const entries: ReadonlyArray<SceneAssetCatalogEntry> = Array.isArray(raw)
-        ? (raw as ReadonlyArray<SceneAssetCatalogEntry>)
-        : ((raw as { entries?: ReadonlyArray<SceneAssetCatalogEntry> } | null)
-            ?.entries ?? []);
-      setEntries((prev) =>
-        JSON.stringify(prev) === JSON.stringify(entries) ? prev : [...entries],
-      );
-      setError(null);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    }
-  }, []);
+  const refreshCatalog = useCallback(
+    () => controller.refreshCatalog(),
+    [controller],
+  );
 
   /**
    * Refresh the asset log state. Keeps the legacy service wrapper
    * for now; this method is not yet in the gateway scope.
    */
-  const refreshLogState = useCallback(async () => {
-    try {
-      const state = await getAssetLogState();
-      setLogState((prev) =>
-        prev.size === state.size &&
-        prev.can_undo === state.can_undo &&
-        prev.can_redo === state.can_redo &&
-        prev.cursor === state.cursor &&
-        prev.dirty === state.dirty
-          ? prev
-          : state,
-      );
-      setError(null);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    }
-  }, []);
+  const refreshLogState = useCallback(
+    () => controller.refreshLogState(),
+    [controller],
+  );
 
   /**
    * Refresh the scene instances from the backend.
@@ -128,31 +108,15 @@ export function useSceneAssets() {
    * fresh page load before the user has loaded a scene — the refresh effect
    * fires before any user action. Other failures land in `error`.
    */
-  const refreshInstances = useCallback(async () => {
-    try {
-      const inst = await getSceneInstances();
-      setInstances((prev) =>
-        JSON.stringify(prev) === JSON.stringify(inst) ? prev : inst,
-      );
-      setError(null);
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      if (!msg.includes("No scene loaded")) {
-        setError(msg);
-      }
-    }
-  }, []);
+  const refreshInstances = useCallback(
+    () => controller.refreshInstances(),
+    [controller],
+  );
 
   /**
    * Full refresh - catalog + log state + instances.
    */
-  const refresh = useCallback(async () => {
-    await Promise.all([
-      refreshCatalog(),
-      refreshLogState(),
-      refreshInstances(),
-    ]);
-  }, [refreshCatalog, refreshLogState, refreshInstances]);
+  const refresh = useCallback(() => controller.refresh(), [controller]);
 
   /**
    * Open a Scene Asset for editing.
@@ -166,15 +130,19 @@ export function useSceneAssets() {
         const doc = JSON.parse(docJson) as SceneAssetDocument;
         setAssetDoc(doc);
         setActiveAssetId(assetId);
+        controller.recordError("document", null);
         await refreshLogState();
       } catch (e) {
         // Typed channel: rejection propagates to the caller (and the
-        // typed `error` state records it) — TASK-340.
-        setError(e instanceof Error ? e.message : String(e));
+        // per-resource `document` diagnostic records it) — TASK-340/473.
+        controller.recordError(
+          "document",
+          e instanceof Error ? e.message : String(e),
+        );
         throw e;
       }
     },
-    [refreshLogState],
+    [controller, refreshLogState],
   );
 
   /**
@@ -184,8 +152,8 @@ export function useSceneAssets() {
     closeSceneAsset();
     setAssetDoc(null);
     setActiveAssetId(null);
-    setLogState(DEFAULT_LOG_STATE);
-  }, []);
+    controller.resetLogState();
+  }, [controller]);
 
   /**
    * Dispatch an AssetCommand to the open asset.
@@ -369,7 +337,12 @@ export function useSceneAssets() {
     // Catalog state
     entries,
     refreshCatalog,
+    refreshLogState,
+    refresh,
     error,
+    // Per-resource diagnostics (TASK-473): keyed by the read that
+    // failed; each clears only when that same resource recovers.
+    errors,
 
     // Active asset state
     assetDoc,

@@ -24,6 +24,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useScenes } from "../hooks/useScenes";
 import { useSceneAssets } from "../hooks/useSceneAssets";
+import { SCENE_ASSET_RESOURCE_LABELS } from "../hooks/scene-assets-controller";
 import { useCodeFiles } from "../hooks/useCodeFiles";
 import { useAssetFiles } from "../hooks/useAssetFiles";
 import { deleteAssetFile, importAssetFile } from "../services/asset-files";
@@ -252,7 +253,13 @@ export default function AssetNavigator() {
     stale: scenesStale,
     refresh: refreshScenes,
   } = useScenes();
-  const { entries, error: sceneAssetsError, refreshCatalog } = useSceneAssets();
+  const {
+    entries,
+    errors: sceneAssetErrors,
+    refreshCatalog,
+    refreshLogState,
+    refreshInstances,
+  } = useSceneAssets();
   const { files } = useCodeFiles();
   const { files: assetFiles, refresh } = useAssetFiles();
 
@@ -483,17 +490,55 @@ export default function AssetNavigator() {
           </button>
         </span>
       )}
-      {sceneAssetsError && (
+      {/* TASK-473: one labelled diagnostic per failed resource; each
+          retry re-reads only that resource and the aviso clears only
+          when that same resource recovers. Last good data stays. */}
+      {sceneAssetErrors.catalog && (
         <span
           className="import-image-error"
           data-testid="scene-assets-refresh-error"
           role="alert"
         >
-          Scene assets failed to refresh: {sceneAssetsError}{" "}
+          {SCENE_ASSET_RESOURCE_LABELS.catalog} failed to refresh:{" "}
+          {sceneAssetErrors.catalog}{" "}
           <button
             type="button"
             data-testid="scene-assets-refresh-retry"
             onClick={() => void refreshCatalog()}
+          >
+            Retry
+          </button>
+        </span>
+      )}
+      {sceneAssetErrors.logState && (
+        <span
+          className="import-image-error"
+          data-testid="scene-assets-log-refresh-error"
+          role="alert"
+        >
+          {SCENE_ASSET_RESOURCE_LABELS.logState} failed to refresh:{" "}
+          {sceneAssetErrors.logState}{" "}
+          <button
+            type="button"
+            data-testid="scene-assets-log-refresh-retry"
+            onClick={() => void refreshLogState()}
+          >
+            Retry
+          </button>
+        </span>
+      )}
+      {sceneAssetErrors.instances && (
+        <span
+          className="import-image-error"
+          data-testid="scene-assets-instances-refresh-error"
+          role="alert"
+        >
+          {SCENE_ASSET_RESOURCE_LABELS.instances} failed to refresh:{" "}
+          {sceneAssetErrors.instances}{" "}
+          <button
+            type="button"
+            data-testid="scene-assets-instances-refresh-retry"
+            onClick={() => void refreshInstances()}
           >
             Retry
           </button>

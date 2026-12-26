@@ -18,6 +18,7 @@ export const PROFILES = {
     "frontend/src/hooks/useDockPrefs.migration.test.ts",
     "frontend/src/services/bridge-call.test.ts",
     "frontend/src/hooks/scene-state-controller.test.ts",
+    "frontend/src/hooks/scene-assets-controller.test.ts",
   ],
   all: null,
 };
