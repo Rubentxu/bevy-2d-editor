@@ -1177,12 +1177,93 @@ impl std::fmt::Display for UndoRedoError {
 
 impl std::error::Error for UndoRedoError {}
 
+/// TASK-509: one undo/redo operation attributed to itself — the
+/// post-operation snapshot, the revision token of that snapshot and
+/// the resulting log state, all captured from the SAME detached
+/// focus in the SAME gesture (after the applier ran, before the
+/// write-back). The write-back lands that very focus value without
+/// moving its revision counter (`land_detached` stores it as-is),
+/// so the captured token is exactly the token the landed document
+/// carries. Consumers never recompose this triple from later
+/// reads, where an interleaved mutation could substitute its own
+/// revision/log behind a correct undo result (or vice versa).
+#[derive(Debug, Clone, Serialize)]
+pub struct UndoRedoAttribution {
+    pub snapshot: SceneDocument,
+    pub revision: String,
+    pub log: LogStateSnapshot,
+}
+
+/// Capture the attribution triple from the detached focus itself:
+/// snapshot and token and log read from one `&SceneFocus`, so no
+/// mutation can land between the halves (TASK-438 structural
+/// coherence, applied to the history seam).
+pub fn attribution_from_focus(focus: &SceneFocus, snapshot: SceneDocument) -> UndoRedoAttribution {
+    UndoRedoAttribution {
+        revision: focus.revision_token(),
+        log: log_snapshot_of(focus),
+        snapshot,
+    }
+}
+
+/// Log fields of one focus (TASK-509): the same fields
+/// [`log_state_snapshot`] publishes, but read from THIS focus
+/// instead of re-acquiring the session slot. `dirty` is the
+/// focus unsaved flag at capture time.
+fn log_snapshot_of(focus: &SceneFocus) -> LogStateSnapshot {
+    match focus.log() {
+        Some(log) => LogStateSnapshot {
+            size: log.get_log_size(),
+            cursor: log.get_cursor(),
+            can_undo: log.can_undo(),
+            can_redo: log.can_redo(),
+            dirty: focus.dirty().unwrap_or(false),
+        },
+        None => LogStateSnapshot {
+            size: 0,
+            cursor: -1,
+            can_undo: false,
+            can_redo: false,
+            dirty: false,
+        },
+    }
+}
+
+/// The attribution a `FocusNotRestored` failure carries when the
+/// operation WAS applied locally in the detached focus (TASK-509):
+/// the applied-but-unobserved outcome keeps its own snapshot,
+/// revision and log so the consumer can tell it apart from the
+/// empty-history and never-ran causes without re-observing (which
+/// could credit a foreign operation instead).
+pub fn detached_attribution(err: &UndoRedoError) -> Option<UndoRedoAttribution> {
+    match err {
+        UndoRedoError::FocusNotRestored {
+            focus,
+            snapshot: Some(snapshot),
+            ..
+        } => Some(attribution_from_focus(focus, snapshot.clone())),
+        _ => None,
+    }
+}
+
 /// Shared take → operate → write-back core for undo/redo (TASK-461):
 /// `Ok` is returned only after the write-back lands, so document,
 /// history cursor and session focus are coherent in the session.
 fn undo_redo_typed(
     operate: fn(&mut SceneFocus, &ProcessorApply) -> Result<SceneDocument, SceneFocusError>,
 ) -> Result<SceneDocument, UndoRedoError> {
+    undo_redo_attributed(operate).map(|attribution| attribution.snapshot)
+}
+
+/// TASK-509 attributed core: like [`undo_redo_typed`], but the
+/// success value carries snapshot + revision + log captured from
+/// the operated focus before write-back (see
+/// [`UndoRedoAttribution`]). The `FocusNotRestored` failure still
+/// carries its detached focus/snapshot for
+/// [`detached_attribution`].
+fn undo_redo_attributed(
+    operate: fn(&mut SceneFocus, &ProcessorApply) -> Result<SceneDocument, SceneFocusError>,
+) -> Result<UndoRedoAttribution, UndoRedoError> {
     // Phase 1: shared frontier take (TASK-481) — peek+take+origin under
     // one lock acquisition (slot untouched when nothing is focused).
     let DetachedFocus {
@@ -1205,11 +1286,19 @@ fn undo_redo_typed(
         Ok(snap) => (Some(snap), None),
         Err(e) => (None, Some(e)),
     };
+    // TASK-509: capture this operation's own attribution from the
+    // operated focus BEFORE the write-back moves it — revision and
+    // log of the result the applier just produced, never a later
+    // re-read another mutation could have replaced.
+    let attribution = match &snapshot {
+        Some(snap) => Some(attribution_from_focus(&focus, snap.clone())),
+        None => None,
+    };
     match write_back_detached(DetachedFocus { focus, origin_path }) {
         Ok(()) => match (snapshot, applier_error) {
-            (Some(snap), None) => {
+            (Some(_snap), None) => {
                 scene_state::mark_dirty();
-                Ok(snap)
+                Ok(attribution.expect("snapshot present implies attribution captured"))
             }
             (None, Some(e)) => Err(UndoRedoError::Applier(e)),
             _ => unreachable!("local outcome is exactly one of snapshot/error"),
@@ -1232,6 +1321,21 @@ pub fn undo_typed() -> Result<SceneDocument, UndoRedoError> {
 /// Redo the next command, naming the outcome (TASK-461).
 pub fn redo_typed() -> Result<SceneDocument, UndoRedoError> {
     undo_redo_typed(|focus, applier| focus.redo(applier))
+}
+
+/// Undo the most recent command with its own attribution (TASK-509):
+/// snapshot + revision token + resulting log state captured from
+/// the operated focus in the same gesture — see
+/// [`UndoRedoAttribution`]. Failures keep the
+/// [`detached_attribution`] lane for the applied-but-unlanded case.
+pub fn undo_attributed() -> Result<UndoRedoAttribution, UndoRedoError> {
+    undo_redo_attributed(|focus, applier| focus.undo(applier))
+}
+
+/// Redo the next command with its own attribution (TASK-509); see
+/// [`undo_attributed`].
+pub fn redo_attributed() -> Result<UndoRedoAttribution, UndoRedoError> {
+    undo_redo_attributed(|focus, applier| focus.redo(applier))
 }
 
 /// Undo the most recent command in the focused scene's log.
@@ -1290,6 +1394,34 @@ impl std::fmt::Display for UndoRedoOp {
             Self::Undo => write!(f, "Undo"),
             Self::Redo => write!(f, "Redo"),
         }
+    }
+}
+
+/// Stable machine-readable cause code for a failed undo/redo
+/// (TASK-509), mirroring [`undo_redo_failure_message`]'s taxonomy
+/// one-to-one so consumers branch on `code`, never on message
+/// text. The strings are the wire contract shared with the
+/// frontend (`EditorGateway` `NOTHING_TO_UNDO_CODE` /
+/// `NOTHING_TO_REDO_CODE` / `HISTORY_NO_ACTIVE_DOCUMENT_CODE` /
+/// `HISTORY_SESSION_UNAVAILABLE_CODE` / `CUSTODY_PENDING_CODE` /
+/// `HISTORY_FOCUS_NOT_RESTORED_CODE` / `HISTORY_APPLIER_ERROR_CODE`):
+/// empty history, never-ran refusals and the
+/// applied-but-unlanded `FocusNotRestored` case stay distinct, and
+/// none of them is a retry of the operation (the applied-detached
+/// case explicitly forbids repeating it — see the message).
+pub fn undo_redo_failure_code(err: &UndoRedoError, _op: UndoRedoOp) -> &'static str {
+    match err {
+        UndoRedoError::NoActiveDocument => "no_active_document",
+        UndoRedoError::PendingCustody { .. } => "custody_pending",
+        UndoRedoError::SessionUnavailable { .. } => "session_unavailable",
+        UndoRedoError::Applier(SceneFocusError::Log(OperationLogError::NothingToUndo)) => {
+            "nothing_to_undo"
+        }
+        UndoRedoError::Applier(SceneFocusError::Log(OperationLogError::NothingToRedo)) => {
+            "nothing_to_redo"
+        }
+        UndoRedoError::Applier(_) => "applier_error",
+        UndoRedoError::FocusNotRestored { .. } => "focus_not_restored",
     }
 }
 

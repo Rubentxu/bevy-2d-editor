@@ -44,7 +44,8 @@ use editor_bevy::scene_session::{
     log_state_snapshot, pending_custody_status, redo_typed, replace_active_doc,
     restore_focused_scene, restore_focused_scene_replacing, restore_pending_detached_focus,
     snapshot_active_doc, stash_detached_focus, swap_scene, take_focused_detached,
-    take_pending_detached_focus, undo, undo_redo_failure_message, undo_typed,
+    redo_attributed, scene_revision_token, take_pending_detached_focus, undo,
+    undo_attributed, undo_redo_failure_code, undo_redo_failure_message, undo_typed,
     write_back_detached, ApplyError, CustodyStatus, DetachedFocus, FocusWriteBackFailure,
     PendingRestoreError, SceneSessionError, SessionAccessKind, TakeFocusError, UndoRedoError,
     UndoRedoOp,
@@ -986,4 +987,81 @@ fn task505_load_swap_discard_refused_while_pending_preserving_origin() {
             "restore must not steal the focus from scene-b"
         );
     }
+}
+
+/// TASK-509: one undo/redo and its diagnosis are the SAME
+/// operation. The attributed result carries the snapshot, the
+/// revision token and the log state captured from the operated
+/// focus in the same gesture — the revision equals the landed
+/// scene token afterwards (the write-back preserves the focus
+/// counter), the log is the operation's resulting state, and the
+/// failure codes stay distinct (no scene / empty history) with no
+/// detached attribution on never-ran failures.
+#[test]
+fn task509_attributed_undo_redo_carry_own_revision_log_and_codes() {
+    let arc = fresh_session_arc();
+    install(&arc);
+
+    // No scene: typed code, nothing ran.
+    let err = undo_attributed().expect_err("no scene");
+    assert_eq!(
+        undo_redo_failure_code(&err, UndoRedoOp::Undo),
+        "no_active_document"
+    );
+
+    replace_active_doc(doc("scene-1", "ent", 2)).expect("install");
+    apply_command(&create("ent-new")).expect("seed history");
+
+    // Undo attributed: own snapshot (created entity gone), own
+    // revision (the token the landed document now carries), own
+    // resulting log (one entry, cursor before it, redo available).
+    let attributed = undo_attributed().expect("attributed undo");
+    assert_eq!(attributed.snapshot.entities.len(), 2, "undo removed ent-new");
+    assert_eq!(
+        attributed.revision,
+        scene_revision_token(),
+        "attributed revision IS the landed document's token — captured in the gesture, not re-read"
+    );
+    assert!(attributed.revision.ends_with(":scene-1"));
+    assert_eq!(attributed.log.size, 1);
+    assert_eq!(attributed.log.cursor, -1);
+    assert!(!attributed.log.can_undo);
+    assert!(attributed.log.can_redo);
+
+    // Redo attributed: the inverse direction, same discipline.
+    let redone = redo_attributed().expect("attributed redo");
+    assert_eq!(redone.snapshot.entities.len(), 3, "redo restored ent-new");
+    assert_eq!(
+        redone
+            .snapshot
+            .entities
+            .iter()
+            .filter(|e| e.id.as_str() == "ent-new")
+            .count(),
+        1
+    );
+    assert_eq!(redone.revision, scene_revision_token());
+    assert_eq!(redone.log.size, 1);
+    assert_eq!(redone.log.cursor, 0);
+    assert!(redone.log.can_undo);
+    assert!(!redone.log.can_redo);
+
+    // Empty-history diagnosis: typed code, applied=false lane (no
+    // detached attribution), and the document is untouched.
+    let undone = undo_attributed().expect("undo again");
+    assert_eq!(undone.snapshot.entities.len(), 2);
+    let err = undo_attributed().expect_err("history now empty");
+    assert_eq!(
+        undo_redo_failure_code(&err, UndoRedoOp::Undo),
+        "nothing_to_undo"
+    );
+    assert!(
+        editor_bevy::scene_session::detached_attribution(&err).is_none(),
+        "never-ran failure carries no detached attribution"
+    );
+    assert_eq!(
+        snapshot_active_doc().expect("still focused").entities.len(),
+        2,
+        "failed undo changed nothing"
+    );
 }

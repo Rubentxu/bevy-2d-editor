@@ -1256,6 +1256,85 @@ pub fn redo() -> Result<String, JsValue> {
     }
 }
 
+/// TASK-509: one undo attributed to itself as a JSON envelope —
+/// snapshot, revision token and resulting log state captured from
+/// the operated focus in the same gesture
+/// (`scene_session::undo_attributed`), so an interleaved mutation
+/// can never be credited as the undo's result (or its diagnosis).
+/// Never throws: failures ride the envelope with their typed
+/// `code` ([`scene_session::undo_redo_failure_code`]) and the
+/// TASK-481 `message`; the applied-but-unlanded case
+/// (`focus_not_restored` with `applied: true`) additionally carries
+/// the detached operation's own snapshot/revision/log.
+fn undo_operation_json() -> String {
+    undo_redo_operation_json(
+        scene_session::undo_attributed(),
+        scene_session::UndoRedoOp::Undo,
+    )
+}
+
+/// TASK-509: redo counterpart of [`undo_operation_json`].
+fn redo_operation_json() -> String {
+    undo_redo_operation_json(
+        scene_session::redo_attributed(),
+        scene_session::UndoRedoOp::Redo,
+    )
+}
+
+fn undo_redo_operation_json(
+    result: Result<scene_session::UndoRedoAttribution, scene_session::UndoRedoError>,
+    op: scene_session::UndoRedoOp,
+) -> String {
+    match result {
+        Ok(attribution) => serde_json::json!({
+            "outcome": "applied",
+            "snapshot": attribution.snapshot,
+            "revision": attribution.revision,
+            "log": attribution.log,
+        })
+        .to_string(),
+        Err(err) => {
+            // Code and detached attribution borrow the error BEFORE
+            // the message consumes it (the message custodies a
+            // `FocusNotRestored` focus as pending custody).
+            let code = scene_session::undo_redo_failure_code(&err, op);
+            let detached = scene_session::detached_attribution(&err);
+            let message = scene_session::undo_redo_failure_message(err, op);
+            let mut envelope = serde_json::json!({
+                "outcome": "failed",
+                "code": code,
+                "message": message,
+                "applied": detached.is_some(),
+            });
+            if let Some(attribution) = detached {
+                envelope["snapshot"] = serde_json::json!(attribution.snapshot);
+                envelope["revision"] = serde_json::json!(attribution.revision);
+                envelope["log"] = serde_json::json!(attribution.log);
+            }
+            envelope.to_string()
+        }
+    }
+}
+
+/// Undo the last operation with its own attributed result envelope
+/// (TASK-509): `{"outcome":"applied","snapshot":…,"revision":…,
+/// "log":…}` on success, `{"outcome":"failed","code":…,
+/// "message":…,"applied":bool}` on failure (plus the detached
+/// snapshot/revision/log when the operation applied but its
+/// write-back did not land). The legacy [`undo`] snapshot string
+/// contract is unchanged for existing consumers.
+#[wasm_bindgen]
+pub fn undo_operation() -> String {
+    undo_operation_json()
+}
+
+/// Redo with its own attributed result envelope (TASK-509); see
+/// [`undo_operation`]. The legacy [`redo`] contract is unchanged.
+#[wasm_bindgen]
+pub fn redo_operation() -> String {
+    redo_operation_json()
+}
+
 /// Restore a pending detached custody (TASK-490 consumer recovery):
 /// lands the custodied document + history in their origin slot
 /// WITHOUT repeating the command/undo/redo that produced them.

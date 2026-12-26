@@ -294,6 +294,245 @@ export function validateDispatchResultShape(
 }
 
 /**
+ * TASK-509: cause codes for one undo/redo operation attributed to
+ * itself. The attributed lanes (`undo_operation`/`redo_operation`
+ * envelopes) carry these strings from Rust verbatim
+ * (`scene_session::undo_redo_failure_code`); the legacy lane below
+ * derives the same codes from the TASK-481 message texts, which
+ * are the stable legacy contract. `custody_pending` already exists
+ * above as the TASK-505 gateway-local code with the same string.
+ * None of these is retried automatically: the empty-history and
+ * never-ran causes ran nothing, and `focus_not_restored` with
+ * `applied: true` forbids repeating the operation (restore the
+ * pending custody instead).
+ */
+export const MALFORMED_UNDO_RESULT_CODE = "malformed_undo_result";
+export const NOTHING_TO_UNDO_CODE = "nothing_to_undo";
+export const NOTHING_TO_REDO_CODE = "nothing_to_redo";
+export const HISTORY_NO_ACTIVE_DOCUMENT_CODE = "no_active_document";
+export const HISTORY_SESSION_UNAVAILABLE_CODE = "session_unavailable";
+export const HISTORY_FOCUS_NOT_RESTORED_CODE = "focus_not_restored";
+export const HISTORY_APPLIER_ERROR_CODE = "applier_error";
+
+/** Which history operation an attributed result describes. */
+export type UndoRedoOpName = "undo" | "redo";
+
+/** Operation-log state captured with the operation itself (TASK-509). */
+export interface UndoRedoLogState {
+  size: number;
+  cursor: number;
+  can_undo: boolean;
+  can_redo: boolean;
+  dirty: boolean;
+}
+
+/**
+ * TASK-509 attributed undo/redo outcome: the snapshot, revision
+ * and log of the operation that actually ran, captured together
+ * by the core (`undo_operation` envelope) — never recomposed from
+ * reads taken after the operation returned, where an interleaved
+ * mutation could substitute its own revision/log (or its error)
+ * behind this result. On the legacy bridge lane (no attributed
+ * export) the success snapshot is the one the legacy call itself
+ * returned and `revision`/`log` stay explicitly `null` (unknown),
+ * never guessed from a later read. A failure keeps its typed
+ * `code`; `applied: true` marks the applied-but-unlanded outcome
+ * (detached custody), which additionally carries that operation's
+ * own snapshot/revision/log when the lane provides them.
+ */
+export type UndoRedoResult =
+  | {
+      ok: true;
+      op: UndoRedoOpName;
+      snapshot: unknown;
+      revision: string | null;
+      log: UndoRedoLogState | null;
+    }
+  | {
+      ok: false;
+      op: UndoRedoOpName;
+      error: string;
+      code: string;
+      applied: boolean;
+      snapshot?: unknown;
+      revision?: string | null;
+      log?: UndoRedoLogState | null;
+    };
+
+function undoSnapshotSceneId(
+  snapshot: unknown,
+  isPlain: (value: unknown) => value is Record<string, unknown>,
+): string | null {
+  if (!isPlain(snapshot)) return null;
+  if (typeof snapshot.scene_id !== "string" || snapshot.scene_id.length === 0) {
+    return null;
+  }
+  if (
+    typeof snapshot.name !== "string" ||
+    typeof snapshot.version !== "string"
+  ) {
+    return null;
+  }
+  if (!Array.isArray(snapshot.entities)) return null;
+  for (const entity of snapshot.entities) {
+    if (!isPlain(entity)) return null;
+    if (typeof entity.id !== "string" || entity.id.length === 0) return null;
+    if (typeof entity.name !== "string") return null;
+    if (entity.components !== undefined && !Array.isArray(entity.components)) {
+      return null;
+    }
+  }
+  return snapshot.scene_id;
+}
+
+function undoRevisionSceneId(revision: unknown): string | null {
+  if (typeof revision !== "string" || revision.length === 0) return null;
+  const sep = revision.indexOf(":");
+  const counter = sep < 0 ? NaN : Number(revision.slice(0, sep));
+  if (sep < 0 || !Number.isInteger(counter) || counter < 0) return null;
+  return revision.slice(sep + 1);
+}
+
+function isUndoLogState(
+  value: unknown,
+  isPlain: (value: unknown) => value is Record<string, unknown>,
+): value is UndoRedoLogState {
+  if (!isPlain(value)) return false;
+  return (
+    Number.isInteger(value.size) &&
+    (value.size as number) >= 0 &&
+    Number.isInteger(value.cursor) &&
+    (value.cursor as number) >= -1 &&
+    typeof value.can_undo === "boolean" &&
+    typeof value.can_redo === "boolean" &&
+    typeof value.dirty === "boolean"
+  );
+}
+
+/**
+ * TASK-509: validate the FORM of an attributed undo/redo envelope
+ * before anyone trusts it (TASK-508 discipline for the history
+ * seam): the outcome tag, the snapshot/revision/log triple's
+ * internal coherence (the token must belong to the snapshot's
+ * scene), and the failure lane's code/message/applied fields. An
+ * applied-but-unlanded failure must carry its detached triple; a
+ * never-ran failure must carry none. Anything else is malformed —
+ * an explicit typed error, never a success with guessed data and
+ * never a re-read to repair the envelope.
+ */
+export function validateUndoRedoEnvelopeShape(
+  result: unknown,
+  op: UndoRedoOpName,
+):
+  | { ok: true }
+  | { ok: false; cause: string; code: typeof MALFORMED_UNDO_RESULT_CODE } {
+  const malformed = (cause: string) =>
+    ({
+      ok: false as const,
+      cause,
+      code: MALFORMED_UNDO_RESULT_CODE,
+    }) as const;
+  const isPlain = (value: unknown): value is Record<string, unknown> =>
+    typeof value === "object" && value !== null && !Array.isArray(value);
+  if (!isPlain(result)) {
+    return malformed(
+      `${op} operation result is not an object (got ${result === null ? "null" : Array.isArray(result) ? "array" : typeof result})`,
+    );
+  }
+  const outcome: unknown = result.outcome;
+  if (outcome !== "applied" && outcome !== "failed") {
+    return malformed(
+      `${op} operation result \`outcome\` is not "applied"/"failed"`,
+    );
+  }
+  const checkTriple = (): string | null => {
+    const sceneId = undoSnapshotSceneId(result.snapshot, isPlain);
+    if (sceneId === null) {
+      return `${op} operation snapshot is not a valid scene document`;
+    }
+    const revisionSceneId = undoRevisionSceneId(result.revision);
+    if (revisionSceneId === null) {
+      return `${op} operation revision is not a "{counter}:{scene_id}" token`;
+    }
+    if (revisionSceneId !== sceneId) {
+      return `${op} operation revision does not belong to its snapshot scene (incoherent pair)`;
+    }
+    if (!isUndoLogState(result.log, isPlain)) {
+      return `${op} operation log state is malformed`;
+    }
+    return null;
+  };
+  if (outcome === "applied") {
+    const bad = checkTriple();
+    return bad ? malformed(bad) : { ok: true };
+  }
+  if (typeof result.code !== "string" || result.code.length === 0) {
+    return malformed(`${op} failure envelope carries no cause \`code\``);
+  }
+  if (typeof result.message !== "string") {
+    return malformed(`${op} failure envelope carries no \`message\``);
+  }
+  if (typeof result.applied !== "boolean") {
+    return malformed(`${op} failure envelope carries no boolean \`applied\``);
+  }
+  if (result.applied) {
+    const bad = checkTriple();
+    return bad
+      ? malformed(`applied-but-unlanded ${op} failure: ${bad}`)
+      : { ok: true };
+  }
+  if (
+    result.snapshot !== undefined ||
+    result.revision !== undefined ||
+    result.log !== undefined
+  ) {
+    return malformed(
+      `never-ran ${op} failure carries a snapshot/revision/log (contradictory)`,
+    );
+  }
+  return { ok: true };
+}
+
+/**
+ * TASK-509 legacy lane: derive the typed cause of a thrown legacy
+ * `undo`/`redo` from its TASK-481 message text. Only the stable,
+ * verbatim Rust messages are classified (empty history, no active
+ * document, custody pending, session unavailable, focus
+ * write-back); anything else keeps the generic applier-error code
+ * with its message verbatim. `applied` is true only for the
+ * message that states the operation WAS applied in the detached
+ * focus — that outcome must never be repeated.
+ */
+export function classifyLegacyUndoFailure(
+  message: string,
+  op: UndoRedoOpName,
+): { code: string; applied: boolean } {
+  if (message.startsWith("Nothing to undo")) {
+    return { code: NOTHING_TO_UNDO_CODE, applied: false };
+  }
+  if (message.startsWith("Nothing to redo")) {
+    return { code: NOTHING_TO_REDO_CODE, applied: false };
+  }
+  if (message.startsWith("No scene loaded")) {
+    return { code: HISTORY_NO_ACTIVE_DOCUMENT_CODE, applied: false };
+  }
+  if (message.includes("detached custody pending")) {
+    return { code: CUSTODY_PENDING_CODE, applied: false };
+  }
+  if (message.includes("session unavailable")) {
+    return { code: HISTORY_SESSION_UNAVAILABLE_CODE, applied: false };
+  }
+  if (message.includes("Focus write-back to session failed")) {
+    return {
+      code: HISTORY_FOCUS_NOT_RESTORED_CODE,
+      applied: message.includes("WAS applied"),
+    };
+  }
+  void op;
+  return { code: HISTORY_APPLIER_ERROR_CODE, applied: false };
+}
+
+/**
  * TASK-505: pending detached-custody state (TASK-490 core:
  * `get_pending_custody_status`). `clear` = no detached focus awaits
  * restore; `pending` names the custodied origin identity WITHOUT
@@ -718,6 +957,19 @@ export interface EditorGateway {
    */
   restorePendingCustody(): Promise<RestoreCustodyResult>;
   dispatchCommand(envelope: unknown): Promise<DispatchResult>;
+  /**
+   * TASK-509: undo attributed to its own operation — snapshot,
+   * revision and log captured together by the core gesture (or,
+   * on a legacy bridge without the attributed export, the legacy
+   * call's own returned snapshot with revision/log explicitly
+   * unknown). Never recomposes the result from later reads, so an
+   * interleaved mutation cannot be credited as this undo (or its
+   * diagnosis); failures keep their typed cause and are never
+   * retried automatically.
+   */
+  undoScene(): Promise<UndoRedoResult>;
+  /** TASK-509: redo counterpart of `undoScene`. */
+  redoScene(): Promise<UndoRedoResult>;
   loadScene(json: string): Promise<ReadResult<unknown>>;
   /** Scene Asset catalog + body access. */
   getSceneAssetCatalog(): Promise<ReadResult<SceneAssetCatalogSnapshot>>;
@@ -823,6 +1075,9 @@ export interface WindowWithBridge {
   get_scene_observation?: () => Promise<string> | string;
   undo?: () => Promise<string> | string;
   redo?: () => Promise<string> | string;
+  // TASK-509 attributed envelopes (JSON strings, never throw).
+  undo_operation?: () => Promise<string> | string;
+  redo_operation?: () => Promise<string> | string;
   get_pending_custody_status?: () => Promise<string> | string;
   restore_pending_detached_focus?: () => Promise<string> | string;
   get_log_state?: () => Promise<string> | string;
@@ -1669,6 +1924,102 @@ export function createEditorGateway(bridge?: WindowWithBridge): EditorGateway {
     return { kind: "pair", snapshot, revision };
   };
 
+  // TASK-509: one attributed history operation. The attributed
+  // export's envelope is the whole result (snapshot + revision +
+  // log captured by the core in the operation's own gesture);
+  // the legacy lane credits only the snapshot the legacy call
+  // itself returned and leaves revision/log explicitly unknown.
+  // No path re-reads scene state after the operation ran.
+  const runHistoryOperation = async (
+    op: UndoRedoOpName,
+  ): Promise<UndoRedoResult> => {
+    await ensureReady();
+    const w = bridgeRef();
+    const fail = (
+      error: string,
+      code: string,
+      applied = false,
+      extra?: Pick<
+        UndoRedoResult & { ok: false },
+        "snapshot" | "revision" | "log"
+      >,
+    ): UndoRedoResult => ({ ok: false, op, error, code, applied, ...extra });
+    const attributed = op === "undo" ? w?.undo_operation : w?.redo_operation;
+    if (attributed) {
+      try {
+        const raw = await attributed();
+        const decoded = decodeBridgeResult<unknown>(
+          raw,
+          "json",
+          `${op}_operation`,
+        );
+        if (!decoded.ok) {
+          return fail(decoded.error, MALFORMED_UNDO_RESULT_CODE);
+        }
+        const shape = validateUndoRedoEnvelopeShape(decoded.value, op);
+        if (!shape.ok) {
+          return fail(
+            `malformed ${op} operation result: ${shape.cause}`,
+            shape.code,
+          );
+        }
+        const envelope = decoded.value as Record<string, unknown>;
+        if (envelope.outcome === "applied") {
+          return {
+            ok: true,
+            op,
+            snapshot: envelope.snapshot,
+            revision: envelope.revision as string,
+            log: envelope.log as UndoRedoLogState,
+          };
+        }
+        return fail(
+          envelope.message as string,
+          envelope.code as string,
+          envelope.applied as boolean,
+          envelope.snapshot !== undefined
+            ? {
+                snapshot: envelope.snapshot,
+                revision: envelope.revision as string,
+                log: envelope.log as UndoRedoLogState,
+              }
+            : undefined,
+        );
+      } catch (e) {
+        const { error, code } = wasmThrownError(e);
+        if (code) return fail(error, code);
+        const classified = classifyLegacyUndoFailure(error, op);
+        return fail(error, classified.code, classified.applied);
+      }
+    }
+    const legacy = op === "undo" ? w?.undo : w?.redo;
+    if (!legacy) {
+      return fail(`${op} export not available`, EXPORT_NOT_AVAILABLE_CODE);
+    }
+    try {
+      const raw = await legacy();
+      const decoded = decodeBridgeResult<unknown>(raw, "json", op);
+      if (!decoded.ok) {
+        return fail(decoded.error, MALFORMED_UNDO_RESULT_CODE);
+      }
+      // The legacy call's OWN returned snapshot, with revision/log
+      // explicitly unknown — never a token read back afterwards,
+      // which could credit an interleaved foreign mutation.
+      return {
+        ok: true,
+        op,
+        snapshot: decoded.value,
+        revision: null,
+        log: null,
+      };
+    } catch (e) {
+      const { error, code } = wasmThrownError(e);
+      if (code) return fail(error, code);
+      const classified = classifyLegacyUndoFailure(error, op);
+      return fail(error, classified.code, classified.applied);
+    }
+  };
+
   return {
     isReady: () => {
       const w = bridgeRef();
@@ -1804,6 +2155,9 @@ export function createEditorGateway(bridge?: WindowWithBridge): EditorGateway {
         return code ? { error, code } : { error };
       }
     },
+    // TASK-509: attributed history operations (see runHistoryOperation).
+    undoScene: async () => runHistoryOperation("undo"),
+    redoScene: async () => runHistoryOperation("redo"),
     loadScene: async (json: string) => {
       await ensureReady();
       const w = bridgeRef();

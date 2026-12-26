@@ -840,6 +840,24 @@ async function doInitEngine(
     window.dispatchEvent(new Event("bevy-scene-changed"));
   };
 
+  // TASK-509: emit the scene-changed invalidation only when an
+  // attributed history envelope reports `applied` (a failed
+  // envelope — empty history, never-ran refusal — changed no
+  // document; the applied-but-unlanded case is already pending
+  // custody, whose restore emits on landing).
+  const emitOnAppliedOperation = (result: unknown): void => {
+    try {
+      const outcome =
+        typeof result === "string"
+          ? (JSON.parse(result) as { outcome?: unknown }).outcome
+          : undefined;
+      if (outcome === "applied") emitSceneChanged();
+    } catch {
+      // A malformed envelope emits nothing; the gateway's shape
+      // validation reports it typed instead.
+    }
+  };
+
   // TASK-340: wrap a mutating wrapper's result so the scene-changed
   // event fires once the mutation actually succeeded (sync return or
   // resolved promise). This is the invalidation signal that replaced
@@ -882,6 +900,27 @@ async function doInitEngine(
     emitSceneChanged();
     return result;
   };
+  // TASK-509: attributed history operations. Registered only when
+  // the loaded module exposes them (TASK-459 pattern): a stale
+  // module leaves the bindings absent and the gateway takes the
+  // legacy lane with an explicitly unknown revision. The scene-
+  // changed invalidation fires only for an `applied` outcome —
+  // a failed envelope changed no document (its diagnosis rides
+  // the envelope itself, never a re-read).
+  if (typeof wasm.undo_operation === "function") {
+    bridgeApi.undo_operation = () => {
+      const result = wasm.undo_operation();
+      emitOnAppliedOperation(result);
+      return result;
+    };
+  }
+  if (typeof wasm.redo_operation === "function") {
+    bridgeApi.redo_operation = () => {
+      const result = wasm.redo_operation();
+      emitOnAppliedOperation(result);
+      return result;
+    };
+  }
   // TASK-505: pending-custody recovery (TASK-490 WASM exports
   // `get_pending_custody_status` / `restore_pending_detached_focus`).
   // Registered only when the loaded module actually exposes them

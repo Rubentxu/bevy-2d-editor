@@ -24,8 +24,9 @@
  *     `EditorGateway.dispatchCommand()`, the same dispatcher and
  *     Rust operation log the GUI uses, so a tool edit is visible
  *     immediately and undoable through the same history
- *     (`scene.undo` calls the same bridge `undo` the keyboard
- *     shortcut uses).
+ *     (`scene.undo` goes through the gateway's attributed
+ *     `undoScene` — the operation's own snapshot/revision/log or
+ *     its typed diagnosis, never a re-read afterwards, TASK-509).
  *   - Passports with no graphic-session dispatcher analogue carry
  *     no WebMcp surface and therefore derive no tool (declared in
  *     `surfaces_of`): native filesystem ops (`scene.create` /
@@ -88,15 +89,20 @@
  */
 
 import {
+  CUSTODY_PENDING_CODE,
   EFFECT_INDETERMINATE_CODE,
   EFFECT_NO_OP_CODE,
   EFFECT_UNCONFIRMED_CODE,
   EXPORT_NOT_AVAILABLE_CODE,
+  HISTORY_FOCUS_NOT_RESTORED_CODE,
+  HISTORY_SESSION_UNAVAILABLE_CODE,
   MALFORMED_DISPATCH_RESULT_CODE,
+  MALFORMED_UNDO_RESULT_CODE,
   validateDispatchResultShape,
   type DispatchResult,
   type ReadResult,
   type SceneObservation,
+  type UndoRedoResult,
 } from "./EditorGateway";
 import {
   verifyAddEffectOutcome,
@@ -165,8 +171,15 @@ export interface WebMcpGatewayLike {
    */
   observeSceneSnapshot(maxAttempts?: number): Promise<SceneObservation>;
   dispatchCommand(envelope: unknown): Promise<DispatchResult>;
+  /**
+   * TASK-509: ONE attributed undo — the gateway returns the
+   * operation's own snapshot/revision/log (or its typed failure
+   * cause); the adapter never re-observes after the undo to
+   * compose its result, so an interleaved mutation cannot be
+   * credited as the undo (or its diagnosis).
+   */
+  undoScene(): Promise<UndoRedoResult>;
   bridge: {
-    undo?: () => Promise<string> | string;
     // Real export returns a JsValue (array of type ids); the
     // headless fake returns a JSON string — both are handled.
     list_schemas?: () => Promise<unknown> | unknown;
@@ -267,6 +280,11 @@ const STORE_TYPED_CAUSES: ReadonlySet<string> = new Set([
   MALFORMED_DISPATCH_RESULT_CODE,
   EFFECT_UNCONFIRMED_CODE,
   EFFECT_INDETERMINATE_CODE,
+  // TASK-509: history-seam backend states, never caller blame.
+  MALFORMED_UNDO_RESULT_CODE,
+  CUSTODY_PENDING_CODE,
+  HISTORY_SESSION_UNAVAILABLE_CODE,
+  HISTORY_FOCUS_NOT_RESTORED_CODE,
   "session_poisoned",
   "store_error",
   "apply_failed",
@@ -1130,24 +1148,41 @@ export function createWebMcpAdapter(deps: WebMcpAdapterDeps): WebMcpAdapter {
     };
   }
 
+  /**
+   * TASK-509: undo attributed to its own operation. The gateway
+   * result carries the undo's snapshot/revision/log captured in
+   * the operation's own gesture — this executor never re-reads
+   * the scene afterwards, so a mutation interleaved between the
+   * undo running and this result being composed cannot be
+   * credited as the undo's effect (its revision, its entity
+   * count, its log) nor smuggle its error in as the undo's
+   * diagnosis. Failures keep their typed cause: empty history
+   * (`nothing_to_undo`, nothing ran, no retry), never-ran backend
+   * refusals, and the applied-but-unlanded case
+   * (`focus_not_restored` + `applied: true`, operation DID run
+   * detached — do not repeat it) stay distinct.
+   */
   async function sceneUndo(): Promise<Record<string, unknown>> {
-    const undo = deps.gateway.bridge?.undo;
-    if (!undo) {
+    const result = await deps.gateway.undoScene();
+    if (!result.ok) {
+      throw new ToolError(publicCodeForTypedCause(result.code), result.error, {
+        cause: result.code,
+        applied: result.applied,
+        ...(result.revision !== undefined ? { revision: result.revision } : {}),
+      });
+    }
+    const doc = asDocument(result.snapshot);
+    if (!doc) {
       throw storeError(
-        "undo export not available on the session bridge",
-        EXPORT_NOT_AVAILABLE_CODE,
+        "undo snapshot is not a valid scene document",
+        "malformed_document",
       );
     }
-    try {
-      await undo();
-    } catch (error) {
-      throw storeError(error instanceof Error ? error.message : String(error));
-    }
-    const { doc, revision } = await openDocument();
     return {
       ok: true,
       tool: "scene.undo",
-      ...sceneSummary(doc, revision),
+      ...sceneSummary(doc, result.revision),
+      history: result.log,
     };
   }
 

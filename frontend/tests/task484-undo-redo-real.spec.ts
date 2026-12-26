@@ -22,6 +22,10 @@
  *   4. logic-link change (SetComponentField on
  *      editor.LogicBinding asset_id): same exact round trip;
  *   5. reparent (ReparentEntity): same exact round trip.
+ *   6. attributed envelopes (TASK-509): `undo_operation` /
+ *      `redo_operation` carry each operation's OWN snapshot,
+ *      revision and log; the empty-history failure rides typed
+ *      (`nothing_to_undo`, applied=false) and changes nothing.
  *
  * Revision tokens are monotonic (`"{n}:{scene_id}"`): every applied
  * step (dispatch, undo, redo) advances n by exactly 1 — no skipped
@@ -339,6 +343,25 @@ async function bridgeCall(
   }, op) as unknown as Promise<BridgeCallResult>;
 }
 
+/**
+ * TASK-509: call the attributed operation export. The envelope
+ * never throws — failures ride it typed — so a missing export on
+ * a stale artifact surfaces as a thrown TypeError here and fails
+ * the test loudly instead of passing on the legacy lane.
+ */
+async function bridgeOperation(
+  page: Page,
+  op: "undo_operation" | "redo_operation",
+): Promise<Record<string, unknown>> {
+  return page.evaluate((operation) => {
+    const raw = (window as any).__editorTest__[operation]();
+    return (typeof raw === "string" ? JSON.parse(raw) : raw) as Record<
+      string,
+      unknown
+    >;
+  }, op) as unknown as Promise<Record<string, unknown>>;
+}
+
 async function dispatch(page: Page, command: unknown): Promise<void> {
   await page.evaluate((cmd) => {
     (window as any).__editorTest__.dispatch_command(
@@ -624,6 +647,90 @@ test.describe("TASK-484 real Undo/Redo over current WASM artifact", { tag: ["@do
       revision: revisionAt(base.revision, 3),
       log: LOG_AFTER_DISPATCH,
       focusedTestId: `hierarchy-entity-${C}`,
+    });
+  });
+
+  // TASK-509 (AC3): the attributed envelopes carry the operation's
+  // OWN snapshot/revision/log — the empty-history diagnosis rides
+  // typed (`nothing_to_undo`, applied=false) and changes nothing,
+  // and a create round-trip through undo_operation/redo_operation
+  // lands on exactly the documents/revisions/logs the legacy
+  // witnesses above already pin, with DOM focus untouched.
+  test("atribuidos: undo_operation/redo_operation acreditam su propia operación", async ({ page }) => {
+    await loadScene(page, "task484-attributed");
+    await focusRow(page, P);
+    const base = await bridgeState(page);
+    expect(base.log, "atribuido: base log").toEqual(EMPTY_LOG);
+
+    const emptyUndo = await bridgeOperation(page, "undo_operation");
+    log484("attributed-empty-undo", emptyUndo);
+    expect(emptyUndo.outcome, "empty undo envelope outcome").toBe("failed");
+    expect(emptyUndo.code, "empty undo envelope code").toBe("nothing_to_undo");
+    expect(emptyUndo.applied, "empty undo envelope applied").toBe(false);
+    expect(emptyUndo.message, "empty undo envelope message").toBe(EMPTY_UNDO_ERROR);
+    expectState(await bridgeState(page), {
+      label: "atribuido empty after undo_operation",
+      doc: base.snapshot,
+      revision: base.revision,
+      log: EMPTY_LOG,
+      focusedTestId: `hierarchy-entity-${P}`,
+    });
+
+    const afterCreateDoc = mutatedBaseDoc(base, (doc) => {
+      doc.entities.push({
+        id: NEW_ID,
+        local_id: NEW_ID,
+        name: "T484 New",
+        components: [
+          { type_id: "editor.Name", values: { name: "T484 New" } },
+        ],
+      });
+    });
+    await dispatch(page, {
+      type: "CreateEntity",
+      id: NEW_ID,
+      name: "T484 New",
+      components: [{ type_id: "editor.Name", values: { name: "T484 New" } }],
+    });
+
+    const undoEnv = await bridgeOperation(page, "undo_operation");
+    log484("attributed-undo", {
+      outcome: undoEnv.outcome,
+      revision: undoEnv.revision,
+      log: undoEnv.log,
+    });
+    expect(undoEnv.outcome, "undo envelope outcome").toBe("applied");
+    expect(undoEnv.snapshot, "undo envelope snapshot is its own").toEqual(base.snapshot);
+    expect(undoEnv.revision, "undo envelope revision is its own").toBe(
+      revisionAt(base.revision, 2),
+    );
+    expect(undoEnv.log, "undo envelope log is its own").toEqual(LOG_AFTER_UNDO);
+    expectState(await bridgeState(page), {
+      label: "atribuido after undo_operation",
+      doc: base.snapshot,
+      revision: revisionAt(base.revision, 2),
+      log: LOG_AFTER_UNDO,
+      focusedTestId: `hierarchy-entity-${P}`,
+    });
+
+    const redoEnv = await bridgeOperation(page, "redo_operation");
+    log484("attributed-redo", {
+      outcome: redoEnv.outcome,
+      revision: redoEnv.revision,
+      log: redoEnv.log,
+    });
+    expect(redoEnv.outcome, "redo envelope outcome").toBe("applied");
+    expect(redoEnv.snapshot, "redo envelope snapshot is its own").toEqual(afterCreateDoc);
+    expect(redoEnv.revision, "redo envelope revision is its own").toBe(
+      revisionAt(base.revision, 3),
+    );
+    expect(redoEnv.log, "redo envelope log is its own").toEqual(LOG_AFTER_DISPATCH);
+    expectState(await bridgeState(page), {
+      label: "atribuido after redo_operation",
+      doc: afterCreateDoc,
+      revision: revisionAt(base.revision, 3),
+      log: LOG_AFTER_DISPATCH,
+      focusedTestId: `hierarchy-entity-${P}`,
     });
   });
 });

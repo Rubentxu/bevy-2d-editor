@@ -188,7 +188,11 @@ function makeFakeBridge() {
       },
     ] as FakeEntity[],
   };
-  const log: UndoFn[] = [];
+  // TASK-509: entries carry BOTH directions and a cursor, like
+  // the Rust operation log — undo/redo envelopes report the log
+  // state the operation itself produced.
+  const log: Array<{ undo: UndoFn; redo: UndoFn }> = [];
+  let cursor = -1;
   let revisionCounter = 0;
   let dispatchCalls = 0;
 
@@ -241,6 +245,7 @@ function makeFakeBridge() {
       }
       const command = envelope.command;
       let inverseApply: UndoFn;
+      let redoApply: UndoFn;
       switch (command.type) {
         case "CreateEntity": {
           const id = command.id as string;
@@ -256,6 +261,11 @@ function makeFakeBridge() {
           inverseApply = () => {
             const index = doc.entities.findIndex((e) => e.id === id);
             if (index >= 0) doc.entities.splice(index, 1);
+          };
+          redoApply = () => {
+            if (!doc.entities.some((e) => e.id === id)) {
+              doc.entities.push(clone(entity));
+            }
           };
           break;
         }
@@ -282,6 +292,13 @@ function makeFakeBridge() {
               if (child) child.parent = id;
             }
           };
+          redoApply = () => {
+            const at = doc.entities.findIndex((e) => e.id === id);
+            if (at >= 0) doc.entities.splice(at, 1);
+            for (const other of doc.entities) {
+              if (other.parent === id) delete other.parent;
+            }
+          };
           break;
         }
         case "RenameEntity": {
@@ -290,6 +307,9 @@ function makeFakeBridge() {
           entity.name = command.new_name as string;
           inverseApply = () => {
             entity.name = previous;
+          };
+          redoApply = () => {
+            entity.name = command.new_name as string;
           };
           break;
         }
@@ -308,6 +328,16 @@ function makeFakeBridge() {
               (c) => c.type_id !== typeId,
             );
           };
+          redoApply = () => {
+            if (!entity.components.some((c) => c.type_id === typeId)) {
+              entity.components.push({
+                type_id: typeId,
+                values: clone(
+                  (command.values as Record<string, unknown>) ?? {},
+                ),
+              });
+            }
+          };
           break;
         }
         case "RemoveComponent": {
@@ -325,6 +355,11 @@ function makeFakeBridge() {
               captured,
             );
           };
+          redoApply = () => {
+            entity.components = entity.components.filter(
+              (c) => c.type_id !== typeId,
+            );
+          };
           break;
         }
         case "SetComponentField": {
@@ -339,6 +374,13 @@ function makeFakeBridge() {
           );
           inverseApply = () => {
             setDotted(component.values, command.field_path as string, previous);
+          };
+          redoApply = () => {
+            setDotted(
+              component.values,
+              command.field_path as string,
+              clone(command.value),
+            );
           };
           break;
         }
@@ -362,6 +404,12 @@ function makeFakeBridge() {
               setDotted(component.values, fieldPath, previousById.get(id));
             }
           };
+          redoApply = () => {
+            for (const id of ids) {
+              const component = findComponent(findEntity(id), typeId);
+              setDotted(component.values, fieldPath, clone(command.value));
+            }
+          };
           break;
         }
         case "ReparentEntity": {
@@ -383,21 +431,94 @@ function makeFakeBridge() {
             if (previousParent === undefined) delete entity.parent;
             else entity.parent = previousParent;
           };
+          redoApply = () => {
+            if (newParent === undefined) delete entity.parent;
+            else entity.parent = newParent;
+          };
           break;
         }
         default:
           throw `unsupported fake command: ${String(command.type)}`;
       }
-      log.push(inverseApply);
+      // A new dispatch truncates any redo tail (Rust log semantics).
+      log.length = cursor + 1;
+      log.push({ undo: inverseApply, redo: redoApply });
+      cursor += 1;
       revisionCounter += 1;
       return JSON.stringify({ inverse: { type: command.type }, snapshot: doc });
     },
+    // TASK-509: Rust-like legacy undo/redo — the returned string IS
+    // the post-operation snapshot; empty history throws the exact
+    // TASK-481 typed message instead of succeeding silently.
     undo: () => {
-      const inverse = log.pop();
-      if (!inverse) return "{}";
-      inverse();
+      if (cursor < 0) {
+        throw "Nothing to undo — the scene history is empty";
+      }
+      log[cursor].undo();
+      cursor -= 1;
       revisionCounter += 1;
-      return "{}";
+      return JSON.stringify(doc);
+    },
+    redo: () => {
+      if (cursor >= log.length - 1) {
+        throw "Nothing to redo — the scene history is at its latest entry";
+      }
+      cursor += 1;
+      log[cursor].redo();
+      revisionCounter += 1;
+      return JSON.stringify(doc);
+    },
+    // TASK-509: attributed envelopes, captured atomically with the
+    // operation (revision + log of THIS undo/redo, failures typed).
+    undo_operation: () => {
+      if (cursor < 0) {
+        return JSON.stringify({
+          outcome: "failed",
+          code: "nothing_to_undo",
+          message: "Nothing to undo — the scene history is empty",
+          applied: false,
+        });
+      }
+      log[cursor].undo();
+      cursor -= 1;
+      revisionCounter += 1;
+      return JSON.stringify({
+        outcome: "applied",
+        snapshot: doc,
+        revision: `${revisionCounter}:${doc.scene_id}`,
+        log: {
+          size: log.length,
+          cursor,
+          can_undo: cursor >= 0,
+          can_redo: cursor < log.length - 1,
+          dirty: true,
+        },
+      });
+    },
+    redo_operation: () => {
+      if (cursor >= log.length - 1) {
+        return JSON.stringify({
+          outcome: "failed",
+          code: "nothing_to_redo",
+          message: "Nothing to redo — the scene history is at its latest entry",
+          applied: false,
+        });
+      }
+      cursor += 1;
+      log[cursor].redo();
+      revisionCounter += 1;
+      return JSON.stringify({
+        outcome: "applied",
+        snapshot: doc,
+        revision: `${revisionCounter}:${doc.scene_id}`,
+        log: {
+          size: log.length,
+          cursor,
+          can_undo: cursor >= 0,
+          can_redo: cursor < log.length - 1,
+          dirty: true,
+        },
+      });
     },
     // TASK-269 fake graphic lane: canned report/snapshot over
     // the real gateway contract (the Rust core is proven by
@@ -1304,7 +1425,16 @@ async function main(): Promise<void> {
   const stubGateway: WebMcpGatewayLike = {
     observeSceneSnapshot: async () => stubObservation,
     dispatchCommand: async () => stubDispatch,
-    bridge: { undo: async () => "{}" },
+    // TASK-509: scripted attributed undo (unused by the TASK-498
+    // cases above; the TASK-509 probes drive their own gateways).
+    undoScene: async () => ({
+      ok: false,
+      op: "undo",
+      error: "Nothing to undo — the scene history is empty",
+      code: "nothing_to_undo",
+      applied: false,
+    }),
+    bridge: {},
   };
   const stubClient = new FakeModelContext();
   const stubAdapter = createWebMcpAdapter({
@@ -2037,6 +2167,235 @@ async function main(): Promise<void> {
     "TASK-499: recovered generation registers 19 tools after synchronous failure",
   );
   syncAdapter.dispose();
+
+  // ── TASK-509: scene.undo attribution probe (interleaved op) ─────
+  // Characterization of the cross-attribution defect: the undo
+  // runs and captures its own post-state, but delivery of its
+  // result is deferred while ANOTHER mutation (a dispatcher
+  // create) lands in between. The adapter must credit the undo's
+  // OWN revision/snapshot — never the interleaved operation's.
+  {
+    const probeSession = makeFakeBridge();
+    const probeGateway = createEditorGateway(probeSession.bridge);
+    const probeClient = new FakeModelContext();
+    const probeAdapter = createWebMcpAdapter({
+      gateway: probeGateway,
+      modelContext: probeClient,
+      generateEntityId: () => "ent-probe",
+    });
+    eq(probeAdapter.register(), true, "TASK-509 probe: registration ok");
+
+    // One real edit through the dispatcher (revision 1).
+    const createdProbe = await probeClient.executeTool("entity.create", {
+      name: "Probe",
+    });
+    eq(createdProbe.ok, true, "TASK-509 probe: setup create ok");
+    const undoOwnRevision = "2:" + probeSession.doc.scene_id;
+
+    // Defer DELIVERY of the undo result: the undo itself runs at
+    // call time (capturing its post-state), but the promise only
+    // resolves after the interleaved mutation below has landed.
+    let releaseUndo: (() => void) | null = null;
+    const undoGate = new Promise<void>((resolve) => {
+      releaseUndo = resolve;
+    });
+    const realUndo = probeSession.bridge.undo!;
+    const realUndoOperation = probeSession.bridge.undo_operation!;
+    const deferredUndo = async (): Promise<string> => {
+      const captured = await realUndo();
+      await undoGate;
+      return captured as string;
+    };
+    const deferredUndoOperation = async (): Promise<string> => {
+      const captured = await realUndoOperation();
+      await undoGate;
+      return captured as string;
+    };
+    probeSession.bridge.undo = deferredUndo;
+    probeSession.bridge.undo_operation = deferredUndoOperation;
+
+    const undoPromise = probeClient.executeTool("scene.undo", {});
+    // Let the undo call start (it runs synchronously in the fake,
+    // then parks on the gate) before interleaving.
+    await Promise.resolve();
+    await Promise.resolve();
+    const interleaved = await probeGateway.dispatchCommand({
+      command: {
+        type: "CreateEntity",
+        id: "ent-interloper",
+        name: "Interloper",
+        components: [],
+      },
+      metadata: { authorship: "agent:webmcp", timestamp: 0 },
+    });
+    eq(
+      interleaved.error,
+      undefined,
+      "TASK-509 probe: interleaved dispatch applied",
+    );
+    releaseUndo!();
+    const undoneProbe = await undoPromise;
+
+    eq(undoneProbe.ok, true, "TASK-509 probe: scene.undo ok");
+    eq(
+      undoneProbe.revision,
+      undoOwnRevision,
+      "TASK-509 probe: credited revision is the undo's OWN revision, not the interleaved create's",
+    );
+    eq(
+      undoneProbe.entity_count,
+      2,
+      "TASK-509 probe: credited entity_count is the undo snapshot's (interloper absent)",
+    );
+    eq(
+      undoneProbe.history,
+      { size: 1, cursor: -1, can_undo: false, can_redo: true, dirty: true },
+      "TASK-509 probe: credited log is the undo's OWN resulting log state",
+    );
+    probeAdapter.dispose();
+
+    // TASK-509 probe 2: the DIAGNOSIS is attributed too — an undo
+    // on empty history fails typed even when an interleaved
+    // dispatch succeeds before the failure is delivered; the
+    // interleaved success must not be credited as the undo.
+    const emptySession = makeFakeBridge();
+    const emptyGateway = createEditorGateway(emptySession.bridge);
+    const emptyClient = new FakeModelContext();
+    const emptyProbeAdapter = createWebMcpAdapter({
+      gateway: emptyGateway,
+      modelContext: emptyClient,
+      generateEntityId: () => "ent-empty-probe",
+    });
+    eq(emptyProbeAdapter.register(), true, "TASK-509 probe2: registration ok");
+    let releaseEmpty: (() => void) | null = null;
+    const emptyGate = new Promise<void>((resolve) => {
+      releaseEmpty = resolve;
+    });
+    const realUndoOperation2 = emptySession.bridge.undo_operation!;
+    emptySession.bridge.undo_operation = async (): Promise<string> => {
+      const captured = await realUndoOperation2();
+      await emptyGate;
+      return captured as string;
+    };
+    const emptyUndoPromise = emptyClient.executeTool("scene.undo", {});
+    await Promise.resolve();
+    await Promise.resolve();
+    const interleaved2 = await emptyGateway.dispatchCommand({
+      command: {
+        type: "CreateEntity",
+        id: "ent-interloper-2",
+        name: "Interloper2",
+        components: [],
+      },
+      metadata: { authorship: "agent:webmcp", timestamp: 0 },
+    });
+    eq(
+      interleaved2.error,
+      undefined,
+      "TASK-509 probe2: interleaved dispatch applied",
+    );
+    releaseEmpty!();
+    const emptyUndone = await emptyUndoPromise;
+    eq(emptyUndone.ok, false, "TASK-509 probe2: empty undo is NOT ok");
+    eq(
+      (emptyUndone.error as Record<string, unknown>).cause,
+      "nothing_to_undo",
+      "TASK-509 probe2: typed cause is the undo's own empty-history diagnosis",
+    );
+    eq(
+      (emptyUndone.error as Record<string, unknown>).applied,
+      false,
+      "TASK-509 probe2: nothing ran (applied=false, no retry credit)",
+    );
+    emptyProbeAdapter.dispose();
+
+    // TASK-509 probe 3: legacy lane (bridge without the attributed
+    // exports) credits the legacy call's OWN returned snapshot
+    // with revision/log explicitly unknown — still never the
+    // interleaved operation's state.
+    const legacySession = makeFakeBridge();
+    delete legacySession.bridge.undo_operation;
+    delete legacySession.bridge.redo_operation;
+    const legacyGateway = createEditorGateway(legacySession.bridge);
+    const legacyResult = await legacyGateway.dispatchCommand({
+      command: {
+        type: "CreateEntity",
+        id: "ent-legacy",
+        name: "Legacy",
+        components: [],
+      },
+      metadata: { authorship: "agent:webmcp", timestamp: 0 },
+    });
+    eq(legacyResult.error, undefined, "TASK-509 probe3: setup dispatch ok");
+    const legacyUndo = await legacyGateway.undoScene();
+    eq(legacyUndo.ok, true, "TASK-509 probe3: legacy undo ok");
+    if (legacyUndo.ok) {
+      eq(
+        legacyUndo.revision,
+        null,
+        "TASK-509 probe3: legacy revision explicitly unknown (null)",
+      );
+      eq(
+        legacyUndo.log,
+        null,
+        "TASK-509 probe3: legacy log explicitly unknown (null)",
+      );
+      eq(
+        (legacyUndo.snapshot as { entities: unknown[] }).entities.length,
+        2,
+        "TASK-509 probe3: legacy snapshot is the undo's own returned document",
+      );
+    }
+    const legacyRedoMissing = await legacyGateway.redoScene();
+    eq(
+      legacyRedoMissing.ok,
+      true,
+      "TASK-509 probe3: legacy redo (fake redo lane) ok after undo",
+    );
+
+    // TASK-509 probe 4: applied-but-unlanded stays distinct — the
+    // operation DID run detached, so the failure carries
+    // applied=true and the detached revision, never a bare error
+    // text and never a success.
+    const detachedGateway: WebMcpGatewayLike = {
+      observeSceneSnapshot: async () => stubObservation,
+      dispatchCommand: async () => stubDispatch,
+      undoScene: async () => ({
+        ok: false,
+        op: "undo",
+        error:
+          "Focus write-back to session failed (contended); Undo WAS applied in the detached focus; detached scene and history preserved for restore_pending_detached_focus — do not repeat the Undo",
+        code: "focus_not_restored",
+        applied: true,
+        revision: "7:A",
+      }),
+      bridge: {},
+    };
+    const detachedClient = new FakeModelContext();
+    const detachedAdapter = createWebMcpAdapter({
+      gateway: detachedGateway,
+      modelContext: detachedClient,
+    });
+    eq(detachedAdapter.register(), true, "TASK-509 probe4: registration ok");
+    const detachedUndone = await detachedClient.executeTool("scene.undo", {});
+    eq(detachedUndone.ok, false, "TASK-509 probe4: applied-unlanded is NOT ok");
+    eq(
+      (detachedUndone.error as Record<string, unknown>).cause,
+      "focus_not_restored",
+      "TASK-509 probe4: typed cause preserved",
+    );
+    eq(
+      (detachedUndone.error as Record<string, unknown>).applied,
+      true,
+      "TASK-509 probe4: applied=true distinguishes it from empty/never-ran",
+    );
+    eq(
+      (detachedUndone.error as Record<string, unknown>).revision,
+      "7:A",
+      "TASK-509 probe4: detached revision rides the diagnosis",
+    );
+    detachedAdapter.dispose();
+  }
 
   console.log(`WEBMCP NODE PROOF: PASS (${assertions} assertions)`);
 }
