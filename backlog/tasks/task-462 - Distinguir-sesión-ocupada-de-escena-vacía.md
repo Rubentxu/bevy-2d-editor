@@ -1,9 +1,10 @@
 ---
 id: TASK-462
 title: Distinguir sesión ocupada de escena vacía
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T00:59:54Z'
+updated_date: '2026-12-26T01:16:01Z'
 labels:
   - deuda-tecnica
   - consolidacion-r8
