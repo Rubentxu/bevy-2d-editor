@@ -1,9 +1,10 @@
 ---
 id: TASK-473
 title: Mostrar fallos del catálogo aunque el historial se actualice
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T09:49:29Z'
+updated_date: '2026-12-26T10:19:02Z'
 labels:
   - deuda-tecnica
   - r9-mantenibilidad
