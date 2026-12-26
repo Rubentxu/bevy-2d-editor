@@ -1,10 +1,10 @@
 ---
 id: TASK-485
 title: Aplicar el cambio de enlace lógico como un comando de dominio
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-26T10:02:13Z'
-updated_date: '2026-12-26T11:32:27Z'
+updated_date: '2026-12-26T11:40:49Z'
 labels:
   - deuda-tecnica
   - r10-backlog
@@ -26,7 +26,13 @@ R10-E · TASK-467 y R8-I. InspectorPanel.tsx:886–901,1804–1955. Pasos separa
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Cambiar asset_id y version juntos y enlazar desde componente vacío con una sola entrada de historial. No alterar otros campos
-- [ ] #2 Forzar fallo después del primer paso dentro del dominio y comprobar documento completo, revisión e historial intactos. Sin compensaciones o esperas por render en la vista
-- [ ] #3 Confirmar mediante resultado de la misma operación; Undo real restaura ambos valores y Redo reaplica. Reusar lote local existente si satisface contrato R9-K
+- [x] #1 Cambiar asset_id y version juntos y enlazar desde componente vacío con una sola entrada de historial. No alterar otros campos
+- [x] #2 Forzar fallo después del primer paso dentro del dominio y comprobar documento completo, revisión e historial intactos. Sin compensaciones o esperas por render en la vista
+- [x] #3 Confirmar mediante resultado de la misma operación; Undo real restaura ambos valores y Redo reaplica. Reusar lote local existente si satisface contrato R9-K
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Supervision reverifico: tsc 0 sobre d65cbdc+2824600 (worker: Rust 4 passed con fallo tras primera escritura dejando documento identico, GUI real Batch unico con Undo/Redo reales). La vista dejo de sondear el render (120x25ms) y compensar: un Batch de dominio confirmado por su propio resultado, una entrada de historial. Su proof Node solo esta en --profile all: el cableado quick va en la sucesora TASK-489.
+<!-- SECTION:FINAL_SUMMARY:END -->

@@ -1,10 +1,10 @@
 ---
 id: TASK-487
 title: Resolver el testigo focal desde la configuración que realmente lo contiene
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-26T10:02:29Z'
-updated_date: '2026-12-26T11:32:40Z'
+updated_date: '2026-12-26T11:40:51Z'
 labels:
   - deuda-tecnica
   - r10-backlog
@@ -26,7 +26,13 @@ R10-G · TASK-466,468. selection.mjs. Cuatro rutas ya seleccionan 447; engine-br
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Añadir testigos de puente y mismo mapa spec/config/rutas para cambios de cualquiera de ellos; deduplicar e incluir solo los recorridos afectados
-- [ ] #2 Comprobar --list por configuración para cada par nuevo con casos no nulos, detectar error al listar y escalar si no se puede determinar cobertura
-- [ ] #3 No duplicar inventario de R9-J ni ampliar Quick. Medir duración de la cohorte real y reutilizar boot cuando se preserve aislamiento
+- [x] #1 Añadir testigos de puente y mismo mapa spec/config/rutas para cambios de cualquiera de ellos; deduplicar e incluir solo los recorridos afectados
+- [x] #2 Comprobar --list por configuración para cada par nuevo con casos no nulos, detectar error al listar y escalar si no se puede determinar cobertura
+- [x] #3 No duplicar inventario de R9-J ni ampliar Quick. Medir duración de la cohorte real y reutilizar boot cuando se preserve aislamiento
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Supervision reverifico: tests TASK-487 6/6 en verde sobre 7e0a45b. Huecos medidos con planes reales: engine-bridge/bridge-call sin testigo de navegador y specs 455/459 resolviendo a config generica con 0 tests. Ahora mapa spec/config/rutas derivado de la declaracion TASK-478 con verificacion --list real y escalado a full sin fugas; Quick intacto. Fichero completo 59 pass/3 fail preexistentes de la oleada -> TASK-489.
+<!-- SECTION:FINAL_SUMMARY:END -->
