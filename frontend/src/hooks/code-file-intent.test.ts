@@ -25,6 +25,16 @@
  *   the continuation; double claims collapse to one; a failed
  *   save re-arms the same intention; superseding invalidates
  *   every claim for the previous id
+ * - unified active draft (TASK-518): one snapshot identity
+ *   governs text, dirty and async diagnostics — a late save/
+ *   create/delete diagnostic publishes only for its exact live
+ *   draft revision (or live draft for changed-during-save
+ *   verdicts); a late delete applies only as the latest
+ *   intention and never clears a newer diagnostic; save/delete
+ *   serialize on one tail with a draft tombstone so a queued
+ *   save cannot recreate a deleted file; same-tick edits are
+ *   captured from the live draft, and re-clicking the active
+ *   file while another open is in flight is an explicit stay
  * - code-leave flow (TASK-510): the AppShell trio reuses the same
  *   gate — lazy offer capturing the deferred target, save and
  *   discard sharing the single flight slot, cancel during either
@@ -34,8 +44,16 @@
 import {
   PendingIntentGate,
   decideCreateAutoOpen,
+  decideDeleteApply,
+  decideDiagnosticPublish,
+  decideDraftDiagnosticPublish,
   decideOpenApply,
+  decideOpenRequest,
+  decideSaveWriteAfterDelete,
+  isDraftDirty,
   saveAttemptKey,
+  type ActiveDraftSnapshot,
+  type DraftStamp,
   type IssuanceSnapshot,
 } from "./code-file-intent";
 
@@ -573,6 +591,561 @@ async function proofCodeLeaveFlow(): Promise<void> {
   }
 }
 
+// ── unified active draft (TASK-518) ─────────────────────────────────
+//
+// DraftSim mirrors useCodeFiles' TASK-518 wiring claim-for-claim
+// (snapshot capture, publish rules, one mutation tail, tombstone,
+// delete-apply check) against in-memory storage, so the orderings
+// are proven with deferred promises over the REAL deciders above.
+
+const tick = (): Promise<void> =>
+  new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+async function rejects(promise: Promise<unknown>): Promise<unknown> {
+  try {
+    await promise;
+    return null;
+  } catch (e) {
+    return e;
+  }
+}
+
+class DraftSim {
+  snap: ActiveDraftSnapshot = {
+    fileId: "a.rs",
+    draftId: 7,
+    revision: 2,
+    content: "alpha",
+    lastSavedContent: "alpha0",
+  };
+  error: string | null = null;
+  intentSeq = 0;
+  storage = new Map<string, string>([["a.rs", "alpha0"]]);
+  deletedDraftIds = new Set<number>();
+  tail: Promise<void> = Promise.resolve();
+
+  snapshot(): ActiveDraftSnapshot {
+    return { ...this.snap };
+  }
+  edit(text: string): void {
+    if (text !== this.snap.content) {
+      this.snap = {
+        ...this.snap,
+        revision: this.snap.revision + 1,
+        content: text,
+      };
+    }
+  }
+  switchTo(fileId: string, text: string): void {
+    this.snap = {
+      fileId,
+      draftId: this.snap.draftId + 1,
+      revision: 0,
+      content: text,
+      lastSavedContent: text,
+    };
+  }
+  publishDiagnostic(issued: DraftStamp, message: string): void {
+    if (decideDiagnosticPublish(issued, this.snapshot()) === "publish") {
+      this.error = message;
+    }
+  }
+  publishDraftDiagnostic(draftId: number, message: string): void {
+    if (
+      decideDraftDiagnosticPublish(draftId, this.snap.draftId) === "publish"
+    ) {
+      this.error = message;
+    }
+  }
+  dirty(): boolean {
+    return isDraftDirty(this.snapshot());
+  }
+
+  /** Mirrors the hook save attempt (capture -> tail -> confirm). */
+  saveRun(write: Deferred<void>): Promise<void> {
+    const snap = this.snapshot();
+    const id = snap.fileId as string;
+    const issued: DraftStamp = {
+      draftId: snap.draftId,
+      revision: snap.revision,
+    };
+    const text = snap.content;
+    const attempt = async (): Promise<void> => {
+      if (
+        decideSaveWriteAfterDelete({
+          draftId: issued.draftId,
+          deletedDraftIds: this.deletedDraftIds,
+        }) === "skip-deleted"
+      ) {
+        const message = "removed before save";
+        this.publishDraftDiagnostic(issued.draftId, message);
+        throw new Error(message);
+      }
+      try {
+        await write.promise;
+      } catch (e) {
+        const message = e instanceof Error ? e.message : String(e);
+        this.publishDiagnostic(issued, message);
+        throw new Error(message);
+      }
+      this.storage.set(id, text);
+      if (this.snap.fileId !== id || this.snap.draftId !== issued.draftId) {
+        throw new Error("changed during save");
+      }
+      this.snap = { ...this.snap, lastSavedContent: text };
+      if (this.snap.content !== text) {
+        const message = "document changed during save";
+        this.publishDraftDiagnostic(issued.draftId, message);
+        throw new Error(message);
+      }
+      this.error = null;
+    };
+    const promise = this.tail.catch(() => undefined).then(attempt);
+    this.tail = promise;
+    return promise;
+  }
+
+  /** Mirrors the hook delete (intent -> tail -> apply check). */
+  deleteRun(id: string, flight: Deferred<void>): Promise<void> {
+    const issuedIntentId = ++this.intentSeq;
+    const issuedSnap = this.snapshot();
+    const operation = async (): Promise<void> => {
+      if (id === issuedSnap.fileId) {
+        this.deletedDraftIds.add(issuedSnap.draftId);
+      }
+      await flight.promise;
+      this.storage.delete(id);
+      const apply = decideDeleteApply(issuedIntentId, this.intentSeq);
+      if (apply === "apply" && id === this.snap.fileId) {
+        this.snap = {
+          fileId: null,
+          draftId: this.snap.draftId + 1,
+          revision: 0,
+          content: "",
+          lastSavedContent: "",
+        };
+      }
+      await tick();
+      if (apply === "apply") this.error = null;
+    };
+    const promise = this.tail.catch(() => undefined).then(operation);
+    this.tail = promise;
+    return promise.catch((e: unknown) => {
+      if (issuedIntentId === this.intentSeq) {
+        this.publishDiagnostic(
+          issuedSnap,
+          e instanceof Error ? e.message : String(e),
+        );
+      }
+    });
+  }
+}
+
+function proofDiagnosticDeciders(): void {
+  const issued: DraftStamp = { draftId: 7, revision: 2 };
+  eq(
+    decideDiagnosticPublish(issued, { draftId: 7, revision: 2 }),
+    "publish",
+    "518 diag: exact live draft revision publishes",
+  );
+  eq(
+    decideDiagnosticPublish(issued, { draftId: 8, revision: 2 }),
+    "drop",
+    "518 diag: diagnostic of a previous file (draft changed) drops",
+  );
+  eq(
+    decideDiagnosticPublish(issued, { draftId: 7, revision: 3 }),
+    "drop",
+    "518 diag: edit during flight (revision moved) drops exact diagnostic",
+  );
+  eq(
+    decideDraftDiagnosticPublish(7, 7),
+    "publish",
+    "518 diag: changed-during-save verdict publishes for the live draft",
+  );
+  eq(
+    decideDraftDiagnosticPublish(7, 8),
+    "drop",
+    "518 diag: draft verdict drops once another draft is active",
+  );
+  eq(
+    decideDeleteApply(5, 5),
+    "apply",
+    "518 delete: latest intention applies",
+  );
+  eq(
+    decideDeleteApply(5, 6),
+    "drop-superseded",
+    "518 delete: superseded delete landing drops (no reset, no clear)",
+  );
+  eq(
+    decideSaveWriteAfterDelete({ draftId: 7, deletedDraftIds: new Set([7]) }),
+    "skip-deleted",
+    "518 order: save of a tombstoned draft skips the write",
+  );
+  eq(
+    decideSaveWriteAfterDelete({ draftId: 8, deletedDraftIds: new Set([7]) }),
+    "write",
+    "518 order: a later draft of the same file is not tombstoned",
+  );
+}
+
+function proofOpenRequestPolicy(): void {
+  eq(
+    decideOpenRequest({
+      requestedId: "a.rs",
+      activeId: "a.rs",
+      dirty: false,
+      force: false,
+    }),
+    "keep-active",
+    "518 policy: re-click active file keeps it (clean)",
+  );
+  eq(
+    decideOpenRequest({
+      requestedId: "a.rs",
+      activeId: "a.rs",
+      dirty: true,
+      force: false,
+    }),
+    "keep-active",
+    "518 policy: re-click active file keeps the dirty draft, no refusal",
+  );
+  eq(
+    decideOpenRequest({
+      requestedId: "a.rs",
+      activeId: "a.rs",
+      dirty: true,
+      force: true,
+    }),
+    "issue",
+    "518 policy: forced reload of the active file issues a read",
+  );
+  eq(
+    decideOpenRequest({
+      requestedId: "b.rs",
+      activeId: "a.rs",
+      dirty: true,
+      force: false,
+    }),
+    "refuse-dirty",
+    "518 policy: different file over dirty draft refused (TASK-470)",
+  );
+  eq(
+    decideOpenRequest({
+      requestedId: "b.rs",
+      activeId: "a.rs",
+      dirty: false,
+      force: false,
+    }),
+    "issue",
+    "518 policy: different file over clean draft issues",
+  );
+  eq(
+    decideOpenRequest({
+      requestedId: "b.rs",
+      activeId: null,
+      dirty: false,
+      force: false,
+    }),
+    "issue",
+    "518 policy: first open with nothing active issues",
+  );
+}
+
+async function proofDraftDiagnosticsAndDirty(): Promise<void> {
+  // Same-tick capture (AC1): render text lags the live draft; the
+  // save must write and confirm the LIVE snapshot text.
+  {
+    const sim = new DraftSim();
+    sim.edit("edited-same-tick");
+    const renderText = "alpha"; // stale render closure value
+    check(
+      sim.snapshot().content !== renderText,
+      "518 AC1: setup — live draft text differs from stale render text",
+    );
+    const write = deferred<void>();
+    const save = sim.saveRun(write);
+    write.resolve();
+    await save;
+    eq(
+      sim.storage.get("a.rs"),
+      "edited-same-tick",
+      "518 AC1: save wrote the live snapshot text, not the render text",
+    );
+    check(
+      !sim.dirty(),
+      "518 AC1: confirmed snapshot leaves the draft clean",
+    );
+  }
+
+  // Edit during write: storage gets the snapshot, the later text
+  // stays dirty against it, and the verdict diagnostic publishes.
+  {
+    const sim = new DraftSim();
+    sim.edit("v2");
+    const write = deferred<void>();
+    const outcome = rejects(sim.saveRun(write));
+    sim.edit("v3-later");
+    write.resolve();
+    const cause = await outcome;
+    check(
+      cause instanceof Error && cause.message.includes("changed during save"),
+      "518 AC1: edit during write rejects with the changed-during-save cause",
+    );
+    eq(
+      sim.storage.get("a.rs"),
+      "v2",
+      "518 AC1: storage holds exactly the written snapshot",
+    );
+    check(
+      sim.dirty(),
+      "518 AC1: later draft stays dirty against the written text",
+    );
+    eq(
+      sim.error,
+      "document changed during save",
+      "518 diag: changed-during-save verdict published for the live draft",
+    );
+    // Returning to the written text leaves nothing unsaved.
+    sim.edit("v2");
+    check(!sim.dirty(), "518 dirty: returning to written text is clean");
+  }
+
+  // Late write failure live draft: publishes (TASK-469 visible cause).
+  {
+    const sim = new DraftSim();
+    sim.edit("v2");
+    const write = deferred<void>();
+    const outcome = rejects(sim.saveRun(write));
+    write.reject(new Error("injected write failure"));
+    await outcome;
+    eq(
+      sim.error,
+      "injected write failure",
+      "518 diag: write failure on the live revision publishes",
+    );
+    check(sim.dirty(), "518 dirty: failed save keeps the draft dirty");
+  }
+
+  // Late write failure after switching files: dropped whole; the
+  // new draft's diagnostic slot is untouched (parent residual a).
+  {
+    const sim = new DraftSim();
+    sim.edit("v2");
+    const write = deferred<void>();
+    const outcome = rejects(sim.saveRun(write));
+    sim.switchTo("b.rs", "bravo");
+    sim.error = "B diagnostic";
+    write.reject(new Error("write failed for a.rs"));
+    const cause = await outcome;
+    check(
+      cause instanceof Error &&
+        cause.message === "write failed for a.rs",
+      "518 diag: stale save still rejects for its own caller",
+    );
+    eq(
+      sim.error,
+      "B diagnostic",
+      "518 diag: late a.rs failure does not publish over b.rs",
+    );
+    check(
+      !sim.dirty(),
+      "518 dirty: b.rs snapshot derives clean from its own identity",
+    );
+  }
+
+  // Save confirms, then edit, then switch: dirty always derives
+  // from the snapshot of the draft that is active now.
+  {
+    const sim = new DraftSim();
+    sim.edit("v2");
+    const write = deferred<void>();
+    const save = sim.saveRun(write);
+    write.resolve();
+    await save;
+    check(!sim.dirty(), "518 dirty: clean right after confirmed save");
+    sim.edit("v3");
+    check(sim.dirty(), "518 dirty: post-save edit is dirty again");
+    sim.switchTo("b.rs", "bravo");
+    check(!sim.dirty(), "518 dirty: new draft starts from its own saved text");
+    sim.edit("bravo2");
+    check(sim.dirty(), "518 dirty: edit on the new draft is dirty");
+  }
+}
+
+async function proofDeleteLandingAndOrder(): Promise<void> {
+  // Late delete success after a newer open: no reset, no clear (AC2).
+  {
+    const sim = new DraftSim();
+    const flight = deferred<void>();
+    const del = sim.deleteRun("a.rs", flight);
+    await tick(); // delete operation is in flight on the tail
+    sim.intentSeq++; // newer open intention (b.rs)
+    sim.switchTo("b.rs", "bravo");
+    sim.error = "open B diagnostic";
+    flight.resolve();
+    await del;
+    eq(
+      sim.error,
+      "open B diagnostic",
+      "518 AC2: late delete success does not clear the newer diagnostic",
+    );
+    eq(
+      sim.snap.fileId,
+      "b.rs",
+      "518 AC2: late delete does not reset the newer document",
+    );
+    eq(
+      sim.snap.content,
+      "bravo",
+      "518 AC2: newer draft text intact after late delete",
+    );
+    check(
+      !sim.storage.has("a.rs"),
+      "518 AC2: the delete itself still removed a.rs from storage",
+    );
+  }
+
+  // Late delete after the SAME id was reopened: the fresh draft
+  // must survive (its draft id differs from the tombstoned one).
+  {
+    const sim = new DraftSim();
+    const flight = deferred<void>();
+    const del = sim.deleteRun("a.rs", flight);
+    await tick();
+    sim.intentSeq++; // forced reopen of a.rs
+    sim.switchTo("a.rs", "fresh reopen");
+    flight.resolve();
+    await del;
+    eq(
+      sim.snap.content,
+      "fresh reopen",
+      "518 AC2: late delete landing after reopening the same id keeps the fresh draft",
+    );
+  }
+
+  // Latest delete of the active file: applies (reset + clear).
+  {
+    const sim = new DraftSim();
+    sim.error = "stale cause";
+    const flight = deferred<void>();
+    const del = sim.deleteRun("a.rs", flight);
+    await tick();
+    flight.resolve();
+    await del;
+    eq(sim.snap.fileId, null, "518 delete: latest delete resets the active file");
+    eq(sim.error, null, "518 delete: latest delete clears the operation error");
+    check(!sim.dirty(), "518 delete: reset draft is clean");
+  }
+
+  // Save issued FIRST, delete second: order is explicit — the
+  // write lands, then the file is removed; nothing recreates it.
+  {
+    const sim = new DraftSim();
+    sim.edit("v2");
+    const write = deferred<void>();
+    const save = sim.saveRun(write);
+    const delFlight = deferred<void>();
+    const del = sim.deleteRun("a.rs", delFlight);
+    await tick();
+    write.resolve();
+    await save;
+    eq(
+      sim.storage.get("a.rs"),
+      "v2",
+      "518 AC2: save-before-delete landed its write first (explicit order)",
+    );
+    delFlight.resolve();
+    await del;
+    check(
+      !sim.storage.has("a.rs"),
+      "518 AC2: delete after save removes the file; no recreation",
+    );
+  }
+
+  // Save issued AFTER the delete: queued behind it on the tail,
+  // tombstone check skips the write — the file stays deleted.
+  {
+    const sim = new DraftSim();
+    sim.edit("v2");
+    const delFlight = deferred<void>();
+    const del = sim.deleteRun("a.rs", delFlight);
+    const write = deferred<void>();
+    const outcome = rejects(sim.saveRun(write));
+    await tick(); // delete op in flight; save attempt queued behind
+    delFlight.resolve();
+    await del;
+    write.resolve();
+    const cause = await outcome;
+    check(
+      cause instanceof Error && cause.message.includes("removed before save"),
+      "518 AC2: save queued behind delete rejects as removed, writes nothing",
+    );
+    check(
+      !sim.storage.has("a.rs"),
+      "518 AC2: delete-then-save does not recreate the file",
+    );
+    eq(
+      sim.snap.fileId,
+      null,
+      "518 AC2: active document was reset by the delete, save did not resurrect it",
+    );
+  }
+}
+
+async function proofStayPolicyDeferred(): Promise<void> {
+  // Click A while B's open is in flight: keep-active takes the
+  // next intention; B's late reply is drop-superseded and A's
+  // draft + diagnostic stay untouched (AC3).
+  const sim = new DraftSim();
+  sim.intentSeq = 3;
+  const issuedB: IssuanceSnapshot = {
+    intentId: 3,
+    draftId: sim.snap.draftId,
+    revision: sim.snap.revision,
+    content: sim.snap.content,
+  };
+  const reply = deferred<string>();
+  sim.error = "A diagnostic";
+  // User re-clicks A: hook keep-active path takes intent 4.
+  eq(
+    decideOpenRequest({
+      requestedId: "a.rs",
+      activeId: sim.snap.fileId,
+      dirty: sim.dirty(),
+      force: false,
+    }),
+    "keep-active",
+    "518 AC3: re-clicking A while B opens classifies keep-active",
+  );
+  sim.intentSeq++;
+  reply.resolve("bravo");
+  const payload = await reply.promise;
+  check(payload === "bravo", "518 AC3: B reply arrived late");
+  const live: IssuanceSnapshot = {
+    intentId: sim.intentSeq,
+    draftId: sim.snap.draftId,
+    revision: sim.snap.revision,
+    content: sim.snap.content,
+  };
+  eq(
+    decideOpenApply(issuedB, live),
+    "drop-superseded",
+    "518 AC3: late B reply dropped after the stay intention",
+  );
+  eq(
+    sim.error,
+    "A diagnostic",
+    "518 AC3: dropped B reply touches no diagnostic",
+  );
+  eq(
+    sim.snap.content,
+    "alpha",
+    "518 AC3: A draft text untouched by the stay policy",
+  );
+}
+
 // ── main ─────────────────────────────────────────────────────────────
 
 async function main(): Promise<void> {
@@ -581,6 +1154,11 @@ async function main(): Promise<void> {
   proofCreateAutoOpen();
   await proofGate();
   await proofCodeLeaveFlow();
+  proofDiagnosticDeciders();
+  proofOpenRequestPolicy();
+  await proofDraftDiagnosticsAndDirty();
+  await proofDeleteLandingAndOrder();
+  await proofStayPolicyDeferred();
   console.log(
     `CODE-FILE-INTENT NODE PROOF: PASS (${assertions} assertions)`,
   );

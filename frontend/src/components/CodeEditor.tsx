@@ -298,9 +298,20 @@ export default function CodeEditor({
   // the draft untouched; switching away from a dirty draft defers
   // behind the save/discard/cancel decision (no read issued yet);
   // a clean switch opens directly.
+  // TASK-518 AC3: clicking the active file is an explicit stay —
+  // delegate to the hook (no render-closure early return) so its
+  // keep-active decision supersedes an open of another file that
+  // is still in flight; the late reply is then dropped silently.
   const requestOpen = useCallback(
     async (id: string) => {
-      if (id === currentId) return;
+      if (id === currentId) {
+        try {
+          await open(id);
+        } catch (e) {
+          console.error("CodeEditor: open failed:", e);
+        }
+        return;
+      }
       if (dirty) {
         offerPendingIntent({ kind: "open", id });
         return;

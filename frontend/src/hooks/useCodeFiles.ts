@@ -8,8 +8,16 @@ import {
 import { CodeFileListController } from "./code-file-list-controller";
 import {
   decideCreateAutoOpen,
+  decideDeleteApply,
+  decideDiagnosticPublish,
+  decideDraftDiagnosticPublish,
   decideOpenApply,
+  decideOpenRequest,
+  decideSaveWriteAfterDelete,
+  isDraftDirty,
   saveAttemptKey,
+  type ActiveDraftSnapshot,
+  type DraftStamp,
   type IssuanceSnapshot,
 } from "./code-file-intent";
 import {
@@ -74,6 +82,24 @@ import {
  *   never share a save attempt with the previous draft. A
  *   creation superseded by a later navigation stays in the
  *   catalog but neither steals focus nor touches `error`.
+ * - TASK-518: ONE active-draft identity (`ActiveDraftSnapshot`:
+ *   file id + draft id + revision + text + last-saved text,
+ *   captured synchronously from the draft refs — never from
+ *   render state) governs text, `dirty` and every asynchronous
+ *   diagnostic. Save captures that snapshot (a same-tick edit
+ *   is what gets written and compared), `dirty` and the
+ *   open/create guards derive from it via `isDraftDirty`, and a
+ *   late save/create/delete result may publish or clear `error`
+ *   only while the draft revision / navigation intention it was
+ *   issued from is still live (`decideDiagnosticPublish`,
+ *   `decideDraftDiagnosticPublish`, `decideDeleteApply`). Save
+ *   and delete serialize through one mutation tail in call
+ *   order; deleting the active file tombstones its draft id so
+ *   a save queued behind the delete cannot recreate the file
+ *   (`decideSaveWriteAfterDelete`). Re-clicking the active
+ *   file while another open is in flight is an explicit stay:
+ *   it supersedes the pending intention and keeps the draft
+ *   (`decideOpenRequest`, TASK-518 AC3).
  */
 /** Options for `open`: `forceReload` skips the dirty guard (explicit discard/reload). */
 export interface OpenOptions {
@@ -109,10 +135,12 @@ export function useCodeFiles() {
   const [error, setError] = useState<string | null>(null);
 
   // lastSavedContent: snapshot of content at the last successful save (or open).
-  // dirty is derived: content !== lastSavedContent. Avoids "always dirty" bug
-  // when CM6 onChange fires on programmatic state sync.
+  // TASK-518: `dirty` is derived below from the unified draft
+  // snapshot (refs), the same source the guards and save read —
+  // not from a second render-state comparison. Every mutation
+  // updates the refs and their state mirrors together, so the
+  // snapshot at render time is the draft being displayed.
   const [lastSavedContent, setLastSavedContent] = useState<string>("");
-  const dirty = content !== lastSavedContent;
 
   // currentIdRef lets async callbacks (deleteFile, save) read the
   // LATEST id rather than the closure-captured one. Prevents the
@@ -140,9 +168,17 @@ export function useCodeFiles() {
   // Synchronous mirror of `content`: after an edit lands while a
   // write is in flight, state may still show the call-time snapshot.
   const contentRef = useRef("");
-  // Serializes writes (overlapping saves cannot land out of order in
-  // storage); a same id+revision repeat shares the in-flight attempt.
-  const saveTailRef = useRef<Promise<void>>(Promise.resolve());
+  // TASK-518: ONE mutation tail serializes saves and deletes in
+  // call order, so a save and a delete of the same file land in
+  // storage in the order they were issued — never interleaved.
+  // A same id+revision save repeat shares the in-flight attempt.
+  const mutationTailRef = useRef<Promise<void>>(Promise.resolve());
+  // TASK-518: draft ids tombstoned by a delete of the active
+  // file. A save attempt reaching the tail head after its
+  // draft was tombstoned must not write (it would recreate the
+  // deleted file). Ids are unique/monotonic, so entries never
+  // collide with a later draft.
+  const deletedDraftIdsRef = useRef<Set<number>>(new Set());
   const saveInFlightRef = useRef<{
     key: string;
     promise: Promise<void>;
@@ -160,12 +196,57 @@ export function useCodeFiles() {
   // latest intention may apply its response, and then only if
   // the draft it issued from is still untouched (see header).
   const intentSeqRef = useRef(0);
-  const liveIssuance = useCallback((): IssuanceSnapshot => ({
-    intentId: intentSeqRef.current,
+  // TASK-518: the single synchronous snapshot of the active
+  // draft. Every operation (open guard, save capture, create
+  // guard, delete tombstone, diagnostic publish checks, the
+  // render-derived `dirty`) reads THIS shape from the refs, so
+  // text, dirtiness and diagnostics can never disagree about
+  // which draft is live.
+  const draftSnapshotNow = useCallback((): ActiveDraftSnapshot => ({
+    fileId: currentIdRef.current,
     draftId: activeDraft.current.draftId,
     revision: activeDraft.current.revision,
     content: contentRef.current,
+    lastSavedContent: lastSavedRef.current,
   }), []);
+  const liveStamp = useCallback(
+    (): DraftStamp => draftSnapshotNow(),
+    [draftSnapshotNow],
+  );
+  const liveIssuance = useCallback((): IssuanceSnapshot => {
+    const snap = draftSnapshotNow();
+    return {
+      intentId: intentSeqRef.current,
+      draftId: snap.draftId,
+      revision: snap.revision,
+      content: snap.content,
+    };
+  }, [draftSnapshotNow]);
+  // Exact-revision diagnostic publish (TASK-518): a late async
+  // cause reaches `error` only while the draft revision that
+  // produced it is still the live one.
+  const publishDiagnostic = useCallback(
+    (issued: DraftStamp, message: string) => {
+      if (
+        decideDiagnosticPublish(issued, liveStamp()) === "publish"
+      ) {
+        setError(message);
+      }
+    },
+    [liveStamp],
+  );
+  // Live-draft verdict publish (TASK-518): for diagnostics
+  // generated because the draft itself moved — publishes while
+  // that same draft is still active, whatever its revision.
+  const publishDraftDiagnostic = useCallback((draftId: number, message: string) => {
+    if (
+      decideDraftDiagnosticPublish(draftId, activeDraft.current.draftId) ===
+      "publish"
+    ) {
+      setError(message);
+    }
+  }, []);
+  const dirty = isDraftDirty(draftSnapshotNow());
 
   /**
    * TASK-471: immediate list refresh (own create/delete call this).
@@ -190,21 +271,34 @@ export function useCodeFiles() {
    */
   const performOpen = useCallback(
     async (id: string, opts: { force: boolean }): Promise<OpenOutcome> => {
-      if (!opts.force) {
-        if (id === currentIdRef.current) return { applied: false };
-        if (contentRef.current !== lastSavedRef.current) {
-          throw new Error("Unsaved changes in the active source file.");
-        }
+      // TASK-518: classify against the unified draft snapshot.
+      // Re-clicking the active file (unforced) is an explicit
+      // stay: take the next intention number WITHOUT issuing a
+      // read, superseding any open of another file still in
+      // flight, and keep the active draft untouched.
+      const request = decideOpenRequest({
+        requestedId: id,
+        activeId: currentIdRef.current,
+        dirty: isDraftDirty(draftSnapshotNow()),
+        force: opts.force,
+      });
+      if (request === "keep-active") {
+        ++intentSeqRef.current;
+        return { applied: false };
+      }
+      if (request === "refuse-dirty") {
+        throw new Error("Unsaved changes in the active source file.");
       }
       // TASK-492: capture the intention and the draft issued from.
       // Checked again when the reply lands: a newer navigation
       // supersedes silently; an edit during the flight drops the
       // reply and keeps the dirty draft and destination.
+      const issuedSnap = draftSnapshotNow();
       const issued: IssuanceSnapshot = {
         intentId: ++intentSeqRef.current,
-        draftId: activeDraft.current.draftId,
-        revision: activeDraft.current.revision,
-        content: contentRef.current,
+        draftId: issuedSnap.draftId,
+        revision: issuedSnap.revision,
+        content: issuedSnap.content,
       };
       const editedDuringOpen = (): OpenOutcome => {
         const message =
@@ -242,7 +336,7 @@ export function useCodeFiles() {
       setError(null);
       return { applied: true, ok: true };
     },
-    [applyLastSaved, liveIssuance, newDraft],
+    [applyLastSaved, draftSnapshotNow, liveIssuance, newDraft],
   );
 
   /**
@@ -267,35 +361,61 @@ export function useCodeFiles() {
    * only on fulfillment, so a rejection keeps dialog, text and
    * destination untouched. Captures id/content/draft at invocation
    * to avoid stale-closure races if the file switches mid-write.
+   *
+   * TASK-518: the capture is the unified draft snapshot — file
+   * id, draft id, revision AND the live ref text, never render
+   * state. An edit landing in the same tick as the save call is
+   * therefore what gets written and compared (AC1); a later edit
+   * during the write stays dirty against the written text.
+   * Diagnostics publish only under the TASK-518 rules: a write
+   * failure publishes only while its exact draft revision is
+   * still live, the changed-during-save verdict only while the
+   * same draft is active. An attempt reaching the tail head
+   * after its draft was tombstoned by a delete skips the write
+   * entirely — it must not recreate the removed file (AC2).
    */
   const save = useCallback(async () => {
-    const id = currentId;
+    const snap = draftSnapshotNow();
+    const id = snap.fileId;
     if (!id) {
       const message = "No matching source file";
       setError(message);
       throw new Error(message);
     }
     const draft = activeDraft.current;
-    const snapshot = content;
+    const issued: DraftStamp = { draftId: snap.draftId, revision: snap.revision };
+    const snapshot = snap.content;
     const key = saveAttemptKey(id, draft.draftId, draft.revision);
     const inFlight = saveInFlightRef.current;
     if (inFlight && inFlight.key === key) return inFlight.promise;
 
     const attempt = async (): Promise<void> => {
+      if (
+        decideSaveWriteAfterDelete({
+          draftId: issued.draftId,
+          deletedDraftIds: deletedDraftIdsRef.current,
+        }) === "skip-deleted"
+      ) {
+        const message =
+          "The active source file was removed before the save could run.";
+        publishDraftDiagnostic(issued.draftId, message);
+        throw new Error(message);
+      }
       let result: Awaited<ReturnType<typeof writeSourceFile>>;
       try {
         result = await writeSourceFile(id, snapshot);
       } catch (e) {
         const message = e instanceof Error ? e.message : String(e);
-        setError(message);
+        publishDiagnostic(issued, message);
         throw new Error(message);
       }
       if (!result.ok) {
-        setError(result.error);
+        publishDiagnostic(issued, result.error);
         throw new Error(result.error);
       }
       // The active file/draft moved on while writing: storage got
       // the snapshot, but it does not confirm the current draft.
+      // No diagnostic is published over the new draft's slot.
       if (currentIdRef.current !== id || activeDraft.current !== draft) {
         throw new Error("The active source file changed during save.");
       }
@@ -306,14 +426,16 @@ export function useCodeFiles() {
       if (contentRef.current !== snapshot) {
         const message =
           "The document changed during save. Review and save again.";
-        setError(message);
+        publishDraftDiagnostic(issued.draftId, message);
         throw new Error(message);
       }
       setError(null);
     };
 
-    const promise = saveTailRef.current.catch(() => undefined).then(attempt);
-    saveTailRef.current = promise;
+    const promise = mutationTailRef.current
+      .catch(() => undefined)
+      .then(attempt);
+    mutationTailRef.current = promise;
     saveInFlightRef.current = { key, promise };
     const clearInFlight = () => {
       if (saveInFlightRef.current?.promise === promise) {
@@ -322,18 +444,26 @@ export function useCodeFiles() {
     };
     promise.then(clearInFlight, clearInFlight);
     return promise;
-  }, [currentId, content, applyLastSaved]);
+  }, [
+    applyLastSaved,
+    draftSnapshotNow,
+    publishDiagnostic,
+    publishDraftDiagnostic,
+  ]);
 
   // A shortcut has no navigation guard to report the failure:
-  // convert the strict rejection into the editor error state.
+  // the attempt already published the cause under the TASK-518
+  // rules, so the shortcut only swallows the strict rejection
+  // (publishing here unconditionally would resurrect a stale
+  // diagnostic over a draft that has since moved on).
   const saveFromShortcut = useCallback(async () => {
-    if (!currentId) return;
+    if (!currentIdRef.current) return;
     try {
       await save();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+    } catch {
+      // Surfaced through `error` by the attempt when publishable.
     }
-  }, [currentId, save]);
+  }, [save]);
 
   /**
    * TASK-470: create a new source file and open it — once.
@@ -349,7 +479,8 @@ export function useCodeFiles() {
   const create = useCallback(
     async (name: string, options?: CreateOptions) => {
       const force = options?.force ?? false;
-      if (!force && contentRef.current !== lastSavedRef.current) {
+      // TASK-518: the dirty guard reads the unified snapshot.
+      if (!force && isDraftDirty(draftSnapshotNow())) {
         const message = "Unsaved changes in the active source file.";
         setError(message);
         throw new Error(message);
@@ -357,19 +488,24 @@ export function useCodeFiles() {
       // TASK-492: creation is a navigation intention issued now.
       // The auto-open at the end re-checks it (and the draft)
       // against whatever the user did during the flights below.
+      // TASK-518: the issuance stamp is the unified snapshot, so
+      // a late create failure publishes only while that exact
+      // draft revision is still live (and the intention latest).
+      const issuedSnap = draftSnapshotNow();
       const issuedIntentId = ++intentSeqRef.current;
-      const issuedDraftId = activeDraft.current.draftId;
-      const issuedRevision = activeDraft.current.revision;
+      const issuedDraftId = issuedSnap.draftId;
+      const issuedRevision = issuedSnap.revision;
       let id: string;
       try {
         id = await createSourceFile(name);
       } catch (e) {
         // Superseded while creating: stay silent — a stale
         // failure must not steal the diagnostic from the
-        // intention that replaced this one.
+        // intention that replaced this one. TASK-518: an edit
+        // during the flight (revision moved) drops it too.
         if (issuedIntentId !== intentSeqRef.current) return;
         console.error("useCodeFiles: create failed:", e);
-        setError(e instanceof Error ? e.message : String(e));
+        publishDiagnostic(issuedSnap, e instanceof Error ? e.message : String(e));
         return;
       }
       // Always refresh: a created file belongs in the catalog
@@ -383,7 +519,7 @@ export function useCodeFiles() {
         issuedRevision,
         currentRevision: activeDraft.current.revision,
         force,
-        dirtyNow: contentRef.current !== lastSavedRef.current,
+        dirtyNow: isDraftDirty(draftSnapshotNow()),
       });
       if (decision === "skip-superseded") return;
       if (decision === "skip-edited") {
@@ -401,7 +537,7 @@ export function useCodeFiles() {
         );
       }
     },
-    [refresh, performOpen],
+    [draftSnapshotNow, publishDiagnostic, refresh, performOpen],
   );
 
   /**
@@ -427,10 +563,28 @@ export function useCodeFiles() {
       // TASK-492: deleting is the latest navigation intention —
       // an open/create flight issued before it must not apply
       // over the reset this delete may perform.
-      ++intentSeqRef.current;
-      try {
+      const issuedIntentId = ++intentSeqRef.current;
+      const issuedSnap = draftSnapshotNow();
+      // TASK-518 AC2: serialize with saves on the one mutation
+      // tail. Call order is storage order: a save already ahead
+      // of this delete in the queue lands first and is then
+      // removed; a save issued after it queues behind it. When
+      // the delete reaches the tail head it tombstones the
+      // draft that was active at issuance, so a save attempt
+      // queued behind it checks the tombstone and skips its
+      // write — the removed file is never recreated.
+      const operation = async (): Promise<void> => {
+        if (id === issuedSnap.fileId) {
+          deletedDraftIdsRef.current.add(issuedSnap.draftId);
+        }
         await deleteSourceFile(id);
-        if (id === currentIdRef.current) {
+        // TASK-518: the reset/clear applies only while this
+        // delete's intention is still the latest. A late delete
+        // landing after a newer open must neither reset the new
+        // document (it may even have reopened the same id) nor
+        // clear the newer intention's diagnostic.
+        const apply = decideDeleteApply(issuedIntentId, intentSeqRef.current);
+        if (apply === "apply" && id === currentIdRef.current) {
           activeDraft.current = newDraft();
           contentRef.current = "";
           setCurrentId(null);
@@ -438,15 +592,33 @@ export function useCodeFiles() {
           applyLastSaved("");
         }
         await refresh();
-        // Clears only the operation error: a refresh failure from
-        // that read stays visible in `listError` (TASK-471).
-        setError(null);
+        if (apply === "apply") {
+          // Clears only the operation error: a refresh failure
+          // from that read stays visible in `listError`
+          // (TASK-471).
+          setError(null);
+        }
+      };
+      const promise = mutationTailRef.current
+        .catch(() => undefined)
+        .then(operation);
+      mutationTailRef.current = promise;
+      try {
+        await promise;
       } catch (e) {
         console.error("useCodeFiles: delete failed:", e);
-        setError(e instanceof Error ? e.message : String(e));
+        // TASK-518: a delete failure publishes only while its
+        // intention is latest AND the exact draft revision it
+        // was issued from is still live.
+        if (issuedIntentId === intentSeqRef.current) {
+          publishDiagnostic(
+            issuedSnap,
+            e instanceof Error ? e.message : String(e),
+          );
+        }
       }
     },
-    [refresh, applyLastSaved, newDraft],
+    [applyLastSaved, draftSnapshotNow, newDraft, publishDiagnostic, refresh],
   );
 
   // TASK-471: initial fetch + polling live in the controller (1 s
