@@ -39,6 +39,23 @@
  *   touch the catalog or the instances diagnostic, and a healthy
  *   catalog never erases an instances aviso
  * - reopening an asset rebuilds its log from a fresh read only
+ *
+ * TASK-517 (R12-N) slot-mutation order — the backend owns ONE
+ * document slot, so intent order must reach it as execution
+ * order (`runSlotMutation`), verified against a fake slot whose
+ * open/close completions are manually settled deferreds:
+ * - inverted A/B opens: B's backend call cannot overtake A's —
+ *   slot, identity and token agree on B; an open superseded
+ *   before its turn never touches the backend
+ * - close during an in-flight open: the close executes after
+ *   the open in intent order and leaves slot + snapshot empty
+ * - a late-completing close enqueued before open B never closes
+ *   B: it executes before B's open, B is the final slot
+ * - a failed close rejects only its own mutation; the tail is
+ *   not poisoned and reopening re-executes a fresh open
+ * - save identity: a save superseded before its turn never
+ *   reaches the backend; `isCurrentActiveAsset` (the live check
+ *   delete/save confirmations use) rejects stale and ABA tokens
  */
 
 import type {
@@ -832,6 +849,383 @@ async function proofReopenRebuildsFresh(): Promise<void> {
   );
 }
 
+// ── TASK-517: slot-mutation order (fake single backend slot) ───────────
+
+/**
+ * Fake of the Rust single document slot: `open`/`close` record
+ * the call, then park on a deferred the test settles by hand —
+ * settling later than the next intent's issue is exactly the
+ * inverted-completion hazard. The slot identity changes when the
+ * deferred resolves, like the real bridge completing the call.
+ */
+class FakeSlotBackend {
+  activeId: string | null = null;
+  readonly openCalls: string[] = [];
+  closeCalls = 0;
+  saveCalls = 0;
+  private readonly openGates: Deferred<string>[] = [];
+  private readonly closeGates: Deferred<void>[] = [];
+
+  open(assetId: string): Promise<string> {
+    this.openCalls.push(assetId);
+    const d = deferred<string>();
+    this.openGates.push(d);
+    return d.promise.then((body) => {
+      this.activeId = assetId;
+      return body;
+    });
+  }
+
+  close(): Promise<void> {
+    this.closeCalls += 1;
+    const d = deferred<void>();
+    this.closeGates.push(d);
+    return d.promise.then(() => {
+      this.activeId = null;
+    });
+  }
+
+  save(): Promise<string> {
+    this.saveCalls += 1;
+    return Promise.resolve(`saved:${this.activeId}`);
+  }
+
+  resolveOpen(index: number, body: string): void {
+    this.openGates[index].resolve(body);
+  }
+  resolveClose(index: number): void {
+    this.closeGates[index].resolve();
+  }
+  rejectClose(index: number, cause: unknown): void {
+    this.closeGates[index].reject(cause);
+  }
+}
+
+async function proofSlotMutationOrder517(): Promise<void> {
+  // Inverted A/B opens: B intent arrives while A's backend call
+  // is still in flight. Execution order must stay intent order.
+  {
+    const reads = new FakeReads();
+    const controller = new SceneAssetsController(reads.deps);
+    const slot = new FakeSlotBackend();
+
+    const tokA = controller.beginDocument("a1");
+    const pA = controller.runSlotMutation(tokA, () => slot.open("a1"), {
+      skipIfSuperseded: true,
+    });
+    await tick();
+    eq(slot.openCalls, ["a1"], "517: first open reaches the backend slot");
+
+    const tokB = controller.beginDocument("b2");
+    const pB = controller.runSlotMutation(tokB, () => slot.open("b2"), {
+      skipIfSuperseded: true,
+    });
+    await tick();
+    eq(
+      slot.openCalls,
+      ["a1"],
+      "517: B waits behind A — bridge completion cannot invert intent order",
+    );
+
+    slot.resolveOpen(0, "body-a1");
+    eq(
+      await pA,
+      { status: "applied", value: "body-a1" },
+      "517: already-executing A completes at the backend",
+    );
+    check(
+      !controller.isCurrentDocumentEpoch(tokA),
+      "517: A token superseded by the B intent",
+    );
+    eq(
+      controller.getSnapshot().activeAssetId,
+      "b2",
+      "517: snapshot identity is B while A settles",
+    );
+
+    await tick();
+    eq(
+      slot.openCalls,
+      ["a1", "b2"],
+      "517: B executes after A, in intent order",
+    );
+    slot.resolveOpen(1, "body-b2");
+    eq(
+      await pB,
+      { status: "applied", value: "body-b2" },
+      "517: B open applied",
+    );
+    eq(slot.activeId, "b2", "517: backend slot holds B, the last intent");
+    check(
+      controller.isCurrentActiveAsset("b2", tokB),
+      "517: B is current-active under its epoch",
+    );
+  }
+
+  // Superseded before its turn: open and save never touch the
+  // backend (an occupier mutation holds the tail first).
+  {
+    const reads = new FakeReads();
+    const controller = new SceneAssetsController(reads.deps);
+    const slot = new FakeSlotBackend();
+
+    const occupier = deferred<string>();
+    const pOcc = controller.runSlotMutation(
+      controller.getDocumentEpoch(),
+      () => occupier.promise,
+    );
+    const tokA = controller.beginDocument("a1");
+    const pA = controller.runSlotMutation(tokA, () => slot.open("a1"), {
+      skipIfSuperseded: true,
+    });
+    const pSave = controller.runSlotMutation(tokA, () => slot.save(), {
+      skipIfSuperseded: true,
+    });
+    const tokB = controller.beginDocument("b2");
+    const pB = controller.runSlotMutation(tokB, () => slot.open("b2"), {
+      skipIfSuperseded: true,
+    });
+
+    occupier.resolve("occ");
+    eq(
+      await pOcc,
+      { status: "applied", value: "occ" },
+      "517: occupier mutation applied",
+    );
+    eq(
+      await pA,
+      { status: "superseded" },
+      "517: open superseded before its turn is skipped",
+    );
+    eq(
+      await pSave,
+      { status: "superseded" },
+      "517: save of a superseded session is skipped before the backend",
+    );
+    eq(slot.openCalls, [], "517: superseded open never invoked the backend");
+    eq(slot.saveCalls, 0, "517: superseded save never invoked the backend");
+
+    await tick();
+    eq(slot.openCalls, ["b2"], "517: the winning open B executes");
+    slot.resolveOpen(0, "body-b2");
+    eq(await pB, { status: "applied", value: "body-b2" }, "517: B applied");
+    eq(slot.activeId, "b2", "517: slot holds B after the skips");
+    check(
+      controller.isCurrentActiveAsset("b2", tokB),
+      "517: B current-active after superseded A/save",
+    );
+  }
+
+  // Close during an in-flight open: executed after it, in order.
+  {
+    const reads = new FakeReads();
+    const controller = new SceneAssetsController(reads.deps);
+    const slot = new FakeSlotBackend();
+
+    const tokA = controller.beginDocument("a1");
+    const pA = controller.runSlotMutation(tokA, () => slot.open("a1"), {
+      skipIfSuperseded: true,
+    });
+    await tick();
+
+    controller.endDocument();
+    const tokClose = controller.getDocumentEpoch();
+    const pClose = controller.runSlotMutation(tokClose, () => slot.close());
+    await tick();
+    eq(
+      slot.closeCalls,
+      0,
+      "517: close issued during an in-flight open waits its turn",
+    );
+
+    slot.resolveOpen(0, "body-a1");
+    eq(
+      await pA,
+      { status: "applied", value: "body-a1" },
+      "517: the interrupted open completes at the backend",
+    );
+    check(
+      !controller.isCurrentDocumentEpoch(tokA),
+      "517: the interrupted open's token is dead after close intent",
+    );
+    await tick();
+    eq(slot.closeCalls, 1, "517: close executes after the open it followed");
+    eq(slot.activeId, "a1", "517: slot held A until the ordered close lands");
+
+    slot.resolveClose(0);
+    const outClose = await pClose;
+    check(outClose.status === "applied", "517: ordered close applied");
+    eq(slot.activeId, null, "517: slot empty after the ordered close");
+    eq(
+      controller.getSnapshot().activeAssetId,
+      null,
+      "517: snapshot closed after close-during-open",
+    );
+    eq(
+      controller.getSnapshot().logStateAssetId,
+      null,
+      "517: no log observation resurrects after close-during-open",
+    );
+  }
+
+  // Late-completing close enqueued before open B: it lands
+  // before B's open mutation, so B survives.
+  {
+    const reads = new FakeReads();
+    const controller = new SceneAssetsController(reads.deps);
+    const slot = new FakeSlotBackend();
+
+    const tokA = controller.beginDocument("a1");
+    const pA = controller.runSlotMutation(tokA, () => slot.open("a1"), {
+      skipIfSuperseded: true,
+    });
+    await tick();
+    slot.resolveOpen(0, "body-a1");
+    await pA;
+    eq(slot.activeId, "a1", "517: A open in the slot");
+
+    controller.endDocument();
+    const tokClose = controller.getDocumentEpoch();
+    const pClose = controller.runSlotMutation(tokClose, () => slot.close());
+    await tick();
+    eq(slot.closeCalls, 1, "517: close invoked, completion pending");
+
+    const tokB = controller.beginDocument("b2");
+    const pB = controller.runSlotMutation(tokB, () => slot.open("b2"), {
+      skipIfSuperseded: true,
+    });
+    await tick();
+    eq(
+      slot.openCalls,
+      ["a1"],
+      "517: B's open waits behind the late-completing close",
+    );
+
+    slot.resolveClose(0);
+    const outClose = await pClose;
+    check(outClose.status === "applied", "517: late close applied");
+    eq(
+      slot.activeId,
+      null,
+      "517: late close clears A only, before B's mutation runs",
+    );
+    await tick();
+    eq(slot.openCalls, ["a1", "b2"], "517: B executes after the late close");
+    slot.resolveOpen(1, "body-b2");
+    await pB;
+    eq(slot.activeId, "b2", "517: the late close never closes the later B");
+    check(
+      controller.isCurrentActiveAsset("b2", tokB),
+      "517: B current-active after the late close",
+    );
+  }
+
+  // Failed close: observable rejection, slot untouched, tail not
+  // poisoned; reopening re-executes a fresh open.
+  {
+    const reads = new FakeReads();
+    const controller = new SceneAssetsController(reads.deps);
+    const slot = new FakeSlotBackend();
+
+    const tokA = controller.beginDocument("a1");
+    const pA = controller.runSlotMutation(tokA, () => slot.open("a1"), {
+      skipIfSuperseded: true,
+    });
+    await tick();
+    slot.resolveOpen(0, "body-a1");
+    await pA;
+
+    controller.endDocument();
+    const pClose = controller.runSlotMutation(
+      controller.getDocumentEpoch(),
+      () => slot.close(),
+    );
+    await tick();
+    slot.rejectClose(0, new Error("close boom"));
+    let closeError = "";
+    try {
+      await pClose;
+    } catch (e) {
+      closeError = e instanceof Error ? e.message : String(e);
+    }
+    eq(
+      closeError,
+      "close boom",
+      "517: failed close rejects its own mutation (never a confirmed close)",
+    );
+    eq(slot.activeId, "a1", "517: failed close leaves the backend slot open");
+
+    const tokA2 = controller.beginDocument("a1");
+    check(tokA2 > tokA, "517: epoch advances across close/reopen");
+    const pOpen = controller.runSlotMutation(tokA2, () => slot.open("a1"), {
+      skipIfSuperseded: true,
+    });
+    await tick();
+    eq(
+      slot.openCalls,
+      ["a1", "a1"],
+      "517: reopen re-executes a fresh backend open after the failed close",
+    );
+    slot.resolveOpen(1, "body-a1-fresh");
+    eq(
+      await pOpen,
+      { status: "applied", value: "body-a1-fresh" },
+      "517: reopen consumes the fresh body, not a cached one",
+    );
+    eq(slot.activeId, "a1", "517: slot holds the reopened A");
+    check(
+      controller.isCurrentActiveAsset("a1", tokA2),
+      "517: reopened A current-active under its new epoch",
+    );
+  }
+
+  // Live-identity helper behind the delete/save confirmations.
+  {
+    const reads = new FakeReads();
+    const controller = new SceneAssetsController(reads.deps);
+
+    const tokA = controller.beginDocument("a1");
+    check(
+      controller.isCurrentActiveAsset("a1", tokA),
+      "517: the issuing session itself is current-active",
+    );
+
+    const tokB = controller.beginDocument("b2");
+    check(
+      !controller.isCurrentActiveAsset("a1", tokA),
+      "517: a delete-A confirmation under A's epoch cannot close B",
+    );
+    check(
+      !controller.isCurrentActiveAsset("b2", tokA),
+      "517: B under A's stale epoch is not current for A-era operations",
+    );
+    check(
+      controller.isCurrentActiveAsset("b2", tokB),
+      "517: B under its own epoch is current-active",
+    );
+
+    const tokA2 = controller.beginDocument("a1");
+    check(
+      !controller.isCurrentActiveAsset("a1", tokA),
+      "517: ABA reopen does not resurrect A's old token",
+    );
+    check(
+      controller.isCurrentActiveAsset("a1", tokA2),
+      "517: ABA reopen is current-active under its new epoch",
+    );
+    check(
+      !controller.isCurrentActiveAsset("b2", tokB),
+      "517: B's token dies at the ABA reopen",
+    );
+
+    controller.endDocument();
+    check(
+      !controller.isCurrentActiveAsset("a1", tokA2),
+      "517: after close, nothing is current-active",
+    );
+  }
+}
+
 // ── runner ─────────────────────────────────────────────────────────────
 
 async function main(): Promise<void> {
@@ -846,6 +1240,7 @@ async function main(): Promise<void> {
   await proofResetInvalidatesInFlight();
   await proofAbsenceEmptyError();
   await proofReopenRebuildsFresh();
+  await proofSlotMutationOrder517();
   console.log(
     `SCENE-ASSETS-CONTROLLER NODE PROOF: PASS (${assertions} assertions)`,
   );

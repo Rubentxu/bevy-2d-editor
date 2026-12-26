@@ -33,9 +33,19 @@ import {
   SceneAssetsController,
   NoSceneLoadedError,
   NO_SCENE_LOADED_MESSAGE,
+  type SlotMutationOutcome,
 } from "./scene-assets-controller";
 
 const DEFAULT_DOC: SceneAssetDocument | null = null;
+
+/**
+ * Outcome of `close()` (TASK-517): the backend close is awaited
+ * and serialized with the other slot mutations, so a failure is
+ * observable here (and in the `document` diagnostic slot) instead
+ * of being presented as a confirmed close.
+ */
+export type CloseSceneAssetOutcome =
+  { status: "closed" } | { status: "failed"; error: string };
 
 /**
  * React hook for Scene Asset state and operations.
@@ -144,14 +154,30 @@ export function useSceneAssets() {
       // TASK-494: begin the document epoch before any await, so a
       // slower earlier open can never publish over this one (or
       // over a close): every publish below re-checks the token.
+      // TASK-517: the backend call furthermore runs through the
+      // serialized slot chain (`skipIfSuperseded`): an open whose
+      // intent was superseded before its turn never mutates the
+      // backend slot, and one already executing is followed in
+      // order by the winning intent's mutation — completion order
+      // at the bridge can no longer invert issue order. The body
+      // returned by *this* call is consumed (and its identity
+      // verified) instead of re-reading whatever the slot holds.
       const epoch = controller.beginDocument(assetId);
       setAssetDoc(null);
       try {
-        await openSceneAsset(assetId);
+        const outcome = await controller.runSlotMutation(
+          epoch,
+          () => openSceneAsset(assetId),
+          { skipIfSuperseded: true },
+        );
+        if (outcome.status === "superseded") return;
         if (!controller.isCurrentDocumentEpoch(epoch)) return;
-        const docJson = await getAssetDocumentJson();
-        if (!controller.isCurrentDocumentEpoch(epoch)) return;
-        const doc = JSON.parse(docJson) as SceneAssetDocument;
+        const doc = JSON.parse(outcome.value) as SceneAssetDocument;
+        if (doc.asset_id !== assetId) {
+          throw new Error(
+            `openSceneAsset returned asset ${doc.asset_id} for requested asset ${assetId}`,
+          );
+        }
         setAssetDoc(doc);
         await refreshLogState();
       } catch (e) {
@@ -171,13 +197,32 @@ export function useSceneAssets() {
 
   /**
    * Close the current Scene Asset (no save).
+   *
+   * TASK-517: the frontend intent applies synchronously
+   * (`endDocument()` — pending reads die at once, TASK-494), but
+   * the backend close is awaited through the serialized slot
+   * chain, in intent order: a close issued before an open still
+   * executes before it, so it can never clear a document opened
+   * afterwards. A backend failure is recorded in the `document`
+   * slot while this close is still the current intent and
+   * returned as `{ status: "failed" }` — never presented as a
+   * confirmed close. This callback never rejects: fire-and-forget
+   * callers (`() => void` surfaces) stay safe.
    */
-  const close = useCallback(() => {
-    closeSceneAsset();
+  const close = useCallback(async (): Promise<CloseSceneAssetOutcome> => {
     setAssetDoc(null);
-    // TASK-494: ends the epoch — pending log reads can no longer
-    // resurrect the closed asset's state or diagnostics.
     controller.endDocument();
+    const epoch = controller.getDocumentEpoch();
+    try {
+      await controller.runSlotMutation(epoch, () => closeSceneAsset());
+      return { status: "closed" };
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      if (controller.isCurrentDocumentEpoch(epoch)) {
+        controller.recordError("document", message);
+      }
+      return { status: "failed", error: message };
+    }
   }, [controller]);
 
   /**
@@ -192,7 +237,13 @@ export function useSceneAssets() {
       // `{"type": ...}` directly; the {command, metadata} envelope is
       // the scene surface's contract and made every asset dispatch
       // fail with "missing field `type`".
-      const result = await dispatchAssetCommand(JSON.stringify(command));
+      // TASK-517: serialized with opens/closes (no skip — the
+      // command executes in intent order, on its own session's
+      // slot, never on a document opened after it was issued).
+      const outcome = await controller.runSlotMutation(epoch, () =>
+        dispatchAssetCommand(JSON.stringify(command)),
+      );
+      const result = outcome.status === "applied" ? outcome.value : "";
       // TASK-494: if the document changed/closed mid-command, the
       // refreshed doc belongs to another epoch — publish nothing.
       if (!controller.isCurrentDocumentEpoch(epoch)) return result;
@@ -210,7 +261,8 @@ export function useSceneAssets() {
    */
   const undo = useCallback(async () => {
     const epoch = controller.getDocumentEpoch();
-    await undoAsset();
+    // TASK-517: same slot serialization as dispatch.
+    await controller.runSlotMutation(epoch, () => undoAsset());
     if (!controller.isCurrentDocumentEpoch(epoch)) return;
     const docJson = await getAssetDocumentJson();
     if (!controller.isCurrentDocumentEpoch(epoch)) return;
@@ -223,7 +275,8 @@ export function useSceneAssets() {
    */
   const redo = useCallback(async () => {
     const epoch = controller.getDocumentEpoch();
-    await redoAsset();
+    // TASK-517: same slot serialization as dispatch.
+    await controller.runSlotMutation(epoch, () => redoAsset());
     if (!controller.isCurrentDocumentEpoch(epoch)) return;
     const docJson = await getAssetDocumentJson();
     if (!controller.isCurrentDocumentEpoch(epoch)) return;
@@ -233,11 +286,36 @@ export function useSceneAssets() {
 
   /**
    * Save the current asset (body-first, then catalog).
+   *
+   * TASK-517: save carries the destination identity it was
+   * issued under. It runs through the serialized slot chain with
+   * `skipIfSuperseded` — a save whose session was superseded
+   * before its turn never reaches the backend (it would write
+   * whatever asset opened meanwhile), and a superseded-after-
+   * execution save refreshes nothing under the new document. A
+   * failure under a superseded epoch is swallowed with the old
+   * session; a failure under the current one still throws.
    */
   const save = useCallback(async () => {
-    await saveSceneAsset();
+    const epoch = controller.getDocumentEpoch();
+    const assetId = controller.getSnapshot().activeAssetId;
+    let outcome: SlotMutationOutcome<string>;
+    try {
+      outcome = await controller.runSlotMutation(
+        epoch,
+        () => saveSceneAsset(),
+        { skipIfSuperseded: true },
+      );
+    } catch (e) {
+      if (!controller.isCurrentDocumentEpoch(epoch)) return;
+      throw e;
+    }
+    if (outcome.status === "superseded") return;
+    if (assetId === null || !controller.isCurrentActiveAsset(assetId, epoch)) {
+      return;
+    }
     await refreshLogState();
-  }, [refreshLogState]);
+  }, [controller, refreshLogState]);
 
   // ── CRUD operations ────────────────────────────────────────────────────────
 
@@ -280,14 +358,19 @@ export function useSceneAssets() {
    */
   const deleteAsset = useCallback(
     async (assetId: string) => {
+      // TASK-517: capture the issuing session's epoch, then check
+      // the *live* identity at confirmation time — never the
+      // render closure's `activeAssetId`. A delete of A pending
+      // while B opens can therefore never close B, and an ABA
+      // reopen of A under a newer epoch is not closed either.
+      const epoch = controller.getDocumentEpoch();
       await deleteSceneAsset(assetId);
-      // If we had this asset open, close it
-      if (assetId === activeAssetId) {
-        close();
+      if (controller.isCurrentActiveAsset(assetId, epoch)) {
+        await close();
       }
       await refreshCatalog();
     },
-    [activeAssetId, close, refreshCatalog],
+    [controller, close, refreshCatalog],
   );
 
   // ── Scene Instance operations (PR3) ──────────────────────────────────────────

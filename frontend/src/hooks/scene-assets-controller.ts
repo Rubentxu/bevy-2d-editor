@@ -46,6 +46,22 @@ import type {
  * transitions never touch its entries or diagnostic, and the
  * instances resource (scene-scoped) keeps its own slot and seq.
  *
+ * Slot-mutation order (TASK-517, R12-N): the epoch above guards
+ * what the frontend *publishes*, but the backend owns a single
+ * document slot — concurrent `openSceneAsset`/`closeSceneAsset`
+ * calls could complete at the bridge out of intent order and
+ * leave that slot holding the wrong asset (or nothing) while the
+ * snapshot names another. `runSlotMutation` therefore serializes
+ * every slot mutation in intent order through one tail chain:
+ * each operation reaches the backend only after the previous
+ * intent's mutation settled, so completion order can no longer
+ * invert issue order, a late close enqueued before an open still
+ * executes *before* it, and a tail failure never poisons the next
+ * intent. Opens and saves pass `skipIfSuperseded`: an intent
+ * whose epoch was superseded before its turn never touches the
+ * backend at all. Closes and dispatches always execute when
+ * their turn comes — in order, never on a newer asset.
+ *
  * Absence of a loaded scene is a typed cause
  * (`NoSceneLoadedError`, `code === "NO_SCENE_LOADED"`), produced
  * once at the hook's adapter boundary from the bridge's exact
@@ -142,6 +158,21 @@ export function isNoSceneLoadedCause(e: unknown): boolean {
   return (e as { code?: unknown }).code === NO_SCENE_LOADED_CODE;
 }
 
+/** Outcome of a serialized backend-slot mutation (TASK-517). */
+export type SlotMutationOutcome<T> =
+  { status: "applied"; value: T } | { status: "superseded" };
+
+export interface SlotMutationOptions {
+  /**
+   * When true, an operation whose epoch was superseded before its
+   * turn resolves `{ status: "superseded" }` without ever calling
+   * the backend (opens, saves). Defaults to false: the operation
+   * always executes in intent order when its turn comes (closes,
+   * dispatches and undo/redo).
+   */
+  skipIfSuperseded?: boolean;
+}
+
 /** Same message-or-fallback rule the hook applied to thrown values. */
 function errorMessage(e: unknown, fallback: string): string {
   return e instanceof Error ? e.message : String(e) || fallback;
@@ -175,6 +206,8 @@ export class SceneAssetsController {
     instances: 0,
   };
   private readonly listeners = new Set<() => void>();
+  /** Tail of the slot-mutation chain (TASK-517); never rejects. */
+  private slotTail: Promise<void> = Promise.resolve();
 
   constructor(private readonly deps: SceneAssetsControllerDeps) {}
 
@@ -212,6 +245,50 @@ export class SceneAssetsController {
   /** True while no begin/end/abort/invalidate superseded `epoch`. */
   isCurrentDocumentEpoch(epoch: number): boolean {
     return epoch === this.documentEpoch;
+  }
+
+  /**
+   * True iff `assetId` is the active document *under the epoch
+   * captured when the caller issued its operation* (TASK-517):
+   * the live-identity check a late confirmation (delete, save)
+   * must pass before it may act on the current session. An ABA
+   * reopen of the same id under a newer epoch does not satisfy
+   * an older token.
+   */
+  isCurrentActiveAsset(assetId: string, epoch: number): boolean {
+    return (
+      epoch === this.documentEpoch && this.snapshot.activeAssetId === assetId
+    );
+  }
+
+  /**
+   * Run one backend-slot mutation serialized after every previous
+   * intent's mutation (TASK-517). The operation is invoked only
+   * when its turn comes, so backend completion order can never
+   * invert intent order. With `skipIfSuperseded`, an epoch already
+   * superseded at invocation time resolves as superseded without
+   * calling the backend. A rejected operation rejects only its
+   * own result; the tail itself always settles resolved, so the
+   * next intent still runs.
+   */
+  runSlotMutation<T>(
+    epoch: number,
+    operation: () => Promise<T>,
+    options: SlotMutationOptions = {},
+  ): Promise<SlotMutationOutcome<T>> {
+    const task = async (): Promise<SlotMutationOutcome<T>> => {
+      if (options.skipIfSuperseded && epoch !== this.documentEpoch) {
+        return { status: "superseded" };
+      }
+      const value = await operation();
+      return { status: "applied", value };
+    };
+    const result = this.slotTail.then(task);
+    this.slotTail = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    return result;
   }
 
   /**
