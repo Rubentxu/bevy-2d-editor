@@ -1,9 +1,10 @@
 ---
 id: TASK-549
 title: Boton Volver (Back) tambien en modo codigo
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T20:39:45Z'
+updated_date: '2026-12-26T21:26:30Z'
 labels:
   - ux
   - gui

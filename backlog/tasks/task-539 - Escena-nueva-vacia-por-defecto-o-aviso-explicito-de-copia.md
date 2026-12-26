@@ -1,9 +1,10 @@
 ---
 id: TASK-539
 title: Escena nueva vacia por defecto (o aviso explicito de copia)
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T20:38:19Z'
+updated_date: '2026-12-26T21:26:30Z'
 labels:
   - ux
   - gui
