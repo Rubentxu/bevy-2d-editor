@@ -1,9 +1,10 @@
 ---
 id: TASK-481
 title: Aplicar la custodia del foco al despacho real y al historial
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T10:01:41Z'
+updated_date: '2026-12-26T11:11:03Z'
 labels:
   - deuda-tecnica
   - r10-backlog

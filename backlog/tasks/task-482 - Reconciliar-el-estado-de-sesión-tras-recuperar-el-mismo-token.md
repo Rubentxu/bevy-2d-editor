@@ -1,9 +1,10 @@
 ---
 id: TASK-482
 title: Reconciliar el estado de sesión tras recuperar el mismo token
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T10:01:49Z'
+updated_date: '2026-12-26T11:11:03Z'
 labels:
   - deuda-tecnica
   - r10-backlog
