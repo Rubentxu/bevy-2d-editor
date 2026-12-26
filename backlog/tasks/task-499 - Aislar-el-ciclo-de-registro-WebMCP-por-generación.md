@@ -1,9 +1,10 @@
 ---
 id: TASK-499
 title: Aislar el ciclo de registro WebMCP por generación
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T14:05:33Z'
+updated_date: '2026-12-26T15:19:53Z'
 labels:
   - deuda-tecnica
   - r11-backlog

@@ -3,9 +3,10 @@ id: TASK-502
 title: >-
   Afirmar documento, revisión e historial en los cinco testigos reales de Undo y
   Redo
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T14:06:00Z'
+updated_date: '2026-12-26T15:19:53Z'
 labels:
   - deuda-tecnica
   - r11-backlog
