@@ -42,11 +42,17 @@
  * assertion.
  */
 
-import { createEditorGateway, type WindowWithBridge } from "./EditorGateway";
+import {
+  createEditorGateway,
+  type DispatchResult,
+  type SceneObservation,
+  type WindowWithBridge,
+} from "./EditorGateway";
 import {
   createWebMcpAdapter,
   detectModelContext,
   type ModelContextLike,
+  type WebMcpGatewayLike,
   type WebMcpRegisterOptions,
   type WebMcpToolDescriptor,
 } from "./webmcp-adapter";
@@ -1276,6 +1282,203 @@ async function main(): Promise<void> {
     });
     eq(mapped.kind, kind, `wire golden: SDK mapper maps code ${code}`);
   }
+
+  // TASK-498: coherent observation + own-result revision + typed
+  // causes, over a stub gateway that exposes ONLY the coherent
+  // observation (no separate snapshot/revision reads to recompose
+  // a pair from) and scripted dispatch results. The interleaving
+  // traps of the audit probe (foreign revision between reads,
+  // later token after dispatch) cannot be fallen into here: the
+  // adapter consumes the single observation and `result.revision`.
+  let stubObservation: SceneObservation = {
+    status: "ok",
+    snapshot: {
+      version: "1",
+      scene_id: "A",
+      name: "A",
+      entities: [{ id: "e", name: "E", components: [] }],
+    },
+    revision: "1:A",
+  };
+  let stubDispatch: DispatchResult = { error: "unset stub dispatch" };
+  const stubGateway: WebMcpGatewayLike = {
+    observeSceneSnapshot: async () => stubObservation,
+    dispatchCommand: async () => stubDispatch,
+    bridge: { undo: async () => "{}" },
+  };
+  const stubClient = new FakeModelContext();
+  const stubAdapter = createWebMcpAdapter({
+    gateway: stubGateway,
+    modelContext: stubClient,
+  });
+  eq(
+    stubAdapter.register(),
+    true,
+    "TASK-498 stub: registration works over observe-only gateway",
+  );
+  const stubScene = await stubClient.executeTool("scene.get", {});
+  eq(stubScene.ok, true, "TASK-498 read: coherent snapshot ok");
+  eq(
+    stubScene.revision,
+    "1:A",
+    "TASK-498 read: revision is the observation's own token",
+  );
+  eq(stubScene.scene_id, "A", "TASK-498 read: scene_id from same observation");
+  const stubEntity = await stubClient.executeTool("entity.get", {
+    entity_id: "e",
+  });
+  eq(stubEntity.ok, true, "TASK-498 entity.get: entity from coherent doc");
+
+  stubObservation = { status: "ok", snapshot: {}, revision: "2:B" };
+  const stubMalformed = await stubClient.executeTool("scene.get", {});
+  eq(stubMalformed.ok, false, "TASK-498 malformed {}: not ok");
+  eq(
+    (stubMalformed.error as Record<string, unknown>).code,
+    "store_error",
+    "TASK-498 malformed {}: store_error (not empty success)",
+  );
+  eq(
+    (stubMalformed.error as Record<string, unknown>).cause,
+    "malformed_document",
+    "TASK-498 malformed {}: typed cause",
+  );
+
+  stubObservation = { status: "unstable", attempts: 3 };
+  const stubUnstable = await stubClient.executeTool("scene.get", {});
+  eq(stubUnstable.ok, false, "TASK-498 unstable: not ok");
+  eq(
+    (stubUnstable.error as Record<string, unknown>).cause,
+    "unstable",
+    "TASK-498 unstable: typed cause, no attributed snapshot",
+  );
+
+  stubObservation = { status: "contended", access: "contended" };
+  const stubContended = await stubClient.executeTool("scene.get", {});
+  eq(
+    (stubContended.error as Record<string, unknown>).code,
+    "store_error",
+    "TASK-498 contended: store_error",
+  );
+  eq(
+    (stubContended.error as Record<string, unknown>).cause,
+    "contended",
+    "TASK-498 contended: typed cause",
+  );
+
+  stubObservation = {
+    status: "error",
+    error: "editor session lock poisoned",
+    code: "session_poisoned",
+  };
+  const stubPoisoned = await stubClient.executeTool("scene.get", {});
+  eq(
+    (stubPoisoned.error as Record<string, unknown>).code,
+    "store_error",
+    "TASK-498 poisoned: store_error",
+  );
+  eq(
+    (stubPoisoned.error as Record<string, unknown>).cause,
+    "session_poisoned",
+    "TASK-498 poisoned: gateway code conserved verbatim",
+  );
+  eq(
+    (stubPoisoned.error as Record<string, unknown>).message,
+    "editor session lock poisoned",
+    "TASK-498 poisoned: message verbatim",
+  );
+
+  stubObservation = { status: "ok", snapshot: null, revision: "0:" };
+  const stubNoScene = await stubClient.executeTool("scene.get", {});
+  eq(
+    (stubNoScene.error as Record<string, unknown>).code,
+    "not_found",
+    "TASK-498 no open scene: not_found preserved",
+  );
+
+  stubDispatch = { error: "Bridge unavailable", code: "export_not_available" };
+  const stubExport = await stubClient.executeTool("entity.rename", {
+    entity_id: "e",
+    new_name: "n",
+  });
+  eq(
+    (stubExport.error as Record<string, unknown>).code,
+    "store_error",
+    "TASK-498 export_not_available: store_error, not caller blame",
+  );
+  eq(
+    (stubExport.error as Record<string, unknown>).cause,
+    "export_not_available",
+    "TASK-498 export_not_available: typed cause conserved",
+  );
+
+  stubDispatch = {
+    error: "proposal revision conflict: expected base 1:A, actual 3:A",
+    code: "revision_conflict",
+  };
+  const stubConflict = await stubClient.executeTool("entity.rename", {
+    entity_id: "e",
+    new_name: "n",
+  });
+  eq(
+    (stubConflict.error as Record<string, unknown>).cause,
+    "revision_conflict",
+    "TASK-498 revision_conflict: typed cause conserved",
+  );
+
+  stubDispatch = { error: "Entity not found: e", code: "invalid_input" };
+  const stubCodeWins = await stubClient.executeTool("entity.rename", {
+    entity_id: "e",
+    new_name: "n",
+  });
+  eq(
+    (stubCodeWins.error as Record<string, unknown>).code,
+    "invalid_input",
+    "TASK-498 explicit code wins over not-found text",
+  );
+  eq(
+    (stubCodeWins.error as Record<string, unknown>).cause,
+    "invalid_input",
+    "TASK-498 explicit invalid_input: cause conserved",
+  );
+
+  stubDispatch = { error: "Entity not found: ghost" };
+  const stubLegacy = await stubClient.executeTool("entity.rename", {
+    entity_id: "ghost",
+    new_name: "n",
+  });
+  eq(
+    (stubLegacy.error as Record<string, unknown>).code,
+    "not_found",
+    "TASK-498 legacy no-code: text lane still maps not_found",
+  );
+  check(
+    !("cause" in (stubLegacy.error as Record<string, unknown>)),
+    "TASK-498 legacy no-code: no invented cause field",
+  );
+
+  stubDispatch = { snapshot: {}, revision: "3:A", inverse: {} };
+  const stubMutation = await stubClient.executeTool("entity.rename", {
+    entity_id: "e",
+    new_name: "n",
+  });
+  eq(stubMutation.ok, true, "TASK-498 mutation: ok");
+  eq(
+    stubMutation.revision,
+    "3:A",
+    "TASK-498 mutation: revision from own DispatchResult",
+  );
+
+  stubDispatch = { snapshot: {}, revision: null, inverse: {} };
+  const stubMutationUnknown = await stubClient.executeTool("entity.rename", {
+    entity_id: "e",
+    new_name: "n",
+  });
+  eq(
+    stubMutationUnknown.revision,
+    null,
+    "TASK-498 mutation: explicit unknown revision stays null",
+  );
+  stubAdapter.dispose();
 
   // dispose unregisters via AbortSignal; re-register is safe.
   adapter.dispose();

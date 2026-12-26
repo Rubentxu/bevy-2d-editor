@@ -15,8 +15,11 @@
  *
  *   - Reads (`inspect`, `scene.get`, `entity.get`, `entity.list`,
  *     `component.schemas`, discovery) go through
- *     `EditorGateway.getSceneSnapshot()` / the bridge schema list —
- *     the document the GUI shows.
+ *     `EditorGateway.observeSceneSnapshot()` — ONE coherent
+ *     snapshot+revision pair, never two separate reads that a
+ *     concurrent mutation could split across revisions
+ *     (TASK-498) — / the bridge schema list: the document the
+ *     GUI shows.
  *   - Writes (entity/component authoring) go through
  *     `EditorGateway.dispatchCommand()`, the same dispatcher and
  *     Rust operation log the GUI uses, so a tool edit is visible
@@ -34,6 +37,14 @@
  * success `{ ok: true, tool, ... }`, failure
  * `{ ok: false, tool, error: { code, message } }` with the same
  * semantic codes (`not_found`, `invalid_input`, `store_error`).
+ * When the kernel/gateway supplied an explicit typed cause, the
+ * error also carries `cause` with that code verbatim (TASK-498):
+ * `code` stays the compatible public code and is never derived
+ * from message text while an explicit code exists; a capability
+ * gap (`export_not_available`) is a `store_error`, never blamed
+ * on the caller as `invalid_input`. Mutations publish the
+ * revision captured in their own `DispatchResult` (`null` =
+ * explicitly unknown), never a token read back afterwards.
  * Responses are bounded (paginated entity pages, never whole-scene
  * dumps). Each tool's passport `required_permission` / `effect` /
  * `contract` ride along in `discover` / `describe` /
@@ -58,7 +69,12 @@
  * plain GUI and the TASK-174 SDK remains the agent path.
  */
 
-import type { DispatchResult, ReadResult } from "./EditorGateway";
+import {
+  EXPORT_NOT_AVAILABLE_CODE,
+  type DispatchResult,
+  type ReadResult,
+  type SceneObservation,
+} from "./EditorGateway";
 import { WEBMCP_CATALOG } from "./webmcp-catalog";
 
 /** One text content part of a WebMCP tool result. */
@@ -105,8 +121,13 @@ export interface WebMcpSelectionContext {
  * built over a headless bridge (`createEditorGateway(bridge)`).
  */
 export interface WebMcpGatewayLike {
-  getSceneSnapshot(): Promise<ReadResult<unknown>>;
-  getSceneRevision(): Promise<string | null>;
+  /**
+   * ONE coherent snapshot+revision observation (TASK-498): the
+   * adapter never recomposes a pair from separate snapshot and
+   * revision reads — a mutation landing between them would
+   * attribute the snapshot to another revision.
+   */
+  observeSceneSnapshot(maxAttempts?: number): Promise<SceneObservation>;
   dispatchCommand(envelope: unknown): Promise<DispatchResult>;
   bridge: {
     undo?: () => Promise<string> | string;
@@ -195,8 +216,40 @@ function notFound(message: string): ToolError {
   return new ToolError("not_found", message);
 }
 
-function storeError(message: string): ToolError {
-  return new ToolError("store_error", message);
+function storeError(message: string, cause?: string): ToolError {
+  return new ToolError("store_error", message, cause ? { cause } : {});
+}
+
+/**
+ * Typed causes that describe an unavailable/failed backend lane,
+ * not a caller mistake: their compatible public code is
+ * `store_error` (TASK-498 — e.g. `export_not_available` must not
+ * be relabelled `invalid_input`).
+ */
+const STORE_TYPED_CAUSES: ReadonlySet<string> = new Set([
+  EXPORT_NOT_AVAILABLE_CODE,
+  "session_poisoned",
+  "store_error",
+  "apply_failed",
+  "service_unavailable",
+  "dispatch_execution_failed",
+  "dispatch_kernel_error",
+]);
+
+/** Compatible public code for an explicit typed cause (TASK-498). */
+function publicCodeForTypedCause(cause: string): ErrorCode {
+  if (cause === "not_found") return "not_found";
+  if (STORE_TYPED_CAUSES.has(cause)) return "store_error";
+  return "invalid_input";
+}
+
+/**
+ * ToolError carrying the kernel/gateway cause verbatim in
+ * `error.cause` (TASK-498); `error.code` stays the compatible
+ * public code derived from the cause — never from message text.
+ */
+function typedToolError(cause: string, message: string): ToolError {
+  return new ToolError(publicCodeForTypedCause(cause), message, { cause });
 }
 
 /** Required non-empty string argument (TASK-176 `arg_string` parity). */
@@ -272,14 +325,53 @@ interface SessionDocument {
   entities: SessionEntity[];
 }
 
+/**
+ * Minimal scene-document shape (TASK-498): a snapshot that does
+ * not carry a scene id, string name/version and an entities
+ * array of id+name entities is malformed — it must surface as
+ * an error, never be published as an empty-but-successful scene.
+ * (`null` snapshot = no document open is handled by the caller.)
+ */
 function asDocument(value: unknown): SessionDocument | null {
-  if (value === null || typeof value !== "object") return null;
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    return null;
+  }
   const doc = value as Partial<SessionDocument>;
+  if (typeof doc.scene_id !== "string" || doc.scene_id.length === 0) {
+    return null;
+  }
+  if (typeof doc.name !== "string" || typeof doc.version !== "string") {
+    return null;
+  }
+  if (!Array.isArray(doc.entities)) return null;
+  for (const entity of doc.entities) {
+    if (
+      entity === null ||
+      typeof entity !== "object" ||
+      Array.isArray(entity)
+    ) {
+      return null;
+    }
+    const candidate = entity as Partial<SessionEntity>;
+    if (
+      typeof candidate.id !== "string" ||
+      candidate.id.length === 0 ||
+      typeof candidate.name !== "string"
+    ) {
+      return null;
+    }
+    if (
+      candidate.components !== undefined &&
+      !Array.isArray(candidate.components)
+    ) {
+      return null;
+    }
+  }
   return {
-    version: typeof doc.version === "string" ? doc.version : "",
-    scene_id: typeof doc.scene_id === "string" ? doc.scene_id : "",
-    name: typeof doc.name === "string" ? doc.name : "",
-    entities: Array.isArray(doc.entities) ? doc.entities : [],
+    version: doc.version,
+    scene_id: doc.scene_id,
+    name: doc.name,
+    entities: doc.entities,
   };
 }
 
@@ -336,9 +428,12 @@ function errorResult(tool: string, error: ToolError): WebMcpToolResult {
 }
 
 /**
- * Map a Rust dispatcher rejection onto the TASK-176 semantic codes:
- * unknown-entity/not-found rejections stay `not_found`, every other
- * refusal (cycle, validation, …) is `invalid_input`.
+ * Legacy lane only (TASK-498): map a dispatcher rejection WITHOUT
+ * an explicit typed code onto the TASK-176 semantic codes by
+ * text — unknown-entity/not-found rejections stay `not_found`,
+ * every other refusal (cycle, validation, …) is `invalid_input`.
+ * When `DispatchResult.code` is present it is authoritative and
+ * this text mapping never runs.
  */
 function dispatchErrorCode(message: string): ErrorCode {
   return /not[\s_]*found/i.test(message) ? "not_found" : "invalid_input";
@@ -376,19 +471,40 @@ export function createWebMcpAdapter(deps: WebMcpAdapterDeps): WebMcpAdapter {
     doc: SessionDocument;
     revision: string | null;
   }> {
-    const snapshot = await deps.gateway.getSceneSnapshot();
-    if (!snapshot.ok) {
-      throw storeError(`scene snapshot read failed: ${snapshot.error}`);
+    // TASK-498: ONE coherent observation — the snapshot and its
+    // revision are the pair the gateway captured together; never
+    // recompose them from separate reads a mutation could split.
+    const observation = await deps.gateway.observeSceneSnapshot();
+    if (observation.status === "ok") {
+      if (observation.snapshot === null || observation.snapshot === undefined) {
+        throw notFound("no scene document is open in the graphic session");
+      }
+      const doc = asDocument(observation.snapshot);
+      if (!doc) {
+        throw storeError(
+          "scene snapshot is not a valid scene document",
+          "malformed_document",
+        );
+      }
+      return { doc, revision: observation.revision };
     }
-    if (snapshot.value === null || snapshot.value === undefined) {
-      throw notFound("no scene document is open in the graphic session");
+    if (observation.status === "unstable") {
+      // Nothing is attributed: publishing any snapshot here would
+      // pin it to a revision it may not belong to.
+      throw storeError(
+        `scene observation unstable after ${observation.attempts} attempts`,
+        "unstable",
+      );
     }
-    const doc = asDocument(snapshot.value);
-    if (!doc) {
-      throw storeError("scene snapshot is not a document object");
+    if (observation.status === "contended") {
+      throw storeError(
+        `scene session not readable (${observation.access}); nothing was read`,
+        observation.access,
+      );
     }
-    const revision = await deps.gateway.getSceneRevision();
-    return { doc, revision };
+    throw observation.code
+      ? typedToolError(observation.code, observation.error)
+      : storeError(observation.error);
   }
 
   /** Scene summary fields shared by the success envelopes (TASK-176 parity). */
@@ -412,13 +528,25 @@ export function createWebMcpAdapter(deps: WebMcpAdapterDeps): WebMcpAdapter {
     };
     const result = await deps.gateway.dispatchCommand(envelope);
     if (result.error) {
-      throw new ToolError(dispatchErrorCode(result.error), result.error);
+      // TASK-498: an explicit typed code is authoritative — keep
+      // it verbatim as `error.cause` and derive the compatible
+      // public code from it, never from the message text. Text
+      // mapping survives only for legacy code-less rejections.
+      const typedCause =
+        typeof result.code === "string" && result.code.length > 0
+          ? result.code
+          : undefined;
+      throw typedCause
+        ? typedToolError(typedCause, result.error)
+        : new ToolError(dispatchErrorCode(result.error), result.error);
     }
-    const revision = await deps.gateway.getSceneRevision();
+    // TASK-498: the revision is the one captured with THIS result
+    // (`null` = explicitly unknown, e.g. async bridge); never a
+    // token read afterwards, which could credit a foreign mutation.
     return {
       ok: true,
       tool,
-      revision,
+      revision: result.revision ?? null,
       inverse_available: result.inverse !== undefined,
     };
   }
@@ -739,6 +867,7 @@ export function createWebMcpAdapter(deps: WebMcpAdapterDeps): WebMcpAdapter {
     if (!listSchemas) {
       throw storeError(
         "schema listing export not available on the session bridge",
+        EXPORT_NOT_AVAILABLE_CODE,
       );
     }
     let raw: unknown;
@@ -791,11 +920,12 @@ export function createWebMcpAdapter(deps: WebMcpAdapterDeps): WebMcpAdapter {
     if (!run) {
       throw storeError(
         "playground graphic lane not available on this gateway (no runPlaygroundFlow)",
+        EXPORT_NOT_AVAILABLE_CODE,
       );
     }
     const result = await run(flow);
     if (!result.ok) {
-      throw storeError(`playground flow failed: ${result.error}`);
+      throw storeError(`playground flow failed: ${result.error}`, result.code);
     }
     return {
       ok: true,
@@ -809,11 +939,15 @@ export function createWebMcpAdapter(deps: WebMcpAdapterDeps): WebMcpAdapter {
     if (!read) {
       throw storeError(
         "playground graphic lane not available on this gateway (no getPlaygroundSnapshot)",
+        EXPORT_NOT_AVAILABLE_CODE,
       );
     }
     const result = await read();
     if (!result.ok) {
-      throw storeError(`playground snapshot read failed: ${result.error}`);
+      throw storeError(
+        `playground snapshot read failed: ${result.error}`,
+        result.code,
+      );
     }
     return {
       ok: true,
@@ -825,7 +959,10 @@ export function createWebMcpAdapter(deps: WebMcpAdapterDeps): WebMcpAdapter {
   async function sceneUndo(): Promise<Record<string, unknown>> {
     const undo = deps.gateway.bridge?.undo;
     if (!undo) {
-      throw storeError("undo export not available on the session bridge");
+      throw storeError(
+        "undo export not available on the session bridge",
+        EXPORT_NOT_AVAILABLE_CODE,
+      );
     }
     try {
       await undo();
