@@ -240,6 +240,29 @@ fn check_permissions(
     }
 }
 
+/// TASK-507 history-authority gate for proposals: a pending change
+/// set is a *public* editing order, so history-internal restore
+/// mementos (`RestoreEntity`/`RestoreComponent`/`RemoveComponentAt`)
+/// are inadmissible as proposal ops at any nesting depth — they are
+/// generated and consumed only by undo/redo/rollback. Rejected typed
+/// as `InvalidOperation` at the offending op index, before any
+/// preview trial, permission derivation side effect, or book store.
+fn ensure_public_proposal_ops(ops: &[Command]) -> Result<(), ProposalError> {
+    for (index, op) in ops.iter().enumerate() {
+        op.ensure_admissible_as_public()
+            .map_err(|e| ProposalError::InvalidOperation {
+                index,
+                message: e.to_string(),
+            })?;
+    }
+    Ok(())
+}
+
+/// [`ensure_public_proposal_ops`] over a proposal's typed ops.
+fn ensure_public_proposal(cs: &PendingChangeSet) -> Result<(), ProposalError> {
+    ensure_public_proposal_ops(&cs.typed_ops()?)
+}
+
 /// The one apply core behind every surface: guard, model validation
 /// (stored base CAS + selection), permissions, then the model's atomic
 /// trial-clone apply. On error the document is untouched — including
@@ -261,6 +284,11 @@ fn apply_core(
     let ctx = ResolutionContext { catalog };
     cs.validate_against(doc, &ctx)?;
     let ops = cs.typed_ops()?;
+    // TASK-507: history-internal restores are inadmissible proposal
+    // ops for every origin (the plugin derivation below fails closed
+    // too, but Human/Agent proposals must not slip a memento through
+    // the trial apply either).
+    ensure_public_proposal_ops(&ops)?;
     check_permissions(cs, &ops, extension_registry, importer_registry)?;
     editor_model::pending_change_set::apply_change_set(doc, cs, &ctx, apply)
 }
@@ -710,6 +738,9 @@ impl ChangeSetService {
     ) -> Result<PendingChangeSetSummary, ProposalError> {
         require_guard(cs)?;
         cs.validate_against(doc, &ResolutionContext { catalog })?;
+        // TASK-507: a rejected proposal stores nothing — gate before
+        // the book insert below.
+        ensure_public_proposal(cs)?;
         let mut pending = self.pending.lock().expect("change-set book mutex poisoned");
         if pending.contains_key(&cs.id) {
             return Err(ProposalError::DuplicateChangeSet(cs.id.clone()));
@@ -752,6 +783,9 @@ impl ChangeSetService {
             .inspect(change_id)
             .ok_or_else(|| ProposalError::UnknownChangeSet(change_id.to_string()))?;
         require_guard(&cs)?;
+        // TASK-507: preview must not report a history-internal op as
+        // applicable — gate before the trial apply.
+        ensure_public_proposal(&cs)?;
         // TASK-408: preview is provisional evaluation — gallery
         // effects are journaled and discarded, never written.
         let provisional = ProvisionalGalleryJournal::new(apply);
@@ -892,6 +926,8 @@ impl ChangeSetServicePort for ChangeSetService {
         // inherent book) store the proposal themselves after this check.
         require_guard(cs)?;
         cs.validate_against(doc, &ResolutionContext { catalog })?;
+        // TASK-507: same public-admissibility gate as the book form.
+        ensure_public_proposal(cs)?;
         Ok(PendingChangeSetSummary::from(cs))
     }
 
@@ -903,6 +939,8 @@ impl ChangeSetServicePort for ChangeSetService {
         apply: &dyn ApplyCommandFn,
     ) -> Result<ChangeSetPreview, ProposalError> {
         require_guard(cs)?;
+        // TASK-507: same public-admissibility gate as apply.
+        ensure_public_proposal(cs)?;
         // TASK-408: provisional evaluation — gallery effects are
         // journaled and discarded here, never written to the store.
         let provisional = ProvisionalGalleryJournal::new(apply);
@@ -1452,6 +1490,67 @@ mod tests {
             name: name.to_string(),
             ..Default::default()
         }
+    }
+
+    /// TASK-507: a proposal carrying a history-internal restore op is
+    /// rejected typed at every service entry — propose stores nothing,
+    /// preview/apply never trial-apply it, document and history stay
+    /// byte-identical — for a Human origin too (not only Plugin).
+    #[test]
+    fn proposal_with_history_internal_restore_rejected_everywhere() {
+        let apply = GalleryStubApply {
+            store: Arc::new(InMemoryProjectStore::new()),
+        };
+        let service = ChangeSetService::new();
+        let mut doc = hero_doc();
+        let cs = proposal_with(
+            &doc,
+            "cs-restore",
+            vec![Command::RestoreComponent {
+                entity_id: editor_model::ids::StableId::new("hero"),
+                type_id: "editor.Sprite2D".into(),
+                values: serde_json::json!({"asset": "fabricated.png"}),
+                index: 0,
+            }],
+        );
+        let before = doc_bytes(&doc);
+
+        let err = service
+            .propose(&doc, None, &cs)
+            .expect_err("propose must reject a restore op");
+        assert!(
+            matches!(err, ProposalError::InvalidOperation { index: 0, .. }),
+            "expected InvalidOperation at 0, got {err:?}"
+        );
+        assert!(
+            format!("{err}").contains("RestoreComponent"),
+            "rejection names the variant: {err}"
+        );
+        assert!(
+            service.inspect("cs-restore").is_none(),
+            "rejected proposal stores nothing in the book"
+        );
+
+        let err = ChangeSetServicePort::preview_change_set(&service, &doc, None, &cs, &apply)
+            .expect_err("preview must reject a restore op");
+        assert!(matches!(
+            err,
+            ProposalError::InvalidOperation { index: 0, .. }
+        ));
+
+        let err = ChangeSetServicePort::apply_change_set(&service, &mut doc, None, &cs, &apply)
+            .expect_err("apply must reject a restore op");
+        assert!(matches!(
+            err,
+            ProposalError::InvalidOperation { index: 0, .. }
+        ));
+
+        assert_eq!(
+            doc_bytes(&doc),
+            before,
+            "document untouched by every rejection"
+        );
+        assert_history_unchanged(&OperationLog::new(), &service);
     }
 
     #[test]

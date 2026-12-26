@@ -479,6 +479,21 @@ pub fn dispatch_command_via_kernel(
     use editor_model::transaction::{Applier, ChangeOrigin, ChangeSet};
     use editor_protocol::DispatchError;
 
+    // TASK-507 history-authority frontier: history-internal restore
+    // mementos (`RestoreEntity`/`RestoreComponent`/`RemoveComponentAt`)
+    // are generated and consumed only by undo/redo/rollback. A public
+    // envelope carrying one — directly or nested in a batch — is
+    // rejected typed HERE, before the origin mapping, the extension
+    // check, or the custody take: nothing runs, nothing is taken,
+    // no state is modified. Serde still parses the variants (persisted
+    // histories load; the internal history lane replays them), so
+    // this gate — not the parser — is the authority boundary.
+    if let Err(e) = envelope.command.ensure_admissible_as_public() {
+        return Err(DispatchError::PermissionDenied(format!(
+            "{e}; command did not run and no state was modified"
+        )));
+    }
+
     // Determine ChangeOrigin from authorship metadata via the typed
     // Principal (TASK-22): parse ONCE here, before any ChangeSet is
     // produced. ADR-0040: only a strictly valid "extension:<id>" actor
@@ -5649,6 +5664,130 @@ mod dispatch_focus_tests {
         .expect("dispatch after failure must succeed");
         let ok2_result: CommandResult = serde_json::from_str(&ok2_json).expect("parse result");
         assert_eq!(ok2_result.snapshot.entities.len(), 2);
+
+        clear_focus();
+    }
+
+    /// TASK-507: the public dispatch frontier rejects history-internal
+    /// restore envelopes typed (PermissionDenied) BEFORE any custody
+    /// take — document, log and focus untouched, grouped batches
+    /// included — while ordinary public dispatches keep working on the
+    /// same focus afterwards.
+    #[test]
+    fn dispatch_rejects_history_internal_restores_without_mutating() {
+        use std::sync::{Arc, Mutex};
+
+        let arc: Arc<Mutex<dyn editor_model::EditorSessionPort>> =
+            Arc::new(Mutex::new(DispatchFakeSession::default()));
+        editor_model::ports::install_composition_root(
+            editor_model::ports::CompositionRoot::new().with_editor_session(arc),
+        );
+
+        let mut doc = SceneDocument::default();
+        doc.scene_id = "task507-test".to_string();
+        doc.name = "Task507 Test".to_string();
+        doc.entities.push(Entity {
+            id: StableId::new("ent-1"),
+            local_id: crate::document::LocalId::new("ent-1"),
+            name: "One".to_string(),
+            parent: None,
+            components: vec![],
+            extension_data: Default::default(),
+        });
+        set_focus(doc);
+
+        let envelope = |command: Command| CommandEnvelope {
+            command,
+            metadata: CommandMetadata::now(editor_model::Principal::User),
+        };
+        let state = || {
+            crate::ports_bridge::with_scene(|s| {
+                s.focused_scene().map(|f| {
+                    (
+                        f.doc().map(|d| d.entities.len()),
+                        f.log().map(|l| (l.get_log_size(), l.get_cursor())),
+                    )
+                })
+            })
+            .flatten()
+        };
+        assert_eq!(state(), Some((Some(1), Some((0, -1)))));
+
+        let restore_component = Command::RestoreComponent {
+            entity_id: StableId::new("ent-1"),
+            type_id: crate::schema::ComponentTypeId::new("editor.Sprite2D"),
+            values: serde_json::json!({"asset": "fabricated.png"}),
+            index: 0,
+        };
+        let err = dispatch_command_via_kernel(envelope(restore_component)).unwrap_err();
+        assert!(
+            matches!(err, editor_protocol::DispatchError::PermissionDenied(_)),
+            "RestoreComponent via public dispatch must be PermissionDenied, got {err:?}"
+        );
+        assert!(
+            err.to_string().contains("RestoreComponent"),
+            "rejection must name the variant: {err}"
+        );
+        assert_eq!(
+            state(),
+            Some((Some(1), Some((0, -1)))),
+            "rejection must not mutate or record"
+        );
+
+        // Grouped: an admissible prefix must not partially apply.
+        let grouped = Command::Batch {
+            label: "launder".to_string(),
+            commands: vec![
+                Command::CreateEntity {
+                    id: StableId::new("ent-2"),
+                    name: "Two".to_string(),
+                    components: vec![],
+                },
+                Command::RestoreEntity {
+                    entity: Box::new(Entity {
+                        id: StableId::new("ent-ghost"),
+                        local_id: crate::document::LocalId::new("ghost"),
+                        name: "Ghost".to_string(),
+                        parent: None,
+                        components: vec![],
+                        extension_data: Default::default(),
+                    }),
+                    index: 0,
+                    reparented_children: vec![],
+                },
+            ],
+        };
+        let err = dispatch_command_via_kernel(envelope(grouped)).unwrap_err();
+        assert!(
+            matches!(err, editor_protocol::DispatchError::PermissionDenied(_)),
+            "grouped RestoreEntity must reject typed, got {err:?}"
+        );
+        assert_eq!(
+            state(),
+            Some((Some(1), Some((0, -1)))),
+            "grouped rejection must not partially apply"
+        );
+
+        // The JSON lane (what dispatch_command parses) hits the same gate.
+        let wire = r#"{"command":{"type":"RemoveComponentAt","entity_id":"ent-1","index":0},"metadata":{"authorship":"user","timestamp":1}}"#;
+        let parsed: CommandEnvelope =
+            serde_json::from_str(wire).expect("restore variants still parse (serde compat)");
+        let err = dispatch_command_via_kernel(parsed).unwrap_err();
+        assert!(
+            matches!(err, editor_protocol::DispatchError::PermissionDenied(_)),
+            "JSON RemoveComponentAt must reject typed, got {err:?}"
+        );
+        assert_eq!(state(), Some((Some(1), Some((0, -1)))));
+
+        // Focus and history are intact: an ordinary public order still lands.
+        let ok_json = dispatch_command_via_kernel(envelope(Command::CreateEntity {
+            id: StableId::new("ent-2"),
+            name: "Two".to_string(),
+            components: vec![],
+        }))
+        .expect("public dispatch after rejection must succeed");
+        let ok_result: CommandResult = serde_json::from_str(&ok_json).expect("parse result");
+        assert_eq!(ok_result.snapshot.entities.len(), 2);
 
         clear_focus();
     }

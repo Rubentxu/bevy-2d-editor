@@ -36,6 +36,36 @@
 //!   are valid singly and grouped, with the same result and a
 //!   restoring inverse batch.
 //!
+//! ## History authority boundary (TASK-507)
+//!
+//! The exact-restore variants (`RestoreEntity`, `RestoreComponent`,
+//! `RemoveComponentAt`, TASK-491) are history-internal mementos: this
+//! processor generates them as inverses and the history machinery
+//! (operation-log undo/redo via `ProcessorApply`, kernel rollback)
+//! consumes them. They are not public editing orders — a client that
+//! emits one directly could restore without a prior operation,
+//! fabricate an inverse for the log, or bypass the singleton policy
+//! on still-existing data. Origin gating lives at the public
+//! frontiers, not in the primitives:
+//!
+//! - [`validate_public`] / [`apply_public`] /
+//!   [`apply_public_with_context`] reject history-internal variants
+//!   typed ([`CommandError::HistoryInternalCommand`], through batch
+//!   nesting) before any mutation; public SDK/direct callers use
+//!   these.
+//! - The WASM dispatch frontier (`dispatch_command_via_kernel`) and
+//!   the transaction kernel's forward entries gate intake the same
+//!   way (see `transaction_bridge::SceneCommandApplier`).
+//! - Permission derivation and the changeset proposal service fail
+//!   closed on history-internal ops (editor-application).
+//!
+//! Plain [`validate`] / [`apply`] / [`apply_with_context`] remain the
+//! internal primitives the history lane itself drives, unchanged:
+//! undo/redo/rollback replay captured inverses through them. Serde
+//! is likewise unchanged — persisted histories carrying restore
+//! mementos still load and replay through the internal lane; only
+//! fresh public intake is rejected.
+//!
 //! HD-1 context: Some commands need access to external state (asset catalog,
 //! asset body cache) for resync. This is provided via `ProcessorContext`.
 //!
@@ -603,6 +633,18 @@ pub fn validate(doc: &SceneDocument, cmd: &Command) -> Result<(), CommandError> 
     Ok(())
 }
 
+/// Public-frontier validation (TASK-507): [`validate`] plus the
+/// history-authority gate — a history-internal restore variant (or a
+/// batch containing one, at any nesting depth) rejects typed with
+/// [`CommandError::HistoryInternalCommand`] before any document
+/// check, and validates exactly like [`validate`] otherwise. The
+/// kernel's scene preflight and public SDK callers use this; the
+/// internal history lane uses plain [`validate`].
+pub fn validate_public(doc: &SceneDocument, cmd: &Command) -> Result<(), CommandError> {
+    cmd.ensure_admissible_as_public()?;
+    validate(doc, cmd)
+}
+
 /// Structural validation shared by the gallery scene-file pair
 /// (TASK-375): a named entry, a store-relative target without `..`
 /// escapes, and a carried document with a scene id. Pure — touches
@@ -739,6 +781,29 @@ fn apply_gallery_scene_file(
 pub fn apply(doc: &mut SceneDocument, cmd: &Command) -> Result<Command, CommandError> {
     let ctx = ProcessorContext::empty();
     apply_with_context(doc, cmd, &ctx)
+}
+
+/// Public-frontier apply (TASK-507): [`apply`] gated by
+/// [`Command::ensure_admissible_as_public`] — history-internal
+/// restore variants (also nested in batches) reject typed before
+/// anything mutates, so a grouped public order cannot partially
+/// apply its admissible prefix. Public SDK/direct callers use this;
+/// undo/redo/rollback keep plain [`apply`].
+pub fn apply_public(doc: &mut SceneDocument, cmd: &Command) -> Result<Command, CommandError> {
+    let ctx = ProcessorContext::empty();
+    apply_public_with_context(doc, cmd, &ctx)
+}
+
+/// Public-frontier [`apply_with_context`] (TASK-507): the authority
+/// gate runs on the whole command (batch children included) before
+/// delegating to the internal primitive.
+pub fn apply_public_with_context(
+    doc: &mut SceneDocument,
+    cmd: &Command,
+    ctx: &ProcessorContext,
+) -> Result<Command, CommandError> {
+    cmd.ensure_admissible_as_public()?;
+    apply_with_context(doc, cmd, ctx)
 }
 
 /// Apply a batch's commands in order, returning the reversed inverse

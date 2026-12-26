@@ -341,13 +341,8 @@ pub fn derive_resources_from_commands(
             // Scene document mutations.
             Command::CreateEntity { .. }
             | Command::DeleteEntity { .. }
-            // TASK-491: exact-restore inverses mutate the scene
-            // document like their forward counterparts.
-            | Command::RestoreEntity { .. }
             | Command::AddComponent { .. }
             | Command::RemoveComponent { .. }
-            | Command::RestoreComponent { .. }
-            | Command::RemoveComponentAt { .. }
             | Command::SetComponentField { .. }
             | Command::SetComponentFieldOnMultiple { .. }
             | Command::ReparentEntity { .. }
@@ -380,6 +375,20 @@ pub fn derive_resources_from_commands(
                 }
                 Ok(())
             }
+            // TASK-507: history-internal exact-restore mementos have
+            // no sanctioned permission mapping — they are generated
+            // and consumed only by undo/redo/rollback, never proposed
+            // as public plugin ops. Fail closed typed (kind tag from
+            // the single model classification), through batches too.
+            Command::RestoreEntity { .. }
+            | Command::RestoreComponent { .. }
+            | Command::RemoveComponentAt { .. } => Err(
+                ResourceDerivationError::UnmappedCommandKind {
+                    kind: cmd
+                        .history_internal_kind()
+                        .expect("restore variants classify as history-internal"),
+                },
+            ),
             // No sanctioned mapping yet: fail closed rather than letting an
             // unknown mutation surface skip the permission gate.
             Command::CreateSceneComponent { .. } => {
@@ -635,6 +644,64 @@ mod tests {
             err,
             ResourceDerivationError::UnmappedCommandKind { kind: "World" }
         );
+    }
+
+    #[test]
+    fn derive_resources_fail_closed_for_history_internal_restores() {
+        // TASK-507: restore mementos are not sanctioned proposal ops —
+        // each kind fails closed typed, alone and through a batch.
+        let entity = editor_model::document::Entity {
+            id: editor_model::StableId::new("e1"),
+            local_id: editor_model::LocalId::new("e1"),
+            name: "E1".to_string(),
+            parent: None,
+            components: vec![],
+            extension_data: Default::default(),
+        };
+        let cases: Vec<(Command, &'static str)> = vec![
+            (
+                Command::RestoreEntity {
+                    entity: Box::new(entity),
+                    index: 0,
+                    reparented_children: vec![],
+                },
+                "RestoreEntity",
+            ),
+            (
+                Command::RestoreComponent {
+                    entity_id: editor_model::StableId::new("e1"),
+                    type_id: "editor.Sprite2D".into(),
+                    values: serde_json::json!({"asset": "a.png"}),
+                    index: 0,
+                },
+                "RestoreComponent",
+            ),
+            (
+                Command::RemoveComponentAt {
+                    entity_id: editor_model::StableId::new("e1"),
+                    index: 0,
+                },
+                "RemoveComponentAt",
+            ),
+        ];
+        for (cmd, kind) in &cases {
+            let err = derive_resources_from_commands(std::slice::from_ref(cmd)).unwrap_err();
+            assert_eq!(
+                err,
+                ResourceDerivationError::UnmappedCommandKind { kind },
+                "direct {kind} must fail closed"
+            );
+            let batched = Command::Batch {
+                label: "b".into(),
+                commands: vec![scene_write_command(), cmd.clone()],
+            };
+            let err = derive_resources_from_commands(&[batched]).unwrap_err();
+            assert_eq!(
+                err,
+                ResourceDerivationError::UnmappedCommandKind { kind },
+                "batched {kind} must fail closed"
+            );
+        }
     }
 
     #[test]

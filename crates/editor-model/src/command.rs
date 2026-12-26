@@ -466,11 +466,97 @@ pub enum CommandError {
     /// duplicate ids in a multi-entity payload (v0.82 P2, ADR-0025).
     #[error("Invalid argument: {0}")]
     InvalidArgument(String),
+
+    /// TASK-507: a history-internal exact-restore variant
+    /// (`RestoreEntity`, `RestoreComponent`, `RemoveComponentAt`)
+    /// arrived through a public editing surface. Those variants are
+    /// mementos only the history machinery (undo/redo/rollback)
+    /// generates and consumes; a public client emitting one would
+    /// restore without a prior operation or fabricate an inverse
+    /// for the log. Public frontiers reject it typed with this
+    /// cause, before any mutation (see
+    /// [`Command::ensure_admissible_as_public`]).
+    #[error(
+        "history-internal command '{kind}' is reserved for undo/redo/rollback and cannot be issued as a public edit"
+    )]
+    HistoryInternalCommand {
+        /// Serde tag of the offending history-internal variant.
+        kind: &'static str,
+    },
 }
 
 impl From<serde_json::Error> for CommandError {
     fn from(e: serde_json::Error) -> Self {
         CommandError::JsonError(e.to_string())
+    }
+}
+
+/// TASK-507 — the single forward/inverse classification of the command
+/// surface. The exact-restore variants ([`Command::RestoreEntity`],
+/// [`Command::RestoreComponent`], [`Command::RemoveComponentAt`]) are
+/// history-internal mementos: only the processor's inverse generation
+/// creates them and only undo/redo/rollback consumes them. They keep
+/// their serde representation (persisted histories must still load and
+/// replay through the internal history lane), but they are NOT public
+/// editing orders. Every public frontier — WASM/JSON dispatch, the
+/// transaction kernel's forward entries, the changeset proposal
+/// service, permission derivation — gates intake through
+/// [`Command::ensure_admissible_as_public`]; the internal history
+/// lane (processor primitives, operation-log undo/redo, kernel
+/// rollback) applies them directly.
+impl Command {
+    /// The serde tag of the first history-internal variant this
+    /// command carries — itself, or the first one nested inside a
+    /// [`Command::Batch`] (depth-first, in order) — or `None` when the
+    /// command is an ordinary public edit order.
+    pub fn history_internal_kind(&self) -> Option<&'static str> {
+        match self {
+            Command::RestoreEntity { .. } => Some("RestoreEntity"),
+            Command::RestoreComponent { .. } => Some("RestoreComponent"),
+            Command::RemoveComponentAt { .. } => Some("RemoveComponentAt"),
+            Command::Batch { commands, .. } => {
+                commands.iter().find_map(|c| c.history_internal_kind())
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether this command is (or, for a batch, contains) a
+    /// history-internal memento that public surfaces must reject.
+    pub fn is_history_internal(&self) -> bool {
+        self.history_internal_kind().is_some()
+    }
+
+    /// Reject a history-internal variant arriving as a public edit
+    /// order, walking batches recursively so grouping cannot launder
+    /// a restore (`BatchFailed { index, HistoryInternalCommand }` at
+    /// the offending child, mirroring batch validation). Pure: never
+    /// mutates. Public frontiers call this before any state is taken
+    /// or applied; forward commands pass unchanged.
+    pub fn ensure_admissible_as_public(&self) -> Result<(), CommandError> {
+        match self {
+            Command::RestoreEntity { .. } => Err(CommandError::HistoryInternalCommand {
+                kind: "RestoreEntity",
+            }),
+            Command::RestoreComponent { .. } => Err(CommandError::HistoryInternalCommand {
+                kind: "RestoreComponent",
+            }),
+            Command::RemoveComponentAt { .. } => Err(CommandError::HistoryInternalCommand {
+                kind: "RemoveComponentAt",
+            }),
+            Command::Batch { commands, .. } => {
+                for (index, child) in commands.iter().enumerate() {
+                    child
+                        .ensure_admissible_as_public()
+                        .map_err(|e| CommandError::BatchFailed {
+                            index,
+                            source: Box::new(e),
+                        })?;
+                }
+                Ok(())
+            }
+            _ => Ok(()),
+        }
     }
 }
 
@@ -995,5 +1081,127 @@ mod tests {
             .unwrap(),
             Some(0)
         );
+    }
+
+    /// TASK-507: the forward/inverse classification is explicit and
+    /// total over the restore variants, batch nesting included, and
+    /// ordinary public orders (the exact TASK-491 legacy shapes) stay
+    /// admissible.
+    #[test]
+    fn task507_history_internal_classification_and_public_admissibility() {
+        let entity = crate::document::Entity {
+            id: StableId::new("ent_mid"),
+            local_id: crate::ids::LocalId::new("mid-local"),
+            name: "Mid".to_string(),
+            parent: None,
+            components: vec![],
+            extension_data: BTreeMap::new(),
+        };
+        let restore_entity = Command::RestoreEntity {
+            entity: Box::new(entity),
+            index: 0,
+            reparented_children: vec![],
+        };
+        let restore_component = Command::RestoreComponent {
+            entity_id: StableId::new("ent_01"),
+            type_id: ComponentTypeId::new("editor.Sprite2D"),
+            values: serde_json::json!({"asset": "a.png"}),
+            index: 0,
+        };
+        let remove_at = Command::RemoveComponentAt {
+            entity_id: StableId::new("ent_01"),
+            index: 0,
+        };
+        for (cmd, kind) in [
+            (&restore_entity, "RestoreEntity"),
+            (&restore_component, "RestoreComponent"),
+            (&remove_at, "RemoveComponentAt"),
+        ] {
+            assert_eq!(cmd.history_internal_kind(), Some(kind));
+            assert!(cmd.is_history_internal());
+            assert!(
+                matches!(
+                    cmd.ensure_admissible_as_public(),
+                    Err(CommandError::HistoryInternalCommand { kind: k }) if k == kind
+                ),
+                "direct {kind} must reject typed"
+            );
+            // Serde compatibility is untouched: a persisted history
+            // entry carrying the variant still parses (the internal
+            // lane replays it); only public intake rejects it.
+            let wire = serde_json::to_string(cmd).unwrap();
+            let parsed: Command = serde_json::from_str(&wire).unwrap();
+            assert_eq!(&parsed, cmd);
+            assert!(parsed.ensure_admissible_as_public().is_err());
+        }
+
+        // Grouping cannot launder a restore: the cause names the
+        // batch child index, recursively for nested batches.
+        let grouped = Command::Batch {
+            label: "g".to_string(),
+            commands: vec![
+                Command::CreateEntity {
+                    id: StableId::new("ent_ok"),
+                    name: "Ok".to_string(),
+                    components: vec![],
+                },
+                Command::Batch {
+                    label: "inner".to_string(),
+                    commands: vec![Command::DeleteEntity {
+                        id: StableId::new("ent_ok"),
+                    }],
+                },
+                restore_component.clone(),
+            ],
+        };
+        assert_eq!(grouped.history_internal_kind(), Some("RestoreComponent"));
+        match grouped.ensure_admissible_as_public() {
+            Err(CommandError::BatchFailed { index, source }) => {
+                assert_eq!(index, 2);
+                assert!(matches!(
+                    *source,
+                    CommandError::HistoryInternalCommand {
+                        kind: "RestoreComponent"
+                    }
+                ));
+            }
+            other => panic!("expected BatchFailed at 2, got {other:?}"),
+        }
+        let nested = Command::Batch {
+            label: "outer".to_string(),
+            commands: vec![Command::Batch {
+                label: "inner".to_string(),
+                commands: vec![restore_component],
+            }],
+        };
+        match nested.ensure_admissible_as_public() {
+            Err(CommandError::BatchFailed { index: 0, source }) => match *source {
+                CommandError::BatchFailed {
+                    index: 0,
+                    source: inner,
+                } => assert!(matches!(
+                    *inner,
+                    CommandError::HistoryInternalCommand {
+                        kind: "RestoreComponent"
+                    }
+                )),
+                other => panic!("expected inner BatchFailed, got {other:?}"),
+            },
+            other => panic!("expected outer BatchFailed, got {other:?}"),
+        }
+
+        // Ordinary public orders stay admissible, batches included.
+        for wire in [
+            r#"{"type":"CreateEntity","id":"e1","name":"N","components":[]}"#,
+            r#"{"type":"DeleteEntity","id":"e1"}"#,
+            r#"{"type":"AddComponent","entity_id":"e1","type_id":"editor.Visible","values":{"visible":true}}"#,
+            r#"{"type":"RemoveComponent","entity_id":"e1","type_id":"editor.Visible"}"#,
+            r#"{"type":"Batch","label":"b","commands":[{"type":"RenameEntity","entity_id":"e1","new_name":"X"}]}"#,
+        ] {
+            let cmd: Command = serde_json::from_str(wire).unwrap();
+            assert_eq!(cmd.history_internal_kind(), None, "{wire}");
+            assert!(!cmd.is_history_internal(), "{wire}");
+            assert!(cmd.ensure_admissible_as_public().is_ok(), "{wire}");
+        }
     }
 }

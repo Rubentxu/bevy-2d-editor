@@ -78,11 +78,27 @@ impl Applier for SceneCommandApplier {
     type Document = SceneDocument;
     type Error = CommandError;
 
+    fn ensure_public_operation(&self, op: &Self::Operation) -> Result<(), Self::Error> {
+        // TASK-507 authority boundary: the kernel's forward entries
+        // (`validate` / `apply_atomic` / `partial_apply`) consult this
+        // hook before preflight/apply, so a forward change set can
+        // never carry a history-internal restore memento in as a new
+        // public order. Kernel rollback replays inverses through
+        // `apply` directly and never consults this hook — captured
+        // inverses keep working exactly as before.
+        op.ensure_admissible_as_public()
+    }
+
     fn preflight(&self, doc: &Self::Document, op: &Self::Operation) -> Result<(), Self::Error> {
-        // Reuse the existing processor validate function.
-        // Note: processor::validate takes &SceneDocument (immutable borrow),
-        // which matches our preflight semantics.
-        let result = processor::validate(doc, op);
+        // Public-frontier validation (TASK-507): the processor's
+        // `validate_public` adds the history-authority gate to the
+        // shared structural validation. Takes &SceneDocument
+        // (immutable borrow), matching preflight semantics. Every
+        // kernel preflight caller validates a *forward* op (step-2
+        // simulation, partial-apply revalidation, proposal preview
+        // trials), never a rollback inverse — those go through
+        // `apply` below.
+        let result = processor::validate_public(doc, op);
         if result.is_ok() && Self::has_store_effect(op) {
             // TASK-479: remember this gallery op so the kernel's paired
             // simulation `apply` runs store-less (see the type doc).
@@ -140,38 +156,41 @@ impl Applier for SceneCommandApplier {
         // Count entity-level operations for a simple diff summary.
         // This is a best-effort approximation; full diff would require
         // comparing the document before/after which the kernel handles separately.
-        let mut added = 0u64;
-        let mut removed = 0u64;
-        let mut modified = 0u64;
-
-        for op in ops {
-            match op {
-                Command::CreateEntity { .. } => added += 1,
-                Command::DeleteEntity { .. } => removed += 1,
-                Command::AddComponent { .. } => added += 1,
-                Command::RemoveComponent { .. } => removed += 1,
-                Command::SetComponentField { .. } => modified += 1,
-                Command::SetComponentFieldOnMultiple { .. } => modified += 1,
-                Command::ReparentEntity { .. } => modified += 1,
-                Command::RenameEntity { .. } => modified += 1,
+        //
+        // TASK-507 (R12-N5): the walk is recursive at any batch
+        // nesting depth (the previous two-level walk silently dropped
+        // deeper children) and counts the history-internal restore
+        // variants by their document effect — a receipt summarizing
+        // an undo/rollback changeset must not report the restores it
+        // just applied as zero operations. The `ops.len()` headcount
+        // in the note stays the top-level count.
+        fn count(cmd: &Command, added: &mut u64, removed: &mut u64, modified: &mut u64) {
+            match cmd {
+                Command::CreateEntity { .. }
+                | Command::AddComponent { .. }
+                | Command::RestoreEntity { .. }
+                | Command::RestoreComponent { .. } => *added += 1,
+                Command::DeleteEntity { .. }
+                | Command::RemoveComponent { .. }
+                | Command::RemoveComponentAt { .. } => *removed += 1,
+                Command::SetComponentField { .. }
+                | Command::SetComponentFieldOnMultiple { .. }
+                | Command::ReparentEntity { .. }
+                | Command::RenameEntity { .. } => *modified += 1,
                 Command::Batch { commands, .. } => {
-                    // Recursively count batch contents
-                    for cmd in commands {
-                        match cmd {
-                            Command::CreateEntity { .. } => added += 1,
-                            Command::DeleteEntity { .. } => removed += 1,
-                            Command::AddComponent { .. } => added += 1,
-                            Command::RemoveComponent { .. } => removed += 1,
-                            Command::SetComponentField { .. } => modified += 1,
-                            Command::SetComponentFieldOnMultiple { .. } => modified += 1,
-                            Command::ReparentEntity { .. } => modified += 1,
-                            Command::RenameEntity { .. } => modified += 1,
-                            _ => {}
-                        }
+                    for child in commands {
+                        count(child, added, removed, modified);
                     }
                 }
                 _ => {}
             }
+        }
+
+        let mut added = 0u64;
+        let mut removed = 0u64;
+        let mut modified = 0u64;
+        for op in ops {
+            count(op, &mut added, &mut removed, &mut modified);
         }
 
         (

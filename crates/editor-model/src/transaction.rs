@@ -321,6 +321,20 @@ pub trait Applier: Send + Sync {
     /// The domain-specific error type.
     type Error: Debug + std::fmt::Display + Send + Sync + 'static;
 
+    /// Public-intake authority check (TASK-507): whether `op` may enter
+    /// the kernel as a *forward* (new) operation at all, independent of
+    /// document state. The kernel's forward entries (`validate`,
+    /// `apply_atomic`, `partial_apply` over selected ops) run this hook
+    /// before any preflight/apply; inverses replayed by rollback
+    /// bypass it by construction — rollback calls [`apply`](Self::apply)
+    /// directly, never this hook. Default: every operation is a public
+    /// forward order. Domains with history-internal mementos (the scene
+    /// command surface's exact-restore variants) override it to reject
+    /// those variants typed.
+    fn ensure_public_operation(&self, _op: &Self::Operation) -> Result<(), Self::Error> {
+        Ok(())
+    }
+
     /// Preflight check: validate operation without modifying the document.
     ///
     /// Called during `TransactionKernel::validate` — returns `Ok(())` if the
@@ -827,11 +841,22 @@ impl<A: Applier> TransactionKernel<A> {
 
     /// Validate all operations in a change set against the current document state.
     ///
-    /// Operations are validated sequentially; validation stops at the first error.
-    /// The document is NOT modified — this is a read-only check.
+    /// Each operation is checked *independently* against the given
+    /// document — earlier operations are NOT simulated, so an operation
+    /// that depends on a predecessor (create-then-edit) is diagnosed
+    /// against the unmodified document here. `apply_atomic`'s
+    /// preflight is the sequential check (it simulates each operation
+    /// onto a clone in apply order); this report is the independent
+    /// per-operation verdict (TASK-507: names now match semantics).
+    /// Validation stops at the first error. The document is NOT
+    /// modified — this is a read-only check.
     pub fn validate(&self, cs: &ChangeSet<A::Operation>, doc: &A::Document) -> ValidationReport {
         let mut errors = Vec::new();
         for (i, op) in cs.ops.iter().enumerate() {
+            if let Err(e) = self.applier.ensure_public_operation(op) {
+                errors.push(format!("op {i}: {e}"));
+                break;
+            }
             if let Err(e) = self.applier.preflight(doc, op) {
                 errors.push(format!("op {i}: {e}"));
                 break;
@@ -881,6 +906,18 @@ impl<A: Applier> TransactionKernel<A> {
         let order = cs
             .apply_order()
             .map_err(|e| KernelError::Preflight(format!("op dependency cycle: {e:?}")))?;
+
+        // Step 1.6 (TASK-507): public-intake authority — every op in a
+        // forward change set must be admissible as a new public order
+        // before anything is simulated or applied. Rollback inverses
+        // never pass through here (step 3 replays them via `apply`
+        // directly), so history-internal mementos stay available to
+        // the machinery that generated them and to no one else.
+        for &i in &order {
+            self.applier
+                .ensure_public_operation(&cs.ops[i])
+                .map_err(|e| KernelError::Preflight(format!("op {i}: {e}")))?;
+        }
 
         // Step 2: Preflight all ops in dependency order
         let mut simulated_doc = doc.clone();
@@ -1006,6 +1043,18 @@ impl<A: Applier> TransactionKernel<A> {
             .into_iter()
             .filter(|i| selected_set.contains(i))
             .collect();
+
+        // Step 0 (TASK-507): public-intake authority over the selected
+        // slice — step 1 applies selected ops directly, so the gate
+        // cannot rely on preflight alone. Unselected ops are not
+        // gated here: they stay pending and face the same check when
+        // a later apply selects them. Rollback inverses (step 1
+        // failure path) replay via `apply` directly, ungated.
+        for &i in &selected_in_order {
+            self.applier
+                .ensure_public_operation(&cs.ops[i])
+                .map_err(|e| KernelError::Preflight(format!("op {i}: {e}")))?;
+        }
 
         // Step 1: Apply selected ops in topological order
         let mut inverses = Vec::with_capacity(selected_in_order.len());
