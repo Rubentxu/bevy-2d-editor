@@ -15,6 +15,7 @@
 //! | `editor.Sprite2D` (asset set) | `bevy.Sprite { asset, color, anchor }` |
 //! | `editor.Sprite2D` (empty asset) | (omitted) + warning |
 //! | `editor.Visible` / `editor.Locked` | (silently omitted) |
+//! | `editor.LogicBinding` | (silently omitted) — known native logic wiring |
 //! | Unknown type_id | (omitted) + warning |
 //! | Entity `parent` | `parent_stable_id` (Bevy mints IDs at load time) |
 //!
@@ -180,6 +181,22 @@ fn map_components(
             }
             "editor.Visible" | "editor.Locked" => {
                 // Editorial-only components: silently skipped per §9.5.
+            }
+            "editor.LogicBinding" => {
+                // TASK-453: known native component (registered builtin
+                // schema), NOT an unknown type. This export carries only
+                // the visual Bevy subset (Name/Transform/Sprite); logic
+                // bindings are editor-session wiring executed by the
+                // preview runtime (`preview_runtime` inserts the Bevy
+                // `LogicBinding` component), and DynamicScene consumers
+                // do not execute logic graphs (same rationale as the
+                // `editor.LogicBinding` arm in `code_export`, TASK-62).
+                // Falling through to `unknown` misreported every bound
+                // entity as a Problems warning via
+                // `get_validation_issues_wasm`. Census of the 6 builtin
+                // schemas: Name/Transform2D/Sprite2D map above,
+                // Visible/Locked/LogicBinding are silently omitted here;
+                // anything else (e.g. user `game.*`) still warns.
             }
             unknown => {
                 warnings.push(ExportWarning {
@@ -744,6 +761,75 @@ mod tests {
         assert!(!export.entities[0].components.contains_key("bevy.Visible"));
         assert!(!export.entities[0].components.contains_key("bevy.Locked"));
         assert_eq!(export.warnings.len(), 0);
+    }
+
+    // TASK-453: editor.LogicBinding is a known native component
+    // (registered builtin schema), omitted from the DynamicScene visual
+    // subset like Visible/Locked — never an "unknown component" warning.
+    // The validator surfaces export warnings in Problems, so this arm is
+    // what keeps the official demo (3 LogicBindings) warning-free.
+    #[test]
+    fn test_export_logic_binding_silent() {
+        let doc = make_doc(vec![entity(
+            "e1",
+            "Player",
+            vec![
+                name_component("Player"),
+                ComponentInstance {
+                    type_id: crate::schema::ComponentTypeId::new("editor.LogicBinding"),
+                    values: json!({ "asset_id": "lga_recipe_jump", "version": 1 }),
+                },
+            ],
+        )]);
+        let export = export_dynamic_scene(&doc).unwrap();
+        assert_eq!(export.entities[0].components.len(), 1);
+        assert!(export.entities[0].components.contains_key("bevy.Name"));
+        assert_eq!(
+            export.warnings.len(),
+            0,
+            "LogicBinding must not warn: {:?}",
+            export.warnings
+        );
+    }
+
+    // TASK-453 census: every builtin schema
+    // (UserSchemaRegistry::with_builtins — Name, Transform2D, Sprite2D,
+    // Visible, Locked, LogicBinding) is accounted for by
+    // `map_components`: 3 map to bevy.*, 3 are silently omitted. No
+    // builtin may fall through to the unknown-component warning. A
+    // future builtin must be classified here consciously.
+    #[test]
+    fn test_export_all_builtins_no_unknown_warning() {
+        let doc = make_doc(vec![entity(
+            "e1",
+            "E",
+            vec![
+                name_component("E"),
+                transform_component((0.0, 0.0), 0.0, (1.0, 1.0)),
+                sprite_component("a.png", (1.0, 1.0, 1.0, 1.0), "Center"),
+                ComponentInstance {
+                    type_id: crate::schema::ComponentTypeId::new("editor.Visible"),
+                    values: json!({ "visible": true }),
+                },
+                ComponentInstance {
+                    type_id: crate::schema::ComponentTypeId::new("editor.Locked"),
+                    values: json!({ "locked": false }),
+                },
+                ComponentInstance {
+                    type_id: crate::schema::ComponentTypeId::new("editor.LogicBinding"),
+                    values: json!({ "asset_id": "some_graph", "version": 1 }),
+                },
+            ],
+        )]);
+        let export = export_dynamic_scene(&doc).unwrap();
+        assert_eq!(
+            export.warnings.len(),
+            0,
+            "no builtin may warn as unknown: {:?}",
+            export.warnings
+        );
+        let keys: Vec<&String> = export.entities[0].components.keys().collect();
+        assert_eq!(keys, vec!["bevy.Name", "bevy.Sprite", "bevy.Transform"]);
     }
 
     // Scenario 12: Unknown component → skip + warning.
