@@ -3,10 +3,10 @@ id: TASK-519
 title: >-
   Integrar la oleada R12 en inventario: cablear 5 specs focales y el bench de
   camino completo
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-26T19:55:09Z'
-updated_date: '2026-12-26T19:55:24Z'
+updated_date: '2026-12-26T20:02:55Z'
 labels:
   - agent-first
   - r12
@@ -24,7 +24,13 @@ No ejecutes el FULL: integra los artefactos de verificacion de la oleada R12 (TA
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 inventory.mjs/orphans.mjs/budget.mjs en verde: 0 specs huerfanas de la oleada R12
-- [ ] #2 rustIgnoredUnwired en baseline justificado (bench 515 cableado o baseline refrescado con conteo medido)
-- [ ] #3 Specs cableadas ejecutan en su gate declarado (quick/contracts/full segun politica) sin debilitar asserts
+- [x] #1 inventory.mjs/orphans.mjs/budget.mjs en verde: 0 specs huerfanas de la oleada R12
+- [x] #2 rustIgnoredUnwired en baseline justificado (bench 515 cableado o baseline refrescado con conteo medido)
+- [x] #3 Specs cableadas ejecutan en su gate declarado (quick/contracts/full segun politica) sin debilitar asserts
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Supervision reverifico el trio sobre cc32523: suite inventory PASS (247/247 specs, 0 huerfanas), orphans 0, budget PASS con rustIgnoredUnwired 16 en baseline refrescado con conteo medido (bench de TASK-515 segun patron #[ignore] de TASK-497). Las 5 specs R12 quedan cableadas en cohortes existentes; sus configs focales quedan como launchers en puertos propios.
+<!-- SECTION:FINAL_SUMMARY:END -->
