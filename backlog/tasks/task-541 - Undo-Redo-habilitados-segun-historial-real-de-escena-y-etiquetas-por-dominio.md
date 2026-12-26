@@ -1,9 +1,10 @@
 ---
 id: TASK-541
 title: Undo/Redo habilitados segun historial real de escena y etiquetas por dominio
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T20:38:36Z'
+updated_date: '2026-12-26T21:18:27Z'
 labels:
   - ux
   - gui

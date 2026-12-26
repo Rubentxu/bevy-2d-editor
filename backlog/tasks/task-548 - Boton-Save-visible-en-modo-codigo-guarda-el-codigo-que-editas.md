@@ -1,9 +1,10 @@
 ---
 id: TASK-548
 title: Boton Save visible en modo codigo guarda el codigo que editas
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T20:39:36Z'
+updated_date: '2026-12-26T21:18:27Z'
 labels:
   - ux
   - gui
