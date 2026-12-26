@@ -1,0 +1,26 @@
+---
+id: TASK-531
+title: Completar la evidencia de plataformas nativas de TASK-317
+status: To Do
+assignee: []
+created_date: '2026-12-26T20:36:43Z'
+labels:
+  - r14
+  - distribucion
+dependencies: []
+priority: low
+ordinal: 531000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+[DIST-12] Propuesta R14 distribución (paquete Bevy-2D-R14-distribucion-backlog.zip, /tmp/r14/propuestas.md#DIST-12). **Acción:** refine · **Prioridad:** low · **Oleada:** 4 TASK-317 Done pero AC #1 sigue sin marcar: macOS/Windows NOT_RUN. Reutilizar misma tarea si sigue vigente y autoridad permite reabrir; no crear duplicado. Priorizar una plataforma demandada por vez y luego ARM si hay usuarios/runner.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 [ ] Confirmar plataforma prioritaria y runner autorizado; mismo contrato/distribución y manifest, target construido realmente, formato tar/zip apropiado y firma/notarización cuando aplique.
+- [ ] #2 [ ] En host real, instalación y smoke de los consumidores, resolución de binarios hermanos incluido .exe, dependencias, rutas con espacios y desinstalación; no declarar compatible otra arquitectura no
+- [ ] #3 [ ] Actualizar tabla soporte y evidencias/AC originales sin borrarlos. Si no hay runner/credencial, conservar NOT_RUN y no promocionar ese asset.
+<!-- AC:END -->

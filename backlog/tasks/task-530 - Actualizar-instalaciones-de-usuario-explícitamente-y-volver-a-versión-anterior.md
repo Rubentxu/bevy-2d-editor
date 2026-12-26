@@ -1,0 +1,27 @@
+---
+id: TASK-530
+title: Actualizar instalaciones de usuario explícitamente y volver a versión anterior
+status: To Do
+assignee: []
+created_date: '2026-12-26T20:36:34Z'
+labels:
+  - r14
+  - distribucion
+dependencies: []
+priority: medium
+ordinal: 530000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+[DIST-11] Propuesta R14 distribución (paquete Bevy-2D-R14-distribucion-backlog.zip, /tmp/r14/propuestas.md#DIST-11). **Acción:** create · **Prioridad:** medium · **Oleada:** 3 Solo para instalaciones gestionadas por el instalador propio, después de firma verificable y respaldo. Preferir actualizaciones de Homebrew/WinGet/gestor propietario cuando sean owner; no implementar updater universal ni auto-update en segundo plano.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 [ ] Update explícito consulta canal/pin autorizado, verifica firma o política de verificación aprobada y manifiesto, descarga a staging y activa atómicamente de forma idempotente; rechazo de versión/f
+- [ ] #2 [ ] Conserva una versión anterior recuperable; rollback de binarios no revierte datos por defecto y exige compatibilidad de esquema o restauración controlada desde respaldo.
+- [ ] #3 [ ] Receipt declara owner; si es gestor externo, comandos propios solo diagnostican y remiten al gestor, no cambian instalación. Modo sin red no afecta ejecución instalada.
+- [ ] #4 [ ] Pruebas deterministas con servidor/fixtures locales y fallo a mitad de descarga/activación, sesión activa y downgrade incompatible; un recorrido N→N+1→N instala bytes ya certificados.
+<!-- AC:END -->

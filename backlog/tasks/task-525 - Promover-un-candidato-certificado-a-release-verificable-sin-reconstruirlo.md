@@ -1,0 +1,27 @@
+---
+id: TASK-525
+title: Promover un candidato certificado a release verificable sin reconstruirlo
+status: To Do
+assignee: []
+created_date: '2026-12-26T20:35:50Z'
+labels:
+  - r14
+  - distribucion
+dependencies: []
+priority: high
+ordinal: 525000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+[DIST-06] Propuesta R14 distribución (paquete Bevy-2D-R14-distribucion-backlog.zip, /tmp/r14/propuestas.md#DIST-06). **Acción:** create · **Prioridad:** high · **Oleada:** 1 Completar flujo actual de PipelineK y publicación autorizada de GitHub Releases; reusar script CycloneDX. No convertir publicación en job automático privilegiado.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 [ ] Una release candidate fija revisión limpia y lista exacta de assets aprobados, incluyendo SBOM con alcance declarado y locks/manifest/digests; generar con resolución bloqueada o fallo, nunca commi
+- [ ] #2 [ ] Stable apunta solo a candidato certificado; beta/RC explícito y opt-in, mismo contenido si se promueve sin cambiar identidad. No mover/reutilizar tags ni renombrar versión SemVer de un RC como est
+- [ ] #3 [ ] Draft con assets exactos previo a publicación autorizada; habilitación de inmutabilidad/attestation si disponible y autorizada, firma verificable con identidad/política decidida; no llamar firma a
+- [ ] #4 [ ] Descargar bytes públicos y confirmar identidad, digests y smoke mínimo; preservar la anterior release y documentar plataformas NOT_RUN y avisos de compatibilidad. Si falta autorización/firmante, c
+<!-- AC:END -->
