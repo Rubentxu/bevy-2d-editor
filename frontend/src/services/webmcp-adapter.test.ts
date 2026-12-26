@@ -1494,6 +1494,247 @@ async function main(): Promise<void> {
   adapter.dispose();
   eq(client.tools.size, 0, "second dispose: registry empty again");
 
+  // ── TASK-499: registration lifecycle isolated by generation ─────────────
+  // Deferred-promise fake modelContext: `deferNext` makes the next
+  // registerTool call return a promise the test settles by hand, so
+  // late settlements of a superseded generation can be interleaved
+  // deterministically with dispose/re-register.
+  class DeferredModelContext implements ModelContextLike {
+    readonly tools = new Map<string, WebMcpToolDescriptor>();
+    readonly signals: AbortSignal[] = [];
+    readonly deferred: Array<{
+      resolve: () => void;
+      reject: (error: unknown) => void;
+    }> = [];
+    registerCalls = 0;
+    deferNext = false;
+    failOnCall = -1;
+
+    registerTool = (
+      tool: WebMcpToolDescriptor,
+      options?: WebMcpRegisterOptions,
+    ): Promise<void> => {
+      this.registerCalls += 1;
+      if (this.registerCalls === this.failOnCall) {
+        throw new Error("synchronous registration failure");
+      }
+      if (this.tools.has(tool.name)) {
+        throw new Error(`Duplicate tool name: ${tool.name}`);
+      }
+      this.tools.set(tool.name, tool);
+      const signal = options?.signal;
+      if (signal) {
+        this.signals.push(signal);
+        signal.addEventListener(
+          "abort",
+          () => {
+            if (this.tools.get(tool.name) === tool) {
+              this.tools.delete(tool.name);
+            }
+          },
+          { once: true },
+        );
+      }
+      if (this.deferNext) {
+        this.deferNext = false;
+        return new Promise<void>((resolve, reject) => {
+          this.deferred.push({
+            resolve: () => resolve(undefined),
+            reject: (error: unknown) => reject(error),
+          });
+        });
+      }
+      return Promise.resolve(undefined);
+    };
+
+    async executeTool(
+      name: string,
+      args: Record<string, unknown> = {},
+    ): Promise<Record<string, unknown>> {
+      const tool = this.tools.get(name);
+      if (!tool) throw new Error(`tool not registered: ${name}`);
+      const result = await tool.execute(args);
+      const text = result.content
+        .filter((part) => part.type === "text")
+        .map((part) => part.text)
+        .join("");
+      return JSON.parse(text) as Record<string, unknown>;
+    }
+  }
+
+  const flushMicrotasks = (): Promise<void> =>
+    new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+  // A late rejection from a superseded generation must be discarded:
+  // it cannot abort or unregister the current generation's tools.
+  const deferredCtx = new DeferredModelContext();
+  const genAdapter = createWebMcpAdapter({
+    gateway,
+    modelContext: deferredCtx,
+  });
+  deferredCtx.deferNext = true;
+  eq(
+    genAdapter.register(),
+    true,
+    "TASK-499: generation 1 register() accepted with a pending promise",
+  );
+  eq(
+    deferredCtx.tools.size,
+    19,
+    "TASK-499: generation 1 tools present while its promise is pending",
+  );
+  eq(
+    genAdapter.register(),
+    true,
+    "TASK-499: register() while pending is an idempotent no-op",
+  );
+  eq(
+    deferredCtx.registerCalls,
+    19,
+    "TASK-499: pending re-register made no duplicate registrations",
+  );
+  genAdapter.dispose();
+  eq(
+    deferredCtx.tools.size,
+    0,
+    "TASK-499: dispose empties generation 1",
+  );
+  eq(genAdapter.register(), true, "TASK-499: generation 2 register() true");
+  eq(
+    deferredCtx.tools.size,
+    19,
+    "TASK-499: generation 2 registers 19 tools",
+  );
+  const gen2Signals = deferredCtx.signals.slice(19);
+  deferredCtx.deferred[0].reject(
+    new Error("late generation-1 registration failure"),
+  );
+  await flushMicrotasks();
+  await flushMicrotasks();
+  check(
+    gen2Signals.every((signal) => !signal.aborted),
+    "TASK-499: late rejection of a superseded generation does not abort current signals",
+  );
+  eq(
+    deferredCtx.tools.size,
+    19,
+    "TASK-499: current generation tools survive a superseded rejection",
+  );
+  const gen2Discover = await deferredCtx.executeTool("discover", {});
+  eq(
+    gen2Discover.ok,
+    true,
+    "TASK-499: current generation tools still callable after superseded rejection",
+  );
+
+  // A late resolution of a superseded generation is likewise inert.
+  genAdapter.dispose();
+  deferredCtx.deferNext = true;
+  eq(
+    genAdapter.register(),
+    true,
+    "TASK-499: generation 3 register() accepted with a pending promise",
+  );
+  genAdapter.dispose();
+  const signalsBeforeGen4 = deferredCtx.signals.length;
+  eq(genAdapter.register(), true, "TASK-499: generation 4 register() true");
+  eq(
+    deferredCtx.tools.size,
+    19,
+    "TASK-499: generation 4 registers 19 tools",
+  );
+  const gen4Signals = deferredCtx.signals.slice(signalsBeforeGen4);
+  deferredCtx.deferred[1].resolve();
+  await flushMicrotasks();
+  check(
+    gen4Signals.every((signal) => !signal.aborted),
+    "TASK-499: late resolution of a superseded generation leaves current signals intact",
+  );
+  eq(
+    deferredCtx.tools.size,
+    19,
+    "TASK-499: current generation tools survive a superseded resolution",
+  );
+  genAdapter.dispose();
+
+  // Failure of the CURRENT generation rolls back only that generation:
+  // every handle it created is aborted, no ghost tools remain, and a
+  // fresh register() starts a new generation.
+  const failingCtx = new DeferredModelContext();
+  const failingAdapter = createWebMcpAdapter({
+    gateway,
+    modelContext: failingCtx,
+  });
+  failingCtx.deferNext = true;
+  eq(
+    failingAdapter.register(),
+    true,
+    "TASK-499: current generation register() accepted while pending",
+  );
+  eq(
+    failingCtx.tools.size,
+    19,
+    "TASK-499: tools present before the current generation failure",
+  );
+  failingCtx.deferred[0].reject(
+    new Error("current generation registration failure"),
+  );
+  await flushMicrotasks();
+  await flushMicrotasks();
+  check(
+    failingCtx.signals.every((signal) => signal.aborted),
+    "TASK-499: current generation failure aborts all of its own signals",
+  );
+  eq(
+    failingCtx.tools.size,
+    0,
+    "TASK-499: current generation failure leaves no ghost tools",
+  );
+  eq(
+    failingAdapter.register(),
+    true,
+    "TASK-499: register() recovers after a current generation failure",
+  );
+  eq(
+    failingCtx.tools.size,
+    19,
+    "TASK-499: recovered generation registers 19 tools",
+  );
+  const recovered = await failingCtx.executeTool("discover", {});
+  eq(recovered.ok, true, "TASK-499: recovered tools are callable");
+  failingAdapter.dispose();
+
+  // Synchronous failure midway: partial registrations of that
+  // generation are rolled back and the next register() recovers.
+  const syncCtx = new DeferredModelContext();
+  syncCtx.failOnCall = 5;
+  const syncAdapter = createWebMcpAdapter({
+    gateway,
+    modelContext: syncCtx,
+  });
+  eq(
+    syncAdapter.register(),
+    false,
+    "TASK-499: synchronous mid-registration failure returns false",
+  );
+  eq(
+    syncCtx.tools.size,
+    0,
+    "TASK-499: synchronous failure leaves no partial tools",
+  );
+  syncCtx.failOnCall = -1;
+  eq(
+    syncAdapter.register(),
+    true,
+    "TASK-499: register() recovers after a synchronous failure",
+  );
+  eq(
+    syncCtx.tools.size,
+    19,
+    "TASK-499: recovered generation registers 19 tools after synchronous failure",
+  );
+  syncAdapter.dispose();
+
   console.log(`WEBMCP NODE PROOF: PASS (${assertions} assertions)`);
 }
 

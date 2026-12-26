@@ -58,9 +58,20 @@
  * throw. `register()` hands one `AbortController` per tool,
  * `dispose()` aborts them all (plus any `{ abort() }` handles a
  * different implementation returns), and a second `register()`
- * while registered is a no-op — so mount/unmount cycles cannot
- * double-register. Registration failures roll back and degrade
- * to the plain GUI instead of throwing.
+ * while a generation stands is a no-op — so mount/unmount cycles
+ * cannot double-register. Registration failures roll back and
+ * degrade to the plain GUI instead of throwing.
+ *
+ * Each `register()` that starts a registration creates a new
+ * generation with a monotone id and its own handles (TASK-499);
+ * only the current generation may register/unregister. A
+ * generation is confirmed only once every promise it collected
+ * has settled, and a rejection of the current generation rolls
+ * back that generation alone — no ghost tools, and the next
+ * `register()` recovers with a fresh generation. A late
+ * settlement from a superseded generation (e.g. a rejection
+ * landing after dispose + re-register) is discarded without
+ * touching the registry the current generation installed.
  *
  * Support detection is deliberately tolerant: `isSupported()` is
  * false unless a `modelContext.registerTool` function exists,
@@ -463,9 +474,20 @@ export function createWebMcpAdapter(deps: WebMcpAdapterDeps): WebMcpAdapter {
     deps.modelContext === undefined ? detectModelContext() : deps.modelContext;
   const now = deps.now ?? Date.now;
   const generateEntityId = deps.generateEntityId ?? defaultGenerateEntityId;
-  let registered = false;
-  let controllers: AbortController[] = [];
-  let abortables: Array<{ abort: () => void }> = [];
+  // TASK-499: registration is isolated by generation. Every
+  // register() attempt that starts a new registration gets the next
+  // monotone generation id and its own handles; only the current
+  // generation may register/unregister, so a late settlement from a
+  // superseded generation is discarded instead of rolling back the
+  // tools a newer generation already installed.
+  let generationCounter = 0;
+  interface RegistrationGeneration {
+    id: number;
+    controllers: AbortController[];
+    abortables: Array<{ abort: () => void }>;
+    pending: number;
+  }
+  let currentGeneration: RegistrationGeneration | null = null;
 
   async function openDocument(): Promise<{
     doc: SessionDocument;
@@ -1029,24 +1051,38 @@ export function createWebMcpAdapter(deps: WebMcpAdapterDeps): WebMcpAdapter {
     };
   });
 
-  function rollback(): void {
-    for (const controller of controllers) {
+  /** Abort every handle owned by one generation (best-effort). */
+  function abortGeneration(generation: RegistrationGeneration): void {
+    for (const controller of generation.controllers) {
       try {
         controller.abort();
       } catch {
         // Best-effort cleanup only.
       }
     }
-    for (const handle of abortables) {
+    for (const handle of generation.abortables) {
       try {
         handle.abort();
       } catch {
         // Best-effort cleanup only.
       }
     }
-    controllers = [];
-    abortables = [];
-    registered = false;
+    generation.controllers = [];
+    generation.abortables = [];
+  }
+
+  /**
+   * Roll back only `generation`: abort its own handles and, when it
+   * is still the current generation, clear it so a later register()
+   * starts a fresh generation. A superseded generation owns no
+   * current state — rolling it back never touches the registry the
+   * current generation installed.
+   */
+  function rollbackGeneration(generation: RegistrationGeneration): void {
+    abortGeneration(generation);
+    if (currentGeneration === generation) {
+      currentGeneration = null;
+    }
   }
 
   return {
@@ -1054,11 +1090,21 @@ export function createWebMcpAdapter(deps: WebMcpAdapterDeps): WebMcpAdapter {
     tools: () => [...descriptors],
     register(): boolean {
       if (!modelContext) return false;
-      if (registered) return true;
+      // A standing generation (pending or confirmed) makes
+      // register() an idempotent no-op: mount/unmount cycles cannot
+      // double-register while a generation is current.
+      if (currentGeneration !== null) return true;
+      const generation: RegistrationGeneration = {
+        id: ++generationCounter,
+        controllers: [],
+        abortables: [],
+        pending: 0,
+      };
+      currentGeneration = generation;
       try {
         for (const tool of descriptors) {
           const controller = new AbortController();
-          controllers.push(controller);
+          generation.controllers.push(controller);
           const returned = modelContext.registerTool(tool, {
             signal: controller.signal,
           });
@@ -1067,29 +1113,45 @@ export function createWebMcpAdapter(deps: WebMcpAdapterDeps): WebMcpAdapter {
             typeof returned === "object" &&
             typeof (returned as { then?: unknown }).then === "function"
           ) {
-            // Chromium returns a promise: a late rejection (e.g. a
-            // duplicate name racing an async unregistration) rolls
-            // the whole registration back to the GUI fallback.
-            (returned as Promise<unknown>).catch(() => {
-              rollback();
-            });
+            // Chromium returns a promise per tool. The generation
+            // is only confirmed once its pending count settles to
+            // zero; a rejection of the CURRENT generation rolls
+            // back that generation alone (no ghost tools, and the
+            // next register() recovers with a fresh generation),
+            // while a late settlement of a superseded generation
+            // is discarded without touching the current registry.
+            generation.pending += 1;
+            Promise.resolve(returned as Promise<unknown>).then(
+              () => {
+                generation.pending -= 1;
+              },
+              () => {
+                generation.pending -= 1;
+                if (currentGeneration !== generation) return;
+                rollbackGeneration(generation);
+              },
+            );
           } else if (
             returned !== null &&
             typeof returned === "object" &&
             typeof (returned as { abort?: unknown }).abort === "function"
           ) {
-            abortables.push(returned as { abort: () => void });
+            generation.abortables.push(returned as { abort: () => void });
           }
         }
-        registered = true;
         return true;
       } catch {
-        rollback();
+        rollbackGeneration(generation);
         return false;
       }
     },
     dispose(): void {
-      rollback();
+      if (currentGeneration === null) return;
+      const generation = currentGeneration;
+      // Supersede first: any late settlement of this generation is
+      // then discarded instead of acting on a newer registration.
+      currentGeneration = null;
+      abortGeneration(generation);
     },
   };
 }
