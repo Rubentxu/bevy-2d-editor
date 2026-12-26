@@ -8,6 +8,8 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import { inventory } from "./inventory.mjs";
+import { configProjects, projectDeclarations, specCoverage, specTags } from "./spec-coverage.mjs";
+import { parseListJson, runContrast } from "./playwright-discovery.mjs";
 import { planSelection } from "./selection.mjs";
 import * as selectionModule from "./selection.mjs";
 import { compareCounts, BASELINE_PATH, GALLERY_CORPUS_WARM_BUDGET_S } from "./budget.mjs";
@@ -67,8 +69,10 @@ function makeFixture(t) {
   write("pipelines/ci/quick.pipeline.kts", 'sh("node tools/pipeline-inventory/orphans.mjs")\n');
   write("pipelines/gates/contracts.pipeline.kts", 'dir("tools/demo") { sh("npm test") }\n');
   write("pipelines/maintenance/performance.pipeline.kts", 'sh("true")\n');
-  write("frontend/tests/wired.spec.ts", "// @domain\n");
-  write("frontend/tests/orphan.spec.ts", "// @domain\n");
+  // Real tag carrier, not a bare comment: since TASK-478 a comment-only
+  // @domain no longer counts as a tag (Playwright would not see it either).
+  write("frontend/tests/wired.spec.ts", "test.describe(\"wired\", { tag: [\"@domain\"] }, () => {});\n");
+  write("frontend/tests/orphan.spec.ts", "test.describe(\"orphan\", { tag: [\"@domain\"] }, () => {});\n");
   write("crates/demo/src/lib.rs", "#[test] fn it_works() {}\n");
   write("crates/demo/tests/demo_test.rs", "#[test] fn t() {}\n");
   write("tools/demo/demo.test.mjs", "// test\n");
@@ -984,4 +988,176 @@ test("TASK-425 curated dependent witness undeclared in metadata escalates to ful
   const plan = planSelection(root, ["crates/editor-model/src/lib.rs"], { metadataLoader: () => meta });
   assertNoFocalLeak(plan);
   assert.match(plan.reason, /dependent witness target editor-application:rig_parity not declared in cargo metadata/);
+});
+
+// TASK-478 (R9-J): static declaration vs real Playwright discovery.
+// The fake lister returns canned --reporter=json payloads shaped
+// exactly like the real one (suites[].specs[].tests[].projectName);
+// the end-to-end real-lister test below covers the subprocess path.
+function listJson(pairs) {
+  const suites = pairs.map(([projectName, file], i) => ({
+    title: file,
+    file,
+    specs: [{ title: `t${i}`, file, tests: [{ projectName }] }],
+  }));
+  return JSON.stringify({ suites, errors: [], stats: { skipped: pairs.length } });
+}
+
+test("TASK-478 parseListJson reduces nested suites to (project, file) counts", () => {
+  const text = JSON.stringify({
+    suites: [
+      {
+        title: "task443-boot-menus.spec.ts",
+        file: "task443-boot-menus.spec.ts",
+        specs: [],
+        suites: [
+          {
+            title: "boot",
+            file: "task443-boot-menus.spec.ts",
+            specs: [
+              { title: "a", file: "task443-boot-menus.spec.ts", tests: [{ projectName: "chromium" }, { projectName: "chromium" }] },
+              { title: "b", file: "task443-boot-menus.spec.ts", tests: [{ projectName: "dedicated" }] },
+            ],
+          },
+        ],
+      },
+    ],
+    errors: [],
+  });
+  const { pairs } = parseListJson(text);
+  assert.equal(pairs.get("chromium::task443-boot-menus.spec.ts"), 2);
+  assert.equal(pairs.get("dedicated::task443-boot-menus.spec.ts"), 1);
+});
+
+function makeDiscoveryFixture(t, { declared, specText }) {
+  const root = mkdtempSync(join(tmpdir(), "discovery-test-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const write = (rel, content) => {
+    const path = join(root, rel);
+    mkdirSync(join(path, ".."), { recursive: true });
+    writeFileSync(path, content);
+  };
+  write(
+    "frontend/playwright.domain.config.ts",
+    `export default { projects: [{ name: "chromium", grep: /@domain/, testMatch: [${declared.map((f) => `"${f}"`).join(", ")}] }] };\n`,
+  );
+  write("frontend/tests/task443-boot-menus.spec.ts", specText);
+  write("pipelines/ci/full.pipeline.kts", 'sh("npx playwright test --config=playwright.domain.config.ts")\n');
+  write("pipelines/ci/quick.pipeline.kts", 'sh("true")\n');
+  write("pipelines/gates/contracts.pipeline.kts", 'sh("true")\n');
+  write("pipelines/maintenance/performance.pipeline.kts", 'sh("true")\n');
+  return root;
+}
+
+const TASK443_TAGGED = '// @domain in a header comment\ntest.describe("boot", { tag: ["@domain"] }, () => {});\n';
+const TASK443_COMMENT_ONLY = '// @domain in a header comment\ntest.describe("boot", { tag: [] }, () => {});\n';
+
+test("TASK-478 contrast: declared and discovered agree (control)", (t) => {
+  const root = makeDiscoveryFixture(t, { declared: ["task443-boot-menus.spec.ts"], specText: TASK443_TAGGED });
+  const { results, ok } = runContrast(root, ["playwright.domain.config.ts"], () => ({
+    status: 0,
+    stdout: listJson([["chromium", "task443-boot-menus.spec.ts"]]),
+    stderr: "",
+  }));
+  assert.equal(ok, true);
+  assert.equal(results[0].state, "discovered");
+  assert.equal(results[0].tests, 1);
+});
+
+test("TASK-478 contrast: tag retired to a comment only discovers zero tests", (t) => {
+  const root = makeDiscoveryFixture(t, { declared: ["task443-boot-menus.spec.ts"], specText: TASK443_COMMENT_ONLY });
+  assert.equal(specTags(TASK443_COMMENT_ONLY).has("domain"), false, "comment-only @domain no longer counts statically");
+  assert.equal(specCoverage(root).coveredBy.has("task443-boot-menus.spec.ts"), false, "grep filter drops it statically too");
+  // Real Playwright under grep /@domain/ discovers nothing for the file:
+  const { results, ok } = runContrast(root, ["playwright.domain.config.ts"], () => ({ status: 0, stdout: listJson([]), stderr: "" }));
+  assert.equal(ok, false);
+  assert.deepEqual(results[0].zeroTests, ["chromium::task443-boot-menus.spec.ts"]);
+});
+
+test("TASK-478 contrast: removal from the project is intent-missing, not silent coverage", (t) => {
+  const root = makeDiscoveryFixture(t, { declared: [], specText: TASK443_TAGGED });
+  const { results, ok } = runContrast(root, ["playwright.domain.config.ts"], () => ({ status: 0, stdout: listJson([]), stderr: "" }));
+  assert.equal(ok, false, "the R10 false-green (still covered) must not recur");
+  assert.equal(results[0].intentMissing.length, 1);
+  assert.match(results[0].intentMissing[0], /^task443-boot-menus\.spec\.ts /);
+  assert.deepEqual(results[0].zeroTests, [], "nothing declared, so pair equality alone would have passed");
+});
+
+test("TASK-478 contrast: list-error and unexpected discovery are distinct states", (t) => {
+  const root = makeDiscoveryFixture(t, { declared: ["task443-boot-menus.spec.ts"], specText: TASK443_TAGGED });
+  const failed = runContrast(root, ["playwright.domain.config.ts"], () => ({ status: 1, stdout: "", stderr: "config boom" }));
+  assert.equal(failed.results[0].state, "list-error");
+  assert.match(failed.results[0].detail, /config boom/);
+  const errored = runContrast(root, ["playwright.domain.config.ts"], () => ({
+    status: 0,
+    stdout: JSON.stringify({ suites: [], errors: [{ message: "loader boom" }] }),
+    stderr: "",
+  }));
+  assert.equal(errored.results[0].state, "list-error");
+  const stray = runContrast(root, ["playwright.domain.config.ts"], () => ({
+    status: 0,
+    stdout: listJson([
+      ["chromium", "task443-boot-menus.spec.ts"],
+      ["chromium", "undeclared.spec.ts"],
+    ]),
+    stderr: "",
+  }));
+  assert.deepEqual(stray.results[0].unexpected, ["chromium::undeclared.spec.ts"]);
+});
+
+test("TASK-478 real configs derive the cohort union from per-project declarations", () => {
+  const domain = configProjects(REPO, "playwright.domain.config.ts");
+  const chromium = domain.projects.find((p) => p.name === "chromium");
+  assert.equal(chromium.grep, "domain");
+  assert.ok(chromium.testMatch.includes("task443-boot-menus.spec.ts"), "TASK-443 declared in its project (single declaration)");
+  for (const f of [
+    "task469-save-failure-keeps-draft.spec.ts",
+    "task470-open-file-guard.spec.ts",
+    "task476-hierarchy-search-cutoff.spec.ts",
+    "task476-hierarchy-virtualized-search.spec.ts",
+  ]) {
+    assert.ok(chromium.testMatch.includes(f), `${f} wired into domain chromium`);
+  }
+  assert.equal(domain.union.length, 57, "53 pre-existing + 4 wave specs");
+  const full = configProjects(REPO, "playwright.full.config.ts");
+  const tasks = full.projects.find((p) => p.name === "tasks");
+  assert.ok(tasks.testMatch.includes("task472-rejected-entity-selection.spec.ts"), "task472 wired into full tasks");
+  assert.ok(tasks.testMatch.includes("task474-multiselect.spec.ts"), "task474 wired into full tasks");
+  assert.equal(full.union.length, 162, "160 pre-existing + 2 wave specs");
+  // The six intentional cross-project duplicate executions survive:
+  const counts = {};
+  for (const p of projectDeclarations(REPO, "playwright.full.config.ts")) {
+    for (const f of p.files) counts[f] = (counts[f] ?? 0) + 1;
+  }
+  assert.deepEqual(
+    Object.entries(counts).filter(([, n]) => n > 1).map(([f]) => f).sort(),
+    [
+      "load-sample-real-loader.spec.ts",
+      "onboarding-no-duplicate.spec.ts",
+      "task38-opfs-interruption.spec.ts",
+      "tutorial-walkthrough.spec.ts",
+      "ux-onboarding.spec.ts",
+      "ux-welcome.spec.ts",
+    ],
+  );
+});
+
+test("TASK-478 real --list contrast matches the declaration for domain and full", (t) => {
+  if (!existsSync(join(REPO, "frontend/node_modules/.bin/playwright"))) {
+    t.skip("playwright not installed (frontend/node_modules missing)");
+    return;
+  }
+  const { results } = runContrast(REPO);
+  for (const r of results) {
+    assert.notEqual(r.state, "list-error", `${r.config}: ${r.detail}`);
+    assert.deepEqual(r.zeroTests, [], `${r.config} zero-tests`);
+    assert.deepEqual(r.unexpected, [], `${r.config} unexpected`);
+  }
+  // Intent may still name specs owned by in-flight wave tasks whose
+  // files are not committed yet (task471/task484 at time of writing);
+  // every committed @domain spec must be declared or covered whole
+  // elsewhere. On a settled tree intentMissing is empty.
+  for (const f of results.flatMap((r) => r.intentMissing).map((s) => s.split(" ")[0])) {
+    assert.ok(f.startsWith("task471-") || f.startsWith("task484-"), `unexpected intent-missing: ${f}`);
+  }
 });
