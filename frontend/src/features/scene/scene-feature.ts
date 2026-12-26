@@ -27,8 +27,12 @@
 export interface SceneFeatureDeps {
   /** Typed registry service (TASK-15 `sceneRename`); resolves the new name. */
   renameScene: (id: string, newName: string) => Promise<string>;
-  /** Re-read the scenes registry into UI state (`useScenes.refresh`). */
-  refreshScenes: () => Promise<void>;
+  /**
+   * Re-read the scenes registry into UI state (`useScenes.refresh`,
+   * TASK-493: resolves with the published observation; this seam
+   * ignores the value, so any resolution type is accepted).
+   */
+  refreshScenes: () => Promise<unknown>;
 }
 
 /** Small handler surface AppShell receives for this feature. */

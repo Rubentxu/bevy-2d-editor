@@ -708,7 +708,7 @@ export function AppShell(props: AppShellProps) {
             scenes.find((s) => s.id === currentId)?.name ?? "level_01"
           }
           onSave={handlers.handleSaveConfirm}
-          onCancel={() => setSaveModalOpen(false)}
+          onCancel={handlers.handleSaveCancel}
         />
       )}
       {saveWorkspacePresetOpen && (

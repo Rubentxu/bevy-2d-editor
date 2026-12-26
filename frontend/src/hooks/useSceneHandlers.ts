@@ -14,7 +14,7 @@
  * The wiring is one-pass: pass a `SceneHandlersContext`, get a flat
  * bag of memoised handlers back.
  */
-import { useCallback, useMemo } from "react";
+import { useCallback, useMemo, useRef } from "react";
 import type { EditorMode } from "../components/MenuBar";
 import type { DispatchResult } from "./useSceneState";
 import type { TilesetMetadata } from "../services/tilesets";
@@ -31,7 +31,6 @@ import {
   sceneDiscardChanges,
   sceneDelete,
   sceneRename,
-  getCurrentSceneId,
 } from "../services/scenes";
 import { findSourceLocation } from "../services/code-files";
 import { createSceneApi } from "../services/scene-api";
@@ -58,6 +57,8 @@ import {
 import { mountSample, SAMPLES, type SampleId } from "../services/sampleLoader";
 import { callBridge, callBridgeSync } from "../services/bridge-call";
 import { resolveMultiEditDestinations } from "./multiSelectProjection";
+import { confirmSavedScene } from "./scene-list-reconciliation";
+import type { SceneListObservation } from "./useScenes";
 import type { NavigationTarget } from "../types/navigation";
 import type { DocumentTarget } from "./useEditorWorkspaceController";
 import type { ToastSeverity } from "./useToasts";
@@ -142,9 +143,18 @@ export interface SceneAssetsApi {
 export interface ScenesApi {
   // TASK-488: `provisional` mirrors useScenes.SceneInfo's identity
   // discriminant (synthetic pre-first-save tab, no registry entry).
-  scenes: Array<{ id: string; name: string; provisional?: boolean }>;
+  // TASK-493: `nameAnchored` mirrors the display-only anchor — not
+  // an id-verified identity for direct-save routing.
+  scenes: Array<{
+    id: string;
+    name: string;
+    provisional?: boolean;
+    nameAnchored?: boolean;
+  }>;
   currentId: string | null;
-  refresh: () => Promise<void>;
+  // TASK-493: resolves with the coherent observation actually
+  // published (trailing read included), never before it lands.
+  refresh: () => Promise<SceneListObservation>;
   /**
    * TASK-138: active scene unsaved state — App-level
    * `logState.dirty`, the backend saved-baseline truth exposed by
@@ -391,6 +401,8 @@ export interface SceneHandlers {
   handleRedo: () => Promise<void>;
   handleSave: () => void;
   handleSaveConfirm: (name: string) => Promise<void>;
+  /** TASK-493: naming-modal Cancel — drops deferred save-and-switch intent. */
+  handleSaveCancel: () => void;
   /** TASK-357: Save Scene As… — always opens the naming modal. */
   handleSaveAs: () => void;
   /**
@@ -560,6 +572,14 @@ export function useSceneHandlers(
       }),
     [injectedSceneFeature, scenes.refresh],
   );
+
+  // TASK-493 (R11-D) AC3: deferred scene-switch intent for the
+  // guard's Save route when the current scene has no id-verified
+  // registered identity. The first-save naming modal runs first
+  // (same policy as Ctrl+S, with Cancel); only a confirmed save
+  // executes the switch. Cancel drops the intent and leaves the
+  // guard dialog open, still editing the unsaved scene.
+  const pendingSwitchAfterSaveRef = useRef<string | null>(null);
 
   // ── TASK-28: the single guarded document-switch entry point ──────────
   // Every production path that changes the active document funnels
@@ -733,6 +753,12 @@ export function useSceneHandlers(
   // TASK-488: resolves true only when the save fully reconciled
   // (persisted + reopened + refreshed), so chained continuations
   // (save-and-switch) never proceed on a failed first save.
+  // TASK-493 (R11-D) AC1: confirmation binds the REGISTERED
+  // identity (backend id) observed in the coherent post-save
+  // scene-list observation — clean, not stale/error. A file on
+  // disk whose registration was never observed, or a document
+  // edited during the save, is an honest typed failure (dirty
+  // preserved), never a success toast over an unobserved revision.
   const saveSceneByName = useCallback(
     async (name: string): Promise<boolean> => {
       let path: string;
@@ -754,10 +780,6 @@ export function useSceneHandlers(
       }
       try {
         await callBridge("load_project");
-        const currentId = await getCurrentSceneId().catch(() => null);
-        if (currentId !== name) {
-          await sceneSwitchCommit(name);
-        }
       } catch (e) {
         addToast(
           `Saved scene "${name}" to ${path}, but it could not be reopened: ${e}`,
@@ -765,8 +787,45 @@ export function useSceneHandlers(
         );
         return false;
       }
+      const refuse = (cause: string): boolean => {
+        addToast(
+          `Saved scene "${name}" to ${path}, but the save is not confirmed: ${cause} — keep editing and save again`,
+          "error",
+        );
+        return false;
+      };
+      let observation = await scenes.refresh();
+      let verdict = confirmSavedScene(observation, name);
+      if (!verdict.confirmed) {
+        return refuse(
+          verdict.cause === "dirty-after-save"
+            ? "the document changed while saving, so the observed scene is dirty again"
+            : verdict.cause === "stale-or-error"
+              ? `the scene list could not be observed (${observation.error ?? "stale"})`
+              : `no registered scene "${name}" was observed after reopening`,
+        );
+      }
+      if (observation.currentId !== verdict.registeredId) {
+        // Land on the registered identity by its backend id (never
+        // by title inference), then re-observe before claiming.
+        try {
+          await sceneSwitchCommit(verdict.registeredId);
+        } catch (e) {
+          return refuse(`it could not be reopened as the current scene: ${e}`);
+        }
+        observation = await scenes.refresh();
+        verdict = confirmSavedScene(observation, name);
+        if (!verdict.confirmed) {
+          return refuse(
+            verdict.cause === "dirty-after-save"
+              ? "the document changed while saving, so the observed scene is dirty again"
+              : verdict.cause === "stale-or-error"
+                ? `the scene list could not be observed (${observation.error ?? "stale"})`
+                : `no registered scene "${name}" was observed after reopening`,
+          );
+        }
+      }
       await scene.refresh();
-      await scenes.refresh();
       console.log(`Saved to ${path}`);
       addToast(`Saved scene "${name}"`, "success");
       return true;
@@ -777,10 +836,37 @@ export function useSceneHandlers(
   const handleSaveConfirm = useCallback(
     async (name: string) => {
       dialogs.setSaveModalOpen(false);
-      await saveSceneByName(name);
+      const saved = await saveSceneByName(name);
+      // TASK-493 AC3: a deferred guard Save-and-Switch intent runs
+      // only after the naming-modal save confirmed by registered
+      // identity. Failure keeps the guard dialog state untouched
+      // (saveSceneByName already surfaced the cause).
+      const switchTarget = pendingSwitchAfterSaveRef.current;
+      pendingSwitchAfterSaveRef.current = null;
+      if (saved && switchTarget) {
+        try {
+          await sceneSwitchCommit(switchTarget);
+        } catch (e) {
+          addToast(`Save succeeded but switching failed: ${e}`, "error");
+          return;
+        }
+        dialogs.setPendingSwitchId(null);
+        dialogs.setPendingSwitchSource(null);
+        await scene.refresh();
+        await scenes.refresh();
+      }
     },
-    [dialogs, saveSceneByName],
+    [dialogs, saveSceneByName, scene, scenes, addToast],
   );
+
+  // TASK-493 AC3: naming-modal Cancel. Drops any deferred
+  // save-and-switch intent and closes the modal; the document, its
+  // tab and its dirty state are preserved exactly as edited (the
+  // user may re-trigger the switch from the tab).
+  const handleSaveCancel = useCallback(() => {
+    pendingSwitchAfterSaveRef.current = null;
+    dialogs.setSaveModalOpen(false);
+  }, [dialogs]);
 
   /**
    * TASK-357: Ctrl+S. The menus advertise Ctrl+S for Save Scene
@@ -797,35 +883,16 @@ export function useSceneHandlers(
     // working title, and saving under it silently would skip the
     // first-save naming dialog (and its Cancel). Provisional →
     // naming modal, exactly like Save As.
+    // TASK-493 (R11-D) AC2/AC3: the name-anchored display anchor is
+    // likewise NOT an id-verified destination — a same-title
+    // registered scene must never be direct-saved over from the
+    // snapshot title. The former snapshot-name fallback (which
+    // picked a registered entry by title) is gone: anything not
+    // id-anchored as registered routes to the naming modal.
     const byId = scenes.scenes.find((s) => s.id === scenes.currentId);
-    if (byId && !byId.provisional) {
+    if (byId && !byId.provisional && !byId.nameAnchored) {
       await saveSceneByName(byId.name);
       return;
-    }
-    if (!byId) {
-      // After a plain `load_project` (File ▸ Load Project) the
-      // registry current can point at the doc's internal scene_id
-      // rather than its persisted name (see engine-bridge boot
-      // restore), so no tab id matches. Fall back to the focused
-      // snapshot's own name — but only a REGISTERED match counts as
-      // a persisted destination; a provisional name match is the
-      // open doc itself and must not direct-save over anything.
-      try {
-        const raw = callBridgeSync("get_scene_snapshot");
-        const doc = typeof raw === "string" ? JSON.parse(raw) : raw;
-        const snapshotName = doc?.name as string | undefined;
-        if (snapshotName) {
-          const registered = scenes.scenes.find(
-            (s) => s.name === snapshotName && !s.provisional,
-          );
-          if (registered) {
-            await saveSceneByName(registered.name);
-            return;
-          }
-        }
-      } catch {
-        // Snapshot unreadable: fall through to the naming modal.
-      }
     }
     dialogs.setSaveModalOpen(true);
   }, [scenes, dialogs, saveSceneByName]);
@@ -1359,9 +1426,21 @@ export function useSceneHandlers(
     // continue the switch when that succeeded (TASK-38 AC3: a failed
     // save must not switch away as if it had succeeded). On failure
     // stay behind the guard dialog; saveSceneByName already toasted.
-    if (currentScene?.provisional) {
-      const saved = await saveSceneByName(currentScene.name);
-      if (!saved) return;
+    // TASK-493 (R11-D) AC3: guardar-al-cambiar shares Ctrl+S's
+    // first-name policy — provisional AND name-anchored currents
+    // (neither id-verified) open the naming modal instead of saving
+    // silently under the working title; the switch intent is
+    // deferred into handleSaveConfirm (Cancel drops it). The guard
+    // dialog closes as the modal opens (same resolution shape as
+    // TASK-488's in-place route): the deferred intent in the ref is
+    // the sole continuation, and Cancel simply returns to editing
+    // the unsaved scene.
+    if (currentScene?.provisional || currentScene?.nameAnchored) {
+      pendingSwitchAfterSaveRef.current = pendingSwitch.id;
+      dialogs.setPendingSwitchId(null);
+      dialogs.setPendingSwitchSource(null);
+      dialogs.setSaveModalOpen(true);
+      return;
     } else if (saveName) {
       try {
         await callBridge("save_scene", saveName);
@@ -1411,7 +1490,10 @@ export function useSceneHandlers(
       // no naming choice. Explicit resolution: the first-save
       // naming modal (Cancel there keeps editing, still dirty; the
       // guard dialog has already closed, this closes the intent).
-      if (target?.provisional) {
+      // TASK-493: name-anchored targets share the modal route —
+      // their title match is a display anchor, not a verified
+      // persisted destination.
+      if (target?.provisional || target?.nameAnchored) {
         dialogs.setSaveModalOpen(true);
         return;
       }
@@ -2329,6 +2411,7 @@ export function useSceneHandlers(
     handleRedo,
     handleSave,
     handleSaveConfirm,
+    handleSaveCancel,
     handleSaveAs,
     handleSaveShortcut,
     handleSaveWorkspacePresetSubmit,
