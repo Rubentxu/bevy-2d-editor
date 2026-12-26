@@ -79,7 +79,6 @@ export interface AppShellProps {
   // Workspace / mode state
   editorMode: EditorMode;
   selectedEntityId: string | null;
-  pendingNavigation: NavigationTarget | null;
   activeAssetLogicalPath: string | null;
   assetDirty: boolean;
   logState: LogState;
@@ -226,7 +225,6 @@ export function AppShell(props: AppShellProps) {
     sceneFeature,
     editorMode,
     selectedEntityId,
-    pendingNavigation,
     activeAssetLogicalPath,
     assetDirty,
     logState,
@@ -410,7 +408,12 @@ export function AppShell(props: AppShellProps) {
               assetDirty={assetDirty}
               sceneDirty={logState.dirty}
               activeLogicGraphId={activeLogicGraph?.logical_path ?? null}
-              activeCodeFileName={pendingNavigation?.fileId ?? null}
+              // TASK-547: bar reads the editor's lifted draft identity
+              // (codeFileName/codeDirty from App ← CodeEditor
+              // onDirtyChange ← useCodeFiles), not the navigation
+              // intent — one source of truth for name + dirty.
+              activeCodeFileName={codeFileName}
+              codeDirty={codeDirty}
               isPlaying={editorMode === "play"}
               canUndo={logState.can_undo}
               canRedo={logState.can_redo}

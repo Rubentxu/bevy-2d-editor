@@ -910,7 +910,6 @@ function AppInner() {
       editorMode={editorMode}
       selectedEntityId={selectedEntityId}
       onSelectEntityByStableId={setSelectedEntityId}
-      pendingNavigation={pendingNavigation}
       activeAssetLogicalPath={activeAssetLogicalPath}
       assetDirty={assetDirty}
       logState={logState}

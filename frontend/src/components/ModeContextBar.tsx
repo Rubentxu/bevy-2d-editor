@@ -34,6 +34,9 @@ export interface ModeContextBarProps {
   activeLogicGraphId?: string | null;
   /** Code mode: current file name */
   activeCodeFileName?: string | null;
+  /** Code mode dirty state (TASK-547: same lifted App state the code
+   * editor reports via onDirtyChange — one source of truth). */
+  codeDirty?: boolean;
   /** Play mode: whether we are currently playing */
   isPlaying?: boolean;
   /** Primary mode action: toggle play/stop */
@@ -79,17 +82,25 @@ export default function ModeContextBar({
   sceneDirtyOps,
   activeLogicGraphId,
   activeCodeFileName,
+  codeDirty,
   isPlaying,
   onTogglePlay,
   onSave,
   onBackToScene,
 }: ModeContextBarProps) {
+  // TASK-547: code mode reads the same codeDirty the editor reports
+  // (no file open → undefined hides the indicator instead of a
+  // vacuous "Saved"); every other mode keeps its prior source.
   const isDirty =
     editorMode === "asset-authoring"
       ? assetDirty
       : editorMode === "scene"
         ? sceneDirty
-        : false;
+        : editorMode === "code"
+          ? activeCodeFileName
+            ? codeDirty
+            : undefined
+          : false;
 
   const targetName =
     editorMode === "scene"

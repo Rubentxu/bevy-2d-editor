@@ -84,6 +84,8 @@ export interface AppHeaderProps {
   activeLogicGraphId?: string | null;
   /** Code mode: current file name */
   activeCodeFileName?: string | null;
+  /** Code mode dirty state (TASK-547) */
+  codeDirty?: boolean;
   /** Play mode: whether we are currently playing */
   isPlaying?: boolean;
   /** Scene mode: can undo */
@@ -151,6 +153,7 @@ export default function AppHeader(props: AppHeaderProps) {
     sceneDirty,
     activeLogicGraphId,
     activeCodeFileName,
+    codeDirty,
     isPlaying,
     canUndo,
     canRedo,
@@ -222,6 +225,7 @@ export default function AppHeader(props: AppHeaderProps) {
         sceneDirtyOps={logState.size}
         activeLogicGraphId={activeLogicGraphId}
         activeCodeFileName={activeCodeFileName}
+        codeDirty={codeDirty}
         isPlaying={isPlaying}
         onTogglePlay={onTogglePlay}
         onSave={onSave}
