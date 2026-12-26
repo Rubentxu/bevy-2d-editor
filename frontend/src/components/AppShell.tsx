@@ -44,6 +44,7 @@ import SaveSceneModal from "./SaveSceneModal";
 import PromptDialog from "./PromptDialog";
 import ConfirmDialog from "./ConfirmDialog";
 import UnsavedChangesDialog from "./UnsavedChangesDialog";
+import NoSavedProjectDialog from "./NoSavedProjectDialog";
 import AssetUnsavedChangesDialog from "./AssetUnsavedChangesDialog";
 import DocumentTabs from "./DocumentTabs";
 import CodeUnsavedChangesDialog from "./CodeUnsavedChangesDialog";
@@ -159,6 +160,8 @@ export interface AppShellProps {
   setSpriteStudioOpen: (open: boolean) => void;
   exportRustOpen: boolean;
   saveModalOpen: boolean;
+  /** TASK-542: Load-before-first-save empty-state dialog. */
+  noSavedProjectOpen: boolean;
   saveWorkspacePresetOpen: boolean;
   aboutOpen: boolean;
   commandPaletteOpen: boolean;
@@ -259,6 +262,7 @@ export function AppShell(props: AppShellProps) {
     setSpriteStudioOpen,
     exportRustOpen,
     saveModalOpen,
+    noSavedProjectOpen,
     saveWorkspacePresetOpen,
     aboutOpen,
     commandPaletteOpen,
@@ -756,6 +760,13 @@ export function AppShell(props: AppShellProps) {
           onSave={handlers.handleSaveAndSwitch}
           onDiscard={handlers.handleDiscardAndSwitch}
           onCancel={handlers.handleCancelSwitch}
+        />
+      )}
+      {noSavedProjectOpen && (
+        <NoSavedProjectDialog
+          onSaveCurrent={handlers.handleNoSavedProjectSave}
+          onOpenSample={handlers.handleNoSavedProjectOpenSample}
+          onCancel={handlers.handleNoSavedProjectCancel}
         />
       )}
       {pendingBackToScene && activeAssetLogicalPath && (

@@ -230,6 +230,8 @@ function AppInner() {
   );
   const [exportRustOpen, setExportRustOpen] = useState(false);
   const [saveModalOpen, setSaveModalOpen] = useState(false);
+  // TASK-542: Load-before-first-save empty-state dialog.
+  const [noSavedProjectOpen, setNoSavedProjectOpen] = useState(false);
   const [saveWorkspacePresetOpen, setSaveWorkspacePresetOpen] = useState(false);
   const [aboutOpen, setAboutOpen] = useState(false);
   const [applyingIds, setApplyingIds] = useState<Set<string>>(new Set());
@@ -637,6 +639,7 @@ function AppInner() {
       dialogs: {
         setExportRustOpen,
         setSaveModalOpen,
+        setNoSavedProjectOpen,
         setSaveWorkspacePresetOpen,
         setAboutOpen,
         setAiPanelOpen,
@@ -943,6 +946,7 @@ function AppInner() {
       setSpriteStudioOpen={setSpriteStudioOpen}
       exportRustOpen={exportRustOpen}
       saveModalOpen={saveModalOpen}
+      noSavedProjectOpen={noSavedProjectOpen}
       saveWorkspacePresetOpen={saveWorkspacePresetOpen}
       aboutOpen={aboutOpen}
       commandPaletteOpen={commandPaletteOpen}

@@ -225,6 +225,8 @@ export interface CodeEditorApi {
 export interface DialogFlagsApi {
   setExportRustOpen: (open: boolean | ((prev: boolean) => boolean)) => void;
   setSaveModalOpen: (open: boolean | ((prev: boolean) => boolean)) => void;
+  /** TASK-542: Load-with-nothing-saved dialog visibility. */
+  setNoSavedProjectOpen: (open: boolean | ((prev: boolean) => boolean)) => void;
   setSaveWorkspacePresetOpen: (
     open: boolean | ((prev: boolean) => boolean),
   ) => void;
@@ -359,6 +361,23 @@ function sampleIdOfSwitch(switchId: string | null): SampleId | null {
   return id in SAMPLES ? (id as SampleId) : null;
 }
 
+/**
+ * TASK-542: the Rust `load_project` binding signals the expected
+ * first-run state ("nothing saved yet") by rejecting with exactly
+ * `project.json not found` — its `js_exists(PROJECT_FILE)` guard in
+ * editor-bevy `lib.rs` — while every real load failure (unreadable
+ * file, parse error, migration/schema errors) rejects with a
+ * different cause. Matching that exact cause is what lets
+ * `handleLoad` show the empty state instead of a raw error toast,
+ * without a `project_exists` pre-check that would skip the load
+ * attempt other surfaces (and their bridge spies) rely on.
+ */
+export const NO_SAVED_PROJECT_ERROR = "project.json not found";
+
+export function isNoSavedProjectError(e: unknown): boolean {
+  return String(e).trim() === NO_SAVED_PROJECT_ERROR;
+}
+
 export interface SceneHandlersContext {
   scene: SceneStateApi;
   workspace: WorkspaceApi;
@@ -442,6 +461,15 @@ export interface SceneHandlers {
   handleSaveWorkspacePresetSubmit: (name: string) => void;
   handleAbout: () => void;
   handleLoad: () => Promise<void>;
+  /**
+   * TASK-542: actions of the no-saved-project dialog `handleLoad`
+   * opens when nothing was ever saved. Save enters the existing
+   * naming-modal flow; a sample goes through the guarded
+   * TASK-538 `handleOpenSample` route; Cancel just closes.
+   */
+  handleNoSavedProjectSave: () => void;
+  handleNoSavedProjectOpenSample: (id: SampleId) => Promise<void>;
+  handleNoSavedProjectCancel: () => void;
   /** TASK-148: open a registered repo example project from the GUI. */
   handleOpenSample: (id: SampleId) => Promise<void>;
 
@@ -1045,12 +1073,24 @@ export function useSceneHandlers(
         workspace.setSelectedEntityId(null);
       }
     } catch (e) {
+      // TASK-542: "project.json not found" is the expected
+      // first-run state, not a load failure — show the empty
+      // state with its next actions (save the current scene /
+      // open an example) instead of the raw error toast the UX
+      // audit captured with no way forward (shot 67). A corrupt
+      // or unreadable saved project rejects with a different
+      // cause and keeps the error toast below, cause included.
+      if (isNoSavedProjectError(e)) {
+        dialogs.setNoSavedProjectOpen(true);
+        return;
+      }
       addToast(`Load project failed: ${e}`, "error");
     }
   }, [
     scene,
     scenes,
     workspace,
+    dialogs,
     addToast,
     intentAtDispatch,
     bumpDocumentGeneration,
@@ -1080,6 +1120,30 @@ export function useSceneHandlers(
     },
     [guardDialogOpen, scenes, dialogs, openSampleNow],
   );
+
+  // TASK-542: actions of the no-saved-project dialog `handleLoad`
+  // opens on the expected first-run absence. Each action closes
+  // the dialog first, then enters the EXISTING flow it names:
+  // save → the naming modal (`handleSave`'s own surface); sample →
+  // `handleOpenSample` above, TASK-538 dirty guard included. No
+  // file picker is invented: Load reads OPFS only, so the honest
+  // next steps are saving here or opening a bundled example.
+  const handleNoSavedProjectSave = useCallback(() => {
+    dialogs.setNoSavedProjectOpen(false);
+    dialogs.setSaveModalOpen(true);
+  }, [dialogs]);
+
+  const handleNoSavedProjectOpenSample = useCallback(
+    async (id: SampleId) => {
+      dialogs.setNoSavedProjectOpen(false);
+      await handleOpenSample(id);
+    },
+    [dialogs, handleOpenSample],
+  );
+
+  const handleNoSavedProjectCancel = useCallback(() => {
+    dialogs.setNoSavedProjectOpen(false);
+  }, [dialogs]);
 
   // ── Entity field rename / set-field / add-remove component ──────────────
   const handleRename = useCallback(
@@ -2784,6 +2848,9 @@ export function useSceneHandlers(
     handleSaveWorkspacePresetSubmit,
     handleAbout,
     handleLoad,
+    handleNoSavedProjectSave,
+    handleNoSavedProjectOpenSample,
+    handleNoSavedProjectCancel,
     handleOpenSample,
     handleTabClick,
     handleNewScene,
