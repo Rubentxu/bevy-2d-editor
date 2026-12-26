@@ -292,13 +292,13 @@ export default function RuntimePreviewInspector({ onJumpToSource }: Props) {
               <dd data-testid="rpi-logic-cursor">{logicLog.cursor}</dd>
             </div>
             <div className="rpi-logic-entry">
-              <dt>Undo</dt>
+              <dt>Undo (logic graph)</dt>
               <dd data-testid="rpi-logic-undo">
                 {logicLog.can_undo ? "yes" : "no"}
               </dd>
             </div>
             <div className="rpi-logic-entry">
-              <dt>Redo</dt>
+              <dt>Redo (logic graph)</dt>
               <dd data-testid="rpi-logic-redo">
                 {logicLog.can_redo ? "yes" : "no"}
               </dd>

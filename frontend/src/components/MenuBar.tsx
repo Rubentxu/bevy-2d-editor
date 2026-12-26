@@ -171,18 +171,33 @@ export default function MenuBar({
   // TASK-365: visible modifier follows the platform (Cmd on macOS,
   // Ctrl on Linux/Windows); the handler accepts either everywhere.
   const modLabel = primaryModifierLabel();
-  // TASK-355: same unsaved-state phrase as StatusBar/ModeContextBar;
-  // the visible text carries the legend the bare count lacked.
-  const dirtyLabel = logState.dirty
-    ? logState.size > 0
-      ? `Unsaved changes (${logState.size} ops pending)`
-      : "Unsaved changes"
-    : "Saved";
-  const dirtyVisible = logState.dirty
-    ? logState.size > 0
-      ? `${logState.size} unsaved change${logState.size !== 1 ? "s" : ""}`
-      : "Unsaved changes"
-    : "Saved";
+  // TASK-355: same unsaved-state phrase as StatusBar/ModeContextBar.
+  // TASK-541: the phrase derives ONLY from the backend dirty truth
+  // (`get_log_state.dirty` = focused document differs from the saved
+  // baseline, TASK-138/504) — never from the operation-log size,
+  // which survives undo/save and misreported "1 unsaved change"
+  // after undoing back to the saved state.
+  const dirtyLabel = logState.dirty ? "Unsaved changes" : "Saved";
+  const dirtyVisible = dirtyLabel;
+  // TASK-541: scene-history availability from the kernel operation
+  // log (`logState.can_undo/can_redo`, refreshed on every scene
+  // change). Empty history disables the toolbar buttons natively
+  // with the cause in title/aria-describedby instead of letting
+  // the click reach the bridge and toast an avoidable failure.
+  // The engine-not-ready cause (TASK-443) keeps precedence and its
+  // aria-disabled + toast pattern.
+  const historyDomain =
+    editorMode === "asset-authoring" ? "scene asset" : "scene";
+  const undoUnavailableCause = !engineReady
+    ? "Engine is still starting"
+    : !logState.can_undo
+      ? `Nothing to undo in the ${historyDomain} yet — make an edit first`
+      : undefined;
+  const redoUnavailableCause = !engineReady
+    ? "Engine is still starting"
+    : !logState.can_redo
+      ? `Nothing to redo in the ${historyDomain} yet — make an edit first`
+      : undefined;
 
   const menus = useMemo(
     () =>
@@ -363,34 +378,69 @@ export default function MenuBar({
           data-testid="toolbar-group-edit"
           aria-label="Quick actions"
         >
+          {/* TASK-541: each button names its domain (scene history
+              here vs the logic-graph history in the logic editor /
+              LOGIC STATE panel) in visible text, tooltip and
+              accessible name; the empty-history cause rides
+              title + aria-describedby on a visually-hidden reason. */}
           <button
             type="button"
             className="menubar-toolbar-btn"
             data-testid="undo-btn"
+            disabled={engineReady && !logState.can_undo}
             title={
-              unavailableTitle ??
-              `Undo (${formatShortcutForPlatform("Ctrl+Z")})`
+              undoUnavailableCause ??
+              `Undo ${historyDomain} edit (${formatShortcutForPlatform("Ctrl+Z")})`
             }
-            aria-label={`Undo (${formatShortcutForPlatform("Ctrl+Z")})`}
+            aria-label={`Undo ${historyDomain} edit (${formatShortcutForPlatform("Ctrl+Z")})`}
             aria-disabled={!engineReady || undefined}
+            aria-describedby={
+              engineReady && !logState.can_undo
+                ? "menubar-undo-reason"
+                : undefined
+            }
             onClick={guardAction("Undo", onUndo)}
           >
-            Undo
+            Undo {historyDomain}
           </button>
+          {engineReady && !logState.can_undo && (
+            <span
+              id="menubar-undo-reason"
+              className="visually-hidden"
+              role="note"
+            >
+              {undoUnavailableCause}
+            </span>
+          )}
           <button
             type="button"
             className="menubar-toolbar-btn"
             data-testid="redo-btn"
+            disabled={engineReady && !logState.can_redo}
             title={
-              unavailableTitle ??
-              `Redo (${formatShortcutForPlatform("Ctrl+Shift+Z")})`
+              redoUnavailableCause ??
+              `Redo ${historyDomain} edit (${formatShortcutForPlatform("Ctrl+Shift+Z")})`
             }
-            aria-label={`Redo (${formatShortcutForPlatform("Ctrl+Shift+Z")})`}
+            aria-label={`Redo ${historyDomain} edit (${formatShortcutForPlatform("Ctrl+Shift+Z")})`}
             aria-disabled={!engineReady || undefined}
+            aria-describedby={
+              engineReady && !logState.can_redo
+                ? "menubar-redo-reason"
+                : undefined
+            }
             onClick={guardAction("Redo", onRedo)}
           >
-            Redo
+            Redo {historyDomain}
           </button>
+          {engineReady && !logState.can_redo && (
+            <span
+              id="menubar-redo-reason"
+              className="visually-hidden"
+              role="note"
+            >
+              {redoUnavailableCause}
+            </span>
+          )}
           <button
             type="button"
             className="menubar-toolbar-btn"

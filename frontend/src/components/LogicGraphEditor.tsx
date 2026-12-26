@@ -1099,7 +1099,7 @@ export default function LogicGraphEditor({
               fontFamily: "inherit",
             }}
           >
-            Undo
+            Undo logic
           </button>
           <button
             type="button"
@@ -1122,7 +1122,7 @@ export default function LogicGraphEditor({
               fontFamily: "inherit",
             }}
           >
-            Redo
+            Redo logic
           </button>
           {narrowLayout && selectedNode === null && (
             // TASK-131 (D2): in narrow layout the empty-state hint
