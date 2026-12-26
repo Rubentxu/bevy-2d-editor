@@ -471,6 +471,14 @@ export interface SceneHandlers {
   assetDirty: boolean;
   // TASK-28: code dirty-guard resolution (mirrors the asset trio).
   handleCodeSaveAndLeave: () => Promise<void>;
+  /**
+   * TASK-548: in-place code save behind the visible Save controls
+   * (menubar / ModeContextBar) in code mode — same strict
+   * `code.save()` the Ctrl+S shortcut and Save-and-Leave use, but
+   * without leaving the mode. Routing here instead of the scene
+   * save is AppShell's call; this handler only persists + toasts.
+   */
+  handleCodeSave: () => Promise<void>;
   handleCodeDiscardAndLeave: () => Promise<void>;
   handleCodeCancelBack: () => void;
   /**
@@ -2027,6 +2035,26 @@ export function useSceneHandlers(
     }
   }, [workspace]);
 
+  // TASK-548: visible-Save code path — persist the active file in
+  // place through the same strict save Save-and-Leave uses
+  // (`code.save()`: TASK-469 resolves only when the call-time
+  // snapshot reached storage and the live draft still equals it;
+  // TASK-518 derives dirty from that snapshot, so on success the
+  // editor, ModeContextBar and document tab all clear together via
+  // the existing onDirtyChange lift). No gate, no navigation: the
+  // user stays in code mode, and a rejection (no file open, write
+  // failure, draft moved during the write) keeps the draft and
+  // names the cause in a toast instead of opening the scene modal.
+  const handleCodeSave = useCallback(async () => {
+    try {
+      await code.save();
+    } catch (e) {
+      addToast(`Save failed: ${e}`, "error");
+      return;
+    }
+    addToast("Saved code file", "success");
+  }, [code, addToast]);
+
   // TASK-28: code dirty-guard resolution trio (mirrors asset).
   // TASK-510: resolution is claimed through the gate above; the
   // continuation runs only for the intent id captured at begin.
@@ -2766,6 +2794,7 @@ export function useSceneHandlers(
     handleAssetCancelBack,
     assetDirty: assets.dirty,
     handleCodeSaveAndLeave,
+    handleCodeSave,
     handleCodeDiscardAndLeave,
     handleCodeCancelBack,
     codeLeaveBusy,

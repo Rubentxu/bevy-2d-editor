@@ -348,14 +348,21 @@ export function AppShell(props: AppShellProps) {
               }
               onSave={
                 // TASK-74: only asset-authoring saves the Scene
-                // Asset; every other mode (scene, logic, code, play,
+                // Asset; every other mode (scene, logic, play,
                 // world) saves the scene. Routing Logic here called
                 // the asset saver with nothing open, which threw
                 // "No asset open" (AssetNotOpenError) as an unhandled
                 // pageerror and the save modal never appeared.
+                // TASK-548: code mode saves the active code file in
+                // place (the visible Save the user sees while editing
+                // code — audit shot 12 had it open the Save Scene
+                // modal and leave the code unsaved). Same strict save
+                // as Ctrl+S / Save-and-Leave, minus the leave.
                 editorMode === "asset-authoring"
                   ? handlers.handleAssetSave
-                  : handlers.handleSave
+                  : editorMode === "code"
+                    ? handlers.handleCodeSave
+                    : handlers.handleSave
               }
               onSaveAs={() => setSaveModalOpen(true)}
               onLoad={handlers.handleLoad}

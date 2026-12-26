@@ -41,7 +41,7 @@ export interface ModeContextBarProps {
   isPlaying?: boolean;
   /** Primary mode action: toggle play/stop */
   onTogglePlay?: () => void;
-  /** Primary mode action: save (scene or asset) */
+  /** Primary mode action: save (scene, asset or code file) */
   onSave?: () => void;
   /** Asset-authoring: back to scene */
   onBackToScene?: () => void;
@@ -257,8 +257,14 @@ export default function ModeContextBar({
           </button>
         )}
 
-        {/* Save — scene + asset-authoring */}
-        {(editorMode === "scene" || editorMode === "asset-authoring") &&
+        {/* Save — scene + asset-authoring + code (TASK-548: in code
+            mode the bar already mirrors the file's real dirty state
+            since TASK-547, so its Save is enabled exactly while the
+            active file is unsaved; the routed handler saves the file
+            in place. No file open → isDirty undefined → disabled.) */}
+        {(editorMode === "scene" ||
+          editorMode === "asset-authoring" ||
+          editorMode === "code") &&
           onSave && (
             <button
               type="button"

@@ -447,9 +447,18 @@ export default function MenuBar({
             data-testid="save-btn"
             title={
               unavailableTitle ??
-              `Save Scene (${formatShortcutForPlatform("Ctrl+S")})`
+              // TASK-548: in code mode this Save persists the active
+              // code file in place (AppShell routing), so the tooltip
+              // and accessible name must not promise a scene save.
+              (editorMode === "code"
+                ? `Save file (${formatShortcutForPlatform("Ctrl+S")})`
+                : `Save Scene (${formatShortcutForPlatform("Ctrl+S")})`)
             }
-            aria-label={`Save Scene (${formatShortcutForPlatform("Ctrl+S")})`}
+            aria-label={
+              editorMode === "code"
+                ? `Save file (${formatShortcutForPlatform("Ctrl+S")})`
+                : `Save Scene (${formatShortcutForPlatform("Ctrl+S")})`
+            }
             aria-disabled={!engineReady || undefined}
             onClick={guardAction("Save", onSave)}
           >
