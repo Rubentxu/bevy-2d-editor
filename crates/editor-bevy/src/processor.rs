@@ -306,6 +306,31 @@ pub fn validate(doc: &SceneDocument, cmd: &Command) -> Result<(), CommandError> 
         Command::DeleteEntity { id } => {
             find_entity(doc, id)?;
         }
+        // TASK-491: exact-restore inverses only recreate previously
+        // existing data. RestoreEntity's sole hard precondition is that
+        // the id is currently absent; index/children are clamped or
+        // best-effort at apply (linear history guarantees them).
+        Command::RestoreEntity { entity, .. } => {
+            if doc.entities.iter().any(|e| e.id == entity.id) {
+                return Err(CommandError::DuplicateId(entity.id.clone()));
+            }
+        }
+        // TASK-491: no singleton/schema check — the instance existed
+        // before removal (legacy duplicates included), so recreating
+        // it must not be rejected as a duplicate public add.
+        Command::RestoreComponent { entity_id, .. } => {
+            find_entity(doc, entity_id)?;
+        }
+        Command::RemoveComponentAt { entity_id, index } => {
+            let entity = find_entity(doc, entity_id)?;
+            if *index >= entity.components.len() {
+                return Err(CommandError::InvalidArgument(format!(
+                    "RemoveComponentAt: index {index} out of range for entity {} with {} components",
+                    entity_id,
+                    entity.components.len()
+                )));
+            }
+        }
         Command::AddComponent {
             entity_id, type_id, ..
         } => {
@@ -824,6 +849,14 @@ pub fn apply_with_context(
                 .iter()
                 .position(|e| &e.id == id)
                 .ok_or_else(|| CommandError::EntityNotFound(id.clone()))?;
+            // TASK-491: capture the children about to be reparented so
+            // the inverse can point them back at the restored entity.
+            let reparented_children: Vec<StableId> = doc
+                .entities
+                .iter()
+                .filter(|e| e.parent.as_ref() == Some(id))
+                .map(|e| e.id.clone())
+                .collect();
             let removed = doc.entities.remove(pos);
             // Reparent children to root
             for entity in doc.entities.iter_mut() {
@@ -831,11 +864,33 @@ pub fn apply_with_context(
                     entity.parent = None;
                 }
             }
-            Ok(Command::CreateEntity {
-                id: removed.id,
-                name: removed.name,
-                components: removed.components,
+            // TASK-491: exact memento instead of a rebuilding
+            // CreateEntity — the whole entity (local_id, parent,
+            // extension_data, components with duplicates and absent
+            // keys) plus its index and children survive undo.
+            Ok(Command::RestoreEntity {
+                entity: Box::new(removed),
+                index: pos,
+                reparented_children,
             })
+        }
+        Command::RestoreEntity {
+            entity,
+            index,
+            reparented_children,
+        } => {
+            // TASK-491: verbatim insert — no schema-default
+            // materialization, no singleton rejection (legacy data
+            // being recreated, verified absent by `validate`).
+            let entity_id = entity.id.clone();
+            let at = (*index).min(doc.entities.len());
+            doc.entities.insert(at, (**entity).clone());
+            for child in doc.entities.iter_mut() {
+                if child.id != entity_id && reparented_children.contains(&child.id) {
+                    child.parent = Some(entity_id.clone());
+                }
+            }
+            Ok(Command::DeleteEntity { id: entity_id })
         }
         Command::AddComponent {
             entity_id,
@@ -868,19 +923,22 @@ pub fn apply_with_context(
             // TASK-486: removes the first remaining copy. On a legal
             // (singleton) document that is the only copy; on a legacy
             // duplicated document each explicit command reconciles one
-            // copy. Limitation: undoing such a reconciliation removal
-            // while duplicates remain fails typed at apply time (the
-            // inverse AddComponent would recreate an invalid second
-            // copy and is rejected as DuplicateComponent) — the entry
-            // stays in history, redoable, never silently dropped.
+            // copy. TASK-491: the inverse is an exact RestoreComponent
+            // at the captured index — undoing a reconciliation removal
+            // while duplicates remain now succeeds (it recreates
+            // previously existing data) instead of failing typed with
+            // DuplicateComponent, and a central removal returns to its
+            // original position with its exact values (no append, no
+            // materialized schema defaults).
             let pos = entity.components.iter().position(|c| &c.type_id == type_id);
             match pos {
                 Some(p) => {
                     let removed = entity.components.remove(p);
-                    Ok(Command::AddComponent {
+                    Ok(Command::RestoreComponent {
                         entity_id: entity_id.clone(),
                         type_id: removed.type_id,
                         values: removed.values,
+                        index: p,
                     })
                 }
                 None => {
@@ -891,6 +949,48 @@ pub fn apply_with_context(
                     })
                 }
             }
+        }
+        Command::RestoreComponent {
+            entity_id,
+            type_id,
+            values,
+            index,
+        } => {
+            // TASK-491: verbatim insert at the captured index — no
+            // schema-default materialization, no singleton rejection.
+            let entity = find_entity_mut(doc, entity_id)?;
+            let at = (*index).min(entity.components.len());
+            entity.components.insert(
+                at,
+                ComponentInstance {
+                    type_id: type_id.clone(),
+                    values: values.clone(),
+                },
+            );
+            Ok(Command::RemoveComponentAt {
+                entity_id: entity_id.clone(),
+                index: at,
+            })
+        }
+        Command::RemoveComponentAt { entity_id, index } => {
+            // TASK-491: exact inverse of RestoreComponent. `validate`
+            // already bounds-checked `index`; keep a typed guard here
+            // so a direct apply can never panic on removal.
+            let entity = find_entity_mut(doc, entity_id)?;
+            if *index >= entity.components.len() {
+                return Err(CommandError::InvalidArgument(format!(
+                    "RemoveComponentAt: index {index} out of range for entity {} with {} components",
+                    entity_id,
+                    entity.components.len()
+                )));
+            }
+            let removed = entity.components.remove(*index);
+            Ok(Command::RestoreComponent {
+                entity_id: entity_id.clone(),
+                type_id: removed.type_id,
+                values: removed.values,
+                index: *index,
+            })
         }
         Command::SetComponentField {
             entity_id,
@@ -1328,8 +1428,19 @@ mod tests {
         };
         let inverse = apply(&mut doc, &cmd).unwrap();
         assert_eq!(doc.entities.len(), 0);
-        // Inverse is CreateEntity
-        assert!(matches!(inverse, Command::CreateEntity { .. }));
+        // TASK-491: inverse is the exact RestoreEntity memento.
+        match inverse {
+            Command::RestoreEntity {
+                entity,
+                index,
+                reparented_children,
+            } => {
+                assert_eq!(entity.id.as_str(), "ent_01");
+                assert_eq!(index, 0);
+                assert!(reparented_children.is_empty());
+            }
+            other => panic!("expected RestoreEntity inverse, got {other:?}"),
+        }
     }
 
     #[test]
@@ -1769,9 +1880,10 @@ mod tests {
     /// TASK-486 AC3 (Rust): restoration of value and order on a legal
     /// singleton document. SetComponentField undo restores the old
     /// value on the only instance; RemoveComponent undo restores the
-    /// removed component with its values — at its original position
-    /// when it was last (the AddComponent inverse appends, which is
-    /// the pre-existing inverse shape for removals).
+    /// removed component with its values at its original position
+    /// (TASK-491: exact RestoreComponent inverse — this case removes
+    /// the last component; central and legacy cases are covered by
+    /// `tests/task491_exact_restore.rs`).
     #[test]
     fn task486_undo_restores_value_and_order() {
         let _ = init_user_schema_registry();

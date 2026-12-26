@@ -48,6 +48,54 @@ pub enum Command {
     Noop {},
     /// Remove an entity from the document. Children are reparented to root.
     DeleteEntity { id: StableId },
+    /// TASK-491: internal exact-restore inverse of
+    /// [`DeleteEntity`](Command::DeleteEntity). Restores the captured
+    /// entity verbatim — `id`, `local_id`, `parent`, components
+    /// (order and values, duplicates included) and `extension_data` —
+    /// at its captured index, and re-parents the children the delete
+    /// had moved to root back under it. Unlike the public
+    /// `CreateEntity` path it does not materialize schema defaults and
+    /// is not rejected by the singleton policy: it only recreates data
+    /// that already existed in the document (possibly legacy).
+    /// Processor-generated for undo; not a public creation surface.
+    RestoreEntity {
+        /// The exact entity to re-insert.
+        entity: Box<crate::document::Entity>,
+        /// Index the entity occupied before deletion (clamped to the
+        /// current length at apply time).
+        #[serde(default)]
+        index: usize,
+        /// Children whose `parent` the delete reset to root and this
+        /// restore must point back at the entity.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        reparented_children: Vec<StableId>,
+    },
+    /// TASK-491: internal exact-restore inverse of
+    /// [`RemoveComponent`](Command::RemoveComponent). Re-inserts the
+    /// captured instance — exact `values`, no materialized schema
+    /// defaults — at its captured index. Unlike the public
+    /// `AddComponent` path it is not rejected when the entity still
+    /// carries another copy of `type_id` (legacy reconciliation undo).
+    /// Processor-generated for undo; not a public creation surface.
+    RestoreComponent {
+        entity_id: StableId,
+        type_id: ComponentTypeId,
+        #[serde(default)]
+        values: serde_json::Value,
+        /// Index the instance occupied before removal (clamped at apply).
+        #[serde(default)]
+        index: usize,
+    },
+    /// TASK-491: internal exact inverse of
+    /// [`RestoreComponent`](Command::RestoreComponent): removes the
+    /// instance at `index` (not the first copy of a type), so
+    /// inverse-of-inverse chains stay exact on legacy documents with
+    /// duplicates. Processor-generated; not a public surface.
+    RemoveComponentAt {
+        entity_id: StableId,
+        #[serde(default)]
+        index: usize,
+    },
     /// Attach a new component instance to an existing entity.
     AddComponent {
         entity_id: StableId,
@@ -700,5 +748,81 @@ mod tests {
         let json = serde_json::to_string(&cmd).unwrap();
         let roundtripped: Command = serde_json::from_str(&json).unwrap();
         assert_eq!(cmd, roundtripped);
+    }
+
+    /// TASK-491 protocol: the exact-restore variants are additive
+    /// (new type tags) and round-trip with captured state intact;
+    /// pre-existing wire shapes for the touched operations still
+    /// deserialize exactly as before (saved documents and old
+    /// histories are unaffected — commands never live in documents).
+    #[test]
+    fn test_task491_restore_variants_roundtrip_and_legacy_shapes_parse() {
+        let entity = crate::document::Entity {
+            id: StableId::new("ent_mid"),
+            local_id: crate::ids::LocalId::new("mid-local"),
+            name: "Mid".to_string(),
+            parent: Some(StableId::new("ent_root")),
+            components: vec![ComponentInstance {
+                type_id: ComponentTypeId::new("editor.Sprite2D"),
+                values: serde_json::json!({"asset": "dup1.png"}),
+            }],
+            extension_data: BTreeMap::from([("note".to_string(), serde_json::json!("hijo"))]),
+        };
+        let restore_entity = Command::RestoreEntity {
+            entity: Box::new(entity),
+            index: 1,
+            reparented_children: vec![StableId::new("ent_child")],
+        };
+        let json = serde_json::to_string(&restore_entity).unwrap();
+        assert!(json.contains("\"type\":\"RestoreEntity\""), "{json}");
+        assert!(json.contains("\"local_id\":\"mid-local\""), "{json}");
+        assert!(
+            json.contains("\"reparented_children\":[\"ent_child\"]"),
+            "{json}"
+        );
+        let roundtripped: Command = serde_json::from_str(&json).unwrap();
+        assert_eq!(roundtripped, restore_entity);
+
+        let restore_component = Command::RestoreComponent {
+            entity_id: StableId::new("ent_01"),
+            type_id: ComponentTypeId::new("editor.Sprite2D"),
+            values: serde_json::json!({"asset": "a.png"}),
+            index: 1,
+        };
+        let json = serde_json::to_string(&restore_component).unwrap();
+        assert!(json.contains("\"type\":\"RestoreComponent\""), "{json}");
+        let roundtripped: Command = serde_json::from_str(&json).unwrap();
+        assert_eq!(roundtripped, restore_component);
+
+        let remove_at = Command::RemoveComponentAt {
+            entity_id: StableId::new("ent_01"),
+            index: 2,
+        };
+        let json = serde_json::to_string(&remove_at).unwrap();
+        assert!(json.contains("\"type\":\"RemoveComponentAt\""), "{json}");
+        let roundtripped: Command = serde_json::from_str(&json).unwrap();
+        assert_eq!(roundtripped, remove_at);
+
+        // Legacy shapes (as written before TASK-491) parse unchanged.
+        let legacy: &[(&str, &str)] = &[
+            (
+                r#"{"type":"CreateEntity","id":"e1","name":"N","components":[]}"#,
+                "CreateEntity",
+            ),
+            (r#"{"type":"DeleteEntity","id":"e1"}"#, "DeleteEntity"),
+            (
+                r#"{"type":"AddComponent","entity_id":"e1","type_id":"editor.Visible","values":{"visible":true}}"#,
+                "AddComponent",
+            ),
+            (
+                r#"{"type":"RemoveComponent","entity_id":"e1","type_id":"editor.Visible"}"#,
+                "RemoveComponent",
+            ),
+        ];
+        for (wire, tag) in legacy {
+            let cmd: Command = serde_json::from_str(wire).unwrap();
+            let out = serde_json::to_string(&cmd).unwrap();
+            assert!(out.contains(&format!("\"type\":\"{tag}\"")), "{out}");
+        }
     }
 }

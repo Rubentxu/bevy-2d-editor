@@ -341,8 +341,13 @@ pub fn derive_resources_from_commands(
             // Scene document mutations.
             Command::CreateEntity { .. }
             | Command::DeleteEntity { .. }
+            // TASK-491: exact-restore inverses mutate the scene
+            // document like their forward counterparts.
+            | Command::RestoreEntity { .. }
             | Command::AddComponent { .. }
             | Command::RemoveComponent { .. }
+            | Command::RestoreComponent { .. }
+            | Command::RemoveComponentAt { .. }
             | Command::SetComponentField { .. }
             | Command::SetComponentFieldOnMultiple { .. }
             | Command::ReparentEntity { .. }

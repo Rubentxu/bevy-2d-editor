@@ -476,8 +476,12 @@ fn count_ops_touching_stable_id(cmd: &Command, stable_id: &str) -> usize {
     match cmd {
         Command::CreateEntity { id, .. } if id.as_str() == stable_id => 1,
         Command::DeleteEntity { id, .. } if id.as_str() == stable_id => 1,
+        // TASK-491: exact-restore inverses reference the restored entity.
+        Command::RestoreEntity { entity, .. } if entity.id.as_str() == stable_id => 1,
         Command::AddComponent { entity_id, .. } if entity_id.as_str() == stable_id => 1,
         Command::RemoveComponent { entity_id, .. } if entity_id.as_str() == stable_id => 1,
+        Command::RestoreComponent { entity_id, .. } if entity_id.as_str() == stable_id => 1,
+        Command::RemoveComponentAt { entity_id, .. } if entity_id.as_str() == stable_id => 1,
         Command::SetComponentField { entity_id, .. } if entity_id.as_str() == stable_id => 1,
         Command::SetComponentFieldOnMultiple { entity_ids, .. }
             if entity_ids.iter().any(|id| id.as_str() == stable_id) =>
