@@ -108,11 +108,30 @@ export interface DispatchResult {
  * means the scene kept moving across every bracket attempt;
  * callers keep their previous coherent pair instead of publishing
  * a snapshot attributed to another revision.
+ *
+ * TASK-462: the Rust envelope now names the session access state
+ * (`access: "present" | "contended" | "poisoned" | "absent"`), so
+ * "no scene focused" (a valid `ok` with `snapshot: null` and
+ * revision `"0:"`) is told apart from "session not readable right
+ * now". `contended` (lock busy, or no session installed) means
+ * NOTHING was read: callers keep their last known pair and
+ * surface a warning — the legacy bracket must not run here, its
+ * separate reads would collapse to the same empty pair and
+ * publish it as scene state. `poisoned` (a previous holder
+ * panicked under the lock; permanent for this session) surfaces
+ * as a persistent `error` with code `session_poisoned`, likewise
+ * publishing nothing. Recovery is the next `ok`: one coherent
+ * pair attributed to its own revision, nothing mixed across the
+ * gap.
  */
 export type SceneObservation =
   | { status: "ok"; snapshot: unknown; revision: string | null }
   | { status: "unstable"; attempts: number }
+  | { status: "contended"; access: "contended" | "absent" }
   | { status: "error"; error: string; code?: string };
+
+/** TASK-462 cause code for a poisoned session lock. */
+export const SESSION_POISONED_CODE = "session_poisoned";
 
 export interface SceneAssetCatalogSnapshot {
   entries: ReadonlyArray<{
@@ -1388,10 +1407,12 @@ export function createEditorGateway(bridge?: WindowWithBridge): EditorGateway {
    * published as-is, including the legitimate no-scene pair
    * `{revision: "0:", snapshot: null}`.
    */
-  const readCoherentObservation = async (): Promise<{
-    snapshot: unknown;
-    revision: string;
-  } | null> => {
+  const readCoherentObservation = async (): Promise<
+    | { kind: "pair"; snapshot: unknown; revision: string }
+    | { kind: "contended"; access: "contended" | "absent" }
+    | { kind: "poisoned" }
+    | null
+  > => {
     await ensureReady();
     const w = bridgeRef();
     if (!w?.get_scene_observation) return null;
@@ -1410,6 +1431,21 @@ export function createEditorGateway(bridge?: WindowWithBridge): EditorGateway {
       return null;
     }
     const envelope = decoded as Record<string, unknown>;
+    // TASK-462: the access state is authoritative when present.
+    // A non-present access means the session was NOT read — its
+    // null revision/snapshot are "not read", never a publishable
+    // empty scene — so it is named here and the caller must not
+    // fall back to the legacy bracket (whose separate reads
+    // collapse contention into that same empty pair). Envelopes
+    // without an `access` field (older bridges, the Rust
+    // serialization-failure signal) keep the pre-TASK-462
+    // validation/fallback behavior below.
+    const access = envelope.access;
+    if (access === "poisoned") return { kind: "poisoned" };
+    if (access === "contended" || access === "absent") {
+      return { kind: "contended", access };
+    }
+    if (access !== undefined && access !== "present") return null;
     const revision = envelope.revision;
     if (typeof revision !== "string" || revision.length === 0) return null;
     if (!("snapshot" in envelope)) return null;
@@ -1420,7 +1456,7 @@ export function createEditorGateway(bridge?: WindowWithBridge): EditorGateway {
     ) {
       return null;
     }
-    return { snapshot, revision };
+    return { kind: "pair", snapshot, revision };
   };
 
   return {
@@ -1441,6 +1477,23 @@ export function createEditorGateway(bridge?: WindowWithBridge): EditorGateway {
       // malformed envelope) does the explicit legacy fallback run.
       const coherent = await readCoherentObservation();
       if (coherent !== null) {
+        if (coherent.kind === "contended") {
+          // TASK-462: nothing was read. Return at once — the
+          // legacy bracket below would re-read through the
+          // collapsing separate reads and could publish an empty
+          // pair as if it were the scene state.
+          return { status: "contended", access: coherent.access };
+        }
+        if (coherent.kind === "poisoned") {
+          // TASK-462: persistent failure, named as such — never
+          // degraded into an empty scene or the legacy bracket.
+          return {
+            status: "error",
+            error:
+              "editor session lock poisoned — scene observation unavailable (last known document retained)",
+            code: SESSION_POISONED_CODE,
+          };
+        }
         return {
           status: "ok",
           snapshot: coherent.snapshot,

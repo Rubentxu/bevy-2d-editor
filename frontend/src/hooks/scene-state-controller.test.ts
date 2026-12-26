@@ -40,12 +40,18 @@
  *   coherent envelopes fall back explicitly to the TASK-428
  *   bracket (legacy bridges without the export keep the bracket
  *   counts asserted above)
+ * - TASK-462 session access: `contended`/`absent` envelopes retain
+ *   the last known pair with a deduped warning and never run the
+ *   collapsing legacy bracket; `poisoned` surfaces one persistent
+ *   named error; recovery publishes one coherent pair; the valid
+ *   empty pair (`access: "present"`, `"0:"`) still publishes
  */
 
 import {
   __resetEditorGatewayForTests,
   createEditorGateway,
   EXPORT_NOT_AVAILABLE_CODE,
+  SESSION_POISONED_CODE,
   isExportUnavailableError,
   type EditorGateway,
   type WindowWithBridge,
@@ -933,6 +939,132 @@ async function proofUnavailablePolling(): Promise<void> {
   );
 }
 
+// ── TASK-462: session busy vs scene empty ─────────────────────────────
+
+async function proofSessionAccess462(): Promise<void> {
+  // The coherent envelope names the session access state: a valid
+  // read publishes; `contended`/`absent` publish NOTHING (the last
+  // known pair is retained, a warning is surfaced once, and the
+  // legacy bracket never runs — its collapsing reads would
+  // publish an empty pair as scene state); `poisoned` surfaces as
+  // a persistent named error; recovery publishes the next
+  // coherent pair and clears the warning. A genuinely unfocused
+  // scene (`access: "present"`, empty pair) still publishes.
+  const bridge = new ControlledBridge();
+  bridge.coherent = true;
+  const gw = createEditorGateway(bridge.asBridge());
+  const h = harness(gw);
+
+  await h.controller.fetchSnapshot();
+  check(h.published.length === 1, "462-valid: document published");
+  checkCoherentPair(h, "462-valid");
+
+  const legacyCallsBefore = bridge.calls.rev + bridge.calls.snap;
+  bridge.hooks.observationEnvelope = () =>
+    JSON.stringify({ revision: null, snapshot: null, access: "contended" });
+  const obsContended = await gw.observeSceneSnapshot();
+  check(
+    obsContended.status === "contended",
+    "462-contended: observation named contended, not ok-empty",
+  );
+  if (obsContended.status === "contended") {
+    check(
+      obsContended.access === "contended",
+      "462-contended: access kind preserved",
+    );
+  }
+  check(
+    bridge.calls.rev + bridge.calls.snap === legacyCallsBefore,
+    "462-contended: legacy bracket never ran (no collapsing reads)",
+  );
+  await h.controller.fetchSnapshot();
+  await h.controller.fetchSnapshot();
+  check(
+    h.published.length === 1,
+    "462-contended: last known document retained, nothing published",
+  );
+  check(
+    h.controller.getLastRevision() === "1:proof-scene",
+    "462-contended: last revision retained",
+  );
+  check(
+    h.errors.filter((e) => e !== null).length === 1 &&
+      (h.errors[h.errors.length - 1] ?? "").includes("busy"),
+    "462-contended: busy warning surfaced exactly once across polls",
+  );
+
+  bridge.hooks.observationEnvelope = () =>
+    JSON.stringify({ revision: null, snapshot: null, access: "absent" });
+  const obsAbsent = await gw.observeSceneSnapshot();
+  check(
+    obsAbsent.status === "contended" && obsAbsent.access === "absent",
+    "462-absent: observation named contended/absent",
+  );
+  await h.controller.fetchSnapshot();
+  check(
+    h.published.length === 1 &&
+      h.errors.filter((e) => e !== null).length === 2,
+    "462-absent: still nothing published, new cause surfaced",
+  );
+
+  bridge.hooks.observationEnvelope = () =>
+    JSON.stringify({ revision: null, snapshot: null, access: "poisoned" });
+  const obsPoisoned = await gw.observeSceneSnapshot();
+  check(obsPoisoned.status === "error", "462-poisoned: named failure, not empty");
+  if (obsPoisoned.status === "error") {
+    check(
+      obsPoisoned.code === SESSION_POISONED_CODE,
+      `462-poisoned: stable code (got ${String(obsPoisoned.code)})`,
+    );
+  }
+  await h.controller.fetchSnapshot();
+  await h.controller.fetchSnapshot();
+  check(
+    h.published.length === 1 &&
+      h.controller.getLastRevision() === "1:proof-scene",
+    "462-poisoned: last known pair retained across repeated polls",
+  );
+  check(
+    h.errors.filter((e) => e !== null).length === 3,
+    "462-poisoned: persistent failure surfaced once (deduped)",
+  );
+
+  // Recovery: session serves again after a mutation — the next
+  // publish is ONE coherent pair at the new revision, error cleared.
+  delete bridge.hooks.observationEnvelope;
+  bridge.mutate();
+  await h.controller.fetchSnapshot();
+  check(h.published.length === 2, "462-recovery: new pair published");
+  checkCoherentPair(h, "462-recovery");
+  check(
+    h.errors[h.errors.length - 1] === null,
+    "462-recovery: surfaced warning cleared on publish",
+  );
+
+  // Genuine absence: present access with the empty pair is a valid
+  // `ok` observation and publishes (revision "0:") — the state the
+  // contended lane must never fabricate.
+  const emptyBridge = new ControlledBridge();
+  emptyBridge.coherent = true;
+  emptyBridge.hooks.observationEnvelope = () =>
+    JSON.stringify({ revision: "0:", snapshot: null, access: "present" });
+  const gwEmpty = createEditorGateway(emptyBridge.asBridge());
+  const obsEmpty = await gwEmpty.observeSceneSnapshot();
+  check(
+    obsEmpty.status === "ok" &&
+      obsEmpty.snapshot === null &&
+      obsEmpty.revision === "0:",
+    "462-absence: valid empty pair observes ok",
+  );
+  const hEmpty = harness(gwEmpty);
+  await hEmpty.controller.fetchSnapshot();
+  check(
+    hEmpty.controller.getLastRevision() === "0:" &&
+      hEmpty.errors.filter((e) => e !== null).length === 0,
+    "462-absence: empty pair published without error",
+  );
+}
+
 async function proofAddComponentVerification(): Promise<void> {
   const typeId = "editor.Name";
 
@@ -1375,6 +1507,7 @@ async function main(): Promise<void> {
   await proofDispatchSerialization();
   await proofUnmount();
   await proofUnavailablePolling();
+  await proofSessionAccess462();
   await proofAddComponentVerification();
   __resetEditorGatewayForTests();
   console.log(`SCENE-OBSERVATION NODE PROOF: PASS (${assertions} assertions)`);

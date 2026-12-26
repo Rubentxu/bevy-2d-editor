@@ -105,8 +105,13 @@ const OBSERVE_ATTEMPTS = 3;
  * - `unstable` observations (scene moving across every attempt)
  *   publish nothing: the previous coherent pair stays, and the
  *   next scene-changed/focus/poll check converges (TASK-53
- *   recovery). Unknown-revision dispatch snapshots publish with
- *   an explicitly unknown (`null`) revision, which forces the
+ *   recovery). TASK-462 `contended` observations (session lock
+ *   busy or absent) likewise publish nothing — the last known
+ *   document is retained and a warning is surfaced once — while
+ *   a genuinely unfocused scene still arrives as an `ok` empty
+ *   pair and IS published. Unknown-revision dispatch snapshots
+ *   publish with an explicitly unknown (`null`) revision, which
+ *   forces the
  *   next check to refetch unconditionally.
  * - A known revision older than the published one (same scene)
  *   never replaces it: out-of-order completions cannot regress
@@ -212,6 +217,22 @@ export class SceneStateController {
           );
         } else if (observation.status === "error") {
           this.surfaceError(observation.error, observation.code);
+        } else if (observation.status === "contended") {
+          // TASK-462: the session could not be read (lock busy or
+          // absent) — nothing was observed, so nothing publishes:
+          // the last known document stays on screen with a warning
+          // surfaced once (the TASK-442 dedupe). Never publish the
+          // empty pair here: that state means "unread", not
+          // "no scene". The next successful observation clears
+          // the warning and publishes its own coherent pair.
+          this.surfaceError(
+            observation.access === "absent"
+              ? "no editor session installed — keeping the last known document"
+              : "editor session busy — keeping the last known document",
+            observation.access === "absent"
+              ? "session_absent"
+              : "session_contended",
+          );
         }
         // "unstable": publish nothing — the previous coherent pair
         // stays current-labelled; the next revision check (event,

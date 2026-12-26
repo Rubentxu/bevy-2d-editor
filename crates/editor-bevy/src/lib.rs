@@ -1907,18 +1907,39 @@ pub fn get_scene_snapshot() -> JsValue {
 /// One coherent scene observation as JSON (TASK-438): the document
 /// snapshot and its revision token from a SINGLE Rust read of the
 /// focused slot — `{"revision": "{revision}:{scene_id}", "snapshot":
-/// <SceneDocument|null>}` as a JSON string (the same envelope style
-/// as `get_scene_snapshot`). No scene loaded observes as
-/// `{"revision": "0:", "snapshot": null}` — the same values the
-/// legacy separate reads report. If the document cannot be
-/// serialized the pair cannot be formed and both fields are `null`
-/// (`{"revision": null, "snapshot": null}`): the explicit signal
-/// for the gateway to fall back to the legacy bracketed reads.
-/// The legacy `get_scene_snapshot` / `get_scene_revision` exports
-/// are unchanged for existing consumers.
+/// <SceneDocument|null>, "access": "present"}` as a JSON string (the
+/// same envelope style as `get_scene_snapshot`). No scene loaded
+/// observes as `{"revision": "0:", "snapshot": null, "access":
+/// "present"}` — the same values the legacy separate reads report,
+/// now with the access state made explicit (TASK-462).
+///
+/// TASK-462 distinguishes "session busy" from "scene empty": when
+/// the session lock cannot be read right now the envelope is
+/// `{"revision": null, "snapshot": null, "access": "contended" |
+/// "poisoned" | "absent"}` — `null` fields here mean *not read*,
+/// never a publishable empty scene. The gateway keeps its last
+/// known pair during contention, surfaces `poisoned` as a
+/// persistent failure, and publishes the next coherent pair once
+/// the session serves again. If the document cannot be serialized
+/// the pair cannot be formed and both fields are `null` WITHOUT an
+/// `access` field (`{"revision": null, "snapshot": null}`): the
+/// explicit signal for the gateway to fall back to the legacy
+/// bracketed reads. The legacy `get_scene_snapshot` /
+/// `get_scene_revision` exports are unchanged for existing
+/// consumers.
 #[wasm_bindgen]
 pub fn get_scene_observation() -> JsValue {
-    let observation = scene_session::active_scene_observation();
+    let outcome = scene_session::observe_active_scene();
+    let observation = match &outcome {
+        scene_session::SceneObservationOutcome::Observed(observation) => observation,
+        // Not read — never present an empty pair as scene state.
+        _ => {
+            return JsValue::from_str(&format!(
+                "{{\"revision\":null,\"snapshot\":null,\"access\":{}}}",
+                serde_json::to_string(outcome.access_str()).unwrap_or_else(|_| "\"absent\"".to_string())
+            ));
+        }
+    };
     // Serialize the document exactly once (the same `to_string` the
     // legacy snapshot read performs) and splice it into the
     // envelope textually — a `to_value` round-trip through
@@ -1937,8 +1958,10 @@ pub fn get_scene_observation() -> JsValue {
     };
     let revision_json = serde_json::to_string(&observation.revision_token)
         .unwrap_or_else(|_| "\"0:\"".to_string());
+    let access_json = serde_json::to_string(outcome.access_str())
+        .unwrap_or_else(|_| "\"present\"".to_string());
     JsValue::from_str(&format!(
-        "{{\"revision\":{revision_json},\"snapshot\":{snapshot_json}}}"
+        "{{\"revision\":{revision_json},\"snapshot\":{snapshot_json},\"access\":{access_json}}}"
     ))
 }
 

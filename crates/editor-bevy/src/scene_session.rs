@@ -594,6 +594,102 @@ pub fn redo() -> Option<SceneDocument> {
     redo_typed().ok()
 }
 
+/// Outcome of one attempt to observe the active scene (TASK-462):
+/// the TASK-439 typed session access applied to the TASK-438
+/// coherent observation, so the view never has to guess whether
+/// "no document" means *no scene is focused* (a valid, publishable
+/// state) or *the session could not be read right now* (not a
+/// state at all — the last known pair must be kept).
+///
+/// Distinguishes the four cases the legacy `Option`/empty-pair
+/// surface collapses into `(None, "0:")`:
+///
+/// | Variant     | Meaning                                             | View contract |
+/// | ----------- | --------------------------------------------------- | ------------- |
+/// | `Observed`  | Lock acquired; the pair is current truth. The empty pair `(None, "0:")` here means genuinely no scene is focused — valid and publishable. A focused-but-empty scene is `Observed(Some(doc))` with a real token. | Publish the pair |
+/// | `Contended` | Another holder has the session lock right now (single `try_lock`, TASK-439). Transient. | Keep the last known pair; surface a warning; NEVER publish empty as if it were the state |
+/// | `Poisoned`  | A previous holder panicked under the lock; permanent for this session instance. | Keep the last known pair; surface a persistent failure (not an empty scene); recover into a fresh session |
+/// | `Absent`    | No session/root is installed on this thread. | Same retention as `Contended` (nothing was read, so nothing may be published as state) |
+#[derive(Debug, Clone, PartialEq)]
+pub enum SceneObservationOutcome {
+    /// One coherent pair from a single read of the focused slot (TASK-438).
+    Observed(SceneFocusObservation),
+    /// Another holder has the session lock right now; retry later.
+    Contended,
+    /// The session lock was poisoned by a panicking holder; it will
+    /// never serve again in this session instance.
+    Poisoned,
+    /// No session is wired in the installed root (or no root installed).
+    Absent,
+}
+
+impl SceneObservationOutcome {
+    /// The payload-free access kind for the non-`Observed` variants
+    /// (`None` when a coherent pair was read).
+    pub fn access_kind(&self) -> Option<SessionAccessKind> {
+        match self {
+            Self::Observed(_) => None,
+            Self::Contended => Some(SessionAccessKind::Contended),
+            Self::Poisoned => Some(SessionAccessKind::Poisoned),
+            Self::Absent => Some(SessionAccessKind::Absent),
+        }
+    }
+
+    /// Stable wire name of the access state (TASK-462), carried as
+    /// the additive `access` field of the `get_scene_observation`
+    /// envelope so the gateway can tell a valid empty pair
+    /// (`"present"`) from an unread session.
+    pub fn access_str(&self) -> &'static str {
+        match self {
+            Self::Observed(_) => "present",
+            Self::Contended => "contended",
+            Self::Poisoned => "poisoned",
+            Self::Absent => "absent",
+        }
+    }
+}
+
+impl std::fmt::Display for SceneObservationOutcome {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Observed(obs) => write!(
+                f,
+                "observed (revision {}, document {})",
+                obs.revision_token,
+                if obs.doc.is_some() {
+                    "present"
+                } else {
+                    "none focused"
+                }
+            ),
+            Self::Contended => write!(f, "session lock contended; last known scene retained"),
+            Self::Poisoned => write!(f, "session lock poisoned; scene observation unavailable"),
+            Self::Absent => write!(
+                f,
+                "no editor session installed; scene observation unavailable"
+            ),
+        }
+    }
+}
+
+/// Observe the active scene, naming the access outcome (TASK-462):
+/// one `try_lock` attempt (TASK-439) whose closure reads the
+/// focused slot's coherent pair (TASK-438). Never blocks and never
+/// spins — contention is reported, not waited out, because the
+/// caller is the view/observation path: it must keep its last
+/// known pair during contention instead of publishing an empty
+/// scene. Recovery is symmetric: the first attempt that serves
+/// again yields a fresh coherent pair, attributed to its own
+/// revision token, with no mixing across the gap.
+pub fn observe_active_scene() -> SceneObservationOutcome {
+    match crate::ports_bridge::try_with_scene(|s| s.focused_scene_observation()) {
+        SessionAccess::Present(observation) => SceneObservationOutcome::Observed(observation),
+        SessionAccess::Contended => SceneObservationOutcome::Contended,
+        SessionAccess::Poisoned => SceneObservationOutcome::Poisoned,
+        SessionAccess::Absent => SceneObservationOutcome::Absent,
+    }
+}
+
 /// One coherent observation of the active scene (TASK-438): the
 /// document snapshot and its revision token from a SINGLE read of
 /// the focused slot (`SceneFocus::observe` under one session-lock
@@ -601,14 +697,28 @@ pub fn redo() -> Option<SceneDocument> {
 /// No session / nothing focused observes as the empty pair
 /// `(None, "0:")` — the same values the legacy separate reads
 /// report, now sourced from the one observation.
+///
+/// TASK-462: this legacy form still collapses `Contended` /
+/// `Poisoned` / `Absent` into the empty pair (parity with the
+/// pre-existing consumers that cannot tell the difference).
+/// Observation consumers that must distinguish a genuinely
+/// unfocused scene from an unreadable session use
+/// [`observe_active_scene`] instead.
 pub fn active_scene_observation() -> SceneFocusObservation {
-    with_focus_mut(|f| f.observe()).unwrap_or_else(SceneFocusObservation::empty)
+    match observe_active_scene() {
+        SceneObservationOutcome::Observed(observation) => observation,
+        _ => SceneFocusObservation::empty(),
+    }
 }
 
 /// Snapshot of the active document, or `None` if no scene is loaded.
 /// Legacy separate read (TASK-53 surface), preserved for existing
 /// consumers; sourced from the same single-read observation as
-/// [`active_scene_observation`] (TASK-438).
+/// [`active_scene_observation`] (TASK-438). TASK-462: under session
+/// contention/poison this legacy form also reports `None` (the
+/// pre-existing collapse, kept for parity) — consumers that must
+/// tell "no scene" from "session unreadable" use
+/// [`observe_active_scene`].
 pub fn snapshot_active_doc() -> Option<SceneDocument> {
     active_scene_observation().doc
 }

@@ -94,6 +94,10 @@ pub fn try_with_scene_mut<R, F: FnOnce(&mut dyn SceneSessionPort) -> R>(f: F) ->
 }
 
 /// Read-only access to only the scene sub-state, naming the outcome.
+/// The scene-observation path (`scene_session::observe_active_scene`,
+/// TASK-462) reads through this form so a contended/poisoned/absent
+/// session is reported as such instead of collapsing into the empty
+/// `(None, "0:")` pair the legacy `Option` form returns.
 pub fn try_with_scene<R, F: FnOnce(&dyn SceneSessionPort) -> R>(f: F) -> SessionAccess<R> {
     editor_model::ports::with_composition_root(|root| root.try_with_scene(f))
         .unwrap_or(SessionAccess::Absent)
