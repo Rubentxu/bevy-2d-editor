@@ -1,9 +1,10 @@
 ---
 id: TASK-538
 title: Proteger con dialogo de no-guardados la apertura de ejemplos (Open Sample)
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T20:38:11Z'
+updated_date: '2026-12-26T21:07:38Z'
 labels:
   - ux
   - gui

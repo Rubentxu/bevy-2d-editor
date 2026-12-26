@@ -1,9 +1,10 @@
 ---
 id: TASK-547
 title: 'Barra de contexto en modo codigo: nombre del fichero y dirty reales'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T20:39:28Z'
+updated_date: '2026-12-26T21:07:39Z'
 labels:
   - ux
   - gui
