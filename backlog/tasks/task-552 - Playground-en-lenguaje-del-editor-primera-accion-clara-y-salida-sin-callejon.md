@@ -1,9 +1,10 @@
 ---
 id: TASK-552
 title: 'Playground en lenguaje del editor: primera accion clara y salida sin callejon'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T20:40:11Z'
+updated_date: '2026-12-26T22:03:15Z'
 labels:
   - ux
   - gui

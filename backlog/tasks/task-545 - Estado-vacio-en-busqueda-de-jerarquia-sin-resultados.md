@@ -1,9 +1,10 @@
 ---
 id: TASK-545
 title: Estado vacio en busqueda de jerarquia sin resultados
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T20:39:10Z'
+updated_date: '2026-12-26T22:03:15Z'
 labels:
   - ux
   - gui
