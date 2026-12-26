@@ -7,7 +7,9 @@
  *   - Mode badge: Scene | Asset Authoring | Logic | Code | Play
  *   - Active target: current scene name, asset logical path, logic graph name, or file
  *   - Dirty indicator (●/○) when the active document has unsaved changes
- *   - Primary mode actions: Play/Stop, Save, Back to Scene
+ *   - Primary mode actions: Save, Back to Scene. Play/Stop lives
+ *     once, in the MenuBar (TASK-553: this bar used to duplicate it,
+ *     showing two «Play» buttons in the same context at ≥1280px).
  *
  * Height budget: ~28px. Must NOT increase chrome by more than 32px.
  *
@@ -39,8 +41,6 @@ export interface ModeContextBarProps {
   codeDirty?: boolean;
   /** Play mode: whether we are currently playing */
   isPlaying?: boolean;
-  /** Primary mode action: toggle play/stop */
-  onTogglePlay?: () => void;
   /** Primary mode action: save (scene, asset or code file) */
   onSave?: () => void;
   /** Asset-authoring: back to scene */
@@ -84,7 +84,6 @@ export default function ModeContextBar({
   activeCodeFileName,
   codeDirty,
   isPlaying,
-  onTogglePlay,
   onSave,
   onBackToScene,
 }: ModeContextBarProps) {
@@ -223,40 +222,9 @@ export default function ModeContextBar({
         }}
         data-testid="mode-context-bar-actions"
       >
-        {/* Play / Stop — scene + play modes */}
-        {(editorMode === "scene" || editorMode === "play") && onTogglePlay && (
-          <button
-            type="button"
-            onClick={onTogglePlay}
-            data-testid={
-              editorMode === "play"
-                ? "mode-context-bar-stop-btn"
-                : "mode-context-bar-play-btn"
-            }
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: "4px",
-              padding: "4px 10px",
-              minHeight: "24px",
-              border: "1px solid var(--color-border-hi)",
-              borderRadius: "var(--radius-sm)",
-              background:
-                editorMode === "play"
-                  ? "var(--color-danger)"
-                  : "var(--color-accent)",
-              color:
-                editorMode === "play" ? "var(--color-bg)" : "var(--color-bg)",
-              fontSize: "var(--fs-xs)",
-              fontWeight: 600,
-              cursor: "pointer",
-              whiteSpace: "nowrap",
-            }}
-          >
-            {editorMode === "play" ? "■ Stop" : "▶ Play"}
-          </button>
-        )}
-
+        {/* TASK-553: no Play/Stop here — the single primary Play
+            action lives in the MenuBar (play-btn/stop-btn) at every
+            width and mode, so scene/play contexts show exactly one. */}
         {/* Save — scene + asset-authoring + code (TASK-548: in code
             mode the bar already mirrors the file's real dirty state
             since TASK-547, so its Save is enabled exactly while the

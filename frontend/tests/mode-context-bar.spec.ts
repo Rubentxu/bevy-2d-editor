@@ -80,9 +80,15 @@ test.describe("ModeContextBar visibility by viewport", { tag: ["@full"] }, () =>
         await expect(dirty).toContainText("○");
       });
 
-      test("play button is visible in scene mode", async ({ page }) => {
-        const playBtn = page.locator('[data-testid="mode-context-bar-play-btn"]');
-        await expect(playBtn).toBeVisible();
+      // TASK-553: Play lives once, in the menubar — this bar no
+      // longer renders a duplicate Play/Stop at any width.
+      test("single menubar Play in scene mode, no duplicate in this bar", async ({
+        page,
+      }) => {
+        await expect(
+          page.locator('[data-testid="mode-context-bar-play-btn"]'),
+        ).toHaveCount(0);
+        await expect(page.getByTestId("play-btn")).toBeVisible();
       });
 
       test("save button is visible but disabled in clean scene mode", async ({ page }) => {
@@ -132,16 +138,20 @@ test.describe("ModeContextBar mode-switching", { tag: ["@full"] }, () => {
     await expect(badge).toContainText("Play");
   });
 
-  test("stop button appears in play mode", async ({ page }) => {
+  // TASK-553: in play mode the single menubar action reads Stop;
+  // neither duplicate lives in this bar.
+  test("single menubar Stop appears in play mode", async ({ page }) => {
     await switchMode(page, "play");
-    const stopBtn = page.locator('[data-testid="mode-context-bar-stop-btn"]');
-    await expect(stopBtn).toBeVisible();
+    await expect(
+      page.locator('[data-testid="mode-context-bar-stop-btn"]'),
+    ).toHaveCount(0);
+    await expect(page.getByTestId("stop-btn")).toBeVisible();
   });
 
-  test("play button hidden in play mode", async ({ page }) => {
+  test("menubar Play absent in play mode (Stop instead)", async ({ page }) => {
     await switchMode(page, "play");
-    const playBtn = page.locator('[data-testid="mode-context-bar-play-btn"]');
-    await expect(playBtn).not.toBeVisible();
+    await expect(page.getByTestId("play-btn")).toHaveCount(0);
+    await expect(page.getByTestId("stop-btn")).toBeVisible();
   });
 
   test("back button appears in asset-authoring mode", async ({ page }) => {

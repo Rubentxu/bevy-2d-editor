@@ -4508,6 +4508,10 @@
   flex: 1;
   min-width: 0;
   overflow-x: auto;
+  overflow-y: hidden;
+  /* TASK-553: the strip's own horizontal scroll stays reachable
+     (thin scrollbar) when a narrower layout cannot fit every tab. */
+  scrollbar-width: thin;
 }
 
 .bottom-dock-tab,
@@ -4538,6 +4542,23 @@
 
 .bottom-dock-tab.active {
   border-bottom-color: var(--color-accent);
+}
+
+/* TASK-553: at widths where the center column squeezes the strip
+   (1280px default layout measured strip=511px vs 640px of tabs,
+   clipping Playground/Gallery), drop the decorative icons and
+   tighten tab padding so every label fits without scrolling. Only
+   visual treatment changes: labels, accessible names (icons are
+   aria-hidden) and testids are untouched, and overflow-x:auto
+   above remains the fallback for still narrower layouts. */
+@media (max-width: 1400px) {
+  .bottom-dock-tab {
+    padding: 0 var(--space-1);
+    gap: 0;
+  }
+  .bottom-dock-tab-icon {
+    display: none;
+  }
 }
 
 .bottom-dock-action {
@@ -6371,14 +6392,11 @@ button.status-segment:last-of-type,
    cheatsheet dialogs, whose footers become pinned — a no-op when every
    card/group already fits. */
 
-/* R1: a single Play in compact mode. The menubar toolbar Play (play-btn /
-   stop-btn) stays; the ModeContextBar duplicate is hidden below the
-   desktop threshold. !important beats the button's inline display:flex. */
+/* R1/TASK-553: a single Play at every width. The ModeContextBar
+   duplicate that this rule used to hide below 1280px no longer
+   renders at all (TASK-553 removed it); the menubar Play
+   (play-btn/stop-btn) is the only primary Play action. */
 @media (max-width: 1279px) {
-  [data-testid="mode-context-bar-play-btn"],
-  [data-testid="mode-context-bar-stop-btn"] {
-    display: none !important;
-  }
 
   /* TASK-359: compact widths give the Cmd+K button back its label
      space so Undo/Redo/Save/Load stay inside the menubar. */

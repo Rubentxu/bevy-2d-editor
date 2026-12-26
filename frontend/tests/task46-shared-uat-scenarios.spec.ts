@@ -116,7 +116,8 @@ test.describe(
         page.locator('[data-testid="mode-context-bar-mode"]'),
         "UAT-SHARED-002: play button must enter Play mode",
       ).toContainText("Play", { timeout: 15_000 });
-      await page.locator('[data-testid="mode-context-bar-stop-btn"]').click();
+      // TASK-553: single menubar Stop.
+      await page.locator('[data-testid="stop-btn"]').click();
       await expect(
         page.locator('[data-testid="mode-context-bar-mode"]'),
         "UAT-SHARED-002: stop must return to Scene mode",

@@ -160,7 +160,8 @@ test.describe("Studio menu items per mode (TASK-347)", { tag: ["@domain"] }, () 
     test.setTimeout(300_000);
     await gotoEditor(page);
 
-    await page.getByTestId("mode-context-bar-play-btn").click();
+    // TASK-553: the single primary Play lives in the menubar.
+    await page.getByTestId("play-btn").click();
     await expectMode(page, /^Play$/i);
 
     await expectStudiosDisabledWithReason(page);
@@ -168,7 +169,7 @@ test.describe("Studio menu items per mode (TASK-347)", { tag: ["@domain"] }, () 
 
     // Leave play cleanly.
     await page.keyboard.press("Escape");
-    await page.getByTestId("mode-context-bar-stop-btn").click();
+    await page.getByTestId("stop-btn").click();
     await expectMode(page, /^Scene$/i);
   });
 });

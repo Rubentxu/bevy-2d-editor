@@ -151,7 +151,8 @@ test.describe("TASK-380 play banner coherence", () => {
     await expect(row).toBeVisible({ timeout: 10_000 });
     await row.click();
 
-    await page.locator('[data-testid="mode-context-bar-play-btn"]').click();
+    // TASK-553: the single primary Play lives in the menubar.
+    await page.locator('[data-testid="play-btn"]').click();
 
     const bannerText = page.locator('[data-testid="play-preview-banner-text"]');
     await expect(bannerText).toBeVisible({ timeout: 10_000 });

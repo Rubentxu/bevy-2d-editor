@@ -16,9 +16,9 @@ import { waitForEditorReady } from "./helpers/waitForEditorReady";
  * duplicated play-btn/stop-btn in the DOM (count=2), breaking testid
  * uniqueness even though only the menubar-actions button is visible.
  *
- * The third Play surface (ModeContextBar, testids
- * mode-context-bar-play-btn/stop-btn) is a different surface and is
- * not touched here.
+ * The third Play surface (ModeContextBar, formerly testids
+ * mode-context-bar-play-btn/stop-btn) duplicated this menubar Play;
+ * TASK-553 removed it, leaving this button the single primary Play.
  *
  * Config: playwright.task93.config.ts (port 5279, 1280x800).
  */

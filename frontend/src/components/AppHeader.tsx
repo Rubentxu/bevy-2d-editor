@@ -227,7 +227,6 @@ export default function AppHeader(props: AppHeaderProps) {
         activeCodeFileName={activeCodeFileName}
         codeDirty={codeDirty}
         isPlaying={isPlaying}
-        onTogglePlay={onTogglePlay}
         onSave={onSave}
         onBackToScene={onBackToScene}
         canUndo={canUndo}

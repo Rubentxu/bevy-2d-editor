@@ -17,7 +17,7 @@
  * panel). Tabs with no natural count render no badge.
  */
 
-import { useEffect, useState, type DragEvent } from "react";
+import { useEffect, useRef, useState, type DragEvent } from "react";
 import ConsoleTab from "../ConsoleTab";
 import OutputTab from "../OutputTab";
 import ProblemsTab from "../ProblemsTab";
@@ -94,6 +94,27 @@ export default function BottomDock({
   onSourceNavigate,
 }: Props) {
   const [activeTab, setActiveTab] = useState<BottomDockTab>("console");
+  const tabsRef = useRef<HTMLDivElement>(null);
+
+  // TASK-553: keep the active tab inside the strip's visible window.
+  // At narrow widths the strip scrolls horizontally; activating a
+  // tab (click, keyboard, test bridge) must bring it fully into
+  // view instead of leaving it clipped at an edge («Playg»/«nsole»).
+  useEffect(() => {
+    const strip = tabsRef.current;
+    if (!strip) return;
+    const active = strip.querySelector<HTMLElement>(
+      `[data-testid="bottom-dock-tab-${activeTab}"]`,
+    );
+    if (!active) return;
+    const sr = strip.getBoundingClientRect();
+    const ar = active.getBoundingClientRect();
+    if (ar.left < sr.left) {
+      strip.scrollBy({ left: ar.left - sr.left });
+    } else if (ar.right > sr.right) {
+      strip.scrollBy({ left: ar.right - sr.right });
+    }
+  }, [activeTab]);
 
   // TASK-341 badge sources — one truth per surface:
   // - Problems: the shared `useProblems` snapshot ProblemsTab renders.
@@ -164,6 +185,7 @@ export default function BottomDock({
         style={{ cursor: "grab" }}
       >
         <div
+          ref={tabsRef}
           className="bottom-dock-tabs"
           role="tablist"
           aria-label="Tools"
@@ -179,7 +201,9 @@ export default function BottomDock({
               aria-controls={`bottom-dock-panel-${tab.id}`}
               onClick={() => setActiveTab(tab.id)}
             >
-              <span aria-hidden="true">{tab.icon}</span>
+              <span className="bottom-dock-tab-icon" aria-hidden="true">
+                {tab.icon}
+              </span>
               {tab.label}
               {(tabCounts[tab.id] ?? 0) > 0 && (
                 <span

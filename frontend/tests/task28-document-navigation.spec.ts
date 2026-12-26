@@ -894,7 +894,8 @@ test.describe(
         page.locator(`[data-testid="hierarchy-entity-${ENT_A}"].selected`),
       ).toBeVisible();
 
-      await page.locator('[data-testid="mode-context-bar-play-btn"]').click();
+      // TASK-553: the single primary Play lives in the menubar.
+      await page.locator('[data-testid="play-btn"]').click();
       await expect(
         page.locator('[data-testid="mode-context-bar-mode"]'),
       ).toContainText("Play", { timeout: 10_000 });
@@ -908,7 +909,7 @@ test.describe(
         page.locator('[data-testid="task27-doc-tab-scene"]'),
       ).toBeVisible();
 
-      await page.locator('[data-testid="mode-context-bar-stop-btn"]').click();
+      await page.locator('[data-testid="stop-btn"]').click();
       await expect(
         page.locator('[data-testid="mode-context-bar-mode"]'),
       ).toContainText("Scene", { timeout: 10_000 });
@@ -932,7 +933,7 @@ test.describe(
         page.locator('[data-testid="task27-doc-tab-play"]'),
       ).toBeHidden();
 
-      await page.locator('[data-testid="mode-context-bar-stop-btn"]').click();
+      await page.locator('[data-testid="stop-btn"]').click();
       await expect(
         page.locator('[data-testid="mode-context-bar-mode"]'),
       ).toContainText("Asset Authoring", { timeout: 10_000 });

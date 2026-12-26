@@ -148,8 +148,9 @@ test.describe("TASK-362 play preview banner", () => {
     ).toHaveCount(0);
     await expect(page.locator('[data-testid="dock-bottom"]')).toBeVisible();
 
-    // Enter Play through the real mode-bar Play button.
-    await page.locator('[data-testid="mode-context-bar-play-btn"]').click();
+    // Enter Play through the real menubar Play button (TASK-553:
+    // the single primary Play; the mode-bar duplicate is gone).
+    await page.locator('[data-testid="play-btn"]').click();
     await expectPreviewBannerVisibleInViewport(page);
     await page.screenshot({ path: SCREENSHOT_PATH });
     // eslint-disable-next-line no-console
@@ -159,10 +160,10 @@ test.describe("TASK-362 play preview banner", () => {
     await page.locator('[data-testid="play-preview-exit"]').click();
     await expectEditingStateRestored(page);
 
-    // Enter Play again and exit via the mode-bar Stop button.
-    await page.locator('[data-testid="mode-context-bar-play-btn"]').click();
+    // Enter Play again and exit via the menubar Stop button.
+    await page.locator('[data-testid="play-btn"]').click();
     await expectPreviewBannerVisibleInViewport(page);
-    await page.locator('[data-testid="mode-context-bar-stop-btn"]').click();
+    await page.locator('[data-testid="stop-btn"]').click();
     await expectEditingStateRestored(page);
   });
 });

@@ -262,7 +262,8 @@ test.describe("TASK-27 AC1 — current navigation characterization", {
       "Play",
       { timeout: 10_000 },
     );
-    await page.locator('[data-testid="mode-context-bar-stop-btn"]').click();
+    // TASK-553: Stop is the menubar action (single primary Play).
+    await page.locator('[data-testid="stop-btn"]').click();
     await expect(page.locator('[data-testid="mode-context-bar-mode"]')).toContainText(
       "Scene",
     );

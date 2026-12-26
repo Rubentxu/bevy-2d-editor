@@ -270,7 +270,8 @@ test.describe(
       await expect(
         page.locator('[data-testid="mode-context-bar-mode"]'),
       ).toContainText("Play");
-      await page.locator('[data-testid="mode-context-bar-stop-btn"]').click();
+      // TASK-553: single menubar Stop.
+      await page.locator('[data-testid="stop-btn"]').click();
       await expect(
         page.locator('[data-testid="mode-context-bar-mode"]'),
       ).toContainText("Logic");
