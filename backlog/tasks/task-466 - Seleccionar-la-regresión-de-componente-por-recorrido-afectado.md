@@ -1,9 +1,10 @@
 ---
 id: TASK-466
 title: Seleccionar la regresión de componente por recorrido afectado
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T01:00:26Z'
+updated_date: '2026-12-26T02:29:52Z'
 labels:
   - deuda-tecnica
   - consolidacion-r8
