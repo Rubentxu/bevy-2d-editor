@@ -1,9 +1,10 @@
 ---
 id: TASK-483
 title: Centralizar disponibilidad y diagnóstico de lectura de lógica
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T10:01:57Z'
+updated_date: '2026-12-26T11:15:28Z'
 labels:
   - deuda-tecnica
   - r10-backlog

@@ -1,9 +1,10 @@
 ---
 id: TASK-486
 title: Fijar cardinalidad e identidad de componentes del inspector
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T10:02:21Z'
+updated_date: '2026-12-26T11:15:29Z'
 labels:
   - deuda-tecnica
   - r10-backlog

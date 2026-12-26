@@ -1,10 +1,10 @@
 ---
 id: TASK-482
 title: Reconciliar el estado de sesión tras recuperar el mismo token
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-26T10:01:49Z'
-updated_date: '2026-12-26T11:11:03Z'
+updated_date: '2026-12-26T11:15:27Z'
 labels:
   - deuda-tecnica
   - r10-backlog
@@ -25,7 +25,13 @@ R10-B · TASK-462, 463. scene-state-controller.ts:256–267. Prueba Node reprodu
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Desde observación válida provocar contención, conservar documento y avisar una vez. Recuperar sin mutar ni cambiar token y borrar aviso
-- [ ] #2 Tras error persistente el dato se conserva con estado explícito; deduplicar notificaciones, rechazar parejas antiguas y conservar Empty legítimo
-- [ ] #3 Mantener consulta escalar sin clonar en ruta sana; solo releer observación completa al recuperar o cambiar revisión
+- [x] #1 Desde observación válida provocar contención, conservar documento y avisar una vez. Recuperar sin mutar ni cambiar token y borrar aviso
+- [x] #2 Tras error persistente el dato se conserva con estado explícito; deduplicar notificaciones, rechazar parejas antiguas y conservar Empty legítimo
+- [x] #3 Mantener consulta escalar sin clonar en ruta sana; solo releer observación completa al recuperar o cambiar revisión
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Supervision reverifico: SCENE-OBSERVATION PASS 211 aserciones sobre 61a3924. Residuo de TASK-462 reproducido: tras contencion, con el mismo token recuperado no releia y el aviso busy persistia; ahora checkRevision relee la observacion completa solo mientras haya error expuesto, ruta sana sigue escalar sin clonar. Sin navegador/WASM real contra bloqueo de sesion real: declarado.
+<!-- SECTION:FINAL_SUMMARY:END -->
