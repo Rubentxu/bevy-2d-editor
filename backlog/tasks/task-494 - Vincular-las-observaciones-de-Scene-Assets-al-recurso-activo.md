@@ -1,9 +1,10 @@
 ---
 id: TASK-494
 title: Vincular las observaciones de Scene Assets al recurso activo
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T14:04:49Z'
+updated_date: '2026-12-26T14:17:26Z'
 labels:
   - deuda-tecnica
   - r11-backlog

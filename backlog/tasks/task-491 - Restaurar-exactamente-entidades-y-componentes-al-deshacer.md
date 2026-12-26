@@ -1,9 +1,10 @@
 ---
 id: TASK-491
 title: Restaurar exactamente entidades y componentes al deshacer
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T14:04:17Z'
+updated_date: '2026-12-26T14:17:26Z'
 labels:
   - deuda-tecnica
   - r11-backlog

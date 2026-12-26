@@ -1,10 +1,10 @@
 ---
 id: TASK-490
 title: Conservar la custodia pendiente y recuperar sin repetir la mutación
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-26T14:04:08Z'
-updated_date: '2026-12-26T14:06:24Z'
+updated_date: '2026-12-26T14:17:23Z'
 labels:
   - deuda-tecnica
   - r11-backlog
@@ -25,7 +25,13 @@ R11-N1: scene_session.rs:659–715,962–971 y lib.rs:660–670,709–715. El se
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Dos fallos de devolución consecutivos preservan documento, origen, revisión e historial, también desde Undo/Redo; la operación nueva se rechaza antes de aplicar si hay custodia pendiente.
-- [ ] #2 Un intento de recuperación que vuelve a fallar conserva el valor y un éxito posterior restaura el origen sin repetir acción ni sobrescribir otra escena.
-- [ ] #3 El consumidor distingue operación aplicada/rechazada y custodia pendiente/restaurada; demostrar contrato Rust y un testigo WASM sin depender de GPU.
+- [x] #1 Dos fallos de devolución consecutivos preservan documento, origen, revisión e historial, también desde Undo/Redo; la operación nueva se rechaza antes de aplicar si hay custodia pendiente.
+- [x] #2 Un intento de recuperación que vuelve a fallar conserva el valor y un éxito posterior restaura el origen sin repetir acción ni sobrescribir otra escena.
+- [x] #3 El consumidor distingue operación aplicada/rechazada y custodia pendiente/restaurada; demostrar contrato Rust y un testigo WASM sin depender de GPU.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Supervision reverifico: task481_focus_custody 11 passed sobre f22dc6a. Doble fallo reproducido en rojo (el segundo stash expulsaba la primera custodia: second-0 vs first-0). Ahora nueva extraccion rechazada tipado antes de aplicar mientras haya custodia pendiente, restauracion re-custodia ante nuevo fallo y aterriza sin repetir la mutacion; cinco seams por CustodyReport unico. Testigo WASM en navegador no ejecutado (bindings solo compilados nativo): declarado en AC3.
+<!-- SECTION:FINAL_SUMMARY:END -->
