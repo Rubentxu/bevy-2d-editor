@@ -31,8 +31,9 @@ import { dismissOnboardingIfVisible } from "./helpers/canonical-ui";
  *  2. Happy change as one operation: picking another graph updates
  *     asset_id in place (version already 1, so a single dispatch —
  *     the operation log grows by exactly one entry) with no
- *     duplication. (Bridge undo itself panics the kernel on this
- *     path — pre-existing, probe-verified; see Phase 2 comment.)
+ *     duplication. TASK-484: real bridge undo restores the previous
+ *     asset_id and redo reapplies the change (the historical
+ *     `RuntimeError: unreachable` trap is gone on the current WASM).
  *  3. Injected remove failure (TASK-329 dispatch seam, the same
  *     patch point as TASK-442): the bind attempt reports the
  *     injected cause AND the section failure, dispatches NO
@@ -243,13 +244,10 @@ test.describe("TASK-467 direct logic link change as one confirmed operation", ()
     // exactly ONE entry (one inverse — the pre-fix flow pushed two)
     // and the snapshot keeps exactly one component.
     //
-    // AC3's "one undo restores" half is NOT exercised here: bridge
-    // undo() panics the kernel (RuntimeError: unreachable) after a
-    // plain SetComponentField on a load_scene_json document — a
-    // throwaway probe with direct bridge dispatch (no Inspector
-    // code involved) reproduced it, so it is pre-existing kernel
-    // behavior on this path, reported as a finding instead of
-    // asserted around.
+    // TASK-484: AC3's "one undo restores" half IS exercised below
+    // with the real bridge undo()/redo() — the RuntimeError trap
+    // recorded here during TASK-467 is gone on the current WASM
+    // artifact (post TASK-456 lazy Instant).
     const logSizeBefore = await page.evaluate(() => {
       const raw = (window as any).__editorTest__.get_log_state();
       return JSON.parse(typeof raw === "string" ? raw : JSON.stringify(raw))
@@ -275,6 +273,44 @@ test.describe("TASK-467 direct logic link change as one confirmed operation", ()
     log467("happy-change-single-operation-verified", {
       bindings: await snapshotBindings(page, ENTITY_ID),
       logDelta: logSizeAfter - logSizeBefore,
+    });
+
+    // ── Phase 2b (TASK-484): real Undo restores, Redo reapplies ──
+    // One bridge undo must return asset_id to NEXT_GRAPH (the
+    // pre-change value from Phase 1); redo must reapply PREV_GRAPH.
+    const bridgeUndoRedo = async (op: "undo" | "redo") => {
+      const res = await page.evaluate((operation) => {
+        try {
+          (window as any).__editorTest__[operation]();
+          return { ok: true as boolean, error: "" };
+        } catch (err) {
+          return {
+            ok: false,
+            error: `${(err as Error)?.name ?? "Error"}: ${(err as Error)?.message ?? String(err)}`,
+          };
+        }
+      }, op);
+      expect(res.ok, `${op} trapped: ${res.error}`).toBe(true);
+    };
+    await bridgeUndoRedo("undo");
+    await expect
+      .poll(async () => snapshotBindings(page, ENTITY_ID), {
+        timeout: 15_000,
+        message: "undo restored previous binding",
+      })
+      .toEqual([{ asset_id: NEXT_GRAPH, version: 1 }]);
+    log467("undo-restores-binding-verified", {
+      bindings: await snapshotBindings(page, ENTITY_ID),
+    });
+    await bridgeUndoRedo("redo");
+    await expect
+      .poll(async () => snapshotBindings(page, ENTITY_ID), {
+        timeout: 15_000,
+        message: "redo reapplied binding change",
+      })
+      .toEqual([{ asset_id: PREV_GRAPH, version: 1 }]);
+    log467("redo-reapplies-binding-verified", {
+      bindings: await snapshotBindings(page, ENTITY_ID),
     });
 
     // ── Phase 3+4: injected remove failure ───────────────────────

@@ -11,14 +11,14 @@
  *    toast (informed cause), tree unchanged, focus kept (keyboard).
  *  - valid moves via drag, keyboard and menu each move the real
  *    entity in the backend document, preserving entity order.
- *  - AC3's undo-restoration half is pinned per gesture in the
- *    harness spec (fake-parent inverse stack mirroring
- *    processor.rs apply/inverse): the real wasm undo() currently
- *    panics (`RuntimeError: unreachable`, even on an empty log —
- *    probe-verified during TASK-465; the pre-existing TASK-445
- *    probe fails on the same seam). That is a pre-existing broken
- *    wasm build, not a panel regression, so this spec does not
- *    drive undo through the dead seam.
+ *  - AC3's undo-restoration half: TASK-484 re-verified the real
+ *    wasm undo()/redo() on the current artifact — the historical
+ *    `RuntimeError: unreachable` trap is GONE (post TASK-456 lazy
+ *    Instant). The "keyboard valid move" test below now drives
+ *    real undo (tree restored) and redo (move reapplied) through
+ *    the bridge. The harness spec keeps its fast mirror stack as
+ *    a pre-send gate characterization only; acceptance no longer
+ *    depends on it.
  *
  * Run (own port 53165, shared :5173 untouched):
  *   ./node_modules/.bin/playwright test \
@@ -121,6 +121,21 @@ async function fireDragAndDrop(
   await row(page, sourceId).dispatchEvent("dragend");
 }
 
+async function bridgeUndoRedo(page: Page, op: "undo" | "redo"): Promise<void> {
+  const res = await page.evaluate((operation) => {
+    try {
+      (window as any).__editorTest__[operation]();
+      return { ok: true as boolean, error: "" };
+    } catch (err) {
+      return {
+        ok: false,
+        error: `${(err as Error)?.name ?? "Error"}: ${(err as Error)?.message ?? String(err)}`,
+      };
+    }
+  }, op);
+  expect(res.ok, `${op} trapped: ${res.error}`).toBe(true);
+}
+
 async function expectCycleToast(page: Page): Promise<void> {
   const toast = page.locator('[data-testid="toast-error"]');
   await expect(toast).toBeVisible({ timeout: 10_000 });
@@ -169,7 +184,7 @@ test.describe(
       });
     });
 
-    test("keyboard valid move reparents in the backend document", async ({
+    test("keyboard valid move reparents; real undo restores, redo reapplies", async ({
       page,
     }) => {
       await loadScene(page, "task465-keyboard-valid");
@@ -179,10 +194,17 @@ test.describe(
       await expect(row(page, Q)).toBeFocused();
       await page.keyboard.press("Space"); // drop on Q
 
-      await expectSnap(page, {
+      const moved: Snap = {
         ids: INITIAL.ids,
         parents: { [P]: null, [C]: Q, [G]: C, [Q]: null },
-      });
+      };
+      await expectSnap(page, moved);
+
+      // TASK-484: real bridge undo/redo (trap gone on current WASM).
+      await bridgeUndoRedo(page, "undo");
+      await expectSnap(page, INITIAL);
+      await bridgeUndoRedo(page, "redo");
+      await expectSnap(page, moved);
     });
 
     test("menu move to root reparents in the backend document", async ({
