@@ -1,9 +1,10 @@
 ---
 id: TASK-516
 title: Recuperar instalación caliente incompleta sin repetir npm ci innecesariamente
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T18:07:09Z'
+updated_date: '2026-12-26T19:36:46Z'
 labels:
   - deuda-tecnica
   - r12-backlog

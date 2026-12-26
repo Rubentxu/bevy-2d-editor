@@ -1,9 +1,10 @@
 ---
 id: TASK-517
 title: Mantener identidad y orden de la apertura y cierre de Scene Assets
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T18:07:18Z'
+updated_date: '2026-12-26T19:36:48Z'
 labels:
   - deuda-tecnica
   - r12-backlog
