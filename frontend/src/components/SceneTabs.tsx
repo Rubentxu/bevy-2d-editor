@@ -143,6 +143,9 @@ export default function SceneTabs({
               setContextMenu({ id: scene.id, x: e.clientX, y: e.clientY });
             }}
             onDoubleClick={() => {
+              // TASK-488: a provisional tab has no registered
+              // identity to rename — naming happens at first save.
+              if (scene.provisional) return;
               setRenamingId(scene.id);
               setRenameValue(scene.name);
             }}
@@ -194,6 +197,14 @@ export default function SceneTabs({
           onClick={(e) => e.stopPropagation()}
         >
           <button
+            disabled={
+              scenes.find((s) => s.id === contextMenu.id)?.provisional ?? false
+            }
+            title={
+              scenes.find((s) => s.id === contextMenu.id)?.provisional
+                ? "Save the scene first to rename it"
+                : undefined
+            }
             onClick={() => {
               const scene = scenes.find((s) => s.id === contextMenu.id);
               if (scene) {

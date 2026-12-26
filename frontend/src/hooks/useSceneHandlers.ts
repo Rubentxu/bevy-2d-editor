@@ -140,7 +140,9 @@ export interface SceneAssetsApi {
  * Multi-scene list API — only the calls App.tsx makes.
  */
 export interface ScenesApi {
-  scenes: Array<{ id: string; name: string }>;
+  // TASK-488: `provisional` mirrors useScenes.SceneInfo's identity
+  // discriminant (synthetic pre-first-save tab, no registry entry).
+  scenes: Array<{ id: string; name: string; provisional?: boolean }>;
   currentId: string | null;
   refresh: () => Promise<void>;
   /**
@@ -728,8 +730,11 @@ export function useSceneHandlers(
    * scene. Any failure surfaces as a visible error toast — the
    * success toast is only claimed after persistence is verified.
    */
+  // TASK-488: resolves true only when the save fully reconciled
+  // (persisted + reopened + refreshed), so chained continuations
+  // (save-and-switch) never proceed on a failed first save.
   const saveSceneByName = useCallback(
-    async (name: string) => {
+    async (name: string): Promise<boolean> => {
       let path: string;
       try {
         path = await callBridge("save_scene", name);
@@ -741,11 +746,11 @@ export function useSceneHandlers(
             `Save failed: scene file "${name}" was not persisted to storage`,
             "error",
           );
-          return;
+          return false;
         }
       } catch (e) {
         addToast(`Save failed: ${e}`, "error");
-        return;
+        return false;
       }
       try {
         await callBridge("load_project");
@@ -758,12 +763,13 @@ export function useSceneHandlers(
           `Saved scene "${name}" to ${path}, but it could not be reopened: ${e}`,
           "error",
         );
-        return;
+        return false;
       }
       await scene.refresh();
       await scenes.refresh();
       console.log(`Saved to ${path}`);
       addToast(`Saved scene "${name}"`, "success");
+      return true;
     },
     [addToast, scene, scenes],
   );
@@ -785,27 +791,41 @@ export function useSceneHandlers(
    * registered scene is open (initial Default Scene).
    */
   const handleSaveShortcut = useCallback(async () => {
-    let current = scenes.scenes.find((s) => s.id === scenes.currentId);
-    if (!current) {
+    // TASK-488 (R10-H): direct save ONLY for a registered current
+    // scene. The provisional synthetic tab (pre-first-save doc) must
+    // never be mistaken for a persisted destination: its name is a
+    // working title, and saving under it silently would skip the
+    // first-save naming dialog (and its Cancel). Provisional →
+    // naming modal, exactly like Save As.
+    const byId = scenes.scenes.find((s) => s.id === scenes.currentId);
+    if (byId && !byId.provisional) {
+      await saveSceneByName(byId.name);
+      return;
+    }
+    if (!byId) {
       // After a plain `load_project` (File ▸ Load Project) the
       // registry current can point at the doc's internal scene_id
       // rather than its persisted name (see engine-bridge boot
       // restore), so no tab id matches. Fall back to the focused
-      // snapshot's own name before giving up to the modal.
+      // snapshot's own name — but only a REGISTERED match counts as
+      // a persisted destination; a provisional name match is the
+      // open doc itself and must not direct-save over anything.
       try {
         const raw = callBridgeSync("get_scene_snapshot");
         const doc = typeof raw === "string" ? JSON.parse(raw) : raw;
         const snapshotName = doc?.name as string | undefined;
         if (snapshotName) {
-          current = scenes.scenes.find((s) => s.name === snapshotName);
+          const registered = scenes.scenes.find(
+            (s) => s.name === snapshotName && !s.provisional,
+          );
+          if (registered) {
+            await saveSceneByName(registered.name);
+            return;
+          }
         }
       } catch {
         // Snapshot unreadable: fall through to the naming modal.
       }
-    }
-    if (current) {
-      await saveSceneByName(current.name);
-      return;
     }
     dialogs.setSaveModalOpen(true);
   }, [scenes, dialogs, saveSceneByName]);
@@ -1275,6 +1295,20 @@ export function useSceneHandlers(
 
   const handleDeleteScene = useCallback(
     async (id: string) => {
+      // TASK-488: a provisional entry has no registry identity to
+      // delete — never hand its synthetic id to the backend (it
+      // could collide with a persisted name). Explicit refusal:
+      // the open document stays; save it first if it should persist.
+      const provisional = scenes.scenes.find(
+        (s) => s.id === id && s.provisional,
+      );
+      if (provisional) {
+        addToast(
+          `Scene "${provisional.name}" is not saved yet and cannot be deleted — save it first, or keep editing`,
+          "error",
+        );
+        return;
+      }
       // TASK-444: a rejected delete (e.g. the backend LAST_SCENE
       // guard racing the UI's single-scene policy) must surface —
       // previously it became an unhandled rejection and the tab
@@ -1292,8 +1326,24 @@ export function useSceneHandlers(
   // TASK-26: delegated to the features/scene slice — the bag entry
   // stays for existing consumers, the logic lives in the feature.
   const handleRenameScene = useCallback(
-    (id: string, newName: string) => sceneFeature.renameScene(id, newName),
-    [sceneFeature],
+    (id: string, newName: string) => {
+      // TASK-488: renaming a provisional entry would hand a
+      // synthetic id to the registry rename. Explicit resolution:
+      // refuse with cause (the tab UI also disables the affordance);
+      // naming happens at first save.
+      const provisional = scenes.scenes.find(
+        (s) => s.id === id && s.provisional,
+      );
+      if (provisional) {
+        addToast(
+          `Scene "${provisional.name}" is not saved yet and cannot be renamed — save it first (Ctrl+S) to give it a registered name`,
+          "error",
+        );
+        return Promise.resolve();
+      }
+      return sceneFeature.renameScene(id, newName);
+    },
+    [sceneFeature, scenes, addToast],
   );
 
   const handleSaveAndSwitch = useCallback(async () => {
@@ -1303,7 +1353,16 @@ export function useSceneHandlers(
     // entry name, falling back to its id) — never a stale doc name.
     // The backend stamps this name into the doc + registry entry.
     const saveName = currentScene?.name ?? scenes.currentId;
-    if (saveName) {
+    // TASK-488: a provisional current scene has no persisted
+    // destination for the raw save_scene path — its first save must
+    // run the full reconcile (persist + register + reopen) and only
+    // continue the switch when that succeeded (TASK-38 AC3: a failed
+    // save must not switch away as if it had succeeded). On failure
+    // stay behind the guard dialog; saveSceneByName already toasted.
+    if (currentScene?.provisional) {
+      const saved = await saveSceneByName(currentScene.name);
+      if (!saved) return;
+    } else if (saveName) {
       try {
         await callBridge("save_scene", saveName);
       } catch (e) {
@@ -1318,7 +1377,7 @@ export function useSceneHandlers(
     dialogs.setPendingSwitchSource(null);
     await scene.refresh();
     await scenes.refresh();
-  }, [pendingSwitch, scenes, scene, dialogs, addToast]);
+  }, [pendingSwitch, scenes, scene, dialogs, addToast, saveSceneByName]);
 
   const handleDiscardAndSwitch = useCallback(async () => {
     if (!pendingSwitch.id) return;
@@ -1347,6 +1406,15 @@ export function useSceneHandlers(
   const handleSaveSceneInPlace = useCallback(
     async (id: string) => {
       const target = scenes.scenes.find((s) => s.id === id);
+      // TASK-488: provisional (pre-first-save) — the raw save_scene
+      // path would persist under the synthetic working title with
+      // no naming choice. Explicit resolution: the first-save
+      // naming modal (Cancel there keeps editing, still dirty; the
+      // guard dialog has already closed, this closes the intent).
+      if (target?.provisional) {
+        dialogs.setSaveModalOpen(true);
+        return;
+      }
       const saveName = target?.name ?? id;
       try {
         await callBridge("save_scene", saveName);
@@ -1357,11 +1425,26 @@ export function useSceneHandlers(
       await scene.refresh();
       await scenes.refresh();
     },
-    [scenes, scene, addToast],
+    [scenes, scene, addToast, dialogs],
   );
 
   const handleDiscardSceneInPlace = useCallback(
     async (id: string) => {
+      // TASK-488: provisional — there is no saved baseline in any
+      // registry to revert to, and the synthetic id is not a
+      // backend discard destination. Explicit refusal: edits are
+      // preserved; Save (naming modal) or continued editing are
+      // the resolutions.
+      const provisional = scenes.scenes.find(
+        (s) => s.id === id && s.provisional,
+      );
+      if (provisional) {
+        addToast(
+          `Scene "${provisional.name}" has no saved version to discard to — save it first (Ctrl+S), or cancel and keep editing`,
+          "error",
+        );
+        return;
+      }
       try {
         await sceneDiscardChanges(id);
       } catch (e) {

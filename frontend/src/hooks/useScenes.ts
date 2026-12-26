@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useRef } from "react";
 import { listScenesExtended, getCurrentSceneId } from "../services/scenes";
 import { SCENE_CHANGED_EVENT } from "../services/EditorGateway";
 import { callBridgeSync } from "../services/bridge-call";
@@ -8,6 +8,17 @@ export interface SceneInfo {
   name: string;
   is_dirty: boolean;
   is_active: boolean;
+  /**
+   * TASK-488 (R10-H): identity discriminant. `true` only for the
+   * synthetic tab synthesized in `refresh` for the OPEN working
+   * document when the backend registry holds no entry for it yet
+   * (pre-first-save). Absent on every registry entry. A provisional
+   * entry has no persisted destination: save/rename/delete/switch
+   * handlers must not treat its id/name as a registered scene
+   * identity (explicit resolution instead — naming modal on first
+   * save, refusal with cause on rename/delete/discard).
+   */
+  provisional?: boolean;
 }
 
 const DEFAULT_SCENES: SceneInfo[] = [];
@@ -35,8 +46,7 @@ const DEGRADED_POLL_MS = 5000;
 function readActiveSceneIdentity(): { name?: string; sceneId?: string } | null {
   try {
     const raw = callBridgeSync("get_scene_snapshot");
-    const doc =
-      typeof raw === "string" ? JSON.parse(raw) : (raw as unknown);
+    const doc = typeof raw === "string" ? JSON.parse(raw) : (raw as unknown);
     if (doc === null || typeof doc !== "object" || Array.isArray(doc)) {
       return null;
     }
@@ -45,9 +55,7 @@ function readActiveSceneIdentity(): { name?: string; sceneId?: string } | null {
     return {
       name: typeof name === "string" && name.length > 0 ? name : undefined,
       sceneId:
-        typeof sceneId === "string" && sceneId.length > 0
-          ? sceneId
-          : undefined,
+        typeof sceneId === "string" && sceneId.length > 0 ? sceneId : undefined,
     };
   } catch {
     return null;
@@ -68,66 +76,96 @@ export function useScenes() {
   const [error, setError] = useState<string | null>(null);
   const [stale, setStale] = useState(false);
 
+  // TASK-488 (R10-H) / AC3: coalesced reads, same pattern as
+  // SceneStateController.fetchSnapshot — overlapping triggers
+  // (event + focus + poll + handler refresh) never run concurrent
+  // fetches whose responses could land out of order; calls arriving
+  // mid-flight collapse into exactly one follow-up read, so the
+  // published list is always the LAST triggered observation.
+  const inFlightRef = useRef(false);
+  const pendingRef = useRef(false);
+
   const refresh = useCallback(async () => {
+    if (inFlightRef.current) {
+      pendingRef.current = true;
+      return;
+    }
+    inFlightRef.current = true;
     try {
-      const [sceneList, id] = await Promise.all([
-        listScenesExtended(),
-        getCurrentSceneId(),
-      ]);
-      // TASK-454 (E-011): anchor the tab list to the OPEN documents,
-      // not only to the backend registry. The active working scene
-      // may have no registry entry yet (fresh editor, pre-first-save
-      // "Untitled") or the registry current may point at the doc's
-      // internal scene_id after a plain load_project — in both cases
-      // the raw list renders ZERO tabs for the scene the user is
-      // looking at ("solo se ve la escena activa" in the breadcrumb).
-      // Reconcile against the snapshot identity: match by name when
-      // the registry holds the scene under its persisted name,
-      // otherwise surface the active scene as its own tab so
-      // navigation and dirty state stay visible for it. The
-      // synthetic entry's id equals the effective current id, so
-      // tab activation on it is the existing no-op path.
-      let effectiveList = sceneList;
-      let effectiveId = id;
-      const hasCurrent =
-        id !== null && sceneList.some((s) => s.id === id);
-      if (!hasCurrent) {
-        const identity = readActiveSceneIdentity();
-        if (identity?.name) {
-          const byName = sceneList.find((s) => s.name === identity.name);
-          if (byName) {
-            effectiveId = byName.id;
-          } else {
-            const sid = id ?? identity.sceneId ?? identity.name;
-            effectiveList = [
-              ...sceneList,
-              { id: sid, name: identity.name, is_dirty: false, is_active: true },
-            ];
-            effectiveId = sid;
+      do {
+        pendingRef.current = false;
+        try {
+          const [sceneList, id] = await Promise.all([
+            listScenesExtended(),
+            getCurrentSceneId(),
+          ]);
+          // TASK-454 (E-011): anchor the tab list to the OPEN documents,
+          // not only to the backend registry. The active working scene
+          // may have no registry entry yet (fresh editor, pre-first-save
+          // "Untitled") or the registry current may point at the doc's
+          // internal scene_id after a plain load_project — in both cases
+          // the raw list renders ZERO tabs for the scene the user is
+          // looking at ("solo se ve la escena activa" in the breadcrumb).
+          // Reconcile against the snapshot identity: match by name when
+          // the registry holds the scene under its persisted name,
+          // otherwise surface the active scene as its own tab so
+          // navigation and dirty state stay visible for it. The
+          // synthetic entry's id equals the effective current id, so
+          // tab activation on it is the existing no-op path.
+          let effectiveList: SceneInfo[] = sceneList;
+          let effectiveId = id;
+          const hasCurrent = id !== null && sceneList.some((s) => s.id === id);
+          if (!hasCurrent) {
+            const identity = readActiveSceneIdentity();
+            if (identity?.name) {
+              const byName = sceneList.find((s) => s.name === identity.name);
+              if (byName) {
+                effectiveId = byName.id;
+              } else {
+                const sid = id ?? identity.sceneId ?? identity.name;
+                effectiveList = [
+                  ...sceneList,
+                  {
+                    id: sid,
+                    name: identity.name,
+                    is_dirty: false,
+                    is_active: true,
+                    provisional: true,
+                  },
+                ];
+                effectiveId = sid;
+              }
+            } else if (id !== null) {
+              effectiveList = [
+                ...sceneList,
+                {
+                  id,
+                  name: id,
+                  is_dirty: false,
+                  is_active: true,
+                  provisional: true,
+                },
+              ];
+            }
           }
-        } else if (id !== null) {
-          effectiveList = [
-            ...sceneList,
-            { id, name: id, is_dirty: false, is_active: true },
-          ];
+          // Equality guards: identical payloads keep the previous
+          // references so idle polls/events never re-render consumers.
+          setScenes((prev) =>
+            JSON.stringify(prev) === JSON.stringify(effectiveList)
+              ? prev
+              : effectiveList,
+          );
+          setCurrentId((prev) => (prev === effectiveId ? prev : effectiveId));
+          setError(null);
+          setStale(false);
+        } catch (e) {
+          const msg = e instanceof Error ? e.message : String(e);
+          setError(msg);
+          setStale(true);
         }
-      }
-      // Equality guards: identical payloads keep the previous
-      // references so idle polls/events never re-render consumers.
-      setScenes((prev) =>
-        JSON.stringify(prev) === JSON.stringify(effectiveList)
-          ? prev
-          : effectiveList,
-      );
-      setCurrentId((prev) =>
-        prev === effectiveId ? prev : effectiveId,
-      );
-      setError(null);
-      setStale(false);
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      setError(msg);
-      setStale(true);
+      } while (pendingRef.current);
+    } finally {
+      inFlightRef.current = false;
     }
   }, []);
 
