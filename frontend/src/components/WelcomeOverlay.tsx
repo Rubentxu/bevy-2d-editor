@@ -34,7 +34,7 @@
  *     ("Tour already taken"), until the user skips it for good.
  */
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { opfsLoadFile, opfsSaveFile } from "../opfs-bridge";
 import { useDialogKeyboard } from "../hooks/useDialogKeyboard";
 import {
@@ -274,6 +274,19 @@ export default function WelcomeOverlay({
     };
   }, []);
 
+  // TASK-551: managed initial focus (the TASK-42 dialog pattern):
+  // the close button is the first focusable control and shares
+  // Skip's semantics, so keyboard/AT users land inside the modal
+  // instead of on <body> behind it. Fires only on the
+  // hidden→visible transition (hydration settle), never while the
+  // user is already interacting with the overlay.
+  const closeBtnRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (hydrated && !permanentDismissal && !dismissed && !urlSkip) {
+      closeBtnRef.current?.focus({ preventScroll: true });
+    }
+  }, [hydrated, permanentDismissal, dismissed, urlSkip]);
+
   // TASK-360: Skip (button, ×, or backdrop click) always persists the
   // dismissal — the control says "don't show again" and means it. The
   // tour stays reachable from Help → Welcome Tour.
@@ -340,6 +353,7 @@ export default function WelcomeOverlay({
             </p>
           </div>
           <button
+            ref={closeBtnRef}
             type="button"
             className="welcome-overlay-close"
             onClick={handleSkip}

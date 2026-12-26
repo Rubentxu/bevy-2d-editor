@@ -236,6 +236,16 @@ export default function LogicGraphEditor({
     to_port: string;
   } | null>(null);
 
+  // TASK-551: render-phase mirrors of the selection for the Escape
+  // branch below. The keyboard effect re-registers on selection
+  // change, but passive-effect flush can lag the commit that shows
+  // the inspector — a fast Escape would read the stale closure and
+  // no-op. Refs updated during render are current at paint.
+  const selectedNodeIdRef = useRef<string | null>(null);
+  selectedNodeIdRef.current = selectedNodeId;
+  const selectedEdgeRef = useRef(selectedEdge);
+  selectedEdgeRef.current = selectedEdge;
+
   // TASK-67: the editor lives in a dock slot that can be narrow
   // (default properties width ~318px). Below 720px the palette becomes
   // a horizontal strip and the inspector overlays the canvas instead
@@ -632,6 +642,9 @@ export default function LogicGraphEditor({
    * disconnects the selected edge) through the same dispatch handlers
    * as the buttons; Ctrl/Cmd+Z (and Shift+Z / Ctrl+Y) undo/redo. Keys
    * typed into form fields never trigger canvas actions.
+   * TASK-551: Escape deselects the node (else the edge) with the
+   * same setters as a pane click — parity with Scene, where Escape
+   * clears the entity selection (App.tsx).
    */
   useEffect(() => {
     if (editorMode !== "logic" || !pickerDone) return;
@@ -655,6 +668,20 @@ export default function LogicGraphEditor({
       if ((e.metaKey || e.ctrlKey) && key === "y") {
         e.preventDefault();
         void onRedo();
+        return;
+      }
+      // TASK-551: Escape clears the canvas selection (node else
+      // edge) through the same setters as onPaneClick below. Reads
+      // the render-phase refs, not the effect closure (see above).
+      if (e.key === "Escape") {
+        if (
+          selectedNodeIdRef.current !== null ||
+          selectedEdgeRef.current !== null
+        ) {
+          e.preventDefault();
+          setSelectedNodeId(null);
+          setSelectedEdge(null);
+        }
         return;
       }
       if (e.key !== "Delete" && e.key !== "Backspace") return;

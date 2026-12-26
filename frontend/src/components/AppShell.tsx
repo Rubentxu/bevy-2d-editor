@@ -58,7 +58,7 @@ import type { EditorCommandDescriptor } from "../commands/editorCommands";
 import type { SceneFeature } from "../features/scene/scene-feature";
 import type { SceneInfo } from "../hooks/useScenes";
 import type { ReactNode } from "react";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import packageJson from "../../package.json";
 
 /**
@@ -301,6 +301,48 @@ export function AppShell(props: AppShellProps) {
         : null);
     setExportRustOpen(true);
   };
+
+  // TASK-551: land focus on the entered mode's document tab after
+  // every mode switch. The tab is persistent across modes and
+  // named ("Scene" / "Logic" / "Code" / "Asset: …"), so keyboard
+  // and screen-reader users get an announced, stable landing
+  // point instead of <body> when the exiting surface (menu item,
+  // Back button, editor chrome) unmounts — the dialogs already
+  // restore focus this way (TASK-42); mode transitions did not.
+  // TASK-147 guards: never steal focus from a modal dialog that
+  // owns it, nor from a text field the user is typing in, and
+  // never re-focus the element that already has focus. Play/world
+  // have no document tab (play entry already focuses the canvas,
+  // TASK-147) and keep their prior behavior.
+  const prevEditorModeRef = useRef(editorMode);
+  useEffect(() => {
+    const prevMode = prevEditorModeRef.current;
+    prevEditorModeRef.current = editorMode;
+    if (prevMode === editorMode) return;
+    if (typeof document === "undefined") return;
+    if (
+      editorMode !== "scene" &&
+      editorMode !== "logic" &&
+      editorMode !== "code" &&
+      editorMode !== "asset-authoring"
+    ) {
+      return;
+    }
+    const modalOpen = document.querySelector(
+      '[role="dialog"][aria-modal="true"]',
+    );
+    const active = document.activeElement as HTMLElement | null;
+    const typing = active?.closest(
+      'input,textarea,select,[contenteditable="true"]',
+    );
+    if (modalOpen || typing) return;
+    const destination = document.querySelector<HTMLElement>(
+      `[data-testid="task27-doc-tab-${editorMode}"]`,
+    );
+    if (destination && destination !== active) {
+      destination.focus({ preventScroll: true });
+    }
+  }, [editorMode]);
 
   // TASK-360: WelcomeOverlay is the single welcome surface; the former
   // OnboardingBanner strip was removed. The tour remains reachable
