@@ -11,8 +11,11 @@ import { readdirSync, readFileSync, existsSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 
 export const KNOWN_EXCLUDED = {
-  // TASK-126: product bug (refreshGraph with no graph open) keeps this spec red; wire it back once fixed.
-  "code-export.spec.ts": "known product bug, refreshGraph without open graph (TASK-126)",
+  // TASK-480: drained. The last entry (code-export.spec.ts, TASK-126
+  // refreshGraph-with-no-graph-open bug) was revalidated with real WASM
+  // after TASK-367 made the hook treat that state as the empty state;
+  // the spec now runs in the Full cohort (playwright.full.config.ts),
+  // so no deliberate exclusions remain.
 };
 
 export const PIPELINES = [

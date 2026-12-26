@@ -8,7 +8,9 @@ import { defineConfig, devices } from "@playwright/test";
  * Projects (disjoint file lists, except the six files whose duplicate
  * execution across the former cohort-tasks and full lines is preserved
  * on purpose):
- * - `chromium`: the @full-tagged specs. No tag filter is needed here:
+ * - `chromium`: the @full-tagged specs (plus code-export, absorbed
+ *   by TASK-480 after its TASK-126 exclusion was revalidated). No tag
+ *   filter is needed here:
  *   the TASK-335 --list sweep proved every test in these files already
  *   ran under the former tag filter (zero excluded tests), so running
  *   the files whole is the same test set. The project keeps the name
@@ -54,6 +56,7 @@ export default defineConfig({
     "baseline-cycle.spec.ts",
     "code-aware-ai.spec.ts",
     "code-editor.spec.ts",
+    "code-export.spec.ts",
     "code-files-no-flood.spec.ts",
     "compact-mode.spec.ts",
     "crash-recovery.spec.ts",
@@ -249,6 +252,7 @@ export default defineConfig({
         "baseline-cycle.spec.ts",
         "code-aware-ai.spec.ts",
         "code-editor.spec.ts",
+        "code-export.spec.ts",
         "code-files-no-flood.spec.ts",
         "compact-mode.spec.ts",
         "crash-recovery.spec.ts",

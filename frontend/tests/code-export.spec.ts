@@ -89,10 +89,10 @@ test.describe("Code Export — ExportRustModal", { tag: ["@full"] }, () => {
     expect(source).toContain("pub struct ScenePlugin");
 
     // No console errors should have occurred.
-    // NOTE (TASK-126): currently red on this assertion only — product
-    // emits error-type "useLogicGraph: refreshGraph failed: No logic
-    // graph open" on its poll cadence regardless of this flow. Do not
-    // cable until that logging is fixed; evidence in TASK-126 report.
+    // NOTE (TASK-480): revalidated green with real WASM at a9e0ba6 —
+    // TASK-367 made refreshGraph treat "No logic graph open" as the
+    // empty state instead of an error, so this assertion passes and
+    // the spec runs in the Full cohort.
     expect(consoleLogs).toEqual([]);
   });
 
