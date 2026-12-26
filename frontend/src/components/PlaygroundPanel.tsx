@@ -32,6 +32,13 @@
  * pre-filled id is still described so it shows its schema
  * or the typed not-installed reason.
  *
+ * TASK-552: the same honesty in editor language — the
+ * header names the goal and the first action, the empty
+ * generator state gives the exact terminal install command
+ * (verified in `kits/generators/README.md` / the CLI
+ * `generator-install` flags), and typed `not_run` statuses
+ * are labelled "not run yet" without dropping the token.
+ *
  * Composition, not duplication: proposals a flow publishes
  * are mirrored into the GUI pending book and appear in the
  * ChangeWorkbench tab (where they can also be reviewed and
@@ -103,12 +110,19 @@ function humanizeBridgeError(
     /(unknown|unrecognized|unsupported)[^.]*\b(step|kind)\b/.test(text)
   ) {
     message = `Step "${stepKind}" was not recognized by the playground core. Check the step type, then try again.`;
+  } else if (/not_run/.test(text)) {
+    // TASK-552: typed not_run failures (status `failed`,
+    // error code `not_run`) must read as "not run yet" —
+    // checked before the generator branch, whose `unknown`
+    // alternative would otherwise match `wasm32-unknown-unknown`.
+    message =
+      "This step was not run yet in this browser panel (not_run): running a generator happens on the native SDK/CLI lane, not here. The technical details below show the exact typed reason.";
   } else if (
     /generator/.test(text) &&
     /not found|unknown|not installed/.test(text)
   ) {
     message =
-      "That generator isn't installed in this project. Installed generators are project records under generators/<id>.generator.json, added outside this GUI with the native SDK/CLI generator-install command — there is no generator install control here. Install one, then use Reload generators.";
+      "That generator isn't installed in this project yet. This panel can't install generators — there is no install button here. To add one, run editor-scene-cli generator-install --project-dir <proj> --from kits/generators/platformer-native in a terminal from your project folder (replace <proj> with your project folder), then press Reload generators.";
   } else if (context === "snapshot") {
     message =
       "Couldn't load the Playground state. Reload the scene, then try again.";
@@ -119,6 +133,20 @@ function humanizeBridgeError(
       "The flow couldn't run. Check the steps (valid ids and JSON), then try again.";
   }
   return { message, detail };
+}
+
+/** TASK-552: user-facing label for a step status. The raw
+ * contract token stays visible (precise, and the regression
+ * specs assert it); a typed `not_run` — carried either as
+ * the status or as the failure error code (observed live:
+ * status `failed`, code `not_run`) — gains its plain
+ * meaning "not run yet". */
+function statusLabel(outcome: PlaygroundStepOutcome): string {
+  const code = asRecord(outcome.failure?.error)?.code;
+  if (outcome.status === "not_run" || code === "not_run") {
+    return `${outcome.status} — not run yet (not_run: running a generator happens on the native SDK/CLI lane, not in this browser panel)`;
+  }
+  return outcome.status;
 }
 
 function stepFailureMessage(outcome: PlaygroundStepOutcome): string {
@@ -548,7 +576,7 @@ export default function PlaygroundPanel() {
     if (!genId) {
       setError({
         message:
-          "Experiment needs a generator. Pick one from the Installed generator list or type its exact id (e.g. gen.platformer.fragment) — installed generators are stored under generators/<id>.generator.json.",
+          "Experiment needs a generator. Choose an installed generator above, or type its exact id (for example gen.platformer.fragment). If none is installed yet, use the terminal command in the note above to install one, then press Reload generators.",
         detail: null,
       });
       return;
@@ -666,9 +694,13 @@ export default function PlaygroundPanel() {
       <header className="pg-header">
         <h2>Playground</h2>
         <p className="pg-subtitle">
-          Compose a flow over the shared playground core (discover → experiment
-          → publish → preview → apply/reject → annotate → playtest → snapshot).
-          Published proposals also appear in the Workbench tab.
+          Try ideas here without changing your scene: add steps, run them, and
+          review any proposal in the Workbench tab before applying it.
+        </p>
+        <p className="pg-hint" data-testid="pg-first-action">
+          First step: press <strong>Starter flow</strong>, then{" "}
+          <strong>Run flow</strong> — it only reads your open scene and reports
+          what it finds.
         </p>
       </header>
 
@@ -745,7 +777,8 @@ export default function PlaygroundPanel() {
       </ol>
       {steps.length === 0 && (
         <p className="pg-empty">
-          No steps yet — load the starter flow or add steps below.
+          No steps yet — press Starter flow above to add the first steps, or add
+          steps below.
         </p>
       )}
 
@@ -830,14 +863,19 @@ export default function PlaygroundPanel() {
             generators.length === 0 &&
             !generatorsError && (
               <p className="pg-hint" data-testid="pg-generators-empty">
-                No generators installed in this project. Generators are
-                installed project records stored under
-                generators/&lt;id&gt;.generator.json, added outside this GUI
-                with the native SDK/CLI generator-install command (e.g. from
-                kits/generators/platformer-native) — this panel has no generator
-                install control. After installing one, Reload generators lists
-                it here; until then the typed id below is described on its own
-                (schema, or the not-installed reason).
+                No generators installed in this project yet. A generator is a
+                small add-on that builds part of a level (for example a
+                platformer fragment). This panel can use an installed generator,
+                but it cannot install one — that is why there is no install
+                button here. To add one, run this in a terminal from your
+                project folder:{" "}
+                <code>
+                  editor-scene-cli generator-install --project-dir &lt;proj&gt;
+                  --from kits/generators/platformer-native
+                </code>{" "}
+                (replace &lt;proj&gt; with your project folder; the kit folder
+                must be inside the project), then press Reload generators and it
+                will appear in the list above.
               </p>
             )}
           <button
@@ -877,15 +915,12 @@ export default function PlaygroundPanel() {
               id="pg-generator-hint"
               data-testid="pg-generator-hint"
             >
-              Pick an installed generator above — the list is loaded live from
-              this project's registry — or type an exact id here as a manual
-              override (installed under generators/&lt;id&gt;.generator.json;
-              installation happens outside this GUI via the native SDK/CLI
-              generator-install command, then Reload generators). Choosing one
-              loads its parameter schema below; the pre-filled id is described
-              too, so it shows its schema or why it isn't installed. Generation
-              itself runs on the native SDK/CLI lane: here the experiment step
-              stops as typed not_run.
+              Pick an installed generator above, or type its exact id here (for
+              example gen.platformer.fragment). Choosing one shows its settings
+              below. This panel can describe a generator and prepare an
+              experiment, but running the generator itself happens in the native
+              editor (SDK/CLI) — so here the experiment step stops as not_run
+              (not run yet) and does not generate anything.
             </span>
           </label>
           {descriptionLoading && (
@@ -950,10 +985,11 @@ export default function PlaygroundPanel() {
               onChange={(e) => setGeneratorParameters(e.target.value)}
             />
             <span className="pg-hint" id="pg-generator-parameters-hint">
-              JSON object; {"{}"} applies the generator's schema defaults
+              JSON object; {"{}"} applies the generator's declared defaults
               (listed above when a generator is described). Edit values here;
-              they are sent as-is, and the experiment step on this browser lane
-              stops as typed not_run.
+              they are sent as-is. Note: in this browser panel the experiment
+              step stops as not_run (not run yet) — running a generator happens
+              on the native SDK/CLI lane.
             </span>
           </label>
           <label>
@@ -1132,7 +1168,9 @@ export default function PlaygroundPanel() {
           )}
           {snapshot.not_run.length > 0 && (
             <details>
-              <summary>Declared NOT_RUN surfaces</summary>
+              <summary>
+                Not run yet in this panel (declared NOT_RUN surfaces)
+              </summary>
               <ul>
                 {snapshot.not_run.map((line) => (
                   <li key={line}>{line}</li>
@@ -1160,7 +1198,7 @@ export default function PlaygroundPanel() {
                 data-testid={`pg-step-${outcome.index}-${outcome.kind}`}
               >
                 <span>
-                  {outcome.index + 1}. {outcome.kind} — {outcome.status}
+                  {outcome.index + 1}. {outcome.kind} — {statusLabel(outcome)}
                 </span>
                 {outcome.failure && (
                   <>
