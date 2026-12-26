@@ -1,9 +1,10 @@
 ---
 id: TASK-551
 title: Foco al cambiar de modo y Escape consistente en logica
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T20:40:03Z'
+updated_date: '2026-12-26T21:50:33Z'
 labels:
   - ux
   - gui

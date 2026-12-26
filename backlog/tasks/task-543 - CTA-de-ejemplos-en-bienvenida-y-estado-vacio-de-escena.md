@@ -1,10 +1,10 @@
 ---
 id: TASK-543
 title: CTA de ejemplos en bienvenida y estado vacio de escena
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-26T20:38:53Z'
-updated_date: '2026-12-26T21:43:07Z'
+updated_date: '2026-12-26T21:50:31Z'
 labels:
   - ux
   - gui
@@ -21,6 +21,12 @@ Auditoria UX (/tmp/ux-audit-1 shots 00/09/49): primer uso aterriza en escena vac
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Bienvenida y/o estado vacio de escena ofrecen abrir un ejemplo con un clic
-- [ ] #2 El ejemplo abierto es navegable y el tour menciona la opcion
+- [x] #1 Bienvenida y/o estado vacio de escena ofrecen abrir un ejemplo con un clic
+- [x] #2 El ejemplo abierto es navegable y el tour menciona la opcion
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Supervision reverifico: tsc 0 sobre 29f4520. Bienvenida y estado vacio sin guia y ejemplos escondidos en File. Ahora ambas superficies ofrecen abrir un ejemplo con un clic reutilizando handleOpenSample con su guardia de TASK-538 (sin bypass). Spec focal segun worker.
+<!-- SECTION:FINAL_SUMMARY:END -->

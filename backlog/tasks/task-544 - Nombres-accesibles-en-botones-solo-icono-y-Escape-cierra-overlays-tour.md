@@ -1,9 +1,10 @@
 ---
 id: TASK-544
 title: Nombres accesibles en botones solo-icono y Escape cierra overlays (tour)
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T20:39:02Z'
+updated_date: '2026-12-26T21:50:32Z'
 labels:
   - ux
   - gui
