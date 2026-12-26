@@ -132,6 +132,33 @@ const GUI_WITNESS_COMMAND =
 // pipeline). Never part of the quick gate (no Playwright there).
 const COURSE_REGRESSION_COMMAND =
   "cd frontend && npx playwright test --config=playwright.task447.config.ts tests/task447-course-add-component.spec.ts";
+// TASK-466: exact Add Component route (button -> handler -> verifier
+// -> gateway -> Rust processor/bindings -> course adapter/spec).
+// A change to ANY node selects the course regression once (push
+// dedups by command); a missing required file escalates to full
+// (AC2), never a silent drop. TASK-460's single verdict lives in
+// the adapter + task447 spec, so covering them covers 460; the
+// TASK-442 sister spec keeps its own focal config lane below.
+const COURSE_SPEC_PATH = "frontend/tests/task447-course-add-component.spec.ts";
+const COURSE_CONFIG_PATH = "frontend/playwright.task447.config.ts";
+const COURSE_ADAPTER_PATH = "frontend/tests/course/add-component.ts";
+const COURSE_REQUIRED_FILES = [COURSE_SPEC_PATH, COURSE_CONFIG_PATH, COURSE_ADAPTER_PATH];
+const COURSE_ROUTE_FRONTEND = new Set([
+  "frontend/src/components/AddComponentButton.tsx",
+  "frontend/src/hooks/useSceneHandlers.ts",
+  "frontend/src/hooks/scene-state-controller.ts",
+  "frontend/src/services/EditorGateway.ts",
+]);
+const COURSE_ROUTE_RUST = new Set([
+  "crates/editor-model/src/command.rs",
+  "crates/editor-application/src/authoring.rs",
+  "crates/editor-bevy/src/processor.rs",
+  "crates/editor-bevy/src/lib.rs",
+]);
+const TASK442_SPEC_PATH = "frontend/tests/task442-wasm-availability.spec.ts";
+const TASK442_CONFIG_PATH = "frontend/playwright.task442.config.ts";
+const TASK442_LANE_COMMAND =
+  "cd frontend && npx playwright test --config=playwright.task442.config.ts tests/task442-wasm-availability.spec.ts";
 // TASK-449: focal specs wired into the existing domain/full cohorts
 // (inventory coverage); their dedicated playwright.taskXXX.config.ts
 // stay focal launchers on own ports. A change to one selects its
@@ -405,7 +432,19 @@ export function planSelection(root, files, { full = false, head = null, treeKey 
     return true;
   };
   const cratesTouched = new Set();
-  const impact = { crates: {}, capabilityWitnesses: [], galleryWitnesses: [], guiWitnesses: [] };
+  const impact = { crates: {}, capabilityWitnesses: [], galleryWitnesses: [], guiWitnesses: [], courseWitnesses: [] };
+
+  // TASK-466: course regression push with its AC2 existence gate.
+  // Returns an escalation problem (caller returns fallback()) or
+  // null after pushing; push dedups, so the lane is selected once.
+  const pushCourseRegression = (p, detail) => {
+    const missing = COURSE_REQUIRED_FILES.filter((f) => !existsSync(join(root, f)));
+    if (missing.length > 0)
+      return `course regression (TASK-447) required by ${p} but missing on disk: ${missing.join(", ")}; cannot verify impact`;
+    if (push("L3", COURSE_REGRESSION_COMMAND, `course regression: ${detail} (TASK-447/466, outside quick)`))
+      impact.courseWitnesses.push(COURSE_REGRESSION_COMMAND);
+    return null;
+  };
 
   // TASK-404: cargo metadata graph, loaded lazily (only crate src
   // changes need it) and at most once per plan. Load/parse/model
@@ -610,6 +649,14 @@ export function planSelection(root, files, { full = false, head = null, treeKey 
           crossFeatures: [...expanded.cross.keys()].sort(),
           featureWitnesses,
         };
+        // TASK-466: exact Rust nodes of the Add Component route
+        // (command definition, add_component service, kernel
+        // processor, dispatch/snapshot bindings) also select the
+        // course regression; every other Rust change does not.
+        if (COURSE_ROUTE_RUST.has(p)) {
+          const problem = pushCourseRegression(p, `Rust Add Component route changed: ${p}`);
+          if (problem) return fallback(problem);
+        }
       }
       continue;
     }
@@ -617,9 +664,25 @@ export function planSelection(root, files, { full = false, head = null, treeKey 
     // a change there selects the course regression spec (L3).
     if (
       p.startsWith("frontend/tests/course/") ||
-      p === "frontend/playwright.task447.config.ts"
+      p === COURSE_CONFIG_PATH
     ) {
-      push("L3", COURSE_REGRESSION_COMMAND, `course regression lane for changed: ${p} (TASK-447, outside quick)`);
+      const problem = pushCourseRegression(p, `course adapter/config changed: ${p}`);
+      if (problem) return fallback(problem);
+      continue;
+    }
+    // TASK-466: the course and TASK-442 sister specs select their
+    // dedicated-config focal lanes (own port, one browser), never
+    // the generic no-config spec lane below.
+    if (p === COURSE_SPEC_PATH) {
+      const problem = pushCourseRegression(p, `course spec changed: ${p}`);
+      if (problem) return fallback(problem);
+      continue;
+    }
+    if (p === TASK442_SPEC_PATH) {
+      const missing = [TASK442_CONFIG_PATH, TASK442_SPEC_PATH].filter((f) => !existsSync(join(root, f)));
+      if (missing.length > 0)
+        return fallback(`TASK-442 focal lane required by ${p} but missing on disk: ${missing.join(", ")}; cannot verify impact`);
+      push("L3", TASK442_LANE_COMMAND, `TASK-442 focal lane for changed: ${p} (TASK-442/466, outside quick)`);
       continue;
     }
     // TASK-449: dedicated focal configs are not specs themselves; a
@@ -646,12 +709,14 @@ export function planSelection(root, files, { full = false, head = null, treeKey 
           return fallback(`GUI source changed but functional witness frontend/tests/capabilities-smoke.spec.ts is missing; cannot verify impact: ${p}`);
         if (push("L3", GUI_WITNESS_COMMAND, `GUI functional witness: capabilities-smoke spec (smoke config) for rendered UI change ${p}`))
           impact.guiWitnesses.push(GUI_WITNESS_COMMAND);
-        // TASK-447: the component the course scenario gestures on;
-        // its change selects the course regression too (L3, outside
-        // quick). Spec existence is covered by the inventory gate.
-        if (p === "frontend/src/components/AddComponentButton.tsx") {
-          push("L3", COURSE_REGRESSION_COMMAND, `course regression: Add Component surface changed: ${p} (TASK-447, outside quick)`);
-        }
+      }
+      // TASK-466: every exact frontend node of the Add Component
+      // route (button, handler, verifier/controller, gateway)
+      // selects the course regression; .ts nodes get it here too,
+      // not only rendered .tsx surfaces. Missing witness = full.
+      if (COURSE_ROUTE_FRONTEND.has(p)) {
+        const problem = pushCourseRegression(p, `Add Component route changed: ${p}`);
+        if (problem) return fallback(problem);
       }
       continue;
     }

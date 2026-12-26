@@ -910,6 +910,68 @@ test("TASK-425 changed test file not declared in cargo metadata escalates to ful
   assert.match(noTargets.reason, /declares no test targets in cargo metadata/);
 });
 
+// TASK-466 (AC1/AC2): the Add Component route is closed tabularly —
+// button, handler, verifier/controller, gateway, the exact Rust
+// nodes, the course adapter/config and both sister specs each
+// select their focal lane exactly once; unrelated changes select
+// none; a missing required witness escalates explicitly to full.
+const COURSE_COMMAND_466 =
+  "cd frontend && npx playwright test --config=playwright.task447.config.ts tests/task447-course-add-component.spec.ts";
+const TASK442_COMMAND_466 =
+  "cd frontend && npx playwright test --config=playwright.task442.config.ts tests/task442-wasm-availability.spec.ts";
+
+test("TASK-466 every Add Component route node selects the course regression exactly once", () => {
+  const routeFiles = [
+    "frontend/src/components/AddComponentButton.tsx",
+    "frontend/src/hooks/useSceneHandlers.ts",
+    "frontend/src/hooks/scene-state-controller.ts",
+    "frontend/src/services/EditorGateway.ts",
+    "crates/editor-model/src/command.rs",
+    "crates/editor-application/src/authoring.rs",
+    "crates/editor-bevy/src/processor.rs",
+    "crates/editor-bevy/src/lib.rs",
+    "frontend/tests/course/add-component.ts",
+    "frontend/playwright.task447.config.ts",
+    "frontend/tests/task447-course-add-component.spec.ts",
+  ];
+  for (const f of routeFiles) {
+    const plan = planSelection(REPO, [f]);
+    assert.equal(plan.mode, "focal", f);
+    const hits = plan.steps.filter((s) => s.command === COURSE_COMMAND_466);
+    assert.equal(hits.length, 1, `course lane once for ${f}`);
+    assert.ok(
+      plan.steps.some((s) => s.command === "node tools/pipeline-inventory/inventory.mjs"),
+      `inventory control retained for ${f}`,
+    );
+  }
+  // All frontend route nodes together: still exactly one selection.
+  const combined = planSelection(REPO, routeFiles.slice(0, 4));
+  assert.equal(combined.steps.filter((s) => s.command === COURSE_COMMAND_466).length, 1);
+  // Sister spec TASK-442 keeps its dedicated-config lane (no generic lane).
+  const plan442 = planSelection(REPO, ["frontend/tests/task442-wasm-availability.spec.ts"]);
+  assert.equal(plan442.steps.filter((s) => s.command === TASK442_COMMAND_466).length, 1);
+  assert.ok(!plan442.steps.some((s) => s.command === COURSE_COMMAND_466));
+});
+
+test("TASK-466 unrelated changes select no course regression", () => {
+  const unrelated = [
+    "frontend/src/services/webmcp-adapter.ts",
+    "frontend/src/components/SchemaAuthoringPanel.tsx",
+    "crates/editor-model/src/rig.rs",
+  ];
+  for (const f of unrelated) {
+    const plan = planSelection(REPO, [f]);
+    assert.ok(!plan.steps.some((s) => s.command.includes("task447")), `no course lane for ${f}`);
+  }
+});
+
+test("TASK-466 missing course witness escalates to full without focal leaks", (t) => {
+  const root = makeFixture(t);
+  const plan = planSelection(root, ["frontend/src/hooks/useSceneHandlers.ts"]);
+  assertNoFocalLeak(plan);
+  assert.match(plan.reason, /course regression \(TASK-447\) required by frontend\/src\/hooks\/useSceneHandlers\.ts but missing on disk/);
+});
+
 test("TASK-425 curated dependent witness undeclared in metadata escalates to full without leaks", (t) => {
   const root = makeImpactFixture(t, { "crates/editor-model/src/lib.rs": "pub fn x() {}\n" });
   // gallery_corpus is declared so the Gallery check passes and the
