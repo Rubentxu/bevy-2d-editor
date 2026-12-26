@@ -40,6 +40,7 @@ import ViewportControls from "./components/ViewportControls";
 import CommandPalette from "./components/CommandPalette";
 import CheatSheet from "./components/CheatSheet";
 import type { NavigationTarget } from "./types/navigation";
+import type { CodeEditorActions } from "./components/CodeEditor";
 
 const LogicGraphEditor = lazy(() => import("./components/LogicGraphEditor"));
 import { useCanvasViewport } from "./hooks/useCanvasViewport";
@@ -243,10 +244,7 @@ function AppInner() {
   // are ref-held (registered by CodeEditor); state is change-only.
   const [codeDirty, setCodeDirty] = useState(false);
   const [codeFileName, setCodeFileName] = useState<string | null>(null);
-  const codeActionsRef = useRef<{
-    save: () => Promise<void>;
-    discard: () => Promise<void>;
-  } | null>(null);
+  const codeActionsRef = useRef<CodeEditorActions | null>(null);
   const handleCodeDirtyChange = useCallback(
     (dirty: boolean, fileName: string | null) => {
       setCodeDirty((prev) => (prev === dirty ? prev : dirty));
@@ -255,12 +253,7 @@ function AppInner() {
     [],
   );
   const registerCodeActions = useCallback(
-    (
-      actions: {
-        save: () => Promise<void>;
-        discard: () => Promise<void>;
-      } | null,
-    ) => {
+    (actions: CodeEditorActions | null) => {
       codeActionsRef.current = actions;
     },
     [],
@@ -669,7 +662,12 @@ function AppInner() {
       code: {
         dirty: codeDirty,
         save: async () => {
-          await codeActionsRef.current?.save();
+          // TASK-469: an unregistered editor cannot confirm the
+          // draft — fail the guard instead of resolving into a
+          // silent leave that unmounts and loses the text.
+          const actions = codeActionsRef.current;
+          if (!actions) throw new Error("Code editor unavailable");
+          await actions.save();
         },
         discard: async () => {
           await codeActionsRef.current?.discard();

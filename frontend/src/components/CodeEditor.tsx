@@ -18,6 +18,18 @@ import ConfirmDialog from "./ConfirmDialog";
 import type { NavigationTarget } from "../types/navigation";
 
 /**
+ * TASK-469: the save/discard pair the composition root holds for the
+ * dirty guard. Declared once here and imported by App.tsx (type-only)
+ * instead of restating the pair per consumer; `save` is the strict
+ * hook save — it rejects unless the active draft was confirmed in
+ * storage, and the guard continues only on fulfillment.
+ */
+export interface CodeEditorActions {
+  save: () => Promise<void>;
+  discard: () => Promise<void>;
+}
+
+/**
  * Props for CodeEditor — extends the hook's state with navigation support.
  */
 export interface CodeEditorProps {
@@ -36,12 +48,7 @@ export interface CodeEditorProps {
    * root (refs today; null on unmount). `discard` reloads the
    * current file, dropping edits by explicit user choice.
    */
-  registerCodeActions?: (
-    actions: {
-      save: () => Promise<void>;
-      discard: () => Promise<void>;
-    } | null,
-  ) => void;
+  registerCodeActions?: (actions: CodeEditorActions | null) => void;
 }
 
 /**
@@ -76,6 +83,7 @@ export default function CodeEditor({
     error,
     open,
     save,
+    saveFromShortcut,
     create,
     setContent,
     delete: deleteFile,
@@ -183,11 +191,16 @@ export default function CodeEditor({
   const [deleteFileId, setDeleteFileId] = useState<string | null>(null);
   const [deleteFileName, setDeleteFileName] = useState("");
 
-  // Show error toast whenever the hook reports an error.
+  // Show error toast whenever the hook reports an error; hide it
+  // once the hook clears it (TASK-469: a recovered save must not
+  // leave the previous failure on screen).
   useEffect(() => {
     if (error) {
       setErrorMessage(error);
       setErrorVisible(true);
+    } else {
+      setErrorVisible(false);
+      setErrorMessage(null);
     }
   }, [error]);
 
@@ -196,17 +209,19 @@ export default function CodeEditor({
     setErrorMessage(null);
   }, []);
 
-  // Ctrl+S / Cmd+S → save
+  // Ctrl+S / Cmd+S → save. TASK-469: the shortcut goes through the
+  // non-rejecting wrapper so failures surface in the error bar
+  // instead of becoming unhandled rejections.
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key === "s") {
         e.preventDefault();
-        void save();
+        void saveFromShortcut();
       }
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [save]);
+  }, [saveFromShortcut]);
 
   // onChange fires on every keystroke. Skip no-op programmatic syncs
   // by comparing against the hook's current content.

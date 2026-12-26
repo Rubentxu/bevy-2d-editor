@@ -24,7 +24,13 @@ import {
  *
  * Race-condition guards:
  * - `setContent` only marks dirty when content actually changes (vs last-saved snapshot)
- * - `save` captures current id at invocation; only clears dirty if no keystroke during await
+ * - TASK-469: `save` is strict — it resolves only when the call-time
+ *   snapshot reached storage and the live draft still equals it, and
+ *   rejects with the cause otherwise. Writes serialize through a
+ *   tail promise so overlapping saves cannot land out of order;
+ *   same-revision repeats share the in-flight attempt.
+ * `saveFromShortcut` wraps the strict save for Ctrl+S: it never
+ * rejects, it surfaces the cause through `error` instead.
  * - `deleteFile` reads current id from a ref (not closure) to avoid stale read on rapid switch
  * - `refresh` does NOT clear errors from other operations (toast flicker prevention)
  */
@@ -40,13 +46,29 @@ export function useCodeFiles() {
   const [lastSavedContent, setLastSavedContent] = useState<string>("");
   const dirty = content !== lastSavedContent;
 
-  // currentIdRef lets async callbacks (deleteFile) read the LATEST id rather
-  // than the closure-captured one. Prevents the stale-closure race when the
-  // user rapidly opens a different file after triggering a delete.
+  // currentIdRef lets async callbacks (deleteFile, save) read the
+  // LATEST id rather than the closure-captured one. Prevents the
+  // stale-closure race when the user rapidly opens a different file
+  // after triggering a delete. Synced in the render body (the
+  // latest-ref pattern used across this codebase) so an in-flight
+  // save observes a switch in the same commit that renders it.
   const currentIdRef = useRef<string | null>(null);
-  useEffect(() => {
-    currentIdRef.current = currentId;
-  }, [currentId]);
+  currentIdRef.current = currentId;
+
+  // TASK-469: draft identity + revision for the strict save contract.
+  // `open`/`deleteFile` replace the draft object; `setContent` bumps
+  // its revision. A save only confirms the draft it launched from.
+  const activeDraft = useRef({ revision: 0 });
+  // Synchronous mirror of `content`: after an edit lands while a
+  // write is in flight, state may still show the call-time snapshot.
+  const contentRef = useRef("");
+  // Serializes writes (overlapping saves cannot land out of order in
+  // storage); a same id+revision repeat shares the in-flight attempt.
+  const saveTailRef = useRef<Promise<void>>(Promise.resolve());
+  const saveInFlightRef = useRef<{
+    key: string;
+    promise: Promise<void>;
+  } | null>(null);
 
   /**
    * Refresh the file list from the backend. Does NOT clear errors.
@@ -124,6 +146,10 @@ export function useCodeFiles() {
         setError(result.error);
         return;
       }
+      // New draft identity: an in-flight save of the previous file
+      // must not confirm (or mark clean) this one.
+      activeDraft.current = { revision: 0 };
+      contentRef.current = result.value;
       setCurrentId(id);
       setContentState(result.value);
       setLastSavedContent(result.value);
@@ -135,31 +161,80 @@ export function useCodeFiles() {
   }, []);
 
   /**
-   * Save the current content to OPFS.
-   * Captures currentId at invocation time to avoid stale-closure race
-   * if the user switches files during the in-flight save.
+   * TASK-469: strict save for the navigation guard ("Save and
+   * leave"). Resolves only when the call-time snapshot reached
+   * storage AND the live draft still equals it; rejects with the
+   * cause otherwise (mirrored to `error` too). The guard continues
+   * only on fulfillment, so a rejection keeps dialog, text and
+   * destination untouched. Captures id/content/draft at invocation
+   * to avoid stale-closure races if the file switches mid-write.
    */
   const save = useCallback(async () => {
-    const idAtCall = currentIdRef.current;
-    if (!idAtCall) return;
-    try {
-      const result = await writeSourceFile(idAtCall, content);
+    const id = currentId;
+    if (!id) {
+      const message = "No matching source file";
+      setError(message);
+      throw new Error(message);
+    }
+    const draft = activeDraft.current;
+    const snapshot = content;
+    const key = `${id}#${draft.revision}`;
+    const inFlight = saveInFlightRef.current;
+    if (inFlight && inFlight.key === key) return inFlight.promise;
+
+    const attempt = async (): Promise<void> => {
+      let result: Awaited<ReturnType<typeof writeSourceFile>>;
+      try {
+        result = await writeSourceFile(id, snapshot);
+      } catch (e) {
+        const message = e instanceof Error ? e.message : String(e);
+        setError(message);
+        throw new Error(message);
+      }
       if (!result.ok) {
         setError(result.error);
-        return;
+        throw new Error(result.error);
       }
-      // Only update lastSavedContent (which clears dirty) if id hasn't
-      // changed during the await. Prevents overwriting the new file's
-      // dirty state with the old file's saved state.
-      if (currentIdRef.current === idAtCall) {
-        setLastSavedContent(content);
+      // The active file/draft moved on while writing: storage got
+      // the snapshot, but it does not confirm the current draft.
+      if (currentIdRef.current !== id || activeDraft.current !== draft) {
+        throw new Error("The active source file changed during save.");
+      }
+      // Record what was really written first, so `dirty` keeps the
+      // difference against storage when the text moved on mid-write.
+      // Returning to the snapshot text leaves nothing unsaved.
+      setLastSavedContent(snapshot);
+      if (contentRef.current !== snapshot) {
+        const message =
+          "The document changed during save. Review and save again.";
+        setError(message);
+        throw new Error(message);
       }
       setError(null);
+    };
+
+    const promise = saveTailRef.current.catch(() => undefined).then(attempt);
+    saveTailRef.current = promise;
+    saveInFlightRef.current = { key, promise };
+    const clearInFlight = () => {
+      if (saveInFlightRef.current?.promise === promise) {
+        saveInFlightRef.current = null;
+      }
+    };
+    promise.then(clearInFlight, clearInFlight);
+    return promise;
+  }, [currentId, content]);
+
+  // A shortcut has no navigation guard to report the failure:
+  // convert the strict rejection into the editor error state.
+  const saveFromShortcut = useCallback(async () => {
+    if (!currentId) return;
+    try {
+      await save();
     } catch (e) {
-      console.error("useCodeFiles: save failed:", e);
       setError(e instanceof Error ? e.message : String(e));
     }
-  }, [content]);
+  }, [currentId, save]);
 
   /**
    * Create a new source file and open it.
@@ -188,6 +263,9 @@ export function useCodeFiles() {
    * @param s - New content string
    */
   const setContent = useCallback((s: string) => {
+    if (s === contentRef.current) return;
+    activeDraft.current.revision++;
+    contentRef.current = s;
     setContentState(s);
   }, []);
 
@@ -202,6 +280,8 @@ export function useCodeFiles() {
       try {
         await deleteSourceFile(id);
         if (id === currentIdRef.current) {
+          activeDraft.current = { revision: 0 };
+          contentRef.current = "";
           setCurrentId(null);
           setContentState("");
           setLastSavedContent("");
@@ -274,6 +354,7 @@ export function useCodeFiles() {
     // Operations
     open,
     save,
+    saveFromShortcut,
     create,
     setContent,
     delete: deleteFile,
