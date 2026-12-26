@@ -58,7 +58,9 @@ test.describe("UX Onboarding — Add Entity button + N shortcut", { tag: ["@full
     const addBtn = page.locator('[data-testid="add-entity-btn"]');
     await expect(addBtn).toBeVisible();
     await expect(addBtn).toContainText(/Add Entity/);
-    await expect(addBtn).toHaveAttribute("title", /Create new entity \(N\)/);
+    // TASK-457: the tooltip projects the same catalog label+shortcut
+    // as the visible text (was the divergent "Create new entity (N)").
+    await expect(addBtn).toHaveAttribute("title", /Add Entity \(N\)/);
   });
 
   test("Clicking '+ Add Entity' creates a visible entity in the hierarchy", async ({ page }) => {

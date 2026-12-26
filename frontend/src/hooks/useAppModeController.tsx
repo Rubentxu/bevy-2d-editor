@@ -289,6 +289,11 @@ export function useAppModeController(
                   ? findEditorCommand(editorCommands, "edit.delete")
                   : undefined
               }
+              addEntityCommand={
+                editorCommands
+                  ? findEditorCommand(editorCommands, "edit.new-entity")
+                  : undefined
+              }
             />
           </>
         )}

@@ -90,6 +90,16 @@ interface Props {
    * Absent = no context menu (standalone renders).
    */
   deleteEntityCommand?: EditorCommandDescriptor;
+  /**
+   * TASK-446/457: the shared `edit.new-entity` descriptor. When
+   * supplied, every Add Entity button (header in both states, plus
+   * the empty-state CTA) projects its label + shortcut instead of
+   * re-declaring the text. The click still routes through
+   * `onCreateEntity` (TASK-457 changes labels only). Absent =
+   * standalone renders fall back to the same literal, defined once
+   * below.
+   */
+  addEntityCommand?: EditorCommandDescriptor;
 }
 
 /** TASK-79: parent segment of an asset local path ("/root/door" -> "/root"). */
@@ -257,6 +267,7 @@ export default function HierarchyPanel({
   onCreateFromRecipe,
   onInspectRuntimeLogic,
   deleteEntityCommand,
+  addEntityCommand,
 }: Props) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editValue, setEditValue] = useState("");
@@ -1054,6 +1065,51 @@ export default function HierarchyPanel({
   // above dropGrabbed as reparentDestValid/requestReparent, shared by
   // all three gestures (keyboard, drag, menu).
 
+  // TASK-457: one rendered form per header CTA, shared by the
+  // empty and populated branches so the same action cannot drift
+  // in text (or vanish) between states. Add Entity projects the
+  // catalog descriptor when the parent supplies it; standalone
+  // renders keep the identical fallback literal.
+  const addEntityLabel = addEntityCommand?.label ?? "Add Entity";
+  const addEntityShortcut = addEntityCommand?.shortcut ?? "N";
+  const renderAddEntityButton = (testId: string, className: string) => (
+    <button
+      className={className}
+      data-testid={testId}
+      onClick={onCreateEntity}
+      title={`${addEntityLabel} (${addEntityShortcut})`}
+    >
+      + {addEntityLabel}{" "}
+      <span className="kbd-hint">({addEntityShortcut})</span>
+    </button>
+  );
+  const renderLogicHeaderButtons = () => (
+    <>
+      {onCreateFromRecipe && (
+        <button
+          type="button"
+          className="hierarchy-create-from-recipe-btn"
+          onClick={onCreateFromRecipe}
+          data-testid="hierarchy-create-from-recipe-btn"
+          title="Create a new logic graph from a recipe"
+        >
+          + Logic from recipe
+        </button>
+      )}
+      {onInspectRuntimeLogic && (
+        <button
+          type="button"
+          className="hierarchy-inspect-runtime-btn"
+          onClick={onInspectRuntimeLogic}
+          data-testid="hierarchy-inspect-runtime-btn"
+          title="Inspect runtime logic state"
+        >
+          Logic State
+        </button>
+      )}
+    </>
+  );
+
   const renderSearch = () => (
     <input
       type="search"
@@ -1089,16 +1145,9 @@ export default function HierarchyPanel({
       <div className="panel" data-testid="hierarchy-panel">
         <div className="panel-header">
           <h2>Hierarchy</h2>
-          {onCreateEntity && (
-            <button
-              className="add-entity-btn"
-              data-testid="add-entity-btn"
-              onClick={onCreateEntity}
-              title="Create new entity (N)"
-            >
-              + Add Entity <span className="kbd-hint">(N)</span>
-            </button>
-          )}
+          {onCreateEntity &&
+            renderAddEntityButton("add-entity-btn", "add-entity-btn")}
+          {renderLogicHeaderButtons()}
         </div>
         {renderSearch()}
         <div
@@ -1109,16 +1158,11 @@ export default function HierarchyPanel({
           <div className="panel-empty-subtitle">
             Press N or click below to start
           </div>
-          {onCreateEntity && (
-            <button
-              className="add-entity-btn add-entity-btn-cta"
-              data-testid="add-entity-btn-empty"
-              onClick={onCreateEntity}
-              title="Create new entity (N)"
-            >
-              + Add Entity <span className="kbd-hint">(N)</span>
-            </button>
-          )}
+          {onCreateEntity &&
+            renderAddEntityButton(
+              "add-entity-btn-empty",
+              "add-entity-btn add-entity-btn-cta",
+            )}
         </div>
       </div>
     );
@@ -1160,40 +1204,9 @@ export default function HierarchyPanel({
     >
       <div className="panel-header">
         <h2>Hierarchy</h2>
-        {onCreateEntity && (
-          <button
-            className="add-entity-btn"
-            data-testid="add-entity-btn"
-            onClick={onCreateEntity}
-            title="Create new entity (N)"
-          >
-            + Add Entity <span className="kbd-hint">(N)</span>
-          </button>
-        )}
-        {/* Logic Workflow v2: Create from Recipe */}
-        {onCreateFromRecipe && (
-          <button
-            type="button"
-            className="hierarchy-create-from-recipe-btn"
-            onClick={onCreateFromRecipe}
-            data-testid="hierarchy-create-from-recipe-btn"
-            title="Create a new logic graph from a recipe"
-          >
-            + Logic from recipe
-          </button>
-        )}
-        {/* Logic Workflow v2: Inspect Runtime Logic State */}
-        {onInspectRuntimeLogic && (
-          <button
-            type="button"
-            className="hierarchy-inspect-runtime-btn"
-            onClick={onInspectRuntimeLogic}
-            data-testid="hierarchy-inspect-runtime-btn"
-            title="Inspect runtime logic state"
-          >
-            Logic State
-          </button>
-        )}
+        {onCreateEntity &&
+          renderAddEntityButton("add-entity-btn", "add-entity-btn")}
+        {renderLogicHeaderButtons()}
       </div>
       {renderSearch()}
       {treeWarningText !== null && (
