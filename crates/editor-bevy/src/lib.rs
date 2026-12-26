@@ -558,20 +558,23 @@ pub fn dispatch_command_via_kernel(
     // undo and redo use — a duplicate store here caused edits to be applied to
     // an orphan scene while the UI read a different one.
     let (inverse, snapshot) = {
-        // Take the focus out of the session so the kernel call does not hold
-        // the session Mutex. The take/write-back pattern guarantees the lock
-        // is released for the duration of the kernel call.
-        let mut focus = crate::ports_bridge::with_scene_mut(|s| {
-            s.take_focused_scene().unwrap_or_default()
-        })
-        .ok_or_else(|| DispatchError::ExecutionFailed("EditorSession unavailable".to_string()))?;
-
-        if focus.is_empty() {
-            // The taken slot was already `Empty` — nothing to restore.
-            return Err(DispatchError::ExecutionFailed(
-                "No active scene".to_string(),
-            ));
-        }
+        // TASK-481: shared custody frontier (scene_session). The take
+        // captures the origin scene identity and releases the session
+        // lock for the whole kernel call; a failed take ran nothing.
+        let crate::scene_session::DetachedFocus {
+            focus: mut focus,
+            origin_path,
+        } = match crate::scene_session::take_focused_detached() {
+            Ok(d) => d,
+            Err(crate::scene_session::TakeFocusError::NoActiveDocument) => {
+                return Err(DispatchError::ExecutionFailed("No active scene".to_string()));
+            }
+            Err(crate::scene_session::TakeFocusError::SessionUnavailable { access }) => {
+                return Err(DispatchError::ExecutionFailed(format!(
+                    "EditorSession unavailable ({access})"
+                )));
+            }
+        };
 
         // Capture every fallible step's outcome first, then write the
         // focus back BEFORE propagating any error with `?`. Returning
@@ -630,10 +633,49 @@ pub fn dispatch_command_via_kernel(
             Ok((inverse, outcome.snapshot))
         })();
 
-        // Write the (possibly mutated) focus back in both cases, and only
-        // then propagate a captured error.
-        crate::ports_bridge::with_scene_mut(|s| s.set_focused_scene(focus));
-        outcome?
+        // TASK-481: the write-back is the commit point, on BOTH the
+        // success and the rejection path. Pre-fix this line discarded
+        // the `with_scene_mut` result: a refused write-back silently
+        // dropped the detached focus with the closure, then the code
+        // marked dirty and emitted the success JSON (or the bare
+        // kernel error) anyway. Now a refused write-back is NEVER a
+        // success and never the bare outcome error: the focus is
+        // stashed as pending custody and the error names both the
+        // kernel outcome and the write-back failure. Success and
+        // `mark_dirty` happen only after the write-back lands.
+        match crate::scene_session::write_back_detached(
+            crate::scene_session::DetachedFocus {
+                focus,
+                origin_path: origin_path.clone(),
+            },
+        ) {
+            Ok(()) => outcome?,
+            Err(failure) => {
+                let kernel_outcome = match &outcome {
+                    Ok(_) => {
+                        "command WAS applied and recorded in the detached focus".to_string()
+                    }
+                    Err(e) => format!("command was rejected: {e}"),
+                };
+                if let Some(evicted) = crate::scene_session::stash_detached_focus(
+                    crate::scene_session::DetachedFocus {
+                        focus: failure.focus,
+                        origin_path: failure.origin_path.clone(),
+                    },
+                ) {
+                    // Bounded custody (one pending focus): try to land
+                    // the evicted one once; its loss is bounded by the
+                    // error reported below.
+                    let _ = crate::scene_session::write_back_detached(evicted);
+                }
+                return Err(DispatchError::ExecutionFailed(format!(
+                    "focus write-back to session failed ({}); {kernel_outcome}; \
+                     detached scene and history preserved — restore with \
+                     restore_pending_detached_focus, do not repeat the command",
+                    failure.access,
+                )));
+            }
+        }
     };
 
     scene_state::mark_dirty();
@@ -653,9 +695,33 @@ pub fn dispatch_command_via_kernel(
 /// `place_scene_instance` and `replace_scene_instance_asset` so they
 /// do not have to round-trip through JSON.
 pub(crate) fn apply_envelope_internal(envelope: &CommandEnvelope) -> Result<SceneDocument, String> {
-    let result = scene_session::apply_command(envelope)
-        .map_err(|e| format!("apply_envelope_internal: {e}"))?;
-    Ok(result.snapshot)
+    // TASK-481: this `String` seam cannot carry the detached focus of
+    // a `FocusNotRestored` outcome — stash it as pending custody
+    // instead of dropping it while formatting the error.
+    match scene_session::apply_command(envelope) {
+        Ok(result) => Ok(result.snapshot),
+        Err(scene_session::ApplyError::FocusNotRestored {
+            access,
+            focus,
+            origin_path,
+            outcome,
+        }) => {
+            if let Some(evicted) = scene_session::stash_detached_focus(
+                scene_session::DetachedFocus {
+                    focus: *focus,
+                    origin_path,
+                },
+            ) {
+                let _ = scene_session::write_back_detached(evicted);
+            }
+            Err(format!(
+                "apply_envelope_internal: focus write-back to session failed ({access}); \
+                 {outcome}; detached scene and history preserved — restore with \
+                 restore_pending_detached_focus, do not repeat the command"
+            ))
+        }
+        Err(e) => Err(format!("apply_envelope_internal: {e}")),
+    }
 }
 
 /// Place a Scene Asset as a new Scene Instance in the active SceneDocument.
@@ -1103,21 +1169,38 @@ pub fn set_asset_document(
 }
 
 /// Undo the last operation. Returns the new document snapshot as JSON.
+///
+/// TASK-481: consumes the typed contract (`undo_typed`) — the legacy
+/// `Option` form collapsed empty-history, unavailable-session and
+/// `FocusNotRestored` into the same misleading "No scene loaded"
+/// message (TASK-484 residue) and dropped the carried focus. Failure
+/// causes stay distinct via `scene_session::undo_redo_failure_message`;
+/// a failed write-back stashes the detached focus as pending custody
+/// instead of losing the scene/history.
 #[wasm_bindgen]
 pub fn undo() -> Result<String, JsValue> {
-    let snapshot = scene_session::undo()
-        .ok_or_else(|| JsValue::from_str("No scene loaded — call load_scene_json first"))?;
-    serde_json::to_string(&snapshot)
-        .map_err(|e| JsValue::from_str(&format!("Failed to serialize snapshot: {}", e)))
+    match scene_session::undo_typed() {
+        Ok(snapshot) => serde_json::to_string(&snapshot)
+            .map_err(|e| JsValue::from_str(&format!("Failed to serialize snapshot: {}", e))),
+        Err(e) => Err(JsValue::from_str(&scene_session::undo_redo_failure_message(
+            e,
+            scene_session::UndoRedoOp::Undo,
+        ))),
+    }
 }
 
 /// Redo the next operation. Returns the new document snapshot as JSON.
+/// See [`undo`] for the TASK-481 typed failure contract.
 #[wasm_bindgen]
 pub fn redo() -> Result<String, JsValue> {
-    let snapshot = scene_session::redo()
-        .ok_or_else(|| JsValue::from_str("No scene loaded — call load_scene_json first"))?;
-    serde_json::to_string(&snapshot)
-        .map_err(|e| JsValue::from_str(&format!("Failed to serialize snapshot: {}", e)))
+    match scene_session::redo_typed() {
+        Ok(snapshot) => serde_json::to_string(&snapshot)
+            .map_err(|e| JsValue::from_str(&format!("Failed to serialize snapshot: {}", e))),
+        Err(e) => Err(JsValue::from_str(&scene_session::undo_redo_failure_message(
+            e,
+            scene_session::UndoRedoOp::Redo,
+        ))),
+    }
 }
 
 /// Returns operation log metadata as JSON.
@@ -5584,5 +5667,248 @@ mod dispatch_focus_tests {
                 "authorship {authorship:?} must pass parsing, got {err:?}"
             );
         }
+    }
+
+    /// TASK-481 holder: spin-acquires the raw session lock and panics
+    /// the moment the detached take is observable (focused path
+    /// retained, slot `Empty`) — poisoning the session lock inside the
+    /// kernel dispatch window, deterministically.
+    fn spawn_poison_holder_after_take(
+        arc: std::sync::Arc<std::sync::Mutex<dyn editor_model::EditorSessionPort>>,
+        held: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> std::thread::JoinHandle<()> {
+        use editor_model::SceneSessionPort as _;
+        use std::sync::atomic::Ordering;
+        use std::time::{Duration, Instant};
+        std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while Instant::now() < deadline {
+                if let Ok(guard) = arc.try_lock() {
+                    let taken = guard.focused_scene_path().is_some()
+                        && guard.focused_scene().map(|f| f.is_empty()).unwrap_or(false);
+                    if taken {
+                        held.store(true, Ordering::SeqCst);
+                        panic!("TASK-481 intentional poison: holder panics after the take");
+                    }
+                }
+            }
+        })
+    }
+
+    /// TASK-481 holder: spin-acquires the raw session lock the moment
+    /// the detached take is observable and KEEPS it until `release`
+    /// (10 s hard bound), forcing the write-back budget to expire.
+    fn spawn_hold_holder_after_take(
+        arc: std::sync::Arc<std::sync::Mutex<dyn editor_model::EditorSessionPort>>,
+        release: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        held: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> std::thread::JoinHandle<()> {
+        use editor_model::SceneSessionPort as _;
+        use std::sync::atomic::Ordering;
+        use std::time::{Duration, Instant};
+        std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while Instant::now() < deadline {
+                if release.load(Ordering::SeqCst) {
+                    return;
+                }
+                if let Ok(guard) = arc.try_lock() {
+                    let taken = guard.focused_scene_path().is_some()
+                        && guard.focused_scene().map(|f| f.is_empty()).unwrap_or(false);
+                    if taken {
+                        held.store(true, Ordering::SeqCst);
+                        while !release.load(Ordering::SeqCst) && Instant::now() < deadline {
+                            std::thread::sleep(Duration::from_millis(1));
+                        }
+                        drop(guard);
+                        return;
+                    }
+                }
+            }
+        })
+    }
+
+    fn task481_doc(scene_id: &str, n: usize) -> SceneDocument {
+        let mut doc = SceneDocument::default();
+        doc.scene_id = scene_id.to_string();
+        doc.name = "Task481".to_string();
+        for i in 0..n {
+            doc.entities.push(Entity {
+                id: StableId::new(format!("ent-{i}")),
+                local_id: crate::document::LocalId::new(format!("ent-{i}")),
+                name: format!("E{i}"),
+                parent: None,
+                components: vec![],
+                extension_data: Default::default(),
+            });
+        }
+        doc
+    }
+
+    /// TASK-481 AC#1 (real kernel dispatch, forced POISON after
+    /// success): a holder panics under the lock during the detached
+    /// kernel window. Pre-fix, `dispatch_command_via_kernel` ignored
+    /// the write-back (`with_scene_mut` result discarded at the old
+    /// lib.rs:635), marked dirty and returned the success JSON while
+    /// the applied scene + history were silently dropped with the
+    /// closure. Post-fix: `Err` naming the applied-but-unlanded
+    /// outcome, the detached focus stashed as pending, and restoring
+    /// it into a fresh root recovers document + history with the
+    /// command applied EXACTLY once (undo works, dispatch not repeated).
+    #[test]
+    fn dispatch_writeback_poisoned_after_success_errors_and_preserves_pending() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::{Arc, Mutex};
+
+        const N: usize = 300;
+        for _attempt in 0..25 {
+            let _ = crate::scene_session::take_pending_detached_focus();
+            let arc: Arc<Mutex<dyn editor_model::EditorSessionPort>> =
+                Arc::new(Mutex::new(DispatchFakeSession::default()));
+            editor_model::ports::install_composition_root(
+                editor_model::ports::CompositionRoot::new().with_editor_session(Arc::clone(&arc)),
+            );
+            set_focus(task481_doc("task481-kernel-poison", N));
+            let held = Arc::new(AtomicBool::new(false));
+            let holder = spawn_poison_holder_after_take(Arc::clone(&arc), Arc::clone(&held));
+            let envelope = CommandEnvelope {
+                command: Command::CreateEntity {
+                    id: StableId::new("ent-new"),
+                    name: "New".to_string(),
+                    components: vec![],
+                },
+                metadata: CommandMetadata::now(editor_model::Principal::User),
+            };
+            let result = dispatch_command_via_kernel(envelope);
+            let _ = holder.join();
+            if !held.load(Ordering::SeqCst) {
+                continue; // holder missed the detached window; retry fresh
+            }
+            let err = result.expect_err("poisoned write-back must never emit success");
+            let msg = err.to_string();
+            assert!(msg.contains("write-back"), "error must name the write-back: {msg}");
+            assert!(
+                msg.contains("WAS applied"),
+                "error must say the command WAS applied detached: {msg}"
+            );
+            assert!(
+                crate::scene_session::has_pending_detached_focus(),
+                "detached focus must be stashed as pending custody"
+            );
+
+            // Recovery: fresh root (the poisoned lock serves never
+            // again), restore pending — do NOT repeat the dispatch.
+            let fresh: Arc<Mutex<dyn editor_model::EditorSessionPort>> =
+                Arc::new(Mutex::new(DispatchFakeSession::default()));
+            editor_model::ports::install_composition_root(
+                editor_model::ports::CompositionRoot::new().with_editor_session(fresh),
+            );
+            crate::scene_session::restore_pending_detached_focus()
+                .expect("pending focus restores into fresh root");
+            let snap = crate::scene_session::snapshot_active_doc().expect("restored");
+            assert_eq!(snap.entities.len(), N + 1);
+            assert_eq!(
+                snap.entities.iter().filter(|e| e.id.as_str() == "ent-new").count(),
+                1,
+                "command applied exactly once"
+            );
+            let undone = crate::scene_session::undo_typed()
+                .expect("undo after recovery (dispatch NOT repeated)");
+            assert_eq!(undone.entities.len(), N);
+            clear_focus();
+            return;
+        }
+        panic!("holder never poisoned mid-window in 25 attempts");
+    }
+
+    /// TASK-481 AC#1 (real kernel dispatch, forced CONTENDED after
+    /// REJECTION): the kernel rejects the command (ghost entity) AND
+    /// a holder keeps the session lock past the write-back budget.
+    /// Pre-fix the caller saw the bare kernel error — implying
+    /// "nothing changed" — while the session silently kept `Empty`
+    /// and the focus was dropped. Post-fix: `Err` naming BOTH the
+    /// rejection and the write-back failure, focus stashed pending,
+    /// original document + empty history restored without repeating
+    /// anything, and a later valid dispatch applies exactly once.
+    #[test]
+    fn dispatch_writeback_contended_after_rejection_errors_and_preserves_pending() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::{Arc, Mutex};
+
+        const N: usize = 300;
+        for _attempt in 0..25 {
+            let _ = crate::scene_session::take_pending_detached_focus();
+            let arc: Arc<Mutex<dyn editor_model::EditorSessionPort>> =
+                Arc::new(Mutex::new(DispatchFakeSession::default()));
+            editor_model::ports::install_composition_root(
+                editor_model::ports::CompositionRoot::new().with_editor_session(Arc::clone(&arc)),
+            );
+            set_focus(task481_doc("task481-kernel-contended", N));
+            let release = Arc::new(AtomicBool::new(false));
+            let held = Arc::new(AtomicBool::new(false));
+            let holder = spawn_hold_holder_after_take(
+                Arc::clone(&arc),
+                Arc::clone(&release),
+                Arc::clone(&held),
+            );
+            let envelope = CommandEnvelope {
+                command: Command::SetComponentField {
+                    entity_id: StableId::new("ghost"),
+                    type_id: crate::schema::ComponentTypeId::new("editor.Name"),
+                    field_path: "name".to_string(),
+                    value: serde_json::json!({ "name": "never" }),
+                },
+                metadata: CommandMetadata::now(editor_model::Principal::User),
+            };
+            let result = dispatch_command_via_kernel(envelope);
+            let won_window = held.load(Ordering::SeqCst);
+            release.store(true, Ordering::SeqCst);
+            let _ = holder.join();
+            if !won_window {
+                continue; // holder missed the detached window; retry fresh
+            }
+            let err = result.expect_err("refused write-back must be an error");
+            let msg = err.to_string();
+            assert!(msg.contains("write-back"), "error must name the write-back: {msg}");
+            assert!(
+                msg.contains("rejected"),
+                "error must name the kernel rejection too: {msg}"
+            );
+            assert!(
+                crate::scene_session::has_pending_detached_focus(),
+                "untouched focus must be stashed as pending custody"
+            );
+
+            crate::scene_session::restore_pending_detached_focus()
+                .expect("pending focus restores once the holder released");
+            let snap = crate::scene_session::snapshot_active_doc().expect("restored");
+            assert_eq!(snap.entities.len(), N, "rejected command changed nothing");
+            assert_eq!(crate::scene_session::log_state_snapshot().size, 0);
+
+            // Recovery: a valid dispatch now applies exactly once.
+            let ok_json = dispatch_command_via_kernel(CommandEnvelope {
+                command: Command::CreateEntity {
+                    id: StableId::new("ent-new"),
+                    name: "New".to_string(),
+                    components: vec![],
+                },
+                metadata: CommandMetadata::now(editor_model::Principal::User),
+            })
+            .expect("valid dispatch after recovery");
+            let ok_result: CommandResult = serde_json::from_str(&ok_json).expect("parse result");
+            assert_eq!(ok_result.snapshot.entities.len(), N + 1);
+            assert_eq!(
+                ok_result
+                    .snapshot
+                    .entities
+                    .iter()
+                    .filter(|e| e.id.as_str() == "ent-new")
+                    .count(),
+                1
+            );
+            clear_focus();
+            return;
+        }
+        panic!("holder never won the detached window in 25 attempts");
     }
 }

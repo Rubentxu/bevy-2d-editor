@@ -48,6 +48,49 @@
 //! silently dropped, the command is never re-applied blindly, and the
 //! caller can recover with [`restore_focused_scene`] once a session lock
 //! serves again (or into a fresh root if this one is poisoned).
+//!
+//! ## Shared frontier + identity (TASK-481)
+//!
+//! TASK-461 fixed custody only inside `apply_command`/`undo_typed`. The
+//! real dispatch path (`dispatch_command_via_kernel`) kept its own
+//! take/write-back: it IGNORED the write-back result, marked dirty and
+//! returned the success JSON anyway (or the bare kernel error), silently
+//! dropping the detached focus when the session refused it; and the WASM
+//! `undo`/`redo` bindings consumed the legacy `Option` form, collapsing
+//! empty-history, unavailable-session and `FocusNotRestored` into the
+//! same "No scene loaded" message while dropping the carried focus.
+//! All three real paths now share ONE frontier — [`take_focused_detached`]
+//! / [`write_back_detached`] — which additionally captures the ORIGIN
+//! scene path at take time and lands the focus back in THAT slot:
+//!
+//! - Origin slot still `Empty` (the taken slot): land there. If another
+//!   scene became focused meanwhile, the other scene keeps the focus and
+//!   its own document/history untouched; the detached scene lands in its
+//!   own slot. Both scenes survive a mid-operation focus change.
+//! - Origin slot occupied by a NEWER establishment for the same scene
+//!   (reload/replace while detached): explicit conflict
+//!   ([`FocusConflict`], carried focus) — never clobbered silently.
+//!   Recovery is the caller's explicit choice:
+//!   [`restore_focused_scene_replacing`] or discard. The mutation is
+//!   never re-run.
+//! - Nothing focused at landing: the write-back re-establishes its own
+//!   scene as focused (the pre-operation state had it focused).
+//!
+//! Contention behaviour: the session lock is NEVER held during the
+//! detached processor/kernel work (take → release → operate → write-back).
+//! Only the write-back retries, and only on `Contended` (another holder
+//! doing bounded work), within the same 250 ms lazy budget as TASK-461 —
+//! transient contention is absorbed, permanent refusal (`Poisoned`,
+//! `Absent`, identity conflict) fails at once with the focus carried.
+//! There is no retry loop over the operation itself.
+//!
+//! String seams (`DispatchError`, `JsValue`, `apply_envelope_internal`)
+//! cannot carry a `SceneFocus`. When such a seam must report a failed
+//! write-back it stashes the detached focus via
+//! [`stash_detached_focus`] (one pending focus per thread — bounded
+//! custody, never a second scene registry) and reports an error instead
+//! of success. Recovery is explicit: [`restore_pending_detached_focus`]
+//! lands it without repeating the command.
 
 use std::time::{Duration, Instant};
 
@@ -56,10 +99,12 @@ use serde::{Deserialize, Serialize};
 use crate::document::SceneDocument;
 use crate::operation_log::{OperationLog, ProcessorApply};
 use crate::scene_state::{self, with_registry, with_registry_mut};
-use editor_model::SceneFocus;
 use editor_model::command::CommandEnvelope;
+use editor_model::ids::DocumentPath;
+use editor_model::operation_log::OperationLogError;
 use editor_model::ports::SessionAccess;
 use editor_model::scene_focus::{SceneFocusError, SceneFocusObservation};
+use editor_model::SceneFocus;
 
 /// Key used to store/retrieve the "active" scene path in EditorSession.
 /// The active scene path is set by `activate_document` in EditorSession
@@ -123,6 +168,8 @@ pub enum ApplyError {
     FocusNotRestored {
         access: SessionAccessKind,
         focus: Box<SceneFocus>,
+        /// Scene path the focus was taken from (TASK-481 identity).
+        origin_path: Option<DocumentPath>,
         outcome: Box<DetachedApplyOutcome>,
     },
 }
@@ -273,6 +320,10 @@ pub enum SessionAccessKind {
     Poisoned,
     /// No session is wired in the installed root (or no root installed).
     Absent,
+    /// TASK-481: the lock WAS acquired, but the origin scene slot was
+    /// re-established by someone else while the operation ran detached.
+    /// Never produced by observation; only by the write-back frontier.
+    FocusConflict,
 }
 
 impl std::fmt::Display for SessionAccessKind {
@@ -281,6 +332,35 @@ impl std::fmt::Display for SessionAccessKind {
             Self::Contended => write!(f, "lock contended"),
             Self::Poisoned => write!(f, "session lock poisoned"),
             Self::Absent => write!(f, "no session installed"),
+            Self::FocusConflict => write!(f, "focus conflict: origin scene was re-established"),
+        }
+    }
+}
+
+/// Why a write-back collided with a newer establishment (TASK-481):
+/// the origin scene slot no longer holds the `Empty` left by the take.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FocusConflict {
+    /// Scene path the detached focus was taken from.
+    pub origin_path: DocumentPath,
+    /// Scene focused at landing time (`None` = nothing focused).
+    pub current_focused_path: Option<DocumentPath>,
+}
+
+impl std::fmt::Display for FocusConflict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.current_focused_path {
+            Some(cur) => write!(
+                f,
+                "origin scene '{}' was re-established while detached (currently focused: '{}')",
+                self.origin_path.as_str(),
+                cur.as_str()
+            ),
+            None => write!(
+                f,
+                "origin scene '{}' was re-established while detached (nothing focused now)",
+                self.origin_path.as_str()
+            ),
         }
     }
 }
@@ -293,15 +373,25 @@ impl std::fmt::Display for SessionAccessKind {
 pub struct FocusWriteBackFailure {
     pub access: SessionAccessKind,
     pub focus: SceneFocus,
+    /// Scene path the focus was taken from, when known (TASK-481).
+    pub origin_path: Option<DocumentPath>,
+    /// `Some` iff `access == SessionAccessKind::FocusConflict`.
+    pub conflict: Option<FocusConflict>,
 }
 
 impl std::fmt::Display for FocusWriteBackFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "focus write-back to session failed ({}); detached focus preserved in error",
-            self.access
-        )
+        match &self.conflict {
+            Some(c) => write!(
+                f,
+                "focus write-back to session failed ({c}); detached focus preserved in error"
+            ),
+            None => write!(
+                f,
+                "focus write-back to session failed ({}); detached focus preserved in error",
+                self.access
+            ),
+        }
     }
 }
 
@@ -314,12 +404,161 @@ impl std::error::Error for FocusWriteBackFailure {}
 /// focus instead of blocking indefinitely.
 const WRITE_BACK_BUDGET: Duration = Duration::from_millis(250);
 
-/// Write `focus` back into the session slot it was taken from
-/// (TASK-461). `Contended` is retried until `WRITE_BACK_BUDGET`
-/// expires; `Poisoned`/`Absent` fail at once (permanent for this lock
-/// instance). On failure the focus comes back inside
-/// [`FocusWriteBackFailure`] — this function never drops it.
-fn write_back_focus(focus: SceneFocus) -> Result<(), FocusWriteBackFailure> {
+/// Why phase 1 of the shared frontier did not take a focus (TASK-481).
+#[derive(Debug, Clone, PartialEq)]
+pub enum TakeFocusError {
+    /// Session reachable, but no scene is focused (or its slot is
+    /// currently taken by another detached operation). The command
+    /// has NOT run; retrying later is safe.
+    NoActiveDocument,
+    /// The take never ran (contended/poisoned/absent); the session
+    /// slot is intact and the operation may be retried later.
+    SessionUnavailable { access: SessionAccessKind },
+}
+
+impl std::fmt::Display for TakeFocusError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoActiveDocument => write!(f, "no scene loaded"),
+            Self::SessionUnavailable { access } => {
+                write!(f, "editor session unavailable ({access})")
+            }
+        }
+    }
+}
+
+impl std::error::Error for TakeFocusError {}
+
+/// A detached focus plus the identity it was taken from (TASK-481).
+/// `origin_path` is the focused scene path captured under the SAME
+/// lock acquisition as the take; `None` only for manually constructed
+/// restores, where the landing path derives from the document id.
+#[derive(Debug)]
+pub struct DetachedFocus {
+    pub focus: SceneFocus,
+    pub origin_path: Option<DocumentPath>,
+}
+
+/// Phase 1 of the shared frontier (TASK-481): peek + take under ONE
+/// lock acquisition, capturing the origin scene path with the take.
+/// The slot is only touched when it actually holds a `Focused` value,
+/// so the no-active-document path leaves the slot (and its TASK-437
+/// retained revision) untouched.
+pub fn take_focused_detached() -> Result<DetachedFocus, TakeFocusError> {
+    match crate::ports_bridge::try_with_scene_mut(|s| {
+        let origin_path = s.focused_scene_path();
+        match s.focused_scene() {
+            Some(f) if f.is_focused() => (origin_path, s.take_focused_scene()),
+            _ => (origin_path, None),
+        }
+    }) {
+        SessionAccess::Present((origin_path, Some(focus))) => {
+            Ok(DetachedFocus { focus, origin_path })
+        }
+        SessionAccess::Present((_, None)) => Err(TakeFocusError::NoActiveDocument),
+        SessionAccess::Contended => Err(TakeFocusError::SessionUnavailable {
+            access: SessionAccessKind::Contended,
+        }),
+        SessionAccess::Poisoned => Err(TakeFocusError::SessionUnavailable {
+            access: SessionAccessKind::Poisoned,
+        }),
+        SessionAccess::Absent => Err(TakeFocusError::SessionUnavailable {
+            access: SessionAccessKind::Absent,
+        }),
+    }
+}
+
+/// Landing decision, executed under the session lock (TASK-481).
+/// On conflict the detached focus comes back inside the `Err` —
+/// it is never dropped and never written over the occupant.
+fn land_detached(
+    s: &mut dyn editor_model::SceneSessionPort,
+    detached: DetachedFocus,
+    replace_conflict: bool,
+) -> Result<(), (DetachedFocus, FocusConflict)> {
+    let DetachedFocus { focus, origin_path } = detached;
+    // Legacy non-focused values keep the pre-TASK-481 write-back shape.
+    if !focus.is_focused() {
+        s.set_focused_scene(focus);
+        return Ok(());
+    }
+    // Identity: explicit origin wins; otherwise derive from the doc.
+    // A doc whose scene id disagrees with an explicit origin can never
+    // land silently — that pairing is a programming error surfaced as
+    // a conflict, with the focus carried back.
+    let current = s.focused_scene_path();
+    let doc_scene_id = focus.doc().map(|d| d.scene_id.clone());
+    let target = match &origin_path {
+        Some(origin) => {
+            if doc_scene_id.as_deref() == Some(origin.as_str()) {
+                origin.clone()
+            } else {
+                return Err((
+                    DetachedFocus {
+                        focus,
+                        origin_path: origin_path.clone(),
+                    },
+                    FocusConflict {
+                        origin_path: origin.clone(),
+                        current_focused_path: current,
+                    },
+                ));
+            }
+        }
+        None => DocumentPath::new(doc_scene_id.expect("focused focus carries a doc")),
+    };
+    let occupant_focused = s
+        .scene_state(&target)
+        .map(|st| st.focus.is_focused())
+        .unwrap_or(false);
+    if occupant_focused && !replace_conflict {
+        return Err((
+            DetachedFocus { focus, origin_path },
+            FocusConflict {
+                origin_path: target,
+                current_focused_path: current,
+            },
+        ));
+    }
+    // Sync the TASK-437 observation floor exactly like
+    // `set_focused_scene` does, for the branches that store directly.
+    let floor_revision = focus.revision();
+    if current.as_ref() == Some(&target) {
+        s.set_focused_scene(focus);
+    } else if current.is_none() {
+        {
+            let state = s.scene_state_mut(&target);
+            if floor_revision > state.observation_revision {
+                state.observation_revision = floor_revision;
+            }
+        }
+        s.focus_scene_at(&target, focus);
+    } else {
+        // Another scene is focused now: land in the ORIGIN slot only.
+        // The focused scene, its document and its history are untouched.
+        let state = s.scene_state_mut(&target);
+        if floor_revision > state.observation_revision {
+            state.observation_revision = floor_revision;
+        }
+        state.focus = focus;
+    }
+    Ok(())
+}
+
+/// Write a detached focus back into the ORIGIN scene slot it was taken
+/// from (TASK-481 identity contract; see the module doc). `Contended`
+/// is retried until `WRITE_BACK_BUDGET` expires; `Poisoned`/`Absent`/
+/// identity conflict fail at once. On failure the focus comes back
+/// inside [`FocusWriteBackFailure`] — this function never drops it
+/// and never re-runs the operation that produced it.
+pub fn write_back_detached(detached: DetachedFocus) -> Result<(), FocusWriteBackFailure> {
+    write_back_detached_inner(detached, false)
+}
+
+fn write_back_detached_inner(
+    detached: DetachedFocus,
+    replace_conflict: bool,
+) -> Result<(), FocusWriteBackFailure> {
     // TASK-456: the deadline is computed lazily on the first
     // Contended outcome. `Instant::now()` panics on
     // wasm32-unknown-unknown with rustc >= 1.96 ("time not
@@ -331,38 +570,54 @@ fn write_back_focus(focus: SceneFocus) -> Result<(), FocusWriteBackFailure> {
     // never evaluated there; native contention semantics are
     // unchanged (budget starts at first contention).
     let mut deadline: Option<Instant> = None;
-    let mut focus = focus;
+    let mut detached = detached;
     loop {
         // The closure only runs under the lock (`Present`); on
-        // `Contended`/`Poisoned`/`Absent` it never runs, so the
-        // Option slot still holds the focus for the failure return.
-        let mut slot = Some(focus);
+        // `Contended`/`Poisoned`/`Absent` it never runs, so the slot
+        // still holds the detached focus for the failure return.
+        let mut slot = Some(detached);
         match crate::ports_bridge::try_with_scene_mut(|s| {
             let taken = slot.take().expect("slot filled before access");
-            s.set_focused_scene(taken);
+            land_detached(s, taken, replace_conflict)
         }) {
-            SessionAccess::Present(()) => return Ok(()),
+            SessionAccess::Present(Ok(())) => return Ok(()),
+            SessionAccess::Present(Err((back, conflict))) => {
+                return Err(FocusWriteBackFailure {
+                    access: SessionAccessKind::FocusConflict,
+                    focus: back.focus,
+                    origin_path: back.origin_path,
+                    conflict: Some(conflict),
+                });
+            }
             SessionAccess::Contended => {
-                focus = slot.take().expect("closure did not run under contention");
+                detached = slot.take().expect("closure did not run under contention");
                 let deadline = *deadline.get_or_insert_with(|| Instant::now() + WRITE_BACK_BUDGET);
                 if Instant::now() >= deadline {
                     return Err(FocusWriteBackFailure {
                         access: SessionAccessKind::Contended,
-                        focus,
+                        focus: detached.focus,
+                        origin_path: detached.origin_path,
+                        conflict: None,
                     });
                 }
                 std::thread::yield_now();
             }
             SessionAccess::Poisoned => {
+                let back = slot.take().expect("closure did not run on poisoned lock");
                 return Err(FocusWriteBackFailure {
                     access: SessionAccessKind::Poisoned,
-                    focus: slot.take().expect("closure did not run on poisoned lock"),
+                    focus: back.focus,
+                    origin_path: back.origin_path,
+                    conflict: None,
                 });
             }
             SessionAccess::Absent => {
+                let back = slot.take().expect("closure did not run without session");
                 return Err(FocusWriteBackFailure {
                     access: SessionAccessKind::Absent,
-                    focus: slot.take().expect("closure did not run without session"),
+                    focus: back.focus,
+                    origin_path: back.origin_path,
+                    conflict: None,
                 });
             }
         }
@@ -375,9 +630,88 @@ fn write_back_focus(focus: SceneFocus) -> Result<(), FocusWriteBackFailure> {
 /// write-back; on failure the focus comes back again in the error.
 /// For a poisoned session, install a fresh root/session first, then
 /// restore into it — the carried document + history move with the
-/// value.
+/// value. TASK-481: the landing slot derives from the document's own
+/// scene id, so restoring can never overwrite a DIFFERENT scene that
+/// is focused now; a same-scene occupant is an explicit
+/// [`FocusConflict`] (see [`restore_focused_scene_replacing`]).
 pub fn restore_focused_scene(focus: SceneFocus) -> Result<(), FocusWriteBackFailure> {
-    write_back_focus(focus)
+    write_back_detached(DetachedFocus {
+        focus,
+        origin_path: None,
+    })
+}
+
+/// Explicit-conflict recovery (TASK-481): land the carried focus into
+/// its origin slot REPLACING any newer same-scene establishment. This
+/// is the caller's deliberate decision after a [`FocusConflict`]; the
+/// occupant document/history are discarded by this call. It never
+/// re-runs the detached operation.
+pub fn restore_focused_scene_replacing(focus: SceneFocus) -> Result<(), FocusWriteBackFailure> {
+    write_back_detached_inner(
+        DetachedFocus {
+            focus,
+            origin_path: None,
+        },
+        true,
+    )
+}
+
+thread_local! {
+    /// Bounded custody for string seams (TASK-481): ONE pending
+    /// detached focus per thread. Not a scene registry — it holds at
+    /// most the single focus a failed write-back could not carry
+    /// through a `String`/`JsValue` error, until explicit restore.
+    static PENDING_DETACHED_FOCUS: std::cell::RefCell<Option<DetachedFocus>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Stash a detached focus whose write-back failed at a seam that
+/// cannot carry it (TASK-481). Returns the previously pending focus,
+/// if any: custody is bounded to one, so the CALLER owns the evicted
+/// value and must restore or explicitly discard it — nothing is
+/// silently overwritten here.
+pub fn stash_detached_focus(detached: DetachedFocus) -> Option<DetachedFocus> {
+    PENDING_DETACHED_FOCUS.with(|cell| cell.borrow_mut().replace(detached))
+}
+
+/// Take the pending detached focus, if any (TASK-481).
+pub fn take_pending_detached_focus() -> Option<DetachedFocus> {
+    PENDING_DETACHED_FOCUS.with(|cell| cell.borrow_mut().take())
+}
+
+/// Whether a detached focus is pending restore on this thread.
+pub fn has_pending_detached_focus() -> bool {
+    PENDING_DETACHED_FOCUS.with(|cell| cell.borrow().is_some())
+}
+
+/// Why [`restore_pending_detached_focus`] did not land the focus.
+#[derive(Debug)]
+pub enum PendingRestoreError {
+    /// No detached focus is pending on this thread.
+    NoPending,
+    /// The landing was refused again; the focus is carried in the
+    /// failure (NOT re-stashed — the caller decides its fate).
+    WriteBack(FocusWriteBackFailure),
+}
+
+impl std::fmt::Display for PendingRestoreError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoPending => write!(f, "no pending detached focus to restore"),
+            Self::WriteBack(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl std::error::Error for PendingRestoreError {}
+
+/// Restore the pending detached focus stashed by a string seam
+/// (TASK-481). Lands document + history WITHOUT repeating the
+/// command/undo/redo that produced it. On failure the focus comes
+/// back inside [`PendingRestoreError::WriteBack`].
+pub fn restore_pending_detached_focus() -> Result<(), PendingRestoreError> {
+    let detached = take_pending_detached_focus().ok_or(PendingRestoreError::NoPending)?;
+    write_back_detached(detached).map_err(PendingRestoreError::WriteBack)
 }
 
 /// Apply a command to the focused scene, record the inverse in the
@@ -391,25 +725,23 @@ pub fn restore_focused_scene(focus: SceneFocus) -> Result<(), FocusWriteBackFail
 /// This prevents deadlock if `ProcessorApply` (or any code it calls) needs
 /// to re-acquire the session lock for nested operations.
 pub fn apply_command(envelope: &CommandEnvelope) -> Result<ApplyResult, ApplyError> {
-    // Phase 1: extract focus from the session (drops the Mutex guard).
-    // Peek+take under ONE lock acquisition (TASK-461): the slot is only
-    // touched when it actually holds a `Focused` value, so the
-    // no-active-document path leaves the slot (and its TASK-437
-    // retained revision) untouched. A non-`Present` outcome here means
-    // the take never ran — the command has NOT run either, the session
-    // slot is intact, and retrying the whole call later is safe.
-    let mut focus = match crate::ports_bridge::try_with_scene_mut(|s| match s.focused_scene() {
-        Some(f) if f.is_focused() => s.take_focused_scene(),
-        _ => None,
-    }) {
-        SessionAccess::Present(Some(f)) => f,
-        SessionAccess::Present(None) => return Err(ApplyError::NoActiveDocument),
-        _ => return Err(ApplyError::SessionUnavailable),
+    // Phase 1: shared frontier take (TASK-481) — peek+take+origin under
+    // ONE lock acquisition. A failed take means the command has NOT
+    // run and the session slot is intact; retrying later is safe.
+    let DetachedFocus {
+        focus: mut detached_focus,
+        origin_path,
+    } = match take_focused_detached() {
+        Ok(d) => d,
+        Err(TakeFocusError::NoActiveDocument) => return Err(ApplyError::NoActiveDocument),
+        Err(TakeFocusError::SessionUnavailable { .. }) => {
+            return Err(ApplyError::SessionUnavailable);
+        }
     };
 
     // Phase 2: apply the command. The session Mutex is NOT held during
     // this call (we already took the focus out).
-    let outcome = match focus.apply(envelope, &ProcessorApply) {
+    let outcome = match detached_focus.apply(envelope, &ProcessorApply) {
         Ok(o) => o,
         Err(e) => {
             let mapped = match e {
@@ -428,11 +760,15 @@ pub fn apply_command(envelope: &CommandEnvelope) -> Result<ApplyResult, ApplyErr
             // `Empty` — the original scene and history were lost.
             // Now a failed restore surfaces as `FocusNotRestored`
             // carrying the untouched focus plus the mapped error.
-            return match write_back_focus(focus) {
+            return match write_back_detached(DetachedFocus {
+                focus: detached_focus,
+                origin_path: origin_path.clone(),
+            }) {
                 Ok(()) => Err(mapped),
                 Err(failure) => Err(ApplyError::FocusNotRestored {
                     access: failure.access,
                     focus: Box::new(failure.focus),
+                    origin_path: failure.origin_path,
                     outcome: Box::new(DetachedApplyOutcome::Rejected(Box::new(mapped))),
                 }),
             };
@@ -444,10 +780,14 @@ pub fn apply_command(envelope: &CommandEnvelope) -> Result<ApplyResult, ApplyErr
     // coherent in the session. A permanent write-back failure hands
     // the applied focus back in the error — the caller must restore
     // it, never re-apply the command blindly.
-    if let Err(failure) = write_back_focus(focus) {
+    if let Err(failure) = write_back_detached(DetachedFocus {
+        focus: detached_focus,
+        origin_path,
+    }) {
         return Err(ApplyError::FocusNotRestored {
             access: failure.access,
             focus: Box::new(failure.focus),
+            origin_path: failure.origin_path,
             outcome: Box::new(DetachedApplyOutcome::Applied {
                 inverse: outcome.inverse.clone(),
                 snapshot: outcome.snapshot.clone(),
@@ -484,6 +824,8 @@ pub enum UndoRedoError {
     FocusNotRestored {
         access: SessionAccessKind,
         focus: SceneFocus,
+        /// Scene path the focus was taken from (TASK-481 identity).
+        origin_path: Option<DocumentPath>,
         snapshot: Option<SceneDocument>,
         applier_error: Option<Box<SceneFocusError>>,
     },
@@ -530,28 +872,16 @@ impl std::error::Error for UndoRedoError {}
 fn undo_redo_typed(
     operate: fn(&mut SceneFocus, &ProcessorApply) -> Result<SceneDocument, SceneFocusError>,
 ) -> Result<SceneDocument, UndoRedoError> {
-    // Phase 1: peek+take under one lock acquisition (slot untouched
-    // when nothing is focused).
-    let mut focus = match crate::ports_bridge::try_with_scene_mut(|s| match s.focused_scene() {
-        Some(f) if f.is_focused() => s.take_focused_scene(),
-        _ => None,
-    }) {
-        SessionAccess::Present(Some(f)) => f,
-        SessionAccess::Present(None) => return Err(UndoRedoError::NoActiveDocument),
-        SessionAccess::Contended => {
-            return Err(UndoRedoError::SessionUnavailable {
-                access: SessionAccessKind::Contended,
-            });
-        }
-        SessionAccess::Poisoned => {
-            return Err(UndoRedoError::SessionUnavailable {
-                access: SessionAccessKind::Poisoned,
-            });
-        }
-        SessionAccess::Absent => {
-            return Err(UndoRedoError::SessionUnavailable {
-                access: SessionAccessKind::Absent,
-            });
+    // Phase 1: shared frontier take (TASK-481) — peek+take+origin under
+    // one lock acquisition (slot untouched when nothing is focused).
+    let DetachedFocus {
+        mut focus,
+        origin_path,
+    } = match take_focused_detached() {
+        Ok(d) => d,
+        Err(TakeFocusError::NoActiveDocument) => return Err(UndoRedoError::NoActiveDocument),
+        Err(TakeFocusError::SessionUnavailable { access }) => {
+            return Err(UndoRedoError::SessionUnavailable { access });
         }
     };
     // Restore the taken focus on every exit path (TASK-48): escaping
@@ -561,7 +891,7 @@ fn undo_redo_typed(
         Ok(snap) => (Some(snap), None),
         Err(e) => (None, Some(e)),
     };
-    match write_back_focus(focus) {
+    match write_back_detached(DetachedFocus { focus, origin_path }) {
         Ok(()) => match (snapshot, applier_error) {
             (Some(snap), None) => {
                 scene_state::mark_dirty();
@@ -573,6 +903,7 @@ fn undo_redo_typed(
         Err(failure) => Err(UndoRedoError::FocusNotRestored {
             access: failure.access,
             focus: failure.focus,
+            origin_path: failure.origin_path,
             snapshot,
             applier_error: applier_error.map(Box::new),
         }),
@@ -594,15 +925,112 @@ pub fn redo_typed() -> Result<SceneDocument, UndoRedoError> {
 /// [`undo_typed`] for the unequivocal contract). Transient contention
 /// is absorbed by the bounded write-back retry, so `None` now means
 /// no active document, applier failure (focus restored), or a
-/// permanently unavailable session lock.
+/// permanently unavailable session lock. TASK-481: a
+/// `FocusNotRestored` outcome no longer drops the carried focus into
+/// the void — it is stashed as the pending detached focus
+/// ([`restore_pending_detached_focus`]) before `None` is returned,
+/// so document + history survive the `Option` collapse.
 pub fn undo() -> Option<SceneDocument> {
-    undo_typed().ok()
+    match undo_typed() {
+        Ok(snap) => Some(snap),
+        Err(UndoRedoError::FocusNotRestored {
+            focus, origin_path, ..
+        }) => {
+            preserve_evicted(stash_detached_focus(DetachedFocus { focus, origin_path }));
+            None
+        }
+        Err(_) => None,
+    }
 }
 
 /// Redo the next command in the focused scene's log.
-/// Legacy `Option` form; see [`redo_typed`] for the typed contract.
+/// Legacy `Option` form; see [`redo_typed`] for the typed contract
+/// and [`undo`] for the TASK-481 pending-custody behaviour.
 pub fn redo() -> Option<SceneDocument> {
-    redo_typed().ok()
+    match redo_typed() {
+        Ok(snap) => Some(snap),
+        Err(UndoRedoError::FocusNotRestored {
+            focus, origin_path, ..
+        }) => {
+            preserve_evicted(stash_detached_focus(DetachedFocus { focus, origin_path }));
+            None
+        }
+        Err(_) => None,
+    }
+}
+
+/// A stash evicted a previously pending focus: try to land it once
+/// (bounded, non-replacing). If even that is refused the evicted
+/// focus is dropped — custody is bounded to one pending focus and
+/// the failure that caused the eviction has already been reported
+/// to the caller by the seam that stashed. (TASK-481)
+fn preserve_evicted(evicted: Option<DetachedFocus>) {
+    if let Some(prev) = evicted {
+        let _ = write_back_detached(prev);
+    }
+}
+
+/// Which history operation a failure message describes (TASK-481).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UndoRedoOp {
+    Undo,
+    Redo,
+}
+
+impl std::fmt::Display for UndoRedoOp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Undo => write!(f, "Undo"),
+            Self::Redo => write!(f, "Redo"),
+        }
+    }
+}
+
+/// Consumer-facing message for a failed undo/redo (TASK-481), shared
+/// by the WASM bindings so every cause stays distinct:
+///
+/// - empty history (`NothingToUndo`/`NothingToRedo`) is NOT "no scene
+///   loaded" (the TASK-484 residue: the `Option` form mapped both to
+///   the same misleading text);
+/// - unavailable session names the access kind and that nothing ran;
+/// - `FocusNotRestored` stashes the carried focus as pending custody
+///   and says the operation DID run detached — repeat nothing,
+///   restore the pending focus instead.
+pub fn undo_redo_failure_message(err: UndoRedoError, op: UndoRedoOp) -> String {
+    match err {
+        UndoRedoError::NoActiveDocument => {
+            "No scene loaded — call load_scene_json first".to_string()
+        }
+        UndoRedoError::SessionUnavailable { access } => {
+            format!("Editor session unavailable ({access}); {op} did not run and may be retried")
+        }
+        UndoRedoError::Applier(SceneFocusError::Log(OperationLogError::NothingToUndo)) => {
+            "Nothing to undo — the scene history is empty".to_string()
+        }
+        UndoRedoError::Applier(SceneFocusError::Log(OperationLogError::NothingToRedo)) => {
+            "Nothing to redo — the scene history is at its latest entry".to_string()
+        }
+        UndoRedoError::Applier(e) => format!("{op} failed: {e}"),
+        UndoRedoError::FocusNotRestored {
+            access,
+            focus,
+            origin_path,
+            snapshot,
+            applier_error,
+        } => {
+            preserve_evicted(stash_detached_focus(DetachedFocus { focus, origin_path }));
+            let outcome = match (snapshot, applier_error) {
+                (Some(_), _) => format!("{op} WAS applied in the detached focus"),
+                (None, Some(e)) => format!("{op} was rejected locally ({e})"),
+                (None, None) => format!("{op} outcome unrecorded"),
+            };
+            format!(
+                "Focus write-back to session failed ({access}); {outcome}; \
+                 detached scene and history preserved for restore_pending_detached_focus — \
+                 do not repeat the {op}"
+            )
+        }
+    }
 }
 
 /// Outcome of one attempt to observe the active scene (TASK-462):

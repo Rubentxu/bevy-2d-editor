@@ -289,6 +289,7 @@ fn apply_writeback_failure_after_success_preserves_owner_and_recovers() {
                 access,
                 focus,
                 outcome,
+                ..
             } => (access, *focus, *outcome),
             other => panic!("expected FocusNotRestored, got {other:?}"),
         };
@@ -369,6 +370,7 @@ fn apply_writeback_failure_after_error_preserves_owner_and_recovers() {
                 access,
                 focus,
                 outcome,
+                ..
             } => (access, *focus, *outcome),
             other => panic!("expected FocusNotRestored, got {other:?}"),
         };
@@ -445,6 +447,7 @@ fn apply_writeback_poisoned_after_success_preserves_focus_into_fresh_root() {
                 access,
                 focus,
                 outcome,
+                ..
             } => (access, *focus, *outcome),
             other => panic!("expected FocusNotRestored, got {other:?}"),
         };
@@ -502,6 +505,7 @@ fn undo_writeback_failure_preserves_and_recovers_via_redo() {
                 focus,
                 snapshot,
                 applier_error,
+                ..
             } => (access, focus, snapshot, applier_error),
             other => panic!("expected FocusNotRestored, got {other:?}"),
         };
@@ -563,6 +567,7 @@ fn redo_writeback_failure_preserves_and_recovers_via_undo() {
                 focus,
                 snapshot,
                 applier_error,
+                ..
             } => (access, focus, snapshot, applier_error),
             other => panic!("expected FocusNotRestored, got {other:?}"),
         };
