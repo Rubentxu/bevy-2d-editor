@@ -341,13 +341,18 @@ export interface ApproveSelectedOpsResult {
 // World Workspace types (ADR-0037)
 // ─────────────────────────────────────────────────────────────────────────────
 
-/** How a world lays out its levels on the canvas. */
+/**
+ * How a world lays out its levels on the canvas.
+ * Wire values mirror the Rust enum (`#[serde(tag = "kind", rename_all = "snake_case")]`
+ * in `crates/editor-model/src/world.rs`): `free`/`grid`/`horizontal`/`vertical`/`custom`.
+ * TASK-450: PascalCase literals made `set_layout_policy_wasm` reject `Free`.
+ */
 export type LayoutPolicy =
-  | { kind: "Free" }
-  | { kind: "Grid"; cell_size: number }
-  | { kind: "Horizontal" }
-  | { kind: "Vertical" }
-  | { kind: "Custom"; value: string };
+  | { kind: "free" }
+  | { kind: "grid"; cell_size: number }
+  | { kind: "horizontal" }
+  | { kind: "vertical" }
+  | { kind: "custom"; value: string };
 
 /** Direction of a WorldLink. */
 export type LinkDirection = "north" | "south" | "east" | "west" | "undirected";

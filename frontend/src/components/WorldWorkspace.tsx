@@ -597,17 +597,17 @@ export default function WorldWorkspace({ onOpenLevel, onBackToScene }: Props) {
         <div className="world-workspace__toolbar-actions">
           <button
             type="button"
-            className={`world-workspace__layout-btn ${worldDoc.layout_policy.kind === "Free" ? "active" : ""}`}
-            onClick={() => handleLayoutPolicyChange({ kind: "Free" })}
+            className={`world-workspace__layout-btn ${worldDoc.layout_policy.kind === "free" ? "active" : ""}`}
+            onClick={() => handleLayoutPolicyChange({ kind: "free" })}
             title="Free layout"
           >
             Free
           </button>
           <button
             type="button"
-            className={`world-workspace__layout-btn ${worldDoc.layout_policy.kind === "Grid" ? "active" : ""}`}
+            className={`world-workspace__layout-btn ${worldDoc.layout_policy.kind === "grid" ? "active" : ""}`}
             onClick={() =>
-              handleLayoutPolicyChange({ kind: "Grid", cell_size: 100 })
+              handleLayoutPolicyChange({ kind: "grid", cell_size: 100 })
             }
             title="Grid layout"
           >
@@ -615,16 +615,16 @@ export default function WorldWorkspace({ onOpenLevel, onBackToScene }: Props) {
           </button>
           <button
             type="button"
-            className={`world-workspace__layout-btn ${worldDoc.layout_policy.kind === "Horizontal" ? "active" : ""}`}
-            onClick={() => handleLayoutPolicyChange({ kind: "Horizontal" })}
+            className={`world-workspace__layout-btn ${worldDoc.layout_policy.kind === "horizontal" ? "active" : ""}`}
+            onClick={() => handleLayoutPolicyChange({ kind: "horizontal" })}
             title="Horizontal layout"
           >
             H
           </button>
           <button
             type="button"
-            className={`world-workspace__layout-btn ${worldDoc.layout_policy.kind === "Vertical" ? "active" : ""}`}
-            onClick={() => handleLayoutPolicyChange({ kind: "Vertical" })}
+            className={`world-workspace__layout-btn ${worldDoc.layout_policy.kind === "vertical" ? "active" : ""}`}
+            onClick={() => handleLayoutPolicyChange({ kind: "vertical" })}
             title="Vertical layout"
           >
             V
