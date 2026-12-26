@@ -1,0 +1,152 @@
+// Playwright discovery contrast (TASK-478, R9-J): compares the
+// static inventory's declared (project, file) pairs for the Domain
+// and Full cohort configs against what Playwright itself discovers
+// via `playwright test --list --reporter=json`. The static model
+// (spec-coverage.mjs) cannot see two failure modes the R10 probe
+// demonstrated: a file still listed in a duplicated top-level
+// testMatch after its removal from the project that runs it, and a
+// grep tag surviving only in a comment while the real `tag:` option
+// is gone. Both read "covered" statically and discover zero tests
+// for real.
+//
+// Per config the contrast distinguishes three states, none of which
+// is execution: `list-error` (Playwright exits nonzero, reports
+// errors, or emits unparseable JSON), `zero-tests` (declared pairs
+// Playwright discovers nothing for), and `discovered` (pairs with at
+// least one listed test). A PASS here claims only that declaration
+// and discovery agree; --list never runs a test (Playwright reports
+// every listed test as skipped), so discovery is not execution
+// evidence. Execution evidence remains the Full gate's cohort runs.
+//
+// `intent-missing` covers the removal mode pair-equality cannot
+// see: a spec carrying a real grep tag of some project (domain
+// chromium: @domain) that no project of the config declares and no
+// pipeline step covers anywhere. Specs covered by another cohort
+// (e.g. @domain-tagged files running whole in Full) are exempt —
+// their tag is simply unused there.
+//
+// Runs outside Quick by design: it spawns Playwright per config
+// (seconds each), so Quick keeps the subprocess-free static
+// inventory. Wired in the Full gate (spec-inventory stage area) and
+// exercised end-to-end by inventory.test.mjs when Playwright is
+// installed. The lister is injectable for fixture tests.
+import { spawnSync } from "node:child_process";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { KNOWN_EXCLUDED, projectDeclarations, specCoverage } from "./spec-coverage.mjs";
+
+export const DEFAULT_CONFIGS = ["playwright.domain.config.ts", "playwright.full.config.ts"];
+const pairKey = (project, file) => `${project}::${file}`;
+
+// Pure JSON reduction: (projectName, file) -> listed test count.
+export function parseListJson(text) {
+  const report = JSON.parse(text);
+  const pairs = new Map();
+  const walk = (suites) => {
+    for (const suite of suites ?? []) {
+      for (const spec of suite.specs ?? []) {
+        for (const t of spec.tests ?? []) {
+          const key = pairKey(t.projectName ?? "", spec.file ?? suite.file ?? "");
+          pairs.set(key, (pairs.get(key) ?? 0) + 1);
+        }
+      }
+      walk(suite.suites);
+    }
+  };
+  walk(report.suites);
+  return { pairs, errors: report.errors ?? [] };
+}
+
+export function realLister(root, config) {
+  const res = spawnSync("npx", ["playwright", "test", `--config=${config}`, "--list", "--reporter=json"], {
+    cwd: join(root, "frontend"),
+    encoding: "utf8",
+    timeout: 180_000,
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  const spawnError = res.error ? `${res.error.message}\n` : "";
+  return { status: res.status ?? 1, stdout: res.stdout ?? "", stderr: spawnError + (res.stderr ?? "") };
+}
+
+function contrastOne(root, config, lister, cov) {
+  const declarations = projectDeclarations(root, config);
+  const expected = new Set();
+  const declaredFiles = new Set();
+  for (const p of declarations) {
+    for (const f of p.files) {
+      expected.add(pairKey(p.name ?? "", f));
+      declaredFiles.add(f);
+    }
+  }
+  const listed = lister(config);
+  if (listed.status !== 0) {
+    const tail = (listed.stderr || listed.stdout || "").trim().split("\n").slice(-3).join(" | ");
+    return { config, state: "list-error", detail: `exit ${listed.status}: ${tail}`, zeroTests: [], unexpected: [], intentMissing: [], discoveredPairs: 0, tests: 0 };
+  }
+  let parsed;
+  try {
+    parsed = parseListJson(listed.stdout);
+  } catch (err) {
+    return { config, state: "list-error", detail: `unparseable --list JSON: ${err.message}`, zeroTests: [], unexpected: [], intentMissing: [], discoveredPairs: 0, tests: 0 };
+  }
+  if (parsed.errors.length > 0) {
+    const first = parsed.errors[0];
+    return { config, state: "list-error", detail: `playwright errors: ${first.message ?? JSON.stringify(first)}`, zeroTests: [], unexpected: [], intentMissing: [], discoveredPairs: 0, tests: 0 };
+  }
+  const discovered = new Set(parsed.pairs.keys());
+  const zeroTests = [...expected].filter((k) => !discovered.has(k)).sort();
+  const unexpected = [...discovered].filter((k) => !expected.has(k)).sort();
+  const discoveredFiles = new Set([...discovered].map((k) => k.slice(k.indexOf("::") + 2)));
+  const intentMissing = [];
+  if (cov) {
+    for (const p of declarations) {
+      if (!p.grep) continue;
+      for (const spec of cov.specs) {
+        if (!cov.tagsBySpec.get(spec)?.has(p.grep)) continue;
+        if (spec.split("/").pop() in KNOWN_EXCLUDED) continue;
+        if (declaredFiles.has(spec) || discoveredFiles.has(spec)) continue;
+        if (cov.coveredBy.has(spec)) continue; // runs whole in another cohort; tag unused there
+        intentMissing.push(`${spec} (tagged @${p.grep}, declared in no project, covered nowhere)`);
+      }
+    }
+  }
+  const tests = [...parsed.pairs.values()].reduce((a, b) => a + b, 0);
+  const ok = zeroTests.length === 0 && unexpected.length === 0 && intentMissing.length === 0;
+  return { config, state: ok ? "discovered" : "mismatch", detail: "", zeroTests, unexpected, intentMissing: intentMissing.sort(), discoveredPairs: discovered.size, tests };
+}
+
+export function runContrast(root, configs = DEFAULT_CONFIGS, lister = (config) => realLister(root, config), cov = null) {
+  const coverage = cov ?? specCoverage(root);
+  const results = configs.map((config) => contrastOne(root, config, lister, coverage));
+  return { results, ok: results.every((r) => r.state === "discovered") };
+}
+
+const isMain = process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1];
+if (isMain) {
+  const args = process.argv.slice(2);
+  const rootArg = args.find((a) => !a.startsWith("--"));
+  const root = rootArg ?? join(fileURLToPath(import.meta.url), "..", "..", "..");
+  const configs = args.filter((a) => a.startsWith("--config=")).map((a) => a.slice("--config=".length));
+  console.log("playwright discovery contrast (TASK-478): --list discovery only, NOT execution (listed tests are reported skipped; PASS = declared pairs == discovered pairs)");
+  const { results, ok } = runContrast(root, configs.length > 0 ? configs : DEFAULT_CONFIGS);
+  let failed = false;
+  for (const r of results) {
+    if (r.state === "list-error") {
+      failed = true;
+      console.log(`LIST-ERROR ${r.config}: ${r.detail}`);
+    } else if (r.state === "mismatch") {
+      failed = true;
+      console.log(`MISMATCH ${r.config}: discovered ${r.discoveredPairs} pairs / ${r.tests} tests`);
+      for (const k of r.zeroTests) console.log(`  ZERO-TESTS ${k} (declared, Playwright discovers nothing)`);
+      for (const k of r.unexpected) console.log(`  UNEXPECTED ${k} (discovered, not declared by any project)`);
+      for (const s of r.intentMissing) console.log(`  INTENT-MISSING ${s}`);
+    } else {
+      console.log(`DISCOVERED ${r.config}: ${r.discoveredPairs} pairs / ${r.tests} tests match the declaration`);
+    }
+  }
+  if (failed) {
+    console.log("discovery contrast: FAIL (see above; listing is not execution)");
+    process.exit(1);
+  }
+  console.log("discovery contrast: PASS (declaration == discovery; execution not claimed)");
+}

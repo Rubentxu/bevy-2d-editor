@@ -9,6 +9,14 @@ pipeline {
             sh("node tools/pipeline-inventory/orphans.mjs")
         }
 
+        // TASK-478: static declaration vs real Playwright discovery
+        // (--list per cohort config; listing discovers, never executes).
+        // Outside Quick by design: Quick keeps the subprocess-free
+        // static inventory above/there.
+        stage("playwright-discovery") {
+            sh("node tools/pipeline-inventory/playwright-discovery.mjs")
+        }
+
         // TASK-328: dependency audits. cargo audit fails on any
         // vulnerability not excepted in .cargo/audit.toml (justifications
         // live in deny.toml [advisories]); npm audit fails at high.
