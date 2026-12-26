@@ -1398,6 +1398,29 @@ export default function InspectorPanel({
             const others = visibleComponents.filter(
               (c) => !c.type_id.endsWith("Transform2D"),
             );
+            // TASK-486: components are singleton per type_id on an
+            // entity (the processor enforces it typed). A legacy
+            // document can still carry duplicates: those cards render
+            // (TASK-451) but edits are blocked here with a diagnostic
+            // — the type-only order cannot say which copy a commit
+            // targets — until the user removes extra copies explicitly
+            // (each remove deletes the first remaining copy).
+            const componentCounts = new Map<string, number>();
+            for (const c of componentsToRender) {
+                componentCounts.set(c.type_id, (componentCounts.get(c.type_id) ?? 0) + 1);
+            }
+            const duplicateTypes = [...componentCounts.entries()].filter(
+                ([, count]) => count > 1,
+            );
+            const guardDuplicateCommit = (typeId: string): boolean => {
+                const count = componentCounts.get(typeId) ?? 0;
+                if (count <= 1) return false;
+                addToast(
+                    `Cannot edit ${typeId}: this entity has ${count} copies and components are singleton per type. Remove the extra copies first (each remove deletes the first copy).`,
+                    "error",
+                );
+                return true;
+            };
             // Helper to extract per-component override status from the
             // flat "typeId:fieldName" map that fieldOverrideStatusMap uses.
             const buildFieldStatus = (
@@ -1444,6 +1467,24 @@ export default function InspectorPanel({
             };
             return (
               <>
+                {/* TASK-486: legacy duplicates diagnostic. The
+                    document is shown untouched; reconciliation is the
+                    explicit per-copy remove on each card. */}
+                {duplicateTypes.length > 0 && (
+                  <div
+                    className="duplicate-components-diagnostic"
+                    data-testid="duplicate-components-diagnostic"
+                    role="alert"
+                  >
+                    Duplicate components (singleton per type):{" "}
+                    {duplicateTypes
+                      .map(([typeId, count]) => `${typeId} ×${count}`)
+                      .join(", ")}
+                    . Editing is blocked until the extra copies are
+                    removed — each remove deletes the first copy, and
+                    nothing is deleted automatically.
+                  </div>
+                )}
                 {/* TASK-361: Components right after Identity, with the
                     Add Component action at the top of the section, so
                     identity + Add stay visible without scrolling the
@@ -1458,7 +1499,19 @@ export default function InspectorPanel({
                   <AddComponentButton
                     key={schemaRefreshKey}
                     entityId={entity.id}
-                    onAdd={(typeId) => onAddComponent(entity.id, typeId)}
+                    onAdd={(typeId) => {
+                      // TASK-486: singleton per type — the processor
+                      // rejects a duplicate high typed; surface it here
+                      // too instead of dispatching a doomed order.
+                      if ((componentCounts.get(typeId) ?? 0) >= 1) {
+                        addToast(
+                          `Cannot add ${typeId}: this entity already has one and components are singleton per type.`,
+                          "error",
+                        );
+                        return;
+                      }
+                      onAddComponent(entity.id, typeId);
+                    }}
                   />
                   <input
                     type="search"
@@ -1491,9 +1544,13 @@ export default function InspectorPanel({
                       key={componentRenderKey.get(c) ?? c.type_id}
                       component={c}
                       entityId={entity.id}
-                      onCommit={(fieldPath, value) =>
-                        onSetField(entity.id, c.type_id, fieldPath, value)
-                      }
+                      onCommit={(fieldPath, value) => {
+                        // TASK-486: duplicated type on a legacy document
+                        // — block with diagnostic instead of editing the
+                        // first copy find-first (processor also rejects).
+                        if (guardDuplicateCommit(c.type_id)) return;
+                        onSetField(entity.id, c.type_id, fieldPath, value);
+                      }}
                       onRemove={() => onRemoveComponent(entity.id, c.type_id)}
                       fieldOverrideStatus={buildFieldStatus(c.type_id)}
                       fieldOverrideDetail={buildFieldDetail(c.type_id)}
@@ -1525,9 +1582,12 @@ export default function InspectorPanel({
                         key={componentRenderKey.get(c) ?? c.type_id}
                         component={c}
                         entityId={entity.id}
-                        onCommit={(fieldPath, value) =>
-                          onSetField(entity.id, c.type_id, fieldPath, value)
-                        }
+                        onCommit={(fieldPath, value) => {
+                          // TASK-486: same duplicate guard as the
+                          // Components section (core cards included).
+                          if (guardDuplicateCommit(c.type_id)) return;
+                          onSetField(entity.id, c.type_id, fieldPath, value);
+                        }}
                         onRemove={() => onRemoveComponent(entity.id, c.type_id)}
                         fieldOverrideStatus={buildFieldStatus(c.type_id)}
                         fieldOverrideDetail={buildFieldDetail(c.type_id)}
