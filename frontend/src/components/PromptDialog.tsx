@@ -6,7 +6,14 @@ interface Props {
   label: string;
   placeholder?: string;
   defaultValue?: string;
-  onConfirm: (value: string) => void;
+  /**
+   * TASK-539: optional unchecked-by-default choice rendered under
+   * the text input (e.g. "copy the current scene"). Its state
+   * rides along as the second `onConfirm` argument; existing
+   * callers with a one-argument handler are unaffected.
+   */
+  checkboxLabel?: string;
+  onConfirm: (value: string, checkboxChecked: boolean) => void;
   onCancel: () => void;
   validator?: (value: string) => string | null;
 }
@@ -21,11 +28,13 @@ export default function PromptDialog({
   label,
   placeholder = "",
   defaultValue = "",
+  checkboxLabel,
   onConfirm,
   onCancel,
   validator,
 }: Props) {
   const [value, setValue] = useState(defaultValue);
+  const [checkboxChecked, setCheckboxChecked] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -48,7 +57,7 @@ export default function PromptDialog({
         return;
       }
     }
-    onConfirm(trimmed);
+    onConfirm(trimmed, checkboxChecked);
   };
 
   // Escape + focus trap on the overlay (TASK-42): previously Escape
@@ -125,6 +134,29 @@ export default function PromptDialog({
               marginBottom: error ? 4 : 16,
             }}
           />
+          {checkboxLabel && (
+            <label
+              data-testid="prompt-dialog-copy-option"
+              style={{
+                display: "flex",
+                alignItems: "flex-start",
+                gap: 8,
+                marginBottom: 16,
+                fontSize: 13,
+                color: "#cbd5e0",
+                cursor: "pointer",
+              }}
+            >
+              <input
+                type="checkbox"
+                data-testid="prompt-dialog-copy-checkbox"
+                checked={checkboxChecked}
+                onChange={(e) => setCheckboxChecked(e.target.checked)}
+                style={{ marginTop: 2 }}
+              />
+              {checkboxLabel}
+            </label>
+          )}
           {error && (
             <p
               id="prompt-dialog-error"

@@ -26,6 +26,7 @@ import type {
 } from "./useDockPrefs";
 import {
   sceneCreate,
+  sceneCreateCopy,
   sceneSwitch,
   sceneSwitchCommit,
   sceneDiscardAndSwitch,
@@ -446,7 +447,7 @@ export interface SceneHandlers {
 
   // ── Multi-scene ───────────────────────────────────────────────────────
   handleTabClick: (id: string) => Promise<void>;
-  handleNewScene: (name: string) => Promise<void>;
+  handleNewScene: (name: string, copyContent?: boolean) => Promise<void>;
   handleDeleteScene: (id: string) => Promise<void>;
   handleRenameScene: (id: string, newName: string) => Promise<void>;
   handleSaveAndSwitch: () => Promise<void>;
@@ -1543,16 +1544,24 @@ export function useSceneHandlers(
   }, [handleTabClick]);
 
   const handleNewScene = useCallback(
-    async (name: string) => {
+    async (name: string, copyContent = false) => {
       // TASK-28: creating a scene from a dirty asset/code document
       // defers behind that guard (continuation creates + lands in
       // scene mode); from scene mode creation never switches away
       // from the current scene, so dirty scene edits are preserved
       // by the backend registry and no guard is needed there.
       if (guardDialogOpen) return;
-      if (deferSceneTarget({ type: "scene-create", name })) return;
+      // TASK-539: `copyContent` is true only when the user ticked
+      // the create dialog's explicit copy option — the default
+      // create is always an empty scene, never a silent clone.
+      if (deferSceneTarget({ type: "scene-create", name, copyContent }))
+        return;
       try {
-        await sceneCreate(name);
+        if (copyContent) {
+          await sceneCreateCopy(name);
+        } else {
+          await sceneCreate(name);
+        }
       } catch (e) {
         // TASK-537: a refused create (e.g. MAX_SCENES) must surface
         // instead of becoming an unhandled rejection behind the
@@ -1920,7 +1929,11 @@ export function useSceneHandlers(
         return;
       }
       if (target?.type === "scene-create") {
-        void sceneCreate(target.name)
+        // TASK-539: the deferred continuation honors the same
+        // explicit copy choice the dialog recorded.
+        void (target.copyContent
+          ? sceneCreateCopy(target.name)
+          : sceneCreate(target.name))
           .then(() => scenes.refresh())
           .then(() => {
             workspace.setEditorMode("scene");

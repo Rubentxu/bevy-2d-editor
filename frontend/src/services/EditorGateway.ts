@@ -1082,6 +1082,7 @@ export interface WindowWithBridge {
   restore_pending_detached_focus?: () => Promise<string> | string;
   get_log_state?: () => Promise<string> | string;
   scene_create?: (name: string) => Promise<string> | string;
+  scene_create_copy?: (name: string) => Promise<string> | string;
   scene_delete?: (id: string) => Promise<string> | string;
   scene_rename?: (id: string, newName: string) => Promise<string> | string;
   scene_switch?: (id: string) => Promise<string> | string;

@@ -112,6 +112,23 @@ impl SceneRegistry {
     /// Returns the actual name used (may differ from input due to deduplication).
     /// Returns Err if MAX_SCENES is reached.
     pub fn create(&self, name: &str) -> Result<String, SceneRegistryError> {
+        self.create_with_document(name, Self::default_scene(""))
+    }
+
+    /// TASK-539: create a new scene seeded with `doc`'s contents
+    /// (the explicit-copy path). The seeded document is renamed to
+    /// the actual (deduplicated) scene name and gets a fresh
+    /// `scene_id`; its entities are carried over as-is, exactly
+    /// like duplicating a scene file. The new entry starts
+    /// never-saved (`ever_saved: false`, dirty until first save),
+    /// same as an empty `create`. Plain `create` stays empty:
+    /// copying only ever happens when the caller explicitly asks
+    /// for it here.
+    pub fn create_with_document(
+        &self,
+        name: &str,
+        mut doc: SceneDocument,
+    ) -> Result<String, SceneRegistryError> {
         let mut entries = lock_or_recover(&self.entries, "scene_registry.entries");
 
         if entries.len() >= MAX_SCENES {
@@ -122,10 +139,11 @@ impl SceneRegistry {
         }
 
         let actual_name = Self::make_unique_name(name, &entries);
-        let created = Self::default_scene(&actual_name);
+        doc.name = actual_name.clone();
+        doc.scene_id = format!("scene-{}", crate::time::now_nanos());
         let entry = SceneEntry {
-            baseline_scene: created.clone(),
-            scene: created,
+            baseline_scene: doc.clone(),
+            scene: doc,
             log: OperationLog::new_const(),
             is_dirty: true, // new scenes are "dirty" until first save
             ever_saved: false,
@@ -572,6 +590,62 @@ mod tests {
         assert_eq!(result.unwrap(), "Level 1");
         assert_eq!(registry.len(), 1);
         assert_eq!(registry.current_id(), Some("Level 1".to_string()));
+    }
+
+    #[test]
+    fn test_create_is_empty_by_default() {
+        // TASK-539: plain create never inherits entities from any
+        // existing scene — the new document starts empty.
+        let registry = SceneRegistry::new();
+        registry.create("Source").unwrap();
+        let mut source = registry.get("Source").unwrap().scene.clone();
+        source.entities.push(crate::document::Entity {
+            id: crate::document::StableId::new("e1"),
+            local_id: crate::document::LocalId::new("e1"),
+            name: "Entity 1".to_string(),
+            parent: None,
+            components: vec![],
+            extension_data: BTreeMap::new(),
+        });
+        registry.store_to("Source", source, OperationLog::new_const());
+
+        registry.create("Fresh").unwrap();
+        let fresh = registry.get("Fresh").unwrap();
+        assert!(fresh.scene.entities.is_empty());
+        assert_eq!(fresh.scene.name, "Fresh");
+    }
+
+    #[test]
+    fn test_create_with_document_copies_entities_renamed() {
+        // TASK-539: the explicit-copy path carries the source
+        // entities into the new entry under the new scene's
+        // name/identity, unsaved like any fresh scene.
+        let registry = SceneRegistry::new();
+        registry.create("Source").unwrap();
+        let mut source = registry.get("Source").unwrap().scene.clone();
+        source.entities.push(crate::document::Entity {
+            id: crate::document::StableId::new("e1"),
+            local_id: crate::document::LocalId::new("e1"),
+            name: "Entity 1".to_string(),
+            parent: None,
+            components: vec![],
+            extension_data: BTreeMap::new(),
+        });
+
+        let actual = registry
+            .create_with_document("Copy", source.clone())
+            .unwrap();
+        assert_eq!(actual, "Copy");
+        let copy = registry.get("Copy").unwrap();
+        assert_eq!(copy.scene.name, "Copy");
+        assert_ne!(copy.scene.scene_id, source.scene_id);
+        assert_eq!(copy.scene.entities.len(), 1);
+        assert_eq!(copy.scene.entities[0].name, "Entity 1");
+        assert_eq!(copy.baseline_scene, copy.scene);
+        assert!(!copy.ever_saved);
+        assert!(copy.is_dirty);
+        // The source entry is untouched by the copy.
+        assert!(registry.get("Source").unwrap().scene.entities.is_empty());
     }
 
     #[test]

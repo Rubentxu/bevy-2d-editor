@@ -2528,6 +2528,31 @@ pub fn scene_create(name: &str) -> Result<String, JsValue> {
     Ok(created)
 }
 
+/// TASK-539: create a new scene seeded with a copy of the
+/// currently open scene's contents. This is the ONLY copy path —
+/// plain `scene_create` always starts empty; the copy source is
+/// the focused document (unsaved edits included), falling back to
+/// the registry current entry when nothing is focused. The
+/// TASK-537 focus rule applies unchanged: creating never steals
+/// the current pointer from a provisional focused document.
+/// Returns the actual name used (may differ if name was duplicate).
+#[wasm_bindgen]
+pub fn scene_create_copy(name: &str) -> Result<String, JsValue> {
+    let source = scene_session::snapshot_active_doc().or_else(|| {
+        let current = with_registry(|r| r.current_id())?;
+        with_registry(|r| r.get(&current)).map(|entry| entry.scene)
+    });
+    let source = source
+        .ok_or_else(|| JsValue::from_str("scene_create_copy: no current scene to copy from"))?;
+    let prior_current = with_registry(|r| r.current_id());
+    let created =
+        with_registry_mut(|r| r.create_with_document(name, source)).map_err(|e| e.to_js_value())?;
+    if prior_current.is_none() && scene_session::active_scene_observation().doc.is_some() {
+        with_registry_mut(|r| r.set_current(None));
+    }
+    Ok(created)
+}
+
 /// Probe a scene switch. Returns `SwitchResult` indicating whether
 /// the switch happened directly or requires a dirty-prompt round-trip.
 ///

@@ -53,7 +53,7 @@ export type DocumentTarget =
   | { type: "mode"; mode: EditorMode }
   | { type: "asset"; assetId: string }
   | { type: "scene"; sceneId: string }
-  | { type: "scene-create"; name: string }
+  | { type: "scene-create"; name: string; copyContent?: boolean }
   | { type: "close"; mode: EditorMode };
 
 /** Modes that behave as documents (tabs); play/world are not documents. */

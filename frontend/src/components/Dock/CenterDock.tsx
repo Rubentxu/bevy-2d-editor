@@ -16,7 +16,8 @@ interface SceneTabsProps {
   currentId: string | null;
   currentSceneDirty?: boolean;
   onTabClick: (id: string) => void;
-  onNewScene: (name: string) => void;
+  /** TASK-539: second arg is the dialog's explicit copy choice. */
+  onNewScene: (name: string, copyContent: boolean) => void;
   onDeleteScene: (id: string) => void;
   onRenameScene: (id: string, newName: string) => void;
   /** TASK-458: single-scene dirty guard resolutions (see SceneTabs). */
@@ -31,7 +32,8 @@ interface Props {
   /** TASK-28: reliable current-scene dirty signal for the delete guard. */
   currentSceneDirty?: boolean;
   onTabClick: (id: string) => void;
-  onNewScene: (name: string) => void;
+  /** TASK-539: second arg is the dialog's explicit copy choice. */
+  onNewScene: (name: string, copyContent: boolean) => void;
   onDeleteScene: (id: string) => void;
   onRenameScene: (id: string, newName: string) => void;
   /** TASK-458: single-scene dirty guard resolutions (see SceneTabs). */

@@ -1585,6 +1585,9 @@ async function doInitEngine(
   // useScenes/useSceneState/useLogState refresh by event, not polling.
   bridgeApi.scene_create = (name: string) =>
     emitOnSuccess(wasm.scene_create(name));
+  // TASK-539: explicit-copy create (dialog opt-in only).
+  bridgeApi.scene_create_copy = (name: string) =>
+    emitOnSuccess(wasm.scene_create_copy(name));
   bridgeApi.scene_switch = (id: string) => emitOnSuccess(wasm.scene_switch(id));
   bridgeApi.scene_switch_commit = (id: string) =>
     emitOnSuccess(wasm.scene_switch_commit(id));

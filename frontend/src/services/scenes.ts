@@ -33,6 +33,20 @@ export async function sceneCreate(name: string): Promise<string> {
   return b.scene_create(name);
 }
 
+/**
+ * TASK-539: explicit-copy create — the new scene starts as a copy
+ * of the currently open scene. Only ever called when the user
+ * ticked the copy option in the create dialog; plain
+ * `sceneCreate` above always starts empty.
+ */
+export async function sceneCreateCopy(name: string): Promise<string> {
+  await waitForEngine();
+  const b = bridge();
+  if (!b?.scene_create_copy)
+    throw new Error("scene_create_copy export not available");
+  return b.scene_create_copy(name);
+}
+
 export async function sceneSwitch(id: string): Promise<SwitchResult> {
   await waitForEngine();
   const b = bridge();

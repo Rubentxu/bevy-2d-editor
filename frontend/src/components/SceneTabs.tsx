@@ -16,7 +16,12 @@ interface Props {
    */
   currentSceneDirty?: boolean;
   onTabClick: (id: string) => void;
-  onNewScene: (name: string) => void;
+  /**
+   * TASK-539: `copyContent` is true only when the user ticked the
+   * dialog's copy option; the default (unticked) creates an
+   * empty scene.
+   */
+  onNewScene: (name: string, copyContent: boolean) => void;
   onDeleteScene: (id: string) => void;
   onRenameScene: (id: string, newName: string) => void;
   /**
@@ -95,9 +100,9 @@ export default function SceneTabs({
     setNewSceneDialogOpen(true);
   };
 
-  const handleNewSceneSubmit = (name: string) => {
+  const handleNewSceneSubmit = (name: string, copyContent: boolean) => {
     setNewSceneDialogOpen(false);
-    onNewScene(name);
+    onNewScene(name, copyContent);
   };
 
   return (
@@ -322,6 +327,7 @@ export default function SceneTabs({
           label="Scene name"
           placeholder="New Scene"
           defaultValue="New Scene"
+          checkboxLabel="Copy the current scene's contents into the new scene (leave off to start with an empty scene)"
           onConfirm={handleNewSceneSubmit}
           onCancel={() => setNewSceneDialogOpen(false)}
         />
