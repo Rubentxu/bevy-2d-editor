@@ -1,9 +1,10 @@
 ---
 id: TASK-501
 title: Verificar todos los pares focales y separar declaración de ejecución
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T14:05:51Z'
+updated_date: '2026-12-26T15:04:07Z'
 labels:
   - deuda-tecnica
   - r11-backlog
