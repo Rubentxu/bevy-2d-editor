@@ -1,0 +1,31 @@
+---
+id: TASK-463
+title: Consultar la revisión sin copiar el documento
+status: To Do
+assignee: []
+created_date: '2026-12-26T01:00:02Z'
+labels:
+  - deuda-tecnica
+  - consolidacion-r8
+  - area:session
+  - clase:task
+  - oleada:consolidacion-r8
+dependencies: []
+priority: medium
+type: task
+ordinal: 463000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+R8-E · TASK-438, TASK-436. scene_session.rs:318. La lectura escalar solo necesita revision_token.
+Origen: revision R8 (auditoria sobre 6ae2700, sondas en el paquete); hallazgos reproducidos por el auditor, no por ejecucion propia al integrar.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 Demostrar paridad de token al cargar, editar, deshacer y cambiar escena
+- [ ] #2 Acreditar cero clones de documento en lectura escalar y conservar la observación completa
+- [ ] #3 Comparar 1000 lecturas con 10 y 10000 entidades en release, registrar resultados y actualizar rustdoc
+<!-- AC:END -->
