@@ -1,9 +1,10 @@
 ---
 id: TASK-479
 title: Delimitar los comandos válidos dentro de un lote
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T09:50:15Z'
+updated_date: '2026-12-26T10:48:13Z'
 labels:
   - deuda-tecnica
   - r9-mantenibilidad
