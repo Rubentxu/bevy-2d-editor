@@ -1,9 +1,10 @@
 ---
 id: TASK-472
 title: Conservar la selección tras rechazar una creación o un borrado
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T09:49:21Z'
+updated_date: '2026-12-26T09:51:55Z'
 labels:
   - deuda-tecnica
   - r9-mantenibilidad

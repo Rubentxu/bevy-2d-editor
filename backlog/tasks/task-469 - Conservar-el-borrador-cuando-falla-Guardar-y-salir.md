@@ -1,9 +1,10 @@
 ---
 id: TASK-469
 title: Conservar el borrador cuando falla Guardar y salir
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T09:48:57Z'
+updated_date: '2026-12-26T09:51:54Z'
 labels:
   - deuda-tecnica
   - r9-mantenibilidad
