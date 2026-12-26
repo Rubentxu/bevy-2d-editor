@@ -24,7 +24,21 @@
  *   successes and failures alike; `invalidate()` drops in-flight work
  * - identical refreshes publish no new snapshot (no extra render);
  *   a changed payload publishes exactly once per settled read
- * - the benign "No scene loaded" instances rejection stays neutral
+ * - the benign typed no-scene-loaded instances rejection stays
+ *   neutral, while an untyped error carrying the same message text
+ *   surfaces (absence is a type/code, never inspected text)
+ *
+ * TASK-494 (R11-E) document identity:
+ * - a log read pending at close never publishes value or aviso
+ * - inverted A/B opens: the superseded asset's late log settle
+ *   (success or failure) publishes nothing over the active asset
+ * - `resetLogState()` invalidates its in-flight read
+ * - absence (no active asset: no fetch, tag null) vs known-empty
+ *   (default log tagged with the asset) vs error (slot set, tag
+ *   kept) are distinct without inspecting text; begin/end never
+ *   touch the catalog or the instances diagnostic, and a healthy
+ *   catalog never erases an instances aviso
+ * - reopening an asset rebuilds its log from a fresh read only
  */
 
 import type {
@@ -36,7 +50,11 @@ import type {
   ReadResult,
   SceneAssetCatalogSnapshot,
 } from "../services/EditorGateway";
-import { SceneAssetsController } from "./scene-assets-controller";
+import {
+  SceneAssetsController,
+  NoSceneLoadedError,
+  NO_SCENE_LOADED_MESSAGE,
+} from "./scene-assets-controller";
 
 // ── tiny assertion helpers (same pattern as bridge-call.test.ts) ───────
 
@@ -157,6 +175,8 @@ async function seededController(): Promise<{
 }> {
   const reads = new FakeReads();
   const controller = new SceneAssetsController(reads.deps);
+  // TASK-494: log observations exist only under an active document.
+  controller.beginDocument("a1");
   const done = controller.refresh();
   reads.lastCatalog().resolve(catalogOk([entry("a1")]));
   reads.lastLogState().resolve(LOG_A);
@@ -405,23 +425,23 @@ async function proofIdenticalRefreshesDoNotPublish(): Promise<void> {
   eq(notifications, 2, "changed logState publishes exactly once");
 }
 
-// ── benign pre-load instances rejection stays neutral ──────────────────
+// ── typed benign absence stays neutral; same text untyped surfaces ────
 
 async function proofNoSceneLoadedNeutral(): Promise<void> {
   const { controller, reads } = await seededController();
 
   let done = controller.refreshInstances();
-  reads.lastInstances().reject(new Error("No scene loaded"));
+  reads.lastInstances().reject(new NoSceneLoadedError());
   await done;
   eq(
     controller.getSnapshot().errors.instances,
     null,
-    "No scene loaded sets no diagnostic",
+    "typed no-scene absence sets no diagnostic",
   );
   eq(
     Object.keys(controller.getSnapshot().instances),
     ["i1"],
-    "No scene loaded keeps instances",
+    "typed no-scene absence keeps instances",
   );
 
   done = controller.refreshInstances();
@@ -433,13 +453,382 @@ async function proofNoSceneLoadedNeutral(): Promise<void> {
     "real instances failure surfaces",
   );
 
+  // The typed absence does not clear a real diagnostic either.
+  done = controller.refreshInstances();
+  reads.lastInstances().reject(new NoSceneLoadedError());
+  await done;
+  eq(
+    controller.getSnapshot().errors.instances,
+    "instances boom",
+    "typed absence does not clear a real diagnostic",
+  );
+
+  // No text inspection (TASK-494 AC2): an untyped error carrying
+  // the exact bridge absence message — or merely containing the
+  // old substring — is a real failure and must surface.
+  done = controller.refreshInstances();
+  reads.lastInstances().reject(new Error(NO_SCENE_LOADED_MESSAGE));
+  await done;
+  eq(
+    controller.getSnapshot().errors.instances,
+    NO_SCENE_LOADED_MESSAGE,
+    "untyped same-text instances failure surfaces",
+  );
+
   done = controller.refreshInstances();
   reads.lastInstances().reject(new Error("No scene loaded"));
   await done;
   eq(
     controller.getSnapshot().errors.instances,
+    "No scene loaded",
+    "substring look-alike instances failure surfaces",
+  );
+}
+
+// ── TASK-494 AC1: pending log at close never publishes ─────────────────
+
+const EMPTY_LOG: AssetLogState = {
+  size: 0,
+  can_undo: false,
+  can_redo: false,
+  cursor: 0,
+  dirty: false,
+};
+
+async function proofPendingLogAtClose(): Promise<void> {
+  const { controller, reads } = await seededController();
+
+  let notifications = 0;
+  controller.subscribe(() => {
+    notifications += 1;
+  });
+  const pending = controller.refreshLogState();
+  const pendingRead = reads.lastLogState();
+  controller.endDocument();
+  eq(controller.getSnapshot().logState, EMPTY_LOG, "close resets the log");
+  eq(
+    controller.getSnapshot().logStateAssetId,
+    null,
+    "close drops the log observation to absence",
+  );
+  eq(controller.getSnapshot().activeAssetId, null, "close drops the asset");
+  notifications = 0;
+  pendingRead.resolve(LOG_B);
+  await pending;
+  eq(
+    controller.getSnapshot().logState,
+    EMPTY_LOG,
+    "delayed log read at close publishes nothing",
+  );
+  eq(notifications, 0, "delayed log read at close notifies nobody");
+
+  // A late failure resurrects no aviso either.
+  controller.beginDocument("a1");
+  const failing = controller.refreshLogState();
+  const failingRead = reads.lastLogState();
+  controller.endDocument();
+  failingRead.reject(new Error("late log boom"));
+  await failing;
+  eq(
+    controller.getSnapshot().errors.logState,
+    null,
+    "late log failure at close resurrects no aviso",
+  );
+  eq(
+    controller.getSnapshot().logState,
+    EMPTY_LOG,
+    "late log failure keeps the reset log",
+  );
+}
+
+// ── TASK-494 AC1: inverted A/B opens never publish the stale asset ────
+
+async function proofInvertedOpens(): Promise<void> {
+  const reads = new FakeReads();
+  const controller = new SceneAssetsController(reads.deps);
+
+  const tokenA = controller.beginDocument("a1");
+  const pendingA = controller.refreshLogState();
+  const readA = reads.lastLogState();
+  const tokenB = controller.beginDocument("b2");
+  check(
+    controller.isCurrentDocumentEpoch(tokenA) === false,
+    "superseded open token is no longer current",
+  );
+  check(
+    controller.isCurrentDocumentEpoch(tokenB) === true,
+    "newest open token is current",
+  );
+  check(
+    controller.getDocumentEpoch() === tokenB && tokenB > tokenA,
+    "epoch advances monotonically across opens",
+  );
+  eq(
+    controller.getSnapshot().logState,
+    EMPTY_LOG,
+    "second open resets the log before its fresh read",
+  );
+  eq(
+    controller.getSnapshot().activeAssetId,
+    "b2",
+    "second open owns the active identity",
+  );
+
+  const pendingB = controller.refreshLogState();
+  reads.lastLogState().resolve(LOG_B);
+  await pendingB;
+  eq(
+    controller.getSnapshot().logStateAssetId,
+    "b2",
+    "active asset log is tagged with its identity",
+  );
+
+  readA.resolve(LOG_A);
+  await pendingA;
+  eq(
+    controller.getSnapshot().logState,
+    LOG_B,
+    "inverted open A settle publishes nothing over B",
+  );
+  eq(
+    controller.getSnapshot().logStateAssetId,
+    "b2",
+    "identity stays B after stale A settle",
+  );
+
+  // Stale failure variant: A rejects after B already published.
+  const tokenA2 = controller.beginDocument("a1");
+  const pendingA2 = controller.refreshLogState();
+  const readA2 = reads.lastLogState();
+  controller.beginDocument("b2");
+  const pendingB2 = controller.refreshLogState();
+  reads.lastLogState().resolve(LOG_A);
+  await pendingB2;
+  readA2.reject(new Error("stale A boom"));
+  await pendingA2;
+  eq(
+    controller.getSnapshot().errors.logState,
+    null,
+    "stale A failure sets no aviso on B",
+  );
+  check(tokenA2 !== controller.getDocumentEpoch(), "A2 token superseded");
+
+  // abortDocument only acts on the current epoch.
+  const before = controller.getSnapshot();
+  check(
+    controller.abortDocument(tokenA2) === false,
+    "stale abortDocument is a no-op",
+  );
+  check(
+    controller.getSnapshot() === before,
+    "stale abortDocument publishes nothing",
+  );
+  const tokenNow = controller.getDocumentEpoch();
+  check(
+    controller.abortDocument(tokenNow) === true,
+    "current abortDocument applies",
+  );
+  eq(
+    controller.getSnapshot().activeAssetId,
+    null,
+    "abort drops the active identity",
+  );
+}
+
+// ── TASK-494: resetLogState invalidates its in-flight read ─────────────
+
+async function proofResetInvalidatesInFlight(): Promise<void> {
+  const { controller, reads } = await seededController();
+
+  const pending = controller.refreshLogState();
+  const pendingRead = reads.lastLogState();
+  controller.resetLogState();
+  eq(
+    controller.getSnapshot().logState,
+    EMPTY_LOG,
+    "reset restores the default log",
+  );
+  eq(
+    controller.getSnapshot().logStateAssetId,
+    "a1",
+    "reset keeps the known-empty observation tagged",
+  );
+  pendingRead.resolve(LOG_B);
+  await pending;
+  eq(
+    controller.getSnapshot().logState,
+    EMPTY_LOG,
+    "delayed read after reset publishes nothing",
+  );
+
+  // Recovery still works with a fresh read after the reset.
+  const done = controller.refreshLogState();
+  reads.lastLogState().resolve(LOG_B);
+  await done;
+  eq(
+    controller.getSnapshot().logState,
+    LOG_B,
+    "fresh read after reset publishes normally",
+  );
+}
+
+// ── TASK-494 AC2: absence vs known-empty vs error; catalog isolation ──
+
+async function proofAbsenceEmptyError(): Promise<void> {
+  const reads = new FakeReads();
+  const controller = new SceneAssetsController(reads.deps);
+
+  // Absence: no active asset — no fetch, no observation.
+  await controller.refreshLogState();
+  eq(reads.logState.length, 0, "absent log state never queries the bridge");
+  eq(
+    controller.getSnapshot().logStateAssetId,
+    null,
+    "absent log state has no identity tag",
+  );
+  eq(controller.getSnapshot().activeAssetId, null, "no active asset initially");
+
+  // Seed catalog + a real instances diagnostic (independent slots).
+  let done = controller.refreshCatalog();
+  reads.lastCatalog().resolve(catalogOk([entry("a1")]));
+  await done;
+  done = controller.refreshInstances();
+  reads.lastInstances().reject(new Error("instances boom"));
+  await done;
+  eq(
+    controller.getSnapshot().errors.instances,
     "instances boom",
-    "No scene loaded does not clear a real diagnostic",
+    "instances diagnostic recorded",
+  );
+
+  // Known-empty: begun asset, empty log read, tagged observation.
+  controller.beginDocument("a1");
+  eq(
+    controller.getSnapshot().logState,
+    EMPTY_LOG,
+    "begun asset starts from the known-empty log",
+  );
+  eq(
+    controller.getSnapshot().logStateAssetId,
+    "a1",
+    "known-empty log is tagged with the asset",
+  );
+  eq(
+    controller.getSnapshot().errors.instances,
+    "instances boom",
+    "beginDocument keeps the instances diagnostic",
+  );
+  eq(
+    controller.getSnapshot().entries.map((e) => e.asset_id),
+    ["a1"],
+    "beginDocument keeps the catalog",
+  );
+  done = controller.refreshLogState();
+  reads.lastLogState().resolve({ ...EMPTY_LOG });
+  await done;
+  eq(
+    controller.getSnapshot().logStateAssetId,
+    "a1",
+    "empty fresh read stays tagged (known empty, not absent)",
+  );
+  eq(
+    controller.getSnapshot().errors.logState,
+    null,
+    "empty read sets no aviso",
+  );
+
+  // Error: slot set, tag and last value kept.
+  done = controller.refreshLogState();
+  reads.lastLogState().reject(new Error("log boom"));
+  await done;
+  eq(
+    controller.getSnapshot().errors.logState,
+    "log boom",
+    "log failure surfaces",
+  );
+  eq(
+    controller.getSnapshot().logStateAssetId,
+    "a1",
+    "log failure keeps the asset tag",
+  );
+  eq(
+    controller.getSnapshot().logState,
+    EMPTY_LOG,
+    "log failure keeps the last value",
+  );
+
+  // A healthy catalog never erases the instances diagnostic.
+  done = controller.refreshCatalog();
+  reads.lastCatalog().resolve(catalogOk([entry("a1", 2)]));
+  await done;
+  eq(
+    controller.getSnapshot().errors.instances,
+    "instances boom",
+    "healthy catalog keeps the instances diagnostic",
+  );
+  eq(
+    controller.getSnapshot().errors.logState,
+    "log boom",
+    "healthy catalog keeps the logState diagnostic",
+  );
+
+  // End: log/document diagnostics die with the document; the
+  // independent catalog and instances observations survive.
+  controller.recordError("document", "open boom");
+  controller.endDocument();
+  eq(
+    controller.getSnapshot().errors.logState,
+    null,
+    "endDocument clears the logState diagnostic",
+  );
+  eq(
+    controller.getSnapshot().errors.document,
+    null,
+    "endDocument clears the document diagnostic",
+  );
+  eq(
+    controller.getSnapshot().errors.instances,
+    "instances boom",
+    "endDocument keeps the instances diagnostic",
+  );
+  eq(
+    controller.getSnapshot().entries.map((e) => e.asset_id),
+    ["a1"],
+    "endDocument keeps the catalog entries",
+  );
+  eq(
+    controller.getSnapshot().logStateAssetId,
+    null,
+    "endDocument drops the log observation to absence",
+  );
+}
+
+// ── TASK-494: reopening rebuilds from a fresh read only ────────────────
+
+async function proofReopenRebuildsFresh(): Promise<void> {
+  const { controller, reads } = await seededController();
+  eq(controller.getSnapshot().logState, LOG_A, "seeded log applied");
+
+  controller.endDocument();
+  controller.beginDocument("a1");
+  eq(
+    controller.getSnapshot().logState,
+    EMPTY_LOG,
+    "reopen resurrects no previous log value",
+  );
+  eq(
+    controller.getSnapshot().logStateAssetId,
+    "a1",
+    "reopen tags the fresh known-empty log",
+  );
+
+  const done = controller.refreshLogState();
+  reads.lastLogState().resolve(LOG_B);
+  await done;
+  eq(
+    controller.getSnapshot().logState,
+    LOG_B,
+    "rebuilt log comes from the fresh read",
   );
 }
 
@@ -452,6 +841,11 @@ async function main(): Promise<void> {
   await proofStaleResponses();
   await proofIdenticalRefreshesDoNotPublish();
   await proofNoSceneLoadedNeutral();
+  await proofPendingLogAtClose();
+  await proofInvertedOpens();
+  await proofResetInvalidatesInFlight();
+  await proofAbsenceEmptyError();
+  await proofReopenRebuildsFresh();
   console.log(
     `SCENE-ASSETS-CONTROLLER NODE PROOF: PASS (${assertions} assertions)`,
   );

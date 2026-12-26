@@ -31,6 +31,26 @@ import type {
  * and an `{ ok: false }` error is surfaced verbatim — the previous
  * second reinterpretation of the raw bridge array/object in the hook
  * is gone.
+ *
+ * Document identity (TASK-494, R11-E): every log-state observation
+ * is published tagged with the asset it was read under
+ * (`logStateAssetId`), and a monotonic document epoch
+ * (`beginDocument`/`endDocument`/`abortDocument`) invalidates the
+ * previous document's in-flight reads. A log read that settles
+ * after the document changed or closed — or after `resetLogState()`
+ * — never publishes its value or its diagnostic. With no active
+ * asset the log state is *absent* (`logStateAssetId === null`, no
+ * fetch at all); a known empty log is the default value tagged
+ * with the active asset; a failure keeps that tag and sets only
+ * the `logState` slot. The catalog is document-independent: epoch
+ * transitions never touch its entries or diagnostic, and the
+ * instances resource (scene-scoped) keeps its own slot and seq.
+ *
+ * Absence of a loaded scene is a typed cause
+ * (`NoSceneLoadedError`, `code === "NO_SCENE_LOADED"`), produced
+ * once at the hook's adapter boundary from the bridge's exact
+ * absence string. The controller branches on the type/code, never
+ * on message text.
  */
 
 export type SceneAssetRefreshResource = "catalog" | "logState" | "instances";
@@ -56,6 +76,16 @@ export interface SceneAssetsSnapshot {
   logState: AssetLogState;
   instances: Record<string, SceneInstance>;
   errors: SceneAssetResourceErrors;
+  /** Asset begun via `beginDocument()`; null when none is active. */
+  activeAssetId: string | null;
+  /**
+   * Identity the published `logState` observation belongs to:
+   * the active asset for a known (possibly empty) log, or null
+   * when no log observation exists (absence, TASK-494).
+   */
+  logStateAssetId: string | null;
+  /** Monotonic document generation; bumps on begin/end/abort. */
+  documentEpoch: number;
 }
 
 export interface SceneAssetsControllerDeps {
@@ -81,12 +111,36 @@ const EMPTY_ERRORS: SceneAssetResourceErrors = {
 };
 
 /**
- * Pre-existing benign condition, preserved from the hook: the
- * instances read runs before any scene is loaded on a fresh page and
- * the bridge rejects with this cause. It is neutral — it neither
+ * Typed benign absence (TASK-494): the instances read runs before
+ * any scene is loaded on a fresh page and the bridge rejects with
+ * exactly `NO_SCENE_LOADED_MESSAGE`. It is neutral — it neither
  * publishes instances nor touches the instances diagnostic.
+ * Producers classify that one exact bridge string into
+ * `NoSceneLoadedError` at their boundary (the hook's adapter);
+ * consumers branch on the type/code below, never on message text
+ * (a substring is not a cause: a real failure whose message merely
+ * mentions a scene still surfaces).
  */
-const NO_SCENE_LOADED = "No scene loaded";
+export const NO_SCENE_LOADED_CODE = "NO_SCENE_LOADED";
+
+export const NO_SCENE_LOADED_MESSAGE =
+  "No scene loaded \u2014 call load_scene_json first";
+
+export class NoSceneLoadedError extends Error {
+  readonly code = NO_SCENE_LOADED_CODE;
+
+  constructor(message: string = NO_SCENE_LOADED_MESSAGE) {
+    super(message);
+    this.name = "NoSceneLoadedError";
+  }
+}
+
+/** Structural typed-cause check: instanceof or the stable `code`. */
+export function isNoSceneLoadedCause(e: unknown): boolean {
+  if (e instanceof NoSceneLoadedError) return true;
+  if (typeof e !== "object" || e === null) return false;
+  return (e as { code?: unknown }).code === NO_SCENE_LOADED_CODE;
+}
 
 /** Same message-or-fallback rule the hook applied to thrown values. */
 function errorMessage(e: unknown, fallback: string): string {
@@ -109,7 +163,12 @@ export class SceneAssetsController {
     logState: DEFAULT_ASSET_LOG_STATE,
     instances: {},
     errors: EMPTY_ERRORS,
+    activeAssetId: null,
+    logStateAssetId: null,
+    documentEpoch: 0,
   };
+  /** Source of truth for the epoch; mirrored into each snapshot. */
+  private documentEpoch = 0;
   private readonly seq: Record<SceneAssetRefreshResource, number> = {
     catalog: 0,
     logState: 0,
@@ -133,12 +192,97 @@ export class SceneAssetsController {
     this.seq.catalog += 1;
     this.seq.logState += 1;
     this.seq.instances += 1;
+    this.documentEpoch += 1;
   }
 
   private publish(next: SceneAssetsSnapshot): void {
     if (next === this.snapshot) return;
-    this.snapshot = next;
+    this.snapshot =
+      next.documentEpoch === this.documentEpoch
+        ? next
+        : { ...next, documentEpoch: this.documentEpoch };
     for (const listener of [...this.listeners]) listener();
+  }
+
+  /** Current document generation token (TASK-494). */
+  getDocumentEpoch(): number {
+    return this.documentEpoch;
+  }
+
+  /** True while no begin/end/abort/invalidate superseded `epoch`. */
+  isCurrentDocumentEpoch(epoch: number): boolean {
+    return epoch === this.documentEpoch;
+  }
+
+  /**
+   * Begin opening `assetId`: bump the epoch (every earlier read is
+   * now stale), tag a known-empty log with the incoming asset and
+   * clear the previous document's log/document diagnostics. The
+   * catalog and instances observations are independent and kept.
+   * Returns the epoch token the caller must re-check before
+   * publishing anything derived from its async steps.
+   */
+  beginDocument(assetId: string): number {
+    this.documentEpoch += 1;
+    this.seq.logState += 1;
+    const prev = this.snapshot;
+    const errors = withError(
+      withError(prev.errors, "logState", null),
+      "document",
+      null,
+    );
+    this.publish({
+      ...prev,
+      activeAssetId: assetId,
+      logState: DEFAULT_ASSET_LOG_STATE,
+      logStateAssetId: assetId,
+      errors,
+    });
+    return this.documentEpoch;
+  }
+
+  /**
+   * Close the active document: bump the epoch, drop the log
+   * observation to absence and clear its diagnostics. Catalog and
+   * instances (scene-scoped) are untouched.
+   */
+  endDocument(): void {
+    this.documentEpoch += 1;
+    this.seq.logState += 1;
+    const prev = this.snapshot;
+    const errors = withError(
+      withError(prev.errors, "logState", null),
+      "document",
+      null,
+    );
+    this.publish({
+      ...prev,
+      activeAssetId: null,
+      logState: DEFAULT_ASSET_LOG_STATE,
+      logStateAssetId: null,
+      errors,
+    });
+  }
+
+  /**
+   * Abort a begun document that failed to open, if its epoch is
+   * still current (a superseded open owns nothing). Clears the
+   * identity/log like `endDocument()` but keeps the `document`
+   * diagnostic slot for the caller to record the failure into.
+   */
+  abortDocument(epoch: number): boolean {
+    if (epoch !== this.documentEpoch) return false;
+    this.documentEpoch += 1;
+    this.seq.logState += 1;
+    const prev = this.snapshot;
+    this.publish({
+      ...prev,
+      activeAssetId: null,
+      logState: DEFAULT_ASSET_LOG_STATE,
+      logStateAssetId: null,
+      errors: withError(prev.errors, "logState", null),
+    });
+    return true;
   }
 
   /** Set/clear one slot; publishes only when that slot actually changes. */
@@ -148,8 +292,14 @@ export class SceneAssetsController {
     this.publish({ ...this.snapshot, errors });
   }
 
-  /** Restore the default log state (closing an asset), if changed. */
+  /**
+   * Restore the default log state, if changed — and invalidate
+   * any in-flight log read first (TASK-494): a delayed response
+   * must never resurrect the pre-reset value. Identity tags and
+   * diagnostics are kept; use `endDocument()` for a close.
+   */
   resetLogState(): void {
+    this.seq.logState += 1;
     if (this.snapshot.logState === DEFAULT_ASSET_LOG_STATE) return;
     this.publish({ ...this.snapshot, logState: DEFAULT_ASSET_LOG_STATE });
   }
@@ -187,10 +337,19 @@ export class SceneAssetsController {
   }
 
   async refreshLogState(): Promise<void> {
+    const assetId = this.snapshot.activeAssetId;
+    // Absence (TASK-494): no active asset, no observation — do not
+    // even query the bridge for another document's log.
+    if (assetId === null) return;
+    const epoch = this.documentEpoch;
     const seq = ++this.seq.logState;
+    const stale = (): boolean =>
+      seq !== this.seq.logState ||
+      epoch !== this.documentEpoch ||
+      this.snapshot.activeAssetId !== assetId;
     try {
       const state = await this.deps.fetchLogState();
-      if (seq !== this.seq.logState) return;
+      if (stale()) return; // doc changed/closed/reset while reading
       const prev = this.snapshot;
       const p = prev.logState;
       const logState =
@@ -203,9 +362,9 @@ export class SceneAssetsController {
           : state;
       const errors = withError(prev.errors, "logState", null);
       if (logState === p && errors === prev.errors) return;
-      this.publish({ ...prev, logState, errors });
+      this.publish({ ...prev, logState, logStateAssetId: assetId, errors });
     } catch (e) {
-      if (seq !== this.seq.logState) return;
+      if (stale()) return;
       this.recordError(
         "logState",
         errorMessage(e, "useSceneAssets: refreshLogState failed"),
@@ -232,7 +391,7 @@ export class SceneAssetsController {
         e,
         "useSceneAssets: refreshInstances failed",
       );
-      if (message.includes(NO_SCENE_LOADED)) return; // benign pre-load state
+      if (isNoSceneLoadedCause(e)) return; // typed benign absence
       this.recordError("instances", message);
     }
   }

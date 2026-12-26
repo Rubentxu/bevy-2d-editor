@@ -29,7 +29,11 @@ import {
   getEditorGateway,
   SCENE_CHANGED_EVENT,
 } from "../services/EditorGateway";
-import { SceneAssetsController } from "./scene-assets-controller";
+import {
+  SceneAssetsController,
+  NoSceneLoadedError,
+  NO_SCENE_LOADED_MESSAGE,
+} from "./scene-assets-controller";
 
 const DEFAULT_DOC: SceneAssetDocument | null = null;
 
@@ -60,7 +64,17 @@ export function useSceneAssets() {
     controllerRef.current = new SceneAssetsController({
       fetchCatalog: () => getEditorGateway().getSceneAssetCatalog(),
       fetchLogState: getAssetLogState,
-      fetchInstances: getSceneInstances,
+      // TASK-494: classify the bridge's one exact absence string
+      // into the typed cause here, at the boundary; downstream
+      // code branches on the type/code, never on message text.
+      fetchInstances: async () => {
+        try {
+          return await getSceneInstances();
+        } catch (e) {
+          if (e === NO_SCENE_LOADED_MESSAGE) throw new NoSceneLoadedError();
+          throw e;
+        }
+      },
     });
   }
   const controller = controllerRef.current;
@@ -68,7 +82,7 @@ export function useSceneAssets() {
     controller.subscribe,
     controller.getSnapshot,
   );
-  const { entries, logState, instances, errors } = snapshot;
+  const { entries, logState, instances, errors, activeAssetId } = snapshot;
   // Legacy shared diagnostic: first failing resource in fixed
   // priority order, so it never depends on completion order either.
   const error =
@@ -79,7 +93,9 @@ export function useSceneAssets() {
   const [assetDoc, setAssetDoc] = useState<SceneAssetDocument | null>(
     DEFAULT_DOC,
   );
-  const [activeAssetId, setActiveAssetId] = useState<string | null>(null);
+  // activeAssetId is owned by the controller snapshot (TASK-494):
+  // it changes atomically with the document epoch and the log
+  // observation's tag, never independently of them.
   const [refreshTrigger, setRefreshTrigger] = useState(0);
 
   /**
@@ -104,9 +120,10 @@ export function useSceneAssets() {
   /**
    * Refresh the scene instances from the backend.
    *
-   * Quietly tolerates the "No scene loaded" condition that occurs on every
-   * fresh page load before the user has loaded a scene — the refresh effect
-   * fires before any user action. Other failures land in `error`.
+   * Quietly tolerates the typed no-scene-loaded absence that occurs on
+   * every fresh page load before the user has loaded a scene — the
+   * refresh effect fires before any user action. Other failures land
+   * in `error`.
    */
   const refreshInstances = useCallback(
     () => controller.refreshInstances(),
@@ -124,17 +141,24 @@ export function useSceneAssets() {
    */
   const open = useCallback(
     async (assetId: string) => {
+      // TASK-494: begin the document epoch before any await, so a
+      // slower earlier open can never publish over this one (or
+      // over a close): every publish below re-checks the token.
+      const epoch = controller.beginDocument(assetId);
+      setAssetDoc(null);
       try {
         await openSceneAsset(assetId);
+        if (!controller.isCurrentDocumentEpoch(epoch)) return;
         const docJson = await getAssetDocumentJson();
+        if (!controller.isCurrentDocumentEpoch(epoch)) return;
         const doc = JSON.parse(docJson) as SceneAssetDocument;
         setAssetDoc(doc);
-        setActiveAssetId(assetId);
-        controller.recordError("document", null);
         await refreshLogState();
       } catch (e) {
-        // Typed channel: rejection propagates to the caller (and the
-        // per-resource `document` diagnostic records it) — TASK-340/473.
+        if (!controller.isCurrentDocumentEpoch(epoch)) return;
+        // Failed open owns no document: drop the begun identity,
+        // then record the failure in its own slot — TASK-340/473.
+        controller.abortDocument(epoch);
         controller.recordError(
           "document",
           e instanceof Error ? e.message : String(e),
@@ -151,8 +175,9 @@ export function useSceneAssets() {
   const close = useCallback(() => {
     closeSceneAsset();
     setAssetDoc(null);
-    setActiveAssetId(null);
-    controller.resetLogState();
+    // TASK-494: ends the epoch — pending log reads can no longer
+    // resurrect the closed asset's state or diagnostics.
+    controller.endDocument();
   }, [controller]);
 
   /**
@@ -162,39 +187,49 @@ export function useSceneAssets() {
    */
   const dispatch = useCallback(
     async (command: object): Promise<string> => {
+      const epoch = controller.getDocumentEpoch();
       // TASK-78: send the bare AssetCommand. The WASM binding parses
       // `{"type": ...}` directly; the {command, metadata} envelope is
       // the scene surface's contract and made every asset dispatch
       // fail with "missing field `type`".
       const result = await dispatchAssetCommand(JSON.stringify(command));
-      // Refresh doc and log state after dispatch
+      // TASK-494: if the document changed/closed mid-command, the
+      // refreshed doc belongs to another epoch — publish nothing.
+      if (!controller.isCurrentDocumentEpoch(epoch)) return result;
       const docJson = await getAssetDocumentJson();
+      if (!controller.isCurrentDocumentEpoch(epoch)) return result;
       setAssetDoc(JSON.parse(docJson));
       await refreshLogState();
       return result;
     },
-    [refreshLogState],
+    [controller, refreshLogState],
   );
 
   /**
    * Undo the last asset command.
    */
   const undo = useCallback(async () => {
+    const epoch = controller.getDocumentEpoch();
     await undoAsset();
+    if (!controller.isCurrentDocumentEpoch(epoch)) return;
     const docJson = await getAssetDocumentJson();
+    if (!controller.isCurrentDocumentEpoch(epoch)) return;
     setAssetDoc(JSON.parse(docJson));
     await refreshLogState();
-  }, [refreshLogState]);
+  }, [controller, refreshLogState]);
 
   /**
    * Redo the next asset command.
    */
   const redo = useCallback(async () => {
+    const epoch = controller.getDocumentEpoch();
     await redoAsset();
+    if (!controller.isCurrentDocumentEpoch(epoch)) return;
     const docJson = await getAssetDocumentJson();
+    if (!controller.isCurrentDocumentEpoch(epoch)) return;
     setAssetDoc(JSON.parse(docJson));
     await refreshLogState();
-  }, [refreshLogState]);
+  }, [controller, refreshLogState]);
 
   /**
    * Save the current asset (body-first, then catalog).
