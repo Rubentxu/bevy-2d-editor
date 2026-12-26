@@ -174,10 +174,19 @@ export function ancestorIds<E extends HierarchyEntityRef>(
   index: HierarchyIndex<E>,
   entityId: string,
 ): string[] {
+  return collectAncestors(index, entityId);
+}
+
+function collectAncestors<E extends HierarchyEntityRef>(
+  index: HierarchyIndex<E>,
+  entityId: string,
+  included?: ReadonlySet<string>,
+): string[] {
   const chain: string[] = [];
   const visited = new Set<string>([entityId]);
   let current = index.parentById.get(entityId) ?? null;
-  while (current !== null && !visited.has(current)) {
+  // An included ancestor already has its entire branch in the search result.
+  while (current !== null && !included?.has(current) && !visited.has(current)) {
     visited.add(current);
     chain.push(current);
     current = index.parentById.get(current) ?? null;
@@ -199,9 +208,10 @@ export function visibleIdsForSearch<E extends HierarchyEntityRef>(
   if (needle === "") return null;
   const visible = new Set<string>();
   for (const entity of index.entityById.values()) {
+    if (visible.has(entity.id)) continue;
     if (entity.name.toLowerCase().includes(needle)) {
       visible.add(entity.id);
-      for (const ancestorId of ancestorIds(index, entity.id)) {
+      for (const ancestorId of collectAncestors(index, entity.id, visible)) {
         visible.add(ancestorId);
       }
     }

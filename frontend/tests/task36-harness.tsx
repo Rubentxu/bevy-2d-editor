@@ -5,9 +5,11 @@
  *
  * URL params:
  *   ?n=10000          entity count (default 10000)
- *   ?shape=tree|flat  tree: 100 roots x (root + 9 children + 90
+ *   ?shape=tree|flat|chain  tree: 100 roots x (root + 9 children + 90
  *                     grandchildren) = 10000, depth <= 2.
  *                     flat: every entity a root.
+ *                     chain (TASK-476): e{i} parent e{i-1}, depth n-1;
+ *                     last entity named "Needle Deep Entity".
  *
  * Exposes window.__task36 = { mountMs, selectLog, reparentLog }.
  * mountMs: performance.now() delta from just-before createRoot
@@ -23,6 +25,17 @@ type Ent = SceneDocument["entities"][number];
 function buildEntities(n: number, shape: string): Ent[] {
   const entities: Ent[] = [];
   const comp = [{ type_id: "editor.Transform2D", values: {} }];
+  if (shape === "chain") {
+    for (let i = 0; i < n; i += 1) {
+      entities.push({
+        id: `e${i}`,
+        name: i === n - 1 ? "Needle Deep Entity" : `Entity ${i}`,
+        parent: i === 0 ? null : `e${i - 1}`,
+        components: comp,
+      });
+    }
+    return entities;
+  }
   if (shape === "flat") {
     for (let i = 0; i < n; i += 1) {
       entities.push({
