@@ -10,7 +10,7 @@ import { readFileSync } from "node:fs";
 import { inventory } from "./inventory.mjs";
 import { configProjects, projectDeclarations, specCoverage, specTags } from "./spec-coverage.mjs";
 import { localPlaywrightBin, parseListJson, realLister, runContrast } from "./playwright-discovery.mjs";
-import { planSelection, focalPairProblem, resolveFocalConfig, specsForConfig } from "./selection.mjs";
+import { planSelection, focalPairProblem, focalPairIdentity, focalDiscoveryFreshness, resolveFocalConfig, specsForConfig } from "./selection.mjs";
 import * as selectionModule from "./selection.mjs";
 import { compareCounts, BASELINE_PATH, GALLERY_CORPUS_WARM_BUDGET_S } from "./budget.mjs";
 import { RUST_COHORT_PILOT, cohortCommand } from "./rust-cohorts.mjs";
@@ -1434,7 +1434,8 @@ test("TASK-501 zero-discovery focal pair escalates; exactly one --list per confi
   assert.deepEqual(plan.focal.discovered, [], "full plan claims no discovered pair");
   assert.deepEqual(calls, ["playwright.task484.config.ts"], "lister invoked once for the config");
   // Spec+config triggers in one plan still list the config once
-  // (fresh lister: the cache is per-checker for the process life).
+  // (TASK-513: the cache lives per plan, so a fresh lister per plan
+  // is no longer needed to avoid cross-plan inheritance).
   const calls2 = [];
   const zero2 = (config) => {
     calls2.push(config);
@@ -1460,10 +1461,20 @@ test("TASK-501 verified focal pair records declared vs discovered, never executi
     { listChecker: ok484 },
   );
   assert.equal(both.mode, "focal");
-  assert.equal(calls, 1, "cached per config within the process: no second --list");
+  // TASK-513 (R12-J): the second plan re-lists — the cache is per
+  // plan, never process-global, so a changed listing between plans
+  // cannot inherit the first plan's coverage.
+  assert.equal(calls, 2, "per-plan cache: second plan verifies fresh, no inherited discovery");
   assert.equal(plan.mode, "focal");
   assert.deepEqual(plan.focal.declared, [{ config: "playwright.task484.config.ts", spec: "task484-undo-redo-real.spec.ts", via: "stem" }]);
-  assert.deepEqual(plan.focal.discovered, [{ config: "playwright.task484.config.ts", spec: "task484-undo-redo-real.spec.ts", tests: 1 }]);
+  assert.deepEqual(plan.focal.discovered, [
+    {
+      config: "playwright.task484.config.ts",
+      spec: "task484-undo-redo-real.spec.ts",
+      tests: 1,
+      identity: focalPairIdentity(REPO, "playwright.task484.config.ts", "task484-undo-redo-real.spec.ts"),
+    },
+  ]);
   assert.deepEqual(plan.focal.unverified, []);
   const lane = plan.steps.find((s) => s.command.includes("playwright.task484.config.ts"));
   assert.ok(lane, "verified lane emitted");
@@ -1586,4 +1597,147 @@ test("TASK-501 real --list discovers each sampled focal pair (non-null sample)",
     assert.equal(focalPairProblem(REPO, config, spec), null, `${config} :: ${spec} discovers >=1 case for real`);
     t.diagnostic(`${config} :: ${spec} real --list ${(performance.now() - start).toFixed(0)} ms`);
   }
+  // TASK-513 / TASK-501 AC4: a repeat standalone check re-lists
+  // fresh (no cross-call cache to inherit), at the same order of
+  // cost as the first call — there is no stale "warm" shortcut.
+  const [config, spec] = sample[0];
+  const start = performance.now();
+  assert.equal(focalPairProblem(REPO, config, spec), null, `${config} :: ${spec} re-verifies fresh on repeat`);
+  t.diagnostic(`${config} :: ${spec} repeat real --list (fresh, TASK-513) ${(performance.now() - start).toFixed(0)} ms`);
+});
+
+// TASK-513 (R12-J): identity and freshness of focal discovery.
+// Regression for the R12-CI-A probe: a module-scope --list cache let
+// a second plan inherit the first plan's coverage after the listing
+// changed, and basename identity let a root homonym credit (and
+// command) a nested spec; R12-CI-C: a foreign JSON log object read
+// as a valid empty report.
+test("TASK-513 second plan re-lists: changed listing never inherits first plan coverage", (t) => {
+  const root = makeFocalFixture(t, {
+    "frontend/playwright.task999.config.ts": config501('  projects: [{ name: "task999" }],'),
+    "frontend/tests/task999-thing.spec.ts": "test('x', () => {});\n",
+  });
+  const spec = "frontend/tests/task999-thing.spec.ts";
+  let calls = 0;
+  let report = listJson([["task999", "task999-thing.spec.ts"]]);
+  const checker = () => {
+    calls++;
+    return { status: 0, stdout: report, stderr: "" };
+  };
+  const first = planSelection(root, [spec], { listChecker: checker });
+  assert.equal(first.mode, "focal");
+  assert.equal(first.focal.discovered[0].spec, "task999-thing.spec.ts");
+  report = listJson([]); // listing changes under the same checker/process
+  const second = planSelection(root, [spec], { listChecker: checker });
+  assertNoFocalLeak(second);
+  assert.match(second.reason, /Playwright discovers zero tests for the declared pair/);
+  assert.equal(calls, 2, "one fresh --list per plan; no inherited coverage");
+  // Within ONE plan, spec+config triggers still share a single --list.
+  report = listJson([["task999", "task999-thing.spec.ts"]]);
+  const combined = planSelection(root, [spec, "frontend/playwright.task999.config.ts"], { listChecker: checker });
+  assert.equal(combined.mode, "focal");
+  assert.equal(calls, 3, "exactly one additional --list for the combined plan");
+});
+
+test("TASK-513 spec or config changed during its --list is stale discovery, claims nothing", (t) => {
+  const root = makeFocalFixture(t, {
+    "frontend/playwright.task999.config.ts": config501('  projects: [{ name: "task999" }],'),
+    "frontend/tests/task999-thing.spec.ts": "test('before list', () => {});\n",
+  });
+  const mutatingChecker = () => {
+    // The file changes between the identity snapshot and the listing
+    // result being credited (edit landing mid-verification).
+    writeFileSync(join(root, "frontend/tests/task999-thing.spec.ts"), "test('edited during list', () => {});\n");
+    return { status: 0, stdout: listJson([["task999", "task999-thing.spec.ts"]]), stderr: "" };
+  };
+  const plan = planSelection(root, ["frontend/tests/task999-thing.spec.ts"], { listChecker: mutatingChecker });
+  assertNoFocalLeak(plan);
+  assert.match(plan.reason, /stale discovery for playwright\.task999\.config\.ts :: task999-thing\.spec\.ts/);
+  assert.match(plan.reason, /changed during --list/);
+  assert.deepEqual(plan.focal.discovered, [], "stale discovery is never recorded as discovered");
+});
+
+test("TASK-513 homonymous specs in different directories are never confused", (t) => {
+  const root = makeFocalFixture(t, {
+    "frontend/playwright.task999.config.ts": config501('  projects: [{ name: "task999", testMatch: ["**/task999-thing.spec.ts"] }],'),
+    "frontend/tests/task999-thing.spec.ts": "test('root', () => {});\n",
+    "frontend/tests/nested/task999-thing.spec.ts": "test('nested', () => {});\n",
+  });
+  assert.deepEqual(specsForConfig(root, "playwright.task999.config.ts"), ["nested/task999-thing.spec.ts", "task999-thing.spec.ts"]);
+  const reporting = (file) => () => ({ status: 0, stdout: listJson([["task999", file]]), stderr: "" });
+  // Changed nested spec, listing proves only the root homonym: zero for the declared pair.
+  const wrongNested = planSelection(root, ["frontend/tests/nested/task999-thing.spec.ts"], { listChecker: reporting("task999-thing.spec.ts") });
+  assertNoFocalLeak(wrongNested);
+  assert.match(wrongNested.reason, /playwright\.task999\.config\.ts :: nested\/task999-thing\.spec\.ts: Playwright discovers zero tests/);
+  // Listing proves the exact nested file: focal lane runs THAT file.
+  const nested = planSelection(root, ["frontend/tests/nested/task999-thing.spec.ts"], { listChecker: reporting("nested/task999-thing.spec.ts") });
+  assert.equal(nested.mode, "focal");
+  assert.equal(nested.focal.discovered[0].spec, "nested/task999-thing.spec.ts");
+  assert.equal(nested.focal.discovered[0].identity.spec, "frontend/tests/nested/task999-thing.spec.ts");
+  assert.ok(nested.steps.some((s) => s.command.includes("--config=playwright.task999.config.ts tests/nested/task999-thing.spec.ts")), "lane names the nested file, not the root homonym");
+  // And symmetrically: changed root spec is not credited by a nested-only listing.
+  const wrongRoot = planSelection(root, ["frontend/tests/task999-thing.spec.ts"], { listChecker: reporting("nested/task999-thing.spec.ts") });
+  assertNoFocalLeak(wrongRoot);
+  assert.match(wrongRoot.reason, /playwright\.task999\.config\.ts :: task999-thing\.spec\.ts: Playwright discovers zero tests/);
+});
+
+test("TASK-513 recorded identity goes stale on edit, rename-away, tampering or missing stamp", (t) => {
+  const nestedPath = "frontend/tests/nested/task999-thing.spec.ts";
+  const root = makeFocalFixture(t, {
+    "frontend/playwright.task999.config.ts": config501('  projects: [{ name: "task999", testMatch: ["**/task999-thing.spec.ts"] }],'),
+    "frontend/tests/task999-thing.spec.ts": "test('root', () => {});\n",
+    [nestedPath]: "test('nested v1', () => {});\n",
+  });
+  const plan = planSelection(root, [nestedPath], {
+    listChecker: () => ({ status: 0, stdout: listJson([["task999", "nested/task999-thing.spec.ts"]]), stderr: "" }),
+  });
+  assert.equal(plan.mode, "focal");
+  const entry = plan.focal.discovered[0];
+  assert.equal(focalDiscoveryFreshness(root, entry).fresh, true, "fresh right after discovery");
+  const tampered = { ...entry, identity: { ...entry.identity, specSha256: "f".repeat(64) } };
+  assert.equal(focalDiscoveryFreshness(root, tampered).fresh, false, "tampered (corrupt-cache) stamp is stale");
+  const stampless = { config: entry.config, spec: entry.spec, tests: entry.tests };
+  const noStamp = focalDiscoveryFreshness(root, stampless);
+  assert.equal(noStamp.fresh, false);
+  assert.match(noStamp.problems.join(" "), /no complete identity stamp/);
+  writeFileSync(join(root, nestedPath), "test('nested v2 edited', () => {});\n");
+  const edited = focalDiscoveryFreshness(root, entry);
+  assert.equal(edited.fresh, false);
+  assert.match(edited.problems.join(" "), /content changed since discovery/);
+  writeFileSync(join(root, nestedPath), "test('nested v1', () => {});\n");
+  assert.equal(focalDiscoveryFreshness(root, entry).fresh, true, "restoring the stamped content is fresh again");
+  rmSync(join(root, nestedPath)); // renamed away: only the root homonym remains
+  const renamed = focalDiscoveryFreshness(root, entry);
+  assert.equal(renamed.fresh, false, "a same-named root file does not keep the nested discovery fresh");
+  assert.match(renamed.problems.join(" "), /missing or unreadable on disk since discovery/);
+});
+
+test("TASK-513 foreign or malformed --list report is list-error, not a valid empty listing", (t) => {
+  assert.throws(() => parseListJson('{"message":"collection log only"}'), /invalid Playwright --list report schema: suites must be an array/);
+  assert.throws(() => parseListJson('{"suites":[]}'), /errors must be an array/);
+  assert.throws(() => parseListJson('{"errors":[]}'), /suites must be an array/);
+  assert.throws(() => parseListJson("[]"), /expected a JSON object report/);
+  const empty = parseListJson('{"suites":[],"errors":[]}');
+  assert.equal(empty.pairs.size, 0, "a genuinely empty real report still parses to zero pairs");
+  assert.deepEqual(empty.errors, []);
+  // A foreign log block ahead of the real report does not stop the scan.
+  const noisyForeign = '{"message":"collection log only"}\n' + listJson([["x", "a.spec.ts"]]);
+  assert.equal(parseListJson(noisyForeign).pairs.get("x::a.spec.ts"), 1);
+  // Contrast classifies foreign output list-error (never discovered/mismatch).
+  const root = makeDiscoveryFixture(t, { declared: ["task443-boot-menus.spec.ts"], specText: TASK443_TAGGED });
+  const { results, ok } = runContrast(root, ["playwright.domain.config.ts"], () => ({
+    status: 0,
+    stdout: '{"message":"collection log only"}',
+    stderr: "",
+  }));
+  assert.equal(ok, false);
+  assert.equal(results[0].state, "list-error");
+  assert.match(results[0].detail, /invalid Playwright --list report schema/);
+  // Focal verification escalates on the same foreign report.
+  const problem = focalPairProblem(REPO, "playwright.task484.config.ts", "task484-undo-redo-real.spec.ts", () => ({
+    status: 0,
+    stdout: '{"message":"collection log only"}',
+    stderr: "",
+  }));
+  assert.match(problem, /unparseable --list JSON: invalid Playwright --list report schema: suites must be an array/);
 });

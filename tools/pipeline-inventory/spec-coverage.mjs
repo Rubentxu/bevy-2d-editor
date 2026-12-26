@@ -157,7 +157,12 @@ export function specTags(text) {
 // config intends, not what Playwright discovers or executes.
 // testIgnore is honoured (TASK-501, CI-04): an ignored file is not
 // declared by that project, because Playwright cannot discover it
-// there by construction. grep is deliberately NOT applied here: a
+// there by construction. TASK-513 (R12-J): testMatch is matched
+// against the canonical tests-relative path only — never against
+// the basename as a shortcut — so a bare-filename pattern declares
+// the root spec of that name and never a same-named spec nested in
+// another directory (which only a `**/` or exact-rel pattern
+// declares). grep is deliberately NOT applied here: a
 // declared pair whose grep matches no case must surface in the
 // discovery contrast as zero-tests (mismatch), never be silently
 // dropped from the expected side.
@@ -169,11 +174,7 @@ export function projectDeclarations(root, configRelPath) {
     if (p.testMatch === null) return { name: p.name, grep: p.grep, testIgnore: p.testIgnore, files: specs.filter((s) => !ignored(s)) };
     const files = specs.filter((spec) => {
       if (ignored(spec)) return false;
-      const base = spec.split("/").pop();
-      return p.testMatch.some((pattern) => {
-        const re = globToRegExp(pattern);
-        return re.test(spec) || re.test(base);
-      });
+      return p.testMatch.some((pattern) => globToRegExp(pattern).test(spec));
     });
     return { name: p.name, grep: p.grep, testIgnore: p.testIgnore, files };
   });
@@ -225,14 +226,14 @@ export function specCoverage(root) {
   for (const step of steps) {
     const projects = projectsOf(step.config);
     for (const spec of specs) {
-      const base = spec.split("/").pop();
       if (step.files.length > 0 && !step.files.includes(spec)) continue;
       const hit = projects.some((info) => {
         if (info.testMatch) {
-          const matches = info.testMatch.some((pattern) => {
-            const re = globToRegExp(pattern);
-            return re.test(spec) || re.test(base);
-          });
+          // TASK-513: canonical tests-relative path only (see
+          // projectDeclarations); a CLI file filter and a project
+          // testMatch both speak in exact relative paths, so a
+          // nested homonym is never credited by a root pattern.
+          const matches = info.testMatch.some((pattern) => globToRegExp(pattern).test(spec));
           if (!matches) return false;
         }
         if (info.testIgnore?.some((pattern) => globToRegExp(pattern).test(spec))) return false;

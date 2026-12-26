@@ -80,6 +80,20 @@
 // non-witness pairs emitting "really contains" with zero discovery
 // checks; since TASK-501 every focal lane goes through the single
 // pushFocalLane verification path.
+// TASK-513 (R12-J): identity and freshness of that discovery. The
+// pair identity is the CANONICAL tests-relative path (never the
+// basename: a root homonym must not credit a nested spec, nor the
+// reverse), and every discovered entry carries an identity stamp
+// (canonical config/spec paths + sha256 of their current contents,
+// focalPairIdentity). The --list cache lives per planSelection call,
+// never at module scope: a second plan in a long-lived process
+// re-lists instead of inheriting the first plan's coverage, and a
+// config/spec edited during its own --list makes the discovery
+// stale (escalates, claims nothing). focalDiscoveryFreshness
+// re-checks a recorded stamp against disk (content edited, file
+// renamed away, stamp tampered/absent => stale, named explicitly).
+// A foreign/malformed --list report is list-error, not a valid
+// empty listing (parseListJson schema check).
 // Receipt reuse (TASK-390 identity; TASK-402 shared contract): with
 // caller-supplied head+treeKey (tools/pipeline-receipts/tree-key.sh; the
 // fingerprint is never recomputed here) the plan reports the quick
@@ -91,6 +105,7 @@
 // Usage: node selection.mjs --files <path>[,<path>...] [--full] [--root <dir>]
 //        [--receipt-head <sha> --receipt-tree <key>]
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { readFileSync, readdirSync, existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -194,8 +209,11 @@ const BRIDGE_ROUTE_FILES = new Set([
   "frontend/src/services/bridge-call.ts",
 ]);
 const WITNESS_BY_CONFIG = new Map(BRIDGE_WITNESSES.map((w) => [w.config, w]));
-const focalLaneCommand = (config, specBase) =>
-  `cd frontend && npx playwright test --config=${config} tests/${specBase}`;
+// TASK-513: the lane names the spec by its canonical tests-relative
+// path (`tests/<rel>`), so a nested spec's lane runs that file —
+// never a same-named root file.
+const focalLaneCommand = (config, specRel) =>
+  `cd frontend && npx playwright test --config=${config} tests/${specRel}`;
 // TASK-449: focal specs wired into the existing domain/full cohorts
 // (inventory coverage); their dedicated playwright.taskXXX.config.ts
 // stay focal launchers on own ports. A change to one selects its
@@ -270,11 +288,14 @@ const diskPlaywrightConfigs = (root) => {
 };
 const DEDICATED_CONFIG_RE = /^playwright\.task\d+\.config\.ts$/;
 const specStem = (base) => base.match(/^(task\d+)-/)?.[1] ?? null;
-const patternHit = (pattern, relToTests, base) => {
-  const re = globToRegExp(pattern);
-  return re.test(relToTests) || re.test(base);
-};
-const matchesAnyPattern = (patterns, relToTests, base) => (patterns ?? []).some((p) => patternHit(p, relToTests, base));
+// TASK-513: declaration patterns match the canonical tests-relative
+// path ONLY. Testing the basename as well let a bare-filename
+// pattern declare (or ignore) a same-named spec nested in another
+// directory; a pattern that means a nested spec must say so
+// (`**/` or the exact relative path), exactly as the file Playwright
+// reports in --list is identified.
+const patternHit = (pattern, relToTests) => globToRegExp(pattern).test(relToTests);
+const matchesAnyPattern = (patterns, relToTests) => (patterns ?? []).some((p) => patternHit(p, relToTests));
 
 // Static declaration check for one project of a dedicated config
 // against one spec (TASK-501): returns {declared, via} where via is
@@ -286,10 +307,10 @@ const matchesAnyPattern = (patterns, relToTests, base) => (patterns ?? []).some(
 // spec file is unreadable/missing: a grep-filtered project then
 // cannot declare it.
 function projectDeclaration(project, relToTests, base, tags) {
-  if (matchesAnyPattern(project.testIgnore, relToTests, base)) return { declared: false, via: null };
+  if (matchesAnyPattern(project.testIgnore, relToTests)) return { declared: false, via: null };
   if (project.grep && !(tags?.has(project.grep) ?? false)) return { declared: false, via: null };
   if (project.testMatch !== null && project.testMatch !== undefined) {
-    return matchesAnyPattern(project.testMatch, relToTests, base)
+    return matchesAnyPattern(project.testMatch, relToTests)
       ? { declared: true, via: "explicit" }
       : { declared: false, via: null };
   }
@@ -321,7 +342,7 @@ export function resolveFocalConfig(root, specPath) {
     }
     if (stem && projects.some((p) => p.name === stem)) {
       const named = evals.find((e) => e.project.name === stem);
-      const why = matchesAnyPattern(named.project.testIgnore, relToTests, base)
+      const why = matchesAnyPattern(named.project.testIgnore, relToTests)
         ? "its project testIgnores the spec"
         : named.project.grep && !(tags?.has(named.project.grep) ?? false)
           ? `its project greps @${named.project.grep} which the spec does not carry`
@@ -333,7 +354,9 @@ export function resolveFocalConfig(root, specPath) {
   if (declared.length > 1) return { ambiguous: declared.map((d) => d.config) };
   for (const [configPath, command] of Object.entries(FOCAL_SPEC_LANES)) {
     const files = [...command.matchAll(/tests\/([\w\-./]+\.spec\.ts)/g)].map((m) => m[1]);
-    if (files.includes(base)) return { config: configPath.replace(/^frontend\//, ""), via: "legacy-table" };
+    // TASK-513: exact canonical relative path — a nested homonym of
+    // a legacy-table spec must not claim the root spec's lane.
+    if (files.includes(relToTests)) return { config: configPath.replace(/^frontend\//, ""), via: "legacy-table" };
   }
   if (mismatches.length > 0) return { mismatch: mismatches };
   return null;
@@ -355,61 +378,139 @@ export function specsForConfig(root, config) {
   });
 }
 
-// TASK-478 reuse: bare-config --list results are cached per
-// (root, config) for the life of this process (selector CLI runs are
-// short-lived; fixture roots never collide with the real repo).
-// TASK-501: injected checkers are cached too (WeakMap keyed by the
-// checker function, so distinct fixture listers against the same
-// root never cross-contaminate): one --list per config per
-// invocation, whoever the lister is (AC2).
-const bareListCache = new Map();
-const checkerListCache = new WeakMap();
-function bareList(root, config, listChecker) {
-  const key = `${root}::${config}`;
-  if (listChecker) {
-    let perRoot = checkerListCache.get(listChecker);
-    if (!perRoot) checkerListCache.set(listChecker, (perRoot = new Map()));
-    if (!perRoot.has(key)) perRoot.set(key, listChecker(config));
-    return perRoot.get(key);
+// TASK-513 (R12-J): canonical identities. A spec is identified by
+// its path relative to frontend/tests (the exact `file` Playwright
+// reports), a config by its frontend-relative path (the bare config
+// name callers pass, normalized). Accepting a `frontend/...` path
+// or a bare root filename is only normalization of the same
+// identity: for a root spec the relative path IS the filename, and
+// a nested spec can only be named by its full relative path.
+export const canonicalConfigRel = (config) => String(config).replace(/^\.\//, "").replace(/^frontend\//, "");
+export const canonicalSpecRel = (spec) =>
+  String(spec).replace(/^\.\//, "").replace(/^frontend\/tests\//, "").split("\\").join("/");
+
+const sha256File = (absPath) => {
+  try {
+    return createHash("sha256").update(readFileSync(absPath)).digest("hex");
+  } catch {
+    return null; // missing/unreadable: identity unverifiable, never invented
   }
-  if (!bareListCache.has(key)) bareListCache.set(key, realLister(root, config));
-  return bareListCache.get(key);
+};
+
+// Identity stamp of a focal pair at this instant: canonical paths
+// plus sha256 of the current file contents (the receipt contract's
+// mechanism; configs/specs are small text files). A null hash means
+// the file is missing/unreadable on disk right now.
+export function focalPairIdentity(root, config, spec) {
+  const cfg = canonicalConfigRel(config);
+  const rel = canonicalSpecRel(spec);
+  return {
+    config: `frontend/${cfg}`,
+    configSha256: sha256File(join(root, "frontend", cfg)),
+    spec: `frontend/tests/${rel}`,
+    specSha256: sha256File(join(root, "frontend", "tests", rel)),
+  };
 }
 
-// TASK-501: the single focal-pair discovery check. Returns
-// {problem: null, tests: n} when Playwright discovery proves >=1
-// case for the (config, spec) pair, else {problem} naming the
-// escalation cause: list-error, zero-tests, unparseable JSON,
-// Playwright errors, or no lister at all (coverage
-// undeterminable). Discovery is NOT execution: a --list never runs
-// a test. Injected checkers receive the bare config name, exactly
-// like playwright-discovery's lister (TASK-500 contract unchanged).
-function focalPairDiscovery(root, config, specBase, listChecker = null) {
+// Freshness of a previously discovered entry against current disk:
+// fresh only when the stamp exists, both files are still present at
+// the stamped canonical paths, and their contents still hash to the
+// stamped values. Content edits, renames (the stamped path gone,
+// even if a same-named file appears elsewhere), a tampered stamp
+// and a stamp-less legacy entry all read stale, named explicitly.
+export function focalDiscoveryFreshness(root, entry) {
+  const label = `${entry?.config ?? "?"} :: ${entry?.spec ?? "?"}`;
+  const id = entry?.identity;
+  if (!id || !id.config || !id.spec || !id.configSha256 || !id.specSha256)
+    return { fresh: false, problems: [`${label}: discovered entry carries no complete identity stamp (TASK-513); re-verify`] };
+  const now = focalPairIdentity(root, entry.config, entry.spec);
+  const problems = [];
+  if (now.config !== id.config) problems.push(`${id.config}: canonical config path differs from stamp (${now.config})`);
+  if (!now.configSha256) problems.push(`${id.config}: missing or unreadable on disk since discovery; discovery stale`);
+  else if (now.configSha256 !== id.configSha256) problems.push(`${id.config}: content changed since discovery (sha256 differs); discovery stale`);
+  if (now.spec !== id.spec) problems.push(`${id.spec}: canonical spec path differs from stamp (${now.spec})`);
+  if (!now.specSha256) problems.push(`${id.spec}: missing or unreadable on disk since discovery; discovery stale`);
+  else if (now.specSha256 !== id.specSha256) problems.push(`${id.spec}: content changed since discovery (sha256 differs); discovery stale`);
+  return { fresh: problems.length === 0, problems };
+}
+
+// TASK-501 + TASK-513: the single focal-pair discovery check.
+// Returns {problem: null, tests: n, identity, discoveredFile} when
+// Playwright discovery proves >=1 case for the (config, spec) pair —
+// matched on the EXACT canonical tests-relative file Playwright
+// reports, never on its basename — else {problem} naming the
+// escalation cause: unverifiable identity, list-error, zero-tests,
+// unparseable/foreign JSON, Playwright errors, a config/spec that
+// changed during its own --list (stale), or no lister at all.
+// `cache` is the per-plan Map (one --list per config within one
+// planSelection call); without it every call lists fresh, so a
+// standalone check never inherits an earlier process' discovery.
+// Discovery is NOT execution: a --list never runs a test. Injected
+// checkers receive the bare config name, exactly like
+// playwright-discovery's lister (TASK-500 contract unchanged:
+// {status, stdout, stderr} in, discovered/mismatch-style states out
+// via the problem text).
+function focalPairDiscovery(root, config, spec, listChecker = null, cache = null) {
+  const cfg = canonicalConfigRel(config);
+  const rel = canonicalSpecRel(spec);
+  const label = `${cfg} :: ${rel}`;
   if (!listChecker && !existsSync(join(root, "frontend", "node_modules", ".bin", "playwright")))
-    return { problem: `cannot determine coverage for ${config} :: ${specBase}: playwright not installed under ${root}/frontend (cannot run --list)`, tests: 0 };
-  const listed = bareList(root, config, listChecker);
+    return { problem: `cannot determine coverage for ${label}: playwright not installed under ${root}/frontend (cannot run --list)`, tests: 0 };
+  const identityBefore = focalPairIdentity(root, cfg, rel);
+  const unverifiable = [
+    !identityBefore.configSha256 && identityBefore.config,
+    !identityBefore.specSha256 && identityBefore.spec,
+  ].filter(Boolean);
+  if (unverifiable.length > 0)
+    return { problem: `cannot determine coverage for ${label}: identity unverifiable (missing or unreadable on disk: ${unverifiable.join(", ")}); cannot verify discovery`, tests: 0 };
+  let listed;
+  if (cache) {
+    if (!cache.has(cfg)) cache.set(cfg, listChecker ? listChecker(cfg) : realLister(root, cfg));
+    listed = cache.get(cfg);
+  } else {
+    listed = listChecker ? listChecker(cfg) : realLister(root, cfg);
+  }
   if (listed.status !== 0) {
     const tail = (listed.stderr || listed.stdout || "").trim().split("\n").slice(-3).join(" | ");
-    return { problem: `cannot determine coverage for ${config} :: ${specBase}: --list exit ${listed.status}: ${tail}`, tests: 0 };
+    return { problem: `cannot determine coverage for ${label}: --list exit ${listed.status}: ${tail}`, tests: 0 };
   }
   let parsed;
   try {
     parsed = parseListJson(listed.stdout);
   } catch (err) {
-    return { problem: `cannot determine coverage for ${config} :: ${specBase}: unparseable --list JSON: ${err.message}`, tests: 0 };
+    return { problem: `cannot determine coverage for ${label}: unparseable --list JSON: ${err.message}`, tests: 0 };
   }
   if (parsed.errors.length > 0) {
     const first = parsed.errors[0];
-    return { problem: `cannot determine coverage for ${config} :: ${specBase}: playwright errors: ${first.message ?? JSON.stringify(first)}`, tests: 0 };
+    return { problem: `cannot determine coverage for ${label}: playwright errors: ${first.message ?? JSON.stringify(first)}`, tests: 0 };
   }
   let count = 0;
-  for (const [key, n] of parsed.pairs) if (key.slice(key.indexOf("::") + 2) === specBase) count += n;
-  if (count === 0) return { problem: `cannot determine coverage for ${config} :: ${specBase}: Playwright discovers zero tests for the declared pair`, tests: 0 };
-  return { problem: null, tests: count };
+  let discoveredFile = null;
+  for (const [key, n] of parsed.pairs) {
+    const file = key.slice(key.indexOf("::") + 2);
+    if (file === rel) {
+      count += n;
+      discoveredFile = file;
+    }
+  }
+  if (count === 0) return { problem: `cannot determine coverage for ${label}: Playwright discovers zero tests for the declared pair`, tests: 0 };
+  const identity = focalPairIdentity(root, cfg, rel);
+  const changedDuringList = [
+    identity.configSha256 !== identityBefore.configSha256 && identity.config,
+    identity.specSha256 !== identityBefore.specSha256 && identity.spec,
+  ].filter(Boolean);
+  if (changedDuringList.length > 0)
+    return { problem: `stale discovery for ${label}: ${changedDuringList.join(", ")} changed during --list (sha256 identity differs from before the listing); re-verify in a new plan`, tests: 0 };
+  return { problem: null, tests: count, identity, discoveredFile };
 }
 
-export function focalPairProblem(root, config, specBase, listChecker = null) {
-  return focalPairDiscovery(root, config, specBase, listChecker).problem;
+// Standalone pair check (TASK-501 API, TASK-513 identity): `spec`
+// is the canonical tests-relative path (a bare filename names the
+// root spec of that name; `frontend/tests/<rel>` is accepted and
+// normalized). No caching: each call lists fresh, so its verdict
+// can never inherit a previous call's discovery.
+export function focalPairProblem(root, config, spec, listChecker = null) {
+  return focalPairDiscovery(root, config, spec, listChecker).problem;
 }
 
 // TASK-425: the only test-target source is cargo metadata
@@ -650,6 +751,11 @@ export function planSelection(root, files, { full = false, head = null, treeKey 
   const focalDeclared = [];
   const focalDiscovered = [];
   const focalUnverified = [];
+  // TASK-513: the --list cache lives for THIS plan only (one --list
+  // per config within the plan). Nothing at module scope: a later
+  // plan in the same process re-lists, so changed configs/specs or
+  // a changed listing can never inherit this plan's coverage.
+  const planListCache = new Map();
   const focalSnapshot = (discovered) => ({
     declared: [...focalDeclared],
     discovered,
@@ -692,21 +798,25 @@ export function planSelection(root, files, { full = false, head = null, treeKey 
   // the --list itself is cached per config). Returns an escalation
   // problem or null after pushing. `via` records the declaration
   // path in focal.declared; `label` prefixes the step reason.
-  const pushFocalLane = ({ config, specBases, command, triggerPath, label, via = null }) => {
+  const pushFocalLane = ({ config, specRels, command, triggerPath, label, via = null }) => {
     if (seen.has(command)) return null;
-    for (const specBase of specBases) {
-      const required = [`frontend/${config}`, `frontend/tests/${specBase}`];
+    for (const specRel of specRels) {
+      const required = [`frontend/${config}`, `frontend/tests/${specRel}`];
       const missing = required.filter((f) => !existsSync(join(root, f)));
       if (missing.length > 0)
-        return `${label} (${config} :: ${specBase}) required by ${triggerPath} but missing on disk: ${missing.join(", ")}; cannot verify impact`;
+        return `${label} (${config} :: ${specRel}) required by ${triggerPath} but missing on disk: ${missing.join(", ")}; cannot verify impact`;
     }
-    for (const specBase of specBases) {
-      const { problem, tests } = focalPairDiscovery(root, config, specBase, listChecker);
+    for (const specRel of specRels) {
+      const { problem, tests, identity } = focalPairDiscovery(root, config, specRel, listChecker, planListCache);
       if (problem) return `${problem} (required by ${triggerPath}); escalating to full`;
-      focalDeclared.push({ config, spec: specBase, via });
-      focalDiscovered.push({ config, spec: specBase, tests });
+      focalDeclared.push({ config, spec: specRel, via });
+      // TASK-513: the discovered entry carries its identity stamp
+      // (canonical config/spec paths + sha256 contents) so any later
+      // consumer can re-check freshness with focalDiscoveryFreshness
+      // instead of trusting this plan's word forever.
+      focalDiscovered.push({ config, spec: specRel, tests, identity });
     }
-    push("L3", command, `${label}: ${config} :: ${specBases.join(", ")} declared${via ? ` (${via})` : ""}, discovered >=1 case each via --list (TASK-501; plan only, NOT execution) for changed: ${triggerPath} (outside quick)`);
+    push("L3", command, `${label}: ${config} :: ${specRels.join(", ")} declared${via ? ` (${via})` : ""}, discovered >=1 case each via --list (TASK-501; plan only, NOT execution) for changed: ${triggerPath} (outside quick)`);
     return null;
   };
 
@@ -722,7 +832,7 @@ export function planSelection(root, files, { full = false, head = null, treeKey 
       return `course regression (TASK-447) required by ${p} but missing on disk: ${missing.join(", ")}; cannot verify impact`;
     const problem = pushFocalLane({
       config: "playwright.task447.config.ts",
-      specBases: ["task447-course-add-component.spec.ts"],
+      specRels: ["task447-course-add-component.spec.ts"],
       command: COURSE_REGRESSION_COMMAND,
       triggerPath: `${p} (${detail})`,
       label: "course regression (TASK-447/466)",
@@ -745,7 +855,7 @@ export function planSelection(root, files, { full = false, head = null, treeKey 
       return `bridge witness (${witness.config} :: ${witness.spec}) required by ${triggerPath} but missing on disk: ${missing.join(", ")}; cannot verify impact`;
     const problem = pushFocalLane({
       config: witness.config,
-      specBases: [witness.spec],
+      specRels: [witness.spec],
       command,
       triggerPath,
       label: "bridge/E-014 witness (TASK-487)",
@@ -1005,23 +1115,26 @@ export function planSelection(root, files, { full = false, head = null, treeKey 
       if (resolved?.mismatch)
         return fallback(`spec ${p} name/config mismatch: ${resolved.mismatch.join("; ")}; no dedicated config verifiably declares it, escalating to full`);
       if (resolved) {
-        const base = p.split("/").pop();
+        // TASK-513: identity is the canonical tests-relative path
+        // (nested homonyms keep their directory); witness specs are
+        // root files, so only an exact root rel matches one.
+        const specRel = p.slice("frontend/tests/".length);
         const witness = WITNESS_BY_CONFIG.get(resolved.config);
-        if (witness && witness.spec === base) {
+        if (witness && witness.spec === specRel) {
           const problem = pushWitnessLane(witness, p);
           if (problem) return fallback(problem);
         } else {
           const command =
             resolved.via === "legacy-table"
               ? FOCAL_SPEC_LANES[`frontend/${resolved.config}`]
-              : focalLaneCommand(resolved.config, base);
-          const specBases =
+              : focalLaneCommand(resolved.config, specRel);
+          const specRels =
             resolved.via === "legacy-table"
               ? [...command.matchAll(/tests\/([\w\-./]+\.spec\.ts)/g)].map((m) => m[1])
-              : [base];
+              : [specRel];
           const problem = pushFocalLane({
             config: resolved.config,
-            specBases,
+            specRels,
             command,
             triggerPath: p,
             label: "focal lane (TASK-487/501)",
@@ -1051,10 +1164,10 @@ export function planSelection(root, files, { full = false, head = null, treeKey 
         if (problem) return fallback(problem);
       } else {
         const command = FOCAL_SPEC_LANES[p];
-        const specBases = [...command.matchAll(/tests\/([\w\-./]+\.spec\.ts)/g)].map((m) => m[1]);
+        const specRels = [...command.matchAll(/tests\/([\w\-./]+\.spec\.ts)/g)].map((m) => m[1]);
         const problem = pushFocalLane({
           config: configBase,
-          specBases,
+          specRels,
           command,
           triggerPath: p,
           label: "focal spec lane (TASK-449/501)",
@@ -1074,8 +1187,10 @@ export function planSelection(root, files, { full = false, head = null, treeKey 
       for (const spec of specs) {
         const problem = pushFocalLane({
           config: base,
-          specBases: [spec.split("/").pop()],
-          command: focalLaneCommand(base, spec.split("/").pop()),
+          // TASK-513: specsForConfig returns canonical rel paths;
+          // the lane and the identity use them whole, never basename.
+          specRels: [spec],
+          command: focalLaneCommand(base, spec),
           triggerPath: p,
           label: "derived focal lane (TASK-487/501)",
         });
@@ -1099,7 +1214,7 @@ export function planSelection(root, files, { full = false, head = null, treeKey 
           return fallback(`GUI source changed but functional witness frontend/tests/capabilities-smoke.spec.ts is missing; cannot verify impact: ${p}`);
         const problem = pushFocalLane({
           config: "playwright.smoke.config.ts",
-          specBases: ["capabilities-smoke.spec.ts"],
+          specRels: ["capabilities-smoke.spec.ts"],
           command: GUI_WITNESS_COMMAND,
           triggerPath: p,
           label: "GUI functional witness (TASK-404/501)",

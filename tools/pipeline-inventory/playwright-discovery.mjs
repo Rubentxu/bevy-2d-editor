@@ -64,22 +64,55 @@ const pairKey = (project, file) => `${project}::${file}`;
 // `{...}` block that parses; leading noise lines are skipped, and a
 // text with no parseable block rethrows the original parse error so
 // genuinely unparseable output still reads list-error.
+// TASK-513 (R12-J, CI-C): a parseable block is not yet the report.
+// A foreign JSON object (e.g. a collection log line) must not read
+// as a valid empty listing (zero pairs, zero errors): the schema
+// minimum of the real reporter output — an object whose `suites`
+// and `errors` are both arrays — is validated before acceptance,
+// and a schema-invalid candidate does not stop the noise scan (a
+// log line starting with `{` ahead of the real report is skipped).
+// No schema-valid candidate at all throws, so contrast and focal
+// verification classify foreign/malformed output as list-error,
+// never as discovered-zero. A genuinely empty real report
+// (`suites: [], errors: []`) still parses to zero pairs.
+function reportSchemaProblem(report) {
+  if (!report || typeof report !== "object" || Array.isArray(report))
+    return "invalid Playwright --list report schema: expected a JSON object report";
+  if (!Array.isArray(report.suites))
+    return "invalid Playwright --list report schema: suites must be an array (foreign or malformed report, not a valid empty listing)";
+  if (!Array.isArray(report.errors))
+    return "invalid Playwright --list report schema: errors must be an array (foreign or malformed report, not a valid empty listing)";
+  return null;
+}
 export function parseListJson(text) {
-  let report;
+  let report = null;
+  let parseError = null;
+  let schemaProblem = null;
   try {
-    report = JSON.parse(text);
+    const candidate = JSON.parse(text);
+    schemaProblem = reportSchemaProblem(candidate);
+    if (!schemaProblem) report = candidate;
   } catch (err) {
-    report = null;
+    parseError = err;
+  }
+  if (report === null) {
     for (const m of text.matchAll(/^\{/gm)) {
+      let candidate;
       try {
-        report = JSON.parse(text.slice(m.index));
-        break;
+        candidate = JSON.parse(text.slice(m.index));
       } catch {
         // candidate was a log line starting with `{`; keep scanning
+        continue;
       }
+      const problem = reportSchemaProblem(candidate);
+      if (!problem) {
+        report = candidate;
+        break;
+      }
+      schemaProblem ??= problem; // foreign/malformed block; keep scanning for the real report
     }
-    if (report === null) throw err;
   }
+  if (report === null) throw schemaProblem ? new Error(schemaProblem) : parseError;
   const pairs = new Map();
   const walk = (suites) => {
     for (const suite of suites ?? []) {
