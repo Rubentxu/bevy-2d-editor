@@ -57,6 +57,7 @@ import {
 } from "../services/logic-graphs";
 import { mountSample, SAMPLES, type SampleId } from "../services/sampleLoader";
 import { callBridge, callBridgeSync } from "../services/bridge-call";
+import { resolveMultiEditDestinations } from "./multiSelectProjection";
 import type { NavigationTarget } from "../types/navigation";
 import type { DocumentTarget } from "./useEditorWorkspaceController";
 import type { ToastSeverity } from "./useToasts";
@@ -952,10 +953,18 @@ export function useSceneHandlers(
       value: unknown,
     ) => {
       if (entityIds.length === 0) return;
-      const owningIds = entities
-        .filter((e) => entityIds.includes(e.id))
-        .filter((e) => e.components.some((c) => c.type_id === typeId))
-        .map((e) => e.id);
+      // TASK-474: destinations = requested entities, in document order
+      // and deduplicated, that own the component AND carry the field's
+      // top-level key (absent != null; the inspector never offers group
+      // edits for unavailable fields — this is the defensive mirror,
+      // shared with TASK-475's Rust alignment). Set-based membership:
+      // no linear `includes` scan per entity.
+      const owningIds = resolveMultiEditDestinations(
+        entities,
+        entityIds,
+        typeId,
+        fieldPath,
+      );
       if (owningIds.length === 0) {
         addToast("No selected entities own that component.", "error");
         return;

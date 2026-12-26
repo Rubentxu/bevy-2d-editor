@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { getBridgeFn } from "../services/EditorGateway";
 import { SceneDocument } from "../hooks/useSceneState";
-import { useMultiSelectSummary } from "../hooks/useMultiSelectSummary";
+import { useMultiSelectProjection } from "../hooks/useMultiSelectSummary";
 import {
   SceneInstance,
   OverrideIssue,
@@ -394,46 +394,36 @@ function MultiInspector({
     value: any,
   ) => void;
 }) {
-  const summary = useMultiSelectSummary(scene, selectedIds);
-  const ids = Array.from(selectedIds);
-  const entities = ids
-    .map((id) => scene.entities.find((e) => e.id === id))
-    .filter((e): e is NonNullable<typeof e> => e !== undefined);
-
-  // Component types that every selected entity owns (intersection).
-  // TASK-451 (E-017): dedupe by type — the multi view aggregates per
-  // type, so a same-type duplicate on the first entity must not
-  // project twice (key={typeId} would collide).
-  const commonTypeIds = entities.length
-    ? [
-        ...new Set(
-          entities[0].components
-            .map((c) => c.type_id)
-            .filter((typeId) =>
-              entities.every((e) =>
-                e.components.some((c) => c.type_id === typeId),
-              ),
-            ),
-        ),
-      ]
-    : [];
+  // TASK-474: header and rows derive from ONE projection
+  // (buildMultiSelectProjection) — no second intersection/union/aggregate
+  // pass here, so summary and rows cannot disagree and selection order
+  // cannot change the offered fields. Entities inside the projection
+  // are in document order; destinations passed to commits follow it.
+  const projection = useMultiSelectProjection(scene, selectedIds);
+  // Fallback only when the projection refuses (< 2 selected ids resolve
+  // in the scene, e.g. stale selection): preserves the empty-state copy.
+  const entityCount =
+    projection?.entityCount ??
+    scene.entities.filter((e) => selectedIds.has(e.id)).length;
+  const commonTypeIds = projection?.sharedTypeIds ?? [];
+  const destIds = projection?.entityIds ?? [];
 
   return (
     <section
       className="inspector-multi"
       data-testid="inspector-multi"
-      data-entity-count={entities.length}
+      data-entity-count={entityCount}
       data-common-components={commonTypeIds.length}
-      data-has-mixed-fields={summary?.hasMixedFields ?? false}
+      data-has-mixed-fields={projection?.hasMixedFields ?? false}
+      data-has-unavailable-fields={projection?.hasUnavailableFields ?? false}
     >
       <header
         className="inspector-multi-header"
         data-testid="inspector-multi-header"
       >
-        {/* Phase 2.3: enriched header using useMultiSelectSummary */}
         <span className="inspector-multi-title">
-          {summary?.headerLabel ??
-            `${entities.length} entities · ${commonTypeIds.length} shared`}
+          {projection?.headerLabel ??
+            `${entityCount} entities · ${commonTypeIds.length} shared`}
         </span>
         {!onSetFieldOnMultiple && (
           <span
@@ -444,10 +434,10 @@ function MultiInspector({
           </span>
         )}
       </header>
-      {entities.length === 0 && (
+      {entityCount === 0 && (
         <div className="panel-empty">No matching entities in current scene</div>
       )}
-      {entities.length > 0 && commonTypeIds.length === 0 && (
+      {entityCount > 0 && commonTypeIds.length === 0 && (
         <div
           className="panel-empty panel-empty-cta"
           data-testid="inspector-multi-no-common"
@@ -455,75 +445,114 @@ function MultiInspector({
           Selected entities share no components
         </div>
       )}
-      {commonTypeIds.map((typeId) => {
-        const comps = entities
-          .map((e) => e.components.find((c) => c.type_id === typeId)!)
-          .map((c) => c.values);
-        // Field key set = union of all fields across the entities
-        // (rarely different, but defensive). We render one row per
-        // field present on the first entity; entities missing the
-        // field would have been filtered by the commonTypeIds step
-        // anyway (the intersection is by component presence only).
-        const fieldSet = new Set<string>();
-        for (const values of comps) {
-          for (const k of Object.keys(values)) fieldSet.add(k);
-        }
-        const fields = Array.from(fieldSet);
-        return (
-          <div
-            key={typeId}
-            className="component-card multi"
-            data-testid={`component-${typeId}`}
-          >
-            <header>
-              <span className="type-id">{typeId}</span>
-              <span
-                className="multi-entity-count"
-                title="Entities sharing this component"
-              >
-                ×{entities.length}
-              </span>
-            </header>
-            {fields.map((fieldPath) => {
-              const valuesAcross = comps.map((v) => v[fieldPath]);
-              const agg = aggregateField(valuesAcross);
-              // TASK-31 AC2: mixed composite Vec2 values get per-axis
-              // handling; everything else keeps the whole-field row.
-              if (agg.kind === "mixed" && valuesAcross.every(isVec2Like)) {
-                return (
-                  <MultiVec2FieldRow
-                    key={`${fieldPath}:${valuesAcross.map(valueKey).join("|")}`}
-                    fieldPath={fieldPath}
-                    valuesAcross={valuesAcross}
-                    disabled={!onSetFieldOnMultiple}
-                    onCommitAxis={(axis, value) =>
-                      onSetFieldOnMultiple?.(
-                        ids,
-                        typeId,
-                        `${fieldPath}.${axis}`,
-                        value,
-                      )
-                    }
-                  />
-                );
-              }
+      {projection?.types.map(({ typeId, fields }) => (
+        <div
+          key={typeId}
+          className="component-card multi"
+          data-testid={`component-${typeId}`}
+        >
+          <header>
+            <span className="type-id">{typeId}</span>
+            <span
+              className="multi-entity-count"
+              title="Entities sharing this component"
+            >
+              ×{entityCount}
+            </span>
+          </header>
+          {fields.map((field) => {
+            const { fieldPath } = field;
+            // Absent on >= 1 selected entity: shown disabled, never
+            // editable in group (absent != explicit null, TASK-474).
+            if (field.state === "unavailable") {
               return (
-                <MultiFieldRow
+                <MultiUnavailableFieldRow
                   key={fieldPath}
                   fieldPath={fieldPath}
-                  aggregate={agg}
+                  presentCount={field.presentCount}
+                  entityCount={entityCount}
+                />
+              );
+            }
+            const agg: FieldAggregate =
+              field.state === "homogeneous"
+                ? { kind: "homogeneous", value: field.value }
+                : { kind: "mixed", sampleValues: field.sampleValues };
+            const valuesAcross = field.valuesAcross;
+            // TASK-31 AC2: mixed composite Vec2 values get per-axis
+            // handling; everything else keeps the whole-field row.
+            if (agg.kind === "mixed" && valuesAcross.every(isVec2Like)) {
+              return (
+                <MultiVec2FieldRow
+                  key={`${fieldPath}:${valuesAcross
+                    .slice(0, 3)
+                    .map(valueKey)
+                    .join("|")}:${valuesAcross.length}`}
+                  fieldPath={fieldPath}
+                  valuesAcross={valuesAcross}
                   disabled={!onSetFieldOnMultiple}
-                  entityId={ids[0]}
-                  onCommit={(newValue) =>
-                    onSetFieldOnMultiple?.(ids, typeId, fieldPath, newValue)
+                  onCommitAxis={(axis, value) =>
+                    onSetFieldOnMultiple?.(
+                      destIds,
+                      typeId,
+                      `${fieldPath}.${axis}`,
+                      value,
+                    )
                   }
                 />
               );
-            })}
-          </div>
-        );
-      })}
+            }
+            return (
+              <MultiFieldRow
+                key={fieldPath}
+                fieldPath={fieldPath}
+                aggregate={agg}
+                disabled={!onSetFieldOnMultiple}
+                entityId={destIds[0]}
+                onCommit={(newValue) =>
+                  onSetFieldOnMultiple?.(destIds, typeId, fieldPath, newValue)
+                }
+              />
+            );
+          })}
+        </div>
+      ))}
     </section>
+  );
+}
+
+/**
+ * MultiUnavailableFieldRow (TASK-474): the field key is absent on at
+ * least one selected entity. Rendered disabled — group edit is not
+ * offered for it (no explicit policy creates the key in group), and
+ * absence is never presented as an explicit null value.
+ */
+function MultiUnavailableFieldRow({
+  fieldPath,
+  presentCount,
+  entityCount,
+}: {
+  fieldPath: string;
+  presentCount: number;
+  entityCount: number;
+}) {
+  return (
+    <div
+      className="field-row multi unavailable"
+      data-testid={`field-row-${fieldPath}`}
+      data-field-state="unavailable"
+    >
+      <span className="field-label">{fieldPath}</span>
+      <button
+        type="button"
+        className="mixed-pill unavailable-pill"
+        disabled
+        title={`Not present on all selected entities (present on ${presentCount} of ${entityCount}) — not editable in group`}
+        data-testid={`unavailable-pill-${fieldPath}`}
+      >
+        — Not on all
+      </button>
+    </div>
   );
 }
 

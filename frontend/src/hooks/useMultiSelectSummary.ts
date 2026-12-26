@@ -1,5 +1,9 @@
 import { useMemo } from "react";
 import type { SceneDocument } from "../hooks/useSceneState";
+import {
+  buildMultiSelectProjection,
+  type MultiSelectProjection,
+} from "./multiSelectProjection";
 
 /**
  * Per-field mixed-value result.
@@ -12,6 +16,11 @@ export interface MixedFieldPaths {
 
 /**
  * Summary result returned by `useMultiSelectSummary`.
+ *
+ * TASK-474: every field is derived from the single projection built by
+ * `buildMultiSelectProjection` (see ./multiSelectProjection) — the same
+ * projection the inspector rows render from — so header counts and rows
+ * cannot disagree, and selection order never changes the result.
  */
 export interface MultiSelectSummary {
   /** Number of selected entities. */
@@ -22,11 +31,15 @@ export interface MultiSelectSummary {
   sharedTypeIds: string[];
   /** Per-component mixed field paths. */
   mixedFields: MixedFieldPaths[];
+  /** Per-component unavailable field paths (absent on >= 1 entity). */
+  unavailableFields: Array<{ typeId: string; fieldPaths: string[] }>;
   /**
    * Flat list of all mixed field paths (dot-joined "typeId.fieldPath").
    * Useful for `data-mixed` attribute driven styling.
    */
   allMixedPaths: string[];
+  /** Flat list of all unavailable field paths ("typeId.fieldPath"). */
+  allUnavailablePaths: string[];
   /**
    * Human-readable summary string for the inspector header.
    * e.g. "6 entities · 4 share Sprite2D · 2 mixed fields"
@@ -36,40 +49,28 @@ export interface MultiSelectSummary {
    * Whether the selection has any mixed fields at all.
    */
   hasMixedFields: boolean;
+  /** Whether any field is absent on some selected entity. */
+  hasUnavailableFields: boolean;
   /**
    * Whether the selection has any common (shared) components.
    */
   hasSharedComponents: boolean;
+  /** The single projection this summary (and the rows) derive from. */
+  projection: MultiSelectProjection;
 }
 
 /**
- * Serialize any value to a stable string for divergence detection.
+ * `useMultiSelectProjection` — the one multi-select computation.
+ * Returns null for < 2 selected entities (single-entity inspector).
  */
-function valueKey(v: unknown): string {
-  if (v === null || v === undefined) return "null";
-  if (typeof v === "number" || typeof v === "string" || typeof v === "boolean")
-    return JSON.stringify(v);
-  return JSON.stringify(v);
-}
-
-/**
- * Determine mixed field paths for a single component type across N entities.
- */
-function getMixedFieldsForType(
-  typeId: string,
-  components: Array<Record<string, unknown>>,
-): string[] {
-  if (components.length === 0) return [];
-  const firstKeys = Object.keys(components[0]);
-  const mixed: string[] = [];
-
-  for (const key of firstKeys) {
-    const firstVal = components[0][key];
-    const k = valueKey(firstVal);
-    const allSame = components.every((c) => valueKey(c[key]) === k);
-    if (!allSame) mixed.push(key);
-  }
-  return mixed;
+export function useMultiSelectProjection(
+  scene: SceneDocument | null,
+  selectedIds: Set<string> | undefined,
+): MultiSelectProjection | null {
+  return useMemo(
+    () => buildMultiSelectProjection(scene, selectedIds),
+    [scene, selectedIds],
+  );
 }
 
 /**
@@ -89,62 +90,22 @@ export function useMultiSelectSummary(
   scene: SceneDocument | null,
   selectedIds: Set<string> | undefined,
 ): MultiSelectSummary | null {
+  const projection = useMultiSelectProjection(scene, selectedIds);
   return useMemo(() => {
-    if (!scene || !selectedIds || selectedIds.size < 2) return null;
-
-    const ids = Array.from(selectedIds);
-    const entities = ids
-      .map((id) => scene.entities.find((e) => e.id === id))
-      .filter((e): e is NonNullable<typeof e> => e !== undefined);
-
-    if (entities.length < 2) return null;
-
-    // Component type IDs that appear on EVERY selected entity (intersection).
-    const sharedTypeIds = entities[0].components
-      .map((c) => c.type_id)
-      .filter((typeId) =>
-        entities.every((e) => e.components.some((c) => c.type_id === typeId)),
-      );
-
-    // Per-component mixed fields.
-    const mixedFields: MixedFieldPaths[] = sharedTypeIds.map((typeId) => {
-      const comps = entities.map(
-        (e) => e.components.find((c) => c.type_id === typeId)?.values ?? {},
-      );
-      const mixedPaths = getMixedFieldsForType(typeId, comps);
-      return { typeId, mixedPaths };
-    });
-
-    const allMixedPaths = mixedFields.flatMap(({ typeId, mixedPaths }) =>
-      mixedPaths.map((p) => `${typeId}.${p}`),
-    );
-
-    const sharedComponentCount = sharedTypeIds.length;
-    const totalMixedCount = allMixedPaths.length;
-    const entityCount = entities.length;
-
-    // Build header label.
-    const parts: string[] = [`${entityCount} entities`];
-    if (sharedComponentCount > 0) {
-      parts.push(`${sharedComponentCount} share ${sharedTypeIds[0]}`);
-      if (sharedComponentCount > 1)
-        parts.push(`${sharedComponentCount} shared components`);
-    }
-    if (totalMixedCount > 0) {
-      parts.push(
-        `${totalMixedCount} mixed field${totalMixedCount !== 1 ? "s" : ""}`,
-      );
-    }
-
+    if (!projection) return null;
     return {
-      entityCount,
-      sharedComponentCount,
-      sharedTypeIds,
-      mixedFields,
-      allMixedPaths,
-      headerLabel: parts.join(" · "),
-      hasMixedFields: totalMixedCount > 0,
-      hasSharedComponents: sharedComponentCount > 0,
+      entityCount: projection.entityCount,
+      sharedComponentCount: projection.sharedComponentCount,
+      sharedTypeIds: projection.sharedTypeIds,
+      mixedFields: projection.mixedFields,
+      unavailableFields: projection.unavailableFields,
+      allMixedPaths: projection.allMixedPaths,
+      allUnavailablePaths: projection.allUnavailablePaths,
+      headerLabel: projection.headerLabel,
+      hasMixedFields: projection.hasMixedFields,
+      hasUnavailableFields: projection.hasUnavailableFields,
+      hasSharedComponents: projection.hasSharedComponents,
+      projection,
     };
-  }, [scene, selectedIds]);
+  }, [projection]);
 }
