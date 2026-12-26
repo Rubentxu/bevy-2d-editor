@@ -309,6 +309,68 @@ const BATCH_GALLERY_MESSAGE: &str = "gallery scene-file ops are not valid inside
      a document snapshot cannot roll back a project-store \
      write; issue the gallery op as a single operation";
 
+/// TASK-515: homogeneous field-write batch pre-check. Applies only
+/// when every child is `SetComponentField` with the same `type_id`
+/// and `field_path` (the shape every multi-edit inverse batch has):
+/// same-path writes replace only the leaf value, so entity /
+/// component / field-path validity of every child is identical
+/// against the original document and against every sequential
+/// intermediate state. One indexed pass then returns the same
+/// first failure (`BatchFailed { index, cause }`, single-child
+/// causes) as the sequential simulation, without the clone +
+/// temp-apply pass. `None` = not applicable; caller simulates.
+fn validate_homogeneous_set_batch(
+    doc: &SceneDocument,
+    commands: &[Command],
+) -> Option<Result<(), CommandError>> {
+    let (first_type, first_path) = match commands.first() {
+        Some(Command::SetComponentField {
+            type_id,
+            field_path,
+            ..
+        }) => (type_id, field_path),
+        _ => return None,
+    };
+    if !commands.iter().all(|c| {
+        matches!(c, Command::SetComponentField { type_id, field_path, .. }
+            if type_id == first_type && field_path == first_path)
+    }) {
+        return None;
+    }
+    let mut by_id: std::collections::HashMap<&str, &Entity> =
+        std::collections::HashMap::with_capacity(doc.entities.len());
+    for entity in &doc.entities {
+        by_id.entry(entity.id.as_str()).or_insert(entity);
+    }
+    let parts: Vec<&str> = first_path.split('.').collect();
+    for (index, c) in commands.iter().enumerate() {
+        let Command::SetComponentField { entity_id, .. } = c else {
+            unreachable!("homogeneity checked above")
+        };
+        let fail = |source: CommandError| CommandError::BatchFailed {
+            index,
+            source: Box::new(source),
+        };
+        let Some(entity) = by_id.get(entity_id.as_str()).copied() else {
+            return Some(Err(fail(CommandError::EntityNotFound(entity_id.clone()))));
+        };
+        if let Err(dup) = unique_component_index(entity_id, &entity.components, first_type) {
+            return Some(Err(fail(dup)));
+        }
+        let Some(component) = entity.components.iter().find(|c| &c.type_id == first_type) else {
+            return Some(Err(fail(CommandError::UnknownSchema(first_type.clone()))));
+        };
+        let mut current = &component.values;
+        for part in &parts {
+            match current.as_object().and_then(|o| o.get(*part)) {
+                Some(next) => current = next,
+                None => return Some(Err(fail(CommandError::FieldNotFound(first_path.clone())))),
+            }
+        }
+    }
+    Some(Ok(()))
+}
+
 pub fn validate(doc: &SceneDocument, cmd: &Command) -> Result<(), CommandError> {
     match cmd {
         Command::Noop {} => {}
@@ -521,6 +583,14 @@ pub fn validate(doc: &SceneDocument, cmd: &Command) -> Result<(), CommandError> 
             // The in-loop position preserves sequential precedence: an
             // earlier child's own failure still surfaces first. Nested
             // batches recurse into this arm, so depth is covered.
+            // TASK-515: a homogeneous field-write batch (every
+            // multi-edit inverse has this shape) validates in one
+            // indexed pass with identical first-failure semantics;
+            // anything else keeps the sequential simulation below.
+            if let Some(result) = validate_homogeneous_set_batch(doc, commands) {
+                result?;
+                return Ok(());
+            }
             let mut temp_doc = doc.clone();
             for (i, c) in commands.iter().enumerate() {
                 if matches!(
@@ -832,6 +902,42 @@ fn apply_batch_commands(
     commands: &[Command],
     ctx: &ProcessorContext,
 ) -> Result<Command, CommandError> {
+    // TASK-515 fast lanes measured at 10k entities / 1000
+    // destinations (task515_full_path_bench): the general path
+    // below costs ~95 ms per Batch apply/undo/redo because every
+    // child re-scans the document linearly (validate + find) on
+    // top of a full snapshot clone, against ~3 ms for the indexed
+    // Multi apply of the same destinations. Homogeneous batches
+    // of single-entity component ops resolve destinations through
+    // one index instead, interleaved in request order so every
+    // child still validates and writes against the sequential
+    // state exactly as the general path does; rollback replays
+    // captured pre-values/positions in reverse instead of the
+    // snapshot. Inverse shapes, `BatchFailed { index, cause }`
+    // wrapping and first-failure precedence are unchanged.
+    // Mixed batches (and `RestoreEntity`, whose inserts shift
+    // entity indices) keep the general path.
+    if !commands.is_empty()
+        && commands
+            .iter()
+            .all(|c| matches!(c, Command::SetComponentField { .. }))
+    {
+        return apply_set_batch_indexed(doc, commands);
+    }
+    if !commands.is_empty()
+        && commands
+            .iter()
+            .all(|c| matches!(c, Command::RestoreComponent { .. }))
+    {
+        return apply_restore_component_batch_indexed(doc, commands);
+    }
+    if !commands.is_empty()
+        && commands
+            .iter()
+            .all(|c| matches!(c, Command::RemoveComponent { .. }))
+    {
+        return apply_remove_component_batch_indexed(doc, commands);
+    }
     let child_ctx = ProcessorContext::with_asset_body(ctx.asset_body.clone());
     let snapshot = doc.clone();
     let mut inverses: Vec<Command> = Vec::new();
@@ -861,6 +967,233 @@ fn apply_batch_commands(
                     source: Box::new(e),
                 });
             }
+        }
+    }
+    inverses.reverse();
+    Ok(Command::Batch {
+        label: "inverse".to_string(),
+        commands: inverses,
+    })
+}
+
+/// TASK-515 indexed lane for a batch of `SetComponentField`
+/// children (see `apply_batch_commands`). Destinations resolve
+/// through one first-wins id index (as `find_entity` did); checks
+/// and writes interleave in request order against the sequential
+/// state, mirroring single-child validate causes wrapped in
+/// `BatchFailed { index, .. }`. Component positions stay valid
+/// because a Set batch never adds or removes components, and
+/// entity indices stay valid because it never adds or removes
+/// entities. On failure, applied destinations are restored from
+/// captured pre-values in reverse — the exact pre-batch state,
+/// with no document snapshot.
+fn apply_set_batch_indexed(
+    doc: &mut SceneDocument,
+    commands: &[Command],
+) -> Result<Command, CommandError> {
+    // Owned keys: the index must outlive interleaved writes.
+    let mut by_id: std::collections::HashMap<String, usize> =
+        std::collections::HashMap::with_capacity(doc.entities.len());
+    for (idx, entity) in doc.entities.iter().enumerate() {
+        by_id.entry(entity.id.as_str().to_string()).or_insert(idx);
+    }
+    let mut inverses: Vec<Command> = Vec::with_capacity(commands.len());
+    // (entity index, component position, field path, pre-value).
+    let mut applied: Vec<(usize, usize, String, serde_json::Value)> =
+        Vec::with_capacity(commands.len());
+    fn rollback_set_batch(
+        doc: &mut SceneDocument,
+        applied: &[(usize, usize, String, serde_json::Value)],
+    ) {
+        for (ent_idx, comp_pos, path, old) in applied.iter().rev() {
+            let comp = &mut doc.entities[*ent_idx].components[*comp_pos];
+            let _ = set_field_path(&mut comp.values, path, old.clone());
+        }
+    }
+    for (index, c) in commands.iter().enumerate() {
+        let Command::SetComponentField {
+            entity_id,
+            type_id,
+            field_path,
+            value,
+        } = c
+        else {
+            unreachable!("apply_set_batch_indexed called with a non-Set batch")
+        };
+        let fail = |source: CommandError| CommandError::BatchFailed {
+            index,
+            source: Box::new(source),
+        };
+        let Some(&ent_idx) = by_id.get(entity_id.as_str()) else {
+            rollback_set_batch(doc, &applied);
+            return Err(fail(CommandError::EntityNotFound(entity_id.clone())));
+        };
+        let comp_pos =
+            match unique_component_index(entity_id, &doc.entities[ent_idx].components, type_id) {
+                Ok(Some(pos)) => pos,
+                Ok(None) => {
+                    rollback_set_batch(doc, &applied);
+                    return Err(fail(CommandError::UnknownSchema(type_id.clone())));
+                }
+                Err(dup) => {
+                    rollback_set_batch(doc, &applied);
+                    return Err(fail(dup));
+                }
+            };
+        // Field-path existence against the current sequential
+        // state, with the single-child validate cause.
+        let mut current = &doc.entities[ent_idx].components[comp_pos].values;
+        let mut field_missing = false;
+        for part in field_path.split('.') {
+            match current.as_object().and_then(|o| o.get(part)) {
+                Some(next) => current = next,
+                None => {
+                    field_missing = true;
+                    break;
+                }
+            }
+        }
+        if field_missing {
+            rollback_set_batch(doc, &applied);
+            return Err(fail(CommandError::FieldNotFound(field_path.clone())));
+        }
+        let write_result = {
+            let comp = &mut doc.entities[ent_idx].components[comp_pos];
+            set_field_path(&mut comp.values, field_path, value.clone())
+        };
+        match write_result {
+            Ok(old_value) => {
+                applied.push((ent_idx, comp_pos, field_path.clone(), old_value.clone()));
+                inverses.push(Command::SetComponentField {
+                    entity_id: entity_id.clone(),
+                    type_id: type_id.clone(),
+                    field_path: field_path.clone(),
+                    value: old_value,
+                });
+            }
+            Err(e) => {
+                rollback_set_batch(doc, &applied);
+                return Err(fail(e));
+            }
+        }
+    }
+    inverses.reverse();
+    Ok(Command::Batch {
+        label: "inverse".to_string(),
+        commands: inverses,
+    })
+}
+
+/// TASK-515 indexed lane for a batch of `RestoreComponent`
+/// children (the TASK-491 undo lane for remove batches): exact
+/// verbatim inserts at captured indices, destinations resolved
+/// through one index. Entity indices stay valid (a restore batch
+/// never adds or removes entities); on failure the inserted
+/// components are removed in reverse order, which also unshifts
+/// same-entity inserts applied later.
+fn apply_restore_component_batch_indexed(
+    doc: &mut SceneDocument,
+    commands: &[Command],
+) -> Result<Command, CommandError> {
+    let mut by_id: std::collections::HashMap<String, usize> =
+        std::collections::HashMap::with_capacity(doc.entities.len());
+    for (idx, entity) in doc.entities.iter().enumerate() {
+        by_id.entry(entity.id.as_str().to_string()).or_insert(idx);
+    }
+    let mut inverses: Vec<Command> = Vec::with_capacity(commands.len());
+    let mut inserted: Vec<(usize, usize)> = Vec::with_capacity(commands.len());
+    for (index, c) in commands.iter().enumerate() {
+        let Command::RestoreComponent {
+            entity_id,
+            type_id,
+            values,
+            index: at_index,
+        } = c
+        else {
+            unreachable!("apply_restore_component_batch_indexed called with a non-restore batch")
+        };
+        let Some(&ent_idx) = by_id.get(entity_id.as_str()) else {
+            for (done_idx, at) in inserted.iter().rev() {
+                doc.entities[*done_idx].components.remove(*at);
+            }
+            return Err(CommandError::BatchFailed {
+                index,
+                source: Box::new(CommandError::EntityNotFound(entity_id.clone())),
+            });
+        };
+        let at = (*at_index).min(doc.entities[ent_idx].components.len());
+        doc.entities[ent_idx].components.insert(
+            at,
+            ComponentInstance {
+                type_id: type_id.clone(),
+                values: values.clone(),
+            },
+        );
+        inserted.push((ent_idx, at));
+        inverses.push(Command::RemoveComponentAt {
+            entity_id: entity_id.clone(),
+            index: at,
+        });
+    }
+    inverses.reverse();
+    Ok(Command::Batch {
+        label: "inverse".to_string(),
+        commands: inverses,
+    })
+}
+
+/// TASK-515 indexed lane for a batch of `RemoveComponent`
+/// children: first-copy removal (or self-inverse no-op) resolved
+/// through one index, interleaved with the same checks the
+/// single-child apply performs. On failure, removed components
+/// are reinserted at their captured positions in reverse order —
+/// the exact pre-batch state.
+fn apply_remove_component_batch_indexed(
+    doc: &mut SceneDocument,
+    commands: &[Command],
+) -> Result<Command, CommandError> {
+    let mut by_id: std::collections::HashMap<String, usize> =
+        std::collections::HashMap::with_capacity(doc.entities.len());
+    for (idx, entity) in doc.entities.iter().enumerate() {
+        by_id.entry(entity.id.as_str().to_string()).or_insert(idx);
+    }
+    let mut inverses: Vec<Command> = Vec::with_capacity(commands.len());
+    // (entity index, removed position, removed instance).
+    let mut removed: Vec<(usize, usize, ComponentInstance)> = Vec::with_capacity(commands.len());
+    for (index, c) in commands.iter().enumerate() {
+        let Command::RemoveComponent {
+            entity_id, type_id, ..
+        } = c
+        else {
+            unreachable!("apply_remove_component_batch_indexed called with a non-remove batch")
+        };
+        let Some(&ent_idx) = by_id.get(entity_id.as_str()) else {
+            for (done_idx, pos, instance) in removed.iter().rev() {
+                doc.entities[*done_idx]
+                    .components
+                    .insert(*pos, instance.clone());
+            }
+            return Err(CommandError::BatchFailed {
+                index,
+                source: Box::new(CommandError::EntityNotFound(entity_id.clone())),
+            });
+        };
+        let entity = &mut doc.entities[ent_idx];
+        match entity.components.iter().position(|c| &c.type_id == type_id) {
+            Some(pos) => {
+                let instance = entity.components.remove(pos);
+                removed.push((ent_idx, pos, instance.clone()));
+                inverses.push(Command::RestoreComponent {
+                    entity_id: entity_id.clone(),
+                    type_id: instance.type_id,
+                    values: instance.values,
+                    index: pos,
+                });
+            }
+            None => inverses.push(Command::RemoveComponent {
+                entity_id: entity_id.clone(),
+                type_id: type_id.clone(),
+            }),
         }
     }
     inverses.reverse();
