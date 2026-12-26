@@ -31,6 +31,15 @@
 //! unknown schema, missing field, reparent cycle, empty/multi-root
 //! placement, asset-command validation → `invalid_input` (the GUI
 //! surfaces the same rejections as command-error strings).
+//!
+//! Component cardinality (TASK-506): the singleton-per-`type_id`
+//! rule is the shared pure policy in `editor_model::command`,
+//! identical to the GUI processor's. A duplicate high or an
+//! ambiguous legacy destination rejects with that policy's typed
+//! cause carried verbatim as the `invalid_input` message, and the
+//! stored document and revision stay untouched. The one
+//! deliberate application-layer difference is multi-edit owner
+//! pre-filtering (see `set_component_field_on_multiple`).
 
 use std::collections::BTreeMap;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -183,6 +192,17 @@ fn invalid(message: String) -> SemanticError {
     SemanticError::InvalidInput(message)
 }
 
+/// TASK-506: map the shared cardinality policy's typed rejection
+/// (`editor_model::command`, the GUI processor's
+/// `DuplicateComponent` cause) onto the native vocabulary. The
+/// wire code is `invalid_input` and the message is the domain
+/// cause verbatim, so CLI/MCP/SDK callers see the same cause the
+/// GUI surfaces. Callers invoke this only for the policy entry
+/// points, whose sole rejection is `DuplicateComponent`.
+fn cardinality_rejection(error: editor_model::command::CommandError) -> SemanticError {
+    invalid(error.to_string())
+}
+
 /// Set a field at a dotted path inside a JSON object; returns the old
 /// value. Mirrors `editor-bevy` `processor::set_field_path`.
 fn set_field_path(value: &mut Value, path: &str, new: Value) -> Result<Value, SemanticError> {
@@ -331,6 +351,12 @@ impl SceneService {
             if doc.entities.iter().any(|e| e.id == stable) {
                 return Err(SemanticError::AlreadyExists(id.to_string()));
             }
+            // TASK-506: singleton cardinality bounds creation —
+            // an entity cannot be born with two copies of a type
+            // (shared policy; checked before anything is pushed,
+            // so a rejection writes nothing).
+            editor_model::command::ensure_singleton_for_new_entity(&stable, &components)
+                .map_err(cardinality_rejection)?;
             let entity = Entity {
                 id: stable.clone(),
                 local_id: LocalId::new(id),
@@ -487,6 +513,15 @@ impl SceneService {
         };
         self.mutate_scene(path, expected_revision, |doc| {
             let entity = Self::entity_mut(doc, entity_id)?;
+            // TASK-506: a duplicate high rejects with the shared
+            // policy's typed cause before anything is pushed (the
+            // guarded write below never happens on rejection).
+            editor_model::command::ensure_singleton_for_add(
+                &StableId::new(entity_id),
+                &entity.components,
+                type_id,
+            )
+            .map_err(cardinality_rejection)?;
             entity.components.push(stored.clone());
             Ok(stored)
         })
@@ -529,12 +564,18 @@ impl SceneService {
     ) -> Result<(SceneInfo, Value), SemanticError> {
         self.mutate_scene(path, expected_revision, |doc| {
             let entity = Self::entity_mut(doc, entity_id)?;
-            let component = entity
-                .components
-                .iter_mut()
-                .find(|c| c.type_id == type_id)
-                .ok_or_else(|| invalid(format!("Unknown schema: {type_id}")))?;
-            set_field_path(&mut component.values, field_path, value)
+            // TASK-506: resolve through the shared policy — a
+            // legacy document carrying duplicates rejects typed
+            // instead of editing the first copy; an absent type
+            // keeps this surface's existing Unknown-schema cause.
+            let index = editor_model::command::unique_component_index(
+                &StableId::new(entity_id),
+                &entity.components,
+                type_id,
+            )
+            .map_err(cardinality_rejection)?
+            .ok_or_else(|| invalid(format!("Unknown schema: {type_id}")))?;
+            set_field_path(&mut entity.components[index].values, field_path, value)
         })
     }
 
@@ -543,6 +584,16 @@ impl SceneService {
     /// non-owners are skipped; an owner missing the field fails the
     /// whole operation with `invalid_input` and writes nothing.
     /// Returns how many entities were updated.
+    ///
+    /// TASK-506 — the pre-filter is deliberate and explicit at this
+    /// application layer (the processor instead rejects a
+    /// non-owner destination, because its GUI caller pre-filters).
+    /// What is shared with the processor is the domain rule for
+    /// the destinations that remain: an owner carrying duplicate
+    /// copies (legacy document) rejects the whole operation with
+    /// the policy's typed cause, and resolution of every target
+    /// (unique copy + field present) completes before any write,
+    /// so a rejection never leaves a partial multi-edit behind.
     pub fn set_component_field_on_multiple(
         &self,
         path: &str,
@@ -572,21 +623,54 @@ impl SceneService {
                     return Err(not_found(id));
                 }
             }
-            let mut updated = 0usize;
+            // Phase 1 — deliberate owner pre-filter (see the method
+            // docs): resolve every destination through the shared
+            // policy before any write. Non-owners (zero copies) are
+            // excluded here, explicitly; an ambiguous owner
+            // (legacy duplicates) rejects the whole operation.
+            let mut targets: Vec<(String, usize, usize)> = Vec::new();
             for id in entity_ids {
                 let stable = StableId::new(id.as_str());
-                let entity = doc
+                let entity_idx = doc
                     .entities
-                    .iter_mut()
-                    .find(|e| &e.id == &stable)
+                    .iter()
+                    .position(|e| e.id == stable)
                     .expect("existence checked above");
-                if let Some(component) = entity.components.iter_mut().find(|c| c.type_id == type_id)
+                let entity = &doc.entities[entity_idx];
+                match editor_model::command::unique_component_index(
+                    &stable,
+                    &entity.components,
+                    type_id,
+                )
+                .map_err(cardinality_rejection)?
                 {
-                    set_field_path(&mut component.values, field_path, value.clone()).map_err(
-                        |_| invalid(format!("Field not found: {field_path} (entity {id})")),
-                    )?;
-                    updated += 1;
+                    Some(component_idx) => targets.push((id.clone(), entity_idx, component_idx)),
+                    None => {}
                 }
+            }
+            // Phase 2 — every remaining target must carry the
+            // field, checked before anything is written.
+            let parts: Vec<&str> = field_path.split('.').collect();
+            for (id, entity_idx, component_idx) in &targets {
+                let mut current = &doc.entities[*entity_idx].components[*component_idx].values;
+                for part in &parts {
+                    current = current
+                        .as_object()
+                        .and_then(|o| o.get(*part))
+                        .ok_or_else(|| {
+                            invalid(format!("Field not found: {field_path} (entity {id})"))
+                        })?;
+                }
+            }
+            // Phase 3 — write the pre-filtered, fully resolved
+            // targets in request order.
+            let mut updated = 0usize;
+            for (_, entity_idx, component_idx) in &targets {
+                let values = &mut doc.entities[*entity_idx].components[*component_idx].values;
+                set_field_path(values, field_path, value.clone()).map_err(|_| {
+                    invalid("field vanished between resolution and write".to_string())
+                })?;
+                updated += 1;
             }
             Ok(updated)
         })
@@ -961,6 +1045,9 @@ impl SceneService {
         match &error {
             AssetCommandError::EntityNotFound(id) => not_found(id),
             AssetCommandError::DuplicateLocalId(id) => SemanticError::AlreadyExists(id.clone()),
+            // TASK-506: shared cardinality rejection, carried with
+            // the domain cause message verbatim (see module docs).
+            AssetCommandError::DuplicateComponent { .. } => invalid(error.to_string()),
             AssetCommandError::LayerNotFound(id) | AssetCommandError::SourceLayerNotFound(id) => {
                 not_found(id)
             }

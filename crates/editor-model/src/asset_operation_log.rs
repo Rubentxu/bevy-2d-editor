@@ -48,7 +48,7 @@ pub(crate) mod json_field_path;
 use crate::ComponentInstance;
 use crate::auto_layer::{AutoLayerId, AutoRule};
 use crate::bounded_history::{BoundedHistory, HistoryView, estimated_serialized_bytes};
-use crate::ids::{LayerId, SceneAssetLocalId};
+use crate::ids::{LayerId, SceneAssetLocalId, StableId};
 use crate::scene_asset::{LevelLayer, SceneAssetDocument, SceneAssetEntity};
 use crate::schema::ComponentTypeId;
 use crate::tile_layer::TileLayerId;
@@ -201,6 +201,19 @@ pub enum AssetCommandError {
 
     #[error("duplicate local_id: {0}")]
     DuplicateLocalId(String),
+
+    /// TASK-506: the shared singleton cardinality policy
+    /// (`crate::command`) rejected a duplicate high or an
+    /// ambiguous legacy destination on this asset entity. The
+    /// message mirrors `CommandError::DuplicateComponent` so every
+    /// surface names the same cause.
+    #[error(
+        "Duplicate component '{type_id}' on entity {local_id}: components are singleton per type; remove the extra copies explicitly to reconcile"
+    )]
+    DuplicateComponent {
+        local_id: String,
+        type_id: ComponentTypeId,
+    },
 
     #[error("component not found: {0}")]
     ComponentNotFound(String),
@@ -468,6 +481,25 @@ impl Default for AssetOperationLog {
 // and `rand` was already an `editor-model` dependency.
 
 /// Find a mutable entity by `local_id` (string key).
+/// TASK-506: map the shared cardinality policy's rejection
+/// (`crate::command`) onto this surface's typed cause. Only
+/// `DuplicateComponent` arises from the policy entry points used
+/// here; any other cause is unreachable by construction and is
+/// carried verbatim rather than mislabeled.
+fn cardinality_error(local_id: &str, error: crate::command::CommandError) -> AssetCommandError {
+    match error {
+        crate::command::CommandError::DuplicateComponent { type_id, .. } => {
+            AssetCommandError::DuplicateComponent {
+                local_id: local_id.to_string(),
+                type_id,
+            }
+        }
+        other => AssetCommandError::JsonError(format!(
+            "cardinality policy returned a non-duplicate cause: {other}"
+        )),
+    }
+}
+
 fn find_entity_mut<'a>(
     doc: &'a mut SceneAssetDocument,
     local_id: &str,
@@ -579,6 +611,14 @@ pub fn apply_with_user_schemas(
             if doc.entities.iter().any(|e| e.local_id.as_str() == local_id) {
                 return Err(AssetCommandError::DuplicateLocalId(local_id.clone()));
             }
+            // TASK-506: singleton cardinality also bounds creation
+            // on the asset surface — an entity cannot be born with
+            // two copies of a type (shared policy in `crate::command`).
+            crate::command::ensure_singleton_for_new_entity(
+                &StableId::new(local_id.as_str()),
+                components,
+            )
+            .map_err(|e| cardinality_error(local_id, e))?;
             // TASK-78: materialize schema defaults (and Sprite2D
             // material keys) so authored components are editable.
             let mut components = components.clone();
@@ -645,6 +685,14 @@ pub fn apply_with_user_schemas(
             values,
         } => {
             let entity = find_entity_mut(doc, local_id)?;
+            // TASK-506: a duplicate high rejects typed via the
+            // shared policy — never appended find-first later.
+            crate::command::ensure_singleton_for_add(
+                &StableId::new(local_id.as_str()),
+                &entity.components,
+                type_id,
+            )
+            .map_err(|e| cardinality_error(local_id, e))?;
             // TASK-78: materialize schema defaults so the new card has
             // editable fields; Sprite2D material-preset keys on top
             // (parity with the scene processor).
@@ -692,13 +740,17 @@ pub fn apply_with_user_schemas(
             value,
         } => {
             let entity = find_entity_mut(doc, local_id)?;
-            let component = entity
-                .components
-                .iter_mut()
-                .find(|c| c.type_id == *type_id)
-                .ok_or_else(|| {
-                    AssetCommandError::ComponentNotFound(type_id.as_str().to_string())
-                })?;
+            // TASK-506: ambiguous legacy duplicates reject typed
+            // via the shared resolution instead of editing the
+            // first copy; zero copies keep ComponentNotFound.
+            let index = crate::command::unique_component_index(
+                &StableId::new(local_id.as_str()),
+                &entity.components,
+                type_id,
+            )
+            .map_err(|e| cardinality_error(local_id, e))?
+            .ok_or_else(|| AssetCommandError::ComponentNotFound(type_id.as_str().to_string()))?;
+            let component = &mut entity.components[index];
             let old_value = set_field_path_vec(&mut component.values, field_path, value.clone())?;
             Ok(AssetCommand::SetComponentValue {
                 local_id: local_id.clone(),

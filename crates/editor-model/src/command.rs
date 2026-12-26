@@ -124,6 +124,15 @@ pub enum Command {
     /// frontend filters out entities that do not own `type_id`, so an
     /// inner sub-command failure here is treated as a programming bug
     /// rather than expected runtime input.
+    ///
+    /// TASK-506: the destination contract is the shared cardinality
+    /// policy ([`unique_component_index`]): every destination must
+    /// own exactly one copy of `type_id` carrying `field_path`, or
+    /// the whole operation rejects at that destination's index with
+    /// no partial write. Callers that want owner pre-filtering (the
+    /// GUI frontend; the native authoring service's documented
+    /// public contract) apply it explicitly before dispatch instead
+    /// of relying on per-surface leniency.
     SetComponentFieldOnMultiple {
         /// Sorted, de-duplicated target entities.
         entity_ids: Vec<StableId>,
@@ -465,6 +474,92 @@ impl From<serde_json::Error> for CommandError {
     }
 }
 
+/// TASK-506 — the single component-cardinality policy, pure over
+/// `editor-model` types so every surface shares one rule (the GUI
+/// processor in `editor-bevy`, the native authoring service in
+/// `editor-application`, and the scene-asset operation log):
+/// components are **singleton per `type_id` on each entity**,
+/// matching Bevy ECS uniqueness. This applies to every schema,
+/// builtin or user-defined. Keeping the check centralized here
+/// means a future schema-declared multiple cardinality can branch
+/// here — at that point the commands would also need a persistent
+/// instance identity to stay unambiguous; no current schema
+/// requests multiples.
+///
+/// - Adding a type an entity already owns, or creating an entity
+///   whose component list repeats a type, rejects typed with
+///   [`CommandError::DuplicateComponent`] before any mutation.
+/// - Addressing one instance by type resolves only when exactly
+///   one copy exists: zero copies is the caller's missing-component
+///   cause, more than one is `DuplicateComponent` (a legacy
+///   document carrying duplicates is never edited find-first).
+/// - Removal is not gated here: every surface removes the first
+///   remaining copy per explicit command, so legacy duplicates
+///   reconcile copy by copy and an absent type stays a no-op.
+///   Internal exact-restore inverses (`RestoreEntity`,
+///   `RestoreComponent`, `RemoveComponentAt`) deliberately bypass
+///   this policy — they only recreate data that already existed.
+pub fn component_occurrences(components: &[ComponentInstance], type_id: &ComponentTypeId) -> usize {
+    components.iter().filter(|c| &c.type_id == type_id).count()
+}
+
+fn duplicate_component_error(entity_id: &StableId, type_id: &ComponentTypeId) -> CommandError {
+    CommandError::DuplicateComponent {
+        entity_id: entity_id.clone(),
+        type_id: type_id.clone(),
+    }
+}
+
+/// Reject adding `type_id` to an entity that already owns a copy.
+pub fn ensure_singleton_for_add(
+    entity_id: &StableId,
+    components: &[ComponentInstance],
+    type_id: &ComponentTypeId,
+) -> Result<(), CommandError> {
+    if component_occurrences(components, type_id) >= 1 {
+        return Err(duplicate_component_error(entity_id, type_id));
+    }
+    Ok(())
+}
+
+/// Reject a new entity whose component list repeats a `type_id`
+/// (the first repeat in list order names the cause).
+pub fn ensure_singleton_for_new_entity(
+    entity_id: &StableId,
+    components: &[ComponentInstance],
+) -> Result<(), CommandError> {
+    let mut seen_types: Vec<&ComponentTypeId> = Vec::with_capacity(components.len());
+    for component in components {
+        if seen_types.contains(&&component.type_id) {
+            return Err(duplicate_component_error(entity_id, &component.type_id));
+        }
+        seen_types.push(&component.type_id);
+    }
+    Ok(())
+}
+
+/// Resolve the unique instance of `type_id`: `Ok(Some(index))` for
+/// exactly one copy, `Ok(None)` when the entity owns none (the
+/// caller maps its own missing-component cause), and
+/// `Err(DuplicateComponent)` when legacy duplicates make the
+/// destination ambiguous.
+pub fn unique_component_index(
+    entity_id: &StableId,
+    components: &[ComponentInstance],
+    type_id: &ComponentTypeId,
+) -> Result<Option<usize>, CommandError> {
+    let mut found: Option<usize> = None;
+    for (index, component) in components.iter().enumerate() {
+        if &component.type_id == type_id {
+            if found.is_some() {
+                return Err(duplicate_component_error(entity_id, type_id));
+            }
+            found = Some(index);
+        }
+    }
+    Ok(found)
+}
+
 /// Best-effort current time in Unix milliseconds.
 /// Falls back to 0 if the system clock is unavailable (rare in WASM).
 fn current_timestamp_ms() -> u64 {
@@ -604,7 +699,10 @@ mod tests {
             document: document.clone(),
         };
         let json = serde_json::to_string(&create).unwrap();
-        assert!(json.contains("\"type\":\"CreateGallerySceneFile\""), "{json}");
+        assert!(
+            json.contains("\"type\":\"CreateGallerySceneFile\""),
+            "{json}"
+        );
         assert!(json.contains("\"entry_id\":\"gallery.composition-lab\""));
         assert!(json.contains("\"target_path\":\"scenes/composition-lab.scene.json\""));
         assert!(json.contains("\"scene_id\":\"composition-lab\""));
@@ -617,7 +715,10 @@ mod tests {
             document,
         };
         let json = serde_json::to_string(&remove).unwrap();
-        assert!(json.contains("\"type\":\"RemoveGallerySceneFile\""), "{json}");
+        assert!(
+            json.contains("\"type\":\"RemoveGallerySceneFile\""),
+            "{json}"
+        );
         let roundtripped: Command = serde_json::from_str(&json).unwrap();
         assert_eq!(roundtripped, remove);
     }
@@ -824,5 +925,75 @@ mod tests {
             let out = serde_json::to_string(&cmd).unwrap();
             assert!(out.contains(&format!("\"type\":\"{tag}\"")), "{out}");
         }
+    }
+
+    #[test]
+    fn task506_cardinality_policy_resolution() {
+        let sprite = |asset: &str| ComponentInstance {
+            type_id: ComponentTypeId::new("editor.Sprite2D"),
+            values: serde_json::json!({"asset": asset}),
+        };
+        let visible = ComponentInstance {
+            type_id: ComponentTypeId::new("editor.Visible"),
+            values: serde_json::json!({"visible": true}),
+        };
+        let entity_id = StableId::new("ent_01");
+        let sprite_tid = ComponentTypeId::new("editor.Sprite2D");
+        let components = vec![visible.clone(), sprite("a.png"), sprite("b.png")];
+
+        assert_eq!(component_occurrences(&components, &sprite_tid), 2);
+        // Add of an owned type rejects typed; a fresh type passes.
+        assert!(matches!(
+            ensure_singleton_for_add(&entity_id, &components, &sprite_tid),
+            Err(CommandError::DuplicateComponent { .. })
+        ));
+        assert!(
+            ensure_singleton_for_add(
+                &entity_id,
+                &components,
+                &ComponentTypeId::new("editor.Locked")
+            )
+            .is_ok()
+        );
+        // New-entity list repeats reject at the first repeat.
+        let born = vec![sprite("a.png"), visible.clone(), sprite("b.png")];
+        match ensure_singleton_for_new_entity(&entity_id, &born) {
+            Err(CommandError::DuplicateComponent {
+                entity_id: got,
+                type_id: got_tid,
+            }) => {
+                assert_eq!(got, entity_id);
+                assert_eq!(got_tid.as_str(), "editor.Sprite2D");
+            }
+            other => panic!("expected DuplicateComponent, got {other:?}"),
+        }
+        assert!(
+            ensure_singleton_for_new_entity(&entity_id, &[sprite("a.png"), visible.clone()])
+                .is_ok()
+        );
+        // Unique resolution: ambiguous -> Err, absent -> Ok(None),
+        // singleton -> its index.
+        assert!(matches!(
+            unique_component_index(&entity_id, &components, &sprite_tid),
+            Err(CommandError::DuplicateComponent { .. })
+        ));
+        assert_eq!(
+            unique_component_index(
+                &entity_id,
+                &components,
+                &ComponentTypeId::new("editor.Locked")
+            )
+            .unwrap(),
+            None
+        );
+        assert_eq!(
+            unique_component_index(
+                &entity_id,
+                &components,
+                &ComponentTypeId::new("editor.Visible")
+            )
+            .unwrap(),
+            Some(0)
+        );
     }
 }

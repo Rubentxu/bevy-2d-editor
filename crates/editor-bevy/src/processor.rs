@@ -48,7 +48,10 @@ use crate::document::{ComponentInstance, Entity, LocalId, SceneDocument, StableI
 use crate::scene_asset::SceneAssetDocument;
 use crate::scene_instance::SceneInstance;
 use crate::scene_instance_overrides::{remove_override, resync, upsert_override};
-use editor_model::command::{Command, CommandError};
+use editor_model::command::{
+    Command, CommandError, ensure_singleton_for_add, ensure_singleton_for_new_entity,
+    unique_component_index,
+};
 
 /// Context passed to commands that need to resolve external resources
 /// (HD-1 cleanup).
@@ -152,38 +155,19 @@ fn find_entity<'a>(doc: &'a SceneDocument, id: &StableId) -> Result<&'a Entity, 
         .ok_or_else(|| CommandError::EntityNotFound(id.clone()))
 }
 
-/// TASK-486 — component cardinality policy (fixed here, the domain
-/// owner): components are **singleton per `type_id` on each entity**,
-/// matching Bevy ECS uniqueness (an entity carries at most one
-/// component of a given Rust type; the dynamic-scene export likewise
-/// keys by mapped type). This applies to every schema, builtin or
-/// user-defined. Keeping the check centralized in this module means a
-/// future schema-declared multiple cardinality can branch here — at
-/// that point the commands would also need a persistent instance
-/// identity to stay unambiguous; no current schema requests multiples.
-///
-/// Legacy documents may still carry duplicates (loaded data is never
-/// rewritten silently). Operations addressing a duplicated type fail
-/// typed with [`CommandError::DuplicateComponent`] — except
-/// `RemoveComponent`, which removes the first remaining copy per
-/// explicit command so reconciliation is possible copy by copy.
-fn component_count(entity: &Entity, type_id: &editor_model::schema::ComponentTypeId) -> usize {
-    entity
-        .components
-        .iter()
-        .filter(|c| &c.type_id == type_id)
-        .count()
-}
-
-fn duplicate_component_error(
-    entity_id: &StableId,
-    type_id: &editor_model::schema::ComponentTypeId,
-) -> CommandError {
-    CommandError::DuplicateComponent {
-        entity_id: entity_id.clone(),
-        type_id: type_id.clone(),
-    }
-}
+/// TASK-486/TASK-506 — component cardinality: singleton per
+/// `type_id` on each entity. The rule itself is the shared pure
+/// policy in `editor_model::command` (`ensure_singleton_for_add`,
+/// `ensure_singleton_for_new_entity`, `unique_component_index`),
+/// used identically by this processor, the native authoring
+/// service, and the scene-asset operation log; this module keeps
+/// only its command-shaped wiring (validate/apply agreement,
+/// `BatchFailed` indices). Legacy documents may still carry
+/// duplicates (loaded data is never rewritten silently):
+/// operations addressing a duplicated type fail typed with
+/// [`CommandError::DuplicateComponent`] — except `RemoveComponent`,
+/// which removes the first remaining copy per explicit command so
+/// reconciliation is possible copy by copy.
 
 /// Set a field at a dotted path within a JSON object. Returns the old value.
 ///
@@ -302,16 +286,10 @@ pub fn validate(doc: &SceneDocument, cmd: &Command) -> Result<(), CommandError> 
             if doc.entities.iter().any(|e| &e.id == id) {
                 return Err(CommandError::DuplicateId(id.clone()));
             }
-            // TASK-486: singleton cardinality also bounds creation —
-            // a new entity cannot be born with two copies of a type.
-            let mut seen_types: Vec<&editor_model::schema::ComponentTypeId> =
-                Vec::with_capacity(components.len());
-            for component in components {
-                if seen_types.contains(&&component.type_id) {
-                    return Err(duplicate_component_error(id, &component.type_id));
-                }
-                seen_types.push(&component.type_id);
-            }
+            // TASK-486/506: singleton cardinality also bounds
+            // creation — a new entity cannot be born with two
+            // copies of a type (shared policy in editor-model).
+            ensure_singleton_for_new_entity(id, components)?;
         }
         Command::DeleteEntity { id } => {
             find_entity(doc, id)?;
@@ -348,12 +326,11 @@ pub fn validate(doc: &SceneDocument, cmd: &Command) -> Result<(), CommandError> 
             if crate::schema::get_schema(type_id).is_none() {
                 return Err(CommandError::UnknownSchema(type_id.clone()));
             }
-            // TASK-486: a duplicate high (second copy of a type the
-            // entity already owns) is rejected typed — never silently
-            // appended and later edited/removed find-first.
-            if component_count(entity, type_id) >= 1 {
-                return Err(duplicate_component_error(entity_id, type_id));
-            }
+            // TASK-486/506: a duplicate high (second copy of a type
+            // the entity already owns) is rejected typed via the
+            // shared policy — never silently appended and later
+            // edited/removed find-first.
+            ensure_singleton_for_add(entity_id, &entity.components, type_id)?;
         }
         Command::RemoveComponent { entity_id, type_id } => {
             let entity = find_entity(doc, entity_id)?;
@@ -372,12 +349,12 @@ pub fn validate(doc: &SceneDocument, cmd: &Command) -> Result<(), CommandError> 
             ..
         } => {
             let entity = find_entity(doc, entity_id)?;
-            // TASK-486: on a legacy document carrying duplicates the
-            // destination is ambiguous — reject typed instead of
-            // editing whichever copy happens to be first.
-            if component_count(entity, type_id) > 1 {
-                return Err(duplicate_component_error(entity_id, type_id));
-            }
+            // TASK-486/506: on a legacy document carrying duplicates
+            // the destination is ambiguous — the shared resolution
+            // rejects typed instead of editing whichever copy
+            // happens to be first. Zero copies falls through to the
+            // existing UnknownSchema cause below.
+            unique_component_index(entity_id, &entity.components, type_id)?;
             let component = entity
                 .components
                 .iter()
@@ -443,12 +420,13 @@ pub fn validate(doc: &SceneDocument, cmd: &Command) -> Result<(), CommandError> 
                 let entity = by_id
                     .get(id.as_str())
                     .ok_or_else(|| CommandError::EntityNotFound(id.clone()))?;
-                // TASK-486: ambiguous destination (legacy duplicates)
-                // rejects at this destination's request index.
-                if component_count(entity, type_id) > 1 {
+                // TASK-486/506: ambiguous destination (legacy
+                // duplicates) rejects at this destination's request
+                // index via the shared resolution.
+                if let Err(dup) = unique_component_index(id, &entity.components, type_id) {
                     return Err(CommandError::BatchFailed {
                         index,
-                        source: Box::new(duplicate_component_error(id, type_id)),
+                        source: Box::new(dup),
                     });
                 }
                 let component = entity
@@ -1091,18 +1069,26 @@ pub fn apply_with_context(
                             source: Box::new(CommandError::EntityNotFound(id.clone())),
                         }
                     })?;
-                    let count = component_count(&doc.entities[ent_idx], type_id);
-                    if count > 1 {
-                        return Err(CommandError::BatchFailed {
-                            index,
-                            source: Box::new(duplicate_component_error(id, type_id)),
-                        });
-                    }
-                    if count == 0 {
-                        return Err(CommandError::BatchFailed {
-                            index,
-                            source: Box::new(CommandError::UnknownSchema(type_id.clone())),
-                        });
+                    match unique_component_index(
+                        id,
+                        &doc.entities[ent_idx].components,
+                        type_id,
+                    ) {
+                        Err(dup) => {
+                            return Err(CommandError::BatchFailed {
+                                index,
+                                source: Box::new(dup),
+                            });
+                        }
+                        Ok(Some(_)) => {}
+                        Ok(None) => {
+                            return Err(CommandError::BatchFailed {
+                                index,
+                                source: Box::new(CommandError::UnknownSchema(
+                                    type_id.clone(),
+                                )),
+                            });
+                        }
                     }
                     resolved.push(ent_idx);
                 }
