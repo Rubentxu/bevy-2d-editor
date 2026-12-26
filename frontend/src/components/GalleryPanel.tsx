@@ -63,7 +63,7 @@ function humanizeGalleryError(raw: string): PanelError {
     )
   ) {
     message =
-      "Couldn't load the gallery manifests from the dev server. Check that /gallery/index.json is being served, then try again.";
+      "Couldn't load the gallery manifests from the bundle server. Check that /gallery/index.json is being served, then try again.";
   } else if (/not found/.test(text)) {
     message =
       "That gallery entry wasn't found. The available entries are named in the technical details.";

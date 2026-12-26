@@ -1,7 +1,12 @@
 /**
  * Production loader for the canonical example projects in
- * `examples/` at the repo root, served by the Vite dev/preview server
- * at `/examples/<sample-id>/...` (see `vite.config.ts`).
+ * `examples/` at the repo root, fetched from
+ * `/examples/<sample-id>/...`. In dev/preview the Vite middleware in
+ * `vite.config.ts` serves the repo files at those URLs; the
+ * production `vite build` copies exactly the files listed in
+ * `frontend/bundle-inventory.json` (the single source below) into
+ * `dist/examples/...`, so the shipped bundle opens the same samples
+ * under any static server with no checkout (TASK-522).
  *
  * Registered samples (TASK-148):
  *   - `platformer-minimal` — the tour sample, auto-loaded by
@@ -49,6 +54,11 @@
  */
 
 import { getBridgeFn } from "./EditorGateway";
+// TASK-522: the file tables live in `frontend/bundle-inventory.json`,
+// shared verbatim with the production bundle copy in `vite.config.ts`
+// (`bundleStaticPlugin`) and `scripts/check-bundle-assets.mjs`, so the
+// loader, the shipped `dist/`, and the bundle audit can never drift.
+import bundleInventory from "../../bundle-inventory.json";
 
 export interface OpfsFileEntry {
   readonly opfsPath: string;
@@ -74,89 +84,39 @@ export interface SampleDefinition {
 
 /**
  * Canonical mapping from OPFS path (where the editor reads from) to
- * `examples/platformer-minimal/<file>` (where the loader fetches from).
- * The shape is single-source — `tests/helpers/sample-loader.ts` imports
- * `OPFS_FILES` so production code and tests share one mapping table.
+ * `examples/<sample-id>/<file>` (where the loader fetches from),
+ * loaded from `frontend/bundle-inventory.json` — the single source
+ * shared with the production bundle copy (`vite.config.ts`,
+ * `bundleStaticPlugin`) and `scripts/check-bundle-assets.mjs`.
+ * `tests/helpers/sample-loader.ts` imports `OPFS_FILES` below, so
+ * production code and tests share one mapping table.
  */
-const PLATFORMER_MINIMAL_FILES: readonly SampleFileEntry[] = [
-  { opfsPath: "project.json", localPath: "project.json", kind: "text" },
-  {
-    opfsPath: "schemas/game.PlayerController.schema.json",
-    localPath: "schemas/game.PlayerController.schema.json",
-    kind: "text",
-  },
-  {
-    opfsPath: "schemas/game.EnemyPatrol.schema.json",
-    localPath: "schemas/game.EnemyPatrol.schema.json",
-    kind: "text",
-  },
-  {
-    opfsPath: "scenes/main.scene.json",
-    localPath: "scenes/main.scene.json",
-    kind: "text",
-  },
-  {
-    opfsPath: "assets/characters/player.asset.json",
-    localPath: "scene-assets/characters/player.actor.json",
-    kind: "text",
-  },
-  {
-    opfsPath: "assets/characters/enemy.asset.json",
-    localPath: "scene-assets/characters/enemy.actor.json",
-    kind: "text",
-  },
-  {
-    opfsPath: "assets/environment/ground.asset.json",
-    localPath: "scene-assets/environment/ground.fragment.json",
-    kind: "text",
-  },
-  {
-    opfsPath: "assets/effects/pickup.asset.json",
-    localPath: "scene-assets/effects/pickup.actor.json",
-    kind: "text",
-  },
-  {
-    opfsPath: "logic_graphs/contact-death.logic.json",
-    localPath: "logic-graphs/contact-death.logic.json",
-    kind: "text",
-  },
-];
+interface SampleInventoryFile {
+  readonly opfsPath: string;
+  readonly localPath: string;
+  readonly kind: SampleFileKind;
+}
 
-const demoTexture = (name: string): SampleFileEntry => ({
-  opfsPath: `resources/${name}`,
-  localPath: `resources/${name}`,
-  kind: "texture",
-});
+interface SampleInventoryEntry {
+  readonly label: string;
+  readonly files: readonly SampleInventoryFile[];
+}
 
-/** `examples/demo-plataformas/` — project, scene, and sprite textures. */
-const DEMO_PLATAFORMAS_FILES: readonly SampleFileEntry[] = [
-  { opfsPath: "project.json", localPath: "project.json", kind: "text" },
-  {
-    opfsPath: "scenes/DemoPlataformas.scene.json",
-    localPath: "scenes/DemoPlataformas.scene.json",
-    kind: "text",
-  },
-  demoTexture("player.png"),
-  demoTexture("player-sheet.png"),
-  demoTexture("tile-platform.png"),
-  demoTexture("coin.png"),
-  demoTexture("coin-sheet.png"),
-  demoTexture("goal.png"),
-  demoTexture("goal-sheet.png"),
-];
+const SAMPLE_INVENTORY = (
+  bundleInventory as {
+    readonly samples: Record<SampleId, SampleInventoryEntry>;
+  }
+).samples;
+
+function sampleDefinition(id: SampleId): SampleDefinition {
+  const entry = SAMPLE_INVENTORY[id];
+  return { id, label: entry.label, files: entry.files };
+}
 
 /** Registry of example projects the GUI can open. Single source of truth. */
 export const SAMPLES: Readonly<Record<SampleId, SampleDefinition>> = {
-  "platformer-minimal": {
-    id: "platformer-minimal",
-    label: "Platformer-Minimal",
-    files: PLATFORMER_MINIMAL_FILES,
-  },
-  "demo-plataformas": {
-    id: "demo-plataformas",
-    label: "Demo-Plataformas",
-    files: DEMO_PLATAFORMAS_FILES,
-  },
+  "platformer-minimal": sampleDefinition("platformer-minimal"),
+  "demo-plataformas": sampleDefinition("demo-plataformas"),
 };
 
 /**
@@ -174,7 +134,7 @@ export const FEATURED_SAMPLE_ID: SampleId = "demo-plataformas";
  * the Node-side helper share this exact mapping table.
  */
 export const OPFS_FILES: ReadonlyArray<OpfsFileEntry> =
-  PLATFORMER_MINIMAL_FILES;
+  SAMPLE_INVENTORY["platformer-minimal"].files;
 
 export interface MountResult {
   /** True iff every file of the sample was written successfully. */
@@ -212,7 +172,8 @@ function textureMimeType(entry: SampleFileEntry): string {
 }
 
 /**
- * Fetch every file of `id` from the dev/preview server and write it to
+ * Fetch every file of `id` from `/examples/<id>/...` (dev/preview
+ * middleware or the shipped bundle, TASK-522) and write it to
  * OPFS (text via `opfs_save_file`, textures via the GUI's
  * `import_asset_file` path), then rehydrate the engine mirror so a
  * following `load_project()` sees the example. Best-effort: collects

@@ -1,0 +1,84 @@
+{
+  "samples": {
+    "platformer-minimal": {
+      "label": "Platformer-Minimal",
+      "files": [
+        { "opfsPath": "project.json", "localPath": "project.json", "kind": "text" },
+        {
+          "opfsPath": "schemas/game.PlayerController.schema.json",
+          "localPath": "schemas/game.PlayerController.schema.json",
+          "kind": "text"
+        },
+        {
+          "opfsPath": "schemas/game.EnemyPatrol.schema.json",
+          "localPath": "schemas/game.EnemyPatrol.schema.json",
+          "kind": "text"
+        },
+        {
+          "opfsPath": "scenes/main.scene.json",
+          "localPath": "scenes/main.scene.json",
+          "kind": "text"
+        },
+        {
+          "opfsPath": "assets/characters/player.asset.json",
+          "localPath": "scene-assets/characters/player.actor.json",
+          "kind": "text"
+        },
+        {
+          "opfsPath": "assets/characters/enemy.asset.json",
+          "localPath": "scene-assets/characters/enemy.actor.json",
+          "kind": "text"
+        },
+        {
+          "opfsPath": "assets/environment/ground.asset.json",
+          "localPath": "scene-assets/environment/ground.fragment.json",
+          "kind": "text"
+        },
+        {
+          "opfsPath": "assets/effects/pickup.asset.json",
+          "localPath": "scene-assets/effects/pickup.actor.json",
+          "kind": "text"
+        },
+        {
+          "opfsPath": "logic_graphs/contact-death.logic.json",
+          "localPath": "logic-graphs/contact-death.logic.json",
+          "kind": "text"
+        }
+      ]
+    },
+    "demo-plataformas": {
+      "label": "Demo-Plataformas",
+      "files": [
+        { "opfsPath": "project.json", "localPath": "project.json", "kind": "text" },
+        {
+          "opfsPath": "scenes/DemoPlataformas.scene.json",
+          "localPath": "scenes/DemoPlataformas.scene.json",
+          "kind": "text"
+        },
+        { "opfsPath": "resources/player.png", "localPath": "resources/player.png", "kind": "texture" },
+        {
+          "opfsPath": "resources/player-sheet.png",
+          "localPath": "resources/player-sheet.png",
+          "kind": "texture"
+        },
+        {
+          "opfsPath": "resources/tile-platform.png",
+          "localPath": "resources/tile-platform.png",
+          "kind": "texture"
+        },
+        { "opfsPath": "resources/coin.png", "localPath": "resources/coin.png", "kind": "texture" },
+        {
+          "opfsPath": "resources/coin-sheet.png",
+          "localPath": "resources/coin-sheet.png",
+          "kind": "texture"
+        },
+        { "opfsPath": "resources/goal.png", "localPath": "resources/goal.png", "kind": "texture" },
+        {
+          "opfsPath": "resources/goal-sheet.png",
+          "localPath": "resources/goal-sheet.png",
+          "kind": "texture"
+        }
+      ]
+    }
+  }
+}

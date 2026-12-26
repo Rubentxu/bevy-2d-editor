@@ -1,8 +1,17 @@
 import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import wasm from "vite-plugin-wasm";
-import { createReadStream, existsSync, readdirSync, statSync } from "fs";
-import { dirname, resolve, sep } from "path";
+import {
+  copyFileSync,
+  createReadStream,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  statSync,
+  writeFileSync,
+} from "fs";
+import { dirname, isAbsolute, join, resolve, sep } from "path";
 import { fileURLToPath } from "url";
 import { wasmPackPlugin } from "./vite-wasm-pack-plugin";
 
@@ -89,18 +98,22 @@ const MIME_TYPES: Record<string, string> = {
  * fallback and the loader writes `index.html` into OPFS where a
  * project file belongs. Only files under the real `examples/`
  * directory are served; everything else falls through untouched.
- * Production `vite build` output is unaffected (same limitation the
- * pre-existing tour loader documented as REQ-9).
+ *
+ * TASK-522: the production build no longer has the REQ-9 gap.
+ * `bundleStaticPlugin` below copies the announced files into
+ * `dist/` (the two registered samples from the shared
+ * `bundle-inventory.json`, the gallery manifests + generated
+ * index + the one source file per manifest the gateway fetches,
+ * and the root licenses), so a plain static server serves the
+ * same URLs with no checkout. This middleware remains the
+ * dev/preview source for those URLs.
  *
  * TASK-370: the same middleware also serves the composition
  * gallery at `/gallery/...` (manifests plus the generated
  * `/gallery/index.json` listing) and the gallery source
  * packages at `/kits/...`, so the EditorGateway gallery read
  * lane can fetch real manifests in dev/preview instead of
- * falling through to the SPA fallback. Production builds
- * still ship no gallery files (REQ-9 limitation above); the
- * gateway surfaces that as a typed fetch error, never as an
- * empty listing.
+ * falling through to the SPA fallback.
  */
 function repoStaticPlugin(): Plugin {
   const dirs: Record<string, string> = {
@@ -169,8 +182,126 @@ function repoStaticPlugin(): Plugin {
   };
 }
 
+interface BundleInventoryFile {
+  readonly opfsPath: string;
+  readonly localPath: string;
+  readonly kind: string;
+}
+
+interface BundleInventory {
+  readonly samples: Readonly<
+    Record<string, { readonly label: string; readonly files: readonly BundleInventoryFile[] }>
+  >;
+}
+
+/**
+ * TASK-522: make the production `dist/` autonomous — copy exactly
+ * the announced static files the app fetches at runtime, next to
+ * the built `index.html`/`assets/`:
+ *
+ *  - each registered sample's files (`examples/<id>/<localPath>`)
+ *    from the shared `bundle-inventory.json` table the loader in
+ *    `src/services/sampleLoader.ts` reads — nothing else under
+ *    `examples/` (no feedback notes, screenshots, or exports);
+ *  - the gallery (`gallery/*.gallery.json` plus a generated
+ *    `gallery/index.json` with the same shape the dev middleware
+ *    produces) and, per manifest, the single source file the
+ *    gateway fetches (`kits/<…>/kit.json`, `kits/<…>/generator.json`,
+ *    or the example-scene file) under its repo-relative path;
+ *  - `LICENSE-MIT` / `LICENSE-APACHE` at the bundle root.
+ *
+ * A missing or empty announced file fails the build loudly: the
+ * bundle must never ship a reference it cannot resolve. Audit the
+ * result with `scripts/check-bundle-assets.mjs`.
+ */
+function bundleStaticPlugin(): Plugin {
+  const repoRoot = resolve(__dirname, "..");
+  let outDir = resolve(__dirname, "dist");
+  const inventory = JSON.parse(
+    readFileSync(resolve(__dirname, "bundle-inventory.json"), "utf8"),
+  ) as BundleInventory;
+
+  const copyAnnounced = (sourceAbs: string, bundleRel: string): void => {
+    if (!existsSync(sourceAbs) || !statSync(sourceAbs).isFile()) {
+      throw new Error(
+        `[bundle-static] announced file missing in checkout: ${sourceAbs} (bundle path ${bundleRel})`,
+      );
+    }
+    if (statSync(sourceAbs).size === 0) {
+      throw new Error(`[bundle-static] announced file is empty: ${sourceAbs}`);
+    }
+    const destAbs = resolve(outDir, bundleRel);
+    mkdirSync(dirname(destAbs), { recursive: true });
+    copyFileSync(sourceAbs, destAbs);
+  };
+
+  return {
+    name: "bundle-static-assets",
+    apply: "build",
+    configResolved(config) {
+      outDir = isAbsolute(config.build.outDir)
+        ? config.build.outDir
+        : resolve(config.root, config.build.outDir);
+    },
+    closeBundle() {
+      let copied = 0;
+      for (const [sampleId, definition] of Object.entries(inventory.samples)) {
+        for (const file of definition.files) {
+          copyAnnounced(
+            resolve(repoRoot, "examples", sampleId, file.localPath),
+            join("examples", sampleId, file.localPath),
+          );
+          copied += 1;
+        }
+      }
+      const galleryDir = resolve(repoRoot, "gallery");
+      const manifestNames = readdirSync(galleryDir)
+        .filter((name) => name.endsWith(".gallery.json"))
+        .sort();
+      for (const name of manifestNames) {
+        copyAnnounced(resolve(galleryDir, name), join("gallery", name));
+        copied += 1;
+        const manifest = JSON.parse(
+          readFileSync(resolve(galleryDir, name), "utf8"),
+        ) as { kind?: string; source?: { path?: string } };
+        const sourcePath = manifest.source?.path;
+        if (!sourcePath) {
+          throw new Error(`[bundle-static] gallery manifest ${name} declares no source.path`);
+        }
+        // Same resolution the gateway applies in `gallerySourceUrl`.
+        const sourceRel =
+          manifest.kind === "kit"
+            ? `${sourcePath}/kit.json`
+            : manifest.kind === "generator"
+              ? `${sourcePath}/generator.json`
+              : sourcePath;
+        copyAnnounced(resolve(repoRoot, sourceRel), sourceRel);
+        copied += 1;
+      }
+      writeFileSync(
+        resolve(outDir, "gallery", "index.json"),
+        `${JSON.stringify({ manifests: manifestNames.map((n) => `/gallery/${n}`) })}\n`,
+      );
+      for (const license of ["LICENSE-MIT", "LICENSE-APACHE"]) {
+        copyAnnounced(resolve(repoRoot, license), license);
+        copied += 1;
+      }
+      console.log(
+        `[bundle-static] copied ${copied} announced files into ${outDir} (examples/, gallery/, gallery sources, licenses)`,
+      );
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [cspPlugin(), react(), wasm(), wasmPackPlugin(), repoStaticPlugin()],
+  plugins: [
+    cspPlugin(),
+    react(),
+    wasm(),
+    wasmPackPlugin(),
+    repoStaticPlugin(),
+    bundleStaticPlugin(),
+  ],
   server: {
     fs: {
       allow: [".."],
