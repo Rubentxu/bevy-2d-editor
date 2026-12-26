@@ -3,10 +3,10 @@ id: TASK-451
 title: >-
   Warning de React duplicate key editor.Sprite2D al enlazar un Logic Binding en
   el inspector
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-26T00:56:09Z'
-updated_date: '2026-12-26T01:16:02Z'
+updated_date: '2026-12-26T01:22:29Z'
 labels:
   - area:frontend
   - clase:bug
@@ -25,6 +25,12 @@ Evidencia (QA del curso 2026-12-26): al anadir un Logic Binding desde el inspect
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Anadir un Logic Binding no produce warnings en consola
-- [ ] #2 La lista de componentes mantiene keys unicas con y sin seccion de logica
+- [x] #1 Anadir un Logic Binding no produce warnings en consola
+- [x] #2 La lista de componentes mantiene keys unicas con y sin seccion de logica
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Supervision reverifico: tsc 0 sobre a2cf968 (worker: spec focal 2 passed con consola sin warning en ambos casos y 27 vecinos en verde). Causa raiz demostrada con sonda: el documento tenia dos instancias editor.Sprite2D y el inspector claveaba por tipo; ahora componentRenderKey entidad:tipo:posicion estable, y dedupe por tipo solo en MultiInspector (proyeccion). La fila duplicada es real en el documento: no se elimina. AssetAuthoringView con el mismo patron queda fuera de alcance declarado.
+<!-- SECTION:FINAL_SUMMARY:END -->

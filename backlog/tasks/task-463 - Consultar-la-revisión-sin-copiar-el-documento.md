@@ -1,9 +1,10 @@
 ---
 id: TASK-463
 title: Consultar la revisión sin copiar el documento
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T01:00:02Z'
+updated_date: '2026-12-26T01:22:29Z'
 labels:
   - deuda-tecnica
   - consolidacion-r8
