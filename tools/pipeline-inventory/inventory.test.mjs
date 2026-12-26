@@ -1376,10 +1376,13 @@ test("TASK-478 real configs derive the cohort union from per-project declaration
     "task484-undo-redo-real.spec.ts",
     // TASK-503: R11 wave @domain focal absorbed into domain chromium.
     "task492-last-edit-intent.spec.ts",
+    // TASK-519: R12 wave @domain focals absorbed into domain chromium.
+    "task510-code-leave-gate.spec.ts",
+    "task518-stay-on-active-click.spec.ts",
   ]) {
     assert.ok(chromium.testMatch.includes(f), `${f} wired into domain chromium`);
   }
-  assert.equal(domain.union.length, 60, "53 pre-existing + 4 TASK-478 wave specs + 2 TASK-489 wave specs + 1 TASK-503 wave spec");
+  assert.equal(domain.union.length, 62, "53 pre-existing + 4 TASK-478 wave specs + 2 TASK-489 wave specs + 1 TASK-503 wave spec + 2 TASK-519 wave specs");
   const full = configProjects(REPO, "playwright.full.config.ts");
   const tasks = full.projects.find((p) => p.name === "tasks");
   assert.ok(tasks.testMatch.includes("task472-rejected-entity-selection.spec.ts"), "task472 wired into full tasks");
@@ -1393,10 +1396,14 @@ test("TASK-478 real configs derive the cohort union from per-project declaration
     // TASK-503: R11 wave untagged focals absorbed into full tasks.
     "task493-first-save-identity.spec.ts",
     "task496-selection-intent.spec.ts",
+    // TASK-519: R12 wave untagged focals absorbed into full tasks.
+    "task504-save-receipt.spec.ts",
+    "task505-custody-real.spec.ts",
+    "task512-selection-history.spec.ts",
   ]) {
     assert.ok(tasks.testMatch.includes(f), `${f} wired into full tasks`);
   }
-  assert.equal(full.union.length, 168, "160 pre-existing + 2 TASK-478 wave specs + 4 TASK-489 wave specs + 2 TASK-503 wave specs");
+  assert.equal(full.union.length, 171, "160 pre-existing + 2 TASK-478 wave specs + 4 TASK-489 wave specs + 2 TASK-503 wave specs + 3 TASK-519 wave specs");
   // The six intentional cross-project duplicate executions survive:
   const counts = {};
   for (const p of projectDeclarations(REPO, "playwright.full.config.ts")) {

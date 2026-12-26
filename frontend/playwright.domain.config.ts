@@ -127,6 +127,8 @@ export default defineConfig({
         "task476-hierarchy-virtualized-search.spec.ts",
         "task484-undo-redo-real.spec.ts",
         "task492-last-edit-intent.spec.ts",
+        "task510-code-leave-gate.spec.ts",
+        "task518-stay-on-active-click.spec.ts",
         "task45-command-catalog.spec.ts",
         "tileset.spec.ts",
         "window-surface-fitness.spec.ts",
