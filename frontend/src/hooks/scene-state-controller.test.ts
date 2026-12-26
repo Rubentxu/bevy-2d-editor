@@ -64,12 +64,17 @@ import {
 } from "../services/EditorGateway";
 import {
   SceneStateController,
+  captureSelectionIntent,
   compareRevisionTokens,
+  createdEntityTakesSelection,
+  selectionAfterVerifiedDelete,
+  selectionIntentChanged,
   verifyAddComponentOutcome,
   verifyComponentInDocument,
   verifyCreateEntityOutcome,
   verifyDeleteEntitiesOutcome,
   type SceneDocument,
+  type SelectionIntentSnapshot,
 } from "./scene-state-controller";
 
 // ── tiny assertion helpers (same pattern as bridge-call.test.ts) ───────
@@ -1807,6 +1812,199 @@ async function proofSessionRecoverySameToken482(): Promise<void> {
   );
 }
 
+// ── TASK-496: selection intent across an async mutation flight ───────
+
+async function proofSelectionIntent496(): Promise<void> {
+  const intent = (
+    documentId: string | null,
+    ids: string[],
+  ): SelectionIntentSnapshot => captureSelectionIntent(documentId, ids);
+
+  // Intent identity: document + selected-id SET (order-free).
+  check(
+    !selectionIntentChanged(intent("doc", ["a", "b"]), intent("doc", ["b", "a"])),
+    "496-intent-order: same set in another order is the same intent",
+  );
+  check(
+    selectionIntentChanged(intent("doc", ["a"]), intent("doc", ["b"])),
+    "496-intent-selection: a different selection is a moved intent",
+  );
+  check(
+    selectionIntentChanged(intent("doc", ["a"]), intent("doc", [])),
+    "496-intent-cleared: clearing the selection moves the intent",
+  );
+  check(
+    selectionIntentChanged(intent("doc1", ["a"]), intent("doc2", ["a"])),
+    "496-intent-document: same ids in another document is a moved intent",
+  );
+  check(
+    selectionIntentChanged(intent("doc", ["a"]), intent("doc", ["a", "b"])),
+    "496-intent-added: adding to a multi-selection moves the intent",
+  );
+
+  // The snapshot copies: mutating the source set during the flight
+  // must not leak into the intent captured at dispatch time.
+  const source = new Set(["a"]);
+  const captured = captureSelectionIntent("doc", source);
+  source.add("b");
+  check(
+    captured.selectedIds.length === 1 && captured.selectedIds[0] === "a",
+    "496-capture-copies: later source mutations do not reach the snapshot",
+  );
+
+  // Create completion: the created entity takes selection + focus
+  // only when the intent is untouched since dispatch.
+  check(
+    createdEntityTakesSelection(intent("doc", ["a"]), intent("doc", ["a"])),
+    "496-create-untouched: no interference keeps the TASK-472 success path",
+  );
+  check(
+    !createdEntityTakesSelection(intent("doc", ["a"]), intent("doc", ["b"])),
+    "496-create-moved: selecting B during the flight is not robbed",
+  );
+  check(
+    !createdEntityTakesSelection(intent("doc", ["a"]), intent("doc", [])),
+    "496-create-cleared: clearing during the flight is not overridden",
+  );
+  check(
+    !createdEntityTakesSelection(intent("doc1", ["a"]), intent("doc2", ["a"])),
+    "496-create-document: a document switch during the flight wins",
+  );
+  check(
+    createdEntityTakesSelection(intent("doc", ["a"]), intent("doc", ["a"])),
+    "496-create-net-same: select-away-and-back nets to the same intent",
+  );
+
+  // Delete completion: semantic removal of verified-deleted ids
+  // from the selection current at completion; null = write nothing.
+  const afterUntouched = selectionAfterVerifiedDelete(
+    intent("doc", ["a"]),
+    intent("doc", ["a"]),
+    ["a"],
+  );
+  check(
+    afterUntouched !== null && afterUntouched.length === 0,
+    "496-delete-untouched: deleting the selection clears it (TASK-472 path)",
+  );
+  check(
+    selectionAfterVerifiedDelete(
+      intent("doc", ["a"]),
+      intent("doc", ["b"]),
+      ["a"],
+    ) === null,
+    "496-delete-moved: B selected during the flight survives untouched",
+  );
+  const afterPartial = selectionAfterVerifiedDelete(
+    intent("doc", ["a", "b"]),
+    intent("doc", ["a", "b"]),
+    ["a"],
+  );
+  check(
+    afterPartial !== null &&
+      afterPartial.length === 1 &&
+      afterPartial[0] === "b",
+    "496-delete-semantic: multi-selection loses only the deleted id",
+  );
+  const afterBatch = selectionAfterVerifiedDelete(
+    intent("doc", ["a", "b"]),
+    intent("doc", ["a", "b", "c"]),
+    ["a", "b"],
+  );
+  check(
+    afterBatch !== null &&
+      afterBatch.length === 1 &&
+      afterBatch[0] === "c",
+    "496-delete-batch: ids selected during the flight survive a batch delete",
+  );
+  check(
+    selectionAfterVerifiedDelete(
+      intent("doc1", ["a"]),
+      intent("doc2", ["a", "b"]),
+      ["a"],
+    ) === null,
+    "496-delete-document: a document switch during the flight writes nothing",
+  );
+  check(
+    selectionAfterVerifiedDelete(
+      intent("doc", ["a"]),
+      intent("doc", []),
+      ["a"],
+    ) === null,
+    "496-delete-already-clear: an already-empty selection needs no write",
+  );
+
+  // Deferred-promise flights: intent captured at dispatch, the
+  // completion parked on a gate, the user moves meanwhile, and the
+  // decision reads the intent current at release — the exact
+  // ordering the React handler hits across its await.
+  async function flight<T>(
+    mutate: (setCurrent: (doc: string | null, ids: string[]) => void) => void,
+    decide: (before: SelectionIntentSnapshot, after: SelectionIntentSnapshot) => T,
+  ): Promise<T> {
+    let current = intent("doc", ["a"]);
+    const before = captureSelectionIntent(current.documentId, current.selectedIds);
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolveGate) => {
+      release = resolveGate;
+    });
+    const completion = gate.then(() =>
+      decide(
+        before,
+        captureSelectionIntent(current.documentId, current.selectedIds),
+      ),
+    );
+    mutate((doc, ids) => {
+      current = intent(doc, ids);
+    });
+    release();
+    return completion;
+  }
+
+  check(
+    await flight(
+      () => undefined,
+      (before, after) => createdEntityTakesSelection(before, after),
+    ),
+    "496-flight-create-idle: untouched flight still selects on completion",
+  );
+  check(
+    !(await flight(
+      (setCurrent) => setCurrent("doc", ["b"]),
+      (before, after) => createdEntityTakesSelection(before, after),
+    )),
+    "496-flight-create-moved: selection moved during the flight keeps B",
+  );
+  check(
+    !(await flight(
+      (setCurrent) => setCurrent("doc2", ["b"]),
+      (before, after) => createdEntityTakesSelection(before, after),
+    )),
+    "496-flight-create-document: document switched during the flight keeps the new intent",
+  );
+  check(
+    (await flight(
+      (setCurrent) => setCurrent("doc", ["b"]),
+      (before, after) => selectionAfterVerifiedDelete(before, after, ["a"]),
+    )) === null,
+    "496-flight-delete-moved: B selected during the delete flight is preserved",
+  );
+  const flightDeleteIdle = await flight(
+    () => undefined,
+    (before, after) => selectionAfterVerifiedDelete(before, after, ["a"]),
+  );
+  check(
+    flightDeleteIdle !== null && flightDeleteIdle.length === 0,
+    "496-flight-delete-idle: untouched delete flight still clears on completion",
+  );
+  check(
+    (await flight(
+      (setCurrent) => setCurrent("doc2", ["x"]),
+      (before, after) => selectionAfterVerifiedDelete(before, after, ["a"]),
+    )) === null,
+    "496-flight-delete-document: document switched during the delete flight writes nothing",
+  );
+}
+
 // ── run ────────────────────────────────────────────────────────────────
 
 async function main(): Promise<void> {
@@ -1823,6 +2021,7 @@ async function main(): Promise<void> {
   await proofSessionRecoverySameToken482();
   await proofAddComponentVerification();
   await proofEntityMutationVerification472();
+  await proofSelectionIntent496();
   __resetEditorGatewayForTests();
   console.log(`SCENE-OBSERVATION NODE PROOF: PASS (${assertions} assertions)`);
 }

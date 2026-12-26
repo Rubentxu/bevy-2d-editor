@@ -40,10 +40,14 @@ import {
   upsertOverride,
 } from "../services/scene-assets";
 import {
+  captureSelectionIntent,
+  createdEntityTakesSelection,
+  selectionAfterVerifiedDelete,
   verifyAddComponentOutcome,
   verifyComponentInDocument,
   verifyCreateEntityOutcome,
   verifyDeleteEntitiesOutcome,
+  type SelectionIntentSnapshot,
 } from "./scene-state-controller";
 import { isExportUnavailableError } from "../services/EditorGateway";
 import {
@@ -580,6 +584,29 @@ export function useSceneHandlers(
   // executes the switch. Cancel drops the intent and leaves the
   // guard dialog open, still editing the unsaved scene.
   const pendingSwitchAfterSaveRef = useRef<string | null>(null);
+
+  // TASK-496: selection intent current at any instant, mirrored
+  // into a ref so an async completion reads the intent as of
+  // completion — the handler closures capture the render-time
+  // selection, which is stale by the time a dispatch resolves.
+  // The document id is part of the intent: switching scenes
+  // during a flight makes the completion leave the new
+  // document's selection alone.
+  const selectionIntentRef = useRef<SelectionIntentSnapshot>(
+    captureSelectionIntent(scenes.currentId, workspace.selectedIds),
+  );
+  selectionIntentRef.current = captureSelectionIntent(
+    scenes.currentId,
+    workspace.selectedIds,
+  );
+  const intentAtDispatch = useCallback(
+    (): SelectionIntentSnapshot =>
+      captureSelectionIntent(
+        selectionIntentRef.current.documentId,
+        selectionIntentRef.current.selectedIds,
+      ),
+    [],
+  );
 
   // ── TASK-28: the single guarded document-switch entry point ──────────
   // Every production path that changes the active document funnels
@@ -1178,11 +1205,17 @@ export function useSceneHandlers(
   // ── Entity CRUD ────────────────────────────────────────────────────────
   // TASK-472: a rejected delete (explicit error, or a no-error
   // reply whose snapshot still carries the entity) leaves the
-  // selection intact with a single error toast — the clear below
-  // runs only after the returned document verifies the removal.
+  // selection intact with a single error toast — the selection
+  // update below runs only after the returned document verifies
+  // the removal. TASK-496: the verified removal is semantic —
+  // only the deleted id leaves the selection current at
+  // completion (a selection made during the flight survives); a
+  // document switch during the flight leaves the new document's
+  // selection untouched.
   const handleDeleteEntity = useCallback(
     async (id: string) => {
       if (!id) return;
+      const intentBefore = intentAtDispatch();
       const result = await scene.dispatch({
         command: { type: "DeleteEntity", id },
         metadata: { authorship: "keyboard", timestamp: Date.now() },
@@ -1197,15 +1230,24 @@ export function useSceneHandlers(
         );
         return;
       }
-      workspace.setSelectedEntityId(null);
+      const nextSelection = selectionAfterVerifiedDelete(
+        intentBefore,
+        selectionIntentRef.current,
+        [id],
+      );
+      if (nextSelection !== null) {
+        if (nextSelection.length === 0) workspace.clearSelection();
+        else workspace.setSelectedIds(new Set(nextSelection));
+      }
     },
-    [scene, workspace, addToast],
+    [scene, workspace, addToast, intentAtDispatch],
   );
 
   const handleDeleteEntities = useCallback(
     async (ids: Iterable<string>) => {
       const arr = Array.from(ids);
       if (arr.length === 0) return;
+      const intentBefore = intentAtDispatch();
       const result = await scene.dispatch({
         command: {
           type: "Batch",
@@ -1227,9 +1269,21 @@ export function useSceneHandlers(
         );
         return;
       }
-      workspace.clearSelection();
+      // TASK-496: semantic removal (see handleDeleteEntity) —
+      // only the verified-deleted ids leave the current
+      // selection; a document switch during the flight writes
+      // nothing.
+      const nextSelection = selectionAfterVerifiedDelete(
+        intentBefore,
+        selectionIntentRef.current,
+        arr,
+      );
+      if (nextSelection !== null) {
+        if (nextSelection.length === 0) workspace.clearSelection();
+        else workspace.setSelectedIds(new Set(nextSelection));
+      }
     },
-    [scene, workspace, addToast],
+    [scene, workspace, addToast, intentAtDispatch],
   );
 
   const handleCreateEntity = useCallback(async () => {
@@ -1244,6 +1298,7 @@ export function useSceneHandlers(
     }
     const newName = `Entity ${maxSuffix + 1}`;
     const newId = `ent_${Date.now()}_${Math.floor(Math.random() * 1e6).toString(36)}`;
+    const intentBefore = intentAtDispatch();
     // TASK-358: the CTA creates a *visible* entity in one click.
     // The template is exactly the manual path (Add Component with
     // empty values): the bridge materializes the schema defaults
@@ -1277,10 +1332,18 @@ export function useSceneHandlers(
       );
       return;
     }
-    workspace.setSelectedEntityId(newId);
-    // TASK-97: carry keyboard focus to the new row (see helper).
-    focusCreatedEntityRow(newId);
-  }, [entities, scene, workspace, addToast]);
+    // TASK-496: selection + focus move to the new row only when
+    // nobody touched the intent during the flight. A selection
+    // change or a document switch meanwhile wins — the entity
+    // still lands in the document above.
+    if (
+      createdEntityTakesSelection(intentBefore, selectionIntentRef.current)
+    ) {
+      workspace.setSelectedEntityId(newId);
+      // TASK-97: carry keyboard focus to the new row (see helper).
+      focusCreatedEntityRow(newId);
+    }
+  }, [entities, scene, workspace, addToast, intentAtDispatch]);
 
   // ── Multi-scene ────────────────────────────────────────────────────────
   // Raw backend scene switch (with the backend dirty prompt). The

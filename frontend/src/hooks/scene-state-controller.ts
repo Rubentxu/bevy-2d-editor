@@ -691,3 +691,78 @@ export function verifyDeleteEntitiesOutcome(
   }
   return { ok: true };
 }
+
+// ── TASK-496: selection intent across an async mutation flight ────────
+
+/**
+ * Snapshot of the user's selection intent at one instant: the
+ * active document (registered scene id, `null` when none) plus the
+ * selected entity ids. Handlers capture one before `await`ing a
+ * dispatch and compare it with the intent current at completion: a
+ * verified completion must never overwrite a newer intent.
+ */
+export interface SelectionIntentSnapshot {
+  documentId: string | null;
+  selectedIds: string[];
+}
+
+/** Copy the current selection intent (ids deduplicated, copied). */
+export function captureSelectionIntent(
+  documentId: string | null,
+  selectedIds: Iterable<string>,
+): SelectionIntentSnapshot {
+  return { documentId, selectedIds: [...new Set(selectedIds)] };
+}
+
+/**
+ * True when the intent moved between the two snapshots: another
+ * document, or a different selected-id set (order-insensitive).
+ * Selecting away and back to the same set nets to unchanged — the
+ * completion then behaves as if nobody interfered, which is
+ * exactly the user's final intent.
+ */
+export function selectionIntentChanged(
+  before: SelectionIntentSnapshot,
+  after: SelectionIntentSnapshot,
+): boolean {
+  if (before.documentId !== after.documentId) return true;
+  if (before.selectedIds.length !== after.selectedIds.length) return true;
+  const afterIds = new Set(after.selectedIds);
+  return before.selectedIds.some((id) => !afterIds.has(id));
+}
+
+/**
+ * Create completion (TASK-496): the new entity takes selection +
+ * focus only when the intent at completion is still the intent
+ * from dispatch time. Any selection change or document switch
+ * during the flight wins; the created entity still lands in the
+ * document either way.
+ */
+export function createdEntityTakesSelection(
+  before: SelectionIntentSnapshot,
+  after: SelectionIntentSnapshot,
+): boolean {
+  return !selectionIntentChanged(before, after);
+}
+
+/**
+ * Delete completion (TASK-496): semantic removal against the
+ * selection current at completion — only verified-deleted ids are
+ * removed, everything else (including ids selected during the
+ * flight) survives. Returns the next selected ids, or `null` when
+ * the completion must not write the selection at all: the document
+ * changed during the flight (the new document's selection is not
+ * this mutation's to touch), or nothing selected was deleted (the
+ * current set already is the result).
+ */
+export function selectionAfterVerifiedDelete(
+  before: SelectionIntentSnapshot,
+  after: SelectionIntentSnapshot,
+  deletedIds: Iterable<string>,
+): string[] | null {
+  if (before.documentId !== after.documentId) return null;
+  const deleted = new Set(deletedIds);
+  const afterIds = new Set(after.selectedIds);
+  const next = [...afterIds].filter((id) => !deleted.has(id));
+  return next.length === afterIds.size ? null : next;
+}
