@@ -1,32 +1,54 @@
 /**
- * TASK-484 (R10-D) — real Undo/Redo verification over the exact
- * current WASM artifact.
+ * TASK-484 (R10-D) + TASK-502 (R11-M) — real Undo/Redo verification
+ * over the exact current WASM artifact.
  *
  * TASK-465/467 recorded that `__editorTest__.undo()` threw
  * `RuntimeError: unreachable` even on an empty log, before the lazy
  * `Instant` fix of TASK-456 (61163f7, scene_session.rs
  * write_back_focus). This spec re-runs the five operations on the
  * current artifact through the real bridge (`undo`/`redo` on
- * `__editorTest__`) and asserts, per operation, document +
- * revision + operation-log state + DOM focus:
- *   1. empty history: undo/redo are safe no-ops (no trap);
- *   2. entity creation (alta): undo removes, redo restores;
- *   3. field change (SetComponentField on editor.Name): undo
- *      restores the value, redo reapplies it;
+ * `__editorTest__`) and asserts, per operation and per step
+ * (dispatch / undo / redo), the FULL document snapshot, the exact
+ * scene-revision token, the exact operation-log state
+ * (size/cursor/can_undo/can_redo/dirty) and DOM focus:
+ *   1. empty history: undo/redo fail with the exact typed causes
+ *      of TASK-481 and change nothing (document, revision, log,
+ *      focus all identical before/after);
+ *   2. entity creation (alta): undo restores the pre-dispatch
+ *      document exactly, redo restores the post-dispatch document
+ *      exactly (TASK-491 byte-exact reconstruction class);
+ *   3. field change (SetComponentField on editor.Name): same exact
+ *      round trip;
  *   4. logic-link change (SetComponentField on
- *      editor.LogicBinding asset_id): undo restores, redo reapplies;
- *   5. reparent (ReparentEntity): undo restores the parent, redo
- *      reapplies the move.
+ *      editor.LogicBinding asset_id): same exact round trip;
+ *   5. reparent (ReparentEntity): same exact round trip.
+ *
+ * Revision tokens are monotonic (`"{n}:{scene_id}"`): every applied
+ * step (dispatch, undo, redo) advances n by exactly 1 — no skipped
+ * or missing bumps — and the empty-history failures advance it by
+ * 0. Removing a revision/log update in the bridge therefore fails
+ * the corresponding step even when the document looks right.
+ * Bridge reads are never swallowed: a trap, bad JSON or malformed
+ * revision/log/snapshot shape fails the test immediately (the old
+ * helper turned read errors into `{error}` objects that passed
+ * silently). The loaded scene is awaited by postcondition
+ * (polled snapshot ids), never by a fixed sleep.
  *
  * Every bridge undo/redo call is wrapped so a trap surfaces as
  * `{ok:false, error:"<exact>"}` in the TASK484[...] log lines
- * instead of an opaque Playwright failure (AC3 evidence).
+ * instead of an opaque Playwright failure (AC3 evidence), and the
+ * suite logs the exact WASM artifact it ran against
+ * (`TASK484[artifact]`, sha256 + size of
+ * `src/wasm/editor_application_bg.wasm`).
  *
  * Run (own port 53184, shared :5173 untouched):
  *   ./node_modules/.bin/playwright test \
  *     tests/task484-undo-redo-real.spec.ts \
  *     --config=playwright.task484.config.ts
  */
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { test, expect, type Page } from "@playwright/test";
 import { waitForEditorReady } from "./helpers/waitForEditorReady";
 
@@ -39,20 +61,154 @@ const NEW_ID = "t484-new";
 const PREV_GRAPH = "t484-prev";
 const NEXT_GRAPH = "t484-next";
 
+// Exact typed empty-history causes (TASK-481,
+// scene_session::undo_redo_failure_message, verbatim from the
+// observed JsValue strings thrown by the wasm bindings).
+const EMPTY_UNDO_ERROR = "Nothing to undo — the scene history is empty";
+const EMPTY_REDO_ERROR =
+  "Nothing to redo — the scene history is at its latest entry";
+
 function log484(name: string, data: Record<string, unknown>): void {
   // eslint-disable-next-line no-console
   console.log(`TASK484[${name}] ` + JSON.stringify(data));
 }
 
+/** Identify the exact WASM artifact under test (sha256 + size). */
+function wasmArtifactId(): Record<string, unknown> {
+  const rel = "src/wasm/editor_application_bg.wasm";
+  const abs = resolve(process.cwd(), rel);
+  if (!existsSync(abs)) return { present: false, path: rel };
+  const buf = readFileSync(abs);
+  return {
+    present: true,
+    path: rel,
+    bytes: buf.byteLength,
+    sha256: createHash("sha256").update(buf).digest("hex"),
+  };
+}
+
+type LogState = {
+  size: number;
+  cursor: number;
+  can_undo: boolean;
+  can_redo: boolean;
+  dirty: boolean;
+};
+
+type SnapComponent = {
+  type_id: string;
+  values?: Record<string, unknown>;
+};
+
+type SnapEntity = {
+  id: string;
+  local_id?: string;
+  name?: string;
+  parent?: string | null;
+  components?: SnapComponent[];
+};
+
+type SnapDoc = {
+  version: string;
+  scene_id: string;
+  name: string;
+  entities: SnapEntity[];
+};
+
 type BridgeState = {
-  ids: string[];
-  parents: Record<string, string | null>;
-  nameOfE: string | null;
-  bindingOfE: unknown;
-  revision: unknown;
-  log: unknown;
+  snapshot: unknown;
+  revision: string;
+  log: LogState;
   focusedTestId: string | null;
 };
+
+const EMPTY_LOG: LogState = {
+  size: 0, cursor: -1, can_undo: false, can_redo: false, dirty: true,
+};
+const LOG_AFTER_DISPATCH: LogState = {
+  size: 1, cursor: 0, can_undo: true, can_redo: false, dirty: true,
+};
+const LOG_AFTER_UNDO: LogState = {
+  size: 1, cursor: -1, can_undo: false, can_redo: true, dirty: true,
+};
+
+/** Exact expected revision token `delta` applied steps after base. */
+function revisionAt(baseRevision: string, delta: number): string {
+  const m = /^(\d+):(.*)$/.exec(baseRevision);
+  if (!m) throw new Error(`malformed base revision token: ${baseRevision}`);
+  return `${Number(m[1]) + delta}:${m[2]}`;
+}
+
+function docOf(state: BridgeState): SnapDoc {
+  const entities = (state.snapshot as SnapDoc | null)?.entities;
+  if (!Array.isArray(entities)) {
+    throw new Error(
+      `bridge read failed: scene snapshot has no entities array: ${JSON.stringify(state.snapshot)?.slice(0, 200)}`,
+    );
+  }
+  return state.snapshot as SnapDoc;
+}
+
+function idsOf(state: BridgeState): string[] {
+  return docOf(state).entities.map((e) => e.id);
+}
+
+function parentOf(state: BridgeState, id: string): string | null {
+  return docOf(state).entities.find((e) => e.id === id)?.parent ?? null;
+}
+
+function nameOfE(state: BridgeState): string | null {
+  const ent = docOf(state).entities.find((e) => e.id === E);
+  const comp = ent?.components?.find((c) => c.type_id === "editor.Name");
+  return (comp?.values?.name as string | undefined) ?? null;
+}
+
+function bindingOfE(state: BridgeState): unknown {
+  const ent = docOf(state).entities.find((e) => e.id === E);
+  const comp = ent?.components?.find((c) => c.type_id === "editor.LogicBinding");
+  return comp?.values ?? null;
+}
+
+/** Deep clone of the base document with one mutation applied. */
+function mutatedBaseDoc(
+  base: BridgeState,
+  mutate: (doc: SnapDoc) => void,
+): unknown {
+  const doc = JSON.parse(JSON.stringify(docOf(base))) as SnapDoc;
+  mutate(doc);
+  return doc;
+}
+
+/**
+ * Assert one full step: exact document (deep equality over the
+ * whole snapshot — entity/component order included), exact
+ * revision token, exact log state, and exact DOM focus when given.
+ */
+function expectState(
+  actual: BridgeState,
+  expected: {
+    label: string;
+    doc: unknown;
+    revision: string;
+    log: LogState;
+    focusedTestId?: string;
+  },
+): void {
+  expect(actual.snapshot, `${expected.label}: full document`).toEqual(
+    expected.doc,
+  );
+  expect(actual.revision, `${expected.label}: scene revision token`).toBe(
+    expected.revision,
+  );
+  expect(actual.log, `${expected.label}: operation log`).toEqual(
+    expected.log,
+  );
+  if (expected.focusedTestId !== undefined) {
+    expect(actual.focusedTestId, `${expected.label}: DOM focus`).toBe(
+      expected.focusedTestId,
+    );
+  }
+}
 
 async function loadScene(page: Page, sceneId: string): Promise<void> {
   await page.goto("/?skip-welcome=1");
@@ -94,74 +250,93 @@ async function loadScene(page: Page, sceneId: string): Promise<void> {
       ],
     },
   );
-  await page.waitForTimeout(600);
+  // Postcondition instead of the old fixed 600 ms sleep (TASK-502
+  // AC3): the loaded document is observable through the bridge with
+  // exactly the four probe entities, in order.
+  await expect
+    .poll(async () => idsOf(await bridgeState(page)), {
+      timeout: 10_000,
+      message: "loaded scene snapshot ids",
+    })
+    .toEqual([P, C, E, Q]);
   await expect(
     page.locator(`[data-testid="hierarchy-entity-${E}"]`),
   ).toBeVisible({ timeout: 10_000 });
 }
 
+/**
+ * Read the full bridge state. Any failure here (trap inside the
+ * page, unparseable JSON, malformed revision/log/snapshot shape)
+ * throws and fails the test — reads are never converted into
+ * `{error}` objects (TASK-502 AC1).
+ */
 async function bridgeState(page: Page): Promise<BridgeState> {
-  return page.evaluate(() => {
+  const raw = await page.evaluate(() => {
     const t: any = (window as any).__editorTest__;
-    const parse = (raw: unknown) =>
-      JSON.parse(typeof raw === "string" ? raw : JSON.stringify(raw));
-    const snap = parse(t.get_scene_snapshot());
-    const parents: Record<string, string | null> = {};
-    let nameOfE: string | null = null;
-    let bindingOfE: unknown = null;
-    for (const e of snap.entities) {
-      parents[e.id] = e.parent ?? null;
-      if (e.id === "t484-e") {
-        for (const comp of e.components ?? []) {
-          if (comp.type_id === "editor.Name") nameOfE = comp.values?.name ?? null;
-          if (comp.type_id === "editor.LogicBinding") bindingOfE = comp.values ?? null;
-        }
-      }
-    }
-    let log: unknown = null;
-    try {
-      log = parse(t.get_log_state());
-    } catch (err) {
-      log = { error: String(err) };
-    }
-    let revision: unknown = null;
-    try {
-      const rawRev = t.get_scene_revision();
-      revision =
-        typeof rawRev === "string"
-          ? (() => { try { return JSON.parse(rawRev); } catch { return rawRev; } })()
-          : rawRev;
-    } catch (err) {
-      revision = { error: String(err) };
-    }
+    const parse = (v: unknown) =>
+      typeof v === "string" ? JSON.parse(v) : v;
     return {
-      ids: snap.entities.map((e: any) => e.id),
-      parents,
-      nameOfE,
-      bindingOfE,
-      revision,
-      log,
+      snapshot: parse(t.get_scene_snapshot()),
+      revision: t.get_scene_revision(),
+      log: parse(t.get_log_state()),
       focusedTestId:
         (document.activeElement as HTMLElement | null)?.dataset?.testid ??
         null,
     };
   });
+  if (typeof raw.revision !== "string" || !/^\d+:/.test(raw.revision)) {
+    throw new Error(
+      `bridge read failed: malformed scene revision ${JSON.stringify(raw.revision)}`,
+    );
+  }
+  const log = raw.log as LogState | null;
+  if (
+    !log ||
+    typeof log.size !== "number" ||
+    typeof log.cursor !== "number" ||
+    typeof log.can_undo !== "boolean" ||
+    typeof log.can_redo !== "boolean" ||
+    typeof log.dirty !== "boolean"
+  ) {
+    throw new Error(
+      `bridge read failed: malformed operation log ${JSON.stringify(raw.log)}`,
+    );
+  }
+  const state: BridgeState = {
+    snapshot: raw.snapshot,
+    revision: raw.revision,
+    log,
+    focusedTestId: raw.focusedTestId ?? null,
+  };
+  docOf(state); // validates the snapshot shape; throws on failure
+  return state;
 }
 
-type BridgeCallResult = { ok: boolean; error?: string };
+type BridgeCallResult = { ok: boolean; error?: string; snapshot?: unknown };
 
-async function bridgeCall(page: Page, op: "undo" | "redo"): Promise<BridgeCallResult> {
+async function bridgeCall(
+  page: Page,
+  op: "undo" | "redo",
+): Promise<BridgeCallResult> {
   return page.evaluate((operation) => {
     try {
-      (window as any).__editorTest__[operation]();
-      return { ok: true };
+      const raw = (window as any).__editorTest__[operation]();
+      return {
+        ok: true,
+        snapshot: typeof raw === "string" ? JSON.parse(raw) : raw,
+      };
     } catch (err) {
+      // wasm_bindgen throws the JsValue string itself for the typed
+      // failures (TASK-481); Error-shaped throws keep `name: message`.
       return {
         ok: false,
-        error: `${(err as Error)?.name ?? "Error"}: ${(err as Error)?.message ?? String(err)}`,
+        error:
+          typeof err === "string"
+            ? err
+            : `${(err as Error)?.name ?? "Error"}: ${(err as Error)?.message ?? String(err)}`,
       };
     }
-  }, op);
+  }, op) as unknown as Promise<BridgeCallResult>;
 }
 
 async function dispatch(page: Page, command: unknown): Promise<void> {
@@ -183,43 +358,57 @@ async function focusRow(page: Page, id: string): Promise<void> {
 }
 
 test.describe("TASK-484 real Undo/Redo over current WASM artifact", { tag: ["@domain"] }, () => {
-  test("empty history: undo and redo trap-free no-ops", async ({ page }) => {
+  log484("artifact", wasmArtifactId());
+
+  test("empty history: undo and redo fail with exact typed causes and change nothing", async ({ page }) => {
     await loadScene(page, "task484-empty");
     await focusRow(page, P);
-    const before = await bridgeState(page);
-    log484("empty-before", { log: before.log, revision: before.revision, ids: before.ids });
+    const base = await bridgeState(page);
+    expect(base.log, "empty: base log").toEqual(EMPTY_LOG);
+    expect(base.revision).toMatch(/^(\d+):task484-empty$/);
+    log484("empty-before", { log: base.log, revision: base.revision, ids: idsOf(base) });
 
-    // Empty log: scene_session::undo() returns None and lib.rs maps
-    // it to a clean JsValue error ("No scene loaded…") — NOT the
-    // historical RuntimeError trap. Assert trap-free + unchanged
-    // document/log; the misleading message is TASK-481 territory.
     const undoRes = await bridgeCall(page, "undo");
     log484("empty-undo", undoRes);
-    expect(
-      undoRes.ok || !/unreachable|RuntimeError/i.test(undoRes.error ?? ""),
-      `undo on empty history trapped: ${undoRes.error}`,
-    ).toBe(true);
-    const afterUndo = await bridgeState(page);
-    expect(afterUndo.ids).toEqual(before.ids);
-    expect(afterUndo.parents).toEqual(before.parents);
-    expect(afterUndo.log).toEqual(before.log);
+    expect(undoRes.ok, `undo on empty history must fail typed, not trap: ${undoRes.error}`).toBe(false);
+    expect(undoRes.error).toBe(EMPTY_UNDO_ERROR);
+    expectState(await bridgeState(page), {
+      label: "empty after undo",
+      doc: base.snapshot,
+      revision: base.revision,
+      log: EMPTY_LOG,
+      focusedTestId: `hierarchy-entity-${P}`,
+    });
 
     const redoRes = await bridgeCall(page, "redo");
     log484("empty-redo", redoRes);
-    expect(
-      redoRes.ok || !/unreachable|RuntimeError/i.test(redoRes.error ?? ""),
-      `redo on empty history trapped: ${redoRes.error}`,
-    ).toBe(true);
-    const afterRedo = await bridgeState(page);
-    expect(afterRedo.ids).toEqual(before.ids);
-    expect(afterRedo.parents).toEqual(before.parents);
-    expect(afterRedo.focusedTestId).toBe(`hierarchy-entity-${P}`);
-    log484("empty-after", { log: afterRedo.log, revision: afterRedo.revision });
+    expect(redoRes.ok, `redo on empty history must fail typed, not trap: ${redoRes.error}`).toBe(false);
+    expect(redoRes.error).toBe(EMPTY_REDO_ERROR);
+    expectState(await bridgeState(page), {
+      label: "empty after redo",
+      doc: base.snapshot,
+      revision: base.revision,
+      log: EMPTY_LOG,
+      focusedTestId: `hierarchy-entity-${P}`,
+    });
+    log484("empty-after", { revision: base.revision, log: EMPTY_LOG });
   });
 
   test("alta: undo removes the created entity, redo restores it", async ({ page }) => {
     await loadScene(page, "task484-create");
     const base = await bridgeState(page);
+    expect(base.log, "alta: base log").toEqual(EMPTY_LOG);
+    const afterCreateDoc = mutatedBaseDoc(base, (doc) => {
+      doc.entities.push({
+        id: NEW_ID,
+        local_id: NEW_ID,
+        name: "T484 New",
+        components: [
+          { type_id: "editor.Name", values: { name: "T484 New" } },
+        ],
+      });
+    });
+
     await dispatch(page, {
       type: "CreateEntity",
       id: NEW_ID,
@@ -227,27 +416,57 @@ test.describe("TASK-484 real Undo/Redo over current WASM artifact", { tag: ["@do
       components: [{ type_id: "editor.Name", values: { name: "T484 New" } }],
     });
     const afterCreate = await bridgeState(page);
-    expect(afterCreate.ids).toContain(NEW_ID);
+    expect(idsOf(afterCreate)).toContain(NEW_ID);
+    expectState(afterCreate, {
+      label: "alta after create",
+      doc: afterCreateDoc,
+      revision: revisionAt(base.revision, 1),
+      log: LOG_AFTER_DISPATCH,
+    });
     log484("create-after", { log: afterCreate.log, revision: afterCreate.revision, baseRevision: base.revision });
 
     await focusRow(page, P);
     const undoRes = await bridgeCall(page, "undo");
-    log484("create-undo", undoRes);
+    log484("create-undo", { ok: undoRes.ok, error: undoRes.error });
     expect(undoRes.ok, `undo after CreateEntity trapped: ${undoRes.error}`).toBe(true);
+    expect(undoRes.snapshot, "alta undo: returned snapshot").toEqual(base.snapshot);
     const afterUndo = await bridgeState(page);
-    expect(afterUndo.ids).not.toContain(NEW_ID);
-    expect(afterUndo.focusedTestId).toBe(`hierarchy-entity-${P}`);
+    expect(idsOf(afterUndo)).not.toContain(NEW_ID);
+    expectState(afterUndo, {
+      label: "alta after undo",
+      doc: base.snapshot,
+      revision: revisionAt(base.revision, 2),
+      log: LOG_AFTER_UNDO,
+      focusedTestId: `hierarchy-entity-${P}`,
+    });
 
     const redoRes = await bridgeCall(page, "redo");
-    log484("create-redo", redoRes);
+    log484("create-redo", { ok: redoRes.ok, error: redoRes.error });
     expect(redoRes.ok, `redo after undo-CreateEntity trapped: ${redoRes.error}`).toBe(true);
+    expect(redoRes.snapshot, "alta redo: returned snapshot").toEqual(afterCreateDoc);
     const afterRedo = await bridgeState(page);
-    expect(afterRedo.ids).toContain(NEW_ID);
+    expect(idsOf(afterRedo)).toContain(NEW_ID);
+    expectState(afterRedo, {
+      label: "alta after redo",
+      doc: afterCreateDoc,
+      revision: revisionAt(base.revision, 3),
+      log: LOG_AFTER_DISPATCH,
+      focusedTestId: `hierarchy-entity-${P}`,
+    });
     log484("create-after-redo", { log: afterRedo.log, revision: afterRedo.revision });
   });
 
   test("campo: undo restores field value, redo reapplies it", async ({ page }) => {
     await loadScene(page, "task484-field");
+    const base = await bridgeState(page);
+    expect(base.log, "campo: base log").toEqual(EMPTY_LOG);
+    expect(nameOfE(base)).toBe("OriginalName");
+    const afterChangeDoc = mutatedBaseDoc(base, (doc) => {
+      const ent = doc.entities.find((e) => e.id === E);
+      const comp = ent?.components?.find((c) => c.type_id === "editor.Name");
+      if (comp?.values) comp.values.name = "ChangedName";
+    });
+
     await dispatch(page, {
       type: "SetComponentField",
       entity_id: E,
@@ -256,24 +475,57 @@ test.describe("TASK-484 real Undo/Redo over current WASM artifact", { tag: ["@do
       value: "ChangedName",
     });
     const afterChange = await bridgeState(page);
-    expect(afterChange.nameOfE).toBe("ChangedName");
+    expect(nameOfE(afterChange)).toBe("ChangedName");
+    expectState(afterChange, {
+      label: "campo after change",
+      doc: afterChangeDoc,
+      revision: revisionAt(base.revision, 1),
+      log: LOG_AFTER_DISPATCH,
+    });
 
     await focusRow(page, E);
     const undoRes = await bridgeCall(page, "undo");
-    log484("field-undo", undoRes);
+    log484("field-undo", { ok: undoRes.ok, error: undoRes.error });
     expect(undoRes.ok, `undo after SetComponentField trapped: ${undoRes.error}`).toBe(true);
+    expect(undoRes.snapshot, "campo undo: returned snapshot").toEqual(base.snapshot);
     const afterUndo = await bridgeState(page);
-    expect(afterUndo.nameOfE).toBe("OriginalName");
-    expect(afterUndo.focusedTestId).toBe(`hierarchy-entity-${E}`);
+    expect(nameOfE(afterUndo)).toBe("OriginalName");
+    expectState(afterUndo, {
+      label: "campo after undo",
+      doc: base.snapshot,
+      revision: revisionAt(base.revision, 2),
+      log: LOG_AFTER_UNDO,
+      focusedTestId: `hierarchy-entity-${E}`,
+    });
 
     const redoRes = await bridgeCall(page, "redo");
-    log484("field-redo", redoRes);
+    log484("field-redo", { ok: redoRes.ok, error: redoRes.error });
     expect(redoRes.ok, `redo after undo-SetComponentField trapped: ${redoRes.error}`).toBe(true);
-    expect((await bridgeState(page)).nameOfE).toBe("ChangedName");
+    expect(redoRes.snapshot, "campo redo: returned snapshot").toEqual(afterChangeDoc);
+    const afterRedo = await bridgeState(page);
+    expect(nameOfE(afterRedo)).toBe("ChangedName");
+    expectState(afterRedo, {
+      label: "campo after redo",
+      doc: afterChangeDoc,
+      revision: revisionAt(base.revision, 3),
+      log: LOG_AFTER_DISPATCH,
+      focusedTestId: `hierarchy-entity-${E}`,
+    });
   });
 
   test("enlace lógico: undo restores asset_id, redo reapplies it", async ({ page }) => {
     await loadScene(page, "task484-link");
+    const base = await bridgeState(page);
+    expect(base.log, "enlace: base log").toEqual(EMPTY_LOG);
+    expect(bindingOfE(base)).toEqual({ asset_id: PREV_GRAPH, version: 1 });
+    const afterChangeDoc = mutatedBaseDoc(base, (doc) => {
+      const ent = doc.entities.find((e) => e.id === E);
+      const comp = ent?.components?.find(
+        (c) => c.type_id === "editor.LogicBinding",
+      );
+      if (comp?.values) comp.values.asset_id = NEXT_GRAPH;
+    });
+
     await dispatch(page, {
       type: "SetComponentField",
       entity_id: E,
@@ -282,24 +534,54 @@ test.describe("TASK-484 real Undo/Redo over current WASM artifact", { tag: ["@do
       value: NEXT_GRAPH,
     });
     const afterChange = await bridgeState(page);
-    expect(afterChange.bindingOfE).toEqual({ asset_id: NEXT_GRAPH, version: 1 });
+    expect(bindingOfE(afterChange)).toEqual({ asset_id: NEXT_GRAPH, version: 1 });
+    expectState(afterChange, {
+      label: "enlace after change",
+      doc: afterChangeDoc,
+      revision: revisionAt(base.revision, 1),
+      log: LOG_AFTER_DISPATCH,
+    });
 
     await focusRow(page, E);
     const undoRes = await bridgeCall(page, "undo");
-    log484("link-undo", undoRes);
+    log484("link-undo", { ok: undoRes.ok, error: undoRes.error });
     expect(undoRes.ok, `undo after logic-link change trapped: ${undoRes.error}`).toBe(true);
+    expect(undoRes.snapshot, "enlace undo: returned snapshot").toEqual(base.snapshot);
     const afterUndo = await bridgeState(page);
-    expect(afterUndo.bindingOfE).toEqual({ asset_id: PREV_GRAPH, version: 1 });
-    expect(afterUndo.focusedTestId).toBe(`hierarchy-entity-${E}`);
+    expect(bindingOfE(afterUndo)).toEqual({ asset_id: PREV_GRAPH, version: 1 });
+    expectState(afterUndo, {
+      label: "enlace after undo",
+      doc: base.snapshot,
+      revision: revisionAt(base.revision, 2),
+      log: LOG_AFTER_UNDO,
+      focusedTestId: `hierarchy-entity-${E}`,
+    });
 
     const redoRes = await bridgeCall(page, "redo");
-    log484("link-redo", redoRes);
+    log484("link-redo", { ok: redoRes.ok, error: redoRes.error });
     expect(redoRes.ok, `redo after undo-link-change trapped: ${redoRes.error}`).toBe(true);
-    expect((await bridgeState(page)).bindingOfE).toEqual({ asset_id: NEXT_GRAPH, version: 1 });
+    expect(redoRes.snapshot, "enlace redo: returned snapshot").toEqual(afterChangeDoc);
+    const afterRedo = await bridgeState(page);
+    expect(bindingOfE(afterRedo)).toEqual({ asset_id: NEXT_GRAPH, version: 1 });
+    expectState(afterRedo, {
+      label: "enlace after redo",
+      doc: afterChangeDoc,
+      revision: revisionAt(base.revision, 3),
+      log: LOG_AFTER_DISPATCH,
+      focusedTestId: `hierarchy-entity-${E}`,
+    });
   });
 
   test("reparentado: undo restores parent, redo reapplies the move", async ({ page }) => {
     await loadScene(page, "task484-reparent");
+    const base = await bridgeState(page);
+    expect(base.log, "reparentado: base log").toEqual(EMPTY_LOG);
+    expect(parentOf(base, C)).toBe(P);
+    const afterMoveDoc = mutatedBaseDoc(base, (doc) => {
+      const ent = doc.entities.find((e) => e.id === C);
+      if (ent) ent.parent = Q;
+    });
+
     await dispatch(page, {
       type: "ReparentEntity",
       entity_id: C,
@@ -307,19 +589,41 @@ test.describe("TASK-484 real Undo/Redo over current WASM artifact", { tag: ["@do
       new_parent: Q,
     });
     const afterMove = await bridgeState(page);
-    expect(afterMove.parents[C]).toBe(Q);
+    expect(parentOf(afterMove, C)).toBe(Q);
+    expectState(afterMove, {
+      label: "reparentado after move",
+      doc: afterMoveDoc,
+      revision: revisionAt(base.revision, 1),
+      log: LOG_AFTER_DISPATCH,
+    });
 
     await focusRow(page, C);
     const undoRes = await bridgeCall(page, "undo");
-    log484("reparent-undo", undoRes);
+    log484("reparent-undo", { ok: undoRes.ok, error: undoRes.error });
     expect(undoRes.ok, `undo after ReparentEntity trapped: ${undoRes.error}`).toBe(true);
+    expect(undoRes.snapshot, "reparentado undo: returned snapshot").toEqual(base.snapshot);
     const afterUndo = await bridgeState(page);
-    expect(afterUndo.parents[C]).toBe(P);
-    expect(afterUndo.focusedTestId).toBe(`hierarchy-entity-${C}`);
+    expect(parentOf(afterUndo, C)).toBe(P);
+    expectState(afterUndo, {
+      label: "reparentado after undo",
+      doc: base.snapshot,
+      revision: revisionAt(base.revision, 2),
+      log: LOG_AFTER_UNDO,
+      focusedTestId: `hierarchy-entity-${C}`,
+    });
 
     const redoRes = await bridgeCall(page, "redo");
-    log484("reparent-redo", redoRes);
+    log484("reparent-redo", { ok: redoRes.ok, error: redoRes.error });
     expect(redoRes.ok, `redo after undo-ReparentEntity trapped: ${redoRes.error}`).toBe(true);
-    expect((await bridgeState(page)).parents[C]).toBe(Q);
+    expect(redoRes.snapshot, "reparentado redo: returned snapshot").toEqual(afterMoveDoc);
+    const afterRedo = await bridgeState(page);
+    expect(parentOf(afterRedo, C)).toBe(Q);
+    expectState(afterRedo, {
+      label: "reparentado after redo",
+      doc: afterMoveDoc,
+      revision: revisionAt(base.revision, 3),
+      log: LOG_AFTER_DISPATCH,
+      focusedTestId: `hierarchy-entity-${C}`,
+    });
   });
 });
