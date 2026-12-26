@@ -1,10 +1,10 @@
 ---
 id: TASK-497
 title: Medir y reducir trabajo repetido al aplicar un lote de edición
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-26T14:05:16Z'
-updated_date: '2026-12-26T14:48:30Z'
+updated_date: '2026-12-26T15:05:28Z'
 labels:
   - deuda-tecnica
   - r11-backlog
@@ -25,7 +25,13 @@ R11-N3: processor.rs:471–507,752–787,898–958. Varias validaciones/aplicaci
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Benchmark de 1/100/1000 destinos sobre misma escena, mediana,p95 y número de clones/pasadas si observable; describir herramienta y revisión.
-- [ ] #2 Si el perfil justifica cambio, compartir resolución y reducir pasadas conservando errores, índices, inversa, orden y rollback; si no, no alterar diseño.
-- [ ] #3 Lote validado/simulado no escribe en store externo, tests nativos existentes pasan y comentario sobre inversa parcial refleja comportamiento vigente.
+- [x] #1 Benchmark de 1/100/1000 destinos sobre misma escena, mediana,p95 y número de clones/pasadas si observable; describir herramienta y revisión.
+- [x] #2 Si el perfil justifica cambio, compartir resolución y reducir pasadas conservando errores, índices, inversa, orden y rollback; si no, no alterar diseño.
+- [x] #3 Lote validado/simulado no escribe en store externo, tests nativos existentes pasan y comentario sobre inversa parcial refleja comportamiento vigente.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Supervision reverifico: batch_boundary 8 y multi_select_command 14 en verde sobre 6dd15aa. Medicion por fases: a 1000 destinos sobre 10000 entidades el apply costaba ~251 ms porque degradaba a lote generico repitiendo simulacion+snapshot+validacion por hijo pese a validate de 0,75 ms. Refactor acotado a la ruta multi con mismas causas/indices/orden; bench deliberado #[ignore] con numeros literales. Semana de TASK-491 (restauracion exacta) respetada en regresion.
+<!-- SECTION:FINAL_SUMMARY:END -->
