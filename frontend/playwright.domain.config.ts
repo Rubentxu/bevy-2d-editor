@@ -27,6 +27,9 @@ import { defineConfig, devices } from "@playwright/test";
  * TASK-478: task469/task470/task476 (@domain focal specs) absorbed
  * the same way; their playwright.taskXXX.config.ts remain focal
  * launchers on own ports.
+ * TASK-489: task471/task484 (@domain focal specs, R9+R10 wave)
+ * absorbed the same way; playwright.task471.config.ts and
+ * playwright.task484.config.ts remain focal launchers on own ports.
  */
 export default defineConfig({
   testDir: "./tests",
@@ -119,8 +122,10 @@ export default defineConfig({
         "task465-reparent-validation.spec.ts",
         "task469-save-failure-keeps-draft.spec.ts",
         "task470-open-file-guard.spec.ts",
+        "task471-code-list-polling.spec.ts",
         "task476-hierarchy-search-cutoff.spec.ts",
         "task476-hierarchy-virtualized-search.spec.ts",
+        "task484-undo-redo-real.spec.ts",
         "task45-command-catalog.spec.ts",
         "tileset.spec.ts",
         "window-surface-fitness.spec.ts",

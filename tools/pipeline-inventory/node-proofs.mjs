@@ -20,6 +20,14 @@ export const PROFILES = {
     "frontend/src/hooks/scene-state-controller.test.ts",
     "frontend/src/hooks/scene-assets-controller.test.ts",
     "frontend/src/hooks/code-file-list-controller.test.ts",
+    // TASK-489: R9+R10 wave proofs (TASK-474 multiSelectProjection,
+    // TASK-485 logic-binding-command) pinned into quick: measured
+    // wall quick(8 proofs) 0.55 s vs quick(6) 0.46 s on this machine
+    // (node-proofs.mjs runs; +~0.1 s, inside the quick budget top of
+    // 30 s / TASK-295 objective <=15 s warm). --profile all still
+    // discovers every proof on disk for focal selection plans.
+    "frontend/src/hooks/multiSelectProjection.test.ts",
+    "frontend/src/hooks/logic-binding-command.test.ts",
   ],
   all: null,
 };

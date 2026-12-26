@@ -26,7 +26,10 @@ import { defineConfig, devices } from "@playwright/test";
  *   task442/task444/task446/task448 focal specs here. TASK-468 adds
  *   the untagged task451/task453/task454/task455/task456/task457/
  *   task458/task459/task464/task467 focal specs here. TASK-478 adds
- *   the untagged task472/task474 focal specs here.
+ *   the untagged task472/task474 focal specs here. TASK-489 adds
+ *   the untagged task483/task485/task486/task488 focal specs (R9+R10
+ *   wave) here; their playwright.taskXXX.config.ts remain focal
+ *   launchers on own ports.
  * - `dedicated`: the TASK-383 titular specs formerly run one by one
  *   on dedicated ports with a single worker (task269 pattern), plus
  *   task269-playground itself. Their dedicated ports existed for
@@ -212,6 +215,10 @@ export default defineConfig({
         "task467-logic-binding-change.spec.ts",
         "task472-rejected-entity-selection.spec.ts",
         "task474-multiselect.spec.ts",
+        "task483-logic-read-health.spec.ts",
+        "task485-logic-binding-domain.spec.ts",
+        "task486-duplicate-cardinality.spec.ts",
+        "task488-provisional-scene-identity.spec.ts",
       ],
       use: { ...devices["Desktop Chrome"] },
     },

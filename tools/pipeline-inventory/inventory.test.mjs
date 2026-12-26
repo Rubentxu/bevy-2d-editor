@@ -409,11 +409,21 @@ function runRunnerCli(root, profile) {
 }
 
 test("TASK-403 profiles are explicit: quick pins the gate proofs, all discovers", () => {
+  // TASK-489 pin refresh: 4 -> 8. scene-assets-controller (TASK-473)
+  // and code-file-list-controller (TASK-471) entered quick before this
+  // pin was refreshed; multiSelectProjection (TASK-474) and
+  // logic-binding-command (TASK-485) added by TASK-489 after measuring
+  // quick(8) wall 0.55 s vs quick(6) 0.46 s (both stay discoverable
+  // via --profile all for focal plans).
   assert.deepEqual(profileProofs("quick", REPO), [
     "frontend/src/services/webmcp-adapter.test.ts",
     "frontend/src/hooks/useDockPrefs.migration.test.ts",
     "frontend/src/services/bridge-call.test.ts",
     "frontend/src/hooks/scene-state-controller.test.ts",
+    "frontend/src/hooks/scene-assets-controller.test.ts",
+    "frontend/src/hooks/code-file-list-controller.test.ts",
+    "frontend/src/hooks/multiSelectProjection.test.ts",
+    "frontend/src/hooks/logic-binding-command.test.ts",
   ]);
   assert.deepEqual(PROFILES.quick, profileProofs("quick", REPO));
   assert.equal(profileProofs("nope", REPO), null);
@@ -1115,15 +1125,27 @@ test("TASK-478 real configs derive the cohort union from per-project declaration
     "task470-open-file-guard.spec.ts",
     "task476-hierarchy-search-cutoff.spec.ts",
     "task476-hierarchy-virtualized-search.spec.ts",
+    // TASK-489: R9+R10 wave @domain focals absorbed into domain chromium.
+    "task471-code-list-polling.spec.ts",
+    "task484-undo-redo-real.spec.ts",
   ]) {
     assert.ok(chromium.testMatch.includes(f), `${f} wired into domain chromium`);
   }
-  assert.equal(domain.union.length, 57, "53 pre-existing + 4 wave specs");
+  assert.equal(domain.union.length, 59, "53 pre-existing + 4 TASK-478 wave specs + 2 TASK-489 wave specs");
   const full = configProjects(REPO, "playwright.full.config.ts");
   const tasks = full.projects.find((p) => p.name === "tasks");
   assert.ok(tasks.testMatch.includes("task472-rejected-entity-selection.spec.ts"), "task472 wired into full tasks");
   assert.ok(tasks.testMatch.includes("task474-multiselect.spec.ts"), "task474 wired into full tasks");
-  assert.equal(full.union.length, 162, "160 pre-existing + 2 wave specs");
+  // TASK-489: R9+R10 wave untagged focals absorbed into full tasks.
+  for (const f of [
+    "task483-logic-read-health.spec.ts",
+    "task485-logic-binding-domain.spec.ts",
+    "task486-duplicate-cardinality.spec.ts",
+    "task488-provisional-scene-identity.spec.ts",
+  ]) {
+    assert.ok(tasks.testMatch.includes(f), `${f} wired into full tasks`);
+  }
+  assert.equal(full.union.length, 166, "160 pre-existing + 2 TASK-478 wave specs + 4 TASK-489 wave specs");
   // The six intentional cross-project duplicate executions survive:
   const counts = {};
   for (const p of projectDeclarations(REPO, "playwright.full.config.ts")) {
@@ -1154,9 +1176,9 @@ test("TASK-478 real --list contrast matches the declaration for domain and full"
     assert.deepEqual(r.unexpected, [], `${r.config} unexpected`);
   }
   // Intent may still name specs owned by in-flight wave tasks whose
-  // files are not committed yet (task471/task484 at time of writing);
-  // every committed @domain spec must be declared or covered whole
-  // elsewhere. On a settled tree intentMissing is empty.
+  // files are not committed yet; every committed @domain spec must be
+  // declared or covered whole elsewhere. On a settled tree
+  // intentMissing is empty (task471/task484 wired by TASK-489).
   for (const f of results.flatMap((r) => r.intentMissing).map((s) => s.split(" ")[0])) {
     assert.ok(f.startsWith("task471-") || f.startsWith("task484-"), `unexpected intent-missing: ${f}`);
   }
