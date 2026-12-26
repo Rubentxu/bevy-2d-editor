@@ -15,8 +15,9 @@
  * This spec walks the full journey:
  *  1. Fresh editor: exactly one tab, for the active scene named
  *     in the breadcrumb, selected and visible (pre-fix: 0 tabs).
- *  2. Create a second scene via "+": its tab appears and becomes
- *     active; editing it shows the dirty dot + accessible name.
+ *  2. Create a second scene via "+": its tab appears (inactive —
+ *     creation never switches, TASK-537); clicking it activates it;
+ *     editing it shows the dirty dot + accessible name.
  *  3. Create a third scene: both tabs render; the dirty dot is
  *     visible on the ACTIVE tab and on the INACTIVE tab.
  *  4. Clicking the inactive tab navigates (dirty guard resolved
@@ -82,8 +83,14 @@ test.describe("TASK-454 scene tabs anchored to open scenes (E-011)", () => {
     await expect(page.locator('[data-testid="scene-tabs"]')).toBeVisible();
     await expect(page.locator('[data-testid="dock-center"]')).toBeVisible();
 
-    // ── 2. Create B via "+": tab appears, becomes active, edit → dirty ──
+    // ── 2. Create B via "+": tab appears INACTIVE (creation never
+    //        switches — TASK-537 oracle correction: pre-fix, create
+    //        stole the registry current pointer, so B rendered
+    //        "active" while the focus still held the boot document,
+    //        edits landed in the wrong scene and the boot tab
+    //        vanished); click activates it, then edit → dirty. ──
     await createSceneViaPrompt(page, B);
+    await page.locator(`[data-testid="scene-tab-${B}"]`).click();
     await expect(page.locator(`[data-testid="scene-tab-${B}"]`)).toHaveAttribute(
       "aria-selected",
       "true",

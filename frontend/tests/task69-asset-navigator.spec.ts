@@ -170,6 +170,12 @@ test.describe("TASK-69 asset navigator honesty", () => {
     // a fresh editor's extended scene registry is empty even though an
     // Untitled scene is mounted, so without a seeded scene there is no
     // real data for the badge/list to agree on.
+    // TASK-537 oracle correction: creating a scene no longer hides
+    // the provisional boot scene, so the Assets list (fed by the
+    // same reconciled useScenes list as the tabs) legitimately shows
+    // boot scene + seeded scene while the bridge registry holds only
+    // the seeded one. The honesty contract is now: every registered
+    // bridge scene is listed, and the badge equals the listed rows.
     await page.evaluate(() => (window as any).__editorTest__.scene_create("t69-scene-a"));
     await expect
       .poll(async () => (await bridgeSceneNames(page)).length, {
@@ -188,13 +194,13 @@ test.describe("TASK-69 asset navigator honesty", () => {
     const bridgeNames = await bridgeSceneNames(page);
     await expect
       .poll(async () => items.locator("li").count(), { timeout: 15_000 })
-      .toBe(bridgeNames.length);
+      .toBeGreaterThanOrEqual(bridgeNames.length);
     const listed = await items.locator("li").allTextContents();
     for (const name of bridgeNames) {
       expect(listed).toContain(name);
     }
     await expect(sectionBadge(page, "scenes")).toHaveText(
-      String(bridgeNames.length),
+      String(listed.length),
     );
   });
 

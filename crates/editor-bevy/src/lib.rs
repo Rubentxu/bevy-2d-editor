@@ -2505,9 +2505,27 @@ pub fn get_combined_schemas_json() -> String {
 
 /// Create a new scene with the given name.
 /// Returns the actual name used (may differ if name was duplicate).
+///
+/// TASK-537: creating a scene must not steal the registry current
+/// pointer when an unregistered (provisional) document is focused —
+/// the fresh-editor boot state, where current is `None` precisely
+/// because the open document has no registry entry yet. `create`
+/// claims current whenever it is `None`, which pointed the UI's
+/// active tab at the new scene while the focus still held the
+/// provisional document: the first scene's tab vanished (reconcile
+/// case 1) and became unreachable, and edits landed in the wrong
+/// document. The prior current (None) is restored in that case;
+/// with nothing focused, `create`'s claim stands unchanged.
 #[wasm_bindgen]
 pub fn scene_create(name: &str) -> Result<String, JsValue> {
-    with_registry_mut(|r| r.create(name)).map_err(|e| e.to_js_value())
+    let prior_current = with_registry(|r| r.current_id());
+    let created = with_registry_mut(|r| r.create(name)).map_err(|e| e.to_js_value())?;
+    if prior_current.is_none()
+        && scene_session::active_scene_observation().doc.is_some()
+    {
+        with_registry_mut(|r| r.set_current(None));
+    }
+    Ok(created)
 }
 
 /// Probe a scene switch. Returns `SwitchResult` indicating whether

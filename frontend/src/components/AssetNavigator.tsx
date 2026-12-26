@@ -10,7 +10,9 @@
  * were removed rather than kept as decoration.
  *
  * Row routing (existing production bridges, same idiom as SearchTab):
- *  - Scenes      → expand inline list of scene names (useScenes)
+ *  - Scenes      → expand inline list of scene names (useScenes);
+ *                  rows switch scenes via the `__switchScene` bridge
+ *                  (TASK-537, same dirty guard as the scene tabs)
  *  - Scene Assets→ switch to asset-authoring mode (ProjectAssetBrowser)
  *  - Code        → switch to code mode (CodeEditor file list)
  *  - Tilesets    → toggle the TilesetPanel (palette command bridge);
@@ -45,6 +47,11 @@ interface Section {
    * binary and its metadata sidecar from OPFS).
    */
   files?: { id: string; name: string }[];
+  /**
+   * TASK-537: for the Scenes section, the real scenes with ids so
+   * each row can switch to that scene (via `__switchScene`).
+   */
+  scenes?: { id: string; name: string }[];
   emptyLabel: string;
   /**
    * When set, activating the row navigates to that existing surface via
@@ -86,7 +93,16 @@ type BatchImportEntry = {
 type WindowBridges = {
   __setEditorMode?: (mode: string) => void;
   __executeCommand?: (commandId: string) => void;
+  /** TASK-537: scene switch, installed by useSceneHandlers. */
+  __switchScene?: (sceneId: string) => void;
 };
+
+function switchSceneById(sceneId: string): boolean {
+  const bridge = (window as unknown as WindowBridges).__switchScene;
+  if (typeof bridge !== "function") return false;
+  bridge(sceneId);
+  return true;
+}
 
 function switchEditorMode(mode: "asset-authoring" | "code"): boolean {
   const bridge = (window as unknown as WindowBridges).__setEditorMode;
@@ -185,7 +201,20 @@ function Folder({
                     className="asset-navigator-section-list"
                     data-testid={`asset-navigator-items-${s.key}`}
                   >
-                    {s.files && s.files.length > 0 ? (
+                    {s.scenes && s.scenes.length > 0 ? (
+                      s.scenes.map((scene) => (
+                        <li key={scene.id}>
+                          <button
+                            type="button"
+                            className="asset-navigator-scene-row"
+                            data-testid={`asset-scene-row-${scene.id}`}
+                            onClick={() => switchSceneById(scene.id)}
+                          >
+                            {scene.name}
+                          </button>
+                        </li>
+                      ))
+                    ) : s.files && s.files.length > 0 ? (
                       s.files.map((file) => (
                         <li
                           key={file.id}
@@ -293,6 +322,7 @@ export default function AssetNavigator() {
         icon: "🎬",
         count: scenes.length,
         items: scenes.map((s) => s.name),
+        scenes: scenes.map((s) => ({ id: s.id, name: s.name })),
         emptyLabel: "No scenes yet",
       },
       {

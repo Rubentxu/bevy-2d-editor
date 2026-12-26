@@ -14,7 +14,7 @@
  * The wiring is one-pass: pass a `SceneHandlersContext`, get a flat
  * bag of memoised handlers back.
  */
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { PendingIntentGate } from "./code-file-intent";
 import type { EditorMode } from "../components/MenuBar";
 import type { DispatchResult } from "./useSceneState";
@@ -949,6 +949,11 @@ export function useSceneHandlers(
     const intentBefore = intentAtDispatch();
     try {
       await callBridge("load_project");
+      // TASK-537: load_project rebuilds the whole registry from
+      // OPFS (every persisted scene, not just the active one), so
+      // the tab list must re-observe in the same beat instead of
+      // waiting on the event/poll safety net.
+      await scenes.refresh();
       await scene.refresh();
       // TASK-512: the reload replaces the document instance —
       // bump its generation so no older flight can write into it —
@@ -961,7 +966,14 @@ export function useSceneHandlers(
     } catch (e) {
       addToast(`Load project failed: ${e}`, "error");
     }
-  }, [scene, workspace, addToast, intentAtDispatch, bumpDocumentGeneration]);
+  }, [
+    scene,
+    scenes,
+    workspace,
+    addToast,
+    intentAtDispatch,
+    bumpDocumentGeneration,
+  ]);
 
   // TASK-148: open a registered repo example (e.g. demo-plataformas)
   // from the GUI. Mounts the example files into OPFS (textures via
@@ -980,6 +992,8 @@ export function useSceneHandlers(
       const intentBefore = intentAtDispatch();
       try {
         await callBridge("load_project");
+        // TASK-537: same list re-observation as handleLoad.
+        await scenes.refresh();
         await scene.refresh();
         // TASK-512: same reload guard as handleLoad.
         bumpDocumentGeneration();
@@ -991,12 +1005,27 @@ export function useSceneHandlers(
         addToast(`Open example failed: ${e}`, "error");
       }
     },
-    [scene, workspace, addToast, intentAtDispatch, bumpDocumentGeneration],
+    [
+      scene,
+      scenes,
+      workspace,
+      addToast,
+      intentAtDispatch,
+      bumpDocumentGeneration,
+    ],
   );
 
   // ── Entity field rename / set-field / add-remove component ──────────────
   const handleRename = useCallback(
     async (entityId: string, newName: string) => {
+      // TASK-540 AC3: an empty/whitespace entity name is rejected
+      // here (single dispatch choke point) so inspector and
+      // hierarchy can never diverge on it; the Inspector field
+      // additionally reverts its draft with an inline message.
+      if (newName.trim() === "") {
+        addToast("Rename failed: entity name must not be empty", "error");
+        return;
+      }
       const result = await scene.dispatch({
         command: {
           type: "RenameEntity",
@@ -1430,6 +1459,24 @@ export function useSceneHandlers(
     ],
   );
 
+  // TASK-537: AssetNavigator lives in a separate tree with no props
+  // path to these handlers, so its Scenes rows switch through this
+  // window bridge — the same idiom as `__setEditorMode` /
+  // `__executeCommand`. It funnels into `handleTabClick` unchanged,
+  // so the dirty guard (TASK-493/504 receipt path) is the single
+  // switch mechanism for tabs and Assets alike.
+  useEffect(() => {
+    const w = window as unknown as {
+      __switchScene?: (id: string) => void;
+    };
+    w.__switchScene = (id: string) => {
+      void handleTabClick(id);
+    };
+    return () => {
+      delete w.__switchScene;
+    };
+  }, [handleTabClick]);
+
   const handleNewScene = useCallback(
     async (name: string) => {
       // TASK-28: creating a scene from a dirty asset/code document
@@ -1439,10 +1486,18 @@ export function useSceneHandlers(
       // by the backend registry and no guard is needed there.
       if (guardDialogOpen) return;
       if (deferSceneTarget({ type: "scene-create", name })) return;
-      await sceneCreate(name);
+      try {
+        await sceneCreate(name);
+      } catch (e) {
+        // TASK-537: a refused create (e.g. MAX_SCENES) must surface
+        // instead of becoming an unhandled rejection behind the
+        // dialog — the current scene and its edits stay untouched.
+        addToast(`Create scene failed: ${e}`, "error");
+        return;
+      }
       await scenes.refresh();
     },
-    [scenes, guardDialogOpen, deferSceneTarget],
+    [scenes, guardDialogOpen, deferSceneTarget, addToast],
   );
 
   const handleDeleteScene = useCallback(
