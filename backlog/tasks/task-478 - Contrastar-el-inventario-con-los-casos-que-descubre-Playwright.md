@@ -1,10 +1,10 @@
 ---
 id: TASK-478
 title: Contrastar el inventario con los casos que descubre Playwright
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T09:50:08Z'
-updated_date: '2026-12-26T09:50:32Z'
+updated_date: '2026-12-26T11:02:56Z'
 labels:
   - deuda-tecnica
   - r9-mantenibilidad

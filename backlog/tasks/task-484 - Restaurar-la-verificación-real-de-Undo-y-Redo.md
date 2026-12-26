@@ -1,9 +1,10 @@
 ---
 id: TASK-484
 title: Restaurar la verificación real de Undo y Redo
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T10:02:05Z'
+updated_date: '2026-12-26T11:02:57Z'
 labels:
   - deuda-tecnica
   - r10-backlog
