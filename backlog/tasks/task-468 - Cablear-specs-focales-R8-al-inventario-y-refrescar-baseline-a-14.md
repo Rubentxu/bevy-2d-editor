@@ -1,9 +1,10 @@
 ---
 id: TASK-468
 title: Cablear specs focales R8 al inventario y refrescar baseline a 14
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T02:34:55Z'
+updated_date: '2026-12-26T03:11:59Z'
 labels:
   - deuda-tecnica
   - consolidacion-r8
