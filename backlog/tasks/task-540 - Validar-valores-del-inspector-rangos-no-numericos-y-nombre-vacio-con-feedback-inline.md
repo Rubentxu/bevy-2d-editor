@@ -3,9 +3,10 @@ id: TASK-540
 title: >-
   Validar valores del inspector: rangos, no-numericos y nombre vacio con
   feedback inline
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T20:38:28Z'
+updated_date: '2026-12-26T20:40:45Z'
 labels:
   - ux
   - gui

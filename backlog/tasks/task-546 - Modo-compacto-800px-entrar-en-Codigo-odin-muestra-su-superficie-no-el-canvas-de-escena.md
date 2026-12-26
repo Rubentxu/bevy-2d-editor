@@ -3,9 +3,10 @@ id: TASK-546
 title: >-
   Modo compacto 800px: entrar en Codigo/odin muestra su superficie, no el canvas
   de escena
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T20:39:19Z'
+updated_date: '2026-12-26T20:40:45Z'
 labels:
   - ux
   - gui

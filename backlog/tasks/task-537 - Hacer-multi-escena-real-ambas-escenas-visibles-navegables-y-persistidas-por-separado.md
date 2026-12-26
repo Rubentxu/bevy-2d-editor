@@ -3,9 +3,10 @@ id: TASK-537
 title: >-
   Hacer multi-escena real: ambas escenas visibles, navegables y persistidas por
   separado
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T20:38:02Z'
+updated_date: '2026-12-26T20:40:44Z'
 labels:
   - ux
   - gui
