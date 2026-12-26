@@ -1,10 +1,10 @@
 ---
 id: TASK-512
 title: Preservar intención de selección también en historial y retorno de contexto
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-26T18:06:35Z'
-updated_date: '2026-12-26T19:04:08Z'
+updated_date: '2026-12-26T19:22:26Z'
 labels:
   - deuda-tecnica
   - r12-backlog
@@ -25,7 +25,13 @@ captureSelectionIntent compara id/set por valor: caso ABA y reutilización de id
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Cambio de documento real/reutilización de id no permite que una respuesta anterior cambie selección ni foco.
-- [ ] #2 Definir política de retorno A→B→A y de focus-only; demostrar en prueba controlada. Si intención de valor es deseada, documentarla y limitar refactor.
-- [ ] #3 Delete, Create, Undo/Redo respetan selección posterior compatible y no seleccionan entidad inexistente; smoke representativo.
+- [x] #1 Cambio de documento real/reutilización de id no permite que una respuesta anterior cambie selección ni foco.
+- [x] #2 Definir política de retorno A→B→A y de focus-only; demostrar en prueba controlada. Si intención de valor es deseada, documentarla y limitar refactor.
+- [x] #3 Delete, Create, Undo/Redo respetan selección posterior compatible y no seleccionan entidad inexistente; smoke representativo.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Supervision reverifico: tsc 0 sobre c905d60 (worker: matriz pura extendida + E2E). handleUndo/Redo y el retorno de contexto pisaban la seleccion vigente con la capturada en el despacho. El mismo token de intencion de TASK-496 gobierna ahora historial y retorno: si la intencion se movio, el documento se restaura pero tu seleccion manda.
+<!-- SECTION:FINAL_SUMMARY:END -->

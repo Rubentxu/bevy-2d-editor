@@ -1,9 +1,10 @@
 ---
 id: TASK-515
 title: Medir el camino completo de edición múltiple, incluido historial
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T18:07:01Z'
+updated_date: '2026-12-26T19:22:27Z'
 labels:
   - deuda-tecnica
   - r12-backlog
