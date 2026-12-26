@@ -345,6 +345,7 @@ function IssueDetail({
           onClick={onClose}
           data-testid="vc-detail-close"
           title="Close detail"
+          aria-label={`Close issue detail for ${issue.code}`}
         >
           ✕
         </button>
@@ -580,6 +581,7 @@ export default function ValidationCenter({ onClose, onNavigate }: Props) {
             onClick={() => void fetchIssues()}
             disabled={loading}
             title="Refresh"
+            aria-label="Refresh validation issues"
             data-testid="vc-refresh-btn"
           >
             ↻
@@ -588,6 +590,7 @@ export default function ValidationCenter({ onClose, onNavigate }: Props) {
             className="vc-close-btn"
             onClick={onClose}
             title="Close"
+            aria-label="Close validation center"
             data-testid="vc-close-btn"
           >
             ✕

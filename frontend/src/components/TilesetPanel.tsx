@@ -553,6 +553,7 @@ export const TilesetPanel: React.FC<TilesetPanelProps> = ({
           >
             {ts.name}
             <button
+              aria-label={`Delete tileset ${ts.name}`}
               onClick={(e) => {
                 e.stopPropagation();
                 deleteTileset(ts.id)

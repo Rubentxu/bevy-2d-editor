@@ -733,6 +733,7 @@ function FileListItem({ file, isActive, onOpen, onDelete }: FileListItemProps) {
           onDelete();
         }}
         title={`Delete ${file.name}`}
+        aria-label={`Delete ${file.name}`}
         style={{
           background: "none",
           border: "none",

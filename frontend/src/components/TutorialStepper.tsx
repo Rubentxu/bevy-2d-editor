@@ -39,6 +39,7 @@
 
 import { useEffect, useState } from "react";
 import { getBridgeFn } from "../services/EditorGateway";
+import { useDialogKeyboard } from "../hooks/useDialogKeyboard";
 import { markTourCompleted } from "../services/tour";
 import { mountSample, type SampleId } from "../services/sampleLoader";
 
@@ -195,7 +196,46 @@ export default function TutorialStepper({ open, onClose }: Props) {
   };
 
   return (
+    <TourStepperContent
+      step={step}
+      totalSteps={totalSteps}
+      isLast={isLast}
+      onNext={handleNext}
+      onFinish={handleFinish}
+      onClose={onClose}
+    />
+  );
+}
+
+/**
+ * TASK-544: the visible stepper, mounted only while the tour is open
+ * so `useDialogKeyboard` captures the opener at tour-open time (the
+ * outer component stays mounted for the whole session). Escape
+ * closes the tour through the shared dialog contract — same
+ * semantics as Skip — and restores focus to that opener.
+ */
+function TourStepperContent({
+  step,
+  totalSteps,
+  isLast,
+  onNext,
+  onFinish,
+  onClose,
+}: {
+  step: TutorialStep;
+  totalSteps: number;
+  isLast: boolean;
+  onNext: () => void;
+  onFinish: () => void;
+  onClose: () => void;
+}) {
+  const { ref: tourRef, onKeyDown: handleKeyDown } =
+    useDialogKeyboard(onClose);
+
+  return (
     <section
+      ref={tourRef}
+      onKeyDown={handleKeyDown}
       className="tour-stepper"
       role="region"
       aria-label="Tutorial walkthrough"
@@ -218,7 +258,7 @@ export default function TutorialStepper({ open, onClose }: Props) {
           <button
             type="button"
             className="primary"
-            onClick={handleNext}
+            onClick={onNext}
             data-testid="tour-next-btn"
             aria-label={`Advance to step ${step.id + 1}`}
           >
@@ -229,7 +269,7 @@ export default function TutorialStepper({ open, onClose }: Props) {
           <button
             type="button"
             className="primary"
-            onClick={handleFinish}
+            onClick={onFinish}
             data-testid="tour-finish-btn"
             aria-label="Finish the tour"
           >

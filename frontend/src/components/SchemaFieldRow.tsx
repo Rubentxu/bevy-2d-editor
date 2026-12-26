@@ -272,10 +272,16 @@ export default function SchemaFieldRow({
             onClick={onMoveUp}
             disabled={index === 0}
             title="Move up"
+            aria-label={`Move field ${index + 1} up`}
           >
             ↑
           </button>
-          <button type="button" onClick={onMoveDown} title="Move down">
+          <button
+            type="button"
+            onClick={onMoveDown}
+            title="Move down"
+            aria-label={`Move field ${index + 1} down`}
+          >
             ↓
           </button>
         </div>
@@ -306,6 +312,7 @@ export default function SchemaFieldRow({
           className="schema-field-remove"
           onClick={onRemove}
           title="Remove field"
+          aria-label={`Remove field ${index + 1}`}
         >
           ✕
         </button>

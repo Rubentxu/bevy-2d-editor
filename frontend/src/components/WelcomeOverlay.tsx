@@ -36,6 +36,7 @@
 
 import { useEffect, useState } from "react";
 import { opfsLoadFile, opfsSaveFile } from "../opfs-bridge";
+import { useDialogKeyboard } from "../hooks/useDialogKeyboard";
 import {
   FEATURED_SAMPLE_ID,
   SAMPLES,
@@ -273,16 +274,12 @@ export default function WelcomeOverlay({
     };
   }, []);
 
-  // Gate on hydrated so the overlay never flashes before the async OPFS
-  // hydration settles; on permanentDismissal for a persisted Skip; on
-  // dismissed for a user-initiated Skip/TakeTour this session; and on
-  // urlSkip so `?skip-welcome=1` keeps pointer events unblocked from the
-  // very first paint, not only after the useEffect settles.
-  if (!hydrated || permanentDismissal || dismissed || urlSkip) return null;
-
   // TASK-360: Skip (button, ×, or backdrop click) always persists the
   // dismissal — the control says "don't show again" and means it. The
   // tour stays reachable from Help → Welcome Tour.
+  // TASK-544: Escape closes via the shared dialog keyboard contract
+  // (same close semantics as ×/backdrop: persist dismissal), with
+  // focus restored to the opener on unmount.
   const handleSkip = async () => {
     await setWelcomeDismissed(true);
     setPermanentDismissal(true);
@@ -310,13 +307,25 @@ export default function WelcomeOverlay({
     onOpenSample?.(FEATURED_SAMPLE_ID);
   };
 
+  const { ref: overlayRef, onKeyDown: handleKeyDown } =
+    useDialogKeyboard(handleSkip);
+
+  // Gate on hydrated so the overlay never flashes before the async OPFS
+  // hydration settles; on permanentDismissal for a persisted Skip; on
+  // dismissed for a user-initiated Skip/TakeTour this session; and on
+  // urlSkip so `?skip-welcome=1` keeps pointer events unblocked from the
+  // very first paint, not only after the useEffect settles.
+  if (!hydrated || permanentDismissal || dismissed || urlSkip) return null;
+
   return (
     <div
+      ref={overlayRef}
       className="welcome-overlay-backdrop"
       data-testid="welcome-overlay"
       role="dialog"
       aria-modal="true"
       aria-label="Welcome to Bevy 2D Editor"
+      onKeyDown={handleKeyDown}
       onClick={(e) => {
         if (e.target === e.currentTarget) handleSkip();
       }}

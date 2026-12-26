@@ -79,6 +79,7 @@ export default function ComponentCard({
               className="jump-to-source-btn"
               onClick={onJumpToSource}
               title="Jump to Source"
+              aria-label={`Jump to source for ${component.type_id}`}
               data-testid={`jump-to-source-${component.type_id}`}
             >
               ↗
@@ -88,6 +89,7 @@ export default function ComponentCard({
             className="remove-btn"
             onClick={onRemove}
             title="Remove component"
+            aria-label={`Remove ${component.type_id} component`}
             data-testid={`remove-${component.type_id}`}
           >
             ×

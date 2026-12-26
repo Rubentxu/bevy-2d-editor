@@ -86,6 +86,7 @@ export default function GameOverlay({ onStop }: GameOverlayProps) {
       )}
       <button
         onClick={handleHotReloadRefresh}
+        aria-label="Refresh hot-reload status"
         data-testid="hot-reload-refresh-btn"
         disabled={inFlightSaves > 0 || isRefreshing}
         style={{ pointerEvents: "auto" }}

@@ -326,6 +326,7 @@ export default function MenuBar({
               type="button"
               data-testid="topbar-refresh"
               title="Force hot-reload"
+              aria-label="Force hot-reload"
               onClick={() => window.location.reload()}
             >
               ↻

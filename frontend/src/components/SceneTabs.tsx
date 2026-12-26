@@ -190,6 +190,7 @@ export default function SceneTabs({
         data-testid="scene-tab-new-btn"
         onClick={handleNewScene}
         title="Create new scene"
+        aria-label="Create new scene"
       >
         +
       </button>

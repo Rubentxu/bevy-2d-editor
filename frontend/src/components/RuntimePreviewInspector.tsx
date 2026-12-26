@@ -430,6 +430,7 @@ export default function RuntimePreviewInspector({ onJumpToSource }: Props) {
             <button
               className="rpi-provenance-close"
               onClick={() => setProvenance(null)}
+              aria-label={`Close provenance for ${provenance.stableId}`}
               data-testid="rpi-provenance-close"
             >
               ×
