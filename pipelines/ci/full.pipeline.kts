@@ -104,14 +104,29 @@ pipeline {
                 sh("npm run lint")
                 sh("npm run format:check")
                 sh("npx tsc --noEmit")
+                // TASK-477: evidence that the general check above passed on
+                // this exact tree (tsconfig + lockfile + src/), reused by
+                // frontend-build below instead of repeating tsc there. The
+                // marker lives in node_modules/.cache: npm ci (stale key)
+                // wipes it, and any tree change breaks the hash match, so
+                // the build stage falls back to running tsc itself.
+                sh("mkdir -p node_modules/.cache && { cat tsconfig.json package-lock.json; find src -type f -print0 | sort -z | xargs -0 sha256sum; } | sha256sum | cut -d' ' -f1 > node_modules/.cache/task477-tsc-general.hash")
                 sh("npx tsc --noEmit --strict --skipLibCheck --target ES2022 --module ESNext --moduleResolution bundler --esModuleInterop src/vite-env.d.ts tests/helpers/scene-api-fake.ts tests/task17-sceneapi-fake.spec.ts tests/helpers/asset-api-fake.ts tests/helpers/logic-api-fake.ts tests/task18-asset-logic-fake.spec.ts tests/task18-asset-logic-api.spec.ts")
             }
         }
 
+        // TASK-477: in sequential Full the general tsc already ran in
+        // frontend-static-gates on this same tree (same dir, tsconfig
+        // noEmit:true makes the old prefix here an exact repeat); skip it
+        // only when the hash marker matches the current tree. Isolated
+        // runs of this stage have no marker (or a stale one) and still
+        // typecheck below. The dist-absent guard in playwright-cohort
+        // keeps its own tsc+vite rebuild. Measurement (5 paired hot
+        // runs, 2026-12-26): tsc median 9.67s; this step 24.51s -> 14.84s.
         stage("frontend-build") {
             dir("frontend") {
                 sh("bash ../tools/npm-ci-if-stale.sh")
-                sh("npx tsc && npx vite build && node scripts/check-bundle-size.mjs")
+                sh("hash=${'$'}({ cat tsconfig.json package-lock.json; find src -type f -print0 | sort -z | xargs -0 sha256sum; } | sha256sum | cut -d' ' -f1); marker=node_modules/.cache/task477-tsc-general.hash; if [ -f \"${'$'}marker\" ] && [ \"${'$'}(cat \"${'$'}marker\")\" = \"${'$'}hash\" ]; then echo \"TASK-477: general tsc already passed on this exact tree in frontend-static-gates; skipping repeat\"; else echo \"TASK-477: no matching general-tsc evidence for this tree; running tsc\"; npx tsc || exit 1; fi; npx vite build && node scripts/check-bundle-size.mjs")
             }
         }
 
