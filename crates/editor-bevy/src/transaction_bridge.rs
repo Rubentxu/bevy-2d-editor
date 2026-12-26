@@ -28,15 +28,42 @@ use editor_model::transaction::{
 ///
 /// - `Operation = Command` — the typed scene commands from `command.rs`.
 /// - `Document = SceneDocument` — the editor-owned scene document.
+///
+/// TASK-479 simulation rule: the transaction kernel simulates by
+/// calling `apply` on a cloned document after `preflight`. For
+/// gallery scene-file ops (the only ops with an effect outside the
+/// document) that simulation must write **nothing**: `preflight`
+/// records the op, and the immediately following `apply` of the same
+/// op runs against a fresh throwaway in-memory store instead of the
+/// composition root's project store. Real applies (kernel step 3,
+/// rollback inverses, `partial_apply` selections, direct undo/redo)
+/// are not preceded by a matching `preflight` and therefore use the
+/// real store exactly as before. This relies on the kernel's
+/// preflight→apply pairing (apply_atomic step 2 and partial_apply
+/// revalidation both pair them adjacently); a changeset rejected at
+/// preflight now leaves the store untouched instead of leaving a
+/// simulated gallery file behind.
 #[derive(Debug, Clone)]
 pub struct SceneCommandApplier {
-    _priv: (),
+    /// Gallery op whose next matching `apply` is a kernel simulation
+    /// (recorded by `preflight`, consumed by `apply`).
+    pending_simulation: std::sync::Arc<std::sync::Mutex<Option<Command>>>,
 }
 
 impl SceneCommandApplier {
     /// Construct a new `SceneCommandApplier`.
     pub fn new() -> Self {
-        Self { _priv: () }
+        Self {
+            pending_simulation: std::sync::Arc::new(std::sync::Mutex::new(None)),
+        }
+    }
+
+    /// Whether `op` carries a project-store effect (gallery ops).
+    fn has_store_effect(op: &Command) -> bool {
+        matches!(
+            op,
+            Command::CreateGallerySceneFile { .. } | Command::RemoveGallerySceneFile { .. }
+        )
     }
 }
 
@@ -55,7 +82,17 @@ impl Applier for SceneCommandApplier {
         // Reuse the existing processor validate function.
         // Note: processor::validate takes &SceneDocument (immutable borrow),
         // which matches our preflight semantics.
-        processor::validate(doc, op)
+        let result = processor::validate(doc, op);
+        if result.is_ok() && Self::has_store_effect(op) {
+            // TASK-479: remember this gallery op so the kernel's paired
+            // simulation `apply` runs store-less (see the type doc).
+            // A poisoned lock simply drops the simulation marking; the
+            // next `apply` then behaves as a real apply.
+            if let Ok(mut pending) = self.pending_simulation.lock() {
+                *pending = Some(op.clone());
+            }
+        }
+        result
     }
 
     fn apply(
@@ -68,8 +105,30 @@ impl Applier for SceneCommandApplier {
         // store so gallery scene-file ops create/remove their store
         // file through this same kernel apply (the Workbench approve
         // lane); preflight above stays pure structural validation.
-        let ctx = processor::ProcessorContext::empty()
-            .with_project_store(crate::ports_bridge::with_project_store());
+        //
+        // TASK-479: consume any pending simulation marking. A matching
+        // gallery op is the kernel's simulation on a cloned document,
+        // so it runs against a throwaway in-memory store and writes
+        // nothing externally; any other apply clears a stale marking
+        // and is a real apply against the composition root's store.
+        let is_simulation = {
+            let mut pending = self
+                .pending_simulation
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let simulation = matches!(&*pending, Some(p) if p == op);
+            *pending = None;
+            simulation
+        };
+        let ctx = if is_simulation {
+            processor::ProcessorContext::empty().with_project_store(Some(std::sync::Arc::new(
+                editor_application::InMemoryProjectStore::new(),
+            )
+                as std::sync::Arc<dyn editor_model::ports::ProjectStore>))
+        } else {
+            processor::ProcessorContext::empty()
+                .with_project_store(crate::ports_bridge::with_project_store())
+        };
         processor::apply_with_context(doc, op, &ctx)
     }
 

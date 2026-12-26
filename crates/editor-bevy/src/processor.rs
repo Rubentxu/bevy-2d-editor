@@ -7,14 +7,39 @@
 //! Batches apply atomically: on any failure inside a batch, the document is
 //! restored from a pre-batch snapshot (CRIT-2 fix).
 //!
+//! ## Batch boundary (TASK-479)
+//!
+//! A `Command::Batch` is a document-only transaction: its snapshot can
+//! restore the in-memory document but never a project-store write, so
+//! store-effect commands have no transactional guarantee inside a
+//! batch and are rejected early (see `validate`):
+//!
+//! - Gallery scene-file ops (`Create/RemoveGallerySceneFile`) are
+//!   **not valid inside a Batch** (at any nesting depth): validate
+//!   rejects them with `BatchFailed { index, Unsupported(..) }`
+//!   before anything is applied, so a simulation (`validate`) and a
+//!   rejected batch produce zero external writes. Issue a gallery op
+//!   as a single operation instead (single processor apply, a
+//!   single-op kernel `ChangeSet`, or the changeset-service journal
+//!   lane that materializes after its guarded save).
+//! - `ReplaceInstanceAsset` is valid inside a batch. The resolved
+//!   asset body (read-only input) propagates from `apply_with_context`
+//!   to batch children, so a batched replace resyncs exactly like the
+//!   single apply; without a body it keeps the legacy no-resync path.
+//! - The project store **never propagates** into batch children
+//!   (see `apply_batch_commands`), so no batch application can write
+//!   externally even if a future caller constructs one.
+//! - Local document edits (including `SetComponentFieldOnMultiple`)
+//!   are valid singly and grouped, with the same result and a
+//!   restoring inverse batch.
+//!
 //! HD-1 context: Some commands need access to external state (asset catalog,
 //! asset body cache) for resync. This is provided via `ProcessorContext`.
 //!
-//! ## PR2a Migration (T-02-03)
-//!
-//! `ProcessorContext::from_globals()` is deprecated. Production callers should
-//! construct context explicitly via [`ProcessorContext::with_asset_body`] or use
-//! [`ProcessorContext::empty`] for commands that don't need external resources.
+//! Context is always constructed explicitly by the caller via
+//! [`ProcessorContext::with_asset_body`] or [`ProcessorContext::empty`]
+//! (the former `from_globals()` constructor was removed in v0.90; see
+//! [`ProcessorContext`]).
 
 use crate::document::{ComponentInstance, Entity, LocalId, SceneDocument, StableId};
 use crate::scene_asset::SceneAssetDocument;
@@ -377,8 +402,29 @@ pub fn validate(doc: &SceneDocument, cmd: &Command) -> Result<(), CommandError> 
         Command::Batch { commands, .. } => {
             // Validate each command in order. Snapshot doc state in memory for
             // accurate validation (later commands see earlier ones).
+            // TASK-479: gallery scene-file ops are rejected here, before
+            // the simulation applies anything — a batch snapshot cannot
+            // roll back a project-store write, so the combination has
+            // no transactional guarantee (see module "Batch boundary").
+            // The in-loop position preserves sequential precedence: an
+            // earlier child's own failure still surfaces first. Nested
+            // batches recurse into this arm, so depth is covered.
             let mut temp_doc = doc.clone();
             for (i, c) in commands.iter().enumerate() {
+                if matches!(
+                    c,
+                    Command::CreateGallerySceneFile { .. } | Command::RemoveGallerySceneFile { .. }
+                ) {
+                    return Err(CommandError::BatchFailed {
+                        index: i,
+                        source: Box::new(CommandError::Unsupported(
+                            "gallery scene-file ops are not valid inside a Batch: \
+                             a document snapshot cannot roll back a project-store \
+                             write; issue the gallery op as a single operation"
+                                .to_string(),
+                        )),
+                    });
+                }
                 validate(&temp_doc, c).map_err(|e| CommandError::BatchFailed {
                     index: i,
                     source: Box::new(e),
@@ -625,14 +671,25 @@ pub fn apply(doc: &mut SceneDocument, cmd: &Command) -> Result<Command, CommandE
 /// restoration path can be exercised directly in unit tests, apart
 /// from the validate-stage simulation that normally intercepts
 /// failures first.
+///
+/// TASK-479 context rule: children run with a context derived from
+/// `ctx` that keeps the resolved asset body (read-only input, so a
+/// batched `ReplaceInstanceAsset` resyncs exactly like the single
+/// apply) but **strips the project store** — a store write cannot be
+/// rolled back by the document snapshot, so no batch child may ever
+/// write externally. Gallery ops inside a batch are already rejected
+/// at validate; stripping the store keeps that guarantee structural
+/// even for direct callers of this helper.
 fn apply_batch_commands(
     doc: &mut SceneDocument,
     commands: &[Command],
+    ctx: &ProcessorContext,
 ) -> Result<Command, CommandError> {
+    let child_ctx = ProcessorContext::with_asset_body(ctx.asset_body.clone());
     let snapshot = doc.clone();
     let mut inverses: Vec<Command> = Vec::new();
     for (i, c) in commands.iter().enumerate() {
-        match apply(doc, c) {
+        match apply_with_context(doc, c, &child_ctx) {
             Ok(inv) => inverses.push(inv),
             Err(e) => {
                 *doc = snapshot;
@@ -867,7 +924,7 @@ pub fn apply_with_context(
                 "BindSceneToSchema must be applied via command_scene_component::apply_bind".to_string()
             ))
         }
-        Command::Batch { commands, .. } => apply_batch_commands(doc, commands),
+        Command::Batch { commands, .. } => apply_batch_commands(doc, commands, ctx),
         Command::PlaceInstance {
             instance_id,
             asset_ref,
@@ -934,8 +991,9 @@ pub fn apply_with_context(
 
             // S17: Run resync to reclassify overrides according to new asset schema
             // HD-1: read asset body from ProcessorContext instead of the global
-            // catalog/cache. The context was pre-resolved by `apply` via
-            // `ProcessorContext::from_globals(new_asset_ref)`.
+            // catalog/cache. Callers resolve and pass the body explicitly
+            // (`with_asset_body`); batch children inherit it via
+            // `apply_batch_commands` (TASK-479). No body, no resync (legacy).
             if let Some(asset) = ctx.asset_body.as_ref() {
                 let _report = resync(asset, instance, *new_asset_version);
             }
@@ -1648,7 +1706,12 @@ mod tests {
 
         // Companion proof: the first command alone really writes.
         let mut probe = doc.clone();
-        apply_batch_commands(&mut probe, std::slice::from_ref(&write_a)).unwrap();
+        apply_batch_commands(
+            &mut probe,
+            std::slice::from_ref(&write_a),
+            &ProcessorContext::empty(),
+        )
+        .unwrap();
         assert_eq!(
             probe.entities[0].components[0].values["translation"]["x"],
             json!(99.0)
@@ -1656,7 +1719,7 @@ mod tests {
 
         // With the failing second command, the index-0 write is undone
         // by snapshot restoration: whole document back to `before`.
-        let result = apply_batch_commands(&mut doc, &[write_a, fail_b]);
+        let result = apply_batch_commands(&mut doc, &[write_a, fail_b], &ProcessorContext::empty());
         assert!(
             matches!(
                 result,
