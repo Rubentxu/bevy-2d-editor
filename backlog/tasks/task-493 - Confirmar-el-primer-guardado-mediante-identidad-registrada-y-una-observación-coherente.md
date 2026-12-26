@@ -3,9 +3,10 @@ id: TASK-493
 title: >-
   Confirmar el primer guardado mediante identidad registrada y una observación
   coherente
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T14:04:39Z'
+updated_date: '2026-12-26T14:33:28Z'
 labels:
   - deuda-tecnica
   - r11-backlog

@@ -1,10 +1,10 @@
 ---
 id: TASK-491
 title: Restaurar exactamente entidades y componentes al deshacer
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-26T14:04:17Z'
-updated_date: '2026-12-26T14:17:26Z'
+updated_date: '2026-12-26T14:33:27Z'
 labels:
   - deuda-tecnica
   - r11-backlog
@@ -25,7 +25,13 @@ R11-N2: processor.rs:821–885 y singleton :291–305. El comando inverso recons
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Quitar el componente central de tres, Undo y Redo restauran y reaplican igualdad estructural exacta, orden incluido.
-- [ ] #2 Eliminar entidad legacy con duplicados y deshacer conserva id, local_id, metadata, padre e hijos; no bloquear cursor por recrear datos previamente existentes.
-- [ ] #3 Reconciliación legacy es reversible o explícitamente no reversible por decisión del dominio; alta duplicada pública sigue rechazada sin cambio. Rust y un smoke del inspector.
+- [x] #1 Quitar el componente central de tres, Undo y Redo restauran y reaplican igualdad estructural exacta, orden incluido.
+- [x] #2 Eliminar entidad legacy con duplicados y deshacer conserva id, local_id, metadata, padre e hijos; no bloquear cursor por recrear datos previamente existentes.
+- [x] #3 Reconciliación legacy es reversible o explícitamente no reversible por decisión del dominio; alta duplicada pública sigue rechazada sin cambio. Rust y un smoke del inspector.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Supervision reverifico: task491_exact_restore 11 passed sobre 079a21b. Caracterizacion byte-exacta: 6 de 11 operaciones perdian datos al deshacer (orden al final por push, defaults materializados en incompletos, undo de legacy duplicado bloqueaba el cursor, DeleteEntity perdia local_id/padre/posicion/hijos). Variantes internas RestoreEntity/RestoreComponent/RemoveComponentAt aditivas y compatibles; rutas publicas conservan singleton/defaults. Smoke inspector real 5 passed con WASM recompilado; borrado en UI no ejercitado extremo a extremo: declarado.
+<!-- SECTION:FINAL_SUMMARY:END -->
