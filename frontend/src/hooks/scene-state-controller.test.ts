@@ -1091,9 +1091,21 @@ async function proofAddComponentVerification(): Promise<void> {
       "add-happy: verified with materialized field list",
     );
     const withRequested = verifyAddComponentOutcome(result, "doc", typeId, {
+      name: "",
+    });
+    check(
+      withRequested.ok,
+      "add-happy: requested field verified with equal value",
+    );
+    // TASK-460: a present-but-DIFFERENT value must fail (the
+    // auditor's A/B probe: requested "Hero", returned "").
+    const withDifferent = verifyAddComponentOutcome(result, "doc", typeId, {
       name: "Hero",
     });
-    check(withRequested.ok, "add-happy: requested field verified present");
+    check(
+      !withDifferent.ok && /differs from the requested value/.test(withDifferent.cause),
+      "add-happy: requested field with different returned value fails",
+    );
     const missingField = verifyAddComponentOutcome(result, "doc", typeId, {
       missing: 1,
     });
@@ -1149,6 +1161,204 @@ async function proofAddComponentVerification(): Promise<void> {
     check(
       outcome.ok && outcome.component.fieldNames.join(",") === "asset,anchor",
       "add-asset-lane: local_id document verifies",
+    );
+  }
+
+  // 10) TASK-460: requested VALUES are compared (auditor R8-B
+  //     A/B probe), on BOTH identity lanes. Normalization agreed
+  //     with the Rust core: requested values are stored verbatim;
+  //     the core only inserts schema defaults / Sprite2D material
+  //     keys for ABSENT fields, so extra returned keys are never
+  //     compared and no coercion is accepted.
+  {
+    const sceneDoc = (
+      values: unknown,
+      compTypeId: string = typeId,
+    ): SceneDocument => ({
+      version: "0.1",
+      scene_id: "proof-scene",
+      name: "proof-scene",
+      entities: [
+        {
+          id: "doc",
+          name: "x",
+          components: [{ type_id: compTypeId, values }],
+        },
+      ],
+    });
+    const assetDoc = (values: unknown): unknown => ({
+      entities: [
+        { local_id: "root", components: [{ type_id: typeId, values }] },
+      ],
+    });
+
+    // A vs B by scene id: rejected, cause names field + both values.
+    const abId = verifyAddComponentOutcome(
+      { snapshot: sceneDoc({ name: "B" }) },
+      "doc",
+      typeId,
+      { name: "A" },
+    );
+    check(
+      !abId.ok &&
+        /field "name" differs from the requested value/.test(abId.cause) &&
+        abId.cause.includes('requested "A"') &&
+        abId.cause.includes('returned "B"'),
+      `task460-ab-id: A/B rejected by id (got ${!abId.ok ? abId.cause : "ok"})`,
+    );
+
+    // A vs B by local_id (asset lane): rejected the same way.
+    const abLocal = verifyComponentInDocument(
+      assetDoc({ name: "B" }),
+      "root",
+      typeId,
+      { idKey: "local_id", requestedValues: { name: "A" } },
+    );
+    check(
+      !abLocal.ok && /differs from the requested value/.test(abLocal.cause),
+      "task460-ab-local: A/B rejected by local_id",
+    );
+
+    // Exact match verifies on both lanes.
+    check(
+      verifyAddComponentOutcome(
+        { snapshot: sceneDoc({ name: "A" }) },
+        "doc",
+        typeId,
+        { name: "A" },
+      ).ok,
+      "task460-exact-id: equal requested value verifies",
+    );
+    check(
+      verifyComponentInDocument(assetDoc({ name: "A" }), "root", typeId, {
+        idKey: "local_id",
+        requestedValues: { name: "A" },
+      }).ok,
+      "task460-exact-local: equal requested value verifies by local_id",
+    );
+
+    // Schema-materialized extras are never compared: requested
+    // subset equal + default/material keys present verifies;
+    // nested object key order is irrelevant.
+    check(
+      verifyAddComponentOutcome(
+        {
+          snapshot: sceneDoc({
+            name: "A",
+            material_preset: "None",
+            material_intensity: 0.85,
+          }),
+        },
+        "doc",
+        typeId,
+        { name: "A" },
+      ).ok,
+      "task460-extras: materialized extra keys ignored",
+    );
+    check(
+      verifyAddComponentOutcome(
+        {
+          snapshot: sceneDoc(
+            { translation: { y: 0, x: 0 } },
+            "editor.Transform2D",
+          ),
+        },
+        "doc",
+        "editor.Transform2D",
+        { translation: { x: 0, y: 0 } },
+      ).ok,
+      "task460-nested-order: nested key order irrelevant",
+    );
+
+    // Valid fieldless types: {} values verify with no request;
+    // null values verify only when nothing was requested.
+    const fieldless = verifyAddComponentOutcome(
+      { snapshot: sceneDoc({}) },
+      "doc",
+      typeId,
+      {},
+    );
+    check(
+      fieldless.ok && fieldless.component.fieldNames.length === 0,
+      "task460-fieldless: empty values + empty request verifies",
+    );
+    const nullFieldless = verifyComponentInDocument(
+      assetDoc(null),
+      "root",
+      typeId,
+      { idKey: "local_id" },
+    );
+    check(
+      nullFieldless.ok && nullFieldless.component.fieldNames.length === 0,
+      "task460-null-fieldless: null values + empty request verifies",
+    );
+    check(
+      !verifyComponentInDocument(assetDoc(null), "root", typeId, {
+        idKey: "local_id",
+        requestedValues: { name: "x" },
+      }).ok,
+      "task460-null-requested: null values never satisfy a requested field",
+    );
+
+    // No coercion: "1" != 1; the LogicBinding shape {asset_id,
+    // version: 1} verifies only with the exact int returned.
+    check(
+      !verifyAddComponentOutcome(
+        { snapshot: sceneDoc({ version: "1" }, "editor.LogicBinding") },
+        "doc",
+        "editor.LogicBinding",
+        { version: 1 },
+      ).ok,
+      "task460-no-coercion: string \"1\" does not equal requested 1",
+    );
+    check(
+      verifyAddComponentOutcome(
+        {
+          snapshot: sceneDoc(
+            { asset_id: "r1", version: 1 },
+            "editor.LogicBinding",
+          ),
+        },
+        "doc",
+        "editor.LogicBinding",
+        { asset_id: "r1", version: 1 },
+      ).ok,
+      "task460-logicbinding: exact requested shape verifies",
+    );
+
+    // Arrays are order-sensitive; nested mismatch rejects;
+    // `undefined` requested entries request nothing (JSON wire).
+    check(
+      !verifyAddComponentOutcome(
+        { snapshot: sceneDoc({ path: [2, 1] }) },
+        "doc",
+        typeId,
+        { path: [1, 2] },
+      ).ok,
+      "task460-array-order: reordered array rejected",
+    );
+    check(
+      !verifyAddComponentOutcome(
+        {
+          snapshot: sceneDoc(
+            { translation: { x: 0, y: 0 } },
+            "editor.Transform2D",
+          ),
+        },
+        "doc",
+        "editor.Transform2D",
+        { translation: { x: 1, y: 0 } },
+      ).ok,
+      "task460-nested-mismatch: nested value difference rejected",
+    );
+    check(
+      verifyAddComponentOutcome(
+        { snapshot: sceneDoc({ name: "B" }) },
+        "doc",
+        typeId,
+        { name: undefined },
+      ).ok,
+      "task460-undefined-request: undefined entry requests nothing",
     );
   }
 }

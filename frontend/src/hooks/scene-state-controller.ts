@@ -347,10 +347,11 @@ export interface VerifiedComponent {
  * DOCUMENT (TASK-442 AC2). `ok` requires all three: the dispatch
  * reported no error, the returned document contains the entity,
  * and that entity carries the component with materialized field
- * values (plus every caller-requested field). "No exception" alone
- * is never success. `unavailable` separates the capability lane
- * (dispatch binding absent — nothing was attempted) from a failed
- * mutation (the core rejected or did not materialize the add).
+ * values (plus every caller-requested field present AND equal to
+ * the requested value, TASK-460). "No exception" alone is never
+ * success. `unavailable` separates the capability lane (dispatch
+ * binding absent — nothing was attempted) from a failed mutation
+ * (the core rejected or did not materialize the add).
  */
 export type AddComponentOutcome =
   | { ok: true; component: VerifiedComponent }
@@ -361,10 +362,63 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 }
 
 /**
+ * JSON deep equality for requested-vs-returned field values
+ * (TASK-460). Normalization agreed with the Rust contract: the
+ * core stores AddComponent `values` verbatim (clone in
+ * `editor_bevy::processor` / `editor_model::asset_operation_log`
+ * apply) and only INSERTS schema defaults (non-null
+ * `FieldDef.default`) and Sprite2D material keys for ABSENT keys
+ * (`materialize_schema_defaults`, `ensure_sprite_material_fields`)
+ * — it never overwrites, coerces, or drops a present value. So a
+ * requested field that survives into the returned document must
+ * be deep-equal as JSON: numbers by value (1 == 1.0), object key
+ * order irrelevant, no type coercion ("1" != 1), array order
+ * significant, nested objects exact (the core materializes no
+ * nested keys). Keys materialized beyond the request are never
+ * passed in here — callers compare only requested fields.
+ * `undefined`-valued entries in the expected object are ignored,
+ * mirroring JSON dispatch (they cannot cross the wire).
+ */
+function jsonValueEqual(expected: unknown, actual: unknown): boolean {
+  if (expected === actual) return true;
+  if (Array.isArray(expected) || Array.isArray(actual)) {
+    return (
+      Array.isArray(expected) &&
+      Array.isArray(actual) &&
+      expected.length === actual.length &&
+      expected.every((item, i) => jsonValueEqual(item, actual[i]))
+    );
+  }
+  if (isPlainObject(expected) && isPlainObject(actual)) {
+    const expectedKeys = Object.keys(expected).filter(
+      (k) => expected[k] !== undefined,
+    );
+    if (expectedKeys.length !== Object.keys(actual).length) return false;
+    return expectedKeys.every(
+      (k) => k in actual && jsonValueEqual(expected[k], actual[k]),
+    );
+  }
+  return false;
+}
+
+/** Compact JSON rendering of a field value for failure causes. */
+function formatJsonValue(value: unknown): string {
+  let text: string;
+  try {
+    text = JSON.stringify(value) ?? String(value);
+  } catch {
+    text = String(value);
+  }
+  return text.length > 80 ? `${text.slice(0, 77)}...` : text;
+}
+
+/**
  * Find `typeId` on the entity identified by `idKey`/`entityId` in an
  * arbitrary parsed document (scene documents key entities by `id`;
- * scene-asset documents by `local_id`). Returns the verification
- * failure cause, or the verified component.
+ * scene-asset documents by `local_id`). Every requested field must
+ * be present with an equal JSON value (TASK-460; see
+ * `jsonValueEqual` for the normalization agreed with the core).
+ * Returns the verification failure cause, or the verified component.
  */
 export function verifyComponentInDocument(
   document: unknown,
@@ -408,7 +462,24 @@ export function verifyComponentInDocument(
       cause: `component "${typeId}" is not present on entity "${entityId}" in the returned document`,
     };
   }
+  // TASK-460: compare requested VALUES, not only key presence.
+  // `undefined` requested entries request nothing (they cannot
+  // cross JSON dispatch). Extra returned keys (schema defaults /
+  // Sprite2D material keys the core inserted for absent fields)
+  // are never compared — only requested fields are.
+  const requestedEntries = Object.entries(
+    options?.requestedValues ?? {},
+  ).filter(([, v]) => v !== undefined);
   const values: unknown = component.values;
+  if (values === null && requestedEntries.length === 0) {
+    // A valid fieldless type may carry `null` values (nothing was
+    // requested and nothing needed materializing); the component
+    // entry itself is the verified evidence.
+    return {
+      ok: true,
+      component: { typeId, values: {}, fieldNames: [] },
+    };
+  }
   if (!isPlainObject(values)) {
     return {
       ok: false,
@@ -416,13 +487,29 @@ export function verifyComponentInDocument(
       cause: `component "${typeId}" on entity "${entityId}" carries no materialized field values in the returned document`,
     };
   }
-  const requested = Object.keys(options?.requestedValues ?? {});
-  const missing = requested.filter((k) => !(k in values));
+  const missing = requestedEntries
+    .filter(([k]) => !(k in values))
+    .map(([k]) => k);
   if (missing.length > 0) {
     return {
       ok: false,
       unavailable: false,
       cause: `component "${typeId}" on entity "${entityId}" is missing requested field(s) ${missing.join(", ")} in the returned document`,
+    };
+  }
+  const mismatch = requestedEntries.find(
+    ([k, expected]) => !jsonValueEqual(expected, values[k]),
+  );
+  if (mismatch !== undefined) {
+    const [field, expected] = mismatch;
+    return {
+      ok: false,
+      unavailable: false,
+      cause:
+        `component "${typeId}" on entity "${entityId}" field "${field}" ` +
+        `differs from the requested value ` +
+        `(requested ${formatJsonValue(expected)}, returned ${formatJsonValue(values[field])}) ` +
+        `in the returned document`,
     };
   }
   return {

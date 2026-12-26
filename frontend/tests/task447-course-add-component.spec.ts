@@ -32,6 +32,7 @@ import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   COURSE_FIELD,
+  COURSE_FIELD_VALUE,
   COURSE_SCENARIO_ID,
   COURSE_TYPE_ID,
   bootEditor,
@@ -87,9 +88,17 @@ test.describe(
 
       const report = await courseAddComponent(page, entityId);
 
-      // The click happened; the effect is what is asserted.
+      // TASK-460 single verdict: transition, card, field row,
+      // semantic field+VALUE and absence of error must all hold in
+      // this SAME report — no constituent may be read from a
+      // separate observation or verdict.
       expect(report.clickedPick).toBe(true);
       expect(report.beforeTypes).not.toContain(COURSE_TYPE_ID);
+      expect(report.afterTypes).toContain(COURSE_TYPE_ID);
+      expect(
+        report.transition,
+        "transition: absent before, present after (same report)",
+      ).toBe(true);
       expect(report.visual.card, "visual: component card rendered").toBe(true);
       expect(report.visual.fieldRow, "visual: field row rendered").toBe(true);
       expect(report.semantic.present, "semantic: type in document").toBe(true);
@@ -97,11 +106,15 @@ test.describe(
         report.semantic.fieldPresent,
         `semantic: materialized field "${COURSE_FIELD}" in document`,
       ).toBe(true);
-      expect(report.afterTypes).toContain(COURSE_TYPE_ID);
+      expect(
+        report.semantic.fieldValue,
+        "semantic: materialized field VALUE equals the schema default",
+      ).toBe(COURSE_FIELD_VALUE);
+      expect(report.semantic.valueMatches).toBe(true);
       expect(report.errorToastText, "no error toast on success").toBeNull();
       expect(
         report.effectObserved,
-        "effect observed (visual AND semantic)",
+        "single verdict (transition AND card AND field AND value AND no error)",
       ).toBe(true);
 
       // Visual product artifact (separated from course artifacts):
@@ -131,17 +144,98 @@ test.describe(
           "editor.Visible",
         );
 
-        // Click executed, effect absent: the verifier must say so.
+        // Click executed, effect absent: the single verdict must
+        // say so (TASK-460: no transition, no field value, and the
+        // error toast vetoes any partial-layer claim).
         expect(report.clickedPick).toBe(true);
         expect(report.effectObserved).toBe(false);
+        expect(report.transition).toBe(false);
         expect(report.visual.card).toBe(false);
         expect(report.semantic.present).toBe(false);
+        expect(report.semantic.fieldPresent).toBe(false);
+        expect(report.semantic.fieldValue).toBeUndefined();
+        expect(report.semantic.valueMatches).toBe(false);
         expect(report.afterTypes).toEqual(report.beforeTypes);
         expect(report.errorToastText).toContain(
           "Add component failed: kernel error: injected TASK-447 dispatch failure",
         );
       } finally {
         await restoreDispatch(page);
+      }
+    });
+
+    test("late field: poll waits for the materialized field before the verdict", async ({
+      page,
+    }) => {
+      test.setTimeout(300_000);
+      await bootEditor(page);
+      const entityId = await createSceneAndEntity(page);
+
+      // TASK-460 late-field simulation at the adapter's snapshot
+      // seam: hide editor.Name.name from get_scene_snapshot JSON
+      // for the first ~2.5 s after the pick (the card/values may
+      // appear meanwhile). The old adapter terminated the poll on
+      // card+values-without-field; the verdict must instead keep
+      // waiting and observe the field when it arrives.
+      await page.evaluate((stripMs: number) => {
+        const t = (window as any).__editorTest__;
+        const orig = t.get_scene_snapshot;
+        t.__task460OrigSnapshot = orig;
+        t.__task460StrippedReads = 0;
+        const until = Date.now() + stripMs;
+        t.get_scene_snapshot = () => {
+          const raw = orig();
+          if (Date.now() >= until || typeof raw !== "string") return raw;
+          try {
+            const doc = JSON.parse(raw);
+            let stripped = false;
+            for (const e of doc.entities ?? []) {
+              for (const c of e.components ?? []) {
+                if (
+                  c.type_id === "editor.Name" &&
+                  c.values != null &&
+                  "name" in c.values
+                ) {
+                  delete c.values.name;
+                  stripped = true;
+                }
+              }
+            }
+            if (stripped) t.__task460StrippedReads += 1;
+            return JSON.stringify(doc);
+          } catch {
+            return raw;
+          }
+        };
+      }, 2_500);
+      try {
+        const report = await courseAddComponent(page, entityId);
+
+        const strippedReads: number = await page.evaluate(
+          () => (window as any).__editorTest__.__task460StrippedReads ?? 0,
+        );
+        expect(
+          strippedReads,
+          "simulation actually hid the field during polling",
+        ).toBeGreaterThan(0);
+        expect(report.transition).toBe(true);
+        expect(
+          report.semantic.fieldPresent,
+          "late field eventually observed",
+        ).toBe(true);
+        expect(report.semantic.fieldValue).toBe(COURSE_FIELD_VALUE);
+        expect(report.errorToastText).toBeNull();
+        expect(
+          report.effectObserved,
+          "single verdict holds after the late field",
+        ).toBe(true);
+      } finally {
+        await page.evaluate(() => {
+          const t = (window as any).__editorTest__;
+          if (t.__task460OrigSnapshot) {
+            t.get_scene_snapshot = t.__task460OrigSnapshot;
+          }
+        });
       }
     });
   },
