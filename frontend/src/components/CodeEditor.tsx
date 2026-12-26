@@ -16,6 +16,7 @@ import type { SourceFile } from "../services/code-files";
 import PromptDialog from "./PromptDialog";
 import ConfirmDialog from "./ConfirmDialog";
 import CodeUnsavedChangesDialog from "./CodeUnsavedChangesDialog";
+import { PendingIntentGate } from "../hooks/code-file-intent";
 import type { NavigationTarget } from "../types/navigation";
 
 /**
@@ -34,10 +35,14 @@ export interface CodeEditorActions {
  * TASK-470: a file-switch/create intent deferred behind the
  * unsaved-changes decision. Nothing is issued (no read, no
  * create) until the user saves, discards or cancels.
+ * TASK-492: every offer carries a unique intentId and is
+ * claimed through `PendingIntentGate`, so the dialog resolves
+ * exactly once — cancel/escape during the save flight settles
+ * it, and the save's later completion claims no continuation.
  */
 type PendingFileIntent =
-  | { kind: "open"; id: string }
-  | { kind: "create"; name: string };
+  | { intentId: number; kind: "open"; id: string }
+  | { intentId: number; kind: "create"; name: string };
 
 /**
  * Props for CodeEditor — extends the hook's state with navigation support.
@@ -201,9 +206,34 @@ export default function CodeEditor({
 
   // T3.2 — dialog state (replaces window.prompt/confirm)
   const [createFileDialogOpen, setCreateFileDialogOpen] = useState(false);
-  // TASK-470: deferred open/create intent behind the unsaved decision.
-  const [pendingIntent, setPendingIntent] = useState<PendingFileIntent | null>(
+  // TASK-470 + TASK-492: deferred open/create intent behind the
+  // unsaved decision, gated for single resolution. The gate (ref)
+  // is the authority every handler claims through — continuations
+  // never trust the render closure captured before an `await`.
+  // React state only mirrors it for rendering/busy.
+  const pendingGateRef = useRef<PendingIntentGate<PendingFileIntent> | null>(
     null,
+  );
+  if (pendingGateRef.current === null) {
+    pendingGateRef.current = new PendingIntentGate<PendingFileIntent>();
+  }
+  const pendingIntentSeqRef = useRef(0);
+  const [pendingIntent, setPendingIntentState] =
+    useState<PendingFileIntent | null>(null);
+  const [pendingBusy, setPendingBusy] = useState(false);
+  const syncPendingFromGate = useCallback(() => {
+    const gate = pendingGateRef.current;
+    if (!gate) return;
+    setPendingIntentState(gate.intent);
+    setPendingBusy(gate.busy);
+  }, []);
+  const offerPendingIntent = useCallback(
+    (intent: { kind: "open"; id: string } | { kind: "create"; name: string }) => {
+      const intentId = ++pendingIntentSeqRef.current;
+      pendingGateRef.current?.open({ ...intent, intentId } as PendingFileIntent);
+      syncPendingFromGate();
+    },
+    [syncPendingFromGate],
   );
   const [deleteFileId, setDeleteFileId] = useState<string | null>(null);
   const [deleteFileName, setDeleteFileName] = useState("");
@@ -272,7 +302,7 @@ export default function CodeEditor({
     async (id: string) => {
       if (id === currentId) return;
       if (dirty) {
-        setPendingIntent({ kind: "open", id });
+        offerPendingIntent({ kind: "open", id });
         return;
       }
       try {
@@ -281,7 +311,7 @@ export default function CodeEditor({
         console.error("CodeEditor: open failed:", e);
       }
     },
-    [currentId, dirty, open],
+    [currentId, dirty, open, offerPendingIntent],
   );
 
   const handleCreateFileSubmit = useCallback(
@@ -291,27 +321,40 @@ export default function CodeEditor({
       // created until the user saves or discards (cancel creates
       // nothing).
       if (dirty && currentId) {
-        setPendingIntent({ kind: "create", name });
+        offerPendingIntent({ kind: "create", name });
         return;
       }
       await runCreate(name, false);
     },
-    [dirty, currentId, runCreate],
+    [dirty, currentId, runCreate, offerPendingIntent],
   );
 
   // TASK-470: resolve the deferred intent reusing the TASK-469
   // strict save — a rejected save keeps dialog, intent and draft
   // (the cause surfaces in the editor error bar); discard forces
   // the switch/creation past the hook dirty guard.
+  // TASK-492: every resolution is claimed through the gate with
+  // the intent id captured at claim time. A cancel/escape or a
+  // newer offer during the save flight settles/supersedes that
+  // id, so the flight's completion claims no continuation; a
+  // double click claims the save slot (and later the
+  // continuation) at most once.
   const handlePendingSave = useCallback(async () => {
-    if (!pendingIntent) return;
+    const gate = pendingGateRef.current;
+    if (!gate) return;
+    const claimed = gate.beginSave();
+    if (!claimed) return;
+    syncPendingFromGate();
     try {
       await save();
     } catch {
+      gate.failSave(claimed.intentId);
+      syncPendingFromGate();
       return;
     }
-    const intent = pendingIntent;
-    setPendingIntent(null);
+    const intent = gate.claimSaveContinuation(claimed.intentId);
+    if (!intent) return;
+    syncPendingFromGate();
     if (intent.kind === "open") {
       try {
         await open(intent.id);
@@ -321,12 +364,14 @@ export default function CodeEditor({
     } else {
       await runCreate(intent.name, false);
     }
-  }, [pendingIntent, save, open, runCreate]);
+  }, [save, open, runCreate, syncPendingFromGate]);
 
   const handlePendingDiscard = useCallback(async () => {
-    if (!pendingIntent) return;
-    const intent = pendingIntent;
-    setPendingIntent(null);
+    const gate = pendingGateRef.current;
+    if (!gate) return;
+    const intent = gate.claimDiscard();
+    if (!intent) return;
+    syncPendingFromGate();
     if (intent.kind === "open") {
       try {
         await open(intent.id, { forceReload: true });
@@ -336,11 +381,12 @@ export default function CodeEditor({
     } else {
       await runCreate(intent.name, true);
     }
-  }, [pendingIntent, open, runCreate]);
+  }, [open, runCreate, syncPendingFromGate]);
 
   const handlePendingCancel = useCallback(() => {
-    setPendingIntent(null);
-  }, []);
+    pendingGateRef.current?.cancel();
+    syncPendingFromGate();
+  }, [syncPendingFromGate]);
 
   const handleDeleteFile = useCallback(
     (id: string) => {
@@ -436,6 +482,7 @@ export default function CodeEditor({
             onSave={() => void handlePendingSave()}
             onDiscard={() => void handlePendingDiscard()}
             onCancel={handlePendingCancel}
+            busy={pendingBusy}
           />
         )}
       </div>,
@@ -614,6 +661,7 @@ export default function CodeEditor({
           onSave={() => void handlePendingSave()}
           onDiscard={() => void handlePendingDiscard()}
           onCancel={handlePendingCancel}
+          busy={pendingBusy}
         />
       )}
 

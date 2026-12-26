@@ -7,6 +7,12 @@ import {
 } from "react";
 import { CodeFileListController } from "./code-file-list-controller";
 import {
+  decideCreateAutoOpen,
+  decideOpenApply,
+  saveAttemptKey,
+  type IssuanceSnapshot,
+} from "./code-file-intent";
+import {
   listSourceFiles,
   readSourceFile,
   writeSourceFile,
@@ -57,6 +63,17 @@ import {
  *   decision (save strictly confirms the draft; discard is the
  *   explicit force). Reopening the active file is a no-op that
  *   keeps the draft.
+ * - TASK-492: the request number is a navigation *intention*
+ *   token (open, create and delete all take one). At apply time
+ *   the token is checked together with the draft identity and
+ *   revision captured at issuance (`code-file-intent.ts`): an
+ *   edit typed while a read/create is in flight is the last
+ *   intention — the late reply is dropped and the dirty draft
+ *   and destination are kept (also on the forced path). Every
+ *   draft carries a unique id, so reopening the same file can
+ *   never share a save attempt with the previous draft. A
+ *   creation superseded by a later navigation stays in the
+ *   catalog but neither steals focus nor touches `error`.
  */
 /** Options for `open`: `forceReload` skips the dirty guard (explicit discard/reload). */
 export interface OpenOptions {
@@ -109,7 +126,17 @@ export function useCodeFiles() {
   // TASK-469: draft identity + revision for the strict save contract.
   // `open`/`deleteFile` replace the draft object; `setContent` bumps
   // its revision. A save only confirms the draft it launched from.
-  const activeDraft = useRef({ revision: 0 });
+  // TASK-492: each draft also carries a unique id — revision alone
+  // resets to 0 on reopen and would collide in the save key.
+  const draftSeqRef = useRef(0);
+  const newDraft = useCallback(() => ({
+    draftId: ++draftSeqRef.current,
+    revision: 0,
+  }), []);
+  const activeDraft = useRef<{ draftId: number; revision: number }>({
+    draftId: 0,
+    revision: 0,
+  });
   // Synchronous mirror of `content`: after an edit lands while a
   // write is in flight, state may still show the call-time snapshot.
   const contentRef = useRef("");
@@ -128,9 +155,17 @@ export function useCodeFiles() {
     lastSavedRef.current = value;
     setLastSavedContent(value);
   }, []);
-  // TASK-470: open request identity. Each issued request takes the
-  // next number; only the latest number may apply its response.
-  const openRequestSeqRef = useRef(0);
+  // TASK-470 + TASK-492: navigation intention identity. Each
+  // issued open/create/delete takes the next number; only the
+  // latest intention may apply its response, and then only if
+  // the draft it issued from is still untouched (see header).
+  const intentSeqRef = useRef(0);
+  const liveIssuance = useCallback((): IssuanceSnapshot => ({
+    intentId: intentSeqRef.current,
+    draftId: activeDraft.current.draftId,
+    revision: activeDraft.current.revision,
+    content: contentRef.current,
+  }), []);
 
   /**
    * TASK-471: immediate list refresh (own create/delete call this).
@@ -161,25 +196,45 @@ export function useCodeFiles() {
           throw new Error("Unsaved changes in the active source file.");
         }
       }
-      const seq = ++openRequestSeqRef.current;
+      // TASK-492: capture the intention and the draft issued from.
+      // Checked again when the reply lands: a newer navigation
+      // supersedes silently; an edit during the flight drops the
+      // reply and keeps the dirty draft and destination.
+      const issued: IssuanceSnapshot = {
+        intentId: ++intentSeqRef.current,
+        draftId: activeDraft.current.draftId,
+        revision: activeDraft.current.revision,
+        content: contentRef.current,
+      };
+      const editedDuringOpen = (): OpenOutcome => {
+        const message =
+          `Opening "${id}" was superseded by an edit in the active file; ` +
+          "your changes were kept. Open it again to switch.";
+        setError(message);
+        return { applied: true, ok: false, error: message };
+      };
       let result: Awaited<ReturnType<typeof readSourceFile>>;
       try {
         result = await readSourceFile(id);
       } catch (e) {
-        if (seq !== openRequestSeqRef.current) return { applied: false };
+        const decision = decideOpenApply(issued, liveIssuance());
+        if (decision === "drop-superseded") return { applied: false };
+        if (decision === "drop-edited") return editedDuringOpen();
         const message = e instanceof Error ? e.message : String(e);
         console.error("useCodeFiles: open failed:", e);
         setError(message);
         return { applied: true, ok: false, error: message };
       }
-      if (seq !== openRequestSeqRef.current) return { applied: false };
+      const decision = decideOpenApply(issued, liveIssuance());
+      if (decision === "drop-superseded") return { applied: false };
+      if (decision === "drop-edited") return editedDuringOpen();
       if (!result.ok) {
         setError(result.error);
         return { applied: true, ok: false, error: result.error };
       }
       // New draft identity: an in-flight save of the previous file
       // must not confirm (or mark clean) this one.
-      activeDraft.current = { revision: 0 };
+      activeDraft.current = newDraft();
       contentRef.current = result.value;
       setCurrentId(id);
       setContentState(result.value);
@@ -187,7 +242,7 @@ export function useCodeFiles() {
       setError(null);
       return { applied: true, ok: true };
     },
-    [applyLastSaved],
+    [applyLastSaved, liveIssuance, newDraft],
   );
 
   /**
@@ -222,7 +277,7 @@ export function useCodeFiles() {
     }
     const draft = activeDraft.current;
     const snapshot = content;
-    const key = `${id}#${draft.revision}`;
+    const key = saveAttemptKey(id, draft.draftId, draft.revision);
     const inFlight = saveInFlightRef.current;
     if (inFlight && inFlight.key === key) return inFlight.promise;
 
@@ -299,18 +354,43 @@ export function useCodeFiles() {
         setError(message);
         throw new Error(message);
       }
+      // TASK-492: creation is a navigation intention issued now.
+      // The auto-open at the end re-checks it (and the draft)
+      // against whatever the user did during the flights below.
+      const issuedIntentId = ++intentSeqRef.current;
+      const issuedDraftId = activeDraft.current.draftId;
+      const issuedRevision = activeDraft.current.revision;
       let id: string;
       try {
         id = await createSourceFile(name);
       } catch (e) {
+        // Superseded while creating: stay silent — a stale
+        // failure must not steal the diagnostic from the
+        // intention that replaced this one.
+        if (issuedIntentId !== intentSeqRef.current) return;
         console.error("useCodeFiles: create failed:", e);
         setError(e instanceof Error ? e.message : String(e));
         return;
       }
+      // Always refresh: a created file belongs in the catalog
+      // even when its auto-open is superseded below.
       await refresh();
-      if (!force && contentRef.current !== lastSavedRef.current) {
+      const decision = decideCreateAutoOpen({
+        issuedIntentId,
+        currentIntentId: intentSeqRef.current,
+        issuedDraftId,
+        currentDraftId: activeDraft.current.draftId,
+        issuedRevision,
+        currentRevision: activeDraft.current.revision,
+        force,
+        dirtyNow: contentRef.current !== lastSavedRef.current,
+      });
+      if (decision === "skip-superseded") return;
+      if (decision === "skip-edited") {
         setError(
-          `Created "${name}" but did not open it because the active file has unsaved changes. Open it from the file list to continue.`,
+          force
+            ? `Created "${name}" but did not open it because the active file was edited while it was being created. Open it from the file list to continue.`
+            : `Created "${name}" but did not open it because the active file has unsaved changes. Open it from the file list to continue.`,
         );
         return;
       }
@@ -344,10 +424,14 @@ export function useCodeFiles() {
    */
   const deleteFile = useCallback(
     async (id: string) => {
+      // TASK-492: deleting is the latest navigation intention —
+      // an open/create flight issued before it must not apply
+      // over the reset this delete may perform.
+      ++intentSeqRef.current;
       try {
         await deleteSourceFile(id);
         if (id === currentIdRef.current) {
-          activeDraft.current = { revision: 0 };
+          activeDraft.current = newDraft();
           contentRef.current = "";
           setCurrentId(null);
           setContentState("");
@@ -362,7 +446,7 @@ export function useCodeFiles() {
         setError(e instanceof Error ? e.message : String(e));
       }
     },
-    [refresh, applyLastSaved],
+    [refresh, applyLastSaved, newDraft],
   );
 
   // TASK-471: initial fetch + polling live in the controller (1 s
