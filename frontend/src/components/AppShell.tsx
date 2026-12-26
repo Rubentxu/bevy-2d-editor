@@ -458,6 +458,9 @@ export function AppShell(props: AppShellProps) {
           editorMode === "scene" ? dock.toggleBottom : undefined
         }
         selectedEntityId={selectedEntityId}
+        // TASK-546: compact tab follows the mode (code/logic →
+        // Hierarchy surface; back to scene → Scene tab).
+        editorMode={editorMode}
         left={
           floatingPanelIds.has("assets") ? null : (
             <LeftDock

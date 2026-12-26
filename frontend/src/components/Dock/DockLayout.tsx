@@ -36,12 +36,13 @@
  * remains the primary tab; other panels are accessible via tabs.
  */
 
-import { useState, type DragEvent } from "react";
+import { useEffect, useRef, useState, type DragEvent } from "react";
 import type { ReactNode } from "react";
 import DockDivider from "./DockDivider";
 import { DOCK_PANEL_MIME, isDockPanelDrag } from "./drag-payload";
 import type { DockableRegion, PanelId } from "../../hooks/useDockPrefs";
 import { useViewportMode } from "../../hooks/useViewportMode";
+import type { EditorMode } from "../MenuBar";
 
 interface Props {
   menu: ReactNode;
@@ -80,6 +81,14 @@ interface Props {
    * Hierarchy/Properties while another tab is active so the user can
    * discover where the selection lives. */
   selectedEntityId?: string | null;
+  /** TASK-546: current editor mode. In compact layout the Code/Logic
+   * surfaces mount inside the right (Outline) dock, so entering
+   * code/logic mode must select the Hierarchy tab — otherwise the
+   * mode bar announces CODE/LOGIC while the Scene tab keeps showing
+   * the scene canvas and the surface never mounts. Returning to
+   * scene mode from code/logic restores the Scene tab. Optional so
+   * isolated renders keep compiling (treated as scene). */
+  editorMode?: EditorMode;
   /**
    * Pointer-drop + keyboard-equivalent setter (ADR-0024). Defaults to a
    * no-op so isolated component tests can render without wiring the full
@@ -152,6 +161,7 @@ function CompactLayout({
   bottomVisible,
   onToggleBottomDock,
   selectedEntityId,
+  editorMode,
 }: {
   menu: ReactNode;
   status: ReactNode;
@@ -164,8 +174,35 @@ function CompactLayout({
   bottomVisible: boolean;
   onToggleBottomDock?: () => void;
   selectedEntityId?: string | null;
+  editorMode?: EditorMode;
 }) {
   const [activeTab, setActiveTab] = useState<CompactTab>("scene");
+
+  // TASK-546: follow the editor mode. Code/Logic surfaces only exist
+  // inside the right dock (`right`, rendered by the Hierarchy tab);
+  // on any other tab they never mount and the Scene canvas stays on
+  // screen under a CODE/LOGIC mode bar. Entering code/logic selects
+  // Hierarchy (the surface then renders in place — the compact
+  // centre host is unmounted, which is exactly the fallback
+  // CodeEditor/LogicGraphEditor already implement); leaving
+  // code/logic back to scene restores the Scene tab. The effect runs
+  // on mount too, so resizing desktop→compact while already in
+  // code/logic lands on the surface instead of the canvas. Manual
+  // tab clicks afterwards are untouched: the rule only fires when
+  // the mode itself changes.
+  const prevEditorModeRef = useRef<EditorMode | undefined>(editorMode);
+  useEffect(() => {
+    const prev = prevEditorModeRef.current;
+    prevEditorModeRef.current = editorMode;
+    if (editorMode === "code" || editorMode === "logic") {
+      setActiveTab("outline");
+    } else if (
+      editorMode === "scene" &&
+      (prev === "code" || prev === "logic")
+    ) {
+      setActiveTab("scene");
+    }
+  }, [editorMode]);
 
   const renderActivePanel = () => {
     switch (activeTab) {
@@ -380,6 +417,7 @@ export default function DockLayout({
   bottomVisible,
   onToggleBottomDock,
   selectedEntityId,
+  editorMode,
   onMovePanel = () => undefined,
 }: Props) {
   const { mode } = useViewportMode();
@@ -432,6 +470,7 @@ export default function DockLayout({
         bottomVisible={bottomVisible}
         onToggleBottomDock={onToggleBottomDock}
         selectedEntityId={selectedEntityId}
+        editorMode={editorMode}
       />
     );
   }
