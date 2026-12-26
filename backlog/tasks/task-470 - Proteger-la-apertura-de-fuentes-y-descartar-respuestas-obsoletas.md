@@ -1,9 +1,10 @@
 ---
 id: TASK-470
 title: Proteger la apertura de fuentes y descartar respuestas obsoletas
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T09:49:05Z'
+updated_date: '2026-12-26T10:03:08Z'
 labels:
   - deuda-tecnica
   - r9-mantenibilidad

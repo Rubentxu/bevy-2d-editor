@@ -1,0 +1,30 @@
+---
+id: TASK-482
+title: Reconciliar el estado de sesión tras recuperar el mismo token
+status: To Do
+assignee: []
+created_date: '2026-12-26T10:01:49Z'
+labels:
+  - deuda-tecnica
+  - r10-backlog
+  - area:frontend
+  - clase:task
+  - oleada:r10-backlog
+dependencies: []
+priority: high
+type: task
+ordinal: 482000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+R10-B · TASK-462, 463. scene-state-controller.ts:256–267. Prueba Node reproducida con token igual y aviso persistente. Evidencia y alcance completo: paquete Bevy-2D-R10-backlog.zip, plan.md apartado R10-B y anexos. Oleada consolidada R9+R10: las 12 de R9 ya estan en el tablero como TASK-469..480.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 Desde observación válida provocar contención, conservar documento y avisar una vez. Recuperar sin mutar ni cambiar token y borrar aviso
+- [ ] #2 Tras error persistente el dato se conserva con estado explícito; deduplicar notificaciones, rechazar parejas antiguas y conservar Empty legítimo
+- [ ] #3 Mantener consulta escalar sin clonar en ruta sana; solo releer observación completa al recuperar o cambiar revisión
+<!-- AC:END -->

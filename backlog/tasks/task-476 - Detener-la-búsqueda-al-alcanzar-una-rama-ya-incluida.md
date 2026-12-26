@@ -1,9 +1,10 @@
 ---
 id: TASK-476
 title: Detener la búsqueda al alcanzar una rama ya incluida
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T09:49:52Z'
+updated_date: '2026-12-26T10:03:08Z'
 labels:
   - deuda-tecnica
   - r9-mantenibilidad
