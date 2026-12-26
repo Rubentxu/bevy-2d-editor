@@ -744,3 +744,89 @@ fn asset_import_create_place_and_tiles() {
     assert!(paths.contains(&"characters/hero"));
     assert!(paths.contains(&"levels/demo"));
 }
+
+/// TASK-506: the CLI rejects a duplicate component high with the
+/// shared cardinality cause (`invalid_input`, domain message) and
+/// writes nothing — the same rule the GUI processor enforces.
+#[test]
+fn duplicate_component_high_rejected_and_unchanged() {
+    let dir = TempDir::new("dup-high");
+    let path = create_scene(dir.path());
+    let pd = dir.path().to_str().unwrap();
+
+    ok(&[
+        "entity-create",
+        "--project-dir",
+        pd,
+        "--path",
+        &path,
+        "--id",
+        "hero",
+        "--name",
+        "Hero",
+        "--components",
+        "[{\"type_id\":\"editor.Transform2D\",\"values\":{}}]",
+    ]);
+
+    // Second copy of an owned type -> invalid_input (exit 5) with
+    // the processor's DuplicateComponent message verbatim.
+    let (code, envelope) = err(&[
+        "component-add",
+        "--project-dir",
+        pd,
+        "--path",
+        &path,
+        "--entity-id",
+        "hero",
+        "--type-id",
+        "editor.Transform2D",
+        "--values",
+        "{}",
+    ]);
+    assert_eq!(code, 5);
+    assert_eq!(envelope["error"]["code"], json!("invalid_input"));
+    let message = envelope["error"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("Duplicate component 'editor.Transform2D' on entity hero"),
+        "cause must name entity and type: {message}"
+    );
+
+    // An entity born with a repeated type in its list rejects too.
+    let (code, envelope) = err(&[
+        "entity-create",
+        "--project-dir",
+        pd,
+        "--path",
+        &path,
+        "--id",
+        "twice",
+        "--name",
+        "Twice",
+        "--components",
+        "[{\"type_id\":\"editor.Sprite2D\",\"values\":{}},{\"type_id\":\"editor.Sprite2D\",\"values\":{}}]",
+    ]);
+    assert_eq!(code, 5);
+    assert_eq!(envelope["error"]["code"], json!("invalid_input"));
+
+    // Nothing was written by either rejection.
+    let hero = ok(&[
+        "entity-get",
+        "--project-dir",
+        pd,
+        "--path",
+        &path,
+        "--id",
+        "hero",
+    ]);
+    assert_eq!(hero["entity"]["components"].as_array().unwrap().len(), 1);
+    let (code, _) = err(&[
+        "entity-get",
+        "--project-dir",
+        pd,
+        "--path",
+        &path,
+        "--id",
+        "twice",
+    ]);
+    assert_eq!(code, 3);
+}
