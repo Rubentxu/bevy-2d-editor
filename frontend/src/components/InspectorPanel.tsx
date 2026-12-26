@@ -396,12 +396,21 @@ function MultiInspector({
     .filter((e): e is NonNullable<typeof e> => e !== undefined);
 
   // Component types that every selected entity owns (intersection).
+  // TASK-451 (E-017): dedupe by type — the multi view aggregates per
+  // type, so a same-type duplicate on the first entity must not
+  // project twice (key={typeId} would collide).
   const commonTypeIds = entities.length
-    ? entities[0].components
-        .map((c) => c.type_id)
-        .filter((typeId) =>
-          entities.every((e) => e.components.some((c) => c.type_id === typeId)),
-        )
+    ? [
+        ...new Set(
+          entities[0].components
+            .map((c) => c.type_id)
+            .filter((typeId) =>
+              entities.every((e) =>
+                e.components.some((c) => c.type_id === typeId),
+              ),
+            ),
+        ),
+      ]
     : [];
 
   return (
@@ -1211,6 +1220,20 @@ export default function InspectorPanel({
   const visibleComponents = componentsToRender.filter((component) =>
     component.type_id.toLowerCase().includes(normalizedComponentQuery),
   );
+  // TASK-451 (E-017): an entity document can carry two components of
+  // the same type (e.g. editor.Sprite2D added twice), and the inspector
+  // renders one card per component instance. Keying cards by type_id
+  // alone collides in that case (React duplicate-key warnings and
+  // dropped/duplicated rows). Key by entity + type + position in the
+  // full component list instead: stable across renders and across the
+  // search filter above, and unique per instance even for same-type
+  // duplicates.
+  const componentRenderKey = new Map(
+    componentsToRender.map((c, i) => [
+      c,
+      `${entity?.id ?? ""}:${c.type_id}:${i}`,
+    ]),
+  );
 
   // Phase 6.6: Check if resync warning banner should be shown
   const showResyncWarning = resyncReports.some(
@@ -1389,7 +1412,7 @@ export default function InspectorPanel({
                   )}
                   {others.map((c) => (
                     <ComponentCard
-                      key={c.type_id}
+                      key={componentRenderKey.get(c) ?? c.type_id}
                       component={c}
                       entityId={entity.id}
                       onCommit={(fieldPath, value) =>
@@ -1423,7 +1446,7 @@ export default function InspectorPanel({
                   >
                     {core.map((c) => (
                       <ComponentCard
-                        key={c.type_id}
+                        key={componentRenderKey.get(c) ?? c.type_id}
                         component={c}
                         entityId={entity.id}
                         onCommit={(fieldPath, value) =>
