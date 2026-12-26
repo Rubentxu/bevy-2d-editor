@@ -6,6 +6,8 @@ import {
   useSyncExternalStore,
 } from "react";
 import { CodeFileListController } from "./code-file-list-controller";
+import { codeSavedMessage } from "./toast-feedback";
+import { useToastsOptional } from "./useToasts";
 import {
   decideCreateAutoOpen,
   decideDeleteApply,
@@ -51,6 +53,9 @@ import {
  *   same-revision repeats share the in-flight attempt.
  * `saveFromShortcut` wraps the strict save for Ctrl+S: it never
  * rejects, it surfaces the cause through `error` instead.
+ * TASK-550: a shortcut save that cleaned a dirty draft confirms
+ * with a brief success toast naming the file; an already-clean
+ * repeat stays silent (the Saved indicator already shows it).
  * - `deleteFile` reads current id from a ref (not closure) to avoid stale read on rapid switch
  * - `refresh` does NOT clear errors from other operations (toast flicker prevention)
  * - TASK-471: the list and its poll live in `CodeFileListController`.
@@ -117,6 +122,9 @@ type OpenOutcome =
   | { applied: false };
 
 export function useCodeFiles() {
+  // TASK-550: optional so isolated mounts (list-only consumers in
+  // test harnesses) degrade to a no-op instead of throwing.
+  const { addToast } = useToastsOptional();
   // TASK-471: list + polling state lives in the controller; this
   // hook only wires it to React and owns the document operations.
   const listControllerRef = useRef<CodeFileListController | null>(null);
@@ -457,13 +465,25 @@ export function useCodeFiles() {
   // (publishing here unconditionally would resurrect a stale
   // diagnostic over a draft that has since moved on).
   const saveFromShortcut = useCallback(async () => {
-    if (!currentIdRef.current) return;
+    const id = currentIdRef.current;
+    if (!id) return;
+    // TASK-550: confirm a save that actually cleaned a dirty
+    // draft — naming the file, briefly. An already-clean Ctrl+S
+    // stays silent: the Saved indicator already says it, and a
+    // toast would only duplicate that visible state. A rejected
+    // save keeps the existing error-bar surfacing, no toast.
+    const wasDirty = isDraftDirty(draftSnapshotNow());
     try {
       await save();
     } catch {
       // Surfaced through `error` by the attempt when publishable.
+      return;
     }
-  }, [save]);
+    if (wasDirty) {
+      const fileName = files.find((f) => f.id === id)?.name ?? id;
+      addToast(codeSavedMessage(fileName), "success");
+    }
+  }, [save, files, addToast, draftSnapshotNow]);
 
   /**
    * TASK-470: create a new source file and open it — once.

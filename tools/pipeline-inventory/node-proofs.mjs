@@ -36,6 +36,9 @@ export const PROFILES = {
     // (+~0.1 s, inside the quick budget top of 30 s).
     "frontend/src/hooks/code-file-intent.test.ts",
     "frontend/src/hooks/scene-list-reconciliation.test.ts",
+    // TASK-550: pure toast dedupe window/expiry matrix + the
+    // code save/discard confirmation wording.
+    "frontend/src/hooks/toast-feedback.test.ts",
   ],
   all: null,
 };

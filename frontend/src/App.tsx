@@ -671,6 +671,8 @@ function AppInner() {
       focusedFloatingPanel,
       code: {
         dirty: codeDirty,
+        // TASK-550: names the save/discard confirmations.
+        fileName: codeFileName,
         save: async () => {
           // TASK-469: an unregistered editor cannot confirm the
           // draft — fail the guard instead of resolving into a

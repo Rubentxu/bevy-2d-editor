@@ -38,6 +38,10 @@ import {
 import { findSourceLocation } from "../services/code-files";
 import { createSceneApi } from "../services/scene-api";
 import {
+  codeDiscardedMessage,
+  codeSavedMessage,
+} from "./toast-feedback";
+import {
   getAssetDocumentJson,
   parseInstanceChild,
   upsertOverride,
@@ -211,6 +215,12 @@ export interface WorkspaceApi {
  */
 export interface CodeEditorApi {
   dirty: boolean;
+  /**
+   * TASK-550: active code file's display name, so the save/discard
+   * confirmations can name it. Optional: absent degrades to the
+   * bare confirmation phrase.
+   */
+  fileName?: string | null;
   save: () => Promise<void>;
   discard: () => Promise<void>;
 }
@@ -2129,7 +2139,9 @@ export function useSceneHandlers(
       addToast(`Save failed: ${e}`, "error");
       return;
     }
-    addToast("Saved code file", "success");
+    // TASK-550: name the file confirmed, like Ctrl+S and
+    // Save-and-Leave (one wording, `toast-feedback.ts`).
+    addToast(codeSavedMessage(code.fileName ?? null), "success");
   }, [code, addToast]);
 
   // TASK-28: code dirty-guard resolution trio (mirrors asset).
@@ -2160,6 +2172,10 @@ export function useSceneHandlers(
     const intent = gate.claimSaveContinuation(claimed.intentId);
     if (!intent) return;
     syncCodeLeaveBusy();
+    // TASK-550: the save confirmed — say so briefly, naming the
+    // file, instead of the audit's silent leave. The toast lives
+    // at the root, so it survives the mode switch it precedes.
+    addToast(codeSavedMessage(code.fileName ?? null), "success");
     workspace.setPendingCodeBack(false);
     continueAfterCodeLeave(intent.target);
   }, [
@@ -2195,6 +2211,9 @@ export function useSceneHandlers(
     const intent = gate.claimSaveContinuation(claimed.intentId);
     if (!intent) return;
     syncCodeLeaveBusy();
+    // TASK-550: the discard confirmed — brief named confirmation
+    // instead of the audit's silent leave (same root toast).
+    addToast(codeDiscardedMessage(code.fileName ?? null), "success");
     workspace.setPendingCodeBack(false);
     continueAfterCodeLeave(intent.target);
   }, [code, workspace, continueAfterCodeLeave, addToast, syncCodeLeaveBusy]);
