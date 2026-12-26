@@ -13,7 +13,19 @@ pipeline {
         // (--list per cohort config; listing discovers, never executes).
         // Outside Quick by design: Quick keeps the subprocess-free
         // static inventory above/there.
+        // TASK-500: prepare from a cold checkout before listing. The
+        // bounded lock install runs first (npm-ci-if-stale: `npm ci`
+        // from frontend/package-lock.json when node_modules is absent
+        // or its key is stale, key-match skip when warm — so a warm
+        // rerun installs nothing and later stages reuse the tree).
+        // The lister then invokes only the local locked binary; with
+        // it missing it fails with a named diagnostic instead of an
+        // implicit npx download. Browsers are not installed here:
+        // --list launches none (that stays in playwright-cohort).
         stage("playwright-discovery") {
+            dir("frontend") {
+                sh("bash ../tools/npm-ci-if-stale.sh")
+            }
             sh("node tools/pipeline-inventory/playwright-discovery.mjs")
         }
 

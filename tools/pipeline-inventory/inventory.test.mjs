@@ -9,7 +9,7 @@ import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import { inventory } from "./inventory.mjs";
 import { configProjects, projectDeclarations, specCoverage, specTags } from "./spec-coverage.mjs";
-import { parseListJson, runContrast } from "./playwright-discovery.mjs";
+import { localPlaywrightBin, parseListJson, realLister, runContrast } from "./playwright-discovery.mjs";
 import { planSelection, focalPairProblem, resolveFocalConfig } from "./selection.mjs";
 import * as selectionModule from "./selection.mjs";
 import { compareCounts, BASELINE_PATH, GALLERY_CORPUS_WARM_BUDGET_S } from "./budget.mjs";
@@ -1113,6 +1113,39 @@ test("TASK-478 contrast: list-error and unexpected discovery are distinct states
     stderr: "",
   }));
   assert.deepEqual(stray.results[0].unexpected, ["chromium::undeclared.spec.ts"]);
+});
+
+// TASK-500 (R11-K): cold-checkout contract. Without the lockfile
+// install the real lister must name the missing local binary and
+// the remedy, attempt no implicit npx download, and surface as
+// list-error (never a false PASS). The Full stage owns the bounded
+// preparation (npm-ci-if-stale from the lock, warm = key-match
+// skip); Quick stays free of discovery entirely.
+test("TASK-500 missing local binary is a named diagnostic, never implicit acquisition or PASS", (t) => {
+  const root = makeDiscoveryFixture(t, { declared: ["task443-boot-menus.spec.ts"], specText: TASK443_TAGGED });
+  assert.equal(localPlaywrightBin(root), join(root, "frontend", "node_modules", ".bin", "playwright"));
+  const listed = realLister(root, "playwright.domain.config.ts");
+  assert.equal(listed.status, 1);
+  assert.match(listed.stderr, /playwright binary missing:/);
+  assert.match(listed.stderr, /npm-ci-if-stale\.sh/);
+  assert.match(listed.stderr, /No implicit download attempted\./);
+  const { results, ok } = runContrast(root, ["playwright.domain.config.ts"]);
+  assert.equal(ok, false, "cold tree cannot PASS discovery");
+  assert.equal(results[0].state, "list-error");
+  assert.match(results[0].detail, /playwright binary missing:/);
+});
+
+test("TASK-500 Full prepares from the lock before discovery; Quick carries no discovery", () => {
+  const full = readFileSync(join(REPO, "pipelines/ci/full.pipeline.kts"), "utf8");
+  const stageStart = full.indexOf('stage("playwright-discovery")');
+  assert.ok(stageStart >= 0, "playwright-discovery stage exists");
+  const stage = full.slice(stageStart, full.indexOf('stage("', stageStart + 1));
+  const prep = stage.indexOf("npm-ci-if-stale.sh");
+  const lister = stage.indexOf("node tools/pipeline-inventory/playwright-discovery.mjs");
+  assert.ok(prep >= 0, "bounded lock install is wired in the discovery stage");
+  assert.ok(lister > prep, "lock install runs before the lister (cold), and its key-match skip is the warm path");
+  const quick = readFileSync(join(REPO, "pipelines/ci/quick.pipeline.kts"), "utf8");
+  assert.ok(!quick.includes("playwright-discovery"), "Quick intact: no Playwright discovery stage added there");
 });
 
 test("TASK-478 real configs derive the cohort union from per-project declarations", () => {

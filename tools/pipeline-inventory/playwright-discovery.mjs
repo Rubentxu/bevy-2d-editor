@@ -30,7 +30,25 @@
 // inventory. Wired in the Full gate (spec-inventory stage area) and
 // exercised end-to-end by inventory.test.mjs when Playwright is
 // installed. The lister is injectable for fixture tests.
+//
+// TASK-500 (R11-K): reproducible from a cold checkout. The real
+// lister invokes ONLY the lockfile-installed local binary
+// (frontend/node_modules/.bin/playwright, @playwright/test pinned
+// by frontend/package-lock.json) — never `npx playwright`, which
+// without a local install implicitly downloads an unpinned copy
+// into the npx cache and still fails, because the cohort configs
+// import `@playwright/test` itself (ERR_MODULE_NOT_FOUND on a
+// cold tree; reproduced in an isolated temp checkout). The Full
+// playwright-discovery stage now runs the bounded lock install
+// (tools/npm-ci-if-stale.sh: `npm ci` from the lock on a cold or
+// stale tree, key-match skip when warm) before listing. When the
+// binary is absent the lister returns a status-1 diagnostic naming
+// the missing path and the remedy — no implicit acquisition, no
+// false PASS (the contrast reports list-error and exits nonzero).
+// Browsers are NOT needed for --list (listing launches none); the
+// chromium install stays in the playwright-cohort stage.
 import { spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { KNOWN_EXCLUDED, projectDeclarations, specCoverage } from "./spec-coverage.mjs";
@@ -57,8 +75,29 @@ export function parseListJson(text) {
   return { pairs, errors: report.errors ?? [] };
 }
 
+// The only Playwright this gate may run: the binary the lockfile
+// install placed under frontend/node_modules/.bin. Same path the
+// selector's focal guard checks (selection.mjs focalPairProblem).
+export function localPlaywrightBin(root) {
+  return join(root, "frontend", "node_modules", ".bin", "playwright");
+}
+
 export function realLister(root, config) {
-  const res = spawnSync("npx", ["playwright", "test", `--config=${config}`, "--list", "--reporter=json"], {
+  const bin = localPlaywrightBin(root);
+  if (!existsSync(bin)) {
+    // Cold tree / install never ran: say exactly what is missing
+    // and how to fix it. Never fall back to npx (implicit,
+    // unpinned acquisition) and never report a silent success.
+    return {
+      status: 1,
+      stdout: "",
+      stderr:
+        `playwright binary missing: ${bin} does not exist (frontend dependencies not installed from package-lock.json). ` +
+        `Install from the lock first: (cd frontend && bash ../tools/npm-ci-if-stale.sh), or 'npm ci' in frontend. ` +
+        `No implicit download attempted.`,
+    };
+  }
+  const res = spawnSync(bin, ["test", `--config=${config}`, "--list", "--reporter=json"], {
     cwd: join(root, "frontend"),
     encoding: "utf8",
     timeout: 180_000,
