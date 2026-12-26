@@ -28,9 +28,15 @@ import { callBridge, callBridgeSync } from "./bridge-call";
 import {
   __resetEditorGatewayForTests,
   createEditorGateway,
+  EXPORT_NOT_AVAILABLE_CODE,
+  isExportUnavailableError,
   type WindowWithBridge,
 } from "./EditorGateway";
-import { getEngineBridge } from "../engine-bridge";
+import {
+  detectLogicCapability,
+  getEngineBridge,
+  LOGIC_EXPORT_NAMES,
+} from "../engine-bridge";
 
 // ── tiny assertion helpers (same pattern as webmcp-adapter.test.ts) ───────
 
@@ -413,6 +419,78 @@ async function proofTypedCallBridge(): Promise<void> {
   }
 }
 
+// ── TASK-459: logic capability detection + explicit-code precedence ────────
+
+function proofLogicCapabilityAndClassifier(): void {
+  const complete: Record<string, unknown> = {};
+  for (const name of LOGIC_EXPORT_NAMES) complete[name] = () => undefined;
+  const capComplete = detectLogicCapability(complete);
+  check(
+    capComplete.available && capComplete.missing.length === 0,
+    "TASK-459 detect: complete module reports logic available",
+  );
+
+  const capEmpty = detectLogicCapability({});
+  check(
+    !capEmpty.available &&
+      capEmpty.missing.length === LOGIC_EXPORT_NAMES.length,
+    "TASK-459 detect: empty module reports every logic export missing",
+  );
+
+  const capNull = detectLogicCapability(null);
+  check(
+    !capNull.available && capNull.missing.length === LOGIC_EXPORT_NAMES.length,
+    "TASK-459 detect: null module reports logic unavailable",
+  );
+
+  const partial: Record<string, unknown> = { ...complete };
+  delete partial["redo_logic"];
+  const capPartial = detectLogicCapability(partial);
+  check(
+    !capPartial.available &&
+      capPartial.missing.length === 1 &&
+      capPartial.missing[0] === "redo_logic",
+    `TASK-459 detect: single missing interior export named (got ${JSON.stringify(capPartial.missing)})`,
+  );
+
+  // Explicit code wins over legacy text (TASK-459 AC2): a core
+  // rejection (`invalid_input`) whose message matches the
+  // historical unavailable wording is NOT classified unavailable.
+  check(
+    !isExportUnavailableError(
+      "dispatch_command export not available: core rejected the input",
+      "invalid_input",
+    ),
+    "TASK-459 classifier: explicit invalid_input beats legacy text",
+  );
+  check(
+    !isExportUnavailableError(
+      "bridge binding redo_logic unavailable",
+      "invalid_input",
+    ),
+    "TASK-459 classifier: explicit code beats bridge-binding text",
+  );
+  check(
+    !isExportUnavailableError(undefined, "invalid_input"),
+    "TASK-459 classifier: explicit non-absence code alone is a rejection",
+  );
+  check(
+    isExportUnavailableError(
+      "wasm export not available",
+      EXPORT_NOT_AVAILABLE_CODE,
+    ),
+    "TASK-459 classifier: explicit absence code classifies unavailable",
+  );
+  check(
+    isExportUnavailableError("wasm export not available"),
+    "TASK-459 classifier: legacy text fallback without code still unavailable",
+  );
+  check(
+    !isExportUnavailableError("kernel error: boom"),
+    "TASK-459 classifier: plain mutation failure stays a failure",
+  );
+}
+
 // ── run ────────────────────────────────────────────────────────────────────
 
 async function main(): Promise<void> {
@@ -423,6 +501,7 @@ async function main(): Promise<void> {
   );
   await proofGatewayDecoding();
   await proofTypedCallBridge();
+  proofLogicCapabilityAndClassifier();
   console.log(`BRIDGE-CALL NODE PROOF: PASS (${assertions} assertions)`);
 }
 

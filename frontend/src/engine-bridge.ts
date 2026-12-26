@@ -50,6 +50,83 @@ function callBridgeLocal<T>(name: string, ...args: unknown[]): T {
   return (fn as (...a: unknown[]) => T)(...args);
 }
 
+// TASK-459: real logic capability of the loaded WASM module. The
+// logic wrappers below are registered only when the matching
+// interior export is actually present in the loaded module, so an
+// incomplete module can no longer expose a callable-looking
+// exterior binding whose call explodes with a `TypeError`. A
+// missing interior export stays absent in the registry and flows
+// through the existing capability-unavailable lane (TASK-442:
+// `"<name> export not available"` / `export_not_available`);
+// scene editing is independent and keeps working.
+export const LOGIC_EXPORT_NAMES = [
+  "dispatch_logic_command",
+  "undo_logic",
+  "redo_logic",
+  "get_logic_log_state",
+  "get_logic_graph",
+  "create_logic_graph_asset",
+  "open_logic_graph_asset",
+  "list_logic_graph_assets",
+  "get_logic_graph_catalog_revision",
+  "get_node_descriptors",
+  "register_logic_graph_wasm",
+] as const;
+
+export interface LogicCapability {
+  available: boolean;
+  missing: string[];
+}
+
+let logicCapability: LogicCapability = {
+  available: false,
+  missing: [...LOGIC_EXPORT_NAMES],
+};
+let logicUnavailableNotified = false;
+
+/** Pure detection: which interior logic exports does this module expose? */
+export function detectLogicCapability(
+  mod: Record<string, unknown> | null | undefined,
+): LogicCapability {
+  const missing = LOGIC_EXPORT_NAMES.filter(
+    (name) => typeof mod?.[name] !== "function",
+  );
+  return { available: missing.length === 0, missing };
+}
+
+/** Capability detected for the currently connected module. */
+export function getLogicCapability(): LogicCapability {
+  return {
+    available: logicCapability.available,
+    missing: [...logicCapability.missing],
+  };
+}
+
+/**
+ * TASK-459 episode notice: runs once per module connection. An
+ * incomplete module produces exactly one warning identifying the
+ * logic capability as unavailable — never one per call (calls to
+ * the absent bindings take the existing unavailable lane without
+ * re-warning). Reconnecting/reloading the module re-runs this:
+ * a complete module clears the episode, an incomplete one starts
+ * a fresh episode with its single warning.
+ */
+function noteLogicCapability(cap: LogicCapability): void {
+  logicCapability = cap;
+  if (cap.available) {
+    logicUnavailableNotified = false;
+    return;
+  }
+  if (logicUnavailableNotified) return;
+  logicUnavailableNotified = true;
+  console.warn(
+    `[bridge] Logic capability unavailable in loaded WASM module ` +
+      `(missing export(s): ${cap.missing.join(", ")}); logic editing ` +
+      `is disabled for this connection while scene editing remains ` +
+      `operational. Reconnect or reload the module to recover.`,
+  );
+}
+
 function refreshViews() {
   if (!wasm || !wasmMemory) return;
   const currentSize = wasmMemory.buffer.byteLength;
@@ -125,6 +202,8 @@ interface EditorTestNamespace {
   engineInitState?: () => EngineInitState;
   /** TASK-443: measured boot phase durations (ms) of the current/last init. */
   bootPhaseMs?: () => Record<string, number>;
+  /** TASK-459: logic capability detected in the loaded WASM module. */
+  getLogicCapability?: () => LogicCapability;
   rehydrateProjectStore?: () => unknown;
   initProjectStore?: () => unknown;
   getEditorMode?: () => string;
@@ -224,6 +303,13 @@ async function doInitEngine(
   wasm = wasmModule;
   console.log("[bridge] WASM module loaded");
 
+  // TASK-459: detect the real logic capability of the module just
+  // connected and open a fresh notice episode for this connection.
+  // An incomplete module warns once here; reconnecting/reloading
+  // the module re-runs detection and recovers when complete.
+  logicUnavailableNotified = false;
+  noteLogicCapability(detectLogicCapability(wasmModule));
+
   frameCallback = onEvent;
 
   // Expose OPFS bridge functions for wasm_bindgen externs.
@@ -277,6 +363,7 @@ async function doInitEngine(
   const testNamespace = editorTestNamespace();
   if (testNamespace) {
     testNamespace.bootPhaseMs = () => ({ ...bootPhaseMs });
+    testNamespace.getLogicCapability = () => getLogicCapability();
   }
 
   // ── Test bridge: expose WASM exports on window AFTER init_project_store.
@@ -1112,27 +1199,40 @@ async function doInitEngine(
   bridgeApi.save_scene_asset = () => emitOnSuccess(wasm.save_scene_asset());
 
   // ── Logic Graph Authoring (logic-graph-authoring-ui) ────────────────────────
-  bridgeApi.dispatch_logic_command = (cmdJson: string) =>
-    wasm.dispatch_logic_command(cmdJson);
-  bridgeApi.undo_logic = () => wasm.undo_logic();
-  bridgeApi.redo_logic = () => wasm.redo_logic();
-  bridgeApi.get_logic_log_state = () => wasm.get_logic_log_state();
-  bridgeApi.get_logic_graph = () => wasm.get_logic_graph();
-  bridgeApi.create_logic_graph_asset = (assetId: string, logicalPath: string) =>
-    wasm.create_logic_graph_asset(assetId, logicalPath);
-  bridgeApi.open_logic_graph_asset = (assetId: string) =>
-    wasm.open_logic_graph_asset(assetId);
-  bridgeApi.list_logic_graph_assets = () => wasm.list_logic_graph_assets();
-  bridgeApi.get_logic_graph_catalog_revision = () =>
-    wasm.get_logic_graph_catalog_revision();
-  bridgeApi.get_node_descriptors = () => wasm.get_node_descriptors();
-  // Direct in-memory graph registration (TASK-60): the evaluator registry
-  // half of graph loading, without the OPFS catalog round-trip.
-  bridgeApi.register_logic_graph_wasm = (
-    assetId: string,
-    version: number,
-    graphJson: string,
-  ) => wasm.register_logic_graph_wasm(assetId, version, graphJson);
+  // TASK-459: a wrapper is registered only when its interior export
+  // exists in the loaded module (see `detectLogicCapability` above).
+  // An absent interior export leaves the binding absent, so callers
+  // take the capability-unavailable lane instead of a `TypeError`
+  // from calling `undefined` behind a function-typed exterior.
+  const logicWrappers: Record<string, (...args: never[]) => unknown> = {
+    dispatch_logic_command: (cmdJson: string) =>
+      wasm.dispatch_logic_command(cmdJson),
+    undo_logic: () => wasm.undo_logic(),
+    redo_logic: () => wasm.redo_logic(),
+    get_logic_log_state: () => wasm.get_logic_log_state(),
+    get_logic_graph: () => wasm.get_logic_graph(),
+    create_logic_graph_asset: (assetId: string, logicalPath: string) =>
+      wasm.create_logic_graph_asset(assetId, logicalPath),
+    open_logic_graph_asset: (assetId: string) =>
+      wasm.open_logic_graph_asset(assetId),
+    list_logic_graph_assets: () => wasm.list_logic_graph_assets(),
+    get_logic_graph_catalog_revision: () =>
+      wasm.get_logic_graph_catalog_revision(),
+    get_node_descriptors: () => wasm.get_node_descriptors(),
+    // Direct in-memory graph registration (TASK-60): the evaluator
+    // registry half of graph loading, without the OPFS catalog
+    // round-trip.
+    register_logic_graph_wasm: (
+      assetId: string,
+      version: number,
+      graphJson: string,
+    ) => wasm.register_logic_graph_wasm(assetId, version, graphJson),
+  };
+  for (const [name, wrapper] of Object.entries(logicWrappers)) {
+    if (typeof (wasm as Record<string, unknown>)[name] === "function") {
+      bridgeApi[name] = wrapper;
+    }
+  }
 
   // sendMoveSprite (LinearBus raw command, used by legacy tests) is a
   // test-only operation: dev/test namespace only (TASK-19 AC1).

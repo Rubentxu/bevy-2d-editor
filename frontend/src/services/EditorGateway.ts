@@ -989,16 +989,24 @@ export const EXPORT_NOT_AVAILABLE_CODE = "export_not_available";
 
 /**
  * True when an error result reports a missing bridge binding
- * (capability unavailable) rather than a failed operation. The
- * `code` check is authoritative; the text fallback covers lanes
- * that surface the historical message without a code (plain
- * `Error`s thrown by `bridge-call`, the controller's catch lane).
+ * (capability unavailable) rather than a failed operation. An
+ * explicit `code` is authoritative in BOTH directions (TASK-459):
+ * a non-empty code other than `EXPORT_NOT_AVAILABLE_CODE` is a
+ * real rejection even when the human text happens to match the
+ * historical legs (`"export not available"`, `"bridge binding ...
+ * unavailable"`) — e.g. a core `invalid_input` whose message
+ * quotes the legacy wording must keep its rejection lane. The
+ * text fallback applies only when no explicit code is present
+ * (plain `Error`s thrown by `bridge-call`, the controller's
+ * catch lane).
  */
 export function isExportUnavailableError(
   error: string | undefined,
   code?: string | null,
 ): boolean {
-  if (code === EXPORT_NOT_AVAILABLE_CODE) return true;
+  if (typeof code === "string" && code.length > 0) {
+    return code === EXPORT_NOT_AVAILABLE_CODE;
+  }
   if (error === undefined) return false;
   return (
     error.includes("export not available") ||
