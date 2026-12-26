@@ -726,10 +726,39 @@ pub fn snapshot_active_doc() -> Option<SceneDocument> {
 /// Cheap scalar change token for the active document (TASK-53).
 /// `"0:"` when no scene is focused (or no session is registered);
 /// otherwise `"{revision}:{scene_id}"` from `SceneFocus`.
-/// Legacy separate read, preserved; same TASK-438 sourcing as
-/// [`snapshot_active_doc`].
+/// Legacy separate read, preserved.
+///
+/// TASK-463: this scalar read does NOT go through
+/// [`active_scene_observation`] (TASK-438). The observation clones
+/// the whole document (`SceneFocus::observe` clones `doc`), so
+/// routing the token through it copied the entire scene just to
+/// discard it. This path reads the focused slot directly under the
+/// same single `try_lock` and asks it for its token
+/// (`SceneFocus::revision_token` formats only the revision counter
+/// and the scene-id string — `O(len(scene_id))`, independent of the
+/// entity count), so it performs zero document clones. Parity: the
+/// token returned is the exact value `active_scene_observation`
+/// would report from the same slot state, including the legacy
+/// collapse of `Contended` / `Poisoned` / `Absent` to `"0:"`
+/// (TASK-462). Consumers that need the document itself keep using
+/// [`active_scene_observation`] / [`snapshot_active_doc`].
+///
+/// Measured (TASK-463, release, 1000 reads, median of 5 rounds;
+/// bench `tests/task463_revision_scalar.rs`): scalar read is flat
+/// in the entity count — 0.116 ms at 10 entities vs 0.114 ms at
+/// 10000 entities — while one full observation per read costs
+/// 1.770 ms at 10 entities and 2128.571 ms at 10000 entities on
+/// the same machine. The flat scalar cost is the expected
+/// signature of performing zero document clones.
 pub fn scene_revision_token() -> String {
-    active_scene_observation().revision_token
+    match crate::ports_bridge::try_with_scene(|s| {
+        s.focused_scene()
+            .map(|focus| focus.revision_token())
+            .unwrap_or_else(|| "0:".to_string())
+    }) {
+        SessionAccess::Present(token) => token,
+        _ => "0:".to_string(),
+    }
 }
 
 /// The number of operations in the log, the current cursor, and whether
