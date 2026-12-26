@@ -1,9 +1,10 @@
 ---
 id: TASK-475
 title: Alinear validación y aplicación de edición múltiple en Rust
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T09:49:44Z'
+updated_date: '2026-12-26T10:32:40Z'
 labels:
   - deuda-tecnica
   - r9-mantenibilidad
