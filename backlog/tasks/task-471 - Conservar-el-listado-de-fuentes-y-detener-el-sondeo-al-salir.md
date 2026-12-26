@@ -1,9 +1,10 @@
 ---
 id: TASK-471
 title: Conservar el listado de fuentes y detener el sondeo al salir
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T09:49:13Z'
+updated_date: '2026-12-26T10:29:14Z'
 labels:
   - deuda-tecnica
   - r9-mantenibilidad
