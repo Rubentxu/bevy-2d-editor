@@ -15,10 +15,13 @@
 //! batch and are rejected early (see `validate`):
 //!
 //! - Gallery scene-file ops (`Create/RemoveGallerySceneFile`) are
-//!   **not valid inside a Batch** (at any nesting depth): validate
+//!   **not valid inside a Batch** (at any nesting depth): `validate`
 //!   rejects them with `BatchFailed { index, Unsupported(..) }`
-//!   before anything is applied, so a simulation (`validate`) and a
-//!   rejected batch produce zero external writes. Issue a gallery op
+//!   before anything is applied, and the apply path rejects the
+//!   child at its position before applying it (children run
+//!   store-stripped and the snapshot restores the document), so a
+//!   simulation (`validate`) and a rejected batch both produce
+//!   zero external writes. Issue a gallery op
 //!   as a single operation instead (single processor apply, a
 //!   single-op kernel `ChangeSet`, or the changeset-service journal
 //!   lane that materializes after its guarded save).
@@ -285,6 +288,13 @@ fn would_create_cycle(
 
 /// Validate a command against the document and schema registry, without mutating.
 /// Returns `Ok(())` if the command can be applied, or `Err(CommandError)` otherwise.
+/// Shared cause text for gallery scene-file ops inside a Batch
+/// (TASK-479 boundary; enforced identically by `validate`'s
+/// simulation and by `apply_batch_commands` at apply time).
+const BATCH_GALLERY_MESSAGE: &str = "gallery scene-file ops are not valid inside a Batch: \
+     a document snapshot cannot roll back a project-store \
+     write; issue the gallery op as a single operation";
+
 pub fn validate(doc: &SceneDocument, cmd: &Command) -> Result<(), CommandError> {
     match cmd {
         Command::Noop {} => {}
@@ -512,10 +522,7 @@ pub fn validate(doc: &SceneDocument, cmd: &Command) -> Result<(), CommandError> 
                     return Err(CommandError::BatchFailed {
                         index: i,
                         source: Box::new(CommandError::Unsupported(
-                            "gallery scene-file ops are not valid inside a Batch: \
-                             a document snapshot cannot roll back a project-store \
-                             write; issue the gallery op as a single operation"
-                                .to_string(),
+                            BATCH_GALLERY_MESSAGE.to_string(),
                         )),
                     });
                 }
@@ -762,9 +769,12 @@ pub fn apply(doc: &mut SceneDocument, cmd: &Command) -> Result<Command, CommandE
 /// sequence (inverse-by-inverse rollback silently discards errors via
 /// `let _ = apply(...)`, so a failing inverse would leave the doc
 /// partially mutated). Extracted (TASK-475) so the post-write
-/// restoration path can be exercised directly in unit tests, apart
-/// from the validate-stage simulation that normally intercepts
-/// failures first.
+/// restoration path can be exercised directly in unit tests.
+/// TASK-497: `apply_with_context` dispatches a Batch straight here
+/// (no pre-validation simulation); each child is validated by its
+/// own `apply_with_context` against the sequential real state, so
+/// causes/indices match the simulation exactly while the clone +
+/// temp-apply pass is not repeated.
 ///
 /// TASK-479 context rule: children run with a context derived from
 /// `ctx` that keeps the resolved asset body (read-only input, so a
@@ -783,6 +793,22 @@ fn apply_batch_commands(
     let snapshot = doc.clone();
     let mut inverses: Vec<Command> = Vec::new();
     for (i, c) in commands.iter().enumerate() {
+        // TASK-479 boundary, enforced here as well as in
+        // `validate`: a gallery op at this position rejects before
+        // it is applied (earlier children already applied are rolled
+        // back via the snapshot; children never write externally —
+        // `child_ctx` strips the store), with the same typed cause
+        // and index the simulation produces.
+        if matches!(
+            c,
+            Command::CreateGallerySceneFile { .. } | Command::RemoveGallerySceneFile { .. }
+        ) {
+            *doc = snapshot;
+            return Err(CommandError::BatchFailed {
+                index: i,
+                source: Box::new(CommandError::Unsupported(BATCH_GALLERY_MESSAGE.to_string())),
+            });
+        }
         match apply_with_context(doc, c, &child_ctx) {
             Ok(inv) => inverses.push(inv),
             Err(e) => {
@@ -808,8 +834,18 @@ pub fn apply_with_context(
     cmd: &Command,
     ctx: &ProcessorContext,
 ) -> Result<Command, CommandError> {
-    // Validate before mutating
-    validate(doc, cmd)?;
+    // Validate before mutating. TASK-497: a Batch skips this
+    // pre-dispatch validation — `apply_batch_commands` validates
+    // each child sequentially against the real document (the same
+    // sequential states the validate simulation would build on a
+    // clone) and restores the snapshot on any failure, so the
+    // simulation pass (a full clone plus a validate+apply per
+    // child) was pure repetition on the apply path. Public
+    // `validate` is unchanged: standalone simulation callers
+    // (kernel preflight) still get the full check.
+    if !matches!(cmd, Command::Batch { .. }) {
+        validate(doc, cmd)?;
+    }
 
     match cmd {
         Command::Noop {} => Ok(Command::Noop {}),
@@ -1012,50 +1048,116 @@ pub fn apply_with_context(
                 value: old_value,
             })
         }
-        // TASK-475: multi-entity field write. Delegates the apply +
-        // inverse collection to the existing Batch machinery by
-        // wrapping the fan-out as a single `Command::Batch` of
-        // per-entity `SetComponentField`s and recursing. Each inner
-        // apply captures its own pre-state so per-entity undo works.
+        // TASK-475/497: multi-entity field write, applied directly
+        // through one HashMap resolution shared by all destinations.
+        // (The former fan-out into a generic `Command::Batch` made
+        // apply re-simulate and re-scan per child — O(K*N); TASK-497
+        // measured ~250 ms for 1000 destinations on a 10000-entity
+        // scene against ~1 ms for the HashMap validation of the same
+        // command.) Semantics preserved exactly: request order,
+        // per-destination pre-state inverse (TASK-31 AC2: the inverse
+        // batch must carry old values, never the new one — returning
+        // the new value made OperationLog undo a no-op; redo
+        // re-applies the stored forward command, unaffected), same
+        // `BatchFailed { index, cause }` wrapping, and atomicity:
         // `apply_with_context` validated this command before dispatch
         // (non-empty, deduplicated, every destination owns the
-        // component and the field), so the fan-out below trusts
-        // `entity_ids` as-is — no second dedup sweep (the former
-        // linear `seen.iter().any(...)` pass was quadratic and dead:
-        // validation had already rejected every duplicate).
+        // component and the field — no second dedup sweep), and a
+        // failure below restores every destination already written
+        // from its captured pre-value and returns `Err`. No partial
+        // inverse escapes: the caller treats the whole apply as
+        // failed and the document is unchanged.
         Command::SetComponentFieldOnMultiple {
             entity_ids,
             type_id,
             field_path,
             value,
         } => {
-            let inner: Vec<Command> = entity_ids
-                .iter()
-                .map(|id| Command::SetComponentField {
-                    entity_id: id.clone(),
-                    type_id: type_id.clone(),
-                    field_path: field_path.clone(),
-                    value: value.clone(),
-                })
-                .collect();
-            // Inverse must restore each entity independently. Reuse the
-            // same Batch shape so the OperationLog / UI see a single
-            // multi-edit entry with one label.
-            let batch = Command::Batch {
-                label: format!("Multi-set field {}.{}", type_id, field_path),
-                commands: inner,
+            // Phase A (immutable): resolve every destination to an
+            // entity index through one document pass — first entity
+            // with a given id wins, as in validate — and mirror
+            // validate's per-destination rejections before any write.
+            let resolved: Vec<usize> = {
+                let mut by_id: std::collections::HashMap<&str, usize> =
+                    std::collections::HashMap::with_capacity(doc.entities.len());
+                for (idx, entity) in doc.entities.iter().enumerate() {
+                    by_id.entry(entity.id.as_str()).or_insert(idx);
+                }
+                let mut resolved = Vec::with_capacity(entity_ids.len());
+                for (index, id) in entity_ids.iter().enumerate() {
+                    let ent_idx = by_id.get(id.as_str()).copied().ok_or_else(|| {
+                        CommandError::BatchFailed {
+                            index,
+                            source: Box::new(CommandError::EntityNotFound(id.clone())),
+                        }
+                    })?;
+                    let count = component_count(&doc.entities[ent_idx], type_id);
+                    if count > 1 {
+                        return Err(CommandError::BatchFailed {
+                            index,
+                            source: Box::new(duplicate_component_error(id, type_id)),
+                        });
+                    }
+                    if count == 0 {
+                        return Err(CommandError::BatchFailed {
+                            index,
+                            source: Box::new(CommandError::UnknownSchema(type_id.clone())),
+                        });
+                    }
+                    resolved.push(ent_idx);
+                }
+                resolved
             };
-            // Recursive call: `apply` clones the doc for rollback via
-            // the existing Batch path. If any inner command fails,
-            // `apply` returns the partial inverse collected up to the
-            // failure point; caller treats the whole apply as failed.
-            let inverse_batch = apply(doc, &batch)?;
-            // TASK-31 AC2: the inverse MUST be the collected per-entity
-            // pre-state batch. Returning the same-shape command with the
-            // new value made OperationLog undo re-apply the new value
-            // (multi-edit undo was a no-op). Redo re-applies the stored
-            // forward command, so it is unaffected by this shape.
-            Ok(inverse_batch)
+            // Phase B: write in request order, capturing each
+            // destination's pre-value for the inverse batch.
+            let mut inverses: Vec<Command> = Vec::with_capacity(entity_ids.len());
+            let mut applied: Vec<(usize, serde_json::Value)> = Vec::new();
+            for (index, (id, &ent_idx)) in
+                entity_ids.iter().zip(resolved.iter()).enumerate()
+            {
+                let entity = &mut doc.entities[ent_idx];
+                let component = entity
+                    .components
+                    .iter_mut()
+                    .find(|c| &c.type_id == type_id)
+                    .expect("phase A verified exactly one component");
+                match set_field_path(&mut component.values, field_path, value.clone()) {
+                    Ok(old_value) => {
+                        applied.push((ent_idx, old_value.clone()));
+                        inverses.push(Command::SetComponentField {
+                            entity_id: id.clone(),
+                            type_id: type_id.clone(),
+                            field_path: field_path.clone(),
+                            value: old_value,
+                        });
+                    }
+                    Err(e) => {
+                        // Roll back already-written destinations from
+                        // their captured pre-values, newest first.
+                        for (done_idx, old) in applied.into_iter().rev() {
+                            let done = &mut doc.entities[done_idx];
+                            if let Some(comp) = done
+                                .components
+                                .iter_mut()
+                                .find(|c| &c.type_id == type_id)
+                            {
+                                let _ = set_field_path(&mut comp.values, field_path, old);
+                            }
+                        }
+                        return Err(CommandError::BatchFailed {
+                            index,
+                            source: Box::new(e),
+                        });
+                    }
+                }
+            }
+            // Same Batch shape as the former fan-out path, so the
+            // OperationLog / UI see a single multi-edit entry.
+            inverses.reverse();
+            Ok(Command::Batch {
+                label: "inverse".to_string(),
+                commands: inverses,
+            })
         }
         Command::ReparentEntity {
             entity_id,
