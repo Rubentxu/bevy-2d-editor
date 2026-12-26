@@ -274,10 +274,19 @@ pub fn validate(doc: &SceneDocument, cmd: &Command) -> Result<(), CommandError> 
                     .ok_or_else(|| CommandError::FieldNotFound(field_path.clone()))?;
             }
         }
-        // v0.82 P2 (ADR-0025): validate every targeted entity exists, owns
-        // the component, and the field_path exists on at least one of them
-        // (the apply path will skip entities missing either the component
-        // or the field — see ADR-0025 §D5).
+        // TASK-475: validate and apply must agree on every destination.
+        // The editor-model contract pre-filters destinations (the GUI
+        // only dispatches entities that own `type_id` and carry the
+        // field), so a destination that would fail at apply time is
+        // rejected here, before anything is written: a missing
+        // component surfaces as the same public
+        // `BatchFailed { index, UnknownSchema }` the inner fan-out used
+        // to produce, and a missing field keeps the direct
+        // `FieldNotFound("<path> (entity <id>)")` cause. Indices are
+        // positions in `entity_ids` (request order), matching the
+        // former inner-batch indices. Component lookup stays
+        // find-first by `type_id`, as in single `SetComponentField`;
+        // component cardinality/identity is TASK-486's scope.
         Command::SetComponentFieldOnMultiple {
             entity_ids,
             type_id,
@@ -289,7 +298,7 @@ pub fn validate(doc: &SceneDocument, cmd: &Command) -> Result<(), CommandError> 
                     "SetComponentFieldOnMultiple: empty entity_ids".to_string(),
                 ));
             }
-            // De-dup check (informational; apply is defensive).
+            // De-duplication check (HashSet, one pass).
             let mut seen: std::collections::HashSet<&StableId> =
                 std::collections::HashSet::with_capacity(entity_ids.len());
             for id in entity_ids {
@@ -300,26 +309,35 @@ pub fn validate(doc: &SceneDocument, cmd: &Command) -> Result<(), CommandError> 
                     )));
                 }
             }
-            // Every entity must exist; we don't require all of them to
-            // own the component (apply skips non-owners), but every
-            // owner must have the field_path — checked inline below.
-            for id in entity_ids {
-                let entity = find_entity(doc, id)?;
-                if let Some(component) = entity.components.iter().find(|c| &c.type_id == type_id) {
-                    let parts: Vec<&str> = field_path.split('.').collect();
-                    let mut current = &component.values;
-                    for part in &parts {
-                        current =
-                            current
-                                .as_object()
-                                .and_then(|o| o.get(*part))
-                                .ok_or_else(|| {
-                                    CommandError::FieldNotFound(format!(
-                                        "{} (entity {})",
-                                        field_path, id
-                                    ))
-                                })?;
-                    }
+            // One document pass builds the id index (first entity with
+            // a given id wins, as `find_entity` did); destinations are
+            // then resolved in request order without per-id scans.
+            let mut by_id: std::collections::HashMap<&str, &Entity> =
+                std::collections::HashMap::with_capacity(doc.entities.len());
+            for entity in &doc.entities {
+                by_id.entry(entity.id.as_str()).or_insert(entity);
+            }
+            let parts: Vec<&str> = field_path.split('.').collect();
+            for (index, id) in entity_ids.iter().enumerate() {
+                let entity = by_id
+                    .get(id.as_str())
+                    .ok_or_else(|| CommandError::EntityNotFound(id.clone()))?;
+                let component = entity
+                    .components
+                    .iter()
+                    .find(|c| &c.type_id == type_id)
+                    .ok_or_else(|| CommandError::BatchFailed {
+                        index,
+                        source: Box::new(CommandError::UnknownSchema(type_id.clone())),
+                    })?;
+                let mut current = &component.values;
+                for part in &parts {
+                    current = current
+                        .as_object()
+                        .and_then(|o| o.get(*part))
+                        .ok_or_else(|| {
+                            CommandError::FieldNotFound(format!("{} (entity {})", field_path, id))
+                        })?;
                 }
             }
         }
@@ -598,6 +616,40 @@ pub fn apply(doc: &mut SceneDocument, cmd: &Command) -> Result<Command, CommandE
     apply_with_context(doc, cmd, &ctx)
 }
 
+/// Apply a batch's commands in order, returning the reversed inverse
+/// batch. CRIT-2: snapshot the doc before the batch; on any command
+/// failure restore the snapshot instead of applying inverses in
+/// sequence (inverse-by-inverse rollback silently discards errors via
+/// `let _ = apply(...)`, so a failing inverse would leave the doc
+/// partially mutated). Extracted (TASK-475) so the post-write
+/// restoration path can be exercised directly in unit tests, apart
+/// from the validate-stage simulation that normally intercepts
+/// failures first.
+fn apply_batch_commands(
+    doc: &mut SceneDocument,
+    commands: &[Command],
+) -> Result<Command, CommandError> {
+    let snapshot = doc.clone();
+    let mut inverses: Vec<Command> = Vec::new();
+    for (i, c) in commands.iter().enumerate() {
+        match apply(doc, c) {
+            Ok(inv) => inverses.push(inv),
+            Err(e) => {
+                *doc = snapshot;
+                return Err(CommandError::BatchFailed {
+                    index: i,
+                    source: Box::new(e),
+                });
+            }
+        }
+    }
+    inverses.reverse();
+    Ok(Command::Batch {
+        label: "inverse".to_string(),
+        commands: inverses,
+    })
+}
+
 /// Like `apply` but uses an explicit `ProcessorContext`. Tests use this to
 /// inject mock asset bodies without touching the global thread-locals.
 pub fn apply_with_context(
@@ -726,33 +778,27 @@ pub fn apply_with_context(
                 value: old_value,
             })
         }
-        // v0.82 P2 (ADR-0025): multi-entity field write. Delegates the
-        // apply + inverse collection to the existing Batch machinery by
-        // wrapping the fan-out as a single `Command::Batch` of per-entity
-        // `SetComponentField`s and recursing. Each inner apply captures
-        // its own pre-state so partial-failure rollback and per-entity
-        // undo both work for free. Validation (empty entity_ids,
-        // de-duplication) is handled in `validate` above; here we only
-        // need to construct the inner batch and recurse.
+        // TASK-475: multi-entity field write. Delegates the apply +
+        // inverse collection to the existing Batch machinery by
+        // wrapping the fan-out as a single `Command::Batch` of
+        // per-entity `SetComponentField`s and recursing. Each inner
+        // apply captures its own pre-state so per-entity undo works.
+        // `apply_with_context` validated this command before dispatch
+        // (non-empty, deduplicated, every destination owns the
+        // component and the field), so the fan-out below trusts
+        // `entity_ids` as-is — no second dedup sweep (the former
+        // linear `seen.iter().any(...)` pass was quadratic and dead:
+        // validation had already rejected every duplicate).
         Command::SetComponentFieldOnMultiple {
             entity_ids,
             type_id,
             field_path,
             value,
         } => {
-            // De-dup while preserving order (validate should have done
-            // this already, but apply must remain defensive — the batch
-            // would otherwise apply the same inner command twice).
-            let mut seen: Vec<StableId> = Vec::with_capacity(entity_ids.len());
-            for id in entity_ids {
-                if !seen.iter().any(|s| s == id) {
-                    seen.push(id.clone());
-                }
-            }
-            let inner: Vec<Command> = seen
-                .into_iter()
+            let inner: Vec<Command> = entity_ids
+                .iter()
                 .map(|id| Command::SetComponentField {
-                    entity_id: id,
+                    entity_id: id.clone(),
                     type_id: type_id.clone(),
                     field_path: field_path.clone(),
                     value: value.clone(),
@@ -821,34 +867,7 @@ pub fn apply_with_context(
                 "BindSceneToSchema must be applied via command_scene_component::apply_bind".to_string()
             ))
         }
-        Command::Batch { commands, .. } => {
-            // CRIT-2: snapshot the doc before the batch. On any command failure,
-            // restore the snapshot in O(1) instead of applying inverses in
-            // sequence. Inverse-by-inverse rollback silently discards errors
-            // via `let _ = apply(...)`, so a failing inverse would leave the
-            // doc partially mutated. Snapshot/restore guarantees the atomic
-            // contract regardless of inverse success.
-            let snapshot = doc.clone();
-            let mut inverses: Vec<Command> = Vec::new();
-            for (i, c) in commands.iter().enumerate() {
-                match apply(doc, c) {
-                    Ok(inv) => inverses.push(inv),
-                    Err(e) => {
-                        *doc = snapshot;
-                        return Err(CommandError::BatchFailed {
-                            index: i,
-                            source: Box::new(e),
-                        });
-                    }
-                }
-            }
-            // Inverse batch: reverse the order of inverses
-            inverses.reverse();
-            Ok(Command::Batch {
-                label: "inverse".to_string(),
-                commands: inverses,
-            })
-        }
+        Command::Batch { commands, .. } => apply_batch_commands(doc, commands),
         Command::PlaceInstance {
             instance_id,
             asset_ref,
@@ -1594,6 +1613,59 @@ mod tests {
         assert!(matches!(result, Err(CommandError::BatchFailed { .. })));
         // Document should be rolled back: 0 entities
         assert_eq!(doc.entities.len(), 0);
+    }
+
+    // TASK-475 AC3: post-write restoration, exercised directly on
+    // `apply_batch_commands` (bypassing the validate-stage simulation
+    // that normally intercepts failures first). The valid first
+    // command really writes (proven by the companion call below),
+    // the second fails, and the snapshot must restore the whole
+    // document — not merely never write.
+    #[test]
+    fn test_batch_snapshot_restores_after_real_write() {
+        let mut doc = empty_doc();
+        doc.entities.push(entity_with_components(
+            "ent_a",
+            "A",
+            vec![transform2d(1.0, 2.0)],
+        ));
+        doc.entities
+            .push(entity_with_components("ent_b", "B", vec![]));
+        let before = serde_json::to_value(&doc).unwrap();
+
+        let write_a = Command::SetComponentField {
+            entity_id: StableId::new("ent_a"),
+            type_id: crate::schema::ComponentTypeId::new("editor.Transform2D"),
+            field_path: "translation.x".to_string(),
+            value: json!(99.0),
+        };
+        let fail_b = Command::SetComponentField {
+            entity_id: StableId::new("ent_b"),
+            type_id: crate::schema::ComponentTypeId::new("editor.Transform2D"),
+            field_path: "translation.x".to_string(),
+            value: json!(42.0),
+        };
+
+        // Companion proof: the first command alone really writes.
+        let mut probe = doc.clone();
+        apply_batch_commands(&mut probe, std::slice::from_ref(&write_a)).unwrap();
+        assert_eq!(
+            probe.entities[0].components[0].values["translation"]["x"],
+            json!(99.0)
+        );
+
+        // With the failing second command, the index-0 write is undone
+        // by snapshot restoration: whole document back to `before`.
+        let result = apply_batch_commands(&mut doc, &[write_a, fail_b]);
+        assert!(
+            matches!(
+                result,
+                Err(CommandError::BatchFailed { index: 1, ref source }) if matches!(source.as_ref(), CommandError::UnknownSchema(_))
+            ),
+            "expected BatchFailed{{index:1, UnknownSchema}}, got {:?}",
+            result
+        );
+        assert_eq!(before, serde_json::to_value(&doc).unwrap());
     }
 
     #[test]
