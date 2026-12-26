@@ -132,6 +132,68 @@ export async function sceneRename(
   }
 }
 
+/**
+ * TASK-504 (R12-A): typed receipt returned by the Rust `save_scene`
+ * write (`SaveSceneReceipt` in editor-bevy `lib.rs`, serialized over
+ * the existing string return). `persistedRevision` is the focus
+ * revision captured with the snapshot that was actually written;
+ * `focusState` says how the focus related to that snapshot after the
+ * deferred OPFS write landed (`current` = still that revision,
+ * `advanced` = edited during the write, `otherScene` = user moved
+ * to another scene, `none` = nothing focused).
+ */
+export interface SceneSaveReceipt {
+  path: string;
+  name: string;
+  sceneId: string;
+  persistedRevision: number;
+  currentRevision: number;
+  currentSceneId: string | null;
+  focusState: "current" | "advanced" | "otherScene" | "none";
+}
+
+function isSceneSaveReceipt(value: unknown): value is SceneSaveReceipt {
+  if (typeof value !== "object" || value === null) return false;
+  const r = value as Record<string, unknown>;
+  return (
+    typeof r.path === "string" &&
+    typeof r.name === "string" &&
+    typeof r.sceneId === "string" &&
+    r.sceneId.length > 0 &&
+    typeof r.persistedRevision === "number" &&
+    Number.isFinite(r.persistedRevision) &&
+    typeof r.currentRevision === "number" &&
+    Number.isFinite(r.currentRevision) &&
+    (r.currentSceneId === null || typeof r.currentSceneId === "string") &&
+    (r.focusState === "current" ||
+      r.focusState === "advanced" ||
+      r.focusState === "otherScene" ||
+      r.focusState === "none")
+  );
+}
+
+/**
+ * TASK-504 (R12-A): save the focused scene under `name` and resolve
+ * with the PERSISTED receipt from the write itself. Throws with
+ * cause when the bridge is unavailable or returns anything that is
+ * not a well-formed receipt — callers must never confirm a save from
+ * a bare success signal or a re-read.
+ */
+export async function sceneSave(name: string): Promise<SceneSaveReceipt> {
+  await waitForEngine();
+  const b = bridge();
+  if (!b?.save_scene) throw new Error("save_scene export not available");
+  const result = await b.save_scene(name);
+  const receipt: unknown =
+    typeof result === "string" ? JSON.parse(result) : result;
+  if (!isSceneSaveReceipt(receipt)) {
+    throw new Error(
+      `save_scene returned an unusable receipt for scene "${name}"`,
+    );
+  }
+  return receipt;
+}
+
 export async function listScenesExtended(): Promise<SceneInfo[]> {
   await waitForEngine();
   const b = bridge();

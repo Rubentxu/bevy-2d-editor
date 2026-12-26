@@ -1605,6 +1605,132 @@ pub fn mark_active_saved() -> Result<(), SceneSessionError> {
         .map_err(SceneSessionError::Focus)
 }
 
+/// TASK-504 (R12-A): how the CURRENT focus relates to a persisted
+/// snapshot identity (`scene_id` + focus revision captured before the
+/// deferred write). The save receipt reports this verbatim; only
+/// `Current` may clear the focus dirty flag.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FocusSaveConfirmation {
+    /// The persisted revision is still focused: name stamped, dirty
+    /// cleared — the focused document IS the persisted document.
+    Current {
+        /// Focus revision after confirmation (== persisted revision).
+        revision: u64,
+    },
+    /// Same scene, edited after the snapshot: name stamped (identity
+    /// sync, TASK-138) but dirty preserved — the draft is ahead of
+    /// what was persisted.
+    Advanced {
+        /// Focus revision now (greater than the persisted one).
+        current_revision: u64,
+    },
+    /// Another scene is focused now: left completely untouched (no
+    /// rename, no dirty change) — the persisted snapshot belongs to
+    /// the registry destination, not to this focus.
+    OtherScene {
+        /// Scene id of the currently focused document.
+        current_scene_id: String,
+        /// Focus revision of the currently focused document.
+        current_revision: u64,
+    },
+    /// No scene is focused (empty/unfocused slot): nothing to stamp
+    /// or clear.
+    NoneFocused,
+}
+
+impl FocusSaveConfirmation {
+    /// Receipt wire name (`current` / `advanced` / `otherScene` / `none`).
+    pub fn state_str(&self) -> &'static str {
+        match self {
+            Self::Current { .. } => "current",
+            Self::Advanced { .. } => "advanced",
+            Self::OtherScene { .. } => "otherScene",
+            Self::NoneFocused => "none",
+        }
+    }
+
+    /// Focus revision to report on the receipt (`0` when unfocused).
+    pub fn current_revision(&self) -> u64 {
+        match self {
+            Self::Current { revision } => *revision,
+            Self::Advanced { current_revision } => *current_revision,
+            Self::OtherScene { current_revision, .. } => *current_revision,
+            Self::NoneFocused => 0,
+        }
+    }
+
+    /// Focused scene id when another scene is focused, else `None`.
+    pub fn current_scene_id(&self) -> Option<&str> {
+        match self {
+            Self::OtherScene { current_scene_id, .. } => Some(current_scene_id),
+            _ => None,
+        }
+    }
+
+    /// True only for `Current` — the one case where the registry
+    /// working scene may be synced to the persisted snapshot and the
+    /// focus dirty flag may clear.
+    pub fn is_current(&self) -> bool {
+        matches!(self, Self::Current { .. })
+    }
+}
+
+/// TASK-504 (R12-A): confirm a completed deferred write against the
+/// focus AS IT IS NOW. The persisted identity (`scene_id`, `revision`
+/// from the pre-write snapshot) is compared with the currently
+/// focused document under one `with_focus_mut` borrow:
+///
+/// - same scene + same revision → stamp `stamped_name`, clear dirty
+///   (`Current`);
+/// - same scene + newer revision → stamp the name, keep dirty
+///   (`Advanced`): the user edited during the write, and that draft
+///   must not be marked saved;
+/// - different scene / nothing focused → touch nothing (`OtherScene`
+///   / `NoneFocused`): a late save landing must never rename or clean
+///   the scene the user moved to.
+///
+/// The name stamp goes through `doc_mut`, which neither records a log
+/// entry nor moves the revision (the TASK-138 save-baseline sync).
+pub fn confirm_focus_saved(
+    scene_id: &str,
+    revision: u64,
+    stamped_name: &str,
+) -> Result<FocusSaveConfirmation, SceneSessionError> {
+    match with_focus_mut(|focus| {
+        let Some(doc) = focus.doc() else {
+            return FocusSaveConfirmation::NoneFocused;
+        };
+        if doc.scene_id != scene_id {
+            return FocusSaveConfirmation::OtherScene {
+                current_scene_id: doc.scene_id.clone(),
+                current_revision: focus.revision(),
+            };
+        }
+        if let Some(doc) = focus.doc_mut() {
+            doc.name = stamped_name.to_string();
+        }
+        if focus.revision() == revision {
+            // Focused with a matching identity: mark_saved cannot fail.
+            let _ = focus.mark_saved();
+            FocusSaveConfirmation::Current { revision }
+        } else {
+            FocusSaveConfirmation::Advanced {
+                current_revision: focus.revision(),
+            }
+        }
+    }) {
+        Some(confirmation) => Ok(confirmation),
+        // `with_focus_mut` also yields `None` when no scene is focused
+        // (no focused path): distinguish a genuinely unfocused session
+        // from an absent/contended/poisoned one via the named
+        // observation outcome (TASK-462).
+        None => match observe_active_scene() {
+            SceneObservationOutcome::Observed(_) => Ok(FocusSaveConfirmation::NoneFocused),
+            _ => Err(SceneSessionError::SessionUnavailable),
+        },
+    }
+}
+
 /// TASK-138 real Discard for the focused scene: revert registry entry
 /// and focus to the baseline document with a fresh log. Returns the
 /// current registry id when an entry backed the focus, else `None`.

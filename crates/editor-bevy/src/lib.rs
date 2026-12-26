@@ -2795,13 +2795,54 @@ pub async fn load_project() -> Result<(), JsValue> {
     Ok(())
 }
 
+/// TASK-504 (R12-A) receipt for `save_scene`: the PERSISTED snapshot's
+/// identity as returned by the write itself — destination name, the
+/// document's stable `sceneId`, and the focus revision captured with
+/// the snapshot — plus how the focus relates to that snapshot AFTER
+/// the deferred OPFS awaits (`current` / `advanced` / `otherScene` /
+/// `none`). Serialized camelCase over the existing `String` return, so
+/// the JS signature is unchanged.
+#[cfg(target_arch = "wasm32")]
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SaveSceneReceipt {
+    path: String,
+    name: String,
+    scene_id: String,
+    persisted_revision: u64,
+    current_revision: u64,
+    current_scene_id: Option<String>,
+    focus_state: &'static str,
+}
+
 /// Save the current SceneDocument to OPFS at `scenes/<name>.scene.json`.
-/// Also clears the `is_dirty` flag on the current scene entry.
+///
+/// TASK-504 (R12-A): confirmation is scoped to the snapshot actually
+/// written. The coherent pre-write observation captures
+/// `(scene_id, revision)`; after the awaits, only the destination
+/// entry's baseline moves to the persisted doc, and the focus is
+/// stamped/cleaned only when it still IS that revision
+/// (`confirm_focus_saved`). Edits made during the write stay dirty,
+/// a scene switch during the write is never renamed or cleaned, and
+/// no other registry entry is touched — the frontend confirms from
+/// the returned receipt instead of reloading the whole project.
+/// Returns the JSON receipt ([`SaveSceneReceipt`]).
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen]
 pub async fn save_scene(name: &str) -> Result<String, JsValue> {
-    let mut doc = scene_session::snapshot_active_doc()
+    let observation = scene_session::active_scene_observation();
+    let mut doc = observation
+        .doc
+        .clone()
         .ok_or_else(|| JsValue::from_str("No scene loaded — call load_scene_json first"))?;
+    let persisted_scene_id = doc.scene_id.clone();
+    // Revision half of the coherent observation token ("{revision}:{scene_id}").
+    let persisted_revision: u64 = observation
+        .revision_token
+        .split(':')
+        .next()
+        .and_then(|r| r.parse().ok())
+        .unwrap_or(0);
     // TASK-138 (D137-B): stamp the save name into the document itself.
     // Previously only the OPFS filename/project list got `name`; the
     // focused doc kept its stale internal name (e.g. "Default Scene"
@@ -2820,19 +2861,47 @@ pub async fn save_scene(name: &str) -> Result<String, JsValue> {
         .await
         .map_err(|e| JsValue::from_str(&e))?;
 
-    // Record the save: baseline := stamped doc (scene reads clean in
-    // both indicators), and stamp the focused doc so it cannot later
-    // overwrite the registry entry name at swap time.
-    with_registry_mut(|r| {
-        let _ = r.mark_saved_for(name, doc.clone());
+    // The write persisted exactly `doc` at `persisted_revision`.
+    // Confirm against the focus as it is NOW: the user may have kept
+    // editing this scene, or switched to another, while OPFS awaited.
+    let confirmation = scene_session::confirm_focus_saved(
+        &persisted_scene_id,
+        persisted_revision,
+        name,
+    )
+    .map_err(|e| JsValue::from_str(&format!("Failed to confirm scene saved: {e}")))?;
+
+    // Baseline := persisted snapshot for the destination ONLY. The
+    // registry working scene syncs solely when the persisted revision
+    // is still focused; otherwise post-snapshot edits (in the focus,
+    // or swapped into this entry when the user moved away) survive
+    // untouched and the entry recomputes dirty against the baseline.
+    let outcome = with_registry_mut(|r| {
+        r.mark_saved_baseline_for(name, doc.clone(), confirmation.is_current())
     });
-    scene_session::with_active_doc_mut(|d| {
-        d.name = name.to_string();
-    });
-    scene_session::mark_active_saved()
-        .map_err(|e| JsValue::from_str(&format!("Failed to mark scene saved: {}", e)))?;
+    // First save: bind the registry current pointer to the new entry
+    // only when its document is still the focused one — registering
+    // the destination, never steering the user's focus by itself.
+    let focus_is_saved_scene = confirmation.is_current()
+        || matches!(
+            confirmation,
+            scene_session::FocusSaveConfirmation::Advanced { .. }
+        );
+    if outcome.created && focus_is_saved_scene {
+        with_registry_mut(|r| r.set_current(Some(name.to_string())));
+    }
     mark_dirty();
-    Ok(path)
+    let receipt = SaveSceneReceipt {
+        path,
+        name: name.to_string(),
+        scene_id: persisted_scene_id,
+        persisted_revision,
+        current_revision: confirmation.current_revision(),
+        current_scene_id: confirmation.current_scene_id().map(str::to_string),
+        focus_state: confirmation.state_str(),
+    };
+    serde_json::to_string(&receipt)
+        .map_err(|e| JsValue::from_str(&format!("serialize receipt: {e}")))
 }
 
 /// Resync Scene Instances on scene load.

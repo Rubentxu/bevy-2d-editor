@@ -32,6 +32,7 @@ import {
   sceneDiscardChanges,
   sceneDelete,
   sceneRename,
+  sceneSave,
 } from "../services/scenes";
 import { findSourceLocation } from "../services/code-files";
 import { createSceneApi } from "../services/scene-api";
@@ -62,7 +63,7 @@ import {
 import { mountSample, SAMPLES, type SampleId } from "../services/sampleLoader";
 import { callBridge, callBridgeSync } from "../services/bridge-call";
 import { resolveMultiEditDestinations } from "./multiSelectProjection";
-import { confirmSavedScene } from "./scene-list-reconciliation";
+import { confirmSaveReceipt } from "./scene-list-reconciliation";
 import type { SceneListObservation } from "./useScenes";
 import type { NavigationTarget } from "../types/navigation";
 import type { DocumentTarget } from "./useEditorWorkspaceController";
@@ -774,93 +775,56 @@ export function useSceneHandlers(
 
   /**
    * TASK-357: one save path behind the modal confirm and Ctrl+S.
-   * The Rust `save_scene` writes `scenes/<name>.scene.json` +
-   * `project.json` to OPFS but does not register a brand-new name
-   * in the in-memory registry (Assets ▸ Scenes kept showing 0 and
-   * the tab kept its old name), and the frontend never re-read the
-   * lists after saving. So: verify the file actually persisted
-   * before claiming success, then rebuild the registry from
-   * `project.json` via `load_project` and land back on the saved
-   * scene. Any failure surfaces as a visible error toast — the
-   * success toast is only claimed after persistence is verified.
+   * TASK-504 (R12-A): the save confirms over the PERSISTED receipt
+   * returned by the Rust write itself (`sceneSave` →
+   * `SaveSceneReceipt`: destination + scene id + persisted focus
+   * revision + post-write focus state). No `load_project` runs as a
+   * save side effect: reloading rebuilt EVERY registry entry from
+   * disk with fresh logs and replaced the focused document, which
+   * discarded another tab's in-flight edits/history (and this
+   * scene's post-snapshot edits) before confirmation even looked.
+   * The Rust save now registers/baselines only the destination and
+   * stamps/cleans the focus only when it still is the persisted
+   * revision; the frontend re-reads only the scene LIST (registry
+   * observation) and confirms the receipt against it.
    */
-  // TASK-488: resolves true only when the save fully reconciled
-  // (persisted + reopened + refreshed), so chained continuations
-  // (save-and-switch) never proceed on a failed first save.
+  // TASK-488: resolves true only when the save fully confirmed, so
+  // chained continuations (save-and-switch) never proceed on a
+  // failed or superseded save.
   // TASK-493 (R11-D) AC1: confirmation binds the REGISTERED
-  // identity (backend id) observed in the coherent post-save
-  // scene-list observation — clean, not stale/error. A file on
-  // disk whose registration was never observed, or a document
-  // edited during the save, is an honest typed failure (dirty
-  // preserved), never a success toast over an unobserved revision.
+  // identity observed after the save — clean, not stale/error.
+  // TASK-504 refusal causes are typed (`confirmSaveReceipt`):
+  // receipt-destination mismatch, draft advanced during the write
+  // (snapshot persisted, draft still dirty), dirty-again entry,
+  // unobserved registration, stale/error observation. Every refusal
+  // preserves dirty and never navigates.
   const saveSceneByName = useCallback(
     async (name: string): Promise<boolean> => {
-      let path: string;
+      let receipt;
       try {
-        path = await callBridge("save_scene", name);
-        const persisted = await (window as any).opfs_exists?.(
-          `scenes/${name}.scene.json`,
-        );
-        if (!persisted) {
-          addToast(
-            `Save failed: scene file "${name}" was not persisted to storage`,
-            "error",
-          );
-          return false;
-        }
+        receipt = await sceneSave(name);
       } catch (e) {
         addToast(`Save failed: ${e}`, "error");
         return false;
       }
-      try {
-        await callBridge("load_project");
-      } catch (e) {
-        addToast(
-          `Saved scene "${name}" to ${path}, but it could not be reopened: ${e}`,
-          "error",
-        );
-        return false;
-      }
-      const refuse = (cause: string): boolean => {
-        addToast(
-          `Saved scene "${name}" to ${path}, but the save is not confirmed: ${cause} — keep editing and save again`,
-          "error",
-        );
-        return false;
-      };
-      let observation = await scenes.refresh();
-      let verdict = confirmSavedScene(observation, name);
+      const observation = await scenes.refresh();
+      const verdict = confirmSaveReceipt(receipt, name, observation);
       if (!verdict.confirmed) {
-        return refuse(
-          verdict.cause === "dirty-after-save"
-            ? "the document changed while saving, so the observed scene is dirty again"
-            : verdict.cause === "stale-or-error"
-              ? `the scene list could not be observed (${observation.error ?? "stale"})`
-              : `no registered scene "${name}" was observed after reopening`,
-        );
-      }
-      if (observation.currentId !== verdict.registeredId) {
-        // Land on the registered identity by its backend id (never
-        // by title inference), then re-observe before claiming.
-        try {
-          await sceneSwitchCommit(verdict.registeredId);
-        } catch (e) {
-          return refuse(`it could not be reopened as the current scene: ${e}`);
-        }
-        observation = await scenes.refresh();
-        verdict = confirmSavedScene(observation, name);
-        if (!verdict.confirmed) {
-          return refuse(
-            verdict.cause === "dirty-after-save"
-              ? "the document changed while saving, so the observed scene is dirty again"
-              : verdict.cause === "stale-or-error"
-                ? `the scene list could not be observed (${observation.error ?? "stale"})`
-                : `no registered scene "${name}" was observed after reopening`,
-          );
-        }
+        const message =
+          verdict.cause === "receipt-mismatch"
+            ? `Save failed: the persisted receipt does not match scene "${name}" — nothing was confirmed and your edits are preserved; save again`
+            : verdict.cause === "draft-advanced"
+              ? `Saved a snapshot of "${name}" to ${receipt.path}, but you kept editing during the save — the current draft is still unsaved; save again when ready`
+              : verdict.cause === "dirty-after-save"
+                ? `Saved scene "${name}" to ${receipt.path}, but the document changed right after saving so it is dirty again — keep editing and save again`
+                : verdict.cause === "stale-or-error"
+                  ? `Saved scene "${name}" to ${receipt.path}, but the scene list could not be observed (${observation.error ?? "stale"}) — save again to confirm`
+                  : `Saved scene "${name}" to ${receipt.path}, but no registered scene "${name}" was observed after saving — save again to confirm`;
+        addToast(message, "error");
+        return false;
       }
       await scene.refresh();
-      console.log(`Saved to ${path}`);
+      console.log(`Saved to ${receipt.path}`);
       addToast(`Saved scene "${name}"`, "success");
       return true;
     },
@@ -1512,12 +1476,13 @@ export function useSceneHandlers(
       dialogs.setSaveModalOpen(true);
       return;
     } else if (saveName) {
-      try {
-        await callBridge("save_scene", saveName);
-      } catch (e) {
-        // TASK-38 AC3: a failed save must surface and must not switch
-        // away from the unsaved scene as if the save had succeeded.
-        addToast(`Save failed: ${e}`, "error");
+      // TASK-504 (R12-A): the guard-save shares the receipt path —
+      // no divergent raw `save_scene` confirmation. A refused save
+      // (failure, or draft advanced during the write) surfaces its
+      // typed cause via saveSceneByName and must not switch away
+      // from the unsaved scene as if it had succeeded (TASK-38 AC3).
+      const saved = await saveSceneByName(saveName);
+      if (!saved) {
         return;
       }
     }
@@ -1568,16 +1533,16 @@ export function useSceneHandlers(
         return;
       }
       const saveName = target?.name ?? id;
-      try {
-        await callBridge("save_scene", saveName);
-      } catch (e) {
-        addToast(`Save failed: ${e}`, "error");
+      // TASK-504 (R12-A): receipt-confirmed save only — a refusal
+      // (failure / draft advanced / unobserved registration) keeps
+      // the scene dirty and surfaces its cause; no divergent raw
+      // `save_scene` + blind refresh route.
+      const saved = await saveSceneByName(saveName);
+      if (!saved) {
         return;
       }
-      await scene.refresh();
-      await scenes.refresh();
     },
-    [scenes, scene, addToast, dialogs],
+    [scenes, scene, addToast, dialogs, saveSceneByName],
   );
 
   const handleDiscardSceneInPlace = useCallback(

@@ -45,6 +45,15 @@ pub struct SceneInfo {
     pub is_dirty: bool,
 }
 
+/// Outcome of [`SceneRegistry::mark_saved_baseline_for`] (TASK-504):
+/// the registry key that received the persisted baseline, and whether
+/// this save created the entry (first save) rather than updating one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedBaselineOutcome {
+    pub key: String,
+    pub created: bool,
+}
+
 /// Result of a switch attempt.
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -392,24 +401,80 @@ impl SceneRegistry {
     }
 
     /// Record a successful save of `doc` for the entry addressed by
-    /// `name` (registry key, else entry scene name, else current).
-    /// The baseline becomes `doc`, so the scene reads clean.
-    /// Returns the resolved registry key, if any.
+    /// `name` (registry key, else entry scene name). The baseline
+    /// becomes `doc`, so the scene reads clean. Returns the resolved
+    /// registry key, if any.
+    ///
+    /// TASK-504: the former fallback to the CURRENT entry is gone —
+    /// when a deferred write lands after the user switched scenes,
+    /// that fallback stamped the saved snapshot onto whichever scene
+    /// was focused by then. Unresolved names now return `None` and
+    /// touch nothing; the save path uses
+    /// [`Self::mark_saved_baseline_for`] (strict destination +
+    /// insert-on-first-save).
     pub fn mark_saved_for(&self, name: &str, doc: SceneDocument) -> Option<String> {
         let mut entries = lock_or_recover(&self.entries, "scene_registry.entries");
         let key = if entries.contains_key(name) {
-            Some(name.to_string())
+            name.to_string()
         } else if let Some((k, _)) = entries.iter().find(|(_, e)| e.scene.name == name) {
-            Some(k.clone())
+            k.clone()
         } else {
-            lock_or_recover(&self.current_scene_id, "scene_registry.current_scene_id").clone()
-        }?;
+            return None;
+        };
         let entry = entries.get_mut(&key)?;
         entry.baseline_scene = doc.clone();
         entry.scene = doc;
         entry.ever_saved = true;
         entry.is_dirty = false;
         Some(key)
+    }
+
+    /// TASK-504 (R12-A): record the PERSISTED snapshot as the baseline
+    /// of exactly the destination `name` — the receipt-scoped save
+    /// confirmation. Strict by registry key: a missing destination is
+    /// created (first save) instead of falling back to whichever
+    /// entry is current. Only that entry is modified; every other
+    /// entry keeps its scene, baseline, log and dirty flag intact.
+    ///
+    /// `sync_scene_doc` must be true only when the persisted revision
+    /// is still the focused one: the entry's working scene then
+    /// equals the snapshot. When the draft advanced during the write
+    /// (or another scene is focused), the working scene is left
+    /// untouched so post-snapshot edits survive, and `is_dirty` is
+    /// recomputed against the new baseline.
+    pub fn mark_saved_baseline_for(
+        &self,
+        name: &str,
+        doc: SceneDocument,
+        sync_scene_doc: bool,
+    ) -> SavedBaselineOutcome {
+        let mut entries = lock_or_recover(&self.entries, "scene_registry.entries");
+        if let Some(entry) = entries.get_mut(name) {
+            entry.baseline_scene = doc.clone();
+            if sync_scene_doc {
+                entry.scene = doc;
+            }
+            entry.ever_saved = true;
+            entry.is_dirty = compute_dirty(&entry.scene, &entry.baseline_scene, true);
+            return SavedBaselineOutcome {
+                key: name.to_string(),
+                created: false,
+            };
+        }
+        entries.insert(
+            name.to_string(),
+            SceneEntry {
+                baseline_scene: doc.clone(),
+                scene: doc,
+                log: OperationLog::new_const(),
+                is_dirty: false,
+                ever_saved: true,
+            },
+        );
+        SavedBaselineOutcome {
+            key: name.to_string(),
+            created: true,
+        }
     }
 
     /// Revert an entry to its baseline (created doc if never saved,
@@ -723,6 +788,140 @@ mod tests {
         assert_eq!(reverted, edited);
         assert_eq!(registry.get("A").unwrap().scene, edited);
         assert!(!registry.get("A").unwrap().is_dirty);
+    }
+
+    #[test]
+    fn task504_baseline_update_preserves_draft_and_other_entries() {
+        // TASK-504 (R12-A): a persisted snapshot moves ONLY the
+        // destination baseline. With sync=false (draft advanced
+        // during the write, or another scene focused), the working
+        // scene keeps its post-snapshot edits and reads dirty
+        // against the new baseline; the other entry (scene, log
+        // size, dirty) is untouched.
+        let registry = SceneRegistry::new();
+        registry.create("A").unwrap();
+        registry.create("B").unwrap();
+        let mut persisted = registry.get("A").unwrap().scene.clone();
+        persisted.entities.push(crate::document::Entity {
+            id: crate::document::StableId::new("saved-1"),
+            local_id: crate::document::LocalId::new("saved-1"),
+            name: "PersistedEnt".to_string(),
+            parent: None,
+            components: vec![],
+            extension_data: BTreeMap::new(),
+        });
+        let mut draft = persisted.clone();
+        draft.entities.push(crate::document::Entity {
+            id: crate::document::StableId::new("draft-1"),
+            local_id: crate::document::LocalId::new("draft-1"),
+            name: "DraftEnt".to_string(),
+            parent: None,
+            components: vec![],
+            extension_data: BTreeMap::new(),
+        });
+        registry.store_to("A", draft.clone(), OperationLog::new_const());
+        let b_before = registry.get("B").unwrap();
+        assert!(b_before.is_dirty);
+
+        let outcome = registry.mark_saved_baseline_for("A", persisted.clone(), false);
+        assert_eq!(
+            outcome,
+            SavedBaselineOutcome {
+                key: "A".to_string(),
+                created: false,
+            }
+        );
+        let a = registry.get("A").unwrap();
+        assert_eq!(a.baseline_scene, persisted);
+        assert_eq!(a.scene, draft, "post-snapshot draft must survive");
+        assert!(a.is_dirty, "draft ahead of the persisted baseline is dirty");
+        assert!(a.ever_saved);
+
+        let b_after = registry.get("B").unwrap();
+        assert_eq!(b_after.scene, b_before.scene);
+        assert_eq!(b_after.baseline_scene, b_before.baseline_scene);
+        assert_eq!(b_after.is_dirty, b_before.is_dirty);
+        assert_eq!(b_after.ever_saved, b_before.ever_saved);
+    }
+
+    #[test]
+    fn task504_baseline_sync_marks_current_revision_clean() {
+        // sync=true (persisted revision still focused): working
+        // scene := persisted snapshot, entry reads clean.
+        let registry = SceneRegistry::new();
+        registry.create("A").unwrap();
+        let mut edited = registry.get("A").unwrap().scene.clone();
+        edited.entities.push(crate::document::Entity {
+            id: crate::document::StableId::new("e1"),
+            local_id: crate::document::LocalId::new("e1"),
+            name: "SavedEnt".to_string(),
+            parent: None,
+            components: vec![],
+            extension_data: BTreeMap::new(),
+        });
+        registry.store_to("A", edited.clone(), OperationLog::new_const());
+        assert!(registry.get("A").unwrap().is_dirty);
+
+        let outcome = registry.mark_saved_baseline_for("A", edited.clone(), true);
+        assert!(!outcome.created);
+        let a = registry.get("A").unwrap();
+        assert_eq!(a.scene, edited);
+        assert_eq!(a.baseline_scene, edited);
+        assert!(!a.is_dirty);
+        assert!(a.ever_saved);
+    }
+
+    #[test]
+    fn task504_first_save_creates_only_the_destination_entry() {
+        // First save of an unregistered destination INSERTS that
+        // entry (clean, ever_saved) and leaves the existing dirty
+        // entry — scene and dirty flag — exactly as it was. The old
+        // fallback stamped the snapshot onto the CURRENT entry.
+        let registry = SceneRegistry::new();
+        registry.create("B").unwrap();
+        registry.set_current(Some("B".to_string()));
+        let b_before = registry.get("B").unwrap();
+        let new_doc = make_doc("Fresh504");
+
+        let outcome = registry.mark_saved_baseline_for("Fresh504", new_doc.clone(), true);
+        assert_eq!(
+            outcome,
+            SavedBaselineOutcome {
+                key: "Fresh504".to_string(),
+                created: true,
+            }
+        );
+        let fresh = registry.get("Fresh504").unwrap();
+        assert_eq!(fresh.scene, new_doc);
+        assert_eq!(fresh.baseline_scene, new_doc);
+        assert!(!fresh.is_dirty);
+        assert!(fresh.ever_saved);
+
+        let b_after = registry.get("B").unwrap();
+        assert_eq!(b_after.scene, b_before.scene);
+        assert_eq!(b_after.baseline_scene, b_before.baseline_scene);
+        assert_eq!(b_after.is_dirty, b_before.is_dirty);
+        assert!(!b_after.ever_saved, "B was never persisted by A's save");
+    }
+
+    #[test]
+    fn task504_mark_saved_for_never_falls_back_to_current() {
+        // Unknown destination: `mark_saved_for` resolves nothing and
+        // touches no entry — in particular not the current one.
+        let registry = SceneRegistry::new();
+        registry.create("B").unwrap();
+        registry.set_current(Some("B".to_string()));
+        let b_before = registry.get("B").unwrap();
+
+        assert_eq!(
+            registry.mark_saved_for("Nope504", make_doc("Nope504")),
+            None
+        );
+        let b_after = registry.get("B").unwrap();
+        assert_eq!(b_after.scene, b_before.scene);
+        assert_eq!(b_after.baseline_scene, b_before.baseline_scene);
+        assert_eq!(b_after.is_dirty, b_before.is_dirty);
+        assert!(!b_after.ever_saved);
     }
 
     #[test]

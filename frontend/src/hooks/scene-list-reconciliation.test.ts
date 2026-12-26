@@ -28,8 +28,10 @@
 import {
   canDirectSave,
   confirmSavedScene,
+  confirmSaveReceipt,
   reconcileSceneList,
   type RegisteredSceneLike,
+  type SaveSceneReceiptLike,
 } from "./scene-list-reconciliation";
 
 let assertions = 0;
@@ -377,6 +379,94 @@ eq(
   [true, false, false, false],
   "direct-save: only id-verified registered may skip the naming modal",
 );
+
+// ── 15. TASK-504 receipt confirmation (persisted, no reload) ────────
+{
+  const receipt = (
+    over: Partial<SaveSceneReceiptLike> = {},
+  ): SaveSceneReceiptLike => ({
+    path: "scenes/A.scene.json",
+    name: "A",
+    sceneId: "scene-a",
+    persistedRevision: 7,
+    currentRevision: 7,
+    currentSceneId: "scene-a",
+    focusState: "current",
+    ...over,
+  });
+  const obs = (
+    scenes: RegisteredSceneLike[],
+    error: string | null = null,
+    stale = false,
+  ) => ({ scenes, error, stale });
+
+  eq(
+    confirmSaveReceipt(receipt(), "A", obs([reg("A"), reg("B", "B", true)])),
+    { confirmed: true, registeredId: "A", focusState: "current" },
+    "receipt: current + registered clean confirms (other tab B dirty untouched by the verdict)",
+  );
+  eq(
+    confirmSaveReceipt(receipt({ name: "Wrong" }), "A", obs([reg("A")])),
+    { confirmed: false, cause: "receipt-mismatch" },
+    "receipt: destination mismatch refuses",
+  );
+  eq(
+    confirmSaveReceipt(receipt({ sceneId: "" }), "A", obs([reg("A")])),
+    { confirmed: false, cause: "receipt-mismatch" },
+    "receipt: missing persisted identity refuses",
+  );
+  eq(
+    confirmSaveReceipt(
+      receipt({ focusState: "advanced", currentRevision: 9 }),
+      "A",
+      obs([reg("A")]),
+    ),
+    { confirmed: false, cause: "draft-advanced" },
+    "receipt: edited during write refuses as draft-advanced even when the entry reads clean",
+  );
+  eq(
+    confirmSaveReceipt(receipt(), "A", obs([reg("A", "A", true)])),
+    { confirmed: false, cause: "dirty-after-save" },
+    "receipt: current but entry dirty again refuses",
+  );
+  eq(
+    confirmSaveReceipt(receipt(), "A", obs([reg("B")])),
+    { confirmed: false, cause: "not-registered" },
+    "receipt: destination not observed registered refuses",
+  );
+  eq(
+    confirmSaveReceipt(receipt(), "A", obs([reg("A")], "boom")),
+    { confirmed: false, cause: "stale-or-error" },
+    "receipt: observation error refuses",
+  );
+  eq(
+    confirmSaveReceipt(receipt(), "A", obs([reg("A")], null, true)),
+    { confirmed: false, cause: "stale-or-error" },
+    "receipt: stale observation refuses",
+  );
+  eq(
+    confirmSaveReceipt(
+      receipt({
+        focusState: "otherScene",
+        currentSceneId: "scene-b",
+        currentRevision: 3,
+      }),
+      "A",
+      obs([reg("A"), reg("B", "B", true)]),
+    ),
+    { confirmed: true, registeredId: "A", focusState: "otherScene" },
+    "receipt: switched during write still confirms the persisted scene; B dirty preserved",
+  );
+  eq(
+    confirmSaveReceipt(
+      receipt({ focusState: "none", currentSceneId: null, currentRevision: 0 }),
+      "A",
+      obs([reg("A")]),
+    ),
+    { confirmed: true, registeredId: "A", focusState: "none" },
+    "receipt: unfocused after write still confirms the persisted scene",
+  );
+}
 
 console.log(
   `scene-list-reconciliation: ${assertions}/${assertions} assertions passed`,

@@ -199,6 +199,100 @@ export type SaveConfirmation =
  * caller surfaces a typed failure and preserves dirty instead of
  * claiming success over an unobserved or superseded revision.
  */
+/**
+ * TASK-504 (R12-A): the typed receipt returned by the Rust
+ * `save_scene` write itself (see `services/scenes.ts:sceneSave`).
+ * `persistedRevision` is the focus revision captured with the
+ * snapshot that was written; `focusState` reports how the focus
+ * related to that snapshot once the deferred write landed.
+ */
+export interface SaveSceneReceiptLike {
+  path: string;
+  name: string;
+  sceneId: string;
+  persistedRevision: number;
+  currentRevision: number;
+  currentSceneId: string | null;
+  focusState: "current" | "advanced" | "otherScene" | "none";
+}
+
+export type SaveReceiptConfirmation =
+  | {
+      confirmed: true;
+      registeredId: string;
+      focusState: "current" | "otherScene" | "none";
+    }
+  | {
+      confirmed: false;
+      cause:
+        | "receipt-mismatch"
+        | "draft-advanced"
+        | "dirty-after-save"
+        | "not-registered"
+        | "stale-or-error";
+    };
+
+/**
+ * TASK-504 (R12-A): confirm a save from the PERSISTED receipt, not
+ * from a project reload. The receipt's destination identity must
+ * match the requested save, and the destination entry must be
+ * observed registered in the (list-only) post-save observation:
+ *
+ * - `advanced` (edited during the write): the snapshot IS persisted,
+ *   but the draft ahead of it is not — refused as `draft-advanced`
+ *   so the caller surfaces the distinction and preserves dirty;
+ *   continuations must not navigate as if the draft were saved.
+ * - `current` but the observed entry is dirty again: an edit landed
+ *   between the Rust confirmation and the observation —
+ *   `dirty-after-save`, same refusal.
+ * - `otherScene` / `none`: the persisted scene is confirmed; the
+ *   user moved on during the write and that focus is none of this
+ *   save's business.
+ */
+export function confirmSaveReceipt(
+  receipt: SaveSceneReceiptLike,
+  expectedName: string,
+  observation: {
+    scenes: ReadonlyArray<{
+      id: string;
+      is_dirty: boolean;
+      provisional?: boolean;
+    }>;
+    error: string | null;
+    stale: boolean;
+  },
+): SaveReceiptConfirmation {
+  if (
+    receipt.name !== expectedName ||
+    typeof receipt.sceneId !== "string" ||
+    receipt.sceneId.length === 0 ||
+    !Number.isFinite(receipt.persistedRevision) ||
+    receipt.persistedRevision < 0
+  ) {
+    return { confirmed: false, cause: "receipt-mismatch" };
+  }
+  if (receipt.focusState === "advanced") {
+    return { confirmed: false, cause: "draft-advanced" };
+  }
+  if (observation.error !== null || observation.stale) {
+    return { confirmed: false, cause: "stale-or-error" };
+  }
+  const entry = observation.scenes.find(
+    (s) => s.id === receipt.name && !s.provisional,
+  );
+  if (!entry) {
+    return { confirmed: false, cause: "not-registered" };
+  }
+  if (receipt.focusState === "current" && entry.is_dirty) {
+    return { confirmed: false, cause: "dirty-after-save" };
+  }
+  return {
+    confirmed: true,
+    registeredId: entry.id,
+    focusState: receipt.focusState,
+  };
+}
+
 export function confirmSavedScene(
   observation: {
     scenes: ReadonlyArray<{
