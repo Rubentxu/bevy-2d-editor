@@ -33,15 +33,22 @@ import {
   type WindowWithBridge,
 } from "./EditorGateway";
 import {
+  beginLogicRead,
   detectLogicCapability,
   getEngineBridge,
+  getLogicConnectionEpoch,
   getLogicReadHealth,
+  getLogicReadObservation,
+  isCurrentLogicRead,
+  joinLogicRead,
   logicReadHealthEntry,
   LOGIC_EXPORT_NAMES,
   LOGIC_READ_EXPORTS,
   noteLogicCapability,
   noteLogicReadOutcome,
+  publishLogicRead,
   subscribeLogicReadHealth,
+  subscribeLogicReadObservation,
 } from "../engine-bridge";
 
 // ── tiny assertion helpers (same pattern as webmcp-adapter.test.ts) ───────
@@ -637,6 +644,250 @@ function proofLogicReadHealth(): void {
   noteLogicCapability({ available: true, missing: [] });
 }
 
+// ── TASK-495: data + health as one atomic, shared observation ────────────
+
+function deferred495<T>(): {
+  promise: Promise<T>;
+  resolve: (v: T) => void;
+  reject: (e: unknown) => void;
+} {
+  let resolve!: (v: T) => void;
+  let reject!: (e: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+async function proofLogicObservation495(): Promise<void> {
+  const originalError = console.error;
+  const logged: string[] = [];
+  console.error = (...args: unknown[]) => {
+    logged.push(args.map(String).join(" "));
+  };
+  try {
+    noteLogicCapability({ available: true, missing: [] });
+
+    // Baseline payload published through the shared observation.
+    const t0 = beginLogicRead("graph");
+    check(
+      publishLogicRead("graph", t0, { kind: "set", value: "v1" }, null),
+      "TASK-495 observation: fresh token publishes data+available",
+    );
+    check(
+      getLogicReadObservation("graph").data === "v1" &&
+        getLogicReadObservation("graph").health.status === "available",
+      "TASK-495 observation: snapshot carries data and health together",
+    );
+    check(
+      getLogicReadObservation("graph") === getLogicReadObservation("graph"),
+      "TASK-495 observation: snapshot identity stable while unchanged",
+    );
+
+    // Single-flight: three concurrent consumers (App/inspector/editor
+    // mount wave) share ONE effective load. Before TASK-495 the same
+    // wave issued 3 bridge hits per capability (one per instance).
+    let loaderCalls = 0;
+    const gate = deferred495<string>();
+    const loader = async (): Promise<string> => {
+      loaderCalls += 1;
+      return gate.promise;
+    };
+    const started = Date.now();
+    const joins = [
+      joinLogicRead("logState", loader),
+      joinLogicRead("logState", loader),
+      joinLogicRead("logState", loader),
+    ];
+    check(
+      joins[0].token === joins[1].token && joins[1].token === joins[2].token,
+      "TASK-495 single-flight: concurrent joiners share one token",
+    );
+    setTimeout(() => gate.resolve("log-v1"), 40);
+    const values = await Promise.all(joins.map((j) => j.promise));
+    const wallMs = Date.now() - started;
+    check(
+      loaderCalls === 1 &&
+        values.every((v) => v === "log-v1") &&
+        publishLogicRead(
+          "logState",
+          joins[0].token,
+          { kind: "set", value: values[0] },
+          null,
+        ) &&
+        getLogicReadObservation("logState").data === "log-v1",
+      `TASK-495 single-flight: 3 consumers, 1 loader hit (got ${loaderCalls})`,
+    );
+    console.log(
+      `TASK-495 measure: mount-wave hits before=3/capability after=${loaderCalls}/capability, join wall=${wallMs}ms (3 serial loads >=120ms)`,
+    );
+    check(
+      wallMs < 120,
+      `TASK-495 single-flight: joined wall ${wallMs}ms beats serial loads`,
+    );
+
+    // Stale success cannot clear a recent failure nor overwrite data.
+    const stale = beginLogicRead("graph");
+    const recent = beginLogicRead("graph");
+    check(
+      !isCurrentLogicRead(stale) && isCurrentLogicRead(recent),
+      "TASK-495 freshness: only the newest token is current",
+    );
+    publishLogicRead(
+      "graph",
+      recent,
+      { kind: "keep" },
+      {
+        status: "failed",
+        cause: "boom495",
+      },
+    );
+    const staleAccepted = publishLogicRead(
+      "graph",
+      stale,
+      { kind: "set", value: "stale-data" },
+      null,
+    );
+    check(
+      staleAccepted === false &&
+        getLogicReadObservation("graph").data === "v1" &&
+        getLogicReadObservation("graph").health.status === "failed" &&
+        getLogicReadObservation("graph").health.cause === "boom495",
+      "TASK-495 staleness: late success publishes nothing; recent failure and last data stand",
+    );
+
+    // Atomicity: one publish changing data AND health notifies once,
+    // with no intermediate new-data/old-health snapshot.
+    const seen: string[] = [];
+    const unsubscribe = subscribeLogicReadObservation(() => {
+      const obs = getLogicReadObservation("graph");
+      seen.push(`${String(obs.data)}|${obs.health.status}`);
+    });
+    const tAtomic = beginLogicRead("graph");
+    publishLogicRead("graph", tAtomic, { kind: "set", value: "v2" }, null);
+    check(
+      JSON.stringify(seen) === JSON.stringify(["v2|available"]),
+      `TASK-495 atomicity: recovery publishes once, consistently (got ${JSON.stringify(seen)})`,
+    );
+    seen.length = 0;
+    const tAtomic2 = beginLogicRead("graph");
+    publishLogicRead(
+      "graph",
+      tAtomic2,
+      { kind: "set", value: "v3" },
+      {
+        status: "failed",
+        cause: "boom496",
+      },
+    );
+    check(
+      JSON.stringify(seen) === JSON.stringify(["v3|failed"]),
+      `TASK-495 atomicity: data+failed appear together, never new data under old health (got ${JSON.stringify(seen)})`,
+    );
+    unsubscribe();
+
+    // Unavailable clears the payload in the same publication.
+    const tUnavail = beginLogicRead("graph");
+    publishLogicRead(
+      "graph",
+      tUnavail,
+      { kind: "clear" },
+      { status: "unavailable", cause: "get_logic_graph export not available" },
+    );
+    const unavailObs = getLogicReadObservation("graph");
+    check(
+      unavailObs.data === undefined &&
+        unavailObs.health.status === "unavailable",
+      "TASK-495 unavailable: payload cleared beside unavailable health",
+    );
+
+    // Empty is its own type-level state: available health, null payload.
+    const tEmpty = beginLogicRead("graph");
+    publishLogicRead("graph", tEmpty, { kind: "set", value: null }, null);
+    const emptyObs = getLogicReadObservation("graph");
+    check(
+      emptyObs.data === null &&
+        emptyObs.health.status === "available" &&
+        emptyObs.health.cause === null,
+      "TASK-495 empty: available + null payload, distinct from unavailable/failed",
+    );
+
+    // Force supersedes an in-flight load (post-mutation refresh).
+    let firstCalls = 0;
+    let secondCalls = 0;
+    const gate1 = deferred495<string>();
+    const first = joinLogicRead("descriptors", async () => {
+      firstCalls += 1;
+      return gate1.promise;
+    });
+    const second = joinLogicRead(
+      "descriptors",
+      async () => {
+        secondCalls += 1;
+        return "desc-v2";
+      },
+      { force: true },
+    );
+    check(
+      firstCalls === 1 &&
+        secondCalls === 1 &&
+        first.token !== second.token &&
+        !isCurrentLogicRead(first.token),
+      "TASK-495 force: superseding load starts, in-flight token orphaned",
+    );
+    gate1.resolve("desc-stale");
+    await first.promise;
+    check(
+      publishLogicRead(
+        "descriptors",
+        first.token,
+        { kind: "set", value: "desc-stale" },
+        null,
+      ) === false,
+      "TASK-495 force: orphaned pre-mutation response cannot publish",
+    );
+    const secondValue = await second.promise;
+    publishLogicRead(
+      "descriptors",
+      second.token,
+      { kind: "set", value: secondValue },
+      null,
+    );
+    check(
+      getLogicReadObservation("descriptors").data === "desc-v2",
+      "TASK-495 force: post-mutation load publishes",
+    );
+
+    // Reconnect epoch: old tokens die, payloads drop, health re-derives.
+    const preEpoch = beginLogicRead("graph");
+    const epochBefore = getLogicConnectionEpoch();
+    noteLogicCapability({ available: true, missing: [] });
+    const reconnected = getLogicReadObservation("graph");
+    check(
+      getLogicConnectionEpoch() === epochBefore + 1 &&
+        !isCurrentLogicRead(preEpoch) &&
+        publishLogicRead(
+          "graph",
+          preEpoch,
+          { kind: "set", value: "ghost" },
+          null,
+        ) === false &&
+        reconnected.data === undefined &&
+        reconnected.health.status === "available",
+      "TASK-495 epoch: reconnect invalidates tokens and clears payloads",
+    );
+    check(
+      getLogicReadHealth().graph.status === "available" &&
+        getLogicReadHealth().descriptors.status === "available",
+      "TASK-495 epoch: TASK-483 health snapshot stays coherent with observations",
+    );
+  } finally {
+    console.error = originalError;
+    noteLogicCapability({ available: true, missing: [] });
+  }
+}
+
 // ── run ────────────────────────────────────────────────────────────────────
 
 async function main(): Promise<void> {
@@ -649,6 +900,7 @@ async function main(): Promise<void> {
   await proofTypedCallBridge();
   proofLogicCapabilityAndClassifier();
   proofLogicReadHealth();
+  await proofLogicObservation495();
   console.log(`BRIDGE-CALL NODE PROOF: PASS (${assertions} assertions)`);
 }
 

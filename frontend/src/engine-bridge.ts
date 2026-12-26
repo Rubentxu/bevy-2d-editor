@@ -219,6 +219,71 @@ export function noteLogicReadOutcome(
   cap: LogicReadCapability,
   outcome: LogicReadOutcome | null,
 ): void {
+  applyLogicReadOutcome(cap, outcome);
+}
+
+// TASK-495: data + health as ONE atomic observation per capability.
+// TASK-483 shared only the health; each mounted hook instance kept its
+// own copy of graph/logState/descriptors, so concurrent readers could
+// publish new data under old health, preserve divergent data under the
+// same health, and a slow stale success could clear a recent failure.
+// The store below is the single owner: a read publishes its data slot
+// and its health outcome together, guarded by a freshness token
+// (per-capability sequence + connection epoch), and concurrent readers
+// share one in-flight load per capability (single-flight). Consumers
+// subscribe once and always read data and health from the same
+// published snapshot. This is not a general cache: slots hold only the
+// last accepted observation per logic-read capability, and every
+// explicit (forced) refresh re-reads the bridge.
+export interface LogicReadToken {
+  cap: LogicReadCapability;
+  seq: number;
+  epoch: number;
+}
+
+export type LogicReadDataAction =
+  | { kind: "set"; value: unknown }
+  | { kind: "clear" }
+  | { kind: "keep" };
+
+export interface LogicReadCapObservation {
+  /** Last accepted payload for the capability (`undefined` = none yet / cleared). */
+  readonly data: unknown;
+  readonly health: LogicReadHealthEntry;
+}
+
+let logicConnectionEpoch = 0;
+const logicReadSeq: Record<LogicReadCapability, number> = {
+  graph: 0,
+  logState: 0,
+  descriptors: 0,
+};
+const logicReadData: Partial<Record<LogicReadCapability, unknown>> = {};
+const logicReadObservationCache: Partial<
+  Record<LogicReadCapability, LogicReadCapObservation>
+> = {};
+const logicReadObservationListeners = new Set<() => void>();
+let logicReadInFlight: Partial<
+  Record<
+    LogicReadCapability,
+    { token: LogicReadToken; promise: Promise<unknown> }
+  >
+> = {};
+
+/** Connection epoch: bumps on every module (re)connect. */
+export function getLogicConnectionEpoch(): number {
+  return logicConnectionEpoch;
+}
+
+/**
+ * Apply one runtime outcome to the shared store (the TASK-483 dedupe
+ * and aggregated-logging path). Returns whether anything changed.
+ * Observation subscribers are notified after the outcome lands.
+ */
+function applyLogicReadOutcome(
+  cap: LogicReadCapability,
+  outcome: LogicReadOutcome | null,
+): boolean {
   const current = logicReadOutcomes[cap];
   if (
     (outcome === null && current === undefined) ||
@@ -227,7 +292,7 @@ export function noteLogicReadOutcome(
       current.status === outcome.status &&
       current.cause === outcome.cause)
   ) {
-    return;
+    return false;
   }
   if (outcome === null) {
     delete logicReadOutcomes[cap];
@@ -240,7 +305,123 @@ export function noteLogicReadOutcome(
       );
     }
   }
+  delete logicReadObservationCache[cap];
   invalidateLogicReadHealth();
+  notifyLogicObservationListeners();
+  return true;
+}
+
+function notifyLogicObservationListeners(): void {
+  for (const listener of [...logicReadObservationListeners]) listener();
+}
+
+/** Shared per-capability observation snapshot (stable identity while unchanged). */
+export function getLogicReadObservation(
+  cap: LogicReadCapability,
+): LogicReadCapObservation {
+  let cached = logicReadObservationCache[cap];
+  if (!cached) {
+    cached = {
+      data: logicReadData[cap],
+      health: logicReadHealthEntry(
+        cap,
+        logicCapability,
+        logicReadOutcomes[cap],
+      ),
+    };
+    logicReadObservationCache[cap] = cached;
+  }
+  return cached;
+}
+
+/** Subscribe to any logic-read observation change (data and/or health). */
+export function subscribeLogicReadObservation(
+  listener: () => void,
+): () => void {
+  logicReadObservationListeners.add(listener);
+  return () => {
+    logicReadObservationListeners.delete(listener);
+  };
+}
+
+/** Mint a freshness token for a new read of one capability. */
+export function beginLogicRead(cap: LogicReadCapability): LogicReadToken {
+  return { cap, seq: ++logicReadSeq[cap], epoch: logicConnectionEpoch };
+}
+
+/** True only while `token` is the newest read started for its capability in the current connection. */
+export function isCurrentLogicRead(token: LogicReadToken): boolean {
+  return (
+    token.epoch === logicConnectionEpoch &&
+    token.seq === logicReadSeq[token.cap]
+  );
+}
+
+/**
+ * Publish one read's result atomically: the data slot and the health
+ * outcome change together and subscribers see exactly one consistent
+ * snapshot. A stale token (superseded by a newer read or a reconnect)
+ * publishes nothing — in particular a late success never clears a
+ * recent failure. Returns whether the publication was accepted.
+ */
+export function publishLogicRead(
+  cap: LogicReadCapability,
+  token: LogicReadToken,
+  action: LogicReadDataAction,
+  outcome: LogicReadOutcome | null,
+): boolean {
+  if (!isCurrentLogicRead(token)) return false;
+  let dataChanged = false;
+  if (action.kind === "set") {
+    if (logicReadData[cap] !== action.value) {
+      logicReadData[cap] = action.value;
+      dataChanged = true;
+    }
+  } else if (action.kind === "clear") {
+    if (cap in logicReadData) {
+      delete logicReadData[cap];
+      dataChanged = true;
+    }
+  }
+  if (dataChanged) delete logicReadObservationCache[cap];
+  const outcomeChanged = applyLogicReadOutcome(cap, outcome);
+  if (dataChanged && !outcomeChanged) notifyLogicObservationListeners();
+  return true;
+}
+
+export interface JoinedLogicRead<T> {
+  token: LogicReadToken;
+  promise: Promise<T>;
+}
+
+/**
+ * Single-flight per capability: concurrent readers join the one
+ * in-flight load instead of issuing duplicate bridge reads. With
+ * `force`, a new load starts (new token) and supersedes the in-flight
+ * one — its late publication is rejected by `publishLogicRead`. Used
+ * after mutations so a refresh never joins a pre-mutation read.
+ */
+export function joinLogicRead<T>(
+  cap: LogicReadCapability,
+  loader: () => Promise<T>,
+  opts?: { force?: boolean },
+): JoinedLogicRead<T> {
+  const existing = logicReadInFlight[cap];
+  if (existing && !opts?.force) {
+    return {
+      token: existing.token,
+      promise: existing.promise as Promise<T>,
+    };
+  }
+  const token = beginLogicRead(cap);
+  const promise = loader();
+  const entry = { token, promise: promise as Promise<unknown> };
+  logicReadInFlight[cap] = entry;
+  const clear = () => {
+    if (logicReadInFlight[cap] === entry) delete logicReadInFlight[cap];
+  };
+  void promise.then(clear, clear);
+  return { token, promise };
 }
 
 /**
@@ -258,8 +439,22 @@ export function noteLogicCapability(cap: LogicCapability): void {
   // runtime outcomes from the previous module never survive it, so
   // recovery after reconnect re-derives from detection alone and
   // repopulates from fresh reads, never from stale outcomes.
+  // TASK-495: the epoch bump also invalidates every in-flight read
+  // token and drops every published data slot, so consumers never see
+  // the previous module's payload under the new connection's health.
+  logicConnectionEpoch += 1;
+  logicReadInFlight = {};
+  for (const capKey of Object.keys(logicReadData) as LogicReadCapability[]) {
+    delete logicReadData[capKey];
+  }
+  for (const capKey of Object.keys(
+    logicReadObservationCache,
+  ) as LogicReadCapability[]) {
+    delete logicReadObservationCache[capKey];
+  }
   logicReadOutcomes = {};
   invalidateLogicReadHealth();
+  notifyLogicObservationListeners();
   if (cap.available) {
     logicUnavailableNotified = false;
     return;
@@ -353,6 +548,10 @@ interface EditorTestNamespace {
   getLogicCapability?: () => LogicCapability;
   /** TASK-483: shared per-capability logic read health snapshot. */
   getLogicReadHealth?: () => LogicReadHealth;
+  /** TASK-495: shared per-capability observation (data slot + health entry). */
+  getLogicReadObservation?: (
+    cap: LogicReadCapability,
+  ) => LogicReadCapObservation;
   rehydrateProjectStore?: () => unknown;
   initProjectStore?: () => unknown;
   getEditorMode?: () => string;
@@ -514,6 +713,8 @@ async function doInitEngine(
     testNamespace.bootPhaseMs = () => ({ ...bootPhaseMs });
     testNamespace.getLogicCapability = () => getLogicCapability();
     testNamespace.getLogicReadHealth = () => getLogicReadHealth();
+    testNamespace.getLogicReadObservation = (cap) =>
+      getLogicReadObservation(cap);
   }
 
   // ── Test bridge: expose WASM exports on window AFTER init_project_store.

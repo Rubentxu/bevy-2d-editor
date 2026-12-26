@@ -1,10 +1,4 @@
-import {
-  useEffect,
-  useState,
-  useCallback,
-  useRef,
-  useSyncExternalStore,
-} from "react";
+import { useEffect, useCallback, useSyncExternalStore } from "react";
 import {
   openLogicGraphAsset,
   listLogicGraphAssets,
@@ -17,9 +11,14 @@ import { waitForEditorReady } from "../editor-ready/wait";
 import { callBridge, callBridgeSync } from "../services/bridge-call";
 import { opfsLoadFile, opfsSaveFile } from "../opfs-bridge";
 import {
+  beginLogicRead,
   getLogicReadHealth,
-  noteLogicReadOutcome,
-  subscribeLogicReadHealth,
+  getLogicReadObservation,
+  joinLogicRead,
+  publishLogicRead,
+  subscribeLogicReadObservation,
+  type LogicReadDataAction,
+  type LogicReadHealth,
   type LogicReadOutcome,
 } from "../engine-bridge";
 import { isExportUnavailableError } from "../services/EditorGateway";
@@ -107,7 +106,8 @@ export interface LogicLogState {
   cursor: number;
 }
 
-const DEFAULT_LOGIC_GRAPH: LogicGraphAsset | null = null;
+// Cleared/never-read defaults for the shared observation (TASK-495):
+// `graph` defaults to null, `descriptors` to the shared empty list.
 const DEFAULT_LOG_STATE: LogicLogState = {
   size: 0,
   can_undo: false,
@@ -131,6 +131,213 @@ function classifyLogicReadError(e: unknown): LogicReadOutcome {
     cause,
   };
 }
+
+/**
+ * TASK-495: the legitimate-empty case for the graph read, by type.
+ * The Rust `get_logic_graph` binding throws the exact JsValue string
+ * below when no graph is focused (editor-bevy `lib.rs`), and
+ * `logic-api.getActive` already keys on the same exact value. Empty
+ * is therefore an exact-match classification published as
+ * `available` health with a `null` payload — never a substring guess,
+ * and never confused with `unavailable` (binding absent) or `failed`
+ * (thrown read), which carry their own health status.
+ */
+const NO_LOGIC_GRAPH_OPEN_MESSAGE = "No logic graph open";
+
+function isNoLogicGraphOpen(e: unknown): boolean {
+  return (
+    (e instanceof Error ? e.message : String(e)) === NO_LOGIC_GRAPH_OPEN_MESSAGE
+  );
+}
+
+interface LogicReadResult {
+  action: LogicReadDataAction;
+  outcome: LogicReadOutcome | null;
+}
+
+/**
+ * Failure lane shared by the three reads: `unavailable` clears the
+ * published payload (nothing stale is presented as current), while
+ * `failed` keeps the last accepted payload under a failed health.
+ * The data action and the outcome travel together into one
+ * `publishLogicRead` call, so no consumer can observe one without
+ * the other.
+ */
+function classifyReadFailure(e: unknown): LogicReadResult {
+  const outcome = classifyLogicReadError(e);
+  return outcome.status === "unavailable"
+    ? { action: { kind: "clear" }, outcome }
+    : { action: { kind: "keep" }, outcome };
+}
+
+async function loadGraphRead(): Promise<LogicReadResult> {
+  try {
+    await waitForEditorReady();
+    const graphJson = (await callBridge("get_logic_graph")) as string;
+    if (!graphJson) {
+      return { action: { kind: "set", value: null }, outcome: null };
+    }
+    return {
+      action: {
+        kind: "set",
+        value: JSON.parse(graphJson) as LogicGraphAsset,
+      },
+      outcome: null,
+    };
+  } catch (e) {
+    if (isNoLogicGraphOpen(e)) {
+      return { action: { kind: "set", value: null }, outcome: null };
+    }
+    return classifyReadFailure(e);
+  }
+}
+
+async function loadLogStateRead(): Promise<LogicReadResult> {
+  try {
+    await waitForEditorReady();
+    const stateJson = (await callBridge("get_logic_log_state")) as string;
+    return {
+      action: {
+        kind: "set",
+        value: JSON.parse(stateJson) as LogicLogState,
+      },
+      outcome: null,
+    };
+  } catch (e) {
+    return classifyReadFailure(e);
+  }
+}
+
+async function loadDescriptorsRead(): Promise<LogicReadResult> {
+  try {
+    await waitForEditorReady();
+    const descJson = (await callBridge("get_node_descriptors")) as string;
+    return {
+      action: {
+        kind: "set",
+        value: JSON.parse(descJson) as NodeDescriptor[],
+      },
+      outcome: null,
+    };
+  } catch (e) {
+    return classifyReadFailure(e);
+  }
+}
+
+/**
+ * Shared refreshes (TASK-495): every mounted instance joins the same
+ * single-flight load per capability, and the result publishes once
+ * into the shared observation. `force` starts a superseding load —
+ * used after mutations so the refresh can never join (or be
+ * overwritten by) a pre-mutation in-flight read. These never reject:
+ * failures are the published health, as since TASK-483.
+ */
+async function refreshGraphShared(force: boolean): Promise<void> {
+  const { token, promise } = joinLogicRead("graph", loadGraphRead, { force });
+  const result = await promise;
+  publishLogicRead("graph", token, result.action, result.outcome);
+}
+
+async function refreshLogStateShared(force: boolean): Promise<void> {
+  const { token, promise } = joinLogicRead("logState", loadLogStateRead, {
+    force,
+  });
+  const result = await promise;
+  publishLogicRead("logState", token, result.action, result.outcome);
+}
+
+async function refreshDescriptorsShared(force: boolean): Promise<void> {
+  const { token, promise } = joinLogicRead("descriptors", loadDescriptorsRead, {
+    force,
+  });
+  const result = await promise;
+  publishLogicRead("descriptors", token, result.action, result.outcome);
+}
+
+async function refreshShared(force: boolean): Promise<void> {
+  await Promise.all([refreshGraphShared(force), refreshLogStateShared(force)]);
+}
+
+/**
+ * The one current logic observation, composed from the shared store:
+ * data and health always come from the same published snapshot, in
+ * every mounted instance (App, inspector, logic editor). Memoized so
+ * `useSyncExternalStore` sees a stable identity while nothing changed.
+ */
+interface LogicObservation {
+  graph: LogicGraphAsset | null;
+  logState: LogicLogState;
+  descriptors: NodeDescriptor[];
+  health: LogicReadHealth;
+}
+
+// Shared empty defaults. Consumers treat the observation as read-only;
+// the engine store hands out these exact values for "cleared/none".
+const EMPTY_DESCRIPTORS: NodeDescriptor[] = [];
+
+let logicSnapshotCache: LogicObservation | null = null;
+
+function getLogicSnapshot(): LogicObservation {
+  const graph =
+    (getLogicReadObservation("graph").data as LogicGraphAsset | undefined) ??
+    null;
+  const logState =
+    (getLogicReadObservation("logState").data as LogicLogState | undefined) ??
+    DEFAULT_LOG_STATE;
+  const descriptors =
+    (getLogicReadObservation("descriptors").data as
+      NodeDescriptor[] | undefined) ?? EMPTY_DESCRIPTORS;
+  const health = getLogicReadHealth();
+  const prev = logicSnapshotCache;
+  if (
+    prev &&
+    prev.graph === graph &&
+    prev.logState === logState &&
+    prev.descriptors === descriptors &&
+    prev.health === health
+  ) {
+    return prev;
+  }
+  logicSnapshotCache = { graph, logState, descriptors, health };
+  return logicSnapshotCache;
+}
+
+function subscribeLogicSnapshot(listener: () => void): () => void {
+  return subscribeLogicReadObservation(listener);
+}
+
+/**
+ * Persist the active graph body to OPFS (TASK-81).
+ *
+ * `dispatch_logic_command` / `undo_logic` / `redo_logic` only mutate the
+ * in-session document; the Rust side never writes the body back (only
+ * `create_logic_graph_asset` saves, with an empty graph). Without this
+ * save, every edit vanishes on reload and `open` resurrects the empty
+ * created body. Throws when the write fails so callers surface the
+ * failure instead of reporting a durable edit that is not durable.
+ */
+async function persistCurrentGraphShared(): Promise<void> {
+  const graphJson = (await callBridge("get_logic_graph")) as string;
+  const parsed = JSON.parse(graphJson) as LogicGraphAsset;
+  if (!parsed.logical_path) return;
+  const result = await opfsSaveFile(
+    logicGraphBodyPath(parsed.logical_path),
+    graphJson,
+  );
+  if (!result.ok) {
+    throw new Error(
+      `Could not persist logic graph: ${result.error ?? "unknown OPFS error"}`,
+    );
+  }
+}
+
+// TASK-81 dedupe, module-shared (TASK-495): the RecipePicker blank
+// button fires onStartBlank and onSelect(null) back to back, so two
+// create calls for the same graph overlap. Dedupe by key across every
+// mounted instance: the second caller joins the in-flight create
+// instead of racing a second bridge create + restore replay (which
+// would fail on duplicate node ids).
+let createInFlight: { key: string; promise: Promise<void> } | null = null;
 
 /**
  * OPFS path of a logic graph body — mirrors the Rust
@@ -182,164 +389,77 @@ export function toRFEdges(graph: LogicGraphAsset): RFEdge[] {
  * - Open/create/auto-create-on-mount/clear-on-mode-leave
  */
 export function useLogicGraph() {
-  const [graph, setGraph] = useState<LogicGraphAsset | null>(
-    DEFAULT_LOGIC_GRAPH,
+  // TASK-495: the one current logic observation (graph + logState +
+  // descriptors + health), published atomically by the shared store
+  // in engine-bridge and composed by `getLogicSnapshot`. Every
+  // mounted instance (App, inspector, logic editor) observes the
+  // identical snapshot; empty legitimate data (no graph open, empty
+  // descriptors/log) reads as `available` with the empty payload;
+  // absence and failure surface as `unavailable`/`failed` health
+  // beside the payload that belongs to that same publication.
+  const observation = useSyncExternalStore(
+    subscribeLogicSnapshot,
+    getLogicSnapshot,
+    getLogicSnapshot,
   );
-  const [logState, setLogState] = useState<LogicLogState>(DEFAULT_LOG_STATE);
-  const [descriptors, setDescriptors] = useState<NodeDescriptor[]>([]);
+  const { graph, logState, descriptors, health } = observation;
 
-  // TASK-483: the one shared logic-read health, observed identically
-  // by every mounted instance (App, inspector, logic editor). Empty
-  // legitimate data (no graph open, empty descriptors/log) reads as
-  // `available` with the empty payload; absence and failure surface
-  // as `unavailable`/`failed` with the aggregated cause.
-  const health = useSyncExternalStore(
-    subscribeLogicReadHealth,
-    getLogicReadHealth,
-    getLogicReadHealth,
+  /**
+   * Refresh one read lane from WASM through the shared observation.
+   * Without `force`, concurrent instances join the single in-flight
+   * load; mutation paths pass `{ force: true }` to supersede it.
+   * Never rejects: outcomes publish as health (TASK-483/495).
+   */
+  const refreshGraph = useCallback(
+    (opts?: { force?: boolean }) => refreshGraphShared(opts?.force ?? false),
+    [],
+  );
+  const refreshLogState = useCallback(
+    (opts?: { force?: boolean }) => refreshLogStateShared(opts?.force ?? false),
+    [],
+  );
+  const refreshDescriptors = useCallback(
+    (opts?: { force?: boolean }) =>
+      refreshDescriptorsShared(opts?.force ?? false),
+    [],
+  );
+  const refresh = useCallback(
+    (opts?: { force?: boolean }) => refreshShared(opts?.force ?? false),
+    [],
   );
 
-  /**
-   * Wait for the WASM engine to be ready before issuing bridge calls.
-   * Uses the single readiness signal published by engine-bridge once
-   * start_engine has actually returned; throws after a timeout so the
-   * call site surfaces a diagnostic instead of a silent failure.
-   */
-  const waitForEngineReady = useCallback(async () => {
-    await waitForEditorReady();
-  }, []);
-
-  /**
-   * Persist the active graph body to OPFS (TASK-81).
-   *
-   * `dispatch_logic_command` / `undo_logic` / `redo_logic` only mutate the
-   * in-session document; the Rust side never writes the body back (only
-   * `create_logic_graph_asset` saves, with an empty graph). Without this
-   * save, every edit vanishes on reload and `open` resurrects the empty
-   * created body. Throws when the write fails so callers surface the
-   * failure instead of reporting a durable edit that is not durable.
-   */
-  const persistCurrentGraph = useCallback(async () => {
-    const graphJson = (await callBridge("get_logic_graph")) as string;
-    const parsed = JSON.parse(graphJson) as LogicGraphAsset;
-    if (!parsed.logical_path) return;
-    const result = await opfsSaveFile(
-      logicGraphBodyPath(parsed.logical_path),
-      graphJson,
-    );
-    if (!result.ok) {
-      throw new Error(
-        `Could not persist logic graph: ${result.error ?? "unknown OPFS error"}`,
-      );
-    }
-  }, []);
-
-  /**
-   * Refresh the logic log state from WASM.
-   *
-   * TASK-483: outcomes land on the shared per-capability health
-   * instead of a per-instance `console.error` — unavailable clears
-   * the published state (nothing stale is presented as current),
-   * failure keeps the last known state under a `failed` health, and
-   * success clears any recorded outcome. The bridge store dedupes
-   * reporting across every mounted hook instance.
-   */
-  const refreshLogState = useCallback(async () => {
-    try {
-      await waitForEngineReady();
-      const stateJson = (await callBridge("get_logic_log_state")) as string;
-      setLogState(JSON.parse(stateJson));
-      noteLogicReadOutcome("logState", null);
-    } catch (e) {
-      const outcome = classifyLogicReadError(e);
-      if (outcome.status === "unavailable") setLogState(DEFAULT_LOG_STATE);
-      noteLogicReadOutcome("logState", outcome);
-    }
-  }, [waitForEngineReady]);
-
-  /**
-   * Refresh the graph from WASM.
-   */
-  const refreshGraph = useCallback(async () => {
-    try {
-      await waitForEngineReady();
-      const graphJson = (await callBridge("get_logic_graph")) as string;
-      setGraph(JSON.parse(graphJson));
-      noteLogicReadOutcome("graph", null);
-    } catch (e) {
-      // TASK-367: "No logic graph open" is the normal startup state
-      // (no graph focused yet), not a failure — `logic-api.getActive`
-      // already resolves it to null. Every hook instance mounts with
-      // a refresh, so logging it as an error put two false errors in
-      // the Console tab on every boot while Problems correctly read
-      // clean. Treat it as the empty state (health stays available).
-      if (String(e).includes("No logic graph open")) {
-        noteLogicReadOutcome("graph", null);
-        setGraph(null);
-        return;
-      }
-      // TASK-483: unavailable/failed are health, not hook errors.
-      const outcome = classifyLogicReadError(e);
-      if (outcome.status === "unavailable") setGraph(null);
-      noteLogicReadOutcome("graph", outcome);
-    }
-  }, [waitForEngineReady]);
-
-  /**
-   * Refresh descriptors from the registry.
-   */
-  const refreshDescriptors = useCallback(async () => {
-    try {
-      await waitForEngineReady();
-      const descJson = (await callBridge("get_node_descriptors")) as string;
-      setDescriptors(JSON.parse(descJson));
-      noteLogicReadOutcome("descriptors", null);
-    } catch (e) {
-      const outcome = classifyLogicReadError(e);
-      if (outcome.status === "unavailable") setDescriptors([]);
-      noteLogicReadOutcome("descriptors", outcome);
-    }
-  }, [waitForEngineReady]);
-
-  /**
-   * Refresh everything.
-   */
-  const refresh = useCallback(async () => {
-    await Promise.all([refreshGraph(), refreshLogState()]);
-  }, [refreshGraph, refreshLogState]);
-
-  // RF1: Refresh from WASM on mount
+  // RF1: Refresh from WASM on mount. Concurrently mounted instances
+  // share the one effective read per capability (TASK-495).
   useEffect(() => {
-    refresh();
+    void refresh();
   }, [refresh]);
 
   /**
    * Open an existing logic graph asset from OPFS.
    * Loads the catalog entry and body into the active graph slot.
    */
-  const open = useCallback(
-    async (assetId: string) => {
-      try {
-        const graphJson = await openLogicGraphAsset(assetId);
-        setGraph(JSON.parse(graphJson));
-        await refreshLogState();
-      } catch (e) {
-        console.error("useLogicGraph: open failed:", e);
-        throw e;
-      }
-    },
-    [refreshLogState],
-  );
-
-  // TASK-81: the RecipePicker blank button fires onStartBlank and
-  // onSelect(null) back to back, so two create calls for the same graph
-  // overlap. Dedupe by key: the second caller joins the in-flight
-  // create instead of racing a second bridge create + restore replay
-  // (which would fail on duplicate node ids).
-  const createInFlight = useRef<{
-    key: string;
-    promise: Promise<void>;
-  } | null>(null);
+  const open = useCallback(async (assetId: string) => {
+    // TASK-495: minting the token supersedes any in-flight graph read,
+    // so a late response can never publish over the just-opened graph;
+    // the opened document publishes through the shared observation.
+    const token = beginLogicRead("graph");
+    try {
+      const graphJson = await openLogicGraphAsset(assetId);
+      publishLogicRead(
+        "graph",
+        token,
+        {
+          kind: "set",
+          value: JSON.parse(graphJson) as LogicGraphAsset,
+        },
+        null,
+      );
+      await refreshLogStateShared(true);
+    } catch (e) {
+      console.error("useLogicGraph: open failed:", e);
+      throw e;
+    }
+  }, []);
 
   /**
    * Create a new empty logic graph.
@@ -347,8 +467,8 @@ export function useLogicGraph() {
   const create = useCallback(
     (assetId: string, logicalPath: string): Promise<void> => {
       const key = `${assetId}\n${logicalPath}`;
-      if (createInFlight.current?.key === key) {
-        return createInFlight.current.promise;
+      if (createInFlight?.key === key) {
+        return createInFlight.promise;
       }
       const promise = (async () => {
         try {
@@ -410,7 +530,7 @@ export function useLogicGraph() {
                   commands,
                 }),
               );
-              await persistCurrentGraph();
+              await persistCurrentGraphShared();
             }
           }
 
@@ -418,23 +538,29 @@ export function useLogicGraph() {
           // catalog list immediately instead of waiting for a poll tick.
           // Emitted only on success; failures fall through to catch.
           emitLogicGraphCatalogChanged();
-          await refresh();
-          await refreshDescriptors();
+          // TASK-495: post-mutation reads force fresh loads (never
+          // join a pre-create in-flight read); descriptors simply
+          // join any in-flight load.
+          await Promise.all([
+            refreshGraphShared(true),
+            refreshLogStateShared(true),
+            refreshDescriptorsShared(false),
+          ]);
         } catch (e) {
           console.error("useLogicGraph: create failed:", e);
           throw e;
         }
       })();
-      createInFlight.current = { key, promise };
+      createInFlight = { key, promise };
       const clear = () => {
-        if (createInFlight.current?.promise === promise) {
-          createInFlight.current = null;
+        if (createInFlight?.promise === promise) {
+          createInFlight = null;
         }
       };
       void promise.then(clear, clear);
       return promise;
     },
-    [refresh, refreshDescriptors, persistCurrentGraph],
+    [],
   );
 
   /**
@@ -450,23 +576,21 @@ export function useLogicGraph() {
    * Sends the raw command JSON directly — Rust dispatch_logic_command parses
    * a flat LogicCommand (#[serde(tag="type")]), not an envelope.
    */
-  const dispatch = useCallback(
-    async (command: object): Promise<string> => {
-      const result = (await callBridge(
-        "dispatch_logic_command",
-        JSON.stringify(command),
-      )) as string;
-      // TASK-81: the bridge only mutates the in-session document; persist
-      // the new body to OPFS so the edit survives a reload. A failed
-      // persist throws — the edit is live but not durable, and the
-      // caller must say so instead of reporting success.
-      await persistCurrentGraph();
-      // Refresh graph and log state after dispatch
-      await refresh();
-      return result;
-    },
-    [refresh, persistCurrentGraph],
-  );
+  const dispatch = useCallback(async (command: object): Promise<string> => {
+    const result = (await callBridge(
+      "dispatch_logic_command",
+      JSON.stringify(command),
+    )) as string;
+    // TASK-81: the bridge only mutates the in-session document; persist
+    // the new body to OPFS so the edit survives a reload. A failed
+    // persist throws — the edit is live but not durable, and the
+    // caller must say so instead of reporting success.
+    await persistCurrentGraphShared();
+    // Refresh graph and log state after dispatch (forced: a
+    // pre-dispatch in-flight read must never overwrite this).
+    await refreshShared(true);
+    return result;
+  }, []);
 
   /**
    * Undo the last logic command.
@@ -474,9 +598,9 @@ export function useLogicGraph() {
   const undo = useCallback(async () => {
     await await callBridge("undo_logic");
     // TASK-81: undo mutates the document too — keep the OPFS body in sync.
-    await persistCurrentGraph();
-    await refresh();
-  }, [refresh, persistCurrentGraph]);
+    await persistCurrentGraphShared();
+    await refreshShared(true);
+  }, []);
 
   /**
    * Redo the next logic command.
@@ -484,9 +608,9 @@ export function useLogicGraph() {
   const redo = useCallback(async () => {
     await await callBridge("redo_logic");
     // TASK-81: redo mutates the document too — keep the OPFS body in sync.
-    await persistCurrentGraph();
-    await refresh();
-  }, [refresh, persistCurrentGraph]);
+    await persistCurrentGraphShared();
+    await refreshShared(true);
+  }, []);
 
   /**
    * Bind a LogicGraphAsset (recipe) to a Scene Instance.
@@ -563,7 +687,7 @@ export function useLogicGraph() {
     graph,
     logState,
     descriptors,
-    /** TASK-483: shared logic-read health (same snapshot in every instance). */
+    /** TASK-495: shared logic observation health (same snapshot in every instance). */
     health,
 
     // Operations
