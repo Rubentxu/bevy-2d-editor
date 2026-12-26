@@ -1,9 +1,10 @@
 ---
 id: TASK-480
 title: Revalidar la exclusión de la prueba de exportación Rust
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T09:50:23Z'
+updated_date: '2026-12-26T10:55:05Z'
 labels:
   - deuda-tecnica
   - r9-mantenibilidad

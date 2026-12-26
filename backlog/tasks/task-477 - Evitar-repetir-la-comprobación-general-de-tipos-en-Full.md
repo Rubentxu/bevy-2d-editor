@@ -1,9 +1,10 @@
 ---
 id: TASK-477
 title: Evitar repetir la comprobación general de tipos en Full
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T09:50:00Z'
+updated_date: '2026-12-26T10:55:04Z'
 labels:
   - deuda-tecnica
   - r9-mantenibilidad
