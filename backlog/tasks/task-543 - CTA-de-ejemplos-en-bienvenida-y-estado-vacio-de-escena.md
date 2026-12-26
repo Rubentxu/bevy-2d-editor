@@ -1,9 +1,10 @@
 ---
 id: TASK-543
 title: CTA de ejemplos en bienvenida y estado vacio de escena
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T20:38:53Z'
+updated_date: '2026-12-26T21:43:07Z'
 labels:
   - ux
   - gui
