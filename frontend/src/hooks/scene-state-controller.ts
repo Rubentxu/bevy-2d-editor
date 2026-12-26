@@ -6,7 +6,9 @@ import type {
 } from "../services/EditorGateway";
 import {
   CUSTODY_PENDING_CODE,
+  MALFORMED_DISPATCH_RESULT_CODE,
   isExportUnavailableError,
+  validateDispatchResultShape,
 } from "../services/EditorGateway";
 
 export type { CustodyStatus, RestoreCustodyResult };
@@ -444,6 +446,18 @@ export class SceneStateController {
         };
       }
       const parsed = await this.gateway.dispatchCommand(envelope);
+      // TASK-508: never publish (or hand back as success) a result
+      // whose FORM is malformed, whichever gateway produced it —
+      // the real gateway already rejects these at its frontier;
+      // this gate covers injected/stub gateways on the same
+      // controller lane. The cause stays typed and explicit.
+      const shape = validateDispatchResultShape(parsed);
+      if (!shape.ok) {
+        return {
+          error: `malformed dispatch result: ${shape.cause}`,
+          code: MALFORMED_DISPATCH_RESULT_CODE,
+        };
+      }
       if (parsed.snapshot) {
         const document = parsed.snapshot as SceneDocument;
         const revision = parsed.revision ?? null;
@@ -809,6 +823,544 @@ export function verifyDeleteEntitiesOutcome(
     };
   }
   return { ok: true };
+}
+
+// ── TASK-508: dispatch effect confirmation (shared port) ──────────────
+
+/**
+ * Pre-dispatch observation a caller captured before dispatching
+ * (the WebMCP adapter's coherent `observeSceneSnapshot` pair):
+ * lets a verifier tell a confirmed mutation apart from a
+ * legitimate no-op (requested state already held, revision did
+ * not advance) and from an indeterminate result (effect cannot
+ * be attributed to this dispatch). Optional — without a
+ * `before`, the TASK-442/472 rule applies: the postcondition in
+ * the returned snapshot confirms, its absence does not.
+ */
+export interface DispatchBeforeObservation {
+  snapshot: unknown;
+  revision: string | null;
+}
+
+/**
+ * Outcome of confirming a dispatch's requested EFFECT against
+ * its own returned snapshot (TASK-508, same postcondition
+ * pattern as TASK-442/472, extended to rename/update/remove and
+ * to the no-op/indeterminate distinction AC2 requires):
+ * - `confirmed`: no error, well-formed result, postcondition
+ *   holds in the snapshot (and was not already satisfied before
+ *   dispatch, or the revision advancing proves this dispatch
+ *   applied it).
+ * - `no_op`: postcondition holds but already held before, with
+ *   the revision unchanged — a legitimate no-op, distinct from
+ *   confirmed success.
+ * - `unconfirmed`: well-formed no-error result whose snapshot
+ *   does NOT carry the requested effect (sin efecto).
+ * - `indeterminate`: the effect cannot be attributed (already
+ *   satisfied before with an unknown/unadvanced revision, or
+ *   not determinable before dispatch).
+ * - `malformed`: the result form itself is invalid (see
+ *   `validateDispatchResultShape`).
+ * - `error`: the dispatch reported an error (cause verbatim;
+ *   `unavailable` only for the missing-binding lane).
+ * None of `no_op`/`unconfirmed`/`indeterminate`/`malformed`/
+ * `error` may be published as success.
+ */
+export type DispatchEffectOutcome =
+  | { kind: "confirmed" }
+  | { kind: "no_op"; cause: string }
+  | { kind: "unconfirmed"; cause: string }
+  | { kind: "indeterminate"; cause: string }
+  | { kind: "malformed"; cause: string }
+  | { kind: "error"; unavailable: boolean; cause: string; code?: string };
+
+/** Entity record in an arbitrary parsed document, or undefined. */
+function entityRecordInDocument(
+  document: unknown,
+  entityId: string,
+): Record<string, unknown> | undefined {
+  if (!isPlainObject(document) || !Array.isArray(document.entities)) {
+    return undefined;
+  }
+  return document.entities.find(
+    (e): e is Record<string, unknown> => isPlainObject(e) && e.id === entityId,
+  );
+}
+
+/** Component record on an entity record, by `type_id`. */
+function componentRecord(
+  entity: Record<string, unknown> | undefined,
+  typeId: string,
+): Record<string, unknown> | undefined {
+  if (entity === undefined || !Array.isArray(entity.components)) {
+    return undefined;
+  }
+  return entity.components.find(
+    (c): c is Record<string, unknown> =>
+      isPlainObject(c) && c.type_id === typeId,
+  );
+}
+
+/** Resolve a dotted field path inside component `values`. */
+function resolveFieldPath(
+  values: unknown,
+  fieldPath: string,
+): { found: boolean; value?: unknown } {
+  let current: unknown = values;
+  for (const segment of fieldPath.split(".")) {
+    if (!isPlainObject(current) || !(segment in current)) {
+      return { found: false };
+    }
+    current = current[segment];
+  }
+  return { found: true, value: current };
+}
+
+type RevisionMovement = "advanced" | "unchanged" | "unknown";
+
+/** Did the result revision advance over the pre-dispatch one? */
+function revisionMovement(
+  beforeRevision: string | null,
+  resultRevision: string | null | undefined,
+): RevisionMovement {
+  if (beforeRevision === null || resultRevision == null) return "unknown";
+  const cmp = compareRevisionTokens(resultRevision, beforeRevision);
+  if (cmp === null) return "unknown";
+  return cmp > 0 ? "advanced" : "unchanged";
+}
+
+/**
+ * Shared pre-dispatch checks for the TASK-508 verifiers: result
+ * form first (malformed beats everything — a result that cannot
+ * be read cannot confirm anything), then the error lane.
+ */
+function effectPrecheck(
+  result: DispatchResult,
+):
+  | { ok: true; snapshot: unknown }
+  | { ok: false; outcome: DispatchEffectOutcome } {
+  const shape = validateDispatchResultShape(result);
+  if (!shape.ok) {
+    return {
+      ok: false,
+      outcome: {
+        kind: "malformed",
+        cause: `malformed dispatch result: ${shape.cause}`,
+      },
+    };
+  }
+  if (result.error !== undefined && result.error !== "") {
+    return {
+      ok: false,
+      outcome: {
+        kind: "error",
+        unavailable: isExportUnavailableError(result.error, result.code),
+        cause: result.error,
+        ...(result.code !== undefined ? { code: result.code } : {}),
+      },
+    };
+  }
+  return { ok: true, snapshot: result.snapshot };
+}
+
+/**
+ * Classify a satisfied postcondition against the optional
+ * pre-dispatch observation (see `DispatchEffectOutcome`).
+ * `beforeSatisfied`: true/false when determinable from `before`,
+ * null when it is not (entity absent there, doc unusable).
+ */
+function classifySatisfied(args: {
+  label: string;
+  beforeSatisfied: boolean | null;
+  before: DispatchBeforeObservation | undefined;
+  resultRevision: string | null | undefined;
+  /**
+   * When the postcondition already held before AND the revision
+   * advanced: "confirmed" (rename/update lanes, where applying
+   * the already-satisfied state is a real recorded mutation), or
+   * "indeterminate" (create/delete/add lanes, where a correct
+   * core would have REJECTED the pre-satisfied operation — the
+   * advance must then be a foreign mutation).
+   */
+  preSatisfiedAdvanced?: "confirmed" | "indeterminate";
+}): DispatchEffectOutcome {
+  if (args.before === undefined || args.beforeSatisfied === false) {
+    return { kind: "confirmed" };
+  }
+  const movement = revisionMovement(args.before.revision, args.resultRevision);
+  if (args.beforeSatisfied === true) {
+    if (movement === "advanced") {
+      return args.preSatisfiedAdvanced === "indeterminate"
+        ? {
+            kind: "indeterminate",
+            cause:
+              `${args.label}: the requested state already held before dispatch ` +
+              "and a correct core would have rejected the operation as already satisfied; " +
+              "the revision advance cannot be attributed to this dispatch",
+          }
+        : { kind: "confirmed" };
+    }
+    if (movement === "unchanged") {
+      return {
+        kind: "no_op",
+        cause:
+          `${args.label}: the requested state already held before dispatch ` +
+          "and the revision did not advance — legitimate no-op, not a confirmed mutation",
+      };
+    }
+    return {
+      kind: "indeterminate",
+      cause:
+        `${args.label}: the requested state already held before dispatch ` +
+        "and the revision movement is unknown — the effect cannot be attributed to this dispatch",
+    };
+  }
+  return {
+    kind: "indeterminate",
+    cause:
+      `${args.label}: the pre-dispatch state could not be determined, ` +
+      "so the observed post-state cannot be attributed to this dispatch",
+  };
+}
+
+/** Map a legacy TASK-442/472 outcome onto the TASK-508 kinds. */
+function fromLegacyOutcome(
+  outcome: { ok: true } | { ok: false; unavailable: boolean; cause: string },
+): DispatchEffectOutcome {
+  if (outcome.ok) return { kind: "confirmed" };
+  return outcome.unavailable
+    ? { kind: "error", unavailable: true, cause: outcome.cause }
+    : { kind: "unconfirmed", cause: outcome.cause };
+}
+
+/** Verify `CreateEntity`: the new id must be present afterwards
+ * (and must not already have been present before dispatch). */
+export function verifyCreateEffectOutcome(
+  result: DispatchResult,
+  entityId: string,
+  before?: DispatchBeforeObservation,
+): DispatchEffectOutcome {
+  const pre = effectPrecheck(result);
+  if (!pre.ok) return pre.outcome;
+  const legacy = verifyCreateEntityOutcome(result, entityId);
+  if (!legacy.ok) return fromLegacyOutcome(legacy);
+  const beforeSatisfied =
+    before === undefined
+      ? null
+      : entityRecordInDocument(before.snapshot, entityId) !== undefined;
+  if (before !== undefined && beforeSatisfied === true) {
+    return {
+      kind: "indeterminate",
+      cause:
+        `create of entity "${entityId}": the id was already present before dispatch; ` +
+        "the returned presence cannot be attributed to this create",
+    };
+  }
+  return { kind: "confirmed" };
+}
+
+/** Verify `DeleteEntity` (single or batch): every id absent afterwards. */
+export function verifyDeleteEffectOutcome(
+  result: DispatchResult,
+  entityIds: Iterable<string>,
+  before?: DispatchBeforeObservation,
+): DispatchEffectOutcome {
+  const pre = effectPrecheck(result);
+  if (!pre.ok) return pre.outcome;
+  const requested = [...new Set(entityIds)];
+  const legacy = verifyDeleteEntitiesOutcome(result, requested);
+  if (!legacy.ok) return fromLegacyOutcome(legacy);
+  if (before === undefined) return { kind: "confirmed" };
+  const beforeSatisfied = requested.every(
+    (id) => entityRecordInDocument(before.snapshot, id) === undefined,
+  );
+  return classifySatisfied({
+    label: `delete of entities (${requested.join(", ")})`,
+    beforeSatisfied,
+    before,
+    resultRevision: result.revision,
+    preSatisfiedAdvanced: "indeterminate",
+  });
+}
+
+/** Verify `AddComponent`: legacy TASK-442 verification, with the
+ * TASK-508 no-op/indeterminate split when a `before` is given. */
+export function verifyAddEffectOutcome(
+  result: DispatchResult,
+  entityId: string,
+  typeId: string,
+  requestedValues: Record<string, unknown> | undefined,
+  before?: DispatchBeforeObservation,
+): DispatchEffectOutcome {
+  const pre = effectPrecheck(result);
+  if (!pre.ok) return pre.outcome;
+  const legacy = verifyAddComponentOutcome(
+    result,
+    entityId,
+    typeId,
+    requestedValues,
+  );
+  if (!legacy.ok) return fromLegacyOutcome(legacy);
+  if (before === undefined) return { kind: "confirmed" };
+  const beforeEntity = entityRecordInDocument(before.snapshot, entityId);
+  const beforeComponent = componentRecord(beforeEntity, typeId);
+  const beforeSatisfied =
+    beforeComponent !== undefined &&
+    verifyComponentInDocument(before.snapshot, entityId, typeId, {
+      requestedValues,
+    }).ok;
+  return classifySatisfied({
+    label: `add of component "${typeId}" on entity "${entityId}"`,
+    beforeSatisfied: beforeEntity === undefined ? null : beforeSatisfied,
+    before,
+    resultRevision: result.revision,
+    preSatisfiedAdvanced: "indeterminate",
+  });
+}
+
+/** Verify `RenameEntity`: the entity carries the new name afterwards. */
+export function verifyRenameEffectOutcome(
+  result: DispatchResult,
+  entityId: string,
+  newName: string,
+  before?: DispatchBeforeObservation,
+): DispatchEffectOutcome {
+  const pre = effectPrecheck(result);
+  if (!pre.ok) return pre.outcome;
+  const label = `rename of entity "${entityId}" to "${newName}"`;
+  const after = entityRecordInDocument(pre.snapshot, entityId);
+  if (after === undefined) {
+    return {
+      kind: "unconfirmed",
+      cause: `entity "${entityId}" is not present in the returned snapshot; ${label} was not confirmed (sin efecto)`,
+    };
+  }
+  if (after.name !== newName) {
+    return {
+      kind: "unconfirmed",
+      cause: `entity "${entityId}" still carries name ${JSON.stringify(after.name)} in the returned snapshot; ${label} was not confirmed (sin efecto)`,
+    };
+  }
+  const beforeEntity =
+    before === undefined
+      ? undefined
+      : entityRecordInDocument(before.snapshot, entityId);
+  return classifySatisfied({
+    label,
+    beforeSatisfied:
+      before === undefined
+        ? null
+        : beforeEntity === undefined
+          ? null
+          : beforeEntity.name === newName,
+    before,
+    resultRevision: result.revision,
+  });
+}
+
+/** Normalize a parent reference: absent/null/empty all mean root. */
+function parentOf(entity: Record<string, unknown>): string | null {
+  const parent: unknown = entity.parent;
+  return typeof parent === "string" && parent.length > 0 ? parent : null;
+}
+
+/** Verify `ReparentEntity`: the entity's parent matches afterwards. */
+export function verifyReparentEffectOutcome(
+  result: DispatchResult,
+  entityId: string,
+  newParentId: string | null,
+  before?: DispatchBeforeObservation,
+): DispatchEffectOutcome {
+  const pre = effectPrecheck(result);
+  if (!pre.ok) return pre.outcome;
+  const label = `reparent of entity "${entityId}" to ${newParentId === null ? "root" : `"${newParentId}"`}`;
+  const after = entityRecordInDocument(pre.snapshot, entityId);
+  if (after === undefined) {
+    return {
+      kind: "unconfirmed",
+      cause: `entity "${entityId}" is not present in the returned snapshot; ${label} was not confirmed (sin efecto)`,
+    };
+  }
+  if (parentOf(after) !== newParentId) {
+    return {
+      kind: "unconfirmed",
+      cause: `entity "${entityId}" still has parent ${JSON.stringify(parentOf(after))} in the returned snapshot; ${label} was not confirmed (sin efecto)`,
+    };
+  }
+  const beforeEntity =
+    before === undefined
+      ? undefined
+      : entityRecordInDocument(before.snapshot, entityId);
+  return classifySatisfied({
+    label,
+    beforeSatisfied:
+      before === undefined
+        ? null
+        : beforeEntity === undefined
+          ? null
+          : parentOf(beforeEntity) === newParentId,
+    before,
+    resultRevision: result.revision,
+  });
+}
+
+/** Verify `RemoveComponent`: the component type is gone afterwards. */
+export function verifyRemoveComponentEffectOutcome(
+  result: DispatchResult,
+  entityId: string,
+  typeId: string,
+  before?: DispatchBeforeObservation,
+): DispatchEffectOutcome {
+  const pre = effectPrecheck(result);
+  if (!pre.ok) return pre.outcome;
+  const label = `remove of component "${typeId}" from entity "${entityId}"`;
+  const after = entityRecordInDocument(pre.snapshot, entityId);
+  if (after === undefined) {
+    return {
+      kind: "unconfirmed",
+      cause: `entity "${entityId}" is not present in the returned snapshot; ${label} was not confirmed (sin efecto)`,
+    };
+  }
+  if (componentRecord(after, typeId) !== undefined) {
+    return {
+      kind: "unconfirmed",
+      cause: `component "${typeId}" is still present on entity "${entityId}" in the returned snapshot; ${label} was not confirmed (sin efecto)`,
+    };
+  }
+  const beforeEntity =
+    before === undefined
+      ? undefined
+      : entityRecordInDocument(before.snapshot, entityId);
+  return classifySatisfied({
+    label,
+    beforeSatisfied:
+      before === undefined
+        ? null
+        : beforeEntity === undefined
+          ? null
+          : componentRecord(beforeEntity, typeId) === undefined,
+    before,
+    resultRevision: result.revision,
+  });
+}
+
+/** Does the entity carry `value` at `fieldPath` of `typeId`? */
+function fieldEffectSatisfied(
+  snapshot: unknown,
+  entityId: string,
+  typeId: string,
+  fieldPath: string,
+  value: unknown,
+): boolean | null {
+  const entity = entityRecordInDocument(snapshot, entityId);
+  if (entity === undefined) return null;
+  const component = componentRecord(entity, typeId);
+  if (component === undefined) return false;
+  const resolved = resolveFieldPath(component.values, fieldPath);
+  return resolved.found && jsonValueEqual(value, resolved.value);
+}
+
+/** Verify `SetComponentField`: the dotted field carries the value afterwards. */
+export function verifySetComponentFieldEffectOutcome(
+  result: DispatchResult,
+  entityId: string,
+  typeId: string,
+  fieldPath: string,
+  value: unknown,
+  before?: DispatchBeforeObservation,
+): DispatchEffectOutcome {
+  const pre = effectPrecheck(result);
+  if (!pre.ok) return pre.outcome;
+  const label = `set of field "${fieldPath}" on component "${typeId}" of entity "${entityId}"`;
+  const afterSatisfied = fieldEffectSatisfied(
+    pre.snapshot,
+    entityId,
+    typeId,
+    fieldPath,
+    value,
+  );
+  if (afterSatisfied !== true) {
+    return {
+      kind: "unconfirmed",
+      cause:
+        afterSatisfied === null
+          ? `entity "${entityId}" is not present in the returned snapshot; ${label} was not confirmed (sin efecto)`
+          : `field "${fieldPath}" of component "${typeId}" on entity "${entityId}" does not carry the requested value in the returned snapshot; ${label} was not confirmed (sin efecto)`,
+    };
+  }
+  return classifySatisfied({
+    label,
+    beforeSatisfied:
+      before === undefined
+        ? null
+        : fieldEffectSatisfied(
+            before.snapshot,
+            entityId,
+            typeId,
+            fieldPath,
+            value,
+          ),
+    before,
+    resultRevision: result.revision,
+  });
+}
+
+/** Verify `SetComponentFieldOnMultiple`: every entity carries the value. */
+export function verifySetComponentFieldMultipleEffectOutcome(
+  result: DispatchResult,
+  entityIds: Iterable<string>,
+  typeId: string,
+  fieldPath: string,
+  value: unknown,
+  before?: DispatchBeforeObservation,
+): DispatchEffectOutcome {
+  const pre = effectPrecheck(result);
+  if (!pre.ok) return pre.outcome;
+  const requested = [...new Set(entityIds)];
+  const label = `set of field "${fieldPath}" on component "${typeId}" of entities (${requested.join(", ")})`;
+  const failing = requested.filter(
+    (id) =>
+      fieldEffectSatisfied(pre.snapshot, id, typeId, fieldPath, value) !== true,
+  );
+  if (failing.length > 0) {
+    return {
+      kind: "unconfirmed",
+      cause: `entities ${failing.map((id) => `"${id}"`).join(", ")} do not carry the requested field value in the returned snapshot; ${label} was not confirmed (sin efecto)`,
+    };
+  }
+  const beforeSatisfied =
+    before === undefined
+      ? null
+      : requested.every(
+          (id) =>
+            fieldEffectSatisfied(
+              before.snapshot,
+              id,
+              typeId,
+              fieldPath,
+              value,
+            ) === true,
+        );
+  return classifySatisfied({
+    label,
+    beforeSatisfied:
+      before === undefined
+        ? null
+        : requested.some(
+              (id) =>
+                fieldEffectSatisfied(
+                  before.snapshot,
+                  id,
+                  typeId,
+                  fieldPath,
+                  value,
+                ) === null,
+            )
+          ? null
+          : beforeSatisfied,
+    before,
+    resultRevision: result.revision,
+  });
 }
 
 // ── TASK-496: selection intent across an async mutation flight ────────

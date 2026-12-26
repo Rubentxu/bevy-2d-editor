@@ -1395,6 +1395,19 @@ async function main(): Promise<void> {
     "TASK-498 no open scene: not_found preserved",
   );
 
+  // TASK-508: mutations now observe the coherent pre-state first
+  // (to attribute the effect), so the stub observation must be a
+  // valid open document for the dispatch-error cases below.
+  stubObservation = {
+    status: "ok",
+    snapshot: {
+      version: "1",
+      scene_id: "A",
+      name: "A",
+      entities: [{ id: "e", name: "E", components: [] }],
+    },
+    revision: "1:A",
+  };
   stubDispatch = { error: "Bridge unavailable", code: "export_not_available" };
   const stubExport = await stubClient.executeTool("entity.rename", {
     entity_id: "e",
@@ -1456,7 +1469,21 @@ async function main(): Promise<void> {
     "TASK-498 legacy no-code: no invented cause field",
   );
 
-  stubDispatch = { snapshot: {}, revision: "3:A", inverse: {} };
+  // TASK-508: the old stub accredited `{snapshot:{}}` as a
+  // successful rename — that false success is exactly what this
+  // task removes. A confirmed mutation now needs a well-formed
+  // result whose snapshot carries the requested effect.
+  const renamedDoc = {
+    version: "1",
+    scene_id: "A",
+    name: "A",
+    entities: [{ id: "e", name: "n", components: [] }],
+  };
+  stubDispatch = {
+    snapshot: renamedDoc,
+    revision: "3:A",
+    inverse: { type: "RenameEntity" },
+  };
   const stubMutation = await stubClient.executeTool("entity.rename", {
     entity_id: "e",
     new_name: "n",
@@ -1468,7 +1495,11 @@ async function main(): Promise<void> {
     "TASK-498 mutation: revision from own DispatchResult",
   );
 
-  stubDispatch = { snapshot: {}, revision: null, inverse: {} };
+  stubDispatch = {
+    snapshot: renamedDoc,
+    revision: null,
+    inverse: { type: "RenameEntity" },
+  };
   const stubMutationUnknown = await stubClient.executeTool("entity.rename", {
     entity_id: "e",
     new_name: "n",
@@ -1478,7 +1509,291 @@ async function main(): Promise<void> {
     null,
     "TASK-498 mutation: explicit unknown revision stays null",
   );
+
+  // ── TASK-508: malformed / sin-efecto / no-op / indeterminate ──
+  // (Node proof over a simulated bridge gateway — the real-browser
+  // WebMCP witness stays NOT_RUN pending TASK-498's Chrome lane.)
+  const stubErr = (r: Record<string, unknown>) =>
+    r.error as Record<string, unknown>;
+  stubDispatch = {} as DispatchResult;
+  const stubEmpty = await stubClient.executeTool("entity.rename", {
+    entity_id: "e",
+    new_name: "n",
+  });
+  eq(stubEmpty.ok, false, "TASK-508 malformed {}: never ok");
+  eq(
+    stubErr(stubEmpty).cause,
+    "malformed_dispatch_result",
+    "TASK-508 malformed {}: typed cause",
+  );
+  eq(
+    stubErr(stubEmpty).code,
+    "store_error",
+    "TASK-508 malformed {}: store_error",
+  );
+
+  stubDispatch = "unrelated" as unknown as DispatchResult;
+  const stubBare = await stubClient.executeTool("entity.rename", {
+    entity_id: "e",
+    new_name: "n",
+  });
+  eq(stubBare.ok, false, "TASK-508 malformed string result: never ok");
+  eq(
+    stubErr(stubBare).cause,
+    "malformed_dispatch_result",
+    "TASK-508 malformed string result: typed cause",
+  );
+
+  stubDispatch = {
+    snapshot: {
+      version: "1",
+      scene_id: "A",
+      name: "A",
+      entities: [{ id: "e", name: "E", components: [] }],
+    },
+    revision: "2:A",
+    inverse: { type: "RenameEntity" },
+  };
+  const stubNoEffect = await stubClient.executeTool("entity.rename", {
+    entity_id: "e",
+    new_name: "n",
+  });
+  eq(stubNoEffect.ok, false, "TASK-508 rename sin efecto: never ok");
+  eq(
+    stubErr(stubNoEffect).cause,
+    "effect_unconfirmed",
+    "TASK-508 rename sin efecto: effect_unconfirmed cause",
+  );
+  check(
+    String(stubErr(stubNoEffect).message).includes("sin efecto"),
+    "TASK-508 rename sin efecto: message names the missing effect",
+  );
+
+  stubDispatch = {
+    snapshot: renamedDoc,
+    revision: "2:B",
+    inverse: { type: "RenameEntity" },
+  };
+  const stubIncoherent = await stubClient.executeTool("entity.rename", {
+    entity_id: "e",
+    new_name: "n",
+  });
+  eq(stubIncoherent.ok, false, "TASK-508 incoherent revision: never ok");
+  eq(
+    stubErr(stubIncoherent).cause,
+    "malformed_dispatch_result",
+    "TASK-508 incoherent revision: malformed cause (revision/snapshot mismatch)",
+  );
+
+  // No-op legítimo: entity already named "n" before, revision same.
+  stubObservation = {
+    status: "ok",
+    snapshot: renamedDoc,
+    revision: "1:A",
+  };
+  stubDispatch = {
+    snapshot: renamedDoc,
+    revision: "1:A",
+    inverse: { type: "RenameEntity" },
+  };
+  const stubNoOp = await stubClient.executeTool("entity.rename", {
+    entity_id: "e",
+    new_name: "n",
+  });
+  eq(stubNoOp.ok, false, "TASK-508 rename no-op: distinct from success");
+  eq(
+    stubErr(stubNoOp).cause,
+    "effect_no_op",
+    "TASK-508 rename no-op: effect_no_op cause",
+  );
+  // Indeterminado: already satisfied, revision unknown.
+  stubDispatch = {
+    snapshot: renamedDoc,
+    revision: null,
+    inverse: { type: "RenameEntity" },
+  };
+  const stubIndeterminate = await stubClient.executeTool("entity.rename", {
+    entity_id: "e",
+    new_name: "n",
+  });
+  eq(stubIndeterminate.ok, false, "TASK-508 rename indeterminado: never ok");
+  eq(
+    stubErr(stubIndeterminate).cause,
+    "effect_indeterminate",
+    "TASK-508 rename indeterminado: effect_indeterminate cause",
+  );
+  // Restore a pre-state where "e" is still named E for the rest.
+  stubObservation = {
+    status: "ok",
+    snapshot: {
+      version: "1",
+      scene_id: "A",
+      name: "A",
+      entities: [
+        {
+          id: "e",
+          name: "E",
+          components: [
+            { type_id: "Transform2D", values: { translation: { x: 0, y: 0 } } },
+          ],
+        },
+      ],
+    },
+    revision: "1:A",
+  };
+
+  stubDispatch = {
+    snapshot: {
+      version: "1",
+      scene_id: "A",
+      name: "A",
+      entities: [{ id: "other", name: "O", components: [] }],
+    },
+    revision: "2:A",
+    inverse: { type: "CreateEntity" },
+  };
+  const stubCreateNoEffect = await stubClient.executeTool("entity.create", {
+    name: "New",
+  });
+  eq(stubCreateNoEffect.ok, false, "TASK-508 create sin efecto: never ok");
+  eq(
+    stubErr(stubCreateNoEffect).cause,
+    "effect_unconfirmed",
+    "TASK-508 create sin efecto: effect_unconfirmed cause",
+  );
+
+  stubDispatch = {
+    snapshot: {
+      version: "1",
+      scene_id: "A",
+      name: "A",
+      entities: [{ id: "e", name: "E", components: [] }],
+    },
+    revision: "2:A",
+    inverse: { type: "DeleteEntity" },
+  };
+  const stubDeleteNoEffect = await stubClient.executeTool("entity.delete", {
+    entity_id: "e",
+  });
+  eq(stubDeleteNoEffect.ok, false, "TASK-508 delete sin efecto: never ok");
+  eq(
+    stubErr(stubDeleteNoEffect).cause,
+    "effect_unconfirmed",
+    "TASK-508 delete sin efecto: effect_unconfirmed cause",
+  );
+
+  stubDispatch = {
+    snapshot: {
+      version: "1",
+      scene_id: "A",
+      name: "A",
+      entities: [{ id: "e", name: "E", components: [] }],
+    },
+    revision: "2:A",
+    inverse: { type: "AddComponent" },
+  };
+  const stubAddNoEffect = await stubClient.executeTool("component.add", {
+    entity_id: "e",
+    type_id: "Sprite2D",
+    values: {},
+  });
+  eq(stubAddNoEffect.ok, false, "TASK-508 add sin efecto: never ok");
+  eq(
+    stubErr(stubAddNoEffect).cause,
+    "effect_unconfirmed",
+    "TASK-508 add sin efecto: effect_unconfirmed cause",
+  );
+
+  stubDispatch = {
+    snapshot: {
+      version: "1",
+      scene_id: "A",
+      name: "A",
+      entities: [
+        {
+          id: "e",
+          name: "E",
+          components: [
+            { type_id: "Transform2D", values: { translation: { x: 0, y: 0 } } },
+          ],
+        },
+      ],
+    },
+    revision: "2:A",
+    inverse: { type: "SetComponentField" },
+  };
+  const stubSetNoEffect = await stubClient.executeTool("component.set_field", {
+    entity_id: "e",
+    type_id: "Transform2D",
+    field_path: "translation.x",
+    value: 9,
+  });
+  eq(stubSetNoEffect.ok, false, "TASK-508 set_field sin efecto: never ok");
+  eq(
+    stubErr(stubSetNoEffect).cause,
+    "effect_unconfirmed",
+    "TASK-508 set_field sin efecto: effect_unconfirmed cause",
+  );
   stubAdapter.dispose();
+
+  // TASK-508 frontier: the REAL gateway over a simulated bridge
+  // whose dispatch_command answers malformed JSON (the audit
+  // sonda fixtures) — rejected at the gateway, typed, before the
+  // adapter ever sees a success shape.
+  const frontierDoc = {
+    version: "1",
+    scene_id: "A",
+    name: "A",
+    entities: [{ id: "e", name: "Before", components: [] }],
+  };
+  let frontierRaw = "{}";
+  const frontierGateway = createEditorGateway({
+    dispatch_command: () => frontierRaw,
+    get_scene_snapshot: () => JSON.stringify(frontierDoc),
+    get_scene_revision: () => "1:A",
+  });
+  const frontierClient = new FakeModelContext();
+  const frontierAdapter = createWebMcpAdapter({
+    gateway: frontierGateway,
+    modelContext: frontierClient,
+  });
+  eq(frontierAdapter.register(), true, "TASK-508 frontier: registration ok");
+  for (const [raw, label] of [
+    ["{}", "empty object"],
+    ["null", "null"],
+    ['"unrelated"', "bare string"],
+  ] as const) {
+    frontierRaw = raw;
+    const r = await frontierClient.executeTool("entity.rename", {
+      entity_id: "e",
+      new_name: "After",
+    });
+    eq(r.ok, false, `TASK-508 frontier ${label}: never ok`);
+    eq(
+      (r.error as Record<string, unknown>).cause,
+      "malformed_dispatch_result",
+      `TASK-508 frontier ${label}: malformed_dispatch_result cause`,
+    );
+  }
+  frontierRaw = JSON.stringify({
+    snapshot: frontierDoc,
+    inverse: { type: "Noop" },
+  });
+  const frontierNoEffect = await frontierClient.executeTool("entity.rename", {
+    entity_id: "e",
+    new_name: "After",
+  });
+  eq(
+    frontierNoEffect.ok,
+    false,
+    "TASK-508 frontier snapshot sin efecto: never ok",
+  );
+  eq(
+    (frontierNoEffect.error as Record<string, unknown>).cause,
+    "effect_unconfirmed",
+    "TASK-508 frontier snapshot sin efecto: effect_unconfirmed cause",
+  );
+  frontierAdapter.dispose();
 
   // dispose unregisters via AbortSignal; re-register is safe.
   adapter.dispose();
@@ -1594,17 +1909,9 @@ async function main(): Promise<void> {
     "TASK-499: pending re-register made no duplicate registrations",
   );
   genAdapter.dispose();
-  eq(
-    deferredCtx.tools.size,
-    0,
-    "TASK-499: dispose empties generation 1",
-  );
+  eq(deferredCtx.tools.size, 0, "TASK-499: dispose empties generation 1");
   eq(genAdapter.register(), true, "TASK-499: generation 2 register() true");
-  eq(
-    deferredCtx.tools.size,
-    19,
-    "TASK-499: generation 2 registers 19 tools",
-  );
+  eq(deferredCtx.tools.size, 19, "TASK-499: generation 2 registers 19 tools");
   const gen2Signals = deferredCtx.signals.slice(19);
   deferredCtx.deferred[0].reject(
     new Error("late generation-1 registration failure"),
@@ -1638,11 +1945,7 @@ async function main(): Promise<void> {
   genAdapter.dispose();
   const signalsBeforeGen4 = deferredCtx.signals.length;
   eq(genAdapter.register(), true, "TASK-499: generation 4 register() true");
-  eq(
-    deferredCtx.tools.size,
-    19,
-    "TASK-499: generation 4 registers 19 tools",
-  );
+  eq(deferredCtx.tools.size, 19, "TASK-499: generation 4 registers 19 tools");
   const gen4Signals = deferredCtx.signals.slice(signalsBeforeGen4);
   deferredCtx.deferred[1].resolve();
   await flushMicrotasks();

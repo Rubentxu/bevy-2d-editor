@@ -321,6 +321,35 @@ async function proofGatewayDecoding(): Promise<void> {
     "dispatchCommand: non-JSON error surface preserved",
   );
 
+  // TASK-508: well-formed JSON with a malformed RESULT shape is a
+  // typed error at the gateway frontier, never a success result
+  // with invented fields (the audit sonda accredited all three).
+  for (const [raw, label] of [
+    ["{}", "empty object"],
+    ["null", "null"],
+    ['"unrelated"', "bare string"],
+    [
+      '{"snapshot":{},"inverse":{"type":"Noop"}}',
+      "snapshot without document shape",
+    ],
+    [
+      '{"snapshot":{"version":"1","scene_id":"A","name":"A","entities":[]},"inverse":{"type":"Noop"},"error":"boom"}',
+      "error+snapshot contradictory",
+    ],
+  ] as const) {
+    const gw = createEditorGateway({ dispatch_command: () => raw });
+    const r = await gw.dispatchCommand({});
+    check(
+      r.code === "malformed_dispatch_result" &&
+        (r.error ?? "").includes("malformed dispatch result"),
+      `dispatchCommand TASK-508 ${label}: typed malformed error`,
+    );
+    check(
+      r.snapshot === undefined && r.inverse === undefined,
+      `dispatchCommand TASK-508 ${label}: no success payload invented`,
+    );
+  }
+
   // Asset catalog: an incompatible parsed shape is an explicit error,
   // never a silently empty catalog.
   const badCatalog = createEditorGateway({
@@ -911,8 +940,7 @@ async function proofLogicActivation511(): Promise<void> {
       readDuringOpen,
       { kind: "set", value: "prev-graph-2" },
       null,
-    ) &&
-      isCurrentLogicActivation(intentA),
+    ) && isCurrentLogicActivation(intentA),
     "TASK-511 intent: refresh during open publishes its read without invalidating the intent",
   );
   const lateRead = beginLogicRead("graph");
@@ -929,8 +957,7 @@ async function proofLogicActivation511(): Promise<void> {
       lateRead,
       { kind: "set", value: "stale-read" },
       null,
-    ) === false &&
-      getLogicReadObservation("graph").data === "opened-a",
+    ) === false && getLogicReadObservation("graph").data === "opened-a",
     "TASK-511 intent: pre-activation read token cannot overwrite the opened graph",
   );
   check(

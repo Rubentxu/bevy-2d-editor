@@ -142,6 +142,158 @@ export const SESSION_POISONED_CODE = "session_poisoned";
 export const CUSTODY_PENDING_CODE = "custody_pending";
 
 /**
+ * TASK-508 cause codes for dispatch results that cannot be taken
+ * at face value (gateway-local synthetic codes, never Rust
+ * `ErrorCode`s): the result FORM is malformed
+ * (`malformed_dispatch_result`), or its form is fine but the
+ * requested effect could not be confirmed against the returned
+ * snapshot (`effect_unconfirmed` — sin efecto),
+ * is indeterminate (`effect_indeterminate` — no se puede atribuir),
+ * or is a legitimate no-op (`effect_no_op` — the requested state
+ * already held and the revision did not advance). None of these is
+ * ever published as a confirmed success.
+ */
+export const MALFORMED_DISPATCH_RESULT_CODE = "malformed_dispatch_result";
+export const EFFECT_UNCONFIRMED_CODE = "effect_unconfirmed";
+export const EFFECT_INDETERMINATE_CODE = "effect_indeterminate";
+export const EFFECT_NO_OP_CODE = "effect_no_op";
+
+/**
+ * TASK-508: validate the FORM of a dispatch result before anyone
+ * trusts it. The real Rust binding only ever returns
+ * `{ inverse: Command, snapshot: SceneDocument }` (both fields
+ * non-optional in `CommandResult`) or throws, so a success-shaped
+ * value missing those fields, a non-object payload (`null`, a bare
+ * string, an array), a contradictory error+snapshot pair, or a
+ * revision token that cannot belong to the embedded snapshot is
+ * malformed — an explicit error with code
+ * `MALFORMED_DISPATCH_RESULT_CODE`, never a success with guessed
+ * data. `inverse: null` stays valid (explicit no-inverse lanes in
+ * legacy bridges); a non-null inverse must be a command object
+ * carrying its `type` tag. An empty-string `error` counts as
+ * absent (the TASK-442 verifiers' historical reading).
+ */
+export function validateDispatchResultShape(
+  result: unknown,
+):
+  | { ok: true }
+  | { ok: false; cause: string; code: typeof MALFORMED_DISPATCH_RESULT_CODE } {
+  const malformed = (cause: string) =>
+    ({
+      ok: false as const,
+      cause,
+      code: MALFORMED_DISPATCH_RESULT_CODE,
+    }) as const;
+  const isPlain = (value: unknown): value is Record<string, unknown> =>
+    typeof value === "object" && value !== null && !Array.isArray(value);
+  if (!isPlain(result)) {
+    return malformed(
+      `dispatch result is not an object (got ${result === null ? "null" : Array.isArray(result) ? "array" : typeof result})`,
+    );
+  }
+  const errorValue: unknown = result.error;
+  const hasError = typeof errorValue === "string" && errorValue.length > 0;
+  if (errorValue !== undefined && typeof errorValue !== "string") {
+    return malformed("dispatch result `error` field is not a string");
+  }
+  const codeValue: unknown = result.code;
+  if (
+    codeValue !== undefined &&
+    (typeof codeValue !== "string" || codeValue.length === 0)
+  ) {
+    return malformed("dispatch result `code` field is not a non-empty string");
+  }
+  const revisionValue: unknown = result.revision;
+  let revisionSceneId: string | null = null;
+  if (revisionValue !== undefined && revisionValue !== null) {
+    if (typeof revisionValue !== "string" || revisionValue.length === 0) {
+      return malformed("dispatch result `revision` is not a revision token");
+    }
+    const sep = revisionValue.indexOf(":");
+    const counter = sep < 0 ? NaN : Number(revisionValue.slice(0, sep));
+    if (sep < 0 || !Number.isInteger(counter) || counter < 0) {
+      return malformed(
+        `dispatch result revision "${revisionValue}" is not a "{counter}:{scene_id}" token`,
+      );
+    }
+    revisionSceneId = revisionValue.slice(sep + 1);
+  }
+  if (hasError) {
+    if (result.snapshot !== undefined) {
+      return malformed(
+        "dispatch result carries both an error and a snapshot (contradictory)",
+      );
+    }
+    if (
+      result.inverse !== undefined &&
+      result.inverse !== null &&
+      !isPlain(result.inverse)
+    ) {
+      return malformed("dispatch result `inverse` is not a command object");
+    }
+    return { ok: true };
+  }
+  if (codeValue !== undefined) {
+    return malformed("successful dispatch result carries a cause `code`");
+  }
+  if (!("inverse" in result)) {
+    return malformed(
+      "successful dispatch result is missing the `inverse` field",
+    );
+  }
+  const inverse: unknown = result.inverse;
+  if (inverse !== null && !isPlain(inverse)) {
+    return malformed(
+      "dispatch result `inverse` is not a command object or null",
+    );
+  }
+  if (
+    isPlain(inverse) &&
+    (typeof inverse.type !== "string" || inverse.type.length === 0)
+  ) {
+    return malformed("dispatch result `inverse` carries no command `type` tag");
+  }
+  const snapshot: unknown = result.snapshot;
+  if (!isPlain(snapshot)) {
+    return malformed(
+      "successful dispatch result is missing a document `snapshot`",
+    );
+  }
+  if (typeof snapshot.scene_id !== "string" || snapshot.scene_id.length === 0) {
+    return malformed("dispatch snapshot has no usable `scene_id`");
+  }
+  if (
+    typeof snapshot.name !== "string" ||
+    typeof snapshot.version !== "string"
+  ) {
+    return malformed("dispatch snapshot has no usable `name`/`version`");
+  }
+  if (!Array.isArray(snapshot.entities)) {
+    return malformed("dispatch snapshot has no `entities` array");
+  }
+  for (const entity of snapshot.entities) {
+    if (!isPlain(entity)) {
+      return malformed("dispatch snapshot entity is not an object");
+    }
+    if (typeof entity.id !== "string" || entity.id.length === 0) {
+      return malformed("dispatch snapshot entity has no usable `id`");
+    }
+    if (typeof entity.name !== "string") {
+      return malformed("dispatch snapshot entity has no usable `name`");
+    }
+    if (entity.components !== undefined && !Array.isArray(entity.components)) {
+      return malformed("dispatch snapshot entity `components` is not an array");
+    }
+  }
+  if (revisionSceneId !== null && revisionSceneId !== snapshot.scene_id) {
+    return malformed(
+      `dispatch revision "${String(revisionValue)}" does not belong to snapshot scene "${snapshot.scene_id}" (incoherent pair)`,
+    );
+  }
+  return { ok: true };
+}
+
+/**
  * TASK-505: pending detached-custody state (TASK-490 core:
  * `get_pending_custody_status`). `clear` = no detached focus awaits
  * restore; `pending` names the custodied origin identity WITHOUT
@@ -1607,6 +1759,18 @@ export function createEditorGateway(bridge?: WindowWithBridge): EditorGateway {
         );
         if (!decoded.ok) {
           return { error: `non-JSON dispatch result: ${String(result)}` };
+        }
+        // TASK-508: the decoded JSON is not trusted by shape alone.
+        // A malformed success payload (`{}`, `null`, a bare string,
+        // a snapshot-less or incoherent result) becomes an explicit
+        // typed error here, at the frontier, instead of flowing to
+        // callers as an apparent success with invented fields.
+        const shape = validateDispatchResultShape(decoded.value);
+        if (!shape.ok) {
+          return {
+            error: `malformed dispatch result: ${shape.cause}`,
+            code: shape.code,
+          };
         }
         // Capture the post-dispatch revision as part of the SAME
         // observation as the embedded snapshot (TASK-428). The

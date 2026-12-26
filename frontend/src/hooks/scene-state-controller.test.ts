@@ -79,9 +79,18 @@ import {
   selectionAfterVerifiedDelete,
   selectionIntentChanged,
   verifyAddComponentOutcome,
+  verifyAddEffectOutcome,
   verifyComponentInDocument,
+  verifyCreateEffectOutcome,
   verifyCreateEntityOutcome,
+  verifyDeleteEffectOutcome,
   verifyDeleteEntitiesOutcome,
+  verifyRemoveComponentEffectOutcome,
+  verifyRenameEffectOutcome,
+  verifyReparentEffectOutcome,
+  verifySetComponentFieldEffectOutcome,
+  verifySetComponentFieldMultipleEffectOutcome,
+  type DispatchResult as ControllerDispatchResult,
   type SceneDocument,
   type SelectionIntentSnapshot,
 } from "./scene-state-controller";
@@ -754,10 +763,7 @@ async function proofCoherentObservation(): Promise<void> {
   };
   const gwReentered = createEditorGateway(reentered.asBridge());
   const obsReentered = await gwReentered.observeSceneSnapshot();
-  check(
-    obsReentered.status === "ok",
-    "coherent-reentry-after: observation ok",
-  );
+  check(obsReentered.status === "ok", "coherent-reentry-after: observation ok");
   if (obsReentered.status === "ok") {
     check(
       obsReentered.revision === "1:proof-scene" &&
@@ -818,16 +824,12 @@ async function proofCoherentObservation(): Promise<void> {
   storm.hooks.beforeObservationCapture = (b) => b.mutate();
   const gwStorm = createEditorGateway(storm.asBridge());
   const obsStorm = await gwStorm.observeSceneSnapshot(3);
-  check(
-    obsStorm.status === "ok",
-    "coherent-storm: single read never unstable",
-  );
+  check(obsStorm.status === "ok", "coherent-storm: single read never unstable");
   if (obsStorm.status === "ok") {
     const parsed = /^(\d+):/.exec(obsStorm.revision ?? "");
     check(
       parsed !== null &&
-        Number(parsed[1]) ===
-          docTag(obsStorm.snapshot as SceneDocument),
+        Number(parsed[1]) === docTag(obsStorm.snapshot as SceneDocument),
       "coherent-storm: snapshot tag matches its token",
     );
   }
@@ -1082,15 +1084,17 @@ async function proofSessionAccess462(): Promise<void> {
   );
   await h.controller.fetchSnapshot();
   check(
-    h.published.length === 1 &&
-      h.errors.filter((e) => e !== null).length === 2,
+    h.published.length === 1 && h.errors.filter((e) => e !== null).length === 2,
     "462-absent: still nothing published, new cause surfaced",
   );
 
   bridge.hooks.observationEnvelope = () =>
     JSON.stringify({ revision: null, snapshot: null, access: "poisoned" });
   const obsPoisoned = await gw.observeSceneSnapshot();
-  check(obsPoisoned.status === "error", "462-poisoned: named failure, not empty");
+  check(
+    obsPoisoned.status === "error",
+    "462-poisoned: named failure, not empty",
+  );
   if (obsPoisoned.status === "error") {
     check(
       obsPoisoned.code === SESSION_POISONED_CODE,
@@ -1215,7 +1219,11 @@ async function proofAddComponentVerification(): Promise<void> {
   }
 
   // 4) No-error result WITHOUT a snapshot: previously silent
-  //    success; now an explicit not-verified failure.
+  //    success. TASK-508 supersedes the old expectation (the
+  //    result used to reach the handler error-free and only the
+  //    verifier rejected it): the gateway frontier now rejects
+  //    the malformed shape itself with a typed cause, and the
+  //    verifier keeps that cause verbatim.
   {
     const bridge = new ControlledBridge();
     bridge.hooks.dispatchPromise = async () => "{}";
@@ -1223,15 +1231,16 @@ async function proofAddComponentVerification(): Promise<void> {
     const h = harness(gw);
     const result = await h.controller.dispatch({ command: "add" });
     check(
-      result.error === undefined,
-      "add-no-snapshot: dispatch result carries no error (the old false-success shape)",
+      result.code === "malformed_dispatch_result" &&
+        (result.error ?? "").includes("malformed dispatch result"),
+      "add-no-snapshot: {} shape rejected at the frontier as malformed_dispatch_result (TASK-508)",
     );
     const outcome = verifyAddComponentOutcome(result, "doc", typeId, {});
     check(
       !outcome.ok &&
         !outcome.unavailable &&
-        /no document snapshot.*not verified/.test(outcome.cause),
-      `add-no-snapshot: not verified (got ${!outcome.ok ? outcome.cause : "ok"})`,
+        /malformed dispatch result/.test(outcome.cause),
+      `add-no-snapshot: verifier keeps the malformed cause, not verified (got ${!outcome.ok ? outcome.cause : "ok"})`,
     );
   }
 
@@ -1315,7 +1324,8 @@ async function proofAddComponentVerification(): Promise<void> {
       name: "Hero",
     });
     check(
-      !withDifferent.ok && /differs from the requested value/.test(withDifferent.cause),
+      !withDifferent.ok &&
+        /differs from the requested value/.test(withDifferent.cause),
       "add-happy: requested field with different returned value fails",
     );
     const missingField = verifyAddComponentOutcome(result, "doc", typeId, {
@@ -1521,7 +1531,7 @@ async function proofAddComponentVerification(): Promise<void> {
         "editor.LogicBinding",
         { version: 1 },
       ).ok,
-      "task460-no-coercion: string \"1\" does not equal requested 1",
+      'task460-no-coercion: string "1" does not equal requested 1',
     );
     check(
       verifyAddComponentOutcome(
@@ -1673,6 +1683,259 @@ async function proofEntityMutationVerification472(): Promise<void> {
       batchPartial.cause.includes('"b"') &&
       !batchPartial.cause.includes('"a"'),
     "472-batch-delete-partial: a survivor id rejects the batch and is named",
+  );
+}
+
+// ── TASK-508: dispatch result form + effect confirmation ─────────────
+
+async function proofDispatchEffect508(): Promise<void> {
+  const doc = (entities: unknown[]): SceneDocument =>
+    ({
+      version: "1",
+      scene_id: "proof508",
+      name: "Proof508",
+      entities,
+    }) as SceneDocument;
+  const ent = (id: string, name: string, extra: object = {}) => ({
+    id,
+    name,
+    components: [] as unknown[],
+    ...extra,
+  });
+  const ok = (
+    snapshot: SceneDocument,
+    revision: string | null,
+    type = "RenameEntity",
+  ): ControllerDispatchResult => ({
+    inverse: { type },
+    snapshot,
+    revision,
+  });
+
+  // Controller gate: a stub gateway's malformed result is a typed
+  // error and publishes nothing (the pre-508 controller handed {}
+  // back as an apparent success).
+  const gateDoc = doc([ent("doc", "rev-1")]);
+  let gateResult: unknown = {};
+  const gateGateway = {
+    observeSceneSnapshot: async () => ({
+      status: "ok" as const,
+      snapshot: gateDoc,
+      revision: "1:proof508",
+    }),
+    dispatchCommand: async () => gateResult,
+  } as unknown as EditorGateway;
+  const gateHarness = harness(gateGateway);
+  await gateHarness.controller.fetchSnapshot();
+  const publishedBefore = gateHarness.published.length;
+  const gateMalformed = await gateHarness.controller.dispatch({
+    command: "x",
+  });
+  check(
+    gateMalformed.code === "malformed_dispatch_result" &&
+      (gateMalformed.error ?? "").includes("malformed dispatch result"),
+    "508-gate-empty: {} from a gateway becomes typed malformed error, not success",
+  );
+  check(
+    gateHarness.published.length === publishedBefore,
+    "508-gate-empty: malformed result publishes nothing",
+  );
+  gateResult = "unrelated";
+  const gateString = await gateHarness.controller.dispatch({ command: "x" });
+  check(
+    gateString.code === "malformed_dispatch_result",
+    "508-gate-string: bare-string result becomes typed malformed error",
+  );
+
+  // Rename: confirmed / sin efecto / no-op / indeterminado.
+  const afterRename = doc([ent("e", "After")]);
+  check(
+    verifyRenameEffectOutcome(ok(afterRename, "2:proof508"), "e", "After")
+      .kind === "confirmed",
+    "508-rename-ok: new name in snapshot confirms",
+  );
+  const renameNoEffect = verifyRenameEffectOutcome(
+    ok(doc([ent("e", "Before")]), "2:proof508"),
+    "e",
+    "After",
+  );
+  check(
+    renameNoEffect.kind === "unconfirmed" &&
+      renameNoEffect.cause.includes("sin efecto"),
+    "508-rename-no-effect: old name in snapshot is unconfirmed (sin efecto), never success",
+  );
+  check(
+    verifyRenameEffectOutcome({} as ControllerDispatchResult, "e", "After")
+      .kind === "malformed",
+    "508-rename-malformed: {} is malformed, not confirmed",
+  );
+  const renameErr = verifyRenameEffectOutcome(
+    { error: "wasm export not available", code: "export_not_available" },
+    "e",
+    "After",
+  );
+  check(
+    renameErr.kind === "error" && renameErr.unavailable,
+    "508-rename-unavailable: missing binding stays the unavailable lane",
+  );
+  const beforeNamed = { snapshot: afterRename, revision: "1:proof508" };
+  const renameNoOp = verifyRenameEffectOutcome(
+    ok(afterRename, "1:proof508"),
+    "e",
+    "After",
+    beforeNamed,
+  );
+  check(
+    renameNoOp.kind === "no_op" &&
+      renameNoOp.cause.includes("legitimate no-op"),
+    "508-rename-no-op: already named + revision unchanged is a legitimate no-op",
+  );
+  check(
+    verifyRenameEffectOutcome(ok(afterRename, null), "e", "After", beforeNamed)
+      .kind === "indeterminate",
+    "508-rename-indeterminate: already named + unknown revision cannot be attributed",
+  );
+  check(
+    verifyRenameEffectOutcome(
+      ok(afterRename, "2:proof508"),
+      "e",
+      "After",
+      beforeNamed,
+    ).kind === "confirmed",
+    "508-rename-advanced: already named + advanced revision confirms the application",
+  );
+
+  // Reparent / remove / set-field / set-multiple postconditions.
+  check(
+    verifyReparentEffectOutcome(
+      ok(
+        doc([ent("e", "E", { parent: "p1" })]),
+        "2:proof508",
+        "ReparentEntity",
+      ),
+      "e",
+      "p1",
+    ).kind === "confirmed",
+    "508-reparent-ok: requested parent in snapshot confirms",
+  );
+  check(
+    verifyReparentEffectOutcome(
+      ok(doc([ent("e", "E")]), "2:proof508", "ReparentEntity"),
+      "e",
+      "p1",
+    ).kind === "unconfirmed",
+    "508-reparent-no-effect: still at root is unconfirmed",
+  );
+  const withSprite = (id: string) =>
+    ent(id, id, {
+      components: [{ type_id: "Sprite2D", values: { tint: "red" } }],
+    });
+  check(
+    verifyRemoveComponentEffectOutcome(
+      ok(doc([ent("e", "E")]), "2:proof508", "RemoveComponent"),
+      "e",
+      "Sprite2D",
+    ).kind === "confirmed",
+    "508-remove-ok: component gone from snapshot confirms",
+  );
+  check(
+    verifyRemoveComponentEffectOutcome(
+      ok(doc([withSprite("e")]), "2:proof508", "RemoveComponent"),
+      "e",
+      "Sprite2D",
+    ).kind === "unconfirmed",
+    "508-remove-no-effect: component still present is unconfirmed",
+  );
+  const withTransform = (id: string, x: number) =>
+    ent(id, id, {
+      components: [
+        { type_id: "Transform2D", values: { translation: { x, y: 0 } } },
+      ],
+    });
+  check(
+    verifySetComponentFieldEffectOutcome(
+      ok(doc([withTransform("e", 9)]), "2:proof508", "SetComponentField"),
+      "e",
+      "Transform2D",
+      "translation.x",
+      9,
+    ).kind === "confirmed",
+    "508-set-field-ok: nested dotted value in snapshot confirms",
+  );
+  check(
+    verifySetComponentFieldEffectOutcome(
+      ok(doc([withTransform("e", 0)]), "2:proof508", "SetComponentField"),
+      "e",
+      "Transform2D",
+      "translation.x",
+      9,
+    ).kind === "unconfirmed",
+    "508-set-field-no-effect: unchanged nested value is unconfirmed",
+  );
+  check(
+    verifySetComponentFieldMultipleEffectOutcome(
+      ok(
+        doc([withTransform("a", 9), withTransform("b", 0)]),
+        "2:proof508",
+        "SetComponentFieldOnMultiple",
+      ),
+      ["a", "b"],
+      "Transform2D",
+      "translation.x",
+      9,
+    ).kind === "unconfirmed",
+    "508-set-multiple-partial: one entity without the value rejects the batch effect",
+  );
+
+  // Create/delete/add effect kinds (alta/update/delete, AC2).
+  check(
+    verifyCreateEffectOutcome(
+      ok(doc([ent("new", "N")]), "2:proof508", "CreateEntity"),
+      "new",
+    ).kind === "confirmed",
+    "508-create-ok: created id in snapshot confirms",
+  );
+  check(
+    verifyCreateEffectOutcome(
+      ok(doc([ent("new", "N")]), "2:proof508", "CreateEntity"),
+      "new",
+      { snapshot: doc([ent("new", "N")]), revision: "1:proof508" },
+    ).kind === "indeterminate",
+    "508-create-already-present: id present before dispatch is indeterminate",
+  );
+  check(
+    verifyDeleteEffectOutcome(
+      ok(doc([ent("b", "B")]), "2:proof508", "DeleteEntity"),
+      ["a"],
+    ).kind === "confirmed",
+    "508-delete-ok: entity absent in snapshot confirms",
+  );
+  check(
+    verifyDeleteEffectOutcome(
+      ok(doc([ent("b", "B")]), "1:proof508", "DeleteEntity"),
+      ["a"],
+      { snapshot: doc([ent("b", "B")]), revision: "1:proof508" },
+    ).kind === "no_op",
+    "508-delete-no-op: already absent + revision unchanged is a legitimate no-op",
+  );
+  check(
+    verifyAddEffectOutcome(
+      ok(doc([withSprite("e")]), "2:proof508", "AddComponent"),
+      "e",
+      "Sprite2D",
+      { tint: "red" },
+    ).kind === "confirmed",
+    "508-add-ok: component with requested values in snapshot confirms",
+  );
+  check(
+    verifyAddEffectOutcome(
+      ok(doc([withSprite("e")]), "1:proof508", "AddComponent"),
+      "e",
+      "Sprite2D",
+      { tint: "red" },
+      { snapshot: doc([withSprite("e")]), revision: "1:proof508" },
+    ).kind === "no_op",
+    "508-add-no-op: component already present + revision unchanged is a legitimate no-op",
   );
 }
 
@@ -1835,8 +2098,7 @@ async function proofSessionRecoverySameToken482(): Promise<void> {
   a.state.mode = "ok";
   await ha.controller.checkRevision();
   check(
-    ha.published.length === 3 &&
-      ha.errors[ha.errors.length - 1] === null,
+    ha.published.length === 3 && ha.errors[ha.errors.length - 1] === null,
     "482-stale-recovery: current pair publishes and clears",
   );
   checkCoherentPair(ha, "482-stale-recovery");
@@ -1889,7 +2151,10 @@ async function proofSelectionIntent496(): Promise<void> {
 
   // Intent identity: document + selected-id SET (order-free).
   check(
-    !selectionIntentChanged(intent("doc", ["a", "b"]), intent("doc", ["b", "a"])),
+    !selectionIntentChanged(
+      intent("doc", ["a", "b"]),
+      intent("doc", ["b", "a"]),
+    ),
     "496-intent-order: same set in another order is the same intent",
   );
   check(
@@ -1954,11 +2219,9 @@ async function proofSelectionIntent496(): Promise<void> {
     "496-delete-untouched: deleting the selection clears it (TASK-472 path)",
   );
   check(
-    selectionAfterVerifiedDelete(
-      intent("doc", ["a"]),
-      intent("doc", ["b"]),
-      ["a"],
-    ) === null,
+    selectionAfterVerifiedDelete(intent("doc", ["a"]), intent("doc", ["b"]), [
+      "a",
+    ]) === null,
     "496-delete-moved: B selected during the flight survives untouched",
   );
   const afterPartial = selectionAfterVerifiedDelete(
@@ -1978,9 +2241,7 @@ async function proofSelectionIntent496(): Promise<void> {
     ["a", "b"],
   );
   check(
-    afterBatch !== null &&
-      afterBatch.length === 1 &&
-      afterBatch[0] === "c",
+    afterBatch !== null && afterBatch.length === 1 && afterBatch[0] === "c",
     "496-delete-batch: ids selected during the flight survive a batch delete",
   );
   check(
@@ -1992,11 +2253,9 @@ async function proofSelectionIntent496(): Promise<void> {
     "496-delete-document: a document switch during the flight writes nothing",
   );
   check(
-    selectionAfterVerifiedDelete(
-      intent("doc", ["a"]),
-      intent("doc", []),
-      ["a"],
-    ) === null,
+    selectionAfterVerifiedDelete(intent("doc", ["a"]), intent("doc", []), [
+      "a",
+    ]) === null,
     "496-delete-already-clear: an already-empty selection needs no write",
   );
 
@@ -2006,10 +2265,16 @@ async function proofSelectionIntent496(): Promise<void> {
   // ordering the React handler hits across its await.
   async function flight<T>(
     mutate: (setCurrent: (doc: string | null, ids: string[]) => void) => void,
-    decide: (before: SelectionIntentSnapshot, after: SelectionIntentSnapshot) => T,
+    decide: (
+      before: SelectionIntentSnapshot,
+      after: SelectionIntentSnapshot,
+    ) => T,
   ): Promise<T> {
     let current = intent("doc", ["a"]);
-    const before = captureSelectionIntent(current.documentId, current.selectedIds);
+    const before = captureSelectionIntent(
+      current.documentId,
+      current.selectedIds,
+    );
     let release: () => void = () => undefined;
     const gate = new Promise<void>((resolveGate) => {
       release = resolveGate;
@@ -2309,6 +2574,7 @@ async function main(): Promise<void> {
   await proofSessionRecoverySameToken482();
   await proofAddComponentVerification();
   await proofEntityMutationVerification472();
+  await proofDispatchEffect508();
   await proofSelectionIntent496();
   await proofCustodyPending505();
   __resetEditorGatewayForTests();
