@@ -444,6 +444,16 @@ export interface SceneHandlers {
     localId: string,
     typeId: string,
   ) => Promise<void>;
+  // TASK-456: mirror of handleCreateEntity on the asset surface.
+  // Dispatches AssetCommand.AddEntity with the scene starter
+  // template (Transform2D + Sprite2D carrying the builtin schema
+  // defaults explicitly — the asset processor only materializes
+  // user-registry schemas, unlike the scene bridge) and resolves
+  // to the new local_id so the host can select it; null when the
+  // dispatch failed or the re-read document does not contain the
+  // entity (toast shown).
+  handleAssetAddEntity: () => Promise<string | null>;
+  handleAssetRemoveEntity: (localId: string) => Promise<void>;
   handleAssetUndo: () => Promise<void>;
   handleAssetRedo: () => Promise<void>;
   handleAssetSave: () => Promise<void>;
@@ -1755,6 +1765,115 @@ export function useSceneHandlers(
     [assets],
   );
 
+  // TASK-456: scene-parity entity creation for Scene Assets. Same
+  // starter template and verified-outcome contract as the scene
+  // lane (handleCreateEntity / TASK-442): dispatch AddEntity, then
+  // verify against the re-read asset document before reporting the
+  // new local_id to the caller.
+  const handleAssetAddEntity = useCallback(async (): Promise<
+    string | null
+  > => {
+    // Name suffix scan mirrors handleCreateEntity; the document is
+    // read through the same bridge the verify step below uses
+    // (SceneAssetsApi does not carry the live document).
+    let maxSuffix = 0;
+    const re = /^Entity (\d+)$/;
+    try {
+      const current = JSON.parse(await getAssetDocumentJson()) as {
+        entities?: Array<{ name: string }>;
+      };
+      for (const e of current.entities ?? []) {
+        const m = re.exec(e.name);
+        if (m) {
+          const n = parseInt(m[1], 10);
+          if (!Number.isNaN(n) && n > maxSuffix) maxSuffix = n;
+        }
+      }
+    } catch {
+      // No readable document: the dispatch below surfaces the cause.
+    }
+    const newName = `Entity ${maxSuffix + 1}`;
+    const localId = `ent_${Date.now()}_${Math.floor(Math.random() * 1e6).toString(36)}`;
+    // TASK-456: same end-state template as handleCreateEntity, but
+    // with the builtin defaults spelled out. The scene bridge
+    // materializes them from the builtin registry; the asset
+    // processor only materializes user-registry schemas (plus the
+    // Sprite2D material keys), so {} would leave Transform2D/Sprite2D
+    // field-less in the re-read document (probe-verified).
+    const command = {
+      type: "AddEntity",
+      local_id: localId,
+      name: newName,
+      local_path: `/${newName.replace(/\s+/g, "_")}`,
+      components: [
+        {
+          type_id: "editor.Transform2D",
+          values: {
+            translation: { x: 0, y: 0 },
+            rotation: 0,
+            scale: { x: 1, y: 1 },
+          },
+        },
+        {
+          type_id: "editor.Sprite2D",
+          values: {
+            asset: "",
+            color: { r: 1, g: 1, b: 1, a: 1 },
+            anchor: "Center",
+          },
+        },
+      ],
+    };
+    try {
+      await assets.dispatch(command);
+    } catch (e) {
+      const cause = e instanceof Error ? e.message : String(e);
+      addToast(
+        isExportUnavailableError(cause)
+          ? `Add entity unavailable: ${cause}`
+          : `Add entity failed: ${cause}`,
+        "error",
+      );
+      return null;
+    }
+    try {
+      const doc = JSON.parse(await getAssetDocumentJson()) as {
+        entities?: Array<{ local_id: string }>;
+      };
+      if (!doc.entities?.some((e) => e.local_id === localId)) {
+        addToast(
+          "Add entity failed: the asset document does not contain the new entity after dispatch.",
+          "error",
+        );
+        return null;
+      }
+    } catch (e) {
+      const cause = e instanceof Error ? e.message : String(e);
+      addToast(
+        `Add entity failed: could not verify the asset document after dispatch: ${cause}`,
+        "error",
+      );
+      return null;
+    }
+    return localId;
+  }, [assets, addToast]);
+
+  const handleAssetRemoveEntity = useCallback(
+    async (localId: string) => {
+      const command = {
+        type: "RemoveEntity",
+        local_id: localId,
+      };
+      try {
+        await assets.dispatch(command);
+      } catch (e) {
+        const cause = e instanceof Error ? e.message : String(e);
+        addToast(`Remove entity failed: ${cause}`, "error");
+      }
+    },
+    [assets, addToast],
+  );
+
   const handleAssetUndo = useCallback(async () => {
     await assets.undo();
   }, [assets]);
@@ -2112,6 +2231,8 @@ export function useSceneHandlers(
     handleAssetCommit,
     handleAssetAddComponent,
     handleAssetRemoveComponent,
+    handleAssetAddEntity,
+    handleAssetRemoveEntity,
     handleAssetUndo,
     handleAssetRedo,
     handleAssetSave,

@@ -320,7 +320,17 @@ const WRITE_BACK_BUDGET: Duration = Duration::from_millis(250);
 /// instance). On failure the focus comes back inside
 /// [`FocusWriteBackFailure`] — this function never drops it.
 fn write_back_focus(focus: SceneFocus) -> Result<(), FocusWriteBackFailure> {
-    let deadline = Instant::now() + WRITE_BACK_BUDGET;
+    // TASK-456: the deadline is computed lazily on the first
+    // Contended outcome. `Instant::now()` panics on
+    // wasm32-unknown-unknown with rustc >= 1.96 ("time not
+    // implemented on this platform", std sys/time unsupported),
+    // and every apply_command on the web path funnels through this
+    // write-back — computing the deadline up front made every
+    // scene dispatch (PlaceInstance included) trap in the browser.
+    // Single-threaded WASM never contends, so the lazy deadline is
+    // never evaluated there; native contention semantics are
+    // unchanged (budget starts at first contention).
+    let mut deadline: Option<Instant> = None;
     let mut focus = focus;
     loop {
         // The closure only runs under the lock (`Present`); on
@@ -334,6 +344,7 @@ fn write_back_focus(focus: SceneFocus) -> Result<(), FocusWriteBackFailure> {
             SessionAccess::Present(()) => return Ok(()),
             SessionAccess::Contended => {
                 focus = slot.take().expect("closure did not run under contention");
+                let deadline = *deadline.get_or_insert_with(|| Instant::now() + WRITE_BACK_BUDGET);
                 if Instant::now() >= deadline {
                     return Err(FocusWriteBackFailure {
                         access: SessionAccessKind::Contended,

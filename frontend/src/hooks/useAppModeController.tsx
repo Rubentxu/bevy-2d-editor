@@ -424,6 +424,16 @@ export function useAppModeController(
             document={assetDoc}
             activeEntityId={activeAssetEntityId}
             onSelectEntity={setActiveAssetEntityId}
+            onAddEntity={async () => {
+              const localId = await handlers.handleAssetAddEntity();
+              if (localId) setActiveAssetEntityId(localId);
+            }}
+            onRemoveEntity={async (localId) => {
+              await handlers.handleAssetRemoveEntity(localId);
+              setActiveAssetEntityId((prev) =>
+                prev === localId ? null : prev,
+              );
+            }}
             onCommit={handlers.handleAssetCommit}
             onAddComponent={handlers.handleAssetAddComponent}
             onRemoveComponent={handlers.handleAssetRemoveComponent}
@@ -466,6 +476,9 @@ export function useAppModeController(
       assetEntries,
       assetLogState,
       assetDirty,
+      // TASK-456: selection changes (add/remove entity) must
+      // re-materialize the editor without waiting for a doc change.
+      activeAssetEntityId,
       autoLayerPanelOpen,
       selectedAutoLayer,
       activeAssetLogicalPath,
@@ -480,6 +493,8 @@ export function useAppModeController(
       handlers.handleAssetCommit,
       handlers.handleAssetAddComponent,
       handlers.handleAssetRemoveComponent,
+      handlers.handleAssetAddEntity,
+      handlers.handleAssetRemoveEntity,
       handlers.handleAssetUndo,
       handlers.handleAssetRedo,
       handlers.handleAssetSave,

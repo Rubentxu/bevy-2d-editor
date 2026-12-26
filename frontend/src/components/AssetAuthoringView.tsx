@@ -16,6 +16,13 @@ interface Props {
   document: SceneAssetDocument;
   activeEntityId: string | null;
   onSelectEntity: (localId: string | null) => void;
+  // TASK-456: entity authoring parity with the scene hierarchy.
+  // The caller dispatches AssetCommand.AddEntity (which materializes
+  // schema defaults for the starter template) and selects the new
+  // entity. Absent handlers hide the controls instead of leaving
+  // inert buttons.
+  onAddEntity?: () => Promise<void>;
+  onRemoveEntity?: (localId: string) => Promise<void>;
   onCommit: (
     localId: string,
     typeId: string,
@@ -52,6 +59,8 @@ export default function AssetAuthoringView({
   document,
   activeEntityId,
   onSelectEntity,
+  onAddEntity,
+  onRemoveEntity,
   onCommit,
   onAddComponent,
   onRemoveComponent,
@@ -128,6 +137,21 @@ export default function AssetAuthoringView({
     },
     [onAddComponent],
   );
+
+  // TASK-456 (TASK-457 pattern): one rendered form per Add Entity
+  // CTA, shared by the entities-tab toolbar and the empty state so
+  // the same action cannot drift between states.
+  const renderAddEntityButton = (testId: string, className: string) =>
+    onAddEntity ? (
+      <button
+        className={className}
+        data-testid={testId}
+        onClick={() => void onAddEntity()}
+        title="Add Entity"
+      >
+        + Add Entity
+      </button>
+    ) : null;
 
   const surface: ReactNode = (
     <div className="asset-authoring-view" data-testid="asset-authoring-view">
@@ -208,11 +232,18 @@ export default function AssetAuthoringView({
       <div className="authoring-body">
         <div className="authoring-content">
           {selectedTab === "entities" ? (
-            <EntityList
-              entities={document.entities}
-              activeEntityId={activeEntityId}
-              onSelectEntity={onSelectEntity}
-            />
+            <>
+              {renderAddEntityButton(
+                "asset-add-entity-btn",
+                "add-entity-btn",
+              )}
+              <EntityList
+                entities={document.entities}
+                activeEntityId={activeEntityId}
+                onSelectEntity={onSelectEntity}
+                onAddEntity={onAddEntity}
+              />
+            </>
           ) : selectedTab === "relationships" ? (
             <RelationshipsPanel
               relationships={relationships}
@@ -234,6 +265,16 @@ export default function AssetAuthoringView({
             <h3 data-testid="entity-editor-title">
               Entity: {activeEntity.name}
             </h3>
+            {onRemoveEntity && (
+              <button
+                className="entity-delete-btn"
+                data-testid="asset-delete-entity-btn"
+                onClick={() => void onRemoveEntity(activeEntity.local_id)}
+                title="Delete this entity from the asset"
+              >
+                Delete Entity
+              </button>
+            )}
             <div className="components-list">
               {activeEntity.components.map((comp) => (
                 <ComponentCard
@@ -284,18 +325,31 @@ interface EntityListProps {
   entities: SceneAssetEntity[];
   activeEntityId: string | null;
   onSelectEntity: (localId: string | null) => void;
+  onAddEntity?: () => Promise<void>;
 }
 
 function EntityList({
   entities,
   activeEntityId,
   onSelectEntity,
+  onAddEntity,
 }: EntityListProps) {
   if (entities.length === 0) {
     return (
       <div className="empty-entities" data-testid="entities-empty">
         <p>No entities in this Scene Asset.</p>
-        <p>Add an entity to get started.</p>
+        {onAddEntity ? (
+          <button
+            className="add-entity-btn add-entity-btn-cta"
+            data-testid="asset-add-entity-btn-empty"
+            onClick={() => void onAddEntity()}
+            title="Add Entity"
+          >
+            + Add Entity
+          </button>
+        ) : (
+          <p>Add an entity to get started.</p>
+        )}
       </div>
     );
   }
