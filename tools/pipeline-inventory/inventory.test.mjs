@@ -2,7 +2,8 @@
 // Run: node --test tools/pipeline-inventory/inventory.test.mjs
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, mkdirSync, readdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -1183,6 +1184,181 @@ test("TASK-500 Full prepares from the lock before discovery; Quick carries no di
   assert.ok(lister > prep, "lock install runs before the lister (cold), and its key-match skip is the warm path");
   const quick = readFileSync(join(REPO, "pipelines/ci/quick.pipeline.kts"), "utf8");
   assert.ok(!quick.includes("playwright-discovery"), "Quick intact: no Playwright discovery stage added there");
+});
+
+// TASK-516 (R12-M): a warm key must not bless a half-installed tree.
+// The helper gates the skip on a completeness postcondition (hidden
+// lock + required packages + their .bin links). Fixtures run the real
+// tools/npm-ci-if-stale.sh in a temp dir against a fake `npm` first
+// on PATH: no network, and the fake logs every invocation so tests
+// can count `npm ci` runs exactly (0 healthy/missing-link, 1 repair).
+function makeNpmCiFixture(t, { mode = "ok", cold = false } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), "npm-ci-if-stale-test-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const write = (rel, content, executable = false) => {
+    const path = join(dir, rel);
+    mkdirSync(join(path, ".."), { recursive: true });
+    writeFileSync(path, content);
+    if (executable) chmodSync(path, 0o755);
+  };
+  const pkgJson = '{"name":"fixture","devDependencies":{"@playwright/test":"^1.0.0","vite":"^6.0.0"}}\n';
+  const lockJson = '{"name":"fixture","lockfileVersion":3,"packages":{"node_modules/@playwright/test":{},"node_modules/vite":{}}}\n';
+  write("package.json", pkgJson);
+  write("package-lock.json", lockJson);
+  const sha = (s) => createHash("sha256").update(s).digest("hex");
+  const key = sha(`${sha(lockJson)}  package-lock.json\n${sha(pkgJson)}  package.json\n`);
+  const writeCompleteTree = () => {
+    write("node_modules/.package-lock.json", lockJson);
+    write("node_modules/@playwright/test/package.json", "{}\n");
+    write("node_modules/@playwright/test/cli.js", "#!/usr/bin/env node\n", true);
+    write("node_modules/vite/package.json", "{}\n");
+    write("node_modules/vite/bin/vite.js", "#!/usr/bin/env node\n", true);
+    mkdirSync(join(dir, "node_modules/.bin"), { recursive: true });
+    symlinkSync("../@playwright/test/cli.js", join(dir, "node_modules/.bin/playwright"));
+    symlinkSync("../vite/bin/vite.js", join(dir, "node_modules/.bin/vite"));
+    write("node_modules/.pipeline-key", `${key}\n`);
+  };
+  if (!cold) writeCompleteTree();
+  const log = join(dir, "fake-npm.log");
+  writeFileSync(log, "");
+  const fakeBin = join(dir, "fakebin");
+  mkdirSync(fakeBin, { recursive: true });
+  const fakeNpm = join(fakeBin, "npm");
+  writeFileSync(
+    fakeNpm,
+    `#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "$FAKE_NPM_LOG"
+case "$FAKE_NPM_MODE" in
+  fail) echo "fake npm ci failed" >&2; exit 3 ;;
+  broken) exit 0 ;;
+esac
+rm -rf node_modules
+mkdir -p node_modules/.bin node_modules/@playwright/test node_modules/vite/bin
+printf '{"name":"fixture","packages":{"node_modules/@playwright/test":{},"node_modules/vite":{}}}\\n' > node_modules/.package-lock.json
+printf '{}\\n' > node_modules/@playwright/test/package.json
+printf '#!/usr/bin/env node\\n' > node_modules/@playwright/test/cli.js
+printf '{}\\n' > node_modules/vite/package.json
+printf '#!/usr/bin/env node\\n' > node_modules/vite/bin/vite.js
+chmod +x node_modules/@playwright/test/cli.js node_modules/vite/bin/vite.js
+ln -s ../@playwright/test/cli.js node_modules/.bin/playwright
+ln -s ../vite/bin/vite.js node_modules/.bin/vite
+`,
+  );
+  chmodSync(fakeNpm, 0o755);
+  const run = () => {
+    const res = spawnSync("bash", [join(REPO, "tools/npm-ci-if-stale.sh")], {
+      cwd: dir,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        PATH: `${fakeBin}:${process.env.PATH}`,
+        FAKE_NPM_LOG: log,
+        FAKE_NPM_MODE: mode,
+      },
+    });
+    const npmCalls = readFileSync(log, "utf8").split("\n").filter((l) => l.trim() !== "");
+    return { status: res.status, stdout: res.stdout ?? "", stderr: res.stderr ?? "", npmCalls };
+  };
+  const assertComplete = () => {
+    for (const rel of [
+      "node_modules/.package-lock.json",
+      "node_modules/@playwright/test/package.json",
+      "node_modules/@playwright/test/cli.js",
+      "node_modules/vite/package.json",
+      "node_modules/vite/bin/vite.js",
+      "node_modules/.bin/playwright",
+      "node_modules/.bin/vite",
+    ]) assert.ok(existsSync(join(dir, rel)), `${rel} present`);
+    assert.equal(readFileSync(join(dir, "node_modules/.pipeline-key"), "utf8").trim(), key, "key matches manifests");
+  };
+  return { dir, key, run, assertComplete };
+}
+
+test("TASK-516 healthy warm tree skips npm ci entirely", (t) => {
+  const f = makeNpmCiFixture(t);
+  const r = f.run();
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /key match, skipping npm ci/);
+  assert.deepEqual(r.npmCalls, [], "no npm invocation on a healthy warm tree");
+  f.assertComplete();
+});
+
+test("TASK-516 warm tree missing only the playwright .bin link is repaired without npm ci", (t) => {
+  const f = makeNpmCiFixture(t);
+  unlinkSync(join(f.dir, "node_modules/.bin/playwright"));
+  const r = f.run();
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /TASK-516/);
+  assert.match(r.stdout, /node_modules\/\.bin\/playwright/);
+  assert.match(r.stdout, /without npm ci/);
+  assert.deepEqual(r.npmCalls, [], "link recreation needs no npm ci");
+  f.assertComplete();
+});
+
+test("TASK-516 warm key with truncated @playwright/test package is repaired by one npm ci from the lock", (t) => {
+  const f = makeNpmCiFixture(t);
+  unlinkSync(join(f.dir, "node_modules/@playwright/test/cli.js"));
+  writeFileSync(join(f.dir, "node_modules/@playwright/test/package.json"), "");
+  const r = f.run();
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /TASK-516/);
+  assert.match(r.stdout, /@playwright\/test\/cli\.js/);
+  assert.deepEqual(r.npmCalls, ["ci"], "exactly one npm ci");
+  f.assertComplete();
+});
+
+test("TASK-516 warm key with missing .bin directory or hidden lock runs one npm ci", (t) => {
+  const noBin = makeNpmCiFixture(t);
+  rmSync(join(noBin.dir, "node_modules/.bin"), { recursive: true, force: true });
+  const r1 = noBin.run();
+  assert.equal(r1.status, 0, r1.stderr);
+  assert.match(r1.stdout, /TASK-516/);
+  assert.deepEqual(r1.npmCalls, ["ci"]);
+  noBin.assertComplete();
+
+  const noLock = makeNpmCiFixture(t);
+  unlinkSync(join(noLock.dir, "node_modules/.package-lock.json"));
+  const r2 = noLock.run();
+  assert.equal(r2.status, 0, r2.stderr);
+  assert.match(r2.stdout, /\.package-lock\.json/);
+  assert.deepEqual(r2.npmCalls, ["ci"]);
+  noLock.assertComplete();
+});
+
+test("TASK-516 cold and stale trees still install once from the lock (TASK-396 behavior preserved)", (t) => {
+  const cold = makeNpmCiFixture(t, { cold: true });
+  const r1 = cold.run();
+  assert.equal(r1.status, 0, r1.stderr);
+  assert.deepEqual(r1.npmCalls, ["ci"]);
+  cold.assertComplete();
+
+  const stale = makeNpmCiFixture(t);
+  writeFileSync(join(stale.dir, "node_modules/.pipeline-key"), `${"0".repeat(64)}\n`);
+  const r2 = stale.run();
+  assert.equal(r2.status, 0, r2.stderr);
+  assert.deepEqual(r2.npmCalls, ["ci"]);
+  stale.assertComplete();
+});
+
+test("TASK-516 repair that stays incomplete fails explicitly, runs npm ci once, and writes no valid key", (t) => {
+  const f = makeNpmCiFixture(t, { mode: "broken" });
+  unlinkSync(join(f.dir, "node_modules/@playwright/test/cli.js"));
+  const r = f.run();
+  assert.notEqual(r.status, 0, "persistent incompleteness must fail");
+  assert.match(r.stderr, /still incomplete.*TASK-516/s);
+  assert.match(r.stderr, /@playwright\/test\/cli\.js/);
+  assert.deepEqual(r.npmCalls, ["ci"], "one bounded repair attempt, no retry loop");
+  assert.equal(existsSync(join(f.dir, "node_modules/.pipeline-key")), false, "no valid evidence for a broken tree");
+});
+
+test("TASK-516 failed npm ci propagates nonzero and leaves no valid key", (t) => {
+  const f = makeNpmCiFixture(t, { mode: "fail" });
+  unlinkSync(join(f.dir, "node_modules/@playwright/test/cli.js"));
+  const r = f.run();
+  assert.notEqual(r.status, 0, "npm ci failure must fail the helper");
+  assert.match(r.stderr, /fake npm ci failed/);
+  assert.deepEqual(r.npmCalls, ["ci"]);
+  assert.equal(existsSync(join(f.dir, "node_modules/.pipeline-key")), false, "no valid evidence after a failed install");
 });
 
 test("TASK-478 real configs derive the cohort union from per-project declarations", () => {
