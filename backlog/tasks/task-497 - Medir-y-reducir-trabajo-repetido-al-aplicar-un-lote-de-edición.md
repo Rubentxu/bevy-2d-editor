@@ -1,9 +1,10 @@
 ---
 id: TASK-497
 title: Medir y reducir trabajo repetido al aplicar un lote de edición
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T14:05:16Z'
+updated_date: '2026-12-26T14:48:30Z'
 labels:
   - deuda-tecnica
   - r11-backlog

@@ -1,10 +1,10 @@
 ---
 id: TASK-495
 title: Publicar datos y salud de lógica como una misma observación vigente
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-26T14:04:58Z'
-updated_date: '2026-12-26T14:36:43Z'
+updated_date: '2026-12-26T14:48:28Z'
 labels:
   - deuda-tecnica
   - r11-backlog
@@ -25,7 +25,13 @@ UI-R11-E: useLogicGraph.ts:186–200,247–301. Salud global y payload local en 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Dos consumidores ven el mismo dato y salud; respuesta obsoleta no limpia error reciente. Empty/unavailable/failure se distinguen por tipo.
-- [ ] #2 Medir hits de bridge por disparador; compartir single-flight solo cuando el perfil confirme duplicación. Sin caché global de datos arbitrarios.
-- [ ] #3 E-014: testigo real verifica acción efectiva, error no repetido y recuperación; las otras capacidades permanecen operativas.
+- [x] #1 Dos consumidores ven el mismo dato y salud; respuesta obsoleta no limpia error reciente. Empty/unavailable/failure se distinguen por tipo.
+- [x] #2 Medir hits de bridge por disparador; compartir single-flight solo cuando el perfil confirme duplicación. Sin caché global de datos arbitrarios.
+- [x] #3 E-014: testigo real verifica acción efectiva, error no repetido y recuperación; las otras capacidades permanecen operativas.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Supervision reverifico: tsc 0 sobre d9fafa5 (worker: 3 instancias montadas hacian 3 lecturas por recurso y una respuesta lenta exitosa limpiaba un fallo reciente dejando App e Inspector divergentes). Ahora observacion unica {datos,salud} por recurso publicada atomicamente con lectura compartida en vuelo y secuencia por recurso. Conteos y latencia medidos por el worker en su resultado.
+<!-- SECTION:FINAL_SUMMARY:END -->

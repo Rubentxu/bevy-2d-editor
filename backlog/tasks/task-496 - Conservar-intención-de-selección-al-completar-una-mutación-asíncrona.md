@@ -1,9 +1,10 @@
 ---
 id: TASK-496
 title: Conservar intención de selección al completar una mutación asíncrona
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T14:05:07Z'
+updated_date: '2026-12-26T14:48:29Z'
 labels:
   - deuda-tecnica
   - r11-backlog
