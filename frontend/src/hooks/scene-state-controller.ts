@@ -252,7 +252,19 @@ export class SceneStateController {
     await this.fetchSnapshot();
   }
 
-  /** Fetch only when the revision token moved (or is unknown). */
+  /**
+   * Fetch only when the revision token moved (or is unknown) —
+   * or while a surfaced error is outstanding (TASK-482): after
+   * a `contended` gap the session can recover WITHOUT any
+   * mutation, so the scalar token returns unchanged and a
+   * token-only check would leave the busy warning on the
+   * retained document forever. The healthy path (no error,
+   * token equal) stays scalar-only — no observation is read,
+   * nothing is cloned. A still-failing session re-surfaces
+   * nothing (TASK-442 dedupe) and publishes nothing; a stale
+   * (observation, token) pair is rejected by `publish` and
+   * does not clear the warning.
+   */
   async checkRevision(): Promise<void> {
     if (!this.mounted) return;
     try {
@@ -261,6 +273,7 @@ export class SceneStateController {
       if (
         rev === null ||
         this.lastRevision === null ||
+        this.lastSurfacedErrorKey !== null ||
         rev !== this.lastRevision
       ) {
         await this.fetchSnapshot();

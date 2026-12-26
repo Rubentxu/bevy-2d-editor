@@ -45,6 +45,12 @@
  *   collapsing legacy bracket; `poisoned` surfaces one persistent
  *   named error; recovery publishes one coherent pair; the valid
  *   empty pair (`access: "present"`, `"0:"`) still publishes
+ * - TASK-482 same-token recovery: a `contended` gap that heals
+ *   with NO mutation (scalar token unchanged) still refetches
+ *   once via `checkRevision`, clears the warning and republishes
+ *   the coherent pair; persistent errors retain data deduped,
+ *   stale pairs never clear the warning, and the legitimate
+ *   empty pair publishes without error or perpetual refetch
  */
 
 import {
@@ -1598,6 +1604,209 @@ async function proofEntityMutationVerification472(): Promise<void> {
   );
 }
 
+// ── TASK-482: session recovery with the SAME token ───────────────────
+
+async function proofSessionRecoverySameToken482(): Promise<void> {
+  // TASK-462 retained the last known pair under `contended`, but
+  // `checkRevision` only refetched when the scalar token MOVED —
+  // a session that heals with no mutation returns the SAME token,
+  // so the busy warning stuck forever (the R10-B probe). The fix
+  // refetches while a surfaced error is outstanding; the healthy
+  // path (no error, token equal) must stay scalar-only.
+  function docFor(counter: number): SceneDocument {
+    return {
+      version: "0.1",
+      scene_id: "proof-scene",
+      name: "proof-scene",
+      entities: [{ id: "doc", name: `rev-${counter}`, components: [] }],
+    };
+  }
+  function makeSessionStub() {
+    const state = {
+      mode: "ok" as "ok" | "busy" | "absent" | "empty" | "stale-ok",
+      reads: 0,
+      scalarReads: 0,
+    };
+    const gateway = {
+      getSceneRevision: async () => {
+        state.scalarReads += 1;
+        return state.mode === "busy" ||
+          state.mode === "absent" ||
+          state.mode === "empty"
+          ? "0:"
+          : "1:proof-scene";
+      },
+      observeSceneSnapshot: async () => {
+        state.reads += 1;
+        if (state.mode === "busy") {
+          return { status: "contended" as const, access: "contended" as const };
+        }
+        if (state.mode === "absent") {
+          return { status: "contended" as const, access: "absent" as const };
+        }
+        if (state.mode === "empty") {
+          return { status: "ok" as const, snapshot: null, revision: "0:" };
+        }
+        if (state.mode === "stale-ok") {
+          return {
+            status: "ok" as const,
+            snapshot: docFor(0),
+            revision: "0:proof-scene",
+          };
+        }
+        return {
+          status: "ok" as const,
+          snapshot: docFor(1),
+          revision: "1:proof-scene",
+        };
+      },
+      dispatchCommand: async () => ({}),
+    } as unknown as EditorGateway;
+    return { state, gateway };
+  }
+
+  // AC1+AC3: contended retains + warns once; same-token recovery
+  // refetches exactly once, clears, republishes; healthy checks
+  // between those points never read a full observation.
+  const a = makeSessionStub();
+  const ha = harness(a.gateway);
+  await ha.controller.fetchSnapshot();
+  check(ha.published.length === 1, "482-valid: document published");
+  checkCoherentPair(ha, "482-valid");
+  check(
+    a.state.reads === 1 && ha.errors.length === 0,
+    "482-valid: one observation, no error",
+  );
+
+  await ha.controller.checkRevision();
+  check(
+    a.state.scalarReads === 1 &&
+      a.state.reads === 1 &&
+      ha.published.length === 1 &&
+      ha.errors.length === 0,
+    "482-healthy: unchanged token stays scalar-only (no observation, no clone)",
+  );
+
+  a.state.mode = "busy";
+  await ha.controller.checkRevision();
+  await ha.controller.checkRevision();
+  check(
+    ha.published.length === 1 &&
+      ha.controller.getLastRevision() === "1:proof-scene",
+    "482-contended: last known pair retained, nothing published",
+  );
+  check(
+    ha.errors.filter((e) => e !== null).length === 1 &&
+      (ha.errors[ha.errors.length - 1] ?? "").includes("busy"),
+    "482-contended: busy warning surfaced exactly once across polls",
+  );
+
+  // Recovery WITHOUT mutation: the scalar token is unchanged.
+  a.state.mode = "ok";
+  const readsBeforeRecovery = a.state.reads;
+  await ha.controller.checkRevision();
+  check(
+    a.state.reads === readsBeforeRecovery + 1,
+    "482-recovery: same token refetched exactly one full observation",
+  );
+  check(
+    ha.errors[ha.errors.length - 1] === null &&
+      ha.errors.filter((e) => e !== null).length === 1,
+    "482-recovery: warning cleared exactly once on same-token recovery",
+  );
+  check(ha.published.length === 2, "482-recovery: pair republished");
+  checkCoherentPair(ha, "482-recovery");
+
+  const readsAfterRecovery = a.state.reads;
+  const errorsAfterRecovery = ha.errors.length;
+  await ha.controller.checkRevision();
+  check(
+    a.state.reads === readsAfterRecovery &&
+      ha.published.length === 2 &&
+      ha.errors.length === errorsAfterRecovery,
+    "482-healthy-after: back to scalar-only, no duplicate publish or error",
+  );
+
+  // AC2: a persistent error keeps the data with explicit state;
+  // the same cause dedupes, a changed cause surfaces once more.
+  a.state.mode = "busy";
+  await ha.controller.checkRevision();
+  await ha.controller.checkRevision();
+  check(
+    ha.published.length === 2 &&
+      ha.controller.getLastRevision() === "1:proof-scene" &&
+      ha.errors.filter((e) => e !== null).length === 2 &&
+      (ha.errors[ha.errors.length - 1] ?? "").includes("busy"),
+    "482-persistent: data retained, new episode surfaced once and deduped",
+  );
+  a.state.mode = "absent";
+  await ha.controller.checkRevision();
+  await ha.controller.checkRevision();
+  check(
+    ha.published.length === 2 &&
+      ha.errors.filter((e) => e !== null).length === 3 &&
+      (ha.errors[ha.errors.length - 1] ?? "").includes("no editor session"),
+    "482-absent: changed cause surfaced once, still deduped, data retained",
+  );
+
+  // AC2: a stale (observation, token) pair arriving during the
+  // recovery attempt regresses nothing and clears nothing; the
+  // first CURRENT pair is the one that clears the warning.
+  a.state.mode = "stale-ok";
+  await ha.controller.checkRevision();
+  check(
+    ha.published.length === 2 &&
+      ha.controller.getLastRevision() === "1:proof-scene" &&
+      (ha.errors[ha.errors.length - 1] ?? "").includes("no editor session"),
+    "482-stale: outdated pair rejected, warning and pair intact",
+  );
+  a.state.mode = "ok";
+  await ha.controller.checkRevision();
+  check(
+    ha.published.length === 3 &&
+      ha.errors[ha.errors.length - 1] === null,
+    "482-stale-recovery: current pair publishes and clears",
+  );
+  checkCoherentPair(ha, "482-stale-recovery");
+  checkPublishSequenceMonotonic(ha, "482");
+
+  // AC2: the legitimate empty pair is valid state, not an error —
+  // it publishes (null document, "0:"), clears a prior warning,
+  // and does not retrigger fetches while it stays current.
+  const b = makeSessionStub();
+  const scenes: (SceneDocument | null)[] = [];
+  const errorsB: (string | null)[] = [];
+  const controllerB = new SceneStateController(b.gateway, {
+    onScene: (document) => scenes.push(document),
+    onError: (message) => errorsB.push(message),
+  });
+  await controllerB.fetchSnapshot();
+  b.state.mode = "busy";
+  await controllerB.checkRevision();
+  check(
+    scenes.length === 1 &&
+      controllerB.getLastRevision() === "1:proof-scene" &&
+      errorsB.filter((e) => e !== null).length === 1,
+    "482-empty-contended: document retained with one busy warning",
+  );
+  b.state.mode = "empty";
+  await controllerB.checkRevision();
+  check(
+    scenes.length === 2 &&
+      scenes[1] === null &&
+      controllerB.getLastRevision() === "0:" &&
+      errorsB[errorsB.length - 1] === null &&
+      errorsB.filter((e) => e !== null).length === 1,
+    "482-empty: genuine empty pair published and warning cleared",
+  );
+  const readsWhileEmpty = b.state.reads;
+  await controllerB.checkRevision();
+  check(
+    b.state.reads === readsWhileEmpty && scenes.length === 2,
+    "482-empty-healthy: current empty pair needs no refetch",
+  );
+}
+
 // ── run ────────────────────────────────────────────────────────────────
 
 async function main(): Promise<void> {
@@ -1611,6 +1820,7 @@ async function main(): Promise<void> {
   await proofUnmount();
   await proofUnavailablePolling();
   await proofSessionAccess462();
+  await proofSessionRecoverySameToken482();
   await proofAddComponentVerification();
   await proofEntityMutationVerification472();
   __resetEditorGatewayForTests();
