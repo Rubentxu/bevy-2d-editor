@@ -1,9 +1,10 @@
 ---
 id: TASK-503
 title: Cablear specs y proofs de la oleada R11 al inventario y refrescar baseline
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T15:24:39Z'
+updated_date: '2026-12-26T15:24:57Z'
 labels:
   - deuda-tecnica
   - consolidacion-r11
