@@ -44,7 +44,9 @@ import {
 import {
   captureSelectionIntent,
   createdEntityTakesSelection,
+  selectionAfterHistory,
   selectionAfterVerifiedDelete,
+  selectionSetMoved,
   verifyAddComponentOutcome,
   verifyComponentInDocument,
   verifyCreateEntityOutcome,
@@ -603,18 +605,51 @@ export function useSceneHandlers(
   const selectionIntentRef = useRef<SelectionIntentSnapshot>(
     captureSelectionIntent(scenes.currentId, workspace.selectedIds),
   );
+  // TASK-512: event generations stamp the snapshot (see
+  // SelectionIntentSnapshot). The document generation bumps on
+  // every scene-id change observed here — including A→B→A returns
+  // to the same id — and explicitly on reloads that replace the
+  // document under the same id (handleLoad/handleOpenSample). The
+  // selection generation bumps on every selection-set change;
+  // focus-only gestures change no set and bump nothing (AC2).
+  const documentGenerationRef = useRef(0);
+  const selectionGenerationRef = useRef(0);
+  const prevDocumentIdRef = useRef<string | null>(scenes.currentId);
+  const prevSelectedKeyRef = useRef(
+    [...workspace.selectedIds].sort().join("\u0000"),
+  );
+  if (scenes.currentId !== prevDocumentIdRef.current) {
+    documentGenerationRef.current += 1;
+    prevDocumentIdRef.current = scenes.currentId;
+  }
+  const selectedKey = [...workspace.selectedIds].sort().join("\u0000");
+  if (selectedKey !== prevSelectedKeyRef.current) {
+    selectionGenerationRef.current += 1;
+    prevSelectedKeyRef.current = selectedKey;
+  }
   selectionIntentRef.current = captureSelectionIntent(
     scenes.currentId,
     workspace.selectedIds,
+    {
+      documentGeneration: documentGenerationRef.current,
+      selectionGeneration: selectionGenerationRef.current,
+    },
   );
   const intentAtDispatch = useCallback(
     (): SelectionIntentSnapshot =>
       captureSelectionIntent(
         selectionIntentRef.current.documentId,
         selectionIntentRef.current.selectedIds,
+        {
+          documentGeneration: selectionIntentRef.current.documentGeneration,
+          selectionGeneration: selectionIntentRef.current.selectionGeneration,
+        },
       ),
     [],
   );
+  const bumpDocumentGeneration = useCallback((): void => {
+    documentGenerationRef.current += 1;
+  }, []);
 
   // ── TASK-28: the single guarded document-switch entry point ──────────
   // Every production path that changes the active document funnels
@@ -710,9 +745,15 @@ export function useSceneHandlers(
   // document, drop only ids the operation itself removed (e.g.
   // undoing the selected entity's creation), and clear entirely when
   // nothing survives.
+  // TASK-512: history completion reconciles semantically against
+  // the selection CURRENT at completion (selectionAfterHistory),
+  // never against the dispatch-time selection: undoing a creation
+  // while the user has since selected B must keep B, and redo must
+  // not steal the selection for the restored entity. The bridge
+  // snapshot only proves which ids are alive after the operation;
+  // an unparseable snapshot proves nothing and writes nothing.
   const reconcileSelectionAfterHistory = useCallback(
-    (snapshotJson: string, selectionBefore: ReadonlySet<string>) => {
-      if (selectionBefore.size === 0) return;
+    (snapshotJson: string, intentBefore: SelectionIntentSnapshot) => {
       let alive: ReadonlySet<string> | null = null;
       try {
         const doc =
@@ -727,42 +768,39 @@ export function useSceneHandlers(
       } catch {
         alive = null;
       }
-      // Unparseable snapshot: no id is proven gone — keep the
-      // selection rather than dropping it on unverified state.
-      if (!alive) return;
-      const aliveSet: ReadonlySet<string> = alive;
-      const survivors = [...selectionBefore].filter((id) => aliveSet.has(id));
-      if (survivors.length === selectionBefore.size) return;
-      if (survivors.length === 0) {
-        workspace.clearSelection();
-      } else {
-        workspace.setSelectedIds(new Set(survivors));
-      }
+      const nextSelection = selectionAfterHistory(
+        intentBefore,
+        selectionIntentRef.current,
+        alive,
+      );
+      if (nextSelection === null) return;
+      if (nextSelection.length === 0) workspace.clearSelection();
+      else workspace.setSelectedIds(new Set(nextSelection));
     },
     [workspace],
   );
 
   const handleUndo = useCallback(async () => {
-    const selectionBefore = workspace.selectedIds;
+    const intentBefore = intentAtDispatch();
     try {
       const snap = await callBridge("undo");
       await scene.refresh();
-      reconcileSelectionAfterHistory(snap, selectionBefore);
+      reconcileSelectionAfterHistory(snap, intentBefore);
     } catch (e) {
       addToast(`Undo failed: ${e}`, "error");
     }
-  }, [scene, workspace, addToast, reconcileSelectionAfterHistory]);
+  }, [scene, addToast, intentAtDispatch, reconcileSelectionAfterHistory]);
 
   const handleRedo = useCallback(async () => {
-    const selectionBefore = workspace.selectedIds;
+    const intentBefore = intentAtDispatch();
     try {
       const snap = await callBridge("redo");
       await scene.refresh();
-      reconcileSelectionAfterHistory(snap, selectionBefore);
+      reconcileSelectionAfterHistory(snap, intentBefore);
     } catch (e) {
       addToast(`Redo failed: ${e}`, "error");
     }
-  }, [scene, workspace, addToast, reconcileSelectionAfterHistory]);
+  }, [scene, addToast, intentAtDispatch, reconcileSelectionAfterHistory]);
 
   const handleSave = useCallback(() => {
     dialogs.setSaveModalOpen(true);
@@ -908,14 +946,22 @@ export function useSceneHandlers(
   }, [dialogs]);
 
   const handleLoad = useCallback(async () => {
+    const intentBefore = intentAtDispatch();
     try {
       await callBridge("load_project");
       await scene.refresh();
-      workspace.setSelectedEntityId(null);
+      // TASK-512: the reload replaces the document instance —
+      // bump its generation so no older flight can write into it —
+      // but clearing the selection still yields to a selection the
+      // user made during the flight.
+      bumpDocumentGeneration();
+      if (!selectionSetMoved(intentBefore, intentAtDispatch())) {
+        workspace.setSelectedEntityId(null);
+      }
     } catch (e) {
       addToast(`Load project failed: ${e}`, "error");
     }
-  }, [scene, workspace, addToast]);
+  }, [scene, workspace, addToast, intentAtDispatch, bumpDocumentGeneration]);
 
   // TASK-148: open a registered repo example (e.g. demo-plataformas)
   // from the GUI. Mounts the example files into OPFS (textures via
@@ -931,16 +977,21 @@ export function useSceneHandlers(
         );
         return;
       }
+      const intentBefore = intentAtDispatch();
       try {
         await callBridge("load_project");
         await scene.refresh();
-        workspace.setSelectedEntityId(null);
+        // TASK-512: same reload guard as handleLoad.
+        bumpDocumentGeneration();
+        if (!selectionSetMoved(intentBefore, intentAtDispatch())) {
+          workspace.setSelectedEntityId(null);
+        }
         addToast(`Opened ${SAMPLES[id].label} example`, "success");
       } catch (e) {
         addToast(`Open example failed: ${e}`, "error");
       }
     },
-    [scene, workspace, addToast],
+    [scene, workspace, addToast, intentAtDispatch, bumpDocumentGeneration],
   );
 
   // ── Entity field rename / set-field / add-remove component ──────────────

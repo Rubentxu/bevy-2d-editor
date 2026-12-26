@@ -1371,32 +1371,77 @@ export function verifySetComponentFieldMultipleEffectOutcome(
  * selected entity ids. Handlers capture one before `await`ing a
  * dispatch and compare it with the intent current at completion: a
  * verified completion must never overwrite a newer intent.
+ *
+ * TASK-512 extends the TASK-496 value snapshot with two EVENT
+ * generations the production handler always supplies:
+ * - `documentGeneration` bumps on every real document-instance
+ *   change — scene switch (including A→B→A returns to the same id)
+ *   and explicit reloads — so a stale completion cannot write into
+ *   a newer document that happens to reuse the id string.
+ * - `selectionGeneration` bumps on every selection-set change.
+ *   Policy (AC2): intent is event-based — select B then back to A
+ *   during a flight MOVED (the last deliberate selection wins a
+ *   create's focus grab). Focus-only gestures with no
+ *   selection-set change do not bump and do not move the intent.
+ * Snapshots captured without generations (legacy/test callers)
+ * keep the TASK-496 pure value comparison.
  */
 export interface SelectionIntentSnapshot {
   documentId: string | null;
+  documentGeneration: number;
   selectedIds: string[];
+  selectionGeneration: number;
 }
 
 /** Copy the current selection intent (ids deduplicated, copied). */
 export function captureSelectionIntent(
   documentId: string | null,
   selectedIds: Iterable<string>,
+  generations?: {
+    documentGeneration?: number;
+    selectionGeneration?: number;
+  },
 ): SelectionIntentSnapshot {
-  return { documentId, selectedIds: [...new Set(selectedIds)] };
+  return {
+    documentId,
+    documentGeneration: generations?.documentGeneration ?? 0,
+    selectedIds: [...new Set(selectedIds)],
+    selectionGeneration: generations?.selectionGeneration ?? 0,
+  };
 }
 
 /**
  * True when the intent moved between the two snapshots: another
- * document, or a different selected-id set (order-insensitive).
- * Selecting away and back to the same set nets to unchanged — the
- * completion then behaves as if nobody interfered, which is
- * exactly the user's final intent.
+ * document or document instance, any selection event, or a
+ * different selected-id set (order-insensitive). With no
+ * generations recorded, selecting away and back to the same set
+ * nets to unchanged (the TASK-496 value fallback); with
+ * generations, the away-and-back events themselves count.
  */
 export function selectionIntentChanged(
   before: SelectionIntentSnapshot,
   after: SelectionIntentSnapshot,
 ): boolean {
   if (before.documentId !== after.documentId) return true;
+  if (before.documentGeneration !== after.documentGeneration) return true;
+  if (before.selectionGeneration !== after.selectionGeneration) return true;
+  if (before.selectedIds.length !== after.selectedIds.length) return true;
+  const afterIds = new Set(after.selectedIds);
+  return before.selectedIds.some((id) => !afterIds.has(id));
+}
+
+/**
+ * Selection-set movement only (TASK-512): true when the user
+ * changed the selection between the snapshots, ignoring document
+ * identity/instance. Used by completions that change the document
+ * themselves (Load/Open sample): their own document bump must not
+ * mask — or fake — a user selection made during the flight.
+ */
+export function selectionSetMoved(
+  before: SelectionIntentSnapshot,
+  after: SelectionIntentSnapshot,
+): boolean {
+  if (before.selectionGeneration !== after.selectionGeneration) return true;
   if (before.selectedIds.length !== after.selectedIds.length) return true;
   const afterIds = new Set(after.selectedIds);
   return before.selectedIds.some((id) => !afterIds.has(id));
@@ -1432,8 +1477,36 @@ export function selectionAfterVerifiedDelete(
   deletedIds: Iterable<string>,
 ): string[] | null {
   if (before.documentId !== after.documentId) return null;
+  if (before.documentGeneration !== after.documentGeneration) return null;
   const deleted = new Set(deletedIds);
   const afterIds = new Set(after.selectedIds);
   const next = [...afterIds].filter((id) => !deleted.has(id));
+  return next.length === afterIds.size ? null : next;
+}
+
+/**
+ * Undo/Redo completion (TASK-512, extends TASK-496): semantic
+ * reconciliation against the selection CURRENT at completion —
+ * only ids the history operation provably removed (absent from
+ * the post-operation alive set) leave it; a selection made during
+ * the flight survives untouched, and a restored entity is never
+ * auto-selected. Returns the next selected ids, or `null` when
+ * the completion must not write the selection at all: the
+ * document changed or was re-instantiated during the flight, or
+ * the alive set is unverified (`null`, unparseable snapshot).
+ * The document itself is already restored by the bridge either
+ * way; only the selection write is gated.
+ */
+export function selectionAfterHistory(
+  before: SelectionIntentSnapshot,
+  after: SelectionIntentSnapshot,
+  aliveIds: Iterable<string> | null,
+): string[] | null {
+  if (before.documentId !== after.documentId) return null;
+  if (before.documentGeneration !== after.documentGeneration) return null;
+  if (aliveIds === null) return null;
+  const alive = new Set(aliveIds);
+  const afterIds = new Set(after.selectedIds);
+  const next = [...afterIds].filter((id) => alive.has(id));
   return next.length === afterIds.size ? null : next;
 }

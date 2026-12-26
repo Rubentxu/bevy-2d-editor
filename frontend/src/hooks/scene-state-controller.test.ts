@@ -52,6 +52,10 @@
  *   document (other-scene origin preserves the focused view);
  *   failed restore retains origin, surfaces once, retry lands;
  *   second restore is clear; legacy bridges dispatch unchanged
+ * - TASK-512 selection intent generations: event-based ABA and
+ *   document-instance generations over the TASK-496 snapshot;
+ *   Undo/Redo reconcile semantically against the CURRENT
+ *   selection, never the dispatch-time one
  * - TASK-482 same-token recovery: a `contended` gap that heals
  *   with NO mutation (scalar token unchanged) still refetches
  *   once via `checkRevision`, clears the warning and republishes
@@ -76,8 +80,10 @@ import {
   captureSelectionIntent,
   compareRevisionTokens,
   createdEntityTakesSelection,
+  selectionAfterHistory,
   selectionAfterVerifiedDelete,
   selectionIntentChanged,
+  selectionSetMoved,
   verifyAddComponentOutcome,
   verifyAddEffectOutcome,
   verifyComponentInDocument,
@@ -2337,6 +2343,156 @@ async function proofSelectionIntent496(): Promise<void> {
   );
 }
 
+// ── TASK-512: intent generations + history/return semantics ─────────
+//
+// Policy under proof (AC2): the production handler stamps every
+// snapshot with EVENT generations. Selecting away and back (ABA)
+// during a flight is a MOVED intent; focus-only (no selection-set
+// change, no generation bump) is not. A document round-trip
+// A→B→A reuses the id string but not the generation. Snapshots
+// without generations keep the TASK-496 value fallback above
+// (496-create-net-same), which is exactly why that check carries
+// no generations.
+
+async function proofSelectionIntent512(): Promise<void> {
+  const gen = (
+    documentId: string | null,
+    ids: string[],
+    documentGeneration = 0,
+    selectionGeneration = 0,
+  ): SelectionIntentSnapshot =>
+    captureSelectionIntent(documentId, ids, {
+      documentGeneration,
+      selectionGeneration,
+    });
+
+  // Event intent: ABA with bumped selection generation moved.
+  check(
+    selectionIntentChanged(gen("doc", ["a"], 0, 0), gen("doc", ["a"], 0, 2)),
+    "512-aba-moved: select-away-and-back bumps the selection generation",
+  );
+  check(
+    !selectionIntentChanged(gen("doc", ["a"], 0, 0), gen("doc", ["a"], 0, 0)),
+    "512-focus-only: no selection event and same set is not a move",
+  );
+  check(
+    !createdEntityTakesSelection(gen("doc", ["a"], 0, 0), gen("doc", ["a"], 0, 2)),
+    "512-create-aba: ABA flight does not lose selection/focus to the new entity",
+  );
+  check(
+    selectionAfterVerifiedDelete(gen("doc1", ["a"], 0, 0), gen("doc1", ["a"], 1, 0), ["a"]) === null,
+    "512-delete-reinstantiated: same id, new document generation writes nothing",
+  );
+
+  // Document identity: generation distinguishes same-id instances.
+  check(
+    selectionIntentChanged(gen("doc", ["a"], 0, 0), gen("doc", ["a"], 1, 0)),
+    "512-docgen-return: A->B->A same id but new generation is a changed intent",
+  );
+  check(
+    !selectionSetMoved(gen("doc", ["a"], 0, 0), gen("doc", ["a"], 1, 0)),
+    "512-setmoved-docgen-ignored: a pure document bump is not a selection move",
+  );
+  check(
+    selectionSetMoved(gen("doc", ["a"], 0, 0), gen("doc", ["b"], 1, 1)),
+    "512-setmoved-selection: a selection event during a reload counts",
+  );
+  check(
+    !selectionSetMoved(gen("doc", ["a"], 0, 0), gen("doc", ["a"], 0, 0)),
+    "512-setmoved-idle: untouched selection does not move",
+  );
+
+  // History completion: semantic against the CURRENT selection.
+  const untouchedUndo = selectionAfterHistory(
+    gen("doc", ["x"], 0, 0),
+    gen("doc", ["x"], 0, 0),
+    ["a", "b", "c"],
+  );
+  check(
+    untouchedUndo !== null && untouchedUndo.length === 0,
+    "512-history-untouched: undoing the selected creation clears (TASK-363 path)",
+  );
+  check(
+    selectionAfterHistory(gen("doc", ["x"], 0, 0), gen("doc", ["b"], 0, 1), ["a", "b", "c"]) === null,
+    "512-history-moved: B selected during the undo flight survives untouched",
+  );
+  const movedToRemoved = selectionAfterHistory(
+    gen("doc", ["a"], 0, 0),
+    gen("doc", ["x"], 0, 1),
+    ["a", "b"],
+  );
+  check(
+    movedToRemoved !== null && movedToRemoved.length === 0,
+    "512-history-moved-removed: only ids the operation removed leave the current selection",
+  );
+  const partial = selectionAfterHistory(
+    gen("doc", ["x", "b"], 0, 0),
+    gen("doc", ["x", "b", "c"], 0, 1),
+    ["b", "c"],
+  );
+  check(
+    partial !== null && partial.length === 2 && partial.includes("b") && partial.includes("c"),
+    "512-history-partial: multi-selection loses only the removed id",
+  );
+  check(
+    selectionAfterHistory(gen("doc", ["x"], 0, 0), gen("doc", ["c"], 0, 1), ["a", "b", "c", "x"]) === null,
+    "512-history-redo-restored: redo never auto-selects the restored entity over C",
+  );
+  check(
+    selectionAfterHistory(gen("doc1", ["x"], 0, 0), gen("doc2", ["x"], 0, 0), ["a"]) === null,
+    "512-history-document: a document switch during the flight writes nothing",
+  );
+  check(
+    selectionAfterHistory(gen("doc", ["x"], 0, 0), gen("doc", ["x"], 1, 0), ["a"]) === null,
+    "512-history-return: tab round-trip A->B->A during the flight writes nothing",
+  );
+  check(
+    selectionAfterHistory(gen("doc", ["x"], 0, 0), gen("doc", ["b"], 0, 1), null) === null,
+    "512-history-unverified: unparseable snapshot writes no selection",
+  );
+  check(
+    selectionAfterHistory(gen("doc", [], 0, 0), gen("doc", [], 0, 0), ["a", "b"]) === null,
+    "512-history-empty: empty current selection needs no write",
+  );
+
+  // Deferred flight with generations, the exact handler ordering:
+  // capture at dispatch, parked gate, user moves (ABA), release.
+  async function gFlight<T>(
+    mutate: (setCurrent: (docGen: number, selGen: number, ids: string[]) => void) => void,
+    decide: (before: SelectionIntentSnapshot, after: SelectionIntentSnapshot) => T,
+  ): Promise<T> {
+    let current = gen("doc", ["a"], 0, 0);
+    const before = gen("doc", current.selectedIds, 0, 0);
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolveGate) => {
+      release = resolveGate;
+    });
+    const completion = gate.then(() => decide(before, current));
+    mutate((docGen, selGen, ids) => {
+      current = gen("doc", ids, docGen, selGen);
+    });
+    release();
+    return completion;
+  }
+  check(
+    !(await gFlight(
+      (set) => {
+        set(0, 1, ["b"]);
+        set(0, 2, ["a"]);
+      },
+      (before, after) => createdEntityTakesSelection(before, after),
+    )),
+    "512-flight-create-aba: deliberate ABA during the flight keeps A selected",
+  );
+  check(
+    (await gFlight(
+      (set) => set(2, 0, ["a"]),
+      (before, after) => selectionAfterHistory(before, after, ["a", "b"]),
+    )) === null,
+    "512-flight-history-roundtrip: document generation moved during the flight, no write",
+  );
+}
+
 // ── TASK-505: pending-custody recovery + preview refresh ─────────────
 
 async function proofCustodyPending505(): Promise<void> {
@@ -2576,6 +2732,7 @@ async function main(): Promise<void> {
   await proofEntityMutationVerification472();
   await proofDispatchEffect508();
   await proofSelectionIntent496();
+  await proofSelectionIntent512();
   await proofCustodyPending505();
   __resetEditorGatewayForTests();
   console.log(`SCENE-OBSERVATION NODE PROOF: PASS (${assertions} assertions)`);
