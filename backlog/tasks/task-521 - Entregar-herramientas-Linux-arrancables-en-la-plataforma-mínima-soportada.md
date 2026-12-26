@@ -1,9 +1,10 @@
 ---
 id: TASK-521
 title: Entregar herramientas Linux arrancables en la plataforma mínima soportada
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T20:35:16Z'
+updated_date: '2026-12-26T22:39:40Z'
 labels:
   - r14
   - distribucion
