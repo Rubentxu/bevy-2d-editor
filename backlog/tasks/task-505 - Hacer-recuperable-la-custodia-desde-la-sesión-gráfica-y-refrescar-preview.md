@@ -1,9 +1,10 @@
 ---
 id: TASK-505
 title: Hacer recuperable la custodia desde la sesión gráfica y refrescar preview
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T18:05:35Z'
+updated_date: '2026-12-26T18:08:35Z'
 labels:
   - deuda-tecnica
   - r12-backlog

@@ -1,9 +1,10 @@
 ---
 id: TASK-513
 title: Validar identidad y frescura de descubrimiento focal
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T18:06:43Z'
+updated_date: '2026-12-26T18:08:36Z'
 labels:
   - deuda-tecnica
   - r12-backlog

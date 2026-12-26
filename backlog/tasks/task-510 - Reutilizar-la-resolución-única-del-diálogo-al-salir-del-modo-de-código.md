@@ -1,9 +1,10 @@
 ---
 id: TASK-510
 title: Reutilizar la resolución única del diálogo al salir del modo de código
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T18:06:17Z'
+updated_date: '2026-12-26T18:08:36Z'
 labels:
   - deuda-tecnica
   - r12-backlog
