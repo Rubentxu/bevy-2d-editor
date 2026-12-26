@@ -1,10 +1,10 @@
 ---
 id: TASK-549
 title: Boton Volver (Back) tambien en modo codigo
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-26T20:39:45Z'
-updated_date: '2026-12-26T21:26:30Z'
+updated_date: '2026-12-26T21:37:09Z'
 labels:
   - ux
   - gui
@@ -21,5 +21,11 @@ Auditoria UX (/tmp/ux-audit-2): Logica tiene 'Back' funcional; Codigo no (count=
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Modo codigo ofrece la misma via de retorno que logica, con la guardia de no-guardados de TASK-510 intacta
+- [x] #1 Modo codigo ofrece la misma via de retorno que logica, con la guardia de no-guardados de TASK-510 intacta
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Supervision reverifico: tsc 0 sobre c3257c0. La barra solo renderizaba Back en asset/logica aunque el handler llegaba; ahora codigo ofrece la misma via cableada al trio existente con PendingIntentGate de TASK-510 (resolucion unica intacta, spec del trio en verde segun worker).
+<!-- SECTION:FINAL_SUMMARY:END -->

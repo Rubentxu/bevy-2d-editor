@@ -1,9 +1,10 @@
 ---
 id: TASK-550
 title: 'Feedback de acciones: toasts sin duplicar y confirmacion de guardado de codigo'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T20:39:54Z'
+updated_date: '2026-12-26T21:37:10Z'
 labels:
   - ux
   - gui

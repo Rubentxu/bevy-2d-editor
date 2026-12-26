@@ -3,9 +3,10 @@ id: TASK-542
 title: >-
   Primer arranque: Load sin proyecto guardado ofrece siguiente accion, no error
   crudo
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T20:38:45Z'
+updated_date: '2026-12-26T21:37:10Z'
 labels:
   - ux
   - gui
