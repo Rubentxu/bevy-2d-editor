@@ -1,9 +1,10 @@
 ---
 id: TASK-465
 title: Validar el destino de reparentado en todos los gestos
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T01:00:18Z'
+updated_date: '2026-12-26T02:14:29Z'
 labels:
   - deuda-tecnica
   - consolidacion-r8
