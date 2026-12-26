@@ -1,10 +1,10 @@
 ---
 id: TASK-468
 title: Cablear specs focales R8 al inventario y refrescar baseline a 14
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-26T02:34:55Z'
-updated_date: '2026-12-26T03:11:59Z'
+updated_date: '2026-12-26T03:14:28Z'
 labels:
   - deuda-tecnica
   - consolidacion-r8
@@ -25,7 +25,13 @@ Derivada de cierre de TASK-466/467: la suite de inventario vuelve a fallar por (
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 inventory/orphans/budget PASS sin huerfanas R8
-- [ ] #2 Baseline rustIgnoredUnwired refrescada a 14 con nota de metodo
-- [ ] #3 inventory.test.mjs en verde completo
+- [x] #1 inventory/orphans/budget PASS sin huerfanas R8
+- [x] #2 Baseline rustIgnoredUnwired refrescada a 14 con nota de metodo
+- [x] #3 inventory.test.mjs en verde completo
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Supervision reverifico: trio inventory/orphans/budget PASS y inventory.test.mjs 49/49 sobre eb7e0e0 (antes 47/2). 14 specs focales R8 cableadas a cohortes domain/full existentes sin stages nuevos ni ejecucion duplicada; baseline rustIgnoredUnwired 13->14 con nota de metodo (bench deliberado TASK-463). Las 14 specs no se re-ejecutaron en navegador en esta tarea (listado + inventario estatico): declarado.
+<!-- SECTION:FINAL_SUMMARY:END -->
