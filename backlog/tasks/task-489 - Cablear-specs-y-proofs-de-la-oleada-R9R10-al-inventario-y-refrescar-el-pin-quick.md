@@ -3,10 +3,10 @@ id: TASK-489
 title: >-
   Cablear specs y proofs de la oleada R9+R10 al inventario y refrescar el pin
   quick
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-26T11:40:52Z'
-updated_date: '2026-12-26T11:41:06Z'
+updated_date: '2026-12-26T11:45:42Z'
 labels:
   - deuda-tecnica
   - consolidacion-r9-r10
@@ -27,7 +27,13 @@ Derivada de cierre de TASK-478/484/487 (patron TASK-449/468): al terminar la ole
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Trio inventory/orphans/budget PASS sin huerfanas de la oleada R9+R10
-- [ ] #2 Proofs Node de la oleada registrados en su perfil y pin quick refrescado con metodo
-- [ ] #3 inventory.test.mjs en verde completo
+- [x] #1 Trio inventory/orphans/budget PASS sin huerfanas de la oleada R9+R10
+- [x] #2 Proofs Node de la oleada registrados en su perfil y pin quick refrescado con metodo
+- [x] #3 inventory.test.mjs en verde completo
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Supervision reverifico: trio inventory/orphans/budget PASS y inventory.test.mjs 62/62 sobre fc5c18a. Las 6 specs de la oleada cableadas a domain/full via la declaracion por proyecto (239/239, cero huerfanas, sin duplicar ejecuciones); proofs multiSelectProjection y logic-binding-command registrados en quick con coste medido (+0,1 s); pin quick 4->8 y baseline refrescada con metodo. Las 6 specs no se ejecutaron en navegador en esta tarea (descubrimiento --list): declarado.
+<!-- SECTION:FINAL_SUMMARY:END -->
