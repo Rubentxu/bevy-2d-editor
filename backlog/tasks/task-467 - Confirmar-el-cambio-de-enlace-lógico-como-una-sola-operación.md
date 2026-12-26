@@ -1,9 +1,10 @@
 ---
 id: TASK-467
 title: Confirmar el cambio de enlace lógico como una sola operación
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T01:00:34Z'
+updated_date: '2026-12-26T02:23:15Z'
 labels:
   - deuda-tecnica
   - consolidacion-r8
