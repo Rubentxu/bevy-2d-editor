@@ -61,6 +61,8 @@ import {
   compareRevisionTokens,
   verifyAddComponentOutcome,
   verifyComponentInDocument,
+  verifyCreateEntityOutcome,
+  verifyDeleteEntitiesOutcome,
   type SceneDocument,
 } from "./scene-state-controller";
 
@@ -1495,6 +1497,107 @@ async function proofAddComponentVerification(): Promise<void> {
   }
 }
 
+async function proofEntityMutationVerification472(): Promise<void> {
+  const docWith = (...ids: string[]): SceneDocument =>
+    ({
+      version: "0.1",
+      scene_id: "proof472",
+      name: "Proof472",
+      entities: ids.map((id) => ({ id, name: id, components: [] })),
+    }) as SceneDocument;
+
+  // Create: verified only when the new id is in the snapshot.
+  check(
+    verifyCreateEntityOutcome({ snapshot: docWith("a", "ent_new") }, "ent_new")
+      .ok,
+    "472-create-ok: created entity present in returned document verifies",
+  );
+  const createErr = verifyCreateEntityOutcome(
+    { error: "kernel error: boom" },
+    "ent_new",
+  );
+  check(
+    !createErr.ok &&
+      !createErr.unavailable &&
+      createErr.cause === "kernel error: boom",
+    "472-create-error: explicit rejection keeps its verbatim cause",
+  );
+  const createUnavail = verifyCreateEntityOutcome(
+    { error: "wasm export not available", code: EXPORT_NOT_AVAILABLE_CODE },
+    "ent_new",
+  );
+  check(
+    !createUnavail.ok && createUnavail.unavailable,
+    "472-create-unavailable: missing binding is the unavailable lane, not a mutation failure",
+  );
+  check(
+    !verifyCreateEntityOutcome({}, "ent_new").ok,
+    "472-create-no-snapshot: no-error reply without a snapshot is not verified",
+  );
+  const createNoEffect = verifyCreateEntityOutcome(
+    { snapshot: docWith("a") },
+    "ent_new",
+  );
+  check(
+    !createNoEffect.ok &&
+      !createNoEffect.unavailable &&
+      createNoEffect.cause.includes("ent_new") &&
+      createNoEffect.cause.includes("not present"),
+    "472-create-no-effect: no-error reply without the entity in the document is rejected",
+  );
+  check(
+    !verifyCreateEntityOutcome(
+      { snapshot: { entities: "nope" } as unknown as SceneDocument },
+      "ent_new",
+    ).ok,
+    "472-create-malformed: snapshot without an entities array is not verified",
+  );
+
+  // Delete (single + batch): verified only when every id is gone.
+  check(
+    verifyDeleteEntitiesOutcome({ snapshot: docWith("b") }, ["a"]).ok,
+    "472-delete-ok: deleted entity absent from returned document verifies",
+  );
+  const deleteErr = verifyDeleteEntitiesOutcome(
+    { error: "kernel error: boom" },
+    ["a"],
+  );
+  check(
+    !deleteErr.ok &&
+      !deleteErr.unavailable &&
+      deleteErr.cause === "kernel error: boom",
+    "472-delete-error: explicit rejection keeps its verbatim cause",
+  );
+  check(
+    !verifyDeleteEntitiesOutcome({}, ["a"]).ok,
+    "472-delete-no-snapshot: no-error reply without a snapshot is not verified",
+  );
+  const deleteNoEffect = verifyDeleteEntitiesOutcome(
+    { snapshot: docWith("a", "b") },
+    ["a"],
+  );
+  check(
+    !deleteNoEffect.ok &&
+      deleteNoEffect.cause.includes('"a"') &&
+      deleteNoEffect.cause.includes("still present"),
+    "472-delete-no-effect: entity still in the returned document is rejected",
+  );
+  check(
+    verifyDeleteEntitiesOutcome({ snapshot: docWith("c") }, ["a", "b"]).ok,
+    "472-batch-delete-ok: every batch id absent verifies",
+  );
+  const batchPartial = verifyDeleteEntitiesOutcome(
+    { snapshot: docWith("b", "c") },
+    ["a", "b"],
+  );
+  check(
+    !batchPartial.ok &&
+      batchPartial.cause.includes('"b"') &&
+      !batchPartial.cause.includes('"a"'),
+    "472-batch-delete-partial: a survivor id rejects the batch and is named",
+  );
+}
+
 // ── run ────────────────────────────────────────────────────────────────
 
 async function main(): Promise<void> {
@@ -1509,6 +1612,7 @@ async function main(): Promise<void> {
   await proofUnavailablePolling();
   await proofSessionAccess462();
   await proofAddComponentVerification();
+  await proofEntityMutationVerification472();
   __resetEditorGatewayForTests();
   console.log(`SCENE-OBSERVATION NODE PROOF: PASS (${assertions} assertions)`);
 }

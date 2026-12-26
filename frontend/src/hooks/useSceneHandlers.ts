@@ -43,6 +43,8 @@ import {
 import {
   verifyAddComponentOutcome,
   verifyComponentInDocument,
+  verifyCreateEntityOutcome,
+  verifyDeleteEntitiesOutcome,
 } from "./scene-state-controller";
 import { isExportUnavailableError } from "../services/EditorGateway";
 import {
@@ -1078,23 +1080,37 @@ export function useSceneHandlers(
   }, [requestMode]);
 
   // ── Entity CRUD ────────────────────────────────────────────────────────
+  // TASK-472: a rejected delete (explicit error, or a no-error
+  // reply whose snapshot still carries the entity) leaves the
+  // selection intact with a single error toast — the clear below
+  // runs only after the returned document verifies the removal.
   const handleDeleteEntity = useCallback(
     async (id: string) => {
       if (!id) return;
-      await scene.dispatch({
+      const result = await scene.dispatch({
         command: { type: "DeleteEntity", id },
         metadata: { authorship: "keyboard", timestamp: Date.now() },
       });
+      const outcome = verifyDeleteEntitiesOutcome(result, [id]);
+      if (!outcome.ok) {
+        addToast(
+          outcome.unavailable
+            ? `Delete entity unavailable: ${outcome.cause}`
+            : `Delete entity failed: ${outcome.cause}`,
+          "error",
+        );
+        return;
+      }
       workspace.setSelectedEntityId(null);
     },
-    [scene, workspace],
+    [scene, workspace, addToast],
   );
 
   const handleDeleteEntities = useCallback(
     async (ids: Iterable<string>) => {
       const arr = Array.from(ids);
       if (arr.length === 0) return;
-      await scene.dispatch({
+      const result = await scene.dispatch({
         command: {
           type: "Batch",
           label: `Delete ${arr.length} entities`,
@@ -1105,9 +1121,19 @@ export function useSceneHandlers(
         },
         metadata: { authorship: "keyboard", timestamp: Date.now() },
       });
+      const outcome = verifyDeleteEntitiesOutcome(result, arr);
+      if (!outcome.ok) {
+        addToast(
+          outcome.unavailable
+            ? `Delete entities unavailable: ${outcome.cause}`
+            : `Delete entities failed: ${outcome.cause}`,
+          "error",
+        );
+        return;
+      }
       workspace.clearSelection();
     },
-    [scene, workspace],
+    [scene, workspace, addToast],
   );
 
   const handleCreateEntity = useCallback(async () => {
@@ -1129,7 +1155,7 @@ export function useSceneHandlers(
     // on the CreateEntity arm just like on AddComponent, so no
     // sprite shape is invented here. One atomic CreateEntity keeps
     // undo a single step (inverse: DeleteEntity).
-    await scene.dispatch({
+    const result = await scene.dispatch({
       command: {
         type: "CreateEntity",
         id: newId,
@@ -1141,10 +1167,24 @@ export function useSceneHandlers(
       },
       metadata: { authorship: "user", timestamp: Date.now() },
     });
+    // TASK-472: only a document-verified creation may move the
+    // selection or request focus for the new row. A rejected (or
+    // no-effect) create leaves both untouched with one error
+    // toast — never select/focus an id the document does not hold.
+    const outcome = verifyCreateEntityOutcome(result, newId);
+    if (!outcome.ok) {
+      addToast(
+        outcome.unavailable
+          ? `Create entity unavailable: ${outcome.cause}`
+          : `Create entity failed: ${outcome.cause}`,
+        "error",
+      );
+      return;
+    }
     workspace.setSelectedEntityId(newId);
     // TASK-97: carry keyboard focus to the new row (see helper).
     focusCreatedEntityRow(newId);
-  }, [entities, scene, workspace]);
+  }, [entities, scene, workspace, addToast]);
 
   // ── Multi-scene ────────────────────────────────────────────────────────
   // Raw backend scene switch (with the backend dirty prompt). The

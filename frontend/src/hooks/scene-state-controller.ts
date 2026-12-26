@@ -576,3 +576,105 @@ export function verifyAddComponentOutcome(
     requestedValues,
   });
 }
+
+// ── TASK-472: entity create/delete outcome verification ─────────────
+
+/**
+ * Outcome of verifying an entity mutation against the returned
+ * DOCUMENT (TASK-472, same contract as TASK-442 for Add
+ * Component): `ok` requires no dispatch error AND the post-state
+ * the command promised — a created entity present, a deleted
+ * entity (or every batch id) absent. A no-error reply whose
+ * snapshot lacks that post-state is a rejection, never success:
+ * callers must leave selection (and, for creates, focus) intact.
+ */
+export type EntityMutationOutcome =
+  { ok: true } | { ok: false; unavailable: boolean; cause: string };
+
+/** Entity ids in an arbitrary parsed document, or null when the
+ * document carries no usable `entities` array. */
+function entityIdsInDocument(document: unknown): Set<string> | null {
+  if (!isPlainObject(document) || !Array.isArray(document.entities)) {
+    return null;
+  }
+  const ids = new Set<string>();
+  for (const entity of document.entities) {
+    if (isPlainObject(entity) && typeof entity.id === "string") {
+      ids.add(entity.id);
+    }
+  }
+  return ids;
+}
+
+function entityMutationErrorOutcome(
+  result: DispatchResult,
+): EntityMutationOutcome | null {
+  if (result.error !== undefined && result.error !== "") {
+    return {
+      ok: false,
+      unavailable: isExportUnavailableError(result.error, result.code),
+      cause: result.error,
+    };
+  }
+  return null;
+}
+
+/** Verify a `CreateEntity` dispatch: the new id must be present
+ * in the returned document snapshot. */
+export function verifyCreateEntityOutcome(
+  result: DispatchResult,
+  entityId: string,
+): EntityMutationOutcome {
+  const errorOutcome = entityMutationErrorOutcome(result);
+  if (errorOutcome !== null) return errorOutcome;
+  const ids = entityIdsInDocument(result.snapshot);
+  if (ids === null) {
+    return {
+      ok: false,
+      unavailable: false,
+      cause:
+        "dispatch reported success but returned no document snapshot; " +
+        `entity "${entityId}" was not verified`,
+    };
+  }
+  if (!ids.has(entityId)) {
+    return {
+      ok: false,
+      unavailable: false,
+      cause: `entity "${entityId}" is not present in the returned document`,
+    };
+  }
+  return { ok: true };
+}
+
+/** Verify `DeleteEntity` / batch deletes: every requested id must
+ * be absent from the returned document snapshot. */
+export function verifyDeleteEntitiesOutcome(
+  result: DispatchResult,
+  entityIds: Iterable<string>,
+): EntityMutationOutcome {
+  const errorOutcome = entityMutationErrorOutcome(result);
+  if (errorOutcome !== null) return errorOutcome;
+  const requested = [...new Set(entityIds)];
+  const ids = entityIdsInDocument(result.snapshot);
+  if (ids === null) {
+    return {
+      ok: false,
+      unavailable: false,
+      cause:
+        "dispatch reported success but returned no document snapshot; " +
+        `deleted entities (${requested.join(", ")}) were not verified`,
+    };
+  }
+  const stillPresent = requested.filter((id) => ids.has(id));
+  if (stillPresent.length > 0) {
+    return {
+      ok: false,
+      unavailable: false,
+      cause: `entities ${stillPresent
+        .map((id) => `"${id}"`)
+        .join(", ")} still present in the returned document`,
+    };
+  }
+  return { ok: true };
+}
