@@ -28,6 +28,14 @@ export const PROFILES = {
     // discovers every proof on disk for focal selection plans.
     "frontend/src/hooks/multiSelectProjection.test.ts",
     "frontend/src/hooks/logic-binding-command.test.ts",
+    // TASK-503: R11 wave proofs (TASK-492 code-file-intent,
+    // TASK-493 scene-list-reconciliation) pinned into quick: they
+    // were discoverable only via --profile all, which no pipeline
+    // invokes, so they read as orphans. Measured wall quick(8)
+    // 0.61 s before vs quick(10) 0.69-0.71 s after on this machine
+    // (+~0.1 s, inside the quick budget top of 30 s).
+    "frontend/src/hooks/code-file-intent.test.ts",
+    "frontend/src/hooks/scene-list-reconciliation.test.ts",
   ],
   all: null,
 };

@@ -57,8 +57,29 @@ export const DEFAULT_CONFIGS = ["playwright.domain.config.ts", "playwright.full.
 const pairKey = (project, file) => `${project}::${file}`;
 
 // Pure JSON reduction: (projectName, file) -> listed test count.
+// TASK-503: tolerate collection-time stdout noise. A spec may log at
+// module/describe evaluation (e.g. task484's TASK484[artifact] line,
+// added by TASK-502), which Playwright forwards to the --list stdout
+// ahead of the JSON report. The report is the first line-anchored
+// `{...}` block that parses; leading noise lines are skipped, and a
+// text with no parseable block rethrows the original parse error so
+// genuinely unparseable output still reads list-error.
 export function parseListJson(text) {
-  const report = JSON.parse(text);
+  let report;
+  try {
+    report = JSON.parse(text);
+  } catch (err) {
+    report = null;
+    for (const m of text.matchAll(/^\{/gm)) {
+      try {
+        report = JSON.parse(text.slice(m.index));
+        break;
+      } catch {
+        // candidate was a log line starting with `{`; keep scanning
+      }
+    }
+    if (report === null) throw err;
+  }
   const pairs = new Map();
   const walk = (suites) => {
     for (const suite of suites ?? []) {

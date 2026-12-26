@@ -219,6 +219,8 @@ export default defineConfig({
         "task485-logic-binding-domain.spec.ts",
         "task486-duplicate-cardinality.spec.ts",
         "task488-provisional-scene-identity.spec.ts",
+        "task493-first-save-identity.spec.ts",
+        "task496-selection-intent.spec.ts",
       ],
       use: { ...devices["Desktop Chrome"] },
     },

@@ -415,6 +415,9 @@ test("TASK-403 profiles are explicit: quick pins the gate proofs, all discovers"
   // logic-binding-command (TASK-485) added by TASK-489 after measuring
   // quick(8) wall 0.55 s vs quick(6) 0.46 s (both stay discoverable
   // via --profile all for focal plans).
+  // TASK-503 pin refresh: 8 -> 10. code-file-intent (TASK-492) and
+  // scene-list-reconciliation (TASK-493) added after measuring
+  // quick(8) wall 0.61 s vs quick(10) 0.69-0.71 s on this machine.
   assert.deepEqual(profileProofs("quick", REPO), [
     "frontend/src/services/webmcp-adapter.test.ts",
     "frontend/src/hooks/useDockPrefs.migration.test.ts",
@@ -424,6 +427,8 @@ test("TASK-403 profiles are explicit: quick pins the gate proofs, all discovers"
     "frontend/src/hooks/code-file-list-controller.test.ts",
     "frontend/src/hooks/multiSelectProjection.test.ts",
     "frontend/src/hooks/logic-binding-command.test.ts",
+    "frontend/src/hooks/code-file-intent.test.ts",
+    "frontend/src/hooks/scene-list-reconciliation.test.ts",
   ]);
   assert.deepEqual(PROFILES.quick, profileProofs("quick", REPO));
   assert.equal(profileProofs("nope", REPO), null);
@@ -1058,6 +1063,19 @@ test("TASK-478 parseListJson reduces nested suites to (project, file) counts", (
   assert.equal(pairs.get("dedicated::task443-boot-menus.spec.ts"), 1);
 });
 
+// TASK-503: a spec logging at collection time (task484's
+// TASK484[artifact] line, TASK-502) must not break the --list
+// contrast: leading stdout noise is skipped, the JSON report wins,
+// and output with no parseable report still fails loudly.
+test("TASK-503 parseListJson skips collection-time stdout noise before the report", () => {
+  const noisy =
+    'TASK484[artifact] {"present":true,"path":"src/wasm/editor_application_bg.wasm"}\n' +
+    JSON.stringify({ suites: [{ specs: [{ file: "task484-undo-redo-real.spec.ts", tests: [{ projectName: "chromium" }] }] }], errors: [] }, null, 2);
+  const { pairs } = parseListJson(noisy);
+  assert.equal(pairs.get("chromium::task484-undo-redo-real.spec.ts"), 1);
+  assert.throws(() => parseListJson("not json at all\n{broken\n"));
+});
+
 function makeDiscoveryFixture(t, { declared, specText }) {
   const root = mkdtempSync(join(tmpdir(), "discovery-test-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -1180,10 +1198,12 @@ test("TASK-478 real configs derive the cohort union from per-project declaration
     // TASK-489: R9+R10 wave @domain focals absorbed into domain chromium.
     "task471-code-list-polling.spec.ts",
     "task484-undo-redo-real.spec.ts",
+    // TASK-503: R11 wave @domain focal absorbed into domain chromium.
+    "task492-last-edit-intent.spec.ts",
   ]) {
     assert.ok(chromium.testMatch.includes(f), `${f} wired into domain chromium`);
   }
-  assert.equal(domain.union.length, 59, "53 pre-existing + 4 TASK-478 wave specs + 2 TASK-489 wave specs");
+  assert.equal(domain.union.length, 60, "53 pre-existing + 4 TASK-478 wave specs + 2 TASK-489 wave specs + 1 TASK-503 wave spec");
   const full = configProjects(REPO, "playwright.full.config.ts");
   const tasks = full.projects.find((p) => p.name === "tasks");
   assert.ok(tasks.testMatch.includes("task472-rejected-entity-selection.spec.ts"), "task472 wired into full tasks");
@@ -1194,10 +1214,13 @@ test("TASK-478 real configs derive the cohort union from per-project declaration
     "task485-logic-binding-domain.spec.ts",
     "task486-duplicate-cardinality.spec.ts",
     "task488-provisional-scene-identity.spec.ts",
+    // TASK-503: R11 wave untagged focals absorbed into full tasks.
+    "task493-first-save-identity.spec.ts",
+    "task496-selection-intent.spec.ts",
   ]) {
     assert.ok(tasks.testMatch.includes(f), `${f} wired into full tasks`);
   }
-  assert.equal(full.union.length, 166, "160 pre-existing + 2 TASK-478 wave specs + 4 TASK-489 wave specs");
+  assert.equal(full.union.length, 168, "160 pre-existing + 2 TASK-478 wave specs + 4 TASK-489 wave specs + 2 TASK-503 wave specs");
   // The six intentional cross-project duplicate executions survive:
   const counts = {};
   for (const p of projectDeclarations(REPO, "playwright.full.config.ts")) {
