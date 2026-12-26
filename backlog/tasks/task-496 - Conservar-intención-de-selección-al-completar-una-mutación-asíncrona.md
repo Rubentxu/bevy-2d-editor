@@ -1,10 +1,10 @@
 ---
 id: TASK-496
 title: Conservar intención de selección al completar una mutación asíncrona
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-26T14:05:07Z'
-updated_date: '2026-12-26T14:48:29Z'
+updated_date: '2026-12-26T15:15:18Z'
 labels:
   - deuda-tecnica
   - r11-backlog
@@ -25,7 +25,13 @@ UI-R11-F: useSceneHandlers.ts:1119–1133,1188–1215. Hipótesis: finalizar mut
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Promesas diferidas: borrar A, seleccionar B, confirmar A conserva B; crear y cambiar foco no lo roba.
-- [ ] #2 Rechazo preserva selección; selección múltiple elimina exclusivamente ids realmente borrados.
-- [ ] #3 Si efecto no es alcanzable, registrar evidencia reproducible y no cambiar código; si lo es, unificar actualización semántica y probar recorrido de producto.
+- [x] #1 Promesas diferidas: borrar A, seleccionar B, confirmar A conserva B; crear y cambiar foco no lo roba.
+- [x] #2 Rechazo preserva selección; selección múltiple elimina exclusivamente ids realmente borrados.
+- [x] #3 Si efecto no es alcanzable, registrar evidencia reproducible y no cambiar código; si lo es, unificar actualización semántica y probar recorrido de producto.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Supervision reverifico: tsc 0 sobre a6557ba (worker: SCENE-OBSERVATION PASS 234, E2E 4 passed con retardo inyectado). Los handlers escribian seleccion a ciegas tras verificar: si seleccionabas otra entidad durante el vuelo, la completacion te la pisaba. Snapshot de intencion {documento, seleccion} al despachar y decision pura al completar; camino sin interferencia identico a TASK-472. Cambio de pestana real con documento cambiado solo en matriz pura: declarado.
+<!-- SECTION:FINAL_SUMMARY:END -->

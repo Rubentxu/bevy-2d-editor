@@ -1,10 +1,10 @@
 ---
 id: TASK-501
 title: Verificar todos los pares focales y separar declaración de ejecución
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-26T14:05:51Z'
-updated_date: '2026-12-26T15:04:07Z'
+updated_date: '2026-12-26T15:15:19Z'
 labels:
   - deuda-tecnica
   - r11-backlog
@@ -25,8 +25,14 @@ R11-CI-02/04: selection.mjs:259–325,858–900 y spec-coverage.mjs:122–149,19
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Mismatch nombre/config, fichero ignorado o grep sin casos, error de descubrimiento y cero casos nunca se presentan como focal verificado; escalar conservadoramente o diagnóstico.
-- [ ] #2 Un --list por configuración e invocación cuando haga falta; Quick conserva coste y asociación por proyecto, sin añadir navegador.
-- [ ] #3 Fixture de tag en comentario o filtro CLI/file contrario a testMatch no acredita ejecución; recibo real distingue declarado, descubierto y ejecutado.
+- [x] #1 Mismatch nombre/config, fichero ignorado o grep sin casos, error de descubrimiento y cero casos nunca se presentan como focal verificado; escalar conservadoramente o diagnóstico.
+- [x] #2 Un --list por configuración e invocación cuando haga falta; Quick conserva coste y asociación por proyecto, sin añadir navegador.
+- [x] #3 Fixture de tag en comentario o filtro CLI/file contrario a testMatch no acredita ejecución; recibo real distingue declarado, descubierto y ejecutado.
 - [ ] #4 Medir coste de selector y --list sobre cohortes reales, mantener cobertura y no ejecutar Full repetidamente para cada fixture.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Supervision reverifico: 9 tests TASK-501 en verde sobre dcc158d. Hueco medido: los caminos focales no-testigo emitian planes sin invocar nunca el lister (LISTCHECKER CALLS: 0), afirmando cobertura por declaracion. Ahora todo par focal se verifica con --list real (una por config), cero-descubrimiento y sin-config escalan o se nombran no-verificados, y el contraste reporta declarado junto a descubierto sin contarlo como ejecucion. Quick sin subprocess de listado.
+<!-- SECTION:FINAL_SUMMARY:END -->

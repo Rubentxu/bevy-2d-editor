@@ -1,9 +1,10 @@
 ---
 id: TASK-498
 title: Conservar observación, revisión y causas tipadas en WebMCP
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T14:05:25Z'
+updated_date: '2026-12-26T15:15:20Z'
 labels:
   - deuda-tecnica
   - r11-backlog
