@@ -1,9 +1,10 @@
 ---
 id: TASK-464
 title: Compartir disponibilidad y modificadores entre menú y teclado
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T01:00:10Z'
+updated_date: '2026-12-26T01:38:02Z'
 labels:
   - deuda-tecnica
   - consolidacion-r8
