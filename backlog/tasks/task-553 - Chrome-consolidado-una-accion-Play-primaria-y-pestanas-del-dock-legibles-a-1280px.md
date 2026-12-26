@@ -3,9 +3,10 @@ id: TASK-553
 title: >-
   Chrome consolidado: una accion Play primaria y pestanas del dock legibles a
   1280px
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T20:40:20Z'
+updated_date: '2026-12-26T22:09:37Z'
 labels:
   - ux
   - gui
