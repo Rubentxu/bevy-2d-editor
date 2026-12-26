@@ -1,9 +1,10 @@
 ---
 id: TASK-495
 title: Publicar datos y salud de lógica como una misma observación vigente
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T14:04:58Z'
+updated_date: '2026-12-26T14:36:43Z'
 labels:
   - deuda-tecnica
   - r11-backlog
