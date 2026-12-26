@@ -149,6 +149,39 @@ fn find_entity<'a>(doc: &'a SceneDocument, id: &StableId) -> Result<&'a Entity, 
         .ok_or_else(|| CommandError::EntityNotFound(id.clone()))
 }
 
+/// TASK-486 — component cardinality policy (fixed here, the domain
+/// owner): components are **singleton per `type_id` on each entity**,
+/// matching Bevy ECS uniqueness (an entity carries at most one
+/// component of a given Rust type; the dynamic-scene export likewise
+/// keys by mapped type). This applies to every schema, builtin or
+/// user-defined. Keeping the check centralized in this module means a
+/// future schema-declared multiple cardinality can branch here — at
+/// that point the commands would also need a persistent instance
+/// identity to stay unambiguous; no current schema requests multiples.
+///
+/// Legacy documents may still carry duplicates (loaded data is never
+/// rewritten silently). Operations addressing a duplicated type fail
+/// typed with [`CommandError::DuplicateComponent`] — except
+/// `RemoveComponent`, which removes the first remaining copy per
+/// explicit command so reconciliation is possible copy by copy.
+fn component_count(entity: &Entity, type_id: &editor_model::schema::ComponentTypeId) -> usize {
+    entity
+        .components
+        .iter()
+        .filter(|c| &c.type_id == type_id)
+        .count()
+}
+
+fn duplicate_component_error(
+    entity_id: &StableId,
+    type_id: &editor_model::schema::ComponentTypeId,
+) -> CommandError {
+    CommandError::DuplicateComponent {
+        entity_id: entity_id.clone(),
+        type_id: type_id.clone(),
+    }
+}
+
 /// Set a field at a dotted path within a JSON object. Returns the old value.
 ///
 /// Path navigation: split on '.', navigate to parent, set leaf.
@@ -255,9 +288,19 @@ fn would_create_cycle(
 pub fn validate(doc: &SceneDocument, cmd: &Command) -> Result<(), CommandError> {
     match cmd {
         Command::Noop {} => {}
-        Command::CreateEntity { id, .. } => {
+        Command::CreateEntity { id, components, .. } => {
             if doc.entities.iter().any(|e| &e.id == id) {
                 return Err(CommandError::DuplicateId(id.clone()));
+            }
+            // TASK-486: singleton cardinality also bounds creation —
+            // a new entity cannot be born with two copies of a type.
+            let mut seen_types: Vec<&editor_model::schema::ComponentTypeId> =
+                Vec::with_capacity(components.len());
+            for component in components {
+                if seen_types.contains(&&component.type_id) {
+                    return Err(duplicate_component_error(id, &component.type_id));
+                }
+                seen_types.push(&component.type_id);
             }
         }
         Command::DeleteEntity { id } => {
@@ -266,9 +309,15 @@ pub fn validate(doc: &SceneDocument, cmd: &Command) -> Result<(), CommandError> 
         Command::AddComponent {
             entity_id, type_id, ..
         } => {
-            find_entity(doc, entity_id)?;
+            let entity = find_entity(doc, entity_id)?;
             if crate::schema::get_schema(type_id).is_none() {
                 return Err(CommandError::UnknownSchema(type_id.clone()));
+            }
+            // TASK-486: a duplicate high (second copy of a type the
+            // entity already owns) is rejected typed — never silently
+            // appended and later edited/removed find-first.
+            if component_count(entity, type_id) >= 1 {
+                return Err(duplicate_component_error(entity_id, type_id));
             }
         }
         Command::RemoveComponent { entity_id, type_id } => {
@@ -276,6 +325,10 @@ pub fn validate(doc: &SceneDocument, cmd: &Command) -> Result<(), CommandError> 
             if !entity.components.iter().any(|c| &c.type_id == type_id) {
                 // No-op: valid but produces self-inverse
             }
+            // TASK-486: on a legacy document with duplicates this stays
+            // valid — apply removes the first remaining copy, so each
+            // explicit command reconciles exactly one copy. Nothing is
+            // removed without a command.
         }
         Command::SetComponentField {
             entity_id,
@@ -284,6 +337,12 @@ pub fn validate(doc: &SceneDocument, cmd: &Command) -> Result<(), CommandError> 
             ..
         } => {
             let entity = find_entity(doc, entity_id)?;
+            // TASK-486: on a legacy document carrying duplicates the
+            // destination is ambiguous — reject typed instead of
+            // editing whichever copy happens to be first.
+            if component_count(entity, type_id) > 1 {
+                return Err(duplicate_component_error(entity_id, type_id));
+            }
             let component = entity
                 .components
                 .iter()
@@ -309,9 +368,11 @@ pub fn validate(doc: &SceneDocument, cmd: &Command) -> Result<(), CommandError> 
         // to produce, and a missing field keeps the direct
         // `FieldNotFound("<path> (entity <id>)")` cause. Indices are
         // positions in `entity_ids` (request order), matching the
-        // former inner-batch indices. Component lookup stays
-        // find-first by `type_id`, as in single `SetComponentField`;
-        // component cardinality/identity is TASK-486's scope.
+        // former inner-batch indices. TASK-486 fixes the cardinality
+        // question this comment deferred: a destination whose entity
+        // carries duplicate copies of `type_id` (legacy document) is
+        // rejected with `BatchFailed { index, DuplicateComponent }`
+        // instead of editing the first copy find-first.
         Command::SetComponentFieldOnMultiple {
             entity_ids,
             type_id,
@@ -347,6 +408,14 @@ pub fn validate(doc: &SceneDocument, cmd: &Command) -> Result<(), CommandError> 
                 let entity = by_id
                     .get(id.as_str())
                     .ok_or_else(|| CommandError::EntityNotFound(id.clone()))?;
+                // TASK-486: ambiguous destination (legacy duplicates)
+                // rejects at this destination's request index.
+                if component_count(entity, type_id) > 1 {
+                    return Err(CommandError::BatchFailed {
+                        index,
+                        source: Box::new(duplicate_component_error(id, type_id)),
+                    });
+                }
                 let component = entity
                     .components
                     .iter()
@@ -796,6 +865,14 @@ pub fn apply_with_context(
             type_id,
         } => {
             let entity = find_entity_mut(doc, entity_id)?;
+            // TASK-486: removes the first remaining copy. On a legal
+            // (singleton) document that is the only copy; on a legacy
+            // duplicated document each explicit command reconciles one
+            // copy. Limitation: undoing such a reconciliation removal
+            // while duplicates remain fails typed at apply time (the
+            // inverse AddComponent would recreate an invalid second
+            // copy and is rejected as DuplicateComponent) — the entry
+            // stays in history, redoable, never silently dropped.
             let pos = entity.components.iter().position(|c| &c.type_id == type_id);
             match pos {
                 Some(p) => {
@@ -1185,6 +1262,13 @@ mod tests {
         }
     }
 
+    fn sprite2d(asset: &str) -> ComponentInstance {
+        ComponentInstance {
+            type_id: crate::schema::ComponentTypeId::new("editor.Sprite2D"),
+            values: json!({"asset": asset}),
+        }
+    }
+
     fn transform2d(x: f32, y: f32) -> ComponentInstance {
         ComponentInstance {
             type_id: crate::schema::ComponentTypeId::new("editor.Transform2D"),
@@ -1535,6 +1619,223 @@ mod tests {
         };
         let result = apply(&mut doc, &cmd);
         assert!(matches!(result, Err(CommandError::FieldNotFound(_))));
+    }
+
+    // ===== TASK-486: singleton cardinality policy =====
+    // AC1 characterization (run pre-policy, values recorded in the
+    // task report): with Sprite2D("first.png") + Sprite2D("second.png")
+    // a type-only SetComponentField rewrote the FIRST copy, a
+    // type-only RemoveComponent deleted the FIRST copy, and undoing
+    // an AddComponent deleted the pre-existing first copy instead of
+    // the added one. AC2 fixes singleton-per-type: duplicate highs
+    // and ambiguous edits reject typed (DuplicateComponent), legacy
+    // duplicates reconcile one explicit removal at a time.
+
+    fn doc_with_two_sprites() -> SceneDocument {
+        let mut doc = empty_doc();
+        doc.entities.push(entity_with_components(
+            "ent_01",
+            "Foo",
+            vec![
+                transform2d(1.0, 1.0),
+                sprite2d("first.png"),
+                sprite2d("second.png"),
+            ],
+        ));
+        doc
+    }
+
+    fn sprite_assets(doc: &SceneDocument) -> Vec<serde_json::Value> {
+        doc.entities[0]
+            .components
+            .iter()
+            .filter(|c| c.type_id.as_str() == "editor.Sprite2D")
+            .map(|c| c.values["asset"].clone())
+            .collect()
+    }
+
+    #[test]
+    fn task486_add_duplicate_rejected_typed_and_doc_unchanged() {
+        let _ = init_user_schema_registry();
+        let mut doc = empty_doc();
+        doc.entities.push(entity_with_components(
+            "ent_01",
+            "Foo",
+            vec![sprite2d("first.png")],
+        ));
+        let cmd = Command::AddComponent {
+            entity_id: StableId::new("ent_01"),
+            type_id: crate::schema::ComponentTypeId::new("editor.Sprite2D"),
+            values: json!({"asset": "second.png"}),
+        };
+        // Both validate and apply reject with the typed cause.
+        let dup = |e: &CommandError| match e {
+            CommandError::DuplicateComponent { entity_id, type_id } => {
+                assert_eq!(entity_id.as_str(), "ent_01");
+                assert_eq!(type_id.as_str(), "editor.Sprite2D");
+            }
+            other => panic!("expected DuplicateComponent, got {other:?}"),
+        };
+        dup(&validate(&doc, &cmd).unwrap_err());
+        dup(&apply(&mut doc, &cmd).unwrap_err());
+        assert_eq!(sprite_assets(&doc), vec![json!("first.png")]);
+    }
+
+    #[test]
+    fn task486_set_on_legacy_duplicates_rejected_and_unchanged() {
+        let _ = init_user_schema_registry();
+        let mut doc = doc_with_two_sprites();
+        let cmd = Command::SetComponentField {
+            entity_id: StableId::new("ent_01"),
+            type_id: crate::schema::ComponentTypeId::new("editor.Sprite2D"),
+            field_path: "asset".to_string(),
+            value: json!("edited.png"),
+        };
+        let err = apply(&mut doc, &cmd).unwrap_err();
+        assert!(
+            matches!(err, CommandError::DuplicateComponent { .. }),
+            "expected DuplicateComponent, got {err:?}"
+        );
+        // Neither copy was edited — the ambiguous destination is
+        // rejected whole, no data rewritten silently.
+        assert_eq!(
+            sprite_assets(&doc),
+            vec![json!("first.png"), json!("second.png")]
+        );
+
+        // Multi-edit: the duplicated destination rejects at its
+        // request index, wrapped like the other per-destination causes.
+        let multi = Command::SetComponentFieldOnMultiple {
+            entity_ids: vec![StableId::new("ent_01")],
+            type_id: crate::schema::ComponentTypeId::new("editor.Sprite2D"),
+            field_path: "asset".to_string(),
+            value: json!("edited.png"),
+        };
+        match validate(&doc, &multi) {
+            Err(CommandError::BatchFailed { index, source }) => {
+                assert_eq!(index, 0);
+                assert!(matches!(
+                    *source,
+                    CommandError::DuplicateComponent { .. }
+                ));
+            }
+            other => panic!("expected BatchFailed(DuplicateComponent), got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn task486_reconcile_remove_first_copy_then_edit_targets_remaining() {
+        let _ = init_user_schema_registry();
+        let mut doc = doc_with_two_sprites();
+        // Explicit reconciliation: one removal command deletes the
+        // first remaining copy ("first.png"); nothing else changes.
+        let remove = Command::RemoveComponent {
+            entity_id: StableId::new("ent_01"),
+            type_id: crate::schema::ComponentTypeId::new("editor.Sprite2D"),
+        };
+        apply(&mut doc, &remove).unwrap();
+        assert_eq!(sprite_assets(&doc), vec![json!("second.png")]);
+        // Now singleton again: the edit unambiguously targets the
+        // remaining copy, and its inverse restores its old value.
+        let set = Command::SetComponentField {
+            entity_id: StableId::new("ent_01"),
+            type_id: crate::schema::ComponentTypeId::new("editor.Sprite2D"),
+            field_path: "asset".to_string(),
+            value: json!("reconciled.png"),
+        };
+        let inverse = apply(&mut doc, &set).unwrap();
+        assert_eq!(sprite_assets(&doc), vec![json!("reconciled.png")]);
+        apply(&mut doc, &inverse).unwrap();
+        assert_eq!(sprite_assets(&doc), vec![json!("second.png")]);
+    }
+
+    #[test]
+    fn task486_create_entity_with_duplicate_types_rejected() {
+        let _ = init_user_schema_registry();
+        let mut doc = empty_doc();
+        let cmd = Command::CreateEntity {
+            id: StableId::new("ent_new"),
+            name: "Foo".to_string(),
+            components: vec![sprite2d("a.png"), sprite2d("b.png")],
+        };
+        let err = apply(&mut doc, &cmd).unwrap_err();
+        assert!(
+            matches!(err, CommandError::DuplicateComponent { .. }),
+            "expected DuplicateComponent, got {err:?}"
+        );
+        assert!(doc.entities.is_empty());
+    }
+
+    /// TASK-486 AC3 (Rust): restoration of value and order on a legal
+    /// singleton document. SetComponentField undo restores the old
+    /// value on the only instance; RemoveComponent undo restores the
+    /// removed component with its values — at its original position
+    /// when it was last (the AddComponent inverse appends, which is
+    /// the pre-existing inverse shape for removals).
+    #[test]
+    fn task486_undo_restores_value_and_order() {
+        let _ = init_user_schema_registry();
+        let visible = || ComponentInstance {
+            type_id: crate::schema::ComponentTypeId::new("editor.Visible"),
+            values: json!({"visible": true}),
+        };
+        let type_order = |doc: &SceneDocument| -> Vec<String> {
+            doc.entities[0]
+                .components
+                .iter()
+                .map(|c| c.type_id.as_str().to_string())
+                .collect()
+        };
+        let mut doc = empty_doc();
+        doc.entities.push(entity_with_components(
+            "ent_01",
+            "Foo",
+            vec![transform2d(1.0, 2.0), sprite2d("a.png"), visible()],
+        ));
+        let original_order = type_order(&doc);
+
+        // Value restoration: edit, then undo via the captured inverse.
+        let set = Command::SetComponentField {
+            entity_id: StableId::new("ent_01"),
+            type_id: crate::schema::ComponentTypeId::new("editor.Sprite2D"),
+            field_path: "asset".to_string(),
+            value: json!("b.png"),
+        };
+        let set_inverse = apply(&mut doc, &set).unwrap();
+        assert_eq!(sprite_assets(&doc), vec![json!("b.png")]);
+        apply(&mut doc, &set_inverse).unwrap();
+        assert_eq!(sprite_assets(&doc), vec![json!("a.png")]);
+        assert_eq!(type_order(&doc), original_order);
+
+        // Order restoration: remove the LAST component and undo —
+        // exact original order and values come back.
+        let remove_last = Command::RemoveComponent {
+            entity_id: StableId::new("ent_01"),
+            type_id: crate::schema::ComponentTypeId::new("editor.Visible"),
+        };
+        let remove_inverse = apply(&mut doc, &remove_last).unwrap();
+        assert_eq!(type_order(&doc).len(), 2);
+        apply(&mut doc, &remove_inverse).unwrap();
+        assert_eq!(type_order(&doc), original_order);
+        assert_eq!(
+            doc.entities[0].components[2].values["visible"],
+            json!(true)
+        );
+
+        // Add undo no longer deletes a pre-existing instance: the
+        // duplicate Add is rejected, so the only inverse Remove path
+        // left is the legal singleton add/remove pair.
+        let add = Command::AddComponent {
+            entity_id: StableId::new("ent_01"),
+            type_id: crate::schema::ComponentTypeId::new("editor.Visible"),
+            values: json!({"visible": false}),
+        };
+        assert!(matches!(
+            apply(&mut doc, &add),
+            Err(CommandError::DuplicateComponent { .. })
+        ));
+        assert_eq!(type_order(&doc), original_order);
+        assert_eq!(sprite_assets(&doc), vec![json!("a.png")]);
     }
 
     // ===== ReparentEntity =====

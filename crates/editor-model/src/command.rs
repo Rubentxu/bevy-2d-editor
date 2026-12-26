@@ -352,6 +352,19 @@ pub enum CommandError {
     #[error("Duplicate entity id: {0}")]
     DuplicateId(StableId),
 
+    /// TASK-486: components are singleton per `type_id` on an entity
+    /// (Bevy ECS uniqueness). Adding a second instance of a type an
+    /// entity already owns, or addressing a field on a legacy document
+    /// that still carries duplicates, fails with this typed cause
+    /// instead of silently editing/removing the first instance.
+    #[error(
+        "Duplicate component '{type_id}' on entity {entity_id}: components are singleton per type; remove the extra copies explicitly to reconcile"
+    )]
+    DuplicateComponent {
+        entity_id: StableId,
+        type_id: crate::schema::ComponentTypeId,
+    },
+
     #[error("Unknown schema: {0}")]
     UnknownSchema(crate::schema::ComponentTypeId),
 
