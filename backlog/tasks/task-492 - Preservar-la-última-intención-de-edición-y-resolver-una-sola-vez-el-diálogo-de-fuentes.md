@@ -3,9 +3,10 @@ id: TASK-492
 title: >-
   Preservar la última intención de edición y resolver una sola vez el diálogo de
   fuentes
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T14:04:30Z'
+updated_date: '2026-12-26T14:06:25Z'
 labels:
   - deuda-tecnica
   - r11-backlog

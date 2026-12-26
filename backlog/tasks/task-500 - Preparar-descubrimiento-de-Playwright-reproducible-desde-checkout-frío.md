@@ -1,9 +1,10 @@
 ---
 id: TASK-500
 title: Preparar descubrimiento de Playwright reproducible desde checkout frío
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T14:05:42Z'
+updated_date: '2026-12-26T14:06:26Z'
 labels:
   - deuda-tecnica
   - r11-backlog

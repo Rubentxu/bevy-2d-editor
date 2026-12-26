@@ -1,9 +1,10 @@
 ---
 id: TASK-490
 title: Conservar la custodia pendiente y recuperar sin repetir la mutación
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T14:04:08Z'
+updated_date: '2026-12-26T14:06:24Z'
 labels:
   - deuda-tecnica
   - r11-backlog
