@@ -1,9 +1,10 @@
 ---
 id: TASK-518
 title: Unificar borrador de fuentes y diagnósticos asíncronos del archivo activo
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T18:07:27Z'
+updated_date: '2026-12-26T19:43:10Z'
 labels:
   - deuda-tecnica
   - r12-backlog
