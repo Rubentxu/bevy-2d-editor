@@ -3,10 +3,10 @@ id: TASK-453
 title: >-
   El validador marca editor.LogicBinding como componente desconocido en la demo
   oficial
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-26T00:56:25Z'
-updated_date: '2026-12-26T02:35:19Z'
+updated_date: '2026-12-26T02:44:40Z'
 labels:
   - area:frontend
   - clase:bug
@@ -25,6 +25,12 @@ Evidencia (QA del curso 2026-12-26): al abrir Demo-Plataformas, la pestana Probl
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Abrir la demo deja Problems sin warnings de LogicBinding
-- [ ] #2 El validador reconoce los componentes nativos de logica en cualquier proyecto
+- [x] #1 Abrir la demo deja Problems sin warnings de LogicBinding
+- [x] #2 El validador reconoce los componentes nativos de logica en cualquier proyecto
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Supervision reverifico: test de integracion con la demo real 2 passed sobre 143c29a. El aviso nacia en Rust (map_components): de los 6 builtins, editor.LogicBinding era el unico que caia al brazo unknown; brazo explicito silencioso como los demas editoriales (ejecuta preview, no es desconocido). Problems limpio en la demo por la ruta GUI real segun el worker. Sin cambio de fixture.
+<!-- SECTION:FINAL_SUMMARY:END -->
