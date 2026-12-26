@@ -17,10 +17,13 @@ import { defineConfig, devices } from "@playwright/test";
  * - `serial`: specs formerly launched with a single worker
  *   (webmcp-real-session, rig/atlas/sprite studios, rig-instances);
  *   the project worker limit preserves that serialization.
+ *   TASK-468 adds the @full-tagged task452 focal spec here.
  * - `tasks`: the former cohort-tasks default-viewport untagged specs
  *   plus the two TASK-340 specs (formerly orphaned: no pipeline line
  *   referenced them or their config). TASK-449 adds the untagged
- *   task442/task444/task446/task448 focal specs here.
+ *   task442/task444/task446/task448 focal specs here. TASK-468 adds
+ *   the untagged task451/task453/task454/task455/task456/task457/
+ *   task458/task459/task464/task467 focal specs here.
  * - `dedicated`: the TASK-383 titular specs formerly run one by one
  *   on dedicated ports with a single worker (task269 pattern), plus
  *   task269-playground itself. Their dedicated ports existed for
@@ -167,6 +170,17 @@ export default defineConfig({
     "task444-scene-navigation.spec.ts",
     "task446-action-catalog.spec.ts",
     "task448-about-version.spec.ts",
+    "task451-duplicate-key.spec.ts",
+    "task452-platformer-jump.spec.ts",
+    "task453-logicbinding-problems.spec.ts",
+    "task454-scene-tabs.spec.ts",
+    "task455-add-component-degraded.spec.ts",
+    "task456-asset-add-entity.spec.ts",
+    "task457-cta-consistency.spec.ts",
+    "task458-single-scene-dirty-guard.spec.ts",
+    "task459-logic-capability.spec.ts",
+    "task464-shared-availability.spec.ts",
+    "task467-logic-binding-change.spec.ts",
     "task95-command-palette.spec.ts",
     "task96-tiles-gui.spec.ts",
     "task97-focus-after-create.spec.ts",
@@ -268,6 +282,7 @@ export default defineConfig({
         "task39-real-import.spec.ts",
         "task41-canonical-game.spec.ts",
         "task46-shared-uat-scenarios.spec.ts",
+        "task452-platformer-jump.spec.ts",
         "task50-import-reimport.spec.ts",
         "tour-completed-persistence.spec.ts",
         "tutorial-walkthrough.spec.ts",
@@ -339,6 +354,16 @@ export default defineConfig({
         "task444-scene-navigation.spec.ts",
         "task446-action-catalog.spec.ts",
         "task448-about-version.spec.ts",
+        "task451-duplicate-key.spec.ts",
+        "task453-logicbinding-problems.spec.ts",
+        "task454-scene-tabs.spec.ts",
+        "task455-add-component-degraded.spec.ts",
+        "task456-asset-add-entity.spec.ts",
+        "task457-cta-consistency.spec.ts",
+        "task458-single-scene-dirty-guard.spec.ts",
+        "task459-logic-capability.spec.ts",
+        "task464-shared-availability.spec.ts",
+        "task467-logic-binding-change.spec.ts",
       ],
       use: { ...devices["Desktop Chrome"] },
     },

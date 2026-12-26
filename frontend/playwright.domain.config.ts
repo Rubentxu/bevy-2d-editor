@@ -19,6 +19,8 @@ import { defineConfig, devices } from "@playwright/test";
  * TASK-449: task443/task445 (@domain focal specs) absorbed into the
  * chromium project the same way TASK-447 was; their dedicated
  * playwright.taskXXX.config.ts remain focal launchers on own ports.
+ * TASK-468: task450/task465 (@domain focal specs) absorbed the same
+ * way; playwright.task465.config.ts remains a focal launcher.
  */
 export default defineConfig({
   testDir: "./tests",
@@ -70,6 +72,9 @@ export default defineConfig({
     "task443-boot-menus.spec.ts",
     "task445-reparent-probe.spec.ts",
     "task447-course-add-component.spec.ts",
+    "task450-world-layout-policy.spec.ts",
+    "task465-reparent-real.spec.ts",
+    "task465-reparent-validation.spec.ts",
     "task45-command-catalog.spec.ts",
     "tileset.spec.ts",
     "window-surface-fitness.spec.ts",
@@ -158,6 +163,9 @@ export default defineConfig({
         "task443-boot-menus.spec.ts",
         "task445-reparent-probe.spec.ts",
         "task447-course-add-component.spec.ts",
+        "task450-world-layout-policy.spec.ts",
+        "task465-reparent-real.spec.ts",
+        "task465-reparent-validation.spec.ts",
         "task45-command-catalog.spec.ts",
         "tileset.spec.ts",
         "window-surface-fitness.spec.ts",

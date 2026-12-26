@@ -164,6 +164,8 @@ const TASK442_LANE_COMMAND =
 // stay focal launchers on own ports. A change to one selects its
 // focal lane (L3). Never part of the quick gate (no Playwright there).
 // task438 shares the task428 config (own port 53128) per its header.
+// TASK-468: same wiring for the R8 focal specs; task465 shares its
+// config (own port 53165) between the harness and real-app specs.
 const FOCAL_SPEC_LANES = {
   "frontend/playwright.task428.config.ts":
     "cd frontend && npx playwright test --config=playwright.task428.config.ts tests/task428-snapshot-observation.spec.ts tests/task438-coherent-observation.spec.ts",
@@ -179,6 +181,28 @@ const FOCAL_SPEC_LANES = {
     "cd frontend && npx playwright test --config=playwright.task446.config.ts tests/task446-action-catalog.spec.ts",
   "frontend/playwright.task448.config.ts":
     "cd frontend && npx playwright test --config=playwright.task448.config.ts tests/task448-about-version.spec.ts",
+  "frontend/playwright.task451.config.ts":
+    "cd frontend && npx playwright test --config=playwright.task451.config.ts tests/task451-duplicate-key.spec.ts",
+  "frontend/playwright.task453.config.ts":
+    "cd frontend && npx playwright test --config=playwright.task453.config.ts tests/task453-logicbinding-problems.spec.ts",
+  "frontend/playwright.task454.config.ts":
+    "cd frontend && npx playwright test --config=playwright.task454.config.ts tests/task454-scene-tabs.spec.ts",
+  "frontend/playwright.task455.config.ts":
+    "cd frontend && npx playwright test --config=playwright.task455.config.ts tests/task455-add-component-degraded.spec.ts",
+  "frontend/playwright.task456.config.ts":
+    "cd frontend && npx playwright test --config=playwright.task456.config.ts tests/task456-asset-add-entity.spec.ts",
+  "frontend/playwright.task457.config.ts":
+    "cd frontend && npx playwright test --config=playwright.task457.config.ts tests/task457-cta-consistency.spec.ts",
+  "frontend/playwright.task458.config.ts":
+    "cd frontend && npx playwright test --config=playwright.task458.config.ts tests/task458-single-scene-dirty-guard.spec.ts",
+  "frontend/playwright.task459.config.ts":
+    "cd frontend && npx playwright test --config=playwright.task459.config.ts tests/task459-logic-capability.spec.ts",
+  "frontend/playwright.task464.config.ts":
+    "cd frontend && npx playwright test --config=playwright.task464.config.ts tests/task464-shared-availability.spec.ts",
+  "frontend/playwright.task465.config.ts":
+    "cd frontend && npx playwright test --config=playwright.task465.config.ts tests/task465-reparent-real.spec.ts tests/task465-reparent-validation.spec.ts",
+  "frontend/playwright.task467.config.ts":
+    "cd frontend && npx playwright test --config=playwright.task467.config.ts tests/task467-logic-binding-change.spec.ts",
 };
 
 // TASK-425: the only test-target source is cargo metadata
