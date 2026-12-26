@@ -54,6 +54,17 @@ export interface AppShortcutsInputs {
    * `useKeyboardShortcuts`. Absent = legacy per-handler wiring.
    */
   editorCommands?: readonly EditorCommandDescriptor[];
+  /**
+   * TASK-464: engine readiness (AppInner `ready` — the same value
+   * the menu receives as `engineReady`, TASK-443). While false,
+   * engine-bound shortcuts are wired to a no-op: the hook still
+   * swallows the chord (no browser default such as Ctrl+O's file
+   * picker) but nothing executes, so menu and keyboard respect
+   * the same availability declared by the catalog. Catalog runs
+   * gate a second time inside their descriptors. Defaults to
+   * true outside the engine lifecycle (previews/tests).
+   */
+  engineReady?: boolean;
 }
 
 export function useAppShortcuts({
@@ -70,7 +81,17 @@ export function useAppShortcuts({
   dock,
   fullscreen,
   editorCommands,
+  engineReady,
 }: AppShortcutsInputs): void {
+  // TASK-464: while the engine is not ready, engine-bound
+  // shortcuts wire to a no-op (see AppShortcutsInputs.engineReady).
+  // UI-only chords (cheat sheet, docks, fit, rename tick) stay
+  // live — they execute no engine action.
+  const ready = engineReady ?? true;
+  const gate = <A extends unknown[], R>(
+    fn: ((...args: A) => R) | undefined,
+  ): ((...args: A) => R) | undefined =>
+    ready || !fn ? fn : ((() => undefined) as (...args: A) => R);
   // TASK-45: descriptor lookups (undefined when not wired, e.g.
   // standalone renders). The keyboard router still owns key
   // matching and its logState guard; the descriptor `run` applies
@@ -104,65 +125,82 @@ export function useAppShortcuts({
     : undefined;
   useKeyboardShortcuts({
     enabled: editorMode !== "play",
-    onUndo:
+    // `gate(...)!`: the fallback is always defined here, so the
+    // gated handler is never undefined at runtime.
+    onUndo: gate(
       undoCommand?.run ??
-      (editorMode === "scene" ? handlers.handleUndo : handlers.handleAssetUndo),
-    onRedo:
+        (editorMode === "scene"
+          ? handlers.handleUndo
+          : handlers.handleAssetUndo),
+    )!,
+    onRedo: gate(
       redoCommand?.run ??
-      (editorMode === "scene" ? handlers.handleRedo : handlers.handleAssetRedo),
+        (editorMode === "scene"
+          ? handlers.handleRedo
+          : handlers.handleAssetRedo),
+    )!,
     // v0.82 P2 (ADR-0025): route Delete/Backspace through the multi-
     // delete sink when more than one id is selected. The hook keeps
     // a single-id fallback for the legacy single-select flow.
     // TASK-45: with a descriptor wired, both sinks delegate to its
     // `run(target)` — the batch-vs-single policy lives there.
-    onDeleteEntities: deleteCommand
-      ? (ids) => deleteCommand.run(ids[0])
-      : editorMode === "scene" && selectedIds.size > 1
-        ? (ids) => void handlers.handleDeleteEntities(ids)
-        : undefined,
+    onDeleteEntities: gate(
+      deleteCommand
+        ? (ids) => deleteCommand.run(ids[0])
+        : editorMode === "scene" && selectedIds.size > 1
+          ? (ids) => void handlers.handleDeleteEntities(ids)
+          : undefined,
+    ),
     selectedIds,
     logState: editorMode === "scene" ? logState : assetLogState,
     selectedEntityId,
-    onDeleteEntity: deleteCommand
-      ? (id) => deleteCommand.run(id)
-      : handlers.handleDeleteEntity,
-    onCreateEntity: newEntityCommand
-      ? () => newEntityCommand.run()
-      : editorMode === "scene"
-        ? handlers.handleCreateEntity
-        : undefined,
+    onDeleteEntity: gate(
+      deleteCommand
+        ? (id) => deleteCommand.run(id)
+        : handlers.handleDeleteEntity,
+    )!,
+    onCreateEntity: gate(
+      newEntityCommand
+        ? () => newEntityCommand.run()
+        : editorMode === "scene"
+          ? handlers.handleCreateEntity
+          : undefined,
+    ),
     // TASK-446: Ctrl+N / Ctrl+E / Ctrl+O / Ctrl+Shift+A (File menu,
     // Tools menu). Same runs the catalog hands to menu and palette.
-    onNewScene:
+    onNewScene: gate(
       newSceneCommand?.run ??
-      (() => void handlers.handleNewScene(`scene_${Date.now()}`)),
-    onLoad: loadCommand?.run ?? (() => void handlers.handleLoad()),
-    onExportRust: exportCommand?.run,
-    onToggleAI: aiCommand?.run ?? handlers.handleToggleAI,
+        (() => void handlers.handleNewScene(`scene_${Date.now()}`)),
+    ),
+    onLoad: gate(loadCommand?.run ?? (() => void handlers.handleLoad())),
+    onExportRust: gate(exportCommand?.run),
+    onToggleAI: gate(aiCommand?.run ?? handlers.handleToggleAI),
     // TASK-357: Ctrl+S / Ctrl+Shift+S (advertised by the File menu
     // but previously unconsumed — silently dead). Mode routing
     // mirrors MenuBar's onSave in AppShell, except the scene path
     // uses the shortcut handler (direct save under the known scene
     // name, modal only when no registered scene is open). In code
     // mode CodeEditor owns Ctrl+S for the code file, so no wiring.
-    onSave:
+    onSave: gate(
       editorMode === "code"
         ? undefined
         : editorMode === "asset-authoring"
           ? () => void handlers.handleAssetSave()
           : () => void handlers.handleSaveShortcut(),
-    onSaveAs:
+    ),
+    onSaveAs: gate(
       editorMode === "code" || editorMode === "asset-authoring"
         ? undefined
         : handlers.handleSaveAs,
+    ),
     // TASK-365: Ctrl+P (Run menu) and F10 (View menu) were
     // advertised but unconsumed. Play toggling goes through the
     // same handler as the menubar button; F10 through the guarded
     // world-workspace route. In play mode this hook is disabled
     // (above), so Ctrl+P starts play but does not stop it.
-    onTogglePlay: handlers.handleTogglePlay,
+    onTogglePlay: gate(handlers.handleTogglePlay),
     onOpenWorldWorkspace: handlers.handleOpenWorldWorkspace,
-    onOpenCommandPalette: () => setCommandPaletteOpen(true),
+    onOpenCommandPalette: gate(() => setCommandPaletteOpen(true)),
     onOpenCheatSheet: () => setCheatSheetOpen(true),
     onRenameSelected: () => setRenameRequestTick((t) => t + 1),
     onFitViewport: () => fitToContent(),

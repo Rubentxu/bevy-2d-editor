@@ -757,6 +757,9 @@ function AppInner() {
     selectedIds,
     logState,
     assetLogState,
+    // TASK-464: same readiness the menu receives (TASK-443) —
+    // the catalog declares it, keyboard/palette consult it.
+    engineReady: ready,
     handlers,
     setExportRustOpen,
     setCheatSheetOpen,
@@ -779,6 +782,9 @@ function AppInner() {
     dock,
     fullscreen,
     editorCommands,
+    // TASK-464: engine-bound shortcuts no-op until ready, like
+    // the menu's engineReady guard.
+    engineReady: ready,
   });
 
   useSearchBridges({

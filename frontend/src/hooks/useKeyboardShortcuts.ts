@@ -68,8 +68,20 @@ interface UseKeyboardShortcutsOptions {
  * Modifier keys: Ctrl+Z, Ctrl+Y, Ctrl+Shift+Z (existing)
  * Bare keys: Delete, Backspace (delete selected); N (new entity, existing)
  *
- * Always skips if focus is inside an input/textarea/contenteditable so
- * typing into the rename input, palette search, etc. still works.
+ * Focus guard: shortcuts that are not advertised global chords
+ * skip while the user is typing in an input/textarea/
+ * contenteditable (rename input, palette search, etc.), so text
+ * editing keeps its characters, Delete/Backspace and the classic
+ * Ctrl+A/C/V/X. The advertised global chords above (Ctrl+K/S/P/
+ * N/E/O, Ctrl+Shift+A) run before that guard by design.
+ *
+ * TASK-464 modifier policy: a chord fires only on its exact
+ * declared modifier set — extra modifiers disqualify. Alt in
+ * particular (Ctrl+Alt, incl. AltGr layouts) stays free for
+ * OS/layout input unless a catalog descriptor explicitly
+ * declares an Alt chord (none does today), so Ctrl+Alt+N never
+ * triggers the Ctrl+N action. Ctrl or Cmd both count as the
+ * primary modifier.
  */
 export function useKeyboardShortcuts({
   enabled = true,
@@ -106,6 +118,11 @@ export function useKeyboardShortcuts({
     function handler(e: KeyboardEvent) {
       const target = e.target as HTMLElement;
       const modKey = e.metaKey || e.ctrlKey;
+      // TASK-464: exact-modifier policy — Alt never matches a
+      // declared chord (none declares Alt), so Ctrl+Alt (incl.
+      // AltGr) is left to the OS/layout instead of firing the
+      // Ctrl-only action underneath it.
+      const hasAlt = e.altKey;
 
       // TASK-130 (F9): Ctrl/Cmd+K is the advertised global shortcut
       // for the command palette, so it must work from text inputs
@@ -113,7 +130,13 @@ export function useKeyboardShortcuts({
       // menu/cheat-sheet promise does not hold in that context. It
       // is checked BEFORE the typing guard below; every other
       // shortcut keeps skipping while the user is typing.
-      if (modKey && e.key.toLowerCase() === "k" && onOpenCommandPalette) {
+      if (
+        modKey &&
+        !hasAlt &&
+        !e.shiftKey &&
+        e.key.toLowerCase() === "k" &&
+        onOpenCommandPalette
+      ) {
         e.preventDefault();
         onOpenCommandPalette();
         return;
@@ -123,7 +146,12 @@ export function useKeyboardShortcuts({
       // advertised save shortcuts must work from text inputs too
       // (renaming an entity, then Ctrl+S, must save — not silently
       // do nothing while the Dirty indicator stays on).
-      if (modKey && e.key.toLowerCase() === "s" && (onSave || onSaveAs)) {
+      if (
+        modKey &&
+        !hasAlt &&
+        e.key.toLowerCase() === "s" &&
+        (onSave || onSaveAs)
+      ) {
         e.preventDefault();
         if (e.shiftKey) {
           onSaveAs?.();
@@ -139,6 +167,7 @@ export function useKeyboardShortcuts({
       // browser print dialog. Shift-modified chords are left alone.
       if (
         modKey &&
+        !hasAlt &&
         !e.shiftKey &&
         e.key.toLowerCase() === "p" &&
         onTogglePlay
@@ -152,13 +181,20 @@ export function useKeyboardShortcuts({
       // Ctrl+O (Load Project), Ctrl+Shift+A (AI Assistant) — all
       // advertised by the menus/cheat sheet but previously dead.
       // Like Ctrl+K/Ctrl+S they run before the typing guard.
-      if (modKey && !e.shiftKey && e.key.toLowerCase() === "n" && onNewScene) {
+      if (
+        modKey &&
+        !hasAlt &&
+        !e.shiftKey &&
+        e.key.toLowerCase() === "n" &&
+        onNewScene
+      ) {
         e.preventDefault();
         onNewScene();
         return;
       }
       if (
         modKey &&
+        !hasAlt &&
         !e.shiftKey &&
         e.key.toLowerCase() === "e" &&
         onExportRust
@@ -167,12 +203,24 @@ export function useKeyboardShortcuts({
         onExportRust();
         return;
       }
-      if (modKey && !e.shiftKey && e.key.toLowerCase() === "o" && onLoad) {
+      if (
+        modKey &&
+        !hasAlt &&
+        !e.shiftKey &&
+        e.key.toLowerCase() === "o" &&
+        onLoad
+      ) {
         e.preventDefault();
         onLoad();
         return;
       }
-      if (modKey && e.shiftKey && e.key.toLowerCase() === "a" && onToggleAI) {
+      if (
+        modKey &&
+        !hasAlt &&
+        e.shiftKey &&
+        e.key.toLowerCase() === "a" &&
+        onToggleAI
+      ) {
         e.preventDefault();
         onToggleAI();
         return;
@@ -181,7 +229,7 @@ export function useKeyboardShortcuts({
       // Skip if user is typing in an input field
       if (target.closest('input,textarea,[contenteditable="true"]')) return;
 
-      if (modKey) {
+      if (modKey && !hasAlt) {
         // Modifier keys: Ctrl+Z, Ctrl+Y, Ctrl+Shift+Z, Ctrl+K
         if (e.key.toLowerCase() === "z" && !e.shiftKey) {
           e.preventDefault();
@@ -198,9 +246,9 @@ export function useKeyboardShortcuts({
           }
         }
         // Ctrl/Cmd+K is handled above, before the typing guard.
-      } else {
+      } else if (!hasAlt) {
         // Bare keys
-        if (e.key === "Delete" || e.key === "Backspace") {
+        if (!e.shiftKey && (e.key === "Delete" || e.key === "Backspace")) {
           e.preventDefault();
           // v0.82 P2 (ADR-0025): when the multi-select sink is wired
           // and more than one id is selected, dispatch a single
@@ -212,42 +260,50 @@ export function useKeyboardShortcuts({
           } else if (selectedEntityId) {
             onDeleteEntity(selectedEntityId);
           }
-        } else if ((e.key === "n" || e.key === "N") && onCreateEntity) {
+        } else if (
+          !e.shiftKey &&
+          (e.key === "n" || e.key === "N") &&
+          onCreateEntity
+        ) {
           e.preventDefault();
           onCreateEntity();
         } else if (e.key === "?" && onOpenCheatSheet) {
           // `?` is Shift+/ on US layouts — keep as e.key match
           e.preventDefault();
           onOpenCheatSheet();
-        } else if (e.key === "F2" && onRenameSelected) {
+        } else if (e.key === "F2" && !e.shiftKey && onRenameSelected) {
           e.preventDefault();
           if (selectedEntityId) {
             onRenameSelected();
           }
-        } else if (e.key === "F6" && onToggleLeftDock) {
+        } else if (e.key === "F6" && !e.shiftKey && onToggleLeftDock) {
           // F6 — toggle Assets (left) dock
           e.preventDefault();
           onToggleLeftDock();
-        } else if (e.key === "F7" && onToggleBottomDock) {
+        } else if (e.key === "F7" && !e.shiftKey && onToggleBottomDock) {
           e.preventDefault();
           onToggleBottomDock();
         } else if (e.key === "F8" && e.shiftKey && onTogglePropertiesDock) {
           // Shift+F8 — toggle Properties (bottom half of right dock)
           e.preventDefault();
           onTogglePropertiesDock();
-        } else if (e.key === "F8" && onToggleOutlineDock) {
+        } else if (e.key === "F8" && !e.shiftKey && onToggleOutlineDock) {
           // F8 — toggle Outline (top half of right dock)
           e.preventDefault();
           onToggleOutlineDock();
-        } else if (e.key === "F10" && onOpenWorldWorkspace) {
+        } else if (e.key === "F10" && !e.shiftKey && onOpenWorldWorkspace) {
           // F10 — open World Workspace (View menu)
           e.preventDefault();
           onOpenWorldWorkspace();
-        } else if (e.key === "F9" && onToggleFullscreen) {
+        } else if (e.key === "F9" && !e.shiftKey && onToggleFullscreen) {
           // F9 — toggle fullscreen viewport (hide non-center docks)
           e.preventDefault();
           onToggleFullscreen();
-        } else if ((e.key === "f" || e.key === "F") && onFitViewport) {
+        } else if (
+          !e.shiftKey &&
+          (e.key === "f" || e.key === "F") &&
+          onFitViewport
+        ) {
           e.preventDefault();
           onFitViewport();
         }

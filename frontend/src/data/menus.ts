@@ -212,6 +212,15 @@ export function createMenuConfig(
         ? {
             label: newSceneCommand.label,
             shortcut: newSceneCommand.shortcut,
+            // TASK-464: availability projects the catalog (engine
+            // readiness) — same declaration the keyboard consults.
+            disabled: !newSceneCommand.isAvailable(),
+            title: newSceneCommand.isAvailable()
+              ? undefined
+              : `${newSceneCommand.label} — engine is still starting.`,
+            disabledReason: newSceneCommand.isAvailable()
+              ? undefined
+              : "Engine starting",
             onClick: () => newSceneCommand.run(),
           }
         : {
@@ -234,6 +243,13 @@ export function createMenuConfig(
         ? {
             label: loadCommand.label,
             shortcut: loadCommand.shortcut,
+            disabled: !loadCommand.isAvailable(),
+            title: loadCommand.isAvailable()
+              ? undefined
+              : `${loadCommand.label} — engine is still starting.`,
+            disabledReason: loadCommand.isAvailable()
+              ? undefined
+              : "Engine starting",
             onClick: () => loadCommand.run(),
             testId: "load-btn",
           }
@@ -271,6 +287,17 @@ export function createMenuConfig(
       {
         label: exportCommand ? exportCommand.label : "Export Rust…",
         shortcut: exportCommand ? exportCommand.shortcut : "Ctrl+E",
+        // TASK-464: disabled projects the catalog availability;
+        // the click route stays AppShell's focus-capturing handler.
+        disabled: exportCommand ? !exportCommand.isAvailable() : undefined,
+        title:
+          exportCommand && !exportCommand.isAvailable()
+            ? `${exportCommand.label} — engine is still starting.`
+            : undefined,
+        disabledReason:
+          exportCommand && !exportCommand.isAvailable()
+            ? "Engine starting"
+            : undefined,
         onClick: handlers.handleExportRust,
         testId: "export-rs-btn",
       },
@@ -476,6 +503,13 @@ export function createMenuConfig(
         ? {
             label: aiCommand.label,
             shortcut: aiCommand.shortcut,
+            disabled: !aiCommand.isAvailable(),
+            title: aiCommand.isAvailable()
+              ? undefined
+              : `${aiCommand.label} — engine is still starting.`,
+            disabledReason: aiCommand.isAvailable()
+              ? undefined
+              : "Engine starting",
             onClick: () => aiCommand.run(),
           }
         : {

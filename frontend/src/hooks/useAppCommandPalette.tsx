@@ -58,6 +58,12 @@ export interface CommandPaletteInputs {
   logState: { can_undo: boolean; can_redo: boolean };
   /** TASK-45: asset log, for undo/redo availability in other modes. */
   assetLogState: { can_undo: boolean; can_redo: boolean };
+  /**
+   * TASK-464: engine readiness for the catalog's availability
+   * declaration (same `ready` value the menu receives). While
+   * false every descriptor is unavailable and its run no-ops.
+   */
+  engineReady?: boolean;
   handlers: SceneHandlers;
   setExportRustOpen: (open: boolean) => void;
   setCheatSheetOpen: (open: boolean) => void;
@@ -151,6 +157,7 @@ export function useAppCommandPalette({
   selectedIds,
   logState,
   assetLogState,
+  engineReady,
   handlers,
   setExportRustOpen,
   setCheatSheetOpen,
@@ -170,6 +177,7 @@ export function useAppCommandPalette({
         selectedIds,
         logState,
         assetLogState,
+        engineReady,
         handlers,
         // TASK-446: plain open for palette/keyboard; the menu route
         // keeps AppShell's focus-capturing handler (see menus.ts).
@@ -181,6 +189,7 @@ export function useAppCommandPalette({
       selectedIds,
       logState,
       assetLogState,
+      engineReady,
       handlers.handleUndo,
       handlers.handleRedo,
       handlers.handleAssetUndo,

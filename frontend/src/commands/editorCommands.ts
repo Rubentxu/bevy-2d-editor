@@ -30,6 +30,14 @@
  * navigation keeps going through the guarded
  * `handleActivateDocumentTab` / `requestMode` use cases, never
  * through a catalog shortcut to a raw mode setter.
+ *
+ * TASK-464: engine readiness is declared here, once. Every
+ * descriptor is engine-bound, so `isAvailable` includes
+ * `engineReady` and `run` no-ops before the engine is ready —
+ * the same availability the menu signals since TASK-443. Menu,
+ * palette, hierarchy context menu and keyboard all consult this
+ * declaration (directly or through `run`), so no surface can
+ * execute an engine action during boot.
  */
 import type { EditorMode } from "../components/MenuBar";
 import type { SceneHandlers } from "../hooks/useSceneHandlers";
@@ -85,6 +93,15 @@ export interface EditorCommandDeps {
   logState: LogAvailability;
   /** Asset operation log (undo/redo availability in other modes). */
   assetLogState: LogAvailability;
+  /**
+   * TASK-464: engine readiness (the AppInner `ready` state the
+   * menu already receives as `engineReady` since TASK-443).
+   * Every descriptor is engine-bound: while false, `isAvailable`
+   * is false and `run` no-ops on every surface. Defaults to true
+   * for previews/tests mounting the catalog outside the engine
+   * lifecycle, mirroring MenuBar's `engineReady` default.
+   */
+  engineReady?: boolean;
   handlers: Pick<
     SceneHandlers,
     | "handleUndo"
@@ -115,8 +132,13 @@ export function buildEditorCommands(
   // TASK-45: scene log in scene mode, asset log everywhere else.
   const sceneMode = editorMode === "scene";
   const activeLog = sceneMode ? deps.logState : deps.assetLogState;
+  // TASK-464: the one engine-readiness declaration every surface
+  // consults. While false (boot or failed init, TASK-443) every
+  // descriptor is unavailable and its `run` no-ops.
+  const engineReady = deps.engineReady ?? true;
 
   const runDelete = (targetEntityId?: string): void => {
+    if (!engineReady) return;
     if (targetEntityId && !selectedIds.has(targetEntityId)) {
       void handlers.handleDeleteEntity(targetEntityId);
       return;
@@ -137,7 +159,8 @@ export function buildEditorCommands(
       group: "Edit",
       shortcut: "Del",
       alternateShortcuts: ["Backspace"],
-      isAvailable: () => selectedEntityId !== null || selectedIds.size > 0,
+      isAvailable: () =>
+        engineReady && (selectedEntityId !== null || selectedIds.size > 0),
       run: runDelete,
     },
     {
@@ -145,9 +168,9 @@ export function buildEditorCommands(
       label: "Undo",
       group: "Edit",
       shortcut: "Ctrl+Z",
-      isAvailable: () => activeLog.can_undo,
+      isAvailable: () => engineReady && activeLog.can_undo,
       run: () => {
-        if (!activeLog.can_undo) return;
+        if (!engineReady || !activeLog.can_undo) return;
         if (sceneMode) void handlers.handleUndo();
         else void handlers.handleAssetUndo();
       },
@@ -158,9 +181,9 @@ export function buildEditorCommands(
       group: "Edit",
       shortcut: "Ctrl+Shift+Z",
       alternateShortcuts: ["Ctrl+Y"],
-      isAvailable: () => activeLog.can_redo,
+      isAvailable: () => engineReady && activeLog.can_redo,
       run: () => {
-        if (!activeLog.can_redo) return;
+        if (!engineReady || !activeLog.can_redo) return;
         if (sceneMode) void handlers.handleRedo();
         else void handlers.handleAssetRedo();
       },
@@ -172,9 +195,9 @@ export function buildEditorCommands(
       label: "Add Entity",
       group: "Edit",
       shortcut: "N",
-      isAvailable: () => sceneMode,
+      isAvailable: () => engineReady && sceneMode,
       run: () => {
-        if (sceneMode) void handlers.handleCreateEntity();
+        if (engineReady && sceneMode) void handlers.handleCreateEntity();
       },
     },
     {
@@ -182,8 +205,9 @@ export function buildEditorCommands(
       label: "New Scene",
       group: "File",
       shortcut: "Ctrl+N",
-      isAvailable: () => true,
+      isAvailable: () => engineReady,
       run: () => {
+        if (!engineReady) return;
         void handlers.handleNewScene(`scene_${Date.now()}`);
       },
     },
@@ -192,8 +216,9 @@ export function buildEditorCommands(
       label: "Load Project",
       group: "File",
       shortcut: "Ctrl+O",
-      isAvailable: () => true,
+      isAvailable: () => engineReady,
       run: () => {
+        if (!engineReady) return;
         void handlers.handleLoad();
       },
     },
@@ -202,16 +227,22 @@ export function buildEditorCommands(
       label: "Export Rust…",
       group: "File",
       shortcut: "Ctrl+E",
-      isAvailable: () => true,
-      run: () => deps.onExportRust(),
+      isAvailable: () => engineReady,
+      run: () => {
+        if (!engineReady) return;
+        deps.onExportRust();
+      },
     },
     {
       id: "view.toggle-ai",
       label: "AI Assistant",
       group: "View",
       shortcut: "Ctrl+Shift+A",
-      isAvailable: () => true,
-      run: () => handlers.handleToggleAI(),
+      isAvailable: () => engineReady,
+      run: () => {
+        if (!engineReady) return;
+        handlers.handleToggleAI();
+      },
     },
   ];
 }
