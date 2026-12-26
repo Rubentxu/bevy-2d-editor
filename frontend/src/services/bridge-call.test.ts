@@ -35,7 +35,13 @@ import {
 import {
   detectLogicCapability,
   getEngineBridge,
+  getLogicReadHealth,
+  logicReadHealthEntry,
   LOGIC_EXPORT_NAMES,
+  LOGIC_READ_EXPORTS,
+  noteLogicCapability,
+  noteLogicReadOutcome,
+  subscribeLogicReadHealth,
 } from "../engine-bridge";
 
 // ── tiny assertion helpers (same pattern as webmcp-adapter.test.ts) ───────
@@ -491,6 +497,146 @@ function proofLogicCapabilityAndClassifier(): void {
   );
 }
 
+// ── TASK-483: per-capability logic read health ─────────────────────────────
+
+function proofLogicReadHealth(): void {
+  // Fresh module state: no connection detected yet, so every read
+  // capability reports unavailable naming its export (the aggregated
+  // cause) — represented per capability, not per hook call.
+  const initial = getLogicReadHealth();
+  check(
+    initial.graph.status === "unavailable" &&
+      initial.graph.cause === "get_logic_graph export not available" &&
+      initial.logState.status === "unavailable" &&
+      initial.logState.cause === "get_logic_log_state export not available" &&
+      initial.descriptors.status === "unavailable" &&
+      initial.descriptors.cause === "get_node_descriptors export not available",
+    `TASK-483 health: pre-connect every read unavailable with named cause (got ${JSON.stringify(initial)})`,
+  );
+  check(
+    getLogicReadHealth() === initial,
+    "TASK-483 health: snapshot identity stable while unchanged (useSyncExternalStore-safe)",
+  );
+  check(
+    LOGIC_READ_EXPORTS.graph === "get_logic_graph" &&
+      LOGIC_READ_EXPORTS.logState === "get_logic_log_state" &&
+      LOGIC_READ_EXPORTS.descriptors === "get_node_descriptors" &&
+      (LOGIC_EXPORT_NAMES as readonly string[]).includes(
+        LOGIC_READ_EXPORTS.graph,
+      ),
+    "TASK-483 health: read exports are members of the single TASK-459 catalog (no second catalog)",
+  );
+  // Pure derivation: connect-detection absence beats a runtime outcome.
+  check(
+    logicReadHealthEntry(
+      "graph",
+      { available: false, missing: ["get_logic_graph"] },
+      { status: "failed", cause: "boom" },
+    ).status === "unavailable",
+    "TASK-483 health: detection absence dominates runtime outcome",
+  );
+  check(
+    logicReadHealthEntry(
+      "graph",
+      { available: true, missing: [] },
+      { status: "failed", cause: "boom" },
+    ).status === "failed",
+    "TASK-483 health: runtime failure surfaces when detection is available",
+  );
+
+  let notifications = 0;
+  const unsubscribe = subscribeLogicReadHealth(() => {
+    notifications += 1;
+  });
+  const originalError = console.error;
+  const logged: string[] = [];
+  console.error = (...args: unknown[]) => {
+    logged.push(args.map(String).join(" "));
+  };
+  try {
+    // Connect with a complete module: every read available, no cause.
+    noteLogicCapability({ available: true, missing: [] });
+    const connected = getLogicReadHealth();
+    check(
+      connected.graph.status === "available" &&
+        connected.graph.cause === null &&
+        connected.logState.status === "available" &&
+        connected.descriptors.status === "available",
+      `TASK-483 health: complete connect reports every read available (got ${JSON.stringify(connected)})`,
+    );
+    check(
+      connected !== initial && notifications >= 1,
+      "TASK-483 health: connect publishes a fresh snapshot and notifies subscribers",
+    );
+
+    // Same failure reported repeatedly (three mounted hooks reading):
+    // ONE aggregated log line, subscribers notified once per change.
+    const afterConnect = notifications;
+    noteLogicReadOutcome("graph", { status: "failed", cause: "boom" });
+    noteLogicReadOutcome("graph", { status: "failed", cause: "boom" });
+    noteLogicReadOutcome("graph", { status: "failed", cause: "boom" });
+    check(
+      logged.length === 1 && logged[0].includes("boom"),
+      `TASK-483 health: repeated identical failure logs once, aggregated (got ${JSON.stringify(logged)})`,
+    );
+    check(
+      notifications === afterConnect + 1 &&
+        getLogicReadHealth().graph.status === "failed" &&
+        getLogicReadHealth().graph.cause === "boom",
+      "TASK-483 health: one notification per outcome change; failed cause retained",
+    );
+    check(
+      getLogicReadHealth().logState.status === "available",
+      "TASK-483 health: graph failure does not taint the log-state capability",
+    );
+
+    // Runtime absence (binding destroyed after connect): unavailable
+    // with its cause, and no new error log — hooks stay silent.
+    noteLogicReadOutcome("descriptors", {
+      status: "unavailable",
+      cause: "get_node_descriptors export not available",
+    });
+    check(
+      logged.length === 1 &&
+        getLogicReadHealth().descriptors.status === "unavailable" &&
+        getLogicReadHealth().descriptors.cause ===
+          "get_node_descriptors export not available",
+      "TASK-483 health: runtime absence is per-capability unavailable, without repeated logs",
+    );
+
+    // Recovery: clearing the outcome restores available with no cause.
+    noteLogicReadOutcome("graph", null);
+    noteLogicReadOutcome("descriptors", null);
+    check(
+      getLogicReadHealth().graph.status === "available" &&
+        getLogicReadHealth().graph.cause === null &&
+        getLogicReadHealth().descriptors.status === "available",
+      "TASK-483 health: clearing outcomes recovers availability",
+    );
+
+    // Reconnect with a partial module: detection absence wins for
+    // that read only; stale runtime outcomes are dropped.
+    noteLogicReadOutcome("graph", { status: "failed", cause: "stale" });
+    noteLogicCapability({
+      available: false,
+      missing: ["get_logic_log_state"],
+    });
+    const partial = getLogicReadHealth();
+    check(
+      partial.logState.status === "unavailable" &&
+        partial.logState.cause === "get_logic_log_state export not available" &&
+        partial.graph.status === "available" &&
+        partial.descriptors.status === "available",
+      `TASK-483 health: reconnect re-derives per capacity and drops stale outcomes (got ${JSON.stringify(partial)})`,
+    );
+  } finally {
+    console.error = originalError;
+    unsubscribe();
+  }
+  // Restore the module-level episode for later proofs in this process.
+  noteLogicCapability({ available: true, missing: [] });
+}
+
 // ── run ────────────────────────────────────────────────────────────────────
 
 async function main(): Promise<void> {
@@ -502,6 +648,7 @@ async function main(): Promise<void> {
   await proofGatewayDecoding();
   await proofTypedCallBridge();
   proofLogicCapabilityAndClassifier();
+  proofLogicReadHealth();
   console.log(`BRIDGE-CALL NODE PROOF: PASS (${assertions} assertions)`);
 }
 
