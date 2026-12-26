@@ -10,7 +10,7 @@ import { readFileSync } from "node:fs";
 import { inventory } from "./inventory.mjs";
 import { configProjects, projectDeclarations, specCoverage, specTags } from "./spec-coverage.mjs";
 import { parseListJson, runContrast } from "./playwright-discovery.mjs";
-import { planSelection } from "./selection.mjs";
+import { planSelection, focalPairProblem, resolveFocalConfig } from "./selection.mjs";
 import * as selectionModule from "./selection.mjs";
 import { compareCounts, BASELINE_PATH, GALLERY_CORPUS_WARM_BUDGET_S } from "./budget.mjs";
 import { RUST_COHORT_PILOT, cohortCommand } from "./rust-cohorts.mjs";
@@ -1159,5 +1159,140 @@ test("TASK-478 real --list contrast matches the declaration for domain and full"
   // elsewhere. On a settled tree intentMissing is empty.
   for (const f of results.flatMap((r) => r.intentMissing).map((s) => s.split(" ")[0])) {
     assert.ok(f.startsWith("task471-") || f.startsWith("task484-"), `unexpected intent-missing: ${f}`);
+  }
+});
+
+// TASK-487 (R10-G): bridge witnesses + same spec/config/route map.
+// Before: engine-bridge.ts/bridge-call.ts selected no browser lane,
+// and a 455/459 spec change fell to the generic no-config order
+// (Playwright discovers 0 tests there: every default project is
+// grep-filtered and both specs are untagged). Now any of spec,
+// config or route selects the dedicated lane once, --list-verified.
+const WITNESS_LANES_487 = {
+  "playwright.task442.config.ts":
+    "cd frontend && npx playwright test --config=playwright.task442.config.ts tests/task442-wasm-availability.spec.ts",
+  "playwright.task455.config.ts":
+    "cd frontend && npx playwright test --config=playwright.task455.config.ts tests/task455-add-component-degraded.spec.ts",
+  "playwright.task459.config.ts":
+    "cd frontend && npx playwright test --config=playwright.task459.config.ts tests/task459-logic-capability.spec.ts",
+};
+const WITNESS_PAIRS_487 = {
+  "playwright.task442.config.ts": ["task442", "task442-wasm-availability.spec.ts"],
+  "playwright.task455.config.ts": ["task455", "task455-add-component-degraded.spec.ts"],
+  "playwright.task459.config.ts": ["task459", "task459-logic-capability.spec.ts"],
+};
+const okLister487 = (config) => ({
+  status: 0,
+  stdout: listJson([WITNESS_PAIRS_487[config] ?? ["chromium", "other.spec.ts"]]),
+  stderr: "",
+});
+const laneHits487 = (plan, command) => plan.steps.filter((s) => s.command === command).length;
+
+test("TASK-487 spec, config and bridge route select the same verified lane once each", () => {
+  const cases = [
+    ["frontend/tests/task455-add-component-degraded.spec.ts", "playwright.task455.config.ts"],
+    ["frontend/playwright.task455.config.ts", "playwright.task455.config.ts"],
+    ["frontend/tests/task459-logic-capability.spec.ts", "playwright.task459.config.ts"],
+    ["frontend/playwright.task459.config.ts", "playwright.task459.config.ts"],
+    ["frontend/tests/task442-wasm-availability.spec.ts", "playwright.task442.config.ts"],
+  ];
+  for (const [changed, config] of cases) {
+    const plan = planSelection(REPO, [changed], { listChecker: okLister487 });
+    assert.equal(plan.mode, "focal", changed);
+    assert.equal(laneHits487(plan, WITNESS_LANES_487[config]), 1, `verified lane once for ${changed}`);
+    assert.ok(
+      !plan.steps.some((s) => /^cd frontend && npx playwright test tests\//.test(s.command)),
+      `no generic no-config lane for ${changed}`,
+    );
+  }
+  for (const route of ["frontend/src/engine-bridge.ts", "frontend/src/services/bridge-call.ts"]) {
+    const plan = planSelection(REPO, [route], { listChecker: okLister487 });
+    assert.equal(plan.mode, "focal", route);
+    for (const command of Object.values(WITNESS_LANES_487))
+      assert.equal(laneHits487(plan, command), 1, `${command} once for ${route}`);
+    assert.ok(!plan.steps.some((s) => s.command.includes("task447")), `bridge change fires no course lane: ${route}`);
+    assert.equal(plan.impact.focalWitnesses.length, 3, `three witnesses recorded for ${route}`);
+  }
+  // Dedup across spec+config+route triggers in one plan.
+  const combined = planSelection(
+    REPO,
+    [
+      "frontend/src/engine-bridge.ts",
+      "frontend/src/services/bridge-call.ts",
+      "frontend/tests/task455-add-component-degraded.spec.ts",
+      "frontend/playwright.task459.config.ts",
+    ],
+    { listChecker: okLister487 },
+  );
+  for (const command of Object.values(WITNESS_LANES_487))
+    assert.equal(laneHits487(combined, command), 1, `combined change keeps ${command} once`);
+});
+
+test("TASK-487 unrelated src change selects no bridge or course witness", () => {
+  const plan = planSelection(REPO, ["frontend/src/services/webmcp-adapter.ts"], { listChecker: okLister487 });
+  assert.equal(plan.mode, "focal");
+  for (const command of Object.values(WITNESS_LANES_487)) assert.equal(laneHits487(plan, command), 0);
+  assert.ok(!plan.steps.some((s) => s.command.includes("task447")));
+});
+
+test("TASK-487 dedicated resolution derives from the TASK-478 declaration, incl. post-table wave specs", (t) => {
+  assert.equal(resolveFocalConfig(REPO, "frontend/tests/task455-add-component-degraded.spec.ts")?.config, "playwright.task455.config.ts");
+  assert.equal(resolveFocalConfig(REPO, "frontend/tests/task459-logic-capability.spec.ts")?.config, "playwright.task459.config.ts");
+  const spec469 = "frontend/tests/task469-save-failure-keeps-draft.spec.ts";
+  const config483 = "frontend/playwright.task483.config.ts";
+  if (!existsSync(join(REPO, spec469)) || !existsSync(join(REPO, config483))) {
+    t.skip("wave specs/configs not on disk yet");
+    return;
+  }
+  // task469/task483 configs are absent from the frozen FOCAL_SPEC_LANES
+  // table: only derivation from on-disk declarations can select them.
+  const plan469 = planSelection(REPO, [spec469]);
+  assert.equal(
+    laneHits487(plan469, "cd frontend && npx playwright test --config=playwright.task469.config.ts tests/task469-save-failure-keeps-draft.spec.ts"),
+    1,
+    "spec469 derives its task469 config without a manual entry",
+  );
+  const plan483 = planSelection(REPO, [config483]);
+  assert.equal(
+    laneHits487(plan483, "cd frontend && npx playwright test --config=playwright.task483.config.ts tests/task483-logic-read-health.spec.ts"),
+    1,
+    "config483 derives its declared spec without a manual entry",
+  );
+});
+
+test("TASK-487 --list failure or zero tests escalates to full without focal leaks", () => {
+  const route = "frontend/src/engine-bridge.ts";
+  const listError = planSelection(REPO, [route], {
+    listChecker: () => ({ status: 1, stdout: "", stderr: "config boom" }),
+  });
+  assertNoFocalLeak(listError);
+  assert.match(listError.reason, /cannot determine coverage for playwright\.task442\.config\.ts :: task442-wasm-availability\.spec\.ts: --list exit 1: config boom/);
+  const zero = planSelection(REPO, [route], {
+    listChecker: () => ({ status: 0, stdout: listJson([]), stderr: "" }),
+  });
+  assertNoFocalLeak(zero);
+  assert.match(zero.reason, /Playwright discovers zero tests for the declared pair/);
+  const errored = planSelection(REPO, ["frontend/tests/task459-logic-capability.spec.ts"], {
+    listChecker: () => ({ status: 0, stdout: JSON.stringify({ suites: [], errors: [{ message: "loader boom" }] }), stderr: "" }),
+  });
+  assertNoFocalLeak(errored);
+  assert.match(errored.reason, /playwright errors: loader boom/);
+});
+
+test("TASK-487 missing bridge witness files escalate to full without leaks", (t) => {
+  const root = makeFixture(t);
+  const plan = planSelection(root, ["frontend/src/engine-bridge.ts"], { listChecker: okLister487 });
+  assertNoFocalLeak(plan);
+  assert.match(plan.reason, /bridge witness \(playwright\.task442\.config\.ts :: task442-wasm-availability\.spec\.ts\) required by frontend\/src\/engine-bridge\.ts but missing on disk/);
+});
+
+test("TASK-487 real --list discovers each new pair with non-null cases", (t) => {
+  if (!existsSync(join(REPO, "frontend/node_modules/.bin/playwright"))) {
+    t.skip("playwright not installed (frontend/node_modules missing)");
+    return;
+  }
+  for (const witness of Object.values(WITNESS_PAIRS_487)) {
+    const config = Object.keys(WITNESS_PAIRS_487).find((c) => WITNESS_PAIRS_487[c] === witness);
+    assert.equal(focalPairProblem(REPO, config, witness[1]), null, `${config} :: ${witness[1]} discovers >=1 case`);
   }
 });
