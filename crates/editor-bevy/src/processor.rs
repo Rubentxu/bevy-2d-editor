@@ -2032,6 +2032,202 @@ mod tests {
         assert_eq!(before, serde_json::to_value(&doc).unwrap());
     }
 
+    // ===== TASK-485: logic-binding change as one Batch =====
+
+    fn logic_binding(values: serde_json::Value) -> ComponentInstance {
+        ComponentInstance {
+            type_id: crate::schema::ComponentTypeId::new("editor.LogicBinding"),
+            values,
+        }
+    }
+
+    fn set_logic_binding_field(entity_id: &str, field: &str, value: serde_json::Value) -> Command {
+        Command::SetComponentField {
+            entity_id: StableId::new(entity_id),
+            type_id: crate::schema::ComponentTypeId::new("editor.LogicBinding"),
+            field_path: field.to_string(),
+            value,
+        }
+    }
+
+    /// AC1/AC3 (domain half): changing asset_id and version together
+    /// is ONE Batch whose single inverse restores both previous
+    /// values and leaves every other component untouched.
+    #[test]
+    fn test_task485_logic_binding_batch_changes_both_fields_with_one_inverse() {
+        let _ = init_user_schema_registry();
+        let mut doc = empty_doc();
+        doc.entities.push(entity_with_components(
+            "ent_lb",
+            "LB",
+            vec![
+                transform2d(1.0, 2.0),
+                logic_binding(json!({"asset_id": "prev-graph", "version": 3})),
+            ],
+        ));
+        let cmd = Command::Batch {
+            label: "Set logic binding next-graph".to_string(),
+            commands: vec![
+                set_logic_binding_field("ent_lb", "asset_id", json!("next-graph")),
+                set_logic_binding_field("ent_lb", "version", json!(1)),
+            ],
+        };
+        let inverse = apply(&mut doc, &cmd).unwrap();
+        let entity = &doc.entities[0];
+        let binding = entity
+            .components
+            .iter()
+            .find(|c| c.type_id.as_str() == "editor.LogicBinding")
+            .unwrap();
+        assert_eq!(
+            binding.values,
+            json!({"asset_id": "next-graph", "version": 1})
+        );
+        // No other field/component altered.
+        assert_eq!(entity.components[0].values["translation"]["x"], json!(1.0));
+        assert_eq!(entity.components.len(), 2);
+        // One inverse Batch restores BOTH previous values.
+        assert!(matches!(inverse, Command::Batch { .. }));
+        apply(&mut doc, &inverse).unwrap();
+        let restored = doc.entities[0]
+            .components
+            .iter()
+            .find(|c| c.type_id.as_str() == "editor.LogicBinding")
+            .unwrap();
+        assert_eq!(
+            restored.values,
+            json!({"asset_id": "prev-graph", "version": 3})
+        );
+    }
+
+    /// AC1 (domain half): binding from an incomplete component
+    /// (keys SetComponentField requires are absent) recreates it in
+    /// the same Batch, preserving unrelated keys, with exactly one
+    /// LogicBinding afterwards (TASK-486 singleton).
+    #[test]
+    fn test_task485_logic_binding_batch_recreates_incomplete_component() {
+        let _ = init_user_schema_registry();
+        let mut doc = empty_doc();
+        doc.entities.push(entity_with_components(
+            "ent_lb",
+            "LB",
+            vec![logic_binding(json!({"custom": true}))],
+        ));
+        let cmd = Command::Batch {
+            label: "Set logic binding next-graph".to_string(),
+            commands: vec![
+                Command::RemoveComponent {
+                    entity_id: StableId::new("ent_lb"),
+                    type_id: crate::schema::ComponentTypeId::new("editor.LogicBinding"),
+                },
+                Command::AddComponent {
+                    entity_id: StableId::new("ent_lb"),
+                    type_id: crate::schema::ComponentTypeId::new("editor.LogicBinding"),
+                    values: json!({"custom": true, "asset_id": "next-graph", "version": 1}),
+                },
+            ],
+        };
+        apply(&mut doc, &cmd).unwrap();
+        let bindings: Vec<_> = doc.entities[0]
+            .components
+            .iter()
+            .filter(|c| c.type_id.as_str() == "editor.LogicBinding")
+            .collect();
+        assert_eq!(bindings.len(), 1);
+        assert_eq!(
+            bindings[0].values,
+            json!({"custom": true, "asset_id": "next-graph", "version": 1})
+        );
+    }
+
+    /// AC2 (in-domain seam): a failure AFTER the first write inside
+    /// the batch — exercised directly on `apply_batch_commands`,
+    /// bypassing the validate-stage simulation — restores the whole
+    /// document from the pre-batch snapshot. No view compensation.
+    #[test]
+    fn test_task485_logic_binding_batch_failure_after_first_write_restores_document() {
+        let _ = init_user_schema_registry();
+        let mut doc = empty_doc();
+        doc.entities.push(entity_with_components(
+            "ent_lb",
+            "LB",
+            vec![logic_binding(
+                json!({"asset_id": "prev-graph", "version": 3}),
+            )],
+        ));
+        doc.entities
+            .push(entity_with_components("ent_other", "Other", vec![]));
+        let before = serde_json::to_value(&doc).unwrap();
+
+        let write_asset = set_logic_binding_field("ent_lb", "asset_id", json!("next-graph"));
+        // Second step targets an entity with no LogicBinding: fails
+        // at apply time (UnknownSchema), after step one really wrote.
+        let fail_version = set_logic_binding_field("ent_other", "version", json!(1));
+
+        // Companion proof: step one alone really writes.
+        let mut probe = doc.clone();
+        apply_batch_commands(
+            &mut probe,
+            std::slice::from_ref(&write_asset),
+            &ProcessorContext::empty(),
+        )
+        .unwrap();
+        assert_eq!(
+            probe.entities[0].components[0].values["asset_id"],
+            json!("next-graph")
+        );
+
+        let result = apply_batch_commands(
+            &mut doc,
+            &[write_asset, fail_version],
+            &ProcessorContext::empty(),
+        );
+        assert!(
+            matches!(
+                result,
+                Err(CommandError::BatchFailed { index: 1, ref source }) if matches!(source.as_ref(), CommandError::UnknownSchema(_))
+            ),
+            "expected BatchFailed{{index:1, UnknownSchema}}, got {:?}",
+            result
+        );
+        // Whole document intact: both binding values and the other
+        // entity exactly as before the batch.
+        assert_eq!(before, serde_json::to_value(&doc).unwrap());
+    }
+
+    /// AC2 (validate stage): the public `apply` path rejects the
+    /// same batch during simulation, before anything is written.
+    #[test]
+    fn test_task485_logic_binding_batch_validate_rejects_before_writing() {
+        let _ = init_user_schema_registry();
+        let mut doc = empty_doc();
+        doc.entities.push(entity_with_components(
+            "ent_lb",
+            "LB",
+            vec![logic_binding(
+                json!({"asset_id": "prev-graph", "version": 3}),
+            )],
+        ));
+        let before = serde_json::to_value(&doc).unwrap();
+        let cmd = Command::Batch {
+            label: "Set logic binding next-graph".to_string(),
+            commands: vec![
+                set_logic_binding_field("ent_lb", "asset_id", json!("next-graph")),
+                set_logic_binding_field("ent_lb", "missing_field", json!(1)),
+            ],
+        };
+        let result = apply(&mut doc, &cmd);
+        assert!(
+            matches!(
+                result,
+                Err(CommandError::BatchFailed { index: 1, ref source }) if matches!(source.as_ref(), CommandError::FieldNotFound(_))
+            ),
+            "expected BatchFailed{{index:1, FieldNotFound}}, got {:?}",
+            result
+        );
+        assert_eq!(before, serde_json::to_value(&doc).unwrap());
+    }
+
     #[test]
     fn test_batch_inverse_reverses_order() {
         let mut doc = empty_doc();
