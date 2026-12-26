@@ -1,10 +1,20 @@
 #!/usr/bin/env bash
 # Consumer verification for a release candidate, from the candidate bytes.
 #
-# Usage: scripts/verify-release-candidate.sh [dist-dir]   (default: dist)
+# Usage: scripts/verify-release-candidate.sh <candidate-dir>
+#   <candidate-dir> = dist/candidates/<candidate-id> as produced by
+#   scripts/package-release.sh (contains CANDIDATE-MANIFEST.json).
+#   There is deliberately NO glob/default selection (TASK-520/DIST-01):
+#   pointing this script at a parent dir holding several candidates is
+#   refused instead of silently picking the first tarball found. The
+#   manifest is validated against the actual bytes before anything is
+#   extracted or executed: artifact hashes/sizes, exact SHA256SUMS
+#   content, no undeclared files, and BUILD-INFO inside each tarball
+#   matching the manifest version/commit/candidate_id.
 #
-# Extracts dist/*.tar.gz into a fresh temp dir OUTSIDE the repo, then runs
-# the minimal honest smoke per product against the extracted bytes only:
+# Extracts exactly the tarballs declared in the manifest into a fresh
+# temp dir OUTSIDE the repo, then runs the minimal honest smoke per
+# product against the extracted bytes only:
 #   - clap binaries: --help (and --version where the binary defines it)
 #   - editor-scene-cli / play-scene / ai-proxy: one functional round-trip
 #   - editor-mcp-server / editor-sdk-server: one stdio protocol exchange
@@ -18,7 +28,7 @@
 # copied from the repo examples/ (a consumer brings their own project
 # files the same way); every binary executed is the extracted one.
 set -u
-DIST="${1:-dist}"
+DIST="${1:-}"
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PASS=0; FAIL=0; SKIP=0
 report() { # $1=PASS|FAIL|SKIP $2=product $3=detail
@@ -29,16 +39,161 @@ free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",
 
 command -v curl >/dev/null || { echo "verify: curl is required" >&2; exit 2; }
 command -v python3 >/dev/null || { echo "verify: python3 is required" >&2; exit 2; }
-shopt -s nullglob
-TARBALLS=("$DIST"/*.tar.gz)
-[ "${#TARBALLS[@]}" -ge 1 ] || { echo "verify: no tarballs in $DIST" >&2; exit 2; }
+if [ -z "$DIST" ] || [ ! -f "$DIST/CANDIDATE-MANIFEST.json" ]; then
+  echo "verify: ERROR explicit candidate dir containing CANDIDATE-MANIFEST.json is required (no glob first-pick)" >&2
+  echo "verify: usage: scripts/verify-release-candidate.sh dist/candidates/<candidate-id>" >&2
+  if [ -d "${DIST:-dist/candidates}" ]; then
+    echo "verify: candidates present under ${DIST:-dist/candidates}:" >&2
+    ls -1 "${DIST:-dist/candidates}" >&2 2>/dev/null || true
+  fi
+  exit 2
+fi
+
+# --- identity validation: manifest vs the actual candidate bytes ---
+if ! python3 - "$DIST" <<'PY'
+import hashlib, json, os, sys, tarfile
+
+cand = sys.argv[1]
+fails = []
+
+def check(name, ok, detail):
+    print(f"IDENTITY {name} {'PASS' if ok else 'FAIL'} {detail}")
+    if not ok:
+        fails.append(name)
+
+def sha256_and_bytes(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest(), os.path.getsize(path)
+
+try:
+    with open(os.path.join(cand, "CANDIDATE-MANIFEST.json"), encoding="utf-8") as fh:
+        manifest = json.load(fh)
+except Exception as exc:  # noqa: BLE001 - reported as identity failure below
+    print(f"IDENTITY manifest-parse FAIL cannot parse CANDIDATE-MANIFEST.json: {exc}")
+    sys.exit(1)
+
+required = ["candidate_id", "candidate_id_web", "version", "commit", "tree",
+            "tree_state", "planned_tag", "artifacts", "binaries", "lockfiles", "toolchain"]
+missing = [k for k in required if k not in manifest]
+check("manifest-fields", not missing, f"candidate={manifest.get('candidate_id')} missing={missing or 'none'}")
+
+checked = manifest.get("versions_checked", {})
+agree = all(v == manifest.get("version") for v in
+            [checked.get("workspace"), checked.get("frontend"), checked.get("sdk")])
+check("version-sources-agree", agree,
+      f"workspace={checked.get('workspace')} frontend={checked.get('frontend')} sdk={checked.get('sdk')} version={manifest.get('version')}")
+
+artifacts = manifest.get("artifacts", [])
+hash_ok, hash_detail = True, []
+expected_files = {"CANDIDATE-MANIFEST.json", "SHA256SUMS"}
+for art in artifacts:
+    expected_files.add(art.get("file", ""))
+    path = os.path.join(cand, art.get("file", ""))
+    if not os.path.isfile(path):
+        hash_ok = False
+        hash_detail.append(f"{art.get('file')}:missing")
+        continue
+    digest, size = sha256_and_bytes(path)
+    if digest != art.get("sha256") or size != art.get("bytes"):
+        hash_ok = False
+        hash_detail.append(f"{art.get('file')}:hash/bytes mismatch (manifest {art.get('sha256')}/{art.get('bytes')} actual {digest}/{size})")
+check("artifacts-hash", hash_ok, "; ".join(hash_detail) if hash_detail else f"{len(artifacts)} artifacts match manifest bytes+sha256")
+
+if manifest.get("tree_state") == "dirty-declared":
+    dirty = manifest.get("dirty_patch") or {}
+    expected_files.add(dirty.get("file", "dirty.patch"))
+    untracked = dirty.get("untracked_list") or {}
+    expected_files.add(untracked.get("file", "dirty-untracked.txt"))
+    patch_path = os.path.join(cand, dirty.get("file", "dirty.patch"))
+    if os.path.isfile(patch_path):
+        digest, size = sha256_and_bytes(patch_path)
+        check("dirty-patch-hash", digest == dirty.get("sha256") and size == dirty.get("bytes"),
+              f"patch sha256={digest}")
+    else:
+        check("dirty-patch-hash", False, "dirty.patch declared but missing from candidate dir")
+elif manifest.get("tree_state") == "clean":
+    check("dirty-patch-hash", manifest.get("dirty_patch") is None, "tree_state=clean, no patch declared")
+else:
+    check("dirty-patch-hash", False, f"unknown tree_state={manifest.get('tree_state')}")
+
+actual_files = set()
+for root, _dirs, files in os.walk(cand):
+    for name in files:
+        actual_files.add(os.path.relpath(os.path.join(root, name), cand))
+undeclared = sorted(actual_files - expected_files)
+check("no-undeclared-files", not undeclared,
+      f"undeclared={undeclared}" if undeclared else f"exactly {len(expected_files)} declared files present")
+
+sums_path = os.path.join(cand, "SHA256SUMS")
+sums_ok, sums_detail = True, ""
+if not os.path.isfile(sums_path):
+    sums_ok, sums_detail = False, "SHA256SUMS missing"
+else:
+    want = {a.get("sha256"): a.get("file") for a in artifacts}
+    got = {}
+    with open(sums_path, encoding="utf-8") as fh:
+        for line in fh:
+            parts = line.split()
+            if len(parts) >= 2:
+                got[parts[0]] = parts[-1].lstrip("./")
+    sums_ok = got == want
+    sums_detail = f"SHA256SUMS entries={len(got)} manifest artifacts={len(want)}"
+check("sha256sums-exact", sums_ok, sums_detail)
+
+info_ok, info_detail = True, []
+role_candidate = {"native-package": manifest.get("candidate_id"),
+                  "web-bundle": manifest.get("candidate_id_web")}
+for art in artifacts:
+    path = os.path.join(cand, art.get("file", ""))
+    if not os.path.isfile(path):
+        info_ok = False
+        info_detail.append(f"{art.get('file')}:missing")
+        continue
+    try:
+        with tarfile.open(path, "r:gz") as tf:
+            member = next(m for m in tf.getmembers() if m.name.endswith("/BUILD-INFO.txt"))
+            text = tf.extractfile(member).read().decode("utf-8")
+    except Exception as exc:  # noqa: BLE001
+        info_ok = False
+        info_detail.append(f"{art.get('file')}:BUILD-INFO unreadable ({exc})")
+        continue
+    info = dict(line.split("=", 1) for line in text.strip().splitlines() if "=" in line)
+    probs = []
+    if info.get("version") != manifest.get("version"):
+        probs.append(f"version={info.get('version')}")
+    if info.get("commit") != manifest.get("commit"):
+        probs.append(f"commit={info.get('commit')}")
+    if info.get("candidate_id") != role_candidate.get(art.get("role")):
+        probs.append(f"candidate_id={info.get('candidate_id')}")
+    if probs:
+        info_ok = False
+        info_detail.append(f"{art.get('file')}:{','.join(probs)}")
+check("build-info-match", info_ok,
+      "; ".join(info_detail) if info_detail else "BUILD-INFO version/commit/candidate_id match manifest for every artifact")
+
+sys.exit(1 if fails else 0)
+PY
+then
+  echo "verify: IDENTITY validation FAILED for $DIST; refusing to extract or smoke undeclared bytes" >&2
+  exit 2
+fi
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 echo "verify: clean consumer dir $WORK (removed on exit)"
-for t in "${TARBALLS[@]}"; do tar -xzf "$t" -C "$WORK" || { echo "verify: cannot extract $t" >&2; exit 2; }; done
-NATIVE_DIR="$(find "$WORK" -maxdepth 1 -type d -name '*native*' | head -n 1)"
-WEB_DIR="$(find "$WORK" -maxdepth 1 -type d -name '*web*' | head -n 1)"
+NATIVE_DIR=""; WEB_DIR=""
+while IFS=$'\t' read -r ROLE FILE; do
+  [ -n "$ROLE" ] || continue
+  tar -xzf "$DIST/$FILE" -C "$WORK" || { echo "verify: cannot extract $DIST/$FILE" >&2; exit 2; }
+  ROOT="$(tar -tzf "$DIST/$FILE" | head -n 1 | cut -d/ -f1)"
+  case "$ROLE" in
+    native-package) NATIVE_DIR="$WORK/$ROOT";;
+    web-bundle) WEB_DIR="$WORK/$ROOT";;
+  esac
+done < <(python3 -c 'import json,sys; m=json.load(open(sys.argv[1])); [print(a["role"]+"\t"+a["file"]) for a in m["artifacts"]]' "$DIST/CANDIDATE-MANIFEST.json")
 [ -n "$NATIVE_DIR" ] || { echo "verify: native tarball content not found" >&2; exit 2; }
 [ -n "$WEB_DIR" ] || { echo "verify: web tarball content not found" >&2; exit 2; }
 BIN="$NATIVE_DIR/bin"

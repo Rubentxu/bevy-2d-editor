@@ -39,7 +39,7 @@ el desajuste honesto con las versiones internas de los manifiestos.
 
 | Producto | Módulo | Consumidor | Canal primario | Artefacto |
 | --- | --- | --- | --- | --- |
-| Editor web (bundle) | `frontend/` + `crates/editor-wasm` (vía `editor-bevy`/`editor-application`) | Usuario de navegador (Chromium/Chrome) que autoalberga el estático | GitHub Releases (tarball) | `bevy2d-editor-<ver>-web-<target>.tar.gz` |
+| Editor web (bundle) | `frontend/` + `crates/editor-wasm` (vía `editor-bevy`/`editor-application`) | Usuario de navegador (Chromium/Chrome) que autoalberga el estático | GitHub Releases (tarball) | `bevy2d-editor-<ver>-web.tar.gz` (identidad web independiente del triple nativo, TASK-520) |
 | `editor-scene-cli` | `crates/editor-application` (`src/bin/editor-scene-cli.rs`, clap) | Agentes y scripts que crean/consultan escenas en un proyecto | GitHub Releases (tarball nativo) | `bevy2d-editor-<ver>-native-<target>.tar.gz` → `bin/` |
 | `editor-mcp-server` | `crates/editor-application` (`src/bin/editor-mcp-server.rs`, clap + rmcp stdio) | Hosts MCP (Claude Code, Codex, etc.) contra un `--project-dir` | GitHub Releases (tarball nativo) | ídem, `bin/editor-mcp-server` |
 | `editor-sdk-server` | `crates/editor-application` (`src/bin/editor-sdk-server.rs`, clap, NDJSON) | Transporte persistente del SDK TypeScript (sesiones runtime) | GitHub Releases (tarball nativo) | ídem, `bin/editor-sdk-server` |
@@ -96,10 +96,29 @@ bloqueado hasta cumplir §5.
 
 ## 3. Versiones
 
-- Tags existentes: hasta **`v0.110.11`**. Siguiente release propuesta:
-  **`v0.110.12`** (patch siguiente; el pipeline la resuelve así salvo
-  `RELEASE_VERSION` explícito). El supervisor crea el tag al publicar; este
-  pipeline no taggea.
+- **Fuente única de SemVer (TASK-520):** `[workspace.package].version`
+  de `Cargo.toml` raíz. `scripts/package-release.sh` exige que
+  `frontend/package.json`, `frontend/src/sdk/package.json` y
+  `RELEASE_VERSION` (si se pasa) coincidan exactamente con ella, y
+  rechaza cualquier discrepancia antes de staginar. Ya **no** se deriva
+  la versión del último tag (el comportamiento anterior —siguiente
+  patch tras el tag más nuevo— podía inventar una versión distinta de
+  la declarada en los manifiestos): subir la versión de release es un
+  cambio commiteado en los manifiestos, nunca una decisión del
+  empaquetador. El tag previsto es `v<versión del workspace>`
+  (`RELEASE_TAG`, si se pasa, debe coincidir); el supervisor crea el
+  tag al publicar y este pipeline no taggea ni toca remotes. Que el
+  tag exista y apunte a HEAD se registra en el manifiesto
+  (`tag_exists`/`tag_points_at_head`) como dato de promoción (DIST-06),
+  no como corrección silenciosa.
+- **Árbol limpio o dirty declarado (TASK-520):** cambios rastreados o
+  ficheros sin trackear hacen fallar el empaquetado. La única vía
+  explícita es `RELEASE_ALLOW_DIRTY=1`, que conserva `dirty.patch`
+  (`git diff HEAD --binary`) y la lista de untracked **dentro** del
+  candidato y los hashea en el manifiesto: los bytes siempre declaran
+  `commit` + parche exactos. La identidad de protocolo MCP
+  (`protocolVersion`) se registra tal cual en el manifiesto y es
+  independiente del SemVer de producto (nunca se deriva de él).
 - Desajustes internos honestos (no se corrigen aquí porque exigen tocar
   manifiestos de crates, fuera del alcance de empaquetado y en árbol
   compartido con otro worker):
@@ -112,10 +131,17 @@ bloqueado hasta cumplir §5.
     `editor-doctor-cli` y `editor-playtest-cli` no exponen `--version`.
   - `frontend/package.json`: `0.0.0` (privado).
 - Mitigación en el candidato: cada tarball incluye `BUILD-INFO.txt` con
-  `version=` (la del paquete), `commit=`, `tree=` (clean/tracked-dirty),
-  `target=`, fecha UTC, `rustc=` y contenidos. La identidad
-  release↔bytes↔commit queda registrada aunque el `--version` interno aún
-  diga `0.1.0`.
+  `version=` (la del paquete), `commit=`, `tree=` (hash del árbol),
+  `tree_state=` (clean/dirty-declared), `target=` (triple nativo real o
+  `wasm32-unknown-unknown` en el web), `candidate_id=`, tag previsto,
+  fecha UTC, `rustc=`/`cargo=` y hashes de lockfiles. Además, el
+  candidato lleva `CANDIDATE-MANIFEST.json` generado desde los bytes
+  reales stagizados (rol, target real, bytes y SHA-256 por artefacto y
+  por binario, commit/tree, lockfiles, toolchain completa), que
+  `scripts/verify-release-candidate.sh` recomputa y contrasta antes de
+  ejecutar nada. (Histórico: en el momento de redactar §3 el
+  `--version` interno aún decía `0.1.0`; hoy los crates heredan la
+  versión del workspace y `--version` reporta la versión del paquete.)
 - Recomendación al supervisor antes de publicar (decisión suya):
   bumpear manifiestos a la versión del tag en un commit separado, o publicar
   el candidato tal cual documentando el desajuste en las release notes.
@@ -134,17 +160,37 @@ bevy2d-editor-<ver>-native-<target>/
   LICENSE-MIT  LICENSE-APACHE  README.md  BUILD-INFO.txt
 ```
 
-`bevy2d-editor-<ver>-web-<target>.tar.gz`:
+`bevy2d-editor-<ver>-web.tar.gz` (**migración TASK-520:** antes el nombre
+llevaba el triple nativo, `<ver>-web-<target>`; el web ya no hereda la
+identidad del triple nativo):
 
 ```text
-bevy2d-editor-<ver>-web-<target>/
+bevy2d-editor-<ver>-web/
   index.html  assets/* (JS + WASM del editor vía tools/wasm-build)
   LICENSE-MIT  LICENSE-APACHE  README.md  BUILD-INFO.txt
 ```
 
-`dist/SHA256SUMS`: agregado sobre ambos tarballs, verificable con
-`sha256sum -c SHA256SUMS` en `dist/` (integridad respecto al manifiesto;
-**no** es firma ni atestación SLSA — ver §7).
+**Candidato aislado (TASK-520):** ambos tarballs aterrizan en
+`dist/candidates/<ver>-<commit12>-<target-nativo>/` junto a
+`CANDIDATE-MANIFEST.json` (rol, target real, bytes, SHA-256 por
+artefacto y por binario, commit/tree, hashes de `Cargo.lock` y
+`frontend/package-lock.json`, toolchain, `versions_checked`). Ese
+directorio es exclusivo de esa identidad: reconstruir sobre un
+candidato existente se rechaza (salvo `RELEASE_FORCE_CANDIDATE=1`
+explícito) y el staging usa un `mktemp` privado, nunca un `dist/stage`
+compartido. Resolución de target estricta: con `RELEASE_TARGET` solo se
+aceptan salidas de `$CARGO_TARGET_DIR/<triple>/release/` (un build cruzado
+jamás se satisface desde el directorio de host).
+
+`SHA256SUMS`: **por candidato**, solo sus dos tarballs, verificable con
+`sha256sum -c SHA256SUMS` dentro del directorio del candidato
+(integridad respecto al manifiesto; **no** es firma ni atestación SLSA
+— ver §7). Migración: deja de existir el `dist/SHA256SUMS` agregado
+sobre todos los tarballs históricos; ningún consumidor debe globear
+`dist/*.tar.gz` (el verificador exige el directorio de candidato
+explícito y rechaza selección por glob). Prueba barata de este contrato
+(dos versiones, dos targets, outputs cruzados, ficheros no declarados):
+`bash scripts/test-release-candidate-identity.sh`.
 
 Explícitamente fuera de ambos paquetes: código fuente y tests, `target/`,
 `node_modules/`, `.git/`, evidencias/docs de sesión, dumps, zips locales de
@@ -257,14 +303,21 @@ de `pipelines/ci/quick.pipeline.kts`). Etapas:
    `frontend/`: guarda de reutilización de `node_modules` (mismo patrón
    que `ci/full`) y
    `npx tsc && npx vite build && node scripts/check-bundle-size.mjs`.
-4. `package` — `bash scripts/package-release.sh` (resuelve versión,
-   staging en `dist/stage`, tarballs, `dist/SHA256SUMS`, autodetección de
-   salidas ausentes con error ruidoso).
-5. `consumer-smoke` — `bash scripts/verify-release-candidate.sh dist`
-   (§8). Falla la etapa si cualquier smoke es FAIL; reintentar tras fallo
-   debe ser solo la etapa de packaging/smoke, nunca reconstruir bytes ya
+4. `package` — `bash scripts/package-release.sh` (versión desde el
+   workspace con rechazo de discrepancias y de árbol no limpio salvo
+   dirty declarado; staging privado `mktemp`; tarballs, `SHA256SUMS` y
+   `CANDIDATE-MANIFEST.json` en `dist/candidates/<candidate-id>/`; la
+   ruta elegida queda en `dist/.candidate-dir` y el log en
+   `dist/package.log`). Autodetección de salidas ausentes con error
+   ruidoso; un target cruzado nunca se satisface desde el host.
+5. `consumer-smoke` — `bash scripts/verify-release-candidate.sh
+   "$(cat dist/.candidate-dir)"` (§8): valida primero la identidad del
+   manifiesto contra los bytes y solo después extrae/smokea. Falla la
+   etapa si cualquier smoke es FAIL; reintentar tras fallo debe ser
+   solo la etapa de packaging/smoke, nunca reconstruir bytes ya
    validados en silencio.
-6. `checksums` — `ls -l dist`, volcado de `SHA256SUMS` y `sha256sum -c`.
+6. `checksums` — `ls -l` del candidato, volcado de su `SHA256SUMS`,
+   `sha256sum -c` dentro del candidato y validación JSON del manifiesto.
 
 Sin etapa de publicación a propósito: los adaptadores reales de subida
 (`gh release upload`, `cargo publish`, `npm publish`) exigen autorización y
@@ -277,19 +330,28 @@ Comandos exactos:
 ```sh
 bld rust pipelinek run pipelines/release/release.pipeline.kts   # o: just release
 bash scripts/package-release.sh                                  # solo empaquetar (salidas ya construidas)
-bash scripts/verify-release-candidate.sh dist                    # solo smoke del candidato
+bash scripts/verify-release-candidate.sh dist/candidates/<candidate-id>  # solo smoke del candidato (dir explícito)
+bash scripts/test-release-candidate-identity.sh                  # prueba barata de identidad (TASK-520)
 ```
 
 `dist/` está en `.gitignore` (raíz): es salida de build, nunca se versiona.
 
 ## 7. Integridad y procedencia
 
-- `SHA256SUMS` agregado en `dist/` sobre los dos tarballs de la release;
-  se auto-verifica en la etapa `package` y en `checksums`.
+- `SHA256SUMS` **por candidato** en `dist/candidates/<candidate-id>/`,
+  solo sobre los dos tarballs de ese candidato (nunca un agregado que
+  mezcle candidatos); se auto-verifica en la etapa `package` y en
+  `checksums`. `CANDIDATE-MANIFEST.json` enumera rol, target real,
+  bytes y SHA-256 de cada artefacto (y de cada binario), commit/tree,
+  estado del árbol (clean o dirty con parche hasheado), hashes de
+  lockfiles, toolchain y versiones contrastadas; el verificador lo
+  recomputa desde los bytes y rechaza ficheros no declarados o
+  `BUILD-INFO` que no coincidan antes de ejecutar nada.
 - `BUILD-INFO.txt` dentro de cada tarball vincula bytes ↔ versión de
-  paquete ↔ commit fuente ↔ target ↔ toolchain. Un SHA256 autocreado
-  prueba integridad respecto a su manifiesto; **no** se atribuye nivel
-  SLSA ni firma alguna (no hay firmante configurado en este pipeline).
+  paquete ↔ commit fuente ↔ target ↔ toolchain ↔ `candidate_id`. Un
+  SHA256 autocreado prueba integridad respecto a su manifiesto; **no**
+  se atribuye nivel SLSA ni firma alguna (no hay firmante configurado
+  en este pipeline).
 - SBOM (TASK-318, ejecutado): `scripts/generate-sbom.mjs` genera un
   CycloneDX 1.5 desde `cargo metadata` (grafo completo con aristas:
   658 paquetes = 9 miembros workspace + 649 de registro) +
@@ -441,15 +503,18 @@ Con el candidato verificado en §8 y la decisión de versión de §3 tomada:
 ```sh
 # 1) Tag (si el supervisor decide taggear el candidato tal cual):
 git tag v0.110.12 <commit-del-candidato>
-# 2) Release con assets expresos (nunca el ZIP de workspace a mano):
-gh release create v0.110.12 dist/*.tar.gz dist/SHA256SUMS \
+# 2) Release con assets expresos del candidato aislado (nunca el ZIP de
+#    workspace a mano ni un glob sobre dist/):
+CAND=dist/candidates/<candidate-id>
+gh release create v0.110.12 "$CAND"/*.tar.gz "$CAND"/SHA256SUMS "$CAND"/CANDIDATE-MANIFEST.json \
   --title "Bevy 2D Editor v0.110.12" --notes-file <notas>
 # 3) Verificación remota: lista exacta de assets (excluidos los source
-#    archives automáticos) y hashes contra dist/SHA256SUMS:
+#    archives automáticos) y hashes contra el SHA256SUMS del candidato:
 gh release view v0.110.12 --json assets
-# 4) Consumo remoto: descargar los assets publicados a un dir limpio y
-#    re-correr el smoke contra esos bytes:
-#    bash scripts/verify-release-candidate.sh <dir-descargado>
+# 4) Consumo remoto: descargar los assets publicados a un dir limpio
+#    formando de nuevo el directorio del candidato (tarballs +
+#    SHA256SUMS + CANDIDATE-MANIFEST.json) y re-correr el smoke:
+#    bash scripts/verify-release-candidate.sh <dir-del-candidato>
 ```
 
 Éxito parcial por canal se reporta por canal; `PUBLISHED` no equivale a

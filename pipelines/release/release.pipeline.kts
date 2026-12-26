@@ -1,8 +1,10 @@
 // Release candidate builder: builds ONCE per revision and stages the exact
-// candidate bytes in dist/ (gitignored). Publishes NOTHING: there is no
-// upload/publish stage here on purpose. After this run succeeds, the
-// supervisor verifies dist/ and uploads dist/*.tar.gz + dist/SHA256SUMS to
-// a GitHub Release by hand (see docs/distribution-plan.md, "Publicacion").
+// candidate bytes in dist/candidates/<candidate-id>/ (gitignored; one
+// isolated dir per version/commit/target, TASK-520). Publishes NOTHING:
+// there is no upload/publish stage here on purpose. After this run
+// succeeds, the supervisor verifies that candidate dir and uploads its
+// tarballs + SHA256SUMS to a GitHub Release by hand (see
+// docs/distribution-plan.md, "Publicacion").
 // Local PipelineK stays the CI authority (0 GitHub Actions dependency);
 // archiveArtifacts would only stage locally anyway, never publish.
 //
@@ -11,11 +13,15 @@
 // wasm-release route under bld, then tsc + vite; deliberately NOT the dev
 // route ci/full uses through tools/wasm-build ensure, see web-bundle) ->
 // package (scripts/package-release.sh:
-// tarballs with LICENSE + README + BUILD-INFO, aggregate SHA256SUMS) ->
+// tarballs with LICENSE + README + BUILD-INFO into the isolated
+// candidate dir, per-candidate SHA256SUMS + CANDIDATE-MANIFEST.json) ->
 // consumer smoke from the extracted candidate bytes in a clean temp dir
-// (scripts/verify-release-candidate.sh) -> checksum self-check.
-// Versioning: scripts/package-release.sh resolves RELEASE_VERSION or the
-// next patch after the newest git tag; binaries keep their crate version.
+// (scripts/verify-release-candidate.sh, explicit candidate dir only) ->
+// checksum self-check.
+// Versioning: the workspace Cargo.toml version is the only SemVer
+// source (TASK-520); scripts/package-release.sh refuses mismatches
+// between workspace/frontend/SDK/RELEASE_VERSION and dirty trees
+// (unless RELEASE_ALLOW_DIRTY=1 declares the patch in the candidate).
 pipeline {
     stages {
         stage("preflight") {
@@ -55,20 +61,25 @@ pipeline {
         }
 
         stage("package") {
-            // Stages dist/<native>.tar.gz + dist/<web>.tar.gz (each with
-            // LICENSE-MIT, LICENSE-APACHE, README install snippet and
-            // BUILD-INFO.txt: version/commit/target) and dist/SHA256SUMS.
-            sh("bash scripts/package-release.sh")
+            // Stages dist/candidates/<candidate-id>/ with the native and
+            // web tarballs (each with LICENSE-MIT, LICENSE-APACHE, README
+            // install snippet and BUILD-INFO.txt), a per-candidate
+            // SHA256SUMS (only this candidate's tarballs, never an
+            // aggregate) and CANDIDATE-MANIFEST.json generated from the
+            // real staged bytes. The chosen candidate dir is recorded in
+            // dist/.candidate-dir so later stages never glob/pick one.
+            sh("bash scripts/package-release.sh > dist/package.log 2>&1; ec=\$?; cat dist/package.log; [ \$ec -eq 0 ] || exit \$ec; grep '^CANDIDATE_DIR=' dist/package.log | tail -n 1 | cut -d= -f2- > dist/.candidate-dir; test -s dist/.candidate-dir")
         }
 
         stage("consumer-smoke") {
-            // Extracts the candidate tarballs into a fresh temp dir outside
-            // the repo and smokes the extracted bytes per product.
-            sh("bash scripts/verify-release-candidate.sh dist")
+            // Validates the candidate manifest against the actual bytes,
+            // extracts exactly the declared tarballs into a fresh temp dir
+            // outside the repo and smokes the extracted bytes per product.
+            sh("bash scripts/verify-release-candidate.sh \"$(cat dist/.candidate-dir)\"")
         }
 
         stage("checksums") {
-            sh("ls -l dist; cat dist/SHA256SUMS; sh -c 'cd dist && sha256sum -c SHA256SUMS'")
+            sh("C=\$(cat dist/.candidate-dir); ls -l \$C; cat \$C/SHA256SUMS; (cd \$C && sha256sum -c SHA256SUMS); python3 -m json.tool \$C/CANDIDATE-MANIFEST.json > /dev/null && echo manifest-json-ok; cat \$C/CANDIDATE-MANIFEST.json")
         }
     }
 }
