@@ -1,9 +1,10 @@
 ---
 id: TASK-461
 title: Conservar el foco si falla su devolución a la sesión
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T00:59:45Z'
+updated_date: '2026-12-26T01:07:27Z'
 labels:
   - deuda-tecnica
   - consolidacion-r8
