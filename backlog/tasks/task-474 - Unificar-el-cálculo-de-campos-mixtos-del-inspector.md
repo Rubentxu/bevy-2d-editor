@@ -1,9 +1,10 @@
 ---
 id: TASK-474
 title: Unificar el cálculo de campos mixtos del inspector
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T09:49:37Z'
+updated_date: '2026-12-26T10:24:33Z'
 labels:
   - deuda-tecnica
   - r9-mantenibilidad
