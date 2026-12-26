@@ -40,11 +40,13 @@ use std::time::{Duration, Instant};
 use editor_bevy::document::{Entity, LocalId, SceneDocument};
 use editor_bevy::operation_log::ProcessorApply;
 use editor_bevy::scene_session::{
-    apply_command, has_pending_detached_focus, log_state_snapshot, redo_typed, replace_active_doc,
-    restore_focused_scene, restore_focused_scene_replacing, restore_pending_detached_focus,
-    snapshot_active_doc, take_focused_detached, take_pending_detached_focus, undo,
-    undo_redo_failure_message, undo_typed, write_back_detached, FocusWriteBackFailure,
-    SessionAccessKind, TakeFocusError, UndoRedoError, UndoRedoOp,
+    apply_command, has_pending_detached_focus, log_state_snapshot, pending_custody_status,
+    redo_typed, replace_active_doc, restore_focused_scene, restore_focused_scene_replacing,
+    restore_pending_detached_focus, snapshot_active_doc, stash_detached_focus,
+    take_focused_detached, take_pending_detached_focus, undo, undo_redo_failure_message,
+    undo_typed, write_back_detached, ApplyError, CustodyStatus, DetachedFocus,
+    FocusWriteBackFailure, PendingRestoreError, SessionAccessKind, TakeFocusError, UndoRedoError,
+    UndoRedoOp,
 };
 use editor_bevy::StableId;
 use editor_model::command::{Command, CommandEnvelope, CommandMetadata};
@@ -553,4 +555,265 @@ fn take_phase1_failures_leave_session_intact() {
     drop(guard);
     assert_eq!(snapshot_active_doc(), Some(before));
     assert_eq!(log_state_snapshot().size, 0);
+}
+
+/// TASK-490 AC#1 (double failure, deterministic): two consecutive
+/// custody failures with NO restore in between must both survive.
+/// The first pending focus (document + history + origin) is never
+/// evicted into oblivion by the second stash; the second focus is
+/// handed back explicitly instead of silently replacing the first.
+/// Pre-fix: the second `stash_detached_focus` replaced the slot and
+/// the seam's `preserve_evicted` dropped the first focus when its
+/// landing was refused (conflict) — document/history lost.
+#[test]
+fn task490_second_stash_preserves_first_pending_custody() {
+    let _ = take_pending_detached_focus();
+    let arc = fresh_session_arc();
+    install(&arc);
+    // Occupant for scene-a: BOTH detached focuses conflict with it,
+    // so neither can land — the exact double-failure shape.
+    replace_active_doc(doc("scene-a", "occupant", 5)).expect("install occupant");
+
+    let first = DetachedFocus {
+        focus: focus_with_history("scene-a", "first", 2, "first-new"),
+        origin_path: Some(DocumentPath::new("scene-a")),
+    };
+    let second = DetachedFocus {
+        focus: focus_with_history("scene-a", "second", 3, "second-new"),
+        origin_path: Some(DocumentPath::new("scene-a")),
+    };
+
+    let evicted = stash_detached_focus(first);
+    assert!(evicted.is_none(), "first failure takes the empty custody slot");
+    let handed_back = stash_detached_focus(second);
+
+    // The FIRST pending custody survives the second failure intact.
+    let pending = take_pending_detached_focus()
+        .expect("a pending custody must survive the second consecutive failure");
+    let pending_doc = pending.focus.doc().expect("pending doc");
+    assert_eq!(
+        pending_doc.entities[0].id.as_str(),
+        "first-0",
+        "second failure must not evict the first pending custody"
+    );
+    assert_eq!(
+        pending.focus.log().map(|l| l.get_log_size()),
+        Some(1),
+        "first pending history preserved"
+    );
+    assert_eq!(
+        pending.origin_path.as_ref().map(|p| p.as_str()),
+        Some("scene-a"),
+        "first pending origin preserved"
+    );
+
+    // The second focus is returned explicitly — never silently swapped in.
+    let back = handed_back.expect("second focus handed back explicitly, first stays pending");
+    assert_eq!(
+        back.focus.doc().expect("second doc").entities[0].id.as_str(),
+        "second-0"
+    );
+
+    // Occupant untouched by either failure.
+    assert_eq!(snapshot_active_doc().expect("occupant").entities.len(), 5);
+}
+
+/// TASK-490 AC#1: while a detached focus is pending custody, NO new
+/// extraction runs — take/apply/undo are rejected BEFORE applying,
+/// so no second failure can evict the pending custody. The focused
+/// scene document + history stay byte-identical.
+#[test]
+fn task490_new_operation_rejected_before_applying_while_pending() {
+    let _ = take_pending_detached_focus();
+    let arc = fresh_session_arc();
+    install(&arc);
+    replace_active_doc(doc("scene-b", "b", 2)).expect("install B");
+    apply_command(&create("b-new")).expect("seed B history"); // B: 3 ents, log 1
+
+    let _ = stash_detached_focus(DetachedFocus {
+        focus: focus_with_history("scene-a", "a", 2, "a-new"),
+        origin_path: Some(DocumentPath::new("scene-a")),
+    });
+    assert!(has_pending_detached_focus(), "custody pending");
+
+    // Consumer-visible custody state names the pending origin.
+    match pending_custody_status() {
+        CustodyStatus::Pending(info) => {
+            assert_eq!(info.origin_path.as_ref().map(|p| p.as_str()), Some("scene-a"));
+            assert_eq!(info.scene_id.as_deref(), Some("scene-a"));
+        }
+        CustodyStatus::Clear => panic!("custody must report Pending"),
+    }
+
+    let take_result = take_focused_detached();
+    assert!(
+        matches!(
+            take_result,
+            Err(TakeFocusError::PendingCustody {
+                origin_path: Some(ref p)
+            }) if p.as_str() == "scene-a"
+        ),
+        "extraction must be refused as PendingCustody naming the origin, got {take_result:?}"
+    );
+
+    let before = snapshot_active_doc().expect("B still focused");
+    let applied = apply_command(&create("b-blocked"));
+    assert!(
+        matches!(applied, Err(ApplyError::PendingCustody { .. })),
+        "apply must be rejected before applying as PendingCustody, got {applied:?}"
+    );
+    assert_eq!(snapshot_active_doc(), Some(before.clone()), "B doc unchanged");
+    assert_eq!(log_state_snapshot().size, 1, "B history unchanged");
+
+    let undone = undo_typed();
+    assert!(
+        matches!(undone, Err(UndoRedoError::PendingCustody { .. })),
+        "undo must be rejected before running as PendingCustody, got {undone:?}"
+    );
+    assert_eq!(snapshot_active_doc(), Some(before), "undo ran nothing");
+    let state = log_state_snapshot();
+    assert!(state.can_undo && !state.can_redo, "cursor unmoved: {state:?}");
+
+    // Pending custody intact after every rejection.
+    let pending = take_pending_detached_focus().expect("pending survives rejections");
+    assert_eq!(pending.focus.doc().expect("pending doc").scene_id, "scene-a");
+    assert_eq!(pending.focus.log().map(|l| l.get_log_size()), Some(1));
+}
+
+/// TASK-490 AC#2: a restore attempt that fails again RETAINS custody
+/// (the value is not handed to a caller that may drop it); a later
+/// successful restore lands the ORIGINAL focus — document, history
+/// and origin — without repeating the operation and without
+/// overwriting another focused scene.
+#[test]
+fn task490_failed_restore_retains_custody_then_lands_without_repeating() {
+    let _ = take_pending_detached_focus();
+    let arc = fresh_session_arc();
+    install(&arc);
+    replace_active_doc(doc("scene-a", "occupant", 5)).expect("occupant A");
+
+    let _ = stash_detached_focus(DetachedFocus {
+        focus: focus_with_history("scene-a", "pend", 2, "pend-new"),
+        origin_path: Some(DocumentPath::new("scene-a")),
+    });
+
+    let res = restore_pending_detached_focus();
+    assert!(
+        matches!(
+            res,
+            Err(PendingRestoreError::StillPending {
+                access: SessionAccessKind::FocusConflict,
+                ..
+            })
+        ),
+        "conflicting occupant must refuse the restore as StillPending, got {res:?}"
+    );
+    assert!(
+        has_pending_detached_focus(),
+        "failed restore must retain custody — the only copy stays custodied"
+    );
+
+    // Make room: B becomes focused, A slot emptied (occupant discarded
+    // by this explicit test setup, as a reload/reset would do).
+    {
+        let mut guard = arc.lock().unwrap();
+        guard.focus_scene_at(
+            &DocumentPath::new("scene-b"),
+            focus_with_history("scene-b", "b", 1, "b-new"),
+        );
+        let _ = std::mem::take(&mut guard.scene_state_mut(&DocumentPath::new("scene-a")).focus);
+    }
+
+    restore_pending_detached_focus().expect("restore lands once A slot is free");
+    assert!(!has_pending_detached_focus(), "custody restored and cleared");
+
+    let guard = arc.lock().unwrap();
+    assert_eq!(
+        guard.focused_scene_path().map(|p| p.as_str().to_string()),
+        Some("scene-b".to_string()),
+        "restore must not steal the focus from scene-b"
+    );
+    let a_doc = slot_doc(&guard, "scene-a");
+    assert_eq!(a_doc.entities.len(), 3);
+    assert_eq!(
+        a_doc
+            .entities
+            .iter()
+            .filter(|e| e.id.as_str() == "pend-new")
+            .count(),
+        1,
+        "restored exactly once — the operation is never repeated"
+    );
+    assert_eq!(slot_log_size(&guard, "scene-a"), 1, "pending history landed");
+    assert_eq!(slot_doc(&guard, "scene-b").entities.len(), 2, "B untouched");
+    assert_eq!(slot_log_size(&guard, "scene-b"), 1, "B history untouched");
+}
+
+/// TASK-490 AC#1 (real Undo path): poison the undo write-back so the
+/// first failure lands in pending custody; a NEW undo on a fresh
+/// root/scene must then be rejected BEFORE running — its document
+/// and cursor unchanged, first custody intact.
+#[test]
+fn task490_poisoned_undo_then_new_undo_rejected_preserving_pending() {
+    const N: usize = 300;
+    for _attempt in 0..25 {
+        let _ = take_pending_detached_focus();
+        let arc = fresh_session_arc();
+        install(&arc);
+        replace_active_doc(doc("scene-1", "ent", N)).expect("install");
+        apply_command(&create("ent-new")).expect("seed apply");
+        let held = Arc::new(AtomicBool::new(false));
+        let holder = spawn_poison_holder_after_take(Arc::clone(&arc), Arc::clone(&held));
+        let result = undo();
+        let _ = holder.join();
+        if !held.load(Ordering::SeqCst) {
+            continue;
+        }
+        assert!(result.is_none(), "legacy undo collapses failure to None");
+        assert!(
+            has_pending_detached_focus(),
+            "first (poisoned) undo failure is in pending custody"
+        );
+
+        // Fresh root + a different scene WITH history as the would-be
+        // second operation. Seeded directly: apply is itself guarded.
+        let fresh = fresh_session_arc();
+        install(&fresh);
+        {
+            let mut guard = fresh.lock().unwrap();
+            guard.focus_scene_at(
+                &DocumentPath::new("scene-2"),
+                focus_with_history("scene-2", "x", 2, "x-new"), // 3 ents, log 1
+            );
+        }
+        let before = snapshot_active_doc().expect("scene-2 focused");
+        assert_eq!(before.entities.len(), 3);
+
+        let second = undo_typed();
+        assert!(
+            matches!(second, Err(UndoRedoError::PendingCustody { .. })),
+            "new undo must be rejected as PendingCustody while custody is pending, got {second:?}"
+        );
+        assert_eq!(
+            snapshot_active_doc(),
+            Some(before),
+            "rejected undo ran nothing on scene-2"
+        );
+        assert!(log_state_snapshot().can_undo, "scene-2 cursor unmoved");
+
+        // First custody still holds the post-undo scene-1 (ent-new gone).
+        let pending = take_pending_detached_focus().expect("first custody preserved");
+        let pending_doc = pending.focus.doc().expect("pending doc");
+        assert_eq!(pending_doc.entities.len(), N);
+        assert_eq!(
+            pending_doc
+                .entities
+                .iter()
+                .filter(|e| e.id.as_str() == "ent-new")
+                .count(),
+            0
+        );
+        return;
+    }
+    panic!("holder never poisoned mid-window in 25 attempts");
 }

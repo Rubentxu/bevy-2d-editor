@@ -86,11 +86,28 @@
 //!
 //! String seams (`DispatchError`, `JsValue`, `apply_envelope_internal`)
 //! cannot carry a `SceneFocus`. When such a seam must report a failed
-//! write-back it stashes the detached focus via
-//! [`stash_detached_focus`] (one pending focus per thread — bounded
+//! write-back it custodies the detached focus via
+//! [`custody_detached_focus`] (one pending focus per thread — bounded
 //! custody, never a second scene registry) and reports an error instead
 //! of success. Recovery is explicit: [`restore_pending_detached_focus`]
 //! lands it without repeating the command.
+//!
+//! ## Pending custody blocks new extractions (TASK-490)
+//!
+//! While a detached focus is pending custody, the shared frontier
+//! ([`take_focused_detached`]) refuses EVERY new extraction with
+//! [`TakeFocusError::PendingCustody`] before touching the session —
+//! apply/undo/redo/dispatch are rejected before running, so a second
+//! consecutive failure can never evict the pending document/history.
+//! Stashing over an occupied slot first tries to restore the occupant
+//! and, if that is refused, preserves it and hands the new focus back
+//! explicitly ([`stash_detached_focus`] returns `Some`). A failed
+//! restore re-custodies the focus ([`PendingRestoreError::StillPending`])
+//! instead of handing the only copy to a caller that may drop it.
+//! [`pending_custody_status`] lets consumers distinguish clear vs
+//! pending custody; typed errors distinguish the operation outcome
+//! (applied/rejected/not-run) from the custody outcome
+//! (pending/restored).
 
 use std::time::{Duration, Instant};
 
@@ -172,6 +189,13 @@ pub enum ApplyError {
         origin_path: Option<DocumentPath>,
         outcome: Box<DetachedApplyOutcome>,
     },
+    /// TASK-490: the command was REJECTED BEFORE APPLYING because a
+    /// detached focus is pending custody on this thread. Nothing ran
+    /// and nothing was applied; restore the pending custody and then
+    /// retry the command if still wanted.
+    PendingCustody {
+        origin_path: Option<DocumentPath>,
+    },
 }
 
 impl std::fmt::Display for DetachedApplyOutcome {
@@ -199,6 +223,11 @@ impl std::fmt::Display for ApplyError {
             } => write!(
                 f,
                 "focus write-back to session failed ({access}); session slot left empty; {outcome} — detached focus carried in error, restore it instead of re-applying"
+            ),
+            Self::PendingCustody { origin_path } => write!(
+                f,
+                "command rejected before applying: detached custody pending for origin '{}' — operation did not run; restore pending custody first, then retry",
+                origin_path.as_ref().map(|p| p.as_str()).unwrap_or("<unknown>")
             ),
         }
     }
@@ -414,6 +443,14 @@ pub enum TakeFocusError {
     /// The take never ran (contended/poisoned/absent); the session
     /// slot is intact and the operation may be retried later.
     SessionUnavailable { access: SessionAccessKind },
+    /// TASK-490: a detached focus is pending custody on this thread.
+    /// The take refused BEFORE touching the session lock, so the
+    /// operation has NOT run and the pending document/history cannot
+    /// be evicted by a second consecutive failure. Restore the
+    /// pending custody first, then retry the operation if wanted.
+    PendingCustody {
+        origin_path: Option<DocumentPath>,
+    },
 }
 
 impl std::fmt::Display for TakeFocusError {
@@ -423,6 +460,11 @@ impl std::fmt::Display for TakeFocusError {
             Self::SessionUnavailable { access } => {
                 write!(f, "editor session unavailable ({access})")
             }
+            Self::PendingCustody { origin_path } => write!(
+                f,
+                "detached custody pending for origin '{}'; restore pending custody first — operation did not run",
+                origin_path.as_ref().map(|p| p.as_str()).unwrap_or("<unknown>")
+            ),
         }
     }
 }
@@ -445,6 +487,15 @@ pub struct DetachedFocus {
 /// so the no-active-document path leaves the slot (and its TASK-437
 /// retained revision) untouched.
 pub fn take_focused_detached() -> Result<DetachedFocus, TakeFocusError> {
+    // TASK-490 guard: pending custody blocks every new extraction
+    // BEFORE the session lock is touched (no lock widening — the
+    // check is a thread-local peek). Running a new operation here
+    // could fail its write-back and evict the pending custody.
+    if let CustodyStatus::Pending(info) = pending_custody_status() {
+        return Err(TakeFocusError::PendingCustody {
+            origin_path: info.origin_path,
+        });
+    }
     match crate::ports_bridge::try_with_scene_mut(|s| {
         let origin_path = s.focused_scene_path();
         match s.focused_scene() {
@@ -665,16 +716,97 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-/// Stash a detached focus whose write-back failed at a seam that
-/// cannot carry it (TASK-481). Returns the previously pending focus,
-/// if any: custody is bounded to one, so the CALLER owns the evicted
-/// value and must restore or explicitly discard it — nothing is
-/// silently overwritten here.
-pub fn stash_detached_focus(detached: DetachedFocus) -> Option<DetachedFocus> {
-    PENDING_DETACHED_FOCUS.with(|cell| cell.borrow_mut().replace(detached))
+/// Observation of the pending custody slot (TASK-490): identity of
+/// the custodied focus WITHOUT taking it, so consumers can tell
+/// clear vs pending custody (and which origin/revision is at stake)
+/// while the value itself stays custodied.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PendingCustodyInfo {
+    /// Scene path the pending focus was taken from, when known.
+    pub origin_path: Option<DocumentPath>,
+    /// Scene id of the pending document, when focused.
+    pub scene_id: Option<String>,
+    /// Revision counter of the pending focus at custody time.
+    pub revision: u64,
 }
 
-/// Take the pending detached focus, if any (TASK-481).
+/// Custody state of this thread (TASK-490): `Clear` = no detached
+/// focus awaits restore; `Pending` = exactly one does. Distinct
+/// from the operation outcome (applied/rejected/not-run) carried by
+/// the typed operation errors.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CustodyStatus {
+    Clear,
+    Pending(PendingCustodyInfo),
+}
+
+impl CustodyStatus {
+    /// Whether a detached focus is pending restore.
+    pub fn is_pending(&self) -> bool {
+        matches!(self, Self::Pending(_))
+    }
+}
+
+/// Current custody status on this thread (TASK-490).
+pub fn pending_custody_status() -> CustodyStatus {
+    PENDING_DETACHED_FOCUS.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .map(|d| {
+                CustodyStatus::Pending(PendingCustodyInfo {
+                    origin_path: d.origin_path.clone(),
+                    scene_id: d.focus.doc().map(|doc| doc.scene_id.clone()),
+                    revision: d.focus.revision(),
+                })
+            })
+            .unwrap_or(CustodyStatus::Clear)
+    })
+}
+
+/// Stash a detached focus whose write-back failed at a seam that
+/// cannot carry it (TASK-481; contract hardened in TASK-490).
+///
+/// - Slot free: the focus becomes the pending custody; returns `None`.
+/// - Slot occupied: the occupant is first offered to the session
+///   via [`write_back_detached`]. If it lands, the new focus takes
+///   the slot; returns `None`. If the occupant is refused again it
+///   is RE-CUSTODIED untouched and the NEW focus is returned in
+///   `Some` — handed back explicitly, never silently swapped in
+///   over (or dropped alongside) the previous pending custody.
+///   Custody therefore never holds two values (no queue) and never
+///   loses the first one to a second consecutive failure.
+pub fn stash_detached_focus(detached: DetachedFocus) -> Option<DetachedFocus> {
+    // Take the occupant out first (borrow released) so the restore
+    // attempt below never runs under the custody borrow.
+    let occupant = PENDING_DETACHED_FOCUS.with(|cell| cell.borrow_mut().take());
+    match occupant {
+        None => {
+            PENDING_DETACHED_FOCUS.with(|cell| cell.borrow_mut().replace(detached));
+            None
+        }
+        Some(prev) => match write_back_detached(prev) {
+            Ok(()) => {
+                PENDING_DETACHED_FOCUS.with(|cell| cell.borrow_mut().replace(detached));
+                None
+            }
+            Err(failure) => {
+                // Previous pending preserved exactly as it was; the
+                // new focus goes back to the caller explicitly.
+                PENDING_DETACHED_FOCUS.with(|cell| {
+                    cell.borrow_mut().replace(DetachedFocus {
+                        focus: failure.focus,
+                        origin_path: failure.origin_path,
+                    })
+                });
+                Some(detached)
+            }
+        },
+    }
+}
+
+/// Take the pending detached focus, if any (TASK-481). Taking it is
+/// an explicit ownership transfer: custody becomes `Clear` and the
+/// caller now owns document + history (restore or discard them).
 pub fn take_pending_detached_focus() -> Option<DetachedFocus> {
     PENDING_DETACHED_FOCUS.with(|cell| cell.borrow_mut().take())
 }
@@ -684,34 +816,157 @@ pub fn has_pending_detached_focus() -> bool {
     PENDING_DETACHED_FOCUS.with(|cell| cell.borrow().is_some())
 }
 
+/// Outcome of [`custody_detached_focus`] (TASK-490): the explicit
+/// custody result every string seam reports from. `Pending` is the
+/// only outcome reachable from a real operation (the take guard
+/// refuses new extractions while custody is pending); the
+/// `PreviousPreserved*` outcomes cover a direct second stash and
+/// guarantee the FIRST pending custody is never the lost one.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CustodyReport {
+    /// The focus is now the (single) pending custody.
+    Pending {
+        origin_path: Option<DocumentPath>,
+    },
+    /// A previous pending custody could not be restored and stays
+    /// pending; the new focus landed directly in the session, so
+    /// nothing was lost.
+    PreviousPreservedLanded {
+        pending_origin_path: Option<DocumentPath>,
+        landed_origin_path: Option<DocumentPath>,
+    },
+    /// A previous pending custody could not be restored and stays
+    /// pending; the new focus could neither be custodied nor
+    /// landed and was NOT preserved. Reported explicitly — never
+    /// silent. Unreachable from real operations under the
+    /// [`take_focused_detached`] guard.
+    PreviousPreservedUnlanded {
+        pending_origin_path: Option<DocumentPath>,
+        rejected_origin_path: Option<DocumentPath>,
+    },
+}
+
+impl CustodyReport {
+    /// Origin of the custody still pending after the call.
+    pub fn pending_origin_path(&self) -> &Option<DocumentPath> {
+        match self {
+            Self::Pending { origin_path } => origin_path,
+            Self::PreviousPreservedLanded {
+                pending_origin_path,
+                ..
+            } => pending_origin_path,
+            Self::PreviousPreservedUnlanded {
+                pending_origin_path,
+                ..
+            } => pending_origin_path,
+        }
+    }
+}
+
+/// Centralized seam custody (TASK-490): custody a detached focus
+/// whose write-back failed at a seam that cannot carry it, with an
+/// explicit [`CustodyReport`]. All string seams (`undo`/`redo`
+/// legacy forms, `undo_redo_failure_message`, kernel dispatch,
+/// `apply_envelope_internal`) go through here — there is no second
+/// eviction policy. A handed-back focus (previous pending refused
+/// its restore) gets one direct landing attempt so that, whenever
+/// possible, nothing is lost on either side.
+pub fn custody_detached_focus(detached: DetachedFocus) -> CustodyReport {
+    let origin_path = detached.origin_path.clone();
+    match stash_detached_focus(detached) {
+        None => CustodyReport::Pending { origin_path },
+        Some(back) => {
+            let landed_origin_path = back.origin_path.clone();
+            let pending_origin_path = match pending_custody_status() {
+                CustodyStatus::Pending(info) => info.origin_path,
+                CustodyStatus::Clear => None,
+            };
+            match write_back_detached(back) {
+                Ok(()) => CustodyReport::PreviousPreservedLanded {
+                    pending_origin_path,
+                    landed_origin_path,
+                },
+                Err(failure) => CustodyReport::PreviousPreservedUnlanded {
+                    pending_origin_path,
+                    rejected_origin_path: failure.origin_path,
+                },
+            }
+        }
+    }
+}
+
 /// Why [`restore_pending_detached_focus`] did not land the focus.
 #[derive(Debug)]
 pub enum PendingRestoreError {
-    /// No detached focus is pending on this thread.
+    /// No detached focus is pending on this thread (custody clear).
     NoPending,
-    /// The landing was refused again; the focus is carried in the
-    /// failure (NOT re-stashed — the caller decides its fate).
-    WriteBack(FocusWriteBackFailure),
+    /// The landing was refused again; custody is RETAINED — the
+    /// focus is back in the pending slot, not handed to the caller.
+    /// `access`/`conflict` name the refusal exactly as the original
+    /// write-back failure did; retry the restore later (e.g. into a
+    /// fresh root), never repeat the operation that produced it.
+    StillPending {
+        access: SessionAccessKind,
+        origin_path: Option<DocumentPath>,
+        conflict: Option<FocusConflict>,
+    },
 }
 
 impl std::fmt::Display for PendingRestoreError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::NoPending => write!(f, "no pending detached focus to restore"),
-            Self::WriteBack(e) => write!(f, "{e}"),
+            Self::StillPending {
+                access, conflict, ..
+            } => match conflict {
+                Some(c) => write!(
+                    f,
+                    "pending detached focus could not be restored ({c}); custody retained — restore again later, do not repeat the operation"
+                ),
+                None => write!(
+                    f,
+                    "pending detached focus could not be restored ({access}); custody retained — restore again later, do not repeat the operation"
+                ),
+            },
         }
     }
 }
 
 impl std::error::Error for PendingRestoreError {}
 
-/// Restore the pending detached focus stashed by a string seam
-/// (TASK-481). Lands document + history WITHOUT repeating the
-/// command/undo/redo that produced it. On failure the focus comes
-/// back inside [`PendingRestoreError::WriteBack`].
+/// Restore the pending detached focus custodied by a string seam
+/// (TASK-481; retention hardened in TASK-490). Lands document +
+/// history in their ORIGIN slot WITHOUT repeating the
+/// command/undo/redo that produced them, and never overwrites a
+/// different focused scene. On refusal the focus is RE-CUSTODIED
+/// and [`PendingRestoreError::StillPending`] is returned — the
+/// only copy is never handed out for the caller to drop.
 pub fn restore_pending_detached_focus() -> Result<(), PendingRestoreError> {
     let detached = take_pending_detached_focus().ok_or(PendingRestoreError::NoPending)?;
-    write_back_detached(detached).map_err(PendingRestoreError::WriteBack)
+    match write_back_detached(detached) {
+        Ok(()) => Ok(()),
+        Err(failure) => {
+            // Retain custody. The slot is empty here: we took the
+            // occupant above and `write_back_detached` never touches
+            // the custody slot, so nothing can have intervened on
+            // this thread. The defensive landed attempt covers the
+            // impossible remainder explicitly instead of dropping it.
+            let evicted = PENDING_DETACHED_FOCUS.with(|cell| {
+                cell.borrow_mut().replace(DetachedFocus {
+                    focus: failure.focus,
+                    origin_path: failure.origin_path.clone(),
+                })
+            });
+            if let Some(prev) = evicted {
+                let _ = write_back_detached(prev);
+            }
+            Err(PendingRestoreError::StillPending {
+                access: failure.access,
+                origin_path: failure.origin_path,
+                conflict: failure.conflict,
+            })
+        }
+    }
 }
 
 /// Apply a command to the focused scene, record the inverse in the
@@ -736,6 +991,9 @@ pub fn apply_command(envelope: &CommandEnvelope) -> Result<ApplyResult, ApplyErr
         Err(TakeFocusError::NoActiveDocument) => return Err(ApplyError::NoActiveDocument),
         Err(TakeFocusError::SessionUnavailable { .. }) => {
             return Err(ApplyError::SessionUnavailable);
+        }
+        Err(TakeFocusError::PendingCustody { origin_path }) => {
+            return Err(ApplyError::PendingCustody { origin_path });
         }
     };
 
@@ -829,6 +1087,12 @@ pub enum UndoRedoError {
         snapshot: Option<SceneDocument>,
         applier_error: Option<Box<SceneFocusError>>,
     },
+    /// TASK-490: undo/redo was REJECTED BEFORE RUNNING because a
+    /// detached focus is pending custody on this thread. Nothing
+    /// ran; restore the pending custody and then retry if wanted.
+    PendingCustody {
+        origin_path: Option<DocumentPath>,
+    },
 }
 
 impl std::fmt::Display for UndoRedoError {
@@ -860,6 +1124,11 @@ impl std::fmt::Display for UndoRedoError {
                     "focus write-back to session failed ({access}); session slot left empty; {outcome} — detached focus carried in error, restore it instead of repeating"
                 )
             }
+            Self::PendingCustody { origin_path } => write!(
+                f,
+                "operation rejected before running: detached custody pending for origin '{}' — nothing ran; restore pending custody first, then retry",
+                origin_path.as_ref().map(|p| p.as_str()).unwrap_or("<unknown>")
+            ),
         }
     }
 }
@@ -882,6 +1151,9 @@ fn undo_redo_typed(
         Err(TakeFocusError::NoActiveDocument) => return Err(UndoRedoError::NoActiveDocument),
         Err(TakeFocusError::SessionUnavailable { access }) => {
             return Err(UndoRedoError::SessionUnavailable { access });
+        }
+        Err(TakeFocusError::PendingCustody { origin_path }) => {
+            return Err(UndoRedoError::PendingCustody { origin_path });
         }
     };
     // Restore the taken focus on every exit path (TASK-48): escaping
@@ -927,16 +1199,20 @@ pub fn redo_typed() -> Result<SceneDocument, UndoRedoError> {
 /// no active document, applier failure (focus restored), or a
 /// permanently unavailable session lock. TASK-481: a
 /// `FocusNotRestored` outcome no longer drops the carried focus into
-/// the void — it is stashed as the pending detached focus
-/// ([`restore_pending_detached_focus`]) before `None` is returned,
-/// so document + history survive the `Option` collapse.
+/// the void — it is custodied as the pending detached focus
+/// ([`custody_detached_focus`]; recover with
+/// [`restore_pending_detached_focus`]) before `None` is returned,
+/// so document + history survive the `Option` collapse. TASK-490:
+/// while custody is pending, typed undo/redo reject BEFORE running
+/// (`PendingCustody`), so this legacy form returns `None` without
+/// running anything and without touching the pending custody.
 pub fn undo() -> Option<SceneDocument> {
     match undo_typed() {
         Ok(snap) => Some(snap),
         Err(UndoRedoError::FocusNotRestored {
             focus, origin_path, ..
         }) => {
-            preserve_evicted(stash_detached_focus(DetachedFocus { focus, origin_path }));
+            let _ = custody_detached_focus(DetachedFocus { focus, origin_path });
             None
         }
         Err(_) => None,
@@ -952,21 +1228,10 @@ pub fn redo() -> Option<SceneDocument> {
         Err(UndoRedoError::FocusNotRestored {
             focus, origin_path, ..
         }) => {
-            preserve_evicted(stash_detached_focus(DetachedFocus { focus, origin_path }));
+            let _ = custody_detached_focus(DetachedFocus { focus, origin_path });
             None
         }
         Err(_) => None,
-    }
-}
-
-/// A stash evicted a previously pending focus: try to land it once
-/// (bounded, non-replacing). If even that is refused the evicted
-/// focus is dropped — custody is bounded to one pending focus and
-/// the failure that caused the eviction has already been reported
-/// to the caller by the seam that stashed. (TASK-481)
-fn preserve_evicted(evicted: Option<DetachedFocus>) {
-    if let Some(prev) = evicted {
-        let _ = write_back_detached(prev);
     }
 }
 
@@ -993,13 +1258,24 @@ impl std::fmt::Display for UndoRedoOp {
 ///   loaded" (the TASK-484 residue: the `Option` form mapped both to
 ///   the same misleading text);
 /// - unavailable session names the access kind and that nothing ran;
-/// - `FocusNotRestored` stashes the carried focus as pending custody
-///   and says the operation DID run detached — repeat nothing,
-///   restore the pending focus instead.
+/// - `FocusNotRestored` custodies the carried focus as pending
+///   custody and says the operation DID run detached — repeat
+///   nothing, restore the pending focus instead;
+/// - `PendingCustody` (TASK-490) says nothing ran, names the pending
+///   origin, and forbids nothing about a retry AFTER restore: the
+///   operation was NOT applied, so it is not a repeat to run it then.
 pub fn undo_redo_failure_message(err: UndoRedoError, op: UndoRedoOp) -> String {
     match err {
         UndoRedoError::NoActiveDocument => {
             "No scene loaded — call load_scene_json first".to_string()
+        }
+        UndoRedoError::PendingCustody { origin_path } => {
+            format!(
+                "{op} did not run — detached custody pending for origin '{}'; \
+                 restore pending custody first (restore_pending_detached_focus), \
+                 then retry the {op}; nothing was applied or repeated",
+                origin_path.as_ref().map(|p| p.as_str()).unwrap_or("<unknown>")
+            )
         }
         UndoRedoError::SessionUnavailable { access } => {
             format!("Editor session unavailable ({access}); {op} did not run and may be retried")
@@ -1018,16 +1294,39 @@ pub fn undo_redo_failure_message(err: UndoRedoError, op: UndoRedoOp) -> String {
             snapshot,
             applier_error,
         } => {
-            preserve_evicted(stash_detached_focus(DetachedFocus { focus, origin_path }));
+            let report = custody_detached_focus(DetachedFocus { focus, origin_path });
             let outcome = match (snapshot, applier_error) {
                 (Some(_), _) => format!("{op} WAS applied in the detached focus"),
                 (None, Some(e)) => format!("{op} was rejected locally ({e})"),
                 (None, None) => format!("{op} outcome unrecorded"),
             };
+            let custody_clause = match &report {
+                CustodyReport::Pending { .. } => String::new(),
+                CustodyReport::PreviousPreservedLanded {
+                    pending_origin_path,
+                    ..
+                } => format!(
+                    "; previous pending custody preserved for origin '{}' and this focus landed directly — restore the pending custody, do not repeat the {op}",
+                    pending_origin_path
+                        .as_ref()
+                        .map(|p| p.as_str())
+                        .unwrap_or("<unknown>")
+                ),
+                CustodyReport::PreviousPreservedUnlanded {
+                    pending_origin_path,
+                    ..
+                } => format!(
+                    "; previous pending custody preserved for origin '{}'; this detached focus could not be custodied or landed and was NOT preserved — do not repeat the {op}",
+                    pending_origin_path
+                        .as_ref()
+                        .map(|p| p.as_str())
+                        .unwrap_or("<unknown>")
+                ),
+            };
             format!(
                 "Focus write-back to session failed ({access}); {outcome}; \
                  detached scene and history preserved for restore_pending_detached_focus — \
-                 do not repeat the {op}"
+                 do not repeat the {op}{custody_clause}"
             )
         }
     }

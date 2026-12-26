@@ -574,6 +574,15 @@ pub fn dispatch_command_via_kernel(
                     "EditorSession unavailable ({access})"
                 )));
             }
+            Err(crate::scene_session::TakeFocusError::PendingCustody { origin_path }) => {
+                // TASK-490: rejected BEFORE applying — the command did
+                // not run, so retrying it after restore is no repeat.
+                return Err(DispatchError::ExecutionFailed(format!(
+                    "command rejected before applying: detached custody pending for origin '{}'; \
+                     restore pending custody first (restore_pending_detached_focus) — command did not run",
+                    origin_path.as_ref().map(|p| p.as_str()).unwrap_or("<unknown>")
+                )));
+            }
         };
 
         // Capture every fallible step's outcome first, then write the
@@ -657,21 +666,21 @@ pub fn dispatch_command_via_kernel(
                     }
                     Err(e) => format!("command was rejected: {e}"),
                 };
-                if let Some(evicted) = crate::scene_session::stash_detached_focus(
+                // TASK-490: centralized custody with explicit report.
+                // The take guard makes `Pending` the only outcome
+                // reachable here; a previous pending custody can
+                // never be the value lost to this failure.
+                let report = crate::scene_session::custody_detached_focus(
                     crate::scene_session::DetachedFocus {
                         focus: failure.focus,
                         origin_path: failure.origin_path.clone(),
                     },
-                ) {
-                    // Bounded custody (one pending focus): try to land
-                    // the evicted one once; its loss is bounded by the
-                    // error reported below.
-                    let _ = crate::scene_session::write_back_detached(evicted);
-                }
+                );
+                let custody_clause = custody_clause(&report);
                 return Err(DispatchError::ExecutionFailed(format!(
                     "focus write-back to session failed ({}); {kernel_outcome}; \
                      detached scene and history preserved — restore with \
-                     restore_pending_detached_focus, do not repeat the command",
+                     restore_pending_detached_focus, do not repeat the command{custody_clause}",
                     failure.access,
                 )));
             }
@@ -687,6 +696,36 @@ pub fn dispatch_command_via_kernel(
     Ok(result_json)
 }
 
+/// Custody clause for seam error messages (TASK-490): empty for the
+/// normal `Pending` outcome; explicit when a previous pending
+/// custody was preserved instead (unreachable from real operations
+/// under the take guard, reported rather than hidden if ever hit).
+fn custody_clause(report: &scene_session::CustodyReport) -> String {
+    match report {
+        scene_session::CustodyReport::Pending { .. } => String::new(),
+        scene_session::CustodyReport::PreviousPreservedLanded {
+            pending_origin_path,
+            ..
+        } => format!(
+            "; previous pending custody preserved for origin '{}'; this focus landed directly",
+            pending_origin_path
+                .as_ref()
+                .map(|p| p.as_str())
+                .unwrap_or("<unknown>")
+        ),
+        scene_session::CustodyReport::PreviousPreservedUnlanded {
+            pending_origin_path,
+            ..
+        } => format!(
+            "; previous pending custody preserved for origin '{}'; this detached focus could not be custodied or landed and was NOT preserved",
+            pending_origin_path
+                .as_ref()
+                .map(|p| p.as_str())
+                .unwrap_or("<unknown>")
+        ),
+    }
+}
+
 /// Legacy v0.88 path: direct dispatch through scene_session::apply_command.
 /// v0.91 PR5: removed. ADR-0032 established the kernel as the single
 /// dispatch path; the legacy fallback is no longer reachable.
@@ -695,9 +734,11 @@ pub fn dispatch_command_via_kernel(
 /// `place_scene_instance` and `replace_scene_instance_asset` so they
 /// do not have to round-trip through JSON.
 pub(crate) fn apply_envelope_internal(envelope: &CommandEnvelope) -> Result<SceneDocument, String> {
-    // TASK-481: this `String` seam cannot carry the detached focus of
-    // a `FocusNotRestored` outcome — stash it as pending custody
-    // instead of dropping it while formatting the error.
+    // TASK-481/490: this `String` seam cannot carry the detached focus
+    // of a `FocusNotRestored` outcome — custody it centrally instead
+    // of dropping it while formatting the error. A `PendingCustody`
+    // outcome needs no custody work: it reaches the `Err(e)` arm
+    // below naming the rejection-before-applying.
     match scene_session::apply_command(envelope) {
         Ok(result) => Ok(result.snapshot),
         Err(scene_session::ApplyError::FocusNotRestored {
@@ -706,18 +747,15 @@ pub(crate) fn apply_envelope_internal(envelope: &CommandEnvelope) -> Result<Scen
             origin_path,
             outcome,
         }) => {
-            if let Some(evicted) = scene_session::stash_detached_focus(
-                scene_session::DetachedFocus {
-                    focus: *focus,
-                    origin_path,
-                },
-            ) {
-                let _ = scene_session::write_back_detached(evicted);
-            }
+            let report = scene_session::custody_detached_focus(scene_session::DetachedFocus {
+                focus: *focus,
+                origin_path,
+            });
+            let custody_clause = custody_clause(&report);
             Err(format!(
                 "apply_envelope_internal: focus write-back to session failed ({access}); \
                  {outcome}; detached scene and history preserved — restore with \
-                 restore_pending_detached_focus, do not repeat the command"
+                 restore_pending_detached_focus, do not repeat the command{custody_clause}"
             ))
         }
         Err(e) => Err(format!("apply_envelope_internal: {e}")),
@@ -1200,6 +1238,45 @@ pub fn redo() -> Result<String, JsValue> {
             e,
             scene_session::UndoRedoOp::Redo,
         ))),
+    }
+}
+
+/// Restore a pending detached custody (TASK-490 consumer recovery):
+/// lands the custodied document + history in their origin slot
+/// WITHOUT repeating the command/undo/redo that produced them.
+/// Success JSON distinguishes the custody outcome from the original
+/// operation outcome: `{"custody":"restored"}` or, when nothing was
+/// pending, `{"custody":"clear"}`. A refused restore is an error
+/// naming the retained pending custody (`StillPending`) — retry
+/// later, never repeat the operation.
+#[wasm_bindgen]
+pub fn restore_pending_detached_focus() -> Result<String, JsValue> {
+    match scene_session::restore_pending_detached_focus() {
+        Ok(()) => Ok(serde_json::json!({ "custody": "restored" }).to_string()),
+        Err(scene_session::PendingRestoreError::NoPending) => {
+            Ok(serde_json::json!({ "custody": "clear" }).to_string())
+        }
+        Err(e) => Err(JsValue::from_str(&e.to_string())),
+    }
+}
+
+/// Pending custody status as JSON (TASK-490): `{"custody":"clear"}`
+/// or `{"custody":"pending","origin_path":...,"scene_id":...,
+/// "revision":...}` — lets the consumer distinguish pending vs
+/// restored custody without taking the custodied focus.
+#[wasm_bindgen]
+pub fn get_pending_custody_status() -> String {
+    match scene_session::pending_custody_status() {
+        scene_session::CustodyStatus::Clear => {
+            serde_json::json!({ "custody": "clear" }).to_string()
+        }
+        scene_session::CustodyStatus::Pending(info) => serde_json::json!({
+            "custody": "pending",
+            "origin_path": info.origin_path.as_ref().map(|p| p.as_str()),
+            "scene_id": info.scene_id,
+            "revision": info.revision,
+        })
+        .to_string(),
     }
 }
 
