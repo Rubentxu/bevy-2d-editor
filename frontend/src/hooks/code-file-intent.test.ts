@@ -25,6 +25,10 @@
  *   the continuation; double claims collapse to one; a failed
  *   save re-arms the same intention; superseding invalidates
  *   every claim for the previous id
+ * - code-leave flow (TASK-510): the AppShell trio reuses the same
+ *   gate — lazy offer capturing the deferred target, save and
+ *   discard sharing the single flight slot, cancel during either
+ *   flight blocking the leave, failure re-arming the same target
  */
 
 import {
@@ -367,6 +371,208 @@ async function proofGate(): Promise<void> {
   }
 }
 
+// ── code-leave flow (TASK-510): the AppShell trio on the same gate ───
+
+type CodeLeaveIntent = { intentId: number; target: string | null };
+
+/**
+ * Mirrors useSceneHandlers.handleCodeSaveAndLeave /
+ * handleCodeDiscardAndLeave claim-for-claim for the AppShell code
+ * dialog: lazily offer the intention capturing the deferred
+ * target, claim the single flight slot, await the deferred
+ * save/discard, re-arm on failure, claim the continuation once.
+ * Returns the target the leave would navigate to, or null.
+ */
+async function codeLeaveFlow(
+  gate: PendingIntentGate<CodeLeaveIntent>,
+  seq: { next: number },
+  offeredTarget: string | null,
+  flight: Deferred<void>,
+): Promise<string | null> {
+  if (gate.intent === null) {
+    gate.open({ intentId: ++seq.next, target: offeredTarget });
+  }
+  const claimed = gate.beginSave();
+  if (!claimed) return null;
+  try {
+    await flight.promise;
+  } catch {
+    gate.failSave(claimed.intentId);
+    return null;
+  }
+  const intent = gate.claimSaveContinuation(claimed.intentId);
+  return intent ? intent.target : null;
+}
+
+async function proofCodeLeaveFlow(): Promise<void> {
+  // Save ok: the captured destination is claimed exactly once.
+  {
+    const gate = new PendingIntentGate<CodeLeaveIntent>();
+    const seq = { next: 0 };
+    const flight = deferred<void>();
+    const flow = codeLeaveFlow(gate, seq, "scene", flight);
+    check(gate.busy, "leave: save flight is busy (dialog shows wait)");
+    flight.resolve();
+    eq(await flow, "scene", "leave: save success claims the captured target");
+    check(
+      gate.claimSaveContinuation(1) === null,
+      "leave: continuation cannot be claimed twice",
+    );
+    // A second attempt after settling finds no live intention to begin.
+    check(
+      gate.beginSave() === null,
+      "leave: settled gate begins no further save",
+    );
+  }
+
+  // Double attempt during the flight: one slot for save and discard.
+  {
+    const gate = new PendingIntentGate<CodeLeaveIntent>();
+    const seq = { next: 0 };
+    const flight = deferred<void>();
+    const flow = codeLeaveFlow(gate, seq, "scene", flight);
+    eq(
+      await codeLeaveFlow(gate, seq, "scene", deferred<void>()),
+      null,
+      "leave: double save during flight claims nothing",
+    );
+    eq(
+      await codeLeaveFlow(gate, seq, "scene", deferred<void>()),
+      null,
+      "leave: discard during save flight shares the slot and is refused",
+    );
+    flight.resolve();
+    eq(await flow, "scene", "leave: the single flight still owns the leave");
+  }
+
+  // Cancel (mouse or Escape — same settle) during the save flight.
+  {
+    const gate = new PendingIntentGate<CodeLeaveIntent>();
+    const seq = { next: 0 };
+    const flight = deferred<void>();
+    const flow = codeLeaveFlow(gate, seq, "scene", flight);
+    gate.cancel();
+    check(!gate.busy, "leave: cancel during flight clears busy");
+    flight.resolve();
+    eq(
+      await flow,
+      null,
+      "leave: save landing after cancel runs no continuation",
+    );
+  }
+
+  // Cancel during the discard flight blocks the leave too.
+  {
+    const gate = new PendingIntentGate<CodeLeaveIntent>();
+    const seq = { next: 0 };
+    const flight = deferred<void>();
+    const flow = codeLeaveFlow(gate, seq, "play", flight);
+    gate.cancel();
+    flight.resolve();
+    eq(
+      await flow,
+      null,
+      "leave: discard landing after cancel runs no continuation",
+    );
+  }
+
+  // Discard ok: claimed once with the captured target.
+  {
+    const gate = new PendingIntentGate<CodeLeaveIntent>();
+    const seq = { next: 0 };
+    const flight = deferred<void>();
+    const flow = codeLeaveFlow(gate, seq, "play", flight);
+    flight.resolve();
+    eq(await flow, "play", "leave: discard success claims the captured target");
+    check(
+      gate.beginSave() === null && gate.intent === null,
+      "leave: settled discard leaves no live intention to begin again",
+    );
+  }
+
+  // Failed save re-arms the same intention and destination (TASK-469).
+  {
+    const gate = new PendingIntentGate<CodeLeaveIntent>();
+    const seq = { next: 0 };
+    const flight = deferred<void>();
+    const flow = codeLeaveFlow(gate, seq, "scene", flight);
+    flight.reject(new Error("injected write failure"));
+    eq(await flow, null, "leave: failed save claims no continuation");
+    eq(
+      gate.intent?.target,
+      "scene",
+      "leave: failed save keeps the destination for retry",
+    );
+    check(!gate.busy, "leave: failed save clears busy for retry");
+    const retry = deferred<void>();
+    const retryFlow = codeLeaveFlow(gate, seq, "scene", retry);
+    retry.resolve();
+    eq(
+      await retryFlow,
+      "scene",
+      "leave: retry after failure reaches the same destination once",
+    );
+  }
+
+  // Failed discard re-arms; a following cancel settles for good.
+  {
+    const gate = new PendingIntentGate<CodeLeaveIntent>();
+    const seq = { next: 0 };
+    const flight = deferred<void>();
+    const flow = codeLeaveFlow(gate, seq, "scene", flight);
+    flight.reject(new Error("injected discard failure"));
+    eq(await flow, null, "leave: failed discard claims no continuation");
+    eq(
+      gate.intent?.intentId,
+      1,
+      "leave: failed discard keeps the intention live",
+    );
+    gate.cancel();
+    check(
+      gate.intent === null && gate.beginSave() === null,
+      "leave: cancel after a failed flight settles for good",
+    );
+  }
+
+  // Supersede: a newer offer during the flight kills the old claim.
+  {
+    const gate = new PendingIntentGate<CodeLeaveIntent>();
+    const seq = { next: 0 };
+    const flight = deferred<void>();
+    const flow = codeLeaveFlow(gate, seq, "scene", flight);
+    gate.open({ intentId: ++seq.next, target: "play" });
+    flight.resolve();
+    eq(
+      await flow,
+      null,
+      "leave: superseded flight completion claims no continuation",
+    );
+    const flight2 = deferred<void>();
+    const flow2 = codeLeaveFlow(gate, seq, "play", flight2);
+    flight2.resolve();
+    eq(
+      await flow2,
+      "play",
+      "leave: newest intention resolves to its own destination",
+    );
+  }
+
+  // Late failure after cancel must not resurrect the leave.
+  {
+    const gate = new PendingIntentGate<CodeLeaveIntent>();
+    const seq = { next: 0 };
+    const flight = deferred<void>();
+    const flow = codeLeaveFlow(gate, seq, "scene", flight);
+    gate.cancel();
+    flight.reject(new Error("late write failure"));
+    eq(await flow, null, "leave: late failure after cancel claims nothing");
+    check(
+      gate.intent === null,
+      "leave: late failure after cancel does not resurrect the intention",
+    );
+  }
+}
+
 // ── main ─────────────────────────────────────────────────────────────
 
 async function main(): Promise<void> {
@@ -374,6 +580,7 @@ async function main(): Promise<void> {
   proofSaveKey();
   proofCreateAutoOpen();
   await proofGate();
+  await proofCodeLeaveFlow();
   console.log(
     `CODE-FILE-INTENT NODE PROOF: PASS (${assertions} assertions)`,
   );

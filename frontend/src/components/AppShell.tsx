@@ -753,6 +753,7 @@ export function AppShell(props: AppShellProps) {
           onSave={handlers.handleCodeSaveAndLeave}
           onDiscard={handlers.handleCodeDiscardAndLeave}
           onCancel={handlers.handleCodeCancelBack}
+          busy={handlers.codeLeaveBusy}
         />
       )}
       {commandPaletteOpen && (

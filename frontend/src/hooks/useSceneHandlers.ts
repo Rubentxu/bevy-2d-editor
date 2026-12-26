@@ -14,7 +14,8 @@
  * The wiring is one-pass: pass a `SceneHandlersContext`, get a flat
  * bag of memoised handlers back.
  */
-import { useCallback, useMemo, useRef } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
+import { PendingIntentGate } from "./code-file-intent";
 import type { EditorMode } from "../components/MenuBar";
 import type { DispatchResult } from "./useSceneState";
 import type { TilesetMetadata } from "../services/tilesets";
@@ -450,6 +451,12 @@ export interface SceneHandlers {
   handleCodeSaveAndLeave: () => Promise<void>;
   handleCodeDiscardAndLeave: () => Promise<void>;
   handleCodeCancelBack: () => void;
+  /**
+   * TASK-510: a code-leave save/discard flight is in progress, so
+   * the AppShell dialog can render busy (Save/Discard disabled,
+   * Cancel live) — same single-resolution gate as TASK-492.
+   */
+  codeLeaveBusy: boolean;
   // TASK-28: close a document tab (guarded when dirty).
   handleCloseDocumentTab: (mode: EditorMode) => void;
 
@@ -1778,11 +1785,43 @@ export function useSceneHandlers(
     continueToTarget(target, "asset");
   }, [workspace, continueToTarget]);
 
-  const continueAfterCodeLeave = useCallback(() => {
-    const target = workspace.pendingDocumentTarget;
-    workspace.setPendingDocumentTarget(null);
-    continueToTarget(target, "code");
-  }, [workspace, continueToTarget]);
+  const continueAfterCodeLeave = useCallback(
+    (target: DocumentTarget | null) => {
+      workspace.setPendingDocumentTarget(null);
+      continueToTarget(target, "code");
+    },
+    [workspace, continueToTarget],
+  );
+
+  // TASK-510 (R12-G): the code-leave dialog resolves through the
+  // same PendingIntentGate TASK-492 built for the file-switch
+  // dialog — no parallel latch. The intent is offered lazily by
+  // the first resolution attempt, capturing the deferred target
+  // at click time; every continuation is claimed by intent id,
+  // never trusted from the render closure captured before an
+  // `await`. Cancel/Escape settle the gate synchronously, so a
+  // save (or discard) completing afterwards claims no navigation;
+  // a second Save/Discard during the flight cannot begin; a
+  // failed flight re-arms the same intention (dialog, draft and
+  // destination preserved) for retry. Save and discard share the
+  // gate's single resolution flight slot, so cancelling during a
+  // discard flight blocks its continuation too. React state only
+  // mirrors `gate.busy` for the dialog's busy rendering.
+  const codeLeaveGateRef = useRef<PendingIntentGate<{
+    intentId: number;
+    target: DocumentTarget | null;
+  }> | null>(null);
+  if (codeLeaveGateRef.current === null) {
+    codeLeaveGateRef.current = new PendingIntentGate<{
+      intentId: number;
+      target: DocumentTarget | null;
+    }>();
+  }
+  const codeLeaveSeqRef = useRef(0);
+  const [codeLeaveBusy, setCodeLeaveBusy] = useState(false);
+  const syncCodeLeaveBusy = useCallback(() => {
+    setCodeLeaveBusy(codeLeaveGateRef.current?.busy ?? false);
+  }, []);
 
   const handleAssetSaveAndLeave = useCallback(async () => {
     try {
@@ -1818,27 +1857,80 @@ export function useSceneHandlers(
   }, [workspace]);
 
   // TASK-28: code dirty-guard resolution trio (mirrors asset).
+  // TASK-510: resolution is claimed through the gate above; the
+  // continuation runs only for the intent id captured at begin.
   const handleCodeSaveAndLeave = useCallback(async () => {
+    const gate = codeLeaveGateRef.current;
+    if (!gate) return;
+    if (gate.intent === null) {
+      gate.open({
+        intentId: ++codeLeaveSeqRef.current,
+        target: workspace.pendingDocumentTarget,
+      });
+    }
+    const claimed = gate.beginSave();
+    if (!claimed) return;
+    syncCodeLeaveBusy();
     try {
       await code.save();
     } catch (e) {
+      // Re-arm the same intention: dialog, draft and destination
+      // stay untouched so the user can retry or cancel (TASK-469).
+      gate.failSave(claimed.intentId);
+      syncCodeLeaveBusy();
       addToast(`Save failed: ${e}`, "error");
       return;
     }
+    const intent = gate.claimSaveContinuation(claimed.intentId);
+    if (!intent) return;
+    syncCodeLeaveBusy();
     workspace.setPendingCodeBack(false);
-    continueAfterCodeLeave();
-  }, [code, workspace, continueAfterCodeLeave, addToast]);
+    continueAfterCodeLeave(intent.target);
+  }, [
+    code,
+    workspace,
+    continueAfterCodeLeave,
+    addToast,
+    syncCodeLeaveBusy,
+  ]);
 
   const handleCodeDiscardAndLeave = useCallback(async () => {
-    await code.discard();
+    const gate = codeLeaveGateRef.current;
+    if (!gate) return;
+    if (gate.intent === null) {
+      gate.open({
+        intentId: ++codeLeaveSeqRef.current,
+        target: workspace.pendingDocumentTarget,
+      });
+    }
+    // Same single flight slot as save: a cancel during the
+    // discard reload settles the gate and blocks the continuation.
+    const claimed = gate.beginSave();
+    if (!claimed) return;
+    syncCodeLeaveBusy();
+    try {
+      await code.discard();
+    } catch (e) {
+      gate.failSave(claimed.intentId);
+      syncCodeLeaveBusy();
+      addToast(`Discard failed: ${e}`, "error");
+      return;
+    }
+    const intent = gate.claimSaveContinuation(claimed.intentId);
+    if (!intent) return;
+    syncCodeLeaveBusy();
     workspace.setPendingCodeBack(false);
-    continueAfterCodeLeave();
-  }, [code, workspace, continueAfterCodeLeave]);
+    continueAfterCodeLeave(intent.target);
+  }, [code, workspace, continueAfterCodeLeave, addToast, syncCodeLeaveBusy]);
 
   const handleCodeCancelBack = useCallback(() => {
+    // Settle first: any save/discard flight still pending finds
+    // its continuation unclaimable when it completes (TASK-510).
+    codeLeaveGateRef.current?.cancel();
+    syncCodeLeaveBusy();
     workspace.setPendingCodeBack(false);
     workspace.setPendingDocumentTarget(null);
-  }, [workspace]);
+  }, [workspace, syncCodeLeaveBusy]);
 
   // TASK-27 spike: document-tab activation. TASK-28: this is the
   // single guarded request — tabs, Ctrl+1..4, menus, palette and
@@ -2505,6 +2597,7 @@ export function useSceneHandlers(
     handleCodeSaveAndLeave,
     handleCodeDiscardAndLeave,
     handleCodeCancelBack,
+    codeLeaveBusy,
     handleCloseDocumentTab,
     handleAssetCommit,
     handleAssetAddComponent,
