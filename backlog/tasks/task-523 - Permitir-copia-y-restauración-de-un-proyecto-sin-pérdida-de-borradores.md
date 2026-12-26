@@ -1,9 +1,10 @@
 ---
 id: TASK-523
 title: Permitir copia y restauración de un proyecto sin pérdida de borradores
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T20:35:33Z'
+updated_date: '2026-12-26T22:18:11Z'
 labels:
   - r14
   - distribucion

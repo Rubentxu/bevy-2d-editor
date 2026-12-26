@@ -1,9 +1,10 @@
 ---
 id: TASK-520
 title: Construir candidatos de release con identidad inequívoca y artefactos aislados
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T20:35:07Z'
+updated_date: '2026-12-26T22:18:10Z'
 labels:
   - r14
   - distribucion

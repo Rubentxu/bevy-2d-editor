@@ -1,9 +1,10 @@
 ---
 id: TASK-522
 title: Hacer el bundle web autónomo y abrir demos reales sin checkout
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T20:35:25Z'
+updated_date: '2026-12-26T22:18:10Z'
 labels:
   - r14
   - distribucion
