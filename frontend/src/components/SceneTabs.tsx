@@ -2,6 +2,7 @@ import { useState, useRef, useEffect } from "react";
 import { SceneInfo } from "../hooks/useScenes";
 import PromptDialog from "./PromptDialog";
 import ConfirmDialog from "./ConfirmDialog";
+import UnsavedChangesDialog from "./UnsavedChangesDialog";
 
 interface Props {
   scenes: SceneInfo[];
@@ -18,6 +19,13 @@ interface Props {
   onNewScene: (name: string) => void;
   onDeleteScene: (id: string) => void;
   onRenameScene: (id: string, newName: string) => void;
+  /**
+   * TASK-458 (E-006): in-place resolutions for the single-scene
+   * dirty guard. Optional: without them the last-scene Delete
+   * stays disabled (TASK-444 policy) even when dirty.
+   */
+  onSaveSceneInPlace?: (id: string) => void | Promise<void>;
+  onDiscardSceneInPlace?: (id: string) => void | Promise<void>;
 }
 
 export default function SceneTabs({
@@ -28,6 +36,8 @@ export default function SceneTabs({
   onNewScene,
   onDeleteScene,
   onRenameScene,
+  onSaveSceneInPlace,
+  onDiscardSceneInPlace,
 }: Props) {
   const [contextMenu, setContextMenu] = useState<{
     id: string;
@@ -45,6 +55,15 @@ export default function SceneTabs({
   // the context menu used to discard its unsaved edits silently.
   // Clean scenes still delete in one action; dirty ones ask first.
   const [deleteDirtyCandidate, setDeleteDirtyCandidate] =
+    useState<SceneInfo | null>(null);
+
+  // TASK-458 (E-006): single dirty scene — the last scene can never
+  // be deleted (LAST_SCENE), so its Delete action opens the same
+  // UnsavedChangesDialog guard used for tab switches instead of
+  // staying silently disabled: Save persists, Discard reverts to
+  // the saved baseline in place, Cancel keeps editing. The scene
+  // stays open in every resolution — zero scenes stays unreachable.
+  const [lastSceneDirtyCandidate, setLastSceneDirtyCandidate] =
     useState<SceneInfo | null>(null);
 
   // Close context menu on outside click
@@ -215,6 +234,22 @@ export default function SceneTabs({
             >
               Delete
             </button>
+          ) : scenes[0] &&
+            onSaveSceneInPlace &&
+            onDiscardSceneInPlace &&
+            (scenes[0].is_dirty === true ||
+              (scenes[0].id === currentId && currentSceneDirty)) ? (
+            <button
+              className="danger"
+              data-testid="scene-tab-delete-btn"
+              title="Last remaining scene: cannot delete it, but unsaved changes must be resolved first"
+              onClick={() => {
+                setLastSceneDirtyCandidate(scenes[0]);
+                setContextMenu(null);
+              }}
+            >
+              Delete (last scene)
+            </button>
           ) : (
             <button
               className="danger"
@@ -242,6 +277,29 @@ export default function SceneTabs({
               onDeleteScene(id);
             }}
             onCancel={() => setDeleteDirtyCandidate(null)}
+          />
+        </div>
+      )}
+
+      {/* TASK-458 — single-scene dirty guard: the same
+          UnsavedChangesDialog as the tab-switch guard (TASK-444),
+          resolved in place because there is no scene to switch to
+          and the last scene cannot be deleted. */}
+      {lastSceneDirtyCandidate && onSaveSceneInPlace && onDiscardSceneInPlace && (
+        <div data-testid="scene-last-delete-dirty-confirm">
+          <UnsavedChangesDialog
+            sourceName={lastSceneDirtyCandidate.name}
+            onSave={() => {
+              const id = lastSceneDirtyCandidate.id;
+              setLastSceneDirtyCandidate(null);
+              void onSaveSceneInPlace(id);
+            }}
+            onDiscard={() => {
+              const id = lastSceneDirtyCandidate.id;
+              setLastSceneDirtyCandidate(null);
+              void onDiscardSceneInPlace(id);
+            }}
+            onCancel={() => setLastSceneDirtyCandidate(null)}
           />
         </div>
       )}

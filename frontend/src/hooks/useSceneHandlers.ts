@@ -28,6 +28,7 @@ import {
   sceneSwitch,
   sceneSwitchCommit,
   sceneDiscardAndSwitch,
+  sceneDiscardChanges,
   sceneDelete,
   sceneRename,
   getCurrentSceneId,
@@ -406,6 +407,9 @@ export interface SceneHandlers {
   handleRenameScene: (id: string, newName: string) => Promise<void>;
   handleSaveAndSwitch: () => Promise<void>;
   handleDiscardAndSwitch: () => Promise<void>;
+  // TASK-458: single-scene dirty guard resolution (no switch target).
+  handleSaveSceneInPlace: (id: string) => Promise<void>;
+  handleDiscardSceneInPlace: (id: string) => Promise<void>;
   handleCancelSwitch: () => void;
   pendingSwitchId: string | null;
   pendingSwitchSource: string | null;
@@ -1275,6 +1279,42 @@ export function useSceneHandlers(
     await scenes.refresh();
   }, [pendingSwitch, scenes, scene, dialogs, addToast]);
 
+  // TASK-458 (E-006): single-scene dirty guard. With one scene open
+  // there is no switch target and LAST_SCENE forbids deletion, so
+  // the existing UnsavedChangesDialog resolves in place instead:
+  // Save persists the scene, Discard reverts it to its saved
+  // baseline (TASK-138 discard_scene_changes), Cancel keeps editing.
+  // The scene itself always stays open — zero scenes unreachable.
+  const handleSaveSceneInPlace = useCallback(
+    async (id: string) => {
+      const target = scenes.scenes.find((s) => s.id === id);
+      const saveName = target?.name ?? id;
+      try {
+        await callBridge("save_scene", saveName);
+      } catch (e) {
+        addToast(`Save failed: ${e}`, "error");
+        return;
+      }
+      await scene.refresh();
+      await scenes.refresh();
+    },
+    [scenes, scene, addToast],
+  );
+
+  const handleDiscardSceneInPlace = useCallback(
+    async (id: string) => {
+      try {
+        await sceneDiscardChanges(id);
+      } catch (e) {
+        addToast(`Discard failed: ${e}`, "error");
+        return;
+      }
+      await scene.refresh();
+      await scenes.refresh();
+    },
+    [scene, scenes, addToast],
+  );
+
   const handleCancelSwitch = useCallback(() => {
     dialogs.setPendingSwitchId(null);
     dialogs.setPendingSwitchSource(null);
@@ -2050,6 +2090,8 @@ export function useSceneHandlers(
     handleRenameScene,
     handleSaveAndSwitch,
     handleDiscardAndSwitch,
+    handleSaveSceneInPlace,
+    handleDiscardSceneInPlace,
     handleCancelSwitch,
     pendingSwitchId: pendingSwitch.id,
     pendingSwitchSource: pendingSwitch.source,

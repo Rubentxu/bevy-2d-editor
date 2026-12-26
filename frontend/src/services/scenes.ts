@@ -64,6 +64,21 @@ export async function sceneDiscardAndSwitch(id: string): Promise<void> {
   await sceneSwitchCommit(id);
 }
 
+/**
+ * TASK-458: Discard-in-place — revert a scene to its saved baseline
+ * without switching away (the single-scene case: there is no target
+ * to switch to, and LAST_SCENE forbids deleting it). Backed by the
+ * `discard_scene_changes` WASM binding (TASK-138); throws when the
+ * binding is unavailable so the caller can surface the failure.
+ */
+export async function sceneDiscardChanges(id: string): Promise<void> {
+  await waitForEngine();
+  const b = bridge();
+  if (!b?.discard_scene_changes)
+    throw new Error("discard_scene_changes export not available");
+  await b.discard_scene_changes(id);
+}
+
 export async function sceneDelete(id: string): Promise<void> {
   await waitForEngine();
   const b = bridge();

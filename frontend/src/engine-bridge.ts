@@ -1082,6 +1082,11 @@ async function doInitEngine(
         : wasm.scene_switch_commit(id),
     );
   bridgeApi.scene_delete = (id: string) => emitOnSuccess(wasm.scene_delete(id));
+  // TASK-458: discard-in-place (revert to saved baseline, no switch) —
+  // the single-scene dirty guard reuses this instead of
+  // scene_discard_and_switch, which requires a target scene.
+  bridgeApi.discard_scene_changes = (id: string) =>
+    emitOnSuccess((wasm as any).discard_scene_changes(id));
   bridgeApi.scene_rename = (id: string, newName: string) =>
     emitOnSuccess(wasm.scene_rename(id, newName));
   bridgeApi.list_scenes_extended = () => wasm.list_scenes_extended();

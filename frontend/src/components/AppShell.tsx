@@ -480,6 +480,8 @@ export function AppShell(props: AppShellProps) {
             onNewScene={handlers.handleNewScene}
             onDeleteScene={handlers.handleDeleteScene}
             onRenameScene={sceneFeature.renameScene}
+            onSaveSceneInPlace={handlers.handleSaveSceneInPlace}
+            onDiscardSceneInPlace={handlers.handleDiscardSceneInPlace}
             canvas={
               editorMode === "world" ? (
                 <WorldWorkspace

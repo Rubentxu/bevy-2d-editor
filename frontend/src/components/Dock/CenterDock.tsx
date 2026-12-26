@@ -19,6 +19,9 @@ interface SceneTabsProps {
   onNewScene: (name: string) => void;
   onDeleteScene: (id: string) => void;
   onRenameScene: (id: string, newName: string) => void;
+  /** TASK-458: single-scene dirty guard resolutions (see SceneTabs). */
+  onSaveSceneInPlace?: (id: string) => void | Promise<void>;
+  onDiscardSceneInPlace?: (id: string) => void | Promise<void>;
 }
 
 interface Props {
@@ -31,6 +34,9 @@ interface Props {
   onNewScene: (name: string) => void;
   onDeleteScene: (id: string) => void;
   onRenameScene: (id: string, newName: string) => void;
+  /** TASK-458: single-scene dirty guard resolutions (see SceneTabs). */
+  onSaveSceneInPlace?: (id: string) => void | Promise<void>;
+  onDiscardSceneInPlace?: (id: string) => void | Promise<void>;
 }
 
 export default function CenterDock({
@@ -42,6 +48,8 @@ export default function CenterDock({
   onNewScene,
   onDeleteScene,
   onRenameScene,
+  onSaveSceneInPlace,
+  onDiscardSceneInPlace,
 }: Props) {
   const tabsProps: SceneTabsProps = {
     scenes,
@@ -51,6 +59,8 @@ export default function CenterDock({
     onNewScene,
     onDeleteScene,
     onRenameScene,
+    onSaveSceneInPlace,
+    onDiscardSceneInPlace,
   };
   return (
     <div
