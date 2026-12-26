@@ -17,11 +17,11 @@ import { dismissOnboardingIfVisible } from "./helpers/canonical-ui";
  * blind add left TWO editor.LogicBinding components while the UI
  * showed success.
  *
- * Contract under test: each step is awaited and proven against the
- * published scene snapshot before the next starts. A remove that is
- * not confirmed in the snapshot aborts the bind BEFORE any add (the
- * previous binding stays, exactly once) and the failure is reported
- * as an error — never as success.
+ * Contract under test (TASK-485 supersedes the step protocol): the
+ * change is ONE Batch dispatch through the domain handler,
+ * confirmed by that operation's own result. A failed dispatch
+ * leaves the previous binding exactly once and reports the error —
+ * never success, never compensating dispatches from the view.
  *
  * Phases (all through the GUI, real WASM):
  *  1. Happy remove+add: entity with an empty editor.LogicBinding
@@ -34,11 +34,11 @@ import { dismissOnboardingIfVisible } from "./helpers/canonical-ui";
  *     duplication. TASK-484: real bridge undo restores the previous
  *     asset_id and redo reapplies the change (the historical
  *     `RuntimeError: unreachable` trap is gone on the current WASM).
- *  3. Injected remove failure (TASK-329 dispatch seam, the same
+ *  3. Injected Batch failure (TASK-329 dispatch seam, the same
  *     patch point as TASK-442): the bind attempt reports the
- *     injected cause AND the section failure, dispatches NO
- *     AddComponent, and the previous (empty) component remains the
- *     only one in the snapshot, still visible in the section.
+ *     injected cause AND the section failure after exactly ONE
+ *     Batch dispatch, and the previous (empty) component remains
+ *     the only one in the snapshot, still visible in the section.
  *  4. Unbind: with the fault still injected, Remove reports the
  *     failure and the binding stays; after restoring the seam, the
  *     same click removes it and the empty state returns.
@@ -240,9 +240,9 @@ test.describe("TASK-467 direct logic link change as one confirmed operation", ()
 
     // ── Phase 2: happy change (complete -> complete) as ONE op ──
     // Version is already 1, so the confirmed change is a single
-    // SetComponentField dispatch: the operation log must grow by
-    // exactly ONE entry (one inverse — the pre-fix flow pushed two)
-    // and the snapshot keeps exactly one component.
+    // Batch dispatch of one SetComponentField: the operation log
+    // must grow by exactly ONE entry and the snapshot keeps
+    // exactly one component.
     //
     // TASK-484: AC3's "one undo restores" half IS exercised below
     // with the real bridge undo()/redo() — the RuntimeError trap
@@ -313,11 +313,14 @@ test.describe("TASK-467 direct logic link change as one confirmed operation", ()
       bindings: await snapshotBindings(page, ENTITY_ID),
     });
 
-    // ── Phase 3+4: injected remove failure ───────────────────────
+    // ── Phase 3+4: injected dispatch failure ─────────────────────
     // Back to the empty-component fixture (the remove+add path),
     // then patch the exact dispatch binding the gateway calls
-    // (TASK-329 seam, TASK-442 precedent) to fail ONLY the
-    // editor.LogicBinding removal, recording every command type.
+    // (TASK-329 seam, TASK-442 precedent) to fail the single Batch
+    // carrying editor.LogicBinding (bind) and the top-level
+    // editor.LogicBinding removal (unbind), recording every
+    // command type. TASK-485: the view no longer issues separate
+    // remove/add steps, so the failure lands on the one Batch.
     await loadFixture(page);
     expect(await snapshotBindings(page, ENTITY_ID)).toEqual([{}]);
     await selectEntity(page, ENTITY_ID);
@@ -337,10 +340,10 @@ test.describe("TASK-467 direct logic link change as one confirmed operation", ()
         }
         (t as any).__t467Calls.push(type);
         if (
-          type === "RemoveComponent" &&
+          (type === "Batch" || type === "RemoveComponent") &&
           String(json).includes("editor.LogicBinding")
         ) {
-          throw new Error("kernel error: injected TASK-467 remove failure");
+          throw new Error("kernel error: injected TASK-467 batch failure");
         }
         return (t as any).__t467Orig(json);
       };
@@ -352,21 +355,20 @@ test.describe("TASK-467 direct logic link change as one confirmed operation", ()
       await expect(
         page
           .locator('[data-testid="toast-error"]')
-          .filter({ hasText: "injected TASK-467 remove failure" }),
+          .filter({ hasText: "injected TASK-467 batch failure" }),
       ).toBeVisible({ timeout: 30_000 });
       await expect(
         page
           .locator('[data-testid="toast-error"]')
           .filter({ hasText: "Add logic binding failed" }),
       ).toBeVisible({ timeout: 30_000 });
-      // One confirmed operation: the unconfirmed remove aborted the
-      // bind BEFORE any add was dispatched...
+      // One domain operation: exactly one Batch attempt, no
+      // separate remove/add steps and no compensating dispatches
+      // from the view...
       const calls: string[] = await page.evaluate(
         () => (window as any).__editorTest__.__t467Calls,
       );
-      expect(calls, `dispatch calls: ${calls.join(",")}`).not.toContain(
-        "AddComponent",
-      );
+      expect(calls, `dispatch calls: ${calls.join(",")}`).toEqual(["Batch"]);
       // ...and the previous binding remains the ONLY component,
       // still visible in the section (no duplicate, no loss).
       expect(await snapshotBindings(page, ENTITY_ID)).toEqual([{}]);

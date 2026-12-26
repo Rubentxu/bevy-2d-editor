@@ -118,6 +118,16 @@ export interface AppModeControllerContext {
   // Handlers (for editor-mode panel wiring)
   handlers: SceneHandlers;
 
+  // TASK-485: direct logic-binding dispatch (one Batch operation,
+  // built in App over the scene dispatch; see
+  // hooks/logic-binding-command.ts). Forwarded to InspectorPanel.
+  onSetLogicBinding?: (
+    entityId: string,
+    recipeId: string,
+    prevValues: Record<string, unknown> | null,
+  ) => Promise<void>;
+  onRemoveLogicBinding?: (entityId: string) => Promise<void>;
+
   // TASK-45: shared semantic commands; the hierarchy projects
   // `edit.delete` as its row context menu.
   editorCommands?: readonly EditorCommandDescriptor[];
@@ -187,6 +197,8 @@ export function useAppModeController(
     onCodeDirtyChange,
     registerCodeActions,
     handlers,
+    onSetLogicBinding,
+    onRemoveLogicBinding,
     editorCommands,
   } = ctx;
 
@@ -407,6 +419,8 @@ export function useAppModeController(
             onSetFieldOnMultiple={handlers.handleSetFieldOnMultiple}
             onRemoveComponent={handlers.handleRemoveComponent}
             onAddComponent={handlers.handleAddComponent}
+            onSetLogicBinding={onSetLogicBinding}
+            onRemoveLogicBinding={onRemoveLogicBinding}
             instances={instances}
             onRemoveInstance={removeInstance}
             onReplaceInstanceAsset={replaceInstanceAsset}
@@ -487,6 +501,8 @@ export function useAppModeController(
       handlers.handleSetFieldOnMultiple,
       handlers.handleRemoveComponent,
       handlers.handleAddComponent,
+      onSetLogicBinding,
+      onRemoveLogicBinding,
       removeInstance,
       replaceInstanceAsset,
       handlers.handleJumpToSource,

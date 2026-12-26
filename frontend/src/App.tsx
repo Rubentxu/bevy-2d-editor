@@ -48,6 +48,7 @@ import { useDockResize } from "./hooks/useDockResize";
 import { useEditorWorkspaceController } from "./hooks/useEditorWorkspaceController";
 import { useSceneHandlers } from "./hooks/useSceneHandlers";
 import { useAppModeController } from "./hooks/useAppModeController";
+import { useLogicBindingCommand } from "./hooks/logic-binding-command";
 import { useAppCommandPalette } from "./hooks/useAppCommandPalette";
 import { useSearchBridges } from "./hooks/useSearchBridges";
 import { useFullscreenBody } from "./hooks/useFullscreenBody";
@@ -808,6 +809,12 @@ function AppInner() {
   // Bridges installed via `useSearchBridges` above; no App-level
   // imperative wiring remains in this file.
 
+  // TASK-485: direct logic-binding change as ONE Batch dispatch
+  // over the scene dispatch (same lane as the canvas-move Batch
+  // below); forwarded to the Inspector via useAppModeController.
+  const { setLogicBinding, removeLogicBinding } =
+    useLogicBindingCommand(dispatch);
+
   // ── Mode-routed panel content (commit 3) ───────────────────────────────────────
   // The three useMemo blocks that materialised the outline / properties /
   // bottom panel bodies were lifted into `useAppModeController`. The
@@ -850,6 +857,8 @@ function AppInner() {
       removeInstance,
       replaceInstanceAsset,
       placeInstance,
+      onSetLogicBinding: setLogicBinding,
+      onRemoveLogicBinding: removeLogicBinding,
       refresh,
       renameRequestTick,
       logicGraphEntries,
