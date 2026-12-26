@@ -25,7 +25,9 @@ mod support;
 fn fresh_session() {
     let session: Arc<Mutex<dyn editor_model::EditorSessionPort>> =
         Arc::new(Mutex::new(support::FakeSessionWithDefaults::default()));
-    editor_model::ports::install_composition_root(editor_model::ports::CompositionRoot::new().with_editor_session(session));
+    editor_model::ports::install_composition_root(
+        editor_model::ports::CompositionRoot::new().with_editor_session(session),
+    );
 }
 
 fn ring_len() -> usize {
@@ -228,4 +230,20 @@ fn keyboard_hold_release_jump_and_midair_press() {
     }
     assert!(vel(&app).grounded, "lands after the refused mid-air jump");
     assert_eq!(pos(&app).y, -200.0);
+
+    // Phase 5 (TASK-452): grounded ArrowUp tap jumps too — the recipe
+    // wires a second key_pressed sensor (ArrowUp) into the same gate
+    // trigger port as Space.
+    press(&mut app, KeyCode::ArrowUp);
+    frames(&mut app, 2);
+    release(&mut app, KeyCode::ArrowUp);
+    let mut apex = pos(&app).y;
+    for _ in 0..120 {
+        frame(&mut app);
+        apex = apex.max(pos(&app).y);
+        if vel(&app).grounded && apex > -200.0 {
+            break;
+        }
+    }
+    assert!(apex > -200.0 + 80.0, "ArrowUp jump rose, apex={apex}");
 }

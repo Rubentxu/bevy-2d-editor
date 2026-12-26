@@ -33,6 +33,15 @@
       "controller_id": null
     },
     {
+      "node_id": "sensor_key_up",
+      "role": "sensor",
+      "node_type_id": "sensor.key_pressed",
+      "field_values": {
+        "key": "ArrowUp"
+      },
+      "controller_id": null
+    },
+    {
       "node_id": "sensor_move_right",
       "role": "sensor",
       "node_type_id": "sensor.key_pressed",
@@ -112,6 +121,12 @@
   "edges": [
     {
       "from_node": "sensor_press",
+      "from_port": "pressed",
+      "to_node": "ctrl_gate",
+      "to_port": "trigger"
+    },
+    {
+      "from_node": "sensor_key_up",
       "from_port": "pressed",
       "to_node": "ctrl_gate",
       "to_port": "trigger"

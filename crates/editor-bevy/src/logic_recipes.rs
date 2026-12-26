@@ -22,9 +22,11 @@ pub fn list_builtin_recipes() -> Vec<RecipeMetadata> {
         .map(|meta| {
             // Parse the JSON to get the actual node count (already known here).
             let node_count = match meta.asset_id {
-                // TASK-147: jump chain (3) + lateral drive chains for
-                // ArrowRight/ArrowLeft/KeyD/KeyA (2 each) = 11 nodes.
-                "lga_recipe_jump" => 11,
+                // TASK-147: jump chain (gate + impulse + Space/ArrowUp
+                // sensors) + lateral drive chains for
+                // ArrowRight/ArrowLeft/KeyD/KeyA (2 each) = 12 nodes.
+                // TASK-452: ArrowUp wired as second jump key (AC1).
+                "lga_recipe_jump" => 12,
                 "lga_recipe_health" => 3,
                 "lga_recipe_proximity" => 3,
                 "lga_recipe_coin" => 3,
@@ -104,7 +106,7 @@ const RECIPE_METADATA: &[RecipeMeta] = &[
     RecipeMeta {
         asset_id: "lga_recipe_jump",
         name: "Platformer Jump",
-        description: "Jump on Space; lateral movement with ArrowLeft/ArrowRight or A/D. KeyPressed → Gate → ApplyImpulse, KeyPressed → SetVelocity.",
+        description: "Jump on Space or ArrowUp; lateral movement with ArrowLeft/ArrowRight or A/D. KeyPressed → Gate → ApplyImpulse, KeyPressed → SetVelocity.",
     },
     RecipeMeta {
         asset_id: "lga_recipe_health",
@@ -131,10 +133,11 @@ mod tests {
     fn list_builtin_recipes_returns_four() {
         let recipes = list_builtin_recipes();
         assert_eq!(recipes.len(), 4);
-        // TASK-147: the jump recipe grew lateral drive chains (11 nodes);
+        // TASK-147: the jump recipe grew lateral drive chains; TASK-452
+        // added the ArrowUp jump sensor (12 nodes).
         // health/proximity/coin stay at 3.
         let expected = [
-            ("lga_recipe_jump", 11),
+            ("lga_recipe_jump", 12),
             ("lga_recipe_health", 3),
             ("lga_recipe_proximity", 3),
             ("lga_recipe_coin", 3),
@@ -187,6 +190,53 @@ mod tests {
         assert!(get_logic_graph_asset("lga_recipe_health").is_some());
         assert!(get_logic_graph_asset("lga_recipe_proximity").is_some());
         assert!(get_logic_graph_asset("lga_recipe_coin").is_some());
+    }
+
+    // TASK-452 (AC1/AC2): the jump recipe's key_pressed sensors all
+    // carry a non-empty default key, and both jump keys (Space,
+    // ArrowUp) are wired into the gate that drives the impulse.
+    #[test]
+    fn jump_recipe_key_sensors_carry_default_keys() {
+        let asset: LogicGraphAsset = serde_json::from_str(RECIPE_JSON_LIST[0]).unwrap();
+        assert_eq!(asset.asset_id, "lga_recipe_jump");
+        let sensors: Vec<_> = asset
+            .nodes
+            .iter()
+            .filter(|n| n.node_type_id.as_str() == "sensor.key_pressed")
+            .collect();
+        assert!(!sensors.is_empty());
+        for sensor in &sensors {
+            let key = sensor
+                .field_values
+                .get("key")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            assert!(
+                !key.trim().is_empty(),
+                "sensor {} must carry a default key (TASK-452)",
+                sensor.node_id.as_str()
+            );
+        }
+        for jump_sensor in ["sensor_press", "sensor_key_up"] {
+            assert!(
+                asset.edges.iter().any(|e| {
+                    e.from_node.as_str() == jump_sensor
+                        && e.from_port.as_str() == "pressed"
+                        && e.to_node.as_str() == "ctrl_gate"
+                        && e.to_port.as_str() == "trigger"
+                }),
+                "{jump_sensor} must feed ctrl_gate.trigger"
+            );
+        }
+        let keys: Vec<&str> = sensors
+            .iter()
+            .filter_map(|s| s.field_values.get("key").and_then(|v| v.as_str()))
+            .collect();
+        assert!(keys.contains(&"Space"), "Space jump key present: {keys:?}");
+        assert!(
+            keys.contains(&"ArrowUp"),
+            "ArrowUp jump key present: {keys:?}"
+        );
     }
 
     #[test]

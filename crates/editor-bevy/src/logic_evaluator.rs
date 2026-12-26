@@ -1074,9 +1074,15 @@ impl NodeEvaluator for GateEvaluator {
         // it. Fully wired graphs deliver [condition(Bool), trigger(Action)]
         // and the scan finds the same Action. The condition Bool is
         // ignored, as the descriptor documents ("sensor drives trigger").
+        // TASK-452: with several sensors wired into the same `trigger`
+        // port (Space + ArrowUp), the first Action in edge order is
+        // usually an unfired empty Action from a sibling sensor; pick
+        // the first FIRED (non-empty) Action so any source can drive
+        // the gate, falling back to the first Action when none fired.
         let trigger = inputs
             .iter()
-            .find(|v| matches!(v, PortValue::Action(_)))
+            .find(|v| matches!(v, PortValue::Action(s) if !s.is_empty()))
+            .or_else(|| inputs.iter().find(|v| matches!(v, PortValue::Action(_))))
             .cloned()
             .unwrap_or(PortValue::Action(String::new()));
         vec![trigger]
@@ -2964,6 +2970,38 @@ mod integration_tests {
         assert!(matches!(&result[0], PortValue::Action(s) if s == "pressed"));
         // And an unfired single trigger stays empty.
         let result = evaluator.evaluate(&node, &[PortValue::Action(String::new())]);
+        assert!(matches!(&result[0], PortValue::Action(s) if s.is_empty()));
+    }
+
+    // TASK-452: two sensors wired into the same gate trigger port —
+    // an unfired empty Action from the first source must not shadow
+    // the fired Action from the second (Space + ArrowUp jump keys).
+    #[test]
+    fn test_gate_evaluator_second_trigger_source_passes() {
+        let node = LogicNode {
+            node_id: NodeId::new("gate"),
+            role: LogicNodeRole::Controller,
+            node_type_id: NodeTypeId::new("controller.gate"),
+            field_values: serde_json::json!({ "enabled": true }),
+            controller_id: None,
+        };
+        let evaluator = GateEvaluator;
+        let result = evaluator.evaluate(
+            &node,
+            &[
+                PortValue::Action(String::new()),
+                PortValue::Action("pressed".to_string()),
+            ],
+        );
+        assert!(matches!(&result[0], PortValue::Action(s) if s == "pressed"));
+        // No source fired → stays empty (no spurious impulse).
+        let result = evaluator.evaluate(
+            &node,
+            &[
+                PortValue::Action(String::new()),
+                PortValue::Action(String::new()),
+            ],
+        );
         assert!(matches!(&result[0], PortValue::Action(s) if s.is_empty()));
     }
 
