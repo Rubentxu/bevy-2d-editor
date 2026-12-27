@@ -1,7 +1,11 @@
 // Suite inventory (TASK-244, R11; shared spec model TASK-262): every test
 // suite in the repo must be executed by a PipelineK gate or carry an
 // explicit, visible exclusion. Superset of orphans.mjs (which stays as the
-// Playwright-spec check); both share spec-coverage.mjs.
+// Playwright-spec check); both share spec-coverage.mjs. Companion
+// capability-coverage.mjs (TASK-563) derives the capability x surface
+// matrix from crates/editor-protocol/capabilities.json and contrasts it
+// with nominal witnesses in these wired suites (see docs/testing/
+// capability-coverage.md); it adds no second catalog and no gate.
 //   - Playwright specs   frontend/tests/**/*.spec.ts
 //   - Rust test targets  crates/*/tests/*.rs (+ crates with #[test] in src/)
 //   - Tool test suites   tools/**/*.test.{ts,mjs}

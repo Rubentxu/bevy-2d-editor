@@ -14,6 +14,7 @@ import { localPlaywrightBin, parseListJson, realLister, runContrast } from "./pl
 import { planSelection, focalPairProblem, focalPairIdentity, focalDiscoveryFreshness, resolveFocalConfig, specsForConfig } from "./selection.mjs";
 import * as selectionModule from "./selection.mjs";
 import { compareCounts, BASELINE_PATH, GALLERY_CORPUS_WARM_BUDGET_S } from "./budget.mjs";
+import { analyzeCoverage, deriveCell, loadCatalog } from "./capability-coverage.mjs";
 import { RUST_COHORT_PILOT, cohortCommand } from "./rust-cohorts.mjs";
 import { PROFILES, profileProofs, nodeProofCommand } from "./node-proofs.mjs";
 import { existsSync } from "node:fs";
@@ -1949,4 +1950,91 @@ test("TASK-513 foreign or malformed --list report is list-error, not a valid emp
     stderr: "",
   }));
   assert.match(problem, /unparseable --list JSON: invalid Playwright --list report schema: suites must be an array/);
+});
+
+// ── TASK-563: capability coverage map (derived matrix + nominal
+// witnesses + impact ranking). Pure-core fixtures; no subprocess.
+test("TASK-563 matrix cells derive from surfaces/ui_only_surfaces/status", () => {
+  const base = { status: "available", surfaces: ["gui", "cli", "sdk", "mcp", "code-mode"], ui_only_surfaces: ["gui"] };
+  assert.equal(deriveCell(base, "gui"), "ui-only");
+  assert.equal(deriveCell(base, "cli"), "available");
+  assert.equal(deriveCell(base, "web-mcp"), "not-exposed");
+  const excPassport = { exception: "MCP/CodeMode not applicable: bounded responses" };
+  assert.equal(deriveCell(base, "mcp", excPassport), "available", "declared surface stays available despite exception text elsewhere");
+  const noMcp = { status: "available", surfaces: ["cli", "sdk"], ui_only_surfaces: [] };
+  assert.equal(deriveCell(noMcp, "mcp", excPassport), "not-applicable");
+  assert.equal(deriveCell(noMcp, "gui", excPassport), "not-exposed");
+  const ui = { status: "ui-only", surfaces: ["gui"], ui_only_surfaces: [] };
+  assert.equal(deriveCell(ui, "gui"), "ui-only");
+  assert.equal(deriveCell(ui, "cli"), "not-exposed");
+});
+
+test("TASK-563 verdicts separate nominal witness, passport-only and no evidence; broken refs are operation-shaped only", () => {
+  const capabilities = [
+    { id: "alpha.witnessed", api: "editor-cli", operation: "alpha.witnessed", status: "available", effect: "external-write", surfaces: ["gui", "cli", "sdk", "mcp", "code-mode"], ui_only_surfaces: [] },
+    { id: "alpha.passport_only", api: "editor-cli", operation: "alpha.passport_only", status: "available", effect: "external-write", surfaces: ["gui", "cli", "sdk", "mcp", "code-mode"], ui_only_surfaces: [] },
+    { id: "beta.frontend", api: "frontend-workspace", operation: "beta.frontend", status: "ui-only", effect: "write", surfaces: ["gui"], ui_only_surfaces: [] },
+  ];
+  const passportsById = new Map([
+    ["alpha.witnessed", { verified: true }],
+    ["alpha.passport_only", { verified: true }],
+    ["beta.frontend", { verified: false }],
+  ]);
+  const corpus = {
+    rust: new Map([["crates/editor-application/tests/producer.rs", 'call("alpha.witnessed"); call("alpha.delete"); call("alpha-some-file.rs"); const t = "alpha.passport_only_token";']]),
+    specs: new Map(),
+    nodeProofs: new Map(),
+  };
+  const { rows, brokenNative, counts } = analyzeCoverage({ capabilities, passportsById, corpus });
+  const byId = Object.fromEntries(rows.map((r) => [r.id, r]));
+  assert.equal(byId["alpha.witnessed"].verdict, "con-testigo");
+  assert.equal(byId["alpha.passport_only"].verdict, "declarado-sin-testigo");
+  assert.equal(byId["beta.frontend"].verdict, "sin-evidencia");
+  assert.deepEqual(counts, { "con-testigo": 1, "declarado-sin-testigo": 1, "sin-evidencia": 1 });
+  // alpha.delete: catalog family + generic-verb suffix, no such id -> flagged.
+  // alpha-some-file.rs: file name, family prefix not in catalog -> not flagged.
+  assert.deepEqual(brokenNative.map((b) => b.ref), ["alpha.delete"]);
+  // alpha.witnessed has a native witness but no GUI spec witness:
+  // evidence elsewhere, gap on this surface (never conflated).
+  assert.ok(byId["alpha.witnessed"].gapSurfaces.includes("gui"));
+  assert.equal(byId["alpha.witnessed"].partialSurface, true);
+});
+
+test("TASK-563 ranking is by impact, not alphabetical; new capability and removed witness change the selection", () => {
+  const mk = (id, effect, surfaces, api = "editor-cli") => ({ id, api, operation: id, status: "available", effect, surfaces, ui_only_surfaces: [] });
+  const caps = [
+    mk("aaa.read_tiny", "read", ["cli"]),
+    mk("zeta.big_write", "external-write", ["gui", "cli", "sdk", "mcp", "code-mode"]),
+  ];
+  const corpus = { rust: new Map([["crates/editor-application/tests/p.rs", 'call("zeta.big_write")']]), specs: new Map(), nodeProofs: new Map() };
+  const passports = (list) => new Map(list.map((c) => [c.id, { verified: true }]));
+  let out = analyzeCoverage({ capabilities: caps, passportsById: passports(caps), corpus });
+  assert.equal(out.rows.find((r) => r.id === "zeta.big_write").verdict, "con-testigo");
+  assert.equal(out.ranking[0].id, "aaa.read_tiny", "only gap so far");
+  // A newly declared capability with no witness enters the ranking.
+  const caps2 = [...caps, mk("mmm.new_write", "external-write", ["gui", "cli", "sdk", "mcp", "code-mode"])];
+  out = analyzeCoverage({ capabilities: caps2, passportsById: passports(caps2), corpus });
+  assert.equal(out.ranking[0].id, "mmm.new_write", "new external-write capability outranks the read-only gap");
+  assert.notEqual(out.ranking[0].id, "aaa.read_tiny");
+  // Removing the witness text drops zeta.big_write back into the gaps.
+  const corpus2 = { rust: new Map([["crates/editor-application/tests/p.rs", "// witness removed"]]), specs: new Map(), nodeProofs: new Map() };
+  out = analyzeCoverage({ capabilities: caps2, passportsById: passports(caps2), corpus: corpus2 });
+  assert.ok(out.ranking.some((r) => r.id === "zeta.big_write"), "retired witness reopens the gap");
+  assert.ok(out.ranking.findIndex((r) => r.id === "zeta.big_write") < out.ranking.findIndex((r) => r.id === "aaa.read_tiny"));
+});
+
+test("TASK-563 real catalog: verdicts partition the golden and matrix semantics hold", () => {
+  const catalog = loadCatalog(REPO);
+  assert.ok(catalog.capabilities.length > 0);
+  const byId = Object.fromEntries(catalog.capabilities.map((c) => [c.id, c]));
+  assert.equal(deriveCell(byId["scene.create"], "gui"), "ui-only");
+  assert.equal(deriveCell(byId["scene.create"], "web-mcp", catalog.passportsById.get("scene.create")), "not-exposed");
+  assert.equal(deriveCell(byId["scene.open"], "mcp", catalog.passportsById.get("scene.open")), "not-applicable");
+  assert.equal(deriveCell(byId["scene.create"], "cli"), "available");
+  assert.equal(deriveCell(byId["edit.undo"], "web-mcp"), "available");
+  const corpus = { rust: new Map(), specs: new Map(), nodeProofs: new Map() };
+  const { rows, counts } = analyzeCoverage({ capabilities: catalog.capabilities, passportsById: catalog.passportsById, corpus });
+  const total = Object.values(counts).reduce((s, n) => s + n, 0);
+  assert.equal(total, catalog.capabilities.length, "every declared capability classified exactly once");
+  assert.equal(rows.length, catalog.capabilities.length);
 });
