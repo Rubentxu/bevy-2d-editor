@@ -67,8 +67,9 @@
 //! lives in this binary instead of the TASK-569 demonstration
 //! script: a win opens the next catalog level in the same run
 //! (entities, camera, input, score and logic state reset), a
-//! defeat preserves progress, and the last win shows the
-//! campaign-complete screen (`R` = new game). Progress persists
+//! defeat preserves progress, and winning the last level shows
+//! the route-end screen — campaign-complete only when every
+//! level has a recorded win (`R` = new game). Progress persists
 //! per game id outside the installation
 //! (`gameplay_runtime::campaign`), resumes at the first
 //! incomplete level, and recovers the last valid save copy.
@@ -204,8 +205,9 @@ Options:
 
 Campaign headless runs each level from its scripts/<id>.win.txt beside
 the catalog, prints one RESULT per level plus CAMPAIGN_ADVANCE /
-CAMPAIGN_DEFEAT / CAMPAIGN_COMPLETE lines, and exits 0 only when the
-chain completes.
+CAMPAIGN_DEFEAT lines, and CAMPAIGN_COMPLETE only when every level has
+a recorded win (winning the last level short of that is
+CAMPAIGN_ROUTE_END); it exits 0 only when the chain completes.
 
 Controls (window):
   Left/Right arrows or A/D  move
@@ -678,6 +680,22 @@ struct FinalReport {
     tick: u64,
     outcome_tick: Option<u64>,
     player: Option<(f32, f32)>,
+    /// Live scene path mirrored every frame (TASK-617): the
+    /// campaign transition rewrites `PlayerIdentity.scene_path`,
+    /// so the close (`RESULT`) line names the scene actually
+    /// open at exit, never the launch scene. Empty in the
+    /// headless twin when no identity was inserted.
+    scene_path: PathBuf,
+    /// Live campaign position for the close line (TASK-617):
+    /// current level plus recorded-win progress from
+    /// `CampaignRunner.progress`. `campaign_total == 0` means
+    /// a single-scene run (no campaign fields are printed).
+    campaign_level: Option<String>,
+    campaign_completed: usize,
+    campaign_total: usize,
+    /// Route end reached (last level won) — not by itself a
+    /// completed campaign; see `campaign_finish_label`.
+    campaign_finished: bool,
 }
 
 #[derive(Debug, Clone, Resource)]
@@ -1018,6 +1036,68 @@ fn persist_campaign(store: Option<&mut CampaignSaveStore>, progress: &CampaignPr
     }
 }
 
+/// TASK-617: winning the catalog's last level reaches the end
+/// of the route; the campaign is complete only when every
+/// level has a recorded win. The label derives from real
+/// progress (`completed_count` over the catalog), never from
+/// the route position alone — `--from nivel-8` on a fresh
+/// profile reaches the route end at 1/8, not a completion.
+fn campaign_finish_label(completed: usize, total: usize) -> &'static str {
+    if total > 0 && completed == total {
+        "CAMPAIGN_COMPLETE"
+    } else {
+        "CAMPAIGN_ROUTE_END"
+    }
+}
+
+/// Window-title wording for the finished screen (TASK-617),
+/// paired with `campaign_finish_label` for the console lines.
+fn campaign_finished_title_suffix(current_level: &str, completed: usize, total: usize) -> String {
+    let wording = if total > 0 && completed == total {
+        "CAMPAIGN COMPLETE"
+    } else {
+        "ROUTE END"
+    };
+    format!(" · {current_level} {wording} completed {completed}/{total} - R new game")
+}
+
+/// The close (`RESULT`) line for a windowed run (TASK-617):
+/// the mirrored live scene path wins over the launch path, and
+/// campaign runs append the level open at exit plus recorded
+/// progress — the same figures the HUD and the save carry.
+/// Single-scene runs keep the historical line unchanged.
+fn format_result_line(report: &FinalReport, fallback_scene: &Path) -> String {
+    let scene = if report.scene_path.as_os_str().is_empty() {
+        fallback_scene
+    } else {
+        &report.scene_path
+    };
+    let mut line = format!(
+        "RESULT outcome={} score={}/{} ticks={} player={} scene={}",
+        report.outcome.as_str(),
+        report.score,
+        report.total_pickups,
+        report.outcome_tick.unwrap_or(report.tick),
+        fmt_position(report.player),
+        scene.display()
+    );
+    if report.campaign_total > 0 {
+        line.push_str(&format!(
+            " level={} completed={}/{}",
+            report.campaign_level.as_deref().unwrap_or("?"),
+            report.campaign_completed,
+            report.campaign_total
+        ));
+        if report.campaign_finished {
+            line.push_str(&format!(
+                " finish={}",
+                campaign_finish_label(report.campaign_completed, report.campaign_total)
+            ));
+        }
+    }
+    line
+}
+
 /// Latch a terminal outcome exactly once: freeze the simulation
 /// (scripted drivers stop feeding ticks at the same point) and
 /// announce the result. `R` restarts from here.
@@ -1082,7 +1162,8 @@ fn latch_terminal(
             campaign.finished = true;
             persist_campaign(store.as_deref_mut(), &campaign.runner.progress);
             println!(
-                "play-window: CAMPAIGN_COMPLETE campaign={} completed={total}/{total} new-game=R",
+                "play-window: {} campaign={} level={level_id} completed={completed}/{total} new-game=R",
+                campaign_finish_label(completed, total),
                 campaign.runner.catalog.game_id
             );
         }
@@ -1202,6 +1283,8 @@ fn observe_match_for_audio(
 fn mirror_final_state(
     match_state: Res<MatchState>,
     mirror: Option<Res<FinalMirrorResource>>,
+    identity: Option<Res<PlayerIdentity>>,
+    campaign: Option<Res<CampaignWindowState>>,
     q_player: Query<&Transform, With<PlayerController>>,
 ) {
     let Some(mirror) = mirror else { return };
@@ -1209,6 +1292,15 @@ fn mirror_final_state(
         .single()
         .map(|t| (t.translation.x, t.translation.y))
         .ok();
+    let (campaign_level, campaign_completed, campaign_total, campaign_finished) =
+        campaign.as_deref().map_or((None, 0, 0, false), |c| {
+            (
+                Some(c.current_level.clone()),
+                c.runner.progress.completed_count(&c.runner.catalog),
+                c.runner.catalog.levels.len(),
+                c.finished,
+            )
+        });
     let mut slot = mirror.0.lock().expect("final mirror mutex");
     *slot = FinalReport {
         outcome: match_state.outcome,
@@ -1217,6 +1309,14 @@ fn mirror_final_state(
         tick: match_state.tick,
         outcome_tick: match_state.outcome_tick,
         player,
+        scene_path: identity
+            .as_deref()
+            .map(|i| i.scene_path.clone())
+            .unwrap_or_default(),
+        campaign_level,
+        campaign_completed,
+        campaign_total,
+        campaign_finished,
     };
 }
 
@@ -1247,7 +1347,12 @@ fn sync_window_title(
     // editor Play HUD publishes the same MatchState fields).
     if let Some(campaign) = campaign.as_deref() {
         if campaign.finished {
-            suffix = " · CAMPAIGN COMPLETE - R new game".to_string();
+            let total = campaign.runner.catalog.levels.len();
+            let completed = campaign
+                .runner
+                .progress
+                .completed_count(&campaign.runner.catalog);
+            suffix = campaign_finished_title_suffix(&campaign.current_level, completed, total);
         } else {
             let index = campaign
                 .runner
@@ -2505,11 +2610,12 @@ fn run_campaign_headless(campaign_path: &Path, opts: &CampaignOptions) -> Result
     let mut launch = load_campaign_launch(campaign_path, opts, None)?;
     announce_campaign_load(&launch, "");
     if launch.complete_at_entry {
+        let completed = launch.runner.progress.completed_count(&launch.catalog);
+        let total = launch.catalog.levels.len();
         println!(
-            "CAMPAIGN_COMPLETE campaign={} completed={}/{} new-game=--new-game",
-            launch.catalog.game_id,
-            launch.catalog.levels.len(),
-            launch.catalog.levels.len()
+            "{} campaign={} completed={completed}/{total} new-game=--new-game",
+            campaign_finish_label(completed, total),
+            launch.catalog.game_id
         );
         return Ok(0);
     }
@@ -2618,7 +2724,8 @@ fn run_campaign_headless(campaign_path: &Path, opts: &CampaignOptions) -> Result
                     state.score, state.total_pickups
                 );
                 println!(
-                    "CAMPAIGN_COMPLETE campaign={} completed={completed}/{total} new-game=--new-game",
+                    "{} campaign={} completed={completed}/{total} new-game=--new-game",
+                    campaign_finish_label(completed, total),
                     launch.catalog.game_id
                 );
                 return Ok(0);
@@ -2636,7 +2743,8 @@ fn run_campaign_headless(campaign_path: &Path, opts: &CampaignOptions) -> Result
                     }
                     None => {
                         println!(
-                            "CAMPAIGN_COMPLETE campaign={} completed={completed}/{total} new-game=--new-game",
+                            "{} campaign={} completed={completed}/{total} new-game=--new-game",
+                            campaign_finish_label(completed, total),
                             launch.catalog.game_id
                         );
                         return Ok(0);
@@ -2658,11 +2766,12 @@ fn run_campaign_headless(campaign_path: &Path, opts: &CampaignOptions) -> Result
             }
         }
     }
+    let completed = launch.runner.progress.completed_count(&launch.catalog);
+    let total = launch.catalog.levels.len();
     println!(
-        "CAMPAIGN_COMPLETE campaign={} completed={}/{} new-game=--new-game",
-        launch.catalog.game_id,
-        launch.runner.progress.completed_count(&launch.catalog),
-        launch.catalog.levels.len()
+        "{} campaign={} completed={completed}/{total} new-game=--new-game",
+        campaign_finish_label(completed, total),
+        launch.catalog.game_id
     );
     Ok(0)
 }
@@ -2744,16 +2853,10 @@ fn run_window(
     let (mut app, mirror) = build_windowed_app(identity, doc, campaign, store);
     let _exit = app.run();
     let report = mirror.lock().expect("final mirror mutex").clone();
-    let ticks = report.outcome_tick.unwrap_or(report.tick);
-    println!(
-        "RESULT outcome={} score={}/{} ticks={} player={} scene={}",
-        report.outcome.as_str(),
-        report.score,
-        report.total_pickups,
-        ticks,
-        fmt_position(report.player),
-        scene_path.display()
-    );
+    // TASK-617: the mirrored live scene wins over this launch
+    // path (campaign transitions rewrite the identity), and
+    // campaign progress at exit rides on the same line.
+    println!("{}", format_result_line(&report, &scene_path));
     code_for_outcome(report.outcome)
 }
 
@@ -4646,6 +4749,17 @@ mod tests {
         let campaign = app.world().resource::<CampaignWindowState>();
         assert!(campaign.finished, "last win raises the final screen");
         assert_eq!(campaign.current_level, "nivel-2");
+        // TASK-617 AC2 analog: both wins are really recorded,
+        // so the finish reporting is a true completion (2/2).
+        assert_eq!(
+            campaign
+                .runner
+                .progress
+                .completed_count(&campaign.runner.catalog),
+            2
+        );
+        assert!(campaign.runner.is_complete());
+        assert_eq!(campaign_finish_label(2, 2), "CAMPAIGN_COMPLETE");
         drop(campaign);
         // R on the final screen starts a new game at nivel-1.
         press(&mut app, KeyCode::KeyR);
@@ -4660,6 +4774,209 @@ mod tests {
         );
         drop(campaign);
         assert_eq!(player_position_in_world(app.world()), Some((0.0, 0.0)));
+    }
+
+    #[test]
+    fn campaign_finish_reporting_uses_real_progress() {
+        // TASK-617 AC1/AC2 pure surfaces: reaching the last
+        // level short of every win is a route end at the real
+        // count; only 8/8 recorded wins complete the campaign.
+        assert_eq!(campaign_finish_label(1, 8), "CAMPAIGN_ROUTE_END");
+        assert_eq!(campaign_finish_label(0, 8), "CAMPAIGN_ROUTE_END");
+        assert_eq!(campaign_finish_label(8, 8), "CAMPAIGN_COMPLETE");
+        let suffix = campaign_finished_title_suffix("nivel-8", 1, 8);
+        assert!(suffix.contains("nivel-8"), "{suffix}");
+        assert!(suffix.contains("ROUTE END"), "{suffix}");
+        assert!(suffix.contains("completed 1/8"), "{suffix}");
+        assert!(!suffix.contains("8/8"), "never eight wins: {suffix}");
+        assert!(!suffix.contains("CAMPAIGN COMPLETE"), "{suffix}");
+        let done = campaign_finished_title_suffix("nivel-8", 8, 8);
+        assert!(done.contains("CAMPAIGN COMPLETE"), "{done}");
+        assert!(done.contains("completed 8/8"), "{done}");
+
+        let route_end = FinalReport {
+            outcome: MatchOutcome::Win,
+            score: 4,
+            total_pickups: 4,
+            tick: 99,
+            outcome_tick: Some(99),
+            player: Some((0.0, 0.0)),
+            scene_path: PathBuf::from("scenes/nivel-8.scene.json"),
+            campaign_level: Some("nivel-8".to_string()),
+            campaign_completed: 1,
+            campaign_total: 8,
+            campaign_finished: true,
+        };
+        let line = format_result_line(&route_end, Path::new("scenes/nivel-1.scene.json"));
+        assert!(line.contains("scene=scenes/nivel-8.scene.json"), "{line}");
+        assert!(line.contains("level=nivel-8 completed=1/8"), "{line}");
+        assert!(line.contains("finish=CAMPAIGN_ROUTE_END"), "{line}");
+        assert!(!line.contains("CAMPAIGN_COMPLETE"), "{line}");
+        assert!(!line.contains("completed=8/8"), "{line}");
+
+        let complete = FinalReport {
+            campaign_completed: 8,
+            ..route_end.clone()
+        };
+        let line = format_result_line(&complete, Path::new("scenes/nivel-1.scene.json"));
+        assert!(line.contains("completed=8/8"), "{line}");
+        assert!(line.contains("finish=CAMPAIGN_COMPLETE"), "{line}");
+
+        // Single-scene runs keep the historical RESULT shape.
+        let single = FinalReport {
+            outcome: MatchOutcome::Win,
+            score: 1,
+            total_pickups: 1,
+            ..FinalReport::default()
+        };
+        let line = format_result_line(&single, Path::new("scenes/sola.scene.json"));
+        assert!(line.ends_with("scene=scenes/sola.scene.json"), "{line}");
+        assert!(!line.contains("completed="), "{line}");
+        assert!(!line.contains("finish="), "{line}");
+    }
+
+    #[test]
+    fn campaign_last_level_win_reports_route_end_not_complete() {
+        // TASK-617 AC1 (mini analog of --from nivel-8 with a
+        // fresh profile): open on the last level, win it, and
+        // every reporting surface says route end at 1/2.
+        let (pkg, _catalog_path, save_base) = write_mini_campaign("routeend617");
+        let (doc2, _, _) = load_scene_document(&pkg.join("scenes/nivel-2.scene.json")).unwrap();
+        let mirror = Arc::new(Mutex::new(FinalReport::default()));
+        let mut app = build_headless_player_app(&doc2, Some(mirror.clone()));
+        let catalog = CampaignCatalog::parse(
+            r#"{"campaign":"mini","levels":[
+                {"id":"nivel-1","next":"nivel-2"},
+                {"id":"nivel-2","next":null}]}"#,
+            None,
+        )
+        .unwrap();
+        app.insert_resource(CampaignWindowState {
+            catalog_dir: pkg.clone(),
+            runner: CampaignRunner::new(
+                catalog,
+                gameplay_runtime::CampaignProgress::new("mini", "mini"),
+            ),
+            current_level: "nivel-2".to_string(),
+            new_game_level: "nivel-2".to_string(),
+            finished: false,
+            pending_transition: None,
+            pending_new_game: false,
+            pending_age: 0,
+        });
+        app.insert_resource(CampaignSaveStore(SaveStore::new(
+            Some(save_base.join("mini")),
+            false,
+        )));
+        gameplay_runtime::apply_tick_input(app.world_mut(), &TickInput::NONE);
+        app.update();
+        app.update();
+        let campaign = app.world().resource::<CampaignWindowState>();
+        assert!(campaign.finished, "last-level win raises final screen");
+        assert_eq!(
+            campaign
+                .runner
+                .progress
+                .completed_count(&campaign.runner.catalog),
+            1,
+            "only nivel-2 was won"
+        );
+        assert!(!campaign.runner.is_complete());
+        drop(campaign);
+        let report = mirror.lock().expect("mirror").clone();
+        assert_eq!(report.campaign_completed, 1);
+        assert_eq!(report.campaign_total, 2);
+        assert!(report.campaign_finished);
+        let line = format_result_line(&report, &pkg.join("scenes/nivel-2.scene.json"));
+        assert!(line.contains("level=nivel-2 completed=1/2"), "{line}");
+        assert!(line.contains("finish=CAMPAIGN_ROUTE_END"), "{line}");
+        assert!(!line.contains("CAMPAIGN_COMPLETE"), "{line}");
+        assert!(!line.contains("completed=2/2"), "{line}");
+        let persisted = load_progress(&save_base, "mini");
+        assert!(persisted.progress.is_completed("nivel-2"));
+        assert!(!persisted.progress.is_completed("nivel-1"));
+    }
+
+    #[test]
+    fn campaign_close_mirror_identifies_second_scene() {
+        // TASK-617 AC3: after the real transition into
+        // nivel-2, the close mirror, the RESULT line, the HUD
+        // snapshot and the save all identify scene 2 with the
+        // same 1/2 progress — never the launch scene.
+        let (pkg, _catalog_path, save_base) = write_mini_campaign("close617");
+        let scene1 = pkg.join("scenes/nivel-1.scene.json");
+        let scene2 = pkg.join("scenes/nivel-2.scene.json");
+        let (doc1, _, _) = load_scene_document(&scene1).unwrap();
+        let mirror = Arc::new(Mutex::new(FinalReport::default()));
+        let mut app = build_headless_player_app(&doc1, Some(mirror.clone()));
+        app.insert_resource(PlayerIdentity {
+            project_name: "mini".to_string(),
+            project_dir: pkg.clone(),
+            scene_path: scene1.clone(),
+            scene_name: "nivel-1".to_string(),
+            scene_id: "nivel-1".to_string(),
+            profile: "legacy".to_string(),
+        });
+        let catalog = CampaignCatalog::parse(
+            r#"{"campaign":"mini","levels":[
+                {"id":"nivel-1","next":"nivel-2"},
+                {"id":"nivel-2","next":null}]}"#,
+            None,
+        )
+        .unwrap();
+        app.insert_resource(CampaignWindowState {
+            catalog_dir: pkg.clone(),
+            runner: CampaignRunner::new(
+                catalog,
+                gameplay_runtime::CampaignProgress::new("mini", "mini"),
+            ),
+            current_level: "nivel-1".to_string(),
+            new_game_level: "nivel-1".to_string(),
+            finished: false,
+            pending_transition: None,
+            pending_new_game: false,
+            pending_age: 0,
+        });
+        app.insert_resource(CampaignSaveStore(SaveStore::new(
+            Some(save_base.join("mini")),
+            false,
+        )));
+        // Win nivel-1 exactly as the transition test drives it.
+        gameplay_runtime::apply_tick_input(app.world_mut(), &TickInput::RIGHT);
+        press(&mut app, KeyCode::KeyD);
+        app.update();
+        gameplay_runtime::apply_tick_input(app.world_mut(), &TickInput::LEFT);
+        app.update();
+        app.update();
+        let (catalog, progress) = {
+            let campaign = app.world().resource::<CampaignWindowState>();
+            assert_eq!(campaign.current_level, "nivel-2");
+            (
+                campaign.runner.catalog.clone(),
+                campaign.runner.progress.clone(),
+            )
+        };
+        let identity = app.world().resource::<PlayerIdentity>();
+        assert_eq!(identity.scene_path, scene2, "identity moved to scene 2");
+        drop(identity);
+        let report = mirror.lock().expect("mirror").clone();
+        assert_eq!(report.scene_path, scene2, "close mirror names scene 2");
+        assert_eq!(report.campaign_level.as_deref(), Some("nivel-2"));
+        assert_eq!((report.campaign_completed, report.campaign_total), (1, 2));
+        assert!(!report.campaign_finished);
+        let line = format_result_line(&report, &scene1);
+        assert!(
+            line.contains(&format!("scene={}", scene2.display())),
+            "{line}"
+        );
+        assert!(line.contains("level=nivel-2 completed=1/2"), "{line}");
+        assert!(!line.contains("finish="), "{line}");
+        let hud = HudSnapshot::from_match(&catalog, &progress, "nivel-2", 0, 1, "playing").line();
+        assert!(hud.contains("level=nivel-2 (2/2)"), "{hud}");
+        assert!(hud.contains("completed=1/2"), "{hud}");
+        let persisted = load_progress(&save_base, "mini");
+        assert!(persisted.progress.is_completed("nivel-1"));
+        assert!(!persisted.progress.is_completed("nivel-2"));
     }
 
     #[test]
