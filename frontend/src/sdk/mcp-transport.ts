@@ -278,6 +278,18 @@ const SUBCOMMANDS: Record<
       "--expected-revision": F("expected_revision"),
     },
   },
+  "asset-create-tile-layer": {
+    tool: "asset.create_tile_layer",
+    flags: {
+      "--logical-path": F("logical_path"),
+      "--layer-id": F("layer_id"),
+      "--name": F("name"),
+      "--tileset-id": F("tileset_id"),
+      "--grid-width": F("grid_width", "uint"),
+      "--grid-height": F("grid_height", "uint"),
+      "--expected-revision": F("expected_revision"),
+    },
+  },
   "asset-paint-tile": {
     tool: "asset.paint_tile",
     flags: {

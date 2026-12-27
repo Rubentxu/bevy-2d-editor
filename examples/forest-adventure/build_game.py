@@ -272,9 +272,9 @@ def tile_paints(level: int) -> list[tuple[int, int, int]]:
 
 def build_plan(project_dir: Path) -> list[dict]:
     """Ordered steps. `op` steps are SDK-server CLI-parity arg lists;
-    `write_png` / `seed_tile_layer` are local file steps the script
-    owns (the seed is the documented workaround for the missing
-    public layer-create op, DEFECTS.md D4)."""
+    `write_png` is a local file step the script owns. Tile layers are
+    created through the public `asset-create-tile-layer` op
+    (TASK-564; DEFECTS.md D4 keeps only the runtime gap)."""
     pd = str(project_dir)
     steps: list[dict] = []
 
@@ -310,9 +310,10 @@ def build_plan(project_dir: Path) -> list[dict]:
         steps.append({"kind": "op", "args": args(
             "asset-create", "--project-dir", pd,
             "--logical-path", logical, "--role", "level")})
-        steps.append({"kind": "seed_tile_layer", "level": level,
-                      "logical_path": logical,
-                      "asset_file": f"assets/levels/level{level}-tiles.asset.json"})
+        steps.append({"kind": "op", "args": args(
+            "asset-create-tile-layer", "--project-dir", pd,
+            "--logical-path", logical, "--layer-id", "ground",
+            "--name", "Ground", "--tileset-id", "forest/tiles")})
         for x, y, idx in tile_paints(level):
             steps.append({"kind": "op", "args": args(
                 "asset-paint-tile", "--project-dir", pd,
@@ -414,22 +415,6 @@ class SdkServer:
             self.proc.kill()
 
 
-def seed_tile_layer(project_dir: Path, asset_file: str) -> None:
-    """Inject the empty TileLayer the paint op requires. There is no
-    public CLI op to create a layer (layer creation is a GUI session
-    flow — see crates/editor-application/tests/authoring_cli.rs), so
-    this seeds the layer into the asset body the server just created,
-    then every paint goes through asset-paint-tile. DEFECT D4."""
-    path = project_dir / asset_file
-    body = json.loads(path.read_text())
-    body["layers"] = [{
-        "kind": "tile", "id": "ground", "name": "Ground",
-        "tileset_id": "forest/tiles", "grid": {}, "order": 0,
-        "generation": 0, "grid_width": 50, "grid_height": 50,
-    }]
-    path.write_text(json.dumps(body, indent=2) + "\n")
-
-
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--project-dir", default=str(HERE))
@@ -462,8 +447,6 @@ def main() -> int:
                 dest = project_dir / step["dest"]
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 dest.write_bytes(pngs[step["name"]])
-            elif kind == "seed_tile_layer":
-                seed_tile_layer(project_dir, step["asset_file"])
             else:
                 server.args_ok(step["args"])
     finally:

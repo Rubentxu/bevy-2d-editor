@@ -509,6 +509,20 @@ mod imp {
             ],
         ),
         op(
+            "asset.create_tile_layer",
+            "asset-create-tile-layer",
+            true,
+            &[
+                LOGICAL,
+                arg("layer_id", "layer-id", ArgKind::Str, true),
+                arg("name", "name", ArgKind::Str, true),
+                arg("tileset_id", "tileset-id", ArgKind::Str, true),
+                arg("grid_width", "grid-width", ArgKind::UInt, false),
+                arg("grid_height", "grid-height", ArgKind::UInt, false),
+                EXP_REV,
+            ],
+        ),
+        op(
             "asset.paint_tile",
             "asset-paint-tile",
             true,

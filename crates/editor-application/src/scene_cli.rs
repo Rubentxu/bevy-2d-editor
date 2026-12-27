@@ -378,6 +378,25 @@ enum Command {
         #[arg(long)]
         expected_revision: Option<String>,
     },
+    /// Create an empty TileLayer on a Scene Asset (TASK-564).
+    AssetCreateTileLayer {
+        #[arg(long)]
+        project_dir: PathBuf,
+        #[arg(long)]
+        logical_path: String,
+        #[arg(long)]
+        layer_id: String,
+        #[arg(long)]
+        name: String,
+        #[arg(long)]
+        tileset_id: String,
+        #[arg(long)]
+        grid_width: Option<u32>,
+        #[arg(long)]
+        grid_height: Option<u32>,
+        #[arg(long)]
+        expected_revision: Option<String>,
+    },
     /// Paint one tile on a Scene Asset TileLayer (TASK-192).
     AssetPaintTile {
         #[arg(long)]
@@ -1542,6 +1561,7 @@ impl Command {
             Command::AssetList { .. } => "asset-list",
             Command::AssetOpen { .. } => "asset-open",
             Command::AssetAddEntity { .. } => "asset-add-entity",
+            Command::AssetCreateTileLayer { .. } => "asset-create-tile-layer",
             Command::AssetPaintTile { .. } => "asset-paint-tile",
             Command::AssetEraseTile { .. } => "asset-erase-tile",
             Command::LogicCreate { .. } => "logic-create",
@@ -2781,6 +2801,32 @@ fn run_scene_asset_command(command: Command) -> Result<Outcome, CliError> {
             out["ok"] = json!(true);
             out["command"] = json!("asset-add-entity");
             out["entity"] = serde_json::to_value(&entity).expect("asset entity serializes");
+            Ok(Outcome::Json(out))
+        }
+        Command::AssetCreateTileLayer {
+            project_dir,
+            logical_path,
+            layer_id,
+            name,
+            tileset_id,
+            grid_width,
+            grid_height,
+            expected_revision,
+        } => {
+            let service = authoring_service(&project_dir)?;
+            let info = service.create_tile_layer(
+                &logical_path,
+                &layer_id,
+                &name,
+                &tileset_id,
+                grid_width,
+                grid_height,
+                expected_revision.as_deref(),
+            )?;
+            let mut out = serde_json::to_value(&info).expect("scene asset info serializes");
+            out["ok"] = json!(true);
+            out["command"] = json!("asset-create-tile-layer");
+            out["layer_id"] = json!(layer_id);
             Ok(Outcome::Json(out))
         }
         Command::AssetPaintTile {
@@ -4404,6 +4450,7 @@ fn run(cli: Cli, apply: &dyn ApplyCommandFn) -> Result<Outcome, CliError> {
             | Command::AssetList { .. }
             | Command::AssetOpen { .. }
             | Command::AssetAddEntity { .. }
+            | Command::AssetCreateTileLayer { .. }
             | Command::AssetPaintTile { .. }
             | Command::AssetEraseTile { .. }) => run_scene_asset_command(command),
         command @ (Command::LogicCreate { .. }

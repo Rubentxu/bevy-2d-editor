@@ -51,7 +51,7 @@ use crate::bounded_history::{BoundedHistory, HistoryView, estimated_serialized_b
 use crate::ids::{LayerId, SceneAssetLocalId, StableId};
 use crate::scene_asset::{LevelLayer, SceneAssetDocument, SceneAssetEntity};
 use crate::schema::ComponentTypeId;
-use crate::tile_layer::TileLayerId;
+use crate::tile_layer::{TileLayer, TileLayerId};
 use crate::tileset::{TileCoord, TileGrid, TileRef};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -181,6 +181,25 @@ pub enum AssetCommand {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         removed_rule: Option<AutoRule>,
     },
+    /// Create a TileLayer in the asset document (TASK-564).
+    ///
+    /// Carries the full layer so the inverse (`RemoveTileLayer`)
+    /// and undo-of-remove can restore identity, order, dimensions
+    /// and any painted grid verbatim. The public creation route
+    /// builds an empty layer (generation 0) with the next free
+    /// `order`; the GUI TilesetPanel creation has its own
+    /// document-mutation path and does not go through this command.
+    CreateTileLayer { layer: TileLayer },
+    /// Remove a TileLayer by id. Captures the removed layer for
+    /// undo via `CreateTileLayer`.
+    RemoveTileLayer {
+        layer_id: LayerId,
+        /// Captured pre-state: the layer being removed. The
+        /// processor populates the inverse with it; callers may
+        /// leave it as `None`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        removed: Option<TileLayer>,
+    },
     /// Set / replace a layer-level IntGrid cell value.
     SetIntGridCell {
         layer_id: LayerId,
@@ -233,6 +252,9 @@ pub enum AssetCommandError {
 
     #[error("layer not found: {0}")]
     LayerNotFound(String),
+
+    #[error("duplicate layer_id: {0}")]
+    DuplicateLayerId(String),
 
     #[error("no tile at ({x}, {y}) on layer {layer_id}")]
     TileNotFound { layer_id: String, x: i32, y: i32 },
@@ -1011,6 +1033,49 @@ pub fn apply_with_user_schemas(
             Ok(AssetCommand::AddAutoRule {
                 layer_id: layer_id.clone(),
                 rule: captured,
+            })
+        }
+
+        AssetCommand::CreateTileLayer { layer } => {
+            // Layer ids share one namespace across every LevelLayer
+            // variant (TASK-98 list): a tile layer cannot reuse an
+            // id already taken by any layer kind.
+            if doc.layers.iter().any(|l| match l {
+                LevelLayer::SceneInstance(s) => s.id.as_str() == layer.id.as_str(),
+                LevelLayer::Tile(t) => t.id.as_str() == layer.id.as_str(),
+                LevelLayer::Auto(a) => a.id.as_str() == layer.id.as_str(),
+                LevelLayer::IntGrid(i) => i.id.as_str() == layer.id.as_str(),
+            }) {
+                return Err(AssetCommandError::DuplicateLayerId(
+                    layer.id.as_str().to_string(),
+                ));
+            }
+            doc.layers.push(LevelLayer::Tile(layer.clone()));
+            Ok(AssetCommand::RemoveTileLayer {
+                layer_id: layer.id.clone(),
+                removed: None,
+            })
+        }
+
+        AssetCommand::RemoveTileLayer { layer_id, removed } => {
+            let pos = doc
+                .layers
+                .iter()
+                .position(
+                    |l| matches!(l, LevelLayer::Tile(t) if t.id.as_str() == layer_id.as_str()),
+                )
+                .ok_or_else(|| AssetCommandError::LayerNotFound(layer_id.as_str().to_string()))?;
+            let removed_layer = match doc.layers.remove(pos) {
+                LevelLayer::Tile(t) => t,
+                _ => {
+                    return Err(AssetCommandError::LayerNotFound(
+                        layer_id.as_str().to_string(),
+                    ));
+                }
+            };
+            let _ = removed;
+            Ok(AssetCommand::CreateTileLayer {
+                layer: removed_layer,
             })
         }
 
@@ -2112,6 +2177,82 @@ mod tests {
                 local_index: 9,
             }
         );
+    }
+
+    #[test]
+    fn prod_apply_create_tile_layer_then_paint_and_remove_roundtrip() {
+        use crate::tileset::TilesetId;
+        let mut doc = empty_doc();
+        let layer = TileLayer::with_dimensions(
+            LayerId::new("ground"),
+            "Ground".to_string(),
+            TilesetId::new("tiles/main"),
+            50,
+            50,
+        );
+        let inv = apply(&mut doc, &AssetCommand::CreateTileLayer { layer }).unwrap();
+        assert_eq!(
+            inv,
+            AssetCommand::RemoveTileLayer {
+                layer_id: LayerId::new("ground"),
+                removed: None,
+            }
+        );
+        // Paint two neighbours; the created layer is paintable (TASK-564).
+        for (x, idx) in [(3, 9), (4, 7)] {
+            apply(
+                &mut doc,
+                &AssetCommand::PaintTile {
+                    layer_id: LayerId::new("ground"),
+                    x,
+                    y: 4,
+                    old_tile: None,
+                    tileset_id: "tiles/main".to_string(),
+                    local_index: idx,
+                },
+            )
+            .unwrap();
+        }
+        // Remove captures the painted layer; undoing the removal
+        // restores identity and both cells verbatim.
+        let recreate = apply(
+            &mut doc,
+            &AssetCommand::RemoveTileLayer {
+                layer_id: LayerId::new("ground"),
+                removed: None,
+            },
+        )
+        .unwrap();
+        assert!(doc.layers.is_empty());
+        apply(&mut doc, &recreate).unwrap();
+        assert_eq!(
+            tile_at(&doc, "ground", 3, 4),
+            Some(TileRef {
+                tileset_id: "tiles/main".to_string(),
+                local_index: 9,
+            })
+        );
+        assert_eq!(
+            tile_at(&doc, "ground", 4, 4),
+            Some(TileRef {
+                tileset_id: "tiles/main".to_string(),
+                local_index: 7,
+            })
+        );
+    }
+
+    #[test]
+    fn prod_apply_create_tile_layer_duplicate_id_errors_unchanged() {
+        let mut doc = tile_doc();
+        let before = doc.clone();
+        let dup = TileLayer::new(
+            LayerId::new("tiles"),
+            "Copy".to_string(),
+            crate::tileset::TilesetId::new("ts1"),
+        );
+        let err = apply(&mut doc, &AssetCommand::CreateTileLayer { layer: dup });
+        assert!(matches!(err, Err(AssetCommandError::DuplicateLayerId(_))));
+        assert_eq!(doc, before);
     }
 
     #[test]

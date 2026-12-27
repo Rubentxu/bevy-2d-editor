@@ -95,8 +95,10 @@ fn passport_evidence_derives_from_predicates() {
     assert!(!EvidenceStatus::Pass.is_availability());
     assert!(EvidenceStatus::Available.is_availability());
     // TASK-277/321 contract intact: 114 real capabilities, none
-    // gained or lost by the representation change.
-    assert_eq!(CAPABILITIES.len(), 114);
+    // gained or lost by the representation change. TASK-564 adds
+    // `asset.create_tile_layer` (115): the public native route for
+    // creating a TileLayer, previously GUI-only.
+    assert_eq!(CAPABILITIES.len(), 115);
 }
 
 /// TASK-196: the WebMCP tool list is derived from the passports

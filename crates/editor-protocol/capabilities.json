@@ -449,6 +449,23 @@
       "ui_only_surfaces": []
     },
     {
+      "id": "asset.create_tile_layer",
+      "api": "editor-cli",
+      "operation": "asset.create_tile_layer",
+      "status": "available",
+      "adapter": "editor-application",
+      "contract": "editor-scene-cli asset-create-tile-layer",
+      "effect": "external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
+    },
+    {
       "id": "asset.paint_tile",
       "api": "editor-cli",
       "operation": "asset.paint_tile",
@@ -2339,6 +2356,25 @@
     {
       "id": "asset.add_entity",
       "contract": "editor-scene-cli asset-add-entity",
+      "effect": "external-write",
+      "required_permission": "project.external-write",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "exception": null,
+      "evidence": "pass",
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "asset.create_tile_layer",
+      "contract": "editor-scene-cli asset-create-tile-layer",
       "effect": "external-write",
       "required_permission": "project.external-write",
       "surfaces": [

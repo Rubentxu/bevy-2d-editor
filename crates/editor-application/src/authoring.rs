@@ -1088,7 +1088,9 @@ impl SceneService {
     fn from_asset_error(error: AssetCommandError) -> SemanticError {
         match &error {
             AssetCommandError::EntityNotFound(id) => not_found(id),
-            AssetCommandError::DuplicateLocalId(id) => SemanticError::AlreadyExists(id.clone()),
+            AssetCommandError::DuplicateLocalId(id) | AssetCommandError::DuplicateLayerId(id) => {
+                SemanticError::AlreadyExists(id.clone())
+            }
             // TASK-506: shared cardinality rejection, carried with
             // the domain cause message verbatim (see module docs).
             AssetCommandError::DuplicateComponent { .. } => invalid(error.to_string()),
@@ -1133,6 +1135,59 @@ impl SceneService {
                 .cloned()
                 .ok_or_else(|| not_found(local_id))
         })
+    }
+
+    /// Create an empty TileLayer on a Scene Asset (TASK-564):
+    /// the public native route closed over the former GUI-only
+    /// creation flow. The layer is born empty (generation 0) with
+    /// the next free `order` across every layer kind; a duplicate
+    /// `layer_id` is `already_exists` and writes nothing. Grid
+    /// dimensions default to the model defaults (50×50).
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_tile_layer(
+        &self,
+        logical_path: &str,
+        layer_id: &str,
+        name: &str,
+        tileset_id: &str,
+        grid_width: Option<u32>,
+        grid_height: Option<u32>,
+        expected_revision: Option<&str>,
+    ) -> Result<SceneAssetInfo, SemanticError> {
+        if layer_id.trim().is_empty() {
+            return Err(invalid("layer_id must not be empty".to_string()));
+        }
+        if tileset_id.trim().is_empty() {
+            return Err(invalid("tileset_id must not be empty".to_string()));
+        }
+        let (info, _) = self.mutate_asset(logical_path, expected_revision, |doc| {
+            use editor_model::scene_asset::LevelLayer;
+            let next_order = doc
+                .layers
+                .iter()
+                .map(|l| match l {
+                    LevelLayer::SceneInstance(s) => s.order,
+                    LevelLayer::Tile(t) => t.order,
+                    LevelLayer::Auto(a) => a.order,
+                    LevelLayer::IntGrid(i) => i.order,
+                })
+                .max()
+                .map(|o| o + 1)
+                .unwrap_or(0);
+            let mut layer = editor_model::tile_layer::TileLayer::with_dimensions(
+                LayerId::new(layer_id),
+                name.to_string(),
+                editor_model::tileset::TilesetId::new(tileset_id),
+                grid_width.unwrap_or(50),
+                grid_height.unwrap_or(50),
+            );
+            layer.order = next_order;
+            let command = AssetCommand::CreateTileLayer { layer };
+            editor_model::asset_operation_log::apply(doc, &command)
+                .map_err(Self::from_asset_error)?;
+            Ok(())
+        })?;
+        Ok(info)
     }
 
     /// Paint one tile on a TileLayer of a Scene Asset (GUI tile

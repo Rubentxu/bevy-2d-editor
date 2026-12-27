@@ -127,14 +127,17 @@ del juego.
   el `SceneAssetDocument` con `layers: Vec::new()`. (c)
   `asset-paint-tile` exige una capa existente
   (`AssetCommand::PaintTile` → `LayerNotFound` en
-  `crates/editor-model/src/asset_operation_log.rs`) y no hay op CLI
-  de creación de capas: el propio test del repo lo declara —
-  "layer creation is a GUI session flow" e inyecta la capa en el
-  fichero (`crates/editor-application/tests/authoring_cli.rs`).
-- **Workaround:** `build_game.py` siembra la `TileLayer` vacía en el
-  body recién creado por `asset-create` y pinta después vía
-  `asset-paint-tile` (37/42/52 celdas en L1/L2/L3, asertado en el
-  test). El terreno jugable son las entidades `Ground`/`Platform*`.
+  `crates/editor-model/src/asset_operation_log.rs`). La parte de
+  autoría quedó cerrada en TASK-564: `asset-create-tile-layer`
+  crea la capa por la superficie CLI/SDK/MCP pública y los tests de
+  `authoring_cli.rs` y del SDK ya no inyectan JSON. Persiste el
+  hueco de runtime (a)/(b): las capas pintadas no se traducen al
+  mundo jugable.
+- **Workaround:** ninguno de autoría desde TASK-564:
+  `build_game.py` crea la capa con `asset-create-tile-layer` y
+  pinta después vía `asset-paint-tile` (37/42/52 celdas en
+  L1/L2/L3, asertado en el test). El terreno jugable son las
+  entidades `Ground`/`Platform*`.
 - **Severidad:** MEDIA-ALTA.
 
 ## D5 — Sin cámara de seguimiento ni HUD

@@ -554,6 +554,16 @@ pub const CAPABILITIES: &[CapabilityEntry] = &[
     ),
     proto(
         "editor-cli",
+        "asset.create_tile_layer",
+        CapabilityStatus::Available,
+        "editor-application",
+        "editor-scene-cli asset-create-tile-layer",
+        CapabilityEffect::ExternalWrite,
+        SURFACES_GUI_CLI_SDK_MCP_CODEMODE,
+        &[],
+    ),
+    proto(
+        "editor-cli",
         "asset.paint_tile",
         CapabilityStatus::Available,
         "editor-application",

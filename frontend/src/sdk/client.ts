@@ -238,6 +238,16 @@ export interface AddSceneAssetEntityOptions {
   expectedRevision?: string;
 }
 
+export interface CreateTileLayerOptions {
+  logicalPath: string;
+  layerId: string;
+  name: string;
+  tilesetId: string;
+  gridWidth?: number;
+  gridHeight?: number;
+  expectedRevision?: string;
+}
+
 export interface PaintTileOptions {
   logicalPath: string;
   layerId: string;
@@ -734,6 +744,35 @@ export class EditorSdk {
       args.push("--expected-revision", options.expectedRevision);
     }
     return this.#runJson<CliAssetAddEntityResult>(args, "asset-add-entity");
+  }
+
+  /** Create an empty TileLayer on a Scene Asset (TASK-564). */
+  async createTileLayer(
+    options: CreateTileLayerOptions,
+  ): Promise<CliSceneAssetResult> {
+    const args = [
+      "asset-create-tile-layer",
+      "--project-dir",
+      this.#projectDir,
+      "--logical-path",
+      options.logicalPath,
+      "--layer-id",
+      options.layerId,
+      "--name",
+      options.name,
+      "--tileset-id",
+      options.tilesetId,
+    ];
+    if (options.gridWidth !== undefined) {
+      args.push("--grid-width", String(options.gridWidth));
+    }
+    if (options.gridHeight !== undefined) {
+      args.push("--grid-height", String(options.gridHeight));
+    }
+    if (options.expectedRevision !== undefined) {
+      args.push("--expected-revision", options.expectedRevision);
+    }
+    return this.#runJson<CliSceneAssetResult>(args, "asset-create-tile-layer");
   }
 
   /** Paint one tile on a Scene Asset TileLayer. */

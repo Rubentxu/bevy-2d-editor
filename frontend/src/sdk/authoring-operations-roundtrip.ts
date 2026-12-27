@@ -24,9 +24,8 @@
  * $CARGO_TARGET_DIR/<profile>/editor-scene-cli, else
  * `<repo>/target/debug/editor-scene-cli` (then `release`). All temp
  * state lives in `mkdtemp` directories and is removed on exit. The
- * one direct file write (injecting an empty TileLayer fixture into
- * the created asset body) is test setup only — every asserted
- * behavior goes through SDK operations.
+ * TileLayer creation goes through the SDK `createTileLayer`
+ * operation (TASK-564) — no direct file write prepares the layer.
  */
 
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
@@ -239,29 +238,20 @@ async function main(): Promise<void> {
       role: "level",
     });
     check(level.ok, "createSceneAsset level body created");
-    // Test fixture: inject an empty TileLayer into the level body
-    // (layer creation inside an asset is a GUI session flow; painting
-    // itself is exercised through the SDK below).
+    // TASK-564: create the TileLayer through the public SDK
+    // operation (no JSON injection into the stored body).
     const levelBodyPath = join(
       projectDir,
       "assets",
       "levels",
       "demo.asset.json",
     );
-    const levelBody = JSON.parse(await readFile(levelBodyPath, "utf8")) as {
-      layers?: unknown[];
-    };
-    levelBody.layers = [
-      {
-        kind: "tile",
-        id: "ground",
-        name: "Ground",
-        tileset_id: "tiles/main",
-        grid: {},
-        order: 0,
-      },
-    ];
-    await writeFile(levelBodyPath, JSON.stringify(levelBody));
+    await sdk.createTileLayer({
+      logicalPath: "levels/demo",
+      layerId: "ground",
+      name: "Ground",
+      tilesetId: "tiles/main",
+    });
 
     await sdk.paintTile({
       logicalPath: "levels/demo",
@@ -271,12 +261,29 @@ async function main(): Promise<void> {
       tilesetId: "tiles/main",
       localIndex: 9,
     });
+    await sdk.paintTile({
+      logicalPath: "levels/demo",
+      layerId: "ground",
+      x: 4,
+      y: 4,
+      tilesetId: "tiles/main",
+      localIndex: 7,
+    });
     const paintedBody = JSON.parse(await readFile(levelBodyPath, "utf8")) as {
-      layers: Array<{ grid: Record<string, { local_index: number }> }>;
+      layers: Array<{
+        id: string;
+        name: string;
+        tileset_id: string;
+        grid: Record<string, { local_index: number }>;
+      }>;
     };
     check(
-      paintedBody.layers[0]?.grid["3,4"]?.local_index === 9,
-      "paintTile writes the tile into the asset body",
+      paintedBody.layers[0]?.id === "ground" &&
+        paintedBody.layers[0]?.name === "Ground" &&
+        paintedBody.layers[0]?.tileset_id === "tiles/main" &&
+        paintedBody.layers[0]?.grid["3,4"]?.local_index === 9 &&
+        paintedBody.layers[0]?.grid["4,4"]?.local_index === 7,
+      "createTileLayer + paintTile write layer identity and tiles into the asset body",
     );
     await sdk.eraseTile({
       logicalPath: "levels/demo",
@@ -284,12 +291,24 @@ async function main(): Promise<void> {
       x: 3,
       y: 4,
     });
-    const erasedBody = JSON.parse(await readFile(levelBodyPath, "utf8")) as {
-      layers: Array<{ grid: Record<string, unknown> }>;
-    };
+    // Reopen through the SDK: identity stable, erased cell gone,
+    // neighbouring cell preserved.
+    const reopenedLevel = await sdk.openSceneAsset("levels/demo");
+    const reopenedLayers = (
+      reopenedLevel as unknown as {
+        asset: {
+          layers: Array<{
+            id: string;
+            grid: Record<string, unknown>;
+          }>;
+        };
+      }
+    ).asset.layers;
     check(
-      erasedBody.layers[0]?.grid["3,4"] === undefined,
-      "eraseTile removes the tile from the asset body",
+      reopenedLayers[0]?.id === "ground" &&
+        reopenedLayers[0]?.grid["3,4"] === undefined &&
+        (reopenedLayers[0]?.grid["4,4"] as { local_index: number })?.local_index === 7,
+      "eraseTile removes one cell and the neighbour survives reopen",
     );
 
     const placed = await sdk.placeInstance({

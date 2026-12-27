@@ -654,9 +654,9 @@ fn asset_import_create_place_and_tiles() {
     ]);
     assert_eq!(code, 3);
 
-    // Tile paint/erase on a level asset. Fixture: inject an empty
-    // TileLayer into the created body (layer creation is a GUI
-    // session flow); paint/erase themselves go through the service.
+    // Tile layer creation + paint/erase on a level asset, entirely
+    // through public CLI operations (TASK-564): no TileLayer is
+    // injected into the stored body by hand.
     ok(&[
         "asset-create",
         "--project-dir",
@@ -666,16 +666,9 @@ fn asset_import_create_place_and_tiles() {
         "--role",
         "level",
     ]);
-    let body_path = dir.path().join("assets/levels/demo.asset.json");
-    let mut body: Value = serde_json::from_slice(&std::fs::read(&body_path).unwrap()).unwrap();
-    body["layers"] = json!([{
-        "kind": "tile", "id": "ground", "name": "Ground",
-        "tileset_id": "tiles/main", "grid": {}, "order": 0,
-        "generation": 0, "grid_width": 50, "grid_height": 50
-    }]);
-    std::fs::write(&body_path, serde_json::to_string_pretty(&body).unwrap()).unwrap();
-
-    ok(&[
+    // Pure attempt first: painting before creating the layer is
+    // `not_found` (exit 3) — the TASK-558 H6 hole.
+    let (code, _) = err(&[
         "asset-paint-tile",
         "--project-dir",
         pd,
@@ -692,6 +685,60 @@ fn asset_import_create_place_and_tiles() {
         "--local-index",
         "9",
     ]);
+    assert_eq!(code, 3);
+
+    let created = ok(&[
+        "asset-create-tile-layer",
+        "--project-dir",
+        pd,
+        "--logical-path",
+        "levels/demo",
+        "--layer-id",
+        "ground",
+        "--name",
+        "Ground",
+        "--tileset-id",
+        "tiles/main",
+    ]);
+    assert_eq!(created["layer_id"], json!("ground"));
+    // Duplicate layer id -> already_exists (exit 4), writes nothing.
+    let (code, _) = err(&[
+        "asset-create-tile-layer",
+        "--project-dir",
+        pd,
+        "--logical-path",
+        "levels/demo",
+        "--layer-id",
+        "ground",
+        "--name",
+        "Ground Again",
+        "--tileset-id",
+        "tiles/main",
+    ]);
+    assert_eq!(code, 4);
+
+    // Paint two neighbouring cells.
+    for (x, idx) in [("3", "9"), ("4", "7")] {
+        ok(&[
+            "asset-paint-tile",
+            "--project-dir",
+            pd,
+            "--logical-path",
+            "levels/demo",
+            "--layer-id",
+            "ground",
+            "--x",
+            x,
+            "--y",
+            "4",
+            "--tileset-id",
+            "tiles/main",
+            "--local-index",
+            idx,
+        ]);
+    }
+    // Reopen (fresh read of the stored body): layer identity and
+    // both cells survive the save/reopen round-trip.
     let opened_asset = ok(&[
         "asset-open",
         "--project-dir",
@@ -699,11 +746,15 @@ fn asset_import_create_place_and_tiles() {
         "--logical-path",
         "levels/demo",
     ]);
-    assert_eq!(
-        opened_asset["asset"]["layers"][0]["grid"]["3,4"]["local_index"],
-        json!(9)
-    );
+    let layer = &opened_asset["asset"]["layers"][0];
+    assert_eq!(layer["kind"], json!("tile"));
+    assert_eq!(layer["id"], json!("ground"));
+    assert_eq!(layer["name"], json!("Ground"));
+    assert_eq!(layer["tileset_id"], json!("tiles/main"));
+    assert_eq!(layer["grid"]["3,4"]["local_index"], json!(9));
+    assert_eq!(layer["grid"]["4,4"]["local_index"], json!(7));
 
+    // Erase one cell; the neighbour must survive a reopen.
     ok(&[
         "asset-erase-tile",
         "--project-dir",
@@ -717,6 +768,19 @@ fn asset_import_create_place_and_tiles() {
         "--y",
         "4",
     ]);
+    let reopened = ok(&[
+        "asset-open",
+        "--project-dir",
+        pd,
+        "--logical-path",
+        "levels/demo",
+    ]);
+    assert_eq!(reopened["asset"]["layers"][0]["id"], json!("ground"));
+    assert!(reopened["asset"]["layers"][0]["grid"].get("3,4").is_none());
+    assert_eq!(
+        reopened["asset"]["layers"][0]["grid"]["4,4"]["local_index"],
+        json!(7)
+    );
     // Erasing an empty cell -> not_found (exit 3).
     let (code, _) = err(&[
         "asset-erase-tile",
