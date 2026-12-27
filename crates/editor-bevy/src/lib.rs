@@ -44,6 +44,7 @@ mod persistence;
 pub mod positional_sensors;
 pub mod ports_bridge;
 pub mod preview_inspector;
+pub mod player_presentation;
 pub mod preview_runtime;
 pub mod sprite_materials;
 pub mod processor;
