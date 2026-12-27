@@ -171,6 +171,13 @@ pub struct MatchState {
     /// previous no-limit behaviour. Profiles may overwrite it
     /// after reset to author a different limit for the scene.
     pub fall_limit_y: Option<f32>,
+    /// Attempt generation that produced this capture (TASK-626
+    /// SES-01): `reset_match_state` zeroes it (a bare capture belongs
+    /// to no numbered attempt); session owners that drive attempts
+    /// (the editor preview) stamp it via [`Self::set_attempt`] after
+    /// the reset, so a stale outcome/tick read from a previous
+    /// attempt is recognisable and discardable.
+    pub attempt: u64,
     initial: Vec<InitialEntity>,
 }
 
@@ -178,6 +185,14 @@ impl MatchState {
     /// Captured initial entities (empty until [`reset_match_state`]).
     pub fn initial(&self) -> &[InitialEntity] {
         &self.initial
+    }
+
+    /// Stamp the attempt generation that owns this capture
+    /// (TASK-626); session owners call it right after
+    /// [`reset_match_state`]. `restore_match_state` keeps the stamp:
+    /// a restart inside the same attempt is not a new attempt.
+    pub fn set_attempt(&mut self, attempt: u64) {
+        self.attempt = attempt;
     }
 }
 
@@ -336,6 +351,7 @@ pub fn reset_match_state(world: &mut World) {
         tick: 0,
         outcome_tick: None,
         fall_limit_y,
+        attempt: 0,
         initial,
     });
     reset_jump_edge(world);

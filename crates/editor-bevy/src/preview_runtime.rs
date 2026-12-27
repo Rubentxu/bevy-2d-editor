@@ -43,8 +43,8 @@ use crate::state::{
     mark_dirty, with_asset_body_cache_mut, with_logic_graph_mut,
 };
 use crate::{
-    BevyEntity, OperationLogState, PlayMode, SceneDocumentState, SceneEntity, SceneInstanceChild,
-    TransformSnapshot, source_files,
+    BevyEntity, OperationLogState, PlayMode, PlayPhase, PlaySession, SceneDocumentState,
+    SceneEntity, SceneInstanceChild, TransformSnapshot, source_files,
 };
 use gameplay_runtime::components::PlatformBody;
 use gameplay_runtime::{
@@ -1155,6 +1155,13 @@ impl AnimationPlayback {
         self.requests.push(request);
     }
 
+    /// Drop every queued-but-undrained intent (TASK-626): on Play exit
+    /// / attempt teardown, intents produced by the ending attempt must
+    /// not be consumed by the next one.
+    pub(crate) fn clear_pending_requests(&mut self) {
+        self.requests.clear();
+    }
+
     fn take_requests(&mut self) -> Vec<AnimRequest> {
         std::mem::take(&mut self.requests)
     }
@@ -2018,6 +2025,80 @@ fn in_edit_mode(mode: Res<PlayMode>) -> bool {
     *mode == PlayMode::Edit
 }
 
+/// RunIf gate for every simulation system (TASK-626 AC3): true only
+/// once the attempt is `Ready` — resources resolved and match state
+/// captured — and not paused (or a one-step advance covers this
+/// frame). The first tick therefore cannot precede ready. Worlds
+/// without a [`PlaySession`] resource (bare test apps that set
+/// `PlayMode::Playing` directly) keep the legacy mode-only gate.
+pub fn play_simulating(mode: Res<PlayMode>, session: Option<Res<PlaySession>>) -> bool {
+    match session.as_deref() {
+        Some(session) => *mode == PlayMode::Playing && session.is_simulating(),
+        None => *mode == PlayMode::Playing,
+    }
+}
+
+/// RunIf gate for ready-only observers (match-state publishing): true
+/// in `Ready` even while paused. Same legacy fallback as
+/// [`play_simulating`].
+pub fn play_ready(mode: Res<PlayMode>, session: Option<Res<PlaySession>>) -> bool {
+    match session.as_deref() {
+        Some(session) => *mode == PlayMode::Playing && session.is_ready(),
+        None => *mode == PlayMode::Playing,
+    }
+}
+
+/// Host/test control (TASK-626 AC3): pause or resume simulation inside
+/// a ready attempt. No-op when no session resource is installed.
+/// Pausing never touches the document or the attempt generation.
+pub fn set_play_paused(world: &mut World, paused: bool) {
+    if let Some(mut session) = world.get_resource_mut::<PlaySession>() {
+        session.paused = paused;
+        if !paused {
+            session.step_requested = false;
+        }
+    }
+}
+
+/// Host/test control (TASK-626 AC3): advance exactly one simulation
+/// frame while paused. The request is consumed at frame end
+/// ([`clear_step_request`]), so repeated frames without a new request
+/// stay frozen and one request never duplicates a tick or a jump
+/// edge. No-op unless a ready attempt is paused.
+pub fn request_play_step(world: &mut World) {
+    if let Some(mut session) = world.get_resource_mut::<PlaySession>() {
+        if session.phase == PlayPhase::Ready && session.paused {
+            session.step_requested = true;
+        }
+    }
+}
+
+/// Snapshot of the installed play session, if any (TASK-626).
+pub fn play_session(world: &World) -> Option<PlaySession> {
+    world.get_resource::<PlaySession>().cloned()
+}
+
+/// Frame-end consumption of a one-step advance (TASK-626): runs in
+/// `Last` so every system of the step frame observed the request
+/// exactly once.
+fn clear_step_request(mut session: Option<ResMut<PlaySession>>) {
+    if let Some(mut session) = session.as_deref_mut() {
+        session.step_requested = false;
+    }
+}
+
+/// Stable fingerprint of a document's serialized bytes (TASK-626):
+/// taken at Enter and re-checked at load completion so an attempt
+/// never captures a world built from a different document revision
+/// than the one it started loading.
+fn document_fingerprint(doc: &SceneDocument) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let bytes = serde_json::to_string(doc).unwrap_or_default();
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    hasher.finish()
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Shared gameplay systems in the preview (TASK-190)
 // ─────────────────────────────────────────────────────────────────────────────
@@ -2056,24 +2137,37 @@ pub fn add_preview_gameplay_systems(app: &mut App) {
     // consumes time or moves actors), so the capture sees the
     // authored world untouched — the same spawn-then-reset order
     // `playtest_app`/headless run.
+    // TASK-626: attempt load completion — after the request consumer
+    // (and, in the full app, after the Edit rebuild via the dirty
+    // flags it waits on), before the match reset. Captures the
+    // snapshot/baselines only from the rebuilt authored world.
+    app.add_systems(
+        Update,
+        complete_play_attempt_load.after(process_play_mode_request),
+    );
     app.add_systems(
         Update,
         apply_match_reset_request
-            .after(process_play_mode_request)
+            .after(complete_play_attempt_load)
             .before(advance_world_step_clock)
             .before(player_movement_system)
             .before(pickup_collision_system),
     );
+    // TASK-626: a one-step advance while paused is consumed at frame
+    // end, after every system of the step frame observed it.
+    app.add_systems(Last, clear_step_request);
     // TASK-600: every-frame jump-edge capture in Play, after the
     // engine keyboard system — the shared jump systems consume
     // the latch on their next run, so a brief tap between
     // simulation steps registers exactly once in the preview too.
     // Play-enter discards any stale latch (see
-    // `apply_match_reset_request`); Edit never captures.
+    // `apply_match_reset_request`); Edit never captures. TASK-626:
+    // gated on simulating, so a tap during Loading or pause is
+    // dropped here instead of latching into the next tick.
     app.add_systems(
         PreUpdate,
         capture_jump_edge_system
-            .run_if(in_play_mode)
+            .run_if(play_simulating)
             .after(bevy::input::InputSystems),
     );
     // TASK-611: the shared world step itself — one registration
@@ -2096,7 +2190,7 @@ pub fn add_preview_gameplay_systems(app: &mut App) {
     gameplay_runtime::add_gameplay_systems_in(
         app,
         Update,
-        in_play_mode,
+        play_simulating,
         Some(integrate_preview_velocity),
         Some(advance_animation_clips),
         Some(emit_events),
@@ -2108,7 +2202,7 @@ pub fn add_preview_gameplay_systems(app: &mut App) {
     app.add_systems(
         Update,
         publish_match_state
-            .run_if(in_play_mode)
+            .run_if(play_ready)
             .after(match_outcome_system),
     );
 }
@@ -2169,6 +2263,10 @@ pub fn start_engine(canvas_id: &str) {
         .init_resource::<SpriteDiagnostics>()
         // TASK-423: per-world animation playback requests + live states.
         .init_resource::<AnimationPlayback>()
+        // TASK-626: per-attempt play session (Loading/Ready/Failed,
+        // attempt generation, pause/step). `setup` may overwrite the
+        // phase on a failed default-scene load.
+        .init_resource::<PlaySession>()
         // TASK-58: Flash/Dissolve sprite material presets (shaders + plugins).
         .add_plugins(SpriteMaterialPresetPlugin)
         // TASK-190: shared production gameplay systems (movement,
@@ -2233,7 +2331,7 @@ pub fn start_engine(canvas_id: &str) {
         .add_systems(
             Update,
             crate::keyboard_state::update_keyboard_state
-                .run_if(in_play_mode)
+                .run_if(play_simulating)
                 .before(logic_dispatch::dispatch_dirty_bindings),
         )
         // Dirty-tracking dispatch: mark_bindings_dirty is an Observer (observers
@@ -2249,7 +2347,7 @@ pub fn start_engine(canvas_id: &str) {
         .add_systems(
             Update,
             logic_dispatch::emit_keyboard_sensor_events
-                .run_if(in_play_mode)
+                .run_if(play_simulating)
                 .after(crate::keyboard_state::update_keyboard_state)
                 .before(logic_dispatch::dispatch_dirty_bindings),
         )
@@ -2259,14 +2357,14 @@ pub fn start_engine(canvas_id: &str) {
         .add_systems(
             Update,
             crate::positional_sensors::update_positional_sensors
-                .run_if(in_play_mode)
+                .run_if(play_simulating)
                 .after(logic_dispatch::emit_keyboard_sensor_events)
                 .before(logic_dispatch::dispatch_dirty_bindings),
         )
         .add_systems(
             Update,
             logic_dispatch::dispatch_dirty_bindings
-                .run_if(in_play_mode)
+                .run_if(play_simulating)
                 .after(sync_log_state),
         )
         // apply_actuator_outputs (play mode) is explicitly ordered AFTER
@@ -2277,7 +2375,7 @@ pub fn start_engine(canvas_id: &str) {
         .add_systems(
             Update,
             actuator_bus::apply_actuator_outputs
-                .run_if(in_play_mode)
+                .run_if(play_simulating)
                 .after(logic_dispatch::logic_evaluation_system)
                 .after(logic_dispatch::dispatch_dirty_bindings)
                 .after(process_play_mode_request)
@@ -2323,7 +2421,7 @@ pub fn start_engine(canvas_id: &str) {
         .add_systems(
             Update,
             integrate_preview_velocity
-                .run_if(in_play_mode)
+                .run_if(play_simulating)
                 .after(actuator_bus::apply_actuator_outputs)
                 .before(emit_events),
         )
@@ -2360,10 +2458,15 @@ fn setup(mut commands: Commands, ports: Option<Res<crate::ports_bridge::PortsRoo
 
     // Try to load scene from thread-local SCENE_DOC, otherwise use default
     let doc = crate::scene_session::snapshot_active_doc();
-    let scene = match doc {
-        Some(doc) => doc,
+    // TASK-626 (AC2): a failed default-scene parse must not abort
+    // Startup leaving PlayMode/PlaySession uninstalled (every Play
+    // system would then miss its gate resources). Always install the
+    // full resource set; the attempt parks in `Failed` with the cause
+    // and can be retried by a later Enter once a document loads.
+    let (scene, load_error): (SceneDocument, Option<String>) = match doc {
+        Some(doc) => (doc, None),
         None => match serde_json::from_str(DEFAULT_SCENE_JSON) {
-            Ok(doc) => doc,
+            Ok(doc) => (doc, None),
             Err(e) => {
                 #[cfg(target_arch = "wasm32")]
                 web_sys::console::error_1(
@@ -2371,10 +2474,11 @@ fn setup(mut commands: Commands, ports: Option<Res<crate::ports_bridge::PortsRoo
                 );
                 #[cfg(not(target_arch = "wasm32"))]
                 eprintln!("[editor-bevy] Failed to parse default scene: {}", e);
-                return;
+                (SceneDocument::default(), Some(format!("{e}")))
             }
         },
     };
+    let load_failed = load_error.is_some();
 
     // Insert SceneDocumentState resource
     commands.insert_resource(SceneDocumentState::new(scene.clone()));
@@ -2384,6 +2488,20 @@ fn setup(mut commands: Commands, ports: Option<Res<crate::ports_bridge::PortsRoo
     commands.insert_resource(PlayMode::default());
     // Insert TransformSnapshot
     commands.insert_resource(TransformSnapshot::default());
+    // TASK-626: attempt session; a failed startup load parks the
+    // (not yet begun) attempt in `Failed` instead of vanishing.
+    commands.insert_resource(PlaySession {
+        phase: if load_failed {
+            PlayPhase::Failed
+        } else {
+            PlayPhase::Edit
+        },
+        load_error,
+        ..PlaySession::default()
+    });
+    if load_failed {
+        return;
+    }
     // TASK-237: live rig-studio preview spawns (synced by
     // `sync_rig_studio_preview` from the document revision).
     commands.init_resource::<crate::rig_runtime::RigPreviewState>();
@@ -2418,14 +2536,86 @@ fn setup(mut commands: Commands, ports: Option<Res<crate::ports_bridge::PortsRoo
 // process_play_mode_request
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// Handles play mode enter/exit requests from WASM, snapshot/restore transforms.
-/// Runs BEFORE process_commands so Enter transitions are committed before editor
-/// commands are processed, and Exit restores before rebuild_preview_world.
+/// Release attempt-scoped artifacts (TASK-626 AC2): despawn unnamed
+/// non-scene entities spawned during play (pickup bursts and other
+/// unnamed fragments — `SceneEntity` actors belong to the Edit
+/// rebuild, named rig entities to their own sync), drop sensor edge
+/// memory, drop queued animation intents, and drain the session
+/// actuator bus + staged bridge animation requests so nothing
+/// produced by the ending attempt can be consumed by the next one.
+fn release_attempt_artifacts(
+    commands: &mut Commands,
+    ephemeral: &Query<
+        (bevy::prelude::Entity, Option<&Name>),
+        (With<Transform>, Without<SceneEntity>, Without<Camera2d>),
+    >,
+    mut sensor_cache: Option<ResMut<crate::sensor_state_cache::SensorStateCache>>,
+    mut playback: Option<ResMut<AnimationPlayback>>,
+) {
+    for (entity, name) in ephemeral.iter() {
+        if name.is_none() {
+            commands.entity(entity).despawn();
+        }
+    }
+    if let Some(mut cache) = sensor_cache.as_deref_mut() {
+        cache.retain_entities(&HashSet::new());
+    }
+    if let Some(mut playback) = playback.as_deref_mut() {
+        playback.clear_pending_requests();
+    }
+    let _ = crate::ports_bridge::with_session_mut(|s| {
+        s.runtime_actuator_outputs_mut().drain();
+    });
+    let _ = crate::ports_bridge::with_runtime_mut(|s| {
+        s.preview_inspector_mut().pending_animation_requests.clear();
+    });
+}
+
+/// TASK-576 (AC2) input clearing shared by Exit and attempt teardown:
+/// held action inputs, the jump edge memory and both fixed-step
+/// accumulators, so no stale input or partial step leaks across the
+/// attempt boundary.
+fn clear_attempt_inputs(
+    mut movement_clock: Option<ResMut<gameplay_runtime::MovementClock>>,
+    mut jump_state: Option<ResMut<gameplay_runtime::JumpState>>,
+    mut keys: Option<ResMut<ButtonInput<KeyCode>>>,
+    mut step_acc: Option<ResMut<PreviewStepAccumulator>>,
+) {
+    if let Some(mut clock) = movement_clock.as_deref_mut() {
+        clock.reset();
+    }
+    if let Some(mut jump) = jump_state.as_deref_mut() {
+        jump.space_was_pressed = false;
+        jump.pending_edge = false;
+    }
+    if let Some(mut keys) = keys.as_deref_mut() {
+        keys.release(KeyCode::ArrowLeft);
+        keys.release(KeyCode::ArrowRight);
+        keys.release(KeyCode::Space);
+    }
+    if let Some(mut acc) = step_acc.as_deref_mut() {
+        acc.remainder = 0.0;
+    }
+}
+
+/// Handles play mode enter/exit requests from WASM (TASK-626):
+/// Enter begins (or restarts) an attempt in `Loading` — resources
+/// resolve and the snapshot/baselines are captured by
+/// [`complete_play_attempt_load`] once the authored world is rebuilt;
+/// Exit ends the attempt (deltas + restore + release) or cancels a
+/// still-loading one. Runs BEFORE process_commands so Enter
+/// transitions are committed before editor commands are processed,
+/// and Exit restores before rebuild_preview_world. A duplicate/late
+/// Exit with no active attempt is discarded without touching
+/// deltas, transforms or the dirty flag.
+#[allow(clippy::too_many_arguments)]
 fn process_play_mode_request(
     mut commands: Commands,
     ports: Option<Res<crate::ports_bridge::PortsRoot>>,
     mut play_mode: ResMut<PlayMode>,
     mut snapshot: ResMut<TransformSnapshot>,
+    mut session: Option<ResMut<PlaySession>>,
+    doc_state: Option<Res<SceneDocumentState>>,
     // Hito 5 (bevy-engine-hardening): Bevy 0.19 enforces no-aliasing on
     // system parameters. Two queries filtered by the same `With<SceneEntity>`
     // are considered aliasing (the mutable one could invalidate the
@@ -2438,6 +2628,15 @@ fn process_play_mode_request(
     )>,
     // ADR-0042: Query EditorComponent + SceneInstanceChild for tunable baseline capture.
     baseline_components: Query<(&EditorComponent, &SceneInstanceChild)>,
+    // TASK-626: attempt-release queries/resources (despawn of unnamed
+    // play-spawned fragments, sensor edge memory, queued animation
+    // intents). Option params keep bare test apps alive.
+    ephemeral_entities: Query<
+        (bevy::prelude::Entity, Option<&Name>),
+        (With<Transform>, Without<SceneEntity>, Without<Camera2d>),
+    >,
+    mut sensor_cache: Option<ResMut<crate::sensor_state_cache::SensorStateCache>>,
+    mut playback: Option<ResMut<AnimationPlayback>>,
     // TASK-576 (AC2): mode change clears shared action inputs and the
     // fixed-step accumulators. Option params keep bare test apps that
     // never install the gameplay resources alive.
@@ -2459,80 +2658,319 @@ fn process_play_mode_request(
         .and_then(|slot| slot)
             .or_else(|| PLAY_MODE_REQUEST_FALLBACK.with(|r| (*r.borrow()).clone()));
 
+    // Working copy of the attempt session (TASK-626): bare apps with
+    // no installed resource start from the default and get it
+    // inserted by the write-back below, so the Loading → Ready flow
+    // applies uniformly.
+    let session_present = session.is_some();
+    let mut sess: PlaySession = session.as_deref().map(|s| (*s).clone()).unwrap_or_default();
+    macro_rules! write_back_session {
+        () => {
+            match session.as_deref_mut() {
+                Some(slot) => *slot = sess.clone(),
+                None => commands.insert_resource(sess.clone()),
+            }
+        };
+    }
+
     match request {
         Some(PlayModeRequest::Enter) => {
-            // Snapshot all placed entity transforms
-            snapshot.transforms.clear();
-            for (entity, transform) in scene_transforms.p0().iter() {
-                snapshot.transforms.insert(entity, *transform);
+            // Restart semantics (TASK-626 AC1): Enter while an attempt
+            // is active first tears that attempt down — restore its
+            // snapshot (never re-snapshot live Play positions over the
+            // authored spawn), release its artifacts, discard its
+            // pending match reset — then begins a fresh attempt.
+            // Deltas are NOT computed on restart: the interrupted
+            // attempt produces no apply-back.
+            let attempt_active = sess.phase == PlayPhase::Ready
+                || sess.phase == PlayPhase::Loading
+                || *play_mode == PlayMode::Playing;
+            if attempt_active {
+                if sess.attempt > 0 && snapshot.attempt == sess.attempt {
+                    for (entity, mut transform) in scene_transforms.p1().iter_mut() {
+                        if let Some(saved) = snapshot.transforms.get(&entity) {
+                            *transform = *saved;
+                        }
+                    }
+                }
+                snapshot.transforms.clear();
+                snapshot.attempt = 0;
+                release_attempt_artifacts(
+                    &mut commands,
+                    &ephemeral_entities,
+                    sensor_cache,
+                    playback,
+                );
+                clear_attempt_inputs(
+                    movement_clock,
+                    jump_state,
+                    keys,
+                    step_acc,
+                );
+                *play_mode = PlayMode::Edit;
+                commands.insert_resource(MatchResetRequested(0));
+                mark_dirty();
             }
-            // ADR-0042: Capture tunable baselines (component values at Enter time)
-            capture_tunable_baselines_internal(&baseline_components, ports.as_ref().map(|p| &p.0));
-            *play_mode = PlayMode::Playing;
-            // TASK-571: queue the shared-runtime match reset. The
-            // exclusive `apply_match_reset_request` system runs it
-            // (`reset_match_state`: capture authored entities, count
-            // pickups, zero score/tick/outcome) after this system and
-            // before the Play gameplay bundle, exactly like
-            // `playtest_app`/`HeadlessRunner` do after spawning.
-            commands.insert_resource(MatchResetRequested(true));
+
+            sess.attempt += 1;
+            sess.paused = false;
+            sess.step_requested = false;
+            sess.loading_frames = 0;
+            sess.load_error = None;
+            sess.document_fingerprint = None;
+            // Resolve the document authority BEFORE confirming
+            // anything (TASK-626 AC2): a production preview (state
+            // resource installed) with no focused document is a
+            // failed load — the attempt parks in `Failed` and no tick
+            // ever runs for it. Bare worlds without a state resource
+            // keep the legacy manual-spawn behaviour.
+            match crate::scene_session::snapshot_active_doc() {
+                Some(doc) => {
+                    sess.document_fingerprint = Some(document_fingerprint(&doc));
+                    sess.phase = PlayPhase::Loading;
+                }
+                None if doc_state.is_some() => {
+                    sess.phase = PlayPhase::Failed;
+                    sess.load_error =
+                        Some("no active scene document to play".to_string());
+                }
+                None => {
+                    sess.phase = PlayPhase::Loading;
+                }
+            }
+            write_back_session!();
             clear_play_mode_request(ports.as_ref().map(|p| &p.0));
         }
         Some(PlayModeRequest::Exit) => {
-            // v0.90 PR1: compute runtime deltas BEFORE restoring transforms,
-            // so the comparison reads the post-play-mode values from
-            // EditorComponent. The closure reads each instance's current
-            // EditorComponent from the Bevy query.
-            let now_ms = crate::time::now_millis();
-            let _count = compute_runtime_deltas_internal(
-                |instance_id| {
-                    for (editor_comp, instance_child) in baseline_components.iter() {
-                        if instance_child.instance_id.as_str() == instance_id {
-                            return Some(editor_comp.0.clone());
+            // Only the attempt that owns the live snapshot may end
+            // through the full path (TASK-626): a duplicate/late Exit
+            // after the attempt already ended (or was superseded by a
+            // restart) is discarded — no phantom deltas, no dirty.
+            let owns_snapshot = sess.attempt > 0 && snapshot.attempt == sess.attempt;
+            match (session_present, sess.phase) {
+                (_, PlayPhase::Ready) if *play_mode == PlayMode::Playing => {
+                    if owns_snapshot {
+                        // v0.90 PR1: compute runtime deltas BEFORE
+                        // restoring transforms, so the comparison reads
+                        // the post-play-mode values from EditorComponent.
+                        let now_ms = crate::time::now_millis();
+                        let _count = compute_runtime_deltas_internal(
+                            |instance_id| {
+                                for (editor_comp, instance_child) in baseline_components.iter() {
+                                    if instance_child.instance_id.as_str() == instance_id {
+                                        return Some(editor_comp.0.clone());
+                                    }
+                                }
+                                None
+                            },
+                            now_ms,
+                        );
+                        for (entity, mut transform) in scene_transforms.p1().iter_mut() {
+                            if let Some(saved) = snapshot.transforms.get(&entity) {
+                                *transform = *saved;
+                            }
                         }
                     }
-                    None
-                },
-                now_ms,
-            );
-
-            // Restore transforms from snapshot
-            for (entity, mut transform) in scene_transforms.p1().iter_mut() {
-                if let Some(saved) = snapshot.transforms.get(&entity) {
-                    *transform = *saved;
+                    snapshot.transforms.clear();
+                    snapshot.attempt = 0;
+                    release_attempt_artifacts(
+                        &mut commands,
+                        &ephemeral_entities,
+                        sensor_cache,
+                        playback,
+                    );
+                    clear_attempt_inputs(
+                        movement_clock,
+                        jump_state,
+                        keys,
+                        step_acc,
+                    );
+                    *play_mode = PlayMode::Edit;
+                    sess.phase = PlayPhase::Edit;
+                    sess.paused = false;
+                    sess.step_requested = false;
+                    // TASK-571: Play may have despawned pickups and
+                    // moved actors; dirtying makes the Edit rebuild
+                    // respawn the authored world for the next attempt.
+                    mark_dirty();
+                    write_back_session!();
+                }
+                (_, PlayPhase::Loading) => {
+                    // Cancel a still-loading attempt (TASK-626 AC2):
+                    // nothing was captured, so no deltas and no
+                    // restore; just release and return to Edit. A
+                    // later Enter retries as a NEW attempt.
+                    if owns_snapshot {
+                        for (entity, mut transform) in scene_transforms.p1().iter_mut() {
+                            if let Some(saved) = snapshot.transforms.get(&entity) {
+                                *transform = *saved;
+                            }
+                        }
+                    }
+                    snapshot.transforms.clear();
+                    snapshot.attempt = 0;
+                    release_attempt_artifacts(
+                        &mut commands,
+                        &ephemeral_entities,
+                        sensor_cache,
+                        playback,
+                    );
+                    clear_attempt_inputs(
+                        movement_clock,
+                        jump_state,
+                        keys,
+                        step_acc,
+                    );
+                    commands.insert_resource(MatchResetRequested(0));
+                    *play_mode = PlayMode::Edit;
+                    sess.phase = PlayPhase::Edit;
+                    sess.paused = false;
+                    sess.step_requested = false;
+                    write_back_session!();
+                }
+                (_, PlayPhase::Failed) => {
+                    // Cancel a failed load (TASK-626 AC2): clears the
+                    // error so a retry Enter starts clean; nothing was
+                    // spawned or subscribed for this attempt.
+                    sess.phase = PlayPhase::Edit;
+                    sess.load_error = None;
+                    sess.paused = false;
+                    sess.step_requested = false;
+                    write_back_session!();
+                }
+                (false, PlayPhase::Edit) if *play_mode == PlayMode::Playing => {
+                    // Legacy bare world (no session resource was ever
+                    // installed and PlayMode was set directly): keep
+                    // the pre-TASK-626 Exit behaviour.
+                    let now_ms = crate::time::now_millis();
+                    let _count = compute_runtime_deltas_internal(
+                        |instance_id| {
+                            for (editor_comp, instance_child) in baseline_components.iter() {
+                                if instance_child.instance_id.as_str() == instance_id {
+                                    return Some(editor_comp.0.clone());
+                                }
+                            }
+                            None
+                        },
+                        now_ms,
+                    );
+                    for (entity, mut transform) in scene_transforms.p1().iter_mut() {
+                        if let Some(saved) = snapshot.transforms.get(&entity) {
+                            *transform = *saved;
+                        }
+                    }
+                    snapshot.transforms.clear();
+                    snapshot.attempt = 0;
+                    release_attempt_artifacts(
+                        &mut commands,
+                        &ephemeral_entities,
+                        sensor_cache,
+                        playback,
+                    );
+                    clear_attempt_inputs(
+                        movement_clock,
+                        jump_state,
+                        keys,
+                        step_acc,
+                    );
+                    *play_mode = PlayMode::Edit;
+                    mark_dirty();
+                }
+                _ => {
+                    // Late/duplicate Exit (TASK-626): discard. In
+                    // particular, never append a second delta batch
+                    // for an attempt that already ended.
                 }
             }
-            *play_mode = PlayMode::Edit;
-            // TASK-576 (AC2): leaving Play clears held action inputs,
-            // the jump edge memory, and both fixed-step accumulators
-            // (Play enter clears them via reset_match_state +
-            // apply_match_reset_request), so no stale input or partial
-            // step leaks into the next Play session.
-            if let Some(mut clock) = movement_clock.as_deref_mut() {
-                clock.reset();
-            }
-            if let Some(mut jump) = jump_state.as_deref_mut() {
-                jump.space_was_pressed = false;
-            }
-            if let Some(mut keys) = keys.as_deref_mut() {
-                keys.release(KeyCode::ArrowLeft);
-                keys.release(KeyCode::ArrowRight);
-                keys.release(KeyCode::Space);
-            }
-            if let Some(mut acc) = step_acc.as_deref_mut() {
-                acc.remainder = 0.0;
-            }
-            // TASK-571: Play may have despawned pickups and moved
-            // actors; restoring transforms alone cannot bring them
-            // back. Dirtying the preview makes the Edit-mode
-            // `rebuild_preview_world` (later this same frame) respawn
-            // the authored world, so the next Play enter captures a
-            // fresh match at the authored spawn (respawn semantics).
-            mark_dirty();
             clear_play_mode_request(ports.as_ref().map(|p| &p.0));
         }
         None => {}
     }
+}
+
+/// Complete a `Loading` play attempt (TASK-626): once the authored
+/// world has been rebuilt from the document the attempt started
+/// with, snapshot transforms + tunable baselines, engage Playing and
+/// queue the attempt-tagged match reset — all BEFORE any simulation
+/// tick (the reset flips the session to `Ready` ahead of the step
+/// chain in the same frame's ordering). Runs at least one full frame
+/// in `Loading` with zero ticks. A document that changed or
+/// disappeared mid-load restarts the load / fails the attempt
+/// instead of capturing a mixed world.
+#[allow(clippy::too_many_arguments)]
+fn complete_play_attempt_load(
+    mut commands: Commands,
+    ports: Option<Res<crate::ports_bridge::PortsRoot>>,
+    // Option params: bare apps that register the gameplay bundle
+    // without the preview resources (TASK-576 harness) must not fail
+    // validation — completion is simply a no-op there.
+    mut play_mode: Option<ResMut<PlayMode>>,
+    mut snapshot: Option<ResMut<TransformSnapshot>>,
+    mut session: Option<ResMut<PlaySession>>,
+    doc_state: Option<Res<SceneDocumentState>>,
+    scene_transforms: Query<(bevy::prelude::Entity, &Transform), With<SceneEntity>>,
+    baseline_components: Query<(&EditorComponent, &SceneInstanceChild)>,
+) {
+    let (Some(mut sess), Some(mut play_mode), Some(mut snapshot)) = (
+        session.as_deref_mut(),
+        play_mode.as_deref_mut(),
+        snapshot.as_deref_mut(),
+    ) else {
+        return;
+    };
+    if sess.phase != PlayPhase::Loading {
+        return;
+    }
+    if sess.loading_frames == 0 {
+        // One full frame in Loading: Enter never ticks on its own
+        // frame, even when no rebuild is pending.
+        sess.loading_frames = 1;
+        return;
+    }
+    // Wait for the Edit rebuild to deliver the authored world the
+    // fingerprint was taken from. Bare worlds without a document
+    // state have no rebuild to wait for; drop their stale external
+    // dirty flag so it cannot stick the load forever.
+    let pending_rebuild = match doc_state.as_deref() {
+        Some(state) => state.dirty || crate::scene_session::is_dirty(),
+        None => false,
+    };
+    if pending_rebuild {
+        return;
+    }
+    crate::scene_session::clear_dirty();
+    if let Some(expected) = sess.document_fingerprint {
+        match crate::scene_session::snapshot_active_doc() {
+            Some(doc) if document_fingerprint(&doc) == expected => {}
+            Some(_) => {
+                // Document changed under the load: rebuild from the
+                // new revision and capture against it, never mixed.
+                sess.loading_frames = 0;
+                sess.document_fingerprint =
+                    crate::scene_session::snapshot_active_doc()
+                        .map(|doc| document_fingerprint(&doc));
+                mark_dirty();
+                return;
+            }
+            None => {
+                sess.phase = PlayPhase::Failed;
+                sess.load_error = Some(
+                    "active scene document disappeared during load".to_string(),
+                );
+                return;
+            }
+        }
+    }
+    // Capture from the freshly rebuilt authored world (TASK-571
+    // spawn-then-reset order, now attempt-tagged).
+    snapshot.transforms.clear();
+    for (entity, transform) in scene_transforms.iter() {
+        snapshot.transforms.insert(entity, *transform);
+    }
+    snapshot.attempt = sess.attempt;
+    capture_tunable_baselines_internal(&baseline_components, ports.as_ref().map(|p| &p.0));
+    *play_mode = PlayMode::Playing;
+    commands.insert_resource(MatchResetRequested(sess.attempt));
 }
 
 /// Consume the play-mode request from BOTH buses (TASK-571).
@@ -2559,29 +2997,51 @@ fn clear_play_mode_request(root: Option<&editor_model::ports::CompositionRoot>) 
     PLAY_MODE_REQUEST_FALLBACK.with(|r| *r.borrow_mut() = None);
 }
 
-/// TASK-571: Play-enter match reset request, set by
-/// `process_play_mode_request` on Enter and consumed by the exclusive
-/// [`apply_match_reset_request`] system.
+/// TASK-571/TASK-626: Play-enter match reset request carrying the
+/// owning attempt generation (0 = none pending), set by
+/// [`complete_play_attempt_load`] and consumed by the exclusive
+/// [`apply_match_reset_request`] system. A reset tagged with a
+/// superseded attempt is discarded, never applied to a newer one.
 #[derive(Debug, Default, Resource)]
-pub struct MatchResetRequested(bool);
+pub struct MatchResetRequested(pub u64);
 
 /// Exclusive system: run `reset_match_state` over the preview world
-/// when Play was just entered (TASK-571). Captures the authored
-/// named entities (spawned by the Edit rebuild, markers already
-/// attached by `GameplayComponents`), counts pickups and zeroes
-/// score/tick/outcome — the same call `playtest_app` and the
-/// headless runner make after spawning a session. Publishes the
-/// fresh `playing/0/total` tuple to the preview metrics immediately
-/// so the HUD shows the reset state on the first Play frame.
+/// when a play attempt finished loading (TASK-571). Captures the
+/// authored named entities (spawned by the Edit rebuild, markers
+/// already attached by `GameplayComponents`), counts pickups and
+/// zeroes score/tick/outcome — the same call `playtest_app` and the
+/// headless runner make after spawning a session. Stamps the match
+/// with the attempt generation and flips the session to `Ready`
+/// (TASK-626), so the first tick — ordered after this system — only
+/// runs once ready is confirmed. Publishes the fresh
+/// `playing/0/total` tuple to the preview metrics immediately so
+/// the HUD shows the reset state on the first Play frame.
 fn apply_match_reset_request(world: &mut World) {
     let requested = world
         .get_resource::<MatchResetRequested>()
         .map(|r| r.0)
-        .unwrap_or(false);
-    if !requested {
+        .unwrap_or(0);
+    if requested == 0 {
+        return;
+    }
+    world.insert_resource(MatchResetRequested(0));
+    // Discard a late reset from a superseded attempt (TASK-626 AC2).
+    if let Some(session) = world.get_resource::<PlaySession>()
+        && session.attempt != requested
+    {
         return;
     }
     reset_match_state(world);
+    if let Some(mut state) = world.get_resource_mut::<MatchState>() {
+        state.set_attempt(requested);
+    }
+    if let Some(mut session) = world.get_resource_mut::<PlaySession>()
+        && session.attempt == requested
+    {
+        session.phase = PlayPhase::Ready;
+        session.paused = false;
+        session.step_requested = false;
+    }
     // TASK-600: Play enter discards any jump edge latched before
     // the boundary (reset already cleared the platform clock and
     // the legacy edge memory; the latch clears with them).
@@ -2607,9 +3067,6 @@ fn apply_match_reset_request(world: &mut World) {
         );
     }
     world.insert_resource(AmbiguousMovementActors(ambiguous));
-    if let Some(mut flag) = world.get_resource_mut::<MatchResetRequested>() {
-        flag.0 = false;
-    }
     let state = world.resource::<MatchState>();
     crate::preview_inspector::set_match_state(
         state.outcome.as_str(),
@@ -7294,8 +7751,18 @@ mod task576_movement_owner_tests {
         };
 
         // Enter Play holding Right+Jump for a couple of frames so the
-        // accumulators/edge memory hold observable state.
+        // accumulators/edge memory hold observable state. TASK-626:
+        // the Enter frame is Loading (zero ticks, no capture), so a
+        // third frame is needed before the edge memory latches.
         PLAY_MODE_REQUEST_FALLBACK.with(|r| *r.borrow_mut() = Some(PlayModeRequest::Enter));
+        frame(
+            &mut app,
+            TI {
+                left: false,
+                right: true,
+                jump: true,
+            },
+        );
         frame(
             &mut app,
             TI {
@@ -7353,5 +7820,411 @@ mod task576_movement_owner_tests {
             !keys.pressed(KeyCode::ArrowRight) && !keys.pressed(KeyCode::Space),
             "mode change releases held action keys"
         );
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// TASK-626 (SES-01): documento / sesión / intento / progreso isolation.
+// Each test drives the real Enter/Exit request path through
+// `process_play_mode_request` + load completion + match reset.
+// ─────────────────────────────────────────────────────────────────────────────
+
+#[cfg(test)]
+mod play_session_isolation_tests {
+    use super::*;
+    use gameplay_runtime::{
+        MatchState, Pickup, PlayerController, TickInput, apply_tick_input, set_manual_clock,
+    };
+    use std::time::Duration;
+
+    fn install_test_session() {
+        use std::sync::{Arc, Mutex};
+        let session = editor_application::EditorSession::new(
+            Arc::new(editor_application::InMemoryProjectStore::new()),
+            Arc::new(editor_model::time::FakeClock::new()),
+        );
+        let arc: Arc<Mutex<dyn editor_model::EditorSessionPort>> = Arc::new(Mutex::new(session));
+        editor_model::ports::install_composition_root(
+            editor_model::ports::CompositionRoot::new().with_editor_session(arc),
+        );
+    }
+
+    /// Focus `doc` as the session's active scene (mirrors `setup`).
+    fn focus_doc(doc: SceneDocument) {
+        let _ = crate::ports_bridge::with_session_mut(|sess| {
+            let mut focus = sess.take_focused_scene().unwrap_or_default();
+            focus.focus(doc);
+            sess.focus_scene(focus);
+        });
+    }
+
+    fn flat_app(with_doc_state: bool) -> (App, bevy::prelude::Entity) {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins);
+        app.add_plugins(bevy::input::InputPlugin);
+        app.world_mut().insert_resource(PlayMode::Edit);
+        app.world_mut()
+            .insert_resource(TransformSnapshot::default());
+        app.world_mut().insert_resource(PlaySession::default());
+        if with_doc_state {
+            // Production-like: state resource installed, already
+            // rebuilt (dirty cleared) — no rebuild system in this app.
+            let mut state = SceneDocumentState::new(SceneDocument::default());
+            state.dirty = false;
+            app.world_mut().insert_resource(state);
+        }
+        app.add_systems(Update, process_play_mode_request);
+        add_preview_gameplay_systems(&mut app);
+        if with_doc_state {
+            // Stand-in for the production Edit rebuild
+            // (`rebuild_preview_world`): consumes both dirty flags so
+            // load completion can proceed. Production always has the
+            // real rebuild; bare apps without a state resource skip
+            // the wait entirely (see `complete_play_attempt_load`).
+            fn edit_rebuild_stub(mut state: Option<ResMut<SceneDocumentState>>) {
+                if let Some(mut state) = state.as_deref_mut() {
+                    state.dirty = false;
+                }
+                crate::scene_session::clear_dirty();
+            }
+            app.add_systems(
+                Update,
+                edit_rebuild_stub
+                    .run_if(in_edit_mode)
+                    .before(complete_play_attempt_load),
+            );
+        }
+        app.edit_schedule(Update, |schedule| {
+            schedule.set_executor(bevy::ecs::schedule::SingleThreadedExecutor::new());
+        });
+        app.update();
+        let world = app.world_mut();
+        let player = world
+            .spawn((
+                SceneEntity,
+                Name::new("Player"),
+                Transform::from_translation(Vec3::new(-200.0, 0.0, 0.0)),
+                PlayerController::default(),
+            ))
+            .id();
+        world.spawn((
+            SceneEntity,
+            Name::new("Pickup"),
+            Transform::from_translation(Vec3::new(0.0, 0.0, 0.0)),
+            Pickup,
+        ));
+        (app, player)
+    }
+
+    fn frame_input(app: &mut App, input: TickInput) {
+        let dt = Duration::from_secs_f32(gameplay_runtime::DEFAULT_TICK_DT_SECS);
+        apply_tick_input(app.world_mut(), &input);
+        set_manual_clock(app.world_mut(), dt);
+        app.update();
+    }
+
+    fn frame(app: &mut App) {
+        frame_input(app, TickInput::NONE);
+    }
+
+    fn request(req: PlayModeRequest) {
+        PLAY_MODE_REQUEST_FALLBACK.with(|r| *r.borrow_mut() = Some(req));
+    }
+
+    fn session(app: &App) -> PlaySession {
+        play_session(app.world()).expect("play session installed")
+    }
+
+    fn player_x(app: &App, player: bevy::prelude::Entity) -> f32 {
+        app.world()
+            .get::<Transform>(player)
+            .expect("player alive")
+            .translation
+            .x
+    }
+
+    /// Drive Enter until Ready (Loading frame + completion frame).
+    fn enter_ready(app: &mut App) {
+        request(PlayModeRequest::Enter);
+        frame(app);
+        frame(app);
+        assert_eq!(
+            session(app).phase,
+            PlayPhase::Ready,
+            "attempt ready after load frames"
+        );
+    }
+
+    /// AC1: restart (Enter while Playing) tears the old attempt down
+    /// against ITS snapshot; Stop then restores the authored spawn —
+    /// never the live pose the previous attempt ended in. Each
+    /// attempt is generation-tagged in MatchState.
+    #[test]
+    fn restart_restores_authored_spawn_and_tags_attempt() {
+        install_test_session();
+        let (mut app, player) = flat_app(false);
+        enter_ready(&mut app);
+        assert_eq!(session(&app).attempt, 1);
+        assert_eq!(app.world().resource::<MatchState>().attempt, 1);
+        frame_input(&mut app, TickInput::RIGHT);
+        frame_input(&mut app, TickInput::RIGHT);
+        assert!(player_x(&app, player) > -200.0, "attempt 1 moved");
+
+        enter_ready(&mut app);
+        assert_eq!(session(&app).attempt, 2, "restart is attempt 2");
+        assert_eq!(
+            app.world().resource::<MatchState>().attempt,
+            2,
+            "match capture belongs to attempt 2"
+        );
+        assert_eq!(
+            player_x(&app, player),
+            -200.0,
+            "restart captures from the authored spawn, not attempt-1 live pose"
+        );
+
+        request(PlayModeRequest::Exit);
+        frame(&mut app);
+        assert_eq!(
+            player_x(&app, player),
+            -200.0,
+            "Stop after restart restores the authored spawn"
+        );
+        assert_eq!(session(&app).phase, PlayPhase::Edit);
+    }
+
+    /// AC1: repeated Play/Stop cycles keep the session document
+    /// byte-identical and every cycle restores the spawn. Explicitly
+    /// accepted settings (the focused document) are never mutated by
+    /// an attempt.
+    #[test]
+    fn repeated_cycles_keep_document_byte_identical() {
+        install_test_session();
+        let (mut app, player) = flat_app(true);
+        focus_doc(SceneDocument::default());
+        let before = serde_json::to_string(
+            &crate::scene_session::snapshot_active_doc().expect("focused doc"),
+        )
+        .unwrap();
+        for cycle in 1..=3u64 {
+            enter_ready(&mut app);
+            assert_eq!(session(&app).attempt, cycle);
+            assert_eq!(
+                session(&app).document_fingerprint,
+                Some(document_fingerprint(&SceneDocument::default())),
+                "load fingerprint taken from the unchanged document"
+            );
+            frame_input(&mut app, TickInput::RIGHT);
+            assert!(player_x(&app, player) > -200.0, "cycle {cycle} played");
+            request(PlayModeRequest::Exit);
+            frame(&mut app);
+            assert_eq!(
+                player_x(&app, player),
+                -200.0,
+                "cycle {cycle} Stop restores spawn"
+            );
+        }
+        let after = serde_json::to_string(
+            &crate::scene_session::snapshot_active_doc().expect("focused doc"),
+        )
+        .unwrap();
+        assert_eq!(before, after, "document bytes unchanged by attempts");
+    }
+
+    /// AC3: no tick runs in the Enter frame (Loading); the first tick
+    /// lands only after the match capture flipped the attempt to
+    /// Ready, with the pickup total already captured.
+    #[test]
+    fn first_tick_only_after_ready() {
+        install_test_session();
+        let (mut app, _player) = flat_app(false);
+        request(PlayModeRequest::Enter);
+        frame(&mut app);
+        assert_eq!(session(&app).phase, PlayPhase::Loading);
+        assert_eq!(
+            app.world().resource::<MatchState>().tick,
+            0,
+            "zero ticks while Loading"
+        );
+        assert!(
+            matches!(*app.world().resource::<PlayMode>(), PlayMode::Edit),
+            "Playing not confirmed during load"
+        );
+        frame(&mut app);
+        assert_eq!(session(&app).phase, PlayPhase::Ready);
+        let state = app.world().resource::<MatchState>();
+        assert_eq!(state.total_pickups, 1, "capture precedes first tick");
+        assert_eq!(state.tick, 1, "first tick runs only after ready");
+    }
+
+    /// AC2: Enter with a production state resource but no focused
+    /// document parks in Failed (no Playing, no ticks); Exit cancels
+    /// the failure and a retry Enter succeeds as a new attempt.
+    #[test]
+    fn failed_load_parks_failed_then_retry_recovers() {
+        install_test_session();
+        let (mut app, _player) = flat_app(true);
+        request(PlayModeRequest::Enter);
+        frame(&mut app);
+        frame(&mut app);
+        let sess = session(&app);
+        assert_eq!(sess.phase, PlayPhase::Failed, "failed load: {sess:?}");
+        assert!(sess.load_error.is_some(), "cause recorded: {sess:?}");
+        assert!(matches!(*app.world().resource::<PlayMode>(), PlayMode::Edit));
+        assert_eq!(app.world().resource::<MatchState>().tick, 0, "no ticks");
+
+        request(PlayModeRequest::Exit);
+        frame(&mut app);
+        assert_eq!(session(&app).phase, PlayPhase::Edit, "cancel clears");
+        assert!(session(&app).load_error.is_none());
+
+        focus_doc(SceneDocument::default());
+        enter_ready(&mut app);
+        assert_eq!(session(&app).attempt, 2, "retry is a fresh attempt");
+        assert_eq!(app.world().resource::<MatchState>().total_pickups, 1);
+    }
+
+    /// AC2: Exit during Loading cancels cleanly (no Playing, no
+    /// ticks, no deltas appended) and the next Enter retries as a
+    /// new attempt that reaches Ready normally.
+    #[test]
+    fn cancel_during_loading_then_retry() {
+        install_test_session();
+        let (mut app, _player) = flat_app(false);
+        request(PlayModeRequest::Enter);
+        frame(&mut app);
+        assert_eq!(session(&app).phase, PlayPhase::Loading);
+        request(PlayModeRequest::Exit);
+        frame(&mut app);
+        assert_eq!(session(&app).phase, PlayPhase::Edit, "cancelled");
+        assert!(matches!(*app.world().resource::<PlayMode>(), PlayMode::Edit));
+        assert_eq!(app.world().resource::<MatchState>().tick, 0);
+        let deltas = crate::ports_bridge::with_runtime(|s| s.runtime_delta_buffer().len())
+            .unwrap_or(0);
+        assert_eq!(deltas, 0, "cancelled attempt appends no deltas");
+
+        enter_ready(&mut app);
+        assert_eq!(session(&app).attempt, 2, "retry is attempt 2");
+    }
+
+    /// AC2: a duplicate Exit after the attempt ended is discarded —
+    /// no second delta batch, no state change. And Exit releases the
+    /// ending attempt's artifacts: unnamed play-spawned entities are
+    /// despawned, the sensor edge cache is dropped, queued animation
+    /// intents and session actuator outputs are drained.
+    #[test]
+    fn exit_releases_artifacts_and_duplicate_exit_is_discarded() {
+        install_test_session();
+        let (mut app, player) = flat_app(false);
+        app.world_mut()
+            .init_resource::<crate::sensor_state_cache::SensorStateCache>();
+        app.world_mut().init_resource::<AnimationPlayback>();
+        enter_ready(&mut app);
+
+        // Attempt-scoped artifacts produced during play.
+        let fragment = app
+            .world_mut()
+            .spawn(Transform::from_translation(Vec3::new(5.0, 5.0, 0.0)))
+            .id();
+        let bits = player.to_bits();
+        app.world_mut()
+            .resource_mut::<crate::sensor_state_cache::SensorStateCache>()
+            .update(bits, editor_model::logic_graph::NodeId::new("probe"), true);
+        app.world_mut()
+            .resource_mut::<AnimationPlayback>()
+            .queue(AnimRequest::Pause {
+                entity: "Player".to_string(),
+            });
+        crate::actuator_bus::submit_actuator_output(
+            player,
+            "velocity",
+            PortValue::Action("late".to_string()),
+        );
+
+        request(PlayModeRequest::Exit);
+        frame(&mut app);
+        assert_eq!(session(&app).phase, PlayPhase::Edit);
+        assert!(
+            app.world().get::<Transform>(fragment).is_none(),
+            "unnamed play-spawned fragment released on exit"
+        );
+        assert!(
+            !app.world()
+                .resource::<crate::sensor_state_cache::SensorStateCache>()
+                .get_previous(bits, &editor_model::logic_graph::NodeId::new("probe")),
+            "sensor edge memory released on exit"
+        );
+        assert!(
+            app.world()
+                .resource::<AnimationPlayback>()
+                .requests
+                .is_empty(),
+            "queued animation intents released on exit"
+        );
+        assert!(
+            crate::actuator_bus::drain_actuator_outputs().is_empty(),
+            "session actuator outputs drained on exit, none late"
+        );
+
+        // Duplicate Exit: discarded, nothing changes.
+        let tick = app.world().resource::<MatchState>().tick;
+        request(PlayModeRequest::Exit);
+        frame(&mut app);
+        assert_eq!(session(&app).phase, PlayPhase::Edit);
+        assert_eq!(app.world().resource::<MatchState>().tick, tick);
+        let deltas = crate::ports_bridge::with_runtime(|s| s.runtime_delta_buffer().len())
+            .unwrap_or(0);
+        assert_eq!(deltas, 0, "duplicate exit appends no phantom deltas");
+    }
+
+    /// AC3: pause freezes ticks and held input; one requested step
+    /// advances exactly one tick (consumed at frame end, never
+    /// duplicated), and a jump tap made during pause never latches
+    /// into the stepped frame.
+    #[test]
+    fn pause_freezes_step_advances_once_no_duplicate_input() {
+        install_test_session();
+        let (mut app, player) = flat_app(false);
+        enter_ready(&mut app);
+        let tick0 = app.world().resource::<MatchState>().tick;
+        let x0 = player_x(&app, player);
+
+        set_play_paused(app.world_mut(), true);
+        frame_input(&mut app, TickInput::RIGHT);
+        frame_input(&mut app, TickInput::JUMP);
+        frame_input(&mut app, TickInput::RIGHT);
+        assert_eq!(
+            app.world().resource::<MatchState>().tick,
+            tick0,
+            "paused: zero ticks despite held input"
+        );
+        assert_eq!(player_x(&app, player), x0, "paused: no movement");
+        assert!(
+            !app.world().resource::<gameplay_runtime::JumpState>().pending_edge,
+            "tap during pause never latches a jump edge"
+        );
+
+        request_play_step(app.world_mut());
+        frame_input(&mut app, TickInput::NONE);
+        assert_eq!(
+            app.world().resource::<MatchState>().tick,
+            tick0 + 1,
+            "one step request = exactly one tick"
+        );
+        assert!(
+            !session(&app).step_requested,
+            "step request consumed at frame end"
+        );
+
+        // No new request: still frozen. The paused RIGHT/JUMP inputs
+        // above must not replay now.
+        frame_input(&mut app, TickInput::NONE);
+        assert_eq!(app.world().resource::<MatchState>().tick, tick0 + 1);
+        assert_eq!(player_x(&app, player), x0, "no replayed input");
+
+        set_play_paused(app.world_mut(), false);
+        frame_input(&mut app, TickInput::RIGHT);
+        assert_eq!(app.world().resource::<MatchState>().tick, tick0 + 2);
+        assert!(player_x(&app, player) > x0, "resume moves again");
     }
 }

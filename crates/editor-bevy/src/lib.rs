@@ -251,19 +251,93 @@ pub struct OperationLogState {
 
 /// Play-mode state resource. Edit = editor commands + rebuild active;
 /// Playing = commands paused, logic dispatch + actuators run free.
-#[derive(Resource, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Resource, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PlayMode {
     #[default]
     Edit,
     Playing,
 }
 
+/// Lifecycle phase of one play attempt (TASK-626, SES-01 separation of
+/// document / session / attempt / progress):
+///
+/// - `Edit` — no attempt is active; the document owns the world.
+/// - `Loading` — an attempt was requested and resources are being
+///   resolved (document fingerprint taken, preview rebuild pending if
+///   any). No simulation tick runs in this phase.
+/// - `Ready` — the attempt's match state was captured from the freshly
+///   rebuilt authored world; ticks may run (unless paused).
+/// - `Failed` — the load could not resolve (no active document, or it
+///   changed/disappeared mid-load). The attempt never confirms ready;
+///   Exit cancels it and a new Enter retries with a fresh attempt id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PlayPhase {
+    #[default]
+    Edit,
+    Loading,
+    Ready,
+    Failed,
+}
+
+/// Per-attempt session state for the preview Play mode (TASK-626).
+///
+/// The editor *document* (session-owned `SceneDocument`) is never
+/// mutated by an attempt: Play snapshots transforms/baselines at load
+/// completion, simulates only in `Ready`, and on Exit restores the
+/// snapshot, releases attempt-scoped entities/subscriptions and
+/// discards late responses (duplicate Exit, stale match-reset) instead
+/// of applying them to a newer attempt. `attempt` is monotonic across
+/// Enter/restart/retry within the app lifetime, so a response produced
+/// by attempt N can be recognised — and discarded — in attempt N+1.
+/// Campaign *progress* lives outside this resource (persisted
+/// `CampaignProgress`); attempts reference it only through the
+/// exactly-once win application in `gameplay-runtime`.
+#[derive(Debug, Resource, Clone, Default)]
+pub struct PlaySession {
+    /// Monotonic attempt generation (0 = no attempt yet).
+    pub attempt: u64,
+    pub phase: PlayPhase,
+    /// Freeze simulation while staying in `Ready` (TASK-626 AC3).
+    pub paused: bool,
+    /// Advance exactly one simulation frame while paused; consumed
+    /// (cleared) at frame end so it can never double-fire.
+    pub step_requested: bool,
+    /// Frames spent in `Loading` before completion is evaluated.
+    pub loading_frames: u32,
+    /// Fingerprint of the serialized active document at Enter; a
+    /// mismatch at load completion restarts the load instead of
+    /// capturing a world that mixes two document revisions. `None`
+    /// for legacy bare worlds with no document authority (manual
+    /// spawns in tests): no fingerprint is taken or checked.
+    pub document_fingerprint: Option<u64>,
+    /// Resolution failure that put the attempt into `Failed`.
+    pub load_error: Option<String>,
+}
+
+impl PlaySession {
+    /// The attempt resolved its resources and captured its match
+    /// state: simulation ticks are allowed (see [`Self::is_simulating`]).
+    pub fn is_ready(&self) -> bool {
+        self.phase == PlayPhase::Ready
+    }
+
+    /// Ticks may run this frame: ready and (not paused, or a one-step
+    /// advance was requested for exactly this frame).
+    pub fn is_simulating(&self) -> bool {
+        self.phase == PlayPhase::Ready && (!self.paused || self.step_requested)
+    }
+}
+
 /// Snapshot of placed-entity Transforms captured on Play entry.
 /// Stores Bevy Entity → Transform. Entity IDs are stable within a play
 /// session (rebuild_preview_world is gated off during play, so no despawn).
+/// `attempt` tags the snapshot with the owning attempt generation
+/// (TASK-626): a late Exit/restart from an older attempt never
+/// restores from a snapshot that belongs to a newer one.
 #[derive(Resource, Default)]
 pub struct TransformSnapshot {
     pub transforms: std::collections::HashMap<bevy::prelude::Entity, Transform>,
+    pub attempt: u64,
 }
 
 // HIGH-1 god-module phase 1: re-exports from state module.
