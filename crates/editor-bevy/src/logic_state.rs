@@ -319,10 +319,14 @@ pub fn seed_builtin_recipes_to_catalog() {
 
     // Parse recipe JSON to extract asset metadata for the catalog entries.
     // We use the same include_str! paths as logic_recipes.rs to avoid duplication.
+    // TASK-570: seed all four built-in recipes — coin_collision was
+    // missing here (logic_recipes.rs already carried it), so the
+    // Logic Binding recipe picker never offered the coin recipe.
     let recipes: Vec<crate::logic_graph::LogicGraphAsset> = [
         include_str!("../recipes/platformer_jump.json"),
         include_str!("../recipes/health_damage.json"),
         include_str!("../recipes/proximity_trigger.json"),
+        include_str!("../recipes/coin_collision.json"),
     ]
     .iter()
     .filter_map(|json_str| serde_json::from_str(json_str).ok())
@@ -575,6 +579,30 @@ mod tests {
     fn catalog_list_all_empty_when_new() {
         let cat = LogicGraphCatalog::new();
         assert!(cat.list_all().is_empty());
+    }
+
+    #[test]
+    fn seed_builtin_recipes_to_catalog_includes_coin_recipe() {
+        // TASK-570: the session catalog seed must offer all four
+        // built-in recipes — coin_collision (lga_recipe_coin) was
+        // seeded into the evaluator registry but not the catalog, so
+        // the Logic Binding picker never showed it.
+        crate::logic_state::test_session::fresh_session();
+        seed_builtin_recipes_to_catalog();
+        let entries = with_logic_graph_catalog(|cat| cat.list_all().to_vec());
+        let paths: Vec<&str> = entries.iter().map(|e| e.logical_path.as_str()).collect();
+        for expected in [
+            "recipes/platformer_jump",
+            "recipes/health_damage",
+            "recipes/proximity_trigger",
+            "recipes/coin_collision",
+        ] {
+            assert!(paths.contains(&expected), "catalog missing {expected}: {paths:?}");
+        }
+        assert!(
+            entries.iter().all(|e| e.builtin),
+            "seeded catalog entries are built-ins"
+        );
     }
 
     #[test]

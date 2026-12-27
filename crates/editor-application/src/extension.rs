@@ -70,7 +70,7 @@ impl ExtensionRegistry {
             vec![CapabilityDescriptor {
                 kind: Capability::Recipes,
                 description: Some(
-                    "Built-in recipes: platformer_jump, health_damage, proximity_trigger"
+                    "Built-in recipes: platformer_jump, health_damage, proximity_trigger, coin_collision"
                         .to_string(),
                 ),
             }],

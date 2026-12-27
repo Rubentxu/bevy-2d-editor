@@ -7,42 +7,20 @@ import {
   callBridgeSync,
 } from "../services/bridge-call";
 import { useToastsOptional } from "../hooks/useToasts";
+// TASK-358/TASK-570: catalog presentation (purposes, ordering,
+// search, marker hint) lives in the pure addComponentCatalog module.
+import {
+  MARKER_HINT_TEXT,
+  SCHEMA_DESCRIPTIONS,
+  SCHEMA_DESCRIPTION_FALLBACK,
+  filterSchemas,
+  sortSchemas,
+} from "./addComponentCatalog";
 
 // TASK-84 (TASK-70 pattern): schema-load failures surface via the shared
 // toast queue instead of console-only catches.
 function operationErrorText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
-}
-
-// TASK-358: one-line user-language purpose per builtin schema, shown
-// under the type id so the menu reads as choices ("draws", "moves",
-// "names"…) instead of bare catalog names. User-defined schemas get
-// the generic fallback — their meaning lives in their own fields.
-const SCHEMA_DESCRIPTIONS: Record<string, string> = {
-  "editor.Sprite2D":
-    "Draws the entity on the canvas as an image — a white quad until you assign one.",
-  "editor.Transform2D": "Moves, rotates and scales the entity on the canvas.",
-  "editor.Name": "Sets the entity's display name.",
-  "editor.Visible": "Shows or hides the entity in the editor.",
-  "editor.Locked":
-    "Marks the entity as locked so it isn't changed by accident.",
-  "editor.LogicBinding":
-    "Connects the entity to a logic graph that drives its behaviour.",
-};
-const SCHEMA_DESCRIPTION_FALLBACK =
-  "A component you defined — its fields come from its schema.";
-
-// TASK-358: what draws/moves comes first; everything else follows
-// alphabetically. Nothing is hidden — the full catalog stays
-// reachable by scrolling or searching.
-const PRIORITY_SCHEMAS = ["editor.Sprite2D", "editor.Transform2D"];
-
-function sortSchemas(list: string[]): string[] {
-  const rank = (s: string) => {
-    const i = PRIORITY_SCHEMAS.indexOf(s);
-    return i === -1 ? PRIORITY_SCHEMAS.length : i;
-  };
-  return [...list].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
 }
 
 interface Props {
@@ -275,12 +253,8 @@ export default function AddComponentButton({ entityId, onAdd }: Props) {
     refreshSchemas();
   }
 
-  // Filtered schemas based on search input
-  const filteredSchemas = search.trim()
-    ? schemas.filter((s) =>
-        s.toLowerCase().includes(search.trim().toLowerCase()),
-      )
-    : schemas;
+  // Filtered schemas based on search input (id or one-line purpose).
+  const filteredSchemas = filterSchemas(schemas, search);
 
   const handleClose = () => {
     setOpen(false);
@@ -374,6 +348,23 @@ export default function AddComponentButton({ entityId, onAdd }: Props) {
                   No matches
                 </div>
               )}
+            {/* TASK-570 (H1): collectible/goal/hazard have no typed
+                schema — the match runtime seeds those markers from
+                the entity name (gameplay-runtime name rules). Name
+                that requirement here, where components are created,
+                instead of leaving it as external oracle knowledge. */}
+            <div
+              className="dropdown-item"
+              data-testid={`add-component-marker-hint-${entityId}`}
+              style={{
+                color: "#666",
+                fontSize: 11,
+                lineHeight: 1.35,
+                whiteSpace: "normal",
+              }}
+            >
+              {MARKER_HINT_TEXT}
+            </div>
             {filteredSchemas.map((s, idx) => {
               const isBuiltin =
                 typeof bridge()?.["is_builtin_type"] === "function"

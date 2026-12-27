@@ -341,6 +341,16 @@ async function main(): Promise<void> {
       schemas.schemas.some((s) => s.type_id === "editor.Sprite2D"),
       "listComponentSchemas advertises built-ins",
     );
+    // TASK-570: gameplay-kit schemas are advertised with the same ids
+    // the GUI picker shows, in an empty project too.
+    check(
+      schemas.schemas.some((s) => s.type_id === "game.PlayerController"),
+      "listComponentSchemas advertises game.PlayerController (TASK-570)",
+    );
+    check(
+      schemas.schemas.some((s) => s.type_id === "game.EnemyPatrol"),
+      "listComponentSchemas advertises game.EnemyPatrol (TASK-570)",
+    );
     const listed = await sdk.listSceneAssets();
     check(
       listed.assets.some((a) => a.logical_path === "characters/hero"),

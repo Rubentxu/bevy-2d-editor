@@ -5,8 +5,9 @@
 //! - Negative: an empty built-in set refuses construction with
 //!   the canonical `service_unavailable` code — no healthy-looking
 //!   service silently missing its `editor.*` schemas.
-//! - Normal startup: `open_project` seeds the six built-ins and
-//!   authoring schema listing publishes them.
+//! - Normal startup: `open_project` seeds the six built-ins plus
+//!   the two TASK-570 gameplay-kit schemas and authoring schema
+//!   listing publishes them.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -45,7 +46,17 @@ fn open_project_normal_startup_lists_six_builtins_without_bevy() {
     let schemas = service
         .list_component_schemas()
         .expect("schema list over fresh project");
-    assert_eq!(schemas.len(), 6, "six mandatory built-ins: {schemas:?}");
+    assert_eq!(
+        schemas.len(),
+        8,
+        "six mandatory built-ins + two TASK-570 kit schemas: {schemas:?}"
+    );
+    for kit_id in ["game.PlayerController", "game.EnemyPatrol"] {
+        assert!(
+            schemas.iter().any(|s| s.type_id.as_str() == kit_id),
+            "{kit_id} published at startup (TASK-570)"
+        );
+    }
     assert!(
         schemas
             .iter()

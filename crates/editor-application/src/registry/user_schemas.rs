@@ -6,6 +6,15 @@
 //! 1. **Built-in schemas** (6 editor.* schemas seeded at `EditorSession::with_builtins`).
 //!    These are immutable from the registry's API perspective — registration and
 //!    removal are rejected for any type_id starting with `editor.`.
+//! 1b. **Gameplay-kit schemas** (TASK-570: `game.PlayerController` and
+//!    `game.EnemyPatrol`, seeded alongside the editor.* set so an empty
+//!    project discovers them in the GUI picker and in SDK
+//!    `listComponentSchemas` without installing the platformer kit or
+//!    knowing the ids. Fields/defaults mirror the canonical schema files
+//!    `examples/platformer-minimal/schemas/game.*.schema.json` (also
+//!    shipped as `kits/platformer/assets/schemas/`); they are ordinary
+//!    registerable entries, so a project schema with the same type_id
+//!    still overrides them.
 //! 2. **User-defined schemas** added at runtime through `register` / `unregister`.
 //!
 //! The registry is `Send + Sync`-capable via `Arc<Mutex<...>>` wrappers in
@@ -17,8 +26,8 @@ use std::collections::HashMap;
 
 use editor_model::ports::UserSchemaRegistryPort;
 use editor_model::schema::{
-    ApplyBackPolicy, ComponentSchema, ComponentTypeId, FieldDef, FieldType, SchemaError,
-    SchemaKind, is_builtin_type,
+    ApplyBackPolicy, ComponentSchema, ComponentTypeId, Constraint, FieldDef, FieldType,
+    SchemaError, SchemaKind, is_builtin_type,
 };
 
 /// In-memory registry of component schemas (built-ins + user-defined).
@@ -41,7 +50,9 @@ impl UserSchemaRegistry {
     }
 
     /// Create a registry seeded with the 6 built-in editor.* schemas
-    /// (Name, Transform2D, Sprite2D, Visible, Locked, LogicBinding).
+    /// (Name, Transform2D, Sprite2D, Visible, Locked, LogicBinding) plus
+    /// the 2 gameplay-kit schemas (TASK-570: game.PlayerController,
+    /// game.EnemyPatrol — mirrors of the platformer kit schema files).
     ///
     /// Returns `Err` only if a future seed introduces a SceneComponent
     /// schema without a `bound_scene_asset_ref`. Today's seeds are all
@@ -193,6 +204,64 @@ impl UserSchemaRegistry {
             apply_back: ApplyBackPolicy::Never,
         })?;
 
+        // TASK-570: gameplay-kit schemas. Field names, defaults and
+        // constraints mirror `examples/platformer-minimal/schemas/
+        // game.PlayerController.schema.json` (speed 200, jump_force 400)
+        // and `game.EnemyPatrol.schema.json` (speed 60, patrol_range 150,
+        // both Min 0) — the same files the platformer kit ships. Seeding
+        // them here (the single `with_builtins` source both the GUI
+        // composition root and `SceneService` read) makes them
+        // discoverable in an empty project with no kit installed.
+        registry.insert(ComponentSchema {
+            type_id: ComponentTypeId::new("game.PlayerController"),
+            display_name: "Player Controller".to_string(),
+            fields: vec![
+                FieldDef {
+                    name: "speed".to_string(),
+                    field_type: FieldType::F32,
+                    default: serde_json::json!(200.0),
+                    constraints: vec![],
+                },
+                FieldDef {
+                    name: "jump_force".to_string(),
+                    field_type: FieldType::F32,
+                    default: serde_json::json!(400.0),
+                    constraints: vec![],
+                },
+            ],
+            exports_to_bevy: true,
+            source_location: None,
+            kind: SchemaKind::Simple,
+            bound_scene_asset_ref: None,
+            auto_spawn: true,
+            apply_back: ApplyBackPolicy::Never,
+        })?;
+
+        registry.insert(ComponentSchema {
+            type_id: ComponentTypeId::new("game.EnemyPatrol"),
+            display_name: "Enemy Patrol".to_string(),
+            fields: vec![
+                FieldDef {
+                    name: "speed".to_string(),
+                    field_type: FieldType::F32,
+                    default: serde_json::json!(60.0),
+                    constraints: vec![Constraint::Min(0.0)],
+                },
+                FieldDef {
+                    name: "patrol_range".to_string(),
+                    field_type: FieldType::F32,
+                    default: serde_json::json!(150.0),
+                    constraints: vec![Constraint::Min(0.0)],
+                },
+            ],
+            exports_to_bevy: true,
+            source_location: None,
+            kind: SchemaKind::Simple,
+            bound_scene_asset_ref: None,
+            auto_spawn: true,
+            apply_back: ApplyBackPolicy::Never,
+        })?;
+
         Ok(registry)
     }
 
@@ -277,10 +346,12 @@ mod tests {
     // ───── Built-in seed tests (carry-over from editor-bevy schema tests) ─────
 
     #[test]
-    fn with_builtin_seeds_has_six_builtins() {
+    fn with_builtin_seeds_has_six_editor_plus_two_gameplay_kit() {
+        // TASK-570: 6 editor.* built-ins + game.PlayerController +
+        // game.EnemyPatrol kit seeds = 8.
         let mut registry = UserSchemaRegistry::with_builtins().unwrap();
         let view = registry.combined_view();
-        assert_eq!(view.len(), 6);
+        assert_eq!(view.len(), 8);
     }
 
     #[test]
@@ -293,6 +364,8 @@ mod tests {
             "editor.Visible",
             "editor.Locked",
             "editor.LogicBinding",
+            "game.PlayerController",
+            "game.EnemyPatrol",
         ] {
             assert!(registry.get(id).is_some(), "missing {id}");
         }
@@ -306,6 +379,47 @@ mod tests {
         assert!(names.contains(&"translation"));
         assert!(names.contains(&"rotation"));
         assert!(names.contains(&"scale"));
+    }
+
+    #[test]
+    fn with_builtin_seeds_gameplay_kit_fields_match_kit_schema_files() {
+        // TASK-570: seeds mirror examples/platformer-minimal/schemas/
+        // game.*.schema.json (also kits/platformer/assets/schemas/).
+        let mut registry = UserSchemaRegistry::with_builtins().unwrap();
+        let player = registry.get("game.PlayerController").unwrap();
+        let player_fields: Vec<(&str, serde_json::Value)> = player
+            .fields
+            .iter()
+            .map(|f| (f.name.as_str(), f.default.clone()))
+            .collect();
+        assert_eq!(
+            player_fields,
+            vec![
+                ("speed", serde_json::json!(200.0)),
+                ("jump_force", serde_json::json!(400.0)),
+            ]
+        );
+        assert!(player.exports_to_bevy);
+        let patrol = registry.get("game.EnemyPatrol").unwrap();
+        let patrol_fields: Vec<(&str, serde_json::Value, Vec<Constraint>)> = patrol
+            .fields
+            .iter()
+            .map(|f| (f.name.as_str(), f.default.clone(), f.constraints.clone()))
+            .collect();
+        assert_eq!(
+            patrol_fields,
+            vec![
+                ("speed", serde_json::json!(60.0), vec![Constraint::Min(0.0)]),
+                (
+                    "patrol_range",
+                    serde_json::json!(150.0),
+                    vec![Constraint::Min(0.0)]
+                ),
+            ]
+        );
+        assert!(patrol.exports_to_bevy);
+        // Kit seeds are ordinary entries: a project schema may override.
+        assert!(!registry.is_builtin("game.EnemyPatrol"));
     }
 
     #[test]
@@ -388,7 +502,7 @@ mod tests {
         let mut registry = UserSchemaRegistry::with_builtins().unwrap();
         registry.register(user_schema("game.Bar")).unwrap();
         let view = registry.combined_view();
-        assert_eq!(view.len(), 7);
+        assert_eq!(view.len(), 9);
         assert!(view.iter().any(|s| s.type_id == "editor.Name"));
         assert!(view.iter().any(|s| s.type_id == "game.Bar"));
     }

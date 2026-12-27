@@ -593,6 +593,8 @@ mod tests {
 
     /// TASK-415 normal startup: `new`/`open_project` seed the six
     /// mandatory built-ins and authoring resolution sees them.
+    /// TASK-570: plus the two gameplay-kit schemas, discoverable in
+    /// an empty project over this same list (SDK surface).
     #[test]
     fn normal_startup_seeds_six_builtins() {
         let (dir, store) = temp_store("normal");
@@ -608,15 +610,17 @@ mod tests {
             "editor.Visible",
             "editor.Locked",
             "editor.LogicBinding",
+            "game.PlayerController",
+            "game.EnemyPatrol",
         ] {
             assert!(ids.contains(&id), "missing built-in {id} in {ids:?}");
         }
-        assert_eq!(schemas.len(), 6);
+        assert_eq!(schemas.len(), 8);
 
         let opened = SceneService::open_project(&dir).expect("open_project");
         assert_eq!(
             opened.list_component_schemas().expect("schema list").len(),
-            6
+            8
         );
         let _ = std::fs::remove_dir_all(dir);
     }

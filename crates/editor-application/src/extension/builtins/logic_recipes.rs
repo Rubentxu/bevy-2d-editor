@@ -15,7 +15,7 @@ pub fn manifest() -> ExtensionManifest {
         SemVer::new(0, 92, 0),
         vec![CapabilityDescriptor {
             kind: Capability::Recipes,
-            description: Some("Built-in LogicGraphAsset recipes: platformer_jump, health_damage, proximity_trigger".to_string()),
+            description: Some("Built-in LogicGraphAsset recipes: platformer_jump, health_damage, proximity_trigger, coin_collision".to_string()),
         }],
         vec![Permission::new(PermissionArea::Recipes, PermissionScope::Write)],
     )

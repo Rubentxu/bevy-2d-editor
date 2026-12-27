@@ -46,6 +46,9 @@ export const PROFILES = {
     // it read as the last node orphan. Quick wall measured in
     // TASK-554 (see budget-baseline.json method).
     "frontend/src/components/fieldValidation.test.ts",
+    // TASK-570: Add Component picker catalog (game.* kit ordering,
+    // search by id/purpose, name-marker hint) pure proof.
+    "frontend/src/components/addComponentCatalog.test.ts",
   ],
   all: null,
 };

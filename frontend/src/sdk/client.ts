@@ -604,7 +604,22 @@ export class EditorSdk {
     );
   }
 
-  /** Component schemas attachable in this project (built-ins + user). */
+  /**
+   * Component schemas attachable in this project (built-ins + user).
+   *
+   * TASK-570: the built-in set includes the gameplay-kit schemas
+   * `game.PlayerController` (fields: speed, jump_force) and
+   * `game.EnemyPatrol` (speed, patrol_range), so an empty project
+   * discovers them here with the same ids the GUI Add Component
+   * picker shows — no kit install or exact-id oracle needed.
+   *
+   * Match roles without a typed schema are still name markers in
+   * the shared match runtime: name an entity exactly `Pickup`
+   * (collectible), `Goal` (exit) or `Hazard…` (hazard, prefix rule)
+   * — and `Enemy` for the patrol direction seed — or Play will not
+   * treat it as that role (TASK-558 H1; the GUI picker states the
+   * same rule inline).
+   */
   async listComponentSchemas(): Promise<CliSchemasListResult> {
     return this.#runJson<CliSchemasListResult>(
       ["schemas-list", "--project-dir", this.#projectDir],
