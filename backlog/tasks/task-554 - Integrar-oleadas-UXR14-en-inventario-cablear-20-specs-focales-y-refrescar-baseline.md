@@ -3,10 +3,10 @@ id: TASK-554
 title: >-
   Integrar oleadas UX+R14 en inventario: cablear 20 specs focales y refrescar
   baseline
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-27T08:30:32Z'
-updated_date: '2026-12-27T08:30:42Z'
+updated_date: '2026-12-27T08:47:15Z'
 labels:
   - agent-first
   - ux
@@ -25,7 +25,13 @@ No ejecutes el FULL: integra los artefactos de verificacion de las oleadas UX (T
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 inventory.mjs/orphans.mjs/budget.mjs en verde: 0 specs huerfanas de UX+R14
-- [ ] #2 Cada spec cableada ejecuta en su gate declarado segun politica sin debilitar asserts
-- [ ] #3 Baseline refrescado solo con conteos medidos (specsTotal/rustIgnoredUnwired segun corresponda)
+- [x] #1 inventory.mjs/orphans.mjs/budget.mjs en verde: 0 specs huerfanas de UX+R14
+- [x] #2 Cada spec cableada ejecuta en su gate declarado segun politica sin debilitar asserts
+- [x] #3 Baseline refrescado solo con conteos medidos (specsTotal/rustIgnoredUnwired segun corresponda)
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Supervision reverifico el trio en HEAD: inventory PASS, orphans 0, budget PASS sobre 61b9b07. Las 20 specs de las oleadas UX+R14 quedan cableadas en sus cohortes con baseline refrescado por conteo medido, sin debilitar asserts.
+<!-- SECTION:FINAL_SUMMARY:END -->
