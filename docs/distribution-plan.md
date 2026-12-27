@@ -1476,3 +1476,138 @@ bundle es el de TASK-522 (§13); la demanda fuera de GitHub/el repo
 (foros, correo, terceros prácticos) no se ha sondeado; el texto
 íntegro de `/tmp/r14/propuestas.md#DIST-15` no era accesible
 (las citas son de la descripción de TASK-534, que lo reproduce).
+
+## 17. Distribución OCI headless y flotas/airgap: evaluación condicionada a demanda (TASK-533 / DIST-14, draft)
+
+**Decisión: no adoptar todavía ninguna imagen OCI de producto.**
+Esta sección es la evaluación del draft DIST-14 («si hay
+CI/equipos administrados, evaluar imagen OCI versionada/digest para
+CLI/MCP y bundle estático; instalación por usuario o gestor
+corporativo, mirror de assets firmados y manifest offline; no añadir
+Kubernetes ni SaaS por defecto»), no un compromiso de mantener
+imágenes. No se construye ninguna imagen de producto —el entregable
+de TASK-533 es esta evaluación encajada— y no se toca la
+instalación de usuarios existente (§13/§14). El encaje técnico es
+alto (casi todo el producto ya es headless); lo que no existe es el
+caso que DIST-14 pone como premisa, y sin ese caso una imagen sería
+un canal sin consumidor.
+
+### Evidencia de demanda: ausencia literal en el repo
+
+Búsqueda ejecutada el 2026-12-27 sobre el repo y sobre GitHub
+(solo lectura), con el mismo método que §15:
+
+- **GitHub Issues**: `gh issue list --state all` devuelve 6 issues
+  en total (cerrados #132, #130, #92, #15, #14; abierto #19, un
+  panic de `SystemTime::now()` en wasm32). Ninguno trata de OCI,
+  contenedores, CI/empresa, flotas ni airgap.
+- **Repo**: grep de `\bOCI\b` solo alcanza a las notas-propuesta de
+  TASK-532/533/534/535/536 en `backlog/`, a este plan (§5: «Imagen
+  OCI | — | No existe contenedor del producto; sin canal») y a §15.
+  `airgap` aparece únicamente en el título/descripción/nota de la
+  propia TASK-533; los únicos `flota` fuera de ella son la forma
+  verbal en TASK-134/TASK-355 (falsos positivos). `mirror` solo
+  aparece en el propio texto de DIST-14 aplicado en TASK-533. No
+  hay ningún issue, doc o tarea que pida desplegar en contenedor,
+  pinear sin red o administrar una flota.
+- **Este plan**: ningún canal OCI está declarado (§5), ni registro,
+  ni mirror, ni manifest offline de despliegue; el único manifest
+  offline existente es el del candidato TASK-520/§12, que sirve
+  también de ancla si el desbloqueo llegara.
+
+Es decir: la condición que DIST-14 pone primero («si hay
+CI/equipos administrados») no está acreditada por ninguna evidencia
+en el repo, igual que en §15 y §16. La AC#1 de TASK-533 exige
+precisamente «un caso real CI/empresa»: sin ese caso nombrado, la
+AC no es ejecutable, no incumplida en falso.
+
+### Infraestructura OCI existente (build, no producto)
+
+| Pieza | Estado evidenciado | Qué prueba / qué no |
+| --- | --- | --- |
+| `docker/baseline-build/Dockerfile` (TASK-521) | Único `Dockerfile` del repo: `FROM ubuntu:24.04@sha256:2cdbdced…` (build-essential + libs de Bevy), sin toolchain Rust dentro (se monta la fijada del host) | Es el entorno de **build** de la baseline glibc 2.39 (§2.4), no una imagen del producto: no copia binarios, bundle ni runtime de servicio, y no define `USER`, `ENTRYPOINT` ni puerto |
+| `scripts/build-baseline.sh` + `scripts/check-abi.sh` | Podman preferido (rootless `--userns=keep-id`), docker de reserva (`--user uid:gid`); build `--locked --offline` con cache cebada | El repo ya opera un motor OCI con digest fijado y sin root en la práctica — patrón reutilizable para un smoke de producto, no el producto |
+| `scripts/smoke-baseline.sh` | Ejecuta los 8 binarios del candidato extraído en Ubuntu 24.04 pelado con `--network none`, sin compilador ni checkout, montado read-only; resultado §2.4: `PASS=8 FAIL=0` (solo arranque `--help`/`--version`) | Prueba que los bytes arrancan sin red ni pantalla; **no** prueba ningún recorrido semántico dentro del contenedor (`NOT_RUN` hasta el desbloqueo) |
+| Imagen local presente | `podman images` (sondeo 2026-12-27): `bevy2d-baseline-build:24.04` ≈ 802–891 MB | Confirma el motor disponible; ninguna imagen de producto existe en local ni en registro alguno |
+| Pipeline de release | `pipelines/release/release.pipeline.kts` menciona contenedor solo para la baseline (§2.4) | Sin etapa OCI, sin registro, sin compose/Kubernetes (DIST-14 los prohíbe por defecto) |
+| OpenSandbox de Code Mode | Imágenes **de terceros** ya presentes en despliegues locales (`opensandbox/execd:release-1.3.0`, `opensandbox/egress`, `node:latest`; `docs/code-mode-opensandbox.md`) | Son el proveedor de sandbox, no distribución nuestra: no se redistribuyen ni se versionan desde este repo |
+
+### Encaje headless por superficie
+
+Criterio: ¿tiene sentido hoy dentro de un contenedor sin pantalla,
+con volumen explícito, sin root y sin secretos embebidos? Las ocho
+herramientas ya nacieron headless (stdio/JSON o HTTP loopback, §2.1)
+y el smoke §2.4 las arrancó en un contenedor pelado; el contrato de
+hermanos (§2.1: el SDK spawnea `editor-scene-cli`/`editor-sdk-server`/
+`editor-mcp-server` desde PATH y `editor-code-mode` localiza a
+`editor-mcp-server` como hermano) implica **una** imagen multi-tool
+con los 8 binarios + bundle, no una imagen por herramienta.
+
+| Superficie | Transporte / estado | Encaje OCI |
+| --- | --- | --- |
+| `editor-scene-cli` | stdio→JSON, `--project-dir` en filesystem; exit codes tipados | **Pleno**: corrida one-shot con el proyecto en un volumen montado; es el caso CI natural de DIST-14 |
+| `editor-mcp-server` | MCP por stdio (rmcp, sin HTTP) contra `--project-dir` | **Pleno con matiz**: el host MCP habla por stdio, así que en flota el host debe ejecutar el contenedor (o exec dentro de él) por sesión; no es un servicio HTTP que se exponga tal cual |
+| `editor-sdk-server` + SDK TS (TASK-527) | NDJSON por stdio, proceso persistente que spawnea hermanos; el `.tgz` ya se consume fuera del checkout contra binarios baseline con compatibilidad comprobada | **Pleno con el mismo matiz**: imagen con runtime Node + los 8 binarios; el consumidor Node corre dentro o el host lanza el contenedor |
+| `editor-doctor-cli` / `editor-playtest-cli` | Batch por CLI (`check`/`verify`…), JSON `ok:false` en error de uso | **Pleno**: el caso flota/CI más claro — verificación por lotes sin red ni secretos |
+| `play-scene` | Runner scriptado (`HeadlessRunner`), línea `RESULT`, exit 0–3 | **Encaja** para replays CI; el arranque en contenedor está probado (§2.4), el recorrido semántico completo dentro, no (`NOT_RUN`) |
+| Bundle web + `serve-bundle.mjs` (TASK-522) | Estático servido por `node:http` sin dependencias (defecto loopback `127.0.0.1:8000`, `PORT`/`HOST` por env), 404 sin fallback SPA para ficheros | **Encaja como estático** en cualquier servidor; el navegador y su OPFS quedan fuera del contenedor (los datos web no son un volumen), y servir a una flota exige decidir binding/TLS fuera de la imagen |
+| `ai-proxy` | HTTP loopback (axum), exige `OPENAI_API_KEY` no vacía por entorno (nunca registrada) | **No encaja en airgap puro**: sin secretos embebidos la clave debe inyectarse por env/secret del gestor, y aun así necesita egreso a la API de OpenAI; en una imagen offline debe excluirse o declararse la excepción de egreso |
+| `editor-code-mode` | Cliente fail-closed: sin proveedor OpenSandbox alcanzable rechaza todo (`provider_unavailable`, exit 9); clave solo por `EDITOR_CODEMODE_OPENSANDBOX_API_KEY`, `http` solo en loopback | **No aporta por sí solo**: contenedorizar el cliente no crea el sandbox — el proveedor necesita su propio runtime Docker anidado/rootless (§ de Code Mode); su sitio es junto al proveedor, no una imagen nuestra aislada |
+
+Frente a la AC#1, el estado honesto es: sin red externa (probado
+para arranque, §2.4; falta el recorrido semántico y el mirror),
+volumen explícito (`--project-dir`; el bundle web no lo usa),
+no root (patrón rootless ya usado en build/smoke; falta el `USER`
+de una imagen de producto, que no existe), sin secretos embebidos
+(ya garantizado por diseño en `ai-proxy`/`editor-code-mode`: clave
+solo por entorno; la imagen no debe hornear ninguna) y versiones
+reproducibles (manifest TASK-520 + promoción §12 dan digest por
+artefacto/binario; falta el registro/mirror donde pinear).
+
+### Condición observable de desbloqueo
+
+Se construye **una** imagen (multi-tool + bundle, Linux x86_64 de la
+baseline TASK-521) cuando se cumplan las tres, verificables sin
+interpretar intenciones:
+
+1. **Caso real nombrado**: una organización/equipo CI concreto pide
+   instalar y pinear esta release sin red externa (issue en el
+   tracker o acuerdo escrito con el responsable), declarando qué
+   superficies necesita. Es la premisa literal de DIST-14 y de la
+   AC#1; sin ella no hay consumidor que justifique mantener capas
+   por release.
+2. **Bytes identificables**: existe una release promovida (TASK-525)
+   con su manifest TASK-520 fijable por digest; la firma pendiente
+   (TASK-318, decisión OIDC del operador) sustituirá al digest como
+   ancla cuando exista, junto al mirror de assets firmados y el
+   manifest offline que DIST-14 presupone.
+3. **Contrato de despliegue declarado**: volumen del proyecto,
+   usuario no-root, variables/secretos por entorno y política de
+   egreso explícitos — en particular, si `ai-proxy` entra (egreso a
+   OpenAI declarado, no airgap puro) o queda fuera, y dónde vive el
+   proveedor OpenSandbox si entra `editor-code-mode`.
+
+Cumplidas, el alcance es el de la AC de TASK-533: la imagen se
+construye **desde los bytes del candidato** (nunca recompilando en
+la imagen), se verifica sin red, read-only y sin root con un
+recorrido semántico real por superficie (más allá del `--help` de
+§2.4), y se publica solo con autorización del operador y un
+registro/mirror decidido por él. Estimación de orden de magnitud
+(no medida: no se ha construido ninguna imagen): PoC de
+build+smoke semántico+docs ≈ 2–4 días tras el desbloqueo;
+recurrente por release ≈ minutos si entra como etapa del pipeline
+de release, más la operación del registro/mirror, que es
+infraestructura del operador y no de este repo. Hasta entonces, el
+estado correcto es este draft: ni imagen preparada a medias ni
+canal OCI «por si acaso».
+
+Lo no verificado: el texto íntegro de `/tmp/r14/propuestas.md#DIST-14`
+no era accesible desde el entorno de esta evaluación (el texto
+aplicado es el de la descripción de TASK-533, que lo cita); la
+demanda fuera de GitHub/el repo (foros, correo, terceros) no se ha
+sondeado; ningún recorrido semántico se ha ejecutado dentro de un
+contenedor de producto (solo el arranque `--help` de §2.4 sobre
+bytes montados); no existen artefactos macOS/Windows (§10.7), así
+que una imagen solo podría ser Linux x86_64; el coste es estimación,
+no medición (no se ha construido ninguna imagen, por diseño del
+draft).
