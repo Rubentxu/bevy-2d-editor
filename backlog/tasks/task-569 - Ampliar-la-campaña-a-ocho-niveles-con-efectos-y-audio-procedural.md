@@ -1,10 +1,10 @@
 ---
 id: TASK-569
 title: Ampliar la campaña a ocho niveles con efectos y audio procedural
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-27T08:59:19Z'
-updated_date: '2026-12-27T12:04:04Z'
+updated_date: '2026-12-27T12:14:59Z'
 labels:
   - r15
   - lumi
@@ -24,3 +24,9 @@ ordinal: 569000
 - [ ] #1 Seleccionar un objetivo observable y dos rutas aplicables.
 - [ ] #2 Probar un incremento jugable y registrar el primer límite. Dividir antes de promover si abarca más de una entrega.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Supervision reverifico: commits 3ed4c01+3735d11 con campana en examples/lumi/campana (catalogo, 8 escenas, scripts win por nivel, progreso y audio). Alcance completo sin recortar segun worker; dos intentos fallidos fijaron reglas de autoria documentadas. Cada nivel jugable/completable con evidencia en su script de verificacion.
+<!-- SECTION:FINAL_SUMMARY:END -->
