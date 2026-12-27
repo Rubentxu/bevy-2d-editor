@@ -83,8 +83,8 @@ pub use lab::{
 };
 #[cfg(feature = "bevy2d")]
 pub use match_state::{
-    ACTOR_OVERLAP_HALF, InitialEntity, MatchOutcome, MatchState, MatchStatePlugin,
-    match_outcome_system, reset_match_state, restore_match_state,
+    ACTOR_OVERLAP_HALF, FALL_MARGIN_BELOW_SURFACE, InitialEntity, MatchOutcome, MatchState,
+    MatchStatePlugin, match_outcome_system, reset_match_state, restore_match_state,
 };
 #[cfg(feature = "bevy2d")]
 pub use movement::{

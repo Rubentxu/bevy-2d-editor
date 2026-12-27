@@ -425,7 +425,7 @@ fn run(cli: &Cli) -> Result<i32, String> {
     );
     Ok(match state.outcome {
         MatchOutcome::Win => 0,
-        MatchOutcome::LoseHazard | MatchOutcome::LoseEnemy => 1,
+        MatchOutcome::LoseHazard | MatchOutcome::LoseEnemy | MatchOutcome::LoseFall => 1,
         MatchOutcome::Playing => 2,
     })
 }

@@ -15,6 +15,17 @@
 //!   (DEFECTS.md D6).
 //! - **Lose** — player overlap with a [`Hazard`] entity
 //!   (`LoseHazard`) or with a patrolling enemy (`LoseEnemy`).
+//! - **Lose by falling** — player below the scene's fall limit
+//!   (`LoseFall`, TASK-616): [`reset_match_state`] derives the
+//!   limit from the captured scene as the lowest authored static
+//!   surface bottom minus [`FALL_MARGIN_BELOW_SURFACE`], so a
+//!   player who falls out of the world defeats instead of falling
+//!   forever (the eight gravity campaign levels kept `playing`
+//!   past y < -6900). Scenes with no static surface have no limit
+//!   (`fall_limit_y: None`) and keep their previous behaviour; a
+//!   valid jump arc or a landing on a low platform never crosses
+//!   the limit, which sits well below every surface the player
+//!   can stand on.
 //! - **Win** — player overlap with a [`Goal`] entity once every
 //!   pickup is collected (`total_pickups > 0` and none remain).
 //! - **Restart** — [`restore_match_state`] respawns the captured
@@ -67,6 +78,15 @@ use crate::components::{
 /// system (DEFECTS.md D3).
 pub const ACTOR_OVERLAP_HALF: f32 = 32.0;
 
+/// How far below the lowest authored static surface a player may
+/// fall before the fall defeat latches (world units, TASK-616).
+/// The margin exceeds three times the default profile jump rise
+/// (650² / (2·1400) ≈ 151), so no jump arc from any surface — and
+/// no landing on a low platform — can cross the limit, while a
+/// player who has truly left the world (past every surface)
+/// crosses it in about half a second at terminal fall speed.
+pub const FALL_MARGIN_BELOW_SURFACE: f32 = 480.0;
+
 /// Terminal/non-terminal result of a match.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum MatchOutcome {
@@ -75,6 +95,7 @@ pub enum MatchOutcome {
     Win,
     LoseHazard,
     LoseEnemy,
+    LoseFall,
 }
 
 impl MatchOutcome {
@@ -85,6 +106,7 @@ impl MatchOutcome {
             MatchOutcome::Win => "win",
             MatchOutcome::LoseHazard => "lose_hazard",
             MatchOutcome::LoseEnemy => "lose_enemy",
+            MatchOutcome::LoseFall => "lose_fall",
         }
     }
 
@@ -138,6 +160,14 @@ pub struct MatchState {
     pub outcome: MatchOutcome,
     pub tick: u64,
     pub outcome_tick: Option<u64>,
+    /// Explicit per-scene fall limit (TASK-616): a player sunk
+    /// below this y defeats by falling (`LoseFall`). Derived by
+    /// [`reset_match_state`] from the captured scene (lowest
+    /// static surface bottom minus [`FALL_MARGIN_BELOW_SURFACE`]);
+    /// `None` in scenes without static surfaces, which keep their
+    /// previous no-limit behaviour. Profiles may overwrite it
+    /// after reset to author a different limit for the scene.
+    pub fall_limit_y: Option<f32>,
     initial: Vec<InitialEntity>,
 }
 
@@ -173,8 +203,11 @@ impl Plugin for MatchStatePlugin {
 /// Evaluate score and outcome for this tick (see module docs).
 /// Advances `MatchState::tick` once per run, then — while the match
 /// is still `Playing` — recomputes the score from the live pickup
-/// count and checks, in order, hazard contact, enemy contact and
-/// goal contact (the TASK-201 driver's precedence). Tolerates zero
+/// count and checks, in order, hazard contact, enemy contact,
+/// fall below `fall_limit_y` (TASK-616) and goal contact (the
+/// TASK-201 driver's precedence, with the fall between enemy and
+/// goal: a player below every surface cannot be touching the
+/// goal). Tolerates zero
 /// or multiple players (`single()`), like the pickup system: with
 /// no unique player only the tick advances.
 pub fn match_outcome_system(
@@ -195,12 +228,15 @@ pub fn match_outcome_system(
     let player = player_t.translation;
     let remaining = q_pickups.iter().count() as u32;
     state.score = state.total_pickups.saturating_sub(remaining);
+    let fall_limit_y = state.fall_limit_y;
 
     let mut outcome = MatchOutcome::Playing;
     if q_hazards.iter().any(|t| overlaps(&player, &t.translation)) {
         outcome = MatchOutcome::LoseHazard;
     } else if q_enemies.iter().any(|t| overlaps(&player, &t.translation)) {
         outcome = MatchOutcome::LoseEnemy;
+    } else if fall_limit_y.is_some_and(|limit| player.y < limit) {
+        outcome = MatchOutcome::LoseFall;
     } else if state.total_pickups > 0 && remaining == 0 {
         if q_goals.iter().any(|t| overlaps(&player, &t.translation)) {
             outcome = MatchOutcome::Win;
@@ -246,6 +282,25 @@ fn capture_initial(world: &World) -> Vec<InitialEntity> {
     captured
 }
 
+/// Derive the scene's explicit fall limit from its capture
+/// (TASK-616): the lowest bottom among static surfaces (entities
+/// carrying a [`PlatformCollider`] that are neither the player
+/// nor a patrolling enemy) minus [`FALL_MARGIN_BELOW_SURFACE`].
+/// `None` when the scene authors no static surface: such worlds
+/// have no limit and keep their previous behaviour.
+fn derive_fall_limit(initial: &[InitialEntity]) -> Option<f32> {
+    initial
+        .iter()
+        .filter(|e| e.platform_collider.is_some() && e.player.is_none() && e.patrol.is_none())
+        .map(|e| {
+            e.platform_collider
+                .expect("filtered above")
+                .world_box(e.transform.translation.to_array())[3]
+        })
+        .min_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal))
+        .map(|bottom| bottom - FALL_MARGIN_BELOW_SURFACE)
+}
+
 fn reset_jump_edge(world: &mut World) {
     // TASK-576: restart clears the shared action inputs and the
     // fixed-step accumulator together with the jump edge memory.
@@ -260,12 +315,14 @@ fn reset_jump_edge(world: &mut World) {
 pub fn reset_match_state(world: &mut World) {
     let initial = capture_initial(world);
     let total_pickups = initial.iter().filter(|e| e.pickup).count() as u32;
+    let fall_limit_y = derive_fall_limit(&initial);
     world.insert_resource(MatchState {
         score: 0,
         total_pickups,
         outcome: MatchOutcome::Playing,
         tick: 0,
         outcome_tick: None,
+        fall_limit_y,
         initial,
     });
     reset_jump_edge(world);
@@ -505,6 +562,104 @@ mod tests {
         assert_eq!(state.outcome, MatchOutcome::Win);
         assert_eq!(state.score, 1);
         assert_eq!(state.outcome_tick, Some(1));
+    }
+
+    // TASK-616 (L17-15 R22): the scene's explicit fall limit is
+    // derived at reset from the lowest static surface bottom; a
+    // player below it loses by falling, scenes without static
+    // surfaces keep the previous no-limit behaviour.
+    #[test]
+    fn fall_limit_derives_from_lowest_static_surface() {
+        let mut app = test_app();
+        let world = app.world_mut();
+        spawn_player(world, 0.0, 0.0);
+        // Higher platform (bottom -200) must not win over the
+        // ground (bottom -300): the limit follows the lowest
+        // authored static surface.
+        world.spawn((
+            Name::new("Platform"),
+            Transform::from_translation(Vec3::new(0.0, -188.0, 0.0)),
+            PlatformCollider {
+                half_size: [80.0, 12.0],
+                anchor_offset: [0.0, 0.0],
+                one_way: true,
+            },
+        ));
+        world.spawn((
+            Name::new("Ground"),
+            Transform::from_translation(Vec3::new(0.0, -280.0, 0.0)),
+            PlatformCollider {
+                half_size: [400.0, 20.0],
+                anchor_offset: [0.0, 0.0],
+                one_way: false,
+            },
+        ));
+        reset_match_state(world);
+        let state = world.resource::<MatchState>();
+        assert_eq!(
+            state.fall_limit_y,
+            Some(-300.0 - FALL_MARGIN_BELOW_SURFACE),
+            "limit sits one margin below the lowest surface bottom"
+        );
+    }
+
+    #[test]
+    fn fall_limit_is_none_without_static_surfaces() {
+        let mut app = test_app();
+        let world = app.world_mut();
+        spawn_player(world, 0.0, 0.0);
+        world.spawn((
+            Name::new("Pickup"),
+            Transform::from_translation(Vec3::new(10.0, 0.0, 0.0)),
+            Pickup,
+        ));
+        reset_match_state(world);
+        assert_eq!(
+            world.resource::<MatchState>().fall_limit_y,
+            None,
+            "a world with no static surface keeps no fall limit"
+        );
+    }
+
+    #[test]
+    fn outcome_system_loses_on_fall_below_the_limit_not_at_it() {
+        let mut app = test_app();
+        let world = app.world_mut();
+        spawn_player(world, 0.0, 0.0);
+        world.spawn((
+            Name::new("Ground"),
+            Transform::from_translation(Vec3::new(0.0, -280.0, 0.0)),
+            PlatformCollider {
+                half_size: [400.0, 20.0],
+                anchor_offset: [0.0, 0.0],
+                one_way: false,
+            },
+        ));
+        reset_match_state(world);
+        let limit = world
+            .resource::<MatchState>()
+            .fall_limit_y
+            .expect("limit derived");
+        let player = entity_named(world, "Player");
+        // Exactly at the limit: still playing (defeat is strictly below).
+        world.get_mut::<Transform>(player).unwrap().translation.y = limit;
+        tick(&mut app);
+        assert_eq!(
+            app.world().resource::<MatchState>().outcome,
+            MatchOutcome::Playing,
+            "at the limit the player has not fallen out of the world"
+        );
+        // One unit below: the fall defeat latches with its tick.
+        app.world_mut()
+            .get_mut::<Transform>(player)
+            .unwrap()
+            .translation
+            .y = limit - 1.0;
+        tick(&mut app);
+        let state = app.world().resource::<MatchState>();
+        assert_eq!(state.outcome, MatchOutcome::LoseFall);
+        assert_eq!(state.outcome.as_str(), "lose_fall");
+        assert_eq!(state.outcome_tick, Some(2));
     }
 
     // TASK-610 (L17-13 R22): restart must restore every physical
