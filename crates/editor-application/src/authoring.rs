@@ -230,6 +230,18 @@ fn set_field_path(value: &mut Value, path: &str, new: Value) -> Result<Value, Se
     Ok(old)
 }
 
+/// Read the value at a dotted path inside a JSON object, if present
+/// (the existence probe `set_component_field` runs before the
+/// TASK-572 type policy, so a missing field keeps its existing
+/// `Field not found` cause ahead of any type rejection).
+fn field_value_at<'a>(value: &'a Value, path: &str) -> Option<&'a Value> {
+    let mut current = value;
+    for part in path.split('.') {
+        current = current.as_object()?.get(part)?;
+    }
+    Some(current)
+}
+
 /// Whether reparenting `entity_id` under `proposed_parent` would cycle.
 /// Mirrors `editor-bevy` `processor::would_create_cycle`.
 fn would_create_cycle(doc: &SceneDocument, entity_id: &StableId, proposed: &StableId) -> bool {
@@ -553,6 +565,11 @@ impl SceneService {
     /// `SetComponentField`, e.g. `translation.x` or a Sprite2D material
     /// key). The field must already exist (GUI materializes defaults
     /// on add, so authored fields are editable). Returns the old value.
+    /// TASK-572: when the type's schema resolves, the value is first
+    /// judged against the schema-declared field type (shared policy
+    /// in `editor_model::schema::validate_field_value`, also consumed
+    /// by the GUI processor); a mistyped value rejects typed with
+    /// nothing written.
     pub fn set_component_field(
         &self,
         path: &str,
@@ -575,6 +592,22 @@ impl SceneService {
             )
             .map_err(cardinality_rejection)?
             .ok_or_else(|| invalid(format!("Unknown schema: {type_id}")))?;
+            // TASK-572: judge the value against the schema-declared
+            // field type before any write, so a non-numeric write to
+            // a numeric field (or a malformed bool/enum) rejects
+            // typed and leaves the stored document untouched — the
+            // same discipline as cardinality (TASK-506). Existence
+            // is probed first so a missing field keeps its existing
+            // `Field not found` cause; an absent schema (legacy
+            // document without a resolvable schema) keeps the
+            // pre-policy behaviour and is not policed.
+            let values = &entity.components[index].values;
+            if field_value_at(values, field_path).is_some() {
+                if let Some(schema) = self.schema_for(type_id.as_str()) {
+                    editor_model::schema::validate_field_value(&schema, field_path, &value)
+                        .map_err(invalid)?;
+                }
+            }
             set_field_path(&mut entity.components[index].values, field_path, value)
         })
     }
@@ -660,6 +693,17 @@ impl SceneService {
                         .ok_or_else(|| {
                             invalid(format!("Field not found: {field_path} (entity {id})"))
                         })?;
+                }
+            }
+            // TASK-572: the single shared value is judged against
+            // the schema-declared field type once, after every
+            // destination resolved (Phase 2) and before the first
+            // write (Phase 3) — a mistyped multi-edit writes
+            // nothing on any entity.
+            if !targets.is_empty() {
+                if let Some(schema) = self.schema_for(type_id.as_str()) {
+                    editor_model::schema::validate_field_value(&schema, field_path, &value)
+                        .map_err(invalid)?;
                 }
             }
             // Phase 3 — write the pre-filtered, fully resolved

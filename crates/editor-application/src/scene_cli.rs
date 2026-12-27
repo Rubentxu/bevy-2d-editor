@@ -265,8 +265,9 @@ enum Command {
         type_id: String,
         #[arg(long)]
         field_path: String,
-        /// JSON value to store at the field.
-        #[arg(long)]
+        /// JSON value to store at the field. Negative numbers are
+        /// values, not flags (TASK-572: `--value -3`).
+        #[arg(long, allow_negative_numbers = true)]
         value: String,
         #[arg(long)]
         expected_revision: Option<String>,
@@ -284,7 +285,8 @@ enum Command {
         type_id: String,
         #[arg(long)]
         field_path: String,
-        #[arg(long)]
+        /// Negative numbers are values, not flags (TASK-572).
+        #[arg(long, allow_negative_numbers = true)]
         value: String,
         #[arg(long)]
         expected_revision: Option<String>,
@@ -482,8 +484,9 @@ enum Command {
         node_id: String,
         #[arg(long)]
         field_path: String,
-        /// JSON value to store at the field.
-        #[arg(long)]
+        /// JSON value to store at the field. Negative numbers are
+        /// values, not flags (TASK-572: `--value -3`).
+        #[arg(long, allow_negative_numbers = true)]
         value: String,
         #[arg(long)]
         expected_revision: Option<String>,

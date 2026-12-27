@@ -278,6 +278,31 @@ fn materialize_schema_defaults(values: &mut serde_json::Value, type_id: &str) {
     }
 }
 
+/// TASK-572 — field-value type policy: when the registry resolves
+/// the type's schema, judge a `SetComponentField` value against the
+/// schema-declared field type (the shared pure policy in
+/// `editor_model::schema::validate_field_value`, also consumed by
+/// the native authoring service). No registry or unknown schema →
+/// `None` (not policed, exactly as before this policy; tests
+/// without a registry stay usable). Returns the typed rejection
+/// cause with the policy message verbatim.
+fn field_type_rejection(
+    type_id: &editor_model::schema::ComponentTypeId,
+    field_path: &str,
+    value: &serde_json::Value,
+) -> Option<CommandError> {
+    use editor_model::ports::UserSchemaRegistryPort;
+
+    let registry = crate::ports_bridge::with_user_schema_registry()?;
+    let schema = {
+        let guard = registry.lock().ok()?;
+        guard.get(type_id.as_str())
+    }?;
+    editor_model::schema::validate_field_value(&schema, field_path, value)
+        .err()
+        .map(CommandError::InvalidArgument)
+}
+
 /// Check if reparenting `entity_id` under `proposed_parent` would create a cycle.
 fn would_create_cycle(
     doc: &SceneDocument,
@@ -344,7 +369,10 @@ fn validate_homogeneous_set_batch(
     }
     let parts: Vec<&str> = first_path.split('.').collect();
     for (index, c) in commands.iter().enumerate() {
-        let Command::SetComponentField { entity_id, .. } = c else {
+        let Command::SetComponentField {
+            entity_id, value, ..
+        } = c
+        else {
             unreachable!("homogeneity checked above")
         };
         let fail = |source: CommandError| CommandError::BatchFailed {
@@ -366,6 +394,12 @@ fn validate_homogeneous_set_batch(
                 Some(next) => current = next,
                 None => return Some(Err(fail(CommandError::FieldNotFound(first_path.clone())))),
             }
+        }
+        // TASK-572: per-child value type, after that child's
+        // existence checks — the same first-failure order the
+        // sequential simulation (validate per child) produces.
+        if let Some(cause) = field_type_rejection(first_type, first_path, value) {
+            return Some(Err(fail(cause)));
         }
     }
     Some(Ok(()))
@@ -438,7 +472,7 @@ pub fn validate(doc: &SceneDocument, cmd: &Command) -> Result<(), CommandError> 
             entity_id,
             type_id,
             field_path,
-            ..
+            value,
         } => {
             let entity = find_entity(doc, entity_id)?;
             // TASK-486/506: on a legacy document carrying duplicates
@@ -461,6 +495,11 @@ pub fn validate(doc: &SceneDocument, cmd: &Command) -> Result<(), CommandError> 
                     .and_then(|o| o.get(*part))
                     .ok_or_else(|| CommandError::FieldNotFound(field_path.clone()))?;
             }
+            // TASK-572: value type against the schema, after
+            // existence (a missing field keeps FieldNotFound).
+            if let Some(cause) = field_type_rejection(type_id, field_path, value) {
+                return Err(cause);
+            }
         }
         // TASK-475: validate and apply must agree on every destination.
         // The editor-model contract pre-filters destinations (the GUI
@@ -481,7 +520,7 @@ pub fn validate(doc: &SceneDocument, cmd: &Command) -> Result<(), CommandError> 
             entity_ids,
             type_id,
             field_path,
-            ..
+            value,
         } => {
             if entity_ids.is_empty() {
                 return Err(CommandError::InvalidArgument(
@@ -538,6 +577,14 @@ pub fn validate(doc: &SceneDocument, cmd: &Command) -> Result<(), CommandError> 
                             CommandError::FieldNotFound(format!("{} (entity {})", field_path, id))
                         })?;
                 }
+            }
+            // TASK-572: the one shared value is judged against the
+            // schema-declared field type after every destination
+            // resolved, before anything is applied. Like the
+            // empty/duplicated-ids shape failures above, this is a
+            // command-level cause, not a destination-indexed one.
+            if let Some(cause) = field_type_rejection(type_id, field_path, value) {
+                return Err(cause);
             }
         }
         Command::ReparentEntity {

@@ -389,6 +389,198 @@ pub fn is_builtin_type(type_id: &str) -> bool {
     type_id.starts_with("editor.")
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// Field-value type policy (TASK-572)
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// Describe a JSON value for a rejection message (`string "abc"`, ...).
+fn describe_value(value: &serde_json::Value) -> String {
+    match value {
+        serde_json::Value::Null => "null".to_string(),
+        serde_json::Value::Bool(b) => format!("boolean {b}"),
+        serde_json::Value::Number(n) => format!("number {n}"),
+        serde_json::Value::String(s) => format!("string {s:?}"),
+        serde_json::Value::Array(_) => "array".to_string(),
+        serde_json::Value::Object(_) => "object".to_string(),
+    }
+}
+
+/// One rejection cause, shared verbatim by every surface that
+/// consumes [`validate_field_value`].
+fn invalid_field_value(
+    schema: &ComponentSchema,
+    field_path: &str,
+    expected: &str,
+    value: &serde_json::Value,
+) -> String {
+    format!(
+        "Invalid value for field '{field_path}' ({}): expected {expected}, got {}",
+        schema.type_id,
+        describe_value(value)
+    )
+}
+
+/// `Some(cause)` when `value` is not a number satisfying the
+/// field's declared `Min`/`Max` constraints (inclusive).
+fn number_problem(
+    schema: &ComponentSchema,
+    field: &FieldDef,
+    field_path: &str,
+    value: &serde_json::Value,
+) -> Option<String> {
+    let Some(number) = value.as_f64() else {
+        return Some(invalid_field_value(schema, field_path, "a number", value));
+    };
+    for constraint in &field.constraints {
+        match constraint {
+            Constraint::Min(min) if number < f64::from(*min) => {
+                return Some(invalid_field_value(
+                    schema,
+                    field_path,
+                    &format!("a number >= {min}"),
+                    value,
+                ));
+            }
+            Constraint::Max(max) if number > f64::from(*max) => {
+                return Some(invalid_field_value(
+                    schema,
+                    field_path,
+                    &format!("a number <= {max}"),
+                    value,
+                ));
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// `Some(cause)` when `value` is not an object whose declared
+/// channels (`x`/`y`, `r`/`g`/`b`/`a`), when present, are numbers
+/// satisfying the field's constraints.
+fn object_channels_problem(
+    schema: &ComponentSchema,
+    field: &FieldDef,
+    field_path: &str,
+    value: &serde_json::Value,
+    channels: &[&str],
+) -> Option<String> {
+    let Some(obj) = value.as_object() else {
+        return Some(invalid_field_value(
+            schema,
+            field_path,
+            &format!("an object with numeric {} channels", channels.join("/")),
+            value,
+        ));
+    };
+    for channel in channels {
+        if let Some(channel_value) = obj.get(*channel) {
+            if let Some(cause) = number_problem(schema, field, field_path, channel_value) {
+                return Some(cause);
+            }
+        }
+    }
+    None
+}
+
+/// TASK-572: validate one field write against the schema-declared
+/// type of its field — the single policy every `SetComponentField`
+/// surface consumes (native authoring service behind CLI/MCP/SDK,
+/// GUI command processor). The GUI's inline draft validation
+/// (TASK-540) rejects the same non-numeric drafts at commit time;
+/// this is its domain-side counterpart so the agentic path cannot
+/// persist a shape the GUI would never commit.
+///
+/// Rules, all driven by the declared schema — nothing is invented:
+/// - `F32` (whole field, or a `Vec2`/`Color` channel leaf such as
+///   `translation.x`) must be a JSON number; declared `Min`/`Max`
+///   constraints are inclusive bounds.
+/// - `Bool` must be a JSON boolean.
+/// - `String`/`AssetReference`/`Anchor`/`ComponentRef` must be a
+///   JSON string; a declared `NonEmpty` constraint rejects blanks.
+/// - `Enum` must be a string within the declared `variants`.
+/// - `Vec2`/`Color` as a whole must be an object whose channels,
+///   when present, are numbers (missing channels stay the caller's
+///   document-shape concern, exactly as before this policy).
+/// - A field the schema does not declare (e.g. the Sprite2D
+///   material-preset keys) is not policed here: no rule is invented
+///   for it and existing edits keep working.
+///
+/// Deliberately NOT enforced: ranges the schema does not declare
+/// (the GUI clamps color channels to [0, 1] and rejects
+/// non-positive `scale` axes inline — TASK-540; neither is a schema
+/// rule, so this policy does not reject or clamp either).
+///
+/// Existence of the field in the document is the caller's check;
+/// this policy only judges the value's type. Returns the rejection
+/// cause verbatim for the caller to map onto its error vocabulary
+/// (`invalid_input` natively, `InvalidArgument` in the processor).
+pub fn validate_field_value(
+    schema: &ComponentSchema,
+    field_path: &str,
+    value: &serde_json::Value,
+) -> Result<(), String> {
+    let mut parts = field_path.split('.');
+    let head = parts.next().unwrap_or("");
+    let Some(field) = schema.fields.iter().find(|f| f.name == head) else {
+        return Ok(());
+    };
+    let is_leaf = parts.next().is_some();
+    if is_leaf {
+        // Below a Vec2/Color head the leaf is one numeric channel;
+        // below any other head there is no schema knowledge.
+        return match field.field_type {
+            FieldType::Vec2 | FieldType::Color => {
+                number_problem(schema, field, field_path, value).map_or(Ok(()), Err)
+            }
+            _ => Ok(()),
+        };
+    }
+    let problem = match &field.field_type {
+        FieldType::F32 => number_problem(schema, field, field_path, value),
+        FieldType::Bool => {
+            if value.is_boolean() {
+                None
+            } else {
+                Some(invalid_field_value(schema, field_path, "a boolean", value))
+            }
+        }
+        FieldType::String
+        | FieldType::AssetReference
+        | FieldType::Anchor
+        | FieldType::ComponentRef(_) => match value.as_str() {
+            None => Some(invalid_field_value(schema, field_path, "a string", value)),
+            Some(text)
+                if field
+                    .constraints
+                    .iter()
+                    .any(|c| matches!(c, Constraint::NonEmpty))
+                    && text.trim().is_empty() =>
+            {
+                Some(invalid_field_value(
+                    schema,
+                    field_path,
+                    "a non-empty string",
+                    value,
+                ))
+            }
+            Some(_) => None,
+        },
+        FieldType::Enum { variants } => {
+            let expected = format!("one of {variants:?}");
+            match value.as_str() {
+                Some(text) if variants.iter().any(|v| v == text) => None,
+                _ => Some(invalid_field_value(schema, field_path, &expected, value)),
+            }
+        }
+        FieldType::Vec2 => object_channels_problem(schema, field, field_path, value, &["x", "y"]),
+        FieldType::Color => {
+            object_channels_problem(schema, field, field_path, value, &["r", "g", "b", "a"])
+        }
+    };
+    problem.map_or(Ok(()), Err)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -484,4 +676,169 @@ mod tests {
         assert!(!is_builtin_type("my.Foo"));
         assert!(!is_builtin_type(""));
     }
+// ───── TASK-572: field-value type policy ─────
+
+    fn policy_schema() -> ComponentSchema {
+        ComponentSchema {
+            type_id: ComponentTypeId::new("game.Policy"),
+            display_name: "Policy".to_string(),
+            fields: vec![
+                FieldDef {
+                    name: "speed".to_string(),
+                    field_type: FieldType::F32,
+                    default: serde_json::json!(0.0),
+                    constraints: vec![Constraint::Min(0.0), Constraint::Max(10.0)],
+                },
+                FieldDef {
+                    name: "rotation".to_string(),
+                    field_type: FieldType::F32,
+                    default: serde_json::json!(0.0),
+                    constraints: vec![],
+                },
+                FieldDef {
+                    name: "translation".to_string(),
+                    field_type: FieldType::Vec2,
+                    default: serde_json::json!({"x": 0.0, "y": 0.0}),
+                    constraints: vec![],
+                },
+                FieldDef {
+                    name: "tint".to_string(),
+                    field_type: FieldType::Color,
+                    default: serde_json::json!({"r": 1.0, "g": 1.0, "b": 1.0, "a": 1.0}),
+                    constraints: vec![],
+                },
+                FieldDef {
+                    name: "enabled".to_string(),
+                    field_type: FieldType::Bool,
+                    default: serde_json::json!(true),
+                    constraints: vec![],
+                },
+                FieldDef {
+                    name: "mode".to_string(),
+                    field_type: FieldType::Enum {
+                        variants: vec!["idle".to_string(), "run".to_string()],
+                    },
+                    default: serde_json::json!("idle"),
+                    constraints: vec![],
+                },
+                FieldDef {
+                    name: "label".to_string(),
+                    field_type: FieldType::String,
+                    default: serde_json::json!(""),
+                    constraints: vec![Constraint::NonEmpty],
+                },
+                FieldDef {
+                    name: "asset".to_string(),
+                    field_type: FieldType::AssetReference,
+                    default: serde_json::json!(""),
+                    constraints: vec![],
+                },
+            ],
+            exports_to_bevy: true,
+            source_location: None,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn field_value_policy_rejects_non_numeric_for_numeric_fields() {
+        let schema = policy_schema();
+        let err = validate_field_value(&schema, "rotation", &serde_json::json!("abc")).unwrap_err();
+        assert_eq!(
+            err,
+            "Invalid value for field 'rotation' (game.Policy): expected a number, got string \"abc\""
+        );
+        // Vec2 channel leaf and whole-field shapes.
+        assert!(validate_field_value(&schema, "translation.x", &serde_json::json!("abc")).is_err());
+        assert!(validate_field_value(&schema, "translation", &serde_json::json!(5)).is_err());
+        assert!(
+            validate_field_value(
+                &schema,
+                "translation",
+                &serde_json::json!({"x": "a", "y": 1})
+            )
+            .is_err()
+        );
+        assert!(validate_field_value(&schema, "tint.r", &serde_json::json!(true)).is_err());
+        assert!(
+            validate_field_value(&schema, "tint", &serde_json::json!({"r": 1, "g": null})).is_err()
+        );
+        // Null is not a number either (the GUI empty-draft trap).
+        assert!(validate_field_value(&schema, "rotation", &serde_json::Value::Null).is_err());
+    }
+
+    #[test]
+    fn field_value_policy_accepts_numbers_including_negatives() {
+        let schema = policy_schema();
+        assert!(validate_field_value(&schema, "rotation", &serde_json::json!(-3)).is_ok());
+        assert!(validate_field_value(&schema, "rotation", &serde_json::json!(-3.5)).is_ok());
+        assert!(validate_field_value(&schema, "translation.x", &serde_json::json!(-3)).is_ok());
+        assert!(
+            validate_field_value(
+                &schema,
+                "translation",
+                &serde_json::json!({"x": -1.5, "y": 2})
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_field_value(
+                &schema,
+                "tint",
+                &serde_json::json!({"r": 0.5, "g": 0.0, "b": 1.0, "a": 1.0})
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn field_value_policy_enforces_declared_min_max_inclusively() {
+        let schema = policy_schema();
+        assert!(validate_field_value(&schema, "speed", &serde_json::json!(0)).is_ok());
+        assert!(validate_field_value(&schema, "speed", &serde_json::json!(10)).is_ok());
+        let below = validate_field_value(&schema, "speed", &serde_json::json!(-1)).unwrap_err();
+        assert!(below.contains("a number >= 0"), "{below}");
+        let above = validate_field_value(&schema, "speed", &serde_json::json!(11)).unwrap_err();
+        assert!(above.contains("a number <= 10"), "{above}");
+    }
+
+    #[test]
+    fn field_value_policy_rejects_malformed_bool_and_enum_and_string() {
+        let schema = policy_schema();
+        let bool_err =
+            validate_field_value(&schema, "enabled", &serde_json::json!("yes")).unwrap_err();
+        assert!(bool_err.contains("expected a boolean"), "{bool_err}");
+        assert!(validate_field_value(&schema, "enabled", &serde_json::json!(true)).is_ok());
+        assert!(validate_field_value(&schema, "enabled", &serde_json::json!(1)).is_err());
+
+        let enum_err =
+            validate_field_value(&schema, "mode", &serde_json::json!("jump")).unwrap_err();
+        assert!(enum_err.contains("idle"), "{enum_err}");
+        assert!(validate_field_value(&schema, "mode", &serde_json::json!("run")).is_ok());
+        assert!(validate_field_value(&schema, "mode", &serde_json::json!(3)).is_err());
+
+        assert!(validate_field_value(&schema, "label", &serde_json::json!("")).is_err());
+        assert!(validate_field_value(&schema, "label", &serde_json::json!("  ")).is_err());
+        assert!(validate_field_value(&schema, "label", &serde_json::json!("hero")).is_ok());
+        assert!(validate_field_value(&schema, "asset", &serde_json::json!(5)).is_err());
+        assert!(validate_field_value(&schema, "asset", &serde_json::json!("hero.png")).is_ok());
+    }
+
+    #[test]
+    fn field_value_policy_leaves_undeclared_fields_unpoliced() {
+        let schema = policy_schema();
+        // Sprite2D-style material keys are not schema fields; any
+        // shape stays editable (no rule invented).
+        assert!(
+            validate_field_value(&schema, "material_preset", &serde_json::json!("Flash")).is_ok()
+        );
+        assert!(
+            validate_field_value(&schema, "material_intensity", &serde_json::json!("high")).is_ok()
+        );
+        assert!(
+            validate_field_value(&schema, "material_intensity.deep", &serde_json::json!(true))
+                .is_ok()
+        );
+    }
+
 }
