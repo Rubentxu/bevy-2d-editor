@@ -1,0 +1,1322 @@
+//! Extracted runtime-session service (TASK-627, AF-02).
+//!
+//! This is the service that used to live inside the
+//! `editor-sdk-server` binary (`src/bin/editor-sdk-server.rs`):
+//! launching a real headless session over a project scene,
+//! stepping/running it, querying its causal log and issuing
+//! receipts. The binary is now a thin stdio transport over
+//! [`RuntimeService`]; the same service is callable in-process
+//! from Rust (library tests, hosts) with no second protocol —
+//! `dispatch_method(method, params)` takes and returns the same
+//! JSON values the wire carries.
+//!
+//! TASK-627 additions over the extracted behaviour (all additive
+//! on the wire; pre-existing requests without the new optional
+//! params behave exactly as before):
+//!
+//! - Every session carries a monotonic `revision` counting
+//!   confirmed mutations (step/run/tape ticks actually executed,
+//!   input changes, pause changes, single steps). Mutating calls
+//!   accept `expected_revision`: a stale value is rejected with
+//!   `revision_conflict` (carrying `expected_revision`/
+//!   `actual_revision`) and mutates nothing.
+//! - Mutating calls accept `idempotency_key`: the first confirmed
+//!   execution stores its result (bounded FIFO, 256 keys per
+//!   session); a repeat under the same key replays the stored
+//!   result with `receipt.idempotent_replay: true` and does not
+//!   mutate again. Idempotency is checked before the revision
+//!   guard, so a retry after a lost response still replays.
+//!   Every confirmed mutation returns `receipt` (+ top-level
+//!   `revision`) binding action, key, new revision and tick.
+//! - `runtime.pause {paused}` / `runtime.step_once` mirror the
+//!   preview `PlaySession` gate: while paused, multi-tick
+//!   advances are rejected and one `step_once` advances exactly
+//!   one tick with the held input.
+//! - `runtime.tape` sends one bounded tape (≤100k single-tick
+//!   inputs) in a single call and can wait for the first event of
+//!   a kind, bounded by the tape/`max_ticks`. The result reports
+//!   the observed event only — never a victory/outcome verdict.
+//! - `runtime.inspect` (the shared snapshot) now also reports
+//!   `session_kind` (`"headless"`), `level`, `revision`,
+//!   `paused`, `held_input`, `focus_entity`, `valid_actions` and
+//!   `initial_tick` (placed instances, launched layers and
+//!   LogicBinding-carrying entities as observed at launch).
+//!   Declared limits carry over from the launcher: placed scene
+//!   instances are listed, not expanded, and the synthetic asset
+//!   built from a `SceneDocument` carries no level layers, so
+//!   `initial_tick.layers` is honestly empty for this host.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use editor_application::playtest::{
+    EntityIdHint, PlaytestError, ProposeCorrectionError, default_window_radius,
+    inspect_replay_document_text, inspect_replay_text, propose_correction_with_service,
+    verify_replay_document_text, verify_replay_text,
+};
+use editor_application::scene_service::{SceneService, SemanticError, parse_scene_document};
+use crate::adapter_impls::playtest_app::BevyDocumentPlayback;
+use editor_model::SceneDocument;
+use editor_model::ids::StableId;
+use editor_model::revision::revision_of_bytes;
+use editor_model::scene_asset::{SceneAssetDocument, SceneAssetEntity, SceneAssetRole};
+use examples_bevy_harness::{
+    CausalEvent, EventKind, EventKindFilter, EventQuery, HeadlessOptions, HeadlessRunner,
+    RUNTIME_PROTOCOL_VERSION, RUNTIME_STACK_VERSION, ReceiptOutcome, ReceiptTolerances,
+    TickInput, ValidationReceipt, current_artefact_id, inputs_hash,
+};
+use serde_json::{Map, Value, json};
+
+/// TASK-330: canonical payload caps shared with the MCP
+/// server (`editor_model::limits`): 1 MiB documents, 8 MiB
+/// replays. The fine per-operation checks below reject with
+/// the MCP's exact `invalid_input` messages.
+pub const MAX_DOCUMENT_BYTES: usize = editor_model::MAX_DOCUMENT_BYTES;
+pub const MAX_REPLAY_BYTES: usize = editor_model::MAX_REPLAY_BYTES;
+
+/// Hard cap for one `runtime.step` call (bounded synchronous advance).
+pub const MAX_STEP_TICKS: u64 = 100_000;
+/// Hard cap for one `runtime.run` call (the cancellable advance).
+pub const MAX_RUN_TICKS: u64 = 100_000_000;
+/// Hard cap for one `runtime.tape` call, in single-tick entries.
+pub const MAX_TAPE_TICKS: usize = 100_000;
+/// Retained idempotency keys per session (FIFO eviction).
+const MAX_APPLIED_KEYS: usize = 256;
+
+/// One launched runtime session.
+struct RuntimeSession {
+    runner: HeadlessRunner,
+    scene_path: String,
+    held: TickInput,
+    cancelled: Arc<AtomicBool>,
+    /// Confirmed-mutation counter (TASK-627): starts at 0, +1 per
+    /// confirmed mutating action that actually mutated.
+    revision: u64,
+    /// Pause gate mirroring the preview `PlaySession` (TASK-627).
+    paused: bool,
+    /// idempotency_key -> stored confirmed result (with receipt).
+    applied: BTreeMap<String, Value>,
+    applied_order: VecDeque<String>,
+    /// Entity the session is "about": PlayerController carrier,
+    /// else an entity named Player, else the first entity.
+    focus_entity: Option<String>,
+    /// Placed instance ids observed in the document at launch.
+    initial_instances: Vec<String>,
+    /// Level-layer kinds of the launched asset (empty: see module
+    /// docs — the synthetic asset carries none).
+    initial_layers: Vec<String>,
+    /// Entities carrying an `editor.LogicBinding` at launch.
+    initial_logic_bindings: Vec<String>,
+}
+
+/// The extracted persistent-server service: runtime sessions over
+/// one optional session root, plus the playtest methods. Lives on
+/// the executor thread of its transports; the only shared state
+/// is each session's cancel flag, exposed via
+/// [`RuntimeService::cancel_flags`] for reader threads that spot
+/// an early `runtime.cancel`.
+pub struct RuntimeService {
+    project_dir: Option<PathBuf>,
+    sessions: BTreeMap<String, RuntimeSession>,
+    next_session: u64,
+    /// This process's one session ChangeSet service (TASK-288):
+    /// `playtest.propose_correction` stages into its book instead of
+    /// a per-call throwaway.
+    change_sets: Arc<editor_application::ChangeSetService>,
+}
+
+/// Structured service error in the shared `{code, message}` shape.
+pub fn error_value(code: &str, message: String) -> Value {
+    json!({ "code": code, "message": message })
+}
+
+fn err(code: &str, message: String) -> Value {
+    error_value(code, message)
+}
+
+fn semantic_err(error: SemanticError) -> Value {
+    json!({ "code": error.code(), "message": error.message() })
+}
+
+fn arg_string(params: &Map<String, Value>, key: &str) -> Result<String, Value> {
+    match params.get(key) {
+        Some(Value::String(text)) if !text.is_empty() => Ok(text.clone()),
+        _ => Err(err(
+            "invalid_input",
+            format!("argument `{key}` must be a non-empty string"),
+        )),
+    }
+}
+
+fn arg_opt_string(params: &Map<String, Value>, key: &str) -> Option<String> {
+    match params.get(key) {
+        Some(Value::String(text)) if !text.is_empty() => Some(text.clone()),
+        _ => None,
+    }
+}
+
+fn arg_u64(params: &Map<String, Value>, key: &str) -> Result<Option<u64>, Value> {
+    match params.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(n)) => match n.as_u64() {
+            Some(v) => Ok(Some(v)),
+            None => Err(err(
+                "invalid_input",
+                format!("argument `{key}` must be a non-negative integer"),
+            )),
+        },
+        _ => Err(err(
+            "invalid_input",
+            format!("argument `{key}` must be a non-negative integer"),
+        )),
+    }
+}
+
+fn arg_idempotency_key(params: &Map<String, Value>) -> Result<Option<String>, Value> {
+    match params.get("idempotency_key") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) if !text.is_empty() => Ok(Some(text.clone())),
+        _ => Err(err(
+            "invalid_input",
+            "argument `idempotency_key` must be a non-empty string".to_string(),
+        )),
+    }
+}
+
+/// One tick input from a JSON object (`{left, right, jump}` flags).
+fn tick_input_from(value: &Value) -> Result<TickInput, Value> {
+    let obj = value.as_object().ok_or_else(|| {
+        err(
+            "invalid_input",
+            "argument `input` must be an object".to_string(),
+        )
+    })?;
+    let flag = |key: &str| -> Result<bool, Value> {
+        match obj.get(key) {
+            None | Some(Value::Null) => Ok(false),
+            Some(Value::Bool(b)) => Ok(*b),
+            _ => Err(err(
+                "invalid_input",
+                format!("argument `input.{key}` must be a boolean"),
+            )),
+        }
+    };
+    Ok(TickInput {
+        left: flag("left")?,
+        right: flag("right")?,
+        jump: flag("jump")?,
+    })
+}
+
+fn parse_tick_input(params: &Map<String, Value>) -> Result<TickInput, Value> {
+    match params.get("input") {
+        None | Some(Value::Null) => Ok(TickInput::NONE),
+        Some(value) => tick_input_from(value),
+    }
+}
+
+fn layer_kind_name(layer: &editor_model::scene_asset::LevelLayer) -> &'static str {
+    match layer {
+        editor_model::scene_asset::LevelLayer::SceneInstance(_) => "scene_instance",
+        editor_model::scene_asset::LevelLayer::Tile(_) => "tile",
+        editor_model::scene_asset::LevelLayer::Auto(_) => "auto",
+        editor_model::scene_asset::LevelLayer::IntGrid(_) => "int_grid",
+    }
+}
+
+impl RuntimeService {
+    /// A service rooted at `project_dir` (per-request `project_dir`
+    /// params still win, as in the pre-extraction server).
+    pub fn new(project_dir: Option<PathBuf>) -> Self {
+        Self {
+            project_dir,
+            sessions: BTreeMap::new(),
+            next_session: 1,
+            change_sets: Arc::new(editor_application::ChangeSetService::new()),
+        }
+    }
+
+    /// Live cancel flags by session id, for transports whose
+    /// reader thread spots `runtime.cancel` early (the sdk-server
+    /// stdio reader). Rebuilt per call; sessions are executor-owned.
+    pub fn cancel_flags(&self) -> Vec<(String, Arc<AtomicBool>)> {
+        self.sessions
+            .iter()
+            .map(|(id, s)| (id.clone(), Arc::clone(&s.cancelled)))
+            .collect()
+    }
+
+    fn project_dir(&self, params: &Map<String, Value>) -> Result<PathBuf, Value> {
+        if let Some(dir) = arg_opt_string(params, "project_dir") {
+            return Ok(PathBuf::from(dir));
+        }
+        self.project_dir.clone().ok_or_else(|| {
+            err(
+                "invalid_input",
+                "no project directory: pass `project_dir` or start the server with --project-dir"
+                    .to_string(),
+            )
+        })
+    }
+
+    fn open_scene(
+        &self,
+        params: &Map<String, Value>,
+    ) -> Result<(SceneDocument, PathBuf), Value> {
+        let path = arg_string(params, "path")?;
+        let project_dir = self.project_dir(params)?;
+        let service = SceneService::open_project(&project_dir).map_err(|e| semantic_err(e))?;
+        let (_info, doc) = service.open(&path).map_err(|e| semantic_err(e))?;
+        Ok((doc, project_dir))
+    }
+
+    fn session_mut(
+        &mut self,
+        params: &Map<String, Value>,
+    ) -> Result<&mut RuntimeSession, Value> {
+        let id = arg_string(params, "session_id")?;
+        self.sessions
+            .get_mut(&id)
+            .ok_or_else(|| err("not_found", format!("runtime session not found: {id}")))
+    }
+
+    fn snapshot_json(session: &RuntimeSession) -> Value {
+        let runner = &session.runner;
+        let snapshot = runner.snapshot();
+        let entities: Vec<Value> = snapshot
+            .entities
+            .iter()
+            .map(|(name, e)| {
+                json!({
+                    "name": name,
+                    "translation": e.translation,
+                    "enemy_direction": e.enemy_direction,
+                })
+            })
+            .collect();
+        let metrics = runner.metrics();
+        // TASK-203: product match state (score/outcome) from the
+        // shared runtime, additive fields — positions-only snapshot
+        // consumers are unaffected.
+        let match_state = runner.match_state();
+        json!({
+            "session_id": "",
+            "session_kind": crate::runtime_inspect::SESSION_KIND_HEADLESS,
+            "level": session.scene_path,
+            "scene_path": session.scene_path,
+            "tick_count": runner.tick_count(),
+            "revision": session.revision,
+            "paused": session.paused,
+            "held_input": {
+                "left": session.held.left,
+                "right": session.held.right,
+                "jump": session.held.jump,
+            },
+            "focus_entity": session.focus_entity,
+            "valid_actions": crate::runtime_inspect::valid_actions(session.paused),
+            "initial_tick": {
+                "tick_count": 0,
+                "instances": session.initial_instances,
+                "layers": session.initial_layers,
+                "logic_bindings": session.initial_logic_bindings,
+            },
+            "score": match_state.score,
+            "total_pickups": match_state.total_pickups,
+            "match_outcome": match_state.outcome.as_str(),
+            "outcome_tick": match_state.outcome_tick,
+            "run_id": runner.run_id(),
+            "scene_revision": runner.scene_revision(),
+            // TASK-197: snapshot states are observed directly;
+            // the causal events derived from their diffs are
+            // inferred and labelled as such by runtime.events.
+            "snapshot_provenance": "observed",
+            "artefact_id": current_artefact_id(),
+            "runtime_version": RUNTIME_STACK_VERSION,
+            "protocol_version": RUNTIME_PROTOCOL_VERSION,
+            "inputs_hash": inputs_hash(runner.inputs()),
+            "tick_dt_secs": runner.tick_dt().as_secs_f32(),
+            "total_events": metrics.total_events,
+            "events_truncated": metrics.truncated,
+            "entities": entities,
+        })
+    }
+
+    fn snapshot_for(id: &str, session: &RuntimeSession) -> Value {
+        let mut out = Self::snapshot_json(session);
+        out["session_id"] = json!(id);
+        out
+    }
+
+    /// TASK-627 guard, checked before any mutation: an
+    /// idempotency replay wins first (retry safety), then the
+    /// optimistic revision check. `Some(result)` = replay this
+    /// stored confirmed result instead of executing.
+    fn check_guard(
+        session: &RuntimeSession,
+        params: &Map<String, Value>,
+    ) -> Result<Option<Value>, Value> {
+        if let Some(key) = arg_idempotency_key(params)? {
+            if let Some(stored) = session.applied.get(&key) {
+                let mut replay = stored.clone();
+                replay["receipt"]["idempotent_replay"] = json!(true);
+                return Ok(Some(replay));
+            }
+        }
+        if let Some(expected) = arg_u64(params, "expected_revision")? {
+            if expected != session.revision {
+                return Err(json!({
+                    "code": "revision_conflict",
+                    "message": format!(
+                        "stale revision: expected {expected}, actual {}",
+                        session.revision
+                    ),
+                    "expected_revision": expected,
+                    "actual_revision": session.revision,
+                }));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Stamp the confirmed-action receipt onto `result`, mirror
+    /// the revision at top level, and (when keyed) store the
+    /// result for idempotent replay. Callers bump
+    /// `session.revision` first when the action mutated.
+    fn confirm(
+        session: &mut RuntimeSession,
+        params: &Map<String, Value>,
+        action: &str,
+        mut result: Value,
+    ) -> Result<Value, Value> {
+        let key = arg_idempotency_key(params)?;
+        let receipt = json!({
+            "action": action,
+            "idempotency_key": key,
+            "revision": session.revision,
+            "tick_count": session.runner.tick_count(),
+        });
+        result["receipt"] = receipt;
+        result["revision"] = json!(session.revision);
+        if let Some(key) = &key {
+            if !session.applied.contains_key(key) {
+                session.applied_order.push_back(key.clone());
+                while session.applied_order.len() > MAX_APPLIED_KEYS {
+                    if let Some(old) = session.applied_order.pop_front() {
+                        session.applied.remove(&old);
+                    }
+                }
+            }
+            session.applied.insert(key.clone(), result.clone());
+        }
+        Ok(result)
+    }
+
+    fn reject_if_paused(session: &RuntimeSession, action: &str) -> Result<(), Value> {
+        if session.paused {
+            return Err(err(
+                "invalid_input",
+                format!(
+                    "session is paused: `{action}` is not a valid action now; \
+                     advance one tick with `runtime.step_once` or resume with \
+                     `runtime.pause` {{\"paused\": false}}"
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    fn runtime_launch(&mut self, params: &Map<String, Value>) -> Result<Value, Value> {
+        let (doc, _dir) = self.open_scene(params)?;
+        let path = arg_string(params, "path")?;
+        let entities: Vec<SceneAssetEntity> = doc
+            .entities
+            .iter()
+            .map(|e| SceneAssetEntity {
+                local_id: editor_model::ids::SceneAssetLocalId::new(e.id.to_string()),
+                local_path: e.id.to_string(),
+                name: e.name.clone(),
+                components: e.components.clone(),
+                extension_data: Default::default(),
+            })
+            .collect();
+        let entity_count = entities.len();
+        // TASK-627 initial-tick metadata, observed from the
+        // document at launch (before any tick runs).
+        let has_component = |e: &editor_model::document::Entity, type_id: &str| {
+            e.components.iter().any(|c| c.type_id.to_string() == type_id)
+        };
+        let focus_entity = doc
+            .entities
+            .iter()
+            .find(|e| has_component(e, "game.PlayerController"))
+            .or_else(|| doc.entities.iter().find(|e| e.name == "Player"))
+            .or_else(|| doc.entities.iter().next())
+            .map(|e| e.name.clone());
+        let initial_logic_bindings: Vec<String> = doc
+            .entities
+            .iter()
+            .filter(|e| has_component(e, "editor.LogicBinding"))
+            .map(|e| e.name.clone())
+            .collect();
+        let initial_instances: Vec<String> =
+            doc.instances.keys().map(|id| id.to_string()).collect();
+        let asset = SceneAssetDocument {
+            asset_id: doc.scene_id.clone(),
+            logical_path: path.clone(),
+            role: SceneAssetRole::Level,
+            version: 1,
+            entities,
+            relationships: Vec::new(),
+            exposed_properties: Vec::new(),
+            metadata: Default::default(),
+            layers: Vec::new(),
+            extension_data: Default::default(),
+        };
+        let initial_layers: Vec<String> = asset
+            .layers
+            .iter()
+            .map(layer_kind_name)
+            .map(str::to_string)
+            .collect();
+        let mut assets = BTreeMap::new();
+        assets.insert(path.clone(), asset);
+        // TASK-197: `jump_enabled=false` launches the shared stack
+        // without the jump system — the supported way to provoke a
+        // failed jump (input applied, no impulse) and diagnose it
+        // through runtime.diagnose_jump. Default stays enabled.
+        let jump_enabled = match params.get("jump_enabled") {
+            None | Some(Value::Null) => true,
+            Some(Value::Bool(b)) => *b,
+            Some(_) => {
+                return Err(err(
+                    "invalid_input",
+                    "argument `jump_enabled` must be a boolean".to_string(),
+                ));
+            }
+        };
+        let runner = HeadlessRunner::with_options(
+            &assets,
+            HeadlessOptions {
+                jump_enabled,
+                ..HeadlessOptions::default()
+            },
+        );
+        let session_id = format!("runtime-{}", self.next_session);
+        self.next_session += 1;
+        let session = RuntimeSession {
+            runner,
+            scene_path: path,
+            held: TickInput::NONE,
+            cancelled: Arc::new(AtomicBool::new(false)),
+            revision: 0,
+            paused: false,
+            applied: BTreeMap::new(),
+            applied_order: VecDeque::new(),
+            focus_entity,
+            initial_instances,
+            initial_layers,
+            initial_logic_bindings,
+        };
+        let snapshot = Self::snapshot_for(&session_id, &session);
+        self.sessions.insert(session_id.clone(), session);
+        Ok(json!({
+            "session_id": session_id,
+            "session_kind": crate::runtime_inspect::SESSION_KIND_HEADLESS,
+            "revision": 0,
+            "entity_count": entity_count,
+            "snapshot": snapshot,
+        }))
+    }
+
+    fn runtime_step(&mut self, params: &Map<String, Value>) -> Result<Value, Value> {
+        let ticks = arg_u64(params, "ticks")?.unwrap_or(1);
+        if ticks > MAX_STEP_TICKS {
+            return Err(err(
+                "invalid_input",
+                format!("argument `ticks` exceeds the step cap of {MAX_STEP_TICKS}"),
+            ));
+        }
+        let input_given = params.get("input").is_some_and(|v| !v.is_null());
+        let id = arg_string(params, "session_id")?;
+        let session = self.session_mut(params)?;
+        if let Some(replay) = Self::check_guard(session, params)? {
+            return Ok(replay);
+        }
+        Self::reject_if_paused(session, "runtime.step")?;
+        if input_given {
+            session.held = parse_tick_input(params)?;
+        }
+        let held = session.held;
+        for _ in 0..ticks {
+            session.runner.tick(held);
+        }
+        if ticks > 0 {
+            session.revision += 1;
+        }
+        let result = json!({ "snapshot": Self::snapshot_for(&id.clone(), session) });
+        Self::confirm(session, params, "runtime.step", result)
+    }
+
+    fn runtime_run(&mut self, params: &Map<String, Value>) -> Result<Value, Value> {
+        let ticks = arg_u64(params, "ticks")?
+            .ok_or_else(|| err("invalid_input", "argument `ticks` is required".to_string()))?;
+        if ticks > MAX_RUN_TICKS {
+            return Err(err(
+                "invalid_input",
+                format!("argument `ticks` exceeds the run cap of {MAX_RUN_TICKS}"),
+            ));
+        }
+        let input_given = params.get("input").is_some_and(|v| !v.is_null());
+        let id = arg_string(params, "session_id")?;
+        let session = self.session_mut(params)?;
+        if let Some(replay) = Self::check_guard(session, params)? {
+            return Ok(replay);
+        }
+        Self::reject_if_paused(session, "runtime.run")?;
+        if input_given {
+            session.held = parse_tick_input(params)?;
+        }
+        session.cancelled.store(false, Ordering::SeqCst);
+        let flag = Arc::clone(&session.cancelled);
+        let held = session.held;
+        let mut executed: u64 = 0;
+        while executed < ticks {
+            if flag.load(Ordering::SeqCst) {
+                break;
+            }
+            session.runner.tick(held);
+            executed += 1;
+        }
+        let cancelled = executed < ticks;
+        if executed > 0 {
+            session.revision += 1;
+        }
+        let result = json!({
+            "ticks_requested": ticks,
+            "ticks_executed": executed,
+            "cancelled": cancelled,
+            "snapshot": Self::snapshot_for(&id, session),
+        });
+        Self::confirm(session, params, "runtime.run", result)
+    }
+
+    fn runtime_input(&mut self, params: &Map<String, Value>) -> Result<Value, Value> {
+        let held = parse_tick_input(params)?;
+        let session = self.session_mut(params)?;
+        if let Some(replay) = Self::check_guard(session, params)? {
+            return Ok(replay);
+        }
+        session.held = held;
+        session.revision += 1;
+        let result = json!({
+            "left": held.left,
+            "right": held.right,
+            "jump": held.jump,
+        });
+        Self::confirm(session, params, "runtime.input", result)
+    }
+
+    /// TASK-627: pause/resume gate (mirrors the preview
+    /// `PlaySession.paused`). Confirming the same state again is
+    /// still a confirmed action and bumps the revision, unless it
+    /// replays under a previously seen idempotency key.
+    fn runtime_pause(&mut self, params: &Map<String, Value>) -> Result<Value, Value> {
+        let paused = match params.get("paused") {
+            Some(Value::Bool(b)) => *b,
+            _ => {
+                return Err(err(
+                    "invalid_input",
+                    "argument `paused` must be a boolean".to_string(),
+                ));
+            }
+        };
+        let session = self.session_mut(params)?;
+        if let Some(replay) = Self::check_guard(session, params)? {
+            return Ok(replay);
+        }
+        session.paused = paused;
+        session.revision += 1;
+        let result = json!({ "paused": paused });
+        Self::confirm(session, params, "runtime.pause", result)
+    }
+
+    /// TASK-627: advance exactly one tick while paused (the
+    /// service mirror of the preview's consumed one-step request).
+    fn runtime_step_once(&mut self, params: &Map<String, Value>) -> Result<Value, Value> {
+        let id = arg_string(params, "session_id")?;
+        let session = self.session_mut(params)?;
+        if let Some(replay) = Self::check_guard(session, params)? {
+            return Ok(replay);
+        }
+        if !session.paused {
+            return Err(err(
+                "invalid_input",
+                "runtime.step_once requires a paused session: use runtime.step \
+                 for a bounded advance, or runtime.pause {\"paused\": true} first"
+                    .to_string(),
+            ));
+        }
+        let held = session.held;
+        session.runner.tick(held);
+        session.revision += 1;
+        let result = json!({ "snapshot": Self::snapshot_for(&id, session) });
+        Self::confirm(session, params, "runtime.step_once", result)
+    }
+
+    /// TASK-627 (AC2): one bounded tape in a single call — the
+    /// replacement for the sonda pattern of one `runtime.step`
+    /// call per tape token. Each entry is one tick's input.
+    /// `max_ticks` bounds execution to a prefix of the tape
+    /// (default: the whole tape). With `wait_for_kind`, execution
+    /// stops at the first tick producing an event of that kind;
+    /// `timed_out` reports exhausting the bound without one. The
+    /// result observes events only: it never declares a
+    /// victory/outcome (match state stays in the snapshot).
+    fn runtime_tape(&mut self, params: &Map<String, Value>) -> Result<Value, Value> {
+        let tape = params
+            .get("tape")
+            .and_then(Value::as_array)
+            .ok_or_else(|| {
+                err(
+                    "invalid_input",
+                    "argument `tape` must be an array of input objects".to_string(),
+                )
+            })?;
+        if tape.len() > MAX_TAPE_TICKS {
+            return Err(err(
+                "invalid_input",
+                format!(
+                    "argument `tape` has {} entries, over the {MAX_TAPE_TICKS} entry cap",
+                    tape.len()
+                ),
+            ));
+        }
+        if tape.is_empty() {
+            return Err(err(
+                "invalid_input",
+                "argument `tape` must not be empty".to_string(),
+            ));
+        }
+        let bound = arg_u64(params, "max_ticks")?.unwrap_or(tape.len() as u64);
+        if bound == 0 || bound > tape.len() as u64 {
+            return Err(err(
+                "invalid_input",
+                format!(
+                    "argument `max_ticks` must be between 1 and the tape length {}, got {bound}",
+                    tape.len()
+                ),
+            ));
+        }
+        let wait_kind = match arg_opt_string(params, "wait_for_kind") {
+            Some(name) => Some(EventKindFilter::parse(&name).ok_or_else(|| {
+                err(
+                    "invalid_input",
+                    format!("argument `wait_for_kind` is not a known event kind: {name}"),
+                )
+            })?),
+            None => None,
+        };
+        // Parse every entry up front: a malformed tape must not
+        // half-execute before failing.
+        let inputs: Vec<TickInput> = tape
+            .iter()
+            .map(tick_input_from)
+            .collect::<Result<Vec<_>, Value>>()?;
+        let id = arg_string(params, "session_id")?;
+        let session = self.session_mut(params)?;
+        if let Some(replay) = Self::check_guard(session, params)? {
+            return Ok(replay);
+        }
+        Self::reject_if_paused(session, "runtime.tape")?;
+        let start_tick = session.runner.tick_count();
+        let mut executed: u64 = 0;
+        let mut matched: Option<Value> = None;
+        for input in inputs.iter().take(bound as usize) {
+            session.runner.tick(*input);
+            session.held = *input;
+            executed += 1;
+            if let Some(kind) = wait_kind {
+                let query = EventQuery {
+                    entity: None,
+                    kind: Some(kind),
+                    tick_from: Some(start_tick),
+                    tick_to: Some(start_tick + executed - 1),
+                    offset: 0,
+                    limit: 1,
+                };
+                let page = session.runner.query_events(&query);
+                if let Some(event) = page.events.first() {
+                    // Clone the event JSON before the borrow ends.
+                    let found = Self::event_json(event);
+                    matched = Some(found);
+                    break;
+                }
+            }
+        }
+        if executed > 0 {
+            session.revision += 1;
+        }
+        let event_found = matched.is_some();
+        let result = json!({
+            "ticks_requested": bound,
+            "ticks_executed": executed,
+            "event_found": event_found,
+            "matched_event": matched,
+            "timed_out": wait_kind.is_some() && !event_found,
+            "snapshot": Self::snapshot_for(&id, session),
+        });
+        Self::confirm(session, params, "runtime.tape", result)
+    }
+
+    fn runtime_inspect(&mut self, params: &Map<String, Value>) -> Result<Value, Value> {
+        let id = arg_string(params, "session_id")?;
+        let session = self.session_mut(params)?;
+        Ok(Self::snapshot_for(&id, session))
+    }
+        /// TASK-197: bounded incremental query over the session's
+        /// recorded causal log. Filters: `entity` (stable Name — the
+        /// key the TASK-181 testing lens projects by), `kind` (stable
+        /// kind name), `tick_from`/`tick_to` (inclusive). Pagination:
+        /// `offset` + `limit` (default/clamped by the harness query),
+        /// with `next_offset` as continuation cursor (`null` at end).
+        /// Every event carries provenance: `input_applied` is
+        /// `observed`; all diff-derived kinds are `inferred`.
+        fn runtime_events(&mut self, params: &Map<String, Value>) -> Result<Value, Value> {
+            let id = arg_string(params, "session_id")?;
+            let kind = match arg_opt_string(params, "kind") {
+                Some(name) => Some(EventKindFilter::parse(&name).ok_or_else(|| {
+                    err(
+                        "invalid_input",
+                        format!("argument `kind` is not a known event kind: {name}"),
+                    )
+                })?),
+                None => None,
+            };
+            let offset = arg_u64(params, "offset")?.unwrap_or(0) as usize;
+            let limit = arg_u64(params, "limit")?.unwrap_or(0) as usize;
+            let query = EventQuery {
+                entity: arg_opt_string(params, "entity"),
+                kind,
+                tick_from: arg_u64(params, "tick_from")?,
+                tick_to: arg_u64(params, "tick_to")?,
+                offset,
+                limit,
+            };
+            let session = self.session_mut(params)?;
+            let page = session.runner.query_events(&query);
+            let events: Vec<Value> = page.events.iter().map(Self::event_json).collect();
+            let consumed = page.offset + events.len();
+            Ok(json!({
+                "session_id": id,
+                "run_id": session.runner.run_id(),
+                "scene_revision": session.runner.scene_revision(),
+                "events": events,
+                "total_matching": page.total_matching,
+                "offset": page.offset,
+                "limit": page.limit,
+                "next_offset": if consumed < page.total_matching {
+                    json!(consumed)
+                } else {
+                    Value::Null
+                },
+                "provenance_key": {
+                    "observed": "input applied by the runner, or a snapshot state read from the world",
+                    "inferred": "derived by diffing two observed snapshots of a tick; not a directly observed fact",
+                },
+            }))
+        }
+
+        fn event_json(event: &CausalEvent) -> Value {
+            let (kind_name, detail) = match &event.kind {
+                EventKind::InputApplied { left, right, jump } => (
+                    "input_applied",
+                    json!({ "left": left, "right": right, "jump": jump }),
+                ),
+                EventKind::Movement { delta_x } => ("movement", json!({ "delta_x": delta_x })),
+                EventKind::JumpImpulse {
+                    delta_y,
+                    resulting_y,
+                } => (
+                    "jump_impulse",
+                    json!({ "delta_y": delta_y, "resulting_y": resulting_y }),
+                ),
+                EventKind::PatrolStep { delta_x, direction } => (
+                    "patrol_step",
+                    json!({ "delta_x": delta_x, "direction": direction }),
+                ),
+                EventKind::PatrolReflected { new_direction } => (
+                    "patrol_reflected",
+                    json!({ "new_direction": new_direction }),
+                ),
+                EventKind::PickupCollected => ("pickup_collected", json!({})),
+                EventKind::Grounded { y } => ("grounded", json!({ "y": y })),
+                EventKind::Airborne { y } => ("airborne", json!({ "y": y })),
+            };
+            json!({
+                "seq": event.seq,
+                "tick": event.tick,
+                "run_id": event.run_id,
+                "scene_revision": event.scene_revision,
+                "entity": event.entity,
+                "kind": kind_name,
+                "provenance": event.provenance().name(),
+                "detail": detail,
+            })
+        }
+
+        /// TASK-197: stage diagnosis of a jump attempt. Observed facts
+        /// (the applied input) are reported apart from inferred ones
+        /// (impulse/airborne, derived from snapshot diffs); a missing
+        /// inferred stage is reported as missing, never as observed.
+        fn runtime_diagnose_jump(&mut self, params: &Map<String, Value>) -> Result<Value, Value> {
+            let id = arg_string(params, "session_id")?;
+            let entity = arg_string(params, "entity")?;
+            let tick = arg_u64(params, "tick")?
+                .ok_or_else(|| err("invalid_input", "argument `tick` is required".to_string()))?;
+            let session = self.session_mut(params)?;
+            let diagnosis = session.runner.diagnose_jump(tick, &entity);
+            let mut observed_facts = Vec::new();
+            let mut inferred_facts = Vec::new();
+            if diagnosis.input_observed {
+                observed_facts.push(format!("input_applied(jump=true)@{tick}"));
+            }
+            if diagnosis.impulse_observed {
+                inferred_facts.push(format!("jump_impulse@{tick}"));
+            }
+            if diagnosis.airborne_observed {
+                inferred_facts.push(format!("airborne@{tick}"));
+            }
+            Ok(json!({
+                "session_id": id,
+                "entity": entity,
+                "tick": tick,
+                "input_observed": diagnosis.input_observed,
+                "impulse_observed": diagnosis.impulse_observed,
+                "airborne_observed": diagnosis.airborne_observed,
+                "input_provenance": diagnosis.input_provenance.name(),
+                "impulse_provenance": diagnosis.impulse_provenance.name(),
+                "airborne_provenance": diagnosis.airborne_provenance.name(),
+                "first_missing_stage": diagnosis.first_missing_stage,
+                "observed_facts": observed_facts,
+                "inferred_facts": inferred_facts,
+                "summary": diagnosis.summary,
+            }))
+        }
+
+        /// TASK-197: issue a receipt for the session run, bound to
+        /// scene revision + executable artefact + runtime environment
+        /// (stack/protocol versions, tick dt, tolerances) + hashed
+        /// input sequence. `outcome`: `"passed"` (default) or
+        /// `"failed"` with optional `failure_detail`.
+        fn runtime_receipt(&mut self, params: &Map<String, Value>) -> Result<Value, Value> {
+            let id = arg_string(params, "session_id")?;
+            let outcome_name = arg_opt_string(params, "outcome").unwrap_or_else(|| "passed".into());
+            let outcome = match outcome_name.as_str() {
+                "passed" => ReceiptOutcome::Passed,
+                "failed" => ReceiptOutcome::Failed(
+                    arg_opt_string(params, "failure_detail")
+                        .unwrap_or_else(|| "failed (no detail given)".to_string()),
+                ),
+                other => {
+                    return Err(err(
+                        "invalid_input",
+                        format!("argument `outcome` must be \"passed\" or \"failed\", got {other}"),
+                    ));
+                }
+            };
+            let session = self.session_mut(params)?;
+            let receipt = session.runner.receipt(outcome);
+            Ok(Self::receipt_json(&id, &receipt))
+        }
+
+        fn receipt_json(session_id: &str, receipt: &ValidationReceipt) -> Value {
+            let outcome = match &receipt.outcome {
+                ReceiptOutcome::Passed => json!("passed"),
+                ReceiptOutcome::Failed(detail) => json!({ "failed": detail }),
+            };
+            let by_kind: Map<String, Value> = receipt
+                .metrics
+                .events_by_kind
+                .iter()
+                .map(|(k, v)| (k.clone(), json!(v)))
+                .collect();
+            json!({
+                "session_id": session_id,
+                "run_id": receipt.run_id,
+                "scene_revision": receipt.scene_revision,
+                "inputs_hash": receipt.inputs_hash,
+                "artefact_id": receipt.artefact_id,
+                "runtime_version": receipt.runtime_version,
+                "protocol_version": receipt.protocol_version,
+                "tick_dt_secs": receipt.tick_dt_secs,
+                "tolerances": {
+                    "position": receipt.tolerances.position,
+                    "analytic": receipt.tolerances.analytic,
+                },
+                "ticks_executed": receipt.ticks_executed,
+                "outcome": outcome,
+                "metrics": {
+                    "ticks_executed": receipt.metrics.ticks_executed,
+                    "inputs_applied": receipt.metrics.inputs_applied,
+                    "total_events": receipt.metrics.total_events,
+                    "events_by_kind": by_kind,
+                    "entities_despawned": receipt.metrics.entities_despawned,
+                    "truncated": receipt.metrics.truncated,
+                },
+                "binding": "scene_revision + artefact_id + runtime_version + protocol_version + tick_dt_secs + tolerances + inputs_hash",
+            })
+        }
+
+        /// TASK-197: verify a client-presented receipt (as issued by
+        /// `runtime.receipt`) against this session's current identity.
+        /// `valid:true` only when revision/inputs/tolerances/artefact/
+        /// environment all match; otherwise `valid:false` with the
+        /// explicit stale reason — never a PASS.
+        fn runtime_verify_receipt(&mut self, params: &Map<String, Value>) -> Result<Value, Value> {
+            let id = arg_string(params, "session_id")?;
+            let presented = params
+                .get("receipt")
+                .and_then(Value::as_object)
+                .ok_or_else(|| {
+                    err(
+                        "invalid_input",
+                        "argument `receipt` must be an object".to_string(),
+                    )
+                })?;
+            let text = |key: &str| -> Result<String, Value> {
+                presented
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .ok_or_else(|| err("invalid_input", format!("receipt.{key} must be a string")))
+            };
+            let session = self.session_mut(params)?;
+            let runner = &session.runner;
+            let candidate = ValidationReceipt {
+                run_id: text("run_id")?,
+                scene_revision: text("scene_revision")?,
+                inputs_hash: text("inputs_hash")?,
+                artefact_id: text("artefact_id")?,
+                runtime_version: text("runtime_version")?,
+                protocol_version: presented
+                    .get("protocol_version")
+                    .and_then(Value::as_u64)
+                    .ok_or_else(|| {
+                        err(
+                            "invalid_input",
+                            "receipt.protocol_version must be a non-negative integer".to_string(),
+                        )
+                    })? as u32,
+                tick_dt_secs: presented
+                    .get("tick_dt_secs")
+                    .and_then(Value::as_f64)
+                    .ok_or_else(|| {
+                        err(
+                            "invalid_input",
+                            "receipt.tick_dt_secs must be a number".to_string(),
+                        )
+                    })? as f32,
+                tolerances: {
+                    let tol = presented
+                        .get("tolerances")
+                        .and_then(Value::as_object)
+                        .ok_or_else(|| {
+                            err(
+                                "invalid_input",
+                                "receipt.tolerances must be an object".to_string(),
+                            )
+                        })?;
+                    let num = |key: &str| -> Result<f32, Value> {
+                        tol.get(key)
+                            .and_then(Value::as_f64)
+                            .map(|v| v as f32)
+                            .ok_or_else(|| {
+                                err(
+                                    "invalid_input",
+                                    format!("receipt.tolerances.{key} must be a number"),
+                                )
+                            })
+                    };
+                    ReceiptTolerances {
+                        position: num("position")?,
+                        analytic: num("analytic")?,
+                    }
+                },
+                ticks_executed: presented
+                    .get("ticks_executed")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0),
+                metrics: runner.metrics(),
+                outcome: ReceiptOutcome::Passed,
+            };
+            let verdict = candidate.verify_bound(
+                runner.scene_revision(),
+                runner.inputs(),
+                ReceiptTolerances::default(),
+                &current_artefact_id(),
+                RUNTIME_STACK_VERSION,
+                RUNTIME_PROTOCOL_VERSION,
+            );
+            match verdict {
+                Ok(()) => Ok(json!({
+                    "session_id": id,
+                    "valid": true,
+                    "stale": false,
+                    "run_id": candidate.run_id,
+                })),
+                Err(reason) => Ok(json!({
+                    "session_id": id,
+                    "valid": false,
+                    "stale": true,
+                    "reason": reason,
+                    "run_id": candidate.run_id,
+                })),
+            }
+        }
+
+        fn runtime_cancel(&mut self, params: &Map<String, Value>) -> Result<Value, Value> {
+            let id = arg_string(params, "session_id")?;
+            let session = self.session_mut(params)?;
+            session.cancelled.store(true, Ordering::SeqCst);
+            Ok(json!({ "session_id": id, "cancel_requested": true }))
+        }
+
+        fn runtime_close(&mut self, params: &Map<String, Value>) -> Result<Value, Value> {
+            let id = arg_string(params, "session_id")?;
+            match self.sessions.remove(&id) {
+                Some(_) => Ok(json!({ "session_id": id, "closed": true })),
+                None => Err(err("not_found", format!("runtime session not found: {id}"))),
+            }
+        }
+
+        fn runtime_export(&mut self, params: &Map<String, Value>) -> Result<Value, Value> {
+            let (doc, project_dir) = self.open_scene(params)?;
+            let path = arg_string(params, "path")?;
+            let output_path = match arg_opt_string(params, "output_path") {
+                Some(p) => PathBuf::from(p),
+                None => {
+                    let stem = Path::new(&path)
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("scene");
+                    let stem = stem.strip_suffix(".scene").unwrap_or(stem);
+                    project_dir.join("export").join(format!("{stem}.rs"))
+                }
+            };
+            crate::schema::__test_only::register_builtins();
+            let schemas = crate::schema::combined_registry();
+            let bevy_doc: crate::SceneDocument = serde_json::from_value(
+                serde_json::to_value(&doc).expect("model scene always serializes"),
+            )
+            .map_err(|e| err("invalid_input", format!("scene is not exportable: {e}")))?;
+            let result = crate::export_rust_source(&bevy_doc, &schemas);
+            let warnings: Vec<String> = result.warnings.iter().map(|w| format!("{w:?}")).collect();
+            if let Some(parent) = output_path.parent() {
+                if !parent.as_os_str().is_empty() {
+                    std::fs::create_dir_all(parent).map_err(|e| {
+                        err(
+                            "store_error",
+                            format!("cannot create export directory: {e}"),
+                        )
+                    })?;
+                }
+            }
+            std::fs::write(&output_path, &result.source).map_err(|e| {
+                err(
+                    "store_error",
+                    format!("cannot write export {}: {e}", output_path.display()),
+                )
+            })?;
+            // Verify the artifact: re-read and hash what landed on disk.
+            let written = std::fs::read(&output_path).map_err(|e| {
+                err(
+                    "store_error",
+                    format!("cannot re-read export {}: {e}", output_path.display()),
+                )
+            })?;
+            let sha256 = revision_of_bytes(&written);
+            Ok(json!({
+                "output_path": output_path.to_string_lossy(),
+                "size_bytes": written.len(),
+                "sha256": sha256,
+                "entity_count": doc.entities.len(),
+                "warnings": warnings,
+            }))
+        }
+
+        /// TASK-254/TASK-267 playtest methods: same
+        /// `editor_application::playtest` core the CLI and MCP tools
+        /// call. `playtest.verify` plays the replay back over the
+        /// reference Lab world by default, or over the world built
+        /// from the optional `document` scene object (TASK-267: the
+        /// fingerprint is derived from that document); a divergence
+        /// is a *result* (outcome=diverged), not a transport error,
+        /// while a foreign fingerprint is a typed error.
+        /// Replay string argument with the canonical cap and
+        /// the MCP server's exact error shape (TASK-330):
+        /// `invalid_input`, "replay is N bytes, over the M byte
+        /// limit" — identical code and message on both servers.
+        fn arg_replay(params: &Map<String, Value>) -> Result<String, Value> {
+            let replay = arg_string(params, "replay")?;
+            if replay.len() > MAX_REPLAY_BYTES {
+                return Err(err(
+                    "invalid_input",
+                    format!(
+                        "replay is {} bytes, over the {MAX_REPLAY_BYTES} byte limit",
+                        replay.len()
+                    ),
+                ));
+            }
+            Ok(replay)
+        }
+
+        fn playtest_radius(params: &Map<String, Value>) -> Result<u64, Value> {
+            let radius = arg_u64(params, "radius")?.unwrap_or_else(default_window_radius);
+            if radius > 10_000 {
+                return Err(err(
+                    "invalid_input",
+                    format!("radius {radius} exceeds the 10000 sanity cap"),
+                ));
+            }
+            Ok(radius)
+        }
+
+        /// Optional `document` scene object (TASK-267): absent/null
+        /// keeps the reference Lab default world. TASK-330: same
+        /// canonical cap and parser as the MCP server — the
+        /// encoded size is checked BEFORE parsing, with the
+        /// MCP's exact error shape (`invalid_input`,
+        /// "scene document is N bytes, over the M byte limit").
+        fn playtest_document(params: &Map<String, Value>) -> Result<Option<SceneDocument>, Value> {
+            let Some(value) = params.get("document").filter(|v| !v.is_null()) else {
+                return Ok(None);
+            };
+            let encoded = serde_json::to_vec(value).map_err(|e| {
+                err(
+                    "invalid_input",
+                    format!("argument `document` is not serializable: {e}"),
+                )
+            })?;
+            if encoded.len() > MAX_DOCUMENT_BYTES {
+                return Err(err(
+                    "invalid_input",
+                    format!(
+                        "scene document is {} bytes, over the {MAX_DOCUMENT_BYTES} byte limit",
+                        encoded.len()
+                    ),
+                ));
+            }
+            parse_scene_document(&encoded).map(Some).map_err(|e| {
+                err(
+                    "invalid_input",
+                    format!("document is not valid editor JSON: {e}"),
+                )
+            })
+        }
+
+        fn playtest_verify(&mut self, params: &Map<String, Value>) -> Result<Value, Value> {
+            let replay = Self::arg_replay(params)?;
+            let radius = Self::playtest_radius(params)?;
+            let document = Self::playtest_document(params)?;
+            let result = match &document {
+                Some(doc) => {
+                    verify_replay_document_text(&replay, doc, radius, &BevyDocumentPlayback)
+                }
+                None => verify_replay_text(&replay, radius),
+            };
+            result.map_err(|e: PlaytestError| err(e.code.as_str(), e.message))
+        }
+
+        fn playtest_inspect(&mut self, params: &Map<String, Value>) -> Result<Value, Value> {
+            let replay = Self::arg_replay(params)?;
+            let tick = arg_u64(params, "tick")?;
+            let radius = Self::playtest_radius(params)?;
+            let document = Self::playtest_document(params)?;
+            let result = match &document {
+                Some(doc) => {
+                    inspect_replay_document_text(&replay, doc, tick, radius, &BevyDocumentPlayback)
+                }
+                None => inspect_replay_text(&replay, tick, radius),
+            };
+            result.map_err(|e: PlaytestError| err(e.code.as_str(), e.message))
+        }
+
+        /// TASK-280: thin wrapper over the shared
+        /// `playtest::propose_correction` core. This server only
+        /// decodes its arguments (required document, radius,
+        /// timestamps) and encodes the typed outcome and its errors
+        /// (`{code, message}` verbatim). TASK-288: staging goes into
+        /// this process's one session ChangeSet service (the `Server`
+        /// field), never a per-call throwaway.
+        fn playtest_propose_correction(
+            &mut self,
+            params: &Map<String, Value>,
+        ) -> Result<Value, Value> {
+            let replay_text = Self::arg_replay(params)?;
+            let radius = Self::playtest_radius(params)?;
+            let doc = Self::playtest_document(params)?.ok_or_else(|| {
+                err(
+                    "invalid_input",
+                    "argument `document` must be a scene JSON object".to_string(),
+                )
+            })?;
+            let now_ms = arg_u64(params, "submitted_at_ms")?.unwrap_or_else(|| {
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis() as u64)
+                    .unwrap_or(0)
+            });
+            let entity_id = match params.get("entity_id") {
+                None | Some(Value::Null) => EntityIdHint::Absent,
+                Some(Value::String(raw)) => EntityIdHint::StableId(StableId::new(raw.clone())),
+                Some(_) => EntityIdHint::InvalidType,
+            };
+            let outcome = propose_correction_with_service(
+                &replay_text,
+                &doc,
+                radius,
+                entity_id,
+                now_ms,
+                &self.change_sets,
+            )
+            .map_err(|error| match error {
+                ProposeCorrectionError::InvalidEntityIdArgument => err(
+                    "invalid_input",
+                    ProposeCorrectionError::INVALID_ENTITY_ID_MESSAGE.to_string(),
+                ),
+                ProposeCorrectionError::Playtest(error) => err(error.code.as_str(), error.message),
+            })?;
+            Ok(outcome.to_value("method"))
+        }
+
+        pub fn dispatch_method(
+            &mut self,
+            method: &str,
+            params: &Map<String, Value>,
+        ) -> Result<Value, Value> {
+            match method {
+                "ping" => Ok(json!({ "pong": true, "protocol": RUNTIME_PROTOCOL_VERSION })),
+                "runtime.launch" => self.runtime_launch(params),
+                "runtime.step" => self.runtime_step(params),
+                "runtime.run" => self.runtime_run(params),
+                "runtime.input" => self.runtime_input(params),
+                "runtime.inspect" => self.runtime_inspect(params),
+                "runtime.pause" => self.runtime_pause(params),
+                "runtime.step_once" => self.runtime_step_once(params),
+                "runtime.tape" => self.runtime_tape(params),
+                "runtime.events" => self.runtime_events(params),
+                "runtime.diagnose_jump" => self.runtime_diagnose_jump(params),
+                "runtime.receipt" => self.runtime_receipt(params),
+                "runtime.verify_receipt" => self.runtime_verify_receipt(params),
+                "runtime.cancel" => self.runtime_cancel(params),
+                "runtime.close" => self.runtime_close(params),
+                "runtime.export" => self.runtime_export(params),
+                "playtest.verify" => self.playtest_verify(params),
+                "playtest.inspect" => self.playtest_inspect(params),
+                "playtest.propose_correction" => self.playtest_propose_correction(params),
+                other => Err(err("invalid_input", format!("unknown method: {other}"))),
+            }
+        }
+}
