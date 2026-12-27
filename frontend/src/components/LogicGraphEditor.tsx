@@ -42,6 +42,8 @@ import {
 } from "../services/logic-graphs";
 import RecipePicker from "./RecipePicker";
 import { getNodeFieldSpecs, type NodeFieldSpec } from "./logicNodeFields";
+import { useLogicActivation } from "../hooks/useLogicActivation";
+import { explainActivation, type LogicExplanation } from "./logicExplanation";
 
 interface LogicGraphEditorProps {
   editorMode: "scene" | "asset-authoring" | "logic";
@@ -87,15 +89,19 @@ function LogicNodeView({ id, data }: NodeProps) {
   const label = typeof data.label === "string" ? data.label : id;
   const inputs = toPorts(data.inputs);
   const outputs = toPorts(data.outputs);
+  const explained = data.explained === true;
   return (
     <div
       data-testid={`logic-node-${id}`}
+      data-explained={explained ? "true" : undefined}
       style={{
         minWidth: 120,
         padding: "6px 10px",
-        border: "1px solid #999",
+        // TASK-615: nodes on the explained activation path stand out
+        // from the plain authoring paint.
+        border: explained ? "2px solid #d97706" : "1px solid #999",
         borderRadius: 6,
-        background: "#fff",
+        background: explained ? "#fef3c7" : "#fff",
         fontSize: 12,
       }}
     >
@@ -198,6 +204,15 @@ export default function LogicGraphEditor({
     refresh,
     refreshDescriptors,
   } = useLogicGraph();
+
+  // TASK-615 (BR-06): bounded activation ring (edge-triggered, ≤64)
+  // polled from WASM; selecting one entry explains that tick on the
+  // canvas. Explaining records nothing (AC3 query-only).
+  const { events: activationEvents } = useLogicActivation();
+  const [explainedTick, setExplainedTick] = useState<{
+    nodeId: string;
+    triggeredAtMs: number;
+  } | null>(null);
 
   const [nodes, setNodes, onNodesChange] = useNodesState([] as Node[]);
   const [edges, setEdges, onEdgesChange] = useEdgesState([] as Edge[]);
@@ -352,6 +367,46 @@ export default function LogicGraphEditor({
     }
   }, [editorMode, refreshDescriptors]);
 
+  // TASK-615: the explanation for the selected tick (pure projection
+  // over the open graph + bounded ring; see logicExplanation.ts).
+  const explanation: LogicExplanation | null = useMemo(() => {
+    if (!graph || explainedTick === null) return null;
+    return explainActivation(
+      graph,
+      activationEvents,
+      explainedTick.nodeId,
+      explainedTick.triggeredAtMs,
+    );
+  }, [graph, activationEvents, explainedTick]);
+  const explainedNodeIds = useMemo(
+    () => new Set(explanation?.highlighted_node_ids ?? []),
+    [explanation],
+  );
+  const explainedEdgeKeys = useMemo(
+    () =>
+      new Set(
+        (explanation?.highlighted_edges ?? []).map(
+          (e) => `${e.from_node}.${e.from_port}->${e.to_node}.${e.to_port}`,
+        ),
+      ),
+    [explanation],
+  );
+
+  const handleExportExplanation = useCallback(() => {
+    if (explanation === null) return;
+    // AC3: export by query — the same JSON the panel shows, derived
+    // on demand from the bounded records; no per-tick log is written.
+    const blob = new Blob([JSON.stringify(explanation, null, 2)], {
+      type: "application/json",
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `logic-explanation-${explanation.asset_id}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }, [explanation]);
+
   // Sync from WASM whenever graph changes — this implements RF1 and RF3.
   // TASK-67: enrich nodes with descriptor ports and the current selection.
   useEffect(() => {
@@ -367,6 +422,8 @@ export default function LogicGraphEditor({
               ...node.data,
               inputs: desc?.inputs ?? [],
               outputs: desc?.outputs ?? [],
+              // TASK-615: tick-explanation highlight (LogicNodeView).
+              explained: explainedNodeIds.has(node.id),
             },
           };
         }) as Node[],
@@ -377,7 +434,12 @@ export default function LogicGraphEditor({
           // TASK-168: XYFlow's default edge paint (#b1b1b7 at 1px on
           // the #f5f5f5 pane) is indistinguishable after the drop;
           // paint persisted edges like the theme text (#555, 2px).
-          style: { stroke: "#555555", strokeWidth: 2 },
+          // TASK-615: explained-path edges paint amber instead.
+          style: explainedEdgeKeys.has(
+            `${edge.source}.${edge.sourceHandle}->${edge.target}.${edge.targetHandle}`,
+          )
+            ? { stroke: "#d97706", strokeWidth: 3 }
+            : { stroke: "#555555", strokeWidth: 2 },
           selected:
             selectedEdge !== null &&
             edge.source === selectedEdge.from_node &&
@@ -393,6 +455,8 @@ export default function LogicGraphEditor({
     descriptors,
     selectedNodeId,
     selectedEdge,
+    explainedNodeIds,
+    explainedEdgeKeys,
     setNodes,
     setEdges,
   ]);
@@ -1180,6 +1244,46 @@ export default function LogicGraphEditor({
           >
             Redo logic
           </button>
+          {/* TASK-615: pick a recorded activation tick to explain it
+              on the canvas (bounded ring; query-only, records none). */}
+          <label style={{ fontSize: 12, color: "#555" }}>
+            Explain tick{" "}
+            <select
+              data-testid="logic-activation-tick-select"
+              value={
+                explainedTick === null
+                  ? ""
+                  : `${explainedTick.nodeId}@${explainedTick.triggeredAtMs}`
+              }
+              onChange={(e) => {
+                const v = e.target.value;
+                if (v === "") {
+                  setExplainedTick(null);
+                  return;
+                }
+                const at = v.lastIndexOf("@");
+                setExplainedTick({
+                  nodeId: v.slice(0, at),
+                  triggeredAtMs: Number(v.slice(at + 1)),
+                });
+              }}
+              style={{ fontSize: 12, fontFamily: "inherit" }}
+            >
+              <option value="">
+                {activationEvents.length === 0
+                  ? "no activations recorded"
+                  : "choose…"}
+              </option>
+              {activationEvents.map((ev, i) => (
+                <option
+                  key={`${ev.node_id}-${ev.triggered_at_ms}-${i}`}
+                  value={`${ev.node_id}@${ev.triggered_at_ms}`}
+                >
+                  {ev.node_id} @ {ev.triggered_at_ms}ms
+                </option>
+              ))}
+            </select>
+          </label>
           {narrowLayout && selectedNode === null && (
             // TASK-131 (D2): in narrow layout the empty-state hint
             // lives in the toolbar strip instead of overlaying the
@@ -1222,6 +1326,81 @@ export default function LogicGraphEditor({
             </>
           )}
         </div>
+        {explanation !== null && (
+          <div
+            data-testid="logic-explanation"
+            style={{
+              padding: "6px 10px",
+              borderBottom: "1px solid #ddd",
+              background: "#fffbeb",
+              fontSize: 12,
+              color: "#44403c",
+              display: "flex",
+              flexDirection: "column",
+              gap: 2,
+            }}
+          >
+            <div>
+              <strong>Activation explained:</strong>{" "}
+              {explanation.chain.join(" → ")}
+              {explanation.triggered_at_ms !== undefined
+                ? ` (tick at ${explanation.triggered_at_ms}ms)`
+                : ""}
+            </div>
+            {explanation.false_conditions.map((fc) => (
+              <div
+                key={fc.node_id}
+                data-testid="logic-explanation-false-condition"
+              >
+                Condition false: {fc.reason}
+              </div>
+            ))}
+            {explanation.invalid_connections.map((msg, i) => (
+              <div key={i} data-testid="logic-explanation-invalid">
+                Invalid connection: {msg}
+              </div>
+            ))}
+            {explanation.effects.map((fx, i) => (
+              <div key={i} data-testid="logic-explanation-effect">
+                Effect: {fx}
+              </div>
+            ))}
+            <div style={{ display: "flex", gap: 8 }}>
+              <button
+                type="button"
+                data-testid="logic-explanation-export"
+                onClick={handleExportExplanation}
+                style={{
+                  padding: "2px 8px",
+                  borderRadius: 4,
+                  border: "1px solid #ccc",
+                  background: "#fff",
+                  cursor: "pointer",
+                  fontSize: 12,
+                  fontFamily: "inherit",
+                }}
+              >
+                Export explanation JSON
+              </button>
+              <button
+                type="button"
+                data-testid="logic-explanation-close"
+                onClick={() => setExplainedTick(null)}
+                style={{
+                  padding: "2px 8px",
+                  borderRadius: 4,
+                  border: "1px solid #ccc",
+                  background: "#fff",
+                  cursor: "pointer",
+                  fontSize: 12,
+                  fontFamily: "inherit",
+                }}
+              >
+                Clear highlight
+              </button>
+            </div>
+          </div>
+        )}
         <div ref={canvasWrapRef} style={{ flex: "1 1 320px", minHeight: 320 }}>
           <ReactFlow
             key={narrowLayout ? "narrow" : "wide"}
