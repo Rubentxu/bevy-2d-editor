@@ -57,6 +57,8 @@ export interface AppHeaderProps {
   onToggleSpriteStudio?: () => void;
   spriteStudioOpen?: boolean;
   onTogglePlay?: () => void;
+  /** TASK-581: native-window handoff opener (Run menu). */
+  onOpenPlayWindow?: (mode: "current-scene" | "project-start") => void;
   onOpenSearch?: () => void;
   onOpenCheatSheet?: () => void;
   onWelcomeTour: () => void;
@@ -137,6 +139,7 @@ export default function AppHeader(props: AppHeaderProps) {
     onToggleSpriteStudio,
     spriteStudioOpen,
     onTogglePlay,
+    onOpenPlayWindow,
     onOpenSearch,
     onOpenCheatSheet,
     onWelcomeTour,
@@ -208,6 +211,7 @@ export default function AppHeader(props: AppHeaderProps) {
         onToggleSpriteStudio={onToggleSpriteStudio}
         spriteStudioOpen={spriteStudioOpen}
         onTogglePlay={onTogglePlay}
+        onOpenPlayWindow={onOpenPlayWindow}
         onOpenSearch={onOpenSearch}
         onOpenCheatSheet={onOpenCheatSheet}
         onWelcomeTour={onWelcomeTour}

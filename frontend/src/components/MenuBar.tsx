@@ -53,6 +53,8 @@ export interface MenuBarProps {
   onToggleSpriteStudio?: () => void;
   spriteStudioOpen?: boolean;
   onTogglePlay?: () => void;
+  /** TASK-581: native-window handoff opener (Run menu). */
+  onOpenPlayWindow?: (mode: "current-scene" | "project-start") => void;
   onOpenWorldWorkspace?: () => void;
   onOpenSearch?: () => void;
   onOpenCheatSheet?: () => void;
@@ -111,6 +113,7 @@ export default function MenuBar({
   onToggleAtlasStudio,
   onToggleSpriteStudio,
   onTogglePlay,
+  onOpenPlayWindow,
   onOpenWorldWorkspace,
   onOpenSearch,
   onOpenCheatSheet,
@@ -229,6 +232,7 @@ export default function MenuBar({
         handleOpenCode: onOpenCode ?? (() => {}),
         handleOpenWorldWorkspace: onOpenWorldWorkspace ?? (() => {}),
         handleTogglePlay: onTogglePlay ?? (() => {}),
+        handleOpenPlayWindow: onOpenPlayWindow,
         handleOpenCheatSheet: onOpenCheatSheet ?? (() => {}),
         handleWelcomeTour: onWelcomeTour,
         // TASK-349: AppShell always passes onAbout (handleAbout opens
@@ -270,6 +274,7 @@ export default function MenuBar({
       onToggleAtlasStudio,
       onToggleSpriteStudio,
       onTogglePlay,
+      onOpenPlayWindow,
       onToggleTileset,
       onToggleValidationCenter,
       onUndo,

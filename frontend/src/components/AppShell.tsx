@@ -25,6 +25,7 @@ import AppHeader from "./AppHeader";
 import CanvasEntityDrag, { type CanvasDragEntity } from "./CanvasEntityDrag";
 import GameOverlay from "./GameOverlay";
 import PlayPreviewBanner from "./PlayPreviewBanner";
+import PlayWindowDialog from "./PlayWindowDialog";
 import StatusBar from "./StatusBar";
 import ViewportControls from "./ViewportControls";
 import DockLayout from "./Dock/DockLayout";
@@ -452,6 +453,7 @@ export function AppShell(props: AppShellProps) {
               spriteStudioOpen={spriteStudioOpen}
               rigStudioOpen={rigStudioOpen}
               onTogglePlay={handlers.handleTogglePlay}
+              onOpenPlayWindow={handlers.handleOpenPlayWindow}
               onOpenSearch={() => setCommandPaletteOpen(true)}
               onOpenCheatSheet={() => setCheatSheetOpen(true)}
               onWelcomeTour={() => setTourOpen(true)}
@@ -852,6 +854,21 @@ export function AppShell(props: AppShellProps) {
           if (file) void handlers.handleProjectBackupFileSelected(file);
         }}
       />
+      {handlers.playWindowDialogState.kind !== "closed" && (
+        <PlayWindowDialog
+          state={handlers.playWindowDialogState}
+          currentSceneName={
+            scenes.find((s) => s.id === currentId)?.name ?? null
+          }
+          dirty={logState.dirty}
+          origin={
+            typeof window !== "undefined" ? window.location.origin : ""
+          }
+          onConfirm={(args) => void handlers.handlePlayWindowConfirm(args)}
+          onCancel={handlers.handlePlayWindowCancel}
+          onBack={handlers.handlePlayWindowBack}
+        />
+      )}
       {handlers.projectBackupConfirmMessage !== null && (
         <ConfirmDialog
           title="Replace current project?"

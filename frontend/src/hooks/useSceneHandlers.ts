@@ -73,6 +73,16 @@ import {
   type ValidatedBackup,
 } from "../services/project-backup";
 import {
+  buildPlayWindowPackageFromOpfs,
+  downloadPlayWindowPackage,
+  PlayWindowHandoffError,
+  playWindowResultInfo,
+  type PlayWindowDialogState,
+  type PlayWindowDirtyChoice,
+  type PlayWindowHandoffMode,
+  type PlayWindowRevisionKind,
+} from "../services/play-window-handoff";
+import {
   createSceneFeature,
   type SceneFeature,
 } from "../features/scene/scene-feature";
@@ -407,6 +417,18 @@ function isImportSwitch(switchId: string | null): boolean {
   return switchId === IMPORT_SWITCH_ID;
 }
 
+// TASK-581: a "save first" native-window package for a scene with
+// no registered identity rides the same naming-modal deferral —
+// PendingSwitchAfterSave holds this sentinel while the naming
+// modal is open, and the confirmed save builds the package from
+// the just-saved revision. The chosen mode lives in a ref, never
+// in dialog state that a re-render could lose.
+const PLAY_WINDOW_SWITCH_ID = "play-window-581";
+
+function isPlayWindowSwitch(switchId: string | null): boolean {
+  return switchId === PLAY_WINDOW_SWITCH_ID;
+}
+
 /**
  * TASK-542: the Rust `load_project` binding signals the expected
  * first-run state ("nothing saved yet") by rejecting with exactly
@@ -623,6 +645,22 @@ export interface SceneHandlers {
   handleActivateDocumentTab: (mode: EditorMode) => boolean;
   handleJumpToSource: (typeId: string) => Promise<void>;
   handleTogglePlay: () => void;
+  /**
+   * TASK-581: open the native-window handoff dialog (explicit
+   * package + `play-window` command; nothing is launched or
+   * connected). Refused with a cause while the integrated
+   * preview is running (Stop first).
+   */
+  handleOpenPlayWindow: (mode: PlayWindowHandoffMode) => void;
+  /** TASK-581: dialog state machine (closed/choose/working/done/error). */
+  playWindowDialogState: PlayWindowDialogState;
+  handlePlayWindowConfirm: (args: {
+    mode: PlayWindowHandoffMode;
+    choice: PlayWindowDirtyChoice | "saved";
+  }) => Promise<void>;
+  /** TASK-581: close with zero effects (draft/history untouched). */
+  handlePlayWindowCancel: () => void;
+  handlePlayWindowBack: () => void;
 
   // ── Canvas drag-drop ──────────────────────────────────────────────────
   handleCanvasDragOver: (e: React.DragEvent) => void;
@@ -723,6 +761,27 @@ export function useSceneHandlers(
   // without a forward reference. Declared here, assigned in the
   // TASK-523 block below on every render.
   const pendingBackupRef = useRef<ValidatedBackup | null>(null);
+
+  // TASK-581: native-window handoff dialog state + the deferred
+  // save-first intent (mode chosen before the naming modal) and
+  // the flight token that lets Cancel invalidate a build in
+  // progress. The builder itself is defined in the TASK-581 block
+  // below and reached from handleSaveConfirm through this ref
+  // (same forward-reference pattern as the backup import).
+  const [playWindowDialogState, setPlayWindowDialogState] =
+    useState<PlayWindowDialogState>({ kind: "closed" });
+  const pendingPlayWindowRef = useRef<{ mode: PlayWindowHandoffMode } | null>(
+    null,
+  );
+  const playWindowTokenRef = useRef(0);
+  const buildPlayWindowRef = useRef<
+    | ((args: {
+        mode: PlayWindowHandoffMode;
+        revision: PlayWindowRevisionKind;
+        token: number;
+      }) => Promise<void>)
+    | null
+  >(null);
   const continueImportRef = useRef<
     | ((opts: {
         skipSceneCheck?: boolean;
@@ -1079,6 +1138,21 @@ export function useSceneHandlers(
           continueImportRef.current?.({ skipSceneCheck: true });
           return;
         }
+        // TASK-581: the naming-modal save just confirmed — build
+        // the native-window package from the saved revision (the
+        // dialog reopens in its done state with the command).
+        if (isPlayWindowSwitch(switchTarget)) {
+          const pending = pendingPlayWindowRef.current;
+          pendingPlayWindowRef.current = null;
+          if (pending) {
+            await buildPlayWindowRef.current?.({
+              mode: pending.mode,
+              revision: "saved-after-save",
+              token: playWindowTokenRef.current,
+            });
+          }
+          return;
+        }
         try {
           await sceneSwitchCommit(switchTarget);
         } catch (e) {
@@ -1104,6 +1178,13 @@ export function useSceneHandlers(
     // unrelated save).
     if (isImportSwitch(pendingSwitchAfterSaveRef.current)) {
       pendingBackupRef.current = null;
+    }
+    // TASK-581: cancelling the naming modal also cancels the
+    // deferred native-window package (the draft stays exactly as
+    // edited; reopen the dialog to retry).
+    if (isPlayWindowSwitch(pendingSwitchAfterSaveRef.current)) {
+      pendingPlayWindowRef.current = null;
+      playWindowTokenRef.current += 1;
     }
     pendingSwitchAfterSaveRef.current = null;
     dialogs.setSaveModalOpen(false);
@@ -1391,6 +1472,154 @@ export function useSceneHandlers(
       addToast(`Export project backup failed: ${e}`, "error");
     }
   }, [code, scenes, addToast]);
+
+  // ── TASK-581: native-window handoff (explicit package + CLI) ───
+  // The installed Studio exposes no host channel (serve-bundle is
+  // static-only), so confirming builds a downloadable package of
+  // one precise revision and shows the `play-window` command —
+  // nothing is launched, connected or executed from the page.
+  // Snapshot reads the current document (`get_scene_snapshot`,
+  // read-only precedent in useScenes) and overlays it inside the
+  // package only: OPFS, the dirty flag and undo history are never
+  // touched. Save-first reuses the receipt-confirmed save above;
+  // for an unregistered scene it defers through the naming modal
+  // (PLAY_WINDOW_SWITCH_ID), exactly like the backup import.
+  const doBuildPlayWindow = useCallback(
+    async (args: {
+      mode: PlayWindowHandoffMode;
+      revision: PlayWindowRevisionKind;
+      token: number;
+    }) => {
+      const stale = () => args.token !== playWindowTokenRef.current;
+      try {
+        let snapshotSceneJson: string | null = null;
+        if (args.revision === "snapshot") {
+          const raw = callBridgeSync("get_scene_snapshot");
+          snapshotSceneJson =
+            typeof raw === "string"
+              ? raw
+              : raw === null || raw === undefined
+                ? null
+                : JSON.stringify(raw);
+          if (!snapshotSceneJson) {
+            throw new PlayWindowHandoffError(
+              "No current scene document is available for a temporary snapshot — open a scene, or save first and package the saved revision.",
+            );
+          }
+        }
+        const draft = code.getDraft?.() ?? null;
+        const current = scenes.scenes.find((s) => s.id === scenes.currentId);
+        const pkg = await buildPlayWindowPackageFromOpfs({
+          mode: args.mode,
+          revision: args.revision,
+          snapshotSceneJson,
+          currentSceneId: scenes.currentId,
+          currentSceneName: current?.name ?? null,
+          codeDraft: draft
+            ? {
+                opfsPath: draft.opfsPath,
+                content: draft.content,
+                dirty: draft.dirty,
+              }
+            : null,
+        });
+        if (stale()) return;
+        downloadPlayWindowPackage(pkg);
+        setPlayWindowDialogState({
+          kind: "done",
+          result: playWindowResultInfo(pkg),
+        });
+        addToast(
+          `Native-window package downloaded (${pkg.fileCount} file(s), ${pkg.manifest.revision} revision, target ${pkg.scenePath}) — run the play-window command to open it. Nothing was launched.`,
+          "success",
+        );
+      } catch (e) {
+        if (stale()) return;
+        setPlayWindowDialogState({
+          kind: "error",
+          mode: args.mode,
+          message: e instanceof Error ? e.message : String(e),
+        });
+        addToast(`Play in native window failed: ${e}`, "error");
+      }
+    },
+    [code, scenes, addToast],
+  );
+  buildPlayWindowRef.current = doBuildPlayWindow;
+
+  const handleOpenPlayWindow = useCallback(
+    (mode: PlayWindowHandoffMode) => {
+      if (workspace.editorMode === "play") {
+        addToast(
+          "Stop the integrated preview first — the native-window package is prepared from the editing document, not the running preview.",
+          "warning",
+        );
+        return;
+      }
+      setPlayWindowDialogState({ kind: "choose", mode });
+    },
+    [workspace.editorMode, addToast],
+  );
+
+  const handlePlayWindowConfirm = useCallback(
+    async (args: {
+      mode: PlayWindowHandoffMode;
+      choice: PlayWindowDirtyChoice | "saved";
+    }) => {
+      const token = ++playWindowTokenRef.current;
+      if (args.choice === "save-first") {
+        const byId = scenes.scenes.find((s) => s.id === scenes.currentId);
+        if (byId && !byId.provisional && !byId.nameAnchored) {
+          setPlayWindowDialogState({ kind: "working", mode: args.mode });
+          const saved = await saveSceneByName(byId.name);
+          if (token !== playWindowTokenRef.current) return;
+          if (!saved) {
+            setPlayWindowDialogState({
+              kind: "error",
+              mode: args.mode,
+              message:
+                "The save did not confirm, so no package was built — your edits are preserved exactly as they were. Retry, or use a temporary snapshot instead.",
+            });
+            return;
+          }
+          await doBuildPlayWindow({
+            mode: args.mode,
+            revision: "saved-after-save",
+            token,
+          });
+          return;
+        }
+        // No registered identity to save under: the existing
+        // naming modal runs first (Cancel there cancels the
+        // package too); its confirmed save continues below via
+        // PLAY_WINDOW_SWITCH_ID in handleSaveConfirm.
+        pendingPlayWindowRef.current = { mode: args.mode };
+        pendingSwitchAfterSaveRef.current = PLAY_WINDOW_SWITCH_ID;
+        setPlayWindowDialogState({ kind: "closed" });
+        dialogs.setSaveModalOpen(true);
+        return;
+      }
+      setPlayWindowDialogState({ kind: "working", mode: args.mode });
+      await doBuildPlayWindow({
+        mode: args.mode,
+        revision: args.choice === "snapshot" ? "snapshot" : "saved",
+        token,
+      });
+    },
+    [scenes, dialogs, saveSceneByName, doBuildPlayWindow],
+  );
+
+  const handlePlayWindowCancel = useCallback(() => {
+    playWindowTokenRef.current += 1;
+    pendingPlayWindowRef.current = null;
+    setPlayWindowDialogState({ kind: "closed" });
+  }, []);
+
+  const handlePlayWindowBack = useCallback(() => {
+    setPlayWindowDialogState((prev) =>
+      prev.kind === "error" ? { kind: "choose", mode: prev.mode } : prev,
+    );
+  }, []);
 
   const handleProjectBackupFileSelected = useCallback(
     async (file: File) => {
@@ -3331,6 +3560,11 @@ export function useSceneHandlers(
     handleActivateDocumentTab,
     handleJumpToSource,
     handleTogglePlay,
+    handleOpenPlayWindow,
+    playWindowDialogState,
+    handlePlayWindowConfirm,
+    handlePlayWindowCancel,
+    handlePlayWindowBack,
     handleCanvasDragOver,
     handleCanvasDragLeave,
     handleCanvasDrop,

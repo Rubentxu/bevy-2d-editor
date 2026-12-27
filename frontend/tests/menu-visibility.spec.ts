@@ -142,8 +142,11 @@ test.describe("Menu visibility across viewports", { tag: ["@full"] }, () => {
         const dropdown = await openMenu(page, "Run");
         await expect(dropdown).toBeVisible();
 
+        // TASK-581: exact name — the Run menu also carries the
+        // "Play in Native Window — …" handoff items, which the
+        // loose /Play/ pattern would ambiguously match.
         await expect(
-          dropdown.getByRole("menuitem", { name: /Play/ }),
+          dropdown.getByRole("menuitem", { name: /^Play$/ }),
         ).toBeVisible();
         // TASK-91: Pause/Step removed — no global preview pause/step
         // route exists (clip-level pause lives in the Inspector).

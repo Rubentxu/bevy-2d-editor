@@ -58,6 +58,13 @@ export interface MenuHandlers {
   handleOpenLogic: () => void;
   handleOpenCode: () => void;
   handleTogglePlay: () => void;
+  /**
+   * TASK-581: native-window handoff (Run menu). Optional so
+   * surface previews/tests keep compiling; unwired surfaces show
+   * the items honestly disabled instead of dead. Also disabled
+   * while the integrated preview runs (Stop first).
+   */
+  handleOpenPlayWindow?: (mode: "current-scene" | "project-start") => void;
   handleOpenCheatSheet: () => void;
   handleWelcomeTour: () => void;
   handleAbout: () => void;
@@ -615,6 +622,37 @@ export function createMenuConfig(
         shortcut: "Ctrl+P",
         onClick: handlers.handleTogglePlay,
         testId: handlers.editorMode === "play" ? "stop-btn" : "play-btn",
+      },
+      // TASK-581: native window via explicit package + CLI. The
+      // page launches nothing; the dialog downloads the package
+      // and shows the exact `play-window` command. Disabled in
+      // the running preview (the package is prepared from the
+      // editing document, so Stop first) and on unwired surfaces.
+      {
+        label: "Play in Native Window — Current Scene",
+        disabled:
+          !handlers.handleOpenPlayWindow || handlers.editorMode === "play",
+        title:
+          handlers.editorMode === "play"
+            ? "Play in Native Window — stop the integrated preview first; the package is prepared from the editing document"
+            : undefined,
+        disabledReason:
+          handlers.editorMode === "play" ? "Stop preview first" : undefined,
+        onClick: () => handlers.handleOpenPlayWindow?.("current-scene"),
+        testId: "menu-item-play-window-current-scene",
+      },
+      {
+        label: "Play in Native Window — Project from Start",
+        disabled:
+          !handlers.handleOpenPlayWindow || handlers.editorMode === "play",
+        title:
+          handlers.editorMode === "play"
+            ? "Play in Native Window — stop the integrated preview first; the package is prepared from the editing document"
+            : undefined,
+        disabledReason:
+          handlers.editorMode === "play" ? "Stop preview first" : undefined,
+        onClick: () => handlers.handleOpenPlayWindow?.("project-start"),
+        testId: "menu-item-play-window-project-start",
       },
       // TASK-91: Pause/Step removed. There is no global preview
       // pause/step in the bridge — only enter/exit play mode
