@@ -8,7 +8,9 @@
 # receipt written at install time (from CANDIDATE-MANIFEST.json, TASK-520).
 #
 # Subcommands: open | version [--json] | doctor | update <dir> |
-# rollback | agent-config | uninstall | help. update/rollback are
+# rollback | agent-config | plan|build|play|status|stop|cancel|
+# export|verify (game operations, TASK-604) | uninstall | help.
+# update/rollback are
 # TASK-530: always explicit (never background/silent); update runs
 # the installed installer copy against a local candidate/promoted
 # dir; rollback switches to the retained previous generation
@@ -38,6 +40,28 @@ RECEIPT="$APP_DIR/receipt.json"
 WEB_ROOT="$CURRENT_DIR/web"
 SERVE_BUNDLE="$CURRENT_DIR/serve-bundle.mjs"
 DEFAULT_PORT="${BEVY2D_PORT:-8000}"
+
+# Distribution components: single shared list (TASK-604). Import the
+# copy vendored into this payload by install-user.sh (current/ is the
+# version dir; the launcher's own ../ is the same file when APP_DIR
+# came from SELF). Identical built-in fallback covers payloads that
+# predate TASK-604; test-clean-install-consumer-604.sh proves parity.
+DIST_COMPONENTS_SRC=""
+for _dist_cand in "$CURRENT_DIR/distribution-components.sh" \
+                  "$(dirname "$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")")/../distribution-components.sh"; do
+  if [ -f "$_dist_cand" ]; then DIST_COMPONENTS_SRC="$_dist_cand"; break; fi
+done
+if [ -n "$DIST_COMPONENTS_SRC" ]; then
+  # shellcheck disable=SC1090
+  . "$DIST_COMPONENTS_SRC"
+fi
+if [ -z "${DIST_TOOLS+x}" ]; then
+  DIST_TOOLS=(ai-proxy editor-code-mode editor-doctor-cli editor-mcp-server
+              editor-playtest-cli editor-scene-cli editor-sdk-server play-scene
+              editor-build-cli)
+  DIST_TEMPLATE_BINS=(play-window)
+  DIST_PAYLOAD_BINARIES=("${DIST_TOOLS[@]}" "${DIST_TEMPLATE_BINS[@]}")
+fi
 
 usage() {
   cat <<'EOF'
@@ -82,11 +106,31 @@ Uso:
                                           nada; --run es el permiso
                                           separado para arrancar el juego.
                                           BEVY2D_BUILD_CLI lo sustituye.
+  bevy2d plan --project-dir DIR [...]     Plan de distribucion sin
+  bevy2d play --project-dir DIR --build-dir DIR [...]
+  bevy2d status --project-dir DIR [...]   Estado de la operacion de
+  bevy2d stop --project-dir DIR [...]     juego en curso (TASK-604):
+  bevy2d cancel --project-dir DIR [...]   delegan en el editor-build-cli
+                                          del payload, sin Cargo ni
+                                          scripts del checkout. Para
+                                          plan/build la plantilla
+                                          play-window se resuelve por
+                                          precedencia: --template >
+                                          $BEVY2D_PLAYER_TEMPLATE >
+                                          play-window junto al
+                                          editor-build-cli instalado >
+                                          rutas de Cargo del checkout.
+  bevy2d export --build-dir DIR --out F.tar.gz [...]
+  bevy2d verify --tar F.tar.gz            Empaqueta/verifica la carpeta
+                                          de juego construida.
   bevy2d uninstall                        Desinstala solo los ficheros
                                           propios registrados en el receipt.
   bevy2d help                             Esta ayuda.
 
-Variables: BEVY2D_PORT (defecto 8000), BEVY2D_NO_BROWSER=1, BEVY2D_APP_DIR.
+Variables: BEVY2D_PORT (defecto 8000), BEVY2D_NO_BROWSER=1, BEVY2D_APP_DIR,
+BEVY2D_BUILD_CLI (sustituye el editor-build-cli del payload),
+BEVY2D_PLAYER_TEMPLATE (plantilla play-window explicita; precedencia
+sobre la que viaja junto al editor-build-cli instalado).
 EOF
 }
 
@@ -166,7 +210,7 @@ with open(sys.argv[1], encoding="utf-8") as fh:
     r = json.load(fh)
 keys = ["product", "version", "commit", "tree", "tree_state",
         "candidate_id", "candidate_id_web", "target", "planned_tag",
-        "artifacts", "binaries", "owner", "installed_at_utc",
+        "artifacts", "binaries", "missing_components", "owner", "installed_at_utc",
         "manager", "channel", "release_manifest", "previous_candidate_id",
         "source_candidate_dir", "paths"]
 print(json.dumps({k: r.get(k) for k in keys}, indent=2, sort_keys=True))
@@ -250,15 +294,46 @@ EOF2
   else
     report FAIL current "current no resuelve a un payload web valido en $CURRENT_DIR; reinstala"
   fi
-  EXPECTED_BINS="ai-proxy editor-code-mode editor-doctor-cli editor-mcp-server editor-playtest-cli editor-scene-cli editor-sdk-server play-scene"
+  # Expected binaries come from THIS receipt's declared components
+  # (TASK-604): a pre-TASK-604 payload passes presence for what it
+  # declares and SKIP-declares distribution-components below for
+  # what the shared list requires but the candidate never shipped.
+  EXPECTED_BINS="$(python3 - "$RECEIPT" <<'PY'
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as fh:
+    r = json.load(fh)
+print(" ".join(b.get("name", "") for b in r.get("binaries", []) if b.get("name")))
+PY
+)"
   MISSING_BINS=""
   for b in $EXPECTED_BINS; do
     [ -x "$CURRENT_DIR/native/bin/$b" ] || MISSING_BINS="$MISSING_BINS $b"
   done
+  EXPECTED_COUNT="$(printf '%s' "$EXPECTED_BINS" | wc -w)"
   if [ -z "$MISSING_BINS" ]; then
-    report PASS binaries-present "los ocho binarios nativos son ejecutables en current/native/bin"
+    report PASS binaries-present "los $EXPECTED_COUNT binarios declarados en el receipt son ejecutables en current/native/bin"
   else
-    report FAIL binaries-present "faltan o no son ejecutables:$MISSING_BINS; reinstala"
+    report FAIL binaries-present "faltan o no son ejecutables:$MISSING_BINS; reinstala el candidato"
+  fi
+  # Shared-list completeness (TASK-604 AC#1): editor-build-cli and the
+  # campaign-compatible play-window template must be declared too.
+  MISSING_DIST=""
+  for _comp in "${DIST_PAYLOAD_BINARIES[@]}"; do
+    case " $EXPECTED_BINS " in
+      *" $_comp "*) : ;;
+      *) MISSING_DIST="$MISSING_DIST $_comp" ;;
+    esac
+  done
+  if [ -z "$MISSING_DIST" ]; then
+    report PASS distribution-components "el payload declara e incluye editor-build-cli y la plantilla play-window junto a las herramientas de la lista unica scripts/distribution-components.sh"
+  else
+    # Declared gap, not corruption: this payload's manifest predates
+    # the shared list (receipt missing_components names the same
+    # components). Doctor's integrity verdict covers declared-vs-
+    # actual consistency — that stays PASS — while this SKIP line
+    # declares the gap and how to close it; game commands needing a
+    # missing component still fail precisely when invoked.
+    echo "DOCTOR distribution-components SKIP faltan componentes de distribucion:$MISSING_DIST (payload anterior a la lista TASK-604, declarado en receipt missing_components); como obtenerlos: reinstala un candidato empaquetado con la lista unica scripts/distribution-components.sh (productor: scripts/package-release.sh; debe traer editor-build-cli y play-window en bin/) — los comandos de juego que los necesitan fallaran nombrando el componente"
   fi
   # Digest check against the receipt (hashes recorded from the manifest).
   DIGEST_FAIL=""
@@ -277,7 +352,7 @@ PY
 )
 DIGESTS
   if [ -z "$DIGEST_FAIL" ]; then
-    report PASS binaries-sha256 "sha256 de los ocho binarios == receipt (manifiesto TASK-520)"
+    report PASS binaries-sha256 "sha256 de los binarios del receipt == receipt (manifiesto TASK-520/604)"
   else
     report FAIL binaries-sha256 "sha256 difiere del receipt en:$DIGEST_FAIL; reinstala la instalacion"
   fi
@@ -314,7 +389,14 @@ DIGESTS
   # here is the named incompatible_version cause, not an opaque
   # protocol failure at first use.
   AGENT_VERSION_FAIL=""
-  for b in editor-mcp-server editor-scene-cli; do
+  for b in editor-mcp-server editor-scene-cli editor-build-cli; do
+    # Only binaries this payload declares are version-checked; a
+    # missing editor-build-cli is named by distribution-components
+    # above, not double-counted here (pre-TASK-604 payloads).
+    case " $EXPECTED_BINS " in
+      *" $b "*) : ;;
+      *) continue ;;
+    esac
     BIN_PATH="$R_BIN_HOME/$b"
     [ -x "$BIN_PATH" ] || BIN_PATH="$CURRENT_DIR/native/bin/$b"
     if [ -x "$BIN_PATH" ]; then
@@ -326,7 +408,7 @@ DIGESTS
     fi
   done
   if [ -z "$AGENT_VERSION_FAIL" ]; then
-    report PASS agent-binary-version "editor-mcp-server/editor-scene-cli --version == receipt version=$R_VERSION (superficie de agentes TASK-528)"
+    report PASS agent-binary-version "editor-mcp-server/editor-scene-cli/editor-build-cli (declarados) --version == receipt version=$R_VERSION (superficie de agentes TASK-528/604)"
   else
     report FAIL agent-binary-version "version de binarios de agente difiere del receipt:$AGENT_VERSION_FAIL (receipt version=$R_VERSION); instalacion incompatible, reinstala el mismo candidato"
   fi
@@ -506,8 +588,12 @@ cmd_rollback() {
   chmod 644 "$RECEIPT" 2>/dev/null || true
   mv "$tmp_cur" "$previous_receipt" || fail "rollback aplicado (receipt ya es $prev_candidate) pero no se pudo archivar el receipt saliente; estado: current=$prev_candidate previous=stale (diagnostica con bevy2d doctor)" 2
   ln -sfn "versions/$prev_candidate" "$APP_DIR/current"
-  local bname
-  for bname in ai-proxy editor-code-mode editor-doctor-cli editor-mcp-server editor-playtest-cli editor-scene-cli editor-sdk-server play-scene; do
+  # Link exactly what the retained receipt declares (TASK-604): no
+  # dangling editor-build-cli/play-window links into a payload that
+  # predates them, and no missing links for one that includes them.
+  local prev_bins bname
+  prev_bins="$(python3 -c 'import json,sys; print(" ".join(b.get("name","") for b in json.load(open(sys.argv[1])).get("binaries",[])))' "$previous_receipt" 2>/dev/null || echo "")"
+  for bname in $prev_bins; do
     ln -sfn "$version_dir/native/bin/$bname" "$prev_bin_home/$bname"
   done
   ln -sfn "$version_dir/launcher/bevy2d" "$prev_bin_home/bevy2d"
@@ -521,24 +607,83 @@ cmd_rollback() {
   return 1
 }
 
-cmd_build() {
-  # TASK-580: delegate to editor-build-cli (payload copy first,
-  # then PATH, overridable with BEVY2D_BUILD_CLI). Building writes
-  # only to the caller-named --out folder; it never mutates this
-  # installation, so no receipt/ownership guard applies here.
-  # Without --run the delegate executes nothing.
-  local cli=""
+resolve_build_cli() {
+  # TASK-580 order: BEVY2D_BUILD_CLI override, then the payload copy,
+  # then PATH. Prints the candidate path; non-zero when none exists.
   if [ -n "${BEVY2D_BUILD_CLI:-}" ]; then
-    cli="$BEVY2D_BUILD_CLI"
+    printf '%s\n' "$BEVY2D_BUILD_CLI"
   elif [ -x "$CURRENT_DIR/native/bin/editor-build-cli" ]; then
-    cli="$CURRENT_DIR/native/bin/editor-build-cli"
+    printf '%s\n' "$CURRENT_DIR/native/bin/editor-build-cli"
   elif command -v editor-build-cli >/dev/null 2>&1; then
-    cli="$(command -v editor-build-cli)"
+    command -v editor-build-cli
   else
-    fail "bevy2d build: editor-build-cli no encontrado (payload $CURRENT_DIR/native/bin/editor-build-cli ausente y sin binario en PATH); reinstala un candidato que lo incluya o define BEVY2D_BUILD_CLI=<ruta> — nada construido" 2
+    return 1
   fi
-  [ -x "$cli" ] || fail "bevy2d build: editor-build-cli no ejecutable en '$cli'; nada construido" 2
-  exec "$cli" build "$@"
+}
+
+cmd_game() {
+  # TASK-580/604: delegate a game operation to editor-build-cli.
+  # Building/planning writes only where the caller names; no
+  # receipt/ownership guard applies (nothing here mutates this
+  # installation). For plan/build the player template resolves by
+  # precedence (explicit always wins, never overridden):
+  #   1. --template in the caller's args (passed through untouched)
+  #   2. $BEVY2D_PLAYER_TEMPLATE (converted to --template here:
+  #      build honors the env natively, plan only takes explicit)
+  #   3. play-window shipped next to the resolved editor-build-cli
+  #      (injected here as an explicit --template)
+  #   4. editor-build-cli's own searched checkout paths
+  #      ($CARGO_TARGET_DIR/release/play-window, ./target/release/
+  #      play-window) — reached only when tiers 1-3 are all absent
+  #      and one of those files exists; otherwise the missing
+  #      component is declared precisely and nothing runs.
+  local op="$1"; shift
+  local cli
+  cli="$(resolve_build_cli)" || fail "bevy2d $op: editor-build-cli no encontrado (payload $CURRENT_DIR/native/bin/editor-build-cli ausente y sin binario en PATH); componente que falta: editor-build-cli; como obtenerlo: reinstala un candidato empaquetado con la lista unica scripts/distribution-components.sh (TASK-604) o define BEVY2D_BUILD_CLI=<ruta> — nada ejecutado" 2
+  [ -x "$cli" ] || fail "bevy2d $op: editor-build-cli no ejecutable en '$cli'; nada ejecutado" 2
+  case "$op" in
+    plan|build)
+      local has_template=0 _a
+      for _a in "$@"; do
+        case "$_a" in --template|--template=*) has_template=1 ;; esac
+      done
+      if [ "$has_template" -eq 0 ] && [ -n "${BEVY2D_PLAYER_TEMPLATE:-}" ]; then
+        # Tier 2 (env) converted to an explicit --template: build
+        # honors the env natively, but plan's executor only accepts
+        # an explicit path, so passing it through untouched would
+        # block a correctly configured user. Same path, same winner.
+        exec "$cli" "$op" --template "$BEVY2D_PLAYER_TEMPLATE" "$@"
+      fi
+      if [ "$has_template" -eq 0 ]; then
+        local cli_real cli_dir sibling=""
+        cli_real="$(readlink -f "$cli" 2>/dev/null || printf '%s' "$cli")"
+        cli_dir="$(dirname "$cli_real")"
+        local _cand
+        for _cand in "$cli_dir/play-window" "$cli_dir/play-window.exe"; do
+          if [ -f "$_cand" ] && [ -x "$_cand" ]; then sibling="$_cand"; break; fi
+        done
+        if [ -n "$sibling" ]; then
+          echo "bevy2d: plantilla junto a editor-build-cli: $sibling (precedencia: --template > BEVY2D_PLAYER_TEMPLATE > junto al binario)" >&2
+          exec "$cli" "$op" --template "$sibling" "$@"
+        fi
+        local rust_found=""
+        if [ -n "${CARGO_TARGET_DIR:-}" ] && [ -f "$CARGO_TARGET_DIR/release/play-window" ]; then
+          rust_found="$CARGO_TARGET_DIR/release/play-window"
+        elif [ -f "target/release/play-window" ]; then
+          rust_found="target/release/play-window"
+        fi
+        if [ -z "$rust_found" ]; then
+          fail "bevy2d $op: plantilla play-window no encontrada; buscado: --template explicito (ausente), BEVY2D_PLAYER_TEMPLATE (vacio), junto a editor-build-cli ($cli_dir/play-window), ${CARGO_TARGET_DIR:-<sin CARGO_TARGET_DIR>}/release/play-window, ./target/release/play-window; componente que falta: play-window (plantilla de jugador precompilada compatible con campana); como obtenerlo: reinstala un candidato que la incluya junto a editor-build-cli (lista scripts/distribution-components.sh), o compilala una vez en un checkout (cargo build --release -p editor-bevy --bin play-window) y pasala con --template <ruta> o BEVY2D_PLAYER_TEMPLATE=<ruta> — nada ejecutado" 2
+        fi
+      fi
+      ;;
+  esac
+  exec "$cli" "$op" "$@"
+}
+
+cmd_build() {
+  # TASK-580 entry point, now shared with every game operation.
+  cmd_game build "$@"
 }
 
 cmd_uninstall() {
@@ -556,6 +701,7 @@ main() {
     rollback) cmd_rollback ;;
     agent-config) shift; cmd_agent_config "$@" ;;
     build) shift; cmd_build "$@" ;;
+    plan|play|status|stop|cancel|export|verify) local _op="$1"; shift; cmd_game "$_op" "$@" ;;
     uninstall) cmd_uninstall ;;
     help|-h|--help) usage ;;
     *) echo "bevy2d: ERROR comando desconocido $1" >&2; usage >&2; exit 2 ;;

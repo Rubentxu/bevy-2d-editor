@@ -56,6 +56,26 @@ cd "$(dirname "$0")/.."
 
 fail() { echo "package: ERROR $*" >&2; exit 1; }
 
+# --- distribution components: single shared list (TASK-604) ---
+# scripts/distribution-components.sh is the source of the native
+# payload component list; install-user.sh and the installed launcher
+# consume the same list (vendored into the payload at install time).
+# Identical built-in fallback covers a loose copy of this script
+# without its sibling file (parity proven by
+# scripts/test-clean-install-consumer-604.sh).
+DIST_COMPONENTS_SRC="$PWD/scripts/distribution-components.sh"
+if [ -f "$DIST_COMPONENTS_SRC" ]; then
+  # shellcheck disable=SC1090
+  . "$DIST_COMPONENTS_SRC"
+fi
+if [ -z "${DIST_TOOLS+x}" ]; then
+  DIST_TOOLS=(ai-proxy editor-code-mode editor-doctor-cli editor-mcp-server
+              editor-playtest-cli editor-scene-cli editor-sdk-server play-scene
+              editor-build-cli)
+  DIST_TEMPLATE_BINS=(play-window)
+  DIST_PAYLOAD_BINARIES=("${DIST_TOOLS[@]}" "${DIST_TEMPLATE_BINS[@]}")
+fi
+
 command -v python3 >/dev/null || fail "python3 is required (manifest generation)"
 command -v git >/dev/null || fail "git is required"
 command -v sha256sum >/dev/null || fail "sha256sum is required"
@@ -124,8 +144,12 @@ WEB_NAME="bevy2d-editor-$VERSION-web"
 CANDIDATE_ID="$VERSION-$COMMIT_SHORT-$TRIPLE"
 WEB_CANDIDATE_ID="$VERSION-$COMMIT_SHORT-web"
 CANDIDATE_REL="dist/candidates/$CANDIDATE_ID"
-BINS=(ai-proxy editor-code-mode editor-doctor-cli editor-mcp-server
-      editor-playtest-cli editor-scene-cli editor-sdk-server play-scene)
+# Native payload components from the shared list (TASK-604):
+# 9 linked tools (incl. editor-build-cli) + the play-window player
+# template. The template is copied as `player` into built games and
+# supports campaign catalogs; it travels next to editor-build-cli so
+# the installed launcher can resolve it as a sibling (see README).
+BINS=("${DIST_PAYLOAD_BINARIES[@]}")
 # Windows targets emit .exe binaries.
 EXE=""; case "$TRIPLE" in *windows*) EXE=".exe";; esac
 bin_src() { # $1=binary name -> path of the built output to package
@@ -133,6 +157,16 @@ bin_src() { # $1=binary name -> path of the built output to package
     echo "$TARGET_DIR/$TRIPLE/release/$1$EXE"
   elif [ -x "$TARGET_DIR/release/$1$EXE" ]; then
     echo "$TARGET_DIR/release/$1$EXE"
+  elif [ -x "$TARGET_DIR/$TRIPLE/release/$1$EXE" ]; then
+    echo "$TARGET_DIR/$TRIPLE/release/$1$EXE"
+  elif [ -x "$TARGET_DIR/baseline/release/$1$EXE" ]; then
+    # Baseline (glibc 2.39) build dir: the release pipeline builds
+    # every bin of the shipped packages there (incl. editor-build-cli
+    # and play-window, TASK-604) before copying its known list to
+    # target/release; packaging must still find the new components.
+    echo "$TARGET_DIR/baseline/release/$1$EXE"
+  elif [ -x "$PWD/target/baseline/release/$1$EXE" ]; then
+    echo "$PWD/target/baseline/release/$1$EXE"
   else
     echo "$TARGET_DIR/$TRIPLE/release/$1$EXE"
   fi
@@ -216,6 +250,24 @@ for b in "${BINS[@]}"; do
   cp "$(bin_src "$b")" "$STAGE/pkg/$NATIVE_NAME/bin/$b$EXE"
   chmod +x "$STAGE/pkg/$NATIVE_NAME/bin/$b$EXE"
 done
+# Player-template gate (TASK-604 AC#1): the shipped play-window must
+# be campaign-compatible — its --help advertises --campaign catalogs
+# (TASK-583/598). Probed on the staged bytes; a template without
+# campaign support fails packaging instead of shipping a declared
+# compatible component that is not. Cross builds cannot execute the
+# staged binary on this host: recorded as not-run-cross-build.
+TEMPLATE_FILE="$DIST_TEMPLATE_NAME$EXE"
+TEMPLATE_SHA="$(sha256sum "$STAGE/pkg/$NATIVE_NAME/bin/$TEMPLATE_FILE" | awk '{print $1}')"
+TEMPLATE_BYTES="$(stat -c %s "$STAGE/pkg/$NATIVE_NAME/bin/$TEMPLATE_FILE")"
+TEMPLATE_HELP="$(timeout 15 "$STAGE/pkg/$NATIVE_NAME/bin/$TEMPLATE_FILE" --help 2>/dev/null || true)"
+if [ "$CROSS_BUILD" -eq 1 ]; then
+  CAMPAIGN_PROBE="not-run-cross-build"
+elif grep -q -- '--campaign' <<<"$TEMPLATE_HELP"; then
+  CAMPAIGN_PROBE="pass"
+else
+  fail "staged player template bin/$TEMPLATE_FILE does not advertise --campaign (campaign-incompatible play-window); refusing to package it as the TASK-604 template component — rebuild play-window from a tree with campaign support (editor-bevy bin play-window, TASK-598)"
+fi
+echo "package: player_template=$TEMPLATE_FILE sha256=$TEMPLATE_SHA bytes=$TEMPLATE_BYTES campaign_probe=$CAMPAIGN_PROBE"
 cp LICENSE-MIT LICENSE-APACHE "$STAGE/pkg/$NATIVE_NAME/"
 build_info "$NATIVE_NAME" "$TRIPLE" "$CANDIDATE_ID" "contents=bin/{${BINS[*]}}" > "$STAGE/pkg/$NATIVE_NAME/BUILD-INFO.txt"
 cat > "$STAGE/pkg/$NATIVE_NAME/README.md" <<'EOF'
@@ -248,6 +300,33 @@ Verify integrity first: `sha256sum -c SHA256SUMS` next to the tarball
 | `editor-doctor-cli` | Batch Asset/Motion Doctor over scene JSON (`check`/`correct`/`impact`) |
 | `play-scene` | Play an editor scene JSON with scripted inputs; exit 0=WIN 1=LOSE 2=playing 3=error |
 | `ai-proxy` | Local HTTP proxy holding your OpenAI key server-side (`POST /v1/propose`); needs `OPENAI_API_KEY` |
+| `editor-build-cli` | Build playable Linux folders from a project + the precompiled `play-window` template (`plan`/`build`/`play`/`status`/`stop`/`cancel`/`export`/`verify`); compiles nothing per project |
+| `play-window` | Precompiled player template (campaign-compatible, `--campaign` catalogs): `editor-build-cli` copies it as `player` into every built folder; also runnable directly for campaign catalogs |
+
+Game builds without a checkout or Cargo (installed via
+`install-user.sh`, whose `bevy2d` launcher delegates to the payload
+`editor-build-cli`):
+
+```sh
+bevy2d plan   --project-dir <dir>
+bevy2d build  --project-dir <dir> --out <game-folder>
+bevy2d play   --project-dir <dir> --build-dir <game-folder>
+bevy2d status --project-dir <dir>
+bevy2d stop   --project-dir <dir>
+bevy2d export --build-dir <game-folder> --out <game.tar.gz>
+bevy2d verify --tar <game.tar.gz>
+```
+
+Player-template resolution precedence (explicit always wins):
+`--template <path>` > `$BEVY2D_PLAYER_TEMPLATE` > the `play-window`
+shipped next to the installed `editor-build-cli` in `bin/` >
+`$CARGO_TARGET_DIR/release/play-window` > `./target/release/play-window`.
+Calling `editor-build-cli` directly (without the launcher) uses the
+same precedence minus the sibling step: `build` honors
+`BEVY2D_PLAYER_TEMPLATE`, while `plan` only accepts an explicit
+`--template` today (its executor never consults the environment),
+so pass `--template bin/play-window` (the shipped sibling) for bare
+direct `plan` invocations.
 
 Notes:
 
@@ -324,9 +403,16 @@ printf 'web-bundle\t%s\t%s\t%s\t%s\n' "$WEB_NAME.tar.gz" "wasm32-unknown-unknown
   "$(stat -c %s "$STAGE/final/$WEB_NAME.tar.gz")" \
   "$(sha256sum "$STAGE/final/$WEB_NAME.tar.gz" | awk '{print $1}')" >> "$ARTIFACTS_TSV"
 for b in "${BINS[@]}"; do
-  printf '%s\t%s\t%s\n' "$b$EXE" \
+  BIN_ROLE="tool"
+  for t in "${DIST_TEMPLATE_BINS[@]}"; do
+    [ "$b" = "$t" ] && BIN_ROLE="template"
+  done
+  # version: every payload crate inherits the workspace SemVer (see
+  # header), so the candidate version IS the per-binary version.
+  printf '%s\t%s\t%s\t%s\t%s\n' "$b$EXE" \
     "$(stat -c %s "$STAGE/pkg/$NATIVE_NAME/bin/$b$EXE")" \
-    "$(sha256sum "$STAGE/pkg/$NATIVE_NAME/bin/$b$EXE" | awk '{print $1}')" >> "$BINARIES_TSV"
+    "$(sha256sum "$STAGE/pkg/$NATIVE_NAME/bin/$b$EXE" | awk '{print $1}')" \
+    "$VERSION" "$BIN_ROLE" >> "$BINARIES_TSV"
 done
 DIRTY_PATCH_SHA=""; DIRTY_PATCH_BYTES=0; DIRTY_UNTRACKED_SHA=""; DIRTY_UNTRACKED_BYTES=0
 if [ "$TREE_STATE" = "dirty-declared" ]; then
@@ -340,6 +426,10 @@ export PLANNED_TAG TAG_EXISTS TAG_COMMIT TAG_POINTS_AT_HEAD COMMIT TREE_HASH TRE
 export BUILT_AT_UTC RUSTC_VERSION CARGO_VERSION HOST_TRIPLE NODE_VERSION WASM_PACK_VERSION
 export CARGO_LOCK_SHA CARGO_LOCK_BYTES FE_LOCK_SHA FE_LOCK_BYTES MCP_PROTOCOL_VERSION
 export DIRTY_PATCH_SHA DIRTY_PATCH_BYTES DIRTY_UNTRACKED_SHA DIRTY_UNTRACKED_BYTES
+export TEMPLATE_FILE TEMPLATE_SHA TEMPLATE_BYTES CAMPAIGN_PROBE DIST_TEMPLATE_NAME
+DIST_TOOLS_CSV="$(IFS=,; printf '%s' "${DIST_TOOLS[*]}")"
+DIST_TEMPLATE_CSV="$(IFS=,; printf '%s' "${DIST_TEMPLATE_BINS[*]}")"
+export DIST_TOOLS_CSV DIST_TEMPLATE_CSV
 python3 - "$ARTIFACTS_TSV" "$BINARIES_TSV" <<'PY' > "$STAGE/final/CANDIDATE-MANIFEST.json"
 import json, os, sys
 
@@ -362,7 +452,7 @@ for row in load_tsv(sys.argv[1], ["role", "file", "target_real", "bytes", "sha25
     row["bytes"] = int(row["bytes"])
     artifacts.append(row)
 binaries = []
-for row in load_tsv(sys.argv[2], ["name", "bytes", "sha256"]):
+for row in load_tsv(sys.argv[2], ["name", "bytes", "sha256", "version", "role"]):
     row["bytes"] = int(row["bytes"])
     binaries.append(row)
 
@@ -414,6 +504,23 @@ manifest = {
         "frontend/package-lock.json": {"bytes": int(env("FE_LOCK_BYTES", "0")), "sha256": env("FE_LOCK_SHA")},
     },
     "binaries": binaries,
+    "distribution_components": {
+        "source": "scripts/distribution-components.sh",
+        "tools": [n for n in env("DIST_TOOLS_CSV").split(",") if n],
+        "template_bins": [n for n in env("DIST_TEMPLATE_CSV").split(",") if n],
+        "note": "single shared component list (TASK-604) consumed by package-release.sh, install-user.sh and the installed bevy2d launcher; binaries[] declares name/version/role/bytes/sha256 for every component",
+    },
+    "player_template": {
+        "name": env("DIST_TEMPLATE_NAME"),
+        "file": env("TEMPLATE_FILE"),
+        "version": env("VERSION"),
+        "sha256": env("TEMPLATE_SHA"),
+        "bytes": int(env("TEMPLATE_BYTES", "0")),
+        "role": "template",
+        "campaign_compatible": True if env("CAMPAIGN_PROBE") == "pass" else (None if env("CAMPAIGN_PROBE") else False),
+        "campaign_probe": env("CAMPAIGN_PROBE") or None,
+        "note": "precompiled play-window copied as `player` into built games; ships next to editor-build-cli in bin/ and resolves there when no explicit --template/BEVY2D_PLAYER_TEMPLATE is given",
+    },
     "artifacts": artifacts,
     "built_at_utc": env("BUILT_AT_UTC"),
 }

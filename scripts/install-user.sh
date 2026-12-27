@@ -16,9 +16,14 @@
 #      payload under ${XDG_DATA_HOME:-~/.local/share}/bevy2d-editor/
 #      versions/<candidate-id>/ (native/, web/, serve-bundle.mjs from
 #      TASK-522, launcher/).
-#   3. Points `current` at it and links the eight tools + `bevy2d`
-#      into ${XDG_BIN_HOME:-~/.local/bin} (refuses to clobber files
-#      that are not links into this app dir).
+#   3. Points `current` at it and links the tools declared in the
+#      candidate manifest (scripts/distribution-components.sh:
+#      TASK-526 tools + editor-build-cli + play-window template)
+#      plus `bevy2d` into ${XDG_BIN_HOME:-~/.local/bin} (refuses to
+#      clobber files that are not links into this app dir). A
+#      candidate predating TASK-604 installs with its missing
+#      components declared (receipt missing_components, doctor
+#      distribution-components SKIP naming how to obtain them).
 #   4. Writes receipt.json (version/digest/target/owner/paths from
 #      the candidate manifest — never hand-written identity) and a
 #      .desktop entry (skippable with --no-desktop).
@@ -46,6 +51,28 @@ fail() { echo "install-user: ERROR $*" >&2; exit 1; }
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 SCRIPT_ABS="$SCRIPT_DIR/$(basename "$0")"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+# Distribution components: single shared list (TASK-604). Prefer the
+# checkout copy; the installed copy ($APP_DIR/distribution-components.sh,
+# vendored by the previous install) is the fallback for `bevy2d update`.
+# Identical built-in fallback covers a loose installed copy predating
+# TASK-604; scripts/test-clean-install-consumer-604.sh proves parity.
+DIST_COMPONENTS_SRC=""
+for _dist_cand in "$REPO_ROOT/scripts/distribution-components.sh" \
+                  "$SCRIPT_DIR/distribution-components.sh" \
+                  "$SCRIPT_DIR/current/distribution-components.sh"; do
+  if [ -f "$_dist_cand" ]; then DIST_COMPONENTS_SRC="$_dist_cand"; break; fi
+done
+if [ -n "$DIST_COMPONENTS_SRC" ]; then
+  # shellcheck disable=SC1090
+  . "$DIST_COMPONENTS_SRC"
+fi
+if [ -z "${DIST_TOOLS+x}" ]; then
+  DIST_TOOLS=(ai-proxy editor-code-mode editor-doctor-cli editor-mcp-server
+              editor-playtest-cli editor-scene-cli editor-sdk-server play-scene
+              editor-build-cli)
+  DIST_TEMPLATE_BINS=(play-window)
+  DIST_PAYLOAD_BINARIES=("${DIST_TOOLS[@]}" "${DIST_TEMPLATE_BINS[@]}")
+fi
 # Source resolution: checkout layout first; installed-copy layout
 # ($APP_DIR/install-user.sh, used by `bevy2d update`) falls back to
 # the payload vendored beside it (previous generation's launcher /
@@ -114,7 +141,9 @@ print(f"scalar\ttarget\t{roles['native-package'].get('target_real')}")
 for a in m["artifacts"]:
     print(f"artifact\t{a['role']}\t{a['file']}\t{a['sha256']}\t{a['bytes']}\t{a.get('target_real')}")
 for b in m["binaries"]:
-    print(f"binary\t{b['name']}\t{b['sha256']}\t{b['bytes']}")
+    # version/role columns exist since TASK-604; older manifests get
+    # the candidate version + tool role by default (receipt parity).
+    print(f"binary\t{b['name']}\t{b['sha256']}\t{b['bytes']}\t{b.get('version') or m.get('version', '')}\t{b.get('role') or 'tool'}")
 PY
 )" || fail "CANDIDATE-MANIFEST.json invalido en $CANDIDATE_ABS"
 scalar() { printf '%s\n' "$MANIFEST_TSV" | awk -F '\t' -v k="$1" '$1=="scalar" && $2==k {print $3; exit}'; }
@@ -215,8 +244,29 @@ VERSION_DIR="$APP_DIR/versions/$CANDIDATE_ID"
 CURRENT_DIR="$APP_DIR/current"
 RECEIPT="$APP_DIR/receipt.json"
 PREVIOUS_RECEIPT="$APP_DIR/previous.json"
-BINS=(ai-proxy editor-code-mode editor-doctor-cli editor-mcp-server
-      editor-playtest-cli editor-scene-cli editor-sdk-server play-scene)
+# Binaries declared by THIS candidate manifest (TASK-604): the
+# receipt/links follow the manifest, not this installer's vintage, so
+# a pre-TASK-604 candidate (no editor-build-cli/play-window) still
+# installs — with the missing components declared precisely below and
+# in the receipt instead of silently pretending to be complete.
+BINS=()
+while IFS= read -r _bin_name; do
+  [ -n "$_bin_name" ] && BINS+=("$_bin_name")
+done <<EOF2
+$(printf '%s\n' "$MANIFEST_TSV" | awk -F '\t' '$1=="binary" {print $2}')
+EOF2
+MISSING_COMPONENTS=""
+for _comp in "${DIST_PAYLOAD_BINARIES[@]}"; do
+  _declared=0
+  for _bin_name in "${BINS[@]}"; do
+    [ "${_bin_name%.exe}" = "$_comp" ] && _declared=1
+  done
+  [ "$_declared" -eq 0 ] && MISSING_COMPONENTS="$MISSING_COMPONENTS $_comp"
+done
+MISSING_COMPONENTS="$(printf '%s' "$MISSING_COMPONENTS" | sed 's/^ //')"
+if [ -n "$MISSING_COMPONENTS" ]; then
+  echo "install-user: NOTE candidate sin componentes de distribucion:$MISSING_COMPONENTS (ausentes del manifiesto/payload); como obtenerlos: instala un candidato empaquetado con la lista unica scripts/distribution-components.sh (TASK-604: scripts/package-release.sh del productor de la release, o la descarga equivalente que los incluya junto a editor-build-cli); hasta entonces bevy2d doctor/version declararan el hueco y bevy2d plan/build fallaran nombrando el componente que falta"
+fi
 [ -n "$APP_DIR" ] && [ "$APP_DIR" != "/" ] || fail "destino invalido '$APP_DIR'"
 case "$CANDIDATE_ID" in */*|'') fail "candidate_id inseguro: $CANDIDATE_ID" ;; esac
 
@@ -313,12 +363,18 @@ WEB_SRC="$(find "$STAGE/extract-web" -mindepth 1 -maxdepth 1 -type d | head -n 1
 cp -R "$NATIVE_SRC/." "$STAGE/version/native/"
 cp -R "$WEB_SRC/." "$STAGE/version/web/"
 for b in "${BINS[@]}"; do
-  [ -x "$STAGE/version/native/bin/$b" ] || fail "payload nativo incompleto: falta bin/$b ejecutable"
+  [ -x "$STAGE/version/native/bin/$b" ] || fail "payload nativo incompleto: falta bin/$b ejecutable (declarado en el manifiesto del candidato pero ausente del tarball $NATIVE_FILE); como obtenerlo: re-descarga/re-empaqueta el candidato completo con scripts/package-release.sh (lista scripts/distribution-components.sh) — nada conmutado"
   chmod +x "$STAGE/version/native/bin/$b"
 done
 cp "$SERVE_SRC" "$STAGE/version/serve-bundle.mjs"
 cp "$LAUNCHER_SRC" "$STAGE/version/launcher/bevy2d"
 chmod +x "$STAGE/version/launcher/bevy2d"
+# Vendor the shared distribution-component list into the payload
+# (TASK-604) so the installed launcher imports the exact list this
+# install used; older payloads without it use the launcher fallback.
+if [ -n "$DIST_COMPONENTS_SRC" ] && [ -f "$DIST_COMPONENTS_SRC" ]; then
+  cp "$DIST_COMPONENTS_SRC" "$STAGE/version/distribution-components.sh"
+fi
 # Copy-if-different: when running the INSTALLED copy
 # ($APP_DIR/install-user.sh via `bevy2d update`), the uninstaller
 # and installer sources ARE the destinations (cp refuses same-file).
@@ -398,13 +454,13 @@ MANIFEST_TSV="$MANIFEST_TSV" python3 - "$RECEIPT_TMP" "$CANDIDATE_ID" "$CANDIDAT
   "$VERSION" "$COMMIT" "$TREE_HASH" "$TREE_STATE" "$PLANNED_TAG" "$TARGET" \
   "$CANDIDATE_ABS" "$INSTALLED_AT_UTC" "$OWNER_USER" "$OWNER_UID" "$HOME" \
   "$APP_DIR" "$VERSION_DIR" "$BIN_HOME" "$CURRENT_DIR" "$WEB_FILE" "$VERSION_DIR/web" \
-  "$DESKTOP_FILE" "$LINKS_JSON" "$PROMOTED_CHANNEL" "$RELEASE_MANIFEST_SHA" "$RECEIPT_PREVIOUS" <<'PY'
+  "$DESKTOP_FILE" "$LINKS_JSON" "$PROMOTED_CHANNEL" "$RELEASE_MANIFEST_SHA" "$RECEIPT_PREVIOUS" "$MISSING_COMPONENTS" <<'PY'
 import json, os, sys
 (out, candidate_id, candidate_id_web, version, commit, tree, tree_state,
  planned_tag, target, source_dir, installed_at, owner_user, owner_uid,
  home, app_dir, version_dir, bin_home, current_dir, web_file, web_root,
  desktop_file, links_json, channel, release_manifest_sha,
- previous_candidate_id) = sys.argv[1:26]
+ previous_candidate_id, missing_components) = sys.argv[1:27]
 artifacts, binaries = [], []
 for line in os.environ["MANIFEST_TSV"].splitlines():
     parts = line.split("\t")
@@ -412,7 +468,12 @@ for line in os.environ["MANIFEST_TSV"].splitlines():
         artifacts.append({"role": parts[1], "file": parts[2], "sha256": parts[3],
                           "bytes": int(parts[4]), "target_real": parts[5]})
     elif parts[0] == "binary":
-        binaries.append({"name": parts[1], "sha256": parts[2], "bytes": int(parts[3])})
+        entry = {"name": parts[1], "sha256": parts[2], "bytes": int(parts[3])}
+        if len(parts) > 4 and parts[4]:
+            entry["version"] = parts[4]
+        if len(parts) > 5 and parts[5]:
+            entry["role"] = parts[5]
+        binaries.append(entry)
 links = json.loads(links_json)
 files = [version_dir, current_dir, f"{app_dir}/uninstall-user.sh",
          f"{app_dir}/receipt.json"] + sorted(links.values())
@@ -439,6 +500,7 @@ receipt = {
     "channel": channel or None,
     "release_manifest": ({"file": "RELEASE-MANIFEST.json", "sha256": release_manifest_sha} if release_manifest_sha else None),
     "previous_candidate_id": previous_candidate_id or None,
+    "missing_components": [c for c in missing_components.split() if c],
     "paths": {
         "data_home": app_dir,
         "version_dir": version_dir,
@@ -462,7 +524,11 @@ chmod 644 "$RECEIPT"
 # install-integrity failures (current / binaries-present /
 # binaries-sha256 / agent-binary-version): a missing `node` is an
 # environment warning for `open`, not a payload defect (TASK-526
-# installs without node), so it never rolls back.
+# installs without node), so it never rolls back. Likewise a
+# distribution-components gap (TASK-604: a candidate predating
+# editor-build-cli/play-window) is declared (doctor SKIP), not
+# rolled back — the install is honest about the gap and doctor
+# names how to close it.
 DOCTOR_OUT="$(BEVY2D_APP_DIR="$APP_DIR" bash "$VERSION_DIR/launcher/bevy2d" doctor 2>&1)" || true
 echo "install-user: doctor gate (payload nuevo $CANDIDATE_ID):"
 printf '%s\n' "$DOCTOR_OUT" | sed 's/^/install-user:   /'
@@ -475,8 +541,12 @@ restore_previous_generation() { # $1 = candidate id to restore from previous.jso
   local rtmp; rtmp="$(mktemp "$APP_DIR/.receipt.XXXXXX")"
   cp "$PREVIOUS_RECEIPT" "$rtmp" && mv "$rtmp" "$RECEIPT" && chmod 644 "$RECEIPT"
   ln -sfn "versions/$prev_cid" "$APP_DIR/current"
-  local bname
-  for bname in "${BINS[@]}"; do ln -sfn "$prev_dir/native/bin/$bname" "$BIN_HOME/$bname"; done
+  # Link exactly what the retained receipt declares (TASK-604): a
+  # previous generation predating editor-build-cli/play-window must
+  # not gain dangling links its payload never had.
+  local prev_bins bname
+  prev_bins="$(python3 -c 'import json,sys; print(" ".join(b.get("name","") for b in json.load(open(sys.argv[1])).get("binaries",[])))' "$PREVIOUS_RECEIPT" 2>/dev/null || echo "")"
+  for bname in $prev_bins; do ln -sfn "$prev_dir/native/bin/$bname" "$BIN_HOME/$bname"; done
   ln -sfn "$prev_dir/launcher/bevy2d" "$BIN_HOME/bevy2d"
 }
 if [ -n "$GATE_FAILS" ]; then
