@@ -12,12 +12,24 @@
  * error surface covers authoring and transport.
  */
 
+/**
+ * Version of this SDK package (TASK-527). Must equal the `version`
+ * in this package's `package.json` — the release packager already
+ * refuses candidates whose workspace/frontend/SDK versions disagree,
+ * and the packaged-consumer test asserts this constant against the
+ * installed `package.json`. Native binaries of the same release
+ * report exactly this version (`<binary> --version`, MCP
+ * `serverInfo.version`); Node transports require that exact match.
+ */
+export const SDK_VERSION = "0.110.13";
+
 export type SdkErrorKind =
   | "not_found"
   | "already_exists"
   | "revision_conflict"
   | "invalid_input"
   | "incompatible_kit"
+  | "incompatible_version"
   | "permission_denied"
   | "store_error"
   | "usage"
@@ -58,6 +70,25 @@ export interface IncompatibleKitError extends SdkErrorBase {
   kind: "incompatible_kit";
 }
 
+/**
+ * The native binary behind a Node transport is not the release this
+ * SDK belongs to (TASK-527). Raised before the first operation —
+ * never as an opaque protocol/JSON failure afterwards — naming both
+ * versions and the offending binary so a cross-version install is
+ * diagnosed, not discovered ambiguously at runtime.
+ */
+export interface IncompatibleVersionError extends SdkErrorBase {
+  kind: "incompatible_version";
+  /** Version this SDK requires (exact match). */
+  expectedVersion: string;
+  /** Version the binary reported, or null when none was parsable. */
+  actualVersion: string | null;
+  /** Native binary that was probed (`editor-scene-cli`, …). */
+  binaryName?: string;
+  /** Path of the binary that was probed, when known. */
+  binaryPath?: string;
+}
+
 /** A kit operation exceeded declared permissions or the project root (TASK-182). */
 export interface PermissionDeniedError extends SdkErrorBase {
   kind: "permission_denied";
@@ -88,6 +119,7 @@ export type SdkErrorInfo =
   | RevisionConflictError
   | InvalidInputError
   | IncompatibleKitError
+  | IncompatibleVersionError
   | PermissionDeniedError
   | StoreErrorInfo
   | UsageError
@@ -116,6 +148,57 @@ export function isSdkError(error: unknown): error is SdkError {
 /** Convenience constructor for client-side validation failures. */
 export function invalidInput(message: string): SdkError {
   return new SdkError({ kind: "invalid_input", message });
+}
+
+/**
+ * First `x.y.z` version token in `<binary> --version` output
+ * (`editor-scene-cli 0.110.13`), or null when none is present
+ * (TASK-527). Pure; shared by the Node transports' version probe.
+ */
+export function parseBinaryVersion(output: string): string | null {
+  const match = output.match(/\b\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?\b/);
+  return match ? match[0] : null;
+}
+
+/**
+ * Require the native binary behind a transport to report exactly
+ * `expectedVersion` (TASK-527; `null` disables the gate for
+ * mismatched development builds). On mismatch throws an
+ * `incompatible_version` {@link SdkError} naming the binary, both
+ * versions and the remedy (install SDK + binaries from the same
+ * release/candidate). Pure — the transports own probing/handshake.
+ */
+export function assertBinaryVersionCompatible(details: {
+  binaryName: string;
+  binaryPath?: string;
+  actualVersion: string | null;
+  /** Raw probe/handshake detail, shown when no version was parsable. */
+  detail?: string;
+  expectedVersion: string | null;
+}): void {
+  const { binaryName, binaryPath, actualVersion, detail, expectedVersion } =
+    details;
+  if (expectedVersion === null || actualVersion === expectedVersion) return;
+  const where = binaryPath ? ` at '${binaryPath}'` : "";
+  const remedy =
+    `install the SDK and the native binaries from the same release ` +
+    `(candidate manifest version ${expectedVersion})`;
+  throw new SdkError({
+    kind: "incompatible_version",
+    message:
+      actualVersion !== null
+        ? `incompatible native binary: '${binaryName}'${where} reports ` +
+          `version '${actualVersion}', but @bevy2d/editor-sdk ` +
+          `${expectedVersion} requires exactly '${expectedVersion}'; ${remedy}`
+        : `incompatible native binary: '${binaryName}'${where} did not ` +
+          `report a parsable version${detail ? ` (got: '${detail}')` : ""}, ` +
+          `but @bevy2d/editor-sdk ${expectedVersion} requires exactly ` +
+          `'${expectedVersion}'; ${remedy}`,
+    expectedVersion,
+    actualVersion,
+    binaryName,
+    binaryPath,
+  });
 }
 
 /**

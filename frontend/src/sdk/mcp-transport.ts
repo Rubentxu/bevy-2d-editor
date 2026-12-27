@@ -45,7 +45,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import type { CliRunResult, CliTransport } from "./client.js";
-import { SdkError } from "./errors.js";
+import {
+  SDK_VERSION,
+  SdkError,
+  assertBinaryVersionCompatible,
+} from "./errors.js";
 import type { SceneDocument } from "./types.js";
 
 export interface McpStats {
@@ -74,7 +78,17 @@ export interface NodeMcpTransportOptions {
   tmpDir?: string;
   /** Per-request read timeout in ms (default: 30000). */
   timeoutMs?: number;
+  /**
+   * Server binary version required, exact match (default:
+   * {@link SDK_VERSION}), checked against the `initialize`
+   * handshake's `serverInfo.version` (TASK-527). Pass `null` to
+   * disable (mismatched development builds only).
+   */
+  expectedVersion?: string | null;
 }
+
+/** MCP protocol version this transport negotiates (TASK-527 gate). */
+const MCP_PROTOCOL_VERSION = "2024-11-05";
 
 const CODE_TO_EXIT: Record<string, number> = {
   not_found: 3,
@@ -575,6 +589,10 @@ compose scene.get/inspect with entity.get instead",
       stats.payloadBytes += JSON.stringify(result).length;
       return { exitCode: 0, stdout: `${JSON.stringify(result)}\n`, stderr: "" };
     } catch (error) {
+      // A transport-raised SdkError (TASK-527 version gate) already
+      // carries its discriminated kind — never flatten it into a
+      // generic CLI failure envelope.
+      if (error instanceof SdkError) throw error;
       const { code, message } = codedError(error);
       stats.payloadBytes += JSON.stringify({ code, message }).length;
       return cliFailure(command, code, message);
@@ -609,7 +627,9 @@ compose scene.get/inspect with entity.get instead",
  * Bridge transport (inside OpenSandbox/Code Mode): wraps the
  * shim-injected `mcp.call(tool, args)`. The host runner enforces
  * the allowlist, path confinement and call budget before any
- * call reaches the MCP server.
+ * call reaches the MCP server. It exposes no `validate()`: there
+ * is no local binary or handshake result to check (TASK-527) —
+ * version pairing is the host runner's responsibility.
  */
 export function createBridgeMcpTransport(
   call: McpToolCall,
@@ -757,18 +777,65 @@ export function createNodeMcpTransport(
     );
   }
 
+  const expectedVersion =
+    options.expectedVersion === undefined
+      ? SDK_VERSION
+      : options.expectedVersion;
+
   async function handshake(): Promise<void> {
     if (!handshaken) {
       handshaken = (async () => {
-        await send(
+        const response = await send(
           "initialize",
           {
-            protocolVersion: "2024-11-05",
+            protocolVersion: MCP_PROTOCOL_VERSION,
             capabilities: {},
-            clientInfo: { name: "editor-sdk-mcp-transport", version: "0.1.0" },
+            clientInfo: {
+              name: "editor-sdk-mcp-transport",
+              version: SDK_VERSION,
+            },
           },
           "initialize",
         );
+        // TASK-527 gate: the handshake result names the server's
+        // product version and negotiated protocol — require both
+        // to match this SDK before any tool call.
+        const result = (response.result ?? {}) as {
+          protocolVersion?: unknown;
+          serverInfo?: { version?: unknown };
+        };
+        const serverVersion =
+          typeof result.serverInfo?.version === "string"
+            ? result.serverInfo.version
+            : null;
+        assertBinaryVersionCompatible({
+          binaryName: "editor-mcp-server",
+          binaryPath: options.serverPath,
+          actualVersion: serverVersion,
+          detail:
+            serverVersion === null
+              ? "initialize result carried no serverInfo.version"
+              : undefined,
+          expectedVersion,
+        });
+        if (
+          expectedVersion !== null &&
+          result.protocolVersion !== MCP_PROTOCOL_VERSION
+        ) {
+          throw new SdkError({
+            kind: "incompatible_version",
+            message:
+              `incompatible MCP protocol: 'editor-mcp-server' at ` +
+              `'${options.serverPath}' negotiated protocolVersion ` +
+              `'${String(result.protocolVersion)}', but this SDK requires ` +
+              `'${MCP_PROTOCOL_VERSION}'; install the SDK and the native ` +
+              `binaries from the same release (candidate manifest version ${expectedVersion})`,
+            expectedVersion,
+            actualVersion: serverVersion,
+            binaryName: "editor-mcp-server",
+            binaryPath: options.serverPath,
+          });
+        }
         const proc = ensureChild();
         proc.stdin?.write(
           `${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`,
@@ -803,6 +870,11 @@ export function createNodeMcpTransport(
   }
 
   const core = createCore(callTool, options.tmpDir);
+  // TASK-527: explicit compatibility check = the initialize
+  // handshake (serverInfo.version + protocolVersion gate above).
+  core.transport.validate = async () => {
+    await handshake();
+  };
   const coreDispose = core.transport.dispose.bind(core.transport);
   core.transport.dispose = async () => {
     disposed = true;

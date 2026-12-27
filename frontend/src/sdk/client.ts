@@ -106,6 +106,18 @@ export interface CliTransport {
   ): Promise<unknown>;
   /** Release transport resources (persistent server shutdown). */
   dispose?(): Promise<void>;
+  /**
+   * Check that the native binary behind this transport is version-
+   * compatible with this SDK — exact `@bevy2d/editor-sdk` version
+   * match (TASK-527). The Node transports (`cli-transport`,
+   * `persistent-transport`, `mcp-transport`) implement it via a
+   * `--version` probe or the MCP `initialize` handshake and throw
+   * `incompatible_version` on mismatch; transports without a local
+   * binary (e.g. the Code Mode bridge) leave it undefined. Node
+   * transports also enforce it lazily before their first operation,
+   * so calling this is an explicit early check, not a requirement.
+   */
+  validate?(): Promise<void>;
 }
 
 export interface EditorSdkOptions {
@@ -319,6 +331,17 @@ export class EditorSdk {
   constructor(options: EditorSdkOptions) {
     this.#projectDir = options.projectDir;
     this.#transport = options.transport;
+  }
+
+  /**
+   * Verify the transport's native binary is the exact release this
+   * SDK belongs to (TASK-527); throws `incompatible_version` naming
+   * both versions on mismatch. No-op when the transport has no
+   * local binary to check. Node transports enforce the same gate
+   * lazily before their first operation regardless of this call.
+   */
+  async validateCompatibility(): Promise<void> {
+    await this.#transport.validate?.();
   }
 
   /** The TASK-171 capability inventory, verbatim from the CLI. */
@@ -1163,6 +1186,11 @@ export class EditorSdk {
     try {
       result = await this.#transport.run(args);
     } catch (error) {
+      // A transport-raised SdkError already carries its discriminated
+      // kind (e.g. `incompatible_version` from the TASK-527 version
+      // gate, `transport` timeouts) — preserve it instead of
+      // rewrapping every failure as a generic transport error.
+      if (error instanceof SdkError) throw error;
       const detail = error instanceof Error ? error.message : String(error);
       throw new SdkError({
         kind: "transport",

@@ -142,13 +142,61 @@ Entry points: `.` (core — builders, `EditorSdk`, errors, types) plus
 the Node-only transport subpaths `./cli-transport.js`,
 `./persistent-transport.js` and `./mcp-transport.js`.
 
-The native binaries are NOT bundled in the npm package. The Node
-transports spawn `editor-scene-cli`, `editor-sdk-server` and
-`editor-mcp-server` from the GitHub Releases cartridge of
-bevy-2d-editor; pass their paths via `cliPath` / `serverPath`,
-matching the release version. The package has not been published to
-the npm registry yet; until then, install from a packed tarball or a
-repo checkout.
+The native binaries are NOT bundled in the npm package (and no
+postinstall step downloads them). The Node transports spawn
+`editor-scene-cli`, `editor-sdk-server` and `editor-mcp-server`
+from the GitHub Releases cartridge of bevy-2d-editor; pass their
+paths explicitly via `cliPath` / `serverPath` — the transports
+never search `PATH` or the repo checkout. The package tarball
+includes `LICENSE-MIT` and `LICENSE-APACHE`. The package has not
+been published to the npm registry yet (scope/token/publisher are
+an operator decision; registry status NOT_RUN); until then,
+install from a packed tarball (`npm pack` in this directory, built
+with the frontend's locked TypeScript) or the release candidate
+directory.
+
+### SDK <-> native binary compatibility (enforced, TASK-527)
+
+The SDK and the native binaries are one release: they must carry
+the **exact same version** (this package's `version`, equal to the
+candidate manifest's `version`). Install both halves of the same
+pair:
+
+```bash
+tar -xzf bevy2d-editor-<version>-native-<target>.tar.gz   # candidate/release
+npm install ./bevy2d-editor-sdk-<version>.tgz             # this package
+```
+
+```ts
+const transport = createNodeCliTransport({
+  cliPath: "<extracted-native-package>/bin/editor-scene-cli",
+});
+const sdk = new EditorSdk({ projectDir, transport });
+await sdk.validateCompatibility(); // optional explicit check
+```
+
+Each Node transport verifies compatibility before its first
+operation: the CLI and persistent transports probe
+`<binary> --version` once (`editor-sdk-server` is probed before
+the long-lived server is spawned); the MCP transport checks the
+`initialize` handshake's `serverInfo.version` and negotiated
+`protocolVersion`. A mismatch throws an `SdkError` with kind
+`incompatible_version` (`expectedVersion`, `actualVersion`,
+`binaryName`, `binaryPath`) naming both versions and the binary —
+a cross-version install is diagnosed up front, never discovered
+as an opaque protocol/JSON failure later. `play-scene` is not
+spawned by any transport (runtime sessions run inside
+`editor-sdk-server`); the bridge MCP transport has no local
+binary or handshake to check and performs no gate (the host
+runner owns pairing there). Pass `expectedVersion: null` to a
+Node transport to disable the gate — mismatched development
+builds only.
+
+`scripts/test-sdk-packaged-consumer.sh` proves the packaged flow
+end to end outside the checkout: packs the `.tgz`, installs it in
+an isolated Node project, runs real CLI/persistent/MCP sessions
+against the candidate binaries, and checks that a mismatched
+binary is rejected by name on each transport.
 
 ## Verify
 

@@ -29,6 +29,13 @@
  * hung server fails the operation instead of hanging the caller;
  * `dispose()` asks the server to close, waits briefly, then kills
  * it — no orphan processes.
+ *
+ * Version gate (TASK-527): before the server is first spawned the
+ * transport probes `<serverPath> --version` once and requires the
+ * exact SDK version; a mismatch rejects with
+ * `incompatible_version` naming both versions and the binary path,
+ * and no long-lived server is started. `expectedVersion: null`
+ * disables (mismatched dev builds only).
  */
 
 import { spawn, type SpawnResult } from "node:child_process";
@@ -37,7 +44,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import type { CliRunResult, CliTransport } from "./client.js";
-import { SdkError, sdkErrorFromCliFailure } from "./errors.js";
+import {
+  SDK_VERSION,
+  SdkError,
+  assertBinaryVersionCompatible,
+  parseBinaryVersion,
+  sdkErrorFromCliFailure,
+} from "./errors.js";
 import type { SceneDocument } from "./types.js";
 
 export interface NodePersistentTransportOptions {
@@ -49,6 +62,48 @@ export interface NodePersistentTransportOptions {
   tmpDir?: string;
   /** Per-request read timeout in ms (default: 30000). */
   timeoutMs?: number;
+  /**
+   * Server binary version required, exact match (default:
+   * {@link SDK_VERSION}). Pass `null` to disable the TASK-527
+   * version gate (mismatched development builds only).
+   */
+  expectedVersion?: string | null;
+}
+
+/** Bounded `--version` probe: a non-server binary must not hang the gate. */
+const VERSION_PROBE_TIMEOUT_MS = 10_000;
+
+function probeBinaryVersion(binaryPath: string): Promise<string> {
+  return new Promise((resolvePromise) => {
+    let output = "";
+    let settled = false;
+    const finish = (): void => {
+      if (!settled) {
+        settled = true;
+        resolvePromise(output);
+      }
+    };
+    const child = spawn(binaryPath, ["--version"]);
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL");
+      finish();
+    }, VERSION_PROBE_TIMEOUT_MS);
+    child.stdout?.on("data", (chunk) => {
+      output += String(chunk);
+    });
+    child.stderr?.on("data", (chunk) => {
+      output += String(chunk);
+    });
+    child.on("error", (error) => {
+      output += error.message;
+      clearTimeout(timer);
+      finish();
+    });
+    child.on("close", () => {
+      clearTimeout(timer);
+      finish();
+    });
+  });
 }
 
 export interface NodePersistentTransport extends CliTransport {
@@ -77,6 +132,28 @@ export function createNodePersistentTransport(
   options: NodePersistentTransportOptions,
 ): NodePersistentTransport {
   const timeoutMs = options.timeoutMs ?? 30_000;
+  const expectedVersion =
+    options.expectedVersion === undefined
+      ? SDK_VERSION
+      : options.expectedVersion;
+  let compatibility: Promise<void> | null = null;
+
+  /** TASK-527 gate: probe once before spawning, cache the verdict. */
+  async function ensureCompatible(): Promise<void> {
+    if (expectedVersion === null) return;
+    compatibility ??= (async () => {
+      const output = await probeBinaryVersion(options.serverPath);
+      assertBinaryVersionCompatible({
+        binaryName: "editor-sdk-server",
+        binaryPath: options.serverPath,
+        actualVersion: parseBinaryVersion(output),
+        detail: output.trim().slice(0, 200) || undefined,
+        expectedVersion,
+      });
+    })();
+    await compatibility;
+  }
+
   const tempDirs: string[] = [];
   let child: SpawnResult | null = null;
   let childAlive = false;
@@ -153,11 +230,12 @@ export function createNodePersistentTransport(
     request.resolve(parsed);
   }
 
-  function send(
+  async function send(
     payload: Record<string, unknown>,
     method: string,
     requestTimeoutMs?: number,
   ): Promise<Record<string, unknown>> {
+    await ensureCompatible();
     const proc = ensureChild();
     const id = nextId++;
     const timeout = requestTimeoutMs ?? timeoutMs;
@@ -291,5 +369,5 @@ export function createNodePersistentTransport(
     }
   }
 
-  return { run, writeSceneFile, request, dispose };
+  return { run, writeSceneFile, request, validate: ensureCompatible, dispose };
 }
