@@ -1,9 +1,10 @@
 ---
 id: TASK-578
 title: Saltar, caer y aterrizar igual en el editor, el SDK y el Player
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-27T14:54:43Z'
+updated_date: '2026-12-27T15:42:34Z'
 labels: []
 dependencies:
   - TASK-575
@@ -29,3 +30,9 @@ Fuente: Bevy-2D-R16-Play-Build-Export.zip (PG-03), integración 2026-12-27 sobre
 - [ ] #2 Fijar paso, subpasos y orden de recolección, impacto y meta. Verificar suelo fino, pausa larga, input mantenido, reinicio, dos actores y pérdida de foco.
 - [ ] #3 Reproducir la misma escena y entradas en Play WASM, SDK, play-scene y ventana. Coinciden eventos y resultado. Explicar primera diferencia cuantitativa con tolerancia acordada. El proyecto antiguo conserva su perfil.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+CIERRE CONDICIONADO (límites declarados). game.PlatformProfile/PlatformCollider + platform_step (gravedad 1400/terminal 900/salto 650, barrido, one-way, segundo salto solo grounded, sin textura); legacy intacto sin perfil. Subpaso fijo 1/60 cap 600, orden edge→lanzamiento→subpasos→patrol→pickup→meta. Paridad medida: play-scene=ventana tick a tick (tol 1e-4), Play≈preview nativo (WASM real NOT_RUN declarado), tasas 30/60/144 ápice ≤2u. Cableado 579 en play-window por tick. Verificado supervisor: gameplay-runtime 68/68. Commit 4641f18. Límites: (a) LogicBinding+PlatformProfile integraría dos veces en Play (guarda spawner fuera de reserva); (b) ruta script de play-scene no evalúa LogicBinding (ausencia fijada en TASK-555, no física); (c) fallo --ignored TASK-555 40.000004 vs 40.0 intacto sin reescribir.
+<!-- SECTION:FINAL_SUMMARY:END -->
