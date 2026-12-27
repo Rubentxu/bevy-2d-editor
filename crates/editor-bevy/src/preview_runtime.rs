@@ -39,10 +39,10 @@ use crate::logic_evaluator::{self, PortValue};
 // `GameplayComponents`, so preview/headless/export share one
 // definition of components, parsing, markers, clock and inputs.
 use gameplay_runtime::{
-    GameplayComponents, MatchState, enemy_patrol_system, jump_system, lab_carry_system,
-    lab_mover_system, lab_platform_system, lab_projectile_system, lab_sensing_system,
-    lab_tick_system, match_outcome_system, pickup_collision_system, player_movement_system,
-    reset_match_state,
+    GameplayComponents, MatchState, PlayerController, enemy_patrol_system, jump_system,
+    lab_carry_system, lab_mover_system, lab_platform_system, lab_projectile_system,
+    lab_sensing_system, lab_tick_system, match_outcome_system, pickup_collision_system,
+    player_movement_system, reset_match_state,
 };
 use crate::state::{
     HOT_RELOAD_BUS_FALLBACK, HotReloadRequest, PLAY_MODE_REQUEST_FALLBACK, PlayModeRequest,
@@ -2328,6 +2328,24 @@ pub fn start_engine(canvas_id: &str) {
                 .after(actuator_bus::apply_actuator_outputs)
                 .before(emit_events),
         )
+        // TASK-568: Play camera follow (minimum wiring; the preview
+        // spawned a bare Camera2d at the origin and nothing ever
+        // moved it, so the avatar left the frame at the level
+        // extremes). Runs in both modes: Playing copies the player
+        // position, Edit restores the authored origin view. Ordered
+        // after every Transform writer on the player path so the
+        // follow reads post-move positions in the same frame.
+        .add_systems(
+            Update,
+            follow_player_camera
+                .after(process_play_mode_request)
+                .after(process_commands)
+                .after(actuator_bus::apply_actuator_outputs)
+                .after(advance_animation_clips)
+                .after(integrate_preview_velocity)
+                .after(crate::rig_runtime::sync_rig_studio_preview)
+                .before(emit_events),
+        )
         .add_systems(Last, emit_events)
         .run();
 
@@ -2564,6 +2582,43 @@ fn publish_match_state(state: Res<MatchState>, mut last: Local<Option<(String, u
     if last.as_ref() != Some(&current) {
         crate::preview_inspector::set_match_state(&current.0, current.1, current.2);
         *last = Some(current);
+    }
+}
+
+/// TASK-568: camera follow for Play (LUMI-14 draft validation).
+/// The preview spawns one bare `Camera2d` at the origin and, before
+/// this wiring, nothing moved it in either mode: at the level
+/// extremes (LUMI spawn x=-320, goal x=+320 on a 800-wide ground)
+/// the avatar sat at — or beyond — the frame edge in any canvas
+/// narrower than the level. In Playing the camera copies the
+/// [`PlayerController`] entity's x/y every frame (z preserved), so
+/// the avatar stays centered at both extremes and when Play is
+/// (re-)entered; in Edit it restores the authored origin view the
+/// shell's pointer mapping assumes. First camera / first player
+/// wins; no player in Playing leaves the camera untouched.
+#[allow(dead_code)] // registered in the wasm app builder; native tests drive it directly
+fn follow_player_camera(
+    mode: Res<PlayMode>,
+    mut cameras: Query<
+        &mut Transform,
+        (With<Camera2d>, Without<SceneEntity>, Without<PlayerController>),
+    >,
+    players: Query<&Transform, (With<PlayerController>, Without<Camera2d>)>,
+) {
+    let Some(mut camera) = cameras.iter_mut().next() else {
+        return;
+    };
+    let z = camera.translation.z;
+    match *mode {
+        PlayMode::Playing => {
+            if let Some(player) = players.iter().next() {
+                camera.translation =
+                    Vec3::new(player.translation.x, player.translation.y, z);
+            }
+        }
+        PlayMode::Edit => {
+            camera.translation = Vec3::new(0.0, 0.0, z);
+        }
     }
 }
 
@@ -6432,6 +6487,106 @@ mod play_match_surface_tests {
             metrics_json()["match_outcome"],
             "lose_enemy",
             "HUD surface publishes lose_enemy"
+        );
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// TASK-568: Play camera follow (LUMI extremes, Play re-entry, Edit restore)
+// ─────────────────────────────────────────────────────────────────────────────
+
+#[cfg(test)]
+mod play_camera_follow_tests {
+    use super::*;
+
+    fn camera_app() -> (App, bevy::prelude::Entity, bevy::prelude::Entity) {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins);
+        app.world_mut().insert_resource(PlayMode::Playing);
+        app.add_systems(Update, follow_player_camera);
+        app.edit_schedule(Update, |schedule| {
+            schedule.set_executor(bevy::ecs::schedule::SingleThreadedExecutor::new());
+        });
+        let world = app.world_mut();
+        let camera = world
+            .spawn((
+                Camera2d,
+                Transform::from_translation(Vec3::new(0.0, 0.0, 999.0)),
+            ))
+            .id();
+        let player = world
+            .spawn((
+                SceneEntity,
+                Name::new("Player"),
+                Transform::from_translation(Vec3::new(-320.0, 0.0, 0.0)),
+                PlayerController::default(),
+            ))
+            .id();
+        (app, camera, player)
+    }
+
+    fn move_player(app: &mut App, player: bevy::prelude::Entity, x: f32, y: f32) {
+        app.world_mut().get_mut::<Transform>(player).unwrap().translation =
+            Vec3::new(x, y, 0.0);
+    }
+
+    fn camera_pos(app: &App, camera: bevy::prelude::Entity) -> Vec3 {
+        app.world().get::<Transform>(camera).unwrap().translation
+    }
+
+    /// Characterization of the pre-568 gap, made executable: the
+    /// preview's bare Camera2d never moved, so at the LUMI level
+    /// extremes (spawn -320, goal +320) the avatar was off-frame in
+    /// any canvas narrower than the 800-wide level. The follow
+    /// wiring keeps the avatar centered at both extremes, snaps on
+    /// Play (re-)entry frame one, preserves camera z, and restores
+    /// the authored origin view on Stop (Edit).
+    #[test]
+    fn follow_centers_avatar_at_extremes_and_edit_restores_origin() {
+        let (mut app, camera, player) = camera_app();
+
+        // Left extreme (LUMI spawn): centered on the first frame.
+        app.update();
+        assert_eq!(camera_pos(&app, camera), Vec3::new(-320.0, 0.0, 999.0));
+
+        // Right extreme (LUMI goal area, elevated): follows x and y.
+        move_player(&mut app, player, 320.0, 40.0);
+        app.update();
+        assert_eq!(camera_pos(&app, camera), Vec3::new(320.0, 40.0, 999.0));
+
+        // Stop -> Edit: authored origin view restored, z preserved.
+        app.world_mut().insert_resource(PlayMode::Edit);
+        app.update();
+        assert_eq!(camera_pos(&app, camera), Vec3::new(0.0, 0.0, 999.0));
+
+        // Play re-entry: camera snaps back to the avatar, no empty
+        // frame parked at the origin.
+        app.world_mut().insert_resource(PlayMode::Playing);
+        app.update();
+        assert_eq!(camera_pos(&app, camera), Vec3::new(320.0, 40.0, 999.0));
+    }
+
+    #[test]
+    fn follow_without_player_is_a_no_op_in_play() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins);
+        app.world_mut().insert_resource(PlayMode::Playing);
+        app.add_systems(Update, follow_player_camera);
+        app.edit_schedule(Update, |schedule| {
+            schedule.set_executor(bevy::ecs::schedule::SingleThreadedExecutor::new());
+        });
+        let camera = app
+            .world_mut()
+            .spawn((
+                Camera2d,
+                Transform::from_translation(Vec3::new(10.0, 20.0, 999.0)),
+            ))
+            .id();
+        app.update();
+        assert_eq!(
+            camera_pos(&app, camera),
+            Vec3::new(10.0, 20.0, 999.0),
+            "no PlayerController entity: camera untouched, no panic"
         );
     }
 }
