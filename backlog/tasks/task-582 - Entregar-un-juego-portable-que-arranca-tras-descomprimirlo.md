@@ -1,9 +1,10 @@
 ---
 id: TASK-582
 title: Entregar un juego portable que arranca tras descomprimirlo
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-27T14:55:17Z'
+updated_date: '2026-12-27T15:48:58Z'
 labels: []
 dependencies:
   - TASK-580
@@ -28,3 +29,9 @@ Fuente: Bevy-2D-R16-Play-Build-Export.zip (PG-07), integración 2026-12-27 sobre
 - [ ] #2 Probar desde un perfil limpio sin red y ubicación de solo lectura con espacios. Registrar plataforma gráfica y ABI. Abrir ventana, mover, perder, reiniciar, ganar y cerrar. Directorio de datos de usuario separado.
 - [ ] #3 Si falla integridad, compatibilidad o recurso esencial, mostrar causa antes de empezar. Distinguir paquete creado de verificado en host objetivo. Mantener exportaciones de código y respaldos.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+editor-build-cli export|verify + scripts/export-game.sh + just export-game: tar determinista por id inmutable (sha256 BUILD-INFO o plan_fingerprint; mismo id=mismo sha256 probado), EXPORT-INFO.json (icono o null declarado, controles, SYSTEM-REQUIREMENTS, licencia, digests), verify con causa nombrada pre-arranque (integridad/compatibilidad), created_not_verified_on_target vs verified_on_this_host. Consumer-test real: perfil limpio sin red (unshare -rn), ruta con espacios solo-lectura, identidad pre/post, probes mover/restart/lose/win/cierre y ventana real en Bazzite 45 (timeout_exit=124, Vulkan RTX4060Ti); host_minimal_linux NOT_RUN declarado. Verificado supervisor: game_build 10/10. Commit bb799a1.
+<!-- SECTION:FINAL_SUMMARY:END -->
