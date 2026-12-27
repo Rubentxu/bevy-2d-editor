@@ -10,10 +10,24 @@
 
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 
 use crate::logic_evaluator::PortValue;
 pub use editor_model::runtime::{ActuatorBus, ActuatorOutput};
+
+// TASK-612: movement-intent routing needs the shared platform body
+// and movement-owner resolution from `gameplay-runtime` (the crate
+// below `editor-bevy` in the dependency direction — no cycle).
+use gameplay_runtime::components::{MovementOwner, PlatformBody, PlayerController};
+use gameplay_runtime::{effective_movement_owner, resolve_movement_owner};
+
+thread_local! {
+    /// Actors already diagnosed for an ambiguous movement owner, so
+    /// the per-frame consumer warns once per actor, not per drain.
+    static AMBIGUOUS_OWNER_WARNED: std::cell::RefCell<HashSet<u64>> =
+        RefCell::new(HashSet::new());
+}
 
 /// Submit an actuator output to the session-owned bus.
 ///
@@ -76,6 +90,12 @@ pub fn apply_actuator_outputs(
     mut transforms: Query<&mut Transform>,
     mut sprites: Query<&mut Sprite>,
     mut velocities: Query<&mut crate::preview_runtime::Velocity>,
+    // TASK-612: body carriers route movement intents to the shared
+    // platform integrator; controller/owner queries enforce the
+    // single movement owner (no duplicate impulse/displacement).
+    mut bodies: Query<&mut PlatformBody>,
+    controllers: Query<&PlayerController>,
+    owners: Query<&MovementOwner>,
     stable_ids: Query<&crate::preview_runtime::SceneStableId>,
     anim_bindings: Query<&crate::preview_runtime::AnimationBinding>,
     // TASK-423: owning world's playback queue for SetAnimation intents.
@@ -123,9 +143,38 @@ pub fn apply_actuator_outputs(
         let resolved_vx = resolved_axis("velocity_x");
         let resolved_vy = resolved_axis("velocity_y");
 
+        // TASK-612 single movement owner: movement intents
+        // (impulse/velocity_*) apply only when the logic route owns
+        // the actor. An ambiguous actor (PlayerController + binding,
+        // no explicit MovementOwner) is diagnosed once and its logic
+        // intents are suppressed — the player route moves it exactly
+        // once. Non-movement fields keep their existing routing.
+        let has_ctrl = controllers.get(entity).is_ok();
+        let explicit_owner = owners.get(entity).ok().copied();
+        let ambiguous = resolve_movement_owner(has_ctrl, true, explicit_owner).is_err();
+        if ambiguous {
+            let first =
+                AMBIGUOUS_OWNER_WARNED.with(|warned| warned.borrow_mut().insert(entity.to_bits()));
+            if first {
+                crate::preview_runtime::warn_animation_clip(&format!(
+                    "[editor-bevy] logic movement intents on entity {} suppressed: \
+                     ambiguous movement owner (game.PlayerController + \
+                     editor.LogicBinding without an explicit MovementOwner); \
+                     assign an explicit MovementOwner to choose the route",
+                    entity.to_bits()
+                ));
+            }
+        }
+        let logic_moves = !ambiguous
+            && effective_movement_owner(has_ctrl, true, explicit_owner)
+                == Some(MovementOwner::Logic);
+
         for output in entity_outputs {
             if output.field == "velocity_x" || output.field == "velocity_y" {
                 continue; // applied once, arbitrated above
+            }
+            if output.field == "impulse" && !logic_moves {
+                continue;
             }
             apply_single_output(
                 entity,
@@ -133,14 +182,22 @@ pub fn apply_actuator_outputs(
                 &mut transforms,
                 &mut sprites,
                 &mut velocities,
+                &mut bodies,
                 &stable_ids,
                 &anim_bindings,
                 playback.as_deref_mut(),
             );
         }
 
-        if resolved_vx.is_some() || resolved_vy.is_some() {
-            if let Ok(mut velocity) = velocities.get_mut(entity) {
+        if logic_moves && (resolved_vx.is_some() || resolved_vy.is_some()) {
+            if let Ok(mut body) = bodies.get_mut(entity) {
+                if let Some(vx) = resolved_vx {
+                    body.velocity[0] = vx;
+                }
+                if let Some(vy) = resolved_vy {
+                    body.velocity[1] = vy;
+                }
+            } else if let Ok(mut velocity) = velocities.get_mut(entity) {
                 if let Some(vx) = resolved_vx {
                     velocity.linvel.x = vx;
                 }
@@ -158,6 +215,7 @@ fn apply_single_output(
     transforms: &mut Query<&mut Transform>,
     sprites: &mut Query<&mut Sprite>,
     velocities: &mut Query<&mut crate::preview_runtime::Velocity>,
+    bodies: &mut Query<&mut PlatformBody>,
     stable_ids: &Query<&crate::preview_runtime::SceneStableId>,
     anim_bindings: &Query<&crate::preview_runtime::AnimationBinding>,
     playback: Option<&mut crate::preview_runtime::AnimationPlayback>,
@@ -258,7 +316,32 @@ fn apply_single_output(
         // apply unconditionally. No Velocity component => no-op:
         // preview spawns attach one to every LogicBinding entity.
         "impulse" => {
-            if let Ok(mut velocity) = velocities.get_mut(entity) {
+            // TASK-612: body carriers route the impulse to the
+            // shared platform body (its single integrator consumes
+            // it this tick); Velocity-only actors keep the preview
+            // route. Same grounded gate and scale either way.
+            if let Ok(mut body) = bodies.get_mut(entity) {
+                match &output.value {
+                    PortValue::Vec2 { x, y } => {
+                        if *y > 0.0 && body.grounded {
+                            body.velocity[1] += y * IMPULSE_VELOCITY_SCALE;
+                        } else if *y < 0.0 {
+                            body.velocity[1] += y * IMPULSE_VELOCITY_SCALE;
+                        }
+                        if *x != 0.0 {
+                            body.velocity[0] += x * IMPULSE_VELOCITY_SCALE;
+                        }
+                    }
+                    PortValue::Float(v) => {
+                        if *v > 0.0 && body.grounded {
+                            body.velocity[1] += v * IMPULSE_VELOCITY_SCALE;
+                        } else if *v < 0.0 {
+                            body.velocity[1] += v * IMPULSE_VELOCITY_SCALE;
+                        }
+                    }
+                    _ => {}
+                }
+            } else if let Ok(mut velocity) = velocities.get_mut(entity) {
                 match &output.value {
                     PortValue::Vec2 { x, y } => {
                         if *y > 0.0 && velocity.grounded {

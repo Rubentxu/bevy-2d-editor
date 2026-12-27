@@ -249,6 +249,198 @@ pub fn evaluate_logic_binding_headless(
         .collect())
 }
 
+/// Impulse velocity scale of the body consumer (TASK-147): recipe
+/// force 1.0 becomes a 650 u/s velocity change — the same take-off
+/// velocity the platform profile defaults to.
+pub const LOGIC_IMPULSE_VELOCITY_SCALE: f32 = 650.0;
+
+/// Keys the `sensor.key_pressed` recipe nodes can observe headlessly
+/// (TASK-612): the held-key names are the Bevy `KeyCode` Debug names
+/// the evaluator matches against.
+const LOGIC_SENSOR_KEYS: [KeyCode; 9] = [
+    KeyCode::Space,
+    KeyCode::ArrowLeft,
+    KeyCode::ArrowRight,
+    KeyCode::ArrowUp,
+    KeyCode::ArrowDown,
+    KeyCode::KeyA,
+    KeyCode::KeyD,
+    KeyCode::KeyW,
+    KeyCode::KeyS,
+];
+
+/// Held-key name set for one headless tick, read from the shared
+/// `ButtonInput<KeyCode>` resource every profile feeds.
+pub fn logic_sensor_held_keys(keys: &ButtonInput<KeyCode>) -> HashSet<String> {
+    LOGIC_SENSOR_KEYS
+        .iter()
+        .filter(|key| keys.pressed(**key))
+        .map(|key| format!("{key:?}"))
+        .collect()
+}
+
+/// Apply one tick's drained actuator outputs to a
+/// [`PlatformBody`](gameplay_runtime::components::PlatformBody) —
+/// the single consumer rule set every headless/manual profile
+/// shares (TASK-612, BR-02): the controller (logic evaluation)
+/// produces intentions, this consumer records them on the body and
+/// the one platform integrator updates the position. Continuous
+/// axes use last-non-zero-wins (an all-zero drain stops the axis);
+/// an up impulse launches only while grounded.
+pub fn apply_logic_outputs_to_platform_body(
+    outputs: &[crate::actuator_bus::ActuatorOutput],
+    body: &mut gameplay_runtime::components::PlatformBody,
+) {
+    for field in ["velocity_x", "velocity_y"] {
+        let mut any = false;
+        let mut resolved = 0.0f32;
+        for output in outputs.iter().filter(|o| o.field == field) {
+            if let PortValue::Float(v) = output.value {
+                any = true;
+                if v != 0.0 {
+                    resolved = v;
+                }
+            }
+        }
+        if any {
+            if field == "velocity_x" {
+                body.velocity[0] = resolved;
+            } else {
+                body.velocity[1] = resolved;
+            }
+        }
+    }
+    for output in outputs.iter().filter(|o| o.field == "impulse") {
+        match output.value {
+            PortValue::Vec2 { x, y } => {
+                if y > 0.0 && body.grounded {
+                    body.velocity[1] += y * LOGIC_IMPULSE_VELOCITY_SCALE;
+                } else if y < 0.0 {
+                    body.velocity[1] += y * LOGIC_IMPULSE_VELOCITY_SCALE;
+                }
+                if x != 0.0 {
+                    body.velocity[0] += x * LOGIC_IMPULSE_VELOCITY_SCALE;
+                }
+            }
+            PortValue::Float(v) => {
+                if v > 0.0 && body.grounded {
+                    body.velocity[1] += v * LOGIC_IMPULSE_VELOCITY_SCALE;
+                } else if v < 0.0 {
+                    body.velocity[1] += v * LOGIC_IMPULSE_VELOCITY_SCALE;
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// One-shot diagnostics for bindings that fail headless evaluation
+/// or carry an ambiguous movement owner (TASK-612): recorded once
+/// per entity+asset, never spammed per tick.
+#[derive(Debug, Default, Resource)]
+pub struct HeadlessLogicDiagnostics {
+    pub seen: HashSet<(u64, String)>,
+}
+
+fn warn_headless_logic(message: &str) {
+    #[cfg(target_arch = "wasm32")]
+    web_sys::console::warn_1(&wasm_bindgen::JsValue::from_str(message));
+    #[cfg(not(target_arch = "wasm32"))]
+    eprintln!("{}", message);
+}
+
+/// TASK-612 shared headless evaluation system for manual-stack
+/// profiles (play-window FixedUpdate, playtest harness Update):
+/// evaluate every `LogicBinding` actor once per tick with the
+/// tick's held keys and record the intentions on its
+/// [`PlatformBody`](gameplay_runtime::components::PlatformBody),
+/// which the shared platform integrator then moves — the
+/// controller never writes `Transform` itself. Register it
+/// immediately before `platform_profile_system`.
+///
+/// Movement ownership (TASK-576/612 AC2): only logic-owned actors
+/// receive intents. An actor carrying both `game.PlayerController`
+/// and a binding without an explicit `MovementOwner` is ambiguous:
+/// intents are suppressed (the player route alone moves it, exactly
+/// once) and the demand for an explicit owner is diagnosed once
+/// per actor. Actors without a body are evaluated and drained but
+/// not moved (no integrator exists for them in these profiles).
+#[allow(clippy::type_complexity)]
+pub fn evaluate_logic_bindings_system(
+    keys: Res<ButtonInput<KeyCode>>,
+    mut diagnostics: Option<ResMut<HeadlessLogicDiagnostics>>,
+    mut q: Query<(
+        Entity,
+        Option<&crate::bevy_logic_binding::LogicBinding>,
+        Option<&gameplay_runtime::components::LogicBindingData>,
+        Option<&mut gameplay_runtime::components::PlatformBody>,
+        Option<&gameplay_runtime::components::PlayerController>,
+        Option<&gameplay_runtime::components::MovementOwner>,
+    )>,
+) {
+    use gameplay_runtime::components::MovementOwner;
+    if q.is_empty() {
+        return;
+    }
+    let held_keys = logic_sensor_held_keys(&keys);
+    for (entity, binding, data, body, player, owner) in &mut q {
+        // Binding identity: the Bevy component when present, else
+        // the plain-data link a match restore respawns (TASK-612:
+        // restore recreates actors with `LogicBindingData` only).
+        let Some((asset_id, version)) = binding
+            .as_ref()
+            .map(|b| (b.asset_id.clone(), b.version))
+            .or_else(|| data.as_ref().map(|d| (d.asset_id.clone(), d.version)))
+        else {
+            continue;
+        };
+        let has_ctrl = player.is_some();
+        let explicit = owner.copied();
+        if gameplay_runtime::resolve_movement_owner(has_ctrl, true, explicit).is_err() {
+            let diagnosed = diagnostics
+                .as_deref_mut()
+                .is_some_and(|d| d.seen.insert((entity.to_bits(), asset_id.clone())));
+            if diagnosed {
+                warn_headless_logic(&format!(
+                    "[editor-bevy] logic binding {} on entity {}: ambiguous movement \
+                     owner (game.PlayerController + editor.LogicBinding without an \
+                     explicit MovementOwner); logic movement intents suppressed — \
+                     assign an explicit MovementOwner to choose the route",
+                    asset_id,
+                    entity.to_bits()
+                ));
+            }
+            continue;
+        }
+        if gameplay_runtime::effective_movement_owner(has_ctrl, true, explicit)
+            != Some(MovementOwner::Logic)
+        {
+            continue;
+        }
+        let outputs =
+            match evaluate_logic_binding_headless(&asset_id, version, entity.to_bits(), &held_keys)
+            {
+                Ok(outputs) => outputs,
+                Err(error) => {
+                    let diagnosed = diagnostics
+                        .as_deref_mut()
+                        .is_some_and(|d| d.seen.insert((entity.to_bits(), asset_id.clone())));
+                    if diagnosed {
+                        warn_headless_logic(&format!(
+                            "[editor-bevy] logic binding {} on entity {} not evaluated: {error}",
+                            asset_id,
+                            entity.to_bits()
+                        ));
+                    }
+                    continue;
+                }
+            };
+        if let Some(mut body) = body {
+            apply_logic_outputs_to_platform_body(&outputs, &mut body);
+        }
+    }
+}
+
 /// TASK-579 (AC2 restart): clear every piece of sensor/bus state a
 /// previous session may have left behind — held keys in the legacy
 /// fallback, pending animation-marker crossings and queued actuator

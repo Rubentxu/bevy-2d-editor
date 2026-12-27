@@ -46,6 +46,7 @@ use crate::{
     BevyEntity, OperationLogState, PlayMode, SceneDocumentState, SceneEntity, SceneInstanceChild,
     TransformSnapshot, source_files,
 };
+use gameplay_runtime::components::PlatformBody;
 use gameplay_runtime::{
     GameplayComponents, JumpState, MatchState, MovementOwner, PlayerController,
     advance_world_step_clock, jump::capture_jump_edge_system, match_outcome_system,
@@ -2085,11 +2086,11 @@ pub fn add_preview_gameplay_systems(app: &mut App) {
     // with a deferred flush between them, so the score settles
     // on the collection tick in every executor (the old preview
     // tuple had no pickup→match edge and lagged one frame under
-    // pooled executors). Declared limit (unchanged): an actor
-    // carrying BOTH a LogicBinding (preview Velocity route) and
-    // a PlatformProfile would integrate twice in Play — do not
-    // author both on one actor until the preview spawner guards
-    // it. TASK-571 latching stays observational (never freezes
+    // pooled executors). TASK-612: an actor carrying BOTH a
+    // LogicBinding and a PlatformProfile integrates exactly once
+    // in Play — its intents route to the PlatformBody (see
+    // `actuator_bus::apply_actuator_outputs`) and the preview
+    // Velocity integrator skips body carriers. TASK-571 latching stays observational (never freezes
     // movement), like every other profile; `publish_match_state`
     // below surfaces the tuple on the preview metrics.
     gameplay_runtime::add_gameplay_systems_in(
@@ -4053,6 +4054,7 @@ pub fn integrate_preview_velocity(
         Option<&Sprite>,
         Option<&PlayerController>,
         Option<&MovementOwner>,
+        Option<&PlatformBody>,
     )>,
     floors_query: Query<(&Transform, Option<&Sprite>), Without<Velocity>>,
     images: Res<Assets<Image>>,
@@ -4095,13 +4097,24 @@ pub fn integrate_preview_velocity(
     let virtual_top = floors.iter().map(|f| f.top).reduce(f32::min);
 
     for _ in 0..steps {
-        for (mut transform, mut velocity, sprite, has_player, owner) in movables.iter_mut() {
+        for (mut transform, mut velocity, sprite, has_player, owner, platform_body) in
+            movables.iter_mut()
+        {
             // Single movement owner (TASK-576): player-owned actors
             // (explicit, or unresolved both-routes legacy fallback)
             // are integrated by the PlayerController route only.
             let player_owned = owner == Some(&MovementOwner::PlayerController)
                 || (owner.is_none() && has_player.is_some());
             if player_owned {
+                continue;
+            }
+            // Single integrator (TASK-612, BR-02): an actor carrying
+            // a PlatformBody is integrated by the shared platform
+            // integrator (`platform_profile_system` in the gameplay
+            // step); this preview integrator must never move it a
+            // second time. Logic intents for such actors are routed
+            // to the body by `apply_actuator_outputs`.
+            if platform_body.is_some() {
                 continue;
             }
             let half_size = sprite

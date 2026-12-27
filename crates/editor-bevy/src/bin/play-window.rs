@@ -107,8 +107,8 @@ use bevy::time::TimeUpdateStrategy;
 use bevy::window::{PrimaryWindow, WindowFocused};
 use editor_bevy::bevy_logic_binding::LogicBinding;
 use editor_bevy::logic_evaluator::{
-    PortValue, evaluate_logic_binding_headless, get_logic_graph_asset, register_logic_graph,
-    reset_headless_logic_state,
+    HeadlessLogicDiagnostics, evaluate_logic_bindings_system, get_logic_graph_asset,
+    register_logic_graph, reset_headless_logic_state,
 };
 use editor_bevy::player_presentation::{
     AudioCue, AudioCueBus, CueFire, MatchObservation, PresentationSupport, cues_for_transition,
@@ -1794,131 +1794,13 @@ fn ensure_logic_session() {
     reset_headless_logic_state();
 }
 
-/// One-shot diagnostics for bindings that fail headless evaluation
-/// (missing asset, unsupported node): printed once per entity+asset,
-/// never spammed per tick.
-#[derive(Debug, Default, Resource)]
-struct LogicBindingDiagnostics {
-    seen: std::collections::HashSet<(u64, String)>,
-}
-
-/// Impulse velocity scale of the preview consumer (TASK-147):
-/// recipe force 1.0 becomes a 650 u/s velocity change — the same
-/// take-off velocity the platform profile defaults to.
-const LOGIC_IMPULSE_VELOCITY_SCALE: f32 = 650.0;
-
-const LOGIC_SENSOR_KEYS: [KeyCode; 9] = [
-    KeyCode::Space,
-    KeyCode::ArrowLeft,
-    KeyCode::ArrowRight,
-    KeyCode::ArrowUp,
-    KeyCode::ArrowDown,
-    KeyCode::KeyA,
-    KeyCode::KeyD,
-    KeyCode::KeyW,
-    KeyCode::KeyS,
-];
-
-/// TASK-579 wiring (TASK-578 AC3): evaluate every
-/// `editor.LogicBinding` actor once per fixed tick with the held-key
-/// set of that tick and apply the drained outputs to the actor's
-/// [`PlatformBody`] — the same consumer rules as the preview
-/// (`actuator_bus::apply_actuator_outputs`): continuous axes use
-/// last-non-zero-wins (all-zero submits stop the actor), an up
-/// impulse launches only while grounded. Runs in `FixedUpdate`
-/// immediately before [`platform_profile_system`], so an impulse
-/// written this tick integrates this tick, exactly like the legacy
-/// jump in the shared bundle. Actors without a body (legacy scenes
-/// whose bindings were not seeded — see
-/// [`seed_platform_bodies_from_doc`]) are evaluated and drained but
-/// not moved: no integrator exists for them in this profile.
-#[allow(clippy::type_complexity)]
-fn evaluate_logic_bindings_headless(
-    keys: Res<ButtonInput<KeyCode>>,
-    mut diagnostics: Option<ResMut<LogicBindingDiagnostics>>,
-    mut q: Query<(
-        Entity,
-        &LogicBinding,
-        Option<&mut PlatformBody>,
-        Option<&PlayerController>,
-    )>,
-) {
-    if q.is_empty() {
-        return;
-    }
-    let held_keys: std::collections::HashSet<String> = LOGIC_SENSOR_KEYS
-        .iter()
-        .filter(|key| keys.pressed(**key))
-        .map(|key| format!("{key:?}"))
-        .collect();
-    for (entity, binding, body, _player) in &mut q {
-        let outputs = match evaluate_logic_binding_headless(
-            &binding.asset_id,
-            binding.version,
-            entity.to_bits(),
-            &held_keys,
-        ) {
-            Ok(outputs) => outputs,
-            Err(error) => {
-                let diagnosed = diagnostics
-                    .as_deref_mut()
-                    .is_some_and(|d| d.seen.insert((entity.to_bits(), binding.asset_id.clone())));
-                if diagnosed {
-                    eprintln!(
-                        "play-window: logic binding {} on entity {} not evaluated: {error}",
-                        binding.asset_id,
-                        entity.to_bits()
-                    );
-                }
-                continue;
-            }
-        };
-        let Some(mut body) = body else { continue };
-        // Continuous axes first (preview arbitration): last
-        // non-zero submitted value wins; an all-zero drain stops.
-        for field in ["velocity_x", "velocity_y"] {
-            let mut any = false;
-            let mut resolved = 0.0f32;
-            for output in outputs.iter().filter(|o| o.field == field) {
-                if let PortValue::Float(v) = output.value {
-                    any = true;
-                    if v != 0.0 {
-                        resolved = v;
-                    }
-                }
-            }
-            if any {
-                if field == "velocity_x" {
-                    body.velocity[0] = resolved;
-                } else {
-                    body.velocity[1] = resolved;
-                }
-            }
-        }
-        for output in outputs.iter().filter(|o| o.field == "impulse") {
-            match output.value {
-                PortValue::Vec2 { x, y } => {
-                    if y > 0.0 && body.grounded {
-                        body.velocity[1] += y * LOGIC_IMPULSE_VELOCITY_SCALE;
-                    } else if y < 0.0 {
-                        body.velocity[1] += y * LOGIC_IMPULSE_VELOCITY_SCALE;
-                    }
-                    if x != 0.0 {
-                        body.velocity[0] += x * LOGIC_IMPULSE_VELOCITY_SCALE;
-                    }
-                }
-                PortValue::Float(v) => {
-                    if v > 0.0 && body.grounded {
-                        body.velocity[1] += v * LOGIC_IMPULSE_VELOCITY_SCALE;
-                    } else if v < 0.0 {
-                        body.velocity[1] += v * LOGIC_IMPULSE_VELOCITY_SCALE;
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-}
+/// TASK-612: headless LogicBinding evaluation is the shared
+/// `editor_bevy::logic_evaluator::evaluate_logic_bindings_system`
+/// (registered in [`register_player_systems`] immediately before
+/// [`platform_profile_system`]): the controller produces intents,
+/// the shared consumer records them on the actor's `PlatformBody`
+/// and the single platform integrator moves it. Movement-owner
+/// guarding (AC2) lives in that shared system.
 
 /// Seed platform bodies/colliders the harness loader cannot:
 /// `editor.LogicBinding` actors gain a binding + default platform
@@ -2225,7 +2107,7 @@ fn register_player_systems(app: &mut App, audio_device_available: bool) {
     init_gameplay_resources(app);
     app.init_resource::<PlayerWindowState>();
     app.init_resource::<WasdMirrorState>();
-    app.init_resource::<LogicBindingDiagnostics>();
+    app.init_resource::<HeadlessLogicDiagnostics>();
     // TASK-584: cue observer over the default bank; audible
     // only when the caller declares a device (window app with
     // its audio backend present), silent-recorded otherwise.
@@ -2245,11 +2127,13 @@ fn register_player_systems(app: &mut App, audio_device_available: bool) {
         None::<NoStepAnchor>,
         None::<NoStepAnchor>,
     );
-    // TASK-579 wiring: evaluate LogicBindings headlessly once per
-    // fixed tick, before the platform integrator consumes outputs.
+    // TASK-579/612 wiring: evaluate LogicBindings headlessly once
+    // per fixed tick through the shared system (owner-guarded,
+    // TASK-612 AC2), before the platform integrator consumes the
+    // intents recorded on the bodies this same tick.
     app.add_systems(
         FixedUpdate,
-        evaluate_logic_bindings_headless
+        evaluate_logic_bindings_system
             .before(platform_profile_system)
             .run_if(fixed_step_allowed),
     );
@@ -3373,6 +3257,95 @@ mod tests {
         panic!("entity {name} present");
     }
 
+    fn named_entity(world: &World, name: &str) -> Entity {
+        for entity in world.iter_entities() {
+            let entity = entity.id();
+            if world.get::<Name>(entity).map(|n| n.as_str()) == Some(name) {
+                return entity;
+            }
+        }
+        panic!("entity {name} present");
+    }
+
+    /// TASK-612 tape (reposo, Space, ArrowUp, dirección) over the
+    /// headless player app — the same sequence the preview and
+    /// harness tapes drive. Returns the per-tick position trace.
+    fn drive_logic_tape(app: &mut App) -> Vec<(f32, f32)> {
+        let player = named_entity(app.world(), "Player");
+        let grounded = |app: &App| {
+            app.world()
+                .get::<PlatformBody>(player)
+                .map(|b| b.grounded)
+                .unwrap_or(false)
+        };
+        let mut trace: Vec<(f32, f32)> = Vec::new();
+        let mut tick = |app: &mut App, input: TickInput, trace: &mut Vec<(f32, f32)>| {
+            drive_headless_tick(app, input);
+            trace.push(named_world_pos(app.world(), "Player"));
+        };
+        tick(app, TickInput::NONE, &mut trace);
+        tick(app, TickInput::NONE, &mut trace);
+        let rest = named_world_pos(app.world(), "Player");
+        assert_eq!(rest, (0.0, -174.0), "tape rest");
+        assert!(grounded(app), "tape rest grounded");
+        for segment in ["Space", "ArrowUp"] {
+            if segment == "Space" {
+                tick(app, TickInput::JUMP, &mut trace);
+            } else {
+                drive_headless_tick(app, TickInput::NONE);
+                app.world_mut()
+                    .get_resource_mut::<ButtonInput<KeyCode>>()
+                    .unwrap()
+                    .press(KeyCode::ArrowUp);
+                app.update();
+                trace.push(named_world_pos(app.world(), "Player"));
+                app.world_mut()
+                    .get_resource_mut::<ButtonInput<KeyCode>>()
+                    .unwrap()
+                    .release(KeyCode::ArrowUp);
+            }
+            let mut apex = rest.1;
+            let mut landed = false;
+            for _ in 0..40 {
+                tick(app, TickInput::NONE, &mut trace);
+                apex = apex.max(named_world_pos(app.world(), "Player").1);
+                if grounded(app) {
+                    landed = true;
+                    break;
+                }
+            }
+            let rise = apex - rest.1;
+            assert!(
+                (120.0..=175.0).contains(&rise),
+                "{segment} jump rise {rise} (apex={apex})"
+            );
+            assert!(landed, "{segment} must land again");
+            assert_eq!(
+                named_world_pos(app.world(), "Player").1,
+                rest.1,
+                "{segment} landing returns to rest"
+            );
+        }
+        for _ in 0..5 {
+            tick(app, TickInput::RIGHT, &mut trace);
+        }
+        let x_held = named_world_pos(app.world(), "Player").0;
+        assert!(x_held > rest.0 + 50.0, "ArrowRight displaces, x={x_held}");
+        for _ in 0..3 {
+            tick(app, TickInput::NONE, &mut trace);
+        }
+        let x_stopped = named_world_pos(app.world(), "Player").0;
+        for _ in 0..3 {
+            tick(app, TickInput::NONE, &mut trace);
+        }
+        assert_eq!(
+            named_world_pos(app.world(), "Player").0,
+            x_stopped,
+            "release stops displacement"
+        );
+        trace
+    }
+
     #[test]
     fn platform_profile_window_fixed_matches_headless_every_tick() {
         // AC3 (window vs SDK/headless): same authored scene +
@@ -4022,6 +3995,153 @@ mod tests {
                 .map(|t| (t[0], t[1])),
             Some((0.0, -174.0)),
             "play-scene script path: logic-bound actor inert (declared limit)"
+        );
+    }
+
+    #[test]
+    fn logic_tape_jumps_lands_and_reloads_clean_in_window() {
+        // TASK-612 AC1+AC3 (Player route): the identical tape
+        // (reposo, Space, ArrowUp, dirección) moves and lands a
+        // LogicBinding-only actor; a fresh rebuild reproduces the
+        // exact per-tick trace (no residual logic/input state).
+        let extra = r#",
+    {"type_id": "editor.LogicBinding", "values": {"asset_id": "lga_recipe_jump", "version": 1}}"#;
+        let doc = profile_fixture_doc(extra, -174.0);
+        let mut app = build_headless_player_app(&doc, None);
+        let trace1 = drive_logic_tape(&mut app);
+
+        editor_bevy::logic_evaluator::reset_headless_logic_state();
+        let mut app2 = build_headless_player_app(&doc, None);
+        let trace2 = drive_logic_tape(&mut app2);
+        assert_eq!(trace2, trace1, "fresh reload reproduces the tape exactly");
+    }
+
+    #[test]
+    fn ambiguous_controller_logic_demands_explicit_owner_in_window() {
+        // TASK-612 AC2 (Player route): PlayerController + LogicBinding
+        // with no explicit MovementOwner must not jump or drive
+        // through BOTH routes: the logic intents are suppressed with
+        // a one-time diagnostic naming the actor, the player route
+        // alone moves it (Space launch, speed 200 — not the recipe's
+        // 220), and an explicit owner re-enables exactly one route.
+        let extra = r#",
+    {"type_id": "game.PlayerController", "values": {"speed": 200.0, "jump_force": 400.0}},
+    {"type_id": "game.PlatformProfile", "values": {}},
+    {"type_id": "game.PlatformCollider", "values": {"half_width": 50.0, "half_height": 50.0, "anchor_x": 0.0, "anchor_y": 0.0, "one_way": false}},
+    {"type_id": "editor.LogicBinding", "values": {"asset_id": "lga_recipe_jump", "version": 1}}"#;
+        let doc = profile_fixture_doc(extra, -174.0);
+        let mut app = build_headless_player_app(&doc, None);
+        let player = named_entity(app.world(), "Player");
+        assert_eq!(
+            app.world().get::<MovementOwner>(player),
+            None,
+            "ambiguous actor carries no explicit owner"
+        );
+        let rest_y = named_world_pos(app.world(), "Player").1;
+        assert_eq!(rest_y, -174.0);
+
+        // ArrowUp is logic-only input: ambiguous → no logic jump.
+        drive_headless_tick(&mut app, TickInput::NONE);
+        app.world_mut()
+            .get_resource_mut::<ButtonInput<KeyCode>>()
+            .unwrap()
+            .press(KeyCode::ArrowUp);
+        app.update();
+        app.world_mut()
+            .get_resource_mut::<ButtonInput<KeyCode>>()
+            .unwrap()
+            .release(KeyCode::ArrowUp);
+        let mut apex = rest_y;
+        for _ in 0..30 {
+            drive_headless_tick(&mut app, TickInput::NONE);
+            apex = apex.max(named_world_pos(app.world(), "Player").1);
+        }
+        let rise = apex - rest_y;
+        assert!(
+            rise < 1.0,
+            "ambiguous: ArrowUp logic impulse must be suppressed, rise {rise}"
+        );
+        assert!(
+            app.world()
+                .get_resource::<HeadlessLogicDiagnostics>()
+                .is_some_and(|d| d.seen.iter().any(|(bits, asset)| {
+                    *bits == player.to_bits() && asset == "lga_recipe_jump"
+                })),
+            "ambiguous owner demand is diagnosed once for the actor"
+        );
+
+        // Space still launches exactly once through the player route.
+        drive_headless_tick(&mut app, TickInput::JUMP);
+        let mut apex = rest_y;
+        for _ in 0..30 {
+            drive_headless_tick(&mut app, TickInput::NONE);
+            apex = apex.max(named_world_pos(app.world(), "Player").1);
+        }
+        let rise = apex - rest_y;
+        assert!(
+            (120.0..=175.0).contains(&rise),
+            "single player-route launch rise {rise}"
+        );
+
+        // Lateral displacement is the player speed only (200*0.1*5).
+        let x0 = named_world_pos(app.world(), "Player").0;
+        for _ in 0..5 {
+            drive_headless_tick(&mut app, TickInput::RIGHT);
+        }
+        let dx = named_world_pos(app.world(), "Player").0 - x0;
+        assert!(
+            (dx - 100.0).abs() < 1.0,
+            "player route alone drives x, dx={dx} (logic 220 suppressed)"
+        );
+
+        // Explicit Logic owner: the logic route alone jumps on ArrowUp.
+        app.world_mut()
+            .entity_mut(player)
+            .insert(MovementOwner::Logic);
+        drive_headless_tick(&mut app, TickInput::NONE);
+        app.world_mut()
+            .get_resource_mut::<ButtonInput<KeyCode>>()
+            .unwrap()
+            .press(KeyCode::ArrowUp);
+        app.update();
+        app.world_mut()
+            .get_resource_mut::<ButtonInput<KeyCode>>()
+            .unwrap()
+            .release(KeyCode::ArrowUp);
+        let mut apex = rest_y;
+        for _ in 0..30 {
+            drive_headless_tick(&mut app, TickInput::NONE);
+            apex = apex.max(named_world_pos(app.world(), "Player").1);
+        }
+        let rise = apex - rest_y;
+        assert!(
+            (120.0..=175.0).contains(&rise),
+            "explicit Logic owner: ArrowUp jumps via logic, rise {rise}"
+        );
+
+        // Explicit PlayerController owner: logic suppressed again.
+        app.world_mut()
+            .entity_mut(player)
+            .insert(MovementOwner::PlayerController);
+        drive_headless_tick(&mut app, TickInput::NONE);
+        app.world_mut()
+            .get_resource_mut::<ButtonInput<KeyCode>>()
+            .unwrap()
+            .press(KeyCode::ArrowUp);
+        app.update();
+        app.world_mut()
+            .get_resource_mut::<ButtonInput<KeyCode>>()
+            .unwrap()
+            .release(KeyCode::ArrowUp);
+        let mut apex = rest_y;
+        for _ in 0..30 {
+            drive_headless_tick(&mut app, TickInput::NONE);
+            apex = apex.max(named_world_pos(app.world(), "Player").1);
+        }
+        let rise = apex - rest_y;
+        assert!(
+            rise < 1.0,
+            "explicit PlayerController owner: ArrowUp logic suppressed, rise {rise}"
         );
     }
 
