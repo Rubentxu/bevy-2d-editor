@@ -93,6 +93,20 @@ for (const license of ["LICENSE-MIT", "LICENSE-APACHE"]) {
   await requireFile(license, "bundle license");
 }
 
+// PWA surface (TASK-529): the installable bundle must ship its
+// manifest, generated service worker + build identity, and the
+// declared icons — all versioned as one coherent shell.
+for (const pwaFile of [
+  "manifest.webmanifest",
+  "sw.js",
+  "build-identity.json",
+  "pwa/icon-192.png",
+  "pwa/icon-512.png",
+]) {
+  announced.add(pwaFile);
+  await requireFile(pwaFile, "PWA shell (TASK-529)");
+}
+
 // Nothing beyond the announced inventory under the static trees:
 // no source code, feedback notes, screenshots, or exports.
 const STATIC_TREES = ["examples", "gallery", "kits"];

@@ -36,6 +36,7 @@ import { AutoLayerPanel } from "./components/AutoLayerPanel";
 import GameOverlay from "./components/GameOverlay";
 import ConsoleTab from "./components/ConsoleTab";
 import StatusBar from "./components/StatusBar";
+import PwaStatus from "./pwa/PwaStatus";
 import ViewportControls from "./components/ViewportControls";
 import CommandPalette from "./components/CommandPalette";
 import CheatSheet from "./components/CheatSheet";
@@ -911,6 +912,7 @@ function AppInner() {
   );
 
   return (
+    <>
     <AppShell
       handlers={handlers}
       sceneFeature={sceneFeature}
@@ -978,5 +980,7 @@ function AppInner() {
       cheatSheetGroups={cheatSheetGroups}
       editorCommands={editorCommands}
     />
+    <PwaStatus hasUnsavedChanges={anyDocumentDirty} />
+    </>
   );
 }

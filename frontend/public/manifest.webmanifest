@@ -1,0 +1,25 @@
+{
+  "name": "Bevy 2D Editor",
+  "short_name": "Bevy Editor",
+  "description": "Local-first 2D editor in the browser. Projects stay in this browser's storage (OPFS) on this origin; after the first load the editor reopens offline. Changing domain, port or browser profile means a different storage — export a backup first (see the project backup/restore flow).",
+  "id": "/",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#1a1a2e",
+  "theme_color": "#1a1a2e",
+  "icons": [
+    {
+      "src": "/pwa/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

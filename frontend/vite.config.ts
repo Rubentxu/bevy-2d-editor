@@ -14,6 +14,7 @@ import {
 import { dirname, isAbsolute, join, resolve, sep } from "path";
 import { fileURLToPath } from "url";
 import { wasmPackPlugin } from "./vite-wasm-pack-plugin";
+import { pwaPlugin } from "./vite-pwa-plugin";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -301,6 +302,7 @@ export default defineConfig({
     wasmPackPlugin(),
     repoStaticPlugin(),
     bundleStaticPlugin(),
+    pwaPlugin(),
   ],
   server: {
     fs: {

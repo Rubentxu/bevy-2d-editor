@@ -30,6 +30,7 @@ const MIME_TYPES = {
   ".mjs": "text/javascript; charset=utf-8",
   ".css": "text/css; charset=utf-8",
   ".json": "application/json; charset=utf-8",
+  ".webmanifest": "application/manifest+json; charset=utf-8",
   ".wasm": "application/wasm",
   ".png": "image/png",
   ".jpg": "image/jpeg",
@@ -72,10 +73,22 @@ if (!Number.isInteger(port) || port < 0 || port > 65535) {
 async function sendFile(res, method, filePath) {
   const body = method === "HEAD" ? undefined : await readFile(filePath);
   const ext = extname(filePath).toLowerCase();
+  // TASK-529: sw.js / build-identity.json / the manifest must
+  // revalidate on every fetch — the service-worker update check
+  // and the page's build-identity read depend on never serving a
+  // stale copy from an HTTP cache. They keep the default no-cache
+  // branch below explicitly rather than by accident.
+  const baseName = filePath.split(sep).pop() ?? "";
+  const alwaysRevalidate =
+    baseName === "sw.js" ||
+    baseName === "build-identity.json" ||
+    baseName === "manifest.webmanifest";
   res.writeHead(200, {
     "content-type": MIME_TYPES[ext] ?? "application/octet-stream",
     "content-length": (await stat(filePath)).size,
-    "cache-control": filePath.endsWith(`${sep}index.html`)
+    "cache-control": alwaysRevalidate
+      ? "no-cache"
+      : filePath.endsWith(`${sep}index.html`)
       ? "no-cache"
       : filePath.includes(`${sep}assets${sep}`)
         ? "public, max-age=31536000, immutable"

@@ -4,6 +4,7 @@ import "@fontsource/inter/600.css";
 import "@fontsource/jetbrains-mono/400.css";
 import "./styles.css";
 import App from "./App";
+import { registerPwa } from "./pwa/registerPwa";
 
 // Phase 5 — apply the persisted/system theme before the first paint so the
 // initial <html data-theme="…"> matches what useTheme() will report. This
@@ -48,3 +49,7 @@ void opfsLoadFile(DOCK_PREFS_PATH).then((result) => {
 });
 
 createRoot(document.getElementById("root")!).render(<App />);
+
+// TASK-529: register the PWA service worker (production builds
+// only; a no-op in dev and on unsupported browsers).
+registerPwa();
