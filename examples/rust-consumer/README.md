@@ -89,6 +89,99 @@ es la que usan CLI/MCP. Esta entrega no modifica ninguna API pública de
 [MATRIZ-75.md](MATRIZ-75.md): 7 cubiertas (ejercidas en esta entrega),
 65 por verificar, 3 retiradas con razón.
 
+## TASK-621 (KIT-01 R22): plataforma jugable y qué controla el salto
+
+Segundo escenario sobre el mismo contrato in-process (sin romper
+TASK-620): el módulo `rust_consumer::kit` crea una escena
+plataforma jugable con el generador Rust nativo existente
+(`build_fragment`, TASK-215; sin motor paralelo ni fork) y deja
+visible, consultable y medible qué controla el salto.
+
+### Superficie de parámetros del salto (nombrada)
+
+| Parámetro | Unidad | Defecto | Procedencia al consultar |
+|---|---|---|---|
+| `game.PlatformProfile.jump_velocity` | world units/s (velocidad de despegue) | 650 | `authored:game.PlatformProfile.jump_velocity` si está en la escena; si no, `runtime-default:PlatformProfile::default()` |
+| `game.PlatformProfile.gravity` | world units/s² | 1400 | autoría o defecto runtime |
+| `game.PlatformProfile.max_fall_speed` | world units/s | 900 | autoría o defecto runtime |
+| `game.PlayerController.jump_force` (legado) | impulsos/pulso (`y += jump_force * 0.1`) | 400 (schema) | `legacy-authored:…`; **inactivo** si hay perfil |
+
+El ápice de un salto de perfil es `jump_velocity² / (2 · gravity)`:
+subir `jump_velocity` con `gravity` fija sube el ápice
+cuadráticamente. La consulta `jump_control_report(doc, entity_id)`
+devuelve modo (`Profile`/`Legacy`), valor activo, unidad y
+procedencia; el valor legado se reporta **verbatim y nunca se
+convierte** a velocidad (sin perfil, `jump_velocity` queda `None`:
+no se inventa ninguna). La resolución de defectos es la misma del
+runtime (`parse_platform_profile`): campo a campo, ante ausencia,
+no-finito o no-positivo.
+
+Parámetros declarados del generador (misma semilla + parámetros ⇒
+bytes idénticos): `seed` (defecto 42), `platform_count` (2),
+`pickup_count` (1), `level_width` (800), `enemy_speed` (60; 0 =
+enemigo congelado) y versión de fragmento `1.0.0`.
+
+### Superficies (AC1)
+
+Asignadas por la capa kit sobre el fragmento: `ground` **sólida**
+(`one_way=false`: aterriza arriba, golpea el envés al subir),
+`platform_0` **atravesable** (`one_way=true`: aterriza desde
+arriba, atraviesa desde abajo), resto de plataformas sólidas y
+`decoration` **decorativa sin `game.PlatformCollider`** (se cae a
+través). El héroe nace de pie sobre el suelo con perfil +
+collider + `PlayerController` legado visible.
+
+### Uso y evidencia medida
+
+```sh
+cargo run --manifest-path examples/rust-consumer/Cargo.toml --bin kit-platformer -- \
+  --project-dir /ruta/al/proyecto --jump-velocity 1000 --enemy-speed 0
+# opciones: --seed --gravity --max-fall-speed --platform-count
+#           --pickup-count --level-width --scene-path --scene-id
+```
+
+Medido (integrador compartido `platform_step`, subpaso 1/60 s,
+gravedad 1400): `jump_velocity=650` ⇒ ápice **145.50** u;
+`jump_velocity=1000` ⇒ **348.83** u (Δ +203.33; teoría
+v²/2g: 150.9 / 357.1). La escena también se juega headless con el
+runner de producción ya compilado en el workspace (no reconstruido
+aquí: fuera de reserva):
+
+```sh
+play-scene --scene <proyecto>/scenes/kit621.scene.json \
+  --inputs ".,J,.,.,.,.,.,.,.,.,.,.,.,.,.,.,.,.,.,.,." --trace
+```
+
+El primer tick `.` asienta al actor (`grounded` lo mantiene el
+integrador; el lanzamiento exige suelo, como en TASK-578). Con
+650 el ápice tickeado es y=-79.83; con 1000, y=124.83 (salida del
+suelo y=-224): mismo salto, otro parámetro, otro ápice. Ambos
+aterrizan de vuelta y quedan de pie sobre `platform_0`
+(pies -148 = su cara superior).
+
+Tests focales: `cargo test --manifest-path examples/rust-consumer/Cargo.toml`
+(7 del kit: superficies aterriza/atraviesa/golpea/cae-a-través
+sobre rects parseados de la escena creada, ápice cuadrático,
+undo+reapertura, legado sin conversión, corpus congelado con
+pin del fragmento semilla 42, smoke del binario desde otro cwd).
+
+### Declaraciones honestas (NOT_RUN)
+
+- **ChangeSet contra el store**: aplicar vía `apply_change_set_at`
+  exige el borde `ApplyCommandFn` de `editor-bevy` (fuera de este
+  consumidor sin Bevy). Verificado el equivalente store sí
+  soportado: edición guardada por revisión de `jump_velocity` +
+  undo por edición inversa (payload = valor anterior) + reapertura.
+- **Corpus nativo vs WASM y retirada del gemelo JS**: fuera de la
+  reserva de esta entrega (`kits/generators/platformer-sandbox/`
+  y host WASM). Lado nativo congelado y fijado por pin
+  (`366d516d…`, semilla 42 + parámetros declarados); igualdad
+  cruzada y retirada: **NOT_RUN** aquí.
+- **Inspector GUI / ventana real**: inspector de `editor-bevy`
+  fuera de reserva; la consulta in-process `jump_control_report`
+  es el equivalente para consumidores Rust. Juego verificado por
+  `play-scene --trace` headless; ventana interactiva: **NOT_RUN**.
+
 ## Fuera del árbol
 
 El crate declara `[workspace]` propio y depende por path relativo

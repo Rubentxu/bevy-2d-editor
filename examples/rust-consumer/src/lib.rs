@@ -18,6 +18,11 @@
 //! minimal contract and for the operations that still need a
 //! facade (runtime.*, most of GameSdk, store-backed ChangeSets).
 
+/// TASK-621 (KIT-01 R22): playable platformer kit on the same
+/// in-process contract — see the module docs for the named
+/// jump-control surface and surface kinds.
+pub mod kit;
+
 use std::path::{Path, PathBuf};
 
 use editor_application::scene_service::{SceneService, SemanticError};

@@ -745,6 +745,7 @@ version = "0.1.0"
 dependencies = [
  "editor-application",
  "editor-model",
+ "gameplay-runtime",
  "serde_json",
 ]
 
