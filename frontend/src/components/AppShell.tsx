@@ -26,6 +26,7 @@ import CanvasEntityDrag, { type CanvasDragEntity } from "./CanvasEntityDrag";
 import GameOverlay from "./GameOverlay";
 import PlayPreviewBanner from "./PlayPreviewBanner";
 import PlayWindowDialog from "./PlayWindowDialog";
+import BuildExportDialog from "./BuildExportDialog";
 import StatusBar from "./StatusBar";
 import ViewportControls from "./ViewportControls";
 import DockLayout from "./Dock/DockLayout";
@@ -223,6 +224,12 @@ export function AppShell(props: AppShellProps) {
   // trigger (same selector MenuBar's focus helper uses) at open
   // time and hand it to the modal via openerRef.
   const exportOpenerRef = useRef<HTMLElement | null>(null);
+
+  // TASK-586: persistent opener for BuildExportDialog focus
+  // return (same File-trigger capture as Export Rust above; the
+  // dialog mounts only after its async plan load, so the
+  // mount-time capture alone would miss the trigger).
+  const buildExportOpenerRef = useRef<HTMLElement | null>(null);
 
   // TASK-523: persistent hidden backup-picker input (repo pattern:
   // driven by testid in specs, immune to native-picker cancel
@@ -454,6 +461,16 @@ export function AppShell(props: AppShellProps) {
               rigStudioOpen={rigStudioOpen}
               onTogglePlay={handlers.handleTogglePlay}
               onOpenPlayWindow={handlers.handleOpenPlayWindow}
+              onOpenBuildExport={(mode) => {
+                buildExportOpenerRef.current =
+                  document.querySelector<HTMLElement>(
+                    '[data-testid="menu-file"] .menu-trigger',
+                  ) ??
+                  (document.activeElement instanceof HTMLElement
+                    ? document.activeElement
+                    : null);
+                handlers.handleOpenBuildExport(mode);
+              }}
               onOpenSearch={() => setCommandPaletteOpen(true)}
               onOpenCheatSheet={() => setCheatSheetOpen(true)}
               onWelcomeTour={() => setTourOpen(true)}
@@ -867,6 +884,21 @@ export function AppShell(props: AppShellProps) {
           onConfirm={(args) => void handlers.handlePlayWindowConfirm(args)}
           onCancel={handlers.handlePlayWindowCancel}
           onBack={handlers.handlePlayWindowBack}
+        />
+      )}
+      {handlers.buildExportDialogState.kind !== "closed" && (
+        <BuildExportDialog
+          state={handlers.buildExportDialogState}
+          origin={
+            typeof window !== "undefined" ? window.location.origin : ""
+          }
+          openerRef={buildExportOpenerRef}
+          onConfirm={(args) => void handlers.handleBuildExportConfirm(args)}
+          onCancel={handlers.handleBuildExportCancel}
+          onCancelPhase={handlers.handleBuildExportCancelPhase}
+          onBack={() => void handlers.handleBuildExportBack()}
+          onRetry={() => void handlers.handleBuildExportRetry()}
+          onLocate={handlers.handleBuildExportLocate}
         />
       )}
       {handlers.projectBackupConfirmMessage !== null && (

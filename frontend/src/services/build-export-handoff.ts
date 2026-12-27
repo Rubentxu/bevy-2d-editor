@@ -1,0 +1,994 @@
+/**
+ * TASK-586 (PG-09 R16): create, run and share the chosen version
+ * from Build Game / Export Game in the GUI.
+ *
+ * The browser page cannot run the native builders
+ * (`editor-build-cli build|export|verify`, TASK-580/582), open a
+ * host folder, or know the host disk — and this module never
+ * pretends otherwise (TASK-581 honesty inherited). What the GUI
+ * really owns is the *choice*: destination + distribution
+ * profile/target, the start scene from the ordered scene list
+ * (icon, name, version, size estimate per scene), and one
+ * precise project revision packaged exactly as stored in this
+ * origin's OPFS. Confirming ("Build & Run") downloads that
+ * package plus the exact native commands — build, build with
+ * `--run`, open-folder, and export-by-immutable-id — and the
+ * package manifest records the plan fingerprint before/after,
+ * so a project that changed while the package was prepared is
+ * flagged, never silently packaged as if it were the revision
+ * the user reviewed.
+ *
+ * Pure/read-only against its source seam (OPFS in production, a
+ * fake in the node proof): nothing here writes to OPFS, mutates
+ * the draft, or launches anything.
+ */
+
+import {
+  assertSafeBackupPath,
+  buildDeterministicZip,
+  collectBackup,
+  listOpfsProjectFiles,
+  sha256Hex,
+  type BackupFileEntry,
+} from "./project-backup";
+
+export type BuildExportMode = "build" | "export";
+
+export type BuildExportPhase =
+  | "collect"
+  | "order"
+  | "hash"
+  | "pack"
+  | "verify";
+
+export const BUILD_EXPORT_PHASES: readonly BuildExportPhase[] = [
+  "collect",
+  "order",
+  "hash",
+  "pack",
+  "verify",
+];
+
+export const BUILD_EXPORT_PHASE_LABELS: Record<BuildExportPhase, string> = {
+  collect: "Collecting project files from this origin's storage",
+  order: "Ordering scenes and resolving the start scene",
+  hash: "Hashing every packaged file",
+  pack: "Packing the build package and manifest",
+  verify: "Re-checking that the project did not change",
+};
+
+export const BUILD_EXPORT_FORMAT = "bevy2d-build-export-handoff";
+export const BUILD_EXPORT_VERSION = 1;
+export const BUILD_EXPORT_MANIFEST_PATH = "build-export-handoff.json";
+export const BUILD_EXPORT_PACKAGE_NAME = "bevy2d-build-export.zip";
+export const BUILD_EXPORT_EXTRACT_DIR = "bevy2d-build-files";
+
+/** Distribution profiles the CLI accepts as a plain name (TASK-577 defaults `desktop`). */
+export const BUILD_EXPORT_PROFILES: readonly string[] = [
+  "desktop",
+  "release",
+  "debug",
+];
+
+/** The only target the template supports today (TASK-580 Linux folder). */
+export const BUILD_EXPORT_TARGETS: readonly string[] = ["linux"];
+
+export class BuildExportHandoffError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "BuildExportHandoffError";
+  }
+}
+
+/** Raised when the user cancels a running preparation (AC2). */
+export class BuildExportCancelledError extends BuildExportHandoffError {
+  constructor() {
+    super("Build preparation cancelled by the user — nothing was downloaded.");
+    this.name = "BuildExportCancelledError";
+  }
+}
+
+/** Source seam (OPFS in production, a fake in headless proofs). */
+export interface BuildExportSource {
+  listTree: () => Promise<readonly string[]>;
+  loadBinary: (path: string) => Promise<Uint8Array>;
+}
+
+export interface BuildExportSceneRow {
+  readonly path: string;
+  readonly sceneId: string | null;
+  readonly name: string;
+  readonly bytes: number;
+  readonly sha256: string;
+  /** Short content version shown in the list (first 8 hex of the file SHA-256). */
+  readonly shortVersion: string;
+  readonly isStart: boolean;
+}
+
+/** One navigable problem: what is wrong, and where it lives. */
+export interface BuildExportDiagnostic {
+  readonly code: string;
+  readonly message: string;
+  /** Store path the problem belongs to (the locate target), when applicable. */
+  readonly originPath: string | null;
+  /** In-file reference (e.g. `scenes[1]`), when applicable. */
+  readonly originRef: string | null;
+  readonly blocking: boolean;
+}
+
+export interface BuildExportPlan {
+  readonly projectName: string;
+  readonly projectVersion: string;
+  /** Project icon shipped in the package, when one exists. */
+  readonly iconPath: string | null;
+  /** Scenes in distribution order: `project.json scenes[]` first, then the rest by path. */
+  readonly scenes: readonly BuildExportSceneRow[];
+  readonly startScenePath: string | null;
+  readonly startResolution: string | null;
+  /** Sum of every collected file's bytes — the size the package will carry. */
+  readonly estimateBytes: number;
+  readonly fileCount: number;
+  /** SHA-256 over the sorted `path:sha256` lines of the collected revision. */
+  readonly fingerprint: string;
+  /** Top-level entry names already present in this origin's storage. */
+  readonly topLevelEntries: readonly string[];
+  readonly diagnostics: readonly BuildExportDiagnostic[];
+}
+
+const textEncoder = new TextEncoder();
+const textDecoder = new TextDecoder();
+
+interface SceneCandidate {
+  path: string;
+  sceneId: string | null;
+  name: string;
+  bytes: number;
+  sha256: string;
+}
+
+function parseSceneCandidate(
+  path: string,
+  bytes: Uint8Array,
+  sha256: string,
+): SceneCandidate | null {
+  if (!path.endsWith(".scene.json")) return null;
+  try {
+    const doc = JSON.parse(textDecoder.decode(bytes)) as {
+      scene_id?: unknown;
+      name?: unknown;
+    };
+    if (!doc || typeof doc !== "object" || Array.isArray(doc)) return null;
+    const stem = path
+      .split("/")
+      .pop()!
+      .slice(0, -".scene.json".length);
+    return {
+      path,
+      sceneId:
+        typeof doc.scene_id === "string" && doc.scene_id ? doc.scene_id : null,
+      name:
+        typeof doc.name === "string" && doc.name ? doc.name : stem,
+      bytes: bytes.length,
+      sha256,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function fileStem(path: string): string {
+  const base = path.split("/").pop() ?? path;
+  return base.endsWith(".scene.json")
+    ? base.slice(0, -".scene.json".length)
+    : base;
+}
+
+function isIconPath(path: string): boolean {
+  const base = path.split("/").pop() ?? path;
+  const lower = base.toLowerCase();
+  return (
+    lower === "icon.png" ||
+    lower === "icon.svg" ||
+    lower === "icon.ico" ||
+    lower === "icon.webp"
+  );
+}
+
+function shellQuote(value: string): string {
+  return `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
+/** Short human size for the estimate lines (bytes, KiB, MiB). */
+export function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
+}
+
+/** Native slug rule (TASK-580): lowercase alnum + `-`, trimmed. */
+export function slugifyProjectName(name: string): string {
+  const slug = name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+/, "")
+    .replace(/-+$/, "");
+  return slug.length > 0 ? slug : "game";
+}
+
+export function defaultBuildDestination(projectName: string): string {
+  return `dist/games/${slugifyProjectName(projectName)}`;
+}
+
+interface ProjectJsonShape {
+  name?: unknown;
+  version?: unknown;
+  scenes?: unknown;
+  active_scene?: unknown;
+}
+
+function parseProjectJson(bytes: Uint8Array | undefined): ProjectJsonShape | null {
+  if (!bytes) return null;
+  try {
+    const parsed = JSON.parse(textDecoder.decode(bytes)) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return null;
+    }
+    return parsed as ProjectJsonShape;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Order the scenes and resolve the start scene from already
+ * collected bytes (path → bytes + sha256). Shared by the live
+ * plan and by the package builder so both see the same order.
+ */
+function orderScenes(
+  files: ReadonlyMap<string, Uint8Array>,
+  hashes: ReadonlyMap<string, string>,
+  selectedStartPath: string | null,
+): {
+  rows: SceneCandidate[];
+  start: SceneCandidate | null;
+  resolution: string | null;
+  diagnostics: BuildExportDiagnostic[];
+} {
+  const candidates = [...files.entries()]
+    .map(([p, b]) =>
+      parseSceneCandidate(p, b, hashes.get(p) ?? ""),
+    )
+    .filter((c): c is SceneCandidate => c !== null);
+  const project = parseProjectJson(files.get("project.json"));
+  const diagnostics: BuildExportDiagnostic[] = [];
+
+  const byToken = (token: string): SceneCandidate | undefined =>
+    candidates.find(
+      (c) =>
+        c.sceneId === token ||
+        c.name === token ||
+        fileStem(c.path) === token ||
+        c.path === token,
+    );
+
+  const listed = Array.isArray(project?.scenes)
+    ? project.scenes.filter(
+        (s): s is string => typeof s === "string" && s.length > 0,
+      )
+    : [];
+  const ordered: SceneCandidate[] = [];
+  const seen = new Set<string>();
+  listed.forEach((token, index) => {
+    const hit = byToken(token);
+    if (!hit) {
+      diagnostics.push({
+        code: "missing_listed_scene",
+        message: `project.json scenes[${index}] lists "${token}" but no scene file in this package matches it — that scene will not ship. Restore the scene file or remove the entry.`,
+        originPath: "project.json",
+        originRef: `scenes[${index}]`,
+        blocking: true,
+      });
+      return;
+    }
+    if (!seen.has(hit.path)) {
+      seen.add(hit.path);
+      ordered.push(hit);
+    }
+  });
+  for (const candidate of [...candidates].sort((a, b) =>
+    a.path.localeCompare(b.path),
+  )) {
+    if (!seen.has(candidate.path)) {
+      seen.add(candidate.path);
+      ordered.push(candidate);
+    }
+  }
+
+  if (ordered.length === 0) {
+    diagnostics.push({
+      code: "no_scenes",
+      message:
+        "This project has no scene files to build from — save a scene first, then open Build Game again.",
+      originPath: null,
+      originRef: null,
+      blocking: true,
+    });
+    return { rows: ordered, start: null, resolution: null, diagnostics };
+  }
+
+  if (selectedStartPath) {
+    const hit = ordered.find((c) => c.path === selectedStartPath);
+    if (hit) {
+      return {
+        rows: ordered,
+        start: hit,
+        resolution: `chosen in Build Game ("${hit.path}")`,
+        diagnostics,
+      };
+    }
+    diagnostics.push({
+      code: "start_scene_missing",
+      message: `The chosen start scene "${selectedStartPath}" is no longer in this project — the first ordered scene will start instead. Reopen Build Game to confirm the new order.`,
+      originPath: selectedStartPath,
+      originRef: null,
+      blocking: false,
+    });
+  }
+
+  const declared =
+    typeof project?.active_scene === "string" && project.active_scene
+      ? project.active_scene
+      : null;
+  if (declared) {
+    const hit = byToken(declared);
+    if (hit) {
+      return {
+        rows: ordered,
+        start: hit,
+        resolution: `project.json active_scene "${declared}"`,
+        diagnostics,
+      };
+    }
+  }
+  const firstListed = listed
+    .map((t) => byToken(t))
+    .find((c): c is SceneCandidate => c !== undefined);
+  if (firstListed) {
+    return {
+      rows: ordered,
+      start: firstListed,
+      resolution: declared
+        ? `project.json active_scene "${declared}" does not resolve to a scene file in this package; using the first resolvable scene listed in project.json scenes[] ("${firstListed.path}")`
+        : `project.json declares no active_scene; using the first resolvable scene listed in project.json scenes[] ("${firstListed.path}")`,
+      diagnostics,
+    };
+  }
+  const first = ordered[0];
+  return {
+    rows: ordered,
+    start: first,
+    resolution: declared
+      ? `project.json active_scene "${declared}" does not resolve to a scene file in this package; using the first ordered scene ("${first.path}")`
+      : `project.json declares no active_scene or scenes[]; using the first ordered scene ("${first.path}")`,
+    diagnostics,
+  };
+}
+
+async function fingerprintOf(
+  entries: readonly { path: string; sha256: string }[],
+): Promise<string> {
+  const lines = [...entries]
+    .sort((a, b) => a.path.localeCompare(b.path))
+    .map((e) => `${e.path}:${e.sha256}`)
+    .join("\n");
+  return sha256Hex(textEncoder.encode(lines));
+}
+
+/**
+ * Read-only plan for the dialog: ordered scenes with sizes and
+ * versions, the project icon, the size estimate, the revision
+ * fingerprint, and navigable diagnostics. Never writes anywhere.
+ */
+export async function planBuildExport(
+  source: BuildExportSource,
+  options: { readonly selectedStartPath?: string | null } = {},
+): Promise<BuildExportPlan> {
+  const collected = await collectBackup(source);
+  const hashes = new Map<string, string>();
+  for (const [path, bytes] of collected.files) {
+    hashes.set(path, await sha256Hex(bytes));
+  }
+  return buildPlanFromCollected(
+    collected.files,
+    hashes,
+    options.selectedStartPath ?? null,
+  );
+}
+
+async function buildPlanFromCollected(
+  files: ReadonlyMap<string, Uint8Array>,
+  hashes: ReadonlyMap<string, string>,
+  selectedStartPath: string | null,
+): Promise<BuildExportPlan> {
+  const project = parseProjectJson(files.get("project.json"));
+  const projectName =
+    typeof project?.name === "string" && project.name
+      ? project.name
+      : "Untitled project";
+  const projectVersion =
+    typeof project?.version === "string" && project.version
+      ? project.version
+      : typeof project?.version === "number"
+        ? String(project.version)
+        : "unknown";
+  const { rows, start, resolution, diagnostics } = orderScenes(
+    files,
+    hashes,
+    selectedStartPath,
+  );
+  const iconPath =
+    [...files.keys()]
+      .filter(isIconPath)
+      .sort(
+        (a, b) =>
+          a.split("/").length - b.split("/").length ||
+          a.localeCompare(b),
+      )[0] ?? null;
+  const topLevel = new Set<string>();
+  for (const path of files.keys()) {
+    topLevel.add(path.split("/")[0]);
+  }
+  const estimateBytes = [...files.values()].reduce(
+    (sum, b) => sum + b.length,
+    0,
+  );
+  const fingerprint = await fingerprintOf(
+    [...hashes.entries()].map(([path, sha256]) => ({ path, sha256 })),
+  );
+  return {
+    projectName,
+    projectVersion,
+    iconPath,
+    scenes: rows.map((c) => ({
+      path: c.path,
+      sceneId: c.sceneId,
+      name: c.name,
+      bytes: c.bytes,
+      sha256: c.sha256,
+      shortVersion: c.sha256.slice(0, 8),
+      isStart: start !== null && c.path === start.path,
+    })),
+    startScenePath: start?.path ?? null,
+    startResolution: resolution,
+    estimateBytes,
+    fileCount: files.size,
+    fingerprint,
+    topLevelEntries: [...topLevel].sort((a, b) => a.localeCompare(b)),
+    diagnostics,
+  };
+}
+
+// ── Destination / space / build-id validation ───────────────────────
+
+export interface BuildExportValidation {
+  readonly code: string;
+  readonly message: string;
+  readonly originPath: string | null;
+  readonly blocking: boolean;
+}
+
+/**
+ * Destination guard (AC3 "existing destination"): the native
+ * build refuses an output that overlaps the project tree, so a
+ * destination whose first segment already exists as a project
+ * entry in this origin's storage is refused here first, with
+ * the colliding entry named.
+ */
+export function validateBuildDestination(
+  destination: string,
+  topLevelEntries: readonly string[],
+): BuildExportValidation | null {
+  const dest = destination.trim();
+  if (!dest) {
+    return {
+      code: "destination_empty",
+      message: "Choose a destination folder for the build (for example dist/games/my-game).",
+      originPath: null,
+      blocking: true,
+    };
+  }
+  if (dest.startsWith("/") || dest.startsWith("~")) {
+    return {
+      code: "destination_absolute",
+      message: `Destination "${dest}" is absolute — use a path relative to the folder where you run the build command, so the package stays portable.`,
+      originPath: null,
+      blocking: true,
+    };
+  }
+  const segments = dest.split("/").filter((s) => s.length > 0 && s !== ".");
+  if (segments.some((s) => s === "..")) {
+    return {
+      code: "destination_escapes",
+      message: `Destination "${dest}" contains ".." — choose a folder inside the working directory.`,
+      originPath: null,
+      blocking: true,
+    };
+  }
+  const first = segments[0] ?? "";
+  if (first && topLevelEntries.includes(first)) {
+    return {
+      code: "destination_exists",
+      message: `Destination "${dest}" already exists in this project as "${first}" — the native build would overlap the project tree and refuse. Choose a new folder (for example dist/games/${slugifyProjectName("game")}).`,
+      originPath: first,
+      blocking: true,
+    };
+  }
+  return null;
+}
+
+/**
+ * Browser-side space guard (AC3 "insufficient space"): the page
+ * cannot stat the host disk, but it can compare the estimated
+ * package size against this origin's remaining storage quota —
+ * the space the download itself needs here. The native command
+ * rechecks the real destination on the host.
+ */
+export function validateStorageSpace(
+  estimateBytes: number,
+  quotaBytes: number | null,
+  usageBytes: number | null,
+): BuildExportValidation | null {
+  if (quotaBytes === null || usageBytes === null || quotaBytes <= 0) {
+    return null;
+  }
+  const free = quotaBytes - usageBytes;
+  if (free < estimateBytes) {
+    return {
+      code: "insufficient_space",
+      message: `Not enough browser storage in this origin for the ~${formatBytes(estimateBytes)} build package (about ${formatBytes(Math.max(0, free))} free). Free space in this origin or remove project files, then retry — nothing was downloaded.`,
+      originPath: null,
+      blocking: true,
+    };
+  }
+  return null;
+}
+
+/**
+ * Immutable build id accepted by `export --id` (TASK-582): the
+ * BUILD-INFO SHA-256 (64 hex) or the plan fingerprint. Anything
+ * with whitespace/quotes can never match and is refused here.
+ */
+export function validateBuildId(buildId: string): BuildExportValidation | null {
+  const id = buildId.trim();
+  if (!id) {
+    return {
+      code: "build_id_empty",
+      message: "Paste the build id from BUILD-INFO.json (build_id / build_info_sha256) of the built folder you want to export.",
+      originPath: null,
+      blocking: true,
+    };
+  }
+  if (/[\s'"]/.test(id)) {
+    return {
+      code: "build_id_invalid",
+      message: `Build id "${id}" contains spaces or quotes — copy the exact 64-character hex id from BUILD-INFO.json.`,
+      originPath: null,
+      blocking: true,
+    };
+  }
+  if (/^[0-9a-fA-F]{64}$/.test(id) || /^[A-Za-z0-9_-]+$/.test(id)) {
+    return null;
+  }
+  return {
+    code: "build_id_invalid",
+    message: `Build id "${id}" is neither a 64-hex BUILD-INFO SHA-256 nor a plan fingerprint — nothing will match it at export time.`,
+    originPath: null,
+    blocking: true,
+  };
+}
+
+// ── Exact native commands (TASK-580 build / TASK-582 export) ────────
+
+export interface BuildExportCommands {
+  readonly build: string;
+  readonly buildRun: string;
+  readonly openFolder: string;
+}
+
+function buildCommandLines(args: {
+  destination: string;
+  profile: string;
+  target: string;
+  startScenePath: string;
+  run: boolean;
+  packageSha256: string;
+}): string {
+  const runFlag = args.run ? " --run" : "";
+  return [
+    `sha256sum ${BUILD_EXPORT_PACKAGE_NAME}   # must print ${args.packageSha256}`,
+    `rm -rf ${BUILD_EXPORT_EXTRACT_DIR} && mkdir ${BUILD_EXPORT_EXTRACT_DIR} && unzip -o ${BUILD_EXPORT_PACKAGE_NAME} -d ${BUILD_EXPORT_EXTRACT_DIR}`,
+    `./scripts/build-game.sh build --project-dir ${BUILD_EXPORT_EXTRACT_DIR} --out ${shellQuote(args.destination)} --profile ${shellQuote(args.profile)} --target ${shellQuote(args.target)} --start-scene ${shellQuote(args.startScenePath)}${runFlag}`,
+  ].join("\n");
+}
+
+/** Exact export command for one identified build (never rebuilds — TASK-582). */
+export function buildExportCommand(args: {
+  buildDir: string;
+  outTar: string;
+  buildId: string;
+}): string {
+  return [
+    `./scripts/export-game.sh export --build-dir ${shellQuote(args.buildDir)} --out ${shellQuote(args.outTar)} --id ${shellQuote(args.buildId.trim())}`,
+    `./scripts/export-game.sh verify --tar ${shellQuote(args.outTar)}`,
+  ].join("\n");
+}
+
+// ── Package builder ─────────────────────────────────────────────────
+
+export interface BuildExportManifest {
+  readonly format: string;
+  readonly version: number;
+  readonly mode: BuildExportMode;
+  readonly profile: string;
+  readonly target: string;
+  readonly destination: string;
+  readonly projectName: string;
+  readonly projectVersion: string;
+  readonly iconPath: string | null;
+  readonly startScenePath: string | null;
+  readonly startResolution: string | null;
+  readonly estimateBytes: number;
+  readonly fingerprintBefore: string;
+  readonly fingerprintAfter: string;
+  readonly changedDuringBuild: boolean;
+  readonly changedSinceOpened: boolean;
+  readonly files: readonly BackupFileEntry[];
+  readonly excluded: readonly {
+    readonly path?: string;
+    readonly reason: string;
+  }[];
+  readonly diagnostics: readonly BuildExportDiagnostic[];
+}
+
+export interface BuildExportPackage {
+  readonly zipBytes: Uint8Array;
+  readonly manifest: BuildExportManifest;
+  readonly packageSha256: string;
+  readonly plan: BuildExportPlan;
+  readonly commands: BuildExportCommands;
+  readonly downloadName: string;
+  readonly destination: string;
+  readonly profile: string;
+  readonly target: string;
+  readonly startScenePath: string | null;
+  readonly changedDuringBuild: boolean;
+  readonly changedSinceOpened: boolean;
+}
+
+export interface BuildBuildExportPackageOptions {
+  readonly mode: BuildExportMode;
+  readonly profile: string;
+  readonly target: string;
+  readonly destination: string;
+  readonly startScenePath?: string | null;
+  /** Fingerprint captured when the dialog opened (AC2 change warning). */
+  readonly openedFingerprint?: string | null;
+  readonly onPhase?: (
+    phase: BuildExportPhase,
+    phaseIndex: number,
+  ) => void | Promise<void>;
+  readonly isCancelled?: () => boolean;
+  /** Test seam: awaited pause between phases so cancel/change are reachable. */
+  readonly phaseDelayMs?: number;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function hashesOf(
+  files: ReadonlyMap<string, Uint8Array>,
+): Promise<Map<string, string>> {
+  const hashes = new Map<string, string>();
+  for (const [path, bytes] of files) {
+    hashes.set(path, await sha256Hex(bytes));
+  }
+  return hashes;
+}
+
+/**
+ * Build the downloadable build package for one precise revision.
+ * Phases run collect → order → hash → pack → verify; between
+ * phases the cancel flag and the test delay are honoured. The
+ * verify phase re-reads the source: if its fingerprint moved,
+ * `changedDuringBuild` is set (the packaged bytes still record
+ * the revision collected at the start — the divergence is
+ * reported, never hidden). Reads only; never writes anywhere.
+ */
+export async function buildBuildExportPackage(
+  source: BuildExportSource,
+  options: BuildBuildExportPackageOptions,
+): Promise<BuildExportPackage> {
+  const delay = options.phaseDelayMs ?? 0;
+  const guard = async (phase: BuildExportPhase, index: number) => {
+    if (options.isCancelled?.()) throw new BuildExportCancelledError();
+    await options.onPhase?.(phase, index);
+    if (delay > 0) await sleep(delay);
+    if (options.isCancelled?.()) throw new BuildExportCancelledError();
+  };
+
+  await guard("collect", 0);
+  const collected = await collectBackup(source);
+  const hashesAtCollect = await hashesOf(collected.files);
+  const fingerprintBefore = await fingerprintOf(
+    [...hashesAtCollect.entries()].map(([path, sha256]) => ({ path, sha256 })),
+  );
+
+  await guard("order", 1);
+  const plan = await buildPlanFromCollected(
+    collected.files,
+    hashesAtCollect,
+    options.startScenePath ?? null,
+  );
+  const blocking = plan.diagnostics.filter((d) => d.blocking);
+  if (blocking.length > 0) {
+    throw new BuildExportHandoffError(
+      `Cannot build yet: ${blocking.map((d) => d.message).join(" ")}`,
+    );
+  }
+  const destProblem = validateBuildDestination(
+    options.destination,
+    plan.topLevelEntries,
+  );
+  if (destProblem?.blocking) {
+    throw new BuildExportHandoffError(destProblem.message);
+  }
+
+  await guard("hash", 2);
+  const entries: BackupFileEntry[] = [];
+  for (const path of [...collected.files.keys()].sort((a, b) =>
+    a.localeCompare(b),
+  )) {
+    entries.push({
+      path,
+      bytes: collected.files.get(path)!.length,
+      sha256: hashesAtCollect.get(path)!,
+    });
+  }
+
+  await guard("pack", 3);
+  const startScenePath = plan.startScenePath;
+  const manifestBase: Omit<
+    BuildExportManifest,
+    "fingerprintAfter" | "changedDuringBuild" | "changedSinceOpened"
+  > = {
+    format: BUILD_EXPORT_FORMAT,
+    version: BUILD_EXPORT_VERSION,
+    mode: options.mode,
+    profile: options.profile,
+    target: options.target,
+    destination: options.destination,
+    projectName: plan.projectName,
+    projectVersion: plan.projectVersion,
+    iconPath: plan.iconPath,
+    startScenePath,
+    startResolution: plan.startResolution,
+    estimateBytes: plan.estimateBytes,
+    fingerprintBefore,
+    files: entries,
+    excluded: collected.excluded,
+    diagnostics: plan.diagnostics,
+  };
+  await guard("verify", 4);
+  const recollected = await collectBackup(source);
+  const hashesAfter = await hashesOf(recollected.files);
+  const fingerprintAfter = await fingerprintOf(
+    [...hashesAfter.entries()].map(([path, sha256]) => ({ path, sha256 })),
+  );
+  const changedDuringBuild = fingerprintAfter !== fingerprintBefore;
+  const changedSinceOpened = Boolean(
+    options.openedFingerprint &&
+      options.openedFingerprint !== fingerprintBefore,
+  );
+
+  const manifest: BuildExportManifest = {
+    ...manifestBase,
+    fingerprintAfter,
+    changedDuringBuild,
+    changedSinceOpened,
+  };
+  // The manifest inside the zip carries the final verdicts
+  // (deterministic: same revision + same verdicts ⇒ same bytes).
+  const finalManifestBytes = textEncoder.encode(
+    `${JSON.stringify(manifest, null, 2)}\n`,
+  );
+  const finalZipBytes = buildDeterministicZip(
+    [...entries.map((e) => e.path), BUILD_EXPORT_MANIFEST_PATH]
+      .sort((a, b) => a.localeCompare(b))
+      .map((path) => ({
+        path,
+        data:
+          path === BUILD_EXPORT_MANIFEST_PATH
+            ? finalManifestBytes
+            : collected.files.get(path)!,
+      })),
+  );
+  const finalPackageSha256 = await sha256Hex(finalZipBytes);
+
+  const destination = options.destination.trim();
+  const commands: BuildExportCommands = {
+    build: buildCommandLines({
+      destination,
+      profile: options.profile,
+      target: options.target,
+      startScenePath: startScenePath ?? "",
+      run: false,
+      packageSha256: finalPackageSha256,
+    }),
+    buildRun: buildCommandLines({
+      destination,
+      profile: options.profile,
+      target: options.target,
+      startScenePath: startScenePath ?? "",
+      run: true,
+      packageSha256: finalPackageSha256,
+    }),
+    openFolder: `xdg-open ${shellQuote(destination)}`,
+  };
+
+  return {
+    zipBytes: finalZipBytes,
+    manifest,
+    packageSha256: finalPackageSha256,
+    plan,
+    commands,
+    downloadName: BUILD_EXPORT_PACKAGE_NAME,
+    destination,
+    profile: options.profile,
+    target: options.target,
+    startScenePath,
+    changedDuringBuild,
+    changedSinceOpened,
+  };
+}
+
+// ── Production OPFS source + browser download ───────────────────────
+
+interface OpfsReadBridges {
+  opfs_load_binary: (
+    path: string,
+  ) => Promise<{ ok: boolean; value?: Uint8Array; error?: string }>;
+}
+
+function opfsReadBridges(): OpfsReadBridges {
+  const w = globalThis.window as unknown as OpfsReadBridges | undefined;
+  if (!w?.opfs_load_binary) {
+    throw new BuildExportHandoffError(
+      "OPFS bridges are not available in this browser (Origin Private File System required) — no plan or package was built.",
+    );
+  }
+  return w;
+}
+
+function opfsSource(): BuildExportSource {
+  const bridges = opfsReadBridges();
+  return {
+    listTree: () => listOpfsProjectFiles(),
+    loadBinary: async (path) => {
+      const result = await bridges.opfs_load_binary(path);
+      if (!result.ok || !result.value) {
+        throw new BuildExportHandoffError(
+          `Could not read "${path}" from this origin's storage: ${result.error ?? "unknown error"}`,
+        );
+      }
+      return result.value;
+    },
+  };
+}
+
+/** Live read-only plan from this origin's OPFS project. */
+export async function planBuildExportFromOpfs(): Promise<BuildExportPlan> {
+  return planBuildExport(opfsSource());
+}
+
+/** Build the package from this origin's OPFS project (read-only). */
+export async function buildBuildExportPackageFromOpfs(
+  options: BuildBuildExportPackageOptions,
+): Promise<BuildExportPackage> {
+  return buildBuildExportPackage(opfsSource(), options);
+}
+
+/** Trigger the browser download of a built package. */
+export function downloadBuildExportPackage(pkg: BuildExportPackage): void {
+  const blob = new Blob([pkg.zipBytes as BlobPart], {
+    type: "application/zip",
+  });
+  const url = URL.createObjectURL(blob);
+  try {
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = pkg.downloadName;
+    anchor.click();
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+// ── GUI dialog state machine ────────────────────────────────────────
+
+export interface BuildExportConfirmArgs {
+  readonly profile: string;
+  readonly target: string;
+  readonly destination: string;
+  readonly startScenePath: string | null;
+}
+
+/** Everything the GUI shows after a package was downloaded. */
+export interface BuildExportResultInfo {
+  readonly mode: BuildExportMode;
+  readonly profile: string;
+  readonly target: string;
+  readonly destination: string;
+  readonly projectName: string;
+  readonly projectVersion: string;
+  readonly iconPath: string | null;
+  readonly startScenePath: string | null;
+  readonly startResolution: string | null;
+  readonly fileCount: number;
+  readonly estimateBytes: number;
+  readonly fingerprintBefore: string;
+  readonly fingerprintAfter: string;
+  readonly changedDuringBuild: boolean;
+  readonly changedSinceOpened: boolean;
+  readonly packageSha256: string;
+  readonly downloadName: string;
+  readonly commands: BuildExportCommands;
+}
+
+export function buildExportResultInfo(
+  pkg: BuildExportPackage,
+): BuildExportResultInfo {
+  return {
+    mode: pkg.manifest.mode,
+    profile: pkg.profile,
+    target: pkg.target,
+    destination: pkg.destination,
+    projectName: pkg.manifest.projectName,
+    projectVersion: pkg.manifest.projectVersion,
+    iconPath: pkg.manifest.iconPath,
+    startScenePath: pkg.startScenePath,
+    startResolution: pkg.manifest.startResolution,
+    fileCount: pkg.manifest.files.length,
+    estimateBytes: pkg.manifest.estimateBytes,
+    fingerprintBefore: pkg.manifest.fingerprintBefore,
+    fingerprintAfter: pkg.manifest.fingerprintAfter,
+    changedDuringBuild: pkg.changedDuringBuild,
+    changedSinceOpened: pkg.changedSinceOpened,
+    packageSha256: pkg.packageSha256,
+    downloadName: pkg.downloadName,
+    commands: pkg.commands,
+  };
+}
+
+/** GUI dialog state machine for Build Game / Export Game. */
+export type BuildExportDialogState =
+  | { readonly kind: "closed" }
+  | {
+      readonly kind: "choose";
+      readonly mode: BuildExportMode;
+      readonly plan: BuildExportPlan;
+    }
+  | {
+      readonly kind: "working";
+      readonly mode: BuildExportMode;
+      readonly phase: BuildExportPhase;
+      readonly phaseIndex: number;
+      readonly args: BuildExportConfirmArgs;
+    }
+  | { readonly kind: "done"; readonly result: BuildExportResultInfo }
+  | {
+      readonly kind: "error";
+      readonly mode: BuildExportMode;
+      readonly message: string;
+      readonly args: BuildExportConfirmArgs | null;
+    };

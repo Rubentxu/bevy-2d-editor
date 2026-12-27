@@ -65,6 +65,13 @@ export interface MenuHandlers {
    * while the integrated preview runs (Stop first).
    */
   handleOpenPlayWindow?: (mode: "current-scene" | "project-start") => void;
+  /**
+   * TASK-586: Build Game / Export Game dialog (File menu).
+   * Optional so surface previews/tests keep compiling; unwired
+   * surfaces show the items honestly disabled instead of dead.
+   * Also disabled while the integrated preview runs (Stop first).
+   */
+  handleOpenBuildExport?: (mode: "build" | "export") => void;
   handleOpenCheatSheet: () => void;
   handleWelcomeTour: () => void;
   handleAbout: () => void;
@@ -338,6 +345,38 @@ export function createMenuConfig(
             : undefined,
         onClick: handlers.handleExportRust,
         testId: "export-rs-btn",
+      },
+      // TASK-586: Build/Export Game prepare one precise revision
+      // as a downloadable package plus the exact native commands
+      // (editor-build-cli build/export). The page executes
+      // nothing; the dialog says so. No shortcut: Ctrl+E stays
+      // Export Rust above. Disabled in the running preview (the
+      // package is prepared from the editing document).
+      {
+        label: "Build Game…",
+        disabled:
+          !handlers.handleOpenBuildExport || handlers.editorMode === "play",
+        title:
+          handlers.editorMode === "play"
+            ? "Build Game — stop the integrated preview first; the package is prepared from the editing document"
+            : undefined,
+        disabledReason:
+          handlers.editorMode === "play" ? "Stop preview first" : undefined,
+        onClick: () => handlers.handleOpenBuildExport?.("build"),
+        testId: "menu-item-build-game",
+      },
+      {
+        label: "Export Game…",
+        disabled:
+          !handlers.handleOpenBuildExport || handlers.editorMode === "play",
+        title:
+          handlers.editorMode === "play"
+            ? "Export Game — stop the integrated preview first; the package is prepared from the editing document"
+            : undefined,
+        disabledReason:
+          handlers.editorMode === "play" ? "Stop preview first" : undefined,
+        onClick: () => handlers.handleOpenBuildExport?.("export"),
+        testId: "menu-item-export-game",
       },
       // TASK-91: "Quit (browser)" removed. A browser tab has no real
       // quit action to offer, so the item used to sit permanently

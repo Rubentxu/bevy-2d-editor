@@ -83,6 +83,17 @@ import {
   type PlayWindowRevisionKind,
 } from "../services/play-window-handoff";
 import {
+  buildBuildExportPackageFromOpfs,
+  buildExportResultInfo,
+  downloadBuildExportPackage,
+  planBuildExportFromOpfs,
+  BuildExportCancelledError,
+  type BuildExportConfirmArgs,
+  type BuildExportDialogState,
+  type BuildExportMode,
+  type BuildExportPlan,
+} from "../services/build-export-handoff";
+import {
   createSceneFeature,
   type SceneFeature,
 } from "../features/scene/scene-feature";
@@ -661,6 +672,24 @@ export interface SceneHandlers {
   /** TASK-581: close with zero effects (draft/history untouched). */
   handlePlayWindowCancel: () => void;
   handlePlayWindowBack: () => void;
+  /**
+   * TASK-586: open Build/Export Game. Loads the live read-only
+   * plan (ordered scenes, estimate, fingerprint) from OPFS; the
+   * dialog then prepares one precise revision as a package +
+   * exact native commands. Nothing is built/launched here.
+   */
+  handleOpenBuildExport: (mode: BuildExportMode) => void;
+  /** TASK-586: dialog state machine (closed/choose/working/done/error). */
+  buildExportDialogState: BuildExportDialogState;
+  handleBuildExportConfirm: (args: BuildExportConfirmArgs) => Promise<void>;
+  /** TASK-586: close with zero effects. */
+  handleBuildExportCancel: () => void;
+  /** TASK-586: abort a running preparation, back to the choice screen. */
+  handleBuildExportCancelPhase: () => void;
+  handleBuildExportBack: () => Promise<void>;
+  handleBuildExportRetry: () => Promise<void>;
+  /** TASK-586: diagnostic → close and jump to its scene/resource. */
+  handleBuildExportLocate: (originPath: string) => void;
 
   // ── Canvas drag-drop ──────────────────────────────────────────────────
   handleCanvasDragOver: (e: React.DragEvent) => void;
@@ -774,6 +803,18 @@ export function useSceneHandlers(
     null,
   );
   const playWindowTokenRef = useRef(0);
+  // TASK-586: Build/Export dialog state + flight token (Cancel /
+  // Cancel-preparation invalidate the running build) + the last
+  // plan/args for Back/Retry without a re-read surprise.
+  const [buildExportDialogState, setBuildExportDialogState] =
+    useState<BuildExportDialogState>({ kind: "closed" });
+  const buildExportTokenRef = useRef(0);
+  const buildExportModeRef = useRef<BuildExportMode>("build");
+  const lastBuildExportPlanRef = useRef<BuildExportPlan | null>(null);
+  const buildExportLastArgsRef = useRef<BuildExportConfirmArgs | null>(null);
+  const switchSceneNowRef = useRef<(id: string) => Promise<boolean>>(
+    async () => false,
+  );
   const buildPlayWindowRef = useRef<
     | ((args: {
         mode: PlayWindowHandoffMode;
@@ -1621,6 +1662,192 @@ export function useSceneHandlers(
     );
   }, []);
 
+  // ── TASK-586: Build Game / Export Game ─────────────────────────
+  // Same honesty contract as TASK-581: the page prepares ONE
+  // precise revision as a downloadable package plus the exact
+  // native commands; it builds/launches/connects nothing. The
+  // flight token lets Cancel/Cancel-preparation invalidate a
+  // running preparation; phase callbacks stream progress into
+  // the working state so the dialog can show it and cancel it.
+  const reloadBuildExportPlan = useCallback(
+    async (mode: BuildExportMode, token: number) => {
+      const plan = await planBuildExportFromOpfs();
+      if (token !== buildExportTokenRef.current) return;
+      lastBuildExportPlanRef.current = plan;
+      setBuildExportDialogState({ kind: "choose", mode, plan });
+    },
+    [],
+  );
+
+  const handleOpenBuildExport = useCallback(
+    (mode: BuildExportMode) => {
+      if (workspace.editorMode === "play") {
+        addToast(
+          "Stop the integrated preview first — the build package is prepared from the editing document, not the running preview.",
+          "warning",
+        );
+        return;
+      }
+      const token = ++buildExportTokenRef.current;
+      buildExportModeRef.current = mode;
+      void (async () => {
+        try {
+          await reloadBuildExportPlan(mode, token);
+        } catch (e) {
+          if (token !== buildExportTokenRef.current) return;
+          setBuildExportDialogState({
+            kind: "error",
+            mode,
+            message: e instanceof Error ? e.message : String(e),
+            args: null,
+          });
+        }
+      })();
+    },
+    [workspace.editorMode, addToast, reloadBuildExportPlan],
+  );
+
+  const handleBuildExportConfirm = useCallback(
+    async (args: BuildExportConfirmArgs) => {
+      const token = ++buildExportTokenRef.current;
+      const mode = buildExportModeRef.current;
+      buildExportLastArgsRef.current = args;
+      setBuildExportDialogState({
+        kind: "working",
+        mode,
+        phase: "collect",
+        phaseIndex: 0,
+        args,
+      });
+      const phaseDelayMs = ((): number => {
+        const seam = (
+          globalThis.window as unknown as {
+            __be586PhaseDelayMs?: unknown;
+          } | undefined
+        )?.__be586PhaseDelayMs;
+        return typeof seam === "number" && seam > 0 ? seam : 0;
+      })();
+      try {
+        const pkg = await buildBuildExportPackageFromOpfs({
+          mode,
+          profile: args.profile,
+          target: args.target,
+          destination: args.destination,
+          startScenePath: args.startScenePath,
+          openedFingerprint:
+            lastBuildExportPlanRef.current?.fingerprint ?? null,
+          phaseDelayMs,
+          isCancelled: () => token !== buildExportTokenRef.current,
+          onPhase: (phase, phaseIndex) => {
+            if (token === buildExportTokenRef.current) {
+              setBuildExportDialogState({
+                kind: "working",
+                mode,
+                phase,
+                phaseIndex,
+                args,
+              });
+            }
+          },
+        });
+        if (token !== buildExportTokenRef.current) return;
+        downloadBuildExportPackage(pkg);
+        setBuildExportDialogState({
+          kind: "done",
+          result: buildExportResultInfo(pkg),
+        });
+        addToast(
+          `Build package downloaded (${pkg.manifest.files.length} file(s), start ${pkg.startScenePath ?? "?"}) — run the build command to create and launch the game yourself. Nothing was built or launched here.`,
+          "success",
+        );
+      } catch (e) {
+        if (token !== buildExportTokenRef.current) return;
+        if (e instanceof BuildExportCancelledError) {
+          const plan = lastBuildExportPlanRef.current;
+          if (plan) {
+            setBuildExportDialogState({ kind: "choose", mode, plan });
+          }
+          return;
+        }
+        const message = e instanceof Error ? e.message : String(e);
+        setBuildExportDialogState({ kind: "error", mode, message, args });
+        addToast(`Build Game failed: ${message}`, "error");
+      }
+    },
+    [addToast],
+  );
+
+  const handleBuildExportCancel = useCallback(() => {
+    buildExportTokenRef.current += 1;
+    setBuildExportDialogState({ kind: "closed" });
+  }, []);
+
+  const handleBuildExportCancelPhase = useCallback(() => {
+    const token = ++buildExportTokenRef.current;
+    const mode = buildExportModeRef.current;
+    const plan = lastBuildExportPlanRef.current;
+    if (plan) {
+      setBuildExportDialogState({ kind: "choose", mode, plan });
+    }
+    addToast(
+      "Build preparation cancelled — nothing was downloaded.",
+      "warning",
+    );
+    void reloadBuildExportPlan(mode, token).catch(() => undefined);
+  }, [addToast, reloadBuildExportPlan]);
+
+  const handleBuildExportBack = useCallback(async () => {
+    const token = ++buildExportTokenRef.current;
+    const mode = buildExportModeRef.current;
+    try {
+      await reloadBuildExportPlan(mode, token);
+    } catch (e) {
+      if (token !== buildExportTokenRef.current) return;
+      setBuildExportDialogState({
+        kind: "error",
+        mode,
+        message: e instanceof Error ? e.message : String(e),
+        args: buildExportLastArgsRef.current,
+      });
+    }
+  }, [reloadBuildExportPlan]);
+
+  const handleBuildExportRetry = useCallback(async () => {
+    const args = buildExportLastArgsRef.current;
+    if (args) {
+      await handleBuildExportConfirm(args);
+    } else {
+      await handleBuildExportBack();
+    }
+  }, [handleBuildExportConfirm, handleBuildExportBack]);
+
+  const handleBuildExportLocate = useCallback(
+    (originPath: string) => {
+      buildExportTokenRef.current += 1;
+      setBuildExportDialogState({ kind: "closed" });
+      const base = originPath.split("/").pop() ?? originPath;
+      const stem = base.endsWith(".scene.json")
+        ? base.slice(0, -".scene.json".length)
+        : base;
+      const hit = scenes.scenes.find(
+        (s) => s.name === stem || s.id === stem,
+      );
+      if (hit) {
+        void switchSceneNowRef.current(hit.id);
+        addToast(
+          `Located "${originPath}" — scene "${hit.name}" is now active.`,
+          "success",
+        );
+      } else {
+        addToast(
+          `"${originPath}" does not exist in this project — restore the file or update project.json. The Build Game problem list names it so you can fix it there.`,
+          "warning",
+        );
+      }
+    },
+    [scenes.scenes, addToast],
+  );
+
   const handleProjectBackupFileSelected = useCallback(
     async (file: File) => {
       if (guardDialogOpen) {
@@ -2094,6 +2321,9 @@ export function useSceneHandlers(
     },
     [scene, dialogs, scenes],
   );
+  // TASK-586: diagnostic locate (defined earlier in the file)
+  // reaches the raw switch through this ref.
+  switchSceneNowRef.current = switchSceneNow;
 
   const handleTabClick = useCallback(
     async (id: string) => {
@@ -3565,6 +3795,14 @@ export function useSceneHandlers(
     handlePlayWindowConfirm,
     handlePlayWindowCancel,
     handlePlayWindowBack,
+    handleOpenBuildExport,
+    buildExportDialogState,
+    handleBuildExportConfirm,
+    handleBuildExportCancel,
+    handleBuildExportCancelPhase,
+    handleBuildExportBack,
+    handleBuildExportRetry,
+    handleBuildExportLocate,
     handleCanvasDragOver,
     handleCanvasDragLeave,
     handleCanvasDrop,
