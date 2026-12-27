@@ -1,10 +1,10 @@
 ---
 id: TASK-536
 title: Evaluar canal nightly solo si existe cohort de validadores
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T20:37:27Z'
-updated_date: '2026-12-26T20:37:49Z'
+updated_date: '2026-12-27T08:26:46Z'
 labels:
   - r14
   - distribucion

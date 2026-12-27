@@ -1,10 +1,10 @@
 ---
 id: TASK-535
 title: Resolver publicación crates.io solo si hay consumidores Rust
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T20:37:18Z'
-updated_date: '2026-12-26T20:37:49Z'
+updated_date: '2026-12-27T08:26:45Z'
 labels:
   - r14
   - distribucion
