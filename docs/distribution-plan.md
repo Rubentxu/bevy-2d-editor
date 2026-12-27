@@ -1147,3 +1147,115 @@ retención. No verificado: descarga de red (fuera de alcance: pin
 local explícito; publicar sigue exigiendo autorización del operador,
 TASK-525), firma criptográfica (NOT_RUN heredado) y ejercicio GUI
 del editor actualizado en navegador gráfico.
+
+## 15. Gestores nativos: evaluación condicionada a demanda (TASK-532 / DIST-13, draft)
+
+**Decisión: no adoptar todavía ningún gestor nativo.** Esta sección es
+la evaluación del draft DIST-13 («cuando haya usuarios que pidan
+actualización mediante gestor, probar una receta…; apuntar a los
+mismos bytes firmados, no recompilar»), no un compromiso de mantener
+paquetes. No se crea ningún paquete ni receta, y no se toca la
+instalación de usuarios existente (§13/§14).
+
+### Evidencia de demanda: ausencia literal en el repo
+
+Búsqueda ejecutada el 2026-12-27 sobre el repo y sobre GitHub
+(solo lectura):
+
+- **GitHub Issues**: `gh issue list --state all` devuelve 6 issues en
+  total (cerrados #132, #130, #92, #15, #14; abierto #19, un panic de
+  `SystemTime::now()` en wasm32). Ninguno trata de instalación por
+  gestor. `gh search issues` con términos `homebrew OR winget OR deb
+  OR rpm OR flatpak OR package manager OR gestor` → `[]` (sin
+  resultados).
+- **Repo**: grep de `Homebrew|winget|Flatpak|AppImage|Chocolatey|
+  Scoop|.deb|.rpm|AUR|brew install` solo alcanza a las propias
+  propuestas DIST-11 (TASK-530) y DIST-13 (TASK-532) en `backlog/`;
+  el resto son falsos positivos ajenos («snap-to-grid»). No existe
+  `packaging/`, ni ningún `.deb`/`.rpm`/`PKGBUILD`/manifest de
+  winget/flatpak en el árbol, ni script de
+  empaquetado nativo en `scripts/` (el inventario de §13/§14 —
+  `package-release.sh`, `install-user.sh` y sus tests — es tarball +
+  XDG, no gestor del sistema).
+- **Este plan**: la tabla de canales de §5 solo declara GitHub
+  Releases (confirmado), crates.io (blocked) y npm (excluido); OCI
+  «no existe». Ningún gestor nativo tiene hoy canal, receta ni
+  mantenedor.
+
+Es decir: la demanda que DIST-13 pone como condición («cuando haya
+usuarios que pidan…») no está acreditada por ninguna evidencia en el
+repo. La nota de TASK-532 ya lo registraba («sin demanda acreditada
+en el repo (sin issues/usuarios de gestores/OCI/escritorio/crates/
+nightly)»); esta búsqueda lo confirma con método reproducible.
+
+### Encaje con lo ya entregado (TASK-520 / 521 / 526 / 530)
+
+| Gestor candidato | ¿Bytes existen hoy? | Encaje con 520/521/526 | Coste si se adoptara |
+| --- | --- | --- | --- |
+| DEB (Debian/Ubuntu) | Sí: nativo Linux x86_64 de la baseline TASK-521 (§2.4) | El único que encaja hoy: la baseline Ubuntu 24.04/glibc 2.39 es su plataforma; el `.deb` se construiría **re-empaquetando los mismos bytes** del candidato TASK-520 (manifiesto con SHA-256 por artefacto/binario), nunca recompilando | PoC install/update/uninstall + ownership en contenedor limpio: ~1–2 días tras el desbloqueo; recurrente por release: re-empaquetar + smoke en la baseline (~decenas de minutos si se automatiza en el pipeline). Sigue pendiente hosting del `.deb` (asset o repo) |
+| RPM (Fedora/RHEL) | Parcial: mismos binarios, pero baseline RPM **no establecida** (`NOT_RUN`: glibc de Fedora/RHEL no verificada) | Exigiría una segunda baseline equivalente a §2.4 antes de afirmar nada; hoy sería declarar compatibilidad sin probar | La PoC de DEB + fijar y verificar una baseline RPM (build + smoke en contenedor de esa distro); no simultanear con DEB sin demanda propia |
+| Homebrew (macOS) | **No**: `aarch64/x86_64-apple-darwin` son `NOT_RUN` (§10.7, TASK-531 abierto) | Sin artefacto macOS construido/smokeado no hay nada que empaquetar; la fórmula apuntaría a bytes inexistentes | Bloqueado hasta cerrar TASK-531 con host macOS real; después, fórmula + tap + smoke por release y revisión de la tap de terceros si se publica ahí |
+| WinGet (Windows) | **No**: `x86_64-pc-windows-gnu/msvc` son `NOT_RUN` (§10.7, TASK-531 abierto) | Mismo bloqueo que Homebrew; además el smoke actual asume nombres sin `.exe` (§10.7) | Bloqueado hasta TASK-531; después, manifest de WinGet + submission al repo de Microsoft + smoke por release |
+| Flatpak | No aplica | Mal encaje estructural: no hay binario de escritorio (§2.2, excluded) y el producto es CLI + bundle servido en loopback; el sandbox de Flatpak complica servidor loopback, `xdg-open`, resolución de binarios hermanos y `node` para servir (§13) | Descartado salvo que exista una app de escritorio real; no es un coste de receta, es un rediseño de producto |
+| AUR (Arch) | Binarios sí (vía `-bin`), receta no | Un `PKGBUILD` de fuente recompilaría (contra DIST-13: «no recompilar»); un `-bin` es viable pero de nicho y con mantenedor extra | Bajo como receta, alto como compromiso: un mantenedor Arch por release; solo con demanda Arch acreditada |
+
+Puntos de apoyo ya existentes que abaratan cualquier adopción futura:
+
+- **TASK-520**: el candidato aislado con `CANDIDATE-MANIFEST.json`
+  (rol, target real, bytes, SHA-256 por artefacto y por binario,
+  commit/tree, toolchain) es la identidad que una receta debe
+  consumir tal cual: el gestor apunta a esos bytes, no a una
+  recompilación. La promoción de TASK-525 (§12) ya produce la lista
+  exacta de assets con digests.
+- **TASK-521**: la baseline fijada (Ubuntu 24.04/glibc 2.39) con
+  gate ABI y smoke en contenedor pelado es exactamente el entorno
+  donde se probaría un `.deb` (y donde una baseline RPM habría que
+  construir de forma equivalente).
+- **TASK-526/530**: la instalación propia XDG sin privilegios ya
+  contempla al gestor externo: el receipt guarda
+  `manager=bevy2d-installer` y, si un receipt declara otro manager,
+  `bevy2d update`/`rollback` **no actúan** — solo diagnóstico vía
+  `doctor`/`version`, con remisión al gestor externo (§14, AC#3 de
+  TASK-530; guarda en `scripts/install-user.sh`). Es la única
+  costura necesaria: un producto instalado por un gestor del
+  sistema lo gestiona ese gestor (instalación, actualización y
+  rollback son suyos); el instalador propio no debe pelear la
+  propiedad ni escribir en rutas del sistema.
+
+Prerrequisitos que **faltan** hoy y que DIST-13 presupone
+(«mismos bytes firmados»): no hay política de firma en el repo
+(firma Sigstore `NOT_RUN`, decisión OIDC del operador pendiente,
+TASK-318/§7/§12 — los digests del manifiesto son integridad, no
+firma) y no existen artefactos macOS/Windows (§10.7).
+
+### Condición observable de desbloqueo
+
+Se adopta **un** gestor (el demandado, nunca los cinco en paralelo)
+cuando se cumplan las tres, verificables sin interpretar intenciones:
+
+1. **Demanda acreditada de ese gestor concreto**: ≥3 peticiones
+   independientes de usuarios (issues/comentarios en el tracker del
+   repo) pidiendo instalación o actualización vía ese gestor en una
+   release publicada, **o** un empaquetador/mantenedor concreto que
+   acepte por escrito mantener la receta y su smoke por release.
+2. **Bytes identificables**: existe una release promovida (TASK-525)
+   cuyos assets (o su manifiesto TASK-520) un gestor pueda fijar por
+   digest; la firma criptográfica, cuando el operador la decida
+   (TASK-318), sustituye al digest como ancla, no al revés.
+3. **Artefacto de la plataforma destino**: construido y smokeado en
+   su baseline/host real (TASK-521 para Linux; TASK-531 cerrado con
+   host real para macOS/Windows; baseline equivalente nueva para
+   RPM).
+
+Cumplidas, el alcance es el de la AC de TASK-532: PoC de
+install/update/uninstall y ownership del gestor sobre los mismos
+bytes del candidato, y publicación solo con autorización del
+operador. Hasta entonces, el estado correcto es este draft: ni
+receta preparada a medias ni paquete publicado «por si acaso».
+
+Lo no verificado: el texto íntegro de `/tmp/r14/propuestas.md#DIST-13`
+no era accesible desde el entorno de esta evaluación (el texto
+aplicado es el de la descripción de TASK-532, que lo cita); la
+demanda fuera de GitHub/el repo (foros, correo, terceros) no se ha
+sondeado; los costes por gestor son estimación de orden de magnitud,
+no medición (no se ha construido ninguna receta).
