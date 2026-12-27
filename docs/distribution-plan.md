@@ -582,6 +582,13 @@ OpenSandbox.
 
 ## 9. Publicación (supervisor, no ejecutada aquí)
 
+Desde TASK-525, el paso previo obligatorio a esta sección es la
+promoción local de §12 (`scripts/promote-release.sh`): produce el
+directorio de release con la lista exacta de assets y los gates de
+identidad/certificación ya verificados. Los comandos siguientes son el
+acto externo de publicación del supervisor/operador (frontera de
+autorización en §12); no se ejecutan desde ningún script.
+
 Con el candidato verificado en §8 y la decisión de versión de §3 tomada:
 
 ```sh
@@ -864,3 +871,131 @@ exige worktree limpio y mover el tag pertenece a promoción (DIST-05 no lo
 toca). Pipeline de release completo sobre revisión consolidada: NOT_RUN
 aquí (el certificador se ejecutó standalone contra el candidato, que es su
 contrato).
+
+## 12. Promoción a release verificable (TASK-525 / DIST-06)
+
+Caracterización del paso previo: entre el candidato verificado (§8) y la
+publicación (§9) no había ningún mecanismo ejecutable. §9 eran cuatro
+comandos manuales del supervisor (`git tag`, `gh release create`, …) sin
+gate alguno: nada recomputaba los hashes en el momento de publicar, nada
+ligaba la certificación de §11 con los bytes concretos del candidato, y
+el dato `tag_points_at_head` que TASK-520 registraba en el manifiesto
+«como dato de promoción (DIST-06)» no tenía consumidor. El certificador
+de §11 sí nombraba a TASK-525 como quien bloquea la promoción ante un
+`NOT_RUN` obligatorio, pero ese bloqueo no existía como código.
+
+Mecanismo: `scripts/promote-release.sh <candidate-dir> --channel
+stable|beta [--cert F] [--sbom F --sbom-scope T] [--out-root D]` consume
+el candidato de TASK-520 y la certificación de TASK-524 y produce un
+directorio de release local **sin reconstruir nada**: copias exactas de
+los ficheros declarados del candidato, `sbom.cdx.json` (si se pasa
+`--sbom`, copiado con ese nombre fijo y alcance declarado obligatorio),
+y `RELEASE-MANIFEST.json` con la identidad completa (versión/commit/
+tree, lista exacta de assets con SHA-256 y bytes, lockfiles y protocolo
+del manifiesto, digest de la certificación consumida con su veredicto
+recomputado por superficie, alcance del SBOM, bloqueos para stable y
+pasos de publicación nombrados). Destino por canal:
+`dist/releases/<channel>/<candidate-id>/` (un draft beta nunca bloquea
+una promoción stable posterior de los mismos bytes). Etapa
+`release-promotion` en `pipelines/release/release.pipeline.kts`: genera
+el SBOM desde `git archive HEAD` (§7) y promueve el draft beta tras la
+certificación; un FAIL de certificación rechaza y tumba la etapa.
+
+Gates (todos recomputados en el momento de promover; un tamper en
+cualquier byte rechaza antes de copiar nada):
+
+| Gate | `stable` | `beta` (opt-in explícito) |
+| --- | --- | --- |
+| Identidad TASK-520 (hashes, `SHA256SUMS` exacto, sin ficheros no declarados, `BUILD-INFO`, parche dirty) | Exige PASS | Exige PASS |
+| Ligadura con certificación: `candidate_id`, campos de identidad repetidos y digests de artefactos == manifiesto; sin superficies FAIL; resultado declarado == recomputado | Exige PASS | Exige PASS |
+| `tree_state=clean` (AC#1) | Exige PASS | Bloqueo registrado |
+| `planned_tag=v<versión>` y `tag_points_at_head=true` ya registrado en el manifiesto (AC#2) | Exige PASS | Bloqueo registrado |
+| Certificación sin superficies `NOT_RUN` | Exige PASS | Bloqueo registrado por superficie |
+| SBOM CycloneDX presente con alcance declarado (AC#1) | Exige PASS | Bloqueo registrado si falta |
+| Destino libre o idéntico | Idempotente si es idéntico; rechaza si difiere (AC#4: la release anterior se preserva) | Igual |
+
+El canal es obligatorio (sin default). Beta nunca renombra ni
+re-identifica: mismo `candidate_id` y mismos digests que el candidato
+certificado; solo cambia el directorio y el `channel` del
+`RELEASE-MANIFEST` (AC#2). Promover no crea, mueve ni reutiliza tags,
+no toca remotes y no publica: la promoción es un hecho **local**.
+
+Frontera de autorización (acto externo, NO ejecutado por este mecanismo
+ni en esta sesión; requiere autorización del operador y lo ejecuta el
+supervisor):
+
+1. Tag: solo si `v<versión>` **no existe**, crear el tag nuevo en el
+   commit del candidato y publicar ese tag nuevo. Jamás mover un tag
+   existente.
+2. Draft: `gh release create v<X> --draft` subiendo exactamente los
+   assets del `RELEASE-MANIFEST.json` promovido (nunca un glob).
+3. Publicación: desmarcar el draft **solo tras autorización explícita**
+   del operador.
+4. Verificación remota (AC#4): descargar los assets públicos a un
+   directorio limpio, reconstruir el directorio de candidato (tarballs
+   + `SHA256SUMS` + `CANDIDATE-MANIFEST.json`, sin los ficheros de
+   nivel release) y re-ejecutar `sha256sum -c SHA256SUMS` +
+   `scripts/verify-release-candidate.sh`; preservar la release anterior
+   y mantener la tabla de plataformas `NOT_RUN` de §10.7 sin cambios.
+5. Firma/inmutabilidad: `NOT_RUN` declarado. No hay identidad de
+   firmante ni política configuradas en este repo (TASK-318: Sigstore
+   pendiente de la decisión OIDC del operador); los digests de
+   `SHA256SUMS`/`RELEASE-MANIFEST.json` son checksums de integridad,
+   **no** una firma ni una attestation, y nunca se presentan como tal.
+   Si el registro ofrece inmutabilidad/attestation y el operador la
+   autoriza, se habilita en el paso 3 y se registra su referencia aquí.
+
+Consecuencia para el candidato certificado actual
+(`0.110.13-74f59f605983-x86_64-unknown-linux-gnu`, §11): su promoción
+stable es imposible sin violar AC#2 — el tag `v0.110.13` ya existe,
+local y remoto, apuntando al commit `c1ed3a3f…` (objeto anotado
+`253c44db…` en el remoto), distinto del commit del candidato
+`74f59f6…`, y moverlo reescribiría un tag publicado. Sumados a
+`tree_state=dirty-declared` y a las dos superficies `NOT_RUN`
+(`code-mode-functional`, `webmcp-real`), los tres bloqueos son
+estructurales: una release stable 0.110.13 exigiría bump de SemVer y
+un candidato limpio nuevo (decisión del supervisor, fuera de este
+alcance). Lo que sí produce el mecanismo sobre estos bytes es el draft
+beta local con los tres bloqueos registrados.
+
+Evidencia ejecutada (2026-12-27):
+
+- Fixture de juguete (`scripts/test-promote-release.sh`, candidato
+  sintético con el esquema real de TASK-520, sin compilación Rust):
+  `test-promote-release: PASS=41 FAIL=0` — stable promueve con digests
+  idénticos (`sha256sum -c` en destino), re-promoción idempotente,
+  tamper de tarball rechazado en `identity-artifacts-hash`, certificación
+  ajena rechazada en `cert-candidate-binding`, dirty/tag/`NOT_RUN`/sin
+  SBOM rechazan stable nombrando el bloqueo y promueven beta con el
+  mismo contenido, FAIL rechaza hasta beta, destino distinto se
+  preserva, canal obligatorio, y el script no invoca git/gh/red
+  (sin `subprocess`).
+- Copia del candidato real en temporal fuera del checkout
+  (`/tmp/task525-verify-WhOg2A/candidate-copy`, copia byte a byte):
+  identidad completa en verde y ligadura con la certificación de §11 en
+  verde (`cert-candidate-binding PASS`: los bytes certificados son los
+  bytes presentes); stable **rechazado** (exit 1) con exactamente tres
+  bloqueos: `gate-tree-clean` (`dirty-declared`), `gate-tag-at-commit`
+  (`v0.110.13` en `c1ed3a3f…` ≠ `74f59f6…`) y `gate-cert-notrun`
+  (`code-mode-functional,webmcp-real`). Beta **promocionado** (exit 0,
+  7 assets) en `releases/beta/0.110.13-74f59f605983-…` con los tres
+  bloqueos en su `RELEASE-MANIFEST.json`; `sha256sum -c SHA256SUMS` en
+  destino coincide (`f0d793f0…` nativo, `30122795…` web == manifiesto) y
+  el `sbom.cdx.json` incluido es el generado desde
+  `git archive 74f59f6…` (1068 componentes: 662 cargo + 406 npm,
+  sha256 `a6e0c8c6…`; sus lockfiles se verificaron iguales a los del
+  manifiesto antes de generar — alcance declarado en el propio
+  manifiesto de release, sin cubrir ediciones del `dirty.patch` más
+  allá de los lockfiles). Byte añadido a la copia → rechazado en
+  `identity-artifacts-hash` sin destino. Re-promoción beta →
+  `result=IDEMPOTENT` sin tocar el destino. El repositorio no recibió
+  ningún `dist/releases/` en estas pruebas (fuera de los runs con
+  `--out-root` temporal, el intento stable rechazado no creó destino).
+- Pipeline: `pipelinek validate` sobre el fichero modificado reporta
+  los mismos 3 errores preexistentes que sobre `HEAD` (etapa
+  `consumer-certification` de TASK-524, `\$ec`); la etapa
+  `release-promotion` no añade ninguno. El shell de la etapa se simuló
+  tal cual (extracción de versión, SBOM desde archivo de `HEAD`,
+  promoción beta) contra la copia real: `result=PROMOTED`. Ejecución
+  completa del pipeline de release: `NOT_RUN` (exige builds pesados y
+  árbol limpio; en esta sesión el árbol está sucio por otra sesión).

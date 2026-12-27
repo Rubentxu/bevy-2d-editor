@@ -17,7 +17,10 @@
 // candidate dir, per-candidate SHA256SUMS + CANDIDATE-MANIFEST.json) ->
 // consumer smoke from the extracted candidate bytes in a clean temp dir
 // (scripts/verify-release-candidate.sh, explicit candidate dir only) ->
-// checksum self-check.
+// draft promotion beta with SBOM (scripts/promote-release.sh,
+// dist/releases/beta/<candidate-id>/; TASK-525) -> checksum self-check.
+// Promotion is LOCAL only: no tags, no remotes, no publish (see the
+// release-promotion stage and docs/distribution-plan.md §12).
 // Versioning: the workspace Cargo.toml version is the only SemVer
 // source (TASK-520); scripts/package-release.sh refuses mismatches
 // between workspace/frontend/SDK/RELEASE_VERSION and dirty trees
@@ -113,6 +116,24 @@ pipeline {
             // must stay runnable standalone against a downloaded
             // candidate directory.
             sh("bash scripts/certify-candidate.sh \"$(cat dist/.candidate-dir)\"; ec=\\$?; [ \\$ec -eq 0 ] || [ \\$ec -eq 3 ] || exit \\$ec")
+        }
+
+        stage("release-promotion") {
+            // TASK-525/DIST-06: promote the CERTIFIED candidate (same
+            // bytes, never rebuilt) to a local draft release directory
+            // dist/releases/beta/<candidate-id>/ with an exact asset
+            // list, a CycloneDX SBOM generated from the archived HEAD
+            // tree (§7 procedure), the certification digest bound in
+            // RELEASE-MANIFEST.json and hashes recomputed at promotion
+            // time. Channel beta is deliberate in-pipeline: stable
+            // requires a pre-existing tag pointing at the candidate
+            // commit plus a certification with zero NOT_RUN surfaces
+            // (supervisor act after tagging, still without rebuilding;
+            // see §12). A FAIL certification rejects here and fails
+            // the stage; named NOT_RUN surfaces promote as beta with
+            // stable_blockers recorded. Publishes NOTHING: no tags, no
+            // remotes, no gh — the publish act stays with the operator.
+            sh("C=\$(cat dist/.candidate-dir); V=\$(grep -o '\"version\": \"[^\"]*\"' \$C/CANDIDATE-MANIFEST.json | head -n 1 | cut -d'\"' -f4); W=\$(mktemp -d); git archive HEAD | tar -x -C \$W; node scripts/generate-sbom.mjs --src \$W --commit \"\$(git rev-parse HEAD)\" --version \"\$V\" --out \"\$W/sbom.cdx.json\" && bash scripts/promote-release.sh \"\$C\" --channel beta --sbom \"\$W/sbom.cdx.json\" --sbom-scope 'CycloneDX from git archive of HEAD (candidate commit tree lockfiles+manifests); when tree_state=dirty-declared the dirty patch source edits beyond lockfiles are NOT covered'; ec=\$?; rm -rf \$W; exit \$ec")
         }
 
         stage("checksums") {
