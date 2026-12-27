@@ -1,0 +1,419 @@
+{
+  "version": "1",
+  "scene_id": "default",
+  "name": "El despertar",
+  "entities": [
+    {
+      "id": "ent_1798367432144_30r3",
+      "local_id": "ent_1798367432144_30r3",
+      "name": "Lumi",
+      "components": [
+        {
+          "type_id": "editor.Transform2D",
+          "values": {
+            "rotation": 0,
+            "scale": {
+              "x": 2,
+              "y": 2
+            },
+            "translation": {
+              "x": -300,
+              "y": -138
+            }
+          }
+        },
+        {
+          "type_id": "editor.Sprite2D",
+          "values": {
+            "anchor": "Center",
+            "asset": "lumi.png",
+            "clip": "reposo",
+            "clip_auto_play": true,
+            "color": {
+              "a": 1,
+              "b": 1,
+              "g": 1,
+              "r": 1
+            },
+            "material_edge_width": 0.06,
+            "material_intensity": 0.85,
+            "material_preset": "None",
+            "material_threshold": 0.5
+          }
+        },
+        {
+          "type_id": "game.PlayerController",
+          "values": {
+            "jump_force": 400,
+            "speed": 220
+          }
+        }
+      ]
+    },
+    {
+      "id": "ent_1798367433728_hiot",
+      "local_id": "ent_1798367433728_hiot",
+      "name": "Suelo",
+      "components": [
+        {
+          "type_id": "editor.Transform2D",
+          "values": {
+            "rotation": 0,
+            "scale": {
+              "x": 6.8,
+              "y": 0.4
+            },
+            "translation": {
+              "x": 0,
+              "y": -190
+            }
+          }
+        },
+        {
+          "type_id": "editor.Sprite2D",
+          "values": {
+            "anchor": "Center",
+            "asset": "",
+            "color": {
+              "a": 1,
+              "b": 0.18,
+              "g": 0.35,
+              "r": 0.55
+            },
+            "material_edge_width": 0.06,
+            "material_intensity": 0.85,
+            "material_preset": "None",
+            "material_threshold": 0.5
+          }
+        }
+      ]
+    },
+    {
+      "id": "ent_1798367435350_7aeu",
+      "local_id": "ent_1798367435350_7aeu",
+      "name": "Plataforma1",
+      "components": [
+        {
+          "type_id": "editor.Transform2D",
+          "values": {
+            "rotation": 0,
+            "scale": {
+              "x": 1.7,
+              "y": 0.24
+            },
+            "translation": {
+              "x": -200,
+              "y": -102
+            }
+          }
+        },
+        {
+          "type_id": "editor.Sprite2D",
+          "values": {
+            "anchor": "Center",
+            "asset": "",
+            "color": {
+              "a": 1,
+              "b": 0.65,
+              "g": 0.45,
+              "r": 0.35
+            },
+            "material_edge_width": 0.06,
+            "material_intensity": 0.85,
+            "material_preset": "None",
+            "material_threshold": 0.5
+          }
+        }
+      ]
+    },
+    {
+      "id": "ent_1798367436578_b7ex",
+      "local_id": "ent_1798367436578_b7ex",
+      "name": "Plataforma2",
+      "components": [
+        {
+          "type_id": "editor.Transform2D",
+          "values": {
+            "rotation": 0,
+            "scale": {
+              "x": 1.7,
+              "y": 0.24
+            },
+            "translation": {
+              "x": -40,
+              "y": -22
+            }
+          }
+        },
+        {
+          "type_id": "editor.Sprite2D",
+          "values": {
+            "anchor": "Center",
+            "asset": "",
+            "color": {
+              "a": 1,
+              "b": 0.35,
+              "g": 0.5,
+              "r": 0.45
+            },
+            "material_edge_width": 0.06,
+            "material_intensity": 0.85,
+            "material_preset": "None",
+            "material_threshold": 0.5
+          }
+        }
+      ]
+    },
+    {
+      "id": "ent_1798367437925_kga5",
+      "local_id": "ent_1798367437925_kga5",
+      "name": "Plataforma3",
+      "components": [
+        {
+          "type_id": "editor.Transform2D",
+          "values": {
+            "rotation": 0,
+            "scale": {
+              "x": 1.7,
+              "y": 0.24
+            },
+            "translation": {
+              "x": 130,
+              "y": 48
+            }
+          }
+        },
+        {
+          "type_id": "editor.Sprite2D",
+          "values": {
+            "anchor": "Center",
+            "asset": "",
+            "color": {
+              "a": 1,
+              "b": 0.55,
+              "g": 0.45,
+              "r": 0.4
+            },
+            "material_edge_width": 0.06,
+            "material_intensity": 0.85,
+            "material_preset": "None",
+            "material_threshold": 0.5
+          }
+        }
+      ]
+    },
+    {
+      "id": "ent_1798367439106_gaff",
+      "local_id": "ent_1798367439106_gaff",
+      "name": "Pickup",
+      "components": [
+        {
+          "type_id": "editor.Transform2D",
+          "values": {
+            "rotation": 0,
+            "scale": {
+              "x": 0.32,
+              "y": 0.32
+            },
+            "translation": {
+              "x": -200,
+              "y": -58
+            }
+          }
+        },
+        {
+          "type_id": "editor.Sprite2D",
+          "values": {
+            "anchor": "Center",
+            "asset": "",
+            "color": {
+              "a": 1,
+              "b": 0.15,
+              "g": 0.85,
+              "r": 1
+            },
+            "material_edge_width": 0.06,
+            "material_intensity": 0.85,
+            "material_preset": "None",
+            "material_threshold": 0.5
+          }
+        }
+      ]
+    },
+    {
+      "id": "ent_1798367440495_j6go",
+      "local_id": "ent_1798367440495_j6go",
+      "name": "Pickup",
+      "components": [
+        {
+          "type_id": "editor.Transform2D",
+          "values": {
+            "rotation": 0,
+            "scale": {
+              "x": 0.32,
+              "y": 0.32
+            },
+            "translation": {
+              "x": -40,
+              "y": 22
+            }
+          }
+        },
+        {
+          "type_id": "editor.Sprite2D",
+          "values": {
+            "anchor": "Center",
+            "asset": "",
+            "color": {
+              "a": 1,
+              "b": 0.2,
+              "g": 0.55,
+              "r": 1
+            },
+            "material_edge_width": 0.06,
+            "material_intensity": 0.85,
+            "material_preset": "None",
+            "material_threshold": 0.5
+          }
+        }
+      ]
+    },
+    {
+      "id": "ent_1798367441751_aakr",
+      "local_id": "ent_1798367441751_aakr",
+      "name": "Pickup",
+      "components": [
+        {
+          "type_id": "editor.Transform2D",
+          "values": {
+            "rotation": 0,
+            "scale": {
+              "x": 0.32,
+              "y": 0.32
+            },
+            "translation": {
+              "x": 130,
+              "y": 92
+            }
+          }
+        },
+        {
+          "type_id": "editor.Sprite2D",
+          "values": {
+            "anchor": "Center",
+            "asset": "",
+            "color": {
+              "a": 1,
+              "b": 0.8,
+              "g": 0.35,
+              "r": 0.95
+            },
+            "material_edge_width": 0.06,
+            "material_intensity": 0.85,
+            "material_preset": "None",
+            "material_threshold": 0.5
+          }
+        }
+      ]
+    },
+    {
+      "id": "ent_1798367443667_kc47",
+      "local_id": "ent_1798367443667_kc47",
+      "name": "Enemy",
+      "components": [
+        {
+          "type_id": "editor.Transform2D",
+          "values": {
+            "rotation": 0,
+            "scale": {
+              "x": 0.64,
+              "y": 0.64
+            },
+            "translation": {
+              "x": 200,
+              "y": -138
+            }
+          }
+        },
+        {
+          "type_id": "editor.Sprite2D",
+          "values": {
+            "anchor": "Center",
+            "asset": "",
+            "color": {
+              "a": 1,
+              "b": 0.4,
+              "g": 0.4,
+              "r": 1
+            },
+            "material_edge_width": 0.06,
+            "material_intensity": 0.85,
+            "material_preset": "None",
+            "material_threshold": 0.5
+          }
+        },
+        {
+          "type_id": "game.EnemyPatrol",
+          "values": {
+            "patrol_range": 110,
+            "speed": 60
+          }
+        }
+      ]
+    },
+    {
+      "id": "ent_1798367445128_aari",
+      "local_id": "ent_1798367445128_aari",
+      "name": "Goal",
+      "components": [
+        {
+          "type_id": "editor.Transform2D",
+          "values": {
+            "rotation": 0,
+            "scale": {
+              "x": 0.64,
+              "y": 1.28
+            },
+            "translation": {
+              "x": 315,
+              "y": -122
+            }
+          }
+        },
+        {
+          "type_id": "editor.Sprite2D",
+          "values": {
+            "anchor": "Center",
+            "asset": "",
+            "color": {
+              "a": 1,
+              "b": 1,
+              "g": 0.65,
+              "r": 0.45
+            },
+            "material_edge_width": 0.06,
+            "material_intensity": 0.85,
+            "material_preset": "None",
+            "material_threshold": 0.5
+          }
+        }
+      ]
+    }
+  ],
+  "animation_clips": [
+    {
+      "atlas": "lumi.png",
+      "frame_duration_ms": 3600000,
+      "frames": [
+        {
+          "h": 32,
+          "w": 32,
+          "x": 0,
+          "y": 0
+        }
+      ],
+      "loop": false,
+      "name": "reposo"
+    }
+  ]
+}
