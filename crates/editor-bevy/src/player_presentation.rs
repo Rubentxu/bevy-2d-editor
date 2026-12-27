@@ -67,13 +67,114 @@ use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
 
 use bevy::prelude::Rect;
+#[cfg(not(target_arch = "wasm32"))]
 use editor_application::doctor::game_plan::{
     PlanDiagnostic, PlanDiagnosticKind, PlanDiagnosticSeverity,
 };
+#[cfg(target_arch = "wasm32")]
+use serde::{Deserialize, Serialize};
 use editor_model::animation_clip::{AnimationClip, AtlasRect};
 use editor_model::audio_synth::{AudioPreset, render_audio};
 use editor_model::sprite_material::SpriteMaterialSpec;
 use serde_json::Value;
+
+// wasm32 mirror of the `game.plan` diagnostic vocabulary
+// (TASK-591): `doctor::game_plan` is `cfg(not(target_arch =
+// "wasm32"))`, so the wasm32 build defines field-identical
+// local types; the native build always uses the canonical
+// `editor_application` types above and never these.
+#[cfg(target_arch = "wasm32")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanDiagnosticSeverity {
+    /// Blocking error: distribution must not proceed.
+    Error,
+    /// Cosmetic warning: semantics are dropped or noted, but the
+    /// plan stays distributable.
+    Warning,
+}
+
+#[cfg(target_arch = "wasm32")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanDiagnosticKind {
+    /// A `rust-controller` node (or an unknown logic node type)
+    /// has no supported implementation in the template.
+    UnsupportedController,
+    /// A referenced graphic/audio format cannot be consumed.
+    UnsupportedGraphic,
+    /// A component type has no schema (plugin not installed).
+    UnsupportedPlugin,
+    /// A referenced file does not exist in the snapshot.
+    MissingFile,
+    /// A document does not parse or its version is unsupported.
+    IncompatibleFormat,
+    /// A scene/entity/asset/graph/schema id is declared twice.
+    DuplicateId,
+    /// Authoring semantics that export drops (editorial-only
+    /// components, orphaned overrides, stale asset pins).
+    SemanticLoss,
+    /// The profile destination has no player template.
+    MissingTemplate,
+    /// The declared start scene does not resolve.
+    InvalidStartScene,
+    /// A discovered scene is not part of the ordered plan.
+    UnreachableScene,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl PlanDiagnosticKind {
+    /// Stable snake_case token (the serde spelling).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::UnsupportedController => "unsupported_controller",
+            Self::UnsupportedGraphic => "unsupported_graphic",
+            Self::UnsupportedPlugin => "unsupported_plugin",
+            Self::MissingFile => "missing_file",
+            Self::IncompatibleFormat => "incompatible_format",
+            Self::DuplicateId => "duplicate_id",
+            Self::SemanticLoss => "semantic_loss",
+            Self::MissingTemplate => "missing_template",
+            Self::InvalidStartScene => "invalid_start_scene",
+            Self::UnreachableScene => "unreachable_scene",
+        }
+    }
+
+    /// Severity of this kind: errors block, warnings do not.
+    pub fn severity(self) -> PlanDiagnosticSeverity {
+        match self {
+            Self::SemanticLoss | Self::UnreachableScene => PlanDiagnosticSeverity::Warning,
+            _ => PlanDiagnosticSeverity::Error,
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanDiagnostic {
+    /// Diagnostic kind.
+    pub kind: PlanDiagnosticKind,
+    /// Panic-free serde alias of the kind token (same snake_case).
+    pub code: String,
+    /// Severity (`"error"` blocking, `"warning"` cosmetic).
+    pub severity: PlanDiagnosticSeverity,
+    /// Whether this diagnostic blocks distribution.
+    pub blocking: bool,
+    /// Store path of the declaring file, when applicable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_path: Option<String>,
+    /// In-file reference of the declaration, when applicable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_ref: Option<String>,
+    /// Referenced target (id, path or format), when applicable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference: Option<String>,
+    /// Human/agent-readable explanation.
+    pub message: String,
+    /// Concrete remediation hint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
+}
 
 /// Audible-listening status of this module's evidence: proving
 /// the WAV reaches a consumer (asset + `AudioPlayer`) is not
