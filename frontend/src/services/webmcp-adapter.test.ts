@@ -62,10 +62,12 @@ import {
   type WebMcpHostBuildExecutor,
   type WebMcpHostBuildRequest,
 } from "./webmcp-build";
-import type {
-  BuildExportPackage,
-  BuildExportSource,
+import {
+  planBuildExport,
+  type BuildExportPackage,
+  type BuildExportSource,
 } from "./build-export-handoff";
+import { sha256Hex } from "./project-backup";
 import {
   SDK_MAPPED_ERROR_CODES,
   parseTypedWasmError,
@@ -2827,6 +2829,378 @@ async function main(): Promise<void> {
     );
     eq(hostCalls589, 1, "589 host disconnected: no further host call");
     hostAdapter.dispose();
+  }
+
+  // ── TASK-601 (L17-04 R22): never deliver/verify another revision ──
+  // Characterization of the R17 stale defect: the session kept
+  // quoting the revision it had cached (lastPlan / last prepared
+  // package) after the project moved. Each case below mutates the
+  // fake source between the plan and the response and requires
+  // either the NEW revision (coherent single snapshot) or a typed
+  // `revision_conflict` — never fields mixed across revisions.
+  {
+    const enc601 = new TextEncoder();
+    const scene601 = (id: string, name: string, marker: string): string =>
+      JSON.stringify({
+        version: "0.1",
+        scene_id: id,
+        name,
+        entities: [{ id: marker, components: [] }],
+      });
+    const betaV1 = scene601("id-beta601", "Beta", "b1-601");
+    const betaV2 = scene601("id-beta601", "Beta", "b2-stable601");
+    const betaV3 = scene601("id-beta601", "Beta", "b3-midbuild601");
+    const betaV4 = scene601("id-beta601", "Beta", "b4-settled601");
+    const betaV5 = scene601("id-beta601", "Beta", "b5-idle601");
+    const project601 = (name: string): string =>
+      JSON.stringify({
+        version: "1.0",
+        name,
+        scenes: ["Alpha", "Beta"],
+        active_scene: "Alpha",
+      });
+    const revisionOf = (payload: Record<string, unknown>): string =>
+      (payload.identity as Record<string, unknown>).revision as string;
+    const planFingerprintOf = (payload: Record<string, unknown>): string =>
+      (payload.plan as Record<string, unknown>).fingerprint as string;
+    const betaShaOf = (payload: Record<string, unknown>): unknown =>
+      (
+        (payload.plan as Record<string, unknown>).scenes as Array<
+          Record<string, unknown>
+        >
+      ).find((s) => s.path === "scenes/Beta.scene.json")?.sha256;
+    const errorOf = (
+      payload: Record<string, unknown>,
+    ): Record<string, unknown> =>
+      payload.error as Record<string, unknown>;
+
+    // Mutable source: when armed, the 3rd post-arm project.json
+    // load swaps Beta to v3 — pre-fix that load is the builder's
+    // verify re-collect (mid-build mutation); post-fix the pinned
+    // check still catches the drifted packaged revision.
+    const files601 = new Map<string, Uint8Array>([
+      ["project.json", enc601.encode(project601("webmcp601"))],
+      [
+        "scenes/Alpha.scene.json",
+        enc601.encode(scene601("id-alpha601", "Alpha", "a1-601")),
+      ],
+      ["scenes/Beta.scene.json", enc601.encode(betaV1)],
+    ]);
+    let arm601 = false;
+    let projectLoads601 = 0;
+    const source601: BuildExportSource = {
+      listTree: async () => [...files601.keys()],
+      loadBinary: async (p) => {
+        if (arm601 && p === "project.json") {
+          projectLoads601 += 1;
+          if (projectLoads601 === 3) {
+            files601.set("scenes/Beta.scene.json", enc601.encode(betaV3));
+          }
+        }
+        const hit = files601.get(p);
+        if (!hit) throw new Error(`fake source601: no such file ${p}`);
+        return hit;
+      },
+    };
+    const downloads601: BuildExportPackage[] = [];
+    let op601 = 0;
+    const session601 = createWebMcpBuildSession({
+      source: source601,
+      downloadPackage: (pkg) => {
+        downloads601.push(pkg);
+      },
+      generateOperationId: () => `op-601-${++op601}`,
+    });
+    const ctx601 = new FakeModelContext();
+    const adapter601 = createWebMcpAdapter({
+      gateway,
+      modelContext: ctx601,
+      buildSession: session601,
+    });
+    eq(adapter601.register(), true, "601: adapter registers");
+
+    // Stable mutation -> plan returns the NEW coherent revision.
+    const plan601a = await ctx601.executeTool("build.plan", {});
+    const rev601a = revisionOf(plan601a);
+    files601.set("scenes/Beta.scene.json", enc601.encode(betaV2));
+    const plan601b = await ctx601.executeTool("build.plan", {});
+    const rev601b = revisionOf(plan601b);
+    check(
+      rev601b !== rev601a,
+      "601 plan after mutation: new revision returned, not the stale one",
+    );
+    eq(
+      rev601b,
+      planFingerprintOf(plan601b),
+      "601 plan: identity revision == plan fingerprint (one snapshot)",
+    );
+    eq(
+      betaShaOf(plan601b),
+      await sha256Hex(enc601.encode(betaV2)),
+      "601 plan: Beta sha is the mutated file's sha (same snapshot)",
+    );
+    eq(
+      rev601b,
+      (await planBuildExport(source601)).fingerprint,
+      "601 plan: fingerprint equals direct planner fingerprint of current source",
+    );
+
+    // AC2: pinned prepare, mutation during prepare -> conflict, 0 downloads.
+    arm601 = true;
+    projectLoads601 = 0;
+    const midBuild601 = await ctx601.executeTool("build.prepare", {
+      destination: "dist/games/webmcp601",
+      confirm_destination: true,
+      confirm_execution: true,
+      expected_revision: rev601b,
+    });
+    arm601 = false;
+    eq(
+      midBuild601.ok,
+      false,
+      "601 prepare pinned + mid-build mutation: refused",
+    );
+    eq(
+      errorOf(midBuild601).cause,
+      "revision_conflict",
+      "601 prepare: typed revision_conflict",
+    );
+    eq(downloads601.length, 0, "601 prepare conflict: zero downloads");
+
+    // AC1: explicit unknown id errors; omitted id keeps documented fallback.
+    eq(downloads601.length, 0, "601 setup: still no download before stable prepare");
+    const plan601c = await ctx601.executeTool("build.plan", {});
+    const prepared601 = await ctx601.executeTool("build.prepare", {
+      destination: "dist/games/webmcp601",
+      confirm_destination: true,
+      confirm_execution: true,
+      expected_revision: revisionOf(plan601c),
+    });
+    eq(prepared601.ok, true, "601 prepare stable pinned: ok");
+    eq(downloads601.length, 1, "601 prepare stable: one download");
+    const verifyUnknown601 = await ctx601.executeTool("build.verify", {
+      operation_id: "op-601-nope",
+    });
+    eq(
+      verifyUnknown601.ok,
+      false,
+      "601 verify explicit unknown id: refused (last not reused)",
+    );
+    eq(
+      errorOf(verifyUnknown601).code,
+      "not_found",
+      "601 verify unknown id: not_found",
+    );
+    const verifyOmitted601 = await ctx601.executeTool("build.verify", {});
+    eq(
+      verifyOmitted601.ok,
+      true,
+      "601 verify omitted id: documented fallback preserved",
+    );
+    const cancelUnknown601 = await ctx601.executeTool("build.cancel", {
+      operation_id: "op-601-nope",
+    });
+    eq(cancelUnknown601.ok, false, "601 cancel explicit unknown id: refused");
+    eq(
+      errorOf(cancelUnknown601).code,
+      "not_found",
+      "601 cancel unknown id: not_found",
+    );
+    const statusAfter601 = await ctx601.executeTool("build.status", {
+      operation_id: prepared601.operation_id,
+    });
+    eq(
+      statusAfter601.phase,
+      "prepared",
+      "601 bogus cancel did not touch the real operation",
+    );
+
+    // Idle status is a current-revision read, not the lastPlan cache.
+    const idleSession601 = createWebMcpBuildSession({
+      source: source601,
+      downloadPackage: () => {},
+    });
+    const idleCtx601 = new FakeModelContext();
+    const idleAdapter601 = createWebMcpAdapter({
+      gateway,
+      modelContext: idleCtx601,
+      buildSession: idleSession601,
+    });
+    idleAdapter601.register();
+    await idleCtx601.executeTool("build.plan", {});
+    files601.set("scenes/Beta.scene.json", enc601.encode(betaV5));
+    const idleStatus601 = await idleCtx601.executeTool("build.status", {});
+    eq(
+      revisionOf(idleStatus601),
+      (await planBuildExport(source601)).fingerprint,
+      "601 idle status after mutation: current revision, not cached lastPlan",
+    );
+    idleAdapter601.dispose();
+
+    // Phantom guard: a mutation landing mid-collect (all files swap
+    // after project.json was read) never yields a mixed plan.
+    const project601pB = project601("webmcp601p2");
+    const alpha601B = scene601("id-alpha601", "Alpha", "a2-moved601");
+    const files601p = new Map<string, Uint8Array>([
+      ["project.json", enc601.encode(project601("webmcp601p"))],
+      [
+        "scenes/Alpha.scene.json",
+        enc601.encode(scene601("id-alpha601", "Alpha", "a1-601")),
+      ],
+      ["scenes/Beta.scene.json", enc601.encode(betaV1)],
+    ]);
+    let phantomArmed601 = false;
+    let phantomDone601 = false;
+    const source601p: BuildExportSource = {
+      listTree: async () => [...files601p.keys()],
+      loadBinary: async (p) => {
+        const hit = files601p.get(p);
+        if (!hit) throw new Error(`fake source601p: no such file ${p}`);
+        if (
+          phantomArmed601 &&
+          !phantomDone601 &&
+          p === "scenes/Alpha.scene.json"
+        ) {
+          phantomDone601 = true;
+          files601p.set("project.json", enc601.encode(project601pB));
+          files601p.set("scenes/Alpha.scene.json", enc601.encode(alpha601B));
+          files601p.set("scenes/Beta.scene.json", enc601.encode(betaV4));
+        }
+        return hit;
+      },
+    };
+    const phantomSession601 = createWebMcpBuildSession({
+      source: source601p,
+      downloadPackage: () => {},
+    });
+    phantomArmed601 = true;
+    const phantomPlan601 = await phantomSession601.plan({});
+    const phantomExpected601 = await planBuildExport(source601p);
+    eq(
+      revisionOf(phantomPlan601),
+      phantomExpected601.fingerprint,
+      "601 plan mid-collect mutation: settled revision, never phantom mix",
+    );
+    eq(
+      betaShaOf(phantomPlan601),
+      await sha256Hex(enc601.encode(betaV4)),
+      "601 phantom guard: Beta sha is the settled file's sha",
+    );
+    eq(
+      (phantomPlan601.identity as Record<string, unknown>).project_name,
+      "webmcp601p2",
+      "601 phantom guard: identity names the settled project",
+    );
+
+    // AC3: without a host, execution is refused typed, never offered.
+    let noHostCause601 = "";
+    try {
+      await phantomSession601.execute({
+        destination: "dist/games/webmcp601p",
+        confirm_destination: true,
+        confirm_execution: true,
+      });
+    } catch (error) {
+      noHostCause601 = String(
+        (error as { cause?: unknown }).cause ?? "",
+      );
+    }
+    eq(
+      noHostCause601,
+      "host_unavailable",
+      "601 execute without host: typed host_unavailable",
+    );
+
+    // AC3: two identical preparations give identical bytes.
+    const detDownloads601: BuildExportPackage[] = [];
+    const detSession601 = createWebMcpBuildSession({
+      source: source601p,
+      downloadPackage: (pkg) => {
+        detDownloads601.push(pkg);
+      },
+    });
+    const detRevision601 = revisionOf(await detSession601.plan({}));
+    const detArgs601 = {
+      destination: "dist/games/webmcp601p",
+      confirm_destination: true,
+      confirm_execution: true,
+      expected_revision: detRevision601,
+    };
+    const det1 = await detSession601.prepare({ ...detArgs601 });
+    const det2 = await detSession601.prepare({ ...detArgs601 });
+    eq(det1.ok, true, "601 determinism: first prepare ok");
+    eq(det2.ok, true, "601 determinism: second prepare ok");
+    eq(detDownloads601.length, 2, "601 determinism: two downloads");
+    eq(
+      detDownloads601[0].packageSha256,
+      detDownloads601[1].packageSha256,
+      "601 determinism: identical package sha256",
+    );
+    eq(
+      Array.from(detDownloads601[0].zipBytes),
+      Array.from(detDownloads601[1].zipBytes),
+      "601 determinism: identical zip bytes",
+    );
+
+    // Host execution drifting mid-build is likewise not presented as success.
+    const files601h = new Map<string, Uint8Array>([
+      ["project.json", enc601.encode(project601("webmcp601h"))],
+      [
+        "scenes/Alpha.scene.json",
+        enc601.encode(scene601("id-alpha601", "Alpha", "a1-601")),
+      ],
+      ["scenes/Beta.scene.json", enc601.encode(betaV1)],
+    ]);
+    const source601h: BuildExportSource = {
+      listTree: async () => [...files601h.keys()],
+      loadBinary: async (p) => {
+        const hit = files601h.get(p);
+        if (!hit) throw new Error(`fake source601h: no such file ${p}`);
+        return hit;
+      },
+    };
+    const host601: WebMcpHostBuildExecutor = {
+      isConnected: () => true,
+      execute: async (request) => {
+        files601h.set("scenes/Beta.scene.json", enc601.encode(betaV2));
+        request.onProgress({ phase: "building", percent: 50 });
+        return {
+          ok: true,
+          phase: "built",
+          identity: { build_id: "e".repeat(64) },
+        };
+      },
+    };
+    const hostSession601 = createWebMcpBuildSession({
+      source: source601h,
+      hostExecutor: host601,
+    });
+    const hostCtx601 = new FakeModelContext();
+    const hostAdapter601 = createWebMcpAdapter({
+      gateway,
+      modelContext: hostCtx601,
+      buildSession: hostSession601,
+    });
+    hostAdapter601.register();
+    const hostPlan601 = await hostCtx601.executeTool("build.plan", {});
+    const hostExec601 = await hostCtx601.executeTool("build.execute", {
+      destination: "dist/games/webmcp601h",
+      confirm_destination: true,
+      confirm_execution: true,
+      expected_revision: revisionOf(hostPlan601),
+    });
+    eq(
+      hostExec601.ok,
+      false,
+      "601 host execute + mutation during build: refused, stale result not presented",
+    );
+    eq(
+      errorOf(hostExec601).cause,
+      "revision_conflict",
+      "601 host execute drift: typed revision_conflict",
+    );
+    hostAdapter601.dispose();
+    adapter601.dispose();
   }
 
   console.log(`WEBMCP NODE PROOF: PASS (${assertions} assertions)`);

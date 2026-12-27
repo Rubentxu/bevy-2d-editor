@@ -46,8 +46,14 @@
  * identity merges over this one). Consent is per-session:
  * `revoke()` cancels in-flight work and refuses later
  * prepare/execute calls with `consent_revoked` until a new
- * session replaces this one. Failures are typed
- * (`WebMcpBuildError` with a stable `cause`): the adapter maps
+ * session replaces this one. TASK-601 keeps every response on
+ * ONE revision: plans re-collect until two reads agree (a
+ * mutation mid-collect yields the settled revision or typed
+ * `revision_conflict`, never a phantom mix), prepare/execute
+ * revalidate the fingerprint at response time and deliver
+ * nothing on drift, and an explicit unknown `operation_id` is
+ * `not_found` — never the last operation reused. Failures are
+ * typed (`WebMcpBuildError` with a stable `cause`): the adapter maps
  * them onto its `{ok:false, tool, error:{code, message, cause}}`
  * shape exactly like dispatcher failures.
  *
@@ -388,12 +394,36 @@ export function createWebMcpBuildSession(
   let lastOperationId: string | null = null;
   const operations = new Map<string, OperationRecord>();
 
-  async function currentPlan(): Promise<BuildExportPlan> {
-    const plan = deps.source
+  async function collectPlan(): Promise<BuildExportPlan> {
+    return deps.source
       ? await planBuildExport(deps.source)
       : await planBuildExportFromOpfs();
-    lastPlan = plan;
-    return plan;
+  }
+
+  // TASK-601: a plan must name ONE stored revision. Two collects
+  // that disagree mean the source moved mid-collect (the first
+  // may mix files from both revisions); a third settles which
+  // revision is current. A source that never settles fails typed
+  // revision_conflict instead of publishing a phantom snapshot.
+  async function currentPlan(): Promise<BuildExportPlan> {
+    const first = await collectPlan();
+    const second = await collectPlan();
+    if (first.fingerprint === second.fingerprint) {
+      lastPlan = second;
+      return second;
+    }
+    const third = await collectPlan();
+    if (
+      third.fingerprint === second.fingerprint ||
+      third.fingerprint === first.fingerprint
+    ) {
+      lastPlan = third;
+      return third;
+    }
+    throw invalid(
+      "revision_conflict",
+      `project source moved while planning (read ${first.fingerprint.slice(0, 12)}, then ${second.fingerprint.slice(0, 12)}, then ${third.fingerprint.slice(0, 12)}); re-plan when it settles`,
+    );
   }
 
   function hostConnected(): boolean | null {
@@ -554,6 +584,32 @@ export function createWebMcpBuildSession(
         error instanceof Error ? error.message : String(error),
       );
     }
+    // TASK-601 (AC2): deliver only while the package still IS the
+    // current revision — pinned fingerprint, nothing moved during
+    // the build, and a fresh re-plan at response time all agree.
+    // Any drift fails typed revision_conflict, zero downloads.
+    const pinnedRevision = argOptString(args, "expected_revision");
+    let settledPlan: BuildExportPlan;
+    try {
+      settledPlan = await currentPlan();
+    } catch (error) {
+      record.finished = true;
+      record.phase = "failed";
+      throw error;
+    }
+    if (
+      pkg.changedDuringBuild ||
+      (pinnedRevision !== undefined &&
+        pkg.plan.fingerprint !== pinnedRevision) ||
+      settledPlan.fingerprint !== pkg.plan.fingerprint
+    ) {
+      record.finished = true;
+      record.phase = "failed";
+      throw invalid(
+        "revision_conflict",
+        `project moved during preparation: packed revision ${pkg.plan.fingerprint}, current revision ${settledPlan.fingerprint}; nothing was downloaded — re-plan and prepare again`,
+      );
+    }
     record.finished = true;
     record.phase = "prepared";
     record.percent = 100;
@@ -657,6 +713,32 @@ export function createWebMcpBuildSession(
         typeof result.error === "string" ? result.error : "host build failed",
       );
     }
+    // TASK-601: a result built for a superseded revision is never
+    // presented as success — re-plan and require the bound
+    // revision (and any revision the host attests) to still hold.
+    let settledPlan: BuildExportPlan;
+    try {
+      settledPlan = await currentPlan();
+    } catch (error) {
+      record.finished = true;
+      record.phase = "failed";
+      throw error;
+    }
+    const hostRevision =
+      typeof result.identity?.revision === "string"
+        ? result.identity.revision
+        : undefined;
+    if (
+      settledPlan.fingerprint !== current.fingerprint ||
+      (hostRevision !== undefined && hostRevision !== current.fingerprint)
+    ) {
+      record.finished = true;
+      record.phase = "failed";
+      throw invalid(
+        "revision_conflict",
+        `project moved during host build: bound revision ${current.fingerprint}, current revision ${settledPlan.fingerprint}; re-plan before executing again`,
+      );
+    }
     if (typeof result.phase === "string" && result.phase.length > 0) {
       record.phase = result.phase;
     }
@@ -685,7 +767,10 @@ export function createWebMcpBuildSession(
     };
   }
 
-  function statusPayload(record: OperationRecord | null): Record<string, unknown> {
+  function statusPayload(
+    record: OperationRecord | null,
+    freshPlan?: BuildExportPlan,
+  ): Record<string, unknown> {
     if (!record) {
       return {
         ok: true,
@@ -695,7 +780,11 @@ export function createWebMcpBuildSession(
         executed: false,
         native_build_executed: false,
         operation_id: null,
-        identity: lastPlan ? identityOf(lastPlan) : emptyIdentity(),
+        identity: freshPlan
+          ? identityOf(freshPlan)
+          : lastPlan
+            ? identityOf(lastPlan)
+            : emptyIdentity(),
         destination: null,
         progress: { percent: null, label: null },
         host_connected: hostConnected(),
@@ -733,7 +822,12 @@ export function createWebMcpBuildSession(
         `unknown build operation_id: ${id}`,
       );
     }
-    return statusPayload(findRecord(args));
+    const record = findRecord(args);
+    if (record) return statusPayload(record);
+    // TASK-601: idle status reads the CURRENT revision — re-plan
+    // instead of quoting the cached lastPlan. (Status OF an
+    // operation above keeps that operation's own revision.)
+    return statusPayload(null, await currentPlan());
   }
 
   async function cancel(
@@ -741,10 +835,13 @@ export function createWebMcpBuildSession(
   ): Promise<Record<string, unknown>> {
     const record = findRecord(args);
     if (!record) {
+      const explicitId = argOptString(args, "operation_id");
       throw new WebMcpBuildError(
         "not_found",
         "not_found",
-        "no build operation to cancel in this session",
+        explicitId !== undefined
+          ? `unknown build operation_id: ${explicitId}`
+          : "no build operation to cancel in this session",
       );
     }
     if (record.finished) {
@@ -782,20 +879,48 @@ export function createWebMcpBuildSession(
   async function verify(
     args: Record<string, unknown> = {},
   ): Promise<Record<string, unknown>> {
-    let record = findRecord(args);
-    if (!record || record.kind !== "prepare") {
-      // Fall back to the most recent prepared package.
-      const prepared = [...operations.values()]
-        .reverse()
-        .find((r) => r.kind === "prepare" && r.packageFingerprint !== null);
-      record = prepared ?? null;
-    }
-    if (!record || record.packageFingerprint === null) {
-      throw new WebMcpBuildError(
-        "not_found",
-        "not_found",
-        "no prepared package in this session to verify; run build.prepare first",
-      );
+    const explicitId = argOptString(args, "operation_id");
+    let record: OperationRecord | null;
+    if (explicitId !== undefined) {
+      // TASK-601 (AC1): an indicated id that does not name a
+      // prepared package is an error — never verify the most
+      // recent preparation instead. Omitting the id (below)
+      // keeps the documented last-prepared fallback.
+      const found = operations.get(explicitId);
+      if (
+        !found ||
+        found.kind !== "prepare" ||
+        found.packageFingerprint === null
+      ) {
+        throw new WebMcpBuildError(
+          "not_found",
+          "not_found",
+          `unknown prepared build operation_id: ${explicitId}`,
+        );
+      }
+      record = found;
+    } else {
+      record = findRecord(args);
+      if (
+        !record ||
+        record.kind !== "prepare" ||
+        record.packageFingerprint === null
+      ) {
+        // Fall back to the most recent prepared package.
+        record =
+          [...operations.values()]
+            .reverse()
+            .find(
+              (r) => r.kind === "prepare" && r.packageFingerprint !== null,
+            ) ?? null;
+      }
+      if (!record || record.packageFingerprint === null) {
+        throw new WebMcpBuildError(
+          "not_found",
+          "not_found",
+          "no prepared package in this session to verify; run build.prepare first",
+        );
+      }
     }
     const current = await currentPlan();
     if (current.fingerprint !== record.packageFingerprint) {
