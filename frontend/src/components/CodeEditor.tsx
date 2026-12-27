@@ -29,6 +29,18 @@ import type { NavigationTarget } from "../types/navigation";
 export interface CodeEditorActions {
   save: () => Promise<void>;
   discard: () => Promise<void>;
+  /**
+   * TASK-523: live draft snapshot for project-backup export — the
+   * exact text/dirty state of the active file (render-mirrored ref,
+   * never a stale closure), or null when no file is open. Optional
+   * so older registrations keep compiling.
+   */
+  getDraft?: () => {
+    id: string;
+    opfsPath: string;
+    content: string;
+    dirty: boolean;
+  } | null;
 }
 
 /**
@@ -142,6 +154,15 @@ export default function CodeEditor({
     currentId !== null
       ? (files.find((f) => f.id === currentId)?.name ?? currentId)
       : null;
+  // TASK-523: render-mirrored live draft for backup export (same
+  // latest-ref pattern as saveRef below) — `getDraft` reads this, so
+  // it always sees the current text even between effect runs.
+  const draftSnapshotRef = useRef<{
+    id: string | null;
+    content: string;
+    dirty: boolean;
+  }>({ id: null, content: "", dirty: false });
+  draftSnapshotRef.current = { id: currentId, content, dirty };
   useEffect(() => {
     const prev = reportedDirtyRef.current;
     if (prev.dirty === dirty && prev.file === currentFileName) return;
@@ -160,6 +181,16 @@ export default function CodeEditor({
   }, [currentId]);
   useEffect(() => {
     registerCodeActions?.({
+      getDraft: () => {
+        const snap = draftSnapshotRef.current;
+        if (!snap.id) return null;
+        return {
+          id: snap.id,
+          opfsPath: `sources/${snap.id}.rs`,
+          content: snap.content,
+          dirty: snap.dirty,
+        };
+      },
       save: () => saveRef.current(),
       discard: async () => {
         const id = currentIdForDiscardRef.current;

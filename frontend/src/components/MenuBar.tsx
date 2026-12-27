@@ -28,6 +28,9 @@ export interface MenuBarProps {
   onLoad: () => void;
   /** TASK-148: open a registered repo example project from the GUI. */
   onOpenSample?: (id: SampleId) => void;
+  /** TASK-523: project backup zip export/import (File menu). */
+  onExportProjectBackup?: () => void;
+  onImportProjectBackup?: () => void;
   onExportRust: () => void;
   onNewScene: () => void;
   onDeleteEntity: () => void;
@@ -90,6 +93,8 @@ export default function MenuBar({
   onSaveAs,
   onLoad,
   onOpenSample,
+  onExportProjectBackup,
+  onImportProjectBackup,
   onExportRust,
   onNewScene,
   onDeleteEntity,
@@ -207,6 +212,8 @@ export default function MenuBar({
         handleSaveAs: onSaveAs ?? onSave,
         handleLoad: onLoad,
         handleOpenSample: onOpenSample ?? (() => {}),
+        handleExportProjectBackup: onExportProjectBackup,
+        handleImportProjectBackup: onImportProjectBackup,
         handleExportRust: onExportRust,
         handleUndo: onUndo,
         handleRedo: onRedo,
@@ -246,6 +253,8 @@ export default function MenuBar({
       editorMode,
       onDeleteEntity,
       onExportRust,
+      onExportProjectBackup,
+      onImportProjectBackup,
       onLoad,
       onNewScene,
       onOpenCheatSheet,

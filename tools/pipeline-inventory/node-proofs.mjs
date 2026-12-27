@@ -39,6 +39,8 @@ export const PROFILES = {
     // TASK-550: pure toast dedupe window/expiry matrix + the
     // code save/discard confirmation wording.
     "frontend/src/hooks/toast-feedback.test.ts",
+    // TASK-523: project backup zip/manifest/validation/restore contract.
+    "frontend/src/services/project-backup.test.ts",
   ],
   all: null,
 };

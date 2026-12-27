@@ -58,7 +58,20 @@ import {
   verifyDeleteEntitiesOutcome,
   type SelectionIntentSnapshot,
 } from "./scene-state-controller";
-import { isExportUnavailableError } from "../services/EditorGateway";
+import {
+  getBridgeFn,
+  isExportUnavailableError,
+} from "../services/EditorGateway";
+import {
+  backupPayloadBytes,
+  ensureStorageQuota,
+  exportProjectBackupToBrowser,
+  isEditorUiOpfsFile,
+  listOpfsProjectFiles,
+  restoreBackupToOpfs,
+  validateBackup,
+  type ValidatedBackup,
+} from "../services/project-backup";
 import {
   createSceneFeature,
   type SceneFeature,
@@ -216,6 +229,17 @@ export interface WorkspaceApi {
 export interface CodeEditorApi {
   dirty: boolean;
   /**
+   * TASK-523: live draft snapshot for project-backup export, or
+   * null when no code file is open. Optional: compositions that
+   * never mount the code editor simply export OPFS as-is.
+   */
+  getDraft?: () => {
+    id: string;
+    opfsPath: string;
+    content: string;
+    dirty: boolean;
+  } | null;
+  /**
    * TASK-550: active code file's display name, so the save/discard
    * confirmations can name it. Optional: absent degrades to the
    * bare confirmation phrase.
@@ -371,6 +395,18 @@ function sampleIdOfSwitch(switchId: string | null): SampleId | null {
   return id in SAMPLES ? (id as SampleId) : null;
 }
 
+// TASK-523: a validated project-backup import rides the SAME single
+// dirty gate as Open Sample (above) — PendingSwitch.id holds this
+// sentinel while UnsavedChangesDialog is open, and the Save/Discard
+// continuations branch to the import continuation once the dirty
+// work is resolved. The validated bytes live in a ref, never in
+// dialog state.
+const IMPORT_SWITCH_ID = "import-backup";
+
+function isImportSwitch(switchId: string | null): boolean {
+  return switchId === IMPORT_SWITCH_ID;
+}
+
 /**
  * TASK-542: the Rust `load_project` binding signals the expected
  * first-run state ("nothing saved yet") by rejecting with exactly
@@ -482,6 +518,26 @@ export interface SceneHandlers {
   handleNoSavedProjectCancel: () => void;
   /** TASK-148: open a registered repo example project from the GUI. */
   handleOpenSample: (id: SampleId) => Promise<void>;
+  /**
+   * TASK-523: export the OPFS project as a portable backup zip
+   * (download). A dirty code draft is folded in; unsaved scene
+   * edits are named as excluded in the toast + manifest.
+   */
+  handleExportProjectBackup: () => Promise<void>;
+  /**
+   * TASK-523: a backup zip chosen in the persistent hidden file
+   * input (AppShell owns the input element; the File menu only
+   * clicks it). Validates the whole set, then — dirty work
+   * resolved through the existing guards (scene dialog, then
+   * code/asset leave guards) and an explicit replacement
+   * confirmation when the destination already holds a project —
+   * restores and reloads. Invalid imports write nothing.
+   */
+  handleProjectBackupFileSelected: (file: File) => Promise<void>;
+  /** TASK-523: replacement-confirmation message, null when closed. */
+  projectBackupConfirmMessage: string | null;
+  handleProjectBackupConfirm: () => Promise<void>;
+  handleProjectBackupCancel: () => void;
 
   // ── Multi-scene ───────────────────────────────────────────────────────
   handleTabClick: (id: string) => Promise<void>;
@@ -660,6 +716,21 @@ export function useSceneHandlers(
   // executes the switch. Cancel drops the intent and leaves the
   // guard dialog open, still editing the unsaved scene.
   const pendingSwitchAfterSaveRef = useRef<string | null>(null);
+
+  // TASK-523: validated backup bytes awaiting guard resolution +
+  // restore, and the continuation handle earlier-defined callbacks
+  // (the naming-modal confirm above the import block) invoke
+  // without a forward reference. Declared here, assigned in the
+  // TASK-523 block below on every render.
+  const pendingBackupRef = useRef<ValidatedBackup | null>(null);
+  const continueImportRef = useRef<
+    | ((opts: {
+        skipSceneCheck?: boolean;
+        skipCodeCheck?: boolean;
+        skipAssetCheck?: boolean;
+      }) => void)
+    | null
+  >(null);
 
   // TASK-496: selection intent current at any instant, mirrored
   // into a ref so an async completion reads the intent as of
@@ -999,6 +1070,15 @@ export function useSceneHandlers(
           await openSampleNow(sampleId);
           return;
         }
+        // TASK-523: deferred validated-backup import — the save just
+        // confirmed, so continue through any remaining guards
+        // (code/asset) to the replacement confirmation/restore.
+        // Via the ref: the continuation is defined below this
+        // callback (assigned every render before any click).
+        if (isImportSwitch(switchTarget)) {
+          continueImportRef.current?.({ skipSceneCheck: true });
+          return;
+        }
         try {
           await sceneSwitchCommit(switchTarget);
         } catch (e) {
@@ -1019,6 +1099,12 @@ export function useSceneHandlers(
   // tab and its dirty state are preserved exactly as edited (the
   // user may re-trigger the switch from the tab).
   const handleSaveCancel = useCallback(() => {
+    // TASK-523: cancelling the naming modal also cancels a deferred
+    // backup import (its bytes must never restore behind a later,
+    // unrelated save).
+    if (isImportSwitch(pendingSwitchAfterSaveRef.current)) {
+      pendingBackupRef.current = null;
+    }
     pendingSwitchAfterSaveRef.current = null;
     dialogs.setSaveModalOpen(false);
   }, [dialogs]);
@@ -1130,6 +1216,216 @@ export function useSceneHandlers(
     },
     [guardDialogOpen, scenes, dialogs, openSampleNow],
   );
+
+  // ── TASK-523: project backup export/import ─────────────────────
+  // Export reads OPFS directly (the persisted project) and folds a
+  // dirty code draft over its persisted source; unsaved *scene*
+  // edits exist only in the session, so they are named as excluded
+  // (toast + manifest) instead of silently dropped. Import
+  // validates the whole set first, then resolves dirty destination
+  // work through the existing guards in chain order — scene dialog
+  // (TASK-538 route), code/asset leave guards (`import-backup`
+  // DocumentTarget) — then an explicit replacement confirmation
+  // when the destination already holds a project, and only then
+  // writes. The `skip*Check` options mark the guard this chain
+  // already resolved: render closures captured before a save
+  // flight would otherwise re-report that same document dirty and
+  // loop the dialog.
+  const [projectBackupConfirmMessage, setProjectBackupConfirmMessage] =
+    useState<string | null>(null);
+
+  const doRestoreNow = useCallback(async () => {
+    const validated = pendingBackupRef.current;
+    if (!validated) return;
+    try {
+      await ensureStorageQuota(backupPayloadBytes(validated));
+      const { written, deleted } = await restoreBackupToOpfs(validated);
+      const rehydrate = getBridgeFn("rehydrate_project_store");
+      if (typeof rehydrate === "function") {
+        await rehydrate();
+      }
+      const intentBefore = intentAtDispatch();
+      await callBridge("load_project");
+      await scenes.refresh();
+      await scene.refresh();
+      bumpDocumentGeneration();
+      if (!selectionSetMoved(intentBefore, intentAtDispatch())) {
+        workspace.setSelectedEntityId(null);
+      }
+      pendingBackupRef.current = null;
+      // A code draft / asset document open over the replaced files
+      // would keep showing the OLD project text: leave those modes
+      // (their guards already resolved above) so the restored
+      // project is what every surface shows.
+      if (workspace.editorMode === "asset-authoring") {
+        assets.close();
+        dialogs.setActiveAssetLogicalPath(null);
+      }
+      if (workspace.editorMode !== "scene") {
+        workspace.setEditorMode("scene");
+      }
+      const draftNote = validated.manifest.codeDraft
+        ? `, including the code draft for ${validated.manifest.codeDraft.path}`
+        : "";
+      const staleNote =
+        deleted > 0 ? `; removed ${deleted} stale destination file(s)` : "";
+      addToast(
+        `Imported project backup: ${written} file(s) restored${draftNote}${staleNote}`,
+        "success",
+      );
+    } catch (e) {
+      addToast(`Import project backup failed: ${e}`, "error");
+    }
+  }, [
+    scene,
+    scenes,
+    workspace,
+    assets,
+    dialogs,
+    addToast,
+    intentAtDispatch,
+    bumpDocumentGeneration,
+  ]);
+
+  const continueImportAfterGuards = useCallback(
+    async (opts: {
+      skipSceneCheck?: boolean;
+      skipCodeCheck?: boolean;
+      skipAssetCheck?: boolean;
+    }) => {
+      if (!pendingBackupRef.current) return;
+      if (!opts.skipSceneCheck && scenes.currentDirty) {
+        const current = scenes.scenes.find((s) => s.id === scenes.currentId);
+        dialogs.setPendingSwitchId(IMPORT_SWITCH_ID);
+        dialogs.setPendingSwitchSource(
+          current?.name ?? scenes.currentId ?? "Current scene",
+        );
+        return;
+      }
+      if (
+        !opts.skipCodeCheck &&
+        workspace.editorMode === "code" &&
+        code.dirty
+      ) {
+        workspace.setPendingDocumentTarget({ type: "import-backup" });
+        workspace.setPendingCodeBack(true);
+        return;
+      }
+      if (
+        !opts.skipAssetCheck &&
+        workspace.editorMode === "asset-authoring" &&
+        assets.dirty
+      ) {
+        workspace.setPendingDocumentTarget({ type: "import-backup" });
+        workspace.setPendingBackToScene(true);
+        return;
+      }
+      let destinationFiles: string[];
+      try {
+        // dock-prefs.json is editor UI state, not a project: a
+        // destination holding only prefs is still an empty origin
+        // (no replacement confirmation, nothing project-like lost).
+        destinationFiles = (await listOpfsProjectFiles()).filter(
+          (p) => !isEditorUiOpfsFile(p),
+        );
+      } catch (e) {
+        pendingBackupRef.current = null;
+        addToast(`Import project backup failed: ${e}`, "error");
+        return;
+      }
+      if (destinationFiles.length > 0) {
+        const count = pendingBackupRef.current.files.size;
+        const draft = pendingBackupRef.current.manifest.codeDraft;
+        setProjectBackupConfirmMessage(
+          `Replace the project stored in this browser with the backup ` +
+            `(${count} file(s)${draft ? `, including the code draft for ${draft.path}` : ""})? ` +
+            `The current project's files will be removed. Export a backup of it first if you may need it back.`,
+        );
+        return;
+      }
+      await doRestoreNow();
+    },
+    [scenes, code, assets, workspace, dialogs, addToast, doRestoreNow],
+  );
+  continueImportRef.current = (opts) => {
+    void continueImportAfterGuards(opts);
+  };
+
+  const handleExportProjectBackup = useCallback(async () => {
+    try {
+      const draft = code.getDraft?.() ?? null;
+      const current = scenes.scenes.find((s) => s.id === scenes.currentId);
+      const result = await exportProjectBackupToBrowser({
+        codeDraft: draft
+          ? {
+              opfsPath: draft.opfsPath,
+              content: draft.content,
+              dirty: draft.dirty,
+            }
+          : null,
+        dirtySceneName: scenes.currentDirty
+          ? (current?.name ?? scenes.currentId ?? "current scene")
+          : null,
+      });
+      const draftNote = result.codeDraftPath
+        ? `, including your unsaved code draft (${result.codeDraftPath})`
+        : "";
+      // dock-prefs.json is routine (editor UI state, recorded in
+      // the manifest) — only notable exclusions (unsaved scene
+      // edits, .tmp shadows) downgrade the toast to a warning.
+      const notableExcluded = result.excluded.filter(
+        (e) => !(e.path && isEditorUiOpfsFile(e.path)),
+      );
+      const excludedNote =
+        notableExcluded.length > 0
+          ? ` Excluded: ${notableExcluded
+              .map((e) => e.path ?? e.reason)
+              .join("; ")}. Save the scene (Ctrl+S) and export again to include it.`
+          : "";
+      addToast(
+        `Exported project backup (${result.fileCount} file(s)${draftNote}).${excludedNote} ` +
+          `Keep the zip outside the browser — the project lives in this origin's OPFS and does not follow you to another origin, profile or browser.`,
+        notableExcluded.length > 0 ? "warning" : "success",
+      );
+    } catch (e) {
+      addToast(`Export project backup failed: ${e}`, "error");
+    }
+  }, [code, scenes, addToast]);
+
+  const handleProjectBackupFileSelected = useCallback(
+    async (file: File) => {
+      if (guardDialogOpen) {
+        addToast(
+          "Import project backup cancelled: finish the open unsaved-changes decision first. Nothing was imported.",
+          "error",
+        );
+        return;
+      }
+      try {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        pendingBackupRef.current = await validateBackup(bytes);
+      } catch (e) {
+        pendingBackupRef.current = null;
+        addToast(
+          `Import project backup failed: ${e} Nothing was imported.`,
+          "error",
+        );
+        return;
+      }
+      await continueImportAfterGuards({});
+    },
+    [guardDialogOpen, addToast, continueImportAfterGuards],
+  );
+
+  const handleProjectBackupConfirm = useCallback(async () => {
+    setProjectBackupConfirmMessage(null);
+    await doRestoreNow();
+  }, [doRestoreNow]);
+
+  const handleProjectBackupCancel = useCallback(() => {
+    setProjectBackupConfirmMessage(null);
+    pendingBackupRef.current = null;
+  }, []);
 
   // TASK-542: actions of the no-saved-project dialog `handleLoad`
   // opens on the expected first-run absence. Each action closes
@@ -1754,6 +2050,14 @@ export function useSceneHandlers(
       await openSampleNow(sampleId);
       return;
     }
+    // TASK-523: deferred validated-backup import — save confirmed,
+    // continue through remaining guards to confirmation/restore.
+    if (isImportSwitch(pendingSwitch.id)) {
+      dialogs.setPendingSwitchId(null);
+      dialogs.setPendingSwitchSource(null);
+      await continueImportAfterGuards({ skipSceneCheck: true });
+      return;
+    }
     await sceneSwitchCommit(pendingSwitch.id);
     dialogs.setPendingSwitchId(null);
     dialogs.setPendingSwitchSource(null);
@@ -1767,6 +2071,7 @@ export function useSceneHandlers(
     addToast,
     saveSceneByName,
     openSampleNow,
+    continueImportAfterGuards,
   ]);
 
   const handleDiscardAndSwitch = useCallback(async () => {
@@ -1792,6 +2097,24 @@ export function useSceneHandlers(
       await openSampleNow(sampleId);
       return;
     }
+    // TASK-523: deferred validated-backup import — Discard reverts
+    // the current scene first (same as Open Sample above), then the
+    // import continues through any remaining guards.
+    if (isImportSwitch(pendingSwitch.id)) {
+      const current = scenes.scenes.find((s) => s.id === scenes.currentId);
+      if (scenes.currentId && !current?.provisional) {
+        try {
+          await sceneDiscardChanges(scenes.currentId);
+        } catch (e) {
+          addToast(`Discard failed: ${e}`, "error");
+          return;
+        }
+      }
+      dialogs.setPendingSwitchId(null);
+      dialogs.setPendingSwitchSource(null);
+      await continueImportAfterGuards({ skipSceneCheck: true });
+      return;
+    }
     try {
       // TASK-138 (D137-A): real Discard — the backend reverts the
       // current scene to its saved baseline before switching. The
@@ -1806,7 +2129,15 @@ export function useSceneHandlers(
     dialogs.setPendingSwitchSource(null);
     await scene.refresh();
     await scenes.refresh();
-  }, [pendingSwitch, scenes, scene, dialogs, addToast, openSampleNow]);
+  }, [
+    pendingSwitch,
+    scenes,
+    scene,
+    dialogs,
+    addToast,
+    openSampleNow,
+    continueImportAfterGuards,
+  ]);
 
   // TASK-458 (E-006): single-scene dirty guard. With one scene open
   // there is no switch target and LAST_SCENE forbids deletion, so
@@ -1872,9 +2203,14 @@ export function useSceneHandlers(
   );
 
   const handleCancelSwitch = useCallback(() => {
+    // TASK-523: cancelling the scene guard cancels a deferred
+    // backup import too — nothing was written, nothing is queued.
+    if (isImportSwitch(pendingSwitch.id)) {
+      pendingBackupRef.current = null;
+    }
     dialogs.setPendingSwitchId(null);
     dialogs.setPendingSwitchSource(null);
-  }, [dialogs]);
+  }, [dialogs, pendingSwitch.id]);
 
   // ── Asset authoring ────────────────────────────────────────────────────
   const handleOpenAsset = useCallback(
@@ -2022,6 +2358,16 @@ export function useSceneHandlers(
         }
         return;
       }
+      if (target?.type === "import-backup") {
+        // TASK-523: the code/asset guard just resolved this import;
+        // continue through any guard not yet visited (scene check
+        // skipped only when the chain already resolved it — the
+        // ref-assigned continuation carries the skip for `from`).
+        continueImportRef.current?.(
+          from === "code" ? { skipCodeCheck: true } : { skipAssetCheck: true },
+        );
+        return;
+      }
       if (target?.type === "mode") {
         // Deferred play entry from a dirty code document must run
         // the engine transition, not just flip the mode state.
@@ -2113,6 +2459,10 @@ export function useSceneHandlers(
 
   const handleAssetCancelBack = useCallback(() => {
     const target = workspace.pendingDocumentTarget;
+    // TASK-523: cancelling the guard cancels a deferred import.
+    if (target?.type === "import-backup") {
+      pendingBackupRef.current = null;
+    }
     workspace.setPendingBackToScene(false);
     workspace.setPendingDocumentTarget(null);
     // A cancelled jump-to-source aimed at code must not leave a
@@ -2219,6 +2569,10 @@ export function useSceneHandlers(
   }, [code, workspace, continueAfterCodeLeave, addToast, syncCodeLeaveBusy]);
 
   const handleCodeCancelBack = useCallback(() => {
+    // TASK-523: cancelling the guard cancels a deferred import.
+    if (workspace.pendingDocumentTarget?.type === "import-backup") {
+      pendingBackupRef.current = null;
+    }
     // Settle first: any save/discard flight still pending finds
     // its continuation unclaimable when it completes (TASK-510).
     codeLeaveGateRef.current?.cancel();
@@ -2871,6 +3225,11 @@ export function useSceneHandlers(
     handleNoSavedProjectOpenSample,
     handleNoSavedProjectCancel,
     handleOpenSample,
+    handleExportProjectBackup,
+    handleProjectBackupFileSelected,
+    projectBackupConfirmMessage,
+    handleProjectBackupConfirm,
+    handleProjectBackupCancel,
     handleTabClick,
     handleNewScene,
     handleDeleteScene,

@@ -54,7 +54,11 @@ export type DocumentTarget =
   | { type: "asset"; assetId: string }
   | { type: "scene"; sceneId: string }
   | { type: "scene-create"; name: string; copyContent?: boolean }
-  | { type: "close"; mode: EditorMode };
+  | { type: "close"; mode: EditorMode }
+  // TASK-523: a validated project-backup import deferred behind the
+  // asset/code dirty guard (the validated bytes ride in the handlers'
+  // pending-backup ref, never in this target).
+  | { type: "import-backup" };
 
 /** Modes that behave as documents (tabs); play/world are not documents. */
 const DOCUMENT_MODES: ReadonlySet<EditorMode> = new Set([

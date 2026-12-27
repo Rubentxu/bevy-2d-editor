@@ -32,6 +32,9 @@ export interface AppHeaderProps {
   onLoad: () => void;
   /** TASK-148: open a registered repo example project from the GUI. */
   onOpenSample?: (id: SampleId) => void;
+  /** TASK-523: project backup zip export/import (File menu). */
+  onExportProjectBackup?: () => void;
+  onImportProjectBackup?: () => void;
   onExportRust: () => void;
   onNewScene: () => void;
   onDeleteEntity: () => void;
@@ -113,6 +116,8 @@ export default function AppHeader(props: AppHeaderProps) {
     onSaveAs,
     onLoad,
     onOpenSample,
+    onExportProjectBackup,
+    onImportProjectBackup,
     onExportRust,
     onNewScene,
     onDeleteEntity,
@@ -182,6 +187,8 @@ export default function AppHeader(props: AppHeaderProps) {
         onSaveAs={onSaveAs}
         onLoad={onLoad}
         onOpenSample={onOpenSample}
+        onExportProjectBackup={onExportProjectBackup}
+        onImportProjectBackup={onImportProjectBackup}
         onExportRust={onExportRust}
         onNewScene={onNewScene}
         onDeleteEntity={onDeleteEntity}

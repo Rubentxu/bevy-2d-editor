@@ -34,6 +34,13 @@ export interface MenuHandlers {
   handleLoad: () => void;
   /** TASK-148: open a registered repo example project from the GUI. */
   handleOpenSample: (id: SampleId) => void;
+  /**
+   * TASK-523: project backup zip export/import. Optional so
+   * surface previews/tests keep compiling; unwired surfaces show
+   * the items honestly disabled instead of dead.
+   */
+  handleExportProjectBackup?: () => void;
+  handleImportProjectBackup?: () => void;
   handleExportRust: () => void;
   handleUndo: () => void;
   handleRedo: () => void;
@@ -270,6 +277,30 @@ export function createMenuConfig(
         label: "Open Platformer-Minimal Example",
         onClick: () => handlers.handleOpenSample("platformer-minimal"),
         testId: "open-platformer-minimal-btn",
+      },
+      {
+        // TASK-523: portable backup of the whole OPFS project (the
+        // TASK-40 ADOPT zip), distinct from Export Rust (one scene's
+        // generated code). Import validates before writing and
+        // resolves dirty destination work through the guards.
+        label: "Export Project Backup…",
+        onClick: handlers.handleExportProjectBackup,
+        disabled: !handlers.handleExportProjectBackup,
+        ...handlerMissing(
+          handlers.handleExportProjectBackup,
+          "Export Project Backup",
+        ),
+        testId: "export-project-backup-btn",
+      },
+      {
+        label: "Import Project Backup…",
+        onClick: handlers.handleImportProjectBackup,
+        disabled: !handlers.handleImportProjectBackup,
+        ...handlerMissing(
+          handlers.handleImportProjectBackup,
+          "Import Project Backup",
+        ),
+        testId: "import-project-backup-btn",
       },
       {
         // TASK-83: lands on the World Workspace, whose empty state (or

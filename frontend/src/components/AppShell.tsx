@@ -223,6 +223,12 @@ export function AppShell(props: AppShellProps) {
   // time and hand it to the modal via openerRef.
   const exportOpenerRef = useRef<HTMLElement | null>(null);
 
+  // TASK-523: persistent hidden backup-picker input (repo pattern:
+  // driven by testid in specs, immune to native-picker cancel
+  // races that an ephemeral input suffers). The File menu clicks
+  // it; selection lands in the handlers' validated-import route.
+  const backupFileInputRef = useRef<HTMLInputElement | null>(null);
+
   const {
     handlers,
     sceneFeature,
@@ -420,6 +426,10 @@ export function AppShell(props: AppShellProps) {
               onSaveAs={() => setSaveModalOpen(true)}
               onLoad={handlers.handleLoad}
               onOpenSample={handlers.handleOpenSample}
+              onExportProjectBackup={handlers.handleExportProjectBackup}
+              onImportProjectBackup={() =>
+                backupFileInputRef.current?.click()
+              }
               onExportRust={handleOpenExportRust}
               onNewScene={() => handlers.handleNewScene(`scene_${Date.now()}`)}
               onDeleteEntity={() => {
@@ -827,6 +837,30 @@ export function AppShell(props: AppShellProps) {
           onDiscard={handlers.handleCodeDiscardAndLeave}
           onCancel={handlers.handleCodeCancelBack}
           busy={handlers.codeLeaveBusy}
+        />
+      )}
+      <input
+        ref={backupFileInputRef}
+        type="file"
+        accept=".zip,application/zip"
+        data-testid="project-backup-file-input"
+        style={{ display: "none" }}
+        onChange={(e) => {
+          const file = e.target.files?.[0] ?? null;
+          // Reset so re-picking the same backup fires change again.
+          e.target.value = "";
+          if (file) void handlers.handleProjectBackupFileSelected(file);
+        }}
+      />
+      {handlers.projectBackupConfirmMessage !== null && (
+        <ConfirmDialog
+          title="Replace current project?"
+          message={handlers.projectBackupConfirmMessage}
+          confirmLabel="Replace project"
+          cancelLabel="Cancel import"
+          danger
+          onConfirm={() => void handlers.handleProjectBackupConfirm()}
+          onCancel={handlers.handleProjectBackupCancel}
         />
       )}
       {commandPaletteOpen && (

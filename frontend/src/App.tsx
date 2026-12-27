@@ -671,6 +671,8 @@ function AppInner() {
       focusedFloatingPanel,
       code: {
         dirty: codeDirty,
+        // TASK-523: live draft for project-backup export.
+        getDraft: () => codeActionsRef.current?.getDraft?.() ?? null,
         // TASK-550: names the save/discard confirmations.
         fileName: codeFileName,
         save: async () => {
