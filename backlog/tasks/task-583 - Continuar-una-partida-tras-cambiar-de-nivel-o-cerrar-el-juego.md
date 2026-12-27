@@ -1,9 +1,10 @@
 ---
 id: TASK-583
 title: Continuar una partida tras cambiar de nivel o cerrar el juego
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-27T14:55:26Z'
+updated_date: '2026-12-27T16:05:17Z'
 labels: []
 dependencies:
   - TASK-578
@@ -29,3 +30,9 @@ Fuente: Bevy-2D-R16-Play-Build-Export.zip (PG-13), integración 2026-12-27 sobre
 - [ ] #2 HUD y seguimiento de cámara comparables en Play y Player. Persistir fuera de la instalación por gameId y versión de guardado, recuperar la última copia válida y admitir modo sin escritura.
 - [ ] #3 Dos juegos no comparten progreso. Excluir progreso.json de desarrollo. Verificar sesión limpia, reanudación, reinicio y actualización de formato.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+CampaignRunner exactly-once + SaveStore v2 por gameId (backup/checksum FNV, migración v1, modo sin escritura con aviso). Transición in-engine en play-window (--campaign/--from/--save-dir/--game-id/--no-save/--new-game) con respawn por comandos en cola; cableado TASK-584 (AudioCueBus/resolve_sprite/diagnose) consumiendo API pública + features audio,wav declaradas en editor-bevy/Cargo.toml. Evidencia binaria real: campaña Lumi 8/8 CAMPAIGN_COMPLETE, corrupción→source=backup, aislamiento otro game-id, --no-save sin crear dir, migración v1→v2, derrota preserva progreso. Verificado supervisor: gameplay-runtime 79/79. Commit 9cb04a9. Declarado: HUD preview TASK-568 no consume HudSnapshot (paridad Player sí cableada); cargo check wasm32 -p editor-bevy --lib tiene 1 error preexistente de TASK-584 (import doctor::game_plan cfg-not-wasm) — editor-wasm compila limpio verificado; fix en TASK-591.
+<!-- SECTION:FINAL_SUMMARY:END -->
