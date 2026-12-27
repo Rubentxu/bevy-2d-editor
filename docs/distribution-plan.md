@@ -94,6 +94,90 @@ crates.io), `gameplay-runtime`, `examples-bevy-harness` (lib + `play-scene`),
 WASM. Consumidor público potencial: integradores Bevy vía crates.io —
 bloqueado hasta cumplir §5.
 
+### 2.4 Plataforma mínima Linux soportada (TASK-521 / DIST-02)
+
+**Declaración: Ubuntu 24.04 LTS (x86_64) o cualquier distribución con
+glibc ≥ 2.39 es la plataforma mínima soportada para las herramientas
+nativas Linux.** El suelo ABI es glibc 2.39; Ubuntu 24.04 LTS es la
+distro de referencia (soporte estándar hasta 2029, glibc
+2.39-0ubuntu8). Una baseline más conservadora (p. ej. Ubuntu 22.04 /
+glibc 2.35) se descarta evidenciando: `editor-code-mode` ya enlaza
+`pidfd_spawnp`/`pidfd_getpid` como débiles `@GLIBC_2.39` (std de Rust),
+así que declarar 2.35 exigiría probar que esos símbolos débiles degradan
+sin fallo en cada binario — no probado (`NOT_RUN`); 2.39 es el suelo
+honesto más bajo verificable hoy.
+
+Evidencia del fallo que esto corrige (release v0.110.13, host glibc
+2.41; `evidencia/release-historica.txt` de R14): tres binarios exigían
+`GLIBC_2.43` — el único símbolo a ese nivel es `atan2f` de libm —
+enlazados en el host de build (glibc 2.44):
+
+```text
+editor-mcp-server: GLIBC_2.43   editor-scene-cli: GLIBC_2.43
+editor-sdk-server: GLIBC_2.43   (resto ≤ 2.39)
+./bin/editor-scene-cli: /lib/x86_64-linux-gnu/libm.so.6: version `GLIBC_2.43' not found (required by ./bin/editor-scene-cli)
+exit=1
+```
+
+Mecanismo (sin cambiar la identidad de candidatos de TASK-520, que se
+consume tal cual): `scripts/build-baseline.sh` compila y enlaza los
+ocho binarios dentro de un contenedor Ubuntu 24.04 fijado por digest
+(`docker/baseline-build/Dockerfile`: build-essential, libasound2-dev,
+libwayland-dev, libxkbcommon-dev, libudev-dev), con el toolchain Rust
+fijado del host montado read-only y verificado por su cadena completa
+`rustc --version` dentro del contenedor; el enlazado contra libc/libm
+2.39 acota los símbolos. El build va en `target/baseline/` (aislado del
+`target/` del host), copia los binarios a `target/release/` para el
+empaquetador, y cierra con el gate `scripts/check-abi.sh`: cualquier
+referencia `GLIBC_* > 2.39` falla el stage nombrando binario y símbolo
+(con diagnóstico accionable: reconstruir en baseline; nunca modificar
+la glibc del sistema). El stage `native-build` de
+`pipelines/release/release.pipeline.kts` usa este script (bajo `bld`
+cuando está disponible). `scripts/smoke-baseline.sh <candidato>`
+extrae el artefacto `native-package` declarado en el manifiesto y
+ejecuta los ocho binarios en un contenedor Ubuntu 24.04 pelado con
+`--network none` (sin compilador ni checkout); si un binario no arranca,
+falla con la causa del loader nombrada e invalida el candidato para
+esta plataforma.
+
+Arranque real verificado sobre el candidato baseline
+`0.110.13-74f59f605983-x86_64-unknown-linux-gnu` (build en contenedor,
+4m14s; salidas literales):
+
+```text
+$ bash scripts/smoke-baseline.sh dist/candidates/0.110.13-74f59f605983-x86_64-unknown-linux-gnu
+container: ldd (Ubuntu GLIBC 2.39-0ubuntu8.13) 2.39
+BASELINE-SMOKE editor-scene-cli PASS --help exit=0 --version exit=0 (editor-scene-cli 0.110.13)
+BASELINE-SMOKE editor-mcp-server PASS --help exit=0 --version exit=0 (editor-mcp-server 0.110.13)
+BASELINE-SMOKE editor-sdk-server PASS --help exit=0 --version exit=0 (editor-sdk-server 0.110.13)
+BASELINE-SMOKE editor-code-mode PASS --help exit=0 --version exit=0 (editor-code-mode 0.110.13)
+BASELINE-SMOKE play-scene PASS --help exit=0 --version exit=0 (play-scene 0.110.13)
+BASELINE-SMOKE ai-proxy PASS --help exit=0 --version exit=0 (ai-proxy 0.110.13)
+BASELINE-SMOKE editor-doctor-cli PASS no-args usage error exit=2 ok:false JSON
+BASELINE-SMOKE editor-playtest-cli PASS no-args usage error exit=2 ok:false JSON
+BASELINE-SMOKE summary PASS=8 FAIL=0
+```
+
+Gate ABI sobre los bytes empaquetados (el mismo script, contra el
+candidato histórico host, falla nombrando el símbolo — prueba negativa
+ejecutada el mismo día):
+
+```text
+ABI editor-mcp-server elf=ELF64 glibc_max=2.43 baseline=2.39 FAIL symbol=atan2f
+ABI editor-scene-cli  elf=ELF64 glibc_max=2.43 baseline=2.39 FAIL symbol=atan2f
+ABI editor-sdk-server elf=ELF64 glibc_max=2.43 baseline=2.39 FAIL symbol=atan2f
+ABI editor-scene-cli elf=ELF64 glibc_max=2.39 baseline=2.39 OK   (bytes baseline ya empaquetados)
+0000000000000000 DF *UND* 0000000000000000 (GLIBC_2.2.5) atan2f   (objdump sobre el candidato baseline)
+```
+
+Coste de soporte: una imagen LTS fijada por digest + toolchain fijada
+por cadena `rustc --version`; el runner de release necesita
+podman/docker y una cache de registro cargo cebada (build offline
+`--locked`). Sin artefacto musl: no se afirma compatibilidad musl
+(`x86_64-unknown-linux-musl` no construido — `NOT_RUN`; exigiría probar
+Bevy/audio, fuera del mecanismo adoptado). Los recorridos semánticos
+completos (más allá del arranque) se certifican con DIST-05.
+
 ## 3. Versiones
 
 - **Fuente única de SemVer (TASK-520):** `[workspace.package].version`
@@ -549,7 +633,7 @@ es autoridad separada.
 
    | Target | Estado en v0.110.12 | Smoke | Motivo exacto / qué haría falta |
    | --- | --- | --- | --- |
-   | `x86_64-unknown-linux-gnu` (nativo) | **Publicado**: `bevy2d-editor-0.110.12-native-x86_64-unknown-linux-gnu.tar.gz` | Ejecutado: PASS=18 FAIL=0 SKIP=1 (§8, run 3); assets remotos verificados con `gh release view v0.110.12` (solo este nativo + web + `SHA256SUMS` + SBOM) | Construido en el host `x86_64-unknown-linux-gnu` con glibc dinámica del host (glibc 2.44 observada en esta máquina). Consumidor: Linux x86_64 con glibc compatible; el suelo mínimo de glibc **no se ha probado en ningún host anterior — `NOT_RUN`** y no se declara cifra. Sin artefacto musl (`x86_64-unknown-linux-musl` no construido — `NOT_RUN`) |
+   | `x86_64-unknown-linux-gnu` (nativo) | **Publicado**: `bevy2d-editor-0.110.12-native-x86_64-unknown-linux-gnu.tar.gz` | Ejecutado: PASS=18 FAIL=0 SKIP=1 (§8, run 3); assets remotos verificados con `gh release view v0.110.12` (solo este nativo + web + `SHA256SUMS` + SBOM) | Construido en el host `x86_64-unknown-linux-gnu` con glibc dinámica del host (glibc 2.44 observada en esta máquina). Consumidor: Linux x86_64 con glibc compatible. Nota histórica (superada por TASK-521, §2.4): aquella construcción host no declaraba suelo mínimo probado; desde TASK-521 el suelo declarado y verificado es Ubuntu 24.04 LTS/glibc 2.39 y el build de release corre en ese entorno fijado. Sin artefacto musl (`x86_64-unknown-linux-musl` no construido — `NOT_RUN`) |
    | Web (bundle estático WASM/JS) | **Publicado**: `bevy2d-editor-0.110.12-web-x86_64-unknown-linux-gnu.tar.gz` (el sufijo es el host de build, no una restricción de SO del consumidor) | Ejecutado: `GET /`, entry JS y asset WASM → 200 (§8) | Consumidor: navegador Chromium-class en cualquier SO (§4). No existe binario de escritorio; el bundle no es un artefacto por SO |
    | `aarch64-apple-darwin` | **FUERA — `NOT_RUN`** | No ejecutado | Sin host macOS en este entorno: la stdlib de rustup está instalada, pero no hay linker ni SDK de Apple (`x86_64-apple-darwin-clang` y `aarch64-apple-darwin-clang` ausentes; el `clang` presente es el de Linux, sin SDK de macOS). Haría falta: host macOS Apple Silicon con Xcode Command Line Tools (el SDK de Apple solo puede emplearse en hardware Apple), GNU tar/coreutils (ver auditoría), pipeline nativo en ese host y smoke allí |
    | `x86_64-apple-darwin` | **FUERA — `NOT_RUN`** | No ejecutado | Mismo motivo que la fila anterior para Intel: sin host macOS ni SDK/linker de Apple en este entorno. Haría falta: host macOS (Intel o Apple Silicon) con Xcode Command Line Tools + GNU tar/coreutils, pipeline nativo en ese host y smoke allí |
