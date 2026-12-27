@@ -1,10 +1,10 @@
 ---
 id: TASK-559
 title: Jugar y exportar exactamente la escena creada en cada recorrido
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-27T08:57:52Z'
-updated_date: '2026-12-27T08:59:39Z'
+updated_date: '2026-12-27T10:26:09Z'
 labels:
   - r15
   - lumi

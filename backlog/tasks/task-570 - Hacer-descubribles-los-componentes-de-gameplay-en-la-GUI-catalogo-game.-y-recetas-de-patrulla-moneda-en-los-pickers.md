@@ -3,9 +3,10 @@ id: TASK-570
 title: >-
   Hacer descubribles los componentes de gameplay en la GUI: catalogo game.* y
   recetas de patrulla/moneda en los pickers
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-27T10:25:20Z'
+updated_date: '2026-12-27T10:26:10Z'
 labels:
   - r15
   - lumi
