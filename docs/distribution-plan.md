@@ -1038,8 +1038,10 @@ Contrato de la instalación:
   `owner` (usuario/uid/home) y rutas/ficheros instalados.
   `bevy2d version [--json]` lee siempre el receipt.
 - **Idempotencia**: reinstalar el mismo candidato refresca el payload
-  sin duplicar enlaces ni versiones; instalar otro candidato sustituye
-  el anterior y poda el payload viejo. Nada se arranca al instalar
+  sin duplicar enlaces ni versiones; instalar otro candidato es una
+  **actualización explícita** (sección 14): conserva la generación
+  anterior para `bevy2d rollback` y solo poda las generaciones más
+  viejas que la retenida. Nada se arranca al instalar
   (ni `ai-proxy` ni MCP); los ocho comandos mantienen su interfaz. La
   clave `OPENAI_API_KEY` del proxy opcional vive solo en el entorno
   del usuario: nunca en el bundle, el receipt ni config generada.
@@ -1067,10 +1069,81 @@ rechazado sin instalar, instalación + receipt == manifiesto, enlaces
 ×9, `version`/`doctor`/binario instalados, apertura servida
 (WASM `application/wasm`, ausente 404), puerto ocupado rechazado con
 origen intacto, reinstalación idempotente (1 versión), actualización a
-otro candidato conmutando el receipt y podando el payload anterior,
+otro candidato conmutando el receipt y reteniendo el payload anterior
+para rollback (sección 14),
 desinstalación limpia preservando un fichero ajeno y segunda
 desinstalación sin efecto. No verificado: apertura del navegador gráfico vía `xdg-open`
 (sin escritorio en el entorno de prueba; se ejerce con
 `--no-browser`) ni ejercicio del editor en GUI sobre el origen
 instalado (la cobertura GUI del bundle es la de TASK-522); el puerto
 `5173` compartido no se tocó.
+
+## 14. Actualización explícita de usuario y rollback (TASK-530 / DIST-11)
+
+Solo para instalaciones gestionadas por el instalador propio
+(`manager=bevy2d-installer` en el receipt). Nunca silenciosa, nunca
+en segundo plano, nunca de red: el usuario nombra un dir local
+(candidato TASK-520 o release promovida TASK-525) y ese pin es la
+autorización. Sin updater universal ni auto-update.
+
+```sh
+bevy2d update <candidate-or-release-dir>  # explícito; o scripts/install-user.sh <dir>
+bevy2d rollback                           # vuelve a la generación retenida
+bevy2d version                            # muestra previous= si hay retenida
+```
+
+Flujo de la actualización:
+
+1. **Guardas previas sin tocar nada**: receipt propio (owner ==
+   usuario actual; `manager` externo ⇒ solo diagnóstico vía
+   `doctor`/`version`, con remisión al gestor externo, AC#3),
+   sesión activa (`bevy2d open` sirviendo `current/`) ⇒ rechazo
+   nombrado, y — si el dir es una release promovida — binding de
+   `RELEASE-MANIFEST.json` contra `CANDIDATE-MANIFEST.json`
+   (identidad + digest de cada asset recomputado + veredicto de
+   certificación != FAIL) verificado **antes** de conmutar. La
+   firma sigue `NOT_RUN` (sin política de firmante en el repo,
+   TASK-318/525): los digests son integridad, no firma; el receipt
+   guarda `channel` y `release_manifest.sha256`.
+2. **Staging + retención**: el payload nuevo se monta en staging;
+   el receipt saliente se archiva en `previous.json` y su payload
+   **no se poda**. Solo se podan generaciones anteriores a la
+   retenida, y solo tras superar el paso 3.
+3. **Puerta de doctor**: se ejecuta el `doctor` del payload nuevo;
+   fallos de integridad (`current`, `binaries-present`,
+   `binaries-sha256`, `agent-binary-version`) rechazan la
+   actualización con **rollback automático** a la generación
+   retenida (payload conservado, nunca reconstruido) y salida ≠ 0.
+   Un `node` ausente es aviso de entorno para `open`, no defecto
+   del payload: nunca dispara rollback (instalar no exige node,
+   TASK-526). En instalación fresca la puerta retira lo recién
+   instalado; en reinstalación del mismo candidato el fallo se
+   nombra sin conmutar generaciones.
+4. **Rollback manual** (`bevy2d rollback`): intercambia
+   `receipt.json` ↔ `previous.json`, apunta `current` y los nueve
+   enlaces a la generación retenida y corre `doctor` completo. Es
+   simétrico (repetirlo rehace). Sin generación retenida o con el
+   payload ausente: rechazo nombrado, nada reconstruido.
+
+Los datos del usuario no se tocan nunca: el proyecto vive en OPFS
+del navegador (TASK-523) y el rollback es solo de binarios/payload;
+no hay datos en disco que revertir ni compatibilidad de esquema que
+cruzar en el app dir. `bevy2d doctor` añade checks `manager` y
+`previous-payload`; `version` muestra la generación retenida.
+
+Evidencia (`scripts/test-update-rollback.sh`, promoción beta local
+real del candidato A vía TASK-525, `HOME`/`XDG` temporales, puerto
+531xx): `TEST-UPDATE-ROLLBACK result=PASS pass=75 fail=0` — update
+sin instalación nombrado, instalación A, update al pin promovido
+(idempotente, canal registrado), update A→B (doctor PASS, anterior
+retenida), sesión activa rechaza update y rollback sin conmutar,
+rollback B→A con bytes idénticos a los instalados, candidato
+consistente en hashes pero con `--version` manipulado rechazado por
+la puerta con rollback automático, dir promovido con binding roto
+rechazado antes de conmutar, receipt con gestor externo solo
+-diagnóstico, y desinstalación que retira todas las generaciones.
+`scripts/test-install-user.sh` sigue PASS (35) con la nueva
+retención. No verificado: descarga de red (fuera de alcance: pin
+local explícito; publicar sigue exigiendo autorización del operador,
+TASK-525), firma criptográfica (NOT_RUN heredado) y ejercicio GUI
+del editor actualizado en navegador gráfico.

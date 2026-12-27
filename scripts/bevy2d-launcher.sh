@@ -7,7 +7,13 @@
 # BEVY2D_APP_DIR override), and the installed identity comes from the
 # receipt written at install time (from CANDIDATE-MANIFEST.json, TASK-520).
 #
-# Subcommands: open | version [--json] | doctor | agent-config | uninstall | help
+# Subcommands: open | version [--json] | doctor | update <dir> |
+# rollback | agent-config | uninstall | help. update/rollback are
+# TASK-530: always explicit (never background/silent); update runs
+# the installed installer copy against a local candidate/promoted
+# dir; rollback switches to the retained previous generation
+# (payload preserved by the installer, never rebuilt). Neither
+# touches the browser OPFS project (TASK-523).
 # Nothing here starts the AI proxy or an MCP server; `open` only serves
 # the installed web bundle on loopback with frontend/scripts/
 # serve-bundle.mjs semantics (TASK-522), vendored into the payload.
@@ -46,6 +52,20 @@ Uso:
   bevy2d version [--json]                 Identidad instalada (del receipt:
                                           version, commit, target, digests).
   bevy2d doctor                           Diagnostico de la instalacion.
+  bevy2d update <candidate-or-release-dir>
+                                          Actualiza EXPLICITAMENTE a ese
+                                          dir local (candidato TASK-520 o
+                                          release promovida TASK-525):
+                                          verifica hashes/promocion en
+                                          staging, conserva la version
+                                          anterior y solo activa si el
+                                          doctor del payload nuevo pasa;
+                                          si falla, rollback automatico.
+                                          Nunca en segundo plano ni de red.
+  bevy2d rollback                         Vuelve a la version anterior
+                                          retenida (previous.json + payload
+                                          conservado, TASK-530). Sin tocar
+                                          datos del proyecto (OPFS intacto).
   bevy2d agent-config --project-dir DIR   Imprime el fragmento MCP del
                                           proyecto (solo stdout: nunca
                                           escribe la configuracion de
@@ -67,6 +87,66 @@ require_receipt() {
   command -v python3 >/dev/null 2>&1 || fail "python3 es necesario para leer el receipt de instalacion" 2
 }
 
+# Ownership guard for mutating commands (TASK-530 AC#3): an install
+# whose receipt declares an external manager is diagnosis-only
+# here; an owner mismatch is refused by name. Receipts written by
+# TASK-526 carry no manager field — they are this installer's.
+require_own_install() {
+  require_receipt
+  local current_user guard_out
+  current_user="$(id -un 2>/dev/null || echo "${USER:-unknown}")"
+  guard_out="$(python3 - "$RECEIPT" "$current_user" <<'PY'
+import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as fh:
+        r = json.load(fh)
+except Exception as exc:
+    print(f"receipt ilegible: {exc}")
+    sys.exit(1)
+manager = r.get("manager") or "bevy2d-installer"
+owner = (r.get("owner") or {}).get("user", "")
+if manager != "bevy2d-installer":
+    print(f"EXTERNAL_MANAGER manager={manager} owner={owner}")
+elif owner != sys.argv[2]:
+    print(f"OWNER_MISMATCH owner={owner} current={sys.argv[2]}")
+else:
+    print("OK")
+PY
+)" || fail "receipt corrupto en $RECEIPT; nada cambiado (diagnostica con bevy2d doctor)" 2
+  case "$guard_out" in
+    OK) : ;;
+    EXTERNAL_MANAGER*) fail "$guard_out: instalacion gestionada por un gestor externo; bevy2d solo diagnostica (doctor/version) y remite a ese gestor para actualizar/deshacer — nada cambiado" 2 ;;
+    OWNER_MISMATCH*) fail "$guard_out: el receipt es de otro usuario; reinstala con tu usuario — nada cambiado" 2 ;;
+    *) fail "guard de propiedad inesperado: $guard_out — nada cambiado" 2 ;;
+  esac
+}
+
+# Active-session guard: refuse to switch payloads under a running
+# `bevy2d open` serving the current generation.
+require_no_active_session() {
+  local hits
+  hits="$(APP_DIR_GUARD="$APP_DIR" python3 - <<'PY'
+import os
+needle = os.environ["APP_DIR_GUARD"] + "/current/serve-bundle.mjs"
+out = []
+try:
+    pids = [p for p in os.listdir("/proc") if p.isdigit()]
+except OSError:
+    pids = []
+for pid in pids:
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as fh:
+            cmd = fh.read().decode("utf-8", "replace")
+    except OSError:
+        continue
+    if needle in cmd and int(pid) != os.getpid():
+        out.append(pid)
+print(" ".join(sorted(out, key=int)))
+PY
+)"
+  [ -z "$hits" ] || fail "sesion activa: bevy2d open esta sirviendo desde $APP_DIR/current (pids $hits); paralo (Ctrl+C en su terminal) y reejecuta — nada cambiado" 2
+}
+
 cmd_version() {
   require_receipt
   if [ "${1:-}" = "--json" ]; then
@@ -77,6 +157,7 @@ with open(sys.argv[1], encoding="utf-8") as fh:
 keys = ["product", "version", "commit", "tree", "tree_state",
         "candidate_id", "candidate_id_web", "target", "planned_tag",
         "artifacts", "binaries", "owner", "installed_at_utc",
+        "manager", "channel", "release_manifest", "previous_candidate_id",
         "source_candidate_dir", "paths"]
 print(json.dumps({k: r.get(k) for k in keys}, indent=2, sort_keys=True))
 PY
@@ -92,7 +173,21 @@ print(f"target={r.get('target')} planned_tag={r.get('planned_tag')} tree_state={
 owner = r.get("owner") or {}
 print(f"installed_at_utc={r.get('installed_at_utc')} owner={owner.get('user')} (uid {owner.get('uid')})")
 print(f"app_dir={r.get('paths', {}).get('data_home')}")
+print(f"manager={r.get('manager') or 'bevy2d-installer'} channel={r.get('channel') or '-'}")
 PY
+  if [ -f "$APP_DIR/previous.json" ]; then
+    PREV_SHOWN="$(python3 - "$APP_DIR/previous.json" "$RECEIPT" <<'PY'
+import json, sys
+try:
+    prev = json.load(open(sys.argv[1], encoding="utf-8")).get("candidate_id", "")
+    cur = json.load(open(sys.argv[2], encoding="utf-8")).get("candidate_id", "")
+except Exception:
+    prev = ""
+print(prev if prev and prev != cur else "")
+PY
+)"
+    [ -n "$PREV_SHOWN" ] && echo "previous=$PREV_SHOWN (payload retenido; vuelve con: bevy2d rollback)"
+  fi
 }
 
 cmd_doctor() {
@@ -116,14 +211,14 @@ except Exception:
     sys.exit(1)
 o = r.get("owner") or {}
 p = r.get("paths") or {}
-print("\t".join([str(r.get("version")), str(r.get("commit")), str(r.get("candidate_id")), str(o.get("user")), str(p.get("bin_home"))]))
+print("\t".join([str(r.get("version")), str(r.get("commit")), str(r.get("candidate_id")), str(o.get("user")), str(p.get("bin_home")), str(r.get("manager") or "bevy2d-installer")]))
 PY
 )"; then
     report FAIL receipt "no se puede parsear $RECEIPT (receipt corrupto)"
     echo "DOCTOR result=FAIL failures=$FAILURES"
     return 1
   fi
-  IFS="$(printf '\t')" read -r R_VERSION R_COMMIT R_CANDIDATE R_OWNER R_BIN_HOME <<EOF2
+  IFS="$(printf '\t')" read -r R_VERSION R_COMMIT R_CANDIDATE R_OWNER R_BIN_HOME R_MANAGER <<EOF2
 $RECEIPT_SUMMARY
 EOF2
   report PASS receipt "version=$R_VERSION commit=$R_COMMIT candidate=$R_CANDIDATE"
@@ -132,6 +227,13 @@ EOF2
     report PASS owner "receipt owner=$R_OWNER coincide con el usuario actual"
   else
     report FAIL owner "receipt owner=$R_OWNER != usuario actual $CURRENT_USER; reinstala con tu usuario"
+  fi
+  # Manager (TASK-530 AC#3): external-manager installs are
+  # diagnosis-only for bevy2d commands; doctor names the manager.
+  if [ "$R_MANAGER" = "bevy2d-installer" ]; then
+    report PASS manager "receipt manager=bevy2d-installer (instalador propio: update/rollback disponibles)"
+  else
+    report FAIL manager "receipt manager=$R_MANAGER (gestor externo): bevy2d solo diagnostica; actualiza/deshace con $R_MANAGER, no con bevy2d update/rollback"
   fi
   if [ -d "$CURRENT_DIR" ] && [ -f "$CURRENT_DIR/web/index.html" ]; then
     report PASS current "current -> $(readlink -f "$CURRENT_DIR" 2>/dev/null) con web/index.html"
@@ -217,6 +319,22 @@ DIGESTS
     report PASS agent-binary-version "editor-mcp-server/editor-scene-cli --version == receipt version=$R_VERSION (superficie de agentes TASK-528)"
   else
     report FAIL agent-binary-version "version de binarios de agente difiere del receipt:$AGENT_VERSION_FAIL (receipt version=$R_VERSION); instalacion incompatible, reinstala el mismo candidato"
+  fi
+  # Retained previous generation (TASK-530): previous.json must
+  # name a different candidate whose payload is still on disk.
+  if [ -f "$APP_DIR/previous.json" ]; then
+    PREV_CANDIDATE="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("candidate_id",""))' "$APP_DIR/previous.json" 2>/dev/null || echo "")"
+    if [ -z "$PREV_CANDIDATE" ]; then
+      report FAIL previous-payload "previous.json ilegible en $APP_DIR; rollback no disponible hasta reinstalar"
+    elif [ "$PREV_CANDIDATE" = "$R_CANDIDATE" ]; then
+      report FAIL previous-payload "previous.json == candidate actual ($R_CANDIDATE); estado inconsistente, rollback no disponible"
+    elif [ -f "$APP_DIR/versions/$PREV_CANDIDATE/web/index.html" ] && [ -x "$APP_DIR/versions/$PREV_CANDIDATE/native/bin/editor-scene-cli" ]; then
+      report PASS previous-payload "previous=$PREV_CANDIDATE payload conservado en versions/ (bevy2d rollback)"
+    else
+      report FAIL previous-payload "previous.json apunta a $PREV_CANDIDATE sin payload conservado en $APP_DIR/versions/$PREV_CANDIDATE; reinstala ese candidato para recuperarlo"
+    fi
+  else
+    report PASS previous-payload "sin version anterior retenida (instalacion fresca, reinstalacion o rollback ya aplicado)"
   fi
   if [ "$FAILURES" -eq 0 ]; then
     echo "DOCTOR result=PASS failures=0"
@@ -317,6 +435,82 @@ print(json.dumps({"mcpServers": {"bevy-editor": {"command": command, "args": arg
 PY
 }
 
+cmd_update() {
+  # Explicit update (TASK-530): the user names a LOCAL candidate or
+  # promoted-release dir; the installed installer copy does
+  # staging + promoted-binding verification + previous retention
+  # + doctor gate with auto-rollback. No network, no background.
+  if [ ! -f "$RECEIPT" ]; then
+    fail "sin instalacion previa en $APP_DIR (falta receipt.json): nada que actualizar; instala primero con scripts/install-user.sh <candidate-dir>" 2
+  fi
+  require_own_install
+  local target_dir="${1:-}"
+  [ -n "$target_dir" ] || fail "bevy2d update: <candidate-or-release-dir> explicito requerido (sin glob ni escaneo); p. ej. bevy2d update dist/releases/beta/<candidate-id>" 2
+  [ -d "$target_dir" ] || fail "bevy2d update: dir no existe: $target_dir (nada cambiado)" 2
+  require_no_active_session
+  local installer="$APP_DIR/install-user.sh"
+  if [ ! -f "$installer" ]; then
+    fail "no se encuentra $installer (instalacion previa a TASK-530); actualiza desde el checkout: scripts/install-user.sh $target_dir" 2
+  fi
+  local bin_home desktop_file
+  bin_home="$(python3 -c 'import json,sys; print((json.load(open(sys.argv[1])).get("paths") or {}).get("bin_home",""))' "$RECEIPT" 2>/dev/null || echo "")"
+  desktop_file="$(python3 -c 'import json,sys; print((json.load(open(sys.argv[1])).get("paths") or {}).get("desktop_file") or "")' "$RECEIPT" 2>/dev/null || echo "")"
+  [ -n "$bin_home" ] || fail "bevy2d update: receipt sin paths.bin_home en $RECEIPT; diagnostica con bevy2d doctor" 2
+  echo "bevy2d update: actualizando explicitamente desde $target_dir (instalacion en $APP_DIR)"
+  if [ -n "$desktop_file" ]; then
+    exec bash "$installer" "$target_dir" --data-home "$(dirname "$APP_DIR")" --bin-dir "$bin_home"
+  else
+    exec bash "$installer" "$target_dir" --data-home "$(dirname "$APP_DIR")" --bin-dir "$bin_home" --no-desktop
+  fi
+}
+
+cmd_rollback() {
+  # Explicit rollback (TASK-530): switch current+receipt+links to
+  # the retained previous generation (previous.json). The payload
+  # rolled back FROM becomes the new retained previous (symmetric:
+  # `bevy2d rollback` again redoes it). Binary rollback never
+  # touches user data: the project lives in browser OPFS (TASK-523).
+  require_own_install
+  local previous_receipt="$APP_DIR/previous.json"
+  [ -f "$previous_receipt" ] || fail "sin version anterior retenida en $APP_DIR (falta previous.json): instalacion fresca o ya revertida; para volver a otra version reinstala su candidato con scripts/install-user.sh <candidate-dir>" 2
+  require_no_active_session
+  local prev_candidate cur_candidate version_dir prev_bin_home
+  prev_candidate="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("candidate_id",""))' "$previous_receipt" 2>/dev/null || echo "")"
+  cur_candidate="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("candidate_id",""))' "$RECEIPT" 2>/dev/null || echo "")"
+  [ -n "$prev_candidate" ] || fail "previous.json ilegible en $previous_receipt; nada cambiado (diagnostica con bevy2d doctor)" 2
+  [ "$prev_candidate" != "$cur_candidate" ] || fail "previous.json == candidate actual ($cur_candidate); nada a lo que volver (diagnostica con bevy2d doctor)" 2
+  version_dir="$APP_DIR/versions/$prev_candidate"
+  if [ ! -f "$version_dir/web/index.html" ] || [ ! -x "$version_dir/native/bin/editor-scene-cli" ]; then
+    fail "payload anterior ausente en $version_dir (candidate=$prev_candidate): no se reconstruye; reinstala ese candidato con scripts/install-user.sh <candidate-dir> — nada cambiado" 2
+  fi
+  prev_bin_home="$(python3 -c 'import json,sys; print((json.load(open(sys.argv[1])).get("paths") or {}).get("bin_home",""))' "$previous_receipt" 2>/dev/null || echo "")"
+  [ -n "$prev_bin_home" ] || fail "previous.json sin paths.bin_home; nada cambiado" 2
+  # Swap receipts atomically (both copies staged before any rename):
+  # outgoing receipt becomes the new previous.json (its payload is
+  # retained too), previous receipt becomes receipt.json.
+  local tmp_cur tmp_prev
+  tmp_cur="$(mktemp "$APP_DIR/.rollback-cur.XXXXXX")" || fail "sin temporal en $APP_DIR para el intercambio de receipts — nada cambiado" 2
+  tmp_prev="$(mktemp "$APP_DIR/.rollback-prev.XXXXXX")" || { rm -f "$tmp_cur"; fail "sin temporal en $APP_DIR para el intercambio de receipts — nada cambiado" 2; }
+  cp "$RECEIPT" "$tmp_cur" && cp "$previous_receipt" "$tmp_prev" || { rm -f "$tmp_cur" "$tmp_prev"; fail "no se pudieron copiar los receipts para el intercambio — nada cambiado" 2; }
+  mv "$tmp_prev" "$RECEIPT" || { rm -f "$tmp_cur"; fail "rollback falló al instalar el receipt anterior; previous.json intacto, current intacto" 2; }
+  chmod 644 "$RECEIPT" 2>/dev/null || true
+  mv "$tmp_cur" "$previous_receipt" || fail "rollback aplicado (receipt ya es $prev_candidate) pero no se pudo archivar el receipt saliente; estado: current=$prev_candidate previous=stale (diagnostica con bevy2d doctor)" 2
+  ln -sfn "versions/$prev_candidate" "$APP_DIR/current"
+  local bname
+  for bname in ai-proxy editor-code-mode editor-doctor-cli editor-mcp-server editor-playtest-cli editor-scene-cli editor-sdk-server play-scene; do
+    ln -sfn "$version_dir/native/bin/$bname" "$prev_bin_home/$bname"
+  done
+  ln -sfn "$version_dir/launcher/bevy2d" "$prev_bin_home/bevy2d"
+  echo "bevy2d rollback: version=$prev_candidate activa (desde $cur_candidate); payload saliente retenido como previous (repite bevy2d rollback para rehacer)"
+  echo "bevy2d rollback: doctor de la version restaurada:"
+  if cmd_doctor; then
+    echo "bevy2d rollback: doctor PASS en $prev_candidate"
+    return 0
+  fi
+  echo "bevy2d rollback: doctor FAIL en $prev_candidate (ver arriba); la version anterior queda activa igualmente — diagnostica/repara o desinstala" >&2
+  return 1
+}
+
 cmd_uninstall() {
   UNINSTALLER="$APP_DIR/uninstall-user.sh"
   [ -f "$UNINSTALLER" ] || fail "no se encuentra $UNINSTALLER; usa scripts/uninstall-user.sh del checkout/candidato" 2
@@ -328,6 +522,8 @@ main() {
     open) shift; cmd_open "$@" ;;
     version) shift; cmd_version "${1:-}" ;;
     doctor) cmd_doctor ;;
+    update) shift; cmd_update "$@" ;;
+    rollback) cmd_rollback ;;
     agent-config) shift; cmd_agent_config "$@" ;;
     uninstall) cmd_uninstall ;;
     help|-h|--help) usage ;;

@@ -14,6 +14,8 @@ scripts/install-user.sh <candidate-dir>
 bevy2d open            # editor; --port N si el 8000 esta ocupado
 bevy2d version --json  # que version/commit quedo instalado
 bevy2d doctor          # diagnostico de la instalacion
+bevy2d update <dir>    # actualiza explicitamente a un candidato/release local (nunca automatico)
+bevy2d rollback        # vuelve a la version anterior retenida
 bevy2d uninstall       # desinstala solo los ficheros propios
 ```
 

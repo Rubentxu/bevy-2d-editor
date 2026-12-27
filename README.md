@@ -30,10 +30,12 @@ scripts/install-user.sh <candidate-dir>   # e.g. a downloaded release dir, or di
 bevy2d open                               # Studio at http://127.0.0.1:8000, browser opens
 bevy2d version --json                     # what is installed (from the install receipt)
 bevy2d doctor                             # install diagnosis (receipt, digests, links)
+bevy2d update <candidate-or-release-dir>  # explicit update to a local candidate/promoted dir (never silent)
+bevy2d rollback                           # back to the retained previous version
 bevy2d uninstall                          # removes only this install's own files
 ```
 
-The installer verifies `SHA256SUMS` and the manifest hashes first (a tampered candidate installs nothing), then lays down a versioned payload, links the eight tools plus `bevy2d` into your bin dir, and writes a receipt copied from `CANDIDATE-MANIFEST.json` — never a hand-written version string. Re-running it over the same candidate is idempotent; a newer candidate replaces the older payload. It starts no proxy and no MCP server, and it never edits your shell startup files: if `~/.local/bin` is not on your `PATH` it prints the one `export` line to add yourself. Installing needs only `tar`, `sha256sum` and `python3`; `bevy2d open` additionally needs `node` to serve the bundle. Paths (all overridable for tests with `--data-home` / `--bin-dir`):
+The installer verifies `SHA256SUMS` and the manifest hashes first (a tampered candidate installs nothing), then lays down a versioned payload, links the eight tools plus `bevy2d` into your bin dir, and writes a receipt copied from `CANDIDATE-MANIFEST.json` — never a hand-written version string. Re-running it over the same candidate is idempotent; installing a different candidate is an explicit update: the previous payload is retained (`bevy2d rollback` returns to it, bytes intact), the new payload must pass the doctor integrity gate or the update rolls back automatically, and nothing is fetched from the network or changed in the background. Your project lives in the browser (OPFS) and updates never touch it. It starts no proxy and no MCP server, and it never edits your shell startup files: if `~/.local/bin` is not on your `PATH` it prints the one `export` line to add yourself. Installing needs only `tar`, `sha256sum` and `python3`; `bevy2d open` additionally needs `node` to serve the bundle. Paths (all overridable for tests with `--data-home` / `--bin-dir`):
 
 | What | Where (defaults) |
 | --- | --- |

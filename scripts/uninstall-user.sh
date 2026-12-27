@@ -2,7 +2,10 @@
 # Uninstall the user-level Studio install (TASK-526) removing ONLY the
 # files recorded in the install receipt: the ~/.local/bin symlinks that
 # point inside the app dir, the versioned payload, the `current` link,
-# the .desktop entry and the receipt itself. Unrelated files sharing
+# the .desktop entry and the receipt itself. The retained-previous
+# receipt (previous.json, TASK-530) and the installed installer copy
+# (install-user.sh, TASK-530) are own files of the app dir and are
+# removed with it; payloads of ALL retained generations go too. Unrelated files sharing
 # those directories are preserved. Idempotent: uninstalling twice (or
 # with nothing installed) succeeds and reports it.
 #
@@ -105,7 +108,7 @@ fi
 if [ -L "$APP_DIR/current" ] || [ -e "$APP_DIR/current" ]; then
   rm -f "$APP_DIR/current" && note_removed "$APP_DIR/current"
 fi
-for OWN_FILE in uninstall-user.sh receipt.json; do
+for OWN_FILE in uninstall-user.sh install-user.sh receipt.json previous.json; do
   if [ -f "$APP_DIR/$OWN_FILE" ]; then
     rm -f "$APP_DIR/$OWN_FILE" && note_removed "$APP_DIR/$OWN_FILE"
   fi

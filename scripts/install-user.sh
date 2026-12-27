@@ -23,16 +23,44 @@
 #      the candidate manifest — never hand-written identity) and a
 #      .desktop entry (skippable with --no-desktop).
 # Starts no proxy and no MCP server. Reinstalling the same candidate
-# is idempotent; installing a newer candidate replaces the old one.
+# is idempotent. Installing a DIFFERENT candidate is an explicit
+# update (TASK-530): the previous generation (payload + its receipt
+# in previous.json) is RETAINED until the new payload passes the
+# doctor integrity gate (binaries-sha256 / agent-binary-version /
+# current); on gate failure the previous generation is restored
+# automatically. Only generations older than the retained previous
+# are pruned, and only after the gate passes. `bevy2d rollback`
+# (installed launcher) switches back to the retained generation.
+# A promoted release dir (TASK-525: RELEASE-MANIFEST.json present)
+# is verified against the candidate manifest + certification
+# verdict BEFORE anything is touched; a binding mismatch rejects
+# the update with the live install intact. Updates are always
+# explicit (this command or `bevy2d update <dir>`): no background
+# fetch, no network, no silent activation. The user project lives
+# in browser OPFS (TASK-523) and is never touched here.
 # The manual tar journey (TASK-313) keeps working unchanged.
 set -euo pipefail
 
 fail() { echo "install-user: ERROR $*" >&2; exit 1; }
 
-REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-LAUNCHER_SRC="$REPO_ROOT/scripts/bevy2d-launcher.sh"
-UNINSTALLER_SRC="$REPO_ROOT/scripts/uninstall-user.sh"
-SERVE_SRC="$REPO_ROOT/frontend/scripts/serve-bundle.mjs"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+SCRIPT_ABS="$SCRIPT_DIR/$(basename "$0")"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+# Source resolution: checkout layout first; installed-copy layout
+# ($APP_DIR/install-user.sh, used by `bevy2d update`) falls back to
+# the payload vendored beside it (previous generation's launcher /
+# serve-bundle — documented: the installed-copy update lags the
+# launcher by one generation, the checkout path does not).
+LAUNCHER_SRC=""; UNINSTALLER_SRC=""; SERVE_SRC=""
+if [ -f "$REPO_ROOT/scripts/bevy2d-launcher.sh" ] && [ -f "$REPO_ROOT/scripts/uninstall-user.sh" ] && [ -f "$REPO_ROOT/frontend/scripts/serve-bundle.mjs" ]; then
+  LAUNCHER_SRC="$REPO_ROOT/scripts/bevy2d-launcher.sh"
+  UNINSTALLER_SRC="$REPO_ROOT/scripts/uninstall-user.sh"
+  SERVE_SRC="$REPO_ROOT/frontend/scripts/serve-bundle.mjs"
+elif [ -f "$SCRIPT_DIR/current/launcher/bevy2d" ] && [ -f "$SCRIPT_DIR/uninstall-user.sh" ] && [ -f "$SCRIPT_DIR/current/serve-bundle.mjs" ]; then
+  LAUNCHER_SRC="$SCRIPT_DIR/current/launcher/bevy2d"
+  UNINSTALLER_SRC="$SCRIPT_DIR/uninstall-user.sh"
+  SERVE_SRC="$SCRIPT_DIR/current/serve-bundle.mjs"
+fi
 
 CANDIDATE=""; DATA_HOME_ARG=""; BIN_HOME_ARG=""; NO_DESKTOP=0
 while [ $# -gt 0 ]; do
@@ -56,7 +84,7 @@ for tool in tar sha256sum python3; do
   command -v "$tool" >/dev/null 2>&1 || fail "$tool es necesario para instalar (sin toolchain de desarrollo)"
 done
 for src in "$LAUNCHER_SRC" "$UNINSTALLER_SRC" "$SERVE_SRC"; do
-  [ -f "$src" ] || fail "falta fuente del instalador: $src (ejecuta desde el checkout o el paquete del candidato)"
+  [ -n "$src" ] && [ -f "$src" ] || fail "falta fuente del instalador (checkout scripts/ o copia instalada en el app dir); ejecuta desde el checkout: scripts/install-user.sh <candidate-dir>"
 done
 
 # --- verify candidate bytes against SHA256SUMS + manifest artifacts ---
@@ -106,6 +134,78 @@ printf '%s\n' "$MANIFEST_TSV" | awk -F '\t' '$1=="artifact" {print $4"  "$3}' \
   || fail "hashes del manifiesto no coinciden con los bytes del candidato"
 echo "install-user: verified candidate=$CANDIDATE_ID version=$VERSION commit=$COMMIT target=$TARGET"
 
+# --- promoted-release consumption (TASK-525/TASK-530) ---
+# If the given dir is a promoted release (RELEASE-MANIFEST.json),
+# its binding is verified BEFORE anything is touched: identity vs
+# CANDIDATE-MANIFEST, every asset digest recomputed, certification
+# verdict != FAIL. Signature status stays NOT_RUN (no signer policy
+# in this repo, TASK-318/525): digests are integrity checks, not a
+# signature, and the receipt records the release-manifest digest.
+PROMOTED_CHANNEL=""; RELEASE_MANIFEST_SHA=""; CERT_RESULT=""
+if [ -f "$CANDIDATE_ABS/RELEASE-MANIFEST.json" ]; then
+  PROMOTED_TSV="$(python3 - "$CANDIDATE_ABS" <<'PY'
+import hashlib, json, os, sys
+cand = sys.argv[1]
+
+def load(name):
+    with open(os.path.join(cand, name), encoding="utf-8") as fh:
+        return json.load(fh)
+
+def sha(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest(), os.path.getsize(path)
+
+try:
+    rel = load("RELEASE-MANIFEST.json")
+    man = load("CANDIDATE-MANIFEST.json")
+except Exception as exc:
+    print(f"promocion ilegible (RELEASE-MANIFEST/CANDIDATE-MANIFEST): {exc}", file=sys.stderr)
+    sys.exit(1)
+problems = []
+if rel.get("kind") != "bevy2d-editor-promoted-release":
+    problems.append(f"RELEASE-MANIFEST kind={rel.get('kind')!r} != bevy2d-editor-promoted-release")
+for field in ["candidate_id", "version", "commit", "candidate_id_web"]:
+    if rel.get(field) != man.get(field):
+        problems.append(f"binding {field}: release={rel.get(field)!r} manifest={man.get(field)!r}")
+channel = rel.get("channel")
+if channel not in ("stable", "beta"):
+    problems.append(f"channel={channel!r} no es stable|beta")
+man_art = {a.get("file"): a for a in man.get("artifacts", [])}
+for asset in rel.get("assets", []):
+    fname = asset.get("file", "")
+    path = os.path.join(cand, fname)
+    if not os.path.isfile(path):
+        problems.append(f"asset ausente: {fname}")
+        continue
+    digest, size = sha(path)
+    if digest != asset.get("sha256") or size != asset.get("bytes"):
+        problems.append(f"asset {fname} digest/bytes mismatch (release {asset.get('sha256')}/{asset.get('bytes')} actual {digest}/{size})")
+    if fname in man_art and man_art[fname].get("sha256") != digest:
+        problems.append(f"asset {fname} no coincide con el manifest del candidato")
+cert = rel.get("certification") or {}
+cert_result = cert.get("result_recomputed")
+if cert_result == "FAIL":
+    problems.append("certificacion promovida con result_recomputed=FAIL")
+if problems:
+    for p in problems:
+        print(f"promocion rechazada: {p}", file=sys.stderr)
+    sys.exit(1)
+rel_sha, _ = sha(os.path.join(cand, "RELEASE-MANIFEST.json"))
+print(f"channel\t{channel}")
+print(f"release_manifest_sha256\t{rel_sha}")
+print(f"cert_result\t{cert_result}")
+PY
+)" || fail "dir promovido (TASK-525) invalido en $CANDIDATE_ABS; actualizacion rechazada SIN tocar la instalacion actual"
+  PROMOTED_CHANNEL="$(printf '%s\n' "$PROMOTED_TSV" | awk -F '\t' '$1=="channel" {print $2; exit}')"
+  RELEASE_MANIFEST_SHA="$(printf '%s\n' "$PROMOTED_TSV" | awk -F '\t' '$1=="release_manifest_sha256" {print $2; exit}')"
+  CERT_RESULT="$(printf '%s\n' "$PROMOTED_TSV" | awk -F '\t' '$1=="cert_result" {print $2; exit}')"
+  echo "install-user: promoted release verified channel=$PROMOTED_CHANNEL release_manifest_sha256=$RELEASE_MANIFEST_SHA cert=$CERT_RESULT (firma NOT_RUN: digests de integridad, TASK-525)"
+  [ "$CERT_RESULT" = "PASS" ] || echo "install-user: NOTE el canal promovido no certifica PASS completo (cert=$CERT_RESULT); actualizacion explicita a ese pin local"
+fi
+
 # --- user destinations (XDG defaults, explicit overrides) ---
 DATA_HOME="${DATA_HOME_ARG:-${XDG_DATA_HOME:-$HOME/.local/share}}"
 BIN_HOME="${BIN_HOME_ARG:-${XDG_BIN_HOME:-$HOME/.local/bin}}"
@@ -114,6 +214,7 @@ APP_DIR="$DATA_HOME/bevy2d-editor"
 VERSION_DIR="$APP_DIR/versions/$CANDIDATE_ID"
 CURRENT_DIR="$APP_DIR/current"
 RECEIPT="$APP_DIR/receipt.json"
+PREVIOUS_RECEIPT="$APP_DIR/previous.json"
 BINS=(ai-proxy editor-code-mode editor-doctor-cli editor-mcp-server
       editor-playtest-cli editor-scene-cli editor-sdk-server play-scene)
 [ -n "$APP_DIR" ] && [ "$APP_DIR" != "/" ] || fail "destino invalido '$APP_DIR'"
@@ -145,6 +246,59 @@ elif [ -n "$PREVIOUS_CANDIDATE" ]; then
   echo "install-user: actualizando desde $PREVIOUS_CANDIDATE a $CANDIDATE_ID"
 fi
 
+# --- ownership guards (TASK-530 AC#3): external manager = diagnose only ---
+if [ -f "$RECEIPT" ]; then
+  CURRENT_USER_GUARD="$(id -un 2>/dev/null || echo "${USER:-unknown}")"
+  GUARD_OUT="$(python3 - "$RECEIPT" "$CURRENT_USER_GUARD" <<'PY'
+import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as fh:
+        r = json.load(fh)
+except Exception as exc:
+    print(f"receipt ilegible: {exc}")
+    sys.exit(1)
+manager = r.get("manager") or "bevy2d-installer"  # receipts TASK-526 sin campo: instalador propio
+owner = (r.get("owner") or {}).get("user", "")
+if manager != "bevy2d-installer":
+    print(f"EXTERNAL_MANAGER manager={manager} owner={owner}")
+elif owner != sys.argv[2]:
+    print(f"OWNER_MISMATCH owner={owner} current={sys.argv[2]}")
+else:
+    print("OK")
+PY
+)" || fail "receipt corrupto en $RECEIPT; nada cambiado (diagnostica con bevy2d doctor)"
+  case "$GUARD_OUT" in
+    OK) : ;;
+    EXTERNAL_MANAGER*) fail "${GUARD_OUT}: instalacion gestionada por un gestor externo; los comandos propios solo diagnostican (bevy2d doctor/version) y no cambian la instalacion — usa ese gestor para actualizar" ;;
+    OWNER_MISMATCH*) fail "${GUARD_OUT}: el receipt es de otro usuario; reinstala con tu usuario (nada cambiado)" ;;
+    *) fail "guard de propiedad inesperado: $GUARD_OUT (nada cambiado)" ;;
+  esac
+fi
+
+# --- active-session guard (TASK-530): never switch under a running `bevy2d open` ---
+ACTIVE_PIDS="$(APP_DIR_GUARD="$APP_DIR" python3 - <<'PY'
+import os
+needle = os.environ["APP_DIR_GUARD"] + "/current/serve-bundle.mjs"
+hits = []
+try:
+    pids = [p for p in os.listdir("/proc") if p.isdigit()]
+except OSError:
+    pids = []
+for pid in pids:
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as fh:
+            cmd = fh.read().decode("utf-8", "replace")
+    except OSError:
+        continue
+    if needle in cmd and int(pid) != os.getpid():
+        hits.append(pid)
+print(" ".join(sorted(hits, key=int)))
+PY
+)"
+if [ -n "$ACTIVE_PIDS" ]; then
+  fail "sesion activa: bevy2d open esta sirviendo desde $APP_DIR/current (pids $ACTIVE_PIDS); para el servidor (Ctrl+C en su terminal) y reejecuta la actualizacion — no se conmuta nada con la sesion viva"
+fi
+
 # --- stage the full payload before touching the live install ---
 STAGE="$(mktemp -d "$APP_DIR/.staging.XXXXXX")"
 cleanup_stage() { rm -rf "$STAGE"; }
@@ -165,7 +319,32 @@ done
 cp "$SERVE_SRC" "$STAGE/version/serve-bundle.mjs"
 cp "$LAUNCHER_SRC" "$STAGE/version/launcher/bevy2d"
 chmod +x "$STAGE/version/launcher/bevy2d"
-cp "$UNINSTALLER_SRC" "$APP_DIR/uninstall-user.sh"
+# Copy-if-different: when running the INSTALLED copy
+# ($APP_DIR/install-user.sh via `bevy2d update`), the uninstaller
+# and installer sources ARE the destinations (cp refuses same-file).
+copy_if_different() { # $1=src $2=dst
+  local src_real dst_real
+  src_real="$(readlink -f "$1" 2>/dev/null || echo "$1")"
+  dst_real="$(readlink -f "$2" 2>/dev/null || echo "$2")"
+  [ "$src_real" = "$dst_real" ] && return 0
+  cp "$1" "$2"
+}
+copy_if_different "$UNINSTALLER_SRC" "$APP_DIR/uninstall-user.sh" && chmod +x "$APP_DIR/uninstall-user.sh" || true
+# Installed copy of this installer for `bevy2d update` (TASK-530).
+copy_if_different "$SCRIPT_ABS" "$APP_DIR/install-user.sh" && chmod +x "$APP_DIR/install-user.sh" || true
+
+# --- retain the previous generation BEFORE switching (TASK-530) ---
+# Distinct-candidate switch: the outgoing receipt becomes
+# previous.json and its payload dir is NOT pruned until the new
+# payload passes the doctor gate below. Same-candidate reinstall
+# leaves any retained previous generation untouched.
+RETAINED_PREVIOUS=""
+if [ -n "$PREVIOUS_CANDIDATE" ] && [ "$PREVIOUS_CANDIDATE" != "$CANDIDATE_ID" ] && [ -f "$RECEIPT" ]; then
+  PREV_TMP="$(mktemp "$APP_DIR/.previous.XXXXXX")"
+  cp "$RECEIPT" "$PREV_TMP" && mv "$PREV_TMP" "$PREVIOUS_RECEIPT" || fail "no se pudo conservar receipt anterior en $PREVIOUS_RECEIPT (nada conmutado)"
+  RETAINED_PREVIOUS="$PREVIOUS_CANDIDATE"
+  echo "install-user: version anterior conservada candidate=$RETAINED_PREVIOUS (payload intacto: bevy2d rollback)"
+fi
 
 # --- swap payload + current + links (previous install intact on failure above) ---
 rm -rf "$VERSION_DIR"
@@ -175,13 +354,6 @@ for b in "${BINS[@]}"; do
   ln -sfn "$VERSION_DIR/native/bin/$b" "$BIN_HOME/$b"
 done
 ln -sfn "$VERSION_DIR/launcher/bevy2d" "$BIN_HOME/bevy2d"
-# Prune superseded version dirs (payload only; receipt is rewritten below).
-for OLD_DIR in "$APP_DIR"/versions/*; do
-  [ -d "$OLD_DIR" ] || continue
-  [ "$OLD_DIR" = "$VERSION_DIR" ] && continue
-  rm -rf "$OLD_DIR"
-  echo "install-user: removed superseded payload $OLD_DIR"
-done
 rm -rf "$STAGE/extract-native" "$STAGE/extract-web"
 trap - EXIT; rm -rf "$STAGE"
 
@@ -214,17 +386,25 @@ links = {name: f"{bin_home}/{name}" for name in names}
 print(json.dumps(links, sort_keys=True))
 PY
 )"
+RECEIPT_PREVIOUS=""
+if [ -n "$RETAINED_PREVIOUS" ]; then
+  RECEIPT_PREVIOUS="$RETAINED_PREVIOUS"
+elif [ -f "$PREVIOUS_RECEIPT" ]; then
+  RECEIPT_PREVIOUS="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("candidate_id",""))' "$PREVIOUS_RECEIPT" 2>/dev/null || echo "")"
+  [ "$RECEIPT_PREVIOUS" = "$CANDIDATE_ID" ] && RECEIPT_PREVIOUS=""
+fi
 RECEIPT_TMP="$(mktemp "$APP_DIR/.receipt.XXXXXX")"
 MANIFEST_TSV="$MANIFEST_TSV" python3 - "$RECEIPT_TMP" "$CANDIDATE_ID" "$CANDIDATE_ID_WEB" \
   "$VERSION" "$COMMIT" "$TREE_HASH" "$TREE_STATE" "$PLANNED_TAG" "$TARGET" \
   "$CANDIDATE_ABS" "$INSTALLED_AT_UTC" "$OWNER_USER" "$OWNER_UID" "$HOME" \
   "$APP_DIR" "$VERSION_DIR" "$BIN_HOME" "$CURRENT_DIR" "$WEB_FILE" "$VERSION_DIR/web" \
-  "$DESKTOP_FILE" "$LINKS_JSON" <<'PY'
+  "$DESKTOP_FILE" "$LINKS_JSON" "$PROMOTED_CHANNEL" "$RELEASE_MANIFEST_SHA" "$RECEIPT_PREVIOUS" <<'PY'
 import json, os, sys
 (out, candidate_id, candidate_id_web, version, commit, tree, tree_state,
  planned_tag, target, source_dir, installed_at, owner_user, owner_uid,
  home, app_dir, version_dir, bin_home, current_dir, web_file, web_root,
- desktop_file, links_json) = sys.argv[1:23]
+ desktop_file, links_json, channel, release_manifest_sha,
+ previous_candidate_id) = sys.argv[1:26]
 artifacts, binaries = [], []
 for line in os.environ["MANIFEST_TSV"].splitlines():
     parts = line.split("\t")
@@ -254,7 +434,11 @@ receipt = {
     "owner": {"user": owner_user, "uid": int(owner_uid), "home": home},
     "installed_at_utc": installed_at,
     "source_candidate_dir": source_dir,
-    "installer": "scripts/install-user.sh (TASK-526)",
+    "installer": "scripts/install-user.sh (TASK-526/530)",
+    "manager": "bevy2d-installer",
+    "channel": channel or None,
+    "release_manifest": ({"file": "RELEASE-MANIFEST.json", "sha256": release_manifest_sha} if release_manifest_sha else None),
+    "previous_candidate_id": previous_candidate_id or None,
     "paths": {
         "data_home": app_dir,
         "version_dir": version_dir,
@@ -272,6 +456,73 @@ with open(out, "w", encoding="utf-8") as fh:
 PY
 mv "$RECEIPT_TMP" "$RECEIPT"
 chmod 644 "$RECEIPT"
+
+# --- doctor integrity gate (TASK-530): auto-rollback on failure ---
+# Runs the NEW payload's `bevy2d doctor`. Rollback triggers only on
+# install-integrity failures (current / binaries-present /
+# binaries-sha256 / agent-binary-version): a missing `node` is an
+# environment warning for `open`, not a payload defect (TASK-526
+# installs without node), so it never rolls back.
+DOCTOR_OUT="$(BEVY2D_APP_DIR="$APP_DIR" bash "$VERSION_DIR/launcher/bevy2d" doctor 2>&1)" || true
+echo "install-user: doctor gate (payload nuevo $CANDIDATE_ID):"
+printf '%s\n' "$DOCTOR_OUT" | sed 's/^/install-user:   /'
+GATE_FAILS="$(printf '%s\n' "$DOCTOR_OUT" | grep -E '^DOCTOR (current|binaries-present|binaries-sha256|agent-binary-version) FAIL' || true)"
+if ! grep -q '^DOCTOR result=' <<<"$DOCTOR_OUT"; then
+  GATE_FAILS="${GATE_FAILS}doctor-no-result (doctor no produjo resultado)"
+fi
+restore_previous_generation() { # $1 = candidate id to restore from previous.json
+  local prev_cid="$1" prev_dir="$APP_DIR/versions/$1"
+  local rtmp; rtmp="$(mktemp "$APP_DIR/.receipt.XXXXXX")"
+  cp "$PREVIOUS_RECEIPT" "$rtmp" && mv "$rtmp" "$RECEIPT" && chmod 644 "$RECEIPT"
+  ln -sfn "versions/$prev_cid" "$APP_DIR/current"
+  local bname
+  for bname in "${BINS[@]}"; do ln -sfn "$prev_dir/native/bin/$bname" "$BIN_HOME/$bname"; done
+  ln -sfn "$prev_dir/launcher/bevy2d" "$BIN_HOME/bevy2d"
+}
+if [ -n "$GATE_FAILS" ]; then
+  if [ -n "$RETAINED_PREVIOUS" ]; then
+    echo "install-user: DOCTOR GATE FAIL en $CANDIDATE_ID:" >&2
+    printf '%s\n' "$GATE_FAILS" >&2
+    restore_previous_generation "$RETAINED_PREVIOUS"
+    rm -f "$PREVIOUS_RECEIPT"
+    rm -rf "$VERSION_DIR"
+    rm -f "$APP_DIR/current" 2>/dev/null || true
+    ln -sfn "versions/$RETAINED_PREVIOUS" "$APP_DIR/current"
+    echo "install-user: ROLLBACK aplicado a candidate=$RETAINED_PREVIOUS (payload conservado intacto, sin reconstruir); el candidato rechazado $CANDIDATE_ID se retiro (sus bytes siguen en $CANDIDATE_ABS)" >&2
+    echo "install-user: ERROR actualizacion rechazada por doctor gate; la instalacion anterior sigue activa" >&2
+    exit 1
+  elif [ -z "$PREVIOUS_CANDIDATE" ]; then
+    echo "install-user: DOCTOR GATE FAIL en instalacion fresca $CANDIDATE_ID:" >&2
+    printf '%s\n' "$GATE_FAILS" >&2
+    for bname in "${BINS[@]}" bevy2d; do rm -f "$BIN_HOME/$bname"; done
+    [ -n "$DESKTOP_FILE" ] && rm -f "$DESKTOP_FILE"
+    rm -f "$APP_DIR/current" "$RECEIPT"
+    rm -rf "$VERSION_DIR"
+    rmdir "$APP_DIR/versions" 2>/dev/null || true
+    echo "install-user: ERROR doctor gate fallo; instalaciones fresca retirada por completo (nada quedo instalado)" >&2
+    exit 1
+  else
+    echo "install-user: DOCTOR GATE FAIL en reinstalacion del mismo candidate $CANDIDATE_ID:" >&2
+    printf '%s\n' "$GATE_FAILS" >&2
+    echo "install-user: ERROR los bytes son los verificados por hash; el fallo es de entorno/ejecucion — diagnostica con bevy2d doctor, reinstala el mismo candidato o desinstala (la instalacion queda como estaba)" >&2
+    exit 1
+  fi
+fi
+echo "install-user: doctor gate PASS candidate=$CANDIDATE_ID"
+# Prune only generations older than the retained previous (payloads;
+# the candidate dirs that produced them are never ours to delete).
+KEEP_PREV_DIR=""
+[ -n "$RECEIPT_PREVIOUS" ] && KEEP_PREV_DIR="$APP_DIR/versions/$RECEIPT_PREVIOUS"
+for OLD_DIR in "$APP_DIR"/versions/*; do
+  [ -d "$OLD_DIR" ] || continue
+  [ "$OLD_DIR" = "$VERSION_DIR" ] && continue
+  [ -n "$KEEP_PREV_DIR" ] && [ "$OLD_DIR" = "$KEEP_PREV_DIR" ] && continue
+  rm -rf "$OLD_DIR"
+  echo "install-user: removed superseded payload $OLD_DIR (anterior a la version retenida)"
+done
+if [ -n "$RECEIPT_PREVIOUS" ]; then
+  echo "install-user: version anterior retenida candidate=$RECEIPT_PREVIOUS (vuelve con: bevy2d rollback)"
+fi
 
 echo "install-user: installed version=$VERSION candidate=$CANDIDATE_ID commit=$COMMIT target=$TARGET"
 echo "install-user: payload=$VERSION_DIR"

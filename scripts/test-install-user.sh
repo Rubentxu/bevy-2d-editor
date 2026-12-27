@@ -8,7 +8,8 @@
 #
 # Usage: scripts/test-install-user.sh [candidate-dir [other-candidate-dir]]
 # Default candidate: the TASK-521 baseline candidate; the optional
-# second candidate exercises the upgrade switch (old payload pruned).
+# second candidate exercises the upgrade switch (TASK-530: the
+# previous payload is RETAINED for rollback, not pruned).
 # Ports: a free 531xx port only; the shared dev port 5173 never touched.
 # The server started here is tracked by PID and killed on exit.
 set -u
@@ -27,9 +28,41 @@ check() { # $1=name $2=expected-substring $3=actual-text
     *) report FAIL "$1" "expected substring [$2] not in: $(printf '%s' "$3" | head -c 300)" ;;
   esac
 }
-cleanup() {
+stop_server() {
+  # The backgrounded run_env subshell is NOT the node pid (node is
+  # reparented when the subshell dies; TASK-530 session guard would
+  # rightly refuse later installs). Find it by cmdline needle.
+  local pids pid tries
+  pids="$(APP_DIR_GUARD="$APP_DIR_T" python3 - <<'PY'
+import os
+needle = os.environ["APP_DIR_GUARD"] + "/current/serve-bundle.mjs"
+out = []
+for pid in [p for p in os.listdir("/proc") if p.isdigit()]:
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as fh:
+            cmd = fh.read().decode("utf-8", "replace")
+    except OSError:
+        continue
+    if needle in cmd:
+        out.append(pid)
+print(" ".join(out))
+PY
+)"
+  for pid in $pids; do kill "$pid" 2>/dev/null; done
   [ -n "$SERVER_PID" ] && kill "$SERVER_PID" 2>/dev/null
+  tries=0
+  while [ $tries -lt 20 ]; do
+    local alive=0
+    for pid in $pids; do [ -d "/proc/$pid" ] && alive=1; done
+    [ "$alive" -eq 0 ] && break
+    [ $tries -eq 9 ] && for pid in $pids; do [ -d "/proc/$pid" ] && kill -9 "$pid" 2>/dev/null; done
+    sleep 0.1; tries=$((tries + 1))
+  done
   [ -n "$SERVER_PID" ] && wait "$SERVER_PID" 2>/dev/null
+  SERVER_PID=""
+}
+cleanup() {
+  stop_server
   [ -n "$WORK" ] || return 0
   if [ "$FAIL" -eq 0 ]; then rm -rf "$WORK"; else echo "TEST workdir kept for debugging: $WORK"; fi
 }
@@ -149,7 +182,7 @@ if [ "$BUSY_RC" -eq 3 ]; then report PASS open-busy-exit "exit=3"; else report F
 check open-busy-message "ocupado" "$BUSY_OUT"
 STILL_CODE="$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/")"
 check open-origin-unchanged "200" "$STILL_CODE"
-kill "$SERVER_PID" 2>/dev/null; wait "$SERVER_PID" 2>/dev/null; SERVER_PID=""
+stop_server
 
 # --- 4. idempotent reinstall over itself ---
 REINSTALL_OUT="$(run_env bash "$REPO_ROOT/scripts/install-user.sh" "$CANDIDATE" 2>&1)"; REINSTALL_RC=$?
@@ -161,7 +194,9 @@ check reinstall-single-version "1" "$VERSION_COUNT"
 REINSTALL_DOCTOR="$(run_env bevy2d doctor 2>&1)"
 check reinstall-doctor "DOCTOR result=PASS" "$REINSTALL_DOCTOR"
 
-# --- 4b. upgrade: installing another candidate switches and prunes ---
+# --- 4b. upgrade: installing another candidate switches and RETAINS
+# the previous generation for rollback (TASK-530; full update/
+# rollback matrix in scripts/test-update-rollback.sh) ---
 if [ -f "$CANDIDATE_B/CANDIDATE-MANIFEST.json" ]; then
   B_CANDIDATE="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["candidate_id"])' "$CANDIDATE_B/CANDIDATE-MANIFEST.json")"
   UPGRADE_OUT="$(run_env bash "$REPO_ROOT/scripts/install-user.sh" "$CANDIDATE_B" 2>&1)"; UPGRADE_RC=$?
@@ -170,7 +205,8 @@ if [ -f "$CANDIDATE_B/CANDIDATE-MANIFEST.json" ]; then
   check upgrade-switch-note "actualizando desde" "$UPGRADE_OUT"
   B_VERSION="$(run_env bevy2d version --json 2>&1)"
   check upgrade-receipt-switched "$B_CANDIDATE" "$B_VERSION"
-  check upgrade-single-version "1" "$(find "$APP_DIR_T/versions" -mindepth 1 -maxdepth 1 | wc -l)"
+  check upgrade-keeps-previous "2" "$(find "$APP_DIR_T/versions" -mindepth 1 -maxdepth 1 | wc -l)"
+  check upgrade-previous-receipt "$M_CANDIDATE" "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("candidate_id",""))' "$APP_DIR_T/previous.json" 2>/dev/null)"
   UPGRADE_DOCTOR="$(run_env bevy2d doctor 2>&1)"
   check upgrade-doctor "DOCTOR result=PASS" "$UPGRADE_DOCTOR"
 else
