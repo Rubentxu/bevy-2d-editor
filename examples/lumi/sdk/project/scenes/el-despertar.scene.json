@@ -1,0 +1,627 @@
+{
+  "version": "0.1",
+  "scene_id": "el-despertar",
+  "name": "El despertar",
+  "entities": [
+    {
+      "id": "lumi",
+      "local_id": "lumi",
+      "name": "Player",
+      "components": [
+        {
+          "type_id": "editor.Name",
+          "values": {
+            "name": "Player"
+          }
+        },
+        {
+          "type_id": "editor.Transform2D",
+          "values": {
+            "rotation": 0,
+            "scale": {
+              "x": 1,
+              "y": 1
+            },
+            "translation": {
+              "x": -320,
+              "y": 0
+            }
+          }
+        },
+        {
+          "type_id": "editor.Sprite2D",
+          "values": {
+            "anchor": "Center",
+            "asset": "lumi.png",
+            "clip": "reposo",
+            "clip_auto_play": true,
+            "color": {
+              "a": 1,
+              "b": 1,
+              "g": 1,
+              "r": 1
+            },
+            "material_edge_width": 0.06,
+            "material_intensity": 0.85,
+            "material_preset": "None",
+            "material_threshold": 0.5
+          }
+        },
+        {
+          "type_id": "editor.Visible",
+          "values": {
+            "visible": true
+          }
+        },
+        {
+          "type_id": "game.PlayerController",
+          "values": {
+            "jump_force": 400,
+            "speed": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "suelo",
+      "local_id": "suelo",
+      "name": "Ground",
+      "components": [
+        {
+          "type_id": "editor.Name",
+          "values": {
+            "name": "Ground"
+          }
+        },
+        {
+          "type_id": "editor.Transform2D",
+          "values": {
+            "rotation": 0,
+            "scale": {
+              "x": 800,
+              "y": 40
+            },
+            "translation": {
+              "x": 0,
+              "y": -40
+            }
+          }
+        },
+        {
+          "type_id": "editor.Sprite2D",
+          "values": {
+            "anchor": "BottomCenter",
+            "asset": "lumi.png",
+            "clip": "tierra",
+            "clip_auto_play": true,
+            "color": {
+              "a": 1,
+              "b": 1,
+              "g": 1,
+              "r": 1
+            },
+            "material_edge_width": 0.06,
+            "material_intensity": 0.85,
+            "material_preset": "None",
+            "material_threshold": 0.5
+          }
+        },
+        {
+          "type_id": "editor.Visible",
+          "values": {
+            "visible": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "plataforma_1",
+      "local_id": "plataforma_1",
+      "name": "PlatformA",
+      "components": [
+        {
+          "type_id": "editor.Name",
+          "values": {
+            "name": "PlatformA"
+          }
+        },
+        {
+          "type_id": "editor.Transform2D",
+          "values": {
+            "rotation": 0,
+            "scale": {
+              "x": 160,
+              "y": 24
+            },
+            "translation": {
+              "x": -180,
+              "y": 80
+            }
+          }
+        },
+        {
+          "type_id": "editor.Sprite2D",
+          "values": {
+            "anchor": "Center",
+            "asset": "lumi.png",
+            "clip": "plataforma",
+            "clip_auto_play": true,
+            "color": {
+              "a": 1,
+              "b": 1,
+              "g": 1,
+              "r": 1
+            },
+            "material_edge_width": 0.06,
+            "material_intensity": 0.85,
+            "material_preset": "None",
+            "material_threshold": 0.5
+          }
+        },
+        {
+          "type_id": "editor.Visible",
+          "values": {
+            "visible": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "plataforma_2",
+      "local_id": "plataforma_2",
+      "name": "PlatformB",
+      "components": [
+        {
+          "type_id": "editor.Name",
+          "values": {
+            "name": "PlatformB"
+          }
+        },
+        {
+          "type_id": "editor.Transform2D",
+          "values": {
+            "rotation": 0,
+            "scale": {
+              "x": 160,
+              "y": 24
+            },
+            "translation": {
+              "x": 0,
+              "y": 120
+            }
+          }
+        },
+        {
+          "type_id": "editor.Sprite2D",
+          "values": {
+            "anchor": "Center",
+            "asset": "lumi.png",
+            "clip": "plataforma",
+            "clip_auto_play": true,
+            "color": {
+              "a": 1,
+              "b": 1,
+              "g": 1,
+              "r": 1
+            },
+            "material_edge_width": 0.06,
+            "material_intensity": 0.85,
+            "material_preset": "None",
+            "material_threshold": 0.5
+          }
+        },
+        {
+          "type_id": "editor.Visible",
+          "values": {
+            "visible": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "plataforma_3",
+      "local_id": "plataforma_3",
+      "name": "PlatformC",
+      "components": [
+        {
+          "type_id": "editor.Name",
+          "values": {
+            "name": "PlatformC"
+          }
+        },
+        {
+          "type_id": "editor.Transform2D",
+          "values": {
+            "rotation": 0,
+            "scale": {
+              "x": 160,
+              "y": 24
+            },
+            "translation": {
+              "x": 180,
+              "y": 80
+            }
+          }
+        },
+        {
+          "type_id": "editor.Sprite2D",
+          "values": {
+            "anchor": "Center",
+            "asset": "lumi.png",
+            "clip": "plataforma",
+            "clip_auto_play": true,
+            "color": {
+              "a": 1,
+              "b": 1,
+              "g": 1,
+              "r": 1
+            },
+            "material_edge_width": 0.06,
+            "material_intensity": 0.85,
+            "material_preset": "None",
+            "material_threshold": 0.5
+          }
+        },
+        {
+          "type_id": "editor.Visible",
+          "values": {
+            "visible": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "semilla_1",
+      "local_id": "semilla_1",
+      "name": "Pickup",
+      "components": [
+        {
+          "type_id": "editor.Name",
+          "values": {
+            "name": "Pickup"
+          }
+        },
+        {
+          "type_id": "editor.Transform2D",
+          "values": {
+            "rotation": 0,
+            "scale": {
+              "x": 1,
+              "y": 1
+            },
+            "translation": {
+              "x": -160,
+              "y": 0
+            }
+          }
+        },
+        {
+          "type_id": "editor.Sprite2D",
+          "values": {
+            "anchor": "Center",
+            "asset": "lumi.png",
+            "clip": "semilla",
+            "clip_auto_play": true,
+            "color": {
+              "a": 1,
+              "b": 1,
+              "g": 1,
+              "r": 1
+            },
+            "material_edge_width": 0.06,
+            "material_intensity": 0.85,
+            "material_preset": "None",
+            "material_threshold": 0.5
+          }
+        },
+        {
+          "type_id": "editor.Visible",
+          "values": {
+            "visible": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "semilla_2",
+      "local_id": "semilla_2",
+      "name": "Pickup",
+      "components": [
+        {
+          "type_id": "editor.Name",
+          "values": {
+            "name": "Pickup"
+          }
+        },
+        {
+          "type_id": "editor.Transform2D",
+          "values": {
+            "rotation": 0,
+            "scale": {
+              "x": 1,
+              "y": 1
+            },
+            "translation": {
+              "x": -40,
+              "y": 40
+            }
+          }
+        },
+        {
+          "type_id": "editor.Sprite2D",
+          "values": {
+            "anchor": "Center",
+            "asset": "lumi.png",
+            "clip": "semilla",
+            "clip_auto_play": true,
+            "color": {
+              "a": 1,
+              "b": 1,
+              "g": 1,
+              "r": 1
+            },
+            "material_edge_width": 0.06,
+            "material_intensity": 0.85,
+            "material_preset": "None",
+            "material_threshold": 0.5
+          }
+        },
+        {
+          "type_id": "editor.Visible",
+          "values": {
+            "visible": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "semilla_3",
+      "local_id": "semilla_3",
+      "name": "Pickup",
+      "components": [
+        {
+          "type_id": "editor.Name",
+          "values": {
+            "name": "Pickup"
+          }
+        },
+        {
+          "type_id": "editor.Transform2D",
+          "values": {
+            "rotation": 0,
+            "scale": {
+              "x": 1,
+              "y": 1
+            },
+            "translation": {
+              "x": 120,
+              "y": 40
+            }
+          }
+        },
+        {
+          "type_id": "editor.Sprite2D",
+          "values": {
+            "anchor": "Center",
+            "asset": "lumi.png",
+            "clip": "semilla",
+            "clip_auto_play": true,
+            "color": {
+              "a": 1,
+              "b": 1,
+              "g": 1,
+              "r": 1
+            },
+            "material_edge_width": 0.06,
+            "material_intensity": 0.85,
+            "material_preset": "None",
+            "material_threshold": 0.5
+          }
+        },
+        {
+          "type_id": "editor.Visible",
+          "values": {
+            "visible": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "guardian",
+      "local_id": "guardian",
+      "name": "Enemy",
+      "components": [
+        {
+          "type_id": "editor.Name",
+          "values": {
+            "name": "Enemy"
+          }
+        },
+        {
+          "type_id": "editor.Transform2D",
+          "values": {
+            "rotation": 0,
+            "scale": {
+              "x": 1,
+              "y": 1
+            },
+            "translation": {
+              "x": 240,
+              "y": 0
+            }
+          }
+        },
+        {
+          "type_id": "editor.Sprite2D",
+          "values": {
+            "anchor": "Center",
+            "asset": "lumi.png",
+            "clip": "enemigo",
+            "clip_auto_play": true,
+            "color": {
+              "a": 1,
+              "b": 1,
+              "g": 1,
+              "r": 1
+            },
+            "material_edge_width": 0.06,
+            "material_intensity": 0.85,
+            "material_preset": "None",
+            "material_threshold": 0.5
+          }
+        },
+        {
+          "type_id": "editor.Visible",
+          "values": {
+            "visible": true
+          }
+        },
+        {
+          "type_id": "game.EnemyPatrol",
+          "values": {
+            "patrol_range": 120,
+            "speed": 60
+          }
+        }
+      ]
+    },
+    {
+      "id": "puerta",
+      "local_id": "puerta",
+      "name": "Goal",
+      "components": [
+        {
+          "type_id": "editor.Name",
+          "values": {
+            "name": "Goal"
+          }
+        },
+        {
+          "type_id": "editor.Transform2D",
+          "values": {
+            "rotation": 0,
+            "scale": {
+              "x": 1,
+              "y": 1
+            },
+            "translation": {
+              "x": 320,
+              "y": 40
+            }
+          }
+        },
+        {
+          "type_id": "editor.Sprite2D",
+          "values": {
+            "anchor": "Center",
+            "asset": "lumi.png",
+            "clip": "puerta",
+            "clip_auto_play": true,
+            "color": {
+              "a": 1,
+              "b": 1,
+              "g": 1,
+              "r": 1
+            },
+            "material_edge_width": 0.06,
+            "material_intensity": 0.85,
+            "material_preset": "None",
+            "material_threshold": 0.5
+          }
+        },
+        {
+          "type_id": "editor.Visible",
+          "values": {
+            "visible": true
+          }
+        }
+      ]
+    }
+  ],
+  "animation_clips": [
+    {
+      "atlas": "lumi.png",
+      "frame_duration_ms": 120,
+      "frames": [
+        {
+          "h": 32,
+          "w": 32,
+          "x": 0,
+          "y": 0
+        }
+      ],
+      "loop": true,
+      "name": "reposo"
+    },
+    {
+      "atlas": "lumi.png",
+      "frame_duration_ms": 120,
+      "frames": [
+        {
+          "h": 32,
+          "w": 32,
+          "x": 96,
+          "y": 0
+        }
+      ],
+      "loop": true,
+      "name": "semilla"
+    },
+    {
+      "atlas": "lumi.png",
+      "frame_duration_ms": 120,
+      "frames": [
+        {
+          "h": 32,
+          "w": 32,
+          "x": 128,
+          "y": 0
+        }
+      ],
+      "loop": true,
+      "name": "enemigo"
+    },
+    {
+      "atlas": "lumi.png",
+      "frame_duration_ms": 120,
+      "frames": [
+        {
+          "h": 32,
+          "w": 32,
+          "x": 160,
+          "y": 0
+        }
+      ],
+      "loop": true,
+      "name": "tierra"
+    },
+    {
+      "atlas": "lumi.png",
+      "frame_duration_ms": 120,
+      "frames": [
+        {
+          "h": 32,
+          "w": 32,
+          "x": 192,
+          "y": 0
+        }
+      ],
+      "loop": true,
+      "name": "puerta"
+    },
+    {
+      "atlas": "lumi.png",
+      "frame_duration_ms": 120,
+      "frames": [
+        {
+          "h": 32,
+          "w": 32,
+          "x": 224,
+          "y": 0
+        }
+      ],
+      "loop": true,
+      "name": "plataforma"
+    }
+  ]
+}
