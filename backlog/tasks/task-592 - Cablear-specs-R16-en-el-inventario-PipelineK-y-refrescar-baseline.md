@@ -1,10 +1,10 @@
 ---
 id: TASK-592
 title: Cablear specs R16 en el inventario PipelineK y refrescar baseline
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-27T16:24:41Z'
-updated_date: '2026-12-27T16:24:55Z'
+updated_date: '2026-12-27T16:31:49Z'
 labels: []
 dependencies: []
 priority: high
@@ -24,3 +24,9 @@ Sucesora de inventario de la oleada R16 (patrón TASK-449/468/489/503/519/554/57
 - [ ] #3 node-proofs --profile quick exit 0 incluyendo proofs 586/589 pinneados
 - [ ] #4 Pin capabilities (77 vs 76) resuelto con evidencia: binario fresco y re-pin solo si el conteo real cambió
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Trío verde (verificado supervisor: inventory/orphans budget PASS exit 0 sin args; --check no es flag de esos dos scripts). Baseline: specs 278→280, rustTotal 215→219, nodeTotal 14→16, configs 76→79, rustIgnoredUnwired 18→19 (lane GPU TASK-584 declarada, no cableada a gate headless por diseño), provider 16→17; cada subida con causa en el method del baseline. 581/586 como pasos titulares en full.pipeline.kts (validate OK), 589 ya cubierta por proyecto serial, 590 lane manual declarada con evidencia PASS en HEAD. Proofs 581/586 pinneados en quick (16 suites). Pin capabilities 76→77: la 77ª entrada (asset.create_tile_layer, TASK-564) ya estaba en el contrato desde el baseline TASK-574; re-pin con binario fresco verde. Commit 7aebd13. Rojos residuales ajenos: 3 tests --list TASK-478/487/501 por import TASK-522, fuera de esta oleada.
+<!-- SECTION:FINAL_SUMMARY:END -->
