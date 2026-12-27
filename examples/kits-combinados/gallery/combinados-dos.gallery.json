@@ -1,0 +1,24 @@
+{
+  "format_version": 1,
+  "id": "gallery.combinados-dos",
+  "title": "Combinados kit dos (TASK-597 missing-dependency probe)",
+  "description": "Gallery view over kits/kit-dos for TASK-597 AC2: the entry additionally declares dependency kit.fantasma, which no project here installs, so preview must block naming exactly what is missing and write nothing.",
+  "kind": "kit",
+  "version": "1.2.0",
+  "license": "MIT OR Apache-2.0",
+  "source": { "path": "kits/kit-dos", "expected_id": "kit.combinados.dos" },
+  "parameters_schema": {},
+  "dependencies": [ { "id": "kit.fantasma", "min_version": "1.0.0" } ],
+  "recipe": { "kind": "kit_recipes", "ids": ["platformer_jump", "coin_collision"] },
+  "preview": {
+    "summary": "Second minimal kit reusing the built-in platformer_jump recipe alongside kit.combinados.uno; this gallery entry probes the missing-dependency report (kit.fantasma).",
+    "artifacts": ["kits/kit-dos/kit.json"]
+  },
+  "test_ref": {
+    "file": "tests/combinacion.rs",
+    "name": "combinacion_completa_task597",
+    "command": "cargo test --manifest-path examples/kits-combinados/Cargo.toml"
+  },
+  "sdk_example": "SceneService::gallery_preview(root, \"gallery.combinados-dos\", request)",
+  "tags": ["kits-combinados", "task-597"]
+}

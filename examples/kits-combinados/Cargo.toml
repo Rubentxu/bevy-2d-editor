@@ -1,0 +1,27 @@
+[package]
+name = "kits-combinados"
+version = "0.1.0"
+edition = "2024"
+description = "TASK-597 (KIT-02 R22): two kits reusing one built-in recipe combined in one project, played per tick with independent state (in-process Rust consumer, no parallel engine)."
+publish = false
+
+[[bin]]
+name = "kits-combinados"
+path = "src/bin/kits-combinados.rs"
+
+[lib]
+name = "kits_combinados"
+path = "src/lib.rs"
+
+# Standalone consumer crate (same contract as examples/rust-consumer,
+# TASK-620): its own empty [workspace] keeps it out of the editor
+# workspace member list; path dependencies point at the in-tree
+# crates. No Bevy in the graph: the shared runtime is consumed
+# through its pure configuration (default-features = false).
+[workspace]
+
+[dependencies]
+editor-model = { path = "../../crates/editor-model" }
+editor-application = { path = "../../crates/editor-application", default-features = false }
+gameplay-runtime = { path = "../../crates/gameplay-runtime", default-features = false }
+serde_json = "1"

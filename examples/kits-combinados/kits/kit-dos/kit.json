@@ -1,0 +1,27 @@
+{
+  "format_version": 1,
+  "id": "kit.combinados.dos",
+  "version": "1.2.0",
+  "required_domain_version": "0.1",
+  "dependencies": [
+    { "id": "builtin.logic-recipes", "min_version": "0.92.0" }
+  ],
+  "capabilities": [
+    { "kind": "commands", "description": "Authors the combinados-dos player, ground and pickup surfaces" },
+    { "kind": "recipes", "description": "Reuses built-in logic recipes platformer_jump and coin_collision" }
+  ],
+  "permissions": [
+    { "area": "commands", "scope": "write" },
+    { "area": "recipes", "scope": "read" },
+    { "area": "project", "scope": "read" }
+  ],
+  "content": {
+    "functions": ["dosHero", "dosGround", "dosPickup", "dosScene"],
+    "recipes": ["platformer_jump", "coin_collision"],
+    "assets": [
+      { "logical_path": "combinados/dos/hero", "path": "assets/hero.actor.json" },
+      { "logical_path": "combinados/dos/ground", "path": "assets/ground.fragment.json" },
+      { "logical_path": "combinados/dos/pickup", "path": "assets/pickup.actor.json" }
+    ]
+  }
+}

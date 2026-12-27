@@ -1,0 +1,26 @@
+{
+  "format_version": 1,
+  "id": "kit.combinados.uno",
+  "version": "1.0.0",
+  "required_domain_version": "0.1",
+  "dependencies": [
+    { "id": "builtin.logic-recipes", "min_version": "0.92.0" }
+  ],
+  "capabilities": [
+    { "kind": "commands", "description": "Authors the combinados-uno player and ground surfaces" },
+    { "kind": "recipes", "description": "Reuses built-in logic recipes platformer_jump and proximity_trigger" }
+  ],
+  "permissions": [
+    { "area": "commands", "scope": "write" },
+    { "area": "recipes", "scope": "read" },
+    { "area": "project", "scope": "read" }
+  ],
+  "content": {
+    "functions": ["unoHero", "unoGround", "unoScene"],
+    "recipes": ["platformer_jump", "proximity_trigger"],
+    "assets": [
+      { "logical_path": "combinados/uno/hero", "path": "assets/hero.actor.json" },
+      { "logical_path": "combinados/uno/ground", "path": "assets/ground.fragment.json" }
+    ]
+  }
+}

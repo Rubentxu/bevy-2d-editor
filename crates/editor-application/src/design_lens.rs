@@ -58,10 +58,14 @@
 //! [`crate::extension::generator`]: este módulo no crea otro
 //! catálogo. [`install_kit_checked`] añade, antes de instalar, la
 //! detección de conflictos entre kits (misma ruta lógica de
-//! asset, misma receta o misma función DSL en dos kits): un
-//! conflicto es un diagnóstico tipado ([`ComposeError::Conflicts`])
-//! y no instala nada — nunca corrupción silenciosa. El registro
-//! C09 existente no se modifica.
+//! asset, misma función DSL en dos kits, o misma receta
+//! *publicada* por dos kits): un conflicto es un diagnóstico
+//! tipado ([`ComposeError::Conflicts`]) y no instala nada —
+//! nunca corrupción silenciosa. Consumir una receta builtin
+//! (`builtin.logic-recipes`, TASK-597) no es publicarla: dos
+//! kits que reutilizan el mismo nombre builtin resuelven la
+//! misma definición única y componen sin conflicto. El
+//! registro C09 existente no se modifica.
 //!
 //! ## Superficies y NOT_RUN explícitos
 //!
@@ -1225,7 +1229,9 @@ pub fn query_design_lens(
 pub enum ConflictKind {
     /// Misma ruta lógica de asset en dos kits.
     AssetPath,
-    /// Misma receta reutilizada en dos kits.
+    /// Misma receta no-builtin declarada por dos kits (dos
+    /// publicaciones del mismo nombre). Reutilizar una receta
+    /// builtin compartida no es un conflicto (TASK-597).
     RecipeName,
     /// Misma función DSL declarada por dos kits.
     FunctionName,
@@ -1244,7 +1250,12 @@ pub struct KitConflict {
 }
 
 /// Detecta colisiones entre kits: mismo `logical_path` de asset,
-/// mismo nombre de receta o misma función DSL en más de un kit.
+/// misma función DSL en más de un kit, o mismo nombre de receta
+/// no-builtin publicado por más de un kit. Un nombre de receta
+/// builtin (`BUILTIN_RECIPE_NAMES`) compartido es *consumo* de
+/// la definición única de `builtin.logic-recipes`, no una doble
+/// publicación: dos kits que lo reutilizan resuelven la misma
+/// receta y no colisionan (TASK-597, consumo vs publicación).
 /// Salida ordenada por (clase, id); vacía si no hay conflictos.
 pub fn find_kit_conflicts(kits: &[KitManifest]) -> Vec<KitConflict> {
     fn collect(
@@ -1281,6 +1292,9 @@ pub fn find_kit_conflicts(kits: &[KitManifest]) -> Vec<KitConflict> {
             kit.content
                 .recipes
                 .iter()
+                // Consumo de una receta builtin: comparte la
+                // definición única, nunca colisiona (TASK-597).
+                .filter(|r| !crate::extension::BUILTIN_RECIPE_NAMES.contains(&r.as_str()))
                 .map(move |r| (r.clone(), kit.id.clone()))
         }),
     ));

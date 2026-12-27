@@ -7,6 +7,19 @@ pub mod asset_factory;
 pub mod generator;
 pub mod kit;
 
+/// Recipe names published by `builtin.logic-recipes` (TASK-597,
+/// KIT-02). Kits list these in `content.recipes` to *consume* a
+/// recipe, not to publish one: two kits reusing the same name
+/// here resolve to this single definition and never conflict
+/// with each other (see `design_lens::find_kit_conflicts`, which
+/// separates consumption from publication on exactly this list).
+pub const BUILTIN_RECIPE_NAMES: [&str; 4] = [
+    "platformer_jump",
+    "health_damage",
+    "proximity_trigger",
+    "coin_collision",
+];
+
 use std::collections::HashMap;
 
 use editor_model::extension::{

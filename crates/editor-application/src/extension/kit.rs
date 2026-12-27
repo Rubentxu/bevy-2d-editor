@@ -22,7 +22,10 @@
 //!    is atomic; on failure the registration is rolled back.
 //!
 //! Uninstalling removes the stored manifest and unregisters the
-//! extension. Scenes and assets created with the kit are ordinary
+//! extension, unless another installed kit depends on it
+//! (TASK-597): then the uninstall is refused and nothing is
+//! removed, so dependents keep their dependencies satisfied.
+//! Scenes and assets created with the kit are ordinary
 //! project documents and are never touched by install/uninstall, so
 //! a project stays valid after its kits are removed.
 //!
@@ -195,7 +198,8 @@ pub fn parse_kit_manifest(bytes: &[u8]) -> Result<KitManifest, KitError> {
 pub(crate) fn validate_id(id: &str) -> Result<(), KitError> {
     let ok = !id.is_empty()
         && id.len() <= 128
-        && id.bytes()
+        && id
+            .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
     if !ok {
         return Err(KitError::InvalidManifest(format!(
@@ -208,12 +212,14 @@ pub(crate) fn validate_id(id: &str) -> Result<(), KitError> {
 fn validate_asset_path(path: &str) -> Result<(), KitError> {
     let p = std::path::Path::new(path);
     let escapes = p.is_absolute()
-        || p.components().any(|c| matches!(
-            c,
-            std::path::Component::ParentDir
-                | std::path::Component::RootDir
-                | std::path::Component::Prefix(_)
-        ));
+        || p.components().any(|c| {
+            matches!(
+                c,
+                std::path::Component::ParentDir
+                    | std::path::Component::RootDir
+                    | std::path::Component::Prefix(_)
+            )
+        });
     if path.is_empty() || escapes {
         return Err(KitError::InvalidManifest(format!(
             "kit asset path must be package-relative and stay inside the kit: '{path}'"
@@ -307,14 +313,12 @@ pub fn check_compatibility(
                 return Err(KitError::Incompatible(format!(
                     "kit '{}' depends on '{}' which is not installed",
                     manifest.id, dep.id
-                )))
+                )));
             }
             Some(found) => {
                 if let Some(min) = &dep.min_version {
                     let min_v = SemVer::parse(min).ok_or_else(|| {
-                        KitError::InvalidManifest(format!(
-                            "invalid dependency min_version '{min}'"
-                        ))
+                        KitError::InvalidManifest(format!("invalid dependency min_version '{min}'"))
                     })?;
                     if semver_cmp(found, &min_v) == Ordering::Less {
                         return Err(KitError::Incompatible(format!(
@@ -425,7 +429,14 @@ pub fn list_kits(
 }
 
 /// Uninstall a kit: remove its persisted manifest and unregister it.
-/// Project documents created with the kit are left untouched.
+/// Project documents created with the kit are left untouched,
+/// manual edits included.
+///
+/// Another installed kit that declares a dependency on this id
+/// keeps its dependency satisfied (TASK-597, KIT-02): while such
+/// a dependent exists the uninstall is refused with
+/// [`KitError::Incompatible`] naming every dependent, and
+/// nothing is removed — retire the dependents first.
 pub fn uninstall_kit(
     store: &dyn ProjectStore,
     registry: &mut dyn ExtensionRegistryPort,
@@ -437,6 +448,18 @@ pub fn uninstall_kit(
     let registered = registry.get(id).is_some();
     if !stored && !registered {
         return Err(KitError::NotFound(id.to_string()));
+    }
+    let dependents: Vec<String> = read_installed_kits(store)?
+        .iter()
+        .filter(|kit| kit.id != id)
+        .filter(|kit| kit.dependencies.iter().any(|dep| dep.id == id))
+        .map(|kit| kit.id.clone())
+        .collect();
+    if !dependents.is_empty() {
+        return Err(KitError::Incompatible(format!(
+            "kit '{id}' cannot be uninstalled: installed kit(s) {} depend on it",
+            dependents.join(", ")
+        )));
     }
     if stored {
         store.delete(&path)?;
@@ -462,10 +485,8 @@ pub fn check_permission(
         granted_label = format!("{:?}", permission.scope);
         let covers = permission.scope == *scope
             || permission.scope == PermissionScope::Write
-            || (permission.scope == PermissionScope::Propose
-                && *scope == PermissionScope::Read)
-            || (permission.scope == PermissionScope::Subscribe
-                && *scope == PermissionScope::Read);
+            || (permission.scope == PermissionScope::Propose && *scope == PermissionScope::Read)
+            || (permission.scope == PermissionScope::Subscribe && *scope == PermissionScope::Read);
         if covers {
             return Ok(());
         }
@@ -516,11 +537,7 @@ mod tests {
     use editor_model::SceneDocument;
     use editor_model::extension::Capability;
 
-    fn manifest_json(
-        id: &str,
-        version: &str,
-        dependencies: serde_json::Value,
-    ) -> Vec<u8> {
+    fn manifest_json(id: &str, version: &str, dependencies: serde_json::Value) -> Vec<u8> {
         serde_json::json!({
             "format_version": SUPPORTED_KIT_FORMAT_VERSION,
             "id": id,
@@ -558,13 +575,22 @@ mod tests {
     #[test]
     fn install_registers_stores_and_preserves_existing_scene() {
         let store = InMemoryProjectStore::new();
-        store.write("scenes/main.scene.json", &scene_bytes(), true).unwrap();
+        store
+            .write("scenes/main.scene.json", &scene_bytes(), true)
+            .unwrap();
         let mut registry = ExtensionRegistry::with_builtins();
 
-        let summary = install_kit(&store, &mut registry, &manifest_json("kit.test", "1.0.0", builtin_dep())).unwrap();
+        let summary = install_kit(
+            &store,
+            &mut registry,
+            &manifest_json("kit.test", "1.0.0", builtin_dep()),
+        )
+        .unwrap();
         assert_eq!(summary.id, "kit.test");
 
-        let manifest = registry.get("kit.test").expect("kit registered as extension");
+        let manifest = registry
+            .get("kit.test")
+            .expect("kit registered as extension");
         assert!(manifest.has_capability(&Capability::Commands));
         assert!(manifest.has_permission(&PermissionArea::Commands, &PermissionScope::Write));
 
@@ -603,7 +629,10 @@ mod tests {
         let text = String::from_utf8(manifest_json("kit.bad-domain", "1.0.0", builtin_dep()))
             .unwrap()
             .replace(
-                &format!("\"required_domain_version\":\"{}\"", SUPPORTED_DOMAIN_VERSION),
+                &format!(
+                    "\"required_domain_version\":\"{}\"",
+                    SUPPORTED_DOMAIN_VERSION
+                ),
                 "\"required_domain_version\":\"9.9\"",
             );
 
@@ -628,7 +657,12 @@ mod tests {
         assert!(matches!(err, KitError::Incompatible(_)), "got {err:?}");
         assert!(!store.exists(&installed_kit_path("kit.dependent")).unwrap());
 
-        install_kit(&store, &mut registry, &manifest_json("kit.base", "1.0.0", builtin_dep())).unwrap();
+        install_kit(
+            &store,
+            &mut registry,
+            &manifest_json("kit.base", "1.0.0", builtin_dep()),
+        )
+        .unwrap();
 
         // Too-old base version also rejects.
         let too_old = manifest_json(
@@ -662,9 +696,16 @@ mod tests {
     #[test]
     fn uninstall_leaves_scene_valid_and_unlisted() {
         let store = InMemoryProjectStore::new();
-        store.write("scenes/main.scene.json", &scene_bytes(), true).unwrap();
+        store
+            .write("scenes/main.scene.json", &scene_bytes(), true)
+            .unwrap();
         let mut registry = ExtensionRegistry::with_builtins();
-        install_kit(&store, &mut registry, &manifest_json("kit.gone", "1.0.0", builtin_dep())).unwrap();
+        install_kit(
+            &store,
+            &mut registry,
+            &manifest_json("kit.gone", "1.0.0", builtin_dep()),
+        )
+        .unwrap();
 
         uninstall_kit(&store, &mut registry, "kit.gone").unwrap();
         assert!(registry.get("kit.gone").is_none());
@@ -686,15 +727,26 @@ mod tests {
             .unwrap()
             .to_extension_manifest()
             .unwrap();
-        check_permission(&manifest, &PermissionArea::Commands, &PermissionScope::Write).unwrap();
+        check_permission(
+            &manifest,
+            &PermissionArea::Commands,
+            &PermissionScope::Write,
+        )
+        .unwrap();
         // Write covers Read; the recipes grant is read-only:
         check_permission(&manifest, &PermissionArea::Recipes, &PermissionScope::Read).unwrap();
         let err = check_permission(&manifest, &PermissionArea::Recipes, &PermissionScope::Write)
             .unwrap_err();
-        assert!(matches!(err, ExtensionError::PermissionDenied { .. }), "got {err:?}");
+        assert!(
+            matches!(err, ExtensionError::PermissionDenied { .. }),
+            "got {err:?}"
+        );
         let err = check_permission(&manifest, &PermissionArea::Project, &PermissionScope::Write)
             .unwrap_err();
-        assert!(matches!(err, ExtensionError::PermissionDenied { .. }), "got {err:?}");
+        assert!(
+            matches!(err, ExtensionError::PermissionDenied { .. }),
+            "got {err:?}"
+        );
     }
 
     #[test]
