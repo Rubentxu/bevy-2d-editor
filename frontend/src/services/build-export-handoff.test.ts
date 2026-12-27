@@ -326,8 +326,101 @@ async function proofChangeAndCancel(): Promise<void> {
   );
 }
 
+/**
+ * TASK-641: the TS fingerprint IS the Rust `game.plan`
+ * fingerprint — SHA-256 of the compact canonical JSON map of
+ * playable inputs (all `.json` + referenced resources;
+ * unreferenced non-JSON and transfer receipts stay out,
+ * TASK-618). The expected value is recomputed here from the
+ * fixture bytes by the Rust rule, not via the module under
+ * test, so a divergent second algorithm fails this proof.
+ */
+async function proofFingerprintParity641(): Promise<void> {
+  const scene = JSON.stringify({
+    version: "0.1",
+    scene_id: "main641",
+    name: "Main",
+    entities: [
+      {
+        id: "p641",
+        components: [
+          { type_id: "editor.Sprite2D", values: { asset: "hero.png" } },
+        ],
+      },
+    ],
+  });
+  const project = JSON.stringify({
+    version: "1.0",
+    name: "parity641",
+    scenes: ["Main"],
+    active_scene: "Main",
+  });
+  const files = new Map<string, Uint8Array>([
+    ["project.json", enc.encode(project)],
+    ["scenes/Main.scene.json", enc.encode(scene)],
+    ["resources/hero.png", new Uint8Array([137, 80, 78, 71, 641 % 256])],
+    ["README.md", enc.encode("# parity641\n")],
+    ["icon.png", new Uint8Array([137, 80, 78, 71])],
+  ]);
+  const rustExpected = async (
+    current: ReadonlyMap<string, Uint8Array>,
+  ): Promise<string> => {
+    const inputs: Record<string, string> = {};
+    for (const path of [
+      "project.json",
+      "resources/hero.png",
+      "scenes/Main.scene.json",
+    ]) {
+      inputs[path] = await sha256Hex(current.get(path)!);
+    }
+    const sorted: Record<string, string> = {};
+    for (const key of Object.keys(inputs).sort()) sorted[key] = inputs[key];
+    return sha256Hex(enc.encode(JSON.stringify(sorted)));
+  };
+
+  const plan = await planBuildExport(fakeSource(files));
+  eq(
+    plan.fingerprint,
+    await rustExpected(files),
+    "641 parity: TS fingerprint equals the Rust canonical-JSON fingerprint",
+  );
+
+  // Referenced resource is a playable input: mutating it moves
+  // both fingerprints (here: the Rust-rule recomputation).
+  files.set("resources/hero.png", new Uint8Array([1, 2, 3, 4]));
+  const afterResource = await planBuildExport(fakeSource(files));
+  check(
+    afterResource.fingerprint !== plan.fingerprint,
+    "641 parity: referenced-resource edit invalidates the fingerprint",
+  );
+  eq(
+    afterResource.fingerprint,
+    await rustExpected(files),
+    "641 parity: fingerprint after resource edit still equals the Rust rule",
+  );
+
+  // Unreferenced non-JSON is no input on either side.
+  files.set("README.md", enc.encode("# changed\n"));
+  const afterReadme = await planBuildExport(fakeSource(files));
+  eq(
+    afterReadme.fingerprint,
+    afterResource.fingerprint,
+    "641 parity: unreferenced README edit does not move the fingerprint",
+  );
+
+  // A stale transfer receipt in storage stays outside identity.
+  files.set("build-export-handoff.json", enc.encode('{"stale":true}'));
+  const afterReceipt = await planBuildExport(fakeSource(files));
+  eq(
+    afterReceipt.fingerprint,
+    afterResource.fingerprint,
+    "641 parity: stale transfer receipt stays outside the fingerprint (TASK-618)",
+  );
+}
+
 async function main(): Promise<void> {
   await proofPlan();
+  await proofFingerprintParity641();
   await proofMissingListedScene();
   proofValidation();
   await proofPackage();

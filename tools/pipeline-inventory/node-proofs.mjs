@@ -60,6 +60,11 @@ export const PROFILES = {
     // budget-baseline.json method).
     "frontend/src/services/play-window-handoff.test.ts",
     "frontend/src/services/build-export-handoff.test.ts",
+    // TASK-641: HTTP host executor proof (TASK-639 wire contract
+    // over real loopback sockets) pinned into quick so the
+    // executor regression-runs with the fingerprint parity proof
+    // in build-export-handoff above.
+    "frontend/src/services/webmcp-host-build.test.ts",
   ],
   all: null,
 };

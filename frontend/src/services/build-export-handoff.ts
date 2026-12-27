@@ -31,6 +31,31 @@
  * panel prefs present/absent — share one fingerprint; the
  * fresh manifest at the package root remains the external
  * traceability record and never ships as project data.
+ *
+ * TASK-641: ONE build fingerprint definition, owned by the Rust
+ * `game.plan` contract (`doctor/game_plan.rs` + `editor-model`
+ * `revision_of_json_value`): SHA-256 of the compact canonical
+ * JSON object mapping each playable input path to its content
+ * SHA-256, keys sorted bytewise. This builder consumes that
+ * same definition byte for byte — the previous `path:sha256`
+ * lines form was a second algorithm and its revision never
+ * matched the host plan (TASK-639 evidence: TS 1e3a733a… vs
+ * Rust 8716dd9a… on platformer-minimal), so a session
+ * `build.execute` could only fail `revision_conflict`.
+ * Playable inputs mirror the Rust snapshot: every collected
+ * `.json` file, plus non-JSON files referenced from those
+ * documents (Rust `resolve_resource` candidate order:
+ * `resources/<ref>`, `<ref>`, unique `/<ref>` suffix) — the
+ * lazy reads of the plan's dependency walk. Transfer
+ * receipts and editor prefs stay outside (TASK-618, above,
+ * on both sides). Known limit, fail-safe by construction:
+ * Rust also records `"<absent>"` inputs for *unresolved*
+ * references (missing resource/asset/logic/template paths);
+ * those projects are blocked plans the host refuses anyway,
+ * and the TS fingerprint then diverges toward
+ * `revision_conflict` instead of ever falsely matching.
+ * Equality is guaranteed for projects whose references all
+ * resolve — the buildable case `build.execute` acts on.
  */
 
 import {
@@ -161,7 +186,11 @@ export interface BuildExportPlan {
   /** Sum of every collected file's bytes — the size the package will carry. */
   readonly estimateBytes: number;
   readonly fileCount: number;
-  /** SHA-256 over the sorted `path:sha256` lines of the collected revision. */
+  /**
+   * The Rust `game.plan` fingerprint (TASK-641): SHA-256 of the
+   * canonical JSON map of playable inputs (see module header).
+   * The host plan over the same project yields this exact value.
+   */
   readonly fingerprint: string;
   /** Top-level entry names already present in this origin's storage. */
   readonly topLevelEntries: readonly string[];
@@ -407,14 +436,110 @@ function orderScenes(
   };
 }
 
+/**
+ * Bytewise (code-unit) path order — the Rust `BTreeMap` order
+ * the canonical fingerprint serializes in. ASCII store paths
+ * order identically under both; `localeCompare` must NOT be
+ * used here (locale-dependent, and the old lines form's bug).
+ */
+function comparePaths(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/**
+ * Resolve one document string to a collected file the way the
+ * Rust plan's `resolve_resource` does: a reference containing
+ * `/` is a path as-is; a bare reference tries
+ * `resources/<ref>`, then `<ref>`, then the first path (in
+ * bytewise order) ending `/<ref>`. Returns the chosen path,
+ * or null when no candidate is collected.
+ */
+function resolveReference(
+  reference: string,
+  present: ReadonlySet<string>,
+  sortedPaths: readonly string[],
+): string | null {
+  if (!reference) return null;
+  if (reference.includes("/")) {
+    return present.has(reference) ? reference : null;
+  }
+  const underResources = `resources/${reference}`;
+  if (present.has(underResources)) return underResources;
+  if (present.has(reference)) return reference;
+  const suffix = `/${reference}`;
+  return sortedPaths.find((p) => p.endsWith(suffix)) ?? null;
+}
+
+/**
+ * Non-JSON files the Rust plan reads lazily while walking
+ * dependencies: files referenced by string values in the
+ * collected JSON documents. Unparseable JSON contributes no
+ * references (Rust still records the file itself as an input;
+ * the caller handles every `.json` path). The depth cap
+ * mirrors serde_json's recursion limit for the same docs.
+ */
+function collectReferencedPaths(
+  files: ReadonlyMap<string, Uint8Array>,
+): Set<string> {
+  const sortedPaths = [...files.keys()].sort(comparePaths);
+  const present = new Set(sortedPaths);
+  const found = new Set<string>();
+  const visit = (value: unknown, depth: number): void => {
+    if (depth > 128) return;
+    if (typeof value === "string") {
+      const hit = resolveReference(value, present, sortedPaths);
+      if (hit !== null) found.add(hit);
+      return;
+    }
+    if (Array.isArray(value)) {
+      for (const item of value) visit(item, depth + 1);
+      return;
+    }
+    if (value !== null && typeof value === "object") {
+      for (const item of Object.values(value)) visit(item, depth + 1);
+    }
+  };
+  for (const [path, bytes] of files) {
+    if (!path.endsWith(".json")) continue;
+    let doc: unknown;
+    try {
+      doc = JSON.parse(textDecoder.decode(bytes)) as unknown;
+    } catch {
+      continue;
+    }
+    visit(doc, 0);
+  }
+  return found;
+}
+
+/**
+ * The one build fingerprint (TASK-641): SHA-256 of the
+ * canonical JSON encoding of the playable-input map — compact
+ * object, keys sorted bytewise, `path → sha256-hex`, exactly
+ * `revision_of_json_value` over the Rust plan's `inputs`
+ * (`doctor/game_plan.rs`). Playable inputs mirror the Rust
+ * snapshot: every collected `.json` file (receipts/prefs are
+ * already stripped by the collectors) plus referenced
+ * non-JSON files. Unreferenced non-JSON files (README, host
+ * export artifacts) are not inputs on either side.
+ */
 async function fingerprintOf(
-  entries: readonly { path: string; sha256: string }[],
+  files: ReadonlyMap<string, Uint8Array>,
+  hashes: ReadonlyMap<string, string>,
 ): Promise<string> {
-  const lines = [...entries]
-    .sort((a, b) => a.path.localeCompare(b.path))
-    .map((e) => `${e.path}:${e.sha256}`)
-    .join("\n");
-  return sha256Hex(textEncoder.encode(lines));
+  const inputs = new Map<string, string>();
+  for (const [path, sha256] of hashes) {
+    if (path.endsWith(".json")) inputs.set(path, sha256);
+  }
+  for (const path of collectReferencedPaths(files)) {
+    const sha256 = hashes.get(path);
+    if (sha256 !== undefined) inputs.set(path, sha256);
+  }
+  const canonical = `{${[...inputs.entries()]
+    .sort(([a], [b]) => comparePaths(a, b))
+    .map(([path, sha256]) => `${JSON.stringify(path)}:${JSON.stringify(sha256)}`)
+    .join(",")}}`;
+  return sha256Hex(textEncoder.encode(canonical));
 }
 
 /**
@@ -540,9 +665,7 @@ async function buildPlanFromCollected(
     (sum, b) => sum + b.length,
     0,
   );
-  const fingerprint = await fingerprintOf(
-    [...hashes.entries()].map(([path, sha256]) => ({ path, sha256 })),
-  );
+  const fingerprint = await fingerprintOf(files, hashes);
   return {
     projectName,
     projectVersion,
@@ -834,7 +957,8 @@ export async function buildBuildExportPackage(
   );
   const hashesAtCollect = await hashesOf(collected.files);
   const fingerprintBefore = await fingerprintOf(
-    [...hashesAtCollect.entries()].map(([path, sha256]) => ({ path, sha256 })),
+    collected.files,
+    hashesAtCollect,
   );
   return buildPackageFromCollected(
     source,
@@ -864,7 +988,8 @@ export async function buildBuildExportPackageFromSnapshot(
 
   await guard("collect", 0);
   const fingerprintBefore = await fingerprintOf(
-    [...snapshot.hashes.entries()].map(([path, sha256]) => ({ path, sha256 })),
+    snapshot.files,
+    snapshot.hashes,
   );
   return buildPackageFromCollected(
     source,
@@ -902,12 +1027,7 @@ async function buildPackageFromCollected(
   const effectiveFingerprintBefore =
     effectiveHashes.size === hashesAtCollect.size
       ? fingerprintBefore
-      : await fingerprintOf(
-          [...effectiveHashes.entries()].map(([path, sha256]) => ({
-            path,
-            sha256,
-          })),
-        );
+      : await fingerprintOf(effectiveFiles, effectiveHashes);
   await guard("order", 1);
   const plan = await buildPlanFromCollected(
     effectiveFiles,
@@ -970,9 +1090,7 @@ async function buildPackageFromCollected(
     rawRecollected.excluded,
   );
   const hashesAfter = await hashesOf(recollected.files);
-  const fingerprintAfter = await fingerprintOf(
-    [...hashesAfter.entries()].map(([path, sha256]) => ({ path, sha256 })),
-  );
+  const fingerprintAfter = await fingerprintOf(recollected.files, hashesAfter);
   const changedDuringBuild = fingerprintAfter !== effectiveFingerprintBefore;
   const changedSinceOpened = Boolean(
     options.openedFingerprint &&

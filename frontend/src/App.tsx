@@ -11,6 +11,7 @@ import {
 import "./styles.css";
 import { initEngine, isEngineReady } from "./engine-bridge";
 import { createWebMcpAdapter } from "./services/webmcp-adapter";
+import { createHttpHostBuildExecutor } from "./services/webmcp-host-build";
 import { getEditorGateway } from "./services/EditorGateway";
 import { useSceneState, SceneDocument } from "./hooks/useSceneState";
 import { useLogState } from "./hooks/useLogState";
@@ -104,6 +105,39 @@ import {
 // in this file; the canonical type lives in components/MenuBar and
 // editorModeBridge). Remaining duplicate definitions are reported,
 // not unified — the navigation code does not force it.
+
+/**
+ * Loopback Studio sidecar named by the page URL's
+ * `?studio-host=` parameter (TASK-641), or undefined when the
+ * operator did not link Studio for this page load. Only
+ * http(s) loopback bases are honored — the TASK-639 sidecar
+ * binds 127.0.0.1 and refuses foreign `Host` headers anyway;
+ * refusing here too keeps a stray parameter from pointing the
+ * session at a non-local origin.
+ */
+function studioHostExecutorFromLocation() {
+  if (typeof window === "undefined") return undefined;
+  const raw = new URLSearchParams(window.location.search).get(
+    "studio-host",
+  );
+  if (!raw) return undefined;
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return undefined;
+  }
+  const loopback =
+    url.hostname === "127.0.0.1" ||
+    url.hostname === "localhost" ||
+    url.hostname === "::1";
+  if (!loopback || (url.protocol !== "http:" && url.protocol !== "https:")) {
+    return undefined;
+  }
+  return createHttpHostBuildExecutor({
+    baseUrl: `${url.protocol}//${url.host}`,
+  });
+}
 
 export default function App() {
   return (
@@ -291,12 +325,26 @@ function AppInner() {
   // on incompatible browsers (GUI and the TASK-174 SDK keep working)
   // and never throws, so app startup cannot fail because of WebMCP.
   useEffect(() => {
+    // TASK-641: inject the real HTTP host executor (TASK-639
+    // sidecar) behind the existing `buildHostExecutor` seam, so
+    // the session announces `build.execute` only when the
+    // operator actually linked Studio: the page URL names the
+    // loopback sidecar (`?studio-host=http://127.0.0.1:<port>`,
+    // the `--http-port` chosen at `editor-mcp-server` launch).
+    // No parameter (or a non-loopback one) means no executor —
+    // `build.execute` stays unannounced rather than failing at
+    // call time against a host nobody started.
+    const buildHostExecutor = studioHostExecutorFromLocation();
     const adapter = createWebMcpAdapter({
       gateway: getEditorGateway(),
       getSelection: () => webmcpSelectionRef.current,
+      buildHostExecutor,
     });
     adapter.register();
-    return () => adapter.dispose();
+    return () => {
+      adapter.dispose();
+      void buildHostExecutor?.revoke();
+    };
   }, []);
   const [activeAssetLogicalPath, setActiveAssetLogicalPath] = useState<
     string | null
