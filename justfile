@@ -3,6 +3,9 @@
 editor_crate := "crates/editor-wasm"
 frontend     := "frontend"
 wasm_out     := "frontend/src/wasm"
+binaryen     := "133"
+lumi_scene   := "examples/lumi/campana/scenes"
+lumi_script  := "examples/lumi/campana/scripts"
 
 # Show available commands
 default:
@@ -16,12 +19,12 @@ install-tools:
 
 # Build WASM module — dev mode (fast, no wasm-opt)
 wasm:
-    cd {{editor_crate}} && wasm-pack build --target web --dev --out-dir ../../{{wasm_out}}
+    cd {{editor_crate}} && ASDF_BINARYEN_VERSION={{binaryen}} wasm-pack build --target web --dev --out-dir ../../{{wasm_out}}
     @echo "WASM built to {{wasm_out}}"
 
-# Build WASM in release mode (smaller binary)
+# Build WASM in release mode (smaller binary; wasm-opt via binaryen {{binaryen}})
 wasm-release:
-    cd {{editor_crate}} && wasm-pack build --target web --release --out-dir ../../{{wasm_out}}
+    cd {{editor_crate}} && ASDF_BINARYEN_VERSION={{binaryen}} wasm-pack build --target web --release --out-dir ../../{{wasm_out}}
     @echo "WASM (release) built to {{wasm_out}}"
 
 # Install frontend dependencies
@@ -38,7 +41,7 @@ dev:
 
 # Watch mode: auto-rebuild WASM on every Rust change (run in separate terminal)
 watch:
-    cd {{editor_crate}} && cargo watch -s "wasm-pack build --target web --dev --out-dir ../../{{wasm_out}}"
+    cd {{editor_crate}} && cargo watch -s "ASDF_BINARYEN_VERSION={{binaryen}} wasm-pack build --target web --dev --out-dir ../../{{wasm_out}}"
 
 # Production build
 build: wasm-release
@@ -84,3 +87,19 @@ ai-proxy-test:
 # Build a release candidate into dist/ (PipelineK; publishes nothing)
 release:
     bld rust pipelinek run pipelines/release/release.pipeline.kts
+
+# Build the headless scene player (play-scene binary)
+play-build:
+    cargo build --release -p editor-bevy --bin play-scene
+
+# Play a LUMI level headlessly with its winning input script (verification)
+play nivel="1": play-build
+    ./target/release/play-scene --scene {{lumi_scene}}/nivel-{{nivel}}.scene.json --script {{lumi_script}}/nivel-{{nivel}}.win.txt
+
+# Play LUMI interactively: builds dev WASM + starts the editor in your browser.
+# Then drag examples/lumi/campana/scenes/nivel-<N>.scene.json onto the editor
+# window and press Play. Controls: Left/Right (or A/D) move, Space jumps.
+jugar nivel="1": wasm
+    @echo "Abre http://localhost:5173/?skip-welcome=1 y arrastra {{lumi_scene}}/nivel-{{nivel}}.scene.json sobre la ventana del editor."
+    @echo "Pulsa Play y juega con flechas izquierda/derecha (o A/D) y Espacio para saltar."
+    cd {{frontend}} && npm run dev
