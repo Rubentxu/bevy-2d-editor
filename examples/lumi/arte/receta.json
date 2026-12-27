@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "seed": 4201,
+  "celda": [
+    32,
+    32
+  ],
+  "columnas": 8,
+  "filas": 1,
+  "orden": [
+    "reposo",
+    "paso",
+    "salto",
+    "semilla",
+    "enemigo",
+    "tierra",
+    "puerta",
+    "plataforma"
+  ],
+  "sha256_rgba": "0a7c9bc50e80232f19f3b2535feba5dac799990ac006cdc51e7e2f0112670306",
+  "sha256_png": "3918f59eccd0ba5efac78b13f072d9fd49b954939a10f245209d2895c53ff336"
+}
