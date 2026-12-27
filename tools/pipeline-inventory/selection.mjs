@@ -111,7 +111,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { discoverNodeProofs, nodeProofCommand } from "./node-proofs.mjs";
 import { configProjects, globToRegExp, listFiles, specTags } from "./spec-coverage.mjs";
-import { parseListJson, realLister } from "./playwright-discovery.mjs";
+import { cachedRealLister, listErrorCause, parseListJson } from "./playwright-discovery.mjs";
 import { readReceipt, receiptProblems } from "../pipeline-receipts/receipt-contract.mjs";
 
 const CARGO = "CARGO_TARGET_DIR=$PWD/target bld rust cargo test";
@@ -463,16 +463,22 @@ function focalPairDiscovery(root, config, spec, listChecker = null, cache = null
   ].filter(Boolean);
   if (unverifiable.length > 0)
     return { problem: `cannot determine coverage for ${label}: identity unverifiable (missing or unreadable on disk: ${unverifiable.join(", ")}); cannot verify discovery`, tests: 0 };
+  // TASK-609: the real route goes through the shared grouped,
+  // fingerprinted enumeration cache (one spawn per config per
+  // fingerprint in this process, shared with runContrast); an
+  // injected checker keeps the fresh-per-plan contract (TASK-513),
+  // and the per-plan cache above still dedups within one plan.
   let listed;
   if (cache) {
-    if (!cache.has(cfg)) cache.set(cfg, listChecker ? listChecker(cfg) : realLister(root, cfg));
+    if (!cache.has(cfg)) cache.set(cfg, listChecker ? listChecker(cfg) : cachedRealLister(root, cfg));
     listed = cache.get(cfg);
   } else {
-    listed = listChecker ? listChecker(cfg) : realLister(root, cfg);
+    listed = listChecker ? listChecker(cfg) : cachedRealLister(root, cfg);
   }
   if (listed.status !== 0) {
     const tail = (listed.stderr || listed.stdout || "").trim().split("\n").slice(-3).join(" | ");
-    return { problem: `cannot determine coverage for ${label}: --list exit ${listed.status}: ${tail}`, tests: 0 };
+    const cause = listErrorCause(`${listed.stderr ?? ""}\n${listed.stdout ?? ""}`);
+    return { problem: `cannot determine coverage for ${label}: --list exit ${listed.status}: ${tail} (cause=${cause})`, tests: 0 };
   }
   let parsed;
   try {
@@ -482,7 +488,8 @@ function focalPairDiscovery(root, config, spec, listChecker = null, cache = null
   }
   if (parsed.errors.length > 0) {
     const first = parsed.errors[0];
-    return { problem: `cannot determine coverage for ${label}: playwright errors: ${first.message ?? JSON.stringify(first)}`, tests: 0 };
+    const cause = listErrorCause(first.message ?? JSON.stringify(first));
+    return { problem: `cannot determine coverage for ${label}: playwright errors: ${first.message ?? JSON.stringify(first)} (cause=${cause})`, tests: 0 };
   }
   let count = 0;
   let discoveredFile = null;
@@ -507,8 +514,11 @@ function focalPairDiscovery(root, config, spec, listChecker = null, cache = null
 // Standalone pair check (TASK-501 API, TASK-513 identity): `spec`
 // is the canonical tests-relative path (a bare filename names the
 // root spec of that name; `frontend/tests/<rel>` is accepted and
-// normalized). No caching: each call lists fresh, so its verdict
-// can never inherit a previous call's discovery.
+// normalized). TASK-609: the real route may reuse this process's
+// grouped listing only under an unchanged content fingerprint
+// (spec/config/dependency/lockfile edits invalidate it), so its
+// verdict can never inherit a previous call's discovery across a
+// file change; an injected checker always lists fresh.
 export function focalPairProblem(root, config, spec, listChecker = null) {
   return focalPairDiscovery(root, config, spec, listChecker).problem;
 }

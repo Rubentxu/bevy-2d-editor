@@ -47,11 +47,23 @@
 // false PASS (the contrast reports list-error and exits nonzero).
 // Browsers are NOT needed for --list (listing launches none); the
 // chromium install stays in the playwright-cohort stage.
+// TASK-609 (L17-12): enumeration is grouped per (root, config) in
+// one process — a single `playwright test --list` spawn per config
+// serves every project/spec query against that config — and cached
+// behind a content fingerprint (below). A failed enumeration is
+// reported as `list-error` with a named cause; tests are never
+// silently omitted. Cause separation (R17): a JSON-module import
+// failure in Node 24 (`ERR_IMPORT_ATTRIBUTE_MISSING`, the TASK-522
+// sampleLoader import before its import attribute) and a missing
+// Cargo toolchain are different failures of different tools —
+// `--list` never spawns Cargo, so neither is ever reported as the
+// other (see listErrorCause).
 import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { KNOWN_EXCLUDED, projectDeclarations, specCoverage } from "./spec-coverage.mjs";
+import { KNOWN_EXCLUDED, listFiles, projectDeclarations, specCoverage } from "./spec-coverage.mjs";
 
 export const DEFAULT_CONFIGS = ["playwright.domain.config.ts", "playwright.full.config.ts"];
 const pairKey = (project, file) => `${project}::${file}`;
@@ -161,6 +173,100 @@ export function realLister(root, config) {
   return { status: res.status ?? 1, stdout: res.stdout ?? "", stderr: spawnError + (res.stderr ?? "") };
 }
 
+// TASK-609: cause of a failed enumeration, named separately so one
+// tool's absence/failure is never reported as another's. `--list`
+// spawns only Playwright/Node: `cargo-missing` can therefore never
+// be produced by a real listing (it is classified here only so a
+// foreign/cargo-flavoured error text is still not conflated with a
+// JSON import failure), while `json-import` is the Node 24 ESM
+// import-attribute failure a spec's transitive JSON import produces.
+export function listErrorCause(text) {
+  const t = String(text ?? "");
+  if (/playwright binary missing/.test(t)) return "playwright-missing";
+  if (/ERR_IMPORT_ATTRIBUTE_MISSING|needs an import attribute of "type: json"|import attribute of "type: json"/.test(t))
+    return "json-import";
+  if (/\bcargo\b/i.test(t) && /ENOENT|not found|No such file|command not found/i.test(t)) return "cargo-missing";
+  return "list-failure";
+}
+
+const sha256Text = (text) => createHash("sha256").update(text).digest("hex");
+function hashFileIfPresent(path) {
+  try {
+    return sha256Text(readFileSync(path));
+  } catch {
+    return "missing";
+  }
+}
+const bareConfig = (config) =>
+  String(config).replace(/^\.\//, "").replace(/^frontend\//, "");
+
+// Content fingerprint of everything a `--list` of this config can
+// observe: the config itself, every spec and helper under
+// frontend/tests, the frontend services a spec can import at
+// collection time (sampleLoader/EditorGateway chain), the JSON
+// inventory that chain imports, the dependency manifests and
+// lockfile, and the Playwright binary stamp. Any change to a spec,
+// a collection-time dependency, the lockfile or the configuration
+// changes the fingerprint and invalidates the cached listing.
+export function enumerationFingerprint(root, config) {
+  const cfg = bareConfig(config);
+  const parts = [`config:${cfg}:${hashFileIfPresent(join(root, "frontend", cfg))}`];
+  for (const rel of ["frontend/package.json", "frontend/package-lock.json", "frontend/bundle-inventory.json"])
+    parts.push(`${rel}:${hashFileIfPresent(join(root, rel))}`);
+  let binStamp = "missing";
+  try {
+    const s = statSync(localPlaywrightBin(root));
+    binStamp = `${s.size}:${s.mtimeMs}`;
+  } catch {
+    binStamp = "missing";
+  }
+  parts.push(`playwright-bin:${binStamp}`);
+  for (const relDir of ["frontend/tests", "frontend/src/services"]) {
+    let files = [];
+    try {
+      files = listFiles(join(root, relDir), ".ts");
+    } catch {
+      files = [];
+    }
+    for (const f of files) parts.push(`${relDir}/${f}:${hashFileIfPresent(join(root, relDir, f))}`);
+  }
+  return sha256Text(parts.join("\n"));
+}
+
+export function createEnumerationCache() {
+  return { entries: new Map(), invocations: 0, hits: 0 };
+}
+export const sharedEnumerationCache = createEnumerationCache();
+export function enumerationStats(cache = sharedEnumerationCache) {
+  return { invocations: cache.invocations, hits: cache.hits, entries: cache.entries.size };
+}
+
+// Grouped lister: one underlying invocation per (root, config) per
+// fingerprint, however many projects/specs are queried against that
+// config in this process. Failures are cached under the same
+// fingerprint (the caller still reports them as list-error every
+// time); only a fingerprint change re-invokes the lister.
+export function createCachedLister(root, lister, cache = sharedEnumerationCache) {
+  return (config) => {
+    const cfg = bareConfig(config);
+    const key = `${root}::${cfg}`;
+    const fingerprint = enumerationFingerprint(root, cfg);
+    const hit = cache.entries.get(key);
+    if (hit && hit.fingerprint === fingerprint) {
+      cache.hits++;
+      return hit.listed;
+    }
+    cache.invocations++;
+    const listed = lister(cfg);
+    cache.entries.set(key, { fingerprint, listed });
+    return listed;
+  };
+}
+
+export function cachedRealLister(root, config, cache = sharedEnumerationCache) {
+  return createCachedLister(root, (c) => realLister(root, c), cache)(config);
+}
+
 function contrastOne(root, config, lister, cov) {
   const declarations = projectDeclarations(root, config);
   const expected = new Set();
@@ -179,17 +285,19 @@ function contrastOne(root, config, lister, cov) {
   const listed = lister(config);
   if (listed.status !== 0) {
     const tail = (listed.stderr || listed.stdout || "").trim().split("\n").slice(-3).join(" | ");
-    return { config, state: "list-error", detail: `exit ${listed.status}: ${tail}`, zeroTests: [], unexpected: [], intentMissing: [], declaredPairs, discoveredPairs: 0, tests: 0 };
+    const cause = listErrorCause(`${listed.stderr ?? ""}\n${listed.stdout ?? ""}`);
+    return { config, state: "list-error", cause, detail: `exit ${listed.status} (cause=${cause}): ${tail}`, zeroTests: [], unexpected: [], intentMissing: [], declaredPairs, discoveredPairs: 0, tests: 0 };
   }
   let parsed;
   try {
     parsed = parseListJson(listed.stdout);
   } catch (err) {
-    return { config, state: "list-error", detail: `unparseable --list JSON: ${err.message}`, zeroTests: [], unexpected: [], intentMissing: [], declaredPairs, discoveredPairs: 0, tests: 0 };
+    return { config, state: "list-error", cause: listErrorCause(err.message), detail: `unparseable --list JSON: ${err.message}`, zeroTests: [], unexpected: [], intentMissing: [], declaredPairs, discoveredPairs: 0, tests: 0 };
   }
   if (parsed.errors.length > 0) {
     const first = parsed.errors[0];
-    return { config, state: "list-error", detail: `playwright errors: ${first.message ?? JSON.stringify(first)}`, zeroTests: [], unexpected: [], intentMissing: [], declaredPairs, discoveredPairs: 0, tests: 0 };
+    const cause = listErrorCause(first.message ?? JSON.stringify(first));
+    return { config, state: "list-error", cause, detail: `playwright errors (cause=${cause}): ${first.message ?? JSON.stringify(first)}`, zeroTests: [], unexpected: [], intentMissing: [], declaredPairs, discoveredPairs: 0, tests: 0 };
   }
   const discovered = new Set(parsed.pairs.keys());
   const zeroTests = [...expected].filter((k) => !discovered.has(k)).sort();
@@ -210,13 +318,29 @@ function contrastOne(root, config, lister, cov) {
   }
   const tests = [...parsed.pairs.values()].reduce((a, b) => a + b, 0);
   const ok = zeroTests.length === 0 && unexpected.length === 0 && intentMissing.length === 0;
-  return { config, state: ok ? "discovered" : "mismatch", detail: "", zeroTests, unexpected, intentMissing: intentMissing.sort(), declaredPairs, discoveredPairs: discovered.size, tests };
+  return { config, state: ok ? "discovered" : "mismatch", cause: null, detail: "", zeroTests, unexpected, intentMissing: intentMissing.sort(), declaredPairs, discoveredPairs: discovered.size, tests };
 }
 
-export function runContrast(root, configs = DEFAULT_CONFIGS, lister = (config) => realLister(root, config), cov = null) {
+// TASK-609: the default (real) route is the grouped fingerprinted
+// cache — one spawn per config per fingerprint, shared with the
+// focal selection route in this process. An injected lister keeps
+// the historical direct contract (test doubles are not cached).
+// `invocations` counts real spawns spent by this call so old/new
+// routes compare by identifier lists (results) and spawn counts.
+export function runContrast(root, configs = DEFAULT_CONFIGS, lister = null, cov = null, cache = sharedEnumerationCache) {
   const coverage = cov ?? specCoverage(root);
-  const results = configs.map((config) => contrastOne(root, config, lister, coverage));
-  return { results, ok: results.every((r) => r.state === "discovered") };
+  const before = enumerationStats(cache).invocations;
+  let calls = 0;
+  const effective =
+    lister === null
+      ? createCachedLister(root, (c) => realLister(root, c), cache)
+      : (config) => {
+          calls++;
+          return lister(config);
+        };
+  const results = configs.map((config) => contrastOne(root, config, effective, coverage));
+  const invocations = lister === null ? enumerationStats(cache).invocations - before : calls;
+  return { results, ok: results.every((r) => r.state === "discovered"), invocations };
 }
 
 const isMain = process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1];
@@ -226,7 +350,7 @@ if (isMain) {
   const root = rootArg ?? join(fileURLToPath(import.meta.url), "..", "..", "..");
   const configs = args.filter((a) => a.startsWith("--config=")).map((a) => a.slice("--config=".length));
   console.log("playwright discovery contrast (TASK-478): --list discovery only, NOT execution (listed tests are reported skipped; PASS = declared pairs == discovered pairs)");
-  const { results, ok } = runContrast(root, configs.length > 0 ? configs : DEFAULT_CONFIGS);
+  const { results, ok, invocations } = runContrast(root, configs.length > 0 ? configs : DEFAULT_CONFIGS);
   let failed = false;
   for (const r of results) {
     if (r.state === "list-error") {
@@ -242,6 +366,7 @@ if (isMain) {
       console.log(`DISCOVERED ${r.config}: declared ${r.declaredPairs} pairs == discovered ${r.discoveredPairs} pairs / ${r.tests} tests (execution not claimed)`);
     }
   }
+  console.log(`enumeration invocations: ${invocations} playwright --list spawn(s) for ${results.length} config(s) (TASK-609 grouped cache; per-config identifiers above)`);
   if (failed) {
     console.log("discovery contrast: FAIL (see above; listing is not execution)");
     process.exit(1);

@@ -10,7 +10,7 @@ import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import { inventory } from "./inventory.mjs";
 import { configProjects, projectDeclarations, specCoverage, specTags } from "./spec-coverage.mjs";
-import { localPlaywrightBin, parseListJson, realLister, runContrast } from "./playwright-discovery.mjs";
+import { createCachedLister, createEnumerationCache, enumerationStats, listErrorCause, localPlaywrightBin, parseListJson, realLister, runContrast } from "./playwright-discovery.mjs";
 import { planSelection, focalPairProblem, focalPairIdentity, focalDiscoveryFreshness, resolveFocalConfig, specsForConfig } from "./selection.mjs";
 import * as selectionModule from "./selection.mjs";
 import { compareCounts, BASELINE_PATH, GALLERY_CORPUS_WARM_BUDGET_S } from "./budget.mjs";
@@ -2080,4 +2080,87 @@ test("TASK-585 cache key: stable per identity, sensitive to profile/target/templ
   for (const patch of [{ profile: "web" }, { target: "wasm" }, { templateSha256: "u".repeat(64) }, { planFingerprint: "e".repeat(64) }]) {
     assert.notEqual(cacheKeyFor({ ...base, ...patch }), key, JSON.stringify(patch));
   }
+});
+
+// TASK-609 (L17-12): grouped enumeration in one process. One
+// --list invocation per (config, fingerprint) serves every project
+// query; a changed spec, collection-time dependency, lockfile,
+// manifest or config invalidates the cached listing.
+test("TASK-609 grouped cache: one invocation per config, fingerprint change re-lists", (t) => {
+  const root = makeFocalFixture(t, {
+    "frontend/playwright.task609.config.ts": config501('  projects: [{ name: "alpha" }, { name: "beta" }],'),
+    "frontend/playwright.other.config.ts": config501('  projects: [{ name: "alpha" }],'),
+    "frontend/tests/task609-thing.spec.ts": "test('one', () => {});\n",
+    "frontend/package.json": "{}\n",
+    "frontend/package-lock.json": "{}\n",
+    "frontend/src/services/sampleLoader.ts": "export const x = 1;\n",
+  });
+  let calls = 0;
+  const fake = () => {
+    calls++;
+    return { status: 0, stdout: listJson([["alpha", "task609-thing.spec.ts"]]), stderr: "" };
+  };
+  const cache = createEnumerationCache();
+  const lister = createCachedLister(root, fake, cache);
+  const first = lister("playwright.task609.config.ts");
+  const again = lister("frontend/playwright.task609.config.ts");
+  assert.equal(again, first, "second project query against the same config is the grouped listing");
+  assert.equal(calls, 1, "same config listed once per fingerprint");
+  lister("playwright.other.config.ts");
+  assert.equal(calls, 2, "a different config is its own invocation");
+  const edit = (rel, content) => writeFileSync(join(root, rel), content);
+  edit("frontend/tests/task609-thing.spec.ts", "test('two', () => {});\n");
+  lister("playwright.task609.config.ts");
+  assert.equal(calls, 3, "spec change invalidates");
+  edit("frontend/package-lock.json", "{\"lockfileVersion\":3}\n");
+  lister("playwright.task609.config.ts");
+  assert.equal(calls, 4, "lockfile change invalidates");
+  edit("frontend/package.json", "{\"dependencies\":{}}\n");
+  lister("playwright.task609.config.ts");
+  assert.equal(calls, 5, "dependency manifest change invalidates");
+  edit("frontend/src/services/sampleLoader.ts", "export const x = 2;\n");
+  lister("playwright.task609.config.ts");
+  assert.equal(calls, 6, "collection-time dependency change invalidates");
+  edit("frontend/playwright.task609.config.ts", config501('  projects: [{ name: "gamma" }],'));
+  lister("playwright.task609.config.ts");
+  assert.equal(calls, 7, "config change invalidates");
+  assert.deepEqual(enumerationStats(cache), { invocations: 7, hits: 1, entries: 2 });
+});
+
+// TASK-609: enumeration failure is reported as such, with its cause
+// separated — a Node 24 JSON import failure is never a missing
+// Cargo toolchain and vice versa, and no declared test is silently
+// omitted (the pair counts stay on the result).
+test("TASK-609 list-error causes are separated: json-import vs cargo-missing vs playwright-missing", (t) => {
+  assert.equal(
+    listErrorCause('TypeError: Module "file:///x/frontend/bundle-inventory.json" needs an import attribute of "type: json"'),
+    "json-import",
+  );
+  assert.equal(listErrorCause("ERR_IMPORT_ATTRIBUTE_MISSING"), "json-import");
+  assert.equal(listErrorCause("spawnSync cargo ENOENT"), "cargo-missing");
+  assert.equal(listErrorCause("playwright binary missing: /x/playwright"), "playwright-missing");
+  assert.equal(listErrorCause("config boom"), "list-failure");
+
+  const root = makeDiscoveryFixture(t, { declared: ["task443-boot-menus.spec.ts"], specText: TASK443_TAGGED });
+  const exitJson = runContrast(root, ["playwright.domain.config.ts"], () => ({
+    status: 1,
+    stdout: 'needs an import attribute of "type: json" (bundle-inventory.json)',
+    stderr: "",
+  }));
+  assert.equal(exitJson.results[0].state, "list-error");
+  assert.equal(exitJson.results[0].cause, "json-import");
+  assert.match(exitJson.results[0].detail, /cause=json-import/);
+  assert.equal(exitJson.results[0].declaredPairs, 1, "declared pairs stay visible on failure");
+  assert.equal(exitJson.invocations, 1, "invocation count reported for comparison with the old route");
+
+  const erroredJson = runContrast(root, ["playwright.domain.config.ts"], () => ({
+    status: 0,
+    stdout: JSON.stringify({
+      suites: [],
+      errors: [{ message: 'Module "bundle-inventory.json" needs an import attribute of "type: json"' }],
+    }),
+    stderr: "",
+  }));
+  assert.equal(erroredJson.results[0].state, "list-error");
+  assert.equal(erroredJson.results[0].cause, "json-import");
 });

@@ -58,7 +58,13 @@ import { getBridgeFn } from "./EditorGateway";
 // shared verbatim with the production bundle copy in `vite.config.ts`
 // (`bundleStaticPlugin`) and `scripts/check-bundle-assets.mjs`, so the
 // loader, the shipped `dist/`, and the bundle audit can never drift.
-import bundleInventory from "../../bundle-inventory.json";
+// TASK-609 (L17-12): Node 24+ ESM requires an import attribute for
+// JSON modules (`ERR_IMPORT_ATTRIBUTE_MISSING` otherwise). Playwright
+// collections import this loader in Node (load-sample spec, --list),
+// while Vite/Rollup resolves the same attribute for the web bundle,
+// so one spelling serves both runtimes; the inventory JSON file and
+// the shipped bundle copy stay byte-identical (TASK-522).
+import bundleInventory from "../../bundle-inventory.json" with { type: "json" };
 
 export interface OpfsFileEntry {
   readonly opfsPath: string;
