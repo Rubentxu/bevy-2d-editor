@@ -1611,3 +1611,163 @@ bytes montados); no existen artefactos macOS/Windows (§10.7), así
 que una imagen solo podría ser Linux x86_64; el coste es estimación,
 no medición (no se ha construido ninguna imagen, por diseño del
 draft).
+
+## 18. Canal nightly: evaluación condicionada a cohorte de validadores (TASK-536 / DIST-17, draft)
+
+**Decisión: no abrir todavía ningún canal nightly.** Esta sección
+es la evaluación del draft DIST-17 («Stable y beta/RC cubren primera
+entrega; nightly solo si hay usuarios que necesitan commits
+frecuentes y evidencias automáticas identificadas»), no un
+compromiso de mantener builds intermedios. No se crea canal, rama
+ni schedule alguno, y no se toca la instalación de usuarios
+existente (§13/§14). El encaje técnico es reutilizable en gran
+parte (520/521/524/525 ya producen candidatos identificados,
+certificados y promocionables en beta); lo que no existe es la
+cohorte que DIST-17 pone como premisa, y sin cohorte un nightly
+sería un segundo canal estable sin consumidores que lo validen.
+
+### Evidencia de cohorte: ausencia literal (0 validadores)
+
+Búsqueda ejecutada el 2026-12-27 sobre el repo y sobre GitHub
+(solo lectura), con el mismo método que §15/§17:
+
+- **GitHub Issues**: `gh issue list --state all` devuelve 6 issues
+  en total (cerrados #132, #130, #92, #15, #14; abierto #19, un
+  panic de `SystemTime::now()` en wasm32). `gh search issues
+  --repo Rubentxu/bevy-2d-editor` por término, conteo literal:
+  `nightly` 0, `beta` 0, `prerelease` 0, `pre-release` 0,
+  `validator` 0, `validador` 0, `cohorte` 0, `cohort` 0,
+  `preview` 0. El único término con resultado es `snapshot` (1):
+  #132 cerrado, cuyo título («Integrate v0.86.1 stabilization
+  wave…») no pide builds no estables.
+- **Releases publicados**: `gh release list --json
+  tagName,isPrerelease,isDraft` devuelve 7 releases
+  (v0.110.13, v0.110.12, v0.91.0, v0.90.0, v0.89.0, v0.88.0,
+  v0.87.0), **0 prerelease y 0 draft**; v0.110.13 y v0.110.12
+  confirman `isPrerelease=false, isDraft=false`. No ha existido
+  nunca un artefacto no estable que consumir.
+- **Consumo estable acreditado (único público)**: la release
+  v0.110.13 registra descargas por asset de 2 (nativo), 2 (web),
+  1 (SBOM) y 3 (`SHA256SUMS`) — una audiencia estable de orden
+  unitario, y ninguna evidencia de que esa audiencia quiera
+  commits intermedios.
+- **Repo**: grep de `nightly` fuera de `backlog/` y archivos de
+  sesión solo alcanza a la «nightly» de CI — suites pesadas
+  nocturnas de ADR-0044/`docs/specs/ci-quality-gates.md`
+  (`nightly-full.yml` como spec, sin workflow real: no existe
+  `.github/workflows/`) y al corpus de rendimiento G6 —, nunca a
+  un canal de distribución, un usuario que consuma builds
+  inestables o un validador nombrado. En `scripts/` y
+  `pipelines/` hay 0 hits de `nightly`; los únicos no-estables
+  son el canal `beta` de TASK-525 (abajo), consumido hoy solo
+  por fixtures locales (`scripts/test-promote-release.sh`,
+  `scripts/test-update-rollback.sh`), sin ningún usuario externo
+  nombrado.
+
+Es decir: la cohorte acreditable hoy es **0**, igual que la
+demanda en §15/§16/§17. La premisa literal de DIST-17 («solo si
+hay usuarios que necesitan commits frecuentes») no está
+acreditada por ninguna evidencia en el repo.
+
+### Qué costaría sobre lo ya entregado (TASK-520 / 521 / 524 / 525 / 526)
+
+| Pieza | Estado evidenciado | Trabajo nightly si se adoptara |
+| --- | --- | --- |
+| PipelineK de release (§6) | `pipelines/release/release.pipeline.kts`: `build-baseline` (TASK-521, gate ABI glibc 2.39) → WASM release + vite → `package-release.sh` (TASK-520) → smoke → certificación (TASK-524) → promoción beta (TASK-525). Sin etapa de publicación y **sin schedule**: grep de `cron\|schedule\|nightly` en `pipelines/` y `justfile` = 0; no hay CI remota (`.github/workflows/` no existe) | El pipeline es reutilizable por corrida tal cual. Lo que no existe es quién lo dispara a diario: scheduler + runner dedicado con toolchain fijada y cache cebada (infraestructura del operador, no de este repo, igual que en §17) |
+| Identidad del candidato (TASK-520, §3/§4) | `CANDIDATE_ID="$VERSION-$COMMIT_SHORT-$TRIPLE"` (`scripts/package-release.sh:124`); `VERSION` es la SemVer única del workspace contrastada contra frontend/SDK/`RELEASE_VERSION`, y el tag previsto es `v<VERSION>` | **Deriva estructural**: entre bumps de versión, nightlies sucesivas compartirían `VERSION` y nombre de tarball (`bevy2d-editor-<ver>-native-<triple>`) con bytes y commit distintos, y el `planned_tag` ya existiría (bloqueo stable correcto, §12, pero identidad visible `--version` idéntica para bytes distintos). Un nightly honesto necesita un esquema prerelease propio (p. ej. `<ver>-nightly.<fecha>.<commit7>`) en la derivación de versión, los contrastes de coincidencia, `BUILD-INFO`, el manifiesto y `scripts/test-release-candidate-identity.sh`; atajarlo reintroduce exactamente la ambigüedad que TASK-520 eliminó |
+| Promoción (TASK-525, §12) | `scripts/promote-release.sh` acepta solo `--channel stable\|beta`, obligatorio y **sin default**; beta exige recomputo de identidad y certificación sin FAIL, y registra dirty/`tag`/NOT_RUN/SBOM como `stable_blockers` sin renombrar bytes | Un tercer canal `nightly` con garantías más débiles que beta (¿admite FAIL? ¿admite dirty?) es una decisión de política nueva, no un flag: toca `promote-release.sh`, el `RELEASE-MANIFEST.json` y la suite de 41 asserts de `test-promote-release.sh`. Si admitiera FAIL, dejaría de cumplir la premisa de DIST-17 («evidencias automáticas identificadas») |
+| Instalación y update (TASK-526/530, §13/§14) | `scripts/install-user.sh` valida en dirs promovidos `channel ∈ {stable, beta}` (l.173-175) y guarda el canal en el receipt; `bevy2d update` es un pin local explícito, sin red, sin segundo plano y sin auto-update; el rollback conserva la generación anterior y nunca toca los datos OPFS | El opt-in viable es extender ese mismo flujo (`channel=nightly` validado aparte en instalador y en el binding de update, con sus tests), **nunca** un repositorio rolling que `update` siga solo ni un default de `install-user.sh`: contradiría la política adoptada en §14 y en el AC#2 de TASK-525 (beta «explícito y opt-in») |
+| Certificación por corrida (TASK-524, §11) | Coste medido sobre el candidato real certificado: las superficies suman ~40 s (verify-520 5 s, baseline-startup 3 s, web-bundle-journey 25 s, webmcp-real 6 s, resto ~1 s; build pesado aparte, no medido aquí). Resultado global permanente: `NOT_RUN` por `code-mode-functional` y `webmcp-real` | Cada nightly nacería `NOT_RUN` global mientras esas dos superficies sigan sin proveedor/navegador real; sin cohorte que sepa distinguirlo, la «evidencia automática» no discrimina regresiones nuevas de NOT_RUN heredados |
+| Tamaño y retención | Candidato §11: nativo 110165191 B + web 13522073 B ≈ 124 MB por candidato (más SBOM y la copia promovida si se conserva) | Política mínima si se abriera: conservar solo los últimos 7–14 días (y el último verde), borrar el resto. Sin poda, un candidato diario acumula ≈3,7 GB/mes solo en candidatos (≈7,4 GB/mes contando la copia promovida); publicar cada nightly como release de GitHub multiplicaría además el ruido de releases (hoy 7 en total, 0 prerelease) |
+
+Estimación de orden de magnitud (no medida: no se ha construido
+ningún nightly): identidad prerelease + tercer canal
+promoción/instalación + tests ≈ varios días de trabajo tras el
+desbloqueo; recurrente por corrida, el build completo de la
+baseline + WASM release + vite domina (no cronometrado en esta
+evaluación) más ~40 s de certificación y ~124 MB de retención
+temporal. El scheduler/runner y su almacenamiento son coste de
+infraestructura del operador.
+
+### Riesgos que introduce
+
+1. **Rotura silenciosa adoptada como default.** Todo el sistema
+   vigente es anti-silencioso por diseño: canal obligatorio sin
+   default (§12), update solo por pin local (§14), SW de la PWA
+   activado solo con clic (§16). Un nightly «cómodo» (latest,
+   descarga automática, seguir el canal) invertiría esa política
+   y pondría bytes con FAIL o NOT_RUN como consumo por defecto.
+2. **Deriva de identidad entre nightly y estable.** Compartir
+   `VERSION`, nombres de tarball y tag previsto con commits
+   distintos (arriba) hace indistinguibles dos productos con
+   distinta identidad real; el precedente correcto es beta (§12):
+   mismos bytes, solo cambia el canal — imposible a diario, porque
+   el commit cambia a diario.
+3. **OPFS incompatible (AC#1).** Instalación propia y nightly
+   servirían el bundle en el mismo origen loopback
+   (`127.0.0.1:8000`, §13), es decir el **mismo OPFS**. El marco
+   de migración SEM-5 (`crates/editor-model/src/migration.rs`)
+   falla ruidosamente con `UnsupportedVersion` ante documentos
+   más nuevos que el editor — no hay corrupción silenciosa —,
+   pero el rollback de §14 solo revierte binarios/payload, nunca
+   los datos OPFS: quien abra un proyecto real creado por un
+   nightly quedaría atrapado en ese canal hasta que el estable
+   alcanzara su versión de formato. La AC exige no mezclar
+   nightlies con OPFS incompatible: o la cohorte usa un
+   perfil/origen desechable declarado, o se le prohíbe abrir
+   proyectos reales que no pueda perder.
+4. **Soporte multiplicado sin consumidor.** Es la premisa de la
+   oleada 4 de DIST-17 («no multiplicar ramas, builds o soporte
+   por defecto»): cada nightly convierte commits intermedios en
+   soporte potencial, y diluye el invariante vigente de que una
+   release exige todas las cohortes obligatorias sobre el mismo
+   candidato (`docs/specs/quality-fitness-gates.md`).
+
+### Recomendación y condición observable de desbloqueo
+
+**Recomendación: no abrir todavía; tampoco preparar el canal a
+medias** (mismo criterio que §15–§17: ni identidad prerelease ni
+tercer canal «por si acaso»). Se abre el canal únicamente cuando
+concurran las tres, verificables sin interpretar intenciones:
+
+1. **Cohorte mínima acreditable**: ≥3 validadores independientes
+   nombrados (usuarios reales, no fixtures de test) que pidan
+   commits frecuentes en una release publicada (issues o
+   comentarios en el tracker) y acepten por escrito la identidad
+   nightly distinta, la ausencia de garantía de compatibilidad
+   de datos/OPFS y reportar fallos con `candidate_id` + commit.
+   Es el mismo umbral ≥3 ya adoptado en §15/§17 y la premisa
+   literal de DIST-17.
+2. **Opt-in que nunca sea el default**: `channel=nightly`
+   validado como canal separado en promoción e instalación
+   (§12/§13), con instalación y update solo por pin explícito de
+   directorio (flujo §14 intacto: sin red, sin seguimiento
+   rolling, sin default en `install-user.sh`), marca prerelease
+   si se publicara en GitHub, y origen/perfil OPFS desechable o
+   consentimiento explícito de incompatibilidad para la cohorte.
+3. **Evidencia automática identificada por corrida**: runner del
+   operador que ejecute el pipeline de release completo (§6) con
+   schedule declarado, publique solo certificaciones sin FAIL
+   (los NOT_RUN heredados nombrados por superficie, §11) y
+   aplique la retención corta de arriba (últimos 7–14 días + último
+   verde), con el coste de build/almacenamiento aceptado por el
+   operador.
+
+Cumplidas, el alcance sigue siendo el de la AC#1 de TASK-536:
+decisión con coste medido (esta sección aporta las cifras de
+certificación, tamaño y descargas) y política de
+retención/compatibilidad declaradas antes de construir el primer
+nightly, sin mezclarlo con el canal estable ni con el OPFS de
+proyectos reales.
+
+Lo no verificado: el texto íntegro de `/tmp/r14/propuestas.md#DIST-17`
+no era accesible desde el entorno de esta evaluación (el texto
+aplicado es el de la descripción de TASK-536, que lo cita); la
+demanda fuera de GitHub/el repo (foros, correo, terceros) no se
+ha sondeado; no se ha ejecutado ninguna corrida nightly ni
+cronometrado el build completo de la baseline en modo
+programado (los ~40 s y ~124 MB son de la certificación y el
+candidato de §11, no de un nightly); las descargas por asset son
+las registradas por GitHub para v0.110.13 en la fecha de la
+evaluación y no prueban identidad de los descargantes; la firma
+sigue `NOT_RUN` (TASK-318), también para un hipotético nightly.
