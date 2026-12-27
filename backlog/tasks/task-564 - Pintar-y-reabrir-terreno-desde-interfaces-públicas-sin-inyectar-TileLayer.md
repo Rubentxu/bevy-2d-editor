@@ -1,10 +1,10 @@
 ---
 id: TASK-564
 title: Pintar y reabrir terreno desde interfaces públicas sin inyectar TileLayer
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-27T08:58:36Z'
-updated_date: '2026-12-27T11:21:59Z'
+updated_date: '2026-12-27T11:31:16Z'
 labels:
   - r15
   - lumi
@@ -21,9 +21,9 @@ ordinal: 564000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 En proyecto vacío localizar o crear capa por GUI y por interfaz nativa declarada. Pintar, borrar y recargar conservando celdas vecinas.
-- [ ] #2 Si falta operación, identificar seam de autoría existente y proponer la ampliación mínima, con decisión de exposición. Si ya existe, actualizar ejemplo sin nueva API.
-- [ ] #3 El ejemplo demuestra la vía pública o declara explícitamente la preparación adicional. Una escritura privada no acredita paridad.
+- [x] #1 En proyecto vacío localizar o crear capa por GUI y por interfaz nativa declarada. Pintar, borrar y recargar conservando celdas vecinas.
+- [x] #2 Si falta operación, identificar seam de autoría existente y proponer la ampliación mínima, con decisión de exposición. Si ya existe, actualizar ejemplo sin nueva API.
+- [x] #3 El ejemplo demuestra la vía pública o declara explícitamente la preparación adicional. Una escritura privada no acredita paridad.
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -31,3 +31,9 @@ ordinal: 564000
 <!-- SECTION:NOTES:BEGIN -->
 Iteracion LUMI-1 (TASK-558 H6): tampoco existe op publica de crear capa de tiles (paintTile devuelve 'scene not found: ground'); este alcance debe cerrar la creacion de capa por superficie publica, no solo pintar sobre una existente.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Supervision reverifico: tsc 0 sobre 23138b7. Antes pintar exigia que la capa existiera (crearla solo era GUI; por SDK/CLI habia que inyectar TileLayer en JSON, hueco H6 de TASK-558). Ahora hay op publica de creacion de capa de tiles en CLI/SDK/MCP: crear+ pintar+guardar+reabrir por superficie publica con identidad estable, sin inyeccion. Evidencia por superficie segun worker.
+<!-- SECTION:FINAL_SUMMARY:END -->

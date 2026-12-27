@@ -1,10 +1,10 @@
 ---
 id: TASK-566
 title: Reducir una regresión procedural hasta obtener su ejemplo mínimo
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-27T08:58:53Z'
-updated_date: '2026-12-27T10:25:55Z'
+updated_date: '2026-12-27T11:31:17Z'
 labels:
   - r15
   - lumi
