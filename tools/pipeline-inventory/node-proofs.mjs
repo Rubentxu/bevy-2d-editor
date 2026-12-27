@@ -65,6 +65,10 @@ export const PROFILES = {
     // executor regression-runs with the fingerprint parity proof
     // in build-export-handoff above.
     "frontend/src/services/webmcp-host-build.test.ts",
+    // TASK-628: runtime host executor proof (same sidecar wire
+    // contract, /v1/runtime/dispatch) pinned into quick for the
+    // same reason; declared stub sidecar, real executor+sockets.
+    "frontend/src/services/webmcp-runtime-host.test.ts",
   ],
   all: null,
 };

@@ -1459,6 +1459,111 @@
       "ui_only_surfaces": []
     },
     {
+      "id": "editor-mcp.runtime.launch",
+      "api": "editor-mcp",
+      "operation": "runtime.launch",
+      "status": "available",
+      "adapter": "editor-bevy",
+      "contract": "MCP tool runtime.launch",
+      "effect": "write",
+      "surfaces": [
+        "mcp",
+        "web-mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
+    },
+    {
+      "id": "editor-mcp.runtime.inspect",
+      "api": "editor-mcp",
+      "operation": "runtime.inspect",
+      "status": "available",
+      "adapter": "editor-bevy",
+      "contract": "MCP tool runtime.inspect",
+      "effect": "read",
+      "surfaces": [
+        "mcp",
+        "web-mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
+    },
+    {
+      "id": "editor-mcp.runtime.step",
+      "api": "editor-mcp",
+      "operation": "runtime.step",
+      "status": "available",
+      "adapter": "editor-bevy",
+      "contract": "MCP tool runtime.step",
+      "effect": "write",
+      "surfaces": [
+        "mcp",
+        "web-mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
+    },
+    {
+      "id": "editor-mcp.runtime.tape",
+      "api": "editor-mcp",
+      "operation": "runtime.tape",
+      "status": "available",
+      "adapter": "editor-bevy",
+      "contract": "MCP tool runtime.tape",
+      "effect": "write",
+      "surfaces": [
+        "mcp",
+        "web-mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
+    },
+    {
+      "id": "editor-mcp.runtime.batch",
+      "api": "editor-mcp",
+      "operation": "runtime.batch",
+      "status": "available",
+      "adapter": "editor-bevy",
+      "contract": "MCP tool runtime.batch",
+      "effect": "write",
+      "surfaces": [
+        "mcp",
+        "web-mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
+    },
+    {
+      "id": "editor-mcp.runtime.cancel",
+      "api": "editor-mcp",
+      "operation": "runtime.cancel",
+      "status": "available",
+      "adapter": "editor-bevy",
+      "contract": "MCP tool runtime.cancel",
+      "effect": "write",
+      "surfaces": [
+        "mcp",
+        "web-mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
+    },
+    {
+      "id": "editor-mcp.runtime.close",
+      "api": "editor-mcp",
+      "operation": "runtime.close",
+      "status": "available",
+      "adapter": "editor-bevy",
+      "contract": "MCP tool runtime.close",
+      "effect": "write",
+      "surfaces": [
+        "mcp",
+        "web-mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
+    },
+    {
       "id": "editor-lens.list",
       "api": "editor-lens",
       "operation": "list",
@@ -3618,6 +3723,125 @@
         "sdk"
       ],
       "exception": "MCP/CodeMode not applicable: stateful runtime session on the persistent SDK transport (TASK-194); MCP tools are stateless operations over the project store",
+      "evidence": "pass",
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "editor-mcp.runtime.launch",
+      "contract": "MCP tool runtime.launch",
+      "effect": "write",
+      "required_permission": "project.write",
+      "surfaces": [
+        "mcp",
+        "web-mcp",
+        "code-mode"
+      ],
+      "exception": null,
+      "evidence": "pass",
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "editor-mcp.runtime.inspect",
+      "contract": "MCP tool runtime.inspect",
+      "effect": "read",
+      "required_permission": "project.read",
+      "surfaces": [
+        "mcp",
+        "web-mcp",
+        "code-mode"
+      ],
+      "exception": null,
+      "evidence": "pass",
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "editor-mcp.runtime.step",
+      "contract": "MCP tool runtime.step",
+      "effect": "write",
+      "required_permission": "project.write",
+      "surfaces": [
+        "mcp",
+        "web-mcp",
+        "code-mode"
+      ],
+      "exception": null,
+      "evidence": "pass",
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "editor-mcp.runtime.tape",
+      "contract": "MCP tool runtime.tape",
+      "effect": "write",
+      "required_permission": "project.write",
+      "surfaces": [
+        "mcp",
+        "web-mcp",
+        "code-mode"
+      ],
+      "exception": null,
+      "evidence": "pass",
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "editor-mcp.runtime.batch",
+      "contract": "MCP tool runtime.batch",
+      "effect": "write",
+      "required_permission": "project.write",
+      "surfaces": [
+        "mcp",
+        "web-mcp",
+        "code-mode"
+      ],
+      "exception": null,
+      "evidence": "pass",
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "editor-mcp.runtime.cancel",
+      "contract": "MCP tool runtime.cancel",
+      "effect": "write",
+      "required_permission": "project.write",
+      "surfaces": [
+        "mcp",
+        "web-mcp",
+        "code-mode"
+      ],
+      "exception": null,
+      "evidence": "pass",
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "editor-mcp.runtime.close",
+      "contract": "MCP tool runtime.close",
+      "effect": "write",
+      "required_permission": "project.write",
+      "surfaces": [
+        "mcp",
+        "web-mcp",
+        "code-mode"
+      ],
+      "exception": null,
       "evidence": "pass",
       "declared": true,
       "implemented": true,

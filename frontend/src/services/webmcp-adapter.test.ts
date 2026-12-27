@@ -63,6 +63,10 @@ import {
   type WebMcpHostBuildExecutor,
   type WebMcpHostBuildRequest,
 } from "./webmcp-build";
+import type {
+  WebMcpRuntimeDispatchResult,
+  WebMcpRuntimeHostExecutor,
+} from "./webmcp-runtime-host";
 import {
   buildBuildExportPackage,
   planBuildExport,
@@ -696,6 +700,13 @@ const EXPECTED_TOOL_NAMES_SORTED = [
   "inspect",
   "playground.run",
   "playground.snapshot",
+  "runtime.batch",
+  "runtime.cancel",
+  "runtime.close",
+  "runtime.inspect",
+  "runtime.launch",
+  "runtime.step",
+  "runtime.tape",
   "scene.get",
   "scene.undo",
 ];
@@ -710,7 +721,7 @@ async function main(): Promise<void> {
     derived,
     "catalog: generated entries equal capabilities.json derivation (order + passport ids)",
   );
-  eq(derived.length, 19, "catalog: 19 derived tools");
+  eq(derived.length, 26, "catalog: 26 derived tools");
 
   const session = makeFakeBridge();
   const gateway = createEditorGateway(session.bridge);
@@ -774,26 +785,29 @@ async function main(): Promise<void> {
   eq(
     [...client.tools.keys()].sort(),
     EXPECTED_TOOL_NAMES_SORTED,
-    "supported: exactly 24 tools registered (19 derived + 5 TASK-589 session build)",
+    "supported: exactly 31 tools registered (26 derived + 5 TASK-589 session build)",
   );
   eq(
     adapter.tools().length,
     WEBMCP_CATALOG.length + 5,
     "supported: descriptor count equals catalog + 5 session build tools (no executor gaps)",
   );
-  eq(client.registerCalls, 24, "supported: one registration per tool (19 derived + 5 session)");
+  eq(client.registerCalls, 31, "supported: one registration per tool (26 derived + 5 session)");
   eq(adapter.register(), true, "supported: second register() idempotent");
-  eq(client.tools.size, 24, "supported: still 24 tools after re-register");
+  eq(client.tools.size, 31, "supported: still 31 tools after re-register");
   eq(
     client.registerCalls,
-    24,
+    31,
     "supported: re-register made no duplicate registrations",
   );
 
   // discover / describe / capabilities.list over the derived catalog.
-  const discovered = await client.executeTool("discover", {});
+  // TASK-628: 31 tools now exceed the default 20-item page; ask
+  // for one full page so the derivation checks below see every
+  // derived entry (total is asserted separately).
+  const discovered = await client.executeTool("discover", { limit: 100 });
   eq(discovered.ok, true, "discover: ok");
-  eq(discovered.total, 24, "discover: total 24 tools (19 derived + 5 session build)");
+  eq(discovered.total, 31, "discover: total 31 tools (26 derived + 5 session build)");
   check(
     (discovered.items as Array<Record<string, unknown>>).some(
       (item) => item.operation === "entity.rename",
@@ -851,7 +865,7 @@ async function main(): Promise<void> {
   );
   const listed = await client.executeTool("capabilities.list", {});
   eq(listed.ok, true, "capabilities.list: ok");
-  eq(listed.total, 24, "capabilities.list: total 24 (19 derived + 5 session build)");
+  eq(listed.total, 31, "capabilities.list: total 31 (26 derived + 5 session build)");
   eq(
     (listed.items as Array<Record<string, unknown>>)[0].id,
     "scene.get",
@@ -1948,7 +1962,7 @@ async function main(): Promise<void> {
     "dispose: client tool registry empty (signal abort)",
   );
   eq(adapter.register(), true, "re-register after dispose: true");
-  eq(client.tools.size, 24, "re-register after dispose: 24 tools again");
+  eq(client.tools.size, 31, "re-register after dispose: 31 tools again");
   const rediscovered = await client.executeTool("discover", {});
   eq(rediscovered.ok, true, "re-register: tools callable again");
   adapter.dispose();
@@ -2040,7 +2054,7 @@ async function main(): Promise<void> {
   );
   eq(
     deferredCtx.tools.size,
-    24,
+    31,
     "TASK-499: generation 1 tools present while its promise is pending",
   );
   eq(
@@ -2050,14 +2064,14 @@ async function main(): Promise<void> {
   );
   eq(
     deferredCtx.registerCalls,
-    24,
+    31,
     "TASK-499: pending re-register made no duplicate registrations",
   );
   genAdapter.dispose();
   eq(deferredCtx.tools.size, 0, "TASK-499: dispose empties generation 1");
   eq(genAdapter.register(), true, "TASK-499: generation 2 register() true");
-  eq(deferredCtx.tools.size, 24, "TASK-499: generation 2 registers 24 tools");
-  const gen2Signals = deferredCtx.signals.slice(24);
+  eq(deferredCtx.tools.size, 31, "TASK-499: generation 2 registers 31 tools");
+  const gen2Signals = deferredCtx.signals.slice(31);
   deferredCtx.deferred[0].reject(
     new Error("late generation-1 registration failure"),
   );
@@ -2069,7 +2083,7 @@ async function main(): Promise<void> {
   );
   eq(
     deferredCtx.tools.size,
-    24,
+    31,
     "TASK-499: current generation tools survive a superseded rejection",
   );
   const gen2Discover = await deferredCtx.executeTool("discover", {});
@@ -2090,7 +2104,7 @@ async function main(): Promise<void> {
   genAdapter.dispose();
   const signalsBeforeGen4 = deferredCtx.signals.length;
   eq(genAdapter.register(), true, "TASK-499: generation 4 register() true");
-  eq(deferredCtx.tools.size, 24, "TASK-499: generation 4 registers 24 tools");
+  eq(deferredCtx.tools.size, 31, "TASK-499: generation 4 registers 31 tools");
   const gen4Signals = deferredCtx.signals.slice(signalsBeforeGen4);
   deferredCtx.deferred[1].resolve();
   await flushMicrotasks();
@@ -2100,7 +2114,7 @@ async function main(): Promise<void> {
   );
   eq(
     deferredCtx.tools.size,
-    24,
+    31,
     "TASK-499: current generation tools survive a superseded resolution",
   );
   genAdapter.dispose();
@@ -2121,7 +2135,7 @@ async function main(): Promise<void> {
   );
   eq(
     failingCtx.tools.size,
-    24,
+    31,
     "TASK-499: tools present before the current generation failure",
   );
   failingCtx.deferred[0].reject(
@@ -2145,8 +2159,8 @@ async function main(): Promise<void> {
   );
   eq(
     failingCtx.tools.size,
-    24,
-    "TASK-499: recovered generation registers 24 tools",
+    31,
+    "TASK-499: recovered generation registers 31 tools",
   );
   const recovered = await failingCtx.executeTool("discover", {});
   eq(recovered.ok, true, "TASK-499: recovered tools are callable");
@@ -2178,8 +2192,8 @@ async function main(): Promise<void> {
   );
   eq(
     syncCtx.tools.size,
-    24,
-    "TASK-499: recovered generation registers 24 tools after synchronous failure",
+    31,
+    "TASK-499: recovered generation registers 31 tools after synchronous failure",
   );
   syncAdapter.dispose();
 
@@ -2410,6 +2424,274 @@ async function main(): Promise<void> {
       "TASK-509 probe4: detached revision rides the diagnosis",
     );
     detachedAdapter.dispose();
+  }
+
+  // ── TASK-628: runtime-session lane (host-backed only) ───────────
+  // The page runs no simulation: without an injected runtime host
+  // every runtime.* tool must answer the typed host_unavailable
+  // block and execute nothing (never a simulated receipt). With a
+  // host (declared fake seam below mirroring the RuntimeService
+  // result shapes), the lectura→acción→espera→cancelación
+  // recorrido rides the service receipts/revision/call-cost
+  // verbatim. Real-host evidence: the sidecar integration test in
+  // Rust (runtime_sidecar628) + the live probe; this node proof is
+  // the regression pin for the adapter/fake seam.
+  {
+    // No-host adapter (built without runtimeHostExecutor;
+    // `client` above was already disposed by the TASK-499
+    // sections): blocked, typed, nothing executed.
+    const noHostCtx = new FakeModelContext();
+    const noHostAdapter = createWebMcpAdapter({
+      gateway,
+      modelContext: noHostCtx,
+    });
+    eq(noHostAdapter.register(), true, "628 no-host: adapter registers");
+    const blocked = await noHostCtx.executeTool("runtime.launch", {
+      path: "scenes/a.scene.json",
+    });
+    eq(blocked.ok, false, "628 no-host launch: ok:false (never simulated)");
+    eq(
+      (blocked.error as Record<string, unknown>).cause,
+      "host_unavailable",
+      "628 no-host launch: typed host_unavailable block",
+    );
+    eq(
+      (blocked.error as Record<string, unknown>).code,
+      "store_error",
+      "628 no-host launch: compatible public code store_error",
+    );
+    const blockedNoArgs = await noHostCtx.executeTool("runtime.step", {});
+    eq(
+      (blockedNoArgs.error as Record<string, unknown>).code,
+      "invalid_input",
+      "628 no-host step: argument validation precedes the host block",
+    );
+
+    // Fake host executor: minimal in-memory session mirroring the
+    // RuntimeService result shapes (revision, receipt, call_cost).
+    const fakeCalls: string[] = [];
+    let fakeTick = 0;
+    let fakeRevision = 0;
+    let fakeOpen = false;
+    const fakeSnapshot = () => ({
+      session_id: "runtime-1",
+      session_kind: "headless",
+      level: "scenes/a.scene.json",
+      tick_count: fakeTick,
+      revision: fakeRevision,
+      paused: false,
+      focus_entity: "Player",
+      call_cost: { calls: fakeCalls.length, ticks_executed: fakeTick },
+      valid_actions: ["runtime.inspect", "runtime.step", "runtime.tape"],
+    });
+    const fakeHost: WebMcpRuntimeHostExecutor = {
+      isConnected: () => true,
+      async dispatch(
+        method: string,
+        params: Record<string, unknown>,
+      ): Promise<WebMcpRuntimeDispatchResult> {
+        fakeCalls.push(method);
+        if (method === "runtime.launch") {
+          fakeOpen = true;
+          return {
+            ok: true,
+            result: {
+              session_id: "runtime-1",
+              session_kind: "headless",
+              revision: 0,
+              entity_count: 1,
+              snapshot: fakeSnapshot(),
+            },
+          };
+        }
+        if (!fakeOpen) {
+          return {
+            ok: false,
+            error: { code: "not_found", message: "runtime session not found: runtime-1" },
+          };
+        }
+        if (method === "runtime.inspect") {
+          return { ok: true, result: fakeSnapshot() };
+        }
+        if (method === "runtime.step") {
+          const ticks =
+            typeof params.ticks === "number" ? params.ticks : 1;
+          fakeTick += ticks;
+          fakeRevision += 1;
+          return {
+            ok: true,
+            result: {
+              snapshot: fakeSnapshot(),
+              revision: fakeRevision,
+              receipt: {
+                action: "runtime.step",
+                revision: fakeRevision,
+                tick_count: fakeTick,
+              },
+            },
+          };
+        }
+        if (method === "runtime.tape") {
+          const tape = params.tape as unknown[];
+          fakeTick += tape.length;
+          fakeRevision += 1;
+          return {
+            ok: true,
+            result: {
+              ticks_requested: tape.length,
+              ticks_executed: tape.length,
+              event_found: false,
+              timed_out: false,
+              snapshot: fakeSnapshot(),
+              revision: fakeRevision,
+              receipt: {
+                action: "runtime.tape",
+                revision: fakeRevision,
+                tick_count: fakeTick,
+              },
+            },
+          };
+        }
+        if (method === "runtime.batch") {
+          const ops = params.ops as Array<Record<string, unknown>>;
+          fakeRevision += 1;
+          return {
+            ok: true,
+            result: {
+              session_id: "runtime-1",
+              ops_requested: ops.length,
+              ops_executed: ops.length,
+              results: ops.map((op) => ({
+                method: String(op.method),
+                ok: true,
+                result: {},
+              })),
+              cancelled: false,
+              budget_exceeded: false,
+              error: null,
+              cost: { calls: ops.length, ticks_executed: 0 },
+              revision: fakeRevision,
+              receipt: {
+                action: "runtime.batch",
+                revision: fakeRevision,
+                tick_count: fakeTick,
+              },
+            },
+          };
+        }
+        if (method === "runtime.cancel") {
+          return {
+            ok: true,
+            result: { session_id: "runtime-1", cancel_requested: true },
+          };
+        }
+        if (method === "runtime.close") {
+          fakeOpen = false;
+          return {
+            ok: true,
+            result: { session_id: "runtime-1", closed: true },
+          };
+        }
+        return {
+          ok: false,
+          error: { code: "invalid_input", message: `unknown method: ${method}` },
+        };
+      },
+      async cancel(): Promise<void> {},
+      async revoke(): Promise<void> {},
+    };
+    const runtimeCtx = new FakeModelContext();
+    const runtimeAdapter = createWebMcpAdapter({
+      gateway,
+      modelContext: runtimeCtx,
+      runtimeHostExecutor: fakeHost,
+    });
+    eq(runtimeAdapter.register(), true, "628 host: adapter registers");
+    check(
+      runtimeCtx.tools.has("runtime.batch"),
+      "628 host: runtime.batch announced from the derived catalog",
+    );
+    const launched = await runtimeCtx.executeTool("runtime.launch", {
+      path: "scenes/a.scene.json",
+    });
+    eq(launched.ok, true, "628 launch: ok via linked host");
+    eq(launched.session_id, "runtime-1", "628 launch: session_id rides result");
+    const inspected = await runtimeCtx.executeTool("runtime.inspect", {
+      session_id: "runtime-1",
+    });
+    eq(inspected.focus_entity, "Player", "628 inspect: focus_entity reported");
+    eq(inspected.revision, 0, "628 inspect: initial revision 0");
+    const stepped = await runtimeCtx.executeTool("runtime.step", {
+      session_id: "runtime-1",
+      ticks: 2,
+      input: { right: true },
+    });
+    eq(stepped.ok, true, "628 step (acción): ok");
+    eq(
+      (stepped.receipt as Record<string, unknown>).revision,
+      1,
+      "628 step: service receipt revision rides verbatim",
+    );
+    const waited = await runtimeCtx.executeTool("runtime.tape", {
+      session_id: "runtime-1",
+      tape: [{}, {}, {}],
+      wait_for_kind: "grounded",
+      max_ticks: 3,
+    });
+    eq(waited.ok, true, "628 tape (espera): ok");
+    eq(waited.ticks_executed, 3, "628 tape: bounded ticks executed");
+    const batched = await runtimeCtx.executeTool("runtime.batch", {
+      session_id: "runtime-1",
+      ops: [{ method: "runtime.inspect" }, { method: "runtime.step", params: { ticks: 1 } }],
+    });
+    eq(batched.ok, true, "628 batch: ok");
+    eq(
+      (batched.cost as Record<string, unknown>).calls,
+      2,
+      "628 batch: cost{calls} rides the result",
+    );
+    const cancelledCall = await runtimeCtx.executeTool("runtime.cancel", {
+      session_id: "runtime-1",
+    });
+    eq(cancelledCall.cancel_requested, true, "628 cancel: cancel_requested");
+    // After cancel the user recovers focus: the session is still
+    // inspectable, revision and focus intact (no silent loss).
+    const afterCancel = await runtimeCtx.executeTool("runtime.inspect", {
+      session_id: "runtime-1",
+    });
+    eq(afterCancel.ok, true, "628 post-cancel inspect: session alive");
+    eq(afterCancel.focus_entity, "Player", "628 post-cancel: focus recovered");
+    eq(afterCancel.revision, 3, "628 post-cancel: revision preserved");
+    check(
+      typeof afterCancel.call_cost === "object" && afterCancel.call_cost !== null,
+      "628 post-cancel: call_cost saved on the session",
+    );
+    const callsBeforeBadTape = fakeCalls.length;
+    const badTape = await runtimeCtx.executeTool("runtime.tape", {
+      session_id: "runtime-1",
+    });
+    eq(
+      (badTape.error as Record<string, unknown>).code,
+      "invalid_input",
+      "628 bad tape: invalid_input before any host call",
+    );
+    eq(
+      fakeCalls.length,
+      callsBeforeBadTape,
+      "628 bad tape: host received nothing",
+    );
+    const closed = await runtimeCtx.executeTool("runtime.close", {
+      session_id: "runtime-1",
+    });
+    eq(closed.closed, true, "628 close: closed");
+    const gone = await runtimeCtx.executeTool("runtime.inspect", {
+      session_id: "runtime-1",
+    });
+    eq(
+      (gone.error as Record<string, unknown>).cause,
+      "not_found",
+      "628 post-close inspect: service not_found cause verbatim",
+    );
   }
 
   // ── TASK-589: session build lane over a fake project source ─────

@@ -41,6 +41,7 @@ pub fn valid_actions(paused: bool) -> Vec<&'static str> {
         "runtime.verify_receipt",
         "runtime.cancel",
         "runtime.close",
+        "runtime.batch",
     ];
     if paused {
         actions.push("runtime.step_once");

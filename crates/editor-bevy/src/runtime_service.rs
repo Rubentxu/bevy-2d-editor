@@ -41,6 +41,11 @@
 //!   `paused`, `held_input`, `focus_entity`, `valid_actions` and
 //!   `initial_tick` (placed instances, launched layers and
 //!   LogicBinding-carrying entities as observed at launch).
+//! - TASK-628 (AF-03): `runtime.batch` validated data batch
+//!   (≤100 ops, ≤10k cumulative ticks, stop-on-error/cancel,
+//!   per-op cost + batch receipt, batch-level guards) and the
+//!   per-session `call_cost` (calls + ticks executed) saved on
+//!   the session and reported by `runtime.inspect`.
 //!   Declared limits carry over from the launcher: placed scene
 //!   instances are listed, not expanded, and the synthetic asset
 //!   built from a `SceneDocument` carries no level layers, so
@@ -82,6 +87,17 @@ pub const MAX_STEP_TICKS: u64 = 100_000;
 pub const MAX_RUN_TICKS: u64 = 100_000_000;
 /// Hard cap for one `runtime.tape` call, in single-tick entries.
 pub const MAX_TAPE_TICKS: usize = 100_000;
+/// Hard cap for one `runtime.batch` call (TASK-628, AF-03): the
+/// validated data batch of ordinary session operations executed
+/// in Rust in a single host call (no caller code, no Node).
+pub const MAX_BATCH_OPS: usize = 100;
+/// Cumulative tick budget across one `runtime.batch` call: the
+/// loop stops after the first operation that crosses it, so a
+/// batch can never smuggle an unbounded advance past the
+/// per-operation caps. Ordinary batches are control/data ops;
+/// long advances belong to single `runtime.tape`/`runtime.run`
+/// calls with their own caps.
+pub const MAX_BATCH_TICKS: u64 = 10_000;
 /// Retained idempotency keys per session (FIFO eviction).
 const MAX_APPLIED_KEYS: usize = 256;
 
@@ -109,6 +125,12 @@ struct RuntimeSession {
     initial_layers: Vec<String>,
     /// Entities carrying an `editor.LogicBinding` at launch.
     initial_logic_bindings: Vec<String>,
+    /// TASK-628 call cost: successful host dispatches against
+    /// this session (batch sub-operations count once, as part of
+    /// the batch call; the batch result carries the per-op cost).
+    confirmed_calls: u64,
+    /// TASK-628 call cost: ticks actually executed by those calls.
+    ticks_executed_total: u64,
 }
 
 /// The extracted persistent-server service: runtime sessions over
@@ -315,6 +337,13 @@ impl RuntimeService {
                 "jump": session.held.jump,
             },
             "focus_entity": session.focus_entity,
+            // TASK-628: saved revision (above) + call cost accrue
+            // per session; the user-visible agent operation can be
+            // priced after the fact from the snapshot alone.
+            "call_cost": {
+                "calls": session.confirmed_calls,
+                "ticks_executed": session.ticks_executed_total,
+            },
             "valid_actions": crate::runtime_inspect::valid_actions(session.paused),
             "initial_tick": {
                 "tick_count": 0,
@@ -518,6 +547,8 @@ impl RuntimeService {
             initial_instances,
             initial_layers,
             initial_logic_bindings,
+            confirmed_calls: 0,
+            ticks_executed_total: 0,
         };
         let snapshot = Self::snapshot_for(&session_id, &session);
         self.sessions.insert(session_id.clone(), session);
@@ -1076,6 +1107,195 @@ impl RuntimeService {
             }
         }
 
+        /// TASK-628 (AF-03): validated data batch of ordinary
+        /// session operations, executed in Rust in one host call —
+        /// no caller code runs here (isolated code execution stays
+        /// the Code Mode sandbox lane, never this path). Every op
+        /// is validated BEFORE anything executes (known method,
+        /// object params, same session, no nested guards); the
+        /// loop then stops at the first op error (prior ops stay
+        /// confirmed in `results`), when the shared cancel flag
+        /// rises, or when the cumulative tick budget is crossed.
+        /// `runtime.run` is deliberately not batchable (its own
+        /// cancellable call owns the flag lifecycle); `launch` /
+        /// `close` / `export` are session-lifecycle ops, not batch
+        /// data. The result carries the batch receipt (via
+        /// `confirm`) plus per-op records and the call cost.
+        fn runtime_batch(&mut self, params: &Map<String, Value>) -> Result<Value, Value> {
+            const BATCHABLE: [&str; 8] = [
+                "runtime.inspect",
+                "runtime.step",
+                "runtime.input",
+                "runtime.pause",
+                "runtime.step_once",
+                "runtime.tape",
+                "runtime.events",
+                "runtime.cancel",
+            ];
+            let id = arg_string(params, "session_id")?;
+            let raw_ops = params
+                .get("ops")
+                .and_then(Value::as_array)
+                .ok_or_else(|| {
+                    err(
+                        "invalid_input",
+                        "argument `ops` must be an array of {method, params} objects"
+                            .to_string(),
+                    )
+                })?;
+            if raw_ops.is_empty() || raw_ops.len() > MAX_BATCH_OPS {
+                return Err(err(
+                    "invalid_input",
+                    format!(
+                        "argument `ops` must hold 1..={MAX_BATCH_OPS} operations, got {}",
+                        raw_ops.len()
+                    ),
+                ));
+            }
+            // Validate the whole batch before executing anything.
+            let mut ops: Vec<(String, Map<String, Value>)> = Vec::with_capacity(raw_ops.len());
+            for (index, raw) in raw_ops.iter().enumerate() {
+                let object = raw.as_object().ok_or_else(|| {
+                    err(
+                        "invalid_input",
+                        format!("batch op {index} must be an object"),
+                    )
+                })?;
+                let method = object
+                    .get("method")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| {
+                        err(
+                            "invalid_input",
+                            format!("batch op {index} must name a `method`"),
+                        )
+                    })?
+                    .to_string();
+                if !BATCHABLE.contains(&method.as_str()) {
+                    return Err(err(
+                        "invalid_input",
+                        format!(
+                            "batch op {index}: method `{method}` is not batchable \
+                             (allowed: {})",
+                            BATCHABLE.join(", ")
+                        ),
+                    ));
+                }
+                let mut sub = match object.get("params") {
+                    None | Some(Value::Null) => Map::new(),
+                    Some(Value::Object(map)) => map.clone(),
+                    Some(_) => {
+                        return Err(err(
+                            "invalid_input",
+                            format!("batch op {index} `params` must be an object"),
+                        ));
+                    }
+                };
+                for guard_key in ["expected_revision", "idempotency_key"] {
+                    if sub.contains_key(guard_key) {
+                        return Err(err(
+                            "invalid_input",
+                            format!(
+                                "batch op {index}: `{guard_key}` belongs to the batch \
+                                 call, not to sub-operations"
+                            ),
+                        ));
+                    }
+                }
+                match sub.get("session_id") {
+                    None | Some(Value::Null) => {}
+                    Some(Value::String(other)) if other == &id => {}
+                    Some(_) => {
+                        return Err(err(
+                            "invalid_input",
+                            format!(
+                                "batch op {index} names a different session; a batch \
+                                 runs on its own `session_id`"
+                            ),
+                        ));
+                    }
+                }
+                sub.insert("session_id".to_string(), json!(id));
+                ops.push((method, sub));
+            }
+            // Batch-level guard (idempotency replay wins, then the
+            // revision check), exactly like every mutating method.
+            {
+                let session = self.session_mut(params)?;
+                if let Some(replay) = Self::check_guard(session, params)? {
+                    return Ok(replay);
+                }
+                // Fresh batch = fresh intent (mirrors runtime.run):
+                // a cancel raised before this call does not poison
+                // it; one raised during execution stops the loop.
+                session.cancelled.store(false, Ordering::SeqCst);
+            }
+            let tick_of = |service: &Self| -> u64 {
+                service
+                    .sessions
+                    .get(&id)
+                    .map(|s| s.runner.tick_count())
+                    .unwrap_or(0)
+            };
+            let mut results: Vec<Value> = Vec::with_capacity(ops.len());
+            let mut executed: u64 = 0;
+            let mut ticks_spent: u64 = 0;
+            let mut cancelled = false;
+            let mut budget_exceeded = false;
+            let mut stopped_error: Option<Value> = None;
+            for (index, (method, sub)) in ops.iter().enumerate() {
+                let flag = self
+                    .sessions
+                    .get(&id)
+                    .map(|s| Arc::clone(&s.cancelled));
+                if flag.is_some_and(|f| f.load(Ordering::SeqCst)) {
+                    cancelled = true;
+                    break;
+                }
+                let before = tick_of(self);
+                match self.dispatch_inner(method, sub) {
+                    Ok(result) => {
+                        let spent = tick_of(self).saturating_sub(before);
+                        ticks_spent += spent;
+                        executed += 1;
+                        results.push(json!({
+                            "method": method, "ok": true, "result": result,
+                            "ticks_executed": spent,
+                        }));
+                        if ticks_spent > MAX_BATCH_TICKS && index + 1 < ops.len() {
+                            budget_exceeded = true;
+                            break;
+                        }
+                    }
+                    Err(error) => {
+                        if executed == 0 {
+                            return Err(error);
+                        }
+                        results.push(json!({
+                            "method": method, "ok": false, "error": error.clone(),
+                        }));
+                        stopped_error = Some(error);
+                        break;
+                    }
+                }
+            }
+            let result = json!({
+                "session_id": id,
+                "ops_requested": ops.len(),
+                "ops_executed": executed,
+                "results": results,
+                "cancelled": cancelled,
+                "budget_exceeded": budget_exceeded,
+                "error": stopped_error,
+                "cost": {
+                    "calls": executed,
+                    "ticks_executed": ticks_spent,
+                },
+            });
+            let session = self.session_mut(params)?;
+            Self::confirm(session, params, "runtime.batch", result)
+        }
+
         fn runtime_cancel(&mut self, params: &Map<String, Value>) -> Result<Value, Value> {
             let id = arg_string(params, "session_id")?;
             let session = self.session_mut(params)?;
@@ -1291,7 +1511,33 @@ impl RuntimeService {
             Ok(outcome.to_value("method"))
         }
 
+        /// TASK-628: public dispatch counts the call cost of every
+        /// successful `runtime.*` dispatch against its session
+        /// (calls + ticks actually executed), saved on the session
+        /// and reported by `runtime.inspect` (`call_cost`). Batch
+        /// sub-operations run through `dispatch_inner` and are
+        /// priced by the batch result itself, counted once here.
         pub fn dispatch_method(
+            &mut self,
+            method: &str,
+            params: &Map<String, Value>,
+        ) -> Result<Value, Value> {
+            let session_id = arg_opt_string(params, "session_id");
+            let ticks_before = session_id.as_deref().and_then(|id| self.sessions.get(id)).map(|s| s.runner.tick_count());
+            let result = self.dispatch_inner(method, params);
+            if result.is_ok() && method.starts_with("runtime.") {
+                if let (Some(id), Some(before)) = (&session_id, ticks_before) {
+                    if let Some(session) = self.sessions.get_mut(id) {
+                        let now = session.runner.tick_count();
+                        session.confirmed_calls += 1;
+                        session.ticks_executed_total += now.saturating_sub(before);
+                    }
+                }
+            }
+            result
+        }
+
+        fn dispatch_inner(
             &mut self,
             method: &str,
             params: &Map<String, Value>,
@@ -1307,6 +1553,7 @@ impl RuntimeService {
                 "runtime.step_once" => self.runtime_step_once(params),
                 "runtime.tape" => self.runtime_tape(params),
                 "runtime.events" => self.runtime_events(params),
+                "runtime.batch" => self.runtime_batch(params),
                 "runtime.diagnose_jump" => self.runtime_diagnose_jump(params),
                 "runtime.receipt" => self.runtime_receipt(params),
                 "runtime.verify_receipt" => self.runtime_verify_receipt(params),

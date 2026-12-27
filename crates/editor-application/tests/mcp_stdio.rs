@@ -264,7 +264,8 @@ fn mcp_stdio_discovery_and_scene_mutation() {
 
     // Progressive discovery: filtered page of editor-mcp capabilities.
     let page = client.call("discover", json!({ "api": "editor-mcp", "limit": 3 }));
-    assert_eq!(page["total"], 7);
+    // 7 native tools + 7 TASK-628 runtime-session tools.
+    assert_eq!(page["total"], 14);
     assert_eq!(page["items"].as_array().unwrap().len(), 3);
     let cursor = page["next_cursor"]
         .as_str()
@@ -274,7 +275,7 @@ fn mcp_stdio_discovery_and_scene_mutation() {
         "discover",
         json!({ "api": "editor-mcp", "limit": 100, "cursor": cursor }),
     );
-    assert_eq!(rest["items"].as_array().unwrap().len(), 4);
+    assert_eq!(rest["items"].as_array().unwrap().len(), 11);
     assert!(rest["next_cursor"].is_null());
 
     // describe resolves an inventory id to its MCP tool.
@@ -1378,7 +1379,10 @@ fn mcp_stdio_game_ops_plan_build_export_verify_two_projects() {
             "ops_dir": "ops",
         }),
     );
-    let build_id_b = built_b["identity"]["build_id"].as_str().unwrap().to_string();
+    let build_id_b = built_b["identity"]["build_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     assert_ne!(build_id_b, build_id_a);
     // B has no tar yet: an integrity error from the shared core,
     // not a permission refusal — reads need no game flag, and the
@@ -1464,8 +1468,14 @@ fn mcp_stdio_game_permissions_are_separate() {
         ),
     ] {
         let refused = client.call_error(tool, args);
-        assert_eq!(refused["error"]["code"], "permission_denied", "{tool}: {refused}");
-        assert_eq!(refused["error"]["required_permission"], permission, "{tool}");
+        assert_eq!(
+            refused["error"]["code"], "permission_denied",
+            "{tool}: {refused}"
+        );
+        assert_eq!(
+            refused["error"]["required_permission"], permission,
+            "{tool}"
+        );
         assert!(
             refused["error"]["next_action"]
                 .as_str()
@@ -1481,7 +1491,11 @@ fn mcp_stdio_game_permissions_are_separate() {
     let discovered = client.call("discover", json!({ "intent": "build-game", "limit": 10 }));
     let items = discovered["items"].as_array().unwrap();
     assert_eq!(items.len(), 5, "{discovered}");
-    assert!(items.iter().all(|i| i["id"].as_str().unwrap().starts_with("game.")));
+    assert!(
+        items
+            .iter()
+            .all(|i| i["id"].as_str().unwrap().starts_with("game."))
+    );
     let build_item = items.iter().find(|i| i["id"] == "game.build").unwrap();
     assert_eq!(build_item["effective"], false);
     assert_eq!(build_item["required_permission"], "project.game.build");
@@ -1509,7 +1523,10 @@ fn mcp_stdio_game_permissions_are_separate() {
         json!({ "build_dir": "dist-2", "out": "x.tar.gz" }),
     );
     assert_eq!(refused["error"]["code"], "permission_denied", "{refused}");
-    assert_eq!(refused["error"]["required_permission"], "project.game.export");
+    assert_eq!(
+        refused["error"]["required_permission"],
+        "project.game.export"
+    );
     client.shutdown();
 }
 
@@ -1675,5 +1692,182 @@ fn mcp_stdio_game_play_stop_cancel() {
     wait_pid_dead(pid);
     let status = client.call("game.status", json!({ "ops_dir": "ops" }));
     assert_eq!(status["phase"], "cancelled", "{status}");
+    client.shutdown();
+}
+
+/// TASK-628 (AF-03): the lectura → acción → espera → cancelación
+/// recorrido over MCP stdio on the shared RuntimeService
+/// contract — same receipts/revisions as the SDK transport.
+/// The scene file is written straight into the project store
+/// (the MCP server opens the project per operation).
+fn write_runtime_scene(project: &std::path::Path) {
+    let scenes = project.join("scenes");
+    std::fs::create_dir_all(&scenes).unwrap();
+    let doc = json!({
+        "version": "0.1",
+        "scene_id": "a628",
+        "name": "A628",
+        "entities": [
+            {"id": "player", "name": "Player", "components": [
+                {"type_id": "editor.Name", "values": {"name": "Player"}},
+                {"type_id": "editor.Transform2D", "values": {
+                    "translation": {"x": 0.0, "y": 0.0},
+                    "rotation": 0.0,
+                    "scale": {"x": 1.0, "y": 1.0}
+                }},
+                {"type_id": "game.PlayerController", "values": {"speed": 200.0, "jump_force": 400.0}}
+            ]}
+        ]
+    });
+    std::fs::write(scenes.join("a.scene.json"), format!("{doc}\n")).unwrap();
+}
+
+#[test]
+fn mcp_runtime_session_recorrido() {
+    let tmp = TempDir::new("runtime628");
+    let project = tmp.path().join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    write_runtime_scene(&project);
+    let mut client = McpClient::spawn(&project);
+    handshake(&mut client);
+
+    // The session surface is announced (exact-set parity is the
+    // catalog-derived test above).
+    let listed = client.request("tools/list", json!({}));
+    let names: Vec<&str> = listed["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    for expected in [
+        "runtime.launch",
+        "runtime.inspect",
+        "runtime.step",
+        "runtime.tape",
+        "runtime.batch",
+        "runtime.cancel",
+        "runtime.close",
+    ] {
+        assert!(names.contains(&expected), "tools/list missing {expected}");
+    }
+
+    // Lectura inicial: launch + inspect (shared snapshot shape).
+    let launched = client.call("runtime.launch", json!({ "path": "scenes/a.scene.json" }));
+    assert_eq!(launched["tool"], json!("runtime.launch"), "{launched}");
+    assert_eq!(launched["revision"], json!(0), "{launched}");
+    assert_eq!(launched["session_kind"], json!("headless"), "{launched}");
+    let session_id = launched["session_id"].as_str().unwrap().to_string();
+
+    let inspected = client.call("runtime.inspect", json!({ "session_id": session_id }));
+    assert_eq!(inspected["focus_entity"], json!("Player"), "{inspected}");
+    assert_eq!(inspected["tick_count"], json!(0), "{inspected}");
+    assert!(
+        inspected["valid_actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a == &json!("runtime.batch")),
+        "{inspected}"
+    );
+
+    // Acción: keyed step confirms once; repeat replays.
+    let step_args = json!({
+        "session_id": session_id, "ticks": 2, "input": { "right": true },
+        "idempotency_key": "mcp-k1", "expected_revision": 0
+    });
+    let stepped = client.call("runtime.step", step_args.clone());
+    assert_eq!(
+        stepped["receipt"]["action"],
+        json!("runtime.step"),
+        "{stepped}"
+    );
+    assert_eq!(stepped["receipt"]["revision"], json!(1), "{stepped}");
+    let replayed = client.call("runtime.step", step_args);
+    assert_eq!(
+        replayed["receipt"]["idempotent_replay"],
+        json!(true),
+        "{replayed}"
+    );
+    assert_eq!(
+        replayed["snapshot"]["tick_count"],
+        json!(2),
+        "no double mutation: {replayed}"
+    );
+
+    // Espera acotada: tape waits for the first input_applied.
+    let waited = client.call(
+        "runtime.tape",
+        json!({
+            "session_id": session_id,
+            "tape": [{ "right": true }, { "right": true }],
+            "wait_for_kind": "input_applied",
+            "expected_revision": 1
+        }),
+    );
+    assert_eq!(waited["event_found"], json!(true), "{waited}");
+    assert_eq!(waited["timed_out"], json!(false), "{waited}");
+
+    // Lote validado en Rust: one call, per-op records + cost.
+    let batched = client.call(
+        "runtime.batch",
+        json!({
+            "session_id": session_id,
+            "ops": [
+                { "method": "runtime.inspect" },
+                { "method": "runtime.step", "params": { "ticks": 1 } }
+            ]
+        }),
+    );
+    assert_eq!(batched["ops_executed"], json!(2), "{batched}");
+    assert_eq!(batched["cost"]["calls"], json!(2), "{batched}");
+    assert_eq!(
+        batched["receipt"]["action"],
+        json!("runtime.batch"),
+        "{batched}"
+    );
+
+    // Cancelación: flag raised; session stays inspectable with
+    // revision and focus intact (user recovers focus).
+    let cancelled = client.call("runtime.cancel", json!({ "session_id": session_id }));
+    assert_eq!(cancelled["cancel_requested"], json!(true), "{cancelled}");
+    let after = client.call("runtime.inspect", json!({ "session_id": session_id }));
+    assert_eq!(after["focus_entity"], json!("Player"), "{after}");
+    assert_eq!(after["revision"], json!(3), "step+tape+batch: {after}");
+    assert_eq!(after["call_cost"]["ticks_executed"], json!(4), "{after}");
+
+    let closed = client.call("runtime.close", json!({ "session_id": session_id }));
+    assert_eq!(closed["closed"], json!(true), "{closed}");
+    let gone = client.call_error("runtime.inspect", json!({ "session_id": session_id }));
+    assert_eq!(gone["error"]["code"], json!("not_found"), "{gone}");
+    client.shutdown();
+}
+
+#[test]
+fn mcp_runtime_read_only_refuses_session_writes() {
+    let tmp = TempDir::new("runtime628ro");
+    let project = tmp.path().join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    write_runtime_scene(&project);
+    let mut client = McpClient::spawn_with(&project, &["--read-only"]);
+    handshake(&mut client);
+
+    // Write verbs fail closed at the passport gate, before any
+    // session exists or mutates.
+    let refused = client.call_error("runtime.launch", json!({ "path": "scenes/a.scene.json" }));
+    assert_eq!(
+        refused["error"]["code"],
+        json!("permission_denied"),
+        "{refused}"
+    );
+    let refused_step = client.call_error(
+        "runtime.step",
+        json!({ "session_id": "runtime-1", "ticks": 1 }),
+    );
+    assert_eq!(
+        refused_step["error"]["code"],
+        json!("permission_denied"),
+        "{refused_step}"
+    );
     client.shutdown();
 }

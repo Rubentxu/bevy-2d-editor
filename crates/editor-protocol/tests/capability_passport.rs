@@ -122,8 +122,11 @@ fn passport_evidence_derives_from_predicates() {
     // `asset.create_tile_layer` (115): the public native route for
     // creating a TileLayer, previously GUI-only. TASK-587 adds the
     // 8 `editor-build-cli` game operations (123): plan/play/stop/
-    // build/status/cancel/export/verify in CLI+SDK.
-    assert_eq!(CAPABILITIES.len(), 123);
+    // build/status/cancel/export/verify in CLI+SDK. TASK-628 adds
+    // 7 `editor-mcp` runtime-session operations (130):
+    // launch/inspect/step/tape/batch/cancel/close on the shared
+    // RuntimeService contract (MCP+WebMCP+CodeMode surfaces).
+    assert_eq!(CAPABILITIES.len(), 130);
 }
 
 /// TASK-196: the WebMCP tool list is derived from the passports
@@ -158,6 +161,15 @@ fn derived_webmcp_tools_match_passport_surfaces() {
             "discover",
             "describe",
             "inspect",
+            // TASK-628: runtime-session adapters over the shared
+            // RuntimeService contract (host-backed in the page).
+            "runtime.launch",
+            "runtime.inspect",
+            "runtime.step",
+            "runtime.tape",
+            "runtime.batch",
+            "runtime.cancel",
+            "runtime.close",
             "scene.undo",
         ],
         "TASK-196 derived WebMCP tool names"

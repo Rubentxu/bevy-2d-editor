@@ -1246,6 +1246,92 @@ pub const CAPABILITIES: &[CapabilityEntry] = &[
         surfaces: SURFACES_SDK_ONLY,
         ui_only_surfaces: &[],
     },
+    // TASK-628 (AF-03): the same runtime-session contract
+    // (`RuntimeService`, TASK-627) behind thin session adapters on
+    // MCP, WebMCP and Code Mode — one entry per operation, derived
+    // into tools on all three surfaces (never a second API).
+    // WebMCP executes them only against a linked loopback host
+    // (no host in the page => typed blocked result, never a
+    // simulated success). `runtime.tape` is the bounded wait
+    // (`wait_for_kind` + tick bound); `runtime.batch` is the
+    // validated data batch executed in Rust.
+    CapabilityEntry {
+        id: "editor-mcp.runtime.launch",
+        api: "editor-mcp",
+        operation: "runtime.launch",
+        status: CapabilityStatus::Available,
+        adapter: "editor-bevy",
+        contract: "MCP tool runtime.launch",
+        effect: CapabilityEffect::Write,
+        surfaces: SURFACES_MCP_WEBMCP_CODEMODE,
+        ui_only_surfaces: &[],
+    },
+    CapabilityEntry {
+        id: "editor-mcp.runtime.inspect",
+        api: "editor-mcp",
+        operation: "runtime.inspect",
+        status: CapabilityStatus::Available,
+        adapter: "editor-bevy",
+        contract: "MCP tool runtime.inspect",
+        effect: CapabilityEffect::Read,
+        surfaces: SURFACES_MCP_WEBMCP_CODEMODE,
+        ui_only_surfaces: &[],
+    },
+    CapabilityEntry {
+        id: "editor-mcp.runtime.step",
+        api: "editor-mcp",
+        operation: "runtime.step",
+        status: CapabilityStatus::Available,
+        adapter: "editor-bevy",
+        contract: "MCP tool runtime.step",
+        effect: CapabilityEffect::Write,
+        surfaces: SURFACES_MCP_WEBMCP_CODEMODE,
+        ui_only_surfaces: &[],
+    },
+    CapabilityEntry {
+        id: "editor-mcp.runtime.tape",
+        api: "editor-mcp",
+        operation: "runtime.tape",
+        status: CapabilityStatus::Available,
+        adapter: "editor-bevy",
+        contract: "MCP tool runtime.tape",
+        effect: CapabilityEffect::Write,
+        surfaces: SURFACES_MCP_WEBMCP_CODEMODE,
+        ui_only_surfaces: &[],
+    },
+    CapabilityEntry {
+        id: "editor-mcp.runtime.batch",
+        api: "editor-mcp",
+        operation: "runtime.batch",
+        status: CapabilityStatus::Available,
+        adapter: "editor-bevy",
+        contract: "MCP tool runtime.batch",
+        effect: CapabilityEffect::Write,
+        surfaces: SURFACES_MCP_WEBMCP_CODEMODE,
+        ui_only_surfaces: &[],
+    },
+    CapabilityEntry {
+        id: "editor-mcp.runtime.cancel",
+        api: "editor-mcp",
+        operation: "runtime.cancel",
+        status: CapabilityStatus::Available,
+        adapter: "editor-bevy",
+        contract: "MCP tool runtime.cancel",
+        effect: CapabilityEffect::Write,
+        surfaces: SURFACES_MCP_WEBMCP_CODEMODE,
+        ui_only_surfaces: &[],
+    },
+    CapabilityEntry {
+        id: "editor-mcp.runtime.close",
+        api: "editor-mcp",
+        operation: "runtime.close",
+        status: CapabilityStatus::Available,
+        adapter: "editor-bevy",
+        contract: "MCP tool runtime.close",
+        effect: CapabilityEffect::Write,
+        surfaces: SURFACES_MCP_WEBMCP_CODEMODE,
+        ui_only_surfaces: &[],
+    },
     // Context lenses (TASK-181): pure projections over a
     // `SceneDocument` in `editor_protocol::lenses`, exposed through
     // the `lens.list` / `lens.query` MCP tools of the same server.

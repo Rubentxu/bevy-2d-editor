@@ -103,8 +103,10 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 mod imp {
+    use std::collections::HashMap;
     use std::path::PathBuf;
-    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
 
     use clap::Parser;
     use editor_application::playtest::{
@@ -116,6 +118,7 @@ mod imp {
     use editor_application::scene_service::{SceneService, SemanticError, parse_scene_document};
     use editor_bevy::adapter_impls::playtest_app::BevyDocumentPlayback;
     use editor_bevy::operation_log::ProcessorApply;
+    use editor_bevy::runtime_service::RuntimeService;
     use editor_model::SceneDocument;
     use editor_model::ids::StableId;
     use editor_protocol::lenses::{
@@ -190,6 +193,9 @@ mod imp {
         /// `POST /v1/build/execute` on 127.0.0.1 for the ONE
         /// `--project-dir` project. Requires `--allow-game-build`
         /// and `--http-out-dir`; off by default (stdio only).
+        /// TASK-628: the same sidecar serves
+        /// `POST /v1/runtime/dispatch` (session ops over the
+        /// shared RuntimeService) under the same gate and token.
         #[arg(long)]
         http_port: Option<u16>,
         /// TASK-639: operator-chosen parent directory for GUI build
@@ -1048,6 +1054,88 @@ mod imp {
         allow_game_stop: bool,
         allow_game_cancel: bool,
         allow_game_export: bool,
+        /// TASK-628 (AF-03): the shared runtime-session service
+        /// (TASK-627) this server fronts with thin `runtime.*`
+        /// tools — same dispatch, receipts and revisions as the
+        /// SDK transport and the HTTP sidecar, never a second API.
+        /// (`RuntimeService` owns a Bevy `App` and is not `Send`,
+        /// so it lives on its own executor thread behind this
+        /// handle, exactly like the sdk-server's executor.)
+        runtime: RuntimeHandle,
+    }
+
+    /// One dispatch request to the runtime executor thread.
+    struct RuntimeRequest {
+        method: String,
+        params: Map<String, Value>,
+        reply: std::sync::mpsc::Sender<Result<Value, Value>>,
+    }
+
+    /// Handle to the thread owning the one `RuntimeService`.
+    /// Dispatches are sequential on that thread (the service is
+    /// executor-owned everywhere); `runtime.cancel` additionally
+    /// raises the cached session flag BEFORE queueing, so it can
+    /// stop an in-flight advance the executor is still running.
+    /// The flag cache refreshes after every dispatch.
+    struct RuntimeHandle {
+        tx: std::sync::mpsc::Sender<RuntimeRequest>,
+        flags: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
+    }
+
+    impl RuntimeHandle {
+        fn spawn(project_dir: PathBuf) -> Self {
+            let flags: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>> =
+                Arc::new(Mutex::new(HashMap::new()));
+            let thread_flags = Arc::clone(&flags);
+            let (tx, rx) = std::sync::mpsc::channel::<RuntimeRequest>();
+            std::thread::spawn(move || {
+                let mut service = RuntimeService::new(Some(project_dir));
+                while let Ok(request) = rx.recv() {
+                    let outcome = service.dispatch_method(&request.method, &request.params);
+                    if let Ok(mut cache) = thread_flags.lock() {
+                        cache.clear();
+                        cache.extend(service.cancel_flags());
+                    }
+                    let _ = request.reply.send(outcome);
+                }
+            });
+            Self { tx, flags }
+        }
+
+        fn raise_cancel(&self, session_id: &str) {
+            if let Ok(flags) = self.flags.lock() {
+                if let Some(flag) = flags.get(session_id) {
+                    flag.store(true, Ordering::SeqCst);
+                }
+            }
+        }
+
+        fn dispatch(&self, method: &str, params: &Map<String, Value>) -> Result<Value, Value> {
+            if method == "runtime.cancel" {
+                if let Some(id) = params.get("session_id").and_then(Value::as_str) {
+                    self.raise_cancel(id);
+                }
+            }
+            let (reply_tx, reply_rx) = std::sync::mpsc::channel();
+            self.tx
+                .send(RuntimeRequest {
+                    method: method.to_string(),
+                    params: params.clone(),
+                    reply: reply_tx,
+                })
+                .map_err(|_| {
+                    json!({
+                        "code": "store_error",
+                        "message": "runtime session executor stopped; nothing was executed",
+                    })
+                })?;
+            reply_rx.recv().map_err(|_| {
+                json!({
+                    "code": "store_error",
+                    "message": "runtime session executor stopped mid-dispatch",
+                })
+            })?
+        }
     }
 
     impl EditorMcpServer {
@@ -1074,7 +1162,11 @@ mod imp {
             let intent_ops: Option<&[&str]> = match arg_opt_string(args, "intent")?.as_deref() {
                 None => None,
                 Some("build-game") => Some(&[
-                    "game.plan", "game.build", "game.export", "game.verify", "game.status",
+                    "game.plan",
+                    "game.build",
+                    "game.export",
+                    "game.verify",
+                    "game.status",
                 ]),
                 Some("play-game") => Some(&["game.play", "game.status", "game.stop"]),
                 Some("cancel-game") => Some(&["game.cancel", "game.status"]),
@@ -1119,10 +1211,9 @@ mod imp {
                         "effective": effective,
                     });
                     if !effective {
-                        if let Some(next) = self.ineffective_next_action(
-                            passport.effect,
-                            tool.as_deref(),
-                        ) {
+                        if let Some(next) =
+                            self.ineffective_next_action(passport.effect, tool.as_deref())
+                        {
                             item["next_action"] = json!(next);
                         }
                     }
@@ -1147,8 +1238,7 @@ mod imp {
                 .ok_or_else(|| SemanticError::NotFound(format!("capability not found: {id}")))?;
             let passport = passport_for(entry);
             let tool_name = mcp_tool_for(entry.api, entry.operation);
-            let effective =
-                self.effective_capability(passport.effect, tool_name.as_deref());
+            let effective = self.effective_capability(passport.effect, tool_name.as_deref());
             let mut described = json!({
                 "ok": true,
                 "tool": "describe",
@@ -1668,11 +1758,31 @@ mod imp {
         /// `(required_permission, startup_flag, granted)`.
         fn game_grant(&self, tool: &str) -> Option<(&'static str, &'static str, bool)> {
             match tool {
-                "game.build" => Some(("project.game.build", "--allow-game-build", self.allow_game_build)),
-                "game.play" => Some(("project.game.play", "--allow-game-play", self.allow_game_play)),
-                "game.stop" => Some(("project.game.stop", "--allow-game-stop", self.allow_game_stop)),
-                "game.cancel" => Some(("project.game.cancel", "--allow-game-cancel", self.allow_game_cancel)),
-                "game.export" => Some(("project.game.export", "--allow-game-export", self.allow_game_export)),
+                "game.build" => Some((
+                    "project.game.build",
+                    "--allow-game-build",
+                    self.allow_game_build,
+                )),
+                "game.play" => Some((
+                    "project.game.play",
+                    "--allow-game-play",
+                    self.allow_game_play,
+                )),
+                "game.stop" => Some((
+                    "project.game.stop",
+                    "--allow-game-stop",
+                    self.allow_game_stop,
+                )),
+                "game.cancel" => Some((
+                    "project.game.cancel",
+                    "--allow-game-cancel",
+                    self.allow_game_cancel,
+                )),
+                "game.export" => Some((
+                    "project.game.export",
+                    "--allow-game-export",
+                    self.allow_game_export,
+                )),
                 _ => None,
             }
         }
@@ -1715,14 +1825,11 @@ mod imp {
         /// against the project parent (build/tar outputs live
         /// outside the project tree by builder contract);
         /// `beside=false` resolves inside the project.
-        fn game_resolve(
-            &self,
-            key: &str,
-            text: &str,
-            beside: bool,
-        ) -> Result<PathBuf, ToolError> {
+        fn game_resolve(&self, key: &str, text: &str, beside: bool) -> Result<PathBuf, ToolError> {
             let rel = PathBuf::from(text);
-            let escapes = rel.components().any(|c| matches!(c, std::path::Component::ParentDir));
+            let escapes = rel
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir));
             if text.is_empty() || rel.is_absolute() || escapes {
                 return Err(SemanticError::InvalidInput(format!(
                     "argument `{key}` must be a relative path without `..` (got {text:?}); it resolves {} the authorized project dir",
@@ -1760,11 +1867,7 @@ mod imp {
         /// translated once by `translate_operation_result`
         /// (TASK-605) so a blocked plan is a successful tool
         /// result here exactly as on CLI/Rust API.
-        fn execute_game(
-            &self,
-            tool: &str,
-            args: &Map<String, Value>,
-        ) -> Result<Value, ToolError> {
+        fn execute_game(&self, tool: &str, args: &Map<String, Value>) -> Result<Value, ToolError> {
             if let Some(Value::String(dir)) = args.get("project_dir") {
                 if PathBuf::from(dir) != self.project_dir {
                     return Err(SemanticError::InvalidInput(
@@ -1775,10 +1878,30 @@ mod imp {
             }
             let sub = tool.strip_prefix("game.").unwrap_or(tool);
             let allowed: &[&str] = match tool {
-                "game.plan" => &["project_dir", "profile", "target", "template", "start_scene", "expected_revision"],
-                "game.build" => &["project_dir", "ops_dir", "out_dir", "template", "profile", "target", "start_scene", "expected_template_digest", "expected_revision", "progress_file"],
+                "game.plan" => &[
+                    "project_dir",
+                    "profile",
+                    "target",
+                    "template",
+                    "start_scene",
+                    "expected_revision",
+                ],
+                "game.build" => &[
+                    "project_dir",
+                    "ops_dir",
+                    "out_dir",
+                    "template",
+                    "profile",
+                    "target",
+                    "start_scene",
+                    "expected_template_digest",
+                    "expected_revision",
+                    "progress_file",
+                ],
                 "game.play" => &["project_dir", "ops_dir", "build_dir", "expected_revision"],
-                "game.status" | "game.stop" | "game.cancel" => &["project_dir", "ops_dir", "operation_id"],
+                "game.status" | "game.stop" | "game.cancel" => {
+                    &["project_dir", "ops_dir", "operation_id"]
+                }
                 "game.export" => &["project_dir", "build_dir", "out", "id", "force"],
                 "game.verify" => &["project_dir", "tar"],
                 _ => &[],
@@ -1820,7 +1943,12 @@ mod imp {
                         argv.push(self.confined_import_source(&Value::String(t))?);
                     }
                     Self::game_opt_arg(args, &mut argv, "start_scene", "--start-scene")?;
-                    Self::game_opt_arg(args, &mut argv, "expected_revision", "--expected-revision")?;
+                    Self::game_opt_arg(
+                        args,
+                        &mut argv,
+                        "expected_revision",
+                        "--expected-revision",
+                    )?;
                 }
                 "game.build" => {
                     let out_dir = required("out_dir")?;
@@ -1834,9 +1962,21 @@ mod imp {
                     Self::game_opt_arg(args, &mut argv, "profile", "--profile")?;
                     Self::game_opt_arg(args, &mut argv, "target", "--target")?;
                     Self::game_opt_arg(args, &mut argv, "start_scene", "--start-scene")?;
-                    Self::game_opt_arg(args, &mut argv, "expected_template_digest", "--expected-template-digest")?;
-                    Self::game_opt_arg(args, &mut argv, "expected_revision", "--expected-revision")?;
-                    if let Some(pf) = arg_opt_string(args, "progress_file").map_err(ToolError::from)? {
+                    Self::game_opt_arg(
+                        args,
+                        &mut argv,
+                        "expected_template_digest",
+                        "--expected-template-digest",
+                    )?;
+                    Self::game_opt_arg(
+                        args,
+                        &mut argv,
+                        "expected_revision",
+                        "--expected-revision",
+                    )?;
+                    if let Some(pf) =
+                        arg_opt_string(args, "progress_file").map_err(ToolError::from)?
+                    {
                         let resolved = self.game_resolve("progress_file", &pf, true)?;
                         argv.push("--progress-file".to_string());
                         argv.push(resolved.to_string_lossy().into_owned());
@@ -1847,7 +1987,12 @@ mod imp {
                     let resolved = self.game_resolve("build_dir", &build_dir, true)?;
                     argv.push("--build-dir".to_string());
                     argv.push(resolved.to_string_lossy().into_owned());
-                    Self::game_opt_arg(args, &mut argv, "expected_revision", "--expected-revision")?;
+                    Self::game_opt_arg(
+                        args,
+                        &mut argv,
+                        "expected_revision",
+                        "--expected-revision",
+                    )?;
                 }
                 "game.status" | "game.stop" | "game.cancel" => {
                     Self::game_opt_arg(args, &mut argv, "operation_id", "--operation-id")?;
@@ -1908,6 +2053,28 @@ mod imp {
             }
         }
 
+        /// TASK-628: thin runtime-session adapter — forwards the
+        /// tool call to the shared `RuntimeService` dispatch with
+        /// the arguments verbatim (the service owns validation,
+        /// receipts, revisions, idempotency, tape bounds and the
+        /// pause gate). `runtime.cancel` raises the cached flag
+        /// before queueing (see `RuntimeHandle::dispatch`).
+        fn execute_runtime(
+            &self,
+            name: &str,
+            args: &Map<String, Value>,
+        ) -> Result<Value, ToolError> {
+            match self.runtime.dispatch(name, args) {
+                Ok(mut payload) => {
+                    if let Value::Object(object) = &mut payload {
+                        object.insert("tool".to_string(), json!(name));
+                    }
+                    Ok(payload)
+                }
+                Err(error) => Err(ToolError::Coded(error)),
+            }
+        }
+
         fn dispatch(&self, name: &str, args: &Map<String, Value>) -> Result<Value, ToolError> {
             // Permission gate (declared in every tool description):
             // `--read-only` refuses non-read effects before anything
@@ -1948,10 +2115,31 @@ mod imp {
             }
             if matches!(
                 name,
-                "game.plan" | "game.play" | "game.stop" | "game.build"
-                    | "game.status" | "game.cancel" | "game.export" | "game.verify"
+                "game.plan"
+                    | "game.play"
+                    | "game.stop"
+                    | "game.build"
+                    | "game.status"
+                    | "game.cancel"
+                    | "game.export"
+                    | "game.verify"
             ) {
                 return self.execute_game(name, args);
+            }
+            // TASK-628 runtime-session tools: permission gates
+            // above already applied (catalog passport effects —
+            // `--read-only` refuses every write verb fail-closed).
+            if matches!(
+                name,
+                "runtime.launch"
+                    | "runtime.inspect"
+                    | "runtime.step"
+                    | "runtime.tape"
+                    | "runtime.batch"
+                    | "runtime.cancel"
+                    | "runtime.close"
+            ) {
+                return self.execute_runtime(name, args);
             }
             let native: Result<Value, SemanticError> = match name {
                 "discover" => self.discover(args),
@@ -2180,6 +2368,115 @@ mod imp {
                         "limit": { "type": "integer", "minimum": 1, "maximum": MAX_PAGE_LIMIT },
                         "cursor": { "type": "string" }
                     }
+                })),
+            ),
+            // TASK-628 runtime-session tools: thin adapters over
+            // the shared RuntimeService contract (TASK-627) — the
+            // service owns validation, receipts/revisions,
+            // idempotency, tape bounds, pause gate and call cost,
+            // identically on SDK, this MCP server, the HTTP
+            // sidecar and Code Mode.
+            Tool::new(
+                "runtime.launch",
+                "Launch a real headless runtime session over a scene \
+             in the authorized project (path): returns session_id, \
+             revision 0 and the initial snapshot. Read the session \
+             back with runtime.inspect; never invent a second API.",
+                schema(json!({
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string" },
+                        "jump_enabled": { "type": "boolean" }
+                    },
+                    "required": ["path"]
+                })),
+            ),
+            Tool::new(
+                "runtime.inspect",
+                "Inspect a live runtime session: session_kind, level, \
+             tick_count, revision, call_cost (calls + ticks executed), \
+             paused, held_input, focus_entity and valid_actions.",
+                schema(json!({
+                    "type": "object",
+                    "properties": { "session_id": { "type": "string" } },
+                    "required": ["session_id"]
+                })),
+            ),
+            Tool::new(
+                "runtime.step",
+                "Advance a live session by `ticks` (default 1, max \
+             100000) with an optional held `input`; guard with \
+             expected_revision / idempotency_key. Returns snapshot \
+             plus receipt{action, revision, tick_count}.",
+                schema(json!({
+                    "type": "object",
+                    "properties": {
+                        "session_id": { "type": "string" },
+                        "ticks": { "type": "integer", "minimum": 0, "maximum": 100000 },
+                        "input": { "type": "object" },
+                        "expected_revision": { "type": "integer", "minimum": 0 },
+                        "idempotency_key": { "type": "string" }
+                    },
+                    "required": ["session_id"]
+                })),
+            ),
+            Tool::new(
+                "runtime.tape",
+                "Send one bounded tape (array of per-tick inputs, max \
+             100000) in a single call and optionally wait for the first \
+             event of `wait_for_kind` within `max_ticks`; reports the \
+             observed event only, never a victory verdict.",
+                schema(json!({
+                    "type": "object",
+                    "properties": {
+                        "session_id": { "type": "string" },
+                        "tape": { "type": "array" },
+                        "max_ticks": { "type": "integer", "minimum": 1 },
+                        "wait_for_kind": { "type": "string" },
+                        "expected_revision": { "type": "integer", "minimum": 0 },
+                        "idempotency_key": { "type": "string" }
+                    },
+                    "required": ["session_id", "tape"]
+                })),
+            ),
+            Tool::new(
+                "runtime.batch",
+                "Execute one validated batch of ordinary session operations \
+             (inspect/step/input/pause/step_once/tape/events/cancel, max \
+             100 ops, max 10000 cumulative ticks) in Rust in a single \
+             call — data only, no caller code. Stops at the first op \
+             error, on cancel, or over budget; returns per-op records, \
+             cost{calls, ticks_executed} and the batch receipt.",
+                schema(json!({
+                    "type": "object",
+                    "properties": {
+                        "session_id": { "type": "string" },
+                        "ops": { "type": "array" },
+                        "expected_revision": { "type": "integer", "minimum": 0 },
+                        "idempotency_key": { "type": "string" }
+                    },
+                    "required": ["session_id", "ops"]
+                })),
+            ),
+            Tool::new(
+                "runtime.cancel",
+                "Request cancellation of the session's in-flight advance \
+             (cancel_requested: true); the session stays inspectable \
+             with its revision and focus intact.",
+                schema(json!({
+                    "type": "object",
+                    "properties": { "session_id": { "type": "string" } },
+                    "required": ["session_id"]
+                })),
+            ),
+            Tool::new(
+                "runtime.close",
+                "Close a runtime session; pending requests against it \
+             fail not_found afterwards.",
+                schema(json!({
+                    "type": "object",
+                    "properties": { "session_id": { "type": "string" } },
+                    "required": ["session_id"]
                 })),
             ),
             // TASK-588 typed game operations: same core and
@@ -2444,9 +2741,10 @@ mod imp {
              (lens.list/lens.query), scene operations, and every authoring, \
              asset, logic-graph and animation operation the catalog marks \
              MCP-applicable, each annotated with its effect and required \
-             permission. Declared MCP exceptions: scene.open (full-document \
-             read; compose scene.get/inspect with entity.get) and the \
-             stateful runtime session (persistent SDK transport only). \
+             permission. Declared MCP exception: scene.open (full-document \
+             read; compose scene.get/inspect with entity.get). Runtime \
+             sessions (runtime.launch/inspect/step/tape/batch/cancel/close) \
+             run over the shared RuntimeService contract (TASK-628). \
              {} tools in the authorized project directory{}; errors carry \
              the editor-scene-cli codes (not_found, already_exists, \
              revision_conflict, invalid_input, store_error, permission_denied).",
@@ -2457,13 +2755,26 @@ mod imp {
                         suffix.push_str(" (read-only server)");
                     }
                     let mut granted: Vec<&str> = Vec::new();
-                    if self.allow_game_build { granted.push("--allow-game-build"); }
-                    if self.allow_game_play { granted.push("--allow-game-play"); }
-                    if self.allow_game_stop { granted.push("--allow-game-stop"); }
-                    if self.allow_game_cancel { granted.push("--allow-game-cancel"); }
-                    if self.allow_game_export { granted.push("--allow-game-export"); }
+                    if self.allow_game_build {
+                        granted.push("--allow-game-build");
+                    }
+                    if self.allow_game_play {
+                        granted.push("--allow-game-play");
+                    }
+                    if self.allow_game_stop {
+                        granted.push("--allow-game-stop");
+                    }
+                    if self.allow_game_cancel {
+                        granted.push("--allow-game-cancel");
+                    }
+                    if self.allow_game_export {
+                        granted.push("--allow-game-export");
+                    }
                     if !granted.is_empty() {
-                        suffix.push_str(&format!(" (game permissions granted: {})", granted.join(" ")));
+                        suffix.push_str(&format!(
+                            " (game permissions granted: {})",
+                            granted.join(" ")
+                        ));
                     }
                     suffix
                 }
@@ -2515,6 +2826,14 @@ mod imp {
     /// operator's `--http-out-dir`), profile, target, start
     /// scene and `expected_revision`; never project, template
     /// or ops dir. No new dependencies, no parallel server.
+    ///
+    /// TASK-628 adds `POST /v1/runtime/dispatch` on the same
+    /// listener/token/gate: `{method, params}` forwarded to the
+    /// shared `RuntimeService` (the ONE project fixed at startup;
+    /// the wire can never name another project). Only session
+    /// operations are admitted (no export, no playtest write
+    /// lanes); `runtime.cancel` raises the session flag before
+    /// locking so it interrupts an in-flight advance.
     mod http_build {
         use std::collections::{HashMap, HashSet};
         use std::io::{BufRead, BufReader, Read, Write};
@@ -2522,15 +2841,23 @@ mod imp {
         use std::path::PathBuf;
         use std::sync::{Arc, Mutex};
 
-        use serde_json::{Value, json};
+        use serde_json::{Map, Value, json};
+
+        use super::RuntimeHandle;
 
         const MAX_HEADER_BYTES: usize = 16 * 1024;
         const MAX_BODY_BYTES: usize = 64 * 1024;
+        /// Runtime dispatch bodies can carry a bounded tape or a
+        /// validated batch: the canonical document+replay caps
+        /// plus envelope slack (TASK-330 discipline).
+        const MAX_RUNTIME_BODY_BYTES: usize =
+            editor_model::MAX_DOCUMENT_BYTES + editor_model::MAX_REPLAY_BYTES + 64 * 1024;
 
         struct State {
             tokens: Mutex<HashSet<String>>,
             project_dir: PathBuf,
             out_dir: PathBuf,
+            runtime: RuntimeHandle,
         }
 
         /// Bind the loopback listener and serve on a detached
@@ -2542,8 +2869,9 @@ mod imp {
                 .map_err(|e| format!("cannot bind HTTP sidecar on 127.0.0.1:{port}: {e}"))?;
             let state = Arc::new(State {
                 tokens: Mutex::new(HashSet::new()),
-                project_dir,
+                project_dir: project_dir.clone(),
                 out_dir,
+                runtime: RuntimeHandle::spawn(project_dir),
             });
             std::thread::spawn(move || {
                 eprintln!("editor-mcp-server: HTTP build sidecar on http://127.0.0.1:{port}/");
@@ -2647,6 +2975,45 @@ mod imp {
                 );
                 return;
             }
+            if method == "POST" && path == "/v1/runtime/dispatch" {
+                let len: usize = headers
+                    .get("content-length")
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(0);
+                if len > MAX_RUNTIME_BODY_BYTES {
+                    respond(
+                        &mut stream,
+                        400,
+                        &json!({"ok": false, "error": "body_too_large"}),
+                        cors_ref,
+                    );
+                    return;
+                }
+                let mut buf = vec![0u8; len];
+                if reader.read_exact(&mut buf).is_err() {
+                    respond(
+                        &mut stream,
+                        400,
+                        &json!({"ok": false, "error": "bad_body"}),
+                        cors_ref,
+                    );
+                    return;
+                }
+                let value: Value = match serde_json::from_slice(&buf) {
+                    Ok(value) => value,
+                    Err(_) => {
+                        respond(
+                            &mut stream,
+                            400,
+                            &json!({"ok": false, "error": "invalid_json"}),
+                            cors_ref,
+                        );
+                        return;
+                    }
+                };
+                execute_runtime(&mut stream, &state, &value, cors_ref);
+                return;
+            }
             if method == "POST" && path == "/v1/build/execute" {
                 let len: usize = headers
                     .get("content-length")
@@ -2692,6 +3059,68 @@ mod imp {
                 &json!({"ok": false, "error": "not_found"}),
                 cors_ref,
             );
+        }
+
+        /// TASK-628: forward one `{method, params}` session call
+        /// to the shared RuntimeService. The admitted method set
+        /// is the session contract only; service errors ride the
+        /// envelope (`ok: false` + `{code, message, ...}`) with
+        /// HTTP 200, exactly like `game.build` failures, so the
+        /// browser maps causes verbatim and never sees a simulated
+        /// success.
+        fn execute_runtime(
+            stream: &mut TcpStream,
+            state: &State,
+            body: &Value,
+            cors: Option<&str>,
+        ) {
+            const ADMITTED: [&str; 12] = [
+                "runtime.launch",
+                "runtime.inspect",
+                "runtime.step",
+                "runtime.run",
+                "runtime.input",
+                "runtime.pause",
+                "runtime.step_once",
+                "runtime.tape",
+                "runtime.events",
+                "runtime.batch",
+                "runtime.cancel",
+                "runtime.close",
+            ];
+            let method = match body.get("method").and_then(Value::as_str) {
+                Some(method) if ADMITTED.contains(&method) => method.to_string(),
+                _ => {
+                    respond(
+                        stream,
+                        400,
+                        &json!({"ok": false, "error": "invalid_input", "message": "argument `method` must name an admitted runtime session operation"}),
+                        cors,
+                    );
+                    return;
+                }
+            };
+            let params: Map<String, Value> = match body.get("params") {
+                None | Some(Value::Null) => Map::new(),
+                Some(Value::Object(map)) => map.clone(),
+                Some(_) => {
+                    respond(
+                        stream,
+                        400,
+                        &json!({"ok": false, "error": "invalid_input", "message": "argument `params` must be an object"}),
+                        cors,
+                    );
+                    return;
+                }
+            };
+            // Cancel fast-path inside the handle (raises the flag
+            // before queueing, same discipline as the stdio
+            // adapter): an in-flight advance stops between ticks.
+            let outcome = state.runtime.dispatch(&method, &params);
+            match outcome {
+                Ok(result) => respond(stream, 200, &json!({"ok": true, "result": result}), cors),
+                Err(error) => respond(stream, 200, &json!({"ok": false, "error": error}), cors),
+            }
         }
 
         fn execute_build(stream: &mut TcpStream, state: &State, body: &Value, cors: Option<&str>) {
@@ -2961,13 +3390,14 @@ mod imp {
         }
         let server = EditorMcpServer {
             service,
-            project_dir: cli.project_dir,
+            project_dir: cli.project_dir.clone(),
             read_only: cli.read_only,
             allow_game_build: cli.allow_game_build,
             allow_game_play: cli.allow_game_play,
             allow_game_stop: cli.allow_game_stop,
             allow_game_cancel: cli.allow_game_cancel,
             allow_game_export: cli.allow_game_export,
+            runtime: RuntimeHandle::spawn(cli.project_dir.clone()),
         };
         let running = match rmcp::service::serve_server(server, rmcp::transport::stdio()).await {
             Ok(running) => running,

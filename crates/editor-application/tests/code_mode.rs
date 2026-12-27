@@ -1758,3 +1758,117 @@ fn data_plan_validation_rejects_bad_plans_without_executing() {
         "invalid plans must execute nothing"
     );
 }
+
+/// TASK-628 (AF-03): the runtime-session recorrido as a Rust
+/// data plan — lectura (inspect) → acción (step) → espera
+/// (tape with wait) → lote (batch) → cancelación, against the
+/// trusted MCP server with the DEFAULT derived allowlist and NO
+/// provider/sandbox/Node (bogus provider env proves the plan
+/// path never consults it; isolated code stays the `--program`
+/// lane). Final receipt equivalence with the MCP surface is
+/// asserted on revision/tick/focus/call_cost.
+#[test]
+fn data_plan_runtime_session_recorrido_without_provider() {
+    let tmp = TempDir::new("plan-runtime628");
+    let project = tmp.path().join("project");
+    let scenes = project.join("scenes");
+    std::fs::create_dir_all(&scenes).unwrap();
+    let doc = json!({
+        "version": "0.1",
+        "scene_id": "a628",
+        "name": "A628",
+        "entities": [
+            {"id": "player", "name": "Player", "components": [
+                {"type_id": "editor.Name", "values": {"name": "Player"}},
+                {"type_id": "editor.Transform2D", "values": {
+                    "translation": {"x": 0.0, "y": 0.0},
+                    "rotation": 0.0,
+                    "scale": {"x": 1.0, "y": 1.0}
+                }},
+                {"type_id": "game.PlayerController", "values": {"speed": 200.0, "jump_force": 400.0}}
+            ]}
+        ]
+    });
+    std::fs::write(scenes.join("a.scene.json"), format!("{doc}\n")).unwrap();
+
+    let plan = write_plan(
+        tmp.path(),
+        "runtime-plan.json",
+        &json!({
+            "version": 1,
+            "steps": [
+                { "id": "launch", "tool": "runtime.launch", "args": {
+                    "path": "scenes/a.scene.json" } },
+                { "id": "inspect0", "tool": "runtime.inspect", "args": {
+                    "session_id": "$launch.session_id" } },
+                { "id": "step", "tool": "runtime.step", "args": {
+                    "session_id": "$launch.session_id", "ticks": 2,
+                    "input": { "right": true },
+                    "expected_revision": "$inspect0.revision" } },
+                { "id": "wait", "tool": "runtime.tape", "args": {
+                    "session_id": "$launch.session_id",
+                    "tape": [{ "right": true }, { "right": true }],
+                    "wait_for_kind": "input_applied" } },
+                { "id": "batch", "tool": "runtime.batch", "args": {
+                    "session_id": "$launch.session_id",
+                    "ops": [
+                        { "method": "runtime.inspect" },
+                        { "method": "runtime.step", "params": { "ticks": 1 } }
+                    ] } },
+                { "id": "cancel", "tool": "runtime.cancel", "args": {
+                    "session_id": "$launch.session_id" } },
+                { "id": "inspect1", "tool": "runtime.inspect", "args": {
+                    "session_id": "$launch.session_id" } }
+            ]
+        }),
+    );
+    let bogus = format!("http://127.0.0.1:{}", closed_loopback_port());
+    let run = run_data_plan(&project, &plan, &[], Some(&bogus));
+
+    assert_eq!(run.exit_code, 0, "envelope: {}", run.envelope);
+    assert_eq!(run.envelope["outcome"], "completed", "{:?}", run.envelope);
+    assert_eq!(run.envelope["mode"], "data-plan");
+    assert_eq!(run.envelope["provider_url"], Value::Null);
+    assert_eq!(run.envelope["sandbox_id"], Value::Null);
+    // 7 steps, 7 forwarded MCP calls (the batch is ONE call).
+    assert_eq!(run.envelope["mcp_calls"], 7, "{:?}", run.envelope);
+    assert_eq!(run.envelope["denied_calls"], 0);
+    let allowlist: Vec<&str> = run.envelope["allowlist"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert!(
+        allowlist.contains(&"runtime.batch"),
+        "derived allowlist carries runtime.batch: {allowlist:?}"
+    );
+
+    let steps = run.envelope["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 7);
+    assert!(steps.iter().all(|s| s["ok"] == json!(true)), "{steps:?}");
+    let by_id = |id: &str| {
+        steps
+            .iter()
+            .find(|s| s["id"] == json!(id))
+            .unwrap_or_else(|| panic!("step {id} recorded"))
+            .clone()
+    };
+    assert_eq!(by_id("inspect0")["result"]["focus_entity"], json!("Player"));
+    assert_eq!(by_id("step")["result"]["receipt"]["revision"], json!(1));
+    assert_eq!(by_id("wait")["result"]["event_found"], json!(true));
+    assert_eq!(by_id("batch")["result"]["ops_executed"], json!(2));
+    assert_eq!(by_id("batch")["result"]["cost"]["calls"], json!(2));
+    assert_eq!(
+        by_id("batch")["result"]["receipt"]["action"],
+        json!("runtime.batch")
+    );
+    assert_eq!(by_id("cancel")["result"]["cancel_requested"], json!(true));
+    // Final receipt equivalence with MCP: after cancel the
+    // session is inspectable, revision 3 (step+tape+batch-step),
+    // focus intact, call cost saved.
+    let fin = by_id("inspect1");
+    assert_eq!(fin["result"]["focus_entity"], json!("Player"), "{fin}");
+    assert_eq!(fin["result"]["revision"], json!(3), "{fin}");
+    assert_eq!(fin["result"]["tick_count"], json!(4), "{fin}");
+}

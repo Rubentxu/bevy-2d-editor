@@ -92,6 +92,17 @@
  * claiming a native build the browser did not run. See that
  * module for the consent/cancel/host contract.
  *
+ * TASK-628 adds catalog-derived runtime-session tools
+ * (`runtime.launch` / `inspect` / `step` / `tape` / `batch` /
+ * `cancel` / `close`) over the shared RuntimeService contract
+ * (`webmcp-runtime-host.ts`): the page runs no simulation, so
+ * these execute only against an injected loopback host executor;
+ * without one they answer a typed `host_unavailable` block and
+ * execute nothing (never a simulated receipt). With a host, the
+ * service's own receipt/revision/call-cost ride the result
+ * verbatim — the same final receipt MCP and Code Mode produce
+ * for the same recorrido.
+ *
  * Support detection is deliberately tolerant: `isSupported()` is
  * false unless a `modelContext.registerTool` function exists,
  * `register()` then registers nothing and returns false, and
@@ -136,6 +147,7 @@ import {
   type WebMcpBuildSession,
   type WebMcpHostBuildExecutor,
 } from "./webmcp-build";
+import type { WebMcpRuntimeHostExecutor } from "./webmcp-runtime-host";
 
 /** One text content part of a WebMCP tool result. */
 export interface WebMcpContentPart {
@@ -233,6 +245,13 @@ export interface WebMcpAdapterDeps {
   buildSession?: WebMcpBuildSession;
   /** Linked Studio/host executor for the default build session. */
   buildHostExecutor?: WebMcpHostBuildExecutor;
+  /**
+   * TASK-628 linked runtime-session host (loopback sidecar).
+   * Omit when no host is linked: every `runtime.*` tool then
+   * answers the typed `host_unavailable` block and executes
+   * nothing on the host.
+   */
+  runtimeHostExecutor?: WebMcpRuntimeHostExecutor;
 }
 
 export interface WebMcpAdapter {
@@ -583,6 +602,62 @@ export function createWebMcpAdapter(deps: WebMcpAdapterDeps): WebMcpAdapter {
       }
       throw error;
     }
+  }
+
+  /**
+   * TASK-628 runtime-session call: validate the thin argument
+   * shape, refuse honestly when no host is linked
+   * (`host_unavailable`, nothing executed — the page holds no
+   * simulation to fall back to), otherwise forward verbatim to
+   * the host executor. Service error causes ride verbatim in
+   * `error.cause`; transport failure is typed `host_failed`.
+   */
+  async function runRuntime(
+    tool: string,
+    args: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    if (tool === "runtime.launch") {
+      argString(args, "path");
+    } else {
+      argString(args, "session_id");
+    }
+    if (tool === "runtime.tape" && !Array.isArray(args.tape)) {
+      throw invalidInput("argument `tape` must be an array of input objects");
+    }
+    if (
+      tool === "runtime.batch" &&
+      (!Array.isArray(args.ops) || args.ops.length === 0)
+    ) {
+      throw invalidInput("argument `ops` must be a non-empty array");
+    }
+    const host = deps.runtimeHostExecutor;
+    if (!host) {
+      throw typedToolError(
+        "host_unavailable",
+        `no runtime host linked: ${tool} was not executed (the page runs no simulation; link the Studio host sidecar to drive a session)`,
+      );
+    }
+    let outcome;
+    try {
+      outcome = await host.dispatch(tool, args);
+    } catch (error) {
+      throw typedToolError(
+        "host_failed",
+        error instanceof Error ? error.message : String(error),
+      );
+    }
+    if (outcome.ok) {
+      return { ok: true, tool, ...(outcome.result ?? {}) };
+    }
+    const serviceError = outcome.error ?? {
+      code: "store_error",
+      message: "runtime host dispatch failed",
+    };
+    throw new ToolError(
+      publicCodeForTypedCause(serviceError.code),
+      serviceError.message,
+      { cause: serviceError.code },
+    );
   }
   // TASK-499: registration is isolated by generation. Every
   // register() attempt that starts a new registration gets the next
@@ -1291,6 +1366,15 @@ export function createWebMcpAdapter(deps: WebMcpAdapterDeps): WebMcpAdapter {
     "build.status": async (args) => runBuild(() => buildSession.status(args)),
     "build.cancel": async (args) => runBuild(() => buildSession.cancel(args)),
     "build.verify": async (args) => runBuild(() => buildSession.verify(args)),
+    // TASK-628 runtime-session lane: host-backed only (see
+    // runRuntime); no host => typed host_unavailable block.
+    "runtime.launch": async (args) => runRuntime("runtime.launch", args),
+    "runtime.inspect": async (args) => runRuntime("runtime.inspect", args),
+    "runtime.step": async (args) => runRuntime("runtime.step", args),
+    "runtime.tape": async (args) => runRuntime("runtime.tape", args),
+    "runtime.batch": async (args) => runRuntime("runtime.batch", args),
+    "runtime.cancel": async (args) => runRuntime("runtime.cancel", args),
+    "runtime.close": async (args) => runRuntime("runtime.close", args),
   };
 
   function wrap(name: string, run: Executor): WebMcpToolDescriptor["execute"] {
@@ -1699,6 +1783,84 @@ const EXECUTOR_META: Record<string, ExecutorMeta> = {
     inputSchema: {
       type: "object",
       properties: { operation_id: { type: "string" } },
+    },
+  },
+  // TASK-628 runtime-session tools (host-backed; see module header).
+  "runtime.launch": {
+    description:
+      "Launch a real headless runtime session on the linked Studio host over a scene path (TASK-628): session_id, revision 0 and the initial snapshot ride the result. Without a linked host this answers a typed host_unavailable block and executes nothing — never a simulated session.",
+    inputSchema: {
+      type: "object",
+      properties: { path: { type: "string" } },
+      required: ["path"],
+    },
+  },
+  "runtime.inspect": {
+    description:
+      "Inspect a live host runtime session (TASK-628): session_kind, level, tick_count, revision, call_cost (calls + ticks executed), paused, focus_entity and valid_actions — the shared runtime.inspect shape.",
+    inputSchema: {
+      type: "object",
+      properties: { session_id: { type: "string" } },
+      required: ["session_id"],
+    },
+  },
+  "runtime.step": {
+    description:
+      "Advance a host runtime session by ticks (default 1, max 100000) with an optional held input (TASK-628); expected_revision/idempotency_key guard the mutation. Returns snapshot plus receipt{action, revision, tick_count}.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        session_id: { type: "string" },
+        ticks: { type: "integer", minimum: 0, maximum: 100000 },
+        input: { type: "object" },
+        expected_revision: { type: "integer", minimum: 0 },
+        idempotency_key: { type: "string" },
+      },
+      required: ["session_id"],
+    },
+  },
+  "runtime.tape": {
+    description:
+      "Send one bounded tape (per-tick inputs, max 100000) to a host runtime session in a single call and optionally wait for the first event of wait_for_kind within max_ticks (TASK-628); reports the observed event only, never a victory verdict.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        session_id: { type: "string" },
+        tape: { type: "array" },
+        max_ticks: { type: "integer", minimum: 1 },
+        wait_for_kind: { type: "string" },
+      },
+      required: ["session_id", "tape"],
+    },
+  },
+  "runtime.batch": {
+    description:
+      "Execute one validated batch of ordinary session operations on the host in Rust in a single call (TASK-628; data only, no caller code, no Node): inspect/step/input/pause/step_once/tape/events/cancel, max 100 ops and 10000 cumulative ticks. Stops at the first op error, on cancel, or over budget; per-op records, cost and the batch receipt ride the result.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        session_id: { type: "string" },
+        ops: { type: "array" },
+      },
+      required: ["session_id", "ops"],
+    },
+  },
+  "runtime.cancel": {
+    description:
+      "Request cancellation of a host runtime session's in-flight advance (TASK-628); the session stays inspectable with revision and focus intact, so the user can stop the agent operation and recover focus.",
+    inputSchema: {
+      type: "object",
+      properties: { session_id: { type: "string" } },
+      required: ["session_id"],
+    },
+  },
+  "runtime.close": {
+    description:
+      "Close a host runtime session (TASK-628); later calls against it fail not_found.",
+    inputSchema: {
+      type: "object",
+      properties: { session_id: { type: "string" } },
+      required: ["session_id"],
     },
   },
 };
