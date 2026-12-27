@@ -149,9 +149,12 @@ pub struct InitialEntity {
     pub goal: bool,
 }
 
-/// Match progress resource. `tick` counts outcome-system runs since
-/// the last [`reset_match_state`] (one per gameplay tick in every
-/// manual-clock profile); `outcome_tick` is the tick at which the
+/// Match progress resource. `tick` counts declared physics ticks
+/// since the last [`reset_match_state`] (TASK-611: under the
+/// shared step clock the outcome system adds the run's whole
+/// ticks, so the count is physical time in ticks, identical in
+/// every profile at equal tick version; bare registrations
+/// count one per run); `outcome_tick` is the tick at which the
 /// outcome became terminal.
 #[derive(Debug, Clone, Default, Resource)]
 pub struct MatchState {
@@ -201,7 +204,12 @@ impl Plugin for MatchStatePlugin {
 }
 
 /// Evaluate score and outcome for this tick (see module docs).
-/// Advances `MatchState::tick` once per run, then — while the match
+/// Advances `MatchState::tick` by this run's whole physics ticks
+/// (TASK-611: frame numbers are not physical time — under the
+/// shared step clock the count advances per declared tick, so
+/// `outcome_tick` means the same simulated instant in every
+/// profile; bare registrations without the clock advance once
+/// per run as before), then — while the match
 /// is still `Playing` — recomputes the score from the live pickup
 /// count and checks, in order, hazard contact, enemy contact,
 /// fall below `fall_limit_y` (TASK-616) and goal contact (the
@@ -212,13 +220,18 @@ impl Plugin for MatchStatePlugin {
 /// no unique player only the tick advances.
 pub fn match_outcome_system(
     mut state: ResMut<MatchState>,
+    clock: Option<Res<crate::runtime::WorldStepClock>>,
     q_player: Query<&Transform, With<PlayerController>>,
     q_pickups: Query<(), With<Pickup>>,
     q_hazards: Query<&Transform, With<Hazard>>,
     q_goals: Query<&Transform, With<Goal>>,
     q_enemies: Query<&Transform, With<EnemyPatrol>>,
 ) {
-    state.tick += 1;
+    let ticks = match clock.as_deref() {
+        Some(clock) if clock.ticks_this_run() > 0 => clock.ticks_this_run() as u64,
+        _ => 1,
+    };
+    state.tick += ticks;
     if state.outcome.is_terminal() {
         return;
     }
@@ -925,5 +938,56 @@ mod tests {
             "legacy scene: restart does not invent a platform profile"
         );
         assert_eq!(run(&mut app), baseline, "legacy trace replays after R");
+    }
+
+    /// TASK-611 (AC2): a fast head-on crossing (relative speed
+    /// 800 u/s: +80 u per 0.1 s physics tick, wider than the
+    /// 64 u contact window) has ONE defined outcome per physics
+    /// version, whatever the draw subdivision. At the declared
+    /// 10 Hz tick both subdivisions sample the same tick-end
+    /// positions and agree (the crossing falls between samples in
+    /// this version; the relative sweep is TASK-636). Before the
+    /// shared world-step clock the 60 Hz draws sampled mid-tick
+    /// positions and latched a defeat the 10 Hz run never saw.
+    #[test]
+    fn fast_enemy_crossing_outcome_is_draw_frequency_independent() {
+        fn crossing(draw_dt: f32, draws: usize) -> (MatchOutcome, f32) {
+            let mut app = test_app();
+            let world = app.world_mut();
+            spawn_player(world, 0.0, 0.0);
+            world.spawn((
+                Name::new("Enemy"),
+                Transform::from_translation(Vec3::new(360.0, 0.0, 0.0)),
+                EnemyPatrol {
+                    speed: 600.0,
+                    patrol_range: 10_000.0,
+                },
+                EnemyDirection(-1.0),
+                crate::components::EnemyOrigin(360.0),
+            ));
+            reset_match_state(world);
+            for _ in 0..draws {
+                apply_tick_input(app.world_mut(), &TickInput::RIGHT);
+                set_manual_clock(app.world_mut(), Duration::from_secs_f32(draw_dt));
+                app.update();
+            }
+            let world = app.world();
+            let player = entity_named(world, "Player");
+            (
+                world.resource::<MatchState>().outcome,
+                world.get::<Transform>(player).unwrap().translation.x,
+            )
+        }
+        let (coarse_outcome, coarse_x) = crossing(DEFAULT_TICK_DT_SECS, 10);
+        let (fine_outcome, fine_x) = crossing(1.0 / 60.0, 60);
+        assert_eq!(
+            coarse_outcome, fine_outcome,
+            "same physics version, different draw subdivision: \
+             10 Hz draws {coarse_outcome:?} vs 60 Hz draws {fine_outcome:?}"
+        );
+        assert!(
+            (coarse_x - fine_x).abs() < 1e-3,
+            "player x at t=1.0s: coarse {coarse_x} vs fine {fine_x}"
+        );
     }
 }

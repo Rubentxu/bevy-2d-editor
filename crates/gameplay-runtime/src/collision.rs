@@ -132,13 +132,24 @@ fn spawn_pickup_burst(commands: &mut Commands, origin: Vec3, pickup_sprite: Opti
 /// [`pickup_collision_system`] in every registration (headless
 /// bundle, plugin, preview Play chain); a fragment spawned this
 /// tick ages by this tick's delta like any other.
+///
+/// TASK-611: under the shared step clock fragments age by whole
+/// physics ticks (`ticks_this_run × tick_dt`), so a burst's life
+/// in ticks — not in draw frames — is the same in every profile.
+/// Bare registrations without the clock keep the raw delta.
 #[cfg(feature = "bevy2d")]
 pub fn pickup_burst_system(
     time: Res<Time>,
+    clock: Option<Res<crate::runtime::WorldStepClock>>,
     mut commands: Commands,
     mut q: Query<(Entity, &mut Transform, &mut Sprite, &mut PickupBurst)>,
 ) {
-    let dt = time.delta_secs();
+    let dt = match clock.as_deref() {
+        Some(clock) if clock.ticks_this_run() > 0 => {
+            clock.ticks_this_run() as f32 * clock.tick_dt()
+        }
+        _ => time.delta_secs(),
+    };
     for (entity, mut transform, mut sprite, mut burst) in &mut q {
         burst.age_secs += dt;
         if burst.age_secs >= BURST_LIFE_SECS {

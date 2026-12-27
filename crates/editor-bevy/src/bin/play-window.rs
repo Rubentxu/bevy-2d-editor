@@ -128,11 +128,17 @@ use gameplay_runtime::jump::{
 };
 use gameplay_runtime::{
     CampaignCatalog, CampaignProgress, CampaignRunner, DEFAULT_TICK_DT_SECS, HudSnapshot,
-    JumpState, MatchState, OutcomeAction, SaveSource, SaveStore, default_save_dir,
-    enemy_patrol_system, init_gameplay_resources, jump_system, lab_carry_system, lab_mover_system,
-    lab_platform_system, lab_projectile_system, lab_sensing_system, lab_tick_system,
-    match_outcome_system, pickup_burst_system, pickup_collision_system, player_movement_system,
-    reset_match_state, restore_match_state,
+    JumpState, MatchState, NoStepAnchor, OutcomeAction, SaveSource, SaveStore, default_save_dir,
+    init_gameplay_resources, reset_match_state, restore_match_state,
+};
+// TASK-611: the step systems themselves are registered by the
+// shared `add_gameplay_systems_in`; the in-binary tests still
+// reference the individual systems to build variant schedules.
+#[cfg(test)]
+use gameplay_runtime::{
+    enemy_patrol_system, jump_system, lab_carry_system, lab_mover_system, lab_platform_system,
+    lab_projectile_system, lab_sensing_system, lab_tick_system, match_outcome_system,
+    pickup_burst_system, pickup_collision_system, player_movement_system,
 };
 
 /// Gate for every fixed-step simulation system: while paused — or
@@ -2199,11 +2205,13 @@ fn seed_platform_bodies_from_doc(world: &mut World, doc: &SceneAssetDocument) ->
 }
 
 /// Register the shared simulation in `FixedUpdate` at the production
-/// 0.1 s tick plus the input/presentation adapters. The system
-/// functions and their ordering constraints are exactly the shared
-/// bundle's (`gameplay_runtime::add_gameplay_systems`); only the
-/// schedule differs, so one fixed step equals one headless tick.
-/// Registration cannot call that helper because it targets `Update`.
+/// 0.1 s tick plus the input/presentation adapters. The step
+/// itself is the single shared registration
+/// (`gameplay_runtime::add_gameplay_systems_in`, TASK-611) — the
+/// same system set, chain order and step clock as headless and
+/// preview Play; only the schedule (FixedUpdate), the gate
+/// (`fixed_step_allowed`) and the window-local adapters around
+/// it differ, so one fixed step equals one headless tick.
 fn register_player_systems(app: &mut App, audio_device_available: bool) {
     // TASK-578: the fixed simulation runs single-threaded. The
     // logic evaluator's session bus and graph registry are
@@ -2225,20 +2233,17 @@ fn register_player_systems(app: &mut App, audio_device_available: bool) {
     app.insert_resource(Time::<Fixed>::from_duration(Duration::from_secs_f64(
         f64::from(DEFAULT_TICK_DT_SECS),
     )));
-    app.add_systems(
+    // TASK-611: the shared world step (step clock, movement,
+    // jump, platform integrator, patrol, Lab chain, pickup,
+    // burst, match outcome — one chain, tick-gated) in
+    // FixedUpdate under the window gate.
+    gameplay_runtime::add_gameplay_systems_in(
+        app,
         FixedUpdate,
-        (
-            player_movement_system,
-            jump_system,
-            // TASK-578: shared platform integrator, same fixed
-            // order as the headless bundle (legacy routes skip
-            // profile actors; pickup sees post-landing positions).
-            platform_profile_system,
-            enemy_patrol_system,
-            pickup_collision_system,
-            pickup_burst_system.after(pickup_collision_system),
-        )
-            .run_if(fixed_step_allowed),
+        fixed_step_allowed,
+        None::<NoStepAnchor>,
+        None::<NoStepAnchor>,
+        None::<NoStepAnchor>,
     );
     // TASK-579 wiring: evaluate LogicBindings headlessly once per
     // fixed tick, before the platform integrator consumes outputs.
@@ -2246,35 +2251,6 @@ fn register_player_systems(app: &mut App, audio_device_available: bool) {
         FixedUpdate,
         evaluate_logic_bindings_headless
             .before(platform_profile_system)
-            .run_if(fixed_step_allowed),
-    );
-    app.add_systems(
-        FixedUpdate,
-        (
-            lab_tick_system,
-            lab_platform_system,
-            lab_carry_system,
-            lab_mover_system,
-            lab_projectile_system,
-            lab_sensing_system,
-        )
-            .chain()
-            .after(player_movement_system)
-            .after(jump_system)
-            .after(platform_profile_system)
-            .after(enemy_patrol_system)
-            .before(pickup_collision_system)
-            .run_if(fixed_step_allowed),
-    );
-    app.add_systems(
-        FixedUpdate,
-        match_outcome_system
-            .after(player_movement_system)
-            .after(jump_system)
-            .after(platform_profile_system)
-            .after(enemy_patrol_system)
-            .after(pickup_collision_system)
-            .after(lab_sensing_system)
             .run_if(fixed_step_allowed),
     );
     app.add_systems(

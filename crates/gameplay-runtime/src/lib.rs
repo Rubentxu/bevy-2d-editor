@@ -114,7 +114,8 @@ pub use runtime::{
 };
 #[cfg(feature = "bevy2d")]
 pub use runtime::{
-    SharedGameplayPlugin, add_gameplay_plugins, add_gameplay_systems, add_manual_update_stack,
-    apply_tick_input, clear_movement_inputs, init_gameplay_resources, set_manual_clock,
-    snapshot_scene,
+    NoStepAnchor, SharedGameplayPlugin, WorldStepClock, add_gameplay_plugins, add_gameplay_systems,
+    add_gameplay_systems_in, add_manual_update_stack, advance_world_step_clock, apply_tick_input,
+    clear_movement_inputs, init_gameplay_resources, set_manual_clock, set_world_step_tick_dt,
+    snapshot_scene, world_step_tick_active,
 };

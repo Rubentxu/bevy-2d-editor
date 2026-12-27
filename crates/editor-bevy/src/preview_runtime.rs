@@ -48,10 +48,7 @@ use crate::{
 };
 use gameplay_runtime::{
     GameplayComponents, JumpState, MatchState, MovementOwner, PlayerController,
-    enemy_patrol_system,
-    jump::{capture_jump_edge_system, jump_system, platform_profile_system},
-    lab_carry_system, lab_mover_system, lab_platform_system, lab_projectile_system,
-    lab_sensing_system, lab_tick_system, match_outcome_system, pickup_burst_system,
+    advance_world_step_clock, jump::capture_jump_edge_system, match_outcome_system,
     pickup_collision_system, player_movement_system, reset_match_state,
 };
 
@@ -2052,13 +2049,18 @@ pub fn add_preview_gameplay_systems(app: &mut App) {
     // TASK-571: Play-enter match reset (exclusive, needs `&mut
     // World` for `reset_match_state`). Ordered after the play-mode
     // request consumer (which snapshots transforms and raises the
-    // flag) and before pickup collision, so the capture sees the
-    // authored world untouched by this frame's gameplay — the same
-    // spawn-then-reset order `playtest_app`/headless run.
+    // flag) and before the step clock, movement and pickup
+    // collision (TASK-611: the capture — and the step-clock reset
+    // inside it — must land before any of this frame's gameplay
+    // consumes time or moves actors), so the capture sees the
+    // authored world untouched — the same spawn-then-reset order
+    // `playtest_app`/headless run.
     app.add_systems(
         Update,
         apply_match_reset_request
             .after(process_play_mode_request)
+            .before(advance_world_step_clock)
+            .before(player_movement_system)
             .before(pickup_collision_system),
     );
     // TASK-600: every-frame jump-edge capture in Play, after the
@@ -2073,64 +2075,30 @@ pub fn add_preview_gameplay_systems(app: &mut App) {
             .run_if(in_play_mode)
             .after(bevy::input::InputSystems),
     );
-    app.add_systems(
+    // TASK-611: the shared world step itself — one registration
+    // (system set, chain order, tick-gated patrol/pickup/burst/
+    // match, step clock) shared with headless/export and the
+    // player window. Preview policy is only the Play gate and
+    // the local anchors: after the preview velocity integrator
+    // and animation playback, before frame-end events. The
+    // chain orders pickup collection before match evaluation
+    // with a deferred flush between them, so the score settles
+    // on the collection tick in every executor (the old preview
+    // tuple had no pickup→match edge and lagged one frame under
+    // pooled executors). Declared limit (unchanged): an actor
+    // carrying BOTH a LogicBinding (preview Velocity route) and
+    // a PlatformProfile would integrate twice in Play — do not
+    // author both on one actor until the preview spawner guards
+    // it. TASK-571 latching stays observational (never freezes
+    // movement), like every other profile; `publish_match_state`
+    // below surfaces the tuple on the preview metrics.
+    gameplay_runtime::add_gameplay_systems_in(
+        app,
         Update,
-        (
-            player_movement_system,
-            jump_system,
-            // TASK-578: shared platform integrator (gravity +
-            // swept landing over explicit colliders), same fixed
-            // order as the headless bundle — legacy movement/jump
-            // skip profile actors, pickup sees post-landing
-            // positions. Inert without PlatformProfile actors.
-            // Declared limit: an actor carrying BOTH a LogicBinding
-            // (preview Velocity route) and a PlatformProfile would
-            // integrate twice in Play — do not author both on one
-            // actor until the preview spawner guards it.
-            platform_profile_system,
-            enemy_patrol_system,
-            pickup_collision_system,
-            // TASK-203: score/win/lose evaluation, same definition
-            // as the headless/export bundle. TASK-571: Play enter
-            // resets totals via `apply_match_reset_request` above
-            // and `publish_match_state` surfaces the tuple on the
-            // preview metrics the HUD reads; latching stays
-            // observational (never freezes movement), like every
-            // other profile — drivers stop feeding ticks, the HUD
-            // now shows the terminal state instead.
-            match_outcome_system,
-        )
-            .run_if(in_play_mode)
-            .after(integrate_preview_velocity)
-            .after(advance_animation_clips)
-            .before(emit_events),
-    );
-    // Lab chain (TASK-229): the same six systems, same order as
-    // the headless bundle — preview policy adds only Play gating
-    // and placement in the preview chain (after the velocity
-    // integrator, before frame-end events, before pickup/match
-    // so carried/granted state is visible the same tick).
-    app.add_systems(
-        Update,
-        (
-            lab_tick_system,
-            lab_platform_system,
-            lab_carry_system,
-            lab_mover_system,
-            lab_projectile_system,
-            lab_sensing_system,
-        )
-            .chain()
-            .run_if(in_play_mode)
-            .after(integrate_preview_velocity)
-            .after(advance_animation_clips)
-            .after(player_movement_system)
-            .after(jump_system)
-            .after(platform_profile_system)
-            .after(enemy_patrol_system)
-            .before(pickup_collision_system)
-            .before(match_outcome_system)
-            .before(emit_events),
+        in_play_mode,
+        Some(integrate_preview_velocity),
+        Some(advance_animation_clips),
+        Some(emit_events),
     );
     // TASK-571: surface the match tuple on the preview metrics the
     // HUD polls (`get_preview_metrics_wasm`), after the outcome
@@ -2141,18 +2109,6 @@ pub fn add_preview_gameplay_systems(app: &mut App) {
         publish_match_state
             .run_if(in_play_mode)
             .after(match_outcome_system),
-    );
-    // TASK-569: pickup burst fragments, same definition as the
-    // headless bundle — spawned by `pickup_collision_system` on
-    // collection, advanced here in Play. Unnamed sprites reusing
-    // the pickup's sprite, so they render where the pickup did
-    // and never enter snapshots or the match capture.
-    app.add_systems(
-        Update,
-        pickup_burst_system
-            .run_if(in_play_mode)
-            .after(pickup_collision_system)
-            .before(emit_events),
     );
 }
 
@@ -6583,9 +6539,10 @@ mod play_match_surface_tests {
         // Collect the three seeds, then touch the goal: win latches.
         for x in [-100.0f32, 0.0, 100.0] {
             teleport(&mut app, player, x);
-            // Two frames: the pickup despawn flushes at the schedule
-            // sync point, so the score tuple settles one frame after
-            // the collection frame in the preview executor.
+            // Two frames (TASK-611: the shared chain flushes the
+            // despawn before match evaluation on the collection
+            // frame itself — see
+            // `pickup_score_settles_on_the_collection_frame`).
             frame(&mut app);
             frame(&mut app);
         }
@@ -6625,6 +6582,87 @@ mod play_match_surface_tests {
         assert!(
             crate::scene_session::is_dirty(),
             "Stop dirties the preview world so the Edit rebuild respawns collected pickups"
+        );
+    }
+
+    /// TASK-611 (AC1): collection and score settle on the SAME
+    /// frame — the preview chain orders pickup collection before
+    /// match evaluation with a command flush between them, so
+    /// the marker never lags one frame behind the pickup. Before
+    /// the shared chain the tuple had no pickup→match edge and
+    /// the score settled one frame late (see the two-frame
+    /// tolerance in `play_enter_resets_match_win_latches...`).
+    #[test]
+    fn pickup_score_settles_on_the_collection_frame() {
+        install_test_session();
+        // Default (pooled) executor on purpose: the single-threaded
+        // executor flushes deferred commands between every system
+        // and masks the missing pickup→match ordering edge. The
+        // pooled executor only flushes on ordering dependencies,
+        // so without the edge the score reads the pre-despawn
+        // pickup count for one frame.
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins);
+        app.add_plugins(bevy::input::InputPlugin);
+        app.world_mut().insert_resource(PlayMode::Playing);
+        app.world_mut()
+            .insert_resource(TransformSnapshot::default());
+        app.add_systems(Update, process_play_mode_request);
+        add_preview_gameplay_systems(&mut app);
+        app.update();
+        let world = app.world_mut();
+        let player = world
+            .spawn((
+                SceneEntity,
+                Name::new("Player"),
+                Transform::from_translation(Vec3::new(-200.0, 0.0, 0.0)),
+                PlayerController::default(),
+            ))
+            .id();
+        world.spawn((
+            SceneEntity,
+            Name::new("Pickup"),
+            Transform::from_translation(Vec3::new(-100.0, 0.0, 0.0)),
+            Pickup,
+        ));
+        reset_match_state(world);
+        teleport(&mut app, player, -100.0);
+        frame(&mut app);
+        assert_eq!(
+            app.world().resource::<MatchState>().score,
+            1,
+            "recogida antes de evaluación del marcador, mismo frame"
+        );
+    }
+
+    /// TASK-611 (AC1): `MatchState.tick` counts declared physics
+    /// ticks, not draw frames. Twelve 1/60 draws with RIGHT held
+    /// (two 0.1 s ticks) advance the player 40 units and the
+    /// tick counter by exactly 2 — frame number is never
+    /// equated with physical time.
+    #[test]
+    fn match_tick_counts_physics_ticks_not_draw_frames() {
+        install_test_session();
+        let (mut app, player) = flat_app();
+        request(PlayModeRequest::Enter);
+        frame(&mut app);
+        frame(&mut app);
+        let ticks_before = app.world().resource::<MatchState>().tick;
+        let draw = Duration::from_secs_f32(1.0 / 60.0);
+        for _ in 0..12 {
+            apply_tick_input(app.world_mut(), &TickInput::RIGHT);
+            set_manual_clock(app.world_mut(), draw);
+            app.update();
+        }
+        let x = app.world().get::<Transform>(player).unwrap().translation.x;
+        assert!(
+            (x - -160.0).abs() < 0.01,
+            "12 draws at RIGHT = 2 physics ticks = 40 units: x={x}"
+        );
+        assert_eq!(
+            app.world().resource::<MatchState>().tick,
+            ticks_before + 2,
+            "tick counter advances per physics tick, not per frame"
         );
     }
 
