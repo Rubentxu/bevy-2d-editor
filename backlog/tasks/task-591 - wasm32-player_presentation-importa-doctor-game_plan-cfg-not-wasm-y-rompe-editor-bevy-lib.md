@@ -3,10 +3,10 @@ id: TASK-591
 title: >-
   wasm32: player_presentation importa doctor::game_plan (cfg not-wasm) y rompe
   editor-bevy --lib
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-27T16:05:18Z'
-updated_date: '2026-12-27T16:05:37Z'
+updated_date: '2026-12-27T16:08:43Z'
 labels: []
 dependencies: []
 priority: high
@@ -25,3 +25,9 @@ Regresión de TASK-584 detectada en TASK-583: crates/editor-bevy/src/player_pres
 - [ ] #2 Tests nativos player_presentation 15/15 siguen verdes y diagnósticos nativos intactos
 - [ ] #3 cargo check --target wasm32-unknown-unknown -p editor-wasm sigue limpio
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Espejo local campo a campo de PlanDiagnostic/Kind/Severity bajo cfg(wasm32) en player_presentation.rs (+101, sin borrados); import canónico intacto en nativo tras cfg(not(wasm32)). Verificado supervisor: cargo check wasm32 -p editor-bevy --lib Finished sin errores; worker: tests nativos 15/15 y editor-wasm limpio. Commit 8ba0a83.
+<!-- SECTION:FINAL_SUMMARY:END -->
