@@ -5882,6 +5882,92 @@ mod animation_clip_tests {
         assert_eq!(vel.linvel.y, 0.0);
     }
 
+    // TASK-555 [LUMI-01]: numeric characterization of the Play
+    // logic-graph jump arc at the integrator's native 60 Hz — rest,
+    // ascent (650 px/s impulse, the TASK-147 scale for force 1.0),
+    // apex, floor landing, and a second leap after landing. The
+    // grounded gate that decides whether a fresh impulse may apply
+    // lives in `actuator_bus::apply_single_output` ("impulse" arm);
+    // this test pins the `grounded` signal that gate reads, frame by
+    // frame, plus the arc numbers GAME-09 asks both routes to share.
+    #[test]
+    fn task555_play_jump_arc_numbers_at_60hz() {
+        let floors = [FloorRect {
+            left: -448.0,
+            right: 448.0,
+            top: -224.0,
+        }];
+        let half = Vec2::new(24.0, 24.0);
+        let rest_y = -200.0;
+        let mut pos = Vec3::new(0.0, rest_y, 0.0);
+        let mut vel = Velocity {
+            grounded: true,
+            ..Default::default()
+        };
+
+        // Rest: gravity settles the entity on the floor top.
+        for _ in 0..5 {
+            integrate_step(&mut pos, &mut vel, half, 1.0 / 60.0, &floors, Some(-224.0));
+        }
+        assert_eq!(pos.y, rest_y);
+        assert!(vel.grounded);
+
+        // Leap 1: impulse the actuator applies for force 1.0 while
+        // grounded (650 px/s). Record apex rise + frame indices.
+        vel.linvel.y += 650.0;
+        let mut apex = rest_y;
+        let mut apex_frame = 0usize;
+        let mut land_frame: Option<usize> = None;
+        for frame in 1..=120 {
+            integrate_step(&mut pos, &mut vel, half, 1.0 / 60.0, &floors, Some(-224.0));
+            if pos.y > apex {
+                apex = pos.y;
+                apex_frame = frame;
+            }
+            if frame > 1 && vel.grounded {
+                land_frame = Some(frame);
+                break;
+            }
+            if frame == apex_frame {
+                assert!(!vel.grounded, "airborne at the apex frame");
+            }
+        }
+        let rise = apex - rest_y;
+        let land = land_frame.expect("leap lands within 120 frames");
+        eprintln!(
+            "TASK-555 play arc: rise={rise:.1}px apex_frame={apex_frame} land_frame={land}"
+        );
+        // Continuous-time rise is v^2/2g = 150.9 px; semi-implicit
+        // Euler at 60 Hz lands slightly below. Bounds pin the arc
+        // without pretending bit-exactness across dt choices.
+        assert!(
+            (130.0..=165.0).contains(&rise),
+            "apex rise {rise} px within [130,165] (continuous 150.9)"
+        );
+        assert!(
+            (45..=70).contains(&land),
+            "airtime {land} frames within [45,70] (continuous ~56)"
+        );
+        assert_eq!(pos.y, rest_y, "lands back on the floor top");
+        assert_eq!(vel.linvel.y, 0.0);
+        assert!(vel.grounded, "grounded again: a second leap may apply");
+
+        // Leap 2 after landing: same impulse, same arc.
+        vel.linvel.y += 650.0;
+        let mut apex2 = rest_y;
+        for _ in 0..120 {
+            integrate_step(&mut pos, &mut vel, half, 1.0 / 60.0, &floors, Some(-224.0));
+            apex2 = apex2.max(pos.y);
+        }
+        assert_eq!(pos.y, rest_y, "second leap lands too");
+        assert!(
+            (apex2 - rest_y - rise).abs() < 1.0,
+            "second leap apex matches the first ({} vs {rise})",
+            apex2 - rest_y
+        );
+        assert!(vel.grounded);
+    }
+
     #[test]
     fn integrate_step_walking_off_edge_falls_instead_of_virtual_floor() {
         let floors = [FloorRect {
