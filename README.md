@@ -19,11 +19,37 @@ Open <http://localhost:5173> in Chromium or Chrome.
 
 ## Download (no build)
 
-Prebuilt assets for `v0.110.13` are on [GitHub Releases](https://github.com/Rubentxu/bevy-2d-editor/releases/tag/v0.110.13). Download both tarballs and `SHA256SUMS`, then verify integrity (run from the download directory):
+Prebuilt assets for `v0.110.13` are on [GitHub Releases](https://github.com/Rubentxu/bevy-2d-editor/releases/tag/v0.110.13): both tarballs plus `SHA256SUMS` and `CANDIDATE-MANIFEST.json` (the candidate identity: version, commit, per-artifact and per-binary digests).
+
+### One journey, no privileges (recommended)
+
+No compiler, no `sudo`, no system paths. From a checkout (or a directory holding the downloaded candidate files), install into your user profile with one command:
+
+```sh
+scripts/install-user.sh <candidate-dir>   # e.g. a downloaded release dir, or dist/candidates/<candidate-id>
+bevy2d open                               # Studio at http://127.0.0.1:8000, browser opens
+bevy2d version --json                     # what is installed (from the install receipt)
+bevy2d doctor                             # install diagnosis (receipt, digests, links)
+bevy2d uninstall                          # removes only this install's own files
+```
+
+The installer verifies `SHA256SUMS` and the manifest hashes first (a tampered candidate installs nothing), then lays down a versioned payload, links the eight tools plus `bevy2d` into your bin dir, and writes a receipt copied from `CANDIDATE-MANIFEST.json` — never a hand-written version string. Re-running it over the same candidate is idempotent; a newer candidate replaces the older payload. It starts no proxy and no MCP server, and it never edits your shell startup files: if `~/.local/bin` is not on your `PATH` it prints the one `export` line to add yourself. Installing needs only `tar`, `sha256sum` and `python3`; `bevy2d open` additionally needs `node` to serve the bundle. Paths (all overridable for tests with `--data-home` / `--bin-dir`):
+
+| What | Where (defaults) |
+| --- | --- |
+| Payload + receipt | `${XDG_DATA_HOME:-~/.local/share}/bevy2d-editor/` (`versions/<candidate-id>/`, `current`, `receipt.json`) |
+| Commands | `${XDG_BIN_HOME:-~/.local/bin}/` — symlinks: the eight tools + `bevy2d` |
+| Menu entry | `${XDG_DATA_HOME:-~/.local/share}/applications/bevy2d-editor.desktop` (`--no-desktop` skips it) |
+
+`bevy2d open` binds loopback only, at a stable origin (`http://127.0.0.1:8000/`); if that port is busy it says so and exits without silently moving to another origin — re-run with `--port <free-port>`. Recovery: `bevy2d doctor` names the failing check; re-running the installer over the same candidate refreshes a damaged install. The optional AI proxy (`ai-proxy`) reads your `OPENAI_API_KEY` from the environment only — the key is never written into the bundle, the receipt, or any generated config. Supported platform: Linux x86_64 on Ubuntu 24.04 or newer (glibc ≥ 2.39, TASK-521).
+
+### Manual tar journey (unchanged)
+
+If you prefer to place the files yourself, the original flow still works. Download and verify (run from the download directory):
 
 ```sh
 curl -fLO https://github.com/Rubentxu/bevy-2d-editor/releases/download/v0.110.13/bevy2d-editor-0.110.13-native-x86_64-unknown-linux-gnu.tar.gz
-curl -fLO https://github.com/Rubentxu/bevy-2d-editor/releases/download/v0.110.13/bevy2d-editor-0.110.13-web-x86_64-unknown-linux-gnu.tar.gz
+curl -fLO https://github.com/Rubentxu/bevy-2d-editor/releases/download/v0.110.13/bevy2d-editor-0.110.13-web.tar.gz
 curl -fLO https://github.com/Rubentxu/bevy-2d-editor/releases/download/v0.110.13/SHA256SUMS
 sha256sum -c SHA256SUMS
 ```
@@ -39,14 +65,14 @@ editor-scene-cli --help
 Web editor — static bundle, served locally:
 
 ```sh
-tar -xzf bevy2d-editor-0.110.13-web-x86_64-unknown-linux-gnu.tar.gz
-cd bevy2d-editor-0.110.13-web-x86_64-unknown-linux-gnu
+tar -xzf bevy2d-editor-0.110.13-web.tar.gz
+cd bevy2d-editor-0.110.13-web
 python3 -m http.server 8000
 ```
 
 Open <http://localhost:8000> in Chromium or Chrome.
 
-Tested platform: `x86_64-unknown-linux-gnu`. The editor is a web app (no desktop binary), and `editor-code-mode` is fail-closed: it needs a reachable OpenSandbox provider and executes nothing on the host without one.
+Tested platform: `x86_64-unknown-linux-gnu` (Ubuntu 24.04 baseline, glibc 2.39). The editor is a web app (no desktop binary), and `editor-code-mode` is fail-closed: it needs a reachable OpenSandbox provider and executes nothing on the host without one.
 
 ## Features
 

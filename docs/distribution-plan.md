@@ -999,3 +999,78 @@ Evidencia ejecutada (2026-12-27):
   promoción beta) contra la copia real: `result=PROMOTED`. Ejecución
   completa del pipeline de release: `NOT_RUN` (exige builds pesados y
   árbol limpio; en esta sesión el árbol está sucio por otra sesión).
+
+## 13. Instalación de usuario en un único recorrido (TASK-526 / DIST-07)
+
+El recorrido manual de TASK-313 exigía descargar por separado dos
+tarballs y `SHA256SUMS`, verificar a mano, extraer en el directorio de
+descarga, exportar `PATH` en cada shell, servir la web con un servidor
+estático elegido por el usuario (puerto recordado a mano) y desinstalar
+borrando directorios sin registro de lo instalado. Se conserva como
+ruta manual, pero el recorrido recomendado es ahora único y sin
+privilegios (sin `sudo`, sin rutas del sistema, sin toolchain de
+desarrollo):
+
+```sh
+scripts/install-user.sh <candidate-dir>   # candidato TASK-520 o dir descargado de la release
+bevy2d open        # bundle web propio en http://127.0.0.1:8000 (loopback)
+bevy2d version --json
+bevy2d doctor
+bevy2d uninstall   # solo ficheros propios del receipt
+```
+
+Contrato de la instalación:
+
+- **Verificación previa**: `sha256sum -c SHA256SUMS` y hashes de cada
+  artefacto del `CANDIDATE-MANIFEST.json` contra los bytes; un
+  candidato manipulado no instala nada. Directorio explícito siempre
+  (sin glob que elija el primer candidato).
+- **Destino XDG** (`--data-home`/`--bin-dir` para pruebas): payload
+  versionado en `${XDG_DATA_HOME:-~/.local/share}/bevy2d-editor/`
+  (`versions/<candidate-id>/`, enlace `current`), comandos enlazados
+  en `${XDG_BIN_HOME:-~/.local/bin}/` (los ocho binarios + `bevy2d`;
+  se niega a sobrescribir ficheros ajenos) y entrada `.desktop`
+  (`--no-desktop` la omite). Nunca edita rc de shell: si el bin dir no
+  está en `PATH`, imprime la línea `export` a añadir.
+- **Receipt** (`receipt.json`, atómico vía temporal + rename):
+  versión/commit/tree/candidate/target y digests de artefactos y
+  binarios copiados del manifiesto — nunca texto a mano — más
+  `owner` (usuario/uid/home) y rutas/ficheros instalados.
+  `bevy2d version [--json]` lee siempre el receipt.
+- **Idempotencia**: reinstalar el mismo candidato refresca el payload
+  sin duplicar enlaces ni versiones; instalar otro candidato sustituye
+  el anterior y poda el payload viejo. Nada se arranca al instalar
+  (ni `ai-proxy` ni MCP); los ocho comandos mantienen su interfaz. La
+  clave `OPENAI_API_KEY` del proxy opcional vive solo en el entorno
+  del usuario: nunca en el bundle, el receipt ni config generada.
+- **`bevy2d open`**: sirve el bundle instalado con el contrato de
+  TASK-522 (`serve-bundle.mjs` vendorizado en el payload: MIME wasm
+  correcto, ausentes = 404 real, sin fallback HTML para ficheros),
+  solo loopback, origen/puerto estables por defecto
+  (`127.0.0.1:8000`). Puerto ocupado ⇒ error explícito (exit 3) sin
+  cambiar de origen en silencio (`--port` para elegir otro). Abre el
+  navegador con `xdg-open` salvo `--no-browser`. Requiere `node` solo
+  para servir; instalar no lo exige.
+- **Desinstalación**: guiada por el receipt; borra únicamente los
+  enlaces del bin dir que apuntan dentro del app dir, el payload, el
+  `.desktop` y el receipt. Ficheros ajenos en esos directorios se
+  preservan (probado). Idempotente.
+- **Diagnóstico**: `bevy2d doctor` comprueba receipt/owner, payload
+  `current`, presencia y sha256 de los ocho binarios contra el
+  receipt, bundle web, `serve-bundle.mjs`, `node` y enlaces.
+
+Evidencia (`scripts/test-install-user.sh`, candidato baseline
+`0.110.13-74f59f605983-x86_64-unknown-linux-gnu`, `HOME`/`XDG`
+temporales fuera del checkout, `PATH` sin cargo/rustc, puerto 531xx):
+`TEST-INSTALL-USER result=PASS pass=34 fail=0` — candidato manipulado
+rechazado sin instalar, instalación + receipt == manifiesto, enlaces
+×9, `version`/`doctor`/binario instalados, apertura servida
+(WASM `application/wasm`, ausente 404), puerto ocupado rechazado con
+origen intacto, reinstalación idempotente (1 versión), actualización a
+otro candidato conmutando el receipt y podando el payload anterior,
+desinstalación limpia preservando un fichero ajeno y segunda
+desinstalación sin efecto. No verificado: apertura del navegador gráfico vía `xdg-open`
+(sin escritorio en el entorno de prueba; se ejerce con
+`--no-browser`) ni ejercicio del editor en GUI sobre el origen
+instalado (la cobertura GUI del bundle es la de TASK-522); el puerto
+`5173` compartido no se tocó.

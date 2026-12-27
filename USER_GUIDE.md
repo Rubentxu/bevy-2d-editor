@@ -5,6 +5,20 @@
 
 ![Editor overview — empty scene](docs/screenshots/02-empty-scene.png)
 
+## Install without building (Studio local)
+
+With prebuilt release assets there is nothing to compile and no administrator rights are needed. One command installs the verified candidate into your user profile (XDG paths, receipt with version/digests/target) and `bevy2d open` then serves the editor at <http://127.0.0.1:8000>:
+
+```sh
+scripts/install-user.sh <candidate-dir>
+bevy2d open            # editor; --port N si el 8000 esta ocupado
+bevy2d version --json  # que version/commit quedo instalado
+bevy2d doctor          # diagnostico de la instalacion
+bevy2d uninstall       # desinstala solo los ficheros propios
+```
+
+Full paths, verification, recovery and the manual tar alternative: [README — Download](README.md#download-no-build). The editor itself is the same web app described below; project data stays in your browser (OPFS).
+
 ## Place a sprite in 60 seconds
 
 ![Scene with entities](docs/screenshots/03-scene-with-entities.png)
