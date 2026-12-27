@@ -1,9 +1,10 @@
 ---
 id: TASK-584
 title: Ver y oír el mismo juego al exportar animaciones y efectos
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-27T14:55:35Z'
+updated_date: '2026-12-27T15:44:05Z'
 labels: []
 dependencies:
   - TASK-577
@@ -29,3 +30,9 @@ Fuente: Bevy-2D-R16-Play-Build-Export.zip (PG-14), integración 2026-12-27 sobre
 - [ ] #2 Salto, recogida y victoria disparan una vez su WAV. El modo sin dispositivo de audio sigue siendo jugable con aviso. Confirmar escucha real o declarar pendiente.
 - [ ] #3 Comprobar referencias y licencias dentro del paquete trasladado. Presentación no cambia la trayectoria ni el score.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+CIERRE CONDICIONADO (cableado en play-window delegado a TASK-583). player_presentation.rs: resolve_sprite (atlas/UV/alfa probados, spawn Sprite real rect (64,0)), clip_sample_instants dos instantes + wrap, capa raster offscreen verde (test #[ignore] del harness), resolve_font probado sintéticamente (ninguna escena declara fuente hoy, declarado), pickup_effect_for con constantes gameplay-runtime. Diagnósticos PlanDiagnostic bloqueantes unsupported_graphic/plugin con hint. AudioCueBus: un WAV por evento (dedupe), banco regenera byte a byte salto/recogida/victoria (seeds 5691-93), consumidor Bevy real probado; sin dispositivo jugable con aviso NOT_RUN audible declarado. verify_package sobre fixture TASK-580 (missing_file y licencia sin cubrir nombrados). Invariancia trayectoria/score probada con/sin presentación. Verificado supervisor: player_presentation 15/15 (+1 ignored). Commit 8cf719c. Pendiente: cableado fino en play-window (asignado a TASK-583 vía followup).
+<!-- SECTION:FINAL_SUMMARY:END -->
