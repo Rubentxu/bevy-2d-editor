@@ -1,10 +1,10 @@
 ---
 id: TASK-569
 title: Ampliar la campaña a ocho niveles con efectos y audio procedural
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-27T08:59:19Z'
-updated_date: '2026-12-27T08:59:46Z'
+updated_date: '2026-12-27T12:04:04Z'
 labels:
   - r15
   - lumi
