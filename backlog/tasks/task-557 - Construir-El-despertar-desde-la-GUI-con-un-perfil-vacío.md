@@ -1,10 +1,10 @@
 ---
 id: TASK-557
 title: Construir El despertar desde la GUI con un perfil vacío
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-27T08:57:35Z'
-updated_date: '2026-12-27T08:59:37Z'
+updated_date: '2026-12-27T09:12:20Z'
 labels:
   - r15
   - lumi

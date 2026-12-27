@@ -3,10 +3,10 @@ id: TASK-563
 title: >-
   Detectar capacidades sin evidencia y seleccionar la siguiente prueba por
   impacto
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-27T08:58:27Z'
-updated_date: '2026-12-27T09:00:03Z'
+updated_date: '2026-12-27T09:12:19Z'
 labels:
   - r15
   - lumi
@@ -23,7 +23,13 @@ ordinal: 563000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Derivar celdas y restricciones del inventario y pasaportes. Asociar solo pruebas con efecto observado. Mostrar sin evidencia, no aplicable y falta de exposición por separado.
-- [ ] #2 Una nueva capacidad y una prueba retirada cambian la selección. Detectar referencias rotas y pruebas huérfanas. Las tareas de escenario integran sus propias specs.
-- [ ] #3 Comparar selector frío y caliente y coste por rol. Mantener gates y receipts vigentes, sin agentes remotos ni vídeo obligatorio en Quick.
+- [x] #1 Derivar celdas y restricciones del inventario y pasaportes. Asociar solo pruebas con efecto observado. Mostrar sin evidencia, no aplicable y falta de exposición por separado.
+- [x] #2 Una nueva capacidad y una prueba retirada cambian la selección. Detectar referencias rotas y pruebas huérfanas. Las tareas de escenario integran sus propias specs.
+- [x] #3 Comparar selector frío y caliente y coste por rol. Mantener gates y receipts vigentes, sin agentes remotos ni vídeo obligatorio en Quick.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Supervision reverifico: capability-coverage.mjs corre (114 capacidades desde capabilities.json) sobre dfd0717. Matriz regenerada sin discrepancias contra el TSV del paquete; veredictos: 64 con testigo, 30 declarado-sin-testigo (ejercido indirectamente), 20 sin-evidencia (kinds frontend-workspace). Siguiente prueba seleccionada por impacto: testigo MCP nominal de logic.apply_command. Ninguna capacidad declarada verificada por esta tarea.
+<!-- SECTION:FINAL_SUMMARY:END -->

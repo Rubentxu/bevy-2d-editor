@@ -1,10 +1,10 @@
 ---
 id: TASK-558
 title: Crear El despertar con SDK y verificarlo desde la CLI
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-27T08:57:44Z'
-updated_date: '2026-12-27T08:59:38Z'
+updated_date: '2026-12-27T09:12:20Z'
 labels:
   - r15
   - lumi
