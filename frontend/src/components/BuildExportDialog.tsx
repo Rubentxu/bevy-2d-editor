@@ -4,8 +4,9 @@
  *
  * This page cannot run the native builders, open a host folder,
  * or stat the host disk — and the dialog never pretends
- * otherwise (TASK-581 honesty inherited). The primary action,
- * "Build & Run", prepares ONE precise revision of this origin's
+ * otherwise (TASK-581 honesty inherited). The primary action
+ * (TASK-603: labelled as a download, never as building or
+ * launching here) prepares ONE precise revision of this origin's
  * project as a downloadable package (destination + profile/
  * target + chosen start scene from the ordered scene list) and
  * shows the exact native commands: build, build with `--run`
@@ -224,11 +225,27 @@ export default function BuildExportDialog({
       <h4 id={`${testIdPrefix}-export-title`} style={{ margin: "8px 0 4px" }}>
         Export an identified build
       </h4>
-      <p style={{ color: "#cbd5e0", fontSize: 13, lineHeight: 1.5 }}>
-        Export packs an existing native build folder by its immutable id
-        (from its <code>BUILD-INFO.json</code>) — it never rebuilds the
-        project. This page packs nothing itself; run the command below in a
-        terminal.
+      <p
+        data-testid="build-export-export-help"
+        style={{ color: "#cbd5e0", fontSize: 13, lineHeight: 1.5 }}
+      >
+        Export packs an existing native build folder by its immutable id —
+        it never rebuilds the project. The id is not a property inside{" "}
+        <code>BUILD-INFO.json</code> (that file has no <code>build_id</code>{" "}
+        property): it is the SHA-256 of the <code>BUILD-INFO.json</code>{" "}
+        file bytes, or the <code>build_id</code> printed in the native build
+        receipt. The <code>plan_fingerprint</code> property inside{" "}
+        <code>BUILD-INFO.json</code> is also accepted as the id. Get the
+        SHA-256 in a terminal with{" "}
+        <code data-testid="build-export-export-sha-hint">
+          sha256sum &apos;
+          {`${exportBuildDir.trim().replace(/\/+$/, "")}/BUILD-INFO.json`}
+          &apos;
+        </code>{" "}
+        — the printed hex digest is the id. A wrong id refuses to export
+        (build_id_mismatch), packs nothing, and — this command passes no{" "}
+        <code>--force</code> — leaves any previous export file untouched.
+        This page packs nothing itself; run the command below in a terminal.
       </p>
       <label style={{ display: "block", fontSize: 13, padding: "3px 0" }}>
         Build folder{" "}
@@ -242,11 +259,11 @@ export default function BuildExportDialog({
         />
       </label>
       <label style={{ display: "block", fontSize: 13, padding: "3px 0" }}>
-        Build id (BUILD-INFO.json build_id){" "}
+        Build id (SHA-256 of BUILD-INFO.json bytes){" "}
         <input
           type="text"
           value={exportBuildId}
-          aria-label="Immutable build id from BUILD-INFO.json"
+          aria-label="Immutable build id: SHA-256 of the BUILD-INFO.json bytes, or build_id from the native build receipt"
           data-testid="build-export-export-build-id"
           style={{ width: "70%" }}
           onChange={(e) => setExportBuildId(e.target.value)}
@@ -565,11 +582,16 @@ export default function BuildExportDialog({
           </>
         ) : (
           <>
-            <p style={{ color: "#cbd5e0", fontSize: 14, lineHeight: 1.5 }}>
+            <p
+              id="build-export-no-host-hint"
+              data-testid="build-export-no-host-hint"
+              style={{ color: "#cbd5e0", fontSize: 14, lineHeight: 1.5 }}
+            >
               This page cannot build or launch a game on your machine.
-              Confirming downloads a package of one precise revision plus the
-              exact native commands (build / Build &amp; Run / export) to run
-              in a terminal — nothing is executed from here.
+              Confirming only prepares a download: a package of one precise
+              revision plus the exact native commands (build / Build &amp;
+              Run / export) to run in a terminal — nothing is built, launched
+              or executed from here.
             </p>
             <p
               data-testid="build-export-origin"
@@ -749,12 +771,13 @@ export default function BuildExportDialog({
                 <button
                   type="button"
                   className="primary"
-                  aria-label="Build and run (prepares the package and the exact native Build and Run command)"
+                  aria-label="Prepare build package download — this page builds and launches nothing; it downloads the package and the exact native Build and Run command to run in a terminal"
+                  aria-describedby="build-export-no-host-hint"
                   disabled={confirmDisabled}
                   data-testid="build-export-confirm-btn"
                   onClick={() => onConfirm(confirmArgs())}
                 >
-                  Build &amp; Run
+                  Prepare build package download
                 </button>
               )}
             </div>

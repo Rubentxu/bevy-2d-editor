@@ -10,7 +10,8 @@
  * profile/target, the start scene from the ordered scene list
  * (icon, name, version, size estimate per scene), and one
  * precise project revision packaged exactly as stored in this
- * origin's OPFS. Confirming ("Build & Run") downloads that
+ * origin's OPFS. Confirming (the "Prepare build package
+ * download" button, TASK-603) downloads that
  * package plus the exact native commands — build, build with
  * `--run`, open-folder, and export-by-immutable-id — and the
  * package manifest records the plan fingerprint before/after,
@@ -563,7 +564,7 @@ export function validateBuildId(buildId: string): BuildExportValidation | null {
   if (!id) {
     return {
       code: "build_id_empty",
-      message: "Paste the build id from BUILD-INFO.json (build_id / build_info_sha256) of the built folder you want to export.",
+      message: "Paste the build id of the built folder you want to export: the SHA-256 of its BUILD-INFO.json bytes (run `sha256sum '<build folder>/BUILD-INFO.json'`) or the build_id printed in the native build receipt. BUILD-INFO.json holds no build_id property.",
       originPath: null,
       blocking: true,
     };
@@ -571,7 +572,7 @@ export function validateBuildId(buildId: string): BuildExportValidation | null {
   if (/[\s'"]/.test(id)) {
     return {
       code: "build_id_invalid",
-      message: `Build id "${id}" contains spaces or quotes — copy the exact 64-character hex id from BUILD-INFO.json.`,
+      message: `Build id "${id}" contains spaces or quotes — copy the exact 64-character hex SHA-256 of the BUILD-INFO.json bytes (or the build_id from the native build receipt).`,
       originPath: null,
       blocking: true,
     };
@@ -581,7 +582,7 @@ export function validateBuildId(buildId: string): BuildExportValidation | null {
   }
   return {
     code: "build_id_invalid",
-    message: `Build id "${id}" is neither a 64-hex BUILD-INFO SHA-256 nor a plan fingerprint — nothing will match it at export time.`,
+    message: `Build id "${id}" is neither a 64-hex BUILD-INFO SHA-256 nor a plan fingerprint (the plan_fingerprint property inside BUILD-INFO.json) — nothing will match it at export time; a wrong id there refuses and leaves any previous export untouched.`,
     originPath: null,
     blocking: true,
   };

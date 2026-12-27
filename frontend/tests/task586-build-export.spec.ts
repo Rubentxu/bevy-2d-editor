@@ -35,6 +35,13 @@
  *    tar verified + consumer-tested headless
  *  - focus: Close is focused on done; closing returns focus to
  *    the File menu trigger
+ *  - TASK-603 (L17-06 R22): export help names the real id source
+ *    (SHA-256 of BUILD-INFO.json bytes via sha256sum, or the
+ *    build receipt's build_id — BUILD-INFO.json has NO build_id
+ *    property); the shown command exports that build + verifies
+ *    it, and a foreign id fails natively without replacing the
+ *    last valid export; the Build button reads as a download
+ *    preparation, Escape returns focus, copy works by keyboard
  *
  * Config: playwright.task586.config.ts (port 53586).
  * Screenshot: $TMPDIR/task586/task586-build-export.png
@@ -46,6 +53,7 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
@@ -280,7 +288,11 @@ test.describe("TASK-586 Build/Export Game (native postcondition)", () => {
   test("selector → package → native build/export → focus return", async ({
     browser,
   }) => {
-    const context = await browser.newContext({ acceptDownloads: true });
+    const context = await browser.newContext({
+      acceptDownloads: true,
+      // TASK-603: keyboard-copy lane reads back the clipboard.
+      permissions: ["clipboard-read", "clipboard-write"],
+    });
     const page = await context.newPage();
     let downloadCount = 0;
     page.on("download", () => {
@@ -347,7 +359,40 @@ test.describe("TASK-586 Build/Export Game (native postcondition)", () => {
     await expect(page.locator('[data-testid="build-export-confirm-btn"]')).toBeDisabled();
     await destination.fill("dist/games/be586-game");
     await expect(page.locator('[data-testid="build-export-confirm-btn"]')).toBeEnabled();
+    // TASK-603 AC3: with no native host the primary button must
+    // read as preparing a download, not as building/launching.
+    await expect(
+      page.locator('[data-testid="build-export-no-host-hint"]'),
+    ).toContainText("cannot build or launch");
+    await expect(
+      page.locator('[data-testid="build-export-no-host-hint"]'),
+    ).toContainText("only prepares a download");
+    const confirmBtn603 = page.locator(
+      '[data-testid="build-export-confirm-btn"]',
+    );
+    await expect(confirmBtn603).toContainText(/download/i);
+    await expect(confirmBtn603).not.toContainText("Build & Run");
+    await expect(confirmBtn603).toHaveAttribute(
+      "aria-label",
+      /builds and launches nothing/,
+    );
+    await expect(confirmBtn603).toHaveAttribute(
+      "aria-describedby",
+      "build-export-no-host-hint",
+    );
     await closeDialogByEscape(page);
+    // TASK-603 AC3: Escape returns focus to the File menu trigger.
+    await expect
+      .poll(
+        async () =>
+          page.evaluate(() => {
+            const el = document.activeElement as HTMLElement | null;
+            return el?.closest?.('[data-testid="menu-file"]') !== null &&
+              el?.classList.contains("menu-trigger");
+          }),
+        { timeout: 10_000 },
+      )
+      .toBe(true);
 
     // ── Insufficient-space lane (stubbed origin quota) ──
     await page.evaluate(() => {
@@ -536,6 +581,14 @@ test.describe("TASK-586 Build/Export Game (native postcondition)", () => {
     expect(existsSync(buildInfoPath)).toBe(true);
     const buildInfo = JSON.parse(readFileSync(buildInfoPath, "utf-8"));
     expect(buildInfo.start_scene).toBe(`scenes/${SCENE_B}.scene.json`);
+    // TASK-603 characterization: BUILD-INFO.json has NO build_id
+    // (nor build_info_sha256) property — the old help text sent
+    // users looking for one. The real id is the SHA-256 of the
+    // file bytes (computed above as buildId); plan_fingerprint
+    // IS a property and is also accepted natively as the id.
+    expect(buildInfo).not.toHaveProperty("build_id");
+    expect(buildInfo).not.toHaveProperty("build_info_sha256");
+    expect(buildInfo).toHaveProperty("plan_fingerprint");
     const executablePath = join(gameOut, buildInfo.executable as string);
     expect(existsSync(executablePath)).toBe(true);
     expect(
@@ -570,6 +623,44 @@ test.describe("TASK-586 Build/Export Game (native postcondition)", () => {
       .innerText({ timeout: 10_000 });
     expect(exportCommand).toContain(`--id '${buildId}'`);
     expect(exportCommand).toContain("export-game.sh export");
+    // TASK-603 AC1/AC2: help guides to the real id source and the
+    // shown order exports that build AND verifies the file.
+    expect(exportCommand).toContain("export-game.sh verify --tar");
+    expect(exportCommand).not.toContain("--force");
+    const exportHelp603 = page.locator(
+      '[data-testid="build-export-export-help"]',
+    );
+    await expect(exportHelp603).toContainText("SHA-256 of the");
+    await expect(exportHelp603).toContainText("bytes");
+    await expect(exportHelp603).toContainText("build receipt");
+    await expect(exportHelp603).toContainText("plan_fingerprint");
+    await expect(exportHelp603).toContainText(
+      "leaves any previous export file untouched",
+    );
+    await expect(dialog(page)).not.toContainText(
+      "(BUILD-INFO.json build_id)",
+    );
+    await expect(
+      page.locator('[data-testid="build-export-export-sha-hint"]'),
+    ).toContainText(`sha256sum '${gameOut}/BUILD-INFO.json'`);
+    await expect(
+      page.locator('[data-testid="build-export-export-build-id"]'),
+    ).toHaveAttribute("aria-label", /SHA-256 of the BUILD-INFO\.json bytes/);
+    // TASK-603 AC3: copy is reachable and operable by keyboard;
+    // the clipboard then holds the exact shown command.
+    await activateByKeyboard(page, "build-export-export-copy-btn");
+    await expect(dialog(page)).toContainText("Copied.", {
+      timeout: 10_000,
+    });
+    const clipped603 = await page.evaluate(() =>
+      navigator.clipboard.readText(),
+    );
+    expect(clipped603).toContain(`--id '${buildId}'`);
+    // Rerun hygiene (TASK-603): a tar left by a previous run in
+    // OUT_DIR would make the correct export below refuse to
+    // overwrite (by design); clear only this spec's own output.
+    rmSync(tarOut, { force: true });
+    rmSync(`${tarOut}.sha256`, { force: true });
 
     runNative(
       "bash",
@@ -593,6 +684,54 @@ test.describe("TASK-586 Build/Export Game (native postcondition)", () => {
       REPO_ROOT,
     );
     expect(verifyOut).toContain(buildId);
+    // TASK-603 AC2: a foreign id in the shown order fails
+    // natively (build_id_mismatch, nothing packed) and leaves
+    // the last valid export byte-identical — no --force, no
+    // silent substitution.
+    const validTarSha603 = sha256File(tarOut);
+    const foreignId603 = "0".repeat(64);
+    expect(foreignId603).not.toBe(buildId);
+    await buildIdInput.focus();
+    await page.keyboard.press("Control+a");
+    await page.keyboard.type(foreignId603);
+    const foreignCommand603 = await page
+      .locator('[data-testid="build-export-export-command"]')
+      .innerText({ timeout: 10_000 });
+    expect(foreignCommand603).toContain(`--id '${foreignId603}'`);
+    let foreignError603 = "";
+    try {
+      runNative(
+        "bash",
+        [
+          join(REPO_ROOT, "scripts", "export-game.sh"),
+          "export",
+          "--build-dir",
+          gameOut,
+          "--out",
+          tarOut,
+          "--id",
+          foreignId603,
+        ],
+        REPO_ROOT,
+      );
+    } catch (err) {
+      const e = err as { stderr?: string; stdout?: string };
+      foreignError603 = `${e.stderr ?? ""}\n${e.stdout ?? ""}\n${String(err)}`;
+    }
+    expect(foreignError603).toContain("build_id_mismatch");
+    expect(existsSync(tarOut)).toBe(true);
+    expect(sha256File(tarOut)).toBe(validTarSha603);
+    // eslint-disable-next-line no-console
+    console.log(
+      `TASK603[foreign-id] refused; last valid export untouched sha256=${validTarSha603}`,
+    );
+    // Restore the real id in the dialog for the lanes below.
+    await buildIdInput.focus();
+    await page.keyboard.press("Control+a");
+    await page.keyboard.type(buildId);
+    await expect(
+      page.locator('[data-testid="build-export-export-command"]'),
+    ).toContainText(`--id '${buildId}'`, { timeout: 10_000 });
     // Headless execution proof: the shipped consumer-test plays
     // the exported game from a read-only path with spaces.
     const consumerOut = runNative(
