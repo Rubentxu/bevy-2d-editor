@@ -33,9 +33,23 @@ pipeline {
             // ai-proxy (1 bin) + editor-application (2 bins: code-mode,
             // doctor-cli) + editor-bevy (4 bins: scene-cli, mcp-server,
             // sdk-server, playtest-cli — TASK-283 borde moved to the
-            // adapter) + examples-bevy-harness (play-scene). Heavy builds
-            // only via bld per repo policy; target dir pinned to the repo target/.
-            sh("export CARGO_TARGET_DIR=\$PWD/target; bld rust cargo build --release --locked -p ai-proxy -p editor-application -p editor-bevy -p examples-bevy-harness")
+            // adapter) + examples-bevy-harness (play-scene).
+            //
+            // TASK-521/DIST-02: the build runs on the declared minimum
+            // platform — Ubuntu 24.04 LTS container (glibc 2.39, image
+            // pinned by digest in docker/baseline-build/) with the pinned
+            // host Rust toolchain mounted read-only — via
+            // scripts/build-baseline.sh. Building on the glibc-2.44 host
+            // linked libm atan2f at GLIBC_2.43 and three binaries failed
+            // to start on glibc 2.41 (v0.110.13). The script builds in the
+            // isolated target/baseline dir, copies the eight finished
+            // binaries to target/release/ (where package-release.sh
+            // stages them, unchanged) and gates on scripts/check-abi.sh:
+            // any GLIBC_* reference above 2.39 fails this stage naming
+            // the binary and symbol. Requires podman/docker + the pinned
+            // toolchain (1.99.0) + a primed cargo registry cache on the
+            // runner; heavy build wrapped in bld by the script.
+            sh("bash scripts/build-baseline.sh")
         }
 
         stage("web-bundle") {
