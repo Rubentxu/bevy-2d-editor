@@ -6,7 +6,7 @@ title: >-
 status: Done
 assignee: []
 created_date: '2026-12-27T10:25:37Z'
-updated_date: '2026-12-27T10:55:36Z'
+updated_date: '2026-12-27T11:01:03Z'
 labels:
   - r15
   - lumi
@@ -28,6 +28,18 @@ Iteracion LUMI-1 (TASK-558 H4/H5): set-component-field acepta 'abc' sobre campos
 - [x] #2 Los CLI aceptan negativos legitimos sin confundirlos con flags
 - [x] #3 Testigo SDK+CLI de ambos casos, sin cambio parcial
 <!-- AC:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+created: 2026-12-27T11:01:03Z
+
+---
+
+Reverificacion de supervision: un primer rerun dio 3/4 por un editor-scene-cli obsoleto (26 dic) en target/debug que cargo test -p editor-application no reconstruye; tras cargo build del bin, 4/4 en verde. El cierre se mantiene.
+
+---
+<!-- COMMENTS:END -->
 
 ## Final Summary
 
