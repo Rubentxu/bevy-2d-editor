@@ -1,10 +1,10 @@
 ---
 id: TASK-562
 title: Medir una fricción de descubrimiento y verificar su mejora con un perfil nuevo
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-27T08:58:18Z'
-updated_date: '2026-12-27T08:59:41Z'
+updated_date: '2026-12-27T11:15:27Z'
 labels:
   - r15
   - lumi

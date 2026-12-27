@@ -1,10 +1,10 @@
 ---
 id: TASK-561
 title: Cerrar la evidencia híbrida de E-014 sobre una escena de Lumi
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-27T08:58:10Z'
-updated_date: '2026-12-27T08:59:40Z'
+updated_date: '2026-12-27T11:15:26Z'
 labels:
   - r15
   - lumi
