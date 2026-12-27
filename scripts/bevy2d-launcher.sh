@@ -72,6 +72,16 @@ Uso:
                                           ningun agente). Lectura por
                                           defecto (--read-only); --write
                                           solo con proyecto autorizado.
+  bevy2d build --project-dir DIR --out OUT [--template PATH] [--run]
+                                          Genera una carpeta Linux
+                                          jugable (TASK-580) delegando
+                                          en editor-build-cli del
+                                          payload (plantilla play-window
+                                          precompilada, sin compilar por
+                                          proyecto). Sin --run no ejecuta
+                                          nada; --run es el permiso
+                                          separado para arrancar el juego.
+                                          BEVY2D_BUILD_CLI lo sustituye.
   bevy2d uninstall                        Desinstala solo los ficheros
                                           propios registrados en el receipt.
   bevy2d help                             Esta ayuda.
@@ -511,6 +521,26 @@ cmd_rollback() {
   return 1
 }
 
+cmd_build() {
+  # TASK-580: delegate to editor-build-cli (payload copy first,
+  # then PATH, overridable with BEVY2D_BUILD_CLI). Building writes
+  # only to the caller-named --out folder; it never mutates this
+  # installation, so no receipt/ownership guard applies here.
+  # Without --run the delegate executes nothing.
+  local cli=""
+  if [ -n "${BEVY2D_BUILD_CLI:-}" ]; then
+    cli="$BEVY2D_BUILD_CLI"
+  elif [ -x "$CURRENT_DIR/native/bin/editor-build-cli" ]; then
+    cli="$CURRENT_DIR/native/bin/editor-build-cli"
+  elif command -v editor-build-cli >/dev/null 2>&1; then
+    cli="$(command -v editor-build-cli)"
+  else
+    fail "bevy2d build: editor-build-cli no encontrado (payload $CURRENT_DIR/native/bin/editor-build-cli ausente y sin binario en PATH); reinstala un candidato que lo incluya o define BEVY2D_BUILD_CLI=<ruta> — nada construido" 2
+  fi
+  [ -x "$cli" ] || fail "bevy2d build: editor-build-cli no ejecutable en '$cli'; nada construido" 2
+  exec "$cli" build "$@"
+}
+
 cmd_uninstall() {
   UNINSTALLER="$APP_DIR/uninstall-user.sh"
   [ -f "$UNINSTALLER" ] || fail "no se encuentra $UNINSTALLER; usa scripts/uninstall-user.sh del checkout/candidato" 2
@@ -525,6 +555,7 @@ main() {
     update) shift; cmd_update "$@" ;;
     rollback) cmd_rollback ;;
     agent-config) shift; cmd_agent_config "$@" ;;
+    build) shift; cmd_build "$@" ;;
     uninstall) cmd_uninstall ;;
     help|-h|--help) usage ;;
     *) echo "bevy2d: ERROR comando desconocido $1" >&2; usage >&2; exit 2 ;;

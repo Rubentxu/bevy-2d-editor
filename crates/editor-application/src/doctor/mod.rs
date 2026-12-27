@@ -49,6 +49,10 @@
 pub mod asset;
 pub mod correct;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod game_build;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod game_build_cli;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod game_plan;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod game_plan_cli;

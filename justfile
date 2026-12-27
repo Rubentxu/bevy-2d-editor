@@ -88,6 +88,10 @@ ai-proxy-test:
 release:
     bld rust pipelinek run pipelines/release/release.pipeline.kts
 
+# Build a playable Linux folder from a project reusing the precompiled play-window template (TASK-580); template compiled once, never per project. Extra flags after -- : just build-game <project-dir> <out-dir> -- --run
+build-game project_dir out_dir="dist/games/game" *args:
+    ./scripts/build-game.sh build --project-dir {{project_dir}} --out {{out_dir}} {{args}}
+
 # Build the headless scene player (play-scene binary)
 play-build:
     cargo build --release -p editor-bevy --bin play-scene
