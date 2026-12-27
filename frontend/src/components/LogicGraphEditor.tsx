@@ -397,6 +397,35 @@ export default function LogicGraphEditor({
     setEdges,
   ]);
 
+  // TASK-595: a degraded read clears the shared graph payload
+  // (TASK-495 unavailable lane). The editor must follow that clear —
+  // drop the local canvas and selection and fall back to the recipe
+  // picker — instead of presenting the last activated graph as
+  // current. This covers the open-while-degraded race: activation
+  // publishes the opened graph, then the mount read reports the
+  // missing export and clears it.
+  useEffect(() => {
+    if (
+      editorMode === "logic" &&
+      graph === null &&
+      health.graph.status !== "available"
+    ) {
+      setPickerDone(false);
+      setNodes([]);
+      setEdges([]);
+      setSelectedNodeId(null);
+      setSelectedEdge(null);
+    }
+  }, [
+    editorMode,
+    graph,
+    health.graph.status,
+    setNodes,
+    setEdges,
+    setSelectedNodeId,
+    setSelectedEdge,
+  ]);
+
   // Group descriptors by category for the palette
   const paletteByCategory = useMemo(() => {
     const map = new Map<string, PaletteItem[]>();

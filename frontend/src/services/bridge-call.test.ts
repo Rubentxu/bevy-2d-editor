@@ -1060,6 +1060,85 @@ async function proofLogicActivation511(): Promise<void> {
   noteLogicCapability({ available: true, missing: [] });
 }
 
+// ── TASK-595: degraded bridge (missing get_logic_graph) ────────────────────
+
+function proofLogicDegradedRecovery595(): void {
+  const originalError = console.error;
+  const logged: string[] = [];
+  console.error = (...args: unknown[]) => {
+    logged.push(args.map(String).join(" "));
+  };
+  try {
+    noteLogicCapability({ available: true, missing: [] });
+    let notifications = 0;
+    const unsubscribe = subscribeLogicReadHealth(() => {
+      notifications += 1;
+    });
+    try {
+      // AC1: the same absence reported by every mounted reader (three
+      // fresh reads publishing the identical unavailable outcome) is
+      // ONE health publication with the naming cause — subscribers are
+      // not re-notified and nothing is logged per attempt, so a
+      // degraded editor cannot spin an error loop.
+      for (let i = 0; i < 3; i += 1) {
+        const token = beginLogicRead("graph");
+        publishLogicRead(
+          "graph",
+          token,
+          { kind: "clear" },
+          {
+            status: "unavailable",
+            cause: "get_logic_graph export not available",
+          },
+        );
+      }
+      check(
+        notifications === 1 &&
+          getLogicReadHealth().graph.status === "unavailable" &&
+          getLogicReadHealth().graph.cause ===
+            "get_logic_graph export not available",
+        `TASK-595 AC1: repeated absence publishes once with named cause (got ${notifications} notifications, ${JSON.stringify(getLogicReadHealth().graph)})`,
+      );
+      check(
+        logged.length === 0,
+        `TASK-595 AC1: unavailable repeats log nothing (got ${JSON.stringify(logged)})`,
+      );
+      check(
+        getLogicReadHealth().logState.status === "available" &&
+          getLogicReadHealth().descriptors.status === "available",
+        "TASK-595 AC1: single-export absence taints only the graph capability",
+      );
+
+      // AC2 (store half): when the bridge recovers (complete module),
+      // health re-derives to available with no stale cause, and a fresh
+      // accepted read publishes the recovered payload beside it.
+      noteLogicCapability({ available: true, missing: [] });
+      check(
+        getLogicReadHealth().graph.status === "available" &&
+          getLogicReadHealth().graph.cause === null,
+        "TASK-595 AC2: recovered capability clears the unavailable cause",
+      );
+      const token = beginLogicRead("graph");
+      check(
+        publishLogicRead(
+          "graph",
+          token,
+          { kind: "set", value: "recovered-graph" },
+          null,
+        ) &&
+          getLogicReadObservation("graph").data === "recovered-graph" &&
+          getLogicReadObservation("graph").health.status === "available",
+        "TASK-595 AC2: post-recovery read publishes payload with available health",
+      );
+    } finally {
+      unsubscribe();
+    }
+  } finally {
+    console.error = originalError;
+    noteLogicCapability({ available: true, missing: [] });
+  }
+}
+
 // ── run ────────────────────────────────────────────────────────────────────
 
 async function main(): Promise<void> {
@@ -1074,6 +1153,7 @@ async function main(): Promise<void> {
   proofLogicReadHealth();
   await proofLogicObservation495();
   await proofLogicActivation511();
+  proofLogicDegradedRecovery595();
   console.log(`BRIDGE-CALL NODE PROOF: PASS (${assertions} assertions)`);
 }
 

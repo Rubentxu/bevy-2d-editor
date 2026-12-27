@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getBridgeFn } from "../services/EditorGateway";
 import { SceneDocument } from "../hooks/useSceneState";
 import { useMultiSelectProjection } from "../hooks/useMultiSelectSummary";
@@ -35,6 +35,7 @@ import LogicBindingSection from "./Inspector/LogicBindingSection";
 import { useEscapeFocusRestore } from "./entityFocus";
 import AnimationClipSection from "./Inspector/AnimationClipSection";
 import { useLogicGraph } from "../hooks/useLogicGraph";
+import { markPendingBoundLogicOpen } from "../services/logic-graphs";
 import { useToastsOptional } from "../hooks/useToasts";
 
 // TASK-84 (TASK-70 pattern): instance/asset/revert failures surface via
@@ -817,6 +818,36 @@ export default function InspectorPanel({
       (b) => typeof b.bindingId === "string" && b.bindingId.length > 0,
     );
   }, [logicBindingMap, entity]);
+  // TASK-595: the binding section's "Open Graph" button was never
+  // wired, so a bound entity could not be opened from the Inspector
+  // at all. Open through the shared hook (activation lane), mark the
+  // pending bound open so the editor skips the recipe picker for
+  // exactly this graph, then switch mode. A failed open surfaces its
+  // cause in a toast and still lands on the editor, whose read-health
+  // banner carries the same aggregated cause once — no retry loop.
+  const handleOpenLogicGraph = useCallback(
+    async (graphAssetId: string) => {
+      try {
+        const outcome = await logicGraph.open(graphAssetId);
+        if (outcome.applied) {
+          markPendingBoundLogicOpen(graphAssetId);
+        }
+      } catch (e) {
+        addToast(
+          `Could not open logic graph "${graphAssetId}": ${operationErrorText(e)}`,
+          "error",
+        );
+      }
+      if (onSwitchToLogicMode) {
+        onSwitchToLogicMode();
+      } else if (onOpenBoundLogic && entity) {
+        onOpenBoundLogic(entity.id);
+      }
+    },
+    [logicGraph, addToast, onSwitchToLogicMode, onOpenBoundLogic, entity],
+  );
+  const openGraphHandler =
+    onOpenBoundLogic || onSwitchToLogicMode ? handleOpenLogicGraph : undefined;
   const [fieldOverrideIndex, setFieldOverrideIndex] = useState<
     FieldOverrideEntry[]
   >([]);
@@ -1386,6 +1417,7 @@ export default function InspectorPanel({
               {/* Logic Workflow v2: Open Bound Logic for logic-bound entities */}
               {entity.components.some(
                 (c) =>
+                  c.type_id === "editor.LogicBinding" ||
                   c.type_id.startsWith("LogicBridge") ||
                   c.type_id.startsWith("LogicNode"),
               ) &&
@@ -1843,6 +1875,7 @@ export default function InspectorPanel({
               instanceId={entity.id}
               bindings={logicBindings}
               readHealth={logicGraph.health}
+              onOpenGraph={openGraphHandler}
               onBind={async (instanceId, recipeId, fieldOverrides) => {
                 const bindingId = await logicGraph.bind(
                   instanceId,
@@ -1904,6 +1937,7 @@ export default function InspectorPanel({
               instanceId={entity.id}
               bindings={directLogicBindings}
               readHealth={logicGraph.health}
+              onOpenGraph={openGraphHandler}
               onBind={async (_entityId, recipeId) => {
                 // TASK-485: ONE domain operation. The handler
                 // dispatches a single Batch (asset_id + version

@@ -56,7 +56,8 @@ use bevy::prelude::*;
 use bevy::sprite::Anchor;
 
 use crate::components::{
-    EditorSpriteAsset, EnemyDirection, EnemyPatrol, Goal, Hazard, Pickup, PlayerController, Visible,
+    EditorSpriteAsset, EnemyDirection, EnemyOrigin, EnemyPatrol, Goal, Hazard, MovementOwner,
+    Pickup, PlatformBody, PlatformCollider, PlatformProfile, PlayerController, Visible,
 };
 
 /// Overlap half-extent (px) for player-vs-hazard/enemy/goal contact:
@@ -92,9 +93,14 @@ impl MatchOutcome {
 }
 
 /// One captured entity of the initial match state (see
-/// [`reset_match_state`]). `EnemyOrigin` is deliberately not
-/// captured: a restored enemy is respawned at its initial
-/// transform and the patrol system re-seeds the origin from there.
+/// [`reset_match_state`]). The capture is a faithful copy of every
+/// simulation-relevant component present at capture time,
+/// including the TASK-578 platform physics (profile, body seed,
+/// collider with its anchor — on actors *and* on static surfaces),
+/// the explicit movement owner and the enemy origin seed
+/// (TASK-610): omitting any of them made a restored gravity scene
+/// play under the legacy profile (no gravity, no landing surfaces)
+/// while the from-zero run won.
 #[derive(Debug, Clone)]
 pub struct InitialEntity {
     pub name: String,
@@ -106,6 +112,11 @@ pub struct InitialEntity {
     pub player: Option<PlayerController>,
     pub patrol: Option<EnemyPatrol>,
     pub direction: Option<EnemyDirection>,
+    pub platform_profile: Option<PlatformProfile>,
+    pub platform_body: Option<PlatformBody>,
+    pub platform_collider: Option<PlatformCollider>,
+    pub movement_owner: Option<MovementOwner>,
+    pub enemy_origin: Option<EnemyOrigin>,
     pub pickup: bool,
     pub hazard: bool,
     pub goal: bool,
@@ -216,6 +227,11 @@ fn capture_initial(world: &World) -> Vec<InitialEntity> {
             player: world.get::<PlayerController>(entity).copied(),
             patrol: world.get::<EnemyPatrol>(entity).copied(),
             direction: world.get::<EnemyDirection>(entity).copied(),
+            platform_profile: world.get::<PlatformProfile>(entity).copied(),
+            platform_body: world.get::<PlatformBody>(entity).copied(),
+            platform_collider: world.get::<PlatformCollider>(entity).copied(),
+            movement_owner: world.get::<MovementOwner>(entity).copied(),
+            enemy_origin: world.get::<EnemyOrigin>(entity).copied(),
             pickup: world.get::<Pickup>(entity).is_some(),
             hazard: world.get::<Hazard>(entity).is_some(),
             goal: world.get::<Goal>(entity).is_some(),
@@ -294,6 +310,21 @@ pub fn restore_match_state(world: &mut World) {
         }
         if let Some(direction) = &init.direction {
             entity.insert(*direction);
+        }
+        if let Some(profile) = &init.platform_profile {
+            entity.insert(*profile);
+        }
+        if let Some(body) = &init.platform_body {
+            entity.insert(*body);
+        }
+        if let Some(collider) = &init.platform_collider {
+            entity.insert(*collider);
+        }
+        if let Some(owner) = &init.movement_owner {
+            entity.insert(*owner);
+        }
+        if let Some(origin) = &init.enemy_origin {
+            entity.insert(*origin);
         }
         if init.pickup {
             entity.insert(Pickup);
@@ -465,5 +496,270 @@ mod tests {
         assert_eq!(state.outcome, MatchOutcome::Win);
         assert_eq!(state.score, 1);
         assert_eq!(state.outcome_tick, Some(1));
+    }
+
+    // TASK-610 (L17-13 R22): restart must restore every physical
+    // component of the initial capture — the TASK-578 platform
+    // profile/body/colliders (actor and static surfaces), the
+    // movement owner and the enemy seed — or the eight gravity
+    // campaign winning routes stop working after R.
+    use crate::components::{
+        EnemyOrigin, MovementOwner, PlatformBody, PlatformCollider, PlatformProfile,
+    };
+
+    const GRAVITY_PROFILE: PlatformProfile = PlatformProfile {
+        gravity: 1200.0,
+        max_fall_speed: 900.0,
+        jump_velocity: 700.0,
+    };
+    const PLAYER_COLLIDER: PlatformCollider = PlatformCollider {
+        half_size: [20.0, 12.0],
+        anchor_offset: [0.0, 4.0],
+        one_way: false,
+    };
+    const GROUND_COLLIDER: PlatformCollider = PlatformCollider {
+        half_size: [448.0, 20.0],
+        anchor_offset: [0.0, 0.0],
+        one_way: false,
+    };
+    /// Standing centre y on the ground top (-260): -260 - 4 + 12.
+    const LANE_Y: f32 = -252.0;
+
+    fn entity_named(world: &World, name: &str) -> Entity {
+        for entity in world.iter_entities() {
+            if world
+                .get::<Name>(entity.id())
+                .is_some_and(|n| n.as_str() == name)
+            {
+                return entity.id();
+            }
+        }
+        panic!("entity named {name} not found");
+    }
+
+    fn tick_input(app: &mut App, input: TickInput) {
+        apply_tick_input(app.world_mut(), &input);
+        set_manual_clock(
+            app.world_mut(),
+            Duration::from_secs_f32(DEFAULT_TICK_DT_SECS),
+        );
+        app.update();
+    }
+
+    /// Gravity fixture mirroring the campaign (TASK-590): profile
+    /// actor spawned 4 units above the ground top, solid ground,
+    /// one ground-lane pickup and goal, a far patrolling enemy
+    /// whose origin seed differs from its spawn x.
+    fn gravity_app() -> App {
+        let mut app = test_app();
+        let world = app.world_mut();
+        world.spawn((
+            Name::new("Player"),
+            Transform::from_translation(Vec3::new(0.0, LANE_Y + 4.0, 0.0)),
+            PlayerController::default(),
+            GRAVITY_PROFILE,
+            PlatformBody {
+                grounded: true,
+                ..PlatformBody::default()
+            },
+            PLAYER_COLLIDER,
+            MovementOwner::PlayerController,
+        ));
+        world.spawn((
+            Name::new("Ground"),
+            Transform::from_translation(Vec3::new(0.0, -280.0, 0.0)),
+            GROUND_COLLIDER,
+        ));
+        world.spawn((
+            Name::new("Pickup"),
+            Transform::from_translation(Vec3::new(100.0, LANE_Y, 0.0)),
+            Pickup,
+        ));
+        world.spawn((
+            Name::new("Goal"),
+            Transform::from_translation(Vec3::new(200.0, LANE_Y, 0.0)),
+            Goal,
+        ));
+        world.spawn((
+            Name::new("Enemy"),
+            Transform::from_translation(Vec3::new(600.0, LANE_Y, 0.0)),
+            EnemyPatrol {
+                speed: 60.0,
+                patrol_range: 150.0,
+            },
+            EnemyDirection::default(),
+            EnemyOrigin(620.0),
+        ));
+        reset_match_state(world);
+        app
+    }
+
+    /// Settle, walk, jump (airborne), land, walk to pickup and goal.
+    fn gravity_route() -> Vec<TickInput> {
+        let mut route = vec![
+            TickInput::NONE,
+            TickInput::RIGHT,
+            TickInput::RIGHT,
+            TickInput {
+                left: false,
+                right: true,
+                jump: true,
+            },
+        ];
+        route.extend([TickInput::NONE; 14]);
+        route.extend([TickInput::RIGHT; 8]);
+        route
+    }
+
+    type GravityTrace = Vec<([f32; 3], [f32; 2], bool, u32, MatchOutcome)>;
+
+    fn run_route(app: &mut App, route: &[TickInput]) -> GravityTrace {
+        let mut trace = Vec::new();
+        for input in route {
+            tick_input(app, *input);
+            let world = app.world();
+            let player = entity_named(world, "Player");
+            let pos = world
+                .get::<Transform>(player)
+                .unwrap()
+                .translation
+                .to_array();
+            let body = *world.get::<PlatformBody>(player).unwrap();
+            let state = world.resource::<MatchState>();
+            trace.push((
+                pos,
+                body.velocity,
+                body.grounded,
+                state.score,
+                state.outcome,
+            ));
+        }
+        trace
+    }
+
+    fn assert_physics_restored(app: &App) {
+        let world = app.world();
+        let player = entity_named(world, "Player");
+        assert_eq!(
+            world.get::<PlatformProfile>(player).copied(),
+            Some(GRAVITY_PROFILE),
+            "platform profile (gravity/jump) survives restart"
+        );
+        assert!(
+            world.get::<PlatformBody>(player).is_some(),
+            "platform body survives restart"
+        );
+        assert_eq!(
+            world.get::<PlatformCollider>(player).copied(),
+            Some(PLAYER_COLLIDER),
+            "actor collider incl. anchor survives restart"
+        );
+        assert_eq!(
+            world.get::<MovementOwner>(player).copied(),
+            Some(MovementOwner::PlayerController),
+            "movement owner survives restart"
+        );
+        let ground = entity_named(world, "Ground");
+        assert_eq!(
+            world.get::<PlatformCollider>(ground).copied(),
+            Some(GROUND_COLLIDER),
+            "static surface collider survives restart"
+        );
+        let enemy = entity_named(world, "Enemy");
+        assert_eq!(
+            world.get::<EnemyOrigin>(enemy).copied(),
+            Some(EnemyOrigin(620.0)),
+            "enemy origin seed survives restart"
+        );
+    }
+
+    #[test]
+    fn restore_preserves_platform_physics_and_replays_the_winning_trace() {
+        let mut app = gravity_app();
+        let route = gravity_route();
+        let baseline = run_route(&mut app, &route);
+        let last = baseline.last().unwrap();
+        assert_eq!(last.4, MatchOutcome::Win, "from-zero route wins: {last:?}");
+        assert!(
+            baseline
+                .iter()
+                .any(|(_, _, grounded, _, _)| *grounded && baseline[0].2),
+            "actor settles grounded on the ground on the first ticks"
+        );
+        assert!(
+            baseline
+                .iter()
+                .any(|(pos, _, _, _, _)| pos[1] > LANE_Y + 100.0),
+            "route jumps: apex well above the lane"
+        );
+
+        // First restart: every physical component is back, the actor
+        // re-lands grounded and jumps again, and the whole trace is
+        // identical to the from-zero run.
+        restore_match_state(app.world_mut());
+        assert_physics_restored(&app);
+        let after_restart = run_route(&mut app, &route);
+        assert_eq!(
+            after_restart, baseline,
+            "trace after R is identical to the from-zero trace"
+        );
+
+        // Second consecutive restart (no ticks in between) restores
+        // the same state again and replays the same trace.
+        restore_match_state(app.world_mut());
+        restore_match_state(app.world_mut());
+        assert_physics_restored(&app);
+        let after_second = run_route(&mut app, &route);
+        assert_eq!(
+            after_second, baseline,
+            "trace after two consecutive restarts is identical"
+        );
+    }
+
+    #[test]
+    fn restore_on_a_legacy_scene_without_profile_replays_the_same_trace() {
+        // AC3 control: a scene with no platform profile keeps the
+        // legacy route after R (no profile is invented, the walk to
+        // pickup+goal replays identically).
+        let mut app = test_app();
+        let world = app.world_mut();
+        spawn_player(world, 0.0, 0.0);
+        world.spawn((
+            Name::new("Pickup"),
+            Transform::from_translation(Vec3::new(100.0, 0.0, 0.0)),
+            Pickup,
+        ));
+        world.spawn((
+            Name::new("Goal"),
+            Transform::from_translation(Vec3::new(200.0, 0.0, 0.0)),
+            Goal,
+        ));
+        reset_match_state(world);
+        let route = [TickInput::RIGHT; 10];
+        let run = |app: &mut App| {
+            let mut trace = Vec::new();
+            for input in route {
+                tick_input(app, input);
+                let world = app.world();
+                let player = entity_named(world, "Player");
+                let pos = world
+                    .get::<Transform>(player)
+                    .unwrap()
+                    .translation
+                    .to_array();
+                let state = world.resource::<MatchState>();
+                trace.push((pos, state.score, state.outcome));
+            }
+            trace
+        };
+        let baseline = run(&mut app);
+        assert_eq!(baseline.last().unwrap().2, MatchOutcome::Win);
+        restore_match_state(app.world_mut());
+        let player = entity_named(app.world(), "Player");
+        assert!(
+            app.world().get::<PlatformProfile>(player).is_none(),
+            "legacy scene: restart does not invent a platform profile"
+        );
+        assert_eq!(run(&mut app), baseline, "legacy trace replays after R");
     }
 }
