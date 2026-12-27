@@ -1,9 +1,10 @@
 ---
 id: TASK-579
 title: Ejecutar la receta de salto de Logic Graph fuera del navegador
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-27T14:54:51Z'
+updated_date: '2026-12-27T15:21:32Z'
 labels: []
 dependencies:
   - TASK-576
@@ -29,3 +30,9 @@ Fuente: Bevy-2D-R16-Play-Build-Export.zip (PG-05), integración 2026-12-27 sobre
 - [ ] #2 Abrir demo-plataformas con Space y ArrowUp. Comparar pulso, dirección y reposo con Play. Tras reinicio no quedan listeners o estado anterior.
 - [ ] #3 Una operación del grafo sin ejecutor bloquea el build de la escena con puntero al nodo y sugerencia. Ampliar soporte solo por caso demostrado.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+evaluate_logic_binding_headless en logic_evaluator.rs: mismo intérprete/bus/tick que Play, sensor por conjunto explícito del tick; Space y ArrowUp producen el mismo pulso impulse Vec2(0,1), reset limpia estado sin listeners. LogicError::UnsupportedNode como pre-flight bloqueante con puntero al nodo (vocabulario game.plan, sin submits parciales). Verificado por supervisor: task579_headless_logic 4/4; vecinas verdes (logic 67, gameplay-runtime 54). Commit e96f14d. Declarado: (a) play-window aún debe llamar a la API por tick — cableado recogido en TASK-578; (b) suite ignorada TASK-555 con --ignored da 1 fallo float (40.000004 vs 40.0) ajeno al diff, sin reescribir expectativa.
+<!-- SECTION:FINAL_SUMMARY:END -->
