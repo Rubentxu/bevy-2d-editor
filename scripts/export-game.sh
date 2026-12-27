@@ -23,6 +23,9 @@
 #                 compared against BUILD-INFO before and after.
 #                 Hosts other than this one (Bazzite, minimal
 #                 Linux) are reported NOT_RUN, never PASS.
+#                 TASK-599: PASS requires executed ticks>0 and an
+#                 observed win/lose; simulated-without-victory is
+#                 RESULT=PARTIAL (exit 1), never PASS.
 set -u
 cd "$(dirname "$0")/.." || exit 2
 
@@ -164,9 +167,14 @@ PY
     out="$(timeout 180 env -i "${ENVX[@]}" $NET_PREFIX "$PKG/$SLUG" --headless --inputs "$inputs" $extra 2>&1)"
     rc=$?
     printf '%s' "$out" > "$WORK/run-$name.log"
-    local result_line
+    local result_line ticks
     result_line="$(printf '%s\n' "$out" | grep -E '^RESULT' | head -n 1)"
-    line="CONSUMER probe_$name exit=$rc ${result_line:-RESULT_LINE_ABSENT}"
+    # TASK-599: a RESULT declaration without executed ticks is no
+    # evidence (a receipt at zero steps certifies nothing). Each
+    # probe line publishes its observed tick count.
+    ticks="$(printf '%s' "$result_line" | grep -oE 'ticks=[0-9]+' | cut -d= -f2)"
+    [ -n "$ticks" ] || ticks=0
+    line="CONSUMER probe_$name exit=$rc ticks=$ticks ${result_line:-RESULT_LINE_ABSENT}"
     echo "$line"
     echo "$line" >> "$LOG"
     printf '%s\n' "$out" >> "$LOG"
@@ -204,17 +212,26 @@ PY
     echo "CONSUMER probe_window=NOT_RUN (equivalente headless declarado; usa --window-probe en un host con display)"
   fi
 
-  # Verdicts from the recorded exit codes (0=WIN 1=LOSE 2=playing-at-close 3=error).
-  local MOVE_RC RIGHT_RC LEFT_RC JUMP_RC EXC_RC
-  MOVE_RC="$(grep -E '^CONSUMER probe_move ' "$LOG" | sed -E 's/.*exit=([0-9]+).*/\1/' | head -n 1)"
-  RIGHT_RC="$(grep -E '^CONSUMER probe_long_right ' "$LOG" | sed -E 's/.*exit=([0-9]+).*/\1/' | head -n 1)"
-  LEFT_RC="$(grep -E '^CONSUMER probe_long_left ' "$LOG" | sed -E 's/.*exit=([0-9]+).*/\1/' | head -n 1)"
-  JUMP_RC="$(grep -E '^CONSUMER probe_jump_run ' "$LOG" | sed -E 's/.*exit=([0-9]+).*/\1/' | head -n 1)"
-  EXC_RC="$(grep -E '^CONSUMER probe_excursion ' "$LOG" | sed -E 's/.*exit=([0-9]+).*/\1/' | head -n 1)"
+  # Verdicts from recorded exit codes + executed ticks
+  # (0=WIN 1=LOSE 2=playing-at-close 3=error). Declared !=
+  # observed: win/lose count as OBSERVED only with ticks>0.
+  local MOVE_RC RIGHT_RC LEFT_RC JUMP_RC EXC_RC MOVE_TICKS
+  probe_field() { grep -E "^CONSUMER probe_$1 " "$LOG" | sed -E "s/.*$2=([0-9]+).*/\1/" | head -n 1; }
+  MOVE_RC="$(probe_field move exit)"; MOVE_TICKS="$(probe_field move ticks)"
+  RIGHT_RC="$(probe_field long_right exit)"; RIGHT_TICKS="$(probe_field long_right ticks)"
+  LEFT_RC="$(probe_field long_left exit)"; LEFT_TICKS="$(probe_field long_left ticks)"
+  JUMP_RC="$(probe_field jump_run exit)"; JUMP_TICKS="$(probe_field jump_run ticks)"
+  EXC_RC="$(probe_field excursion exit)"; EXC_TICKS="$(probe_field excursion ticks)"
   local WIN=NOT_OBSERVED LOSE=NOT_OBSERVED
-  case " $RIGHT_RC $LEFT_RC $JUMP_RC $EXC_RC " in *" 0 "*) WIN=OBSERVED ;; esac
-  case " $RIGHT_RC $LEFT_RC $JUMP_RC $EXC_RC " in *" 1 "*) LOSE=OBSERVED ;; esac
-  echo "CONSUMER move_exit=$MOVE_RC win=$WIN lose=$LOSE restart_probe=ver-run-restart.log close=ver-run-close.log"
+  for spec in "$RIGHT_RC:$RIGHT_TICKS" "$LEFT_RC:$LEFT_TICKS" "$JUMP_RC:$JUMP_TICKS" "$EXC_RC:$EXC_TICKS"; do
+    case "$spec" in
+      0:*[!0]*|0:[1-9]*) WIN=OBSERVED ;;
+    esac
+    case "$spec" in
+      1:*[!0]*|1:[1-9]*) LOSE=OBSERVED ;;
+    esac
+  done
+  echo "CONSUMER move_exit=$MOVE_RC move_ticks=$MOVE_TICKS win=$WIN lose=$LOSE restart_probe=ver-run-restart.log close=ver-run-close.log"
 
   # Identity AFTER: package bytes unchanged, nothing written inside.
   local PLAYER_SHA_AFTER
@@ -233,11 +250,15 @@ PY
     echo "CONSUMER host_bazzite=NOT_RUN (host objetivo ausente en esta ejecucion)"
   fi
   echo "CONSUMER host_minimal_linux=NOT_RUN (host objetivo ausente en esta ejecucion)"
-  if [ "$MOVE_RC" = "3" ] || [ -z "$MOVE_RC" ]; then
-    echo "CONSUMER RESULT=FAIL (el probe de movimiento no llego a simular)" >&2
+  if [ "$MOVE_RC" = "3" ] || [ -z "$MOVE_RC" ] || [ -z "$MOVE_TICKS" ] || [ "$MOVE_TICKS" = "0" ]; then
+    echo "CONSUMER RESULT=FAIL (el probe de movimiento no llego a simular ticks>0; declarado != observado)" >&2
     exit 1
   fi
-  echo "CONSUMER RESULT=PASS paquete-creado-y-verificado-en-este-host (otros hosts NOT_RUN arriba)"
+  if [ "$WIN" = "NOT_OBSERVED" ] && [ "$LOSE" = "NOT_OBSERVED" ]; then
+    echo "CONSUMER RESULT=PARTIAL paquete-simulado victory_observed=no win=NOT_OBSERVED lose=NOT_OBSERVED (otros hosts NOT_RUN arriba)" >&2
+    exit 1
+  fi
+  echo "CONSUMER RESULT=PASS paquete-creado-y-verificado-en-este-host victory_observed=yes (otros hosts NOT_RUN arriba)"
 }
 
 main() {
