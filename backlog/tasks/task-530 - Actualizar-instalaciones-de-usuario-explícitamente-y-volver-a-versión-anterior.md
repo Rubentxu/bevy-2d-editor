@@ -1,9 +1,10 @@
 ---
 id: TASK-530
 title: Actualizar instalaciones de usuario explícitamente y volver a versión anterior
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T20:36:34Z'
+updated_date: '2026-12-27T08:11:23Z'
 labels:
   - r14
   - distribucion
