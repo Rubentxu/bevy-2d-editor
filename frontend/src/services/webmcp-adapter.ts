@@ -81,6 +81,17 @@
  * landing after dispose + re-register) is discarded without
  * touching the registry the current generation installed.
  *
+ * TASK-589 adds session-local build tools (`build.plan` /
+ * `build.prepare` / `build.status` / `build.cancel` /
+ * `build.verify`, plus `build.execute` ONLY when a host executor
+ * is injected) from `webmcp-build.ts`: the `game.*` passports
+ * have no `web-mcp` surface, so these are announced after the
+ * derived catalog, in `discover` / `describe` /
+ * `capabilities.list` too, always with session identity
+ * (project + revision fingerprint) in every result and never
+ * claiming a native build the browser did not run. See that
+ * module for the consent/cancel/host contract.
+ *
  * Support detection is deliberately tolerant: `isSupported()` is
  * false unless a `modelContext.registerTool` function exists,
  * `register()` then registers nothing and returns false, and
@@ -118,6 +129,13 @@ import {
   type DispatchResult as ControllerDispatchResult,
 } from "../hooks/scene-state-controller";
 import { WEBMCP_CATALOG } from "./webmcp-catalog";
+import {
+  WebMcpBuildError,
+  createWebMcpBuildSession,
+  webmcpBuildCatalogEntries,
+  type WebMcpBuildSession,
+  type WebMcpHostBuildExecutor,
+} from "./webmcp-build";
 
 /** One text content part of a WebMCP tool result. */
 export interface WebMcpContentPart {
@@ -208,6 +226,13 @@ export interface WebMcpAdapterDeps {
   now?: () => number;
   /** Entity-id source for `entity.create` (tests pin it). */
   generateEntityId?: () => string;
+  /**
+   * TASK-589 session build lane. Omit to use the default
+   * OPFS-backed session (no host: `build.execute` unannounced).
+   */
+  buildSession?: WebMcpBuildSession;
+  /** Linked Studio/host executor for the default build session. */
+  buildHostExecutor?: WebMcpHostBuildExecutor;
 }
 
 export interface WebMcpAdapter {
@@ -291,6 +316,13 @@ const STORE_TYPED_CAUSES: ReadonlySet<string> = new Set([
   "service_unavailable",
   "dispatch_execution_failed",
   "dispatch_kernel_error",
+  // TASK-589 session build backend states, never caller blame.
+  "consent_revoked",
+  "host_disconnected",
+  "host_unavailable",
+  "host_failed",
+  "prepare_failed",
+  "cancelled",
 ]);
 
 /** Compatible public code for an explicit typed cause (TASK-498). */
@@ -525,6 +557,33 @@ export function createWebMcpAdapter(deps: WebMcpAdapterDeps): WebMcpAdapter {
     deps.modelContext === undefined ? detectModelContext() : deps.modelContext;
   const now = deps.now ?? Date.now;
   const generateEntityId = deps.generateEntityId ?? defaultGenerateEntityId;
+  // TASK-589: session build lane (OPFS-backed by default; a host
+  // executor is injected only when Studio is really linked).
+  const buildSession: WebMcpBuildSession =
+    deps.buildSession ??
+    createWebMcpBuildSession({ hostExecutor: deps.buildHostExecutor });
+
+  /** Derived catalog + session build entries, catalog first. */
+  function allCatalogItems(): Array<Record<string, unknown>> {
+    return [
+      ...WEBMCP_CATALOG.map((entry) => catalogItem(entry)),
+      ...webmcpBuildCatalogEntries(buildSession.hasHost()),
+    ];
+  }
+
+  /** Run a session build call, mapping its typed cause verbatim. */
+  async function runBuild(
+    call: () => Promise<Record<string, unknown>>,
+  ): Promise<Record<string, unknown>> {
+    try {
+      return await call();
+    } catch (error) {
+      if (error instanceof WebMcpBuildError) {
+        throw typedToolError(error.cause, error.message);
+      }
+      throw error;
+    }
+  }
   // TASK-499: registration is isolated by generation. Every
   // register() attempt that starts a new registration gets the next
   // monotone generation id and its own handles; only the current
@@ -708,12 +767,12 @@ export function createWebMcpAdapter(deps: WebMcpAdapterDeps): WebMcpAdapter {
     const limit = argLimit(args, DEFAULT_DISCOVER_LIMIT);
     const offset = argOffset(args, "cursor");
     const needle = query.toLowerCase();
-    const matched = WEBMCP_CATALOG.filter(
-      (entry) =>
-        (api === undefined || entry.api === api) &&
+    const matched = allCatalogItems().filter(
+      (item) =>
+        (api === undefined || item.api === api) &&
         (needle === "" ||
-          entry.passportId.toLowerCase().includes(needle) ||
-          entry.toolName.toLowerCase().includes(needle)),
+          String(item.id).toLowerCase().includes(needle) ||
+          String(item.operation).toLowerCase().includes(needle)),
     );
     const { items, nextOffset } = pageOf(matched, offset, limit);
     return {
@@ -721,7 +780,7 @@ export function createWebMcpAdapter(deps: WebMcpAdapterDeps): WebMcpAdapter {
       tool: "discover",
       total: matched.length,
       limit,
-      items: items.map(catalogItem),
+      items,
       next_cursor: nextOffset === null ? null : String(nextOffset),
     };
   }
@@ -735,16 +794,33 @@ export function createWebMcpAdapter(deps: WebMcpAdapterDeps): WebMcpAdapter {
         `${candidate.api}.${candidate.operation}` === id ||
         candidate.operation === id,
     );
-    if (!entry) {
-      throw notFound(`capability not found: ${id}`);
+    if (entry) {
+      return {
+        ok: true,
+        tool: "describe",
+        ...catalogItem(entry),
+        description: EXECUTOR_META[entry.toolName]?.description ?? "",
+        webmcp_tool: entry.toolName,
+      };
     }
-    return {
-      ok: true,
-      tool: "describe",
-      ...catalogItem(entry),
-      description: EXECUTOR_META[entry.toolName]?.description ?? "",
-      webmcp_tool: entry.toolName,
-    };
+    // TASK-589 session build tools (not passport-derived).
+    const sessionEntry = webmcpBuildCatalogEntries(buildSession.hasHost()).find(
+      (candidate) => candidate.id === id || candidate.operation === id,
+    );
+    if (sessionEntry) {
+      return {
+        ok: true,
+        tool: "describe",
+        ...sessionEntry,
+        description: EXECUTOR_META[sessionEntry.operation]?.description ?? "",
+        webmcp_tool: sessionEntry.operation,
+        session_identity: {
+          note:
+            "every build result carries identity {project_name, project_version, revision}",
+        },
+      };
+    }
+    throw notFound(`capability not found: ${id}`);
   }
 
   async function capabilitiesList(
@@ -752,13 +828,14 @@ export function createWebMcpAdapter(deps: WebMcpAdapterDeps): WebMcpAdapter {
   ): Promise<Record<string, unknown>> {
     const limit = argLimit(args, DEFAULT_DISCOVER_LIMIT);
     const offset = argOffset(args, "cursor");
-    const { items, nextOffset } = pageOf(WEBMCP_CATALOG, offset, limit);
+    const all = allCatalogItems();
+    const { items, nextOffset } = pageOf(all, offset, limit);
     return {
       ok: true,
       tool: "capabilities.list",
-      total: WEBMCP_CATALOG.length,
+      total: all.length,
       limit,
-      items: items.map(catalogItem),
+      items,
       next_cursor: nextOffset === null ? null : String(nextOffset),
     };
   }
@@ -1207,6 +1284,13 @@ export function createWebMcpAdapter(deps: WebMcpAdapterDeps): WebMcpAdapter {
     "scene.undo": async () => sceneUndo(),
     "playground.run": playgroundRun,
     "playground.snapshot": async () => playgroundSnapshot(),
+    // TASK-589 session build lane (`webmcp-build.ts`).
+    "build.plan": async (args) => runBuild(() => buildSession.plan(args)),
+    "build.prepare": async (args) => runBuild(() => buildSession.prepare(args)),
+    "build.execute": async (args) => runBuild(() => buildSession.execute(args)),
+    "build.status": async (args) => runBuild(() => buildSession.status(args)),
+    "build.cancel": async (args) => runBuild(() => buildSession.cancel(args)),
+    "build.verify": async (args) => runBuild(() => buildSession.verify(args)),
   };
 
   function wrap(name: string, run: Executor): WebMcpToolDescriptor["execute"] {
@@ -1225,7 +1309,10 @@ export function createWebMcpAdapter(deps: WebMcpAdapterDeps): WebMcpAdapter {
 
   // Tool set derives from the catalog; a catalog entry without a
   // session executor is skipped here and caught by the node proof
-  // (descriptor count must equal catalog count).
+  // (descriptor count must equal catalog count). TASK-589 session
+  // build tools append after the derived set; `build.execute` is
+  // announced only when a host executor is linked (effective ops
+  // only — no host channel exists in the page today).
   const descriptors: WebMcpToolDescriptor[] = WEBMCP_CATALOG.filter(
     (entry) => EXECUTORS[entry.toolName] !== undefined,
   ).map((entry) => {
@@ -1237,6 +1324,15 @@ export function createWebMcpAdapter(deps: WebMcpAdapterDeps): WebMcpAdapter {
       execute: wrap(entry.toolName, EXECUTORS[entry.toolName]),
     };
   });
+  for (const entry of webmcpBuildCatalogEntries(buildSession.hasHost())) {
+    const meta = EXECUTOR_META[entry.operation];
+    descriptors.push({
+      name: entry.operation,
+      description: meta?.description ?? entry.contract,
+      inputSchema: meta?.inputSchema ?? { type: "object", properties: {} },
+      execute: wrap(entry.operation, EXECUTORS[entry.operation]),
+    });
+  }
 
   /** Abort every handle owned by one generation (best-effort). */
   function abortGeneration(generation: RegistrationGeneration): void {
@@ -1538,5 +1634,71 @@ const EXECUTOR_META: Record<string, ExecutorMeta> = {
     description:
       "Get the playground workspace diagnosis for the open document (scene summary, pending proposals, held experiments, annotations, declared NOT_RUN surfaces).",
     inputSchema: { type: "object", properties: {} },
+  },
+  "build.plan": {
+    description:
+      "Plan a build of the graphic session locally (TASK-589): ordered scenes, estimate, blocking diagnostics and the revision fingerprint, with identity in the result. Read-only; no host needed; never claims a build ran.",
+    inputSchema: {
+      type: "object",
+      properties: { profile: { type: "string" }, target: { type: "string" } },
+    },
+  },
+  "build.prepare": {
+    description:
+      "Prepare the downloadable build package for the current session revision (TASK-589). Requires confirm_destination AND confirm_execution as separate authorizations. Produces data only (executed:false): returns the package SHA-256 and the exact native commands; the browser never builds a native executable.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        destination: { type: "string" },
+        profile: { type: "string" },
+        target: { type: "string" },
+        start_scene_path: { type: "string" },
+        expected_revision: { type: "string" },
+        confirm_destination: { type: "boolean" },
+        confirm_execution: { type: "boolean" },
+      },
+      required: ["confirm_destination", "confirm_execution"],
+    },
+  },
+  "build.execute": {
+    description:
+      "Execute a build on the linked Studio/host (TASK-589; announced only when a host is linked). Requires confirm_destination AND confirm_execution separately plus the expected revision; reports progress via build.status and cancellation via build.cancel; identity (project + revision + host build id) rides the result.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        destination: { type: "string" },
+        profile: { type: "string" },
+        target: { type: "string" },
+        start_scene_path: { type: "string" },
+        expected_revision: { type: "string" },
+        confirm_destination: { type: "boolean" },
+        confirm_execution: { type: "boolean" },
+      },
+      required: ["confirm_destination", "confirm_execution"],
+    },
+  },
+  "build.status": {
+    description:
+      "Status/progress of a session build operation (TASK-589) by operation_id (default: latest). Identity rides every result; host_connected reports the Studio link state when a host exists.",
+    inputSchema: {
+      type: "object",
+      properties: { operation_id: { type: "string" } },
+    },
+  },
+  "build.cancel": {
+    description:
+      "Cancel an in-flight session build preparation or host execution (TASK-589) by operation_id (default: latest). Finished operations report cancelled:false with their final phase.",
+    inputSchema: {
+      type: "object",
+      properties: { operation_id: { type: "string" } },
+    },
+  },
+  "build.verify": {
+    description:
+      "Verify the prepared package still matches the current session revision (TASK-589): re-plans and compares fingerprints; revision_conflict when the project moved after preparation. Native-output verification stays host-side (game.verify).",
+    inputSchema: {
+      type: "object",
+      properties: { operation_id: { type: "string" } },
+    },
   },
 };

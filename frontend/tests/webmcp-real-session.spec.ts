@@ -17,12 +17,22 @@
  *
  * Binary resolution (TASK-385): $CHROME_151_PATH override, then
  * the pinned Chrome 151 path. Other Playwright chromium builds
- * are NOT substituted: probed 2026-12-25, Chrome 160/161 under
- * the 151 flags expose no `navigator.modelContext`, so a newer
- * binary would only trade the honest NOT_RUN for a misleading
- * red. When no 151 binary exists the tests declare an
- * environmental NOT_RUN (annotation + skip reason, TASK-332
- * pattern) instead of failing on infrastructure.
+ * are NOT substituted automatically: the 2026-12-25 probe found
+ * no `navigator.modelContext` on 160/161, and TASK-589 then
+ * probed those builds on a secure localhost context — they DO
+ * expose `document.modelContext.registerTool` (the adapter's
+ * fallback location) and the full CDP round-trip below passes
+ * on Chrome for Testing 161 via $CHROME_151_PATH. The pinned
+ * resolution still does not silently swap binaries: pointing
+ * the override at a newer build is an explicit operator choice
+ * and must be reported as that build, not as Chrome 151. When no
+ * resolved binary exists the tests declare an environmental
+ * NOT_RUN (annotation + skip reason, TASK-332 pattern) instead
+ * of failing on infrastructure.
+ *
+ * TASK-589 extends the round-trip with the session build lane
+ * (`build.plan` / `build.prepare` / `build.verify` over CDP;
+ * `build.execute` must stay unannounced without a linked host).
  *
  * Run (from `frontend/`):
  *   npx playwright test tests/webmcp-real-session.spec.ts --workers=1
@@ -70,8 +80,9 @@ function resolveChromiumOrSkip(testInfo: TestInfo): string | null {
   if (resolved) return resolved;
   const reason =
     "NOT_RUN: Chrome 151 binary not found (looked at $CHROME_151_PATH " +
-    `and pinned path ${CHROME_151}; no substitution with other ` +
-    "chromium builds — probed 160/161 lack the WebMCP surface)";
+    `and pinned path ${CHROME_151}; no automatic substitution with other ` +
+    "chromium builds — 160/161 expose document.modelContext instead and " +
+    "work when pointed at explicitly via $CHROME_151_PATH, TASK-589)";
   testInfo.annotations.push({ type: "NOT_RUN", description: reason });
   console.log(reason);
   test.skip(true, reason);
@@ -86,6 +97,11 @@ const WASM_LOAD_TIMEOUT = 90_000;
 const INVOKE_TIMEOUT = 30_000;
 
 const EXPECTED_TOOL_NAMES_SORTED = [
+  "build.cancel",
+  "build.plan",
+  "build.prepare",
+  "build.status",
+  "build.verify",
   "capabilities.list",
   "component.add",
   "component.remove",
@@ -266,18 +282,26 @@ test.describe("WebMCP real session (TASK-196)", { tag: ["@full"] }, () => {
       });
       await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
 
-      // Real WebMCP API present in this browser/context.
+      // Real WebMCP API present in this browser/context: Chromium
+      // 151 exposes it on `navigator`, newer builds (160/161,
+      // probed TASK-196 + TASK-589 on a secure localhost context)
+      // on `document` — the adapter supports both locations.
       const hasModelContext = await page.evaluate(
         () =>
           typeof (
             navigator as unknown as {
               modelContext?: { registerTool?: unknown };
             }
+          ).modelContext?.registerTool === "function" ||
+          typeof (
+            document as unknown as {
+              modelContext?: { registerTool?: unknown };
+            }
           ).modelContext?.registerTool === "function",
       );
       expect(
         hasModelContext,
-        "navigator.modelContext.registerTool present",
+        "modelContext.registerTool present (navigator on 151, document on newer builds)",
       ).toBe(true);
 
       await loadCustomScene(page);
@@ -335,6 +359,77 @@ test.describe("WebMCP real session (TASK-196)", { tag: ["@full"] }, () => {
         (gotBack.entity as Record<string, unknown>).name,
         "undo restores the pre-tool name in the session",
       ).toBe("Before");
+
+      // TASK-589 session build lane over CDP: plan is local and
+      // never claims execution; prepare demands both confirmations
+      // separately; build.execute is absent (no linked host), so
+      // only effective operations are announced.
+      expect(
+        discovered.has("build.execute"),
+        "TASK-589: build.execute not announced without a linked host",
+      ).toBe(false);
+      const buildPlan = await invokeTool(client, frameId, "build.plan", {});
+      expect(
+        buildPlan.ok,
+        `build.plan payload: ${JSON.stringify(buildPlan)}`,
+      ).toBe(true);
+      expect(buildPlan.executed, "build.plan never claims execution").toBe(
+        false,
+      );
+      const buildIdentity = buildPlan.identity as Record<string, unknown>;
+      expect(
+        typeof buildIdentity.revision,
+        "build.plan identity carries the revision fingerprint",
+      ).toBe("string");
+      const unconfirmed = await invokeTool(client, frameId, "build.prepare", {
+        destination: "dist/games/webmcp-real",
+        confirm_destination: true,
+      });
+      expect(
+        unconfirmed.ok,
+        `build.prepare without execution confirmation refused: ${JSON.stringify(unconfirmed)}`,
+      ).toBe(false);
+      expect(
+        (unconfirmed.error as Record<string, unknown>).cause,
+        "build.prepare: typed confirmation_required",
+      ).toBe("confirmation_required");
+      if (buildPlan.phase === "planned") {
+        const prepared = await invokeTool(
+          client,
+          frameId,
+          "build.prepare",
+          {
+            destination: "dist/games/webmcp-real",
+            confirm_destination: true,
+            confirm_execution: true,
+            expected_revision: buildIdentity.revision,
+          },
+        );
+        expect(
+          prepared.ok,
+          `build.prepare payload: ${JSON.stringify(prepared)}`,
+        ).toBe(true);
+        expect(prepared.phase, "prepared, not built").toBe("prepared");
+        expect(prepared.executed, "browser produced data, ran no build").toBe(
+          false,
+        );
+        expect(
+          prepared.native_build_executed,
+          "never declares a built executable from data production",
+        ).toBe(false);
+        expect(
+          typeof prepared.package_sha256,
+          "prepared package identified by sha256",
+        ).toBe("string");
+        const verified = await invokeTool(client, frameId, "build.verify", {
+          operation_id: prepared.operation_id,
+        });
+        expect(
+          verified.ok,
+          `build.verify payload: ${JSON.stringify(verified)}`,
+        ).toBe(true);
+        expect(verified.phase).toBe("verified");
+      }
 
       expect(pageErrors, "no page errors during the WebMCP session").toEqual(
         [],

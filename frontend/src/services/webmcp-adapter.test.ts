@@ -58,6 +58,15 @@ import {
 } from "./webmcp-adapter";
 import { WEBMCP_CATALOG } from "./webmcp-catalog";
 import {
+  createWebMcpBuildSession,
+  type WebMcpHostBuildExecutor,
+  type WebMcpHostBuildRequest,
+} from "./webmcp-build";
+import type {
+  BuildExportPackage,
+  BuildExportSource,
+} from "./build-export-handoff";
+import {
   SDK_MAPPED_ERROR_CODES,
   parseTypedWasmError,
   sdkErrorFromCliFailure,
@@ -665,6 +674,11 @@ async function loadWireContractGolden(): Promise<WireContractGolden> {
 // ── proof ───────────────────────────────────────────────────────────────────
 
 const EXPECTED_TOOL_NAMES_SORTED = [
+  "build.cancel",
+  "build.plan",
+  "build.prepare",
+  "build.status",
+  "build.verify",
   "capabilities.list",
   "component.add",
   "component.remove",
@@ -760,26 +774,26 @@ async function main(): Promise<void> {
   eq(
     [...client.tools.keys()].sort(),
     EXPECTED_TOOL_NAMES_SORTED,
-    "supported: exactly the 19 catalog-derived tools registered",
+    "supported: exactly 24 tools registered (19 derived + 5 TASK-589 session build)",
   );
   eq(
     adapter.tools().length,
-    WEBMCP_CATALOG.length,
-    "supported: descriptor count equals catalog count (no executor gaps)",
+    WEBMCP_CATALOG.length + 5,
+    "supported: descriptor count equals catalog + 5 session build tools (no executor gaps)",
   );
-  eq(client.registerCalls, 19, "supported: one registration per derived tool");
+  eq(client.registerCalls, 24, "supported: one registration per tool (19 derived + 5 session)");
   eq(adapter.register(), true, "supported: second register() idempotent");
-  eq(client.tools.size, 19, "supported: still 19 tools after re-register");
+  eq(client.tools.size, 24, "supported: still 24 tools after re-register");
   eq(
     client.registerCalls,
-    19,
+    24,
     "supported: re-register made no duplicate registrations",
   );
 
   // discover / describe / capabilities.list over the derived catalog.
   const discovered = await client.executeTool("discover", {});
   eq(discovered.ok, true, "discover: ok");
-  eq(discovered.total, 19, "discover: total 19 derived tools");
+  eq(discovered.total, 24, "discover: total 24 tools (19 derived + 5 session build)");
   check(
     (discovered.items as Array<Record<string, unknown>>).some(
       (item) => item.operation === "entity.rename",
@@ -837,7 +851,7 @@ async function main(): Promise<void> {
   );
   const listed = await client.executeTool("capabilities.list", {});
   eq(listed.ok, true, "capabilities.list: ok");
-  eq(listed.total, 19, "capabilities.list: total 19");
+  eq(listed.total, 24, "capabilities.list: total 24 (19 derived + 5 session build)");
   eq(
     (listed.items as Array<Record<string, unknown>>)[0].id,
     "scene.get",
@@ -1933,7 +1947,7 @@ async function main(): Promise<void> {
     "dispose: client tool registry empty (signal abort)",
   );
   eq(adapter.register(), true, "re-register after dispose: true");
-  eq(client.tools.size, 19, "re-register after dispose: 19 tools again");
+  eq(client.tools.size, 24, "re-register after dispose: 24 tools again");
   const rediscovered = await client.executeTool("discover", {});
   eq(rediscovered.ok, true, "re-register: tools callable again");
   adapter.dispose();
@@ -2025,7 +2039,7 @@ async function main(): Promise<void> {
   );
   eq(
     deferredCtx.tools.size,
-    19,
+    24,
     "TASK-499: generation 1 tools present while its promise is pending",
   );
   eq(
@@ -2035,14 +2049,14 @@ async function main(): Promise<void> {
   );
   eq(
     deferredCtx.registerCalls,
-    19,
+    24,
     "TASK-499: pending re-register made no duplicate registrations",
   );
   genAdapter.dispose();
   eq(deferredCtx.tools.size, 0, "TASK-499: dispose empties generation 1");
   eq(genAdapter.register(), true, "TASK-499: generation 2 register() true");
-  eq(deferredCtx.tools.size, 19, "TASK-499: generation 2 registers 19 tools");
-  const gen2Signals = deferredCtx.signals.slice(19);
+  eq(deferredCtx.tools.size, 24, "TASK-499: generation 2 registers 24 tools");
+  const gen2Signals = deferredCtx.signals.slice(24);
   deferredCtx.deferred[0].reject(
     new Error("late generation-1 registration failure"),
   );
@@ -2054,7 +2068,7 @@ async function main(): Promise<void> {
   );
   eq(
     deferredCtx.tools.size,
-    19,
+    24,
     "TASK-499: current generation tools survive a superseded rejection",
   );
   const gen2Discover = await deferredCtx.executeTool("discover", {});
@@ -2075,7 +2089,7 @@ async function main(): Promise<void> {
   genAdapter.dispose();
   const signalsBeforeGen4 = deferredCtx.signals.length;
   eq(genAdapter.register(), true, "TASK-499: generation 4 register() true");
-  eq(deferredCtx.tools.size, 19, "TASK-499: generation 4 registers 19 tools");
+  eq(deferredCtx.tools.size, 24, "TASK-499: generation 4 registers 24 tools");
   const gen4Signals = deferredCtx.signals.slice(signalsBeforeGen4);
   deferredCtx.deferred[1].resolve();
   await flushMicrotasks();
@@ -2085,7 +2099,7 @@ async function main(): Promise<void> {
   );
   eq(
     deferredCtx.tools.size,
-    19,
+    24,
     "TASK-499: current generation tools survive a superseded resolution",
   );
   genAdapter.dispose();
@@ -2106,7 +2120,7 @@ async function main(): Promise<void> {
   );
   eq(
     failingCtx.tools.size,
-    19,
+    24,
     "TASK-499: tools present before the current generation failure",
   );
   failingCtx.deferred[0].reject(
@@ -2130,8 +2144,8 @@ async function main(): Promise<void> {
   );
   eq(
     failingCtx.tools.size,
-    19,
-    "TASK-499: recovered generation registers 19 tools",
+    24,
+    "TASK-499: recovered generation registers 24 tools",
   );
   const recovered = await failingCtx.executeTool("discover", {});
   eq(recovered.ok, true, "TASK-499: recovered tools are callable");
@@ -2163,8 +2177,8 @@ async function main(): Promise<void> {
   );
   eq(
     syncCtx.tools.size,
-    19,
-    "TASK-499: recovered generation registers 19 tools after synchronous failure",
+    24,
+    "TASK-499: recovered generation registers 24 tools after synchronous failure",
   );
   syncAdapter.dispose();
 
@@ -2395,6 +2409,424 @@ async function main(): Promise<void> {
       "TASK-509 probe4: detached revision rides the diagnosis",
     );
     detachedAdapter.dispose();
+  }
+
+  // ── TASK-589: session build lane over a fake project source ─────
+  // Real planner/package builder (TASK-586 code); the project
+  // source and the download trigger are fakes, and the host
+  // executor below is a declared fake seam (no Studio link exists
+  // in this page today) — real-browser CDP evidence remains
+  // webmcp-real-session.spec.ts, NOT_RUN without Chrome 151.
+  {
+    const enc589 = new TextEncoder();
+    const scene589 = (id: string, name: string, marker: string): string =>
+      JSON.stringify({
+        version: "0.1",
+        scene_id: id,
+        name,
+        entities: [{ id: marker, components: [] }],
+      });
+    const files589 = new Map<string, Uint8Array>([
+      [
+        "project.json",
+        enc589.encode(
+          JSON.stringify({
+            version: "1.0",
+            name: "webmcp589",
+            scenes: ["Alpha", "Beta"],
+            active_scene: "Alpha",
+          }),
+        ),
+      ],
+      [
+        "scenes/Alpha.scene.json",
+        enc589.encode(scene589("id-alpha", "Alpha", "a1")),
+      ],
+      [
+        "scenes/Beta.scene.json",
+        enc589.encode(scene589("id-beta", "Beta", "b1")),
+      ],
+    ]);
+    const source589: BuildExportSource = {
+      listTree: async () => [...files589.keys()],
+      loadBinary: async (p) => {
+        const hit = files589.get(p);
+        if (!hit) throw new Error(`fake source589: no such file ${p}`);
+        return hit;
+      },
+    };
+    const downloads589: BuildExportPackage[] = [];
+    const session589 = createWebMcpBuildSession({
+      source: source589,
+      downloadPackage: (pkg) => {
+        downloads589.push(pkg);
+      },
+      generateOperationId: (() => {
+        let n = 0;
+        return () => `op-589-${++n}`;
+      })(),
+    });
+    const buildCtx = new FakeModelContext();
+    const buildAdapter = createWebMcpAdapter({
+      gateway,
+      modelContext: buildCtx,
+      buildSession: session589,
+    });
+    eq(buildAdapter.register(), true, "589: adapter with build session registers");
+    check(
+      !buildCtx.tools.has("build.execute"),
+      "589: build.execute NOT announced without a linked host (effective ops only)",
+    );
+    const plan589 = await buildCtx.executeTool("build.plan", {});
+    eq(plan589.ok, true, "589 plan: ok without any host");
+    eq(plan589.executed, false, "589 plan: never claims execution");
+    eq(plan589.phase, "planned", "589 plan: phase planned");
+    const identity589 = plan589.identity as Record<string, unknown>;
+    eq(identity589.project_name, "webmcp589", "589 plan: identity project_name");
+    check(
+      typeof identity589.revision === "string" &&
+        (identity589.revision as string).length === 64,
+      "589 plan: identity revision is the plan fingerprint",
+    );
+    eq(
+      (plan589.plan as Record<string, unknown>).file_count,
+      3,
+      "589 plan: collected file count",
+    );
+    const describe589 = await buildCtx.executeTool("describe", {
+      id: "build.plan",
+    });
+    eq(describe589.ok, true, "589 describe build.plan: ok");
+    eq(describe589.session_only, true, "589 describe: marked session_only");
+    const describeExec = await buildCtx.executeTool("describe", {
+      id: "build.execute",
+    });
+    eq(describeExec.ok, false, "589 describe build.execute: absent without host");
+    eq(
+      (describeExec.error as Record<string, unknown>).code,
+      "not_found",
+      "589 describe build.execute: not_found",
+    );
+
+    // Two separate confirmations, checked before any work.
+    const noDest = await buildCtx.executeTool("build.prepare", {
+      destination: "dist/games/webmcp589",
+    });
+    eq(noDest.ok, false, "589 prepare no confirm_destination: refused");
+    eq(
+      (noDest.error as Record<string, unknown>).cause,
+      "confirmation_required",
+      "589 prepare: typed confirmation_required cause",
+    );
+    check(
+      String((noDest.error as Record<string, unknown>).message).includes(
+        "destination not confirmed",
+      ),
+      "589 prepare: message names the missing destination confirmation",
+    );
+    const noExec = await buildCtx.executeTool("build.prepare", {
+      destination: "dist/games/webmcp589",
+      confirm_destination: true,
+    });
+    eq(noExec.ok, false, "589 prepare destination-only confirm: refused");
+    check(
+      String((noExec.error as Record<string, unknown>).message).includes(
+        "execution not confirmed",
+      ),
+      "589 prepare: execution confirmation is a separate authorization",
+    );
+    eq(downloads589.length, 0, "589 prepare refused: nothing downloaded");
+
+    const conflict589 = await buildCtx.executeTool("build.prepare", {
+      destination: "dist/games/webmcp589",
+      confirm_destination: true,
+      confirm_execution: true,
+      expected_revision: "0".repeat(64),
+    });
+    eq(conflict589.ok, false, "589 prepare stale expected_revision: refused");
+    eq(
+      (conflict589.error as Record<string, unknown>).cause,
+      "revision_conflict",
+      "589 prepare: typed revision_conflict",
+    );
+    const overlap589 = await buildCtx.executeTool("build.prepare", {
+      destination: "scenes",
+      confirm_destination: true,
+      confirm_execution: true,
+    });
+    eq(overlap589.ok, false, "589 prepare overlapping destination: refused");
+    eq(
+      (overlap589.error as Record<string, unknown>).cause,
+      "destination_exists",
+      "589 prepare: destination guard cause",
+    );
+
+    const prepared589 = await buildCtx.executeTool("build.prepare", {
+      destination: "dist/games/webmcp589",
+      confirm_destination: true,
+      confirm_execution: true,
+      expected_revision: identity589.revision,
+    });
+    eq(prepared589.ok, true, `589 prepare: ok (${JSON.stringify(prepared589)})`);
+    eq(prepared589.phase, "prepared", "589 prepare: phase prepared, not built");
+    eq(prepared589.executed, false, "589 prepare: executed stays false in browser");
+    eq(
+      prepared589.native_build_executed,
+      false,
+      "589 prepare: native_build_executed false (data produced, no build ran)",
+    );
+    check(
+      typeof prepared589.package_sha256 === "string" &&
+        (prepared589.package_sha256 as string).length === 64,
+      "589 prepare: package sha256 reported",
+    );
+    check(
+      String(
+        (prepared589.commands as Record<string, unknown>).build,
+      ).includes("--out"),
+      "589 prepare: exact native commands ride the result",
+    );
+    eq(downloads589.length, 1, "589 prepare: package download triggered once");
+    eq(
+      (prepared589.identity as Record<string, unknown>).revision,
+      identity589.revision,
+      "589 prepare: identity revision matches the plan",
+    );
+    const status589 = await buildCtx.executeTool("build.status", {
+      operation_id: prepared589.operation_id,
+    });
+    eq(status589.phase, "prepared", "589 status: prepared operation readable");
+    eq(
+      (status589.identity as Record<string, unknown>).project_name,
+      "webmcp589",
+      "589 status: identity rides the result",
+    );
+    const statusMissing = await buildCtx.executeTool("build.status", {
+      operation_id: "op-nope",
+    });
+    eq(statusMissing.ok, false, "589 status unknown id: refused");
+    eq(
+      (statusMissing.error as Record<string, unknown>).code,
+      "not_found",
+      "589 status unknown id: not_found",
+    );
+    const verified589 = await buildCtx.executeTool("build.verify", {});
+    eq(verified589.ok, true, "589 verify: prepared package matches session");
+    eq(verified589.phase, "verified", "589 verify: phase verified");
+    eq(verified589.executed, false, "589 verify: still no execution claim");
+    files589.set(
+      "scenes/Beta.scene.json",
+      enc589.encode(scene589("id-beta", "Beta", "b2-moved")),
+    );
+    const stale589 = await buildCtx.executeTool("build.verify", {});
+    eq(stale589.ok, false, "589 verify after project change: refused");
+    eq(
+      (stale589.error as Record<string, unknown>).cause,
+      "revision_conflict",
+      "589 verify after project change: revision_conflict",
+    );
+    buildAdapter.dispose();
+  }
+
+  // ── TASK-589: cancel in-flight, revoke, host-linked execute ─────
+  {
+    const enc589b = new TextEncoder();
+    const files589b = new Map<string, Uint8Array>([
+      [
+        "project.json",
+        enc589b.encode(
+          JSON.stringify({
+            version: "1.0",
+            name: "webmcp589b",
+            scenes: ["Alpha"],
+            active_scene: "Alpha",
+          }),
+        ),
+      ],
+      [
+        "scenes/Alpha.scene.json",
+        enc589b.encode(
+          JSON.stringify({
+            version: "0.1",
+            scene_id: "id-a",
+            name: "Alpha",
+            entities: [],
+          }),
+        ),
+      ],
+    ]);
+    const source589b: BuildExportSource = {
+      listTree: async () => [...files589b.keys()],
+      loadBinary: async (p) => {
+        const hit = files589b.get(p);
+        if (!hit) throw new Error(`fake source589b: no such file ${p}`);
+        return hit;
+      },
+    };
+    const sleep589 = (ms: number): Promise<void> =>
+      new Promise((resolve) => setTimeout(resolve, ms));
+
+    // Cancel a slow in-flight preparation: nothing downloads.
+    const downloads589b: BuildExportPackage[] = [];
+    const slowSession = createWebMcpBuildSession({
+      source: source589b,
+      phaseDelayMs: 80,
+      downloadPackage: (pkg) => {
+        downloads589b.push(pkg);
+      },
+    });
+    const slowCtx = new FakeModelContext();
+    const slowAdapter = createWebMcpAdapter({
+      gateway,
+      modelContext: slowCtx,
+      buildSession: slowSession,
+    });
+    slowAdapter.register();
+    const slowPrepare = slowCtx.executeTool("build.prepare", {
+      destination: "dist/games/webmcp589b",
+      confirm_destination: true,
+      confirm_execution: true,
+    });
+    let slowOpId: string | null = null;
+    for (let attempt = 0; attempt < 200 && slowOpId === null; attempt++) {
+      const st = await slowCtx.executeTool("build.status", {});
+      if (typeof st.operation_id === "string") slowOpId = st.operation_id;
+      else await sleep589(10);
+    }
+    check(slowOpId !== null, "589 cancel: in-flight operation became visible in status");
+    const cancelling = await slowCtx.executeTool("build.cancel", {
+      operation_id: slowOpId,
+    });
+    eq(cancelling.ok, true, "589 cancel: ok");
+    eq(cancelling.cancelled, true, "589 cancel: cancellation requested");
+    const slowResult = await slowPrepare;
+    eq(slowResult.ok, false, "589 cancel: preparation does not succeed");
+    eq(
+      (slowResult.error as Record<string, unknown>).cause,
+      "cancelled",
+      "589 cancel: typed cancelled cause",
+    );
+    eq(downloads589b.length, 0, "589 cancel: nothing downloaded");
+    const slowStatus = await slowCtx.executeTool("build.status", {});
+    eq(slowStatus.phase, "cancelled", "589 cancel: status settles cancelled");
+    slowAdapter.dispose();
+
+    // Revocation: read-only plan survives, prepare is refused.
+    const revokeSession = createWebMcpBuildSession({
+      source: source589b,
+      downloadPackage: () => {},
+    });
+    const revokeCtx = new FakeModelContext();
+    const revokeAdapter = createWebMcpAdapter({
+      gateway,
+      modelContext: revokeCtx,
+      buildSession: revokeSession,
+    });
+    revokeAdapter.register();
+    revokeSession.revoke();
+    const afterRevokePlan = await revokeCtx.executeTool("build.plan", {});
+    eq(afterRevokePlan.ok, true, "589 revoke: local plan (read) still works");
+    const afterRevoke = await revokeCtx.executeTool("build.prepare", {
+      destination: "dist/games/webmcp589b",
+      confirm_destination: true,
+      confirm_execution: true,
+    });
+    eq(afterRevoke.ok, false, "589 revoke: prepare refused after revocation");
+    eq(
+      (afterRevoke.error as Record<string, unknown>).cause,
+      "consent_revoked",
+      "589 revoke: typed consent_revoked cause",
+    );
+    eq(
+      (afterRevoke.error as Record<string, unknown>).code,
+      "store_error",
+      "589 revoke: store_error public code (session state, not caller blame)",
+    );
+    revokeAdapter.dispose();
+
+    // Host-linked execution through a declared fake executor seam.
+    let hostConnected589 = true;
+    let hostCalls589 = 0;
+    let hostLastRequest: WebMcpHostBuildRequest | null = null;
+    const fakeHost: WebMcpHostBuildExecutor = {
+      isConnected: () => hostConnected589,
+      execute: async (request) => {
+        hostCalls589 += 1;
+        hostLastRequest = request;
+        request.onProgress({ phase: "building", percent: 50, label: "pack" });
+        return {
+          ok: true,
+          phase: "built",
+          identity: { build_id: "f".repeat(64) },
+        };
+      },
+    };
+    const hostSession = createWebMcpBuildSession({
+      source: source589b,
+      hostExecutor: fakeHost,
+    });
+    const hostCtx = new FakeModelContext();
+    const hostAdapter = createWebMcpAdapter({
+      gateway,
+      modelContext: hostCtx,
+      buildSession: hostSession,
+    });
+    hostAdapter.register();
+    check(
+      hostCtx.tools.has("build.execute"),
+      "589 host: build.execute announced when a host is linked",
+    );
+    const hostNoConfirm = await hostCtx.executeTool("build.execute", {
+      destination: "dist/games/webmcp589b",
+    });
+    eq(hostNoConfirm.ok, false, "589 host execute without confirmations: refused");
+    eq(hostCalls589, 0, "589 host execute refused: host executor never called");
+    const hostPlan = await hostCtx.executeTool("build.plan", {});
+    const hostRevision = (hostPlan.identity as Record<string, unknown>).revision;
+    const hostBuilt = await hostCtx.executeTool("build.execute", {
+      destination: "dist/games/webmcp589b",
+      confirm_destination: true,
+      confirm_execution: true,
+      expected_revision: hostRevision,
+    });
+    eq(hostBuilt.ok, true, `589 host execute: ok (${JSON.stringify(hostBuilt)})`);
+    eq(hostBuilt.executed, true, "589 host execute: host attests execution");
+    eq(hostBuilt.phase, "built", "589 host execute: host phase rides the result");
+    eq(hostCalls589, 1, "589 host execute: host called once");
+    eq(
+      (hostBuilt.identity as Record<string, unknown>).build_id,
+      "f".repeat(64),
+      "589 host execute: host build_id merged into identity",
+    );
+    eq(
+      (hostBuilt.identity as Record<string, unknown>).revision,
+      hostRevision,
+      "589 host execute: session revision preserved in identity",
+    );
+    eq(
+      (hostLastRequest as WebMcpHostBuildRequest | null)?.expectedRevision,
+      hostRevision,
+      "589 host execute: expected revision bound to the host request",
+    );
+    const hostStatus = await hostCtx.executeTool("build.status", {
+      operation_id: hostBuilt.operation_id,
+    });
+    eq(hostStatus.phase, "built", "589 host status: host progress/phase visible");
+    eq(hostStatus.host_connected, true, "589 host status: link state reported");
+    hostConnected589 = false;
+    const hostGone = await hostCtx.executeTool("build.execute", {
+      destination: "dist/games/webmcp589b",
+      confirm_destination: true,
+      confirm_execution: true,
+    });
+    eq(hostGone.ok, false, "589 host disconnected: refused");
+    eq(
+      (hostGone.error as Record<string, unknown>).cause,
+      "host_disconnected",
+      "589 host disconnected: typed cause",
+    );
+    eq(hostCalls589, 1, "589 host disconnected: no further host call");
+    hostAdapter.dispose();
   }
 
   console.log(`WEBMCP NODE PROOF: PASS (${assertions} assertions)`);
