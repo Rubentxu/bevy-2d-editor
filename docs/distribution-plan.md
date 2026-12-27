@@ -806,3 +806,61 @@ consumer-verification, integrity-provenance); `tools/wasm-build/README.md`
 (oráculo TASK-243); `frontend/src/sdk/README.md` (contrato SDK TASK-174);
 manifiestos `crates/*/Cargo.toml` y `frontend/package.json` leídos en la
 revisión candidata.
+
+## 11. Certificación de bytes distribuidos (TASK-524 / DIST-05)
+
+`scripts/certify-candidate.sh <candidate-dir>` certifica **los bytes del
+candidato** (no el árbol de desarrollo): valida identidad con el verificador
+de TASK-520 antes de extraer nada, extrae solo los artefactos declarados en
+`CANDIDATE-MANIFEST.json` a un temporal fuera del checkout y camina
+recorridos reales de consumidor sobre esos bytes. Etapa
+`consumer-certification` en `pipelines/release/release.pipeline.kts`.
+Informe: `dist/certifications/<candidate-id>/CERTIFICATION.json` + `logs/`
+(gitignored; el directorio del candidato nunca se toca, TASK-520 rechaza
+ficheros no declarados). Salida: `0` todo PASS, `3` NOT_RUN sin FAIL, `1`
+FAIL (convención del repo; NOT_RUN obligatorio bloquea promoción en
+TASK-525, nunca se disfraza de PASS).
+
+Superficies: `verify-520` (identidad+smoke), `native-cli` (create/get/
+entity-create/entity-rename/entity-get con cadena de revisiones),
+`native-sdk` (NDJSON ping/args/runtime en el **mismo** proyecto explícito;
+el `get` final del CLI debe observar la mutación del SDK), `native-mcp`
+(initialize==protocolo del manifiesto, `tools/call scene.get` con revisión
+== revisión final del CLI), `native-doctor`, `native-play` (fixture
+versionado `examples/forest-adventure`), `baseline-startup` (re-smoke de
+TASK-521), `code-mode-fail-closed`, `code-mode-functional`,
+`web-bundle-journey` (journey TASK-522 reutilizado tal cual, apuntado con
+`TASK522_BUNDLE_ROOT` al tarball web extraído; sin Vite ni mocks),
+`webmcp-real`. Los recorridos nativos corren en el contenedor Ubuntu 24.04
+pelado (`--network none`, paquete `ro`, sin compilador ni python3); las
+transcripciones crudas se asertan en el host con JSON completo (envelopes y
+revisiones, nunca grep ni solo exit 0).
+
+**Candidato certificado (ejecución 2026-12-27, dos pasadas completas
+idénticas):** `0.110.13-74f59f605983-x86_64-unknown-linux-gnu` (commit
+`74f59f605983582aca086e5722546925ff94fed7`, tree
+`8232d45e8c63fb7258b8866787b2055a1905a76e`), artefactos
+native `f0d793f00435…` (110165191 B) y web `301227959b67…` (13522073 B)
+según su manifiesto. PASS: verify-520 (18/0/1 SKIP), native-cli (revisiones
+`7b6aca95…→9ba5148b…`, count 2 tras SDK), native-sdk (launch `runtime-1`,
+step 3 ticks `player_x=60.0`), native-mcp (78 tools, revisión === CLI),
+native-doctor, native-play (`RESULT outcome=win`), baseline-startup (8/8
+glibc 2.39), code-mode-fail-closed (exit 9 `provider_unavailable`, programa
+no ejecutado en host), web-bundle-journey (`1 passed (23.9s)`, 4 capturas
+en `logs/web-shots/`). NOT_RUN nombrados: `code-mode-functional` (sin
+proveedor OpenSandbox autorizado configurado en este host; jamás reintentado
+en host) y `webmcp-real` (sondeo en Chromium headless empaquetado:
+`document.modelContext` ausente; ida/vuelta GUI-agente no falsificada).
+Resultado global: `NOT_RUN` (exit 3).
+
+Declaración honesta: el candidato certificado es `dirty-declared` y
+`tag_points_at_head=false` (tag `v0.110.13` en `c1ed3a3f…`): sus bytes son
+atribuibles por manifiesto+parche hasheado, pero **no es promocionable** a
+release (gate de TASK-525/DIST-06). No se construyó un candidato nuevo en
+esta sesión: el árbol contenía ~160 ficheros modificados sin commitear de
+otra sesión (código y frontend incluidos), así que `build-baseline +
+package` habría certificado trabajo ajeno sin commitear; un candidato limpio
+exige worktree limpio y mover el tag pertenece a promoción (DIST-05 no lo
+toca). Pipeline de release completo sobre revisión consolidada: NOT_RUN
+aquí (el certificador se ejecutó standalone contra el candidato, que es su
+contrato).

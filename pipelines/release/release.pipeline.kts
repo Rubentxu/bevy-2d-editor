@@ -92,6 +92,29 @@ pipeline {
             sh("bash scripts/verify-release-candidate.sh \"$(cat dist/.candidate-dir)\"")
         }
 
+        stage("consumer-certification") {
+            // TASK-524/DIST-05: real consumer journeys on the candidate
+            // bytes (not presence smoke): CLI create/edit/read with
+            // revision chain, SDK NDJSON runtime and MCP scene.get over
+            // the SAME explicit temp project inside the bare Ubuntu
+            // 24.04 container (--network none), doctor check, scripted
+            // play-scene, the TASK-522 autonomous-bundle Playwright
+            // journey pointed at the extracted web tarball, plus the
+            // TASK-520 verifier re-run as its first gate. Per-surface
+            // PASS/FAIL/NOT_RUN with candidate, environment and duration
+            // lands in dist/certifications/<candidate-id>/CERTIFICATION.json
+            // (the candidate dir stays untouched: undeclared files are
+            // refused by TASK-520 identity). Exit 3 tolerates named
+            // NOT_RUN surfaces (real WebMCP, OpenSandbox Code Mode) so
+            // byte certification can proceed; those NOT_RUNs are
+            // recorded in the report and block promotion (TASK-525),
+            // while any FAIL (exit 1) fails this stage. The verifier
+            // re-run duplicates consumer-smoke on purpose: certification
+            // must stay runnable standalone against a downloaded
+            // candidate directory.
+            sh("bash scripts/certify-candidate.sh \"$(cat dist/.candidate-dir)\"; ec=\\$?; [ \\$ec -eq 0 ] || [ \\$ec -eq 3 ] || exit \\$ec")
+        }
+
         stage("checksums") {
             sh("C=\$(cat dist/.candidate-dir); ls -l \$C; cat \$C/SHA256SUMS; (cd \$C && sha256sum -c SHA256SUMS); python3 -m json.tool \$C/CANDIDATE-MANIFEST.json > /dev/null && echo manifest-json-ok; cat \$C/CANDIDATE-MANIFEST.json")
         }
