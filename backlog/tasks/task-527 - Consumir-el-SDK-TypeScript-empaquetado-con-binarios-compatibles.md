@@ -1,9 +1,10 @@
 ---
 id: TASK-527
 title: Consumir el SDK TypeScript empaquetado con binarios compatibles
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T20:36:07Z'
+updated_date: '2026-12-27T07:54:35Z'
 labels:
   - r14
   - distribucion

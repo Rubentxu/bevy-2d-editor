@@ -1,9 +1,10 @@
 ---
 id: TASK-526
 title: Instalar y abrir Studio local con un único recorrido sin privilegios
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T20:35:59Z'
+updated_date: '2026-12-27T07:54:34Z'
 labels:
   - r14
   - distribucion
