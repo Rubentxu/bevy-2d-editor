@@ -45,6 +45,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 use editor_model::document::SceneDocument;
 use editor_model::logic_graph::LogicGraphAsset;
+use editor_model::logic_registry::{DestinationSupport, LogicDestination, node_type_support};
 use editor_model::ports::UserSchemaRegistryPort;
 use editor_model::project_metadata::ProjectMetadata;
 use editor_model::revision::{revision_of_bytes, revision_of_json_value};
@@ -673,6 +674,20 @@ fn diagnostic(
 /// Aggregation key for dependency records.
 type DepKey = (String, String, Option<String>);
 
+/// One `editor.LogicBinding` occurrence that uses a logic graph:
+/// the scene (or scene asset) and actor declaring it (TASK-593).
+/// Kept per graph destination so node diagnostics can name the
+/// scene, actor, node and destination instead of only the graph.
+#[derive(Debug, Clone)]
+struct LogicBindingSite {
+    /// Scene id (or scene-asset logical path) declaring the binding.
+    scene_label: String,
+    /// Store path of the scene/asset body declaring the binding.
+    scene_path: String,
+    /// Entity label (scene entity id or asset local id) holding it.
+    actor_label: String,
+}
+
 /// Resolution context: owns the snapshot and accumulates
 /// dependencies and diagnostics while walking the closure.
 struct Resolver<'a> {
@@ -702,6 +717,12 @@ struct Resolver<'a> {
     assets_done: BTreeSet<String>,
     /// Logic graph bodies already walked.
     logic_done: BTreeSet<String>,
+    /// Binding sites per logic graph destination (TASK-593): every
+    /// actor/scene that uses the graph, in scan order.
+    logic_bindings: BTreeMap<String, Vec<LogicBindingSite>>,
+    /// Destination label for logic diagnostics (set by
+    /// `resolve_profile`): `export (profile '…', target '…')`.
+    plan_destination: String,
 }
 
 impl<'a> Resolver<'a> {
@@ -748,6 +769,8 @@ impl<'a> Resolver<'a> {
             logic_queue: VecDeque::new(),
             assets_done: BTreeSet::new(),
             logic_done: BTreeSet::new(),
+            logic_bindings: BTreeMap::new(),
+            plan_destination: LogicDestination::Export.as_str().to_string(),
         })
     }
 
@@ -1213,6 +1236,10 @@ impl<'a> Resolver<'a> {
             .clone()
             .or(manifest_target)
             .unwrap_or_else(|| "linux".to_string());
+        self.plan_destination = format!(
+            "{} (profile '{name}', target '{target}')",
+            LogicDestination::Export.as_str()
+        );
         let declaration = request
             .template
             .clone()
@@ -1334,9 +1361,24 @@ impl<'a> Resolver<'a> {
 
     /// Link a logic-graph reference: dependency record plus a
     /// walk enqueue, or a `missing_file` diagnostic.
-    fn link_logic(&mut self, reference: &str, origin_path: &str, origin_ref: &str) {
+    fn link_logic(
+        &mut self,
+        reference: &str,
+        origin_path: &str,
+        origin_ref: &str,
+        scene_label: &str,
+        actor_label: &str,
+    ) {
         match self.find_logic(reference) {
             Some((destination, _)) => {
+                self.logic_bindings
+                    .entry(destination.clone())
+                    .or_default()
+                    .push(LogicBindingSite {
+                        scene_label: scene_label.to_string(),
+                        scene_path: origin_path.to_string(),
+                        actor_label: actor_label.to_string(),
+                    });
                 self.add_dep(
                     "logic_graph",
                     reference,
@@ -1380,6 +1422,7 @@ impl<'a> Resolver<'a> {
         components: &[editor_model::component::ComponentInstance],
         origin_path: &str,
         entity_label: &str,
+        scene_label: &str,
     ) {
         for component in components {
             let type_id = component.type_id.as_str().to_string();
@@ -1440,7 +1483,13 @@ impl<'a> Resolver<'a> {
                     let reference = reference.to_string();
                     let origin_ref = format!("{base_ref}.values.{}", field.name);
                     if type_id == "editor.LogicBinding" {
-                        self.link_logic(&reference, origin_path, &origin_ref);
+                        self.link_logic(
+                            &reference,
+                            origin_path,
+                            &origin_ref,
+                            scene_label,
+                            entity_label,
+                        );
                     } else {
                         self.add_resource_dep(&reference, origin_path, &origin_ref);
                     }
@@ -1531,7 +1580,7 @@ impl<'a> Resolver<'a> {
         }
         for entity in &doc.entities {
             let label = entity.id.as_str().to_string();
-            self.scan_components(&entity.components, path, &label);
+            self.scan_components(&entity.components, path, &label, &doc.scene_id);
         }
     }
 
@@ -1548,11 +1597,22 @@ impl<'a> Resolver<'a> {
         };
         for entity in &doc.entities {
             let label = entity.local_id.as_str().to_string();
-            self.scan_components(&entity.components, path, &label);
+            self.scan_components(&entity.components, path, &label, &doc.logical_path);
         }
     }
 
-    /// Walk one logic graph body: controller support per node.
+    /// Walk one logic graph body: per-node support in the export
+    /// destination, derived from the real executor (TASK-593).
+    ///
+    /// A graph is only walked when a binding uses it, so an unused
+    /// graph never blocks another scene. Each unsupported node is
+    /// reported once per binding site, naming the scene, actor,
+    /// node and destination, before any package is assembled. The
+    /// diagnostic kind/code stay `unsupported_controller` (TASK-577):
+    /// rust-controller nodes, node types with no seeded executor,
+    /// actuators whose output the template never applies, and
+    /// sensors whose input is inert outside the preview all share
+    /// it, distinguished by the message detail.
     fn scan_logic_body(&mut self, path: &str) {
         let found = self
             .snapshot
@@ -1563,33 +1623,89 @@ impl<'a> Resolver<'a> {
         let Some(doc) = found else {
             return;
         };
+        let mut sites: Vec<LogicBindingSite> =
+            self.logic_bindings.get(path).cloned().unwrap_or_default();
+        if sites.is_empty() {
+            sites.push(LogicBindingSite {
+                scene_label: path.to_string(),
+                scene_path: path.to_string(),
+                actor_label: "<unknown actor>".to_string(),
+            });
+        }
+        sites.sort_by(|a, b| {
+            (&a.scene_path, &a.scene_label, &a.actor_label).cmp(&(
+                &b.scene_path,
+                &b.scene_label,
+                &b.actor_label,
+            ))
+        });
         for node in &doc.nodes {
             let node_type = node.node_type_id.as_str();
             let origin_ref = format!("nodes[{}]", node.node_id.as_str());
-            if node_type == "rust-controller" {
+            // Classify the export problem, if any: (reference, detail, hint).
+            let (reference, detail, hint): (String, String, String) = if node_type
+                == "rust-controller"
+            {
                 let controller = node
                     .controller_id
                     .clone()
                     .unwrap_or_else(|| "<missing controller_id>".to_string());
-                self.diagnostics.push(diagnostic(
-                    PlanDiagnosticKind::UnsupportedController,
-                    Some(path),
-                    Some(&origin_ref),
-                    Some(controller.clone()),
+                (
+                    controller.clone(),
                     format!("rust-controller node '{}' needs compiled controller '{controller}', which the distribution template does not provide yet", node.node_id.as_str()),
-                    Some("replace the node with a supported logic node or ship the controller with the template".into()),
-                ));
-            } else if !self.node_types.contains(node_type) {
+                    "replace the node with a supported logic node or ship the controller with the template".to_string(),
+                )
+            } else {
+                match node_type_support(node_type) {
+                    Some(support) if support.export == DestinationSupport::Works => continue,
+                    Some(support) => {
+                        let (detail, hint) = match support.export {
+                            DestinationSupport::EvaluatesNotApplied => (
+                                format!("node type '{node_type}' evaluates but its actuator output is not applied by the distribution template (play-window consumes only impulse and velocity outputs)"),
+                                "replace the node with an actuator the template applies or extend the player template before shipping".to_string(),
+                            ),
+                            DestinationSupport::EvaluatesInert => (
+                                format!("node type '{node_type}' evaluates on an inert sensor input outside the editor preview, so it can never fire in the exported game"),
+                                "drive the graph from a sensor with a live template input or extend the player template before shipping".to_string(),
+                            ),
+                            DestinationSupport::Works => unreachable!("guarded above"),
+                        };
+                        (node_type.to_string(), detail, hint)
+                    }
+                    None => {
+                        let detail = if self.node_types.contains(node_type) {
+                            format!(
+                                "logic node type '{node_type}' has an authoring descriptor but no executor in the supported node catalog"
+                            )
+                        } else {
+                            format!(
+                                "logic node type '{node_type}' is not in the supported node catalog"
+                            )
+                        };
+                        (
+                            node_type.to_string(),
+                            detail,
+                            "use a built-in node type or register the plugin node with the template"
+                                .to_string(),
+                        )
+                    }
+                }
+            };
+            for site in &sites {
                 self.diagnostics.push(diagnostic(
                     PlanDiagnosticKind::UnsupportedController,
                     Some(path),
                     Some(&origin_ref),
-                    Some(node_type.to_string()),
-                    format!("logic node type '{node_type}' is not in the supported node catalog"),
-                    Some(
-                        "use a built-in node type or register the plugin node with the template"
-                            .into(),
+                    Some(reference.clone()),
+                    format!(
+                        "logic node '{}' (type '{node_type}') bound to actor '{}' in scene '{}' ({}) via graph '{path}' is not supported in destination '{}': {detail}",
+                        node.node_id.as_str(),
+                        site.actor_label,
+                        site.scene_label,
+                        site.scene_path,
+                        self.plan_destination,
                     ),
+                    Some(hint.clone()),
                 ));
             }
         }

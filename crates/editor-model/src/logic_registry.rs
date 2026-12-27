@@ -148,3 +148,308 @@ impl Default for LogicNodeRegistry {
         Self::new()
     }
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Per-destination support of the built-in node types (TASK-593, BR-01 R22)
+// ─────────────────────────────────────────────────────────────────────────────
+//
+// Derived from the REAL executor, not from the authoring catalog:
+//
+// - Evaluation: `editor_bevy::logic_evaluator::seed_builtin_evaluators`
+//   registers exactly the 15 types in [`builtin_node_support`]; the
+//   shared pre-flight (`LogicError::UnsupportedNode`, TASK-579) blocks
+//   any graph containing another type before a single node runs, in
+//   every destination that evaluates (preview, headless, window).
+// - Actuator submission: `submit_actuator_outputs_from_node` maps each
+//   actuator type to a bus field (`impulse`, `velocity_x|y`,
+//   `translation`, `animation`, `health_delta`, `<signal_id>`).
+// - Application per destination:
+//   - Editor preview: `actuator_bus::apply_actuator_outputs` consumes
+//     translation/rotation/scale/color/animation/impulse/velocity_*;
+//     `health_delta` and signal fields fall through its silent
+//     unknown-field arm.
+//   - SDK/headless: `evaluate_logic_binding_headless` returns the
+//     drained bus outputs to the caller (TASK-579 evidence: the jump
+//     recipe's impulse/velocity axes) — applying them is the caller's
+//     job, so a submitted output counts as delivered there.
+//   - Window/Player: `play-window`'s `evaluate_logic_bindings_headless`
+//     consumes only `velocity_x|y` and `impulse` on its PlatformBody.
+//   - Export: `game_build` packages the precompiled `play-window`
+//     binary as the player template, so export applies exactly what
+//     the window consumes.
+// - Sensor inputs: positional sensors (`sensor.collision`,
+//   `sensor.proximity`) read a live snapshot only in the preview
+//   (TASK-161); headless/window pass `None` and keep inert evaluator
+//   defaults. `sensor.animation_marker` markers are produced only by
+//   preview playback. `sensor.key_pressed` has a live source in every
+//   destination (preview legacy fallback, headless/window held keys).
+//
+// This table is the pure-data mirror of that executor behaviour (the
+// model crate cannot link the Bevy registry). The integration test
+// `logic_destination_support` in editor-application probes the real
+// `global_node_registry()` and the authoring descriptors against it,
+// so seeding a new evaluator without updating the table fails a test.
+
+/// A destination a logic graph can be authored for, executed in, or
+/// shipped to (TASK-593).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LogicDestination {
+    /// In-editor Play/edit preview (Bevy `App` in the editor).
+    EditorPreview,
+    /// SDK/headless evaluation (`evaluate_logic_binding_headless`).
+    SdkHeadless,
+    /// Standalone window Player (`play-window` binary).
+    WindowPlayer,
+    /// Exported package: data plus the `play-window` template binary.
+    Export,
+}
+
+impl LogicDestination {
+    /// Stable lowercase token used in plan diagnostics.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::EditorPreview => "preview",
+            Self::SdkHeadless => "headless",
+            Self::WindowPlayer => "window",
+            Self::Export => "export",
+        }
+    }
+
+    /// Every destination, in inventory order.
+    pub const ALL: [Self; 4] = [
+        Self::EditorPreview,
+        Self::SdkHeadless,
+        Self::WindowPlayer,
+        Self::Export,
+    ];
+}
+
+/// How one built-in node type behaves in one destination.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DestinationSupport {
+    /// Evaluates with live inputs and (for actuators) its output is
+    /// applied by the destination — or, headless, returned to the
+    /// caller. For sensors/controllers: runs on real inputs.
+    Works,
+    /// The evaluator runs and submits its actuator output, but the
+    /// destination has no applier for that bus field, so the effect
+    /// is silently dropped there.
+    EvaluatesNotApplied,
+    /// The evaluator runs on an inert default input (no live sensor
+    /// producer in this destination), so it can never fire there.
+    EvaluatesInert,
+}
+
+/// Per-destination support of one built-in node type (TASK-593).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NodeTypeSupport {
+    /// Built-in node type id (descriptor + seeded evaluator share it).
+    pub node_type_id: &'static str,
+    /// Sensor / controller / actuator role.
+    pub role: LogicNodeRole,
+    /// Support in the editor preview.
+    pub preview: DestinationSupport,
+    /// Support in SDK/headless evaluation.
+    pub headless: DestinationSupport,
+    /// Support in the window Player.
+    pub window: DestinationSupport,
+    /// Support in the exported package (play-window template).
+    pub export: DestinationSupport,
+}
+
+impl NodeTypeSupport {
+    /// Support of this type in one destination.
+    pub fn support(&self, destination: LogicDestination) -> DestinationSupport {
+        match destination {
+            LogicDestination::EditorPreview => self.preview,
+            LogicDestination::SdkHeadless => self.headless,
+            LogicDestination::WindowPlayer => self.window,
+            LogicDestination::Export => self.export,
+        }
+    }
+}
+
+use DestinationSupport::{EvaluatesInert as Inert, EvaluatesNotApplied as NotApplied, Works};
+
+/// The 15 built-in node types and their per-destination support,
+/// derived from the seeded executor and each destination's actuator
+/// applier / sensor producers (see the section header above).
+pub fn builtin_node_support() -> &'static [NodeTypeSupport] {
+    use LogicNodeRole::{Actuator, Controller, Sensor};
+    &[
+        // ── Sensors ────────────────────────────────────────────────────
+        NodeTypeSupport {
+            node_type_id: "sensor.always",
+            role: Sensor,
+            preview: Works,
+            headless: Works,
+            window: Works,
+            export: Works,
+        },
+        NodeTypeSupport {
+            node_type_id: "sensor.key_pressed",
+            role: Sensor,
+            preview: Works,
+            headless: Works,
+            window: Works,
+            export: Works,
+        },
+        NodeTypeSupport {
+            node_type_id: "sensor.collision",
+            role: Sensor,
+            preview: Works,
+            headless: Inert,
+            window: Inert,
+            export: Inert,
+        },
+        NodeTypeSupport {
+            node_type_id: "sensor.proximity",
+            role: Sensor,
+            preview: Works,
+            headless: Inert,
+            window: Inert,
+            export: Inert,
+        },
+        NodeTypeSupport {
+            node_type_id: "sensor.animation_marker",
+            role: Sensor,
+            preview: Works,
+            headless: Inert,
+            window: Inert,
+            export: Inert,
+        },
+        // ── Controllers (pure; live everywhere) ────────────────────────
+        NodeTypeSupport {
+            node_type_id: "controller.if",
+            role: Controller,
+            preview: Works,
+            headless: Works,
+            window: Works,
+            export: Works,
+        },
+        NodeTypeSupport {
+            node_type_id: "controller.and",
+            role: Controller,
+            preview: Works,
+            headless: Works,
+            window: Works,
+            export: Works,
+        },
+        NodeTypeSupport {
+            node_type_id: "controller.gate",
+            role: Controller,
+            preview: Works,
+            headless: Works,
+            window: Works,
+            export: Works,
+        },
+        NodeTypeSupport {
+            node_type_id: "controller.compare",
+            role: Controller,
+            preview: Works,
+            headless: Works,
+            window: Works,
+            export: Works,
+        },
+        // ── Actuators ──────────────────────────────────────────────────
+        NodeTypeSupport {
+            node_type_id: "actuator.translate",
+            role: Actuator,
+            preview: Works,
+            headless: Works,
+            window: NotApplied,
+            export: NotApplied,
+        },
+        NodeTypeSupport {
+            node_type_id: "actuator.apply_impulse",
+            role: Actuator,
+            preview: Works,
+            headless: Works,
+            window: Works,
+            export: Works,
+        },
+        NodeTypeSupport {
+            node_type_id: "actuator.set_velocity",
+            role: Actuator,
+            preview: Works,
+            headless: Works,
+            window: Works,
+            export: Works,
+        },
+        NodeTypeSupport {
+            node_type_id: "actuator.modify_health",
+            role: Actuator,
+            preview: NotApplied,
+            headless: Works,
+            window: NotApplied,
+            export: NotApplied,
+        },
+        NodeTypeSupport {
+            node_type_id: "actuator.emit_signal",
+            role: Actuator,
+            preview: NotApplied,
+            headless: Works,
+            window: NotApplied,
+            export: NotApplied,
+        },
+        NodeTypeSupport {
+            node_type_id: "actuator.set_animation",
+            role: Actuator,
+            // Preview applies "animation" when the entity has an
+            // animation consumer (clip binding + playback resource);
+            // without one it diagnoses and drops the intent.
+            preview: Works,
+            headless: Works,
+            window: NotApplied,
+            export: NotApplied,
+        },
+    ]
+}
+
+/// Support of one built-in node type, or `None` when the type has no
+/// seeded executor (unknown or authoring-only types included).
+pub fn node_type_support(node_type_id: &str) -> Option<&'static NodeTypeSupport> {
+    builtin_node_support()
+        .iter()
+        .find(|support| support.node_type_id == node_type_id)
+}
+
+#[cfg(test)]
+mod support_tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn table_covers_fifteen_types_without_duplicates() {
+        let table = builtin_node_support();
+        assert_eq!(table.len(), 15);
+        let ids: BTreeSet<&str> = table.iter().map(|s| s.node_type_id).collect();
+        assert_eq!(ids.len(), table.len(), "node type ids must be unique");
+        let count = |role: LogicNodeRole| table.iter().filter(|s| s.role == role).count();
+        assert_eq!(count(LogicNodeRole::Sensor), 5);
+        assert_eq!(count(LogicNodeRole::Controller), 4);
+        assert_eq!(count(LogicNodeRole::Actuator), 6);
+    }
+
+    #[test]
+    fn unknown_type_has_no_support_entry() {
+        assert!(node_type_support("actuator.bogus_xyz").is_none());
+        assert!(node_type_support("controller.not").is_none());
+        assert!(node_type_support("sensor.always").is_some());
+    }
+
+    #[test]
+    fn export_applies_only_velocity_and_impulse_actuators() {
+        for support in builtin_node_support() {
+            if support.role == LogicNodeRole::Actuator {
+                let applies =
+                    support.support(LogicDestination::Export) == DestinationSupport::Works;
+                let expected = matches!(
+                    support.node_type_id,
+                    "actuator.apply_impulse" | "actuator.set_velocity"
+                );
+                assert_eq!(applies, expected, "{}", support.node_type_id);
+            }
+        }
+    }
+}
