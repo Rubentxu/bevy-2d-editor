@@ -1,0 +1,94 @@
+{
+  "head": "7aee7a573b048c32fda9f6da89d9b2ce5bac5306",
+  "env": "linux",
+  "cases": {
+    "cold": {
+      "summary": {
+        "n": 3,
+        "medianMs": 621,
+        "minMs": 614,
+        "maxMs": 628,
+        "bytes": 79577761,
+        "hits": 0
+      },
+      "codes": [
+        0,
+        0,
+        0
+      ]
+    },
+    "warm": {
+      "summary": {
+        "n": 3,
+        "medianMs": 631,
+        "minMs": 624,
+        "maxMs": 633,
+        "bytes": 79577761,
+        "hits": 0
+      },
+      "codes": [
+        0,
+        0,
+        0
+      ]
+    },
+    "png-change": {
+      "summary": {
+        "n": 3,
+        "medianMs": 625,
+        "minMs": 619,
+        "maxMs": 655,
+        "bytes": 79577761,
+        "hits": 0
+      },
+      "codes": [
+        0,
+        0,
+        0
+      ]
+    },
+    "clean-vs-incremental": {
+      "equal": true
+    },
+    "template-digest-invalidation": {
+      "code": 2,
+      "preserved": true
+    },
+    "template-copy-invalidation": {
+      "code": 0,
+      "templateShaDiffers": true
+    },
+    "profile-invalidation": {
+      "code": 0,
+      "fingerprintDiffers": false,
+      "note": "plan fingerprint ignores CLI --profile override; full cache key required",
+      "stderr": ""
+    },
+    "publish-after-validation": {
+      "code": 1,
+      "preserved": true
+    },
+    "concurrent-distinct-outs": {
+      "codes": [
+        0,
+        0
+      ]
+    },
+    "concurrent-same-out": {
+      "codes": [
+        0,
+        0
+      ],
+      "valid": true,
+      "leftovers": [],
+      "note": "clean this run (race is intermittent)"
+    }
+  },
+  "template": {
+    "sha": "ff817644ad641304f30cd3a808a2282b4d962f0c4e66541c176fb15408f4b290",
+    "bytes": 79512496,
+    "mtimeMs": 1798384753740.2864
+  },
+  "failures": [],
+  "ok": true
+}

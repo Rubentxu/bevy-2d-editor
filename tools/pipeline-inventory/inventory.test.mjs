@@ -16,6 +16,7 @@ import * as selectionModule from "./selection.mjs";
 import { compareCounts, BASELINE_PATH, GALLERY_CORPUS_WARM_BUDGET_S } from "./budget.mjs";
 import { analyzeCoverage, deriveCell, loadCatalog } from "./capability-coverage.mjs";
 import { RUST_COHORT_PILOT, cohortCommand } from "./rust-cohorts.mjs";
+import { BUILD_CACHE_CASES, cacheKeyFor } from "./build-cache-probe.mjs";
 import { PROFILES, profileProofs, nodeProofCommand } from "./node-proofs.mjs";
 import { existsSync } from "node:fs";
 
@@ -2056,4 +2057,20 @@ test("TASK-563 real catalog: verdicts partition the golden and matrix semantics 
   const total = Object.values(counts).reduce((s, n) => s + n, 0);
   assert.equal(total, catalog.capabilities.length, "every declared capability classified exactly once");
   assert.equal(rows.length, catalog.capabilities.length);
+});
+
+test("TASK-585 build-cache catalog drift: cases unique and selection keeps inventory check", () => {
+  assert.ok(BUILD_CACHE_CASES.length > 0);
+  assert.equal(new Set(BUILD_CACHE_CASES).size, BUILD_CACHE_CASES.length, "case ids unique");
+  const plan = planSelection(REPO, ["tools/pipeline-inventory/build-cache-probe.mjs"]);
+  assert.ok(plan.steps.some((s) => s.command.includes("tools/pipeline-inventory/inventory.mjs")), "probe path keeps inventory step");
+});
+
+test("TASK-585 cache key: stable per identity, sensitive to profile/target/template/fingerprint", () => {
+  const base = { planFingerprint: "f".repeat(64), templateSha256: "t".repeat(64), profile: "desktop", target: "linux" };
+  const key = cacheKeyFor(base);
+  assert.equal(cacheKeyFor({ ...base }), key);
+  for (const patch of [{ profile: "web" }, { target: "wasm" }, { templateSha256: "u".repeat(64) }, { planFingerprint: "e".repeat(64) }]) {
+    assert.notEqual(cacheKeyFor({ ...base, ...patch }), key, JSON.stringify(patch));
+  }
 });
