@@ -15,7 +15,7 @@ use editor_model::graph_kernel::{
     Graph, LogicGraphDialect, topological_sort as kernel_topological_sort,
 };
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
 // WASM bindings — only compiled on wasm32 target
@@ -53,6 +53,14 @@ pub enum LogicError {
     CycleDetected,
     /// No evaluator registered for the given node type.
     MissingEvaluator(NodeTypeId),
+    /// A node in the graph has no registered executor (TASK-579).
+    /// Blocking pre-flight failure: evaluation submits no actuator
+    /// output. The diagnostic code aligns with game.plan's
+    /// `unsupported_controller` (TASK-577) without changing it.
+    UnsupportedNode {
+        node_id: NodeId,
+        node_type_id: NodeTypeId,
+    },
     /// Referenced port does not exist on the node.
     InvalidPort { node_id: NodeId, port_id: PortId },
     /// Node from execution order not found in graph asset.
@@ -79,6 +87,17 @@ impl std::fmt::Display for LogicError {
             }
             LogicError::MissingEvaluator(ntid) => {
                 write!(f, "missing evaluator for node type: '{}'", ntid.as_str())
+            }
+            LogicError::UnsupportedNode {
+                node_id,
+                node_type_id,
+            } => {
+                write!(
+                    f,
+                    "unsupported_controller: logic node '{}' ('{}') has no executor; replace it with a supported logic node or register an executor for that node type",
+                    node_id.as_str(),
+                    node_type_id.as_str()
+                )
             }
             LogicError::InvalidPort { node_id, port_id } => {
                 write!(
@@ -194,6 +213,60 @@ pub fn evaluate_logic_binding_with_sensors(
     entity_bits: u64,
     snapshot: Option<&crate::positional_sensors::PositionalSensorSnapshot>,
 ) -> Result<(), LogicError> {
+    evaluate_logic_binding_inner(asset_id, version, entity_bits, snapshot, None)
+}
+
+/// TASK-579: execute a binding outside the browser/preview with the
+/// held-key set of ONE tick, and return this tick's actuator outputs
+/// for `entity_bits`.
+///
+/// This is the same interpreter, sensor → condition → actuator
+/// translation and actuator bus the Play preview uses
+/// (`evaluate_logic_binding_with_sensors`); only the keyboard sensor
+/// source differs: instead of the legacy global fallback fed by the
+/// Bevy `ButtonInput` system, `sensor.key_pressed` nodes fire iff
+/// their configured `key` is in `held_keys` (Bevy `KeyCode` Debug
+/// names such as `"Space"`, `"ArrowUp"`, `"ArrowRight"` — the same
+/// names `keyboard_state::held_key_names` produces). No listeners,
+/// observers or global sensor state are installed or retained, so a
+/// headless/native runner (play-scene / play-window, TASK-575/579)
+/// can drive the recipe per tick and drain the outputs into the
+/// existing movement owner without new physics.
+///
+/// The bus is drained and filtered to `entity_bits`; a headless
+/// runner owns the bus for the tick, so outputs queued for other
+/// entities in the same drain are discarded.
+pub fn evaluate_logic_binding_headless(
+    asset_id: &str,
+    version: u32,
+    entity_bits: u64,
+    held_keys: &HashSet<String>,
+) -> Result<Vec<crate::actuator_bus::ActuatorOutput>, LogicError> {
+    evaluate_logic_binding_inner(asset_id, version, entity_bits, None, Some(held_keys))?;
+    Ok(crate::actuator_bus::drain_actuator_outputs()
+        .into_iter()
+        .filter(|o| o.entity_bits == entity_bits)
+        .collect())
+}
+
+/// TASK-579 (AC2 restart): clear every piece of sensor/bus state a
+/// previous session may have left behind — held keys in the legacy
+/// fallback, pending animation-marker crossings and queued actuator
+/// outputs. Headless evaluation itself installs no listeners; this
+/// makes a restart start from the same empty state as a fresh run.
+pub fn reset_headless_logic_state() {
+    crate::keyboard_state::KEYBOARD_STATE_FALLBACK.with(|state| state.borrow_mut().clear());
+    PENDING_ANIMATION_MARKERS.with(|pending| pending.borrow_mut().clear());
+    let _ = crate::actuator_bus::drain_actuator_outputs();
+}
+
+fn evaluate_logic_binding_inner(
+    asset_id: &str,
+    version: u32,
+    entity_bits: u64,
+    snapshot: Option<&crate::positional_sensors::PositionalSensorSnapshot>,
+    held_keys: Option<&HashSet<String>>,
+) -> Result<(), LogicError> {
     // Step 1: Find the LogicGraphAsset by asset_id
     let asset = get_logic_graph_asset(asset_id)
         .ok_or_else(|| LogicError::AssetNotFound(asset_id.to_string()))?;
@@ -207,6 +280,22 @@ pub fn evaluate_logic_binding_with_sensors(
         });
     }
 
+    // Step 2b (TASK-579, AC3): blocking pre-flight — every node must
+    // have a registered executor before ANY node evaluates, so an
+    // unsupported operation cannot leave partial actuator outputs
+    // behind. The first unsupported node (graph order) is reported.
+    {
+        let registry = global_node_registry();
+        for node in &asset.nodes {
+            if registry.get_evaluator(&node.node_type_id).is_none() {
+                return Err(LogicError::UnsupportedNode {
+                    node_id: node.node_id.clone(),
+                    node_type_id: node.node_type_id.clone(),
+                });
+            }
+        }
+    }
+
     // Step 3: Build execution order via topological sort of edges
     // Sensors run first (they have no input dependencies), then controllers, then actuators.
     // Edges go from output port of source node to input port of target node.
@@ -217,7 +306,7 @@ pub fn evaluate_logic_binding_with_sensors(
     // Step 4: Run sensors first, collect their output values
     // Step 5: Run controllers, propagating values through the graph
     // Step 6: Run actuators, calling submit_actuator_output for each
-    evaluate_nodes_in_order(&asset, &execution_order, entity_bits, snapshot)?;
+    evaluate_nodes_in_order(&asset, &execution_order, entity_bits, snapshot, held_keys)?;
 
     Ok(())
 }
@@ -254,6 +343,7 @@ fn evaluate_nodes_in_order(
     order: &[NodeId],
     entity_bits: u64,
     snapshot: Option<&crate::positional_sensors::PositionalSensorSnapshot>,
+    held_keys: Option<&HashSet<String>>,
 ) -> Result<(), LogicError> {
     let registry = global_node_registry();
 
@@ -290,9 +380,31 @@ fn evaluate_nodes_in_order(
             }
             _ => None,
         };
-        let outputs = match snapshot_value {
-            Some(value) => vec![PortValue::Float(value)],
-            None => evaluator.evaluate(node, &input_values),
+        // TASK-579: headless keyboard sensors are thin readers of the
+        // tick's explicit held-key set, exactly like the positional
+        // snapshot above: the value mirrors `KeyPressedEvaluator`
+        // (Action("pressed") when held, empty Action otherwise,
+        // default key "Space"). `held_keys=None` (Play/preview) keeps
+        // the evaluator's global-fallback read untouched.
+        let key_sensor_value = match node.node_type_id.as_str() {
+            "sensor.key_pressed" => held_keys.map(|keys| {
+                let key = node
+                    .field_values
+                    .get("key")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("Space");
+                if keys.contains(key) {
+                    PortValue::Action("pressed".to_string())
+                } else {
+                    PortValue::Action(String::new())
+                }
+            }),
+            _ => None,
+        };
+        let outputs = match (snapshot_value, key_sensor_value) {
+            (Some(value), _) => vec![PortValue::Float(value)],
+            (None, Some(value)) => vec![value],
+            (None, None) => evaluator.evaluate(node, &input_values),
         };
 
         // Store output values for downstream nodes
