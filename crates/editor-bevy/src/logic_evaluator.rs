@@ -390,12 +390,18 @@ fn warn_headless_logic(message: &str) {
 /// to the producer's rising edge this step — the headless twin of
 /// the preview's dirty-dispatch-on-edge, so a coin signal fires
 /// once per entry instead of once per tick stayed inside (no
-/// double count next to the `Pickup` score route).
+/// double count next to the `Pickup` score route). TASK-614: the
+/// same rising-edge gate covers `health_delta` outputs (sustained
+/// contact never re-applies damage), and the first surviving
+/// health delta per actor per tick lands on its shared `Health`
+/// pool through `Health::apply_delta` at the match tick.
 #[allow(clippy::type_complexity)]
 pub fn evaluate_logic_bindings_system(
     keys: Res<ButtonInput<KeyCode>>,
     mut diagnostics: Option<ResMut<HeadlessLogicDiagnostics>>,
     snapshot: Option<Res<crate::positional_sensors::PositionalSensorSnapshot>>,
+    // TASK-614: match tick for the damage phase (immunity windows).
+    match_state: Option<Res<gameplay_runtime::MatchState>>,
     mut q: Query<(
         Entity,
         Option<&crate::bevy_logic_binding::LogicBinding>,
@@ -403,6 +409,7 @@ pub fn evaluate_logic_bindings_system(
         Option<&mut gameplay_runtime::components::PlatformBody>,
         Option<&gameplay_runtime::components::PlayerController>,
         Option<&gameplay_runtime::components::MovementOwner>,
+        Option<&mut gameplay_runtime::components::Health>,
     )>,
 ) {
     use gameplay_runtime::components::MovementOwner;
@@ -410,7 +417,7 @@ pub fn evaluate_logic_bindings_system(
         return;
     }
     let held_keys = logic_sensor_held_keys(&keys);
-    for (entity, binding, data, body, player, owner) in &mut q {
+    for (entity, binding, data, body, player, owner, mut health) in &mut q {
         // Binding identity: the Bevy component when present, else
         // the plain-data link a match restore respawns (TASK-612:
         // restore recreates actors with `LogicBindingData` only).
@@ -497,13 +504,30 @@ pub fn evaluate_logic_bindings_system(
                                 n.field_values.get("signal_id").and_then(|v| v.as_str())
                             })
                             .collect();
-                        outputs.retain(|o| !signal_ids.contains(o.field.as_str()));
+                        // TASK-614: health_delta obeys the same
+                        // rising-edge policy — sustained contact
+                        // must not re-apply damage every tick.
+                        outputs.retain(|o| {
+                            !signal_ids.contains(o.field.as_str()) && o.field != "health_delta"
+                        });
                     }
                 }
             }
         }
         if let Some(mut body) = body {
             apply_logic_outputs_to_platform_body(&outputs, &mut body);
+        }
+        // TASK-614: the bound actor's pool takes the tick's first
+        // surviving health delta (one damage resolution per
+        // activation), arbitrated by the shared phase.
+        if let Some(health) = health.as_mut() {
+            for output in outputs.iter().filter(|o| o.field == "health_delta") {
+                if let PortValue::Float(delta) = output.value {
+                    let tick = match_state.as_deref().map(|s| s.tick).unwrap_or(0);
+                    health.apply_delta(delta, tick);
+                    break;
+                }
+            }
         }
     }
 }

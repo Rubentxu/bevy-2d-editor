@@ -49,6 +49,13 @@ pub struct PreviewMetrics {
     /// TASK-571: pickups captured by the Play-enter match reset.
     #[serde(default)]
     pub match_total_pickups: u32,
+    /// TASK-614: match tick at which `match_outcome` latched
+    /// terminal (`MatchState::outcome_tick`), published with the
+    /// outcome so the Inspector and the agentic RESULT line
+    /// (play-scene `ticks=`) name the same motive and tick.
+    /// `None` while playing / before any terminal outcome.
+    #[serde(default)]
+    pub match_outcome_tick: Option<u64>,
 }
 
 fn default_match_outcome() -> String {
@@ -65,6 +72,7 @@ impl Default for PreviewMetrics {
             match_outcome: default_match_outcome(),
             match_score: 0,
             match_total_pickups: 0,
+            match_outcome_tick: None,
         }
     }
 }
@@ -123,6 +131,7 @@ thread_local! {
             match_outcome: String::new(),
             match_score: 0,
             match_total_pickups: 0,
+            match_outcome_tick: None,
         }) };
 
     /// Per-instance preview mapping list fallback. Replaced atomically on
@@ -217,12 +226,38 @@ pub fn set_warnings(warnings: Vec<String>) {
 /// Called by the preview Play systems when the published tuple
 /// changes (Play-enter reset and each outcome/score transition).
 pub fn set_match_state(outcome: &str, score: u32, total_pickups: u32) {
+    publish_match_state(outcome, score, total_pickups, None, false);
+}
+
+/// Publish the match tuple with its terminal tick (TASK-614):
+/// the Inspector motive + tick pair is the same pair the agentic
+/// RESULT line prints from `MatchState` (`outcome` +
+/// `outcome_tick`), so both observers name one defeat.
+pub fn set_match_state_with_tick(
+    outcome: &str,
+    score: u32,
+    total_pickups: u32,
+    outcome_tick: Option<u64>,
+) {
+    publish_match_state(outcome, score, total_pickups, outcome_tick, true);
+}
+
+fn publish_match_state(
+    outcome: &str,
+    score: u32,
+    total_pickups: u32,
+    outcome_tick: Option<u64>,
+    stamp_tick: bool,
+) {
     let via_session = crate::ports_bridge::with_runtime_mut(|sess| {
         let pi = sess.preview_inspector_mut();
         let mut m: PreviewMetrics = serde_json::from_value(pi.metrics.clone()).unwrap_or_default();
         m.match_outcome = outcome.to_string();
         m.match_score = score;
         m.match_total_pickups = total_pickups;
+        if stamp_tick {
+            m.match_outcome_tick = outcome_tick;
+        }
         pi.metrics =
             serde_json::to_value(&m).expect("PreviewMetrics serializes (round-trip tested)");
     });
@@ -234,6 +269,9 @@ pub fn set_match_state(outcome: &str, score: u32, total_pickups: u32) {
         m.match_outcome = outcome.to_string();
         m.match_score = score;
         m.match_total_pickups = total_pickups;
+        if stamp_tick {
+            m.match_outcome_tick = outcome_tick;
+        }
     });
 }
 
@@ -459,6 +497,7 @@ mod tests {
             match_outcome: "win".to_string(),
             match_score: 3,
             match_total_pickups: 3,
+            match_outcome_tick: Some(21),
         };
         let json = serde_json::to_string(&m).unwrap();
         let rt: PreviewMetrics = serde_json::from_str(&json).unwrap();

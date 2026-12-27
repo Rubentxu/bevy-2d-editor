@@ -3068,10 +3068,13 @@ fn apply_match_reset_request(world: &mut World) {
     }
     world.insert_resource(AmbiguousMovementActors(ambiguous));
     let state = world.resource::<MatchState>();
-    crate::preview_inspector::set_match_state(
+    // TASK-614 (declared minimal): publish the outcome tick with
+    // the motive so the Inspector names the same pair as RESULT.
+    crate::preview_inspector::set_match_state_with_tick(
         state.outcome.as_str(),
         state.score,
         state.total_pickups,
+        state.outcome_tick,
     );
 }
 
@@ -3080,14 +3083,25 @@ fn apply_match_reset_request(world: &mut World) {
 /// (TASK-571). The GameOverlay HUD reads it via
 /// `get_preview_metrics_wasm`; the strings are the same terminal
 /// names `play-scene` prints (`win`/`lose_hazard`/`lose_enemy`).
-fn publish_match_state(state: Res<MatchState>, mut last: Local<Option<(String, u32, u32)>>) {
+fn publish_match_state(
+    state: Res<MatchState>,
+    mut last: Local<Option<(String, u32, u32, Option<u64>)>>,
+) {
     let current = (
         state.outcome.as_str().to_string(),
         state.score,
         state.total_pickups,
+        state.outcome_tick,
     );
     if last.as_ref() != Some(&current) {
-        crate::preview_inspector::set_match_state(&current.0, current.1, current.2);
+        // TASK-614 (declared minimal): same motive + tick the
+        // agentic RESULT line prints from this MatchState.
+        crate::preview_inspector::set_match_state_with_tick(
+            &current.0,
+            current.1,
+            current.2,
+            current.3,
+        );
         *last = Some(current);
     }
 }
@@ -4283,6 +4297,8 @@ fn emit_events(
                             match_outcome: current.match_outcome,
                             match_score: current.match_score,
                             match_total_pickups: current.match_total_pickups,
+                            // TASK-614: preserve the published tick.
+                            match_outcome_tick: current.match_outcome_tick,
                         },
                     );
                     *fps_accum = 0.0;
@@ -6566,6 +6582,7 @@ mod animation_clip_tests {
             match_outcome: "playing".to_string(),
             match_score: 0,
             match_total_pickups: 0,
+            match_outcome_tick: None,
         })
         .unwrap();
 

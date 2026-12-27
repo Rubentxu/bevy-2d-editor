@@ -19,7 +19,8 @@ pub use editor_model::runtime::{ActuatorBus, ActuatorOutput};
 // TASK-612: movement-intent routing needs the shared platform body
 // and movement-owner resolution from `gameplay-runtime` (the crate
 // below `editor-bevy` in the dependency direction — no cycle).
-use gameplay_runtime::components::{MovementOwner, PlatformBody, PlayerController};
+use gameplay_runtime::MatchState;
+use gameplay_runtime::components::{Health, MovementOwner, PlatformBody, PlayerController};
 use gameplay_runtime::{effective_movement_owner, resolve_movement_owner};
 
 thread_local! {
@@ -78,6 +79,14 @@ pub(crate) const IMPULSE_VELOCITY_SCALE: f32 = 650.0;
 ///   [`IMPULSE_VELOCITY_SCALE`]; a positive-Y (up) impulse applies only
 ///   while grounded, so holding Space cannot re-jump mid-air. Entities
 ///   without `Velocity` ignore it.
+/// - "health_delta" + `Health` → pool delta (TASK-614): the
+///   `actuator.modify_health` intent lands only on the entity the
+///   output names (the bound actor) and only when it carries the
+///   shared `Health` pool; at most one health delta per entity
+///   per drain applies (one damage resolution per activation),
+///   through `Health::apply_delta` with the match tick — the
+///   single damage/immunity phase the outcome system then reads.
+///   Entities without a pool ignore it.
 /// - `Velocity` + "velocity_x"/"velocity_y" → absolute axis velocity
 ///   (TASK-147 `actuator.set_velocity`): when one drain carries several
 ///   values for an axis (sibling drive nodes, held and released keys
@@ -94,6 +103,9 @@ pub fn apply_actuator_outputs(
     // platform integrator; controller/owner queries enforce the
     // single movement owner (no duplicate impulse/displacement).
     mut bodies: Query<&mut PlatformBody>,
+    // TASK-614: health pool + match tick for the damage phase.
+    mut healths: Query<&mut Health>,
+    match_state: Option<Res<MatchState>>,
     controllers: Query<&PlayerController>,
     owners: Query<&MovementOwner>,
     stable_ids: Query<&crate::preview_runtime::SceneStableId>,
@@ -169,7 +181,25 @@ pub fn apply_actuator_outputs(
             && effective_movement_owner(has_ctrl, true, explicit_owner)
                 == Some(MovementOwner::Logic);
 
+        // TASK-614: health resolves once per entity per drain,
+        // through the shared pool's own phase (clamp + declared
+        // immunity at the current match tick). Later health
+        // deltas in this drain are duplicates of the same
+        // activation, not extra hits.
+        let mut health_applied = false;
         for output in entity_outputs {
+            if output.field == "health_delta" {
+                if health_applied {
+                    continue;
+                }
+                if let PortValue::Float(delta) = output.value {
+                    if let Ok(mut health) = healths.get_mut(entity) {
+                        let tick = match_state.as_deref().map(|s| s.tick).unwrap_or(0);
+                        health_applied = health.apply_delta(delta, tick);
+                    }
+                }
+                continue;
+            }
             if output.field == "velocity_x" || output.field == "velocity_y" {
                 continue; // applied once, arbitrated above
             }

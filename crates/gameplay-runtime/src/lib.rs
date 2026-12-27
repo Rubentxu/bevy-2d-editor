@@ -62,9 +62,10 @@ pub use collision::{
 pub use components::insert_missing_gameplay_markers;
 pub use components::{
     EditorSpriteAsset, EnemyDirection, EnemyOrigin, EnemyPatrol, GameplayComponents, Goal, Hazard,
-    LogicBindingData, MovementAmbiguity, MovementOwner, Pickup, PlayerController, Visible,
+    Health, LogicBindingData, MovementAmbiguity, MovementOwner, Pickup, PlayerController, Visible,
     effective_movement_owner, is_enemy_entity_name, is_goal_entity_name, is_hazard_entity_name,
-    is_pickup_entity_name, parse_enemy_patrol, parse_player_controller, resolve_movement_owner,
+    is_pickup_entity_name, parse_enemy_patrol, parse_health, parse_player_controller,
+    resolve_movement_owner,
 };
 #[cfg(feature = "bevy2d")]
 pub use enemy_patrol::{EnemyPatrolPlugin, enemy_patrol_system};

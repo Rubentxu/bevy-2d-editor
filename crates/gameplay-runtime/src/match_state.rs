@@ -15,6 +15,12 @@
 //!   (DEFECTS.md D6).
 //! - **Lose** — player overlap with a [`Hazard`] entity
 //!   (`LoseHazard`) or with a patrolling enemy (`LoseEnemy`).
+//! - **Lose by health** — player `Health` pool at/below its floor
+//!   (`LoseHealth`, TASK-614): the damage phase's single outcome,
+//!   resolved in the same precedence chain (hazard → enemy →
+//!   fall → health → goal), so zero health defeats even when the
+//!   goal is touched the same tick and never duplicates a
+//!   hazard/enemy/fall defeat. No pool, no health defeat.
 //! - **Lose by falling** — player below the scene's fall limit
 //!   (`LoseFall`, TASK-616): [`reset_match_state`] derives the
 //!   limit from the captured scene as the lowest authored static
@@ -67,9 +73,9 @@ use bevy::prelude::*;
 use bevy::sprite::Anchor;
 
 use crate::components::{
-    EditorSpriteAsset, EnemyDirection, EnemyOrigin, EnemyPatrol, Goal, Hazard, LogicBindingData,
-    MovementOwner, Pickup, PlatformBody, PlatformCollider, PlatformProfile, PlayerController,
-    Visible,
+    EditorSpriteAsset, EnemyDirection, EnemyOrigin, EnemyPatrol, Goal, Hazard, Health,
+    LogicBindingData, MovementOwner, Pickup, PlatformBody, PlatformCollider, PlatformProfile,
+    PlayerController, Visible,
 };
 
 /// Overlap half-extent (px) for player-vs-hazard/enemy/goal contact:
@@ -96,6 +102,10 @@ pub enum MatchOutcome {
     LoseHazard,
     LoseEnemy,
     LoseFall,
+    /// Player health pool depleted (TASK-614): the one defeat the
+    /// shared damage phase emits; precedence sits after fall and
+    /// before goal in `match_outcome_system`.
+    LoseHealth,
 }
 
 impl MatchOutcome {
@@ -107,6 +117,7 @@ impl MatchOutcome {
             MatchOutcome::LoseHazard => "lose_hazard",
             MatchOutcome::LoseEnemy => "lose_enemy",
             MatchOutcome::LoseFall => "lose_fall",
+            MatchOutcome::LoseHealth => "lose_health",
         }
     }
 
@@ -144,6 +155,9 @@ pub struct InitialEntity {
     /// the same revision instead of dropping the binding.
     pub logic_binding: Option<LogicBindingData>,
     pub enemy_origin: Option<EnemyOrigin>,
+    /// Authored health pool at capture (TASK-614): restored
+    /// verbatim on restart, immunity runtime included as captured.
+    pub health: Option<Health>,
     pub pickup: bool,
     pub hazard: bool,
     pub goal: bool,
@@ -227,16 +241,20 @@ impl Plugin for MatchStatePlugin {
 /// per run as before), then — while the match
 /// is still `Playing` — recomputes the score from the live pickup
 /// count and checks, in order, hazard contact, enemy contact,
-/// fall below `fall_limit_y` (TASK-616) and goal contact (the
-/// TASK-201 driver's precedence, with the fall between enemy and
-/// goal: a player below every surface cannot be touching the
-/// goal). Tolerates zero
+/// fall below `fall_limit_y` (TASK-616), depleted player health
+/// (TASK-614) and goal contact (the TASK-201 driver's precedence,
+/// with the fall between enemy and goal: a player below every
+/// surface cannot be touching the goal; health sits after fall
+/// and before goal, so zero health defeats even on a coincident
+/// goal contact, while a hazard/enemy/fall defeat the same tick
+/// keeps its motive — exactly one terminal outcome is emitted).
+/// Tolerates zero
 /// or multiple players (`single()`), like the pickup system: with
 /// no unique player only the tick advances.
 pub fn match_outcome_system(
     mut state: ResMut<MatchState>,
     clock: Option<Res<crate::runtime::WorldStepClock>>,
-    q_player: Query<&Transform, With<PlayerController>>,
+    q_player: Query<(&Transform, Option<&Health>), With<PlayerController>>,
     q_pickups: Query<(), With<Pickup>>,
     q_hazards: Query<&Transform, With<Hazard>>,
     q_goals: Query<&Transform, With<Goal>>,
@@ -250,10 +268,11 @@ pub fn match_outcome_system(
     if state.outcome.is_terminal() {
         return;
     }
-    let Ok(player_t) = q_player.single() else {
+    let Ok((player_t, player_health)) = q_player.single() else {
         return;
     };
     let player = player_t.translation;
+    let health_depleted = player_health.is_some_and(Health::is_depleted);
     let remaining = q_pickups.iter().count() as u32;
     state.score = state.total_pickups.saturating_sub(remaining);
     let fall_limit_y = state.fall_limit_y;
@@ -265,6 +284,8 @@ pub fn match_outcome_system(
         outcome = MatchOutcome::LoseEnemy;
     } else if fall_limit_y.is_some_and(|limit| player.y < limit) {
         outcome = MatchOutcome::LoseFall;
+    } else if health_depleted {
+        outcome = MatchOutcome::LoseHealth;
     } else if state.total_pickups > 0 && remaining == 0 {
         if q_goals.iter().any(|t| overlaps(&player, &t.translation)) {
             outcome = MatchOutcome::Win;
@@ -302,6 +323,7 @@ fn capture_initial(world: &World) -> Vec<InitialEntity> {
             movement_owner: world.get::<MovementOwner>(entity).copied(),
             logic_binding: world.get::<LogicBindingData>(entity).cloned(),
             enemy_origin: world.get::<EnemyOrigin>(entity).copied(),
+            health: world.get::<Health>(entity).copied(),
             pickup: world.get::<Pickup>(entity).is_some(),
             hazard: world.get::<Hazard>(entity).is_some(),
             goal: world.get::<Goal>(entity).is_some(),
@@ -420,6 +442,9 @@ pub fn restore_match_state(world: &mut World) {
         }
         if let Some(origin) = &init.enemy_origin {
             entity.insert(*origin);
+        }
+        if let Some(health) = &init.health {
+            entity.insert(*health);
         }
         if init.pickup {
             entity.insert(Pickup);

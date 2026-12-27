@@ -289,6 +289,90 @@ impl Default for PlatformBody {
     }
 }
 
+/// Authored health pool (TASK-614, BR-04): the single damage state
+/// the `actuator.modify_health` route writes and the match outcome
+/// reads. Presence opts an actor into health resolution: damage
+/// deltas land only on the entity carrying this component (the
+/// bound actor the recipe output names), clamped to
+/// `clamp_min..=max`; reaching `clamp_min` defeats through
+/// `MatchOutcome::LoseHealth` in the shared outcome phase.
+/// Actors without it keep the pre-existing behaviour exactly
+/// (hazard/enemy contact defeats, modify-health intents no-op).
+///
+/// `immunity_ticks` is the declared post-hit immunity window in
+/// match ticks (0 = none declared): a hit accepted at tick `t`
+/// ignores further damage while `tick < t + immunity_ticks`.
+/// Sustained contact is governed by the sensor's rising-edge
+/// policy (TASK-613), not re-applied here; this type only
+/// arbitrates immunity and clamping for an accepted delta.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "bevy2d", derive(Component))]
+pub struct Health {
+    /// Current pool value (starts at `max` unless authored).
+    pub current: f32,
+    /// Ceiling a delta may raise the pool to (also the default
+    /// starting value); clamped to at least `clamp_min`.
+    pub max: f32,
+    /// Floor a delta may lower the pool to; at or below it the
+    /// actor is depleted (0.0 in the health recipe).
+    pub clamp_min: f32,
+    /// Declared immunity window in match ticks after an accepted
+    /// hit; 0 declares no immunity.
+    pub immunity_ticks: u64,
+    /// Runtime: first tick at which damage applies again.
+    pub immune_until_tick: u64,
+}
+
+impl Health {
+    /// Pool at `current` of `max`, no declared immunity, floor 0.
+    pub fn new(current: f32, max: f32) -> Self {
+        let max = if max.is_finite() && max > 0.0 {
+            max
+        } else {
+            1.0
+        };
+        Self {
+            current: current.clamp(0.0, max).max(0.0),
+            max,
+            clamp_min: 0.0,
+            immunity_ticks: 0,
+            immune_until_tick: 0,
+        }
+    }
+
+    /// True when the pool sits at or below its floor.
+    pub fn is_depleted(&self) -> bool {
+        self.current <= self.clamp_min
+    }
+
+    /// Apply one damage/heal delta at match `tick` (the single
+    /// damage phase every consumer funnels through, TASK-614).
+    /// Returns true when the delta was accepted. Non-finite
+    /// deltas and damage inside a declared immunity window are
+    /// rejected without touching the pool; an accepted hit arms
+    /// the immunity window when one is declared.
+    pub fn apply_delta(&mut self, delta: f32, tick: u64) -> bool {
+        if !delta.is_finite() {
+            return false;
+        }
+        if delta < 0.0 && tick < self.immune_until_tick {
+            return false;
+        }
+        let ceiling = self.max.max(self.clamp_min);
+        self.current = (self.current + delta).clamp(self.clamp_min, ceiling);
+        if delta < 0.0 && self.immunity_ticks > 0 {
+            self.immune_until_tick = tick.saturating_add(self.immunity_ticks);
+        }
+        true
+    }
+}
+
+impl Default for Health {
+    fn default() -> Self {
+        Self::new(1.0, 1.0)
+    }
+}
+
 fn field_f32(values: &Value, key: &str, fallback: f32) -> f32 {
     values
         .get(key)
@@ -339,6 +423,33 @@ pub fn parse_platform_collider(values: &Value) -> PlatformCollider {
         anchor_offset,
         ..default
     })
+}
+
+/// Parse a `game.Health` component's values (TASK-614): missing
+/// or non-finite fields fall back per field — `max` to 1.0,
+/// `current` to `max`, `clamp_min` to 0.0, `immunity_ticks` to 0
+/// (no declared immunity) — so a malformed scene degrades to a
+/// one-hit pool instead of NaN health.
+pub fn parse_health(values: &Value) -> Health {
+    let max_raw = field_f32(values, "max", 1.0);
+    let max = if max_raw.is_finite() && max_raw > 0.0 {
+        max_raw
+    } else {
+        1.0
+    };
+    let clamp_min = field_f32(values, "clamp_min", 0.0);
+    let current = field_f32(values, "current", max).clamp(clamp_min, max.max(clamp_min));
+    let immunity_ticks = values
+        .get("immunity_ticks")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    Health {
+        current,
+        max,
+        clamp_min,
+        immunity_ticks,
+        immune_until_tick: 0,
+    }
 }
 
 /// Bevy mirror of `game.EnemyPatrol` (see
@@ -509,6 +620,8 @@ pub struct GameplayComponents {
     /// `None` (legacy scenes) keeps the legacy impulse profile.
     pub platform_profile: Option<PlatformProfile>,
     pub platform_collider: Option<PlatformCollider>,
+    /// TASK-614: authored health pool (`game.Health`), if declared.
+    pub health: Option<Health>,
 }
 
 impl GameplayComponents {
@@ -534,6 +647,9 @@ impl GameplayComponents {
                 }
                 "game.PlatformCollider" => {
                     resolved.platform_collider = Some(parse_platform_collider(values));
+                }
+                "game.Health" => {
+                    resolved.health = Some(parse_health(values));
                 }
                 _ => {}
             }
@@ -588,6 +704,9 @@ impl GameplayComponents {
         if let Some(collider) = self.platform_collider {
             cmd.insert(collider);
         }
+        if let Some(health) = self.health {
+            cmd.insert(health);
+        }
     }
 
     /// Insert every resolved component into an already-spawned entity
@@ -624,6 +743,9 @@ impl GameplayComponents {
         }
         if let Some(collider) = self.platform_collider {
             entity.insert(collider);
+        }
+        if let Some(health) = self.health {
+            entity.insert(health);
         }
     }
 }

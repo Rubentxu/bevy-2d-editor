@@ -404,7 +404,11 @@ fn load_scene_document(path: &Path) -> Result<(SceneAssetDocument, String, Strin
 fn code_for_outcome(outcome: MatchOutcome) -> i32 {
     match outcome {
         MatchOutcome::Win => 0,
-        MatchOutcome::LoseHazard | MatchOutcome::LoseEnemy | MatchOutcome::LoseFall => 1,
+        // TASK-614 (declared minimal): health defeat exits as defeat.
+        MatchOutcome::LoseHazard
+        | MatchOutcome::LoseEnemy
+        | MatchOutcome::LoseFall
+        | MatchOutcome::LoseHealth => 1,
         MatchOutcome::Playing => 2,
     }
 }

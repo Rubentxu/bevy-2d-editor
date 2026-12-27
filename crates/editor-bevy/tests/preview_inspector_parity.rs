@@ -46,6 +46,7 @@ fn parity_metrics_round_trip_via_session() {
         match_outcome: "playing".to_string(),
         match_score: 0,
         match_total_pickups: 0,
+        match_outcome_tick: None,
     };
     set_metrics(m.clone());
     let got = get_metrics();
@@ -116,6 +117,7 @@ fn parity_increment_rebuild_count_via_session() {
         match_outcome: "playing".to_string(),
         match_score: 0,
         match_total_pickups: 0,
+        match_outcome_tick: None,
     });
     let n1 = increment_rebuild_count();
     assert_eq!(n1, 1);
@@ -141,6 +143,7 @@ fn parity_fallback_path_without_session() {
         match_outcome: "playing".to_string(),
         match_score: 0,
         match_total_pickups: 0,
+        match_outcome_tick: None,
     });
     let got = get_metrics();
     assert_eq!(got.fps, 30.0);
@@ -169,6 +172,7 @@ fn parity_two_session_isolation() {
         match_outcome: "playing".to_string(),
         match_score: 0,
         match_total_pickups: 0,
+        match_outcome_tick: None,
     });
     let m_a = get_metrics();
     assert_eq!(m_a.rebuild_count, 42);
@@ -199,6 +203,7 @@ fn parity_set_warnings_preserves_other_fields() {
         match_outcome: "playing".to_string(),
         match_score: 0,
         match_total_pickups: 0,
+        match_outcome_tick: None,
     });
     set_warnings(vec![
         "Sprite2D asset 'ghost.png' could not be loaded".to_string(),
