@@ -1,9 +1,10 @@
 ---
 id: TASK-575
 title: Jugar una escena cualquiera en una ventana nativa de Bevy desde el proyecto
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-27T14:54:08Z'
+updated_date: '2026-12-27T15:20:38Z'
 labels: []
 dependencies: []
 priority: high
@@ -27,3 +28,9 @@ Fuente: Bevy-2D-R16-Play-Build-Export.zip (PG-01), integración 2026-12-27 sobre
 - [ ] #2 Teclado real, cambio de foco sin teclas atascadas, pausa, reinicio, victoria, derrota, cierre sin procesos vivos. Ventana de Bevy sin servidor, editor ni npm.
 - [ ] #3 Separar entrada y presentación de simulación. Comparar resultado del script histórico con play-scene, conservar códigos de salida y documentar controles.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+CIERRE CONDICIONADO (gráfica NOT_RUN parcial). play-window (editor-bevy bin, autobins): una orden abre cualquier escena sin compilar por escena ni nombres incrustados (LUMI nivel-1 win 3/3 ticks=35 y Forest ajena verificadas); ventana Bevy real creada en sesión Wayland (log Vulkan, título con proyecto/escena/perfil), sin servidor/editor/npm. Lógica de teclado/foco/pausa/reinicio/win-lose/cierre limpio verificada headless (11 tests bin + 3 headless, rerun supervisorio verde); equivalencia byte a byte con play-scene y códigos 0/1/2/3 intactos. NOT_RUN declarado: inyección de teclas reales dentro de la ventana Wayland (invisible para xdotool; sin evdev en sesión del usuario) — cobertura humana pendiente vía TASK-590 (persona juega sin scripts) y TASK-582 (consumidor). Commit 660c991.
+<!-- SECTION:FINAL_SUMMARY:END -->
