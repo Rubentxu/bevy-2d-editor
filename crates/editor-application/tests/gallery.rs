@@ -117,6 +117,10 @@ fn stage_gallery(project: &Path) {
         &repo.join("examples/composition-lab"),
         &project.join("examples/composition-lab"),
     );
+    copy_tree(
+        &repo.join("examples/rust-consumer"),
+        &project.join("examples/rust-consumer"),
+    );
     let tests_dst = project.join("crates/editor-application/tests");
     std::fs::create_dir_all(&tests_dst).unwrap();
     for file in [
@@ -169,6 +173,7 @@ const KIT_ENTRY: &str = "gallery.platformer-kit";
 const LAB_ENTRY: &str = "gallery.composition-lab";
 const CREATURE_ENTRY: &str = "gallery.character-creature";
 const FRAGMENT_ENTRY: &str = "gallery.platformer-fragment";
+const NIVEL_ENTRY: &str = "gallery.nivel-editable";
 
 #[test]
 fn sdk_discovers_previews_instantiates_and_remixes_two_compositions() {
@@ -181,9 +186,15 @@ fn sdk_discovers_previews_instantiates_and_remixes_two_compositions() {
     let listed = service
         .gallery_list(&root, &GalleryQuery::default())
         .expect("gallery list");
-    assert_eq!(listed.total, 4, "entries: {:?}", listed.entries);
+    assert_eq!(listed.total, 5, "entries: {:?}", listed.entries);
     assert!(listed.entries.iter().all(|e| e.resolves), "{listed:?}");
-    for expected in [KIT_ENTRY, LAB_ENTRY, CREATURE_ENTRY, FRAGMENT_ENTRY] {
+    for expected in [
+        KIT_ENTRY,
+        LAB_ENTRY,
+        CREATURE_ENTRY,
+        FRAGMENT_ENTRY,
+        NIVEL_ENTRY,
+    ] {
         assert!(
             listed.entries.iter().any(|e| e.id == expected),
             "missing {expected}: {:?}",
@@ -633,14 +644,20 @@ fn cli_and_mcp_match_sdk_for_gallery_operations() {
     // CLI list/describe/preview over the staged root (the
     // default root is the project dir itself).
     let cli_list = ok(&["gallery-list", "--project-dir", &project]);
-    assert_eq!(cli_list["result"]["total"], json!(4));
+    assert_eq!(cli_list["result"]["total"], json!(5));
     let ids: Vec<&str> = cli_list["result"]["entries"]
         .as_array()
         .unwrap()
         .iter()
         .map(|e| e["id"].as_str().unwrap())
         .collect();
-    for expected in [KIT_ENTRY, LAB_ENTRY, CREATURE_ENTRY, FRAGMENT_ENTRY] {
+    for expected in [
+        KIT_ENTRY,
+        LAB_ENTRY,
+        CREATURE_ENTRY,
+        FRAGMENT_ENTRY,
+        NIVEL_ENTRY,
+    ] {
         assert!(ids.contains(&expected), "{ids:?}");
     }
     let cli_describe = ok(&[
@@ -825,7 +842,7 @@ fn wasm_bytes_lane_resolves_every_shipped_entry() {
         })
         .collect();
     files.sort();
-    assert_eq!(files.len(), 4, "shipped gallery corpus: {files:?}");
+    assert_eq!(files.len(), 5, "shipped gallery corpus: {files:?}");
 
     let mut manifests: Vec<GalleryManifest> = Vec::new();
     let mut sources: BTreeMap<String, Vec<u8>> = BTreeMap::new();
@@ -867,7 +884,7 @@ fn wasm_bytes_lane_resolves_every_shipped_entry() {
         entries.iter().map(|e| &e.notes).collect::<Vec<_>>()
     );
     let page = list_gallery(&entries, &GalleryQuery::default());
-    assert_eq!(page.total, 4);
+    assert_eq!(page.total, 5);
 
     let creature = entries
         .iter()

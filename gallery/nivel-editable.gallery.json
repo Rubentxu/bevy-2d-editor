@@ -1,0 +1,32 @@
+{
+  "format_version": 1,
+  "id": "gallery.nivel-editable",
+  "title": "Nivel editable KIT-03 (héroe, tres semillas y salida)",
+  "description": "Editable level derived from a parametrized blueprint (TASK-622): hero rig from Character Blueprint with manual appearance adjustments preserved across seeded regeneration, recorrido from the platformer fragment generator plus a World Studio tile world, and objetivo from a Gameplay Lab scenario (semilla x3 opens the exit once). Instantiating copies the editable scene document into the project; regenerating it goes through the rust-consumer nivel-editable binary, which re-registers the manual adjustments on top of the fresh seed generation.",
+  "kind": "example_scene",
+  "version": "1.0.0",
+  "license": "MIT OR Apache-2.0",
+  "source": { "path": "examples/rust-consumer/fixtures/nivel622.scene.json", "expected_id": "nivel622-main" },
+  "parameters_schema": { "type": "object", "additionalProperties": false, "properties": {} },
+  "dependencies": [],
+  "recipe": { "kind": "lab_scenario", "ids": ["nivel622-objetivo"] },
+  "preview": {
+    "summary": "Win route collects the three seeds on the ground walk line, jumps the hazard at x=240 and touches Goal at x=380 (win, score 3/3); defeat route walks into the hazard without jumping (lose_hazard). Pure replays of both routes are identical on repetition; the exit answers once at the confirmed total and duplicated seed events count once.",
+    "artifacts": [
+      "examples/rust-consumer/fixtures/nivel622.scene.json",
+      "examples/rust-consumer/fixtures/nivel622-win.txt",
+      "examples/rust-consumer/fixtures/nivel622-lose.txt",
+      "examples/rust-consumer/src/nivel.rs",
+      "examples/rust-consumer/src/bin/nivel-editable.rs",
+      "examples/rust-consumer/README.md"
+    ]
+  },
+  "test_ref": {
+    "file": "examples/rust-consumer/tests/nivel622.rs",
+    "name": "manual adjustments survive seeded regeneration, references after save/reopen, win/defeat pure replays, gallery instantiate + replay, binary smoke",
+    "command": "CARGO_TARGET_DIR=$PWD/target bld rust cargo test --manifest-path examples/rust-consumer/Cargo.toml --test nivel622"
+  },
+  "sdk_example": "cargo run --manifest-path examples/rust-consumer/Cargo.toml --bin nivel-editable -- --project-dir <proj> --seed 42; editor-scene-cli gallery-instantiate --project-dir <proj> --id gallery.nivel-editable",
+  "default_target_path": "scenes/nivel622.scene.json",
+  "tags": ["kit-03", "blueprint", "character-blueprint", "world-studio", "gameplay-lab", "playable"]
+}

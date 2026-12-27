@@ -747,6 +747,7 @@ dependencies = [
  "editor-model",
  "flate2",
  "gameplay-runtime",
+ "serde",
  "serde_json",
 ]
 

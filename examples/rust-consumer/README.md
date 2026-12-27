@@ -261,6 +261,85 @@ build procedural, 8 escenas canónicas, smoke del binario).
   `describeGenerator`): inventario del servidor NDJSON; el
   consumidor in-process no lo necesita para construir.
 
+## TASK-622 (KIT-03 R22): nivel editable con héroe, tres semillas y salida
+
+Cuarto escenario sobre el mismo contrato in-process: el módulo
+`rust_consumer::nivel` deriva un **blueprint parametrizado** y
+crea el nivel editable componiendo las recetas actuales, sin
+generador paralelo ni cambios en el core.
+
+### Slots del blueprint (semilla única obligatoria)
+
+| Slot | Receta reutilizada | Fija |
+|---|---|---|
+| `heroe` | Character Blueprint (`gen.character.biped`, TASK-219/241) | params de rig, `build`, paleta, y ajustes manuales de apariencia registrados |
+| `arte` | Atlas packer (TASK-220) + tileset World Studio | frames `hero_frame`, `semilla_frame`, `tile_*`; tileset `world_tileset` |
+| `recorrido` | Fragmento plataforma (TASK-215) + World Studio (TASK-225) | suelo/plataformas/enemigo congelado del fragmento; mundo tile procedural 20×12 con celdas pintadas a mano |
+| `objetivo` | Gameplay Lab (TASK-229) | recurso `semilla` ×3; puerta de salida con coste 3; spawns de jugador/semillas |
+
+Política declarada de ajustes manuales (espejo de la de World
+Studio): la regeneración parte de la generación fresca de la
+semilla y **reaplica todo ajuste registrado en el blueprint**
+(sustituciones/tintes de slot del héroe, skin y clip activos,
+celdas pintadas, `jump_velocity` manual). Un ajuste hecho solo
+en memoria de sesión y no registrado se pierde al regenerar —
+ese es el comportamiento previo, fijado como caso negativo en
+los tests (`ac1_manual_...`: la generación fresca no lleva el
+tint raster manual; con blueprint, sí, dos veces y byte-idéntica).
+
+### Evidencia por AC
+
+```sh
+cargo run --manifest-path examples/rust-consumer/Cargo.toml --bin nivel-editable -- \
+  --project-dir /ruta/al/proyecto --seed 42
+cargo test --manifest-path examples/rust-consumer/Cargo.toml --test nivel622
+play-scene --scene examples/rust-consumer/fixtures/nivel622.scene.json \
+  --script examples/rust-consumer/fixtures/nivel622-win.txt    # RESULT win 3/3 tick 36, exit 0
+play-scene --scene examples/rust-consumer/fixtures/nivel622.scene.json \
+  --script examples/rust-consumer/fixtures/nivel622-lose.txt   # RESULT lose_hazard 3/3 tick 28, exit 1
+```
+
+- **AC1**: regenerar con semilla fija preserva sustitución del
+  accesorio a raster + tintes manuales, skin rotada y clip
+  `idle` activos, y la celda pintada (arena en (5,2)); huesos
+  del rig idénticos a la generación fresca (la apariencia no
+  mueve el rig). Tras guardar y reabrir con un `SceneService`
+  nuevo, atlas (5 frames del plan), rig, animación
+  (`idle`/`walk`, activo `idle`) y tilemap (tileset del slot de
+  arte, mundo regenerado con la celda manual) validan desde el
+  documento almacenado; el registro del blueprint viaja en
+  `extension_data[nivel622_blueprint]` y reabre idéntico.
+- **AC2**: ruta de victoria (tres semillas en la línea de
+  marcha, salto sobre el hazard de x=240 tras pasar el enemigo
+  congelado, `Goal` en x=380) y ruta de derrota (marchar sin
+  saltar al hazard) repetibles: replay puro idéntico dos veces
+  in-process, sobre la escena creada y sobre la instanciada
+  desde la galería (`gallery.nivel-editable`, fixture
+  `fixtures/nivel622.scene.json`), y en el ejecutable
+  `play-scene` dos veces con `RESULT` idéntico (arriba), sobre
+  el fixture y sobre la escena recién creada por el binario.
+- **AC3**: la salida responde **una vez** al total confirmado
+  (3 distintas): el gate confirma por conjunto de ids de
+  semilla, así que el mismo evento entregado dos veces cuenta
+  una (`duplicados_ignorados=1` en la ruta de victoria), la
+  salida prematura queda bloqueada, y tras abrir, nuevos
+  intentos responden `YaAbierta` sin segunda respuesta
+  (`respuestas_salida=1`). Semilla desconocida: error tipado.
+
+### NOT_RUN (declarado)
+
+- **Ventana interactiva / navegador**: la ruta de galería se
+  ejercita in-process (`SceneService::gallery_*`); el panel
+  web de galería/blueprint y el `play-window` con display
+  quedan fuera de esta reserva.
+- **Terreno World Studio jugable en `play-scene`**: el mundo
+  tile se valida como referencia (tilemap/tileset/overrides);
+  sus colliders de terreno no se cablean a la escena de
+  plataformas (el recorrido jugable es el del fragmento).
+- **Atlas muestreado en pantalla**: el plan se empaqueta y
+  valida; el muestreo raster de attachments sigue siendo el
+  placeholder declarado por Character Blueprint (C14).
+
 ## Fuera del árbol
 
 El crate declara `[workspace]` propio y depende por path relativo

@@ -37,6 +37,11 @@ pub mod lumi;
 /// recorrido (port of `campana/run-campana.mjs`).
 pub mod campana;
 
+/// TASK-622 (KIT-03 R22): parametrized editable-level blueprint
+/// (hero/arte/recorrido/objetivo slots) composing the shipped
+/// recipes — see the module docs.
+pub mod nivel;
+
 use std::path::{Path, PathBuf};
 
 use editor_application::scene_service::{SceneService, SemanticError};
