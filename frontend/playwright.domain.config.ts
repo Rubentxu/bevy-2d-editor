@@ -30,6 +30,9 @@ import { defineConfig, devices } from "@playwright/test";
  * TASK-489: task471/task484 (@domain focal specs, R9+R10 wave)
  * absorbed the same way; playwright.task471.config.ts and
  * playwright.task484.config.ts remain focal launchers on own ports.
+ * TASK-554: task547/task548/task549/task550 (@domain focal specs,
+ * UX wave) absorbed the same way; their playwright.taskXXX.config.ts
+ * remain focal launchers on own ports.
  */
 export default defineConfig({
   testDir: "./tests",
@@ -129,6 +132,10 @@ export default defineConfig({
         "task492-last-edit-intent.spec.ts",
         "task510-code-leave-gate.spec.ts",
         "task518-stay-on-active-click.spec.ts",
+        "task547-code-context-bar.spec.ts",
+        "task548-code-visible-save.spec.ts",
+        "task549-code-back.spec.ts",
+        "task550-toast-feedback.spec.ts",
         "task45-command-catalog.spec.ts",
         "tileset.spec.ts",
         "window-surface-fitness.spec.ts",

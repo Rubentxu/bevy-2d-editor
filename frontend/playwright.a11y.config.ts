@@ -18,10 +18,14 @@ import { defineConfig, devices } from "@playwright/test";
  * disabled here; the spec filters only those two nodes and fails on
  * any other critical/serious node. See the spec header for the
  * justification and the product CSS location.
+ *
+ * TASK-554: task544-icon-names-escape (@accessibility focal spec,
+ * UX wave) absorbed here; playwright.task544.config.ts does not
+ * exist — its declared cohort is this config.
  */
 export default defineConfig({
   testDir: "./tests",
-  testMatch: ["ux-a11y.spec.ts", "a11y-critical-paths.spec.ts"],
+  testMatch: ["ux-a11y.spec.ts", "a11y-critical-paths.spec.ts", "task544-icon-names-escape.spec.ts"],
   timeout: 120_000,
   expect: { timeout: 60_000 },
   fullyParallel: false,

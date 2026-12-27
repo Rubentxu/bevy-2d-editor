@@ -29,7 +29,9 @@ import { defineConfig, devices } from "@playwright/test";
  *   the untagged task472/task474 focal specs here. TASK-489 adds
  *   the untagged task483/task485/task486/task488 focal specs (R9+R10
  *   wave) here; their playwright.taskXXX.config.ts remain focal
- *   launchers on own ports.
+ *   launchers on own ports. TASK-554 adds the untagged
+ *   task537/task538/task539/task541/task542/task543/task545/task546/
+ *   task551/task552/task553 focal specs (UX wave) here the same way.
  * - `dedicated`: the TASK-383 titular specs formerly run one by one
  *   on dedicated ports with a single worker (task269 pattern), plus
  *   task269-playground itself. Their dedicated ports existed for
@@ -132,6 +134,7 @@ export default defineConfig({
         "task41-canonical-game.spec.ts",
         "task46-shared-uat-scenarios.spec.ts",
         "task452-platformer-jump.spec.ts",
+        "task540-inspector-validation.spec.ts",
         "task50-import-reimport.spec.ts",
         "tour-completed-persistence.spec.ts",
         "tutorial-walkthrough.spec.ts",
@@ -224,6 +227,17 @@ export default defineConfig({
         "task504-save-receipt.spec.ts",
         "task505-custody-real.spec.ts",
         "task512-selection-history.spec.ts",
+        "task537-multi-scene.spec.ts",
+        "task538-open-sample-guard.spec.ts",
+        "task539-new-scene-empty.spec.ts",
+        "task541-undo-history-state.spec.ts",
+        "task542-load-no-saved-project.spec.ts",
+        "task543-example-cta.spec.ts",
+        "task545-hierarchy-search-empty.spec.ts",
+        "task546-compact-mode-surface.spec.ts",
+        "task551-mode-focus-escape.spec.ts",
+        "task552-playground-language.spec.ts",
+        "task553-chrome-consolidation.spec.ts",
       ],
       use: { ...devices["Desktop Chrome"] },
     },

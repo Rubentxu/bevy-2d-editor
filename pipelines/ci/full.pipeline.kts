@@ -210,6 +210,15 @@ pipeline {
                 sh("bld e2e npx playwright test --config=playwright.persistence.config.ts")
                 // dist already built by the frontend-build stage in this workspace; rebuild only if missing (the task42 preview project in the full cohort needs it).
                 sh("if [ -f dist/index.html ]; then echo 'dist present, skipping rebuild'; else npx tsc && npx vite build; fi")
+                // TASK-554: the three specs whose declared config is a
+                // dedicated-port focal launcher (bundle bytes over
+                // scripts/serve-bundle.mjs, never the shared :5173 dev
+                // server; TASK-523 walks two vite origins) run here
+                // titular-only, after dist exists. Their focal configs
+                // remain the launchers (TASK-275/383 pattern).
+                sh("bld e2e npx playwright test --config=playwright.task522.config.ts")
+                sh("bld e2e npx playwright test --config=playwright.task529.config.ts")
+                sh("bld e2e npx playwright test --config=playwright.task523.config.ts tests/task523-project-backup.spec.ts")
                 sh("bld e2e npx playwright test --config=playwright.full.config.ts")
             }
         }

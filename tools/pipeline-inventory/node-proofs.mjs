@@ -41,6 +41,11 @@ export const PROFILES = {
     "frontend/src/hooks/toast-feedback.test.ts",
     // TASK-523: project backup zip/manifest/validation/restore contract.
     "frontend/src/services/project-backup.test.ts",
+    // TASK-540: field validation on commit (inline feedback matrix);
+    // pinned by TASK-554 — committed in bb6e14d but never pinned, so
+    // it read as the last node orphan. Quick wall measured in
+    // TASK-554 (see budget-baseline.json method).
+    "frontend/src/components/fieldValidation.test.ts",
   ],
   all: null,
 };

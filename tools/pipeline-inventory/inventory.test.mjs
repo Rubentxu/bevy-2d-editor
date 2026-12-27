@@ -419,6 +419,11 @@ test("TASK-403 profiles are explicit: quick pins the gate proofs, all discovers"
   // TASK-503 pin refresh: 8 -> 10. code-file-intent (TASK-492) and
   // scene-list-reconciliation (TASK-493) added after measuring
   // quick(8) wall 0.61 s vs quick(10) 0.69-0.71 s on this machine.
+  // TASK-554 pin refresh: 10 -> 13. toast-feedback (TASK-550) and
+  // project-backup (TASK-523) were already pinned in node-proofs.mjs
+  // without refreshing this pin; fieldValidation (TASK-540) added by
+  // TASK-554 after measuring quick(12) wall 1.004 s vs quick(13)
+  // 1.014 s on this machine.
   assert.deepEqual(profileProofs("quick", REPO), [
     "frontend/src/services/webmcp-adapter.test.ts",
     "frontend/src/hooks/useDockPrefs.migration.test.ts",
@@ -430,6 +435,9 @@ test("TASK-403 profiles are explicit: quick pins the gate proofs, all discovers"
     "frontend/src/hooks/logic-binding-command.test.ts",
     "frontend/src/hooks/code-file-intent.test.ts",
     "frontend/src/hooks/scene-list-reconciliation.test.ts",
+    "frontend/src/hooks/toast-feedback.test.ts",
+    "frontend/src/services/project-backup.test.ts",
+    "frontend/src/components/fieldValidation.test.ts",
   ]);
   assert.deepEqual(PROFILES.quick, profileProofs("quick", REPO));
   assert.equal(profileProofs("nope", REPO), null);
@@ -1379,10 +1387,15 @@ test("TASK-478 real configs derive the cohort union from per-project declaration
     // TASK-519: R12 wave @domain focals absorbed into domain chromium.
     "task510-code-leave-gate.spec.ts",
     "task518-stay-on-active-click.spec.ts",
+    // TASK-554: UX wave @domain focals absorbed into domain chromium.
+    "task547-code-context-bar.spec.ts",
+    "task548-code-visible-save.spec.ts",
+    "task549-code-back.spec.ts",
+    "task550-toast-feedback.spec.ts",
   ]) {
     assert.ok(chromium.testMatch.includes(f), `${f} wired into domain chromium`);
   }
-  assert.equal(domain.union.length, 62, "53 pre-existing + 4 TASK-478 wave specs + 2 TASK-489 wave specs + 1 TASK-503 wave spec + 2 TASK-519 wave specs");
+  assert.equal(domain.union.length, 66, "53 pre-existing + 4 TASK-478 wave specs + 2 TASK-489 wave specs + 1 TASK-503 wave spec + 2 TASK-519 wave specs + 4 TASK-554 wave specs");
   const full = configProjects(REPO, "playwright.full.config.ts");
   const tasks = full.projects.find((p) => p.name === "tasks");
   assert.ok(tasks.testMatch.includes("task472-rejected-entity-selection.spec.ts"), "task472 wired into full tasks");
@@ -1400,10 +1413,23 @@ test("TASK-478 real configs derive the cohort union from per-project declaration
     "task504-save-receipt.spec.ts",
     "task505-custody-real.spec.ts",
     "task512-selection-history.spec.ts",
+    // TASK-554: UX wave untagged focals absorbed into full tasks.
+    "task537-multi-scene.spec.ts",
+    "task538-open-sample-guard.spec.ts",
+    "task539-new-scene-empty.spec.ts",
+    "task541-undo-history-state.spec.ts",
+    "task542-load-no-saved-project.spec.ts",
+    "task543-example-cta.spec.ts",
+    "task545-hierarchy-search-empty.spec.ts",
+    "task546-compact-mode-surface.spec.ts",
+    "task551-mode-focus-escape.spec.ts",
+    "task552-playground-language.spec.ts",
+    "task553-chrome-consolidation.spec.ts",
   ]) {
     assert.ok(tasks.testMatch.includes(f), `${f} wired into full tasks`);
   }
-  assert.equal(full.union.length, 171, "160 pre-existing + 2 TASK-478 wave specs + 4 TASK-489 wave specs + 2 TASK-503 wave specs + 3 TASK-519 wave specs");
+  assert.ok(full.projects.find((p) => p.name === "chromium").testMatch.includes("task540-inspector-validation.spec.ts"), "task540 wired into full chromium");
+  assert.equal(full.union.length, 183, "160 pre-existing + 2 TASK-478 wave specs + 4 TASK-489 wave specs + 2 TASK-503 wave specs + 3 TASK-519 wave specs + 12 TASK-554 wave specs");
   // The six intentional cross-project duplicate executions survive:
   const counts = {};
   for (const p of projectDeclarations(REPO, "playwright.full.config.ts")) {
