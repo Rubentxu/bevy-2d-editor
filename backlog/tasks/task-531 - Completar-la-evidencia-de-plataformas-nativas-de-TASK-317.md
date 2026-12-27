@@ -1,9 +1,10 @@
 ---
 id: TASK-531
 title: Completar la evidencia de plataformas nativas de TASK-317
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T20:36:43Z'
+updated_date: '2026-12-27T08:20:40Z'
 labels:
   - r14
   - distribucion

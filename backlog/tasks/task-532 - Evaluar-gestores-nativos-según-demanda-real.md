@@ -1,10 +1,10 @@
 ---
 id: TASK-532
 title: Evaluar gestores nativos según demanda real
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T20:36:51Z'
-updated_date: '2026-12-26T20:37:46Z'
+updated_date: '2026-12-27T08:20:41Z'
 labels:
   - r14
   - distribucion
