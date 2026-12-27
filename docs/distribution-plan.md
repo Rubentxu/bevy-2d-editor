@@ -1382,3 +1382,97 @@ aplicado es el de la descripción de TASK-532, que lo cita); la
 demanda fuera de GitHub/el repo (foros, correo, terceros) no se ha
 sondeado; los costes por gestor son estimación de orden de magnitud,
 no medición (no se ha construido ninguna receta).
+
+## 16. Shell de escritorio: evaluación condicionada a carencia demostrada (TASK-534 / DIST-15, draft)
+
+**Decisión: DEFER — no adoptar ningún shell de escritorio.** Esta
+sección responde la pregunta de DIST-15 («si falta acceso
+filesystem, asociación de archivos o experiencia multi-ventana
+demostrable, pequeño spike Tauri/alternativa con la misma GUI y
+contrato de datos; se descarta si no mejora recorrido medido») con
+la experiencia actual: PWA instalable (TASK-529) sobre el bundle
+autónomo (TASK-522) servido en loopback por la instalación local
+(TASK-526, `bevy2d open` + entrada `.desktop`). No se construye
+ningún shell ni spike: la condición de DIST-15 es una carencia
+*demostrable*, y el inventario de abajo no encuentra ninguna
+bloqueante que solo un shell resuelva. No se introduce dependencia
+productiva (AC de TASK-534).
+
+### Inventario de carencias (verificado el 2026-12-27)
+
+Método: lectura de `frontend/public/manifest.webmanifest`,
+`frontend/src/pwa/registerPwa.ts`, `frontend/src/services/project-backup.ts`
+y `frontend/tests/pwa-install-update.spec.ts`; greps literales en
+`frontend/src`; `gh issue list --state all` (6 issues:
+#132/#130/#92/#15/#14 cerrados, #19 abierto — ninguno de
+shell/escritorio/filesystem/rendimiento) y `gh search issues
+--repo Rubentxu/bevy-2d-editor` con `tauri`, `electron`,
+`escritorio` → sin resultados (ausencia literal). Greps con cero
+resultados, literales: `Notification`, `showOpenFilePicker`,
+`showSaveFilePicker`, `BroadcastChannel`, `tauri|electron` en
+manifiestos del workspace (no hay `src-tauri/`).
+
+| Recorrido / carencia candidata | Estado hoy (evidencia) | ¿Solo lo resuelve un shell? |
+| --- | --- | --- |
+| Apertura: instalar y abrir el editor | PWA con `display: standalone`, SW y iconos 192/512 (manifiesto); `beforeinstallprompt`/`appinstalled` cableados con banner (`registerPwa.ts`); ruta local equivalente sin instalar nada en el navegador: `bevy2d open` en `127.0.0.1:8000` + `.desktop` en el lanzador de aplicaciones (§13, `scripts/install-user.sh:364`). El test TASK-529 deja `NOT_RUN` literal el disparo de `beforeinstallprompt` en Chrome headless (prerrequisitos verificados; el botón acuerda con ello) | No: ya hay dos aperturas; la PWA instalada y el `.desktop` cubren escritorio sin WebView propio |
+| Apertura/edición de ficheros del sistema | El proyecto vive en OPFS del origen (declarado en la `description` del manifiesto: cambiar dominio, puerto o perfil = otro storage). No hay `showOpenFilePicker` (grep vacío): importar es subir/descargar dentro de la app | Parcialmente sí (un shell expondría rutas reales), pero sin recorrido medido que falle: importar/exportar funciona hoy; «imposible» no está demostrado |
+| Asociación de extensiones (doble clic abre el editor) | No existe: el manifiesto PWA no declara `file_handlers` y el `.desktop` instalado no declara `MimeType` ni pasa `%f` (`Exec=… bevy2d open`, `install-user.sh:364-376`) | Sí en Linux/Windows vía registro del shell; en la PWA, `file_handlers` es Chromium-only y no declarado. Molestia menor, no bloqueante: nadie lo ha pedido (búsqueda de demanda vacía) y el flujo in-app cubre abrir proyectos |
+| Backup / mover el proyecto fuera del navegador | Puente TASK-523: exportar el proyecto OPFS como zip descargable e importar el zip, con guarda de cuota previa (`ensureStorageQuota` en `project-backup.ts`: falla antes de escribir si el origen no cabe, con mensaje accionable). Descargas genéricas vía `a.download` en exportaciones | No: el puente existe y es el contrato vigente (§14: los datos viven en OPFS; el rollback nunca los toca). Un shell daría escritura directa en disco, mejora de comodidad sin demanda acreditada que exija rutas continuas fuera de OPFS (p. ej. mismo proyecto por CLI nativo y por web) |
+| Edición | Canvas + WASM en el navegador; sin queja de rendimiento en los 6 issues del repo ni benchmark que atribuya el coste al contenedor web. Un WebView de shell en Linux (WebKitGTK) no es demostrablemente más rápido que Chromium, que es el navegador objetivo de la cartera (§2.1) | No demostrado: ningún recorrido medido empeora por ser PWA; cambiar de motor WebView podría empeorarlo |
+| Multi-ventana | Una ventana con paneles desacoplables dentro de la app (Dock/Floating); no hay `window.open` del editor ni `BroadcastChannel` (greps vacíos) ni coordinación entre pestañas más allá del guarda `beforeunload` por pestaña (TASK-151) | Un shell podría abrir ventanas propias, pero DIST-15 exige la experiencia «demostrable»: no hay evidencia de necesidad ni de fallo por compartir OPFS entre pestañas |
+| Notificaciones | `Notification` ausente en `frontend/src` (grep vacío). El editor web no tiene trabajos en segundo plano: `ai-proxy`/MCP son binarios nativos aparte (§2.1) | No: no hay evento asíncrono que notificar en la ruta web actual |
+| Update | Explícito en ambas rutas por diseño adoptado: SW en espera activado solo con clic del usuario (`applyWaitingUpdate`, sin recarga silenciosa) en la PWA; `bevy2d update <pin local>` / `rollback` sin red ni segundo plano en la instalación propia (§14) | No: la política vigente rechaza el auto-update silencioso (§14); un updater de shell no resuelve una carencia, contradice la decisión |
+
+Separación pedida por la evaluación: carencias reales pero
+**molestias menores ya cubiertas** — proyecto confinado a OPFS por
+origen con puente zip (TASK-523), sin asociación de extensiones ni
+`file_handlers`, sin multi-ventana coordinada, prompt de instalación
+`NOT_RUN` en headless — frente a **imposible sin shell**: ninguna
+demostrada con recorrido, usuario o medición. Las dos primeras
+serían las únicas que un shell haría posibles de raíz (rutas reales
+fuera de OPFS y registro de tipos de fichero); ambas carecen hoy de
+demanda acreditada y de fallo medido.
+
+### Coste de seguridad y mantenimiento si se adoptara
+
+Un shell (Tauri/WebView nativo/equivalente) añadiría, por release y
+por plataforma: cadena de empaquetado y firma/notarización propia,
+superficie de puente JS↔nativo con capacidades de filesystem que
+la PWA no tiene (cada permiso es superficie de ataque nueva sobre
+el mismo contrato de datos), varianza de motor WebView entre
+sistemas (WebKitGTK/WebView2) frente al único motor objetivo
+actual, y un segundo canal de update que debe reconciliarse con
+§14. Hoy además macOS/Windows son `NOT_RUN` (TASK-531): el shell
+no arregla esa ausencia, la multiplica por plataforma.
+
+### Condición observable de reapertura
+
+Se abre un spike acotado (misma GUI y contrato de datos, sin
+recrear el frontend) cuando se cumpla al menos una, verificable
+sin interpretar intenciones:
+
+1. **Demanda de ruta real**: ≥3 peticiones independientes de
+   usuarios en el tracker pidiendo abrir/guardar proyectos en
+   rutas del sistema fuera de OPFS (o trabajar el mismo proyecto
+   desde la web y desde los binarios nativos) en una release
+   publicada, o un fallo medido del puente zip (cuota OPFS
+   insuficiente repetida con proyectos reales, con cifras).
+2. **Asociación/multi-ventana**: petición acreditada de doble-clic
+   sobre ficheros del editor o de colaboración multi-ventana con
+   un recorrido concreto que la PWA no pueda servir.
+3. **Rendimiento**: benchmark reproducible del canvas en Chromium
+   por debajo de un umbral declarado, con evidencia de que un
+   WebView de shell lo supera en la misma máquina.
+
+Hasta entonces el estado correcto es este draft: ni spike «por si
+acaso» ni dependencia productiva.
+
+Lo no verificado: no se ha construido ni medido ningún shell (es
+la conclusión, no una omisión: DIST-15 manda descartar sin mejora
+de recorrido medido y tampoco hay recorrido medido que falle); el
+prompt de instalación PWA en navegador gráfico real queda `NOT_RUN`
+heredado del test TASK-529 en headless, y el ejercicio GUI del
+bundle es el de TASK-522 (§13); la demanda fuera de GitHub/el repo
+(foros, correo, terceros prácticos) no se ha sondeado; el texto
+íntegro de `/tmp/r14/propuestas.md#DIST-15` no era accesible
+(las citas son de la descripción de TASK-534, que lo reproduce).
