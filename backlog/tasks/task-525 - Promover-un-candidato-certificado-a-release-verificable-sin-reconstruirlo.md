@@ -1,9 +1,10 @@
 ---
 id: TASK-525
 title: Promover un candidato certificado a release verificable sin reconstruirlo
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T20:35:50Z'
+updated_date: '2026-12-27T07:49:46Z'
 labels:
   - r14
   - distribucion
