@@ -1,9 +1,10 @@
 ---
 id: TASK-587
 title: Entregar la misma operación de juego desde CLI y SDK TypeScript
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-27T14:56:00Z'
+updated_date: '2026-12-27T16:07:41Z'
 labels: []
 dependencies:
   - TASK-582
@@ -28,3 +29,9 @@ Fuente: Bevy-2D-R16-Play-Build-Export.zip (PG-10), integración 2026-12-27 sobre
 - [ ] #2 CLI y SDK operan sobre proyecto explícito y misma revisión. Probar idempotencia, conflicto, cancelación, progreso y dos proyectos simultáneos. Sin procesos huérfanos.
 - [ ] #3 Actualizar inventario y SDK empaquetado. Prueba consumidor TS desde tgz y CLI instalados que genera y verifica el mismo contenido.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Envelope estable {operation,phase,identity,error,next_action,progress} en editor-build-cli (plan/play/stop/build/status/cancel/export/verify) y GameSdk TS (game.ts+transporte Node+errores discriminados); revision=fingerprint game.plan, build_id inmutable. Probado: idempotencia build/play, revision_conflict, lock+robo stale, cancel por operation-id, stop con identidad /proc (pid reutilizado rechazado), dos proyectos simultáneos sin huérfanos. Inventario: 8 entradas editor-build-cli, re-pin 115→123 consciente; rojo vecino scene_cli 77vs76 = binario stale del target compartido (served==contract con binario fresco), sin tocar. Consumidor TS desde tgz+CLI instalados: árboles byte-idénticos y mismo tar_sha256. Verificado supervisor: game_build 18/18. Commit 8b587d2.
+<!-- SECTION:FINAL_SUMMARY:END -->
