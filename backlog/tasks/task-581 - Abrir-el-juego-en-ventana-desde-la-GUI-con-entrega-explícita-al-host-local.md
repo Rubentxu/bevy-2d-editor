@@ -1,9 +1,10 @@
 ---
 id: TASK-581
 title: Abrir el juego en ventana desde la GUI con entrega explícita al host local
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-27T14:55:09Z'
+updated_date: '2026-12-27T15:35:11Z'
 labels: []
 dependencies:
   - TASK-575
@@ -29,3 +30,9 @@ Fuente: Bevy-2D-R16-Play-Build-Export.zip (PG-08), integración 2026-12-27 sobre
 - [ ] #2 Studio vincula una sesión consentida a un proyecto y Player permitido. Verificar hash de transferencia, foco, detener y limpiar solo el proceso propio. Sin capacidad mostrar alternativa de paquete de entrada y CLI.
 - [ ] #3 Prueba desde origen nuevo y dos proyectos abiertos. Sin ruta implícita, conexión silenciosa al host ni ejecución arbitraria. Cambiar puerto no finge conservar OPFS.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+CIERRE CONDICIONADO (sesión Studio NOT_RUN). Corte mínimo (b) paquete explícito+CLI: la GUI descarga ZIP de revisión precisa (manifiesto+SHA-256) y muestra el comando play-window literal; save-first/instantánea temporal (solo en paquete)/cancelar sin mutar OPFS ni historial; Play integrado intacto; sonda consumidora con play-window real sobre el paquete descargado (exit 2 playing). Verificado supervisor: tsc --noEmit OK, node-proofs --profile quick exit 0; spec Playwright del worker PASS 1/1. NOT_RUN declarado: vinculación Studio con sesión consentida y lanzamiento directo (serve-bundle es estático; no se construyó endpoint de spawn) y ventana con display. Cobertura futura: TASK-586 (Build GUI sobre el mismo handoff) y TASK-589 WebMCP. Commit 3ab213a.
+<!-- SECTION:FINAL_SUMMARY:END -->
