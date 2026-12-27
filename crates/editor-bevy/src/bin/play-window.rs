@@ -394,7 +394,7 @@ fn load_scene_document(path: &Path) -> Result<(SceneAssetDocument, String, Strin
 fn code_for_outcome(outcome: MatchOutcome) -> i32 {
     match outcome {
         MatchOutcome::Win => 0,
-        MatchOutcome::LoseHazard | MatchOutcome::LoseEnemy => 1,
+        MatchOutcome::LoseHazard | MatchOutcome::LoseEnemy | MatchOutcome::LoseFall => 1,
         MatchOutcome::Playing => 2,
     }
 }
@@ -880,6 +880,10 @@ struct CampaignWindowState {
     catalog_dir: PathBuf,
     runner: CampaignRunner,
     current_level: String,
+    /// Level a new game (`R` on the complete screen) returns
+    /// to: the explicitly chosen start when the launch carried
+    /// one (`--from`/`--scene`), else the catalog entry level.
+    new_game_level: String,
     finished: bool,
     pending_transition: Option<String>,
     pending_new_game: bool,
@@ -1211,7 +1215,7 @@ fn campaign_transition_if_pending(world: &mut World) {
             campaign.pending_new_game = false;
             campaign.runner.new_game();
             campaign.finished = false;
-            let first = campaign.runner.catalog.first_level().to_string();
+            let first = campaign.new_game_level.clone();
             campaign.pending_transition = Some(first.clone());
             drop(campaign);
             let progress = world
@@ -2338,6 +2342,9 @@ struct CampaignLaunch {
     diagnostic: Option<String>,
     runner: CampaignRunner,
     start_level: String,
+    /// Level a new game returns to: the explicit start when
+    /// one was chosen, else the catalog entry level.
+    new_game_level: String,
     /// True when every level is already complete and no
     /// explicit start (`--from`/`--scene`) was requested.
     complete_at_entry: bool,
@@ -2347,6 +2354,30 @@ struct CampaignLaunch {
 impl CampaignLaunch {
     fn scene_path_for(&self, level_id: &str) -> PathBuf {
         self.catalog.scene_path(&self.catalog_dir, level_id)
+    }
+}
+
+/// Entry level of a catalog under its successor rule: the
+/// single level no other level points to. A catalog without a
+/// unique entry (cycle or several roots) falls back to the
+/// first level; the distribution plan refuses such catalogs
+/// without an explicit start choice (TASK-598).
+fn catalog_entry_level(catalog: &CampaignCatalog) -> String {
+    let targeted: std::collections::HashSet<String> = catalog
+        .levels
+        .iter()
+        .filter_map(|level| catalog.level_after(&level.id))
+        .collect();
+    let roots: Vec<&str> = catalog
+        .levels
+        .iter()
+        .map(|level| level.id.as_str())
+        .filter(|id| !targeted.contains(*id))
+        .collect();
+    if roots.len() == 1 {
+        roots[0].to_string()
+    } else {
+        catalog.first_level().to_string()
     }
 }
 
@@ -2412,10 +2443,21 @@ fn load_campaign_launch(
                 ));
             }
         }
+    } else if runner.progress.completed_count(&catalog) == 0 {
+        // No wins recorded yet (fresh or just-cleared new
+        // game): start at the catalog entry level, which is
+        // the declared initial scene even when the catalog
+        // lists its levels out of chain order.
+        catalog_entry_level(&catalog)
     } else {
         runner
             .resume_level()
             .unwrap_or_else(|| catalog.levels.last().expect("non-empty catalog").id.clone())
+    };
+    let new_game_level = if opts.from.is_some() || scene_override.is_some() {
+        start_level.clone()
+    } else {
+        catalog_entry_level(&catalog)
     };
     Ok(CampaignLaunch {
         catalog,
@@ -2425,6 +2467,7 @@ fn load_campaign_launch(
         diagnostic: loaded.diagnostic,
         runner,
         start_level,
+        new_game_level,
         complete_at_entry: complete_at_entry && opts.from.is_none() && scene_override.is_none(),
         migrated,
     })
@@ -2809,6 +2852,7 @@ fn main() -> ExitCode {
                     catalog_dir: launch.catalog_dir.clone(),
                     runner: launch.runner,
                     current_level: launch.start_level.clone(),
+                    new_game_level: launch.new_game_level.clone(),
                     finished,
                     pending_transition: None,
                     pending_new_game: false,
@@ -3797,6 +3841,7 @@ mod tests {
                 gameplay_runtime::CampaignProgress::new("mini", "mini"),
             ),
             current_level: "nivel-1".to_string(),
+            new_game_level: "nivel-1".to_string(),
             finished: false,
             pending_transition: None,
             pending_new_game: false,
@@ -3913,6 +3958,48 @@ mod tests {
             !observer.bus.warnings().is_empty(),
             "silent mode warns once"
         );
+    }
+
+    #[test]
+    fn campaign_entry_level_and_new_game_start() {
+        // TASK-598: the declared initial scene of a catalog is
+        // its chain entry, even when levels are listed out of
+        // chain order; an explicit --from becomes the level a
+        // new game returns to.
+        let text = r#"{"campaign":"mini","levels":[
+            {"id":"b","next":"c"},
+            {"id":"a","next":"b"},
+            {"id":"c","next":null}]}"#;
+        let catalog = CampaignCatalog::parse(text, None).unwrap();
+        assert_eq!(catalog_entry_level(&catalog), "a");
+        let dir =
+            std::env::temp_dir().join(format!("play-window-entry-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("campana.json");
+        std::fs::write(&path, text).unwrap();
+        let base = CampaignOptions {
+            save_dir_base: Some(dir.join("saves")),
+            game_id: None,
+            no_save: false,
+            new_game: false,
+            from: None,
+            trace: false,
+        };
+        let launch = load_campaign_launch(&path, &base, None).unwrap();
+        assert_eq!(launch.start_level, "a", "fresh run opens the entry level");
+        assert_eq!(launch.new_game_level, "a");
+        let from_b = CampaignOptions {
+            from: Some("b".to_string()),
+            ..base
+        };
+        let launch = load_campaign_launch(&path, &from_b, None).unwrap();
+        assert_eq!(launch.start_level, "b");
+        assert_eq!(
+            launch.new_game_level, "b",
+            "new game respects the chosen start"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

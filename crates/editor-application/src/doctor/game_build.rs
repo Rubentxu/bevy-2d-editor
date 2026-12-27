@@ -15,7 +15,9 @@
 //! <out>/
 //!   <game-slug>              launcher script (executable); resolves
 //!                            its own directory and execs the player
-//!                            with --scene/--project under data/
+//!                            with --scene/--project, or --campaign
+//!                            when the project carries a campaign
+//!                            catalog (TASK-598), under data/
 //!   player                   the template binary, renamed
 //!   data/<store path>…       scenes, resources, manifest (only
 //!                            what the plan admitted)
@@ -583,7 +585,11 @@ fn licenses_text(store: &dyn ProjectStore, template: &TemplateInfo) -> String {
     text
 }
 
-fn system_requirements_text(template: &TemplateInfo) -> String {
+fn system_requirements_text(template: &TemplateInfo, launch: &LaunchMode) -> String {
+    let headless_line = match launch {
+        LaunchMode::Scene => "`./<game> --headless --inputs .`",
+        LaunchMode::Campaign { .. } => "`./<game> --headless` (campaign chain)",
+    };
     format!(
         "System requirements\n\
          -------------------\n\
@@ -591,7 +597,7 @@ fn system_requirements_text(template: &TemplateInfo) -> String {
          - For the windowed game: a GPU/display driver able to open a\n\
            native window (the player uses the system graphics stack;\n\
            no editor, Rust, Node or network access is needed)\n\
-         - For a headless smoke run: `./<game> --headless --inputs .`\n\
+         - For a headless smoke run: {headless_line}\n\
          - Player template: {} bytes, SHA-256 {}\n",
         std::env::consts::ARCH,
         template.bytes,
@@ -599,28 +605,281 @@ fn system_requirements_text(template: &TemplateInfo) -> String {
     )
 }
 
-fn readme_text(game: &str, start_scene_path: &str) -> String {
+fn readme_text(game: &str, start_scene_path: &str, launch: &LaunchMode) -> String {
+    let (start_block, headless_line) = match launch {
+        LaunchMode::Scene => (
+            format!("Start scene: data/{start_scene_path}\n"),
+            format!("Headless check: ./{game} --headless --inputs .   (prints RESULT line)\n"),
+        ),
+        LaunchMode::Campaign { catalog_path, .. } => (
+            format!(
+                "Start scene: data/{start_scene_path}\n\
+                 Campaign: data/{catalog_path} — opening the game starts the campaign at its entry level (or resumes saved progress); every win advances to the next level.\n"
+            ),
+            format!(
+                "Headless check: ./{game} --headless   (runs the campaign chain when the folder ships win scripts)\n"
+            ),
+        ),
+    };
     format!(
         "{game}\n\
          {underline}\n\
          Run: ./{game}   (double-clicking or executing ./{game} works from any directory;\n\
          all game data resolves relative to the executable)\n\n\
-         Start scene: data/{start_scene_path}\n\n\
+         {start_block}\n\
          Controls (window): Left/Right arrows or A/D move, Space jump,\n\
          P pause/resume, R restart, Esc/Q quit.\n\n\
-         Headless check: ./{game} --headless --inputs .   (prints RESULT line)\n\n\
+         {headless_line}\n\
          See BUILD-INFO.json for the exact build identity.\n",
         underline = "-".repeat(game.chars().count().max(3))
     )
 }
 
-fn launcher_script(slug: &str, start_scene_path: &str) -> String {
+/// How the packaged launcher must start the player
+/// (TASK-598): a single resolved scene, or the campaign
+/// catalog the project carries. A campaign launch lets the
+/// player own the chain (entry level, resume from saved
+/// progress, win-to-next transitions) instead of freezing the
+/// plan's start scene into the launcher.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum LaunchMode {
+    /// Classic single-scene startup: `--scene <resolved>`.
+    Scene,
+    /// Catalog startup: `--campaign <catalog>`, plus
+    /// `--from <level>` only when the plan explicitly chose a
+    /// non-entry level (an explicit entry choice and the
+    /// default both keep resume-from-save semantics).
+    Campaign {
+        catalog_path: String,
+        level_ids: Vec<String>,
+        from_level: Option<String>,
+    },
+}
+
+/// One catalog level as the launcher contract reads it:
+/// `(id, next, has_next_field)`, mirroring the player catalog
+/// rule (explicit `next` when present, else catalog order).
+type CatalogLevelShape = (String, Option<String>, bool);
+
+/// The campaign-catalog shape inside a JSON document:
+/// a non-empty `levels` array of objects with a non-empty
+/// string `id` (the same shape the player parses).
+fn parse_catalog_shape(bytes: &[u8]) -> Option<Vec<CatalogLevelShape>> {
+    let doc: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    let levels = doc.get("levels")?.as_array()?;
+    if levels.is_empty() {
+        return None;
+    }
+    let mut shape = Vec::new();
+    for level in levels {
+        let id = level.get("id")?.as_str()?.trim();
+        if id.is_empty() {
+            return None;
+        }
+        let (next, has_next_field) = match level.get("next") {
+            None => (None, false),
+            Some(serde_json::Value::Null) => (None, true),
+            Some(serde_json::Value::String(s)) => (Some(s.trim().to_string()), true),
+            Some(_) => return None,
+        };
+        shape.push((id.to_string(), next, has_next_field));
+    }
+    Some(shape)
+}
+
+/// Successor of `levels[index]` under the player chain rule.
+fn catalog_successor(levels: &[CatalogLevelShape], index: usize) -> Option<String> {
+    let (_, next, has_next_field) = &levels[index];
+    if *has_next_field {
+        next.clone()
+    } else {
+        levels.get(index + 1).map(|(id, _, _)| id.clone())
+    }
+}
+
+/// Entry levels of a catalog: ids no other level points to.
+/// Exactly one is unambiguous; zero (cycle) or several are not.
+fn catalog_entry_levels(levels: &[CatalogLevelShape]) -> Vec<String> {
+    let targeted: BTreeSet<String> = (0..levels.len())
+        .filter_map(|index| catalog_successor(levels, index))
+        .collect();
+    levels
+        .iter()
+        .map(|(id, _, _)| id.clone())
+        .filter(|id| !targeted.contains(id))
+        .collect()
+}
+
+/// The catalog level an explicit plan start (`--start-scene`)
+/// names: a level id, its conventional store path, or a
+/// `…/<id>.scene.json` scene path.
+fn match_catalog_level(levels: &[CatalogLevelShape], requested: &str) -> Option<String> {
+    if levels.iter().any(|(id, _, _)| id == requested) {
+        return Some(requested.to_string());
+    }
+    let scene_file = |id: &str| format!("{id}.scene.json");
+    let requested_file = requested.rsplit('/').next().unwrap_or(requested);
+    levels
+        .iter()
+        .map(|(id, _, _)| id)
+        .find(|id| {
+            requested == &format!("scenes/{}", scene_file(id)) || requested_file == scene_file(id)
+        })
+        .cloned()
+}
+
+/// Resolve how the packaged launcher starts the player from
+/// the plan's admitted inputs and the plan's explicit start
+/// choice (TASK-598, AC3):
+/// - no campaign catalog in the project: single-scene launch;
+/// - one catalog with a unique entry: campaign launch (the
+///   explicit choice of a non-entry level adds `--from`);
+/// - an explicit start naming a scene outside every catalog:
+///   single-scene launch, preserved as chosen;
+/// - an ambiguous catalog (several catalogs, or no unique
+///   entry) without a resolvable explicit choice: blocked
+///   plan demanding the choice in the plan.
+fn resolve_launch_mode(
+    store: &dyn ProjectStore,
+    plan: &GamePlan,
+    requested_start: Option<&str>,
+) -> Result<LaunchMode, GameBuildError> {
+    let mut catalogs: Vec<(String, Vec<CatalogLevelShape>)> = Vec::new();
+    for input in &plan.inputs {
+        if !input.path.ends_with(".json") || input.revision == "<absent>" {
+            continue;
+        }
+        let Ok(bytes) = store.read(&input.path) else {
+            continue;
+        };
+        if let Some(levels) = parse_catalog_shape(&bytes) {
+            catalogs.push((input.path.clone(), levels));
+        }
+    }
+    if catalogs.is_empty() {
+        return Ok(LaunchMode::Scene);
+    }
+    let explicit_matches: Vec<(usize, String)> = requested_start
+        .map(|requested| {
+            catalogs
+                .iter()
+                .enumerate()
+                .filter_map(|(index, (_, levels))| {
+                    match_catalog_level(levels, requested).map(|id| (index, id))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    if requested_start.is_some() && explicit_matches.is_empty() {
+        return Ok(LaunchMode::Scene);
+    }
+    let ambiguous = |detail: String| GameBuildError::BlockedPlan {
+        lines: vec![format!(
+            "ambiguous_campaign: {detail}; pass --start-scene <level-id> in the plan to choose where the campaign starts"
+        )],
+    };
+    if catalogs.len() == 1 {
+        let (catalog_path, levels) = catalogs.into_iter().next().expect("one catalog");
+        let roots = catalog_entry_levels(&levels);
+        let from_level = match (roots.len(), explicit_matches.first()) {
+            (1, Some((_, id))) => (id != &roots[0]).then(|| id.clone()),
+            (1, None) => None,
+            (_, Some((_, id))) => Some(id.clone()),
+            (_, None) => {
+                return Err(ambiguous(format!(
+                    "catalog '{catalog_path}' has {} entry levels ({})",
+                    roots.len(),
+                    roots.join(", ")
+                )));
+            }
+        };
+        return Ok(LaunchMode::Campaign {
+            catalog_path,
+            level_ids: levels.iter().map(|(id, _, _)| id.clone()).collect(),
+            from_level,
+        });
+    }
+    match explicit_matches.len() {
+        1 => {
+            let (index, id) = explicit_matches.into_iter().next().expect("one match");
+            let (catalog_path, levels) = catalogs.into_iter().nth(index).expect("match index");
+            let roots = catalog_entry_levels(&levels);
+            let from_level = if roots.len() == 1 && roots[0] == id {
+                None
+            } else {
+                Some(id)
+            };
+            Ok(LaunchMode::Campaign {
+                catalog_path,
+                level_ids: levels.iter().map(|(id, _, _)| id.clone()).collect(),
+                from_level,
+            })
+        }
+        _ => Err(ambiguous(format!(
+            "project carries {} campaign catalogs ({})",
+            catalogs.len(),
+            catalogs
+                .iter()
+                .map(|(path, _)| path.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ))),
+    }
+}
+
+/// Admit the catalog's headless win scripts
+/// (`scripts/<level>.win.txt` beside the catalog, the
+/// player's convention) when the project carries them, so
+/// the intact package can run its `--campaign` chain
+/// headlessly without copying QA files in afterwards.
+fn admit_campaign_scripts(
+    store: &dyn ProjectStore,
+    admitted: &mut BTreeSet<String>,
+    catalog_path: &str,
+    level_ids: &[String],
+) -> Result<(), GameBuildError> {
+    let known: BTreeSet<String> = store
+        .list("")
+        .map_err(|e| GameBuildError::Store(e.to_string()))?
+        .iter()
+        .map(|entry| entry.path.clone())
+        .collect();
+    let dir_prefix = match catalog_path.rsplit_once('/') {
+        Some((dir, _)) => format!("{dir}/"),
+        None => String::new(),
+    };
+    for id in level_ids {
+        let script_path = format!("{dir_prefix}scripts/{id}.win.txt");
+        if known.contains(&script_path) && !is_forbidden(&script_path) {
+            admitted.insert(script_path);
+        }
+    }
+    Ok(())
+}
+
+fn launcher_script(slug: &str, start_scene_path: &str, launch: &LaunchMode) -> String {
+    let args = match launch {
+        LaunchMode::Scene => {
+            format!("--scene \"$DIR/data/{start_scene_path}\" --project \"$DIR/data\" ")
+        }
+        LaunchMode::Campaign {
+            catalog_path,
+            from_level,
+            ..
+        } => {
+            let from_clause = match from_level {
+                Some(level) => format!("--from {level} "),
+                None => String::new(),
+            };
+            format!("--campaign \"$DIR/data/{catalog_path}\" --project \"$DIR/data\" {from_clause}")
+        }
+    };
     format!(
         "#!/bin/sh\n\
          # {slug} — generated by editor-build-cli (TASK-580).\n\
          # Game data resolves relative to this executable, never the cwd.\n\
          DIR=$(CDPATH= cd -- \"$(dirname -- \"$0\")\" && pwd)\n\
-         exec \"$DIR/{PLAYER_NAME}\" --scene \"$DIR/data/{start_scene_path}\" --project \"$DIR/data\" \"$@\"\n"
+         exec \"$DIR/{PLAYER_NAME}\" {args}\"$@\"\n"
     )
 }
 
@@ -703,7 +962,21 @@ pub fn build_game(
         .start_scene
         .clone()
         .ok_or(GameBuildError::NoStartScene)?;
-    let admitted = collect_files(&plan)?;
+    // TASK-598: a project carrying a campaign catalog launches
+    // its catalog (entry/resume/chain owned by the player),
+    // not the plan's single start scene; an explicit plan
+    // choice of a non-catalog scene keeps scene startup, and
+    // an ambiguous catalog without a choice blocks the build.
+    let launch_mode = resolve_launch_mode(store, &plan, request.start_scene.as_deref())?;
+    let mut admitted = collect_files(&plan)?;
+    if let LaunchMode::Campaign {
+        catalog_path,
+        level_ids,
+        ..
+    } = &launch_mode
+    {
+        admit_campaign_scripts(store, &mut admitted, catalog_path, level_ids)?;
+    }
     let slug = slugify(plan.project_name.as_deref().unwrap_or("game"));
 
     // 4. Stage everything in a private sibling directory.
@@ -716,6 +989,7 @@ pub fn build_game(
         &plan,
         &slug,
         &start_scene.path,
+        &launch_mode,
         &admitted,
     );
     let mut files = match staged {
@@ -765,7 +1039,7 @@ pub fn build_game(
     };
     files.sort_by(|a, b| a.path.cmp(&b.path));
     report.files = files;
-    let info_json = serde_json::json!({
+    let mut info_json = serde_json::json!({
         "format_version": "1",
         "task": "TASK-580",
         "project_name": report.project_name,
@@ -783,6 +1057,19 @@ pub fn build_game(
         "files": report.files,
         "total_bytes_excluding_build_info": report.files.iter().map(|f| f.bytes).sum::<u64>(),
     });
+    // TASK-598 additive field: the launcher contract for
+    // campaign folders is `--campaign <catalog>` instead of
+    // `--scene <start_scene>`; record which catalog the folder
+    // starts so consumers never guess from `start_scene` alone.
+    // `start_scene` keeps its TASK-580 meaning untouched.
+    if let LaunchMode::Campaign { catalog_path, .. } = &launch_mode
+        && let Some(object) = info_json.as_object_mut()
+    {
+        object.insert(
+            "campaign".to_string(),
+            serde_json::Value::String(catalog_path.clone()),
+        );
+    }
     let info_bytes = format!(
         "{}\n",
         serde_json::to_string_pretty(&info_json)
@@ -809,6 +1096,7 @@ fn assemble_staging(
     plan: &GamePlan,
     slug: &str,
     start_scene_path: &str,
+    launch: &LaunchMode,
     admitted: &BTreeSet<String>,
 ) -> Result<Vec<BuiltFile>, GameBuildError> {
     fs::create_dir_all(staging)
@@ -827,7 +1115,7 @@ fn assemble_staging(
     });
 
     // Launcher resolving data relative to the executable.
-    let launcher = launcher_script(slug, start_scene_path);
+    let launcher = launcher_script(slug, start_scene_path, launch);
     let mut rec = write_file(&staging.join(slug), launcher.as_bytes())?;
     rec.path = slug.to_string();
     set_executable(&staging.join(slug))?;
@@ -848,13 +1136,14 @@ fn assemble_staging(
         ("LICENSES.txt", licenses_text(store, template)),
         (
             "SYSTEM-REQUIREMENTS.txt",
-            system_requirements_text(template),
+            system_requirements_text(template, launch),
         ),
         (
             "README.txt",
             readme_text(
                 plan.project_name.as_deref().unwrap_or(slug),
                 start_scene_path,
+                launch,
             ),
         ),
     ] {
@@ -968,6 +1257,225 @@ mod tests {
             start_scene: None,
             expected_template_digest: None,
         }
+    }
+
+    fn campaign_scene_bytes(scene_id: &str) -> Vec<u8> {
+        serde_json::to_vec(&serde_json::json!({
+            "version": "0.1",
+            "scene_id": scene_id,
+            "name": scene_id,
+            "entities": [{
+                "id": "p", "local_id": "p", "name": "Player",
+                "components": [
+                    {"type_id": "editor.Transform2D", "values": {"x": 0, "y": 0}},
+                    {"type_id": "editor.Sprite2D", "values": {"asset": "hero.png"}}
+                ]
+            }]
+        }))
+        .expect("scene json")
+    }
+
+    /// Campaign project (TASK-598): `project.json` plus a
+    /// catalog with a unique entry, an out-of-catalog `menu`
+    /// scene, and per-level win scripts beside the catalog.
+    fn campaign_store() -> InMemoryProjectStore {
+        let store = InMemoryProjectStore::new();
+        store
+            .write(
+                "project.json",
+                br#"{"version":"0.1","name":"Test Campaign","scenes":["nivel-1","nivel-2","menu"],"active_scene":"nivel-1"}"#,
+                true,
+            )
+            .expect("project.json");
+        for id in ["nivel-1", "nivel-2", "menu"] {
+            store
+                .write(
+                    &format!("scenes/{id}.scene.json"),
+                    &campaign_scene_bytes(id),
+                    true,
+                )
+                .expect("scene");
+        }
+        store
+            .write("resources/hero.png", b"png-bytes", true)
+            .expect("resource");
+        store
+            .write(
+                "campana.json",
+                br#"{"campaign":"test","levels":[{"id":"nivel-1","next":"nivel-2"},{"id":"nivel-2","next":null}]}"#,
+                true,
+            )
+            .expect("catalog");
+        store
+            .write("scripts/nivel-1.win.txt", b".\n", true)
+            .expect("win script 1");
+        store
+            .write("scripts/nivel-2.win.txt", b".\n", true)
+            .expect("win script 2");
+        store
+    }
+
+    #[test]
+    fn campaign_catalog_launcher_and_build_info() {
+        let root = temp_root("campaign");
+        let template = fake_template(&root, "play-window — fake test template");
+        let project = root.join("project");
+        let out = root.join("dist").join("game");
+        let store = campaign_store();
+
+        let report = build_game(&store, &request(&project, &out, &template)).expect("build");
+
+        // The TASK-580 `start_scene` identity is preserved.
+        assert_eq!(report.executable, "test-campaign");
+        assert_eq!(report.start_scene_path, "scenes/nivel-1.scene.json");
+        let launcher = fs::read_to_string(out.join("test-campaign")).expect("launcher");
+        assert!(
+            launcher.contains("--campaign \"$DIR/data/campana.json\""),
+            "{launcher}"
+        );
+        assert!(launcher.contains("--project \"$DIR/data\""));
+        assert!(!launcher.contains("--scene"), "{launcher}");
+        assert!(
+            !launcher.contains("--from"),
+            "default entry keeps resume semantics: {launcher}"
+        );
+        let info: serde_json::Value =
+            serde_json::from_slice(&fs::read(out.join("BUILD-INFO.json")).unwrap()).unwrap();
+        assert_eq!(info["campaign"], "campana.json");
+        assert_eq!(info["start_scene"], "scenes/nivel-1.scene.json");
+        assert!(out.join("data/scripts/nivel-1.win.txt").is_file());
+        assert!(out.join("data/scripts/nivel-2.win.txt").is_file());
+        let readme = fs::read_to_string(out.join("README.txt")).unwrap();
+        assert!(readme.contains("Campaign: data/campana.json"), "{readme}");
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn campaign_explicit_level_choice_adds_from() {
+        let root = temp_root("campaign-from");
+        let template = fake_template(&root, "play-window — fake test template");
+        let project = root.join("project");
+        let out = root.join("dist").join("game");
+        let store = campaign_store();
+        let mut req = request(&project, &out, &template);
+        req.start_scene = Some("nivel-2".to_string());
+
+        build_game(&store, &req).expect("build");
+
+        let launcher = fs::read_to_string(out.join("test-campaign")).expect("launcher");
+        assert!(
+            launcher.contains("--campaign \"$DIR/data/campana.json\""),
+            "{launcher}"
+        );
+        assert!(launcher.contains("--from nivel-2"), "{launcher}");
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn explicit_non_catalog_scene_keeps_scene_launcher() {
+        let root = temp_root("scene-choice");
+        let template = fake_template(&root, "play-window — fake test template");
+        let project = root.join("project");
+        let out = root.join("dist").join("game");
+        let store = campaign_store();
+        let mut req = request(&project, &out, &template);
+        req.start_scene = Some("menu".to_string());
+
+        let report = build_game(&store, &req).expect("build");
+
+        assert_eq!(report.start_scene_path, "scenes/menu.scene.json");
+        let launcher = fs::read_to_string(out.join("test-campaign")).expect("launcher");
+        assert!(
+            launcher.contains("--scene \"$DIR/data/scenes/menu.scene.json\""),
+            "{launcher}"
+        );
+        assert!(!launcher.contains("--campaign"), "{launcher}");
+        let info: serde_json::Value =
+            serde_json::from_slice(&fs::read(out.join("BUILD-INFO.json")).unwrap()).unwrap();
+        assert!(
+            info.get("campaign").is_none(),
+            "scene launch ships no campaign field"
+        );
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn ambiguous_campaign_requires_plan_choice() {
+        let root = temp_root("campaign-ambiguous");
+        let template = fake_template(&root, "play-window — fake test template");
+        let project = root.join("project");
+        let out = root.join("dist").join("game");
+        let store = InMemoryProjectStore::new();
+        store
+            .write(
+                "project.json",
+                br#"{"version":"0.1","name":"Ambiguous","scenes":["a","b"],"active_scene":"a"}"#,
+                true,
+            )
+            .expect("project.json");
+        for id in ["a", "b"] {
+            store
+                .write(
+                    &format!("scenes/{id}.scene.json"),
+                    &campaign_scene_bytes(id),
+                    true,
+                )
+                .expect("scene");
+        }
+        store
+            .write("resources/hero.png", b"png-bytes", true)
+            .expect("resource");
+        store
+            .write(
+                "campana.json",
+                br#"{"campaign":"test","levels":[{"id":"a","next":null},{"id":"b","next":null}]}"#,
+                true,
+            )
+            .expect("catalog");
+
+        let err = build_game(&store, &request(&project, &out, &template))
+            .expect_err("two entry levels must block without a choice");
+        match err {
+            GameBuildError::BlockedPlan { lines } => assert!(
+                lines.iter().any(|line| line.contains("ambiguous_campaign")),
+                "{lines:?}"
+            ),
+            other => panic!("expected blocked plan, got {other:?}"),
+        }
+
+        let mut req = request(&project, &out, &template);
+        req.start_scene = Some("b".to_string());
+        build_game(&store, &req).expect("explicit choice resolves the ambiguity");
+        let launcher = fs::read_to_string(out.join("ambiguous")).expect("launcher");
+        assert!(launcher.contains("--from b"), "{launcher}");
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn multiple_campaign_catalogs_require_choice() {
+        let root = temp_root("campaign-multi");
+        let template = fake_template(&root, "play-window — fake test template");
+        let project = root.join("project");
+        let out = root.join("dist").join("game");
+        let store = campaign_store();
+        store
+            .write(
+                "otra.json",
+                br#"{"campaign":"other","levels":[{"id":"nivel-1","next":"nivel-2"},{"id":"nivel-2","next":null}]}"#,
+                true,
+            )
+            .expect("second catalog");
+
+        let err = build_game(&store, &request(&project, &out, &template))
+            .expect_err("two catalogs must block without a choice");
+        match err {
+            GameBuildError::BlockedPlan { lines } => assert!(
+                lines.iter().any(|line| line.contains("ambiguous_campaign")),
+                "{lines:?}"
+            ),
+            other => panic!("expected blocked plan, got {other:?}"),
+        }
+        fs::remove_dir_all(&root).ok();
     }
 
     #[test]
