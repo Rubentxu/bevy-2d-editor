@@ -185,6 +185,18 @@ mod imp {
         /// allow `game.export` (pack a built folder to tar.gz).
         #[arg(long)]
         allow_game_export: bool,
+        /// TASK-639 loopback HTTP sidecar port for the served GUI
+        /// (`build.execute`): when set, also serve
+        /// `POST /v1/build/execute` on 127.0.0.1 for the ONE
+        /// `--project-dir` project. Requires `--allow-game-build`
+        /// and `--http-out-dir`; off by default (stdio only).
+        #[arg(long)]
+        http_port: Option<u16>,
+        /// TASK-639: operator-chosen parent directory for GUI build
+        /// outputs; the browser's `destination` must be a single
+        /// path segment beneath it.
+        #[arg(long)]
+        http_out_dir: Option<PathBuf>,
     }
 
     /// Fetch a required string argument; missing/non-string is invalid input.
@@ -2488,6 +2500,435 @@ mod imp {
         }
     }
 
+    /// TASK-639 loopback HTTP sidecar: the browser-reachable face
+    /// of `build.execute`. The stdio transports above cannot be
+    /// spoken to by the served GUI page (TASK-581), and
+    /// `serve-bundle.mjs` is static GET/HEAD only, so the ONE
+    /// already-serving host binary gains an optional, off by
+    /// default, std-only HTTP listener on 127.0.0.1. It mirrors
+    /// the ai-proxy local-identity pattern (loopback bind +
+    /// `Host` allowlist + ephemeral session token) and runs the
+    /// exact in-process core as stdio `game.build` —
+    /// `game_build_cli::execute` + `translate_operation_result`
+    /// (TASK-605) — for the startup `--project-dir` project only.
+    /// The wire can name destination (single segment under the
+    /// operator's `--http-out-dir`), profile, target, start
+    /// scene and `expected_revision`; never project, template
+    /// or ops dir. No new dependencies, no parallel server.
+    mod http_build {
+        use std::collections::{HashMap, HashSet};
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::{TcpListener, TcpStream};
+        use std::path::PathBuf;
+        use std::sync::{Arc, Mutex};
+
+        use serde_json::{Value, json};
+
+        const MAX_HEADER_BYTES: usize = 16 * 1024;
+        const MAX_BODY_BYTES: usize = 64 * 1024;
+
+        struct State {
+            tokens: Mutex<HashSet<String>>,
+            project_dir: PathBuf,
+            out_dir: PathBuf,
+        }
+
+        /// Bind the loopback listener and serve on a detached
+        /// thread (the process lifetime stays governed by stdio).
+        pub fn spawn(port: u16, project_dir: PathBuf, out_dir: PathBuf) -> Result<(), String> {
+            std::fs::create_dir_all(&out_dir)
+                .map_err(|e| format!("cannot create --http-out-dir {}: {e}", out_dir.display()))?;
+            let listener = TcpListener::bind(("127.0.0.1", port))
+                .map_err(|e| format!("cannot bind HTTP sidecar on 127.0.0.1:{port}: {e}"))?;
+            let state = Arc::new(State {
+                tokens: Mutex::new(HashSet::new()),
+                project_dir,
+                out_dir,
+            });
+            std::thread::spawn(move || {
+                eprintln!("editor-mcp-server: HTTP build sidecar on http://127.0.0.1:{port}/");
+                for stream in listener.incoming() {
+                    match stream {
+                        Ok(stream) => {
+                            let state = Arc::clone(&state);
+                            std::thread::spawn(move || handle_connection(stream, state));
+                        }
+                        Err(_) => continue,
+                    }
+                }
+            });
+            Ok(())
+        }
+
+        fn handle_connection(mut stream: TcpStream, state: Arc<State>) {
+            let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(30)));
+            let mut reader = BufReader::new(match stream.try_clone() {
+                Ok(clone) => clone,
+                Err(_) => return,
+            });
+            let mut headers: HashMap<String, String> = HashMap::new();
+            let mut total = 0usize;
+            let mut line = String::new();
+            // First line is the request line; then headers to the
+            // blank line. Everything bounded by MAX_HEADER_BYTES.
+            match reader.read_line(&mut line) {
+                Ok(0) | Err(_) => return,
+                Ok(_) => {}
+            }
+            total += line.len();
+            let request_line = line.trim_end().to_string();
+            loop {
+                line.clear();
+                match reader.read_line(&mut line) {
+                    Ok(0) | Err(_) => return,
+                    Ok(_) => {}
+                }
+                total += line.len();
+                if total > MAX_HEADER_BYTES {
+                    respond(
+                        &mut stream,
+                        431,
+                        &json!({"ok": false, "error": "headers_too_large"}),
+                        None,
+                    );
+                    return;
+                }
+                if line == "\r\n" || line == "\n" {
+                    break;
+                }
+                if let Some((name, value)) = line.split_once(':') {
+                    headers.insert(name.trim().to_ascii_lowercase(), value.trim().to_string());
+                }
+            }
+            let mut parts = request_line.splitn(3, ' ');
+            let method = parts.next().unwrap_or("");
+            let path = parts.next().unwrap_or("");
+            let cors = headers.get("origin").and_then(|o| loopback_origin(o));
+            let cors_ref = cors.as_deref();
+            match headers.get("host") {
+                Some(host) if is_loopback_host(host) => {}
+                _ => {
+                    respond(
+                        &mut stream,
+                        403,
+                        &json!({"ok": false, "error": "forbidden_host", "message": "Host header is not loopback"}),
+                        cors_ref,
+                    );
+                    return;
+                }
+            }
+            if method == "OPTIONS" {
+                respond(&mut stream, 204, &json!({}), cors_ref);
+                return;
+            }
+            if method == "GET" && path == "/v1/session" {
+                let token = new_token();
+                state.tokens.lock().unwrap().insert(token.clone());
+                respond(&mut stream, 200, &json!({"token": token}), cors_ref);
+                return;
+            }
+            let token = headers.get("x-studio-session").cloned().unwrap_or_default();
+            if !state.tokens.lock().unwrap().contains(&token) {
+                respond(
+                    &mut stream,
+                    401,
+                    &json!({"ok": false, "error": "invalid_session", "message": "missing or invalid session; obtain one from GET /v1/session"}),
+                    cors_ref,
+                );
+                return;
+            }
+            if method == "POST" && path == "/v1/session/revoke" {
+                state.tokens.lock().unwrap().remove(&token);
+                respond(
+                    &mut stream,
+                    200,
+                    &json!({"ok": true, "revoked": true}),
+                    cors_ref,
+                );
+                return;
+            }
+            if method == "POST" && path == "/v1/build/execute" {
+                let len: usize = headers
+                    .get("content-length")
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(0);
+                if len > MAX_BODY_BYTES {
+                    respond(
+                        &mut stream,
+                        400,
+                        &json!({"ok": false, "error": "body_too_large"}),
+                        cors_ref,
+                    );
+                    return;
+                }
+                let mut buf = vec![0u8; len];
+                if reader.read_exact(&mut buf).is_err() {
+                    respond(
+                        &mut stream,
+                        400,
+                        &json!({"ok": false, "error": "bad_body"}),
+                        cors_ref,
+                    );
+                    return;
+                }
+                let value: Value = match serde_json::from_slice(&buf) {
+                    Ok(value) => value,
+                    Err(_) => {
+                        respond(
+                            &mut stream,
+                            400,
+                            &json!({"ok": false, "error": "invalid_json"}),
+                            cors_ref,
+                        );
+                        return;
+                    }
+                };
+                execute_build(&mut stream, &state, &value, cors_ref);
+                return;
+            }
+            respond(
+                &mut stream,
+                404,
+                &json!({"ok": false, "error": "not_found"}),
+                cors_ref,
+            );
+        }
+
+        fn execute_build(stream: &mut TcpStream, state: &State, body: &Value, cors: Option<&str>) {
+            let get_str = |key: &str| -> Result<Option<String>, String> {
+                match body.get(key) {
+                    None | Some(Value::Null) => Ok(None),
+                    Some(Value::String(text)) => Ok(Some(text.clone())),
+                    Some(_) => Err(format!("argument `{key}` must be a string")),
+                }
+            };
+            let destination = match get_str("destination") {
+                Ok(Some(d)) => d,
+                Ok(None) => {
+                    respond(
+                        stream,
+                        400,
+                        &json!({"ok": false, "error": "invalid_input", "message": "argument `destination` is required"}),
+                        cors,
+                    );
+                    return;
+                }
+                Err(message) => {
+                    respond(
+                        stream,
+                        400,
+                        &json!({"ok": false, "error": "invalid_input", "message": message}),
+                        cors,
+                    );
+                    return;
+                }
+            };
+            let Some(segment) = sanitize_destination(&destination) else {
+                respond(
+                    stream,
+                    400,
+                    &json!({"ok": false, "error": "invalid_input", "message": "destination must be a single safe path segment"}),
+                    cors,
+                );
+                return;
+            };
+            let out = state.out_dir.join(segment);
+            let mut argv: Vec<String> = vec![
+                "build".to_string(),
+                "--project-dir".to_string(),
+                state.project_dir.to_string_lossy().into_owned(),
+                "--out".to_string(),
+                out.to_string_lossy().into_owned(),
+            ];
+            for (key, flag) in [
+                ("profile", "--profile"),
+                ("target", "--target"),
+                ("start_scene", "--start-scene"),
+                ("expected_revision", "--expected-revision"),
+            ] {
+                match get_str(key) {
+                    Ok(Some(value)) => {
+                        argv.push(flag.to_string());
+                        argv.push(value);
+                    }
+                    Ok(None) => {}
+                    Err(message) => {
+                        respond(
+                            stream,
+                            400,
+                            &json!({"ok": false, "error": "invalid_input", "message": message}),
+                            cors,
+                        );
+                        return;
+                    }
+                }
+            }
+            let result = editor_application::doctor::game_build_cli::execute(argv);
+            match editor_application::doctor::game_build_cli::translate_operation_result(
+                "build", &result,
+            ) {
+                Ok(payload) => respond(stream, 200, &payload, cors),
+                Err(envelope) => respond(stream, 200, &envelope, cors),
+            }
+        }
+
+        fn is_loopback_host(host: &str) -> bool {
+            let host = host.trim();
+            let name: &str = if let Some(rest) = host.strip_prefix('[') {
+                match rest.split(']').next() {
+                    Some(ip) => ip,
+                    None => return false,
+                }
+            } else {
+                host.split(':').next().unwrap_or("")
+            };
+            matches!(
+                name.to_ascii_lowercase().as_str(),
+                "localhost" | "127.0.0.1" | "::1"
+            )
+        }
+
+        fn loopback_origin(origin: &str) -> Option<String> {
+            let rest = origin
+                .strip_prefix("http://")
+                .or_else(|| origin.strip_prefix("https://"))?;
+            let authority = rest.split('/').next()?;
+            is_loopback_host(authority).then(|| origin.to_string())
+        }
+
+        fn sanitize_destination(destination: &str) -> Option<PathBuf> {
+            if destination.is_empty()
+                || destination.len() > 128
+                || destination == "."
+                || destination == ".."
+                || destination.starts_with('.')
+                || destination.contains('/')
+                || destination.contains('\\')
+                || destination.contains('\0')
+                || destination.chars().any(|c| c.is_control())
+            {
+                return None;
+            }
+            Some(PathBuf::from(destination))
+        }
+
+        fn new_token() -> String {
+            use std::hash::{Hash, Hasher};
+            let mut bytes = [0u8; 32];
+            let filled = std::fs::File::open("/dev/urandom")
+                .and_then(|mut f| f.read_exact(&mut bytes))
+                .is_ok();
+            if !filled {
+                let seed = format!(
+                    "{}:{}:{:x}",
+                    std::process::id(),
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_nanos())
+                        .unwrap_or(0),
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_secs())
+                        .unwrap_or(0)
+                );
+                let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                seed.hash(&mut hasher);
+                let mut state = hasher.finish();
+                for chunk in bytes.chunks_mut(8) {
+                    state = state
+                        .wrapping_mul(6364136223846793005)
+                        .wrapping_add(1442695040888963407);
+                    chunk.copy_from_slice(&state.to_le_bytes()[..chunk.len()]);
+                }
+            }
+            bytes.iter().map(|b| format!("{b:02x}")).collect()
+        }
+
+        fn respond(stream: &mut TcpStream, status: u16, body: &Value, cors_origin: Option<&str>) {
+            let text = if status == 204 {
+                String::new()
+            } else {
+                body.to_string()
+            };
+            let reason = match status {
+                200 => "OK",
+                204 => "No Content",
+                400 => "Bad Request",
+                401 => "Unauthorized",
+                403 => "Forbidden",
+                404 => "Not Found",
+                405 => "Method Not Allowed",
+                431 => "Request Header Fields Too Large",
+                _ => "Error",
+            };
+            let mut head = format!(
+                "HTTP/1.1 {status} {reason}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n",
+                text.len()
+            );
+            if let Some(origin) = cors_origin {
+                head.push_str(&format!(
+                    "access-control-allow-origin: {origin}\r\naccess-control-allow-methods: GET, POST, OPTIONS\r\naccess-control-allow-headers: content-type, x-studio-session\r\nvary: Origin\r\n"
+                ));
+            }
+            // Blank line terminating the header block.
+            head.push_str("\r\n");
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.write_all(text.as_bytes());
+            let _ = stream.flush();
+            // Half-close so the peer sees a clean FIN after the
+            // body (the cloned reader fd drops at handler end).
+            let _ = stream.shutdown(std::net::Shutdown::Write);
+        }
+
+        #[cfg(test)]
+        mod tests {
+            use super::*;
+
+            #[test]
+            fn loopback_hosts_pass_and_foreign_hosts_fail() {
+                assert!(is_loopback_host("localhost:53639"));
+                assert!(is_loopback_host("127.0.0.1:53639"));
+                assert!(is_loopback_host("[::1]:53639"));
+                assert!(is_loopback_host("LOCALHOST"));
+                assert!(!is_loopback_host("evil.example.com:53639"));
+                assert!(!is_loopback_host("192.168.1.10:53639"));
+                assert!(!is_loopback_host(""));
+            }
+
+            #[test]
+            fn destination_must_be_one_safe_segment() {
+                assert_eq!(
+                    sanitize_destination("MyGame"),
+                    Some(PathBuf::from("MyGame"))
+                );
+                assert_eq!(sanitize_destination("../escape"), None);
+                assert_eq!(sanitize_destination("a/b"), None);
+                assert_eq!(sanitize_destination("a\\b"), None);
+                assert_eq!(sanitize_destination(".."), None);
+                assert_eq!(sanitize_destination(".hidden"), None);
+                assert_eq!(sanitize_destination(""), None);
+            }
+
+            #[test]
+            fn tokens_are_long_and_fresh() {
+                let a = new_token();
+                let b = new_token();
+                assert_eq!(a.len(), 64);
+                assert!(a.bytes().all(|c| c.is_ascii_hexdigit()));
+                assert_ne!(a, b);
+            }
+
+            #[test]
+            fn only_loopback_origins_echo() {
+                assert_eq!(
+                    loopback_origin("http://127.0.0.1:8000"),
+                    Some("http://127.0.0.1:8000".to_string())
+                );
+                assert_eq!(loopback_origin("https://evil.example.com"), None);
+            }
+        }
+    }
+
     pub async fn main() {
         let cli = Cli::parse();
         let service = match SceneService::open_project(&cli.project_dir) {
@@ -2497,6 +2938,27 @@ mod imp {
                 std::process::exit(1);
             }
         };
+        // TASK-639: optional loopback HTTP sidecar for the served
+        // GUI. Off by default; when requested it is gated on the
+        // same startup authorization as stdio `game.build`
+        // (`--allow-game-build`, never under `--read-only`) plus
+        // the operator's `--http-out-dir`.
+        if let Some(port) = cli.http_port {
+            if cli.read_only || !cli.allow_game_build {
+                eprintln!(
+                    "editor-mcp-server: --http-port requires --allow-game-build (and no --read-only)"
+                );
+                std::process::exit(1);
+            }
+            let Some(out_dir) = cli.http_out_dir.clone() else {
+                eprintln!("editor-mcp-server: --http-port requires --http-out-dir");
+                std::process::exit(1);
+            };
+            if let Err(error) = http_build::spawn(port, cli.project_dir.clone(), out_dir) {
+                eprintln!("editor-mcp-server: {error}");
+                std::process::exit(1);
+            }
+        }
         let server = EditorMcpServer {
             service,
             project_dir: cli.project_dir,
