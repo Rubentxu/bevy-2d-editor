@@ -49,9 +49,13 @@
  * session replaces this one. TASK-601 keeps every response on
  * ONE revision: plans re-collect until two reads agree (a
  * mutation mid-collect yields the settled revision or typed
- * `revision_conflict`, never a phantom mix), prepare/execute
- * revalidate the fingerprint at response time and deliver
- * nothing on drift, and an explicit unknown `operation_id` is
+ * `revision_conflict`, never a phantom mix), and prepare/execute
+ * deliver nothing on drift. TASK-606 lets prepare pack its ONE
+ * request-local capture for the plan checks and the builder
+ * alike (no second collect, no cross-request cache) while the
+ * builder's verify re-collect remains the final drift check: a
+ * mid-build edit still fails typed `revision_conflict` with
+ * zero downloads. An explicit unknown `operation_id` is
  * `not_found` — never the last operation reused. Failures are
  * typed (`WebMcpBuildError` with a stable `cause`): the adapter maps
  * them onto its `{ok:false, tool, error:{code, message, cause}}`
@@ -68,9 +72,10 @@ import {
   BUILD_EXPORT_PROFILES,
   BUILD_EXPORT_TARGETS,
   BuildExportCancelledError,
-  buildBuildExportPackage,
-  buildBuildExportPackageFromOpfs,
+  buildBuildExportPackageFromSnapshot,
   buildExportResultInfo,
+  buildExportSourceFromOpfs,
+  captureBuildExportSnapshot,
   defaultBuildDestination,
   downloadBuildExportPackage,
   planBuildExport,
@@ -544,7 +549,19 @@ export function createWebMcpBuildSession(
     requireConfirmations(args);
     const { profile, target } = profileTarget(args);
     const startScenePath = argOptString(args, "start_scene_path") ?? null;
-    const current = await currentPlan();
+    // TASK-606: ONE capture of this request feeds both the plan
+    // checks below and the package builder — the builder packs
+    // the snapshot bytes instead of collecting the source again.
+    // The snapshot is local to this call: never cached across
+    // requests or projects, so a later prepare always re-reads.
+    // A capture mixed by a mid-collect edit is never delivered:
+    // the builder's verify re-collect (TASK-601 final drift
+    // check, conserved below) fingerprints a different revision
+    // and the pinned check refuses it here first when pinned.
+    const source = deps.source ?? buildExportSourceFromOpfs();
+    const snapshot = await captureBuildExportSnapshot(source);
+    const current = snapshot.plan;
+    lastPlan = current;
     requirePlanUsable(current);
     const destination = resolveDestination(args, current);
     requireExpectedRevision(args, current);
@@ -569,9 +586,11 @@ export function createWebMcpBuildSession(
     };
     let pkg: BuildExportPackage;
     try {
-      pkg = deps.source
-        ? await buildBuildExportPackage(deps.source, builderOptions)
-        : await buildBuildExportPackageFromOpfs(builderOptions);
+      pkg = await buildBuildExportPackageFromSnapshot(
+        source,
+        snapshot,
+        builderOptions,
+      );
     } catch (error) {
       record.finished = true;
       if (error instanceof BuildExportCancelledError || record.cancelled || revoked) {
@@ -584,30 +603,23 @@ export function createWebMcpBuildSession(
         error instanceof Error ? error.message : String(error),
       );
     }
-    // TASK-601 (AC2): deliver only while the package still IS the
-    // current revision — pinned fingerprint, nothing moved during
-    // the build, and a fresh re-plan at response time all agree.
-    // Any drift fails typed revision_conflict, zero downloads.
+    // TASK-601 (AC2) final drift check, conserved: the builder's
+    // verify phase re-collected the source just before packing
+    // (`fingerprintAfter`). Deliver only while nothing moved
+    // during preparation and the packed revision is still the
+    // pinned one when the caller pinned it. Any drift fails
+    // typed revision_conflict, zero downloads.
     const pinnedRevision = argOptString(args, "expected_revision");
-    let settledPlan: BuildExportPlan;
-    try {
-      settledPlan = await currentPlan();
-    } catch (error) {
-      record.finished = true;
-      record.phase = "failed";
-      throw error;
-    }
     if (
       pkg.changedDuringBuild ||
       (pinnedRevision !== undefined &&
-        pkg.plan.fingerprint !== pinnedRevision) ||
-      settledPlan.fingerprint !== pkg.plan.fingerprint
+        pkg.plan.fingerprint !== pinnedRevision)
     ) {
       record.finished = true;
       record.phase = "failed";
       throw invalid(
         "revision_conflict",
-        `project moved during preparation: packed revision ${pkg.plan.fingerprint}, current revision ${settledPlan.fingerprint}; nothing was downloaded — re-plan and prepare again`,
+        `project moved during preparation: packed revision ${pkg.plan.fingerprint}, current revision ${pkg.manifest.fingerprintAfter}; nothing was downloaded — re-plan and prepare again`,
       );
     }
     record.finished = true;

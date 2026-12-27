@@ -63,6 +63,7 @@ import {
   type WebMcpHostBuildRequest,
 } from "./webmcp-build";
 import {
+  buildBuildExportPackage,
   planBuildExport,
   type BuildExportPackage,
   type BuildExportSource,
@@ -2874,10 +2875,12 @@ async function main(): Promise<void> {
     ): Record<string, unknown> =>
       payload.error as Record<string, unknown>;
 
-    // Mutable source: when armed, the 3rd post-arm project.json
-    // load swaps Beta to v3 — pre-fix that load is the builder's
-    // verify re-collect (mid-build mutation); post-fix the pinned
-    // check still catches the drifted packaged revision.
+    // Mutable source: when armed, the 2nd post-arm project.json
+    // load swaps Beta to v3. Since TASK-606 prepare packs its
+    // single request capture (1st load) with no second collect,
+    // the 2nd load is exactly the builder's verify re-collect —
+    // the conserved TASK-601 final drift check (mid-build
+    // mutation); the pinned/changed check catches the drift.
     const files601 = new Map<string, Uint8Array>([
       ["project.json", enc601.encode(project601("webmcp601"))],
       [
@@ -2893,7 +2896,7 @@ async function main(): Promise<void> {
       loadBinary: async (p) => {
         if (arm601 && p === "project.json") {
           projectLoads601 += 1;
-          if (projectLoads601 === 3) {
+          if (projectLoads601 === 2) {
             files601.set("scenes/Beta.scene.json", enc601.encode(betaV3));
           }
         }
@@ -3201,6 +3204,315 @@ async function main(): Promise<void> {
     );
     hostAdapter601.dispose();
     adapter601.dispose();
+  }
+
+  // ── TASK-606 (L17-09 R22): one capture for plan + packaging ──
+  // 25-file source (the R17 ui-lumi.mjs shape): prepare does
+  // capture (25) + final verify re-read (25) = 50 content reads,
+  // vs 150 on the pre-606 TASK-601 flow (plan x2 + collect +
+  // verify + settled x2) and 75 on the R17 plan+pack slice.
+  // Times are published raw (median/p95, cold/warm split); the
+  // byte saving is never attributed to the times.
+  {
+    const enc606 = new TextEncoder();
+    const scene606 = (id: string, name: string, marker: string): string =>
+      JSON.stringify({
+        version: "0.1",
+        scene_id: id,
+        name,
+        entities: [{ id: marker, components: [] }],
+      });
+    const makeFiles606 = (
+      projectName: string,
+      betaMarker: string,
+    ): Map<string, Uint8Array> => {
+      const map = new Map<string, Uint8Array>([
+        [
+          "project.json",
+          enc606.encode(
+            JSON.stringify({
+              version: "1.0",
+              name: projectName,
+              scenes: ["Alpha", "Beta"],
+              active_scene: "Alpha",
+            }),
+          ),
+        ],
+        [
+          "scenes/Alpha.scene.json",
+          enc606.encode(scene606("id-alpha606", "Alpha", "a1-606")),
+        ],
+        [
+          "scenes/Beta.scene.json",
+          enc606.encode(scene606("id-beta606", "Beta", betaMarker)),
+        ],
+      ]);
+      for (let i = 0; i < 22; i += 1) {
+        map.set(
+          `data/file${String(i).padStart(2, "0")}.txt`,
+          enc606.encode(`filler-606-${i}-${"x".repeat(64)}`),
+        );
+      }
+      return map;
+    };
+    const files606 = makeFiles606("webmcp606", "b1-606");
+    let reads606 = 0;
+    const source606: BuildExportSource = {
+      listTree: async () => [...files606.keys()],
+      loadBinary: async (p) => {
+        reads606 += 1;
+        const hit = files606.get(p);
+        if (!hit) throw new Error(`fake source606: no such file ${p}`);
+        return hit;
+      },
+    };
+    const downloads606: BuildExportPackage[] = [];
+    const session606 = createWebMcpBuildSession({
+      source: source606,
+      downloadPackage: (pkg) => {
+        downloads606.push(pkg);
+      },
+    });
+    reads606 = 0;
+    const plan606 = await session606.plan({});
+    eq(plan606.ok, true, "606 plan: ok");
+    eq(reads606, 50, "606 plan: TASK-601 two-collect guard unchanged (2 x 25)");
+    const rev606 = (plan606.identity as Record<string, unknown>)
+      .revision as string;
+    const prepArgs606 = {
+      destination: "dist/games/webmcp606",
+      confirm_destination: true,
+      confirm_execution: true,
+      expected_revision: rev606,
+    };
+    reads606 = 0;
+    const prep606 = await session606.prepare({ ...prepArgs606 });
+    eq(prep606.ok, true, "606 prepare pinned: ok");
+    eq(
+      reads606,
+      50,
+      "606 AC1 prepare: 50 content reads (capture 25 + final verify 25)",
+    );
+    eq(downloads606.length, 1, "606 prepare: one download");
+    // ZIP esperado: direct builder over the same stable source.
+    reads606 = 0;
+    const direct606 = await buildBuildExportPackage(source606, {
+      mode: "build",
+      profile: "desktop",
+      target: "linux",
+      destination: "dist/games/webmcp606",
+      startScenePath: null,
+      openedFingerprint: rev606,
+    });
+    eq(reads606, 50, "606 direct builder: collect + verify re-read (2 x 25)");
+    eq(
+      downloads606[0].packageSha256,
+      direct606.packageSha256,
+      "606 ZIP: package sha256 matches direct package of same revision",
+    );
+    eq(
+      Array.from(downloads606[0].zipBytes),
+      Array.from(direct606.zipBytes),
+      "606 ZIP: bytes identical to direct package",
+    );
+    eq(
+      downloads606[0].manifest.fingerprintBefore,
+      rev606,
+      "606 manifest: fingerprintBefore is the packed revision",
+    );
+    eq(
+      downloads606[0].manifest.fingerprintAfter,
+      rev606,
+      "606 manifest: fingerprintAfter confirms no drift",
+    );
+    eq(
+      downloads606[0].changedDuringBuild,
+      false,
+      "606 prepare: changedDuringBuild false on stable source",
+    );
+    // No snapshot cache across requests: a repeat prepare re-reads.
+    reads606 = 0;
+    const prep606b = await session606.prepare({ ...prepArgs606 });
+    eq(prep606b.ok, true, "606 repeat prepare: ok");
+    eq(
+      reads606,
+      50,
+      "606 AC2 repeat: 50 reads again (capture not cached across requests)",
+    );
+    eq(downloads606.length, 2, "606 repeat prepare: second download");
+    eq(
+      downloads606[1].packageSha256,
+      downloads606[0].packageSha256,
+      "606 repeat: identical package sha256",
+    );
+
+    // AC2: a mid-build edit still blocks the pinned delivery via
+    // the conserved final drift check (builder verify re-read).
+    const files606d = makeFiles606("webmcp606d", "b1-606d");
+    let armed606 = false;
+    let projectLoads606 = 0;
+    const source606d: BuildExportSource = {
+      listTree: async () => [...files606d.keys()],
+      loadBinary: async (p) => {
+        if (armed606 && p === "project.json") {
+          projectLoads606 += 1;
+          if (projectLoads606 === 2) {
+            files606d.set(
+              "scenes/Beta.scene.json",
+              enc606.encode(
+                scene606("id-beta606", "Beta", "b2-midbuild606"),
+              ),
+            );
+          }
+        }
+        const hit = files606d.get(p);
+        if (!hit) throw new Error(`fake source606d: no such file ${p}`);
+        return hit;
+      },
+    };
+    const downloads606d: BuildExportPackage[] = [];
+    const session606d = createWebMcpBuildSession({
+      source: source606d,
+      downloadPackage: (pkg) => {
+        downloads606d.push(pkg);
+      },
+    });
+    const plan606d = await session606d.plan({});
+    armed606 = true;
+    projectLoads606 = 0;
+    let driftCause606 = "";
+    try {
+      await session606d.prepare({
+        destination: "dist/games/webmcp606d",
+        confirm_destination: true,
+        confirm_execution: true,
+        expected_revision: (plan606d.identity as Record<string, unknown>)
+          .revision,
+      });
+    } catch (error) {
+      driftCause606 = String(
+        (error as { cause?: unknown }).cause ?? "",
+      );
+    }
+    armed606 = false;
+    eq(
+      driftCause606,
+      "revision_conflict",
+      "606 AC2 mid-build edit: typed revision_conflict",
+    );
+    eq(downloads606d.length, 0, "606 AC2 mid-build edit: zero downloads");
+
+    // AC2: no cache between projects — a second project prepares
+    // from its own source and leaves the first source untouched.
+    const readsBefore606 = reads606;
+    const files606p2 = makeFiles606("webmcp606-second", "b1-606p2");
+    let reads606p2 = 0;
+    const source606p2: BuildExportSource = {
+      listTree: async () => [...files606p2.keys()],
+      loadBinary: async (p) => {
+        reads606p2 += 1;
+        const hit = files606p2.get(p);
+        if (!hit) throw new Error(`fake source606p2: no such file ${p}`);
+        return hit;
+      },
+    };
+    const session606p2 = createWebMcpBuildSession({
+      source: source606p2,
+      downloadPackage: () => {},
+    });
+    const plan606p2 = await session606p2.plan({});
+    reads606p2 = 0;
+    const prep606p2 = await session606p2.prepare({
+      destination: "dist/games/webmcp606p2",
+      confirm_destination: true,
+      confirm_execution: true,
+      expected_revision: (plan606p2.identity as Record<string, unknown>)
+        .revision,
+    });
+    eq(
+      (prep606p2.identity as Record<string, unknown>).project_name,
+      "webmcp606-second",
+      "606 AC2 second project: identity is its own",
+    );
+    eq(
+      reads606p2,
+      50,
+      "606 AC2 second project: 50 reads on its own source",
+    );
+    eq(
+      reads606,
+      readsBefore606,
+      "606 AC2 second project: first source untouched (no cross-project cache)",
+    );
+
+    // AC3: 10 cold + 10 warm prepares over the 25-file source.
+    // Cold = first prepare of a fresh session; warm = repeated
+    // prepares on one warmed session. Raw medians/p95 only; no
+    // byte-saving percentage is attributed to these times.
+    const summarize606 = (
+      xs: readonly number[],
+    ): { median: number; p95: number } => {
+      const sorted = [...xs].sort((a, b) => a - b);
+      const mid = Math.floor(sorted.length / 2);
+      const median =
+        sorted.length % 2 === 0
+          ? (sorted[mid - 1] + sorted[mid]) / 2
+          : sorted[mid];
+      const p95 = sorted[Math.max(0, Math.ceil(0.95 * sorted.length) - 1)];
+      return { median, p95 };
+    };
+    const coldMs606: number[] = [];
+    for (let i = 0; i < 10; i += 1) {
+      const coldSession = createWebMcpBuildSession({
+        source: source606,
+        downloadPackage: () => {},
+      });
+      const coldPlan = await coldSession.plan({});
+      const t0 = performance.now();
+      await coldSession.prepare({
+        destination: "dist/games/webmcp606",
+        confirm_destination: true,
+        confirm_execution: true,
+        expected_revision: (coldPlan.identity as Record<string, unknown>)
+          .revision,
+      });
+      coldMs606.push(performance.now() - t0);
+    }
+    const warmSession = createWebMcpBuildSession({
+      source: source606,
+      downloadPackage: () => {},
+    });
+    await warmSession.prepare({ ...prepArgs606 });
+    const warmMs606: number[] = [];
+    let maxWarmReads606 = 0;
+    for (let i = 0; i < 10; i += 1) {
+      reads606 = 0;
+      const t0 = performance.now();
+      await warmSession.prepare({ ...prepArgs606 });
+      warmMs606.push(performance.now() - t0);
+      maxWarmReads606 = Math.max(maxWarmReads606, reads606);
+    }
+    const cold606 = summarize606(coldMs606);
+    const warm606 = summarize606(warmMs606);
+    console.log(
+      `606 timing cold n=10 (first prepare per fresh session): median=${cold606.median.toFixed(2)}ms p95=${cold606.p95.toFixed(2)}ms`,
+    );
+    console.log(
+      `606 timing warm n=10 (same warmed session): median=${warm606.median.toFixed(2)}ms p95=${warm606.p95.toFixed(2)}ms`,
+    );
+    check(
+      Number.isFinite(cold606.median) && cold606.median > 0,
+      "606 AC3 cold: median published from 10 reps",
+    );
+    check(
+      Number.isFinite(warm606.median) && warm606.median > 0,
+      "606 AC3 warm: median published from 10 reps",
+    );
+    eq(
+      maxWarmReads606,
+      50,
+      "606 AC3 warm reps: every prepare stays at 50 reads",
+    );
   }
 
   console.log(`WEBMCP NODE PROOF: PASS (${assertions} assertions)`);

@@ -386,24 +386,57 @@ async function fingerprintOf(
 }
 
 /**
- * Read-only plan for the dialog: ordered scenes with sizes and
- * versions, the project icon, the size estimate, the revision
- * fingerprint, and navigable diagnostics. Never writes anywhere.
+ * One full capture of a revision: the plan derived from it plus
+ * the exact bytes/hashes it was derived from (TASK-606). A
+ * caller that plans and then packages the SAME request passes
+ * this snapshot to `buildBuildExportPackageFromSnapshot` instead
+ * of letting the builder collect the source a second time. The
+ * snapshot is single-request working state: never cache it
+ * across requests or projects, and never mutate its maps — a
+ * later request must capture its own revision afresh.
+ */
+export interface BuildExportSnapshot {
+  readonly plan: BuildExportPlan;
+  readonly files: ReadonlyMap<string, Uint8Array>;
+  readonly hashes: ReadonlyMap<string, string>;
+  readonly excluded: readonly { readonly path?: string; readonly reason: string }[];
+}
+
+/**
+ * Capture one revision and derive its plan from that capture:
+ * ordered scenes with sizes and versions, the project icon, the
+ * size estimate, the revision fingerprint, and navigable
+ * diagnostics. Never writes anywhere.
+ */
+export async function captureBuildExportSnapshot(
+  source: BuildExportSource,
+  options: { readonly selectedStartPath?: string | null } = {},
+): Promise<BuildExportSnapshot> {
+  const collected = await collectBackup(source);
+  const hashes = await hashesOf(collected.files);
+  const plan = await buildPlanFromCollected(
+    collected.files,
+    hashes,
+    options.selectedStartPath ?? null,
+  );
+  return {
+    plan,
+    files: collected.files,
+    hashes,
+    excluded: collected.excluded,
+  };
+}
+
+/**
+ * Read-only plan for the dialog. Equivalent to the plan half of
+ * `captureBuildExportSnapshot`; callers that also package in the
+ * same request should capture once and reuse the snapshot.
  */
 export async function planBuildExport(
   source: BuildExportSource,
   options: { readonly selectedStartPath?: string | null } = {},
 ): Promise<BuildExportPlan> {
-  const collected = await collectBackup(source);
-  const hashes = new Map<string, string>();
-  for (const [path, bytes] of collected.files) {
-    hashes.set(path, await sha256Hex(bytes));
-  }
-  return buildPlanFromCollected(
-    collected.files,
-    hashes,
-    options.selectedStartPath ?? null,
-  );
+  return (await captureBuildExportSnapshot(source, options)).plan;
 }
 
 async function buildPlanFromCollected(
@@ -706,17 +739,28 @@ async function hashesOf(
  * the revision collected at the start — the divergence is
  * reported, never hidden). Reads only; never writes anywhere.
  */
-export async function buildBuildExportPackage(
-  source: BuildExportSource,
+type BuildPhaseGuard = (
+  phase: BuildExportPhase,
+  index: number,
+) => Promise<void>;
+
+function makePhaseGuard(
   options: BuildBuildExportPackageOptions,
-): Promise<BuildExportPackage> {
+): BuildPhaseGuard {
   const delay = options.phaseDelayMs ?? 0;
-  const guard = async (phase: BuildExportPhase, index: number) => {
+  return async (phase: BuildExportPhase, index: number) => {
     if (options.isCancelled?.()) throw new BuildExportCancelledError();
     await options.onPhase?.(phase, index);
     if (delay > 0) await sleep(delay);
     if (options.isCancelled?.()) throw new BuildExportCancelledError();
   };
+}
+
+export async function buildBuildExportPackage(
+  source: BuildExportSource,
+  options: BuildBuildExportPackageOptions,
+): Promise<BuildExportPackage> {
+  const guard = makePhaseGuard(options);
 
   await guard("collect", 0);
   const collected = await collectBackup(source);
@@ -724,7 +768,60 @@ export async function buildBuildExportPackage(
   const fingerprintBefore = await fingerprintOf(
     [...hashesAtCollect.entries()].map(([path, sha256]) => ({ path, sha256 })),
   );
+  return buildPackageFromCollected(
+    source,
+    collected,
+    hashesAtCollect,
+    fingerprintBefore,
+    options,
+    guard,
+  );
+}
 
+/**
+ * Package an already-captured snapshot (TASK-606): the bytes are
+ * packed exactly as captured — no second collect — while the
+ * verify phase still re-reads `source` as the final drift check,
+ * so a mid-build edit still lands in `changedDuringBuild` and
+ * the delivered fingerprint pair stays honest. `source` is used
+ * ONLY for that verify re-read. Guard `collect` still fires (for
+ * progress/cancel parity) but reads nothing.
+ */
+export async function buildBuildExportPackageFromSnapshot(
+  source: BuildExportSource,
+  snapshot: BuildExportSnapshot,
+  options: BuildBuildExportPackageOptions,
+): Promise<BuildExportPackage> {
+  const guard = makePhaseGuard(options);
+
+  await guard("collect", 0);
+  const fingerprintBefore = await fingerprintOf(
+    [...snapshot.hashes.entries()].map(([path, sha256]) => ({ path, sha256 })),
+  );
+  return buildPackageFromCollected(
+    source,
+    { files: snapshot.files, excluded: snapshot.excluded },
+    snapshot.hashes,
+    fingerprintBefore,
+    options,
+    guard,
+  );
+}
+
+async function buildPackageFromCollected(
+  source: BuildExportSource,
+  collected: {
+    readonly files: ReadonlyMap<string, Uint8Array>;
+    readonly excluded: readonly {
+      readonly path?: string;
+      readonly reason: string;
+    }[];
+  },
+  hashesAtCollect: ReadonlyMap<string, string>,
+  fingerprintBefore: string,
+  options: BuildBuildExportPackageOptions,
+  guard: BuildPhaseGuard,
+): Promise<BuildExportPackage> {
   await guard("order", 1);
   const plan = await buildPlanFromCollected(
     collected.files,
@@ -885,6 +982,14 @@ function opfsSource(): BuildExportSource {
       return result.value;
     },
   };
+}
+
+/**
+ * The production OPFS source as a reusable seam (TASK-606): one
+ * `prepare` capture + verify re-read share this single object.
+ */
+export function buildExportSourceFromOpfs(): BuildExportSource {
+  return opfsSource();
 }
 
 /** Live read-only plan from this origin's OPFS project. */
