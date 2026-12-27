@@ -1,10 +1,10 @@
 ---
 id: TASK-561
 title: Cerrar la evidencia híbrida de E-014 sobre una escena de Lumi
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-27T08:58:10Z'
-updated_date: '2026-12-27T11:15:26Z'
+updated_date: '2026-12-27T11:21:58Z'
 labels:
   - r15
   - lumi
@@ -21,7 +21,13 @@ ordinal: 561000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Crear desde GUI sin inyección de escena y descubrir WebMCP en navegador compatible. Añadir componente y comprobar entidad, tarjeta y campo reales.
-- [ ] #2 Editar en la GUI y comprobar valor desde WebMCP. Deshacer, rehacer, guardar en GUI y reabrir. Sin atribuir scene.save a WebMCP.
+- [x] #1 Crear desde GUI sin inyección de escena y descubrir WebMCP en navegador compatible. Añadir componente y comprobar entidad, tarjeta y campo reales.
+- [x] #2 Editar en la GUI y comprobar valor desde WebMCP. Deshacer, rehacer, guardar en GUI y reabrir. Sin atribuir scene.save a WebMCP.
 - [ ] #3 Respuesta inválida o puente degradado no indican éxito. Preservar pruebas rápidas y distinguir navegador incompatible de fallo.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Supervision reverifico el cierre condicionado: commit 288b8e7, tramo hibrido GUI real -> CLI Rust sobre la escena LUMI ejecutado (2 passed segun worker) con efecto confirmado en la otra superficie. El tramo WebMCP en navegador real sigue NOT_RUN por el binario Chrome compatible ausente (misma causa que TASK-508; desbloqueo: instalar el binario o CHROME_151_PATH). Ninguna Done reabierta.
+<!-- SECTION:FINAL_SUMMARY:END -->

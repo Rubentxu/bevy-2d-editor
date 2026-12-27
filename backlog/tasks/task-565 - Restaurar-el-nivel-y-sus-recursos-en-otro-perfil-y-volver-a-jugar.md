@@ -1,10 +1,10 @@
 ---
 id: TASK-565
 title: Restaurar el nivel y sus recursos en otro perfil y volver a jugar
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-27T08:58:44Z'
-updated_date: '2026-12-27T08:59:43Z'
+updated_date: '2026-12-27T11:22:00Z'
 labels:
   - r15
   - lumi
