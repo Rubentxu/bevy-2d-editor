@@ -251,6 +251,9 @@ pub fn clear_movement_inputs(world: &mut World) {
     }
     if let Some(mut jump) = world.get_resource_mut::<JumpState>() {
         jump.space_was_pressed = false;
+        // TASK-600: a latched jump edge must not survive the
+        // reset boundary either (restart discards pending input).
+        jump.pending_edge = false;
     }
     if let Some(mut keys) = world.get_resource_mut::<ButtonInput<KeyCode>>() {
         keys.release(KeyCode::ArrowLeft);
@@ -551,6 +554,7 @@ mod tests {
         world.insert_resource(MovementClock { accumulator: 0.01 });
         world.insert_resource(JumpState {
             space_was_pressed: true,
+            pending_edge: true,
             enabled: true,
         });
         apply_tick_input(
@@ -564,6 +568,10 @@ mod tests {
         clear_movement_inputs(&mut world);
         assert_eq!(world.resource::<MovementClock>().accumulator, 0.0);
         assert!(!world.resource::<JumpState>().space_was_pressed);
+        assert!(
+            !world.resource::<JumpState>().pending_edge,
+            "TASK-600: latched edge discarded on clear"
+        );
         let keys = world.resource::<ButtonInput<KeyCode>>();
         assert!(!keys.pressed(KeyCode::ArrowLeft));
         assert!(!keys.pressed(KeyCode::ArrowRight));

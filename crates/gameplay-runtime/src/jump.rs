@@ -20,6 +20,27 @@
 //! tap (press + release between polls, `pressed()` already false)
 //! still yields exactly one impulse.
 //!
+//! ## TASK-600 edge latch (capture ≠ consumption)
+//!
+//! `just_pressed` only survives one frame: the engine clears it in
+//! the next `PreUpdate`. Where the simulation does not run every
+//! render frame (the window's gated `FixedUpdate` at a 100 ms step:
+//! most 60/120 Hz frames run zero fixed steps), a 30 ms tap whose
+//! press+release lands in step-less frames was lost before any
+//! system could read it. [`observe_jump_edge`] therefore splits
+//! capture from consumption: an every-frame capture system
+//! ([`capture_jump_edge_system`], or the window's pause-aware
+//! wrapper) records the rising edge into `pending_edge` on
+//! [`JumpState`]/[`PlatformClock`]; the jump systems consume
+//! (and clear) that latch only when they actually run an
+//! effective step. Holding the key latches exactly one edge (the
+//! previous-state memory gates re-latching). Pause, focus loss
+//! and restart discard the latch via [`discard_jump_edge`] (plus
+//! key release), so a tap made during pause never fires on
+//! resume. Schedules without a capture system (the headless
+//! bundle) keep the previous level/`just_pressed` fallback
+//! unchanged: `pending_edge` simply stays `false` there.
+//!
 //! ## TASK-190 `enabled` gate
 //!
 //! [`JumpState::enabled`] defaults to `true`. The shared bundle
@@ -48,6 +69,12 @@ pub const JUMP_FRAME_DT: f32 = 0.1;
 #[cfg_attr(feature = "bevy2d", derive(Resource))]
 pub struct JumpState {
     pub space_was_pressed: bool,
+    /// Latched rising edge awaiting consumption by the next
+    /// effective `jump_system` run (TASK-600): set by the capture
+    /// system on the frame the edge is observed, cleared by
+    /// `jump_system` when it consumes it. Discarded (never fired)
+    /// on pause/focus-loss/restart boundaries.
+    pub pending_edge: bool,
     /// When `false`, `jump_system` applies no impulse (edge memory is
     /// still tracked). Defaults to `true`.
     pub enabled: bool,
@@ -57,9 +84,38 @@ impl Default for JumpState {
     fn default() -> Self {
         Self {
             space_was_pressed: false,
+            pending_edge: false,
             enabled: true,
         }
     }
+}
+
+/// Record one frame's Space observation into an edge latch
+/// (TASK-600): a rising edge — freshly pressed, or a tap already
+/// released (`just_pressed` with `pressed_now == false`) — sets
+/// `pending_edge`; the previous-state memory then gates further
+/// latching while the key stays held, so a hold latches exactly
+/// once. Consumption (clearing `pending_edge`) is the jump
+/// system's job, on the first effective step that runs.
+pub fn observe_jump_edge(
+    was_pressed: &mut bool,
+    pending_edge: &mut bool,
+    pressed_now: bool,
+    just_pressed: bool,
+) {
+    if !*was_pressed && (pressed_now || just_pressed) {
+        *pending_edge = true;
+    }
+    *was_pressed = pressed_now;
+}
+
+/// Drop a latched edge without firing it (TASK-600 pause/focus/
+/// restart boundary): the latch clears and the previous-state
+/// memory adopts `pressed_now`, so a key held through the
+/// boundary does not look like a fresh press afterwards either.
+pub fn discard_jump_edge(was_pressed: &mut bool, pending_edge: &mut bool, pressed_now: bool) {
+    *pending_edge = false;
+    *was_pressed = pressed_now;
 }
 
 /// Fixed platform sub-step (TASK-578, AC2): 1/60 s regardless of
@@ -201,13 +257,23 @@ pub struct PlatformClock {
     /// paused/focus-lost is consumed by resetting this to `false`
     /// *and* releasing the key, never by firing on resume.
     pub space_was_pressed: bool,
+    /// Latched rising edge awaiting consumption by the next
+    /// effective `platform_profile_system` run (TASK-600): set by
+    /// the capture system on the frame the edge is observed,
+    /// cleared when the system consumes it — including on a
+    /// zero-sub-step frame, where the launch velocity is already
+    /// applied. Discarded on pause/focus-loss/restart boundaries
+    /// (see [`PlatformClock::reset`]).
+    pub pending_edge: bool,
 }
 
 impl PlatformClock {
-    /// Drop the partial step and the jump-edge memory.
+    /// Drop the partial step and the jump-edge memory (previous
+    /// state and latched pending edge).
     pub fn reset(&mut self) {
         self.accumulator = 0.0;
         self.space_was_pressed = false;
+        self.pending_edge = false;
     }
 
     /// Add `delta` seconds; return the number of whole
@@ -231,6 +297,44 @@ impl PlatformClock {
             self.accumulator = 0.0;
         }
         steps
+    }
+}
+
+/// Every-frame jump-edge capture (TASK-600): run in `PreUpdate`
+/// after the engine keyboard system (`InputSystems`) so the
+/// frame's `just_pressed` (real winit messages re-latch it after
+/// the engine `clear()`) and the `pressed` level are observed
+/// exactly once per render frame and latched into
+/// [`JumpState`]/[`PlatformClock`] for the simulation systems to
+/// consume on their next effective step — however many render
+/// frames pass without one. Does not clear `just_pressed`: the
+/// consuming systems keep their tap-consumption behaviour for
+/// schedules without capture. Pause-aware hosts (the window)
+/// wrap the same pure helpers with their own gating instead of
+/// registering this system bare.
+#[cfg(feature = "bevy2d")]
+pub fn capture_jump_edge_system(
+    keys: Res<ButtonInput<KeyCode>>,
+    mut jump: Option<ResMut<JumpState>>,
+    mut clock: Option<ResMut<PlatformClock>>,
+) {
+    let pressed_now = keys.pressed(KeyCode::Space);
+    let just_pressed = keys.just_pressed(KeyCode::Space);
+    if let Some(jump) = jump.as_deref_mut() {
+        observe_jump_edge(
+            &mut jump.space_was_pressed,
+            &mut jump.pending_edge,
+            pressed_now,
+            just_pressed,
+        );
+    }
+    if let Some(clock) = clock.as_deref_mut() {
+        observe_jump_edge(
+            &mut clock.space_was_pressed,
+            &mut clock.pending_edge,
+            pressed_now,
+            just_pressed,
+        );
     }
 }
 
@@ -275,8 +379,18 @@ pub fn jump_system(
     // (`clear_just_pressed`) so it cannot re-fire in apps whose
     // schedule never clears it; production schedules clear it in
     // PreUpdate anyway, making the consumption a no-op there.
+    //
+    // TASK-600: `pending_edge` (latched by the every-frame capture
+    // system) is OR-ed into the same gated pulse and cleared by
+    // this run — the consumption point. Schedules without capture
+    // never set it, so the fallback below reproduces the exact
+    // previous semantics there. When capture ran, it already
+    // advanced `space_was_pressed`, making the fallback inert
+    // this frame: one pulse, exactly once.
     let just_pressed = input.just_pressed(KeyCode::Space);
-    let pulse = !jump_state.space_was_pressed && (pressed_now || just_pressed);
+    let pulse =
+        jump_state.pending_edge || (!jump_state.space_was_pressed && (pressed_now || just_pressed));
+    jump_state.pending_edge = false;
     if just_pressed && !pressed_now {
         input.clear_just_pressed(KeyCode::Space);
     }
@@ -348,7 +462,16 @@ pub fn platform_profile_system(
     // poll, mirroring the legacy fallback contract.
     let (pulse, steps) = match clock.as_deref_mut() {
         Some(clock) => {
-            let pulse = !clock.space_was_pressed && (pressed_now || just_pressed);
+            // TASK-600: the capture-latched `pending_edge` joins
+            // the same gated pulse (see `jump_system`); this run
+            // is the consumption point and clears it — including
+            // on zero-sub-step frames, where the launch below has
+            // already applied the velocity, and on airborne
+            // presses, which stay consumed (no landing buffer),
+            // exactly as the edge memory behaved before.
+            let pulse =
+                clock.pending_edge || (!clock.space_was_pressed && (pressed_now || just_pressed));
+            clock.pending_edge = false;
             if just_pressed && !pressed_now {
                 input.clear_just_pressed(KeyCode::Space);
             }
@@ -503,6 +626,63 @@ mod tests {
             2.0 * 400.0 * JUMP_FRAME_DT,
             "release + re-press is a second pulse"
         );
+    }
+}
+
+// TASK-600 characterization: the edge latch separates capture
+// (every render frame) from consumption (the next effective
+// step). A tap observed in step-less frames stays pending until
+// a consumer clears it; a hold latches once; discard drops it.
+#[cfg(all(test, feature = "bevy2d"))]
+mod latch_tests {
+    use super::{discard_jump_edge, observe_jump_edge};
+
+    #[test]
+    fn tap_latched_in_stepless_frames_survives_until_consumed_once() {
+        let (mut was, mut pending) = (false, false);
+        // Press+release inside one render frame (tap already over).
+        observe_jump_edge(&mut was, &mut pending, false, true);
+        assert!(pending, "tap latches on its observation frame");
+        // Further step-less frames observe nothing new: the latch
+        // is conserved, not re-armed and not dropped.
+        for _ in 0..5 {
+            observe_jump_edge(&mut was, &mut pending, false, false);
+            assert!(pending, "latch conserved across step-less frames");
+        }
+        // The first effective step consumes it exactly once.
+        let pulse = pending;
+        pending = false;
+        assert!(pulse);
+        observe_jump_edge(&mut was, &mut pending, false, false);
+        assert!(!pending, "consumed latch does not re-fire");
+    }
+
+    #[test]
+    fn held_key_latches_once_until_release_and_repress() {
+        let (mut was, mut pending) = (false, false);
+        observe_jump_edge(&mut was, &mut pending, true, true);
+        assert!(pending, "press edge latches");
+        pending = false; // consumed by an effective step, still held
+        for _ in 0..3 {
+            observe_jump_edge(&mut was, &mut pending, true, false);
+            assert!(!pending, "hold does not re-latch");
+        }
+        observe_jump_edge(&mut was, &mut pending, false, false);
+        observe_jump_edge(&mut was, &mut pending, true, false);
+        assert!(pending, "release + re-press latches again");
+    }
+
+    #[test]
+    fn discard_drops_pending_and_swallows_held_key() {
+        let (mut was, mut pending) = (false, false);
+        observe_jump_edge(&mut was, &mut pending, false, true);
+        assert!(pending);
+        // Pause/focus/restart boundary while Space is held.
+        discard_jump_edge(&mut was, &mut pending, true);
+        assert!(!pending, "discard drops the latched edge");
+        assert!(was, "held key adopted into edge memory");
+        observe_jump_edge(&mut was, &mut pending, true, false);
+        assert!(!pending, "held through the boundary never fires");
     }
 }
 

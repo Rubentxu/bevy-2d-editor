@@ -123,7 +123,9 @@ use examples_bevy_harness::{
 use gameplay_runtime::components::{
     LogicBindingData, MovementOwner, PlatformBody, PlatformCollider, PlatformProfile,
 };
-use gameplay_runtime::jump::{PlatformClock, platform_profile_system};
+use gameplay_runtime::jump::{
+    PlatformClock, discard_jump_edge, observe_jump_edge, platform_profile_system,
+};
 use gameplay_runtime::{
     CampaignCatalog, CampaignProgress, CampaignRunner, DEFAULT_TICK_DT_SECS, HudSnapshot,
     JumpState, MatchState, OutcomeAction, SaveSource, SaveStore, default_save_dir,
@@ -710,13 +712,68 @@ fn mirror_wasd(mut keys: ResMut<ButtonInput<KeyCode>>, mut mirror: ResMut<WasdMi
     }
 }
 
+/// Every-frame jump-edge capture (TASK-600): observations run
+/// on every render frame in `PreUpdate`, even frames where no
+/// fixed step runs, so a brief tap between fixed steps is
+/// latched (`pending_edge`) and conserved until the first
+/// effective `FixedUpdate` consumes it. While paused the
+/// capture discards instead: a tap made during pause is dropped
+/// here (and by `consume_jump_edge_while_paused`), never fired
+/// on resume (AC2).
+fn capture_jump_edge_window(
+    keys: Res<ButtonInput<KeyCode>>,
+    vtime: Res<Time<Virtual>>,
+    state: Res<PlayerWindowState>,
+    mut jump: Option<ResMut<JumpState>>,
+    mut platform: Option<ResMut<PlatformClock>>,
+) {
+    let pressed_now = keys.pressed(KeyCode::Space);
+    let just_pressed = keys.just_pressed(KeyCode::Space);
+    let paused = state.paused || vtime.is_paused();
+    if let Some(jump) = jump.as_deref_mut() {
+        if paused {
+            discard_jump_edge(
+                &mut jump.space_was_pressed,
+                &mut jump.pending_edge,
+                pressed_now,
+            );
+        } else {
+            observe_jump_edge(
+                &mut jump.space_was_pressed,
+                &mut jump.pending_edge,
+                pressed_now,
+                just_pressed,
+            );
+        }
+    }
+    if let Some(clock) = platform.as_deref_mut() {
+        if paused {
+            discard_jump_edge(
+                &mut clock.space_was_pressed,
+                &mut clock.pending_edge,
+                pressed_now,
+            );
+        } else {
+            observe_jump_edge(
+                &mut clock.space_was_pressed,
+                &mut clock.pending_edge,
+                pressed_now,
+                just_pressed,
+            );
+        }
+    }
+}
+
 /// Focus loss must never leave stuck keys: release every gameplay
-/// key and reset the jump edge memory (otherwise a Space held when
-/// focus was lost would look like a fresh press on refocus).
+/// key (A/D included, plus the WASD mirror memory) and reset the
+/// jump edge memory (otherwise a Space held when focus was lost
+/// would look like a fresh press on refocus). TASK-600: the
+/// latched pending edge is discarded with the same boundary.
 fn clear_keys_on_focus_loss(
     mut keys: ResMut<ButtonInput<KeyCode>>,
     mut jump: ResMut<JumpState>,
     mut platform: Option<ResMut<PlatformClock>>,
+    mut mirror: ResMut<WasdMirrorState>,
     mut reader: MessageReader<WindowFocused>,
 ) {
     for event in reader.read() {
@@ -724,11 +781,15 @@ fn clear_keys_on_focus_loss(
             for key in GAMEPLAY_KEYS {
                 keys.release(key);
             }
+            mirror.a_held = false;
+            mirror.d_held = false;
             jump.space_was_pressed = false;
+            jump.pending_edge = false;
             // TASK-578: same boundary for the platform edge memory —
             // a Space held at focus loss must not look fresh on return.
             if let Some(clock) = platform.as_deref_mut() {
                 clock.space_was_pressed = false;
+                clock.pending_edge = false;
             }
         }
     }
@@ -737,10 +798,18 @@ fn clear_keys_on_focus_loss(
 /// `P` toggles pause (ignored once the match is terminal; `R` is
 /// the way out of a finished match). Pausing `Time<Virtual>` stops
 /// the fixed schedule, which freezes the whole simulation.
+/// TASK-600 (AC4/AC2): entering pause releases every gameplay key
+/// (A/D and the mirrored arrows included, WASD mirror memory
+/// reset) and discards any latched jump edge, so nothing held or
+/// tapped before/during the pause leaks movement or a jump into
+/// the resumed run; keys take effect again on a fresh press.
 fn pause_toggle(
-    keys: Res<ButtonInput<KeyCode>>,
+    mut keys: ResMut<ButtonInput<KeyCode>>,
     mut vtime: ResMut<Time<Virtual>>,
     mut state: ResMut<PlayerWindowState>,
+    mut jump: ResMut<JumpState>,
+    mut platform: Option<ResMut<PlatformClock>>,
+    mut mirror: ResMut<WasdMirrorState>,
 ) {
     let edge = key_edge(&keys, KeyCode::KeyP, &mut state.prev_p);
     if state.terminal || !edge {
@@ -753,12 +822,26 @@ fn pause_toggle(
     } else {
         vtime.pause();
         state.paused = true;
+        for key in GAMEPLAY_KEYS {
+            keys.release(key);
+        }
+        mirror.a_held = false;
+        mirror.d_held = false;
+        jump.space_was_pressed = false;
+        jump.pending_edge = false;
+        if let Some(clock) = platform.as_deref_mut() {
+            clock.space_was_pressed = false;
+            clock.pending_edge = false;
+        }
         println!("play-window: paused (P resume, R restart)");
     }
 }
 
 /// While paused, keep consuming the Space edge memory so a press
-/// made during pause does not fire a jump on resume.
+/// made during pause does not fire a jump on resume. TASK-600:
+/// the latched pending edge is discarded on the same frames
+/// (the capture system already discards while paused; this is
+/// the belt-and-braces guarantee for the pause-entry frame).
 fn consume_jump_edge_while_paused(
     keys: Res<ButtonInput<KeyCode>>,
     vtime: Res<Time<Virtual>>,
@@ -767,8 +850,10 @@ fn consume_jump_edge_while_paused(
 ) {
     if vtime.is_paused() {
         jump.space_was_pressed = keys.pressed(KeyCode::Space);
+        jump.pending_edge = false;
         if let Some(clock) = platform.as_deref_mut() {
             clock.space_was_pressed = keys.pressed(KeyCode::Space);
+            clock.pending_edge = false;
         }
     }
 }
@@ -834,6 +919,10 @@ fn restart_if_requested(world: &mut World) {
         .map(|c| c.finished)
         .unwrap_or(false);
     if finished {
+        if let Some(mut jump) = world.get_resource_mut::<JumpState>() {
+            jump.space_was_pressed = false;
+            jump.pending_edge = false;
+        }
         if let Some(mut campaign) = world.get_resource_mut::<CampaignWindowState>() {
             campaign.pending_new_game = true;
             campaign.pending_age = 0;
@@ -858,6 +947,13 @@ fn restart_if_requested(world: &mut World) {
     }
     if let Some(mut jump) = world.get_resource_mut::<JumpState>() {
         jump.space_was_pressed = false;
+        // TASK-600 (AC2): restart discards any latched jump edge —
+        // a tap pending at restart time never fires afterwards.
+        jump.pending_edge = false;
+    }
+    if let Some(mut clock) = world.get_resource_mut::<PlatformClock>() {
+        clock.space_was_pressed = false;
+        clock.pending_edge = false;
     }
     if let Some(mut keys) = world.get_resource_mut::<ButtonInput<KeyCode>>() {
         for key in GAMEPLAY_KEYS {
@@ -1324,6 +1420,12 @@ fn campaign_transition_if_pending(world: &mut World) {
         for key in GAMEPLAY_KEYS {
             keys.release(key);
         }
+    }
+    // TASK-600: the new level starts with no latched jump edge
+    // (`reset_match_state` already reset the platform clock).
+    if let Some(mut jump) = world.get_resource_mut::<JumpState>() {
+        jump.space_was_pressed = false;
+        jump.pending_edge = false;
     }
     if let Some(mut observer) = world.get_resource_mut::<AudioObserverResource>() {
         observer.reset_baseline();
@@ -2179,6 +2281,11 @@ fn register_player_systems(app: &mut App, audio_device_available: bool) {
         PreUpdate,
         (
             mirror_wasd,
+            // TASK-600: capture runs every render frame (after the
+            // engine keyboard system, before the fixed schedule
+            // reads input); focus-loss/pause handlers after it
+            // discard whatever it latched on their boundary frame.
+            capture_jump_edge_window,
             clear_keys_on_focus_loss,
             pause_toggle,
             consume_jump_edge_while_paused,
@@ -2224,6 +2331,21 @@ fn build_headless_player_app(
     doc: &SceneAssetDocument,
     mirror: Option<Arc<Mutex<FinalReport>>>,
 ) -> App {
+    // Exactly one fixed step per `App::update()` — the headless
+    // twin's contract with `drive_headless_tick`.
+    build_player_app(doc, mirror, TimeUpdateStrategy::FixedTimesteps(1))
+}
+
+/// Same fixed-step player app with an explicit time strategy:
+/// the headless twin fixes one step per update, while the
+/// TASK-600 render-rate scenarios advance a manual frame duration
+/// so most render frames run zero fixed steps (the production
+/// 0.1 s `Time<Fixed>` still governs the simulation step).
+fn build_player_app(
+    doc: &SceneAssetDocument,
+    mirror: Option<Arc<Mutex<FinalReport>>>,
+    strategy: TimeUpdateStrategy,
+) -> App {
     let mut app = App::new();
     app.add_plugins(MinimalPlugins);
     app.add_plugins(InputPlugin);
@@ -2234,9 +2356,7 @@ fn build_headless_player_app(
     ensure_logic_session();
     // Headless twin: no audio backend/device — cues record silent.
     register_player_systems(&mut app, false);
-    // Exactly one fixed step per `App::update()` — the headless
-    // twin's contract with `drive_headless_tick`.
-    *app.world_mut().resource_mut::<TimeUpdateStrategy>() = TimeUpdateStrategy::FixedTimesteps(1);
+    *app.world_mut().resource_mut::<TimeUpdateStrategy>() = strategy;
     app.update();
     spawn_scene_asset(app.world_mut(), doc);
     presentation_fixup(app.world_mut(), Some(doc));
@@ -3327,6 +3447,520 @@ mod tests {
         assert!(
             runner.snapshot().translation("Pickup").is_none(),
             "pickup collected on the arc in the headless route too"
+        );
+    }
+
+    // TASK-600 (L17-03): a brief 30 ms tap must register exactly
+    // once at every render rate (30/60/120 Hz) and every phase
+    // against the 100 ms fixed step, in both profiles; holding
+    // must not repeat. Taps are injected as real keyboard
+    // messages (the winit path), so press+release can fall
+    // entirely inside render frames that run no fixed step.
+    fn key_event(app: &mut App, key: KeyCode, pressed: bool) {
+        use bevy::input::ButtonState;
+        use bevy::input::keyboard::{Key, KeyboardInput};
+        app.world_mut().write_message(KeyboardInput {
+            key_code: key,
+            logical_key: Key::Character(" ".into()),
+            state: if pressed {
+                ButtonState::Pressed
+            } else {
+                ButtonState::Released
+            },
+            text: None,
+            repeat: false,
+            window: Entity::PLACEHOLDER,
+        });
+    }
+
+    fn build_render_rate_app(doc: &SceneAssetDocument, frame_dt: Duration) -> App {
+        build_player_app(doc, None, TimeUpdateStrategy::ManualDuration(frame_dt))
+    }
+
+    fn player_pos(app: &App) -> (f32, f32) {
+        player_position_in_world(app.world()).expect("player present")
+    }
+
+    /// Drive render frames at `frame_dt` for `total_secs`,
+    /// delivering `events` (sim seconds from the first driven
+    /// frame, ascending); returns `(time, player_y)` sampled
+    /// after every frame.
+    fn drive_events(
+        app: &mut App,
+        frame_dt: f32,
+        total_secs: f32,
+        events: &[(f32, KeyCode, bool)],
+    ) -> Vec<(f32, f32)> {
+        let mut samples = Vec::new();
+        let frames = (total_secs / frame_dt).ceil() as usize;
+        let mut next = 0usize;
+        for i in 1..=frames {
+            let t = i as f32 * frame_dt;
+            while next < events.len() && events[next].0 <= t {
+                let (_, key, pressed) = events[next];
+                key_event(app, key, pressed);
+                next += 1;
+            }
+            app.update();
+            samples.push((t, player_pos(app).1));
+        }
+        samples
+    }
+
+    /// Drive render frames at `frame_dt` for `total_secs`,
+    /// delivering one Space press at `press_at` and release at
+    /// `release_at` (sim seconds from the first driven frame);
+    /// returns `(time, player_y)` sampled after every frame.
+    fn drive_tap_scenario(
+        app: &mut App,
+        frame_dt: f32,
+        total_secs: f32,
+        press_at: f32,
+        release_at: f32,
+    ) -> Vec<(f32, f32)> {
+        drive_events(
+            app,
+            frame_dt,
+            total_secs,
+            &[
+                (press_at, KeyCode::Space, true),
+                (release_at, KeyCode::Space, false),
+            ],
+        )
+    }
+
+    const TAP_PHASES: [f32; 6] = [0.0, 0.017, 0.033, 0.05, 0.067, 0.083];
+    const RENDER_RATES: [f32; 3] = [30.0, 60.0, 120.0];
+
+    #[test]
+    fn brief_tap_registers_once_platformer_all_phases_and_rates() {
+        let extra = r#",
+    {"type_id": "game.PlayerController", "values": {"speed": 200.0, "jump_force": 400.0}},
+    {"type_id": "game.PlatformProfile", "values": {}},
+    {"type_id": "game.PlatformCollider", "values": {"half_width": 24.0, "half_height": 24.0, "anchor_x": 0.0, "anchor_y": 0.0, "one_way": false}}"#;
+        let doc = profile_fixture_doc(extra, -200.0);
+        assert_eq!(profile_label_for_doc(&doc), "platformer");
+        for rate in RENDER_RATES {
+            let frame_dt = 1.0 / rate;
+            for phase in TAP_PHASES {
+                let mut app = build_render_rate_app(&doc, Duration::from_secs_f32(frame_dt));
+                let press_at = 0.35 + phase;
+                let samples =
+                    drive_tap_scenario(&mut app, frame_dt, 2.0, press_at, press_at + 0.030);
+                let apex = samples.iter().map(|s| s.1).fold(f32::MIN, f32::max);
+                let rise = apex - (-200.0);
+                assert!(
+                    (130.0..=165.0).contains(&rise),
+                    "platformer rate={rate} phase={phase}: rise {rise} (30 ms tap lost?)"
+                );
+                assert_eq!(
+                    samples.last().unwrap().1,
+                    -200.0,
+                    "platformer rate={rate} phase={phase}: lands back on the floor"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn brief_tap_registers_once_legacy_all_phases_and_rates() {
+        // LUMI nivel-1 legacy profile: jump_force 400 → one impulse
+        // is exactly +40 world units and y never moves otherwise.
+        let doc = load_doc("examples/lumi/campana/scenes/nivel-1.scene.json");
+        assert_eq!(profile_label_for_doc(&doc), "legacy");
+        for rate in RENDER_RATES {
+            let frame_dt = 1.0 / rate;
+            for phase in TAP_PHASES {
+                let mut app = build_render_rate_app(&doc, Duration::from_secs_f32(frame_dt));
+                let y0 = player_pos(&app).1;
+                let press_at = 0.35 + phase;
+                let samples =
+                    drive_tap_scenario(&mut app, frame_dt, 1.2, press_at, press_at + 0.030);
+                let delta = samples.last().unwrap().1 - y0;
+                assert!(
+                    (delta - 40.0).abs() < 0.01,
+                    "legacy rate={rate} phase={phase}: impulse delta {delta} (30 ms tap lost?)"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn held_space_registers_once_in_both_profiles() {
+        // Platformer: hold through launch, flight and landing —
+        // exactly one arc, no re-jump while still held after
+        // touchdown.
+        let extra = r#",
+    {"type_id": "game.PlayerController", "values": {"speed": 200.0, "jump_force": 400.0}},
+    {"type_id": "game.PlatformProfile", "values": {}},
+    {"type_id": "game.PlatformCollider", "values": {"half_width": 24.0, "half_height": 24.0, "anchor_x": 0.0, "anchor_y": 0.0, "one_way": false}}"#;
+        let doc = profile_fixture_doc(extra, -200.0);
+        for rate in RENDER_RATES {
+            let frame_dt = 1.0 / rate;
+            let mut app = build_render_rate_app(&doc, Duration::from_secs_f32(frame_dt));
+            // Press at 0.35 s, release at 1.9 s (flight ends ~1.3 s).
+            let samples = drive_tap_scenario(&mut app, frame_dt, 2.2, 0.35, 1.9);
+            let apex = samples.iter().map(|s| s.1).fold(f32::MIN, f32::max);
+            let rise = apex - (-200.0);
+            assert!(
+                (130.0..=165.0).contains(&rise),
+                "platformer held rate={rate}: rise {rise}"
+            );
+            for (t, y) in &samples {
+                if *t >= 1.6 && *t < 1.9 {
+                    assert_eq!(
+                        *y, -200.0,
+                        "platformer held rate={rate}: no re-jump after landing at t={t}"
+                    );
+                }
+            }
+        }
+        // Legacy: a 1.5 s hold is still exactly one +40 impulse.
+        let doc = load_doc("examples/lumi/campana/scenes/nivel-1.scene.json");
+        for rate in RENDER_RATES {
+            let frame_dt = 1.0 / rate;
+            let mut app = build_render_rate_app(&doc, Duration::from_secs_f32(frame_dt));
+            let y0 = player_pos(&app).1;
+            let samples = drive_tap_scenario(&mut app, frame_dt, 2.0, 0.35, 1.9);
+            let delta = samples.last().unwrap().1 - y0;
+            assert!(
+                (delta - 40.0).abs() < 0.01,
+                "legacy held rate={rate}: impulse delta {delta}"
+            );
+        }
+    }
+
+    #[test]
+    fn pause_releases_movement_keys() {
+        // TASK-600 AC4: pausing releases A/D (and the mirrored
+        // arrows) so no movement key stays stuck across the pause.
+        let doc = load_doc("examples/lumi/campana/scenes/nivel-1.scene.json");
+        let mut app = build_headless_player_app(&doc, None);
+        press(&mut app, KeyCode::KeyD);
+        app.update();
+        assert!(held(&app, KeyCode::ArrowRight), "D mirrors to ArrowRight");
+        press(&mut app, KeyCode::KeyP);
+        app.update();
+        assert!(app.world().resource::<Time<Virtual>>().is_paused());
+        assert!(!held(&app, KeyCode::KeyD), "A/D released on pause");
+        assert!(
+            !held(&app, KeyCode::ArrowRight),
+            "mirrored arrow released on pause"
+        );
+    }
+
+    #[test]
+    fn tap_during_pause_never_jumps_on_resume_in_both_profiles() {
+        // AC2: a tap (and a hold) made entirely during pause is
+        // discarded; only a fresh post-resume press jumps.
+        let p = KeyCode::KeyP;
+        let s = KeyCode::Space;
+        let events: [(f32, KeyCode, bool); 8] = [
+            (0.35, p, true),
+            (0.45, p, false), // paused
+            (0.60, s, true),
+            (0.63, s, false), // tap during pause
+            (0.75, s, true),  // hold during pause, still held at resume
+            (0.90, p, true),
+            (1.00, p, false), // resumed, Space still held
+            (1.20, s, false),
+        ];
+        let extra = r#",
+    {"type_id": "game.PlayerController", "values": {"speed": 200.0, "jump_force": 400.0}},
+    {"type_id": "game.PlatformProfile", "values": {}},
+    {"type_id": "game.PlatformCollider", "values": {"half_width": 24.0, "half_height": 24.0, "anchor_x": 0.0, "anchor_y": 0.0, "one_way": false}}"#;
+        let mut doc = profile_fixture_doc(extra, -200.0);
+        doc.entities.retain(|e| e.name != "Pickup");
+        for rate in RENDER_RATES {
+            let frame_dt = 1.0 / rate;
+            let mut app = build_render_rate_app(&doc, Duration::from_secs_f32(frame_dt));
+            let samples = drive_events(&mut app, frame_dt, 1.6, &events);
+            let apex = samples.iter().map(|x| x.1).fold(f32::MIN, f32::max);
+            assert_eq!(
+                apex, -200.0,
+                "platformer rate={rate}: pause tap/hold must never jump (apex {apex})"
+            );
+            // Sanity: a fresh tap after resume jumps normally.
+            let samples = drive_tap_scenario(&mut app, frame_dt, 1.4, 0.10, 0.13);
+            let apex = samples.iter().map(|x| x.1).fold(f32::MIN, f32::max);
+            assert!(
+                (130.0..=165.0).contains(&(apex - (-200.0))),
+                "platformer rate={rate}: post-resume tap jumps (rise {})",
+                apex + 200.0
+            );
+        }
+        let doc = load_doc("examples/lumi/campana/scenes/nivel-1.scene.json");
+        for rate in RENDER_RATES {
+            let frame_dt = 1.0 / rate;
+            let mut app = build_render_rate_app(&doc, Duration::from_secs_f32(frame_dt));
+            let y0 = player_pos(&app).1;
+            let samples = drive_events(&mut app, frame_dt, 1.6, &events);
+            let delta = samples.last().unwrap().1 - y0;
+            assert_eq!(
+                delta, 0.0,
+                "legacy rate={rate}: pause tap/hold must never jump (delta {delta})"
+            );
+            let samples = drive_tap_scenario(&mut app, frame_dt, 0.6, 0.10, 0.13);
+            let delta = samples.last().unwrap().1 - y0;
+            assert!(
+                (delta - 40.0).abs() < 0.01,
+                "legacy rate={rate}: post-resume tap jumps once (delta {delta})"
+            );
+        }
+    }
+
+    /// Latch one tap right after a fixed-step boundary (so no
+    /// step can consume it before the boundary under test):
+    /// returns with `pending_edge` set and the tap already
+    /// released. 120 Hz render ⇒ steps land ~12 frames apart.
+    fn latch_tap_without_step(app: &mut App) {
+        let frame_dt = Duration::from_secs_f32(1.0 / 120.0);
+        let tick0 = match_tick(app);
+        for _ in 0..240 {
+            if match_tick(app) != tick0 {
+                break;
+            }
+            app.update();
+        }
+        key_event(app, KeyCode::Space, true);
+        app.update();
+        key_event(app, KeyCode::Space, false);
+        app.update();
+        let _ = frame_dt;
+        assert!(
+            app.world().resource::<JumpState>().pending_edge
+                || app.world().resource::<PlatformClock>().pending_edge,
+            "tap latched before any consuming step"
+        );
+    }
+
+    #[test]
+    fn focus_loss_discards_latched_tap_and_releases_ad() {
+        // AC2+AC4: focus loss releases A/D + mirrored arrows and
+        // discards the pending jump edge.
+        let doc = load_doc("examples/lumi/campana/scenes/nivel-1.scene.json");
+        let mut app = build_render_rate_app(&doc, Duration::from_secs_f32(1.0 / 120.0));
+        let y0 = player_pos(&app).1;
+        key_event(&mut app, KeyCode::KeyD, true);
+        app.update();
+        assert!(
+            held(&app, KeyCode::ArrowRight),
+            "D mirrors before focus loss"
+        );
+        latch_tap_without_step(&mut app);
+        app.world_mut().write_message(WindowFocused {
+            window: Entity::PLACEHOLDER,
+            focused: false,
+        });
+        app.update();
+        assert!(!held(&app, KeyCode::KeyD), "A/D released on focus loss");
+        assert!(!held(&app, KeyCode::ArrowRight), "mirrored arrow released");
+        let mirror = app.world().resource::<WasdMirrorState>();
+        assert!(!mirror.a_held && !mirror.d_held, "mirror memory reset");
+        assert!(
+            !app.world().resource::<JumpState>().pending_edge,
+            "latched tap discarded on focus loss"
+        );
+        for _ in 0..60 {
+            app.update();
+        }
+        assert_eq!(
+            player_pos(&app).1,
+            y0,
+            "discarded tap never jumps after focus loss"
+        );
+    }
+
+    #[test]
+    fn restart_discards_latched_tap() {
+        // AC2: restart discards a pending tap; the restored match
+        // shows no impulse from it afterwards.
+        let doc = load_doc("examples/lumi/campana/scenes/nivel-1.scene.json");
+        let mut app = build_render_rate_app(&doc, Duration::from_secs_f32(1.0 / 120.0));
+        let y0 = player_pos(&app).1;
+        latch_tap_without_step(&mut app);
+        press(&mut app, KeyCode::KeyR);
+        app.update();
+        app.update();
+        assert!(
+            !app.world().resource::<JumpState>().pending_edge,
+            "latched tap discarded on restart"
+        );
+        for _ in 0..60 {
+            app.update();
+        }
+        assert_eq!(
+            player_pos(&app).1,
+            y0,
+            "discarded tap never jumps after restart"
+        );
+        assert_eq!(
+            app.world().resource::<MatchState>().outcome,
+            MatchOutcome::Playing,
+            "match restarted and playing"
+        );
+    }
+
+    fn player_body_state(app: &App) -> ([f32; 2], bool) {
+        for entity in app.world().iter_entities() {
+            let entity = entity.id();
+            if app.world().get::<Name>(entity).map(|n| n.as_str()) == Some("Player") {
+                let body = app
+                    .world()
+                    .get::<PlatformBody>(entity)
+                    .expect("player body present");
+                return (body.velocity, body.grounded);
+            }
+        }
+        panic!("player present");
+    }
+
+    #[test]
+    fn common_time_states_agree_across_render_rates() {
+        // AC3: same tap at the same absolute time, sampled at
+        // common sim ticks (0.1 s) across 30/60/120 Hz render
+        // rates with the 100 ms fixed step. Flight samples may
+        // differ by at most one fixed step of motion (observation
+        // phase: the launch step can shift by one tick when the
+        // capture frame straddles a step boundary); apex, resting
+        // centre/velocity/ground, score and outcome at common
+        // times must agree within engine tolerance — a playable
+        // change would break those.
+        let extra = r#",
+    {"type_id": "game.PlayerController", "values": {"speed": 200.0, "jump_force": 400.0}},
+    {"type_id": "game.PlatformProfile", "values": {}},
+    {"type_id": "game.PlatformCollider", "values": {"half_width": 24.0, "half_height": 24.0, "anchor_x": 0.0, "anchor_y": 0.0, "one_way": false}}"#;
+        let mut doc = profile_fixture_doc(extra, -200.0);
+        doc.entities.retain(|e| e.name != "Pickup");
+        // Per-tick samples: (tick, x, y, vx, vy, grounded, score, outcome).
+        type Sample = (u64, f32, f32, f32, f32, bool, u32, MatchOutcome);
+        let mut runs: Vec<Vec<Sample>> = Vec::new();
+        for rate in RENDER_RATES {
+            let frame_dt = 1.0 / rate;
+            let mut app = build_render_rate_app(&doc, Duration::from_secs_f32(frame_dt));
+            let mut samples: Vec<Sample> = Vec::new();
+            let mut last_tick = u64::MAX;
+            let mut sent_press = false;
+            let mut sent_release = false;
+            let mut elapsed = 0.0f32;
+            while samples.len() < 21 {
+                elapsed += frame_dt;
+                if !sent_press && elapsed >= 0.35 {
+                    key_event(&mut app, KeyCode::Space, true);
+                    sent_press = true;
+                }
+                if !sent_release && elapsed >= 0.38 {
+                    key_event(&mut app, KeyCode::Space, false);
+                    sent_release = true;
+                }
+                app.update();
+                let tick = match_tick(&mut app);
+                if tick != last_tick {
+                    last_tick = tick;
+                    let (x, y) = player_pos(&app);
+                    let (vel, grounded) = player_body_state(&app);
+                    let state = app.world().resource::<MatchState>();
+                    samples.push((
+                        tick,
+                        x,
+                        y,
+                        vel[0],
+                        vel[1],
+                        grounded,
+                        state.score,
+                        state.outcome,
+                    ));
+                }
+            }
+            runs.push(samples);
+        }
+        let reference = &runs[1]; // 60 Hz
+        let ref_apex = reference.iter().map(|s| s.2).fold(f32::MIN, f32::max);
+        for (run_idx, run) in runs.iter().enumerate() {
+            let rate = RENDER_RATES[run_idx];
+            let apex = run.iter().map(|s| s.2).fold(f32::MIN, f32::max);
+            assert!(
+                (apex - ref_apex).abs() <= 2.0,
+                "AC3 rate={rate}: apex {apex} vs 60 Hz {ref_apex} (engine tolerance)"
+            );
+            assert_eq!(run.len(), reference.len(), "AC3 rate={rate}: tick count");
+            for (got, want) in run.iter().zip(reference.iter()) {
+                assert_eq!(got.0, want.0, "AC3 rate={rate}: common tick");
+                // One fixed step of vertical motion at jump speed
+                // (650 * 0.1 = 65) bounds observation-phase diffs.
+                assert!(
+                    (got.2 - want.2).abs() <= 70.0,
+                    "AC3 rate={rate} tick={}: flight-phase y {} vs {}",
+                    got.0,
+                    got.2,
+                    want.2
+                );
+                if got.0 >= 16 {
+                    // Both runs landed: playable state must match
+                    // at common times, not just within a step.
+                    assert!(
+                        (got.2 - want.2).abs() <= gameplay_runtime::POSITION_TOLERANCE
+                            && (got.1 - want.1).abs() <= gameplay_runtime::POSITION_TOLERANCE,
+                        "AC3 rate={rate} tick={}: resting centre diverged",
+                        got.0
+                    );
+                    assert_eq!(
+                        (got.3, got.4, got.5),
+                        (want.3, want.4, want.5),
+                        "AC3 rate={rate} tick={}: resting velocity/ground diverged",
+                        got.0
+                    );
+                }
+                assert_eq!(
+                    (got.6, got.7),
+                    (want.6, want.7),
+                    "AC3 rate={rate} tick={}: score/outcome diverged",
+                    got.0
+                );
+            }
+        }
+        // Legacy leg: identical snapshot (enemy seeds included)
+        // at a common tick across rates.
+        let doc = load_doc("examples/lumi/campana/scenes/nivel-1.scene.json");
+        let mut snapshots = Vec::new();
+        let mut origins: Vec<Vec<f32>> = Vec::new();
+        for rate in RENDER_RATES {
+            let frame_dt = 1.0 / rate;
+            let mut app = build_render_rate_app(&doc, Duration::from_secs_f32(frame_dt));
+            let mut sent_press = false;
+            let mut sent_release = false;
+            let mut elapsed = 0.0f32;
+            while match_tick(&app) < 12 {
+                elapsed += frame_dt;
+                if !sent_press && elapsed >= 0.35 {
+                    key_event(&mut app, KeyCode::Space, true);
+                    sent_press = true;
+                }
+                if !sent_release && elapsed >= 0.38 {
+                    key_event(&mut app, KeyCode::Space, false);
+                    sent_release = true;
+                }
+                app.update();
+            }
+            snapshots.push(snapshot_scene(app.world()));
+            let mut found: Vec<f32> = Vec::new();
+            let mut q = app
+                .world_mut()
+                .query::<&gameplay_runtime::components::EnemyOrigin>();
+            for origin in q.iter(app.world()) {
+                found.push(origin.0);
+            }
+            found.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            origins.push(found);
+        }
+        for snap in &snapshots[1..] {
+            snapshots[0]
+                .compare(snap, gameplay_runtime::POSITION_TOLERANCE)
+                .unwrap_or_else(|e| panic!("AC3 legacy snapshot diverged: {e}"));
+        }
+        assert!(
+            origins.windows(2).all(|w| w[0] == w[1]),
+            "AC3 legacy: enemy origin seeds identical across rates: {origins:?}"
         );
     }
 

@@ -38,14 +38,6 @@ use crate::logic_evaluator::{self, PortValue};
 // `add_preview_gameplay_systems` below) and spawns entities through
 // `GameplayComponents`, so preview/headless/export share one
 // definition of components, parsing, markers, clock and inputs.
-use gameplay_runtime::{
-    GameplayComponents, MatchState, MovementOwner, PlayerController, enemy_patrol_system,
-    jump::{jump_system, platform_profile_system},
-    lab_carry_system, lab_mover_system, lab_platform_system, lab_projectile_system,
-    lab_sensing_system, lab_tick_system, match_outcome_system, pickup_burst_system,
-    pickup_collision_system,
-    player_movement_system, reset_match_state,
-};
 use crate::state::{
     HOT_RELOAD_BUS_FALLBACK, HotReloadRequest, PLAY_MODE_REQUEST_FALLBACK, PlayModeRequest,
     mark_dirty, with_asset_body_cache_mut, with_logic_graph_mut,
@@ -53,6 +45,14 @@ use crate::state::{
 use crate::{
     BevyEntity, OperationLogState, PlayMode, SceneDocumentState, SceneEntity, SceneInstanceChild,
     TransformSnapshot, source_files,
+};
+use gameplay_runtime::{
+    GameplayComponents, JumpState, MatchState, MovementOwner, PlayerController,
+    enemy_patrol_system,
+    jump::{capture_jump_edge_system, jump_system, platform_profile_system},
+    lab_carry_system, lab_mover_system, lab_platform_system, lab_projectile_system,
+    lab_sensing_system, lab_tick_system, match_outcome_system, pickup_burst_system,
+    pickup_collision_system, player_movement_system, reset_match_state,
 };
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -2061,6 +2061,18 @@ pub fn add_preview_gameplay_systems(app: &mut App) {
             .after(process_play_mode_request)
             .before(pickup_collision_system),
     );
+    // TASK-600: every-frame jump-edge capture in Play, after the
+    // engine keyboard system — the shared jump systems consume
+    // the latch on their next run, so a brief tap between
+    // simulation steps registers exactly once in the preview too.
+    // Play-enter discards any stale latch (see
+    // `apply_match_reset_request`); Edit never captures.
+    app.add_systems(
+        PreUpdate,
+        capture_jump_edge_system
+            .run_if(in_play_mode)
+            .after(bevy::input::InputSystems),
+    );
     app.add_systems(
         Update,
         (
@@ -2613,6 +2625,13 @@ fn apply_match_reset_request(world: &mut World) {
         return;
     }
     reset_match_state(world);
+    // TASK-600: Play enter discards any jump edge latched before
+    // the boundary (reset already cleared the platform clock and
+    // the legacy edge memory; the latch clears with them).
+    if let Some(mut jump) = world.get_resource_mut::<JumpState>() {
+        jump.space_was_pressed = false;
+        jump.pending_edge = false;
+    }
     // TASK-576 (AC1/AC2): Play enter also clears the preview fixed-step
     // remainder (reset_match_state already cleared the shared inputs
     // and MovementClock) and reports actors whose movement owner is
