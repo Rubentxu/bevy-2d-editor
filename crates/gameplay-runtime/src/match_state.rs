@@ -48,9 +48,9 @@
 //! pickups. [`restore_match_state`] despawns every named entity
 //! and respawns the capture. Session worlds whose named entities
 //! are the match (headless runner, `play-scene`) satisfy this by
-//! construction; the editor preview registers the outcome system
-//! but does not reset totals per scene yet (no HUD reads them —
-//! DEFECTS.md D5, out of TASK-203 scope).
+//! construction; the editor preview resets on Play enter and
+//! respawns the authored world on Stop (TASK-571), publishing the
+//! outcome/score tuple to the HUD metrics.
 
 use bevy::prelude::*;
 use bevy::sprite::Anchor;

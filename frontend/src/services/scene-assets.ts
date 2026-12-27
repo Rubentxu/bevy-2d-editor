@@ -205,6 +205,12 @@ export interface PreviewMetrics {
   warnings?: string[];
   /** v2: human-readable cause of the last preview rebuild (optional). */
   last_rebuild_cause?: string;
+  /** TASK-571: shared-runtime match outcome wire name (optional). */
+  match_outcome?: string;
+  /** TASK-571: pickups collected in the current Play session (optional). */
+  match_score?: number;
+  /** TASK-571: pickups captured by the Play-enter reset (optional). */
+  match_total_pickups?: number;
 }
 
 /**

@@ -29,13 +29,44 @@ use crate::scene_asset::{AssetReference, LocalId};
 /// whose referenced image asset is missing/undecodable yields one warning
 /// naming the asset. `#[serde(default)]` keeps previously stored session
 /// JSON (without the field) deserializable.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PreviewMetrics {
     pub fps: f32,
     pub frame_time_ms: f32,
     pub rebuild_count: u32,
     #[serde(default)]
     pub warnings: Vec<String>,
+    /// TASK-571: shared-runtime match outcome wire name
+    /// (`playing`/`win`/`lose_hazard`/`lose_enemy`, same strings
+    /// `play-scene` prints), published by the preview Play systems
+    /// from `gameplay_runtime::MatchState`. Defaults to `playing`
+    /// for metrics stored before this field existed.
+    #[serde(default = "default_match_outcome")]
+    pub match_outcome: String,
+    /// TASK-571: pickups collected in the current Play session.
+    #[serde(default)]
+    pub match_score: u32,
+    /// TASK-571: pickups captured by the Play-enter match reset.
+    #[serde(default)]
+    pub match_total_pickups: u32,
+}
+
+fn default_match_outcome() -> String {
+    "playing".to_string()
+}
+
+impl Default for PreviewMetrics {
+    fn default() -> Self {
+        Self {
+            fps: 0.0,
+            frame_time_ms: 0.0,
+            rebuild_count: 0,
+            warnings: Vec::new(),
+            match_outcome: default_match_outcome(),
+            match_score: 0,
+            match_total_pickups: 0,
+        }
+    }
 }
 
 /// One entry in the preview entity mapping list.
@@ -83,12 +114,16 @@ thread_local! {
     /// Live preview metrics fallback. Updated by `emit_events` (FPS) and
     /// `rebuild_preview_world` (rebuild_count) when no session is
     /// installed. Production path is `EditorSession.preview_inspector.metrics`.
-    static PREVIEW_METRICS_FALLBACK: RefCell<PreviewMetrics> = const { RefCell::new(PreviewMetrics {
-        fps: 0.0,
-        frame_time_ms: 0.0,
-        rebuild_count: 0,
-        warnings: Vec::new(),
-    }) };
+    static PREVIEW_METRICS_FALLBACK: RefCell<PreviewMetrics> =
+        const { RefCell::new(PreviewMetrics {
+            fps: 0.0,
+            frame_time_ms: 0.0,
+            rebuild_count: 0,
+            warnings: Vec::new(),
+            match_outcome: String::new(),
+            match_score: 0,
+            match_total_pickups: 0,
+        }) };
 
     /// Per-instance preview mapping list fallback. Replaced atomically on
     /// each `rebuild_preview_world` call when no session is installed.
@@ -174,6 +209,31 @@ pub fn set_warnings(warnings: Vec<String>) {
     }
     PREVIEW_METRICS_FALLBACK.with(|m| {
         m.borrow_mut().warnings = warnings;
+    });
+}
+
+/// Publish the shared-runtime match state (TASK-571) onto the live
+/// preview metrics, preserving fps/frame_time/rebuild_count/warnings.
+/// Called by the preview Play systems when the published tuple
+/// changes (Play-enter reset and each outcome/score transition).
+pub fn set_match_state(outcome: &str, score: u32, total_pickups: u32) {
+    let via_session = crate::ports_bridge::with_runtime_mut(|sess| {
+        let pi = sess.preview_inspector_mut();
+        let mut m: PreviewMetrics = serde_json::from_value(pi.metrics.clone()).unwrap_or_default();
+        m.match_outcome = outcome.to_string();
+        m.match_score = score;
+        m.match_total_pickups = total_pickups;
+        pi.metrics =
+            serde_json::to_value(&m).expect("PreviewMetrics serializes (round-trip tested)");
+    });
+    if via_session.is_some() {
+        return;
+    }
+    PREVIEW_METRICS_FALLBACK.with(|m| {
+        let mut m = m.borrow_mut();
+        m.match_outcome = outcome.to_string();
+        m.match_score = score;
+        m.match_total_pickups = total_pickups;
     });
 }
 
@@ -396,6 +456,9 @@ mod tests {
             frame_time_ms: 16.6,
             rebuild_count: 5,
             warnings: vec!["Sprite2D asset 'ghost.png' could not be loaded".to_string()],
+            match_outcome: "win".to_string(),
+            match_score: 3,
+            match_total_pickups: 3,
         };
         let json = serde_json::to_string(&m).unwrap();
         let rt: PreviewMetrics = serde_json::from_str(&json).unwrap();

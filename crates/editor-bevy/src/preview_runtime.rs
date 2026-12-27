@@ -39,9 +39,10 @@ use crate::logic_evaluator::{self, PortValue};
 // `GameplayComponents`, so preview/headless/export share one
 // definition of components, parsing, markers, clock and inputs.
 use gameplay_runtime::{
-    GameplayComponents, enemy_patrol_system, jump_system, lab_carry_system, lab_mover_system,
-    lab_platform_system, lab_projectile_system, lab_sensing_system, lab_tick_system,
-    match_outcome_system, pickup_collision_system, player_movement_system,
+    GameplayComponents, MatchState, enemy_patrol_system, jump_system, lab_carry_system,
+    lab_mover_system, lab_platform_system, lab_projectile_system, lab_sensing_system,
+    lab_tick_system, match_outcome_system, pickup_collision_system, player_movement_system,
+    reset_match_state,
 };
 use crate::state::{
     HOT_RELOAD_BUS_FALLBACK, HotReloadRequest, PLAY_MODE_REQUEST_FALLBACK, PlayModeRequest,
@@ -2040,6 +2041,19 @@ fn in_edit_mode(mode: Res<PlayMode>) -> bool {
 /// gated to Play mode and ordered into the preview chain.
 pub fn add_preview_gameplay_systems(app: &mut App) {
     gameplay_runtime::init_gameplay_resources(app);
+    app.init_resource::<MatchResetRequested>();
+    // TASK-571: Play-enter match reset (exclusive, needs `&mut
+    // World` for `reset_match_state`). Ordered after the play-mode
+    // request consumer (which snapshots transforms and raises the
+    // flag) and before pickup collision, so the capture sees the
+    // authored world untouched by this frame's gameplay — the same
+    // spawn-then-reset order `playtest_app`/headless run.
+    app.add_systems(
+        Update,
+        apply_match_reset_request
+            .after(process_play_mode_request)
+            .before(pickup_collision_system),
+    );
     app.add_systems(
         Update,
         (
@@ -2048,10 +2062,13 @@ pub fn add_preview_gameplay_systems(app: &mut App) {
             enemy_patrol_system,
             pickup_collision_system,
             // TASK-203: score/win/lose evaluation, same definition
-            // as the headless/export bundle. The preview does not
-            // reset match totals per scene yet (no HUD reads them —
-            // DEFECTS.md D5); lose/win latching is observational
-            // only and never freezes movement.
+            // as the headless/export bundle. TASK-571: Play enter
+            // resets totals via `apply_match_reset_request` above
+            // and `publish_match_state` surfaces the tuple on the
+            // preview metrics the HUD reads; latching stays
+            // observational (never freezes movement), like every
+            // other profile — drivers stop feeding ticks, the HUD
+            // now shows the terminal state instead.
             match_outcome_system,
         )
             .run_if(in_play_mode)
@@ -2084,6 +2101,16 @@ pub fn add_preview_gameplay_systems(app: &mut App) {
             .before(pickup_collision_system)
             .before(match_outcome_system)
             .before(emit_events),
+    );
+    // TASK-571: surface the match tuple on the preview metrics the
+    // HUD polls (`get_preview_metrics_wasm`), after the outcome
+    // system has evaluated this tick. Play-only: in Edit the HUD is
+    // unmounted and the last Play tuple stays as authored context.
+    app.add_systems(
+        Update,
+        publish_match_state
+            .run_if(in_play_mode)
+            .after(match_outcome_system),
     );
 }
 
@@ -2378,6 +2405,7 @@ fn setup(mut commands: Commands, ports: Option<Res<crate::ports_bridge::PortsRoo
 /// Runs BEFORE process_commands so Enter transitions are committed before editor
 /// commands are processed, and Exit restores before rebuild_preview_world.
 fn process_play_mode_request(
+    mut commands: Commands,
     ports: Option<Res<crate::ports_bridge::PortsRoot>>,
     mut play_mode: ResMut<PlayMode>,
     mut snapshot: ResMut<TransformSnapshot>,
@@ -2417,24 +2445,14 @@ fn process_play_mode_request(
             // ADR-0042: Capture tunable baselines (component values at Enter time)
             capture_tunable_baselines_internal(&baseline_components, ports.as_ref().map(|p| &p.0));
             *play_mode = PlayMode::Playing;
-            // Clear via session first, fallback otherwise.
-            let cleared = ports
-                .as_ref()
-                .and_then(|p| {
-                    p.0.with_session_mut(|s| {
-                        *s.runtime_play_mode_request_mut() = None;
-                        true
-                    })
-                })
-                .or_else(|| {
-                    crate::ports_bridge::with_session_mut(|s| {
-                        *s.runtime_play_mode_request_mut() = None;
-                        true
-                    })
-                });
-            if cleared.unwrap_or(false) == false {
-                PLAY_MODE_REQUEST_FALLBACK.with(|r| *r.borrow_mut() = None);
-            }
+            // TASK-571: queue the shared-runtime match reset. The
+            // exclusive `apply_match_reset_request` system runs it
+            // (`reset_match_state`: capture authored entities, count
+            // pickups, zero score/tick/outcome) after this system and
+            // before the Play gameplay bundle, exactly like
+            // `playtest_app`/`HeadlessRunner` do after spawning.
+            commands.insert_resource(MatchResetRequested(true));
+            clear_play_mode_request(ports.as_ref().map(|p| &p.0));
         }
         Some(PlayModeRequest::Exit) => {
             // v0.90 PR1: compute runtime deltas BEFORE restoring transforms,
@@ -2461,26 +2479,91 @@ fn process_play_mode_request(
                 }
             }
             *play_mode = PlayMode::Edit;
-            // Clear via session first, fallback otherwise.
-            let cleared = ports
-                .as_ref()
-                .and_then(|p| {
-                    p.0.with_session_mut(|s| {
-                        *s.runtime_play_mode_request_mut() = None;
-                        true
-                    })
-                })
-                .or_else(|| {
-                    crate::ports_bridge::with_session_mut(|s| {
-                        *s.runtime_play_mode_request_mut() = None;
-                        true
-                    })
-                });
-            if cleared.unwrap_or(false) == false {
-                PLAY_MODE_REQUEST_FALLBACK.with(|r| *r.borrow_mut() = None);
-            }
+            // TASK-571: Play may have despawned pickups and moved
+            // actors; restoring transforms alone cannot bring them
+            // back. Dirtying the preview makes the Edit-mode
+            // `rebuild_preview_world` (later this same frame) respawn
+            // the authored world, so the next Play enter captures a
+            // fresh match at the authored spawn (respawn semantics).
+            mark_dirty();
+            clear_play_mode_request(ports.as_ref().map(|p| &p.0));
         }
         None => {}
+    }
+}
+
+/// Consume the play-mode request from BOTH buses (TASK-571).
+///
+/// `enter_play_mode`/`exit_play_mode` (editor-wasm) write only the
+/// FALLBACK thread-local. The previous clear stopped at the session
+/// slot whenever a session was installed (always in production), so
+/// the FALLBACK request survived and `process_play_mode_request`
+/// re-processed it every frame — re-snapshotting live Play positions
+/// over the spawn snapshot, which is why Stop restored the
+/// end-of-match position instead of the spawn.
+fn clear_play_mode_request(root: Option<&editor_model::ports::CompositionRoot>) {
+    let _ = root
+        .and_then(|r| {
+            r.with_session_mut(|s| {
+                *s.runtime_play_mode_request_mut() = None;
+            })
+        })
+        .or_else(|| {
+            crate::ports_bridge::with_session_mut(|s| {
+                *s.runtime_play_mode_request_mut() = None;
+            })
+        });
+    PLAY_MODE_REQUEST_FALLBACK.with(|r| *r.borrow_mut() = None);
+}
+
+/// TASK-571: Play-enter match reset request, set by
+/// `process_play_mode_request` on Enter and consumed by the exclusive
+/// [`apply_match_reset_request`] system.
+#[derive(Debug, Default, Resource)]
+pub struct MatchResetRequested(bool);
+
+/// Exclusive system: run `reset_match_state` over the preview world
+/// when Play was just entered (TASK-571). Captures the authored
+/// named entities (spawned by the Edit rebuild, markers already
+/// attached by `GameplayComponents`), counts pickups and zeroes
+/// score/tick/outcome — the same call `playtest_app` and the
+/// headless runner make after spawning a session. Publishes the
+/// fresh `playing/0/total` tuple to the preview metrics immediately
+/// so the HUD shows the reset state on the first Play frame.
+fn apply_match_reset_request(world: &mut World) {
+    let requested = world
+        .get_resource::<MatchResetRequested>()
+        .map(|r| r.0)
+        .unwrap_or(false);
+    if !requested {
+        return;
+    }
+    reset_match_state(world);
+    if let Some(mut flag) = world.get_resource_mut::<MatchResetRequested>() {
+        flag.0 = false;
+    }
+    let state = world.resource::<MatchState>();
+    crate::preview_inspector::set_match_state(
+        state.outcome.as_str(),
+        state.score,
+        state.total_pickups,
+    );
+}
+
+/// Publish the shared-runtime match tuple (outcome wire name, score,
+/// total pickups) to the preview metrics whenever it changes
+/// (TASK-571). The GameOverlay HUD reads it via
+/// `get_preview_metrics_wasm`; the strings are the same terminal
+/// names `play-scene` prints (`win`/`lose_hazard`/`lose_enemy`).
+fn publish_match_state(state: Res<MatchState>, mut last: Local<Option<(String, u32, u32)>>) {
+    let current = (
+        state.outcome.as_str().to_string(),
+        state.score,
+        state.total_pickups,
+    );
+    if last.as_ref() != Some(&current) {
+        crate::preview_inspector::set_match_state(&current.0, current.1, current.2);
+        *last = Some(current);
     }
 }
 
@@ -3634,6 +3717,10 @@ fn emit_events(
                             frame_time_ms,
                             rebuild_count: current.rebuild_count,
                             warnings: current.warnings,
+                            // TASK-571: preserve the published match tuple.
+                            match_outcome: current.match_outcome,
+                            match_score: current.match_score,
+                            match_total_pickups: current.match_total_pickups,
                         },
                     );
                     *fps_accum = 0.0;
@@ -5804,6 +5891,9 @@ mod animation_clip_tests {
             frame_time_ms: 0.0,
             rebuild_count: 7,
             warnings: vec!["Sprite2D asset 'ghost.png' could not be loaded".to_string()],
+            match_outcome: "playing".to_string(),
+            match_score: 0,
+            match_total_pickups: 0,
         })
         .unwrap();
 
@@ -6113,6 +6203,235 @@ mod semantic_canvas_spawn_tests {
                 (120.0, -60.0),
                 (200.0, -110.0)
             ]
+        );
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// TASK-571: Play-enter match reset + outcome surface + Stop respawn
+// ─────────────────────────────────────────────────────────────────────────────
+
+#[cfg(test)]
+mod play_match_surface_tests {
+    use super::*;
+    use gameplay_runtime::{
+        EnemyDirection, EnemyPatrol, Goal, MatchOutcome, MatchState, Pickup, PlayerController,
+        TickInput, apply_tick_input, set_manual_clock,
+    };
+    use std::time::Duration;
+
+    fn install_test_session() {
+        use std::sync::{Arc, Mutex};
+        let session = editor_application::EditorSession::new(
+            Arc::new(editor_application::InMemoryProjectStore::new()),
+            Arc::new(editor_model::time::FakeClock::new()),
+        );
+        let arc: Arc<Mutex<dyn editor_model::EditorSessionPort>> = Arc::new(Mutex::new(session));
+        editor_model::ports::install_composition_root(
+            editor_model::ports::CompositionRoot::new().with_editor_session(arc),
+        );
+    }
+
+    fn flat_app() -> (App, bevy::prelude::Entity) {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins);
+        app.add_plugins(bevy::input::InputPlugin);
+        app.world_mut().insert_resource(PlayMode::Edit);
+        app.world_mut()
+            .insert_resource(TransformSnapshot::default());
+        app.add_systems(Update, process_play_mode_request);
+        add_preview_gameplay_systems(&mut app);
+        app.edit_schedule(Update, |schedule| {
+            schedule.set_executor(bevy::ecs::schedule::SingleThreadedExecutor::new());
+        });
+        app.update(); // warm-up on the empty world
+        let world = app.world_mut();
+        let player = world
+            .spawn((
+                SceneEntity,
+                Name::new("Player"),
+                Transform::from_translation(Vec3::new(-200.0, 0.0, 0.0)),
+                PlayerController::default(),
+            ))
+            .id();
+        for x in [-100.0f32, 0.0, 100.0] {
+            world.spawn((
+                SceneEntity,
+                Name::new("Pickup"),
+                Transform::from_translation(Vec3::new(x, 0.0, 0.0)),
+                Pickup,
+            ));
+        }
+        world.spawn((
+            SceneEntity,
+            Name::new("Goal"),
+            Transform::from_translation(Vec3::new(200.0, 0.0, 0.0)),
+            Goal,
+        ));
+        (app, player)
+    }
+
+    fn frame(app: &mut App) {
+        let dt = Duration::from_secs_f32(gameplay_runtime::DEFAULT_TICK_DT_SECS);
+        apply_tick_input(app.world_mut(), &TickInput::NONE);
+        set_manual_clock(app.world_mut(), dt);
+        app.update();
+    }
+
+    fn teleport(app: &mut App, entity: bevy::prelude::Entity, x: f32) {
+        app.world_mut()
+            .get_mut::<Transform>(entity)
+            .unwrap()
+            .translation = Vec3::new(x, 0.0, 0.0);
+    }
+
+    fn request(req: PlayModeRequest) {
+        PLAY_MODE_REQUEST_FALLBACK.with(|r| *r.borrow_mut() = Some(req));
+    }
+
+    fn fallback_request() -> Option<PlayModeRequest> {
+        PLAY_MODE_REQUEST_FALLBACK.with(|r| (*r.borrow()).clone())
+    }
+
+    fn metrics_json() -> serde_json::Value {
+        serde_json::to_value(crate::preview_inspector::get_metrics()).unwrap()
+    }
+
+    /// Characterization (TASK-557 inference, made executable): entering
+    /// Play in the preview must reset the match (total_pickups captured,
+    /// score/outcome zeroed), the win latch must fire on the goal after
+    /// collecting every pickup, the outcome must reach the preview
+    /// metrics the HUD reads, the FALLBACK Enter request must be
+    /// consumed (not re-snapshotting live positions every frame), and
+    /// Stop must restore the player to spawn and dirty the preview
+    /// world so the Edit rebuild respawns despawned pickups.
+    #[test]
+    fn play_enter_resets_match_win_latches_and_stop_restores_spawn() {
+        install_test_session();
+        let (mut app, player) = flat_app();
+
+        request(PlayModeRequest::Enter);
+        frame(&mut app);
+        frame(&mut app);
+
+        assert!(
+            matches!(*app.world().resource::<PlayMode>(), PlayMode::Playing),
+            "Enter engages Play mode"
+        );
+        assert!(
+            fallback_request().is_none(),
+            "consumed Enter request leaves the FALLBACK bus"
+        );
+        let state = app.world().resource::<MatchState>();
+        assert_eq!(
+            state.total_pickups, 3,
+            "Play enter captures the 3 authored pickups (reset_match_state)"
+        );
+        assert_eq!(state.score, 0);
+        assert_eq!(state.outcome, MatchOutcome::Playing);
+        let m = metrics_json();
+        assert_eq!(m["match_outcome"], "playing", "HUD sees playing: {m}");
+        assert_eq!(m["match_total_pickups"], 3, "HUD sees total: {m}");
+        assert_eq!(m["match_score"], 0, "HUD sees score: {m}");
+
+        // Collect the three seeds, then touch the goal: win latches.
+        for x in [-100.0f32, 0.0, 100.0] {
+            teleport(&mut app, player, x);
+            // Two frames: the pickup despawn flushes at the schedule
+            // sync point, so the score tuple settles one frame after
+            // the collection frame in the preview executor.
+            frame(&mut app);
+            frame(&mut app);
+        }
+        assert_eq!(
+            app.world().resource::<MatchState>().score,
+            3,
+            "score counts collected seeds"
+        );
+        teleport(&mut app, player, 200.0);
+        frame(&mut app);
+        frame(&mut app);
+        assert_eq!(
+            app.world().resource::<MatchState>().outcome,
+            MatchOutcome::Win,
+            "goal contact at 3/3 latches Win in the preview"
+        );
+        assert_eq!(
+            metrics_json()["match_outcome"],
+            "win",
+            "HUD surface publishes the win outcome"
+        );
+
+        // Stop: player back at spawn, preview dirtied for Edit rebuild.
+        request(PlayModeRequest::Exit);
+        frame(&mut app);
+        frame(&mut app);
+        assert!(
+            matches!(*app.world().resource::<PlayMode>(), PlayMode::Edit),
+            "Exit returns to Edit mode"
+        );
+        let restored = app.world().get::<Transform>(player).unwrap().translation;
+        assert_eq!(
+            restored,
+            Vec3::new(-200.0, 0.0, 0.0),
+            "Stop restores the spawn transform (snapshot not overwritten by live Play positions)"
+        );
+        assert!(
+            crate::scene_session::is_dirty(),
+            "Stop dirties the preview world so the Edit rebuild respawns collected pickups"
+        );
+    }
+
+    /// Guardian contact loses in the preview with the same wire name
+    /// play-scene prints (`lose_enemy`), and the HUD metrics carry it.
+    #[test]
+    fn guardian_contact_publishes_lose_enemy() {
+        install_test_session();
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins);
+        app.add_plugins(bevy::input::InputPlugin);
+        app.world_mut().insert_resource(PlayMode::Edit);
+        app.world_mut()
+            .insert_resource(TransformSnapshot::default());
+        app.add_systems(Update, process_play_mode_request);
+        add_preview_gameplay_systems(&mut app);
+        app.edit_schedule(Update, |schedule| {
+            schedule.set_executor(bevy::ecs::schedule::SingleThreadedExecutor::new());
+        });
+        app.update();
+        let world = app.world_mut();
+        let player = world
+            .spawn((
+                SceneEntity,
+                Name::new("Player"),
+                Transform::from_translation(Vec3::new(-200.0, 0.0, 0.0)),
+                PlayerController::default(),
+            ))
+            .id();
+        world.spawn((
+            SceneEntity,
+            Name::new("Enemy"),
+            Transform::from_translation(Vec3::new(50.0, 0.0, 0.0)),
+            EnemyPatrol {
+                speed: 0.0,
+                patrol_range: 10.0,
+            },
+            EnemyDirection::default(),
+        ));
+        request(PlayModeRequest::Enter);
+        frame(&mut app);
+        teleport(&mut app, player, 50.0);
+        frame(&mut app);
+        frame(&mut app);
+        assert_eq!(
+            app.world().resource::<MatchState>().outcome,
+            MatchOutcome::LoseEnemy,
+            "guardian contact latches LoseEnemy"
+        );
+        assert_eq!(
+            metrics_json()["match_outcome"],
+            "lose_enemy",
+            "HUD surface publishes lose_enemy"
         );
     }
 }

@@ -29,7 +29,9 @@ use editor_model::ids::StableId;
 fn fresh_session() {
     let session = support::FakeSessionWithDefaults(support::FakeSession::new());
     let arc = std::sync::Arc::new(std::sync::Mutex::new(session));
-    editor_model::ports::install_composition_root(editor_model::ports::CompositionRoot::new().with_editor_session(arc));
+    editor_model::ports::install_composition_root(
+        editor_model::ports::CompositionRoot::new().with_editor_session(arc),
+    );
 }
 
 // §S-E-1: parity at metrics round-trip (session)
@@ -41,6 +43,9 @@ fn parity_metrics_round_trip_via_session() {
         frame_time_ms: 16.6,
         rebuild_count: 5,
         warnings: vec!["Sprite2D asset 'ghost.png' could not be loaded".to_string()],
+        match_outcome: "playing".to_string(),
+        match_score: 0,
+        match_total_pickups: 0,
     };
     set_metrics(m.clone());
     let got = get_metrics();
@@ -82,7 +87,10 @@ fn parity_provenance_round_trip_via_session() {
         stable_id: key.clone(),
         local_id: editor_bevy::scene_asset::LocalId::new("root"),
         asset_ref: AssetReference::new("assets/test"),
-        components: vec![editor_bevy::schema::ComponentTypeId::new("Sprite"), editor_bevy::schema::ComponentTypeId::new("Transform")],
+        components: vec![
+            editor_bevy::schema::ComponentTypeId::new("Sprite"),
+            editor_bevy::schema::ComponentTypeId::new("Transform"),
+        ],
         is_from_instance: true,
         causality_edges: vec![],
     };
@@ -105,6 +113,9 @@ fn parity_increment_rebuild_count_via_session() {
         frame_time_ms: 0.0,
         rebuild_count: 0,
         warnings: Vec::new(),
+        match_outcome: "playing".to_string(),
+        match_score: 0,
+        match_total_pickups: 0,
     });
     let n1 = increment_rebuild_count();
     assert_eq!(n1, 1);
@@ -127,6 +138,9 @@ fn parity_fallback_path_without_session() {
         frame_time_ms: 33.3,
         rebuild_count: 7,
         warnings: Vec::new(),
+        match_outcome: "playing".to_string(),
+        match_score: 0,
+        match_total_pickups: 0,
     });
     let got = get_metrics();
     assert_eq!(got.fps, 30.0);
@@ -152,6 +166,9 @@ fn parity_two_session_isolation() {
         frame_time_ms: 16.6,
         rebuild_count: 42,
         warnings: Vec::new(),
+        match_outcome: "playing".to_string(),
+        match_score: 0,
+        match_total_pickups: 0,
     });
     let m_a = get_metrics();
     assert_eq!(m_a.rebuild_count, 42);
@@ -179,6 +196,9 @@ fn parity_set_warnings_preserves_other_fields() {
         frame_time_ms: 16.6,
         rebuild_count: 3,
         warnings: Vec::new(),
+        match_outcome: "playing".to_string(),
+        match_score: 0,
+        match_total_pickups: 0,
     });
     set_warnings(vec![
         "Sprite2D asset 'ghost.png' could not be loaded".to_string(),

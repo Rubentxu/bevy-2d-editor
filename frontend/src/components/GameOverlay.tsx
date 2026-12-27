@@ -32,7 +32,10 @@ export default function GameOverlay({ onStop }: GameOverlayProps) {
         Math.round(prev.frame_time_ms * 100) ===
           Math.round(m.frame_time_ms * 100) &&
         prev.rebuild_count === m.rebuild_count &&
-        JSON.stringify(prev.warnings) === JSON.stringify(m.warnings)
+        JSON.stringify(prev.warnings) === JSON.stringify(m.warnings) &&
+        prev.match_outcome === m.match_outcome &&
+        prev.match_score === m.match_score &&
+        prev.match_total_pickups === m.match_total_pickups
           ? prev
           : m,
       );
@@ -82,8 +85,35 @@ export default function GameOverlay({ onStop }: GameOverlayProps) {
               Auto-reloaded at {lastReloadedAt.toLocaleTimeString()}
             </span>
           )}
+          {/* TASK-571: shared-runtime match surface. `data-outcome`
+              carries the same wire names `play-scene` prints
+              (playing/win/lose_hazard/lose_enemy). */}
+          <span
+            data-testid="game-overlay-match"
+            data-outcome={metrics.match_outcome ?? "playing"}
+          >
+            {metrics.match_score ?? 0}/{metrics.match_total_pickups ?? 0}
+          </span>
         </div>
       )}
+      {metrics &&
+        metrics.match_outcome != null &&
+        metrics.match_outcome !== "playing" && (
+          <div
+            className="game-overlay-outcome"
+            data-testid="game-overlay-outcome"
+            data-outcome={metrics.match_outcome}
+            role="status"
+          >
+            {metrics.match_outcome === "win"
+              ? `Victory! ${metrics.match_score ?? 0}/${metrics.match_total_pickups ?? 0} seeds collected`
+              : metrics.match_outcome === "lose_enemy"
+                ? "Defeat — caught by the guardian"
+                : metrics.match_outcome === "lose_hazard"
+                  ? "Defeat — hazard"
+                  : metrics.match_outcome}
+          </div>
+        )}
       <button
         onClick={handleHotReloadRefresh}
         aria-label="Refresh hot-reload status"

@@ -29,3 +29,19 @@ body {
     transition-duration: 80ms !important;
   }
 }
+
+/* TASK-571: match outcome banner over the Play canvas. */
+.game-overlay-outcome {
+  position: absolute;
+  top: 12%;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 0.5rem 1.25rem;
+  border-radius: 0.5rem;
+  background: rgba(0, 0, 0, 0.72);
+  color: #fff;
+  font-size: 1.25rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
