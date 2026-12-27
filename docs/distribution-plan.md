@@ -1771,3 +1771,202 @@ candidato de §11, no de un nightly); las descargas por asset son
 las registradas por GitHub para v0.110.13 en la fecha de la
 evaluación y no prueban identidad de los descargantes; la firma
 sigue `NOT_RUN` (TASK-318), también para un hipotético nightly.
+
+## 19. Publicación en crates.io: evaluación condicionada a consumidores Rust (TASK-535 / DIST-16, draft)
+
+**Decisión: no publicar todavía en crates.io.** Esta sección es la
+evaluación del draft DIST-16 («no bloquear el binario ni web por
+publicación de librerías; refinarse/reabrirse si aparece demanda y
+cuenta autorizada»), no un compromiso de publicar: no se renombra
+ningún manifiesto, no se ejecuta ningún `cargo publish` real y no se
+tocan §5/§5.1, que siguen vigentes (nombres decididos en TASK-348,
+correcciones de manifiesto exigidas y estado *Blocked*). El veredicto
+no es técnico («imposible»): tres crates ya empaquetan en dry-run y
+los nombres `bevy2d-*` están libres hoy. Lo que no existe es el
+consumidor Rust externo que el propio DIST-16 pone como premisa, y
+sin él publicar sería asumir el mantenimiento de nueve paquetes —
+renombrado, bumps coordinados, compatibilidad semver pública —
+«por si acaso».
+
+### Evidencia de demanda: ausencia literal en el repo y en el tracker
+
+Búsqueda ejecutada el 2026-12-27 sobre el repo (ficheros versionados)
+y sobre GitHub (solo lectura), con el mismo método que §15–§17:
+
+- **GitHub Issues**: `gh issue list --state all` devuelve 6 issues
+  en total (cerrados #132, #130, #92, #15, #14; abierto #19, un
+  panic de `SystemTime::now()` en wasm32). Ninguno trata de crates,
+  librerías Rust ni consumo embebido. `gh search issues
+  --repo Rubentxu/bevy-2d-editor` con `crates.io OR "cargo add" OR
+  crate OR libreria OR library` → `[]` (sin resultados).
+- **Repo**: `crates.io` fuera de `Cargo.lock` (cuyas URLs son
+  *nuestras* dependencias aguas arriba, no demanda de las nuestras)
+  aparece en 26 líneas de 7 ficheros, todos internos: este plan
+  (16, §1/§5/§5.1/§6/§10), TASK-315 (3), TASK-348 (2), el comentario
+  del SBOM en `scripts/generate-sbom.mjs` (2) y 3 comentarios
+  incidentales ajenos (metadatos de Bevy en `editor-model`,
+  ruta del registro en un hook TS). `cargo add` → 0 líneas;
+  dependencia git propia (`git = "https://github.com/Rubentxu/…"`)
+  → 0 líneas. No hay ningún `Cargo.toml` en `examples/`, `kits/` ni
+  `gallery/` (son assets de escena/datos, no crates consumidores
+  externos), y el README no contiene instrucciones de consumo como
+  librería Rust (su única línea `cargo` es `just setup` instalando
+  herramientas de desarrollo).
+- **Registro (sondeo de solo lectura, API pública de crates.io,
+  2026-12-27)**: los diez nombres actuales del workspace devuelven
+  HTTP 404 salvo `ai-proxy` → HTTP 200 (crate de un tercero,
+  `max_version 0.0.2-rc.17`, «The runtime firewall for AI…»); los
+  nueve nombres decididos `bevy2d-*` de §5.1 devuelven también 404.
+  Es decir: ningún crate nuestro está publicado (cero *reverse
+  dependencies* posibles) y ningún nombre `bevy2d-*` está ocupado
+  hoy — un 404 no reserva el nombre (sin cambios respecto al
+  sondeo de TASK-348 del 2026-12-25).
+- **Consumo existente = solo interno**: en el grafo del workspace,
+  `editor-model` tiene 7 consumidores internos, `gameplay-runtime`
+  5, `editor-protocol` y `editor-application` 3 cada uno,
+  `examples-bevy-harness` y `editor-storage-web` 1 (vía target),
+  y `editor-bevy` 1; `ai-proxy`, `editor-wasm` y
+  `editor-semantic-cohort` tienen 0. Es *dogfooding* del propio
+  repo, no demanda externa: TASK-520/521/526/530 y el bundle de
+  TASK-522 sirven hoy a los consumidores reales (navegador,
+  agentes e instaladores) sin pasar por crates.io, y un consumidor
+  Rust podría ya fijar dependencia git por tag desde el repo
+  público sin coste de registro alguno. crates.io añadiría
+  índice, versionado descubrible y docs.rs — no capacidad nueva
+  de consumo.
+
+### Inventario por crate y bloqueos si se preparara (auditoría 2026-12-27)
+
+Los 10 manifiestos `crates/*/Cargo.toml` declaran ya `license =
+"MIT OR Apache-2.0"` (SPDX corregido desde el `Apache-2.2` inválido
+de §5), `description` y `repository` (TASK-315, commit `f66dab8`):
+las correcciones 1–2 de §5 están aplicadas, y la 3 está aplicada
+mecánicamente (`version.workspace = true` → 0.110.13, y toda
+dependencia interna normal/target declara `version = "0.110.13"`
+junto a su `path`), aunque la decisión de publicar en 0.110.13
+frente a reiniciar en 0.1.0 sigue sin registrarse. Los textos
+`LICENSE-MIT`/`LICENSE-APACHE` raíz (los que viajan en el bundle de
+TASK-522) existen, pero **no viajan en el paquete cargo**: ningún
+directorio de crate contiene `LICENSE*` ni `README.md`, y
+`cargo package --list -p editor-model` (árbol limpio de HEAD)
+enumera 119 ficheros sin una sola licencia ni readme. Pruebas de
+empaquetado ejecutadas en ese mismo árbol limpio con
+`cargo publish --dry-run --no-verify` (sin subir nada):
+
+| Crate actual → nombre decidido (§5.1) | Dry-run `--no-verify` | Bloqueos específicos |
+| --- | --- | --- |
+| `editor-model` → `bevy2d-editor-model` | **Empaqueta** (119 ficheros) | Comunes. Sin dependencias internas; único crate con *metadata* docs.rs. El más listo |
+| `gameplay-runtime` → `bevy2d-gameplay-runtime` | **Empaqueta** (16 ficheros) | Comunes. La *feature* `bevy2d` (defecto) arrastra Bevy opcional; sin ella es superficie pura |
+| `ai-proxy` → `bevy2d-ai-proxy` | **Empaqueta** (25 ficheros), pero el nombre actual está ocupado (HTTP 200, tercero) | Comunes + renombrado obligatorio. Lib + bin (`main.rs`): su canal natural es el tarball (§2.1), no el registro |
+| `editor-protocol` → `bevy2d-editor-protocol` | Falla: «no matching package named `editor-model` found» en el índice | Comunes + orden de grafo (ver abajo) |
+| `editor-storage-web` → `bevy2d-editor-storage-web` | Falla: ídem (`editor-model`) | Comunes + orden. Deps wasm32 correctamente gateadas; valor externo solo en navegador (OPFS) |
+| `examples-bevy-harness` → `bevy2d-examples-harness` | Falla: ídem (`editor-model`) | Comunes + orden. Candidato plausible (ejecutar escenas sin editor), pero consume `editor-model` + `gameplay-runtime` + Bevy |
+| `editor-application` → `bevy2d-editor-application` | Falla: ídem (`editor-model`) | Comunes + orden. Empaqueta 2 binarios; su defecto arrastra Bevy vía `playtest-execution`; 5 *dev-deps* por `path` sin `version` |
+| `editor-bevy` → `bevy2d-editor-bevy` | Falla: «no matching package named `editor-application`» | Comunes + orden. Empaqueta 5 binarios; deps `wasm-bindgen` incondicionales (compilan en nativo — `js-sys` verificado suelto —, pero su superficie útil es wasm32); 1 *dev-dep* por `path` sin `version` |
+| `editor-wasm` → `bevy2d-editor-wasm` | Falla: ídem (`editor-application`) | Comunes + orden + decisión de producto: `crate-type = [cdylib, rlib]` con `[lib] name = "editor_application"` (el mismo nombre de lib que `editor-application`); el `cdylib` alimenta el bundle y el `rlib` es *glue* wasm-bindgen para el navegador — publicarlo exige decidir si es un crate wasm32 publicable o excluirse como la cohorte |
+| `editor-semantic-cohort` (sin nombre decidido) | Error explícito: «cannot be published» (`publish = false`) | Excluido por diseño (cohorte de tests TASK-392, posterior a la tabla de §5.1: el workspace pasó de 9 a 10 miembros). Mantener `publish = false` |
+
+Bloqueos comunes a los nueve candidatos (la preparación, no la
+publicación, en una tarea dedicada si se desbloquea):
+
+1. **Renombrado `bevy2d-*` decidido y no aplicado** (§5.1): los
+   manifiestos conservan los nombres actuales; para `ai-proxy`
+   publicar con el nombre actual es imposible (ocupado). Implica
+   renombrar `package.name` y las claves de dependencia interna en
+   todo el workspace, re-sondeando cada nombre el mismo día (el
+   404 de hoy no reserva).
+2. **Fijar `[lib] name` antes de renombrar**: salvo `editor-wasm`,
+   ningún crate fija el nombre de su librería; renombrar el paquete
+   cambiaría el nombre de crate por defecto
+   (`editor_model` → `bevy2d_editor_model`) y rompería las rutas
+   `use` de los siete consumidores internos. La preparación debe
+   fijar primero `[lib] name = "<actual>"` en cada crate y probar
+   que el workspace compila sin tocar una sola ruta `use`.
+3. **Licencias y README dentro del paquete**: incluir los textos
+   MIT/Apache en cada crate (hoy no viajan, ver arriba) y un
+   `README.md` mínimo por crate con el ejemplo de consumo; sin
+   `homepage`/`documentation`/`keywords`/`categories` (ausentes en
+   los 10) el registro funciona, pero la página del crate queda
+   sin superficie de descubrimiento.
+4. **MSRV declarada**: ningún crate declara `rust-version`;
+   9 usan `edition = "2024"` (Rust ≥ 1.85 implícito) y `ai-proxy`
+   `edition = "2021"`. Declarar `rust-version` por crate tras
+   probarla, no por inferencia de la edition.
+5. **Decisión de versión registrada** (§5 punto 3): publicar en el
+   tren 0.110.13 o reiniciar en 0.1.0 como conjunto, consciente de
+   que la primera publicación fija compatibilidad semver pública
+   desde ese número.
+6. **Orden de grafo en la verificación**: seis de nueve dry-runs
+   ya fallan *antes* de empaquetar porque sus dependencias internas
+   aún no existen en el índice — por construcción, el dry-run
+   completo de un dependiente solo puede pasar tras subir sus
+   hojas. Es la causa literal de que la AC#1 de TASK-315 siga sin
+   marcar pese a estar Done como bloqueada: la preparación debe
+   verificar dependientes desde el paquete extraído (reescribiendo
+   `path`→versión) y reservar el dry-run contra el índice para
+   después de la primera subida autorizada, crate a crate en
+   orden (`editor-model`/`gameplay-runtime`/`ai-proxy` primero).
+
+### Condición observable de desbloqueo
+
+Se prepara (y solo entonces se publica) cuando se cumplan las tres,
+verificables sin interpretar intenciones:
+
+1. **Consumidor Rust concreto nombrado**: un proyecto u organización
+   externa identificable (repositorio, issue enlazado o acuerdo
+   escrito con su responsable) que se comprometa a depender de al
+   menos un crate `bevy2d-*` concreto fijando versión en una release
+   publicada de este repo, **o** ≥3 peticiones independientes de
+   usuarios en el tracker pidiendo consumo vía crates.io. El
+   consumo interno del workspace (§2.3) y las menciones de este
+   plan no cuentan como demanda: es la premisa literal de DIST-16
+   («solo si hay consumidores Rust») y de la AC de TASK-535.
+2. **Cuenta y autorización del operador**: cuenta de crates.io del
+   operador (con token acotado a la familia `bevy2d-*`) y
+   autorización explícita de publicación — la que DIST-16 llama
+   «cuenta autorizada» y TASK-315 dejó registrada como bloqueada
+   en su AC#2. Ninguna evidencia en el repo acredita hoy ninguna
+   de las dos; no se simulan.
+3. **Preparación mecánica verificable** (tarea dedicada posterior a
+   esta evaluación): re-sondeo de nombres el día del renombrado
+   (404 en la API ese mismo día), `[lib] name` fijados con el
+   workspace verde sin tocar rutas `use`, textos de licencia y
+   README mínimo dentro de cada paquete, `rust-version` probada
+   por crate, decisión de versión registrada (punto 5) y dry-run
+   de las hojas en verde con la verificación de dependientes
+   hecha desde el paquete extraído (punto 6).
+
+Cumplidas, el alcance es el mínimo que el consumidor nombre —
+empezando por las hojas (`bevy2d-editor-model`,
+`bevy2d-gameplay-runtime` y, si el grafo lo exige,
+`bevy2d-editor-protocol`), nunca los nueve por defecto— y
+`editor-semantic-cohort`/`editor-wasm` quedan fuera salvo petición
+wasm32 explícita separada. Estimación de orden de magnitud (no
+medida: no se ha ejecutado preparación ni publicación alguna):
+renombrado con pins de lib, licencias/readmes y verificación del
+grafo ≈ 1–2 días tras el desbloqueo; recurrente por release, bump
+coordinado + dry-run en orden de grafo ≈ minutos–decenas de
+minutos si entra como etapa del pipeline, más el compromiso
+permanente de compatibilidad semver pública que hoy no existe.
+Hasta entonces, el estado correcto es este draft: ni renombrado a
+medias ni paquete publicado «por si acaso», y el binario y la web
+siguen exactamente igual (§2.1, §6–§9).
+
+Lo no verificado: ningún build de verificación completo
+(`cargo publish --dry-run` sin `--no-verify`, es decir, compilación
+desde el paquete) se ha ejecutado — los resultados de arriba prueban
+empaquetado y resolución de índice, no compilación; la compilación
+nativa/docs.rs de los crates orientados a wasm (`editor-wasm`,
+`editor-bevy`, `editor-storage-web`) no se ha probado en esta
+evaluación (solo `js-sys` suelto, que compila en nativo); el efecto
+de las *dev-deps* por `path` sin `version` sobre el empaquetado no
+está probado (el dry-run de sus crates aborta antes, resolviendo
+las dependencias normales); la demanda fuera de GitHub/el repo
+(foros, correo, buscadores del registro) no se ha sondeado; la
+existencia de cuenta/token del operador no consta en el repo ni se
+ha verificado contra la API (sin credenciales); el sondeo de
+nombres es una foto del 2026-12-27 y un 404 no reserva ningún
+nombre; el texto íntegro de `/tmp/r14/propuestas.md#DIST-16` no era
+accesible desde el entorno de esta evaluación (el texto aplicado
+es el de la descripción de TASK-535, que lo cita); los costes son
+estimación, no medición.
