@@ -1,9 +1,10 @@
 ---
 id: TASK-529
 title: Ofrecer instalación web PWA con estado de actualización honesto
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T20:36:25Z'
+updated_date: '2026-12-27T08:00:37Z'
 labels:
   - r14
   - distribucion

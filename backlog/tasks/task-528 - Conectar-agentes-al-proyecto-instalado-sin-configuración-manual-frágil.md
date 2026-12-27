@@ -1,9 +1,10 @@
 ---
 id: TASK-528
 title: Conectar agentes al proyecto instalado sin configuración manual frágil
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T20:36:16Z'
+updated_date: '2026-12-27T08:00:36Z'
 labels:
   - r14
   - distribucion
