@@ -642,9 +642,9 @@ es autoridad separada.
    | --- | --- | --- | --- |
    | `x86_64-unknown-linux-gnu` (nativo) | **Publicado**: `bevy2d-editor-0.110.12-native-x86_64-unknown-linux-gnu.tar.gz` | Ejecutado: PASS=18 FAIL=0 SKIP=1 (§8, run 3); assets remotos verificados con `gh release view v0.110.12` (solo este nativo + web + `SHA256SUMS` + SBOM) | Construido en el host `x86_64-unknown-linux-gnu` con glibc dinámica del host (glibc 2.44 observada en esta máquina). Consumidor: Linux x86_64 con glibc compatible. Nota histórica (superada por TASK-521, §2.4): aquella construcción host no declaraba suelo mínimo probado; desde TASK-521 el suelo declarado y verificado es Ubuntu 24.04 LTS/glibc 2.39 y el build de release corre en ese entorno fijado. Sin artefacto musl (`x86_64-unknown-linux-musl` no construido — `NOT_RUN`) |
    | Web (bundle estático WASM/JS) | **Publicado**: `bevy2d-editor-0.110.12-web-x86_64-unknown-linux-gnu.tar.gz` (el sufijo es el host de build, no una restricción de SO del consumidor) | Ejecutado: `GET /`, entry JS y asset WASM → 200 (§8) | Consumidor: navegador Chromium-class en cualquier SO (§4). No existe binario de escritorio; el bundle no es un artefacto por SO |
-   | `aarch64-apple-darwin` | **FUERA — `NOT_RUN`** | No ejecutado | Sin host macOS en este entorno: la stdlib de rustup está instalada, pero no hay linker ni SDK de Apple (`x86_64-apple-darwin-clang` y `aarch64-apple-darwin-clang` ausentes; el `clang` presente es el de Linux, sin SDK de macOS). Haría falta: host macOS Apple Silicon con Xcode Command Line Tools (el SDK de Apple solo puede emplearse en hardware Apple), GNU tar/coreutils (ver auditoría), pipeline nativo en ese host y smoke allí |
+   | `aarch64-apple-darwin` | **FUERA — `NOT_RUN`** | No ejecutado | Sin host macOS en este entorno: la stdlib de rustup está instalada, pero no hay linker ni SDK de Apple (`x86_64-apple-darwin-clang` y `aarch64-apple-darwin-clang` ausentes; el `clang` presente es el de Linux, sin SDK de macOS). Haría falta: host macOS Apple Silicon con Xcode Command Line Tools (el SDK de Apple solo puede emplearse en hardware Apple), GNU tar/coreutils (ver auditoría), pipeline nativo en ese host y smoke allí. Re-sondeo TASK-531 (2026-12-27): sin cambio de estado — sigue sin SDK/linker Apple en este host; evidencia y desbloqueo exacto en la actualización TASK-531 al final de este punto 7 |
    | `x86_64-apple-darwin` | **FUERA — `NOT_RUN`** | No ejecutado | Mismo motivo que la fila anterior para Intel: sin host macOS ni SDK/linker de Apple en este entorno. Haría falta: host macOS (Intel o Apple Silicon) con Xcode Command Line Tools + GNU tar/coreutils, pipeline nativo en ese host y smoke allí |
-   | `x86_64-pc-windows-gnu` | **FUERA — `NOT_RUN`** | No ejecutado | La stdlib de rustup está instalada, pero no hay linker mingw (`x86_64-w64-mingw32-gcc` ausente) ni host Windows para ejecutar el smoke (que además asume nombres sin `.exe`, ver auditoría). Haría falta: host Windows con Git Bash/MSYS2 y mingw (pipeline nativo y smoke allí), o mingw en Linux solo para compilar **más** un host Windows para el smoke; el artefacto seguiría siendo `.tar.gz` (sin ZIP) |
+   | `x86_64-pc-windows-gnu` | **FUERA — `NOT_RUN`** | No ejecutado | La stdlib de rustup está instalada, pero no hay linker mingw (`x86_64-w64-mingw32-gcc` ausente) ni host Windows para ejecutar el smoke (que además asume nombres sin `.exe`, ver auditoría). Haría falta: host Windows con Git Bash/MSYS2 y mingw (pipeline nativo y smoke allí), o mingw en Linux solo para compilar **más** un host Windows para el smoke; el artefacto seguiría siendo `.tar.gz` (sin ZIP). Re-sondeo TASK-531 (2026-12-27): build cruzado intentado y fallido por `dlltool` mingw ausente (EXIT=101, literal abajo); estado sin cambio: compilado NO, arrancado `NOT_RUN` |
    | `x86_64-pc-windows-msvc` | **FUERA — `NOT_RUN`** | No ejecutado | Ni siquiera está instalado el target en rustup (solo consta `x86_64-pc-windows-gnu`) y no hay MSVC en un host Linux. Haría falta: host Windows con Visual Studio Build Tools (MSVC), `rustup target add x86_64-pc-windows-msvc`, que el runner `sh` de PipelineK funcione allí y smoke en ese host |
 
    Auditoría de la parametrización por target (HEAD `1984d98`):
@@ -696,6 +696,129 @@ es autoridad separada.
      Linux, el web, `SHA256SUMS` y el SBOM, declarando «Other platforms
      are not claimed yet». Ninguno promete macOS/Windows; por eso ni el
      README ni la release publicada cambian en esta tarea.
+
+   **Actualización de evidencia (TASK-531/DIST-12, 2026-12-27; HEAD
+   `7e997a15e966…`, árbol sucio con 293 entradas ajenas sin commitear —
+   los builds de sondeo compilan ese working tree tal cual, sin candidato
+   nuevo).** Sucesora de TASK-317 (Done; su nota R14 ya apunta aquí; no
+   se reabre). Dependencias consumidas: identidad de candidato
+   (TASK-520) y certificación sobre bytes (TASK-524, §11 — certifica el
+   candidato Linux de Ubuntu 24.04/glibc 2.39 según TASK-521 y **no**
+   transfiere evidencia a macOS/Windows; ninguna plataforma se marca
+   verificada por analogía). Host de sondeo: Linux x86_64 (Bazzite 45,
+   glibc 2.44), rustc 1.99.0 (stable). «Compilado» y «arrancado» se
+   registran por separado; «check» (type-check sin link) nunca cuenta
+   como compilación de binario.
+
+   | Plataforma | Compilado | Arrancado | Bloqueo exacto |
+   | --- | --- | --- | --- |
+   | Windows `x86_64-pc-windows-gnu` | NO (link imposible; check puro PASS) | `NOT_RUN` | Falta mingw-w64 (`dlltool`) y host Windows |
+   | Windows `x86_64-pc-windows-msvc` | NO (target ni instalado) | `NOT_RUN` | Falta target rustup + MSVC en host Windows |
+   | macOS `aarch64-apple-darwin` | NO (SDK Apple ausente; check puro PASS) | `NOT_RUN` | Falta host macOS con Xcode CLT |
+   | macOS `x86_64-apple-darwin` | NO (mismo motivo) | `NOT_RUN` | Falta host macOS con Xcode CLT |
+
+   Infraestructura cruzada caracterizada hoy (sin cambios): std de
+   rustup instaladas para `aarch64-apple-darwin`, `x86_64-apple-darwin`
+   y `x86_64-pc-windows-gnu` (`rustup target list --installed`);
+   `x86_64-pc-windows-msvc` **no** instalada. Sin
+   `x86_64-w64-mingw32-gcc`/`-dlltool`, sin wine, sin osxcross ni SDK de
+   Apple (el `clang` presente es linuxbrew/Linux). Sin CI remota (`.github/workflows`
+   no existe) y ningún pipeline declara stage cruzado: en
+   `pipelines/` los únicos `--target` son `wasm-pack --target web` y
+   `tsc --target ES2022`. El pipeline de release sigue siendo nativo del
+   host (build sin `--target`; empaquetado caza `target/<triple>/release/`
+   y sufijo `.exe` vía `RELEASE_TARGET`, `scripts/package-release.sh:129-141`;
+   identidad re-verificada hoy: `scripts/test-release-candidate-identity.sh`
+   → `identity-test: PASS=41 FAIL=0`, que cubre layouts `RELEASE_TARGET`
+   musl/aarch64-linux; el stub `.exe` queda registrado en la auditoría
+   2026-12-24 de arriba). Sin firma en ningún script (ni `codesign`/
+   `notarytool` para macOS ni `osslsigncode` para Windows): un binario
+   de estas plataformas nacería sin firmar (Gatekeeper/SmartScreen) y
+   **nada se ha firmado en esta tarea**.
+
+   Intentos ejecutados (literales; builds bajo `bld rust` sobre el
+   working tree sucio declarado):
+
+   ```text
+   $ bld rust cargo check --target aarch64-apple-darwin -p editor-model -p editor-protocol --locked
+       Finished `dev` profile target(s) in 25.49s   (DARWIN_CHECK_EXIT=0)
+   $ bld rust cargo check --target x86_64-pc-windows-gnu -p editor-model -p editor-protocol --locked
+       Finished `dev` profile target(s) in 24.04s   (WIN_CHECK_EXIT=0)
+   $ bld rust cargo build --target x86_64-pc-windows-gnu -p ai-proxy --locked
+   error: error calling dlltool 'x86_64-w64-mingw32-dlltool': No such file or directory (os error 2)
+   error: could not compile `parking_lot_core` (lib) due to 1 previous error
+   EXIT=101
+   $ bld rust cargo build --target aarch64-apple-darwin -p ai-proxy --locked
+   cargo:warning=cc: error: unrecognized command-line option '-mmacosx-version-min=11.0'
+   cargo:warning=cc: error: unrecognized command-line option '-arch'
+     error occurred in cc-rs: command did not execute successfully ... "-arch" "arm64" ... ring-0.17.14/.../curve25519.c
+   EXIT=101
+   ```
+
+   Es decir: el type-check cruzado de los crates puros pasa en ambos
+   targets, pero el link de binario es imposible hoy en los dos (mingw
+   ausente; `cc` de Linux sin SDK Apple) y el arranque ni siquiera se
+   intentó: `NOT_RUN` en macOS y Windows, sin candidato
+   `*-darwin`/`*-windows-*` producido ni promocionado. Prioridad entre
+   plataformas (`TASK-531` AC#1): el repo no contiene fuente de demanda
+   (usuarios/runner autorizado) que ordene macOS frente a Windows; se
+   deja documentado el desbloqueo de cada una y la primera ejecutada
+   será la del runner que el operador autorice, sin afirmar afinidad
+   no registrada.
+
+   Bloqueos exactos y paso que los desbloquea, por plataforma:
+
+   - **Windows gnu — compilar:** falta el toolchain mingw-w64.
+     Desbloqueo: instalar `mingw64-gcc`/`mingw64-binutils` (Fedora/
+     Bazzite) o `gcc-mingw-w64-x86-64` (Debian/Ubuntu) y repetir
+     `bld rust cargo build --target x86_64-pc-windows-gnu -p ai-proxy -p editor-application -p examples-bevy-harness --locked`.
+   - **Windows gnu — empaquetar/smoke:** `package-release.sh` ya
+     resuelve layout cruzado + `.exe`; pero
+     `scripts/verify-release-candidate.sh:203+` ejecuta nombres sin
+     `.exe` con `timeout` GNU, así que en Windows ni localizaría los
+     binarios. Desbloqueo: sufijo `.exe` derivado del target del
+     manifiesto en el verificador (mismo patrón que el empaquetador) y
+     corrida del pipeline nativo en host Windows con Git Bash/MSYS2 —
+     instalación, smoke de consumidores, rutas con espacios y
+     desinstalación allí (AC#2 de TASK-531, hoy entero `NOT_RUN`).
+   - **Windows gnu — resolución de hermanos `.exe` (consumo):** tres
+     huecos nombrados. (1) `resolve_mcp_server` en
+     `crates/editor-application/src/bin/editor-code-mode.rs:648` hace
+     `dir.join("editor-mcp-server")` sin `std::env::consts::EXE_SUFFIX`:
+     en Windows `sibling.exists()` sería falso y caería al fallback
+     PATH desnudo. (2) El SDK TS (`frontend/src/sdk/installed.ts`,
+     `cli-transport.ts`) no tiene manejo `win32`/`.exe` al spawnear
+     hermanos. (3) `scripts/install-user.sh` tampoco. Desbloqueo: sufijo
+     `EXE_SUFFIX` en (1) y equivalente en (2)/(3); no aplicado aquí —
+     `editor-code-mode.rs` trae 64 líneas sin commitear de otra sesión
+     y esta tarea no stagea trabajo ajeno; queda como fix exacto para
+     el dueño del fichero.
+   - **Windows msvc:** ni siquiera está el target en rustup. Desbloqueo:
+     host Windows con Visual Studio Build Tools (MSVC) +
+     `rustup target add x86_64-pc-windows-msvc` + pipeline/smoke nativos allí.
+   - **macOS (ambas arquitecturas) — compilar:** cross desde Linux
+     exigiría osxcross + SDK de Apple, cuyo uso está limitado por
+     licencia de Apple al hardware Apple; no cableado en el repo.
+     Desbloqueo: host macOS (Apple Silicon para `aarch64-apple-darwin`)
+     con Xcode Command Line Tools, GNU tar/coreutils (el empaquetador
+     usa `--sort=name --owner=0` y `sha256sum`; el verificador, `timeout`)
+     y pipeline nativo allí:
+     `bld rust pipelinek run pipelines/release/release.pipeline.kts`
+     (build del host, sin `--target`), smoke en ese host (instalación,
+     binarios hermanos, rutas con espacios, desinstalación) y, si se
+     quiere distribuir sin fricción, `codesign` + notarización — paso
+     hoy inexistente en los scripts y `NOT_RUN`.
+   - **Formato:** se mantiene `.tar.gz` por plataforma si se produce
+     (sin ZIP añadido); evidencia de apertura en cada host real:
+     `NOT_RUN`.
+
+   Lo no verificado en esta actualización: todo arranque nativo
+   macOS/Windows (instalación, consumo, desinstalación — AC#2), la
+   compilación enlazada de los 8 binarios en ambos targets, la firma/
+   notarización, y cualquier candidato de esas plataformas (ninguno
+   existe en `dist/candidates/`). La tabla de §10.7 mantiene por tanto
+   `FUERA — NOT_RUN` en las cuatro filas no-Linux y la release
+   publicada no cambia.
 8. **SBOM/firma** (TASK-318): SBOM CycloneDX ya generado desde el árbol
    del tag `v0.110.12` (§7), pendiente de subida como asset por el
    supervisor; firma Sigstore rechazada con motivo exacto (§7) hasta
