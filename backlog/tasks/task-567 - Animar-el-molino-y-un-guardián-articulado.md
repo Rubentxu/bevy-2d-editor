@@ -1,10 +1,10 @@
 ---
 id: TASK-567
 title: Animar el molino y un guardián articulado
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-27T08:59:01Z'
-updated_date: '2026-12-27T08:59:45Z'
+updated_date: '2026-12-27T11:38:00Z'
 labels:
   - r15
   - lumi

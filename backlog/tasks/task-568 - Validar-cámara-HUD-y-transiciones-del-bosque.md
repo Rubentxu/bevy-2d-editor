@@ -1,10 +1,10 @@
 ---
 id: TASK-568
 title: Validar cámara, HUD y transiciones del bosque
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-27T08:59:10Z'
-updated_date: '2026-12-27T08:59:46Z'
+updated_date: '2026-12-27T11:38:01Z'
 labels:
   - r15
   - lumi
