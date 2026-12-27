@@ -3,9 +3,10 @@ id: TASK-572
 title: >-
   Validar tipos en setComponentField del SDK/CLI: rechazar no-numericos y
   aceptar negativos por argv
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-27T10:25:37Z'
+updated_date: '2026-12-27T10:39:18Z'
 labels:
   - r15
   - lumi

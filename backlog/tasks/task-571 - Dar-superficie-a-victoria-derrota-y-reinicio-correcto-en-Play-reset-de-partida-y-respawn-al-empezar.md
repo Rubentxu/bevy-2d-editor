@@ -3,9 +3,10 @@ id: TASK-571
 title: >-
   Dar superficie a victoria/derrota y reinicio correcto en Play: reset de
   partida y respawn al empezar
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-27T10:25:28Z'
+updated_date: '2026-12-27T10:39:18Z'
 labels:
   - r15
   - lumi
