@@ -55,9 +55,9 @@ fi
 
 # --- container engine ---
 if command -v podman >/dev/null 2>&1; then
-  ENG=(podman); USERNS=(--userns=keep-id); Z=":z"
+  ENG=(podman); USERNS=(--userns=keep-id); Z=":z"; RO=":ro,z"
 elif command -v docker >/dev/null 2>&1; then
-  ENG=(docker); USERNS=(--user "$(id -u):$(id -g)"); Z=""
+  ENG=(docker); USERNS=(--user "$(id -u):$(id -g)"); Z=""; RO=":ro"
 else
   fail "podman or docker is required for the baseline build (no container engine found)"
 fi
@@ -82,9 +82,9 @@ echo "build-baseline: platform=Ubuntu 24.04 LTS glibc $BASELINE_GLIBC jobs=${CAR
   -e CARGO_TARGET_DIR=/work/target/baseline \
   -e CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-16}" \
   -v "$PWD:/work$Z" \
-  -v "$TOOLCHAIN_DIR:/rustup-toolchain:ro$Z" \
+  -v "$TOOLCHAIN_DIR:/rustup-toolchain$RO" \
   -v "$PWD/target/baseline-cargohome:/cargo-home$Z" \
-  -v "$REGISTRY_HOST:/cargo-registry:ro$Z" \
+  -v "$REGISTRY_HOST:/cargo-registry$RO" \
   "$IMAGE" bash -c '
     set -euo pipefail
     mkdir -p "$CARGO_HOME/registry" /tmp/home

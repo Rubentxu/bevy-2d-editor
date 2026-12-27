@@ -38,9 +38,9 @@ NATIVE_FILE="$(python3 -c 'import json,sys; m=json.load(open(sys.argv[1])); prin
 [ -n "$NATIVE_FILE" ] && [ -f "$CAND/$NATIVE_FILE" ] || { echo "smoke-baseline: ERROR native-package artifact not found in manifest" >&2; exit 2; }
 
 if command -v podman >/dev/null 2>&1; then
-  ENG=(podman); USERNS=(--userns=keep-id); Z=":z"
+  ENG=(podman); USERNS=(--userns=keep-id); Z=":z"; RO=":ro,z"
 elif command -v docker >/dev/null 2>&1; then
-  ENG=(docker); USERNS=(--user "$(id -u):$(id -g)"); Z=""
+  ENG=(docker); USERNS=(--user "$(id -u):$(id -g)"); Z=""; RO=":ro"
 else
   # No container engine: this check is NOT_RUN, never a PASS (task rule).
   echo "BASELINE-SMOKE baseline NOT_RUN no podman/docker available on this host"
@@ -57,7 +57,7 @@ PKG_DIR="$(dirname "$PKG_ROOT")"
 echo "smoke-baseline: candidate=$CAND artifact=$NATIVE_FILE engine=${ENG[0]} image=$IMAGE network=none"
 
 "${ENG[@]}" run --rm --network none "${USERNS[@]}" \
-  -v "$PKG_DIR:/opt/pkg:ro$Z" \
+  -v "$PKG_DIR:/opt/pkg$RO" \
   "$IMAGE" bash -c '
     set -u
     BIN=/opt/pkg/bin
