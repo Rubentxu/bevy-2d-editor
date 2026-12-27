@@ -1,9 +1,10 @@
 ---
 id: TASK-524
 title: Certificar los bytes distribuidos con recorridos reales de consumidor
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T20:35:42Z'
+updated_date: '2026-12-27T07:32:47Z'
 labels:
   - r14
   - distribucion
