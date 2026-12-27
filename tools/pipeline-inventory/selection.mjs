@@ -94,6 +94,22 @@
 // renamed away, stamp tampered/absent => stale, named explicitly).
 // A foreign/malformed --list report is list-error, not a valid
 // empty listing (parseListJson schema check).
+// TASK-607 (L17-10): change-kind lanes. Text/dialog contracts,
+// physics without a screen, and the final graphical/delivery proof
+// are selected by what changed, on top of the generic impact model:
+// localization changes select their headless contract tests and
+// dialog components select the import-dialog spec; physics changes
+// select the eight editor-bevy differentials plus the canonical
+// differential contract and the historical controls (undo/redo +
+// history authority); delivery changes (game build/plan + the
+// build-game.sh wrapper) select the clean-export contracts, which
+// assemble into fresh temp outputs. Every lane target must be
+// declared in cargo metadata (TASK-425): an undeclared witness or a
+// physics/text surface outside the exact trigger sets escalates the
+// whole plan to full — uncertain selection widens, never shrinks
+// (AC3). Queue/compile/test times are recorded separately by the
+// executor (plan.timings stays null here: the selector executes
+// nothing; scripts/build-game.sh prints its own timings line).
 // Receipt reuse (TASK-390 identity; TASK-402 shared contract): with
 // caller-supplied head+treeKey (tools/pipeline-receipts/tree-key.sh; the
 // fingerprint is never recomputed here) the plan reports the quick
@@ -214,6 +230,66 @@ const WITNESS_BY_CONFIG = new Map(BRIDGE_WITNESSES.map((w) => [w.config, w]));
 // never a same-named root file.
 const focalLaneCommand = (config, specRel) =>
   `cd frontend && npx playwright test --config=${config} tests/${specRel}`;
+// TASK-607 (L17-10): exact change-kind trigger sets (see header).
+// Texto -> diálogo: localization contracts headless (sin pantalla)
+// plus the import-dialog graphical proof for dialog components
+// (declared by the full cohort config, --list-verified, TASK-501).
+const TEXTO_RUST_WITNESSES = {
+  "crates/editor-model/src/localization.rs": [{ crate: "editor-model", target: "localization" }],
+  "crates/editor-application/src/localization_service.rs": [
+    { crate: "editor-semantic-cohort", target: "localization_service" },
+  ],
+};
+const DIALOG_FRONTEND_FILES = new Set([
+  "frontend/src/components/ConfirmDialog.tsx",
+  "frontend/src/components/PromptDialog.tsx",
+  "frontend/src/components/UnsavedChangesDialog.tsx",
+  "frontend/src/components/AssetUnsavedChangesDialog.tsx",
+  "frontend/src/components/CodeUnsavedChangesDialog.tsx",
+  "frontend/src/components/NoSavedProjectDialog.tsx",
+  "frontend/src/components/ImportDialog.tsx",
+  "frontend/src/components/BuildExportDialog.tsx",
+  "frontend/src/components/PlayWindowDialog.tsx",
+]);
+const DIALOG_SPEC = { config: "playwright.full.config.ts", spec: "import-dialog.spec.ts" };
+// Física sin pantalla -> los ocho diferenciales de editor-bevy, el
+// contrato diferencial canónico y los controles históricos.
+const FISICA_TRIGGER_FILES = new Set([
+  "crates/editor-model/src/physics.rs",
+  "crates/gameplay-runtime/src/collision.rs",
+  "crates/gameplay-runtime/src/movement.rs",
+  "crates/gameplay-runtime/src/jump.rs",
+  "crates/gameplay-runtime/src/enemy_patrol.rs",
+  "crates/gameplay-runtime/src/runtime.rs",
+  "crates/gameplay-runtime/src/replay.rs",
+]);
+const FISICA_DIFFERENTIALS = [
+  { crate: "editor-bevy", target: "actuator_parity" },
+  { crate: "editor-bevy", target: "gameplay_lab_parity" },
+  { crate: "editor-bevy", target: "hot_reload_play_mode_parity" },
+  { crate: "editor-bevy", target: "kernel_legacy_parity" },
+  { crate: "editor-bevy", target: "keyboard_input_state_parity" },
+  { crate: "editor-bevy", target: "preview_inspector_parity" },
+  { crate: "editor-bevy", target: "replay_preview_differential" },
+  { crate: "editor-bevy", target: "runtime_buses_parity" },
+  { crate: "editor-application", target: "differential_contract" },
+];
+const HISTORICAL_CONTROLS = [
+  { crate: "editor-application", target: "changeset_undo_redo" },
+  { crate: "editor-bevy", target: "task507_history_authority" },
+];
+// Entrega -> exportación limpia (fresh temp outputs, no reuse).
+const ENTREGA_TRIGGER_FILES = new Set([
+  "crates/editor-application/src/doctor/game_build.rs",
+  "crates/editor-application/src/doctor/game_plan.rs",
+  "crates/editor-application/src/doctor/game_build_cli.rs",
+  "crates/editor-application/src/bin/editor-build-cli.rs",
+  "scripts/build-game.sh",
+]);
+const ENTREGA_WITNESSES = [
+  { crate: "editor-application", target: "game_build" },
+  { crate: "editor-application", target: "game_plan" },
+];
 // TASK-449: focal specs wired into the existing domain/full cohorts
 // (inventory coverage); their dedicated playwright.taskXXX.config.ts
 // stay focal launchers on own ports. A change to one selects its
@@ -771,10 +847,19 @@ export function planSelection(root, files, { full = false, head = null, treeKey 
     discovered,
     unverified: [...focalUnverified],
   });
+  // TASK-607 AC3: queue/compile/test recorded separately by the
+  // executor of this plan (nulls here: the selector runs nothing).
+  const timings607 = {
+    queueMs: null,
+    compileMs: null,
+    testMs: null,
+    note: "TASK-607 AC3: plan only — executor records queue/compile/test separately; full gates stay mandatory on publish",
+  };
   const fallback = (reason) => ({
     mode: "full",
     reason,
     receipt,
+    timings: timings607,
     impact: null,
     focal: focalSnapshot([]),
     steps: [
@@ -795,7 +880,15 @@ export function planSelection(root, files, { full = false, head = null, treeKey 
     return true;
   };
   const cratesTouched = new Set();
-  const impact = { crates: {}, capabilityWitnesses: [], galleryWitnesses: [], guiWitnesses: [], courseWitnesses: [], focalWitnesses: [] };
+  const impact = {
+    crates: {},
+    capabilityWitnesses: [],
+    galleryWitnesses: [],
+    guiWitnesses: [],
+    courseWitnesses: [],
+    focalWitnesses: [],
+    task607: { texto: [], fisica: [], entrega: [] },
+  };
 
   // TASK-501: the SINGLE verified focal-lane path (R11-L). Every
   // (config, spec) lane the selector emits — bridge witnesses,
@@ -875,6 +968,25 @@ export function planSelection(root, files, { full = false, head = null, treeKey 
     return null;
   };
 
+  // TASK-607: verified witness targets for the change-kind lanes.
+  // Declared-in-metadata is proven before any command is emitted;
+  // any gap returns an escalation problem (caller -> fallback()).
+  const pushTask607Targets = (kind, witnesses, triggerPath, label) => {
+    const g = getGraph();
+    if (!g)
+      return `TASK-607 ${label} model unavailable (${graphProblem}); cannot verify ${kind} witnesses for ${triggerPath}; escalating to full`;
+    for (const w of witnesses) {
+      if (!declaresTestTarget(g, w.crate, w.target))
+        return `TASK-607 ${label} witness ${w.crate}:${w.target} not declared in cargo metadata; cannot verify impact for ${triggerPath}; escalating to full`;
+      const cmd = `${CARGO} -p ${w.crate} --test ${w.target} --locked`;
+      // Record the lane even when the generic model already selected
+      // the same command (dedup): the lane fired either way.
+      push(w.crate === "editor-model" ? "L0" : "L1", cmd, `TASK-607 ${label}: ${triggerPath}`);
+      if (!impact.task607[kind].includes(cmd)) impact.task607[kind].push(cmd);
+    }
+    return null;
+  };
+
   // TASK-404: cargo metadata graph, loaded lazily (only crate src
   // changes need it) and at most once per plan. Load/parse/model
   // failures are recorded, never thrown into a focal leak.
@@ -948,6 +1060,15 @@ export function planSelection(root, files, { full = false, head = null, treeKey 
           push(level, `${CARGO} -p ${crate} --test ${target} --locked`, `test file changed: ${p}`);
         }
       } else {
+        // TASK-607 AC3: a physics/text surface outside the exact
+        // trigger sets is uncertain impact -> full (widen, never
+        // silently narrow to the generic crate targets).
+        {
+          const base607 = p.split("/").pop() ?? "";
+          const known607 = TEXTO_RUST_WITNESSES[p] || FISICA_TRIGGER_FILES.has(p) || ENTREGA_TRIGGER_FILES.has(p);
+          if (!known607 && /physic|collision|localiz/i.test(base607))
+            return fallback(`TASK-607 uncertain physics/text surface outside the exact trigger sets; widening to full: ${p}`);
+        }
         // TASK-404: transitive model + features from cargo metadata.
         // Every uncertainty below returns fallback() before any of this
         // branch's steps can leak into the plan.
@@ -1084,6 +1205,25 @@ export function planSelection(root, files, { full = false, head = null, treeKey 
         // course regression; every other Rust change does not.
         if (COURSE_ROUTE_RUST.has(p)) {
           const problem = pushCourseRegression(p, `Rust Add Component route changed: ${p}`);
+          if (problem) return fallback(problem);
+        }
+        // TASK-607 change-kind lanes (additive on the generic model
+        // above; each witness proven declared in metadata first).
+        if (TEXTO_RUST_WITNESSES[p]) {
+          const problem = pushTask607Targets("texto", TEXTO_RUST_WITNESSES[p], p, "texto (diálogo, contratos sin pantalla)");
+          if (problem) return fallback(problem);
+        }
+        if (FISICA_TRIGGER_FILES.has(p)) {
+          const problem = pushTask607Targets(
+            "fisica",
+            [...FISICA_DIFFERENTIALS, ...HISTORICAL_CONTROLS],
+            p,
+            "física sin pantalla (ocho diferenciales + controles históricos)",
+          );
+          if (problem) return fallback(problem);
+        }
+        if (ENTREGA_TRIGGER_FILES.has(p)) {
+          const problem = pushTask607Targets("entrega", ENTREGA_WITNESSES, p, "entrega (exportación limpia)");
           if (problem) return fallback(problem);
         }
       }
@@ -1249,6 +1389,21 @@ export function planSelection(root, files, { full = false, head = null, treeKey 
           if (problem) return fallback(problem);
         }
       }
+      // TASK-607 AC2: dialog components select the import-dialog
+      // graphical proof (full-config declared, --list-verified);
+      // verification failure escalates to full, never drops.
+      if (DIALOG_FRONTEND_FILES.has(p)) {
+        const cmd = focalLaneCommand(DIALOG_SPEC.config, DIALOG_SPEC.spec);
+        const problem = pushFocalLane({
+          config: DIALOG_SPEC.config,
+          specRels: [DIALOG_SPEC.spec],
+          command: cmd,
+          triggerPath: p,
+          label: "TASK-607 texto: diálogo (import-dialog, prueba gráfica final)",
+        });
+        if (problem) return fallback(problem);
+        if (!impact.task607.texto.includes(cmd)) impact.task607.texto.push(cmd);
+      }
       continue;
     }
     if (p.startsWith("gallery/") && p.endsWith(".gallery.json")) {
@@ -1260,6 +1415,13 @@ export function planSelection(root, files, { full = false, head = null, treeKey 
       if (!declaresTestTarget(g, "editor-application", "gallery_corpus"))
         return fallback(`gallery corpus target editor-application:gallery_corpus not declared in cargo metadata; cannot verify impact: ${p}`);
       push("L1", `${CARGO} -p editor-application --test gallery_corpus --locked`, `gallery manifest changed: ${p} (corpus derives fixtures from disk)`);
+      continue;
+    }
+    // TASK-607 AC2: the delivery wrapper itself selects the clean
+    // export lane. Every other scripts/ path stays unknown -> full.
+    if (p === "scripts/build-game.sh") {
+      const problem = pushTask607Targets("entrega", ENTREGA_WITNESSES, p, "entrega (exportación limpia)");
+      if (problem) return fallback(problem);
       continue;
     }
     if (p.startsWith("tools/")) {
@@ -1280,7 +1442,15 @@ export function planSelection(root, files, { full = false, head = null, treeKey 
   if (cratesTouched.size > 2) return fallback(`changes span ${cratesTouched.size} crates; uncertainty falls back to full`);
   push("L0", INVENTORY_COMMAND, "suite inventory accompanies every selection");
   steps.sort((a, b) => a.level.localeCompare(b.level) || a.command.localeCompare(b.command));
-  return { mode: "focal", reason: `${norm.length} changed path(s), ${cratesTouched.size} crate(s)`, receipt, impact, focal: focalSnapshot(focalDiscovered), steps };
+  return {
+    mode: "focal",
+    reason: `${norm.length} changed path(s), ${cratesTouched.size} crate(s)`,
+    receipt,
+    timings: timings607,
+    impact,
+    focal: focalSnapshot(focalDiscovered),
+    steps,
+  };
 }
 
 const isMain = process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1];

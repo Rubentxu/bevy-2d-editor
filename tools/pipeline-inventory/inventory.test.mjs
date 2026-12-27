@@ -2164,3 +2164,134 @@ test("TASK-609 list-error causes are separated: json-import vs cargo-missing vs 
   assert.equal(erroredJson.results[0].state, "list-error");
   assert.equal(erroredJson.results[0].cause, "json-import");
 });
+
+// TASK-607 (L17-10): change-kind lanes — texto (diálogo), física sin
+// pantalla (ocho diferenciales + controles históricos) y entrega
+// (exportación limpia). Synthetic metadata proves the model without
+// the real Cargo graph; declaration is metadata membership, and any
+// gap or unknown physics/text surface widens to full (AC3).
+function meta607(overrides = {}) {
+  const base = {
+    "editor-model": ["localization", "rig_parity"],
+    "editor-application": ["differential_contract", "changeset_undo_redo", "game_build", "game_plan", "gallery_corpus", "rig_parity", "scene_cli"],
+    "editor-bevy": [
+      "actuator_parity", "gameplay_lab_parity", "hot_reload_play_mode_parity", "kernel_legacy_parity",
+      "keyboard_input_state_parity", "preview_inspector_parity", "replay_preview_differential",
+      "runtime_buses_parity", "rig_runtime", "task507_history_authority",
+    ],
+    "gameplay-runtime": [],
+    "editor-semantic-cohort": ["localization_service"],
+  };
+  return fakeMetadata(
+    Object.entries({ ...base, ...overrides }).map(([name, testTargets]) => ({ name, testTargets })),
+  );
+}
+
+const EIGHT_DIFFERENTIALS_607 = [
+  "actuator_parity", "gameplay_lab_parity", "hot_reload_play_mode_parity", "kernel_legacy_parity",
+  "keyboard_input_state_parity", "preview_inspector_parity", "replay_preview_differential", "runtime_buses_parity",
+];
+
+test("TASK-607 física: physics change selects the eight differentials, canonical contract and historical controls", (t) => {
+  const root = makeImpactFixture(t, { "crates/editor-model/src/physics.rs": "pub fn x() {}\\n" });
+  const plan = planSelection(root, ["crates/editor-model/src/physics.rs"], { metadataLoader: () => meta607() });
+  assert.equal(plan.mode, "focal");
+  const commands = plan.steps.map((s) => s.command);
+  for (const d of EIGHT_DIFFERENTIALS_607)
+    assert.ok(commands.some((c) => c.includes(`-p editor-bevy --test ${d}`)), `differential ${d} selected`);
+  assert.ok(commands.some((c) => c.includes("-p editor-application --test differential_contract")), "canonical differential contract");
+  assert.ok(commands.some((c) => c.includes("--test changeset_undo_redo")), "historical control: undo/redo");
+  assert.ok(commands.some((c) => c.includes("--test task507_history_authority")), "historical control: history authority");
+  assert.equal(plan.impact.task607.fisica.length, 11, "8 differentials + contract + 2 historical recorded");
+});
+
+test("TASK-607 texto: localization changes select the headless dialog contracts", (t) => {
+  const root = makeImpactFixture(t, {
+    "crates/editor-model/src/localization.rs": "pub fn x() {}\\n",
+    "crates/editor-application/src/localization_service.rs": "pub fn x() {}\\n",
+  });
+  const meta = meta607();
+  const model = planSelection(root, ["crates/editor-model/src/localization.rs"], { metadataLoader: () => meta });
+  assert.equal(model.mode, "focal");
+  assert.ok(model.impact.task607.texto.some((c) => c.includes("-p editor-model --test localization")), "model localization lane recorded");
+  const svc = planSelection(root, ["crates/editor-application/src/localization_service.rs"], { metadataLoader: () => meta });
+  assert.equal(svc.mode, "focal");
+  assert.ok(
+    svc.impact.task607.texto.some((c) => c.includes("-p editor-semantic-cohort --test localization_service")),
+    "localization service lane recorded",
+  );
+});
+
+test("TASK-607 texto: dialog component selects the import-dialog graphical proof (verified pair)", () => {
+  const dialogLister607 = () => ({
+    status: 0,
+    stdout: listJson([
+      ["chromium", "capabilities-smoke.spec.ts"],
+      ["chromium", "import-dialog.spec.ts"],
+    ]),
+    stderr: "",
+  });
+  const plan = planSelection(REPO, ["frontend/src/components/ConfirmDialog.tsx"], { listChecker: dialogLister607 });
+  assert.equal(plan.mode, "focal");
+  assert.ok(
+    plan.steps.some((s) => s.command.includes("--config=playwright.full.config.ts") && s.command.includes("tests/import-dialog.spec.ts")),
+    "import-dialog lane selected for a dialog component",
+  );
+  assert.ok(plan.impact.task607.texto.some((c) => c.includes("import-dialog.spec.ts")), "dialog lane recorded in impact.task607.texto");
+  assert.ok(
+    plan.focal.discovered.some((d) => d.config === "playwright.full.config.ts" && d.spec === "import-dialog.spec.ts"),
+    "dialog pair discovery-verified, not merely declared",
+  );
+});
+
+test("TASK-607 entrega: build-game.sh and doctor build paths select the clean-export contracts", (t) => {
+  const root = makeImpactFixture(t, { "crates/editor-application/src/doctor/game_build.rs": "pub fn x() {}\\n" });
+  const meta = meta607();
+  const wrapper = planSelection(root, ["scripts/build-game.sh"], { metadataLoader: () => meta });
+  assert.equal(wrapper.mode, "focal", "the delivery wrapper is a known entrega surface, not unknown-path full");
+  assert.ok(wrapper.impact.task607.entrega.some((c) => c.includes("--test game_build")), "clean export: game_build");
+  assert.ok(wrapper.impact.task607.entrega.some((c) => c.includes("--test game_plan")), "clean export: game_plan");
+  const doctor = planSelection(root, ["crates/editor-application/src/doctor/game_build.rs"], { metadataLoader: () => meta });
+  assert.equal(doctor.mode, "focal");
+  assert.equal(doctor.impact.task607.entrega.length, 2, "doctor build path selects both clean-export contracts");
+});
+
+test("TASK-607 AC3: unknown physics surface and undeclared entrega witness widen to full, never shrink", (t) => {
+  const root = makeImpactFixture(t, { "crates/editor-model/src/physics.rs": "pub fn x() {}\\n" });
+  const unknown = planSelection(root, ["crates/editor-model/src/physics_studio.rs"], { metadataLoader: () => meta607() });
+  assertNoFocalLeak(unknown);
+  assert.match(unknown.reason, /TASK-607 uncertain physics\/text surface/);
+  const undeclared = planSelection(root, ["scripts/build-game.sh"], {
+    metadataLoader: () => meta607({ "editor-application": ["differential_contract", "changeset_undo_redo", "game_build", "gallery_corpus", "rig_parity"] }),
+  });
+  assertNoFocalLeak(undeclared);
+  assert.match(undeclared.reason, /TASK-607 entrega.*game_plan.*not declared in cargo metadata/);
+});
+
+test("TASK-607 AC3: every plan carries the queue/compile/test timing contract (executor-recorded nulls)", (t) => {
+  const root = makeImpactFixture(t, { "crates/editor-model/src/physics.rs": "pub fn x() {}\\n" });
+  const focal = planSelection(root, ["crates/editor-model/src/physics.rs"], { metadataLoader: () => meta607() });
+  const full = planSelection(root, ["Cargo.lock"], { metadataLoader: () => meta607() });
+  for (const plan of [focal, full]) {
+    assert.deepEqual(
+      { q: plan.timings.queueMs, c: plan.timings.compileMs, t: plan.timings.testMs },
+      { q: null, c: null, t: null },
+      "selector executes nothing: times stay null for the executor",
+    );
+    assert.match(plan.timings.note, /queue\/compile\/test separately; full gates stay mandatory on publish/);
+  }
+});
+
+test("TASK-607 AC1/AC4: wrapper resolves --template before Cargo and prints separated timings; comparar.sh exists", () => {
+  const wrapper = readFileSync(join(REPO, "scripts/build-game.sh"), "utf8");
+  const parseIdx = wrapper.indexOf("EXPLICIT_TEMPLATE=");
+  const compileIdx = wrapper.indexOf("cargo build --release");
+  assert.ok(parseIdx > -1 && compileIdx > parseIdx, "explicit --template is parsed before any release compile");
+  assert.match(wrapper, /probe_template\(\)/, "template probe (identity before packaging)");
+  assert.match(wrapper, /build-game: timings queue=/, "separate queue/compile/build timings line");
+  assert.match(wrapper, /TEMPLATE_SOURCE="explicit"/, "explicit template source recorded");
+  const comparar = readFileSync(join(REPO, "tools/pipeline-inventory/comparar.sh"), "utf8");
+  assert.match(comparar, /--skip-build/, "comparar supports probe-only mode");
+  assert.match(comparar, /sin defaults/, "clean-build-without-defaults contract documented");
+  assert.match(comparar, /comparar: timings queue=/, "comparar records queue/compile/probe separately");
+});
