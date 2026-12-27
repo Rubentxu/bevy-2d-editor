@@ -28,6 +28,10 @@
       "types": "./dist/mcp-transport.d.ts",
       "default": "./dist/mcp-transport.js"
     },
+    "./installed.js": {
+      "types": "./dist/installed.d.ts",
+      "default": "./dist/installed.js"
+    },
     "./package.json": "./package.json"
   },
   "files": [

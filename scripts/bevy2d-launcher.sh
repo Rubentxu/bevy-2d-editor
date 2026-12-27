@@ -7,7 +7,7 @@
 # BEVY2D_APP_DIR override), and the installed identity comes from the
 # receipt written at install time (from CANDIDATE-MANIFEST.json, TASK-520).
 #
-# Subcommands: open | version [--json] | doctor | uninstall | help
+# Subcommands: open | version [--json] | doctor | agent-config | uninstall | help
 # Nothing here starts the AI proxy or an MCP server; `open` only serves
 # the installed web bundle on loopback with frontend/scripts/
 # serve-bundle.mjs semantics (TASK-522), vendored into the payload.
@@ -46,6 +46,12 @@ Uso:
   bevy2d version [--json]                 Identidad instalada (del receipt:
                                           version, commit, target, digests).
   bevy2d doctor                           Diagnostico de la instalacion.
+  bevy2d agent-config --project-dir DIR   Imprime el fragmento MCP del
+                                          proyecto (solo stdout: nunca
+                                          escribe la configuracion de
+                                          ningun agente). Lectura por
+                                          defecto (--read-only); --write
+                                          solo con proyecto autorizado.
   bevy2d uninstall                        Desinstala solo los ficheros
                                           propios registrados en el receipt.
   bevy2d help                             Esta ayuda.
@@ -191,6 +197,27 @@ DIGESTS
   else
     report FAIL bin-links "enlaces ausentes o ajenos a $APP_DIR en $R_BIN_HOME:$LINK_FAIL; reinstala"
   fi
+  # Agent surface (TASK-528): the MCP/CLI binaries an agent spawns via
+  # `bevy2d agent-config` must report the receipt version — a mismatch
+  # here is the named incompatible_version cause, not an opaque
+  # protocol failure at first use.
+  AGENT_VERSION_FAIL=""
+  for b in editor-mcp-server editor-scene-cli; do
+    BIN_PATH="$R_BIN_HOME/$b"
+    [ -x "$BIN_PATH" ] || BIN_PATH="$CURRENT_DIR/native/bin/$b"
+    if [ -x "$BIN_PATH" ]; then
+      BIN_OUT="$(timeout 10 "$BIN_PATH" --version 2>/dev/null | head -n 1)"
+      BIN_VER="$(printf '%s' "$BIN_OUT" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?' | head -n 1)"
+      [ "$BIN_VER" = "$R_VERSION" ] || AGENT_VERSION_FAIL="$AGENT_VERSION_FAIL $b='$BIN_VER'"
+    else
+      AGENT_VERSION_FAIL="$AGENT_VERSION_FAIL $b='<ausente>'"
+    fi
+  done
+  if [ -z "$AGENT_VERSION_FAIL" ]; then
+    report PASS agent-binary-version "editor-mcp-server/editor-scene-cli --version == receipt version=$R_VERSION (superficie de agentes TASK-528)"
+  else
+    report FAIL agent-binary-version "version de binarios de agente difiere del receipt:$AGENT_VERSION_FAIL (receipt version=$R_VERSION); instalacion incompatible, reinstala el mismo candidato"
+  fi
   if [ "$FAILURES" -eq 0 ]; then
     echo "DOCTOR result=PASS failures=0"
     return 0
@@ -250,6 +277,46 @@ PY
   exec node "$SERVE_BUNDLE" "$WEB_ROOT" --port "$PORT" --host "$HOST"
 }
 
+cmd_agent_config() {
+  # Per-project MCP fragment (TASK-528, DIST-09): printed to stdout
+  # only — this never writes any agent host configuration. The
+  # command path comes from the install receipt's links; the project
+  # dir must already exist (it becomes the server's authorized root).
+  require_receipt
+  PROJECT_DIR=""; WITH_WRITE=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --project-dir) [ $# -ge 2 ] || fail "bevy2d agent-config: --project-dir necesita un valor" 2; PROJECT_DIR="$2"; shift 2 ;;
+      --project-dir=*) PROJECT_DIR="${1#--project-dir=}"; shift ;;
+      --write) WITH_WRITE=1; shift ;;
+      *) fail "bevy2d agent-config: argumento desconocido $1 (usa bevy2d help)" 2 ;;
+    esac
+  done
+  [ -n "$PROJECT_DIR" ] || fail "bevy2d agent-config: --project-dir <dir> explicito requerido (sin glob ni escaneo de proyectos)" 2
+  if [ ! -d "$PROJECT_DIR" ]; then
+    fail "bevy2d agent-config: proyecto no autorizado: --project-dir '$PROJECT_DIR' no existe o no es un directorio; crea el proyecto o corrige la ruta (nada configurado)" 2
+  fi
+  PROJECT_ABS="$(cd "$PROJECT_DIR" && pwd -P)"
+  MCP_BIN="$(python3 - "$RECEIPT" <<'PY'
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as fh:
+    r = json.load(fh)
+paths = r.get("paths") or {}
+links = paths.get("links") or {}
+print(links.get("editor-mcp-server") or f"{paths.get('bin_home', '')}/editor-mcp-server")
+PY
+)"
+  [ -n "$MCP_BIN" ] && [ -x "$MCP_BIN" ] || fail "bevy2d agent-config: instalacion/ruta: editor-mcp-server no ejecutable en '$MCP_BIN' (receipt $RECEIPT); reinstala con scripts/install-user.sh" 2
+  python3 - "$MCP_BIN" "$PROJECT_ABS" "$WITH_WRITE" <<'PY'
+import json, sys
+command, project_dir, with_write = sys.argv[1], sys.argv[2], sys.argv[3] == "1"
+args = ["--project-dir", project_dir]
+if not with_write:
+    args.append("--read-only")
+print(json.dumps({"mcpServers": {"bevy-editor": {"command": command, "args": args}}}, indent=2))
+PY
+}
+
 cmd_uninstall() {
   UNINSTALLER="$APP_DIR/uninstall-user.sh"
   [ -f "$UNINSTALLER" ] || fail "no se encuentra $UNINSTALLER; usa scripts/uninstall-user.sh del checkout/candidato" 2
@@ -261,6 +328,7 @@ main() {
     open) shift; cmd_open "$@" ;;
     version) shift; cmd_version "${1:-}" ;;
     doctor) cmd_doctor ;;
+    agent-config) shift; cmd_agent_config "$@" ;;
     uninstall) cmd_uninstall ;;
     help|-h|--help) usage ;;
     *) echo "bevy2d: ERROR comando desconocido $1" >&2; usage >&2; exit 2 ;;

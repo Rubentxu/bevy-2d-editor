@@ -69,14 +69,32 @@ Tools: `discover`, `describe`, `inspect`, `scene.create`,
 `scene.get`, `scene.save`, `scene.list`, `lens.list`, `lens.query`.
 There is deliberately no tool returning a full scene document.
 
-Client configuration (e.g. an MCP host):
+Client configuration (e.g. an MCP host) — **installed application
+(TASK-526/528, preferred)**: generate the per-project fragment from
+the install receipt instead of hand-copying paths that go stale when
+the checkout/candidate moves:
+
+```sh
+bevy2d agent-config --project-dir /abs/path/to/project > fragment.json
+# merge fragment.json into your MCP host's configuration yourself;
+# the generator only prints to stdout — it never writes host config
+```
+
+The fragment pins the installed `editor-mcp-server` (receipt
+`paths.links`, absolute) and stays read-only (`--read-only` refuses
+every non-read tool with `permission_denied`): pass `--write` only
+for a project the agent is authorized to modify. `bevy2d doctor`
+additionally reports `agent-binary-version` (MCP/CLI binaries vs the
+receipt version) so an incompatible install is named up front.
+
+Development alternative (checkout build, hand-written paths):
 
 ```json
 {
   "mcpServers": {
     "bevy-editor": {
       "command": "/abs/path/to/target/debug/editor-mcp-server",
-      "args": ["--project-dir", "/abs/path/to/project"]
+      "args": ["--project-dir", "/abs/path/to/project", "--read-only"]
     }
   }
 }
@@ -120,6 +138,16 @@ EDITOR_CODEMODE_OPENSANDBOX_API_KEY=<local key> \
 target/debug/editor-code-mode --project-dir <dir> --program program.mjs
 # stdout: exactly one JSON envelope; outcome=completed on success
 ```
+
+Installed application (TASK-528): spawn the installed
+`editor-code-mode` bin link instead (receipt `paths.links`) — the
+fail-closed gate is unchanged: without an explicitly configured,
+reachable OpenSandbox provider the run is rejected
+(`provider_unavailable`, exit 9, nothing executes), and the fragment
+above never fabricates a provider. GUI WebMCP likewise only registers
+tools when the page's own origin exposes `modelContext` over the open
+graphic session; it does not reach another origin's OPFS or the
+native stdio MCP server.
 
 Note: each `sceneSave` changes the revision; chain
 `expected_revision` from the previous save's return value.

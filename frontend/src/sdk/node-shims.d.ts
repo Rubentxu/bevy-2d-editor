@@ -37,7 +37,12 @@ declare module "node:child_process" {
   ): SpawnResult;
 }
 
+declare module "node:fs" {
+  export const constants: { X_OK: number };
+}
+
 declare module "node:fs/promises" {
+  export function access(path: string, mode?: number): Promise<void>;
   export function mkdtemp(prefix: string): Promise<string>;
   export function mkdir(
     path: string,
@@ -62,12 +67,15 @@ declare module "node:fs/promises" {
 
 declare module "node:os" {
   export function tmpdir(): string;
+  export function homedir(): string;
+  export function userInfo(): { username: string };
 }
 
 declare module "node:path" {
   export function join(...parts: string[]): string;
   export function dirname(path: string): string;
   export function resolve(...parts: string[]): string;
+  export function isAbsolute(path: string): boolean;
 }
 
 declare module "node:url" {

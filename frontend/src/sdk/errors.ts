@@ -31,6 +31,7 @@ export type SdkErrorKind =
   | "incompatible_kit"
   | "incompatible_version"
   | "permission_denied"
+  | "not_installed"
   | "store_error"
   | "usage"
   | "transport"
@@ -94,6 +95,32 @@ export interface PermissionDeniedError extends SdkErrorBase {
   kind: "permission_denied";
 }
 
+/** Why installed-application discovery (TASK-528) failed. */
+export type NotInstalledReason =
+  | "missing_receipt"
+  | "unparseable_receipt"
+  | "wrong_product"
+  | "missing_binary_link"
+  | "binary_not_executable"
+  | "owner_mismatch";
+
+/**
+ * No usable Bevy 2D Editor user installation (TASK-526 receipt) was
+ * found where discovery looked (TASK-528). Raised before any binary
+ * is spawned, naming the receipt path that was expected, so a
+ * missing/broken install is diagnosed as such — never as an opaque
+ * spawn or protocol failure against a stale hand-copied path.
+ */
+export interface NotInstalledError extends SdkErrorBase {
+  kind: "not_installed";
+  /** Discovery failure class. */
+  reason: NotInstalledReason;
+  /** Receipt path that was looked for. */
+  receiptPath: string;
+  /** Application directory derived from the resolution rules. */
+  appDir: string;
+}
+
 export interface StoreErrorInfo extends SdkErrorBase {
   kind: "store_error";
 }
@@ -121,6 +148,7 @@ export type SdkErrorInfo =
   | IncompatibleKitError
   | IncompatibleVersionError
   | PermissionDeniedError
+  | NotInstalledError
   | StoreErrorInfo
   | UsageError
   | TransportError

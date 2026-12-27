@@ -140,7 +140,8 @@ npm pack        # prepack rebuilds, then packs dist/ + README.md
 
 Entry points: `.` (core — builders, `EditorSdk`, errors, types) plus
 the Node-only transport subpaths `./cli-transport.js`,
-`./persistent-transport.js` and `./mcp-transport.js`.
+`./persistent-transport.js` and `./mcp-transport.js`, and
+`./installed.js` (TASK-528 installed-application discovery).
 
 The native binaries are NOT bundled in the npm package (and no
 postinstall step downloads them). The Node transports spawn
@@ -197,6 +198,42 @@ end to end outside the checkout: packs the `.tgz`, installs it in
 an isolated Node project, runs real CLI/persistent/MCP sessions
 against the candidate binaries, and checks that a mismatched
 binary is rejected by name on each transport.
+
+### Connecting to the installed application (TASK-528)
+
+When the editor is installed per-user (TASK-526,
+`scripts/install-user.sh`), consumers need not hand-copy binary
+paths at all: the `./installed.js` entrypoint resolves them from
+the install receipt (`receipt.json`: version/owner/`paths.links`):
+
+```ts
+import { discoverInstalledEditor, installedMcpFragment }
+  from "@bevy2d/editor-sdk/installed.js";
+import { createNodeMcpTransport } from "@bevy2d/editor-sdk/mcp-transport.js";
+
+const installed = await discoverInstalledEditor(); // XDG receipt, no PATH/repo search
+const transport = createNodeMcpTransport({
+  serverPath: installed.binaries["editor-mcp-server"],
+  projectDir,
+});
+const fragment = installedMcpFragment(installed, { projectDir }); // read-only MCP host fragment
+```
+
+Discovery is narrow by design: explicit `receiptPath`/`appDir`,
+else `$BEVY2D_APP_DIR`, else
+`${XDG_DATA_HOME:-~/.local/share}/bevy2d-editor/receipt.json` — no
+`PATH` scan, no checkout-relative guesses, no scanning other
+projects. Failures are named before anything spawns: no usable
+install throws kind `not_installed` (`reason`: `missing_receipt`,
+`unparseable_receipt`, `wrong_product`, `missing_binary_link`,
+`binary_not_executable`, `owner_mismatch`; message names the
+expected receipt path); a receipt whose version is not this SDK's
+throws the TASK-527 `incompatible_version` naming both versions.
+Explicit `cliPath`/`serverPath` keep working unchanged. The shell
+equivalent for MCP hosts is `bevy2d agent-config --project-dir <dir>`
+(read-only unless `--write`; prints only, never writes host config);
+`scripts/test-agent-installed.sh` proves the whole installed-agent
+journey outside the checkout.
 
 ## Verify
 
