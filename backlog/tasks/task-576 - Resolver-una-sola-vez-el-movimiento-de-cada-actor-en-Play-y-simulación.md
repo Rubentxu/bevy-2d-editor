@@ -4,7 +4,7 @@ title: Resolver una sola vez el movimiento de cada actor en Play y simulación
 status: Done
 assignee: []
 created_date: '2026-12-27T14:54:26Z'
-updated_date: '2026-12-27T15:09:49Z'
+updated_date: '2026-12-27T21:07:32Z'
 labels: []
 dependencies: []
 priority: high
@@ -25,9 +25,21 @@ Fuente: Bevy-2D-R16-Play-Build-Export.zip (PG-02), integración 2026-12-27 sobre
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [ ] #1 Caracterizar jugador, lógica, ambos y ninguno. Elegir propietario explícito por actor. Ante ambigüedad pedir resolución antes de exportar, sin aplicar dos integradores.
-- [ ] #2 Compartir entrada de acciones y paso fijo. Preservar tick y semántica legacy para jugadores existentes. Cambio de modo o reinicio limpia entradas y acumulador.
-- [ ] #3 Prueba con orden de registro alterado y 30/60/144 FPS produce un efecto por pulso y no depende del render. Mantener TASK-555 y Forest sin reescribir sus expectativas.
+- [x] #2 Compartir entrada de acciones y paso fijo. Preservar tick y semántica legacy para jugadores existentes. Cambio de modo o reinicio limpia entradas y acumulador.
+- [x] #3 Prueba con orden de registro alterado y 30/60/144 FPS produce un efecto por pulso y no depende del render. Mantener TASK-555 y Forest sin reescribir sus expectativas.
 <!-- AC:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+created: 2026-12-27T21:07:31Z
+
+---
+
+Reconciliación TASK-608 (2026-12-27): casillas marcadas = rerun de cierre declarado + commit ancestro + artefacto en HEAD; re-verificación en la revisión actual NOT_RUN. AC1 sin marcar: EnemyPatrol sin gate y gate no cableado en el crate de export (residuo declarado). Tangenciales: TASK-600/611/612.
+
+---
+<!-- COMMENTS:END -->
 
 ## Final Summary
 

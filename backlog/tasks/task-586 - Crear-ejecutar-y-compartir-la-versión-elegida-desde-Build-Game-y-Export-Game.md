@@ -4,7 +4,7 @@ title: Crear, ejecutar y compartir la versión elegida desde Build Game y Export
 status: Done
 assignee: []
 created_date: '2026-12-27T14:55:52Z'
-updated_date: '2026-12-27T16:03:57Z'
+updated_date: '2026-12-27T21:07:39Z'
 labels: []
 dependencies:
   - TASK-582
@@ -26,10 +26,22 @@ Fuente: Bevy-2D-R16-Play-Build-Export.zip (PG-09), integración 2026-12-27 sobre
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Selector de destino y perfil con escena inicial, lista ordenada, icono, nombre, versión y estimación. Acción primaria Build & Run. Errores enlazan al objeto o recurso. Preservar Ctrl+E para Rust.
+- [x] #1 Selector de destino y perfil con escena inicial, lista ordenada, icono, nombre, versión y estimación. Acción primaria Build & Run. Errores enlazan al objeto o recurso. Preservar Ctrl+E para Rust.
 - [ ] #2 Progreso por fase, cancelar, reintentar, abrir carpeta y exportar el build identificado. Avisar si el proyecto cambió. Ninguna acción disponible sin capacidad real o explicación.
 - [ ] #3 Recorrido completo solo con teclado y a 1280 px. Probar foco al cerrar, texto accesible, destino existente, espacio insuficiente y versión nueva durante el build.
 <!-- AC:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+created: 2026-12-27T21:07:39Z
+
+---
+
+Reconciliación TASK-608 (2026-12-27): casillas marcadas = rerun de cierre declarado + commit ancestro + artefacto en HEAD; re-verificación en la revisión actual NOT_RUN. AC2-AC3 sin marcar: ejecución nativa desde GUI NOT_RUN; espacio insuficiente/destino existente sin evidencia.
+
+---
+<!-- COMMENTS:END -->
 
 ## Final Summary
 

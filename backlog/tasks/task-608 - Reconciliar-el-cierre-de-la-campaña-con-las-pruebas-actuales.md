@@ -1,9 +1,10 @@
 ---
 id: TASK-608
 title: Reconciliar el cierre de la campaña con las pruebas actuales
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-27T20:15:02Z'
+updated_date: '2026-12-27T21:09:42Z'
 labels: []
 dependencies: []
 priority: medium
@@ -27,3 +28,9 @@ Fuente: Bevy-2D-R22-Rust.zip (L17-11), integración 2026-12-27 sobre 1b8577e. Re
 - [ ] #2 Revisar las casillas de TASK-575 a TASK-592 una por una, sin marcar en bloque ni degradar criterios.
 - [ ] #3 Cada laguna tiene responsable y referencia a la corrección o seguimiento existente.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Reconciliación aplicada sobre HEAD 53712c2 (solo lectura en la auditoría; NOT_RUN global: sin re-ejecución por árbol sucio ajeno y sin recibos PipelineK vigentes desde 2026-12-25). TASK-590: AC1 marcado; AC2-AC3 quedan sin marcar (partida humana NOT_RUN declarada, plantilla pre-583, invalidación selectiva solo nivel-3) con nota y seguimiento TASK-638. TASK-575..592: marcadas solo las casillas con rerun de cierre declarado + commit ancestro + artefacto en HEAD (575:1,3 · 576:2,3 · 577:×3 · 578:2 · 579:1,3 · 580:×3 · 582:×3 · 583:1,3 · 584:1,3 · 586:1 · 587:×3 · 588:×3 · 589:1 · 591:×3 · 592:4); el resto sin marcar con comentario de residuo y responsable. Hallazgos: 18 Done con 0 casillas (7 conditioned), fingerprint sin --profile vigente en HEAD (585), lock por proyecto ≠ por destino. Sucesoras creadas: TASK-638 (UAT humano), TASK-639 (Studio real), TASK-640 (escucha real). Sin reabrir ninguna Done.
+<!-- SECTION:FINAL_SUMMARY:END -->

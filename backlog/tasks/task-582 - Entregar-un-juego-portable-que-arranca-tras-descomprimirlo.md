@@ -4,7 +4,7 @@ title: Entregar un juego portable que arranca tras descomprimirlo
 status: Done
 assignee: []
 created_date: '2026-12-27T14:55:17Z'
-updated_date: '2026-12-27T15:48:58Z'
+updated_date: '2026-12-27T21:07:36Z'
 labels: []
 dependencies:
   - TASK-580
@@ -25,10 +25,22 @@ Fuente: Bevy-2D-R16-Play-Build-Export.zip (PG-07), integración 2026-12-27 sobre
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Exportar por ID de build inmutable en tar.gz para Linux con permisos, icono, controles, dependencias declaradas, licencia y digest. No reconstruir un proyecto distinto ni publicar.
-- [ ] #2 Probar desde un perfil limpio sin red y ubicación de solo lectura con espacios. Registrar plataforma gráfica y ABI. Abrir ventana, mover, perder, reiniciar, ganar y cerrar. Directorio de datos de usuario separado.
-- [ ] #3 Si falla integridad, compatibilidad o recurso esencial, mostrar causa antes de empezar. Distinguir paquete creado de verificado en host objetivo. Mantener exportaciones de código y respaldos.
+- [x] #1 Exportar por ID de build inmutable en tar.gz para Linux con permisos, icono, controles, dependencias declaradas, licencia y digest. No reconstruir un proyecto distinto ni publicar.
+- [x] #2 Probar desde un perfil limpio sin red y ubicación de solo lectura con espacios. Registrar plataforma gráfica y ABI. Abrir ventana, mover, perder, reiniciar, ganar y cerrar. Directorio de datos de usuario separado.
+- [x] #3 Si falla integridad, compatibilidad o recurso esencial, mostrar causa antes de empezar. Distinguir paquete creado de verificado en host objetivo. Mantener exportaciones de código y respaldos.
 <!-- AC:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+created: 2026-12-27T21:07:36Z
+
+---
+
+Reconciliación TASK-608 (2026-12-27): casillas marcadas = rerun de cierre declarado + commit ancestro + artefacto en HEAD; re-verificación en la revisión actual NOT_RUN.
+
+---
+<!-- COMMENTS:END -->
 
 ## Final Summary
 

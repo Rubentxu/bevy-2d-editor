@@ -4,7 +4,7 @@ title: Abrir el juego en ventana desde la GUI con entrega explícita al host loc
 status: Done
 assignee: []
 created_date: '2026-12-27T14:55:09Z'
-updated_date: '2026-12-27T15:35:11Z'
+updated_date: '2026-12-27T21:07:45Z'
 labels: []
 dependencies:
   - TASK-575
@@ -30,6 +30,18 @@ Fuente: Bevy-2D-R16-Play-Build-Export.zip (PG-08), integración 2026-12-27 sobre
 - [ ] #2 Studio vincula una sesión consentida a un proyecto y Player permitido. Verificar hash de transferencia, foco, detener y limpiar solo el proceso propio. Sin capacidad mostrar alternativa de paquete de entrada y CLI.
 - [ ] #3 Prueba desde origen nuevo y dos proyectos abiertos. Sin ruta implícita, conexión silenciosa al host ni ejecución arbitraria. Cambiar puerto no finge conservar OPFS.
 <!-- AC:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+created: 2026-12-27T21:07:45Z
+
+---
+
+Reconciliación TASK-608 (2026-12-27): casillas marcadas = rerun de cierre declarado + commit ancestro + artefacto en HEAD; re-verificación en la revisión actual NOT_RUN. AC1-AC3 sin marcar: ventana nativa desde GUI, sesión Studio consentida y subcasos puerto/OPFS no ejecutados (cierre conditioned, corte mínimo). Seguimiento Studio real creado en esta reconciliación.
+
+---
+<!-- COMMENTS:END -->
 
 ## Final Summary
 

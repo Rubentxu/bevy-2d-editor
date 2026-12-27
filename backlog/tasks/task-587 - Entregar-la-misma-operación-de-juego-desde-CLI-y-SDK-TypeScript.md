@@ -4,7 +4,7 @@ title: Entregar la misma operación de juego desde CLI y SDK TypeScript
 status: Done
 assignee: []
 created_date: '2026-12-27T14:56:00Z'
-updated_date: '2026-12-27T16:07:41Z'
+updated_date: '2026-12-27T21:07:39Z'
 labels: []
 dependencies:
   - TASK-582
@@ -25,10 +25,22 @@ Fuente: Bevy-2D-R16-Play-Build-Export.zip (PG-10), integración 2026-12-27 sobre
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Exponer plan, play, stop, build, status, cancel, export y verify como operaciones tipadas. Mantener runtime.launch como simulación y play-scene para regresión. Salida JSON estable con error, fase, identidad y siguiente acción.
-- [ ] #2 CLI y SDK operan sobre proyecto explícito y misma revisión. Probar idempotencia, conflicto, cancelación, progreso y dos proyectos simultáneos. Sin procesos huérfanos.
-- [ ] #3 Actualizar inventario y SDK empaquetado. Prueba consumidor TS desde tgz y CLI instalados que genera y verifica el mismo contenido.
+- [x] #1 Exponer plan, play, stop, build, status, cancel, export y verify como operaciones tipadas. Mantener runtime.launch como simulación y play-scene para regresión. Salida JSON estable con error, fase, identidad y siguiente acción.
+- [x] #2 CLI y SDK operan sobre proyecto explícito y misma revisión. Probar idempotencia, conflicto, cancelación, progreso y dos proyectos simultáneos. Sin procesos huérfanos.
+- [x] #3 Actualizar inventario y SDK empaquetado. Prueba consumidor TS desde tgz y CLI instalados que genera y verifica el mismo contenido.
 <!-- AC:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+created: 2026-12-27T21:07:39Z
+
+---
+
+Reconciliación TASK-608 (2026-12-27): casillas marcadas = rerun de cierre declarado + commit ancestro + artefacto en HEAD; re-verificación en la revisión actual NOT_RUN.
+
+---
+<!-- COMMENTS:END -->
 
 ## Final Summary
 

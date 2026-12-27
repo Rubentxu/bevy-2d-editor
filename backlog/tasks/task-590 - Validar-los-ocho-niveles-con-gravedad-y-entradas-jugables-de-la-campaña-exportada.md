@@ -6,7 +6,7 @@ title: >-
 status: Done
 assignee: []
 created_date: '2026-12-27T14:56:26Z'
-updated_date: '2026-12-27T16:24:30Z'
+updated_date: '2026-12-27T21:07:42Z'
 labels: []
 dependencies:
   - TASK-579
@@ -30,10 +30,22 @@ Fuente: Bevy-2D-R16-Play-Build-Export.zip (PG-15), integración 2026-12-27 sobre
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Fijar escena, recursos y controlador de cada nivel. Recalcular rutas y ajustar geometría con semilla y motivo si es necesario. Preservar fixtures de los ocho recorridos históricos.
+- [x] #1 Fijar escena, recursos y controlador de cada nivel. Recalcular rutas y ajustar geometría con semilla y motivo si es necesario. Preservar fixtures de los ocho recorridos históricos.
 - [ ] #2 Jugar los ocho niveles en el mismo paquete sin runner externo. Comparar Play, SDK, nativo y replay con entradas por tick. Una persona prueba salto, fallo, reinicio y transición sin scripts.
 - [ ] #3 Probar pérdida por enemigo y puerta bloqueada sin todas las semillas. Verificar que cambiar un recurso invalida solo la evidencia afectada. Registrar tiempos y fallos antes de ampliar campaña.
 <!-- AC:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+created: 2026-12-27T21:07:42Z
+
+---
+
+Reconciliación TASK-608 (2026-12-27): casillas marcadas = rerun de cierre declarado + commit ancestro + artefacto en HEAD; re-verificación en la revisión actual NOT_RUN. AC2-AC3 sin marcar: partida humana sin scripts NOT_RUN declarada y plantilla auditada pre-TASK-583; invalidación selectiva solo evidenciada en nivel-3. No reabrir: seguimiento UAT humano creado. Reconciliación TASK-608.
+
+---
+<!-- COMMENTS:END -->
 
 ## Final Summary
 

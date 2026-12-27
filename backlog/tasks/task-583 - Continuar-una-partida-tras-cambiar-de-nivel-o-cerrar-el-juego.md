@@ -4,7 +4,7 @@ title: Continuar una partida tras cambiar de nivel o cerrar el juego
 status: Done
 assignee: []
 created_date: '2026-12-27T14:55:26Z'
-updated_date: '2026-12-27T16:05:17Z'
+updated_date: '2026-12-27T21:07:37Z'
 labels: []
 dependencies:
   - TASK-578
@@ -26,10 +26,22 @@ Fuente: Bevy-2D-R16-Play-Build-Export.zip (PG-13), integración 2026-12-27 sobre
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Una victoria abre el siguiente nivel una sola vez y reinicia entidades, cámara, input y score. Derrota conserva progreso anterior. Última meta muestra final y nueva partida.
+- [x] #1 Una victoria abre el siguiente nivel una sola vez y reinicia entidades, cámara, input y score. Derrota conserva progreso anterior. Última meta muestra final y nueva partida.
 - [ ] #2 HUD y seguimiento de cámara comparables en Play y Player. Persistir fuera de la instalación por gameId y versión de guardado, recuperar la última copia válida y admitir modo sin escritura.
-- [ ] #3 Dos juegos no comparten progreso. Excluir progreso.json de desarrollo. Verificar sesión limpia, reanudación, reinicio y actualización de formato.
+- [x] #3 Dos juegos no comparten progreso. Excluir progreso.json de desarrollo. Verificar sesión limpia, reanudación, reinicio y actualización de formato.
 <!-- AC:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+created: 2026-12-27T21:07:37Z
+
+---
+
+Reconciliación TASK-608 (2026-12-27): casillas marcadas = rerun de cierre declarado + commit ancestro + artefacto en HEAD; re-verificación en la revisión actual NOT_RUN. AC2 sin marcar: HUD de preview no consume HudSnapshot (declarado en el cierre); paridad HUD Player sí probada.
+
+---
+<!-- COMMENTS:END -->
 
 ## Final Summary
 

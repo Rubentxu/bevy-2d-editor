@@ -4,7 +4,7 @@ title: Saltar, caer y aterrizar igual en el editor, el SDK y el Player
 status: Done
 assignee: []
 created_date: '2026-12-27T14:54:43Z'
-updated_date: '2026-12-27T15:42:34Z'
+updated_date: '2026-12-27T21:07:33Z'
 labels: []
 dependencies:
   - TASK-575
@@ -27,9 +27,21 @@ Fuente: Bevy-2D-R16-Play-Build-Export.zip (PG-03), integración 2026-12-27 sobre
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [ ] #1 Colisionadores con unidades y anclaje explícitos, gravedad, velocidad límite, contacto de suelo, caída desde borde, plataformas atravesables según regla y segundo salto solo tras aterrizar. No depender de textura cargada.
-- [ ] #2 Fijar paso, subpasos y orden de recolección, impacto y meta. Verificar suelo fino, pausa larga, input mantenido, reinicio, dos actores y pérdida de foco.
+- [x] #2 Fijar paso, subpasos y orden de recolección, impacto y meta. Verificar suelo fino, pausa larga, input mantenido, reinicio, dos actores y pérdida de foco.
 - [ ] #3 Reproducir la misma escena y entradas en Play WASM, SDK, play-scene y ventana. Coinciden eventos y resultado. Explicar primera diferencia cuantitativa con tolerancia acordada. El proyecto antiguo conserva su perfil.
 <!-- AC:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+created: 2026-12-27T21:07:33Z
+
+---
+
+Reconciliación TASK-608 (2026-12-27): casillas marcadas = rerun de cierre declarado + commit ancestro + artefacto en HEAD; re-verificación en la revisión actual NOT_RUN. AC1 parcial y AC3 sin marcar: doble integración LogicBinding+PlatformProfile sin traza (NOT_RUN); Play WASM real NOT_RUN. Sucesora: TASK-612.
+
+---
+<!-- COMMENTS:END -->
 
 ## Final Summary
 

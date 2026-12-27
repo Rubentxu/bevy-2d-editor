@@ -4,7 +4,7 @@ title: Cablear specs R16 en el inventario PipelineK y refrescar baseline
 status: Done
 assignee: []
 created_date: '2026-12-27T16:24:41Z'
-updated_date: '2026-12-27T16:31:49Z'
+updated_date: '2026-12-27T21:07:44Z'
 labels: []
 dependencies: []
 priority: high
@@ -22,8 +22,20 @@ Sucesora de inventario de la oleada R16 (patrón TASK-449/468/489/503/519/554/57
 - [ ] #1 Trío inventory/orphans/budget exit 0 sobre HEAD limpio
 - [ ] #2 Specs R16 (581/586/589/590) descubiertas por el inventario sin huérfanos y con casos no nulos donde aplica
 - [ ] #3 node-proofs --profile quick exit 0 incluyendo proofs 586/589 pinneados
-- [ ] #4 Pin capabilities (77 vs 76) resuelto con evidencia: binario fresco y re-pin solo si el conteo real cambió
+- [x] #4 Pin capabilities (77 vs 76) resuelto con evidencia: binario fresco y re-pin solo si el conteo real cambió
 <!-- AC:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+created: 2026-12-27T21:07:44Z
+
+---
+
+Reconciliación TASK-608 (2026-12-27): casillas marcadas = rerun de cierre declarado + commit ancestro + artefacto en HEAD; re-verificación en la revisión actual NOT_RUN. AC1-AC3 sin marcar: probados en 1b8577e sobre HEAD limpio; no aseverables en la revisión actual sin rerun limpio del trío (recibos PipelineK stale desde 2026-12-25). AC4 marcado como hecho histórico.
+
+---
+<!-- COMMENTS:END -->
 
 ## Final Summary
 

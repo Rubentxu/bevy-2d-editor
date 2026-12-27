@@ -4,7 +4,7 @@ title: Construir con MCP y Code Mode bajo permisos de proyecto
 status: Done
 assignee: []
 created_date: '2026-12-27T14:56:09Z'
-updated_date: '2026-12-27T16:18:09Z'
+updated_date: '2026-12-27T21:07:40Z'
 labels: []
 dependencies:
   - TASK-587
@@ -25,10 +25,22 @@ Fuente: Bevy-2D-R16-Play-Build-Export.zip (PG-11), integración 2026-12-27 sobre
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Descubrimiento compacto por intención y capacidad efectiva. Servidor de lectura limita operaciones a consultas admitidas. Permisos separados para generar, lanzar, detener, cancelar y exportar.
-- [ ] #2 Una ejecución autorizada de Code Mode compone plan, build y verify mediante MCP dentro de OpenSandbox. Devuelve resumen y referencias, sin transferir binarios al contexto ni ejecutar código en host.
-- [ ] #3 Manejo de credenciales ausentes, proyecto equivocado, cancelación y reintento sin duplicar builds. Medir llamadas externas e internas. Sin proveedor registrar NOT_RUN.
+- [x] #1 Descubrimiento compacto por intención y capacidad efectiva. Servidor de lectura limita operaciones a consultas admitidas. Permisos separados para generar, lanzar, detener, cancelar y exportar.
+- [x] #2 Una ejecución autorizada de Code Mode compone plan, build y verify mediante MCP dentro de OpenSandbox. Devuelve resumen y referencias, sin transferir binarios al contexto ni ejecutar código en host.
+- [x] #3 Manejo de credenciales ausentes, proyecto equivocado, cancelación y reintento sin duplicar builds. Medir llamadas externas e internas. Sin proveedor registrar NOT_RUN.
 <!-- AC:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+created: 2026-12-27T21:07:40Z
+
+---
+
+Reconciliación TASK-608 (2026-12-27): casillas marcadas = rerun de cierre declarado + commit ancestro + artefacto en HEAD; re-verificación en la revisión actual NOT_RUN.
+
+---
+<!-- COMMENTS:END -->
 
 ## Final Summary
 

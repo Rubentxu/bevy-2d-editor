@@ -4,7 +4,7 @@ title: Ejecutar la receta de salto de Logic Graph fuera del navegador
 status: Done
 assignee: []
 created_date: '2026-12-27T14:54:51Z'
-updated_date: '2026-12-27T15:21:32Z'
+updated_date: '2026-12-27T21:07:34Z'
 labels: []
 dependencies:
   - TASK-576
@@ -26,10 +26,22 @@ Fuente: Bevy-2D-R16-Play-Build-Export.zip (PG-05), integración 2026-12-27 sobre
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Compartir ejecución de sensor, condición y actuador usados por lga_recipe_jump. Traducir a la misma acción en el tick correspondiente sin nueva física.
+- [x] #1 Compartir ejecución de sensor, condición y actuador usados por lga_recipe_jump. Traducir a la misma acción en el tick correspondiente sin nueva física.
 - [ ] #2 Abrir demo-plataformas con Space y ArrowUp. Comparar pulso, dirección y reposo con Play. Tras reinicio no quedan listeners o estado anterior.
-- [ ] #3 Una operación del grafo sin ejecutor bloquea el build de la escena con puntero al nodo y sugerencia. Ampliar soporte solo por caso demostrado.
+- [x] #3 Una operación del grafo sin ejecutor bloquea el build de la escena con puntero al nodo y sugerencia. Ampliar soporte solo por caso demostrado.
 <!-- AC:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+created: 2026-12-27T21:07:34Z
+
+---
+
+Reconciliación TASK-608 (2026-12-27): casillas marcadas = rerun de cierre declarado + commit ancestro + artefacto en HEAD; re-verificación en la revisión actual NOT_RUN. AC2 sin marcar: cableado en ventana heredado; Space/ArrowUp reales NOT_RUN (ver TASK-575 AC2).
+
+---
+<!-- COMMENTS:END -->
 
 ## Final Summary
 

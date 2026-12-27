@@ -4,7 +4,7 @@ title: Validar y solicitar un build de la sesión gráfica mediante WebMCP
 status: Done
 assignee: []
 created_date: '2026-12-27T14:56:18Z'
-updated_date: '2026-12-27T16:14:28Z'
+updated_date: '2026-12-27T21:07:41Z'
 labels: []
 dependencies:
   - TASK-581
@@ -26,10 +26,22 @@ Fuente: Bevy-2D-R16-Play-Build-Export.zip (PG-12), integración 2026-12-27 sobre
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Navegador sin host ofrece plan local, Play integrado y preparación de entrada descargable según permisos. Nunca declara haber construido un ejecutable si solo produjo datos.
+- [x] #1 Navegador sin host ofrece plan local, Play integrado y preparación de entrada descargable según permisos. Nunca declara haber construido un ejecutable si solo produjo datos.
 - [ ] #2 Con Studio vinculado, anunciar únicamente operaciones efectivas de la sesión. Confirmar destino y ejecución por separado, mostrar progreso y cancelar desde GUI. Identidad de proyecto y revisión en cada resultado.
 - [ ] #3 Probar ida y vuelta por CDP real, cambio de proyecto, revocación y host desconectado. WebMCP ausente no interrumpe uso manual. Sin pruebas simuladas como aceptación real.
 <!-- AC:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+created: 2026-12-27T21:07:41Z
+
+---
+
+Reconciliación TASK-608 (2026-12-27): casillas marcadas = rerun de cierre declarado + commit ancestro + artefacto en HEAD; re-verificación en la revisión actual NOT_RUN. AC2-AC3 sin marcar: build.execute en Studio real NOT_RUN (solo fake); cambio de proyecto/revocación solo con fakes; Chrome 151 fijado NOT_RUN. Seguimiento Studio real creado.
+
+---
+<!-- COMMENTS:END -->
 
 ## Final Summary
 

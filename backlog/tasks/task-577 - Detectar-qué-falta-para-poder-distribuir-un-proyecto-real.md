@@ -4,7 +4,7 @@ title: Detectar qué falta para poder distribuir un proyecto real
 status: Done
 assignee: []
 created_date: '2026-12-27T14:54:34Z'
-updated_date: '2026-12-27T15:13:12Z'
+updated_date: '2026-12-27T21:07:33Z'
 labels: []
 dependencies: []
 priority: high
@@ -24,10 +24,22 @@ Fuente: Bevy-2D-R16-Play-Build-Export.zip (PG-04), integración 2026-12-27 sobre
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Resolver perfil, inicio, escenas ordenadas, transiciones y dependencias transitivas desde snapshot. Informar ruta de referencia, origen y destino, incluidas variantes y recursos dinámicos declarados.
-- [ ] #2 Diagnósticos navegables de controlador, gráfica o plugin no soportado, archivo ausente, formato incompatible, ID duplicado, pérdida de semántica y destino sin plantilla. Distinguir error bloqueante de aviso cosmético.
-- [ ] #3 Ejecutar en seco sin crear salida ni arrancar ventana. Cambiar una dependencia invalida el plan. Cubrir LUMI y otro proyecto sin rutas fijas.
+- [x] #1 Resolver perfil, inicio, escenas ordenadas, transiciones y dependencias transitivas desde snapshot. Informar ruta de referencia, origen y destino, incluidas variantes y recursos dinámicos declarados.
+- [x] #2 Diagnósticos navegables de controlador, gráfica o plugin no soportado, archivo ausente, formato incompatible, ID duplicado, pérdida de semántica y destino sin plantilla. Distinguir error bloqueante de aviso cosmético.
+- [x] #3 Ejecutar en seco sin crear salida ni arrancar ventana. Cambiar una dependencia invalida el plan. Cubrir LUMI y otro proyecto sin rutas fijas.
 <!-- AC:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+created: 2026-12-27T21:07:33Z
+
+---
+
+Reconciliación TASK-608 (2026-12-27): casillas marcadas = rerun de cierre declarado + commit ancestro + artefacto en HEAD; re-verificación en la revisión actual NOT_RUN.
+
+---
+<!-- COMMENTS:END -->
 
 ## Final Summary
 

@@ -6,7 +6,7 @@ title: >-
 status: Done
 assignee: []
 created_date: '2026-12-27T16:05:18Z'
-updated_date: '2026-12-27T16:08:43Z'
+updated_date: '2026-12-27T21:07:43Z'
 labels: []
 dependencies: []
 priority: high
@@ -21,10 +21,22 @@ Regresión de TASK-584 detectada en TASK-583: crates/editor-bevy/src/player_pres
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 cargo check --target wasm32-unknown-unknown -p editor-bevy --lib sin errores
-- [ ] #2 Tests nativos player_presentation 15/15 siguen verdes y diagnósticos nativos intactos
-- [ ] #3 cargo check --target wasm32-unknown-unknown -p editor-wasm sigue limpio
+- [x] #1 cargo check --target wasm32-unknown-unknown -p editor-bevy --lib sin errores
+- [x] #2 Tests nativos player_presentation 15/15 siguen verdes y diagnósticos nativos intactos
+- [x] #3 cargo check --target wasm32-unknown-unknown -p editor-wasm sigue limpio
 <!-- AC:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+created: 2026-12-27T21:07:43Z
+
+---
+
+Reconciliación TASK-608 (2026-12-27): casillas marcadas = rerun de cierre declarado + commit ancestro + artefacto en HEAD; re-verificación en la revisión actual NOT_RUN.
+
+---
+<!-- COMMENTS:END -->
 
 ## Final Summary
 

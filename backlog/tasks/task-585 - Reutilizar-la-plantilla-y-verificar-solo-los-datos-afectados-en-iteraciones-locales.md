@@ -6,7 +6,7 @@ title: >-
 status: Done
 assignee: []
 created_date: '2026-12-27T14:55:43Z'
-updated_date: '2026-12-27T15:41:24Z'
+updated_date: '2026-12-27T21:07:46Z'
 labels: []
 dependencies:
   - TASK-580
@@ -31,6 +31,18 @@ Fuente: Bevy-2D-R16-Play-Build-Export.zip (PG-16), integración 2026-12-27 sobre
 - [ ] #2 Dos builds concurrentes no mezclan destinos. Publicar resultado solo tras validación y medir bytes, tiempo y aciertos. Añadir specs al inventario sin subir límites para ocultar fallos.
 - [ ] #3 Integrar prueba ligera de deriva de catálogo y selección. Preservar Quick, Contracts y Full/T5 en sus fronteras.
 <!-- AC:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+created: 2026-12-27T21:07:45Z
+
+---
+
+Reconciliación TASK-608 (2026-12-27): casillas marcadas = rerun de cierre declarado + commit ancestro + artefacto en HEAD; re-verificación en la revisión actual NOT_RUN. AC1-AC3 sin marcar: fingerprint de game.plan no cubre --profile (vigente en HEAD, game_plan.rs) y lock por proyecto ≠ por destino. Reconciliación TASK-608.
+
+---
+<!-- COMMENTS:END -->
 
 ## Final Summary
 

@@ -4,7 +4,7 @@ title: Jugar una escena cualquiera en una ventana nativa de Bevy desde el proyec
 status: Done
 assignee: []
 created_date: '2026-12-27T14:54:08Z'
-updated_date: '2026-12-27T15:20:38Z'
+updated_date: '2026-12-27T21:07:31Z'
 labels: []
 dependencies: []
 priority: high
@@ -24,10 +24,22 @@ Fuente: Bevy-2D-R16-Play-Build-Export.zip (PG-01), integración 2026-12-27 sobre
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Abrir con una orden el nivel 1 histórico y una escena ajena a LUMI, sin incrustar nombres del juego ni compilar por escena. Identificar proyecto, escena y perfil legacy.
+- [x] #1 Abrir con una orden el nivel 1 histórico y una escena ajena a LUMI, sin incrustar nombres del juego ni compilar por escena. Identificar proyecto, escena y perfil legacy.
 - [ ] #2 Teclado real, cambio de foco sin teclas atascadas, pausa, reinicio, victoria, derrota, cierre sin procesos vivos. Ventana de Bevy sin servidor, editor ni npm.
-- [ ] #3 Separar entrada y presentación de simulación. Comparar resultado del script histórico con play-scene, conservar códigos de salida y documentar controles.
+- [x] #3 Separar entrada y presentación de simulación. Comparar resultado del script histórico con play-scene, conservar códigos de salida y documentar controles.
 <!-- AC:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+created: 2026-12-27T21:07:31Z
+
+---
+
+Reconciliación TASK-608 (2026-12-27): casillas marcadas = rerun de cierre declarado + commit ancestro + artefacto en HEAD; re-verificación en la revisión actual NOT_RUN. AC2 sin marcar: teclado real/foco en ventana Wayland NOT_RUN en el cierre. Seguimiento: partida humana (TASK-590 AC2).
+
+---
+<!-- COMMENTS:END -->
 
 ## Final Summary
 
