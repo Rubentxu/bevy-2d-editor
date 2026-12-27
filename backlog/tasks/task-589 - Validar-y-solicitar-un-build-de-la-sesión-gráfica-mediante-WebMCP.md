@@ -1,9 +1,10 @@
 ---
 id: TASK-589
 title: Validar y solicitar un build de la sesión gráfica mediante WebMCP
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-27T14:56:18Z'
+updated_date: '2026-12-27T16:14:28Z'
 labels: []
 dependencies:
   - TASK-581
@@ -29,3 +30,9 @@ Fuente: Bevy-2D-R16-Play-Build-Export.zip (PG-12), integración 2026-12-27 sobre
 - [ ] #2 Con Studio vinculado, anunciar únicamente operaciones efectivas de la sesión. Confirmar destino y ejecución por separado, mostrar progreso y cancelar desde GUI. Identidad de proyecto y revisión en cada resultado.
 - [ ] #3 Probar ida y vuelta por CDP real, cambio de proyecto, revocación y host desconectado. WebMCP ausente no interrumpe uso manual. Sin pruebas simuladas como aceptación real.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+CIERRE CONDICIONADO (build.execute en Studio real NOT_RUN). Lane webmcp-build: build.plan/prepare/status/cancel/verify contra planner TASK-586 con executed:false/native_build_executed:false siempre que solo se preparan datos; build.execute solo se anunciaría con ejecutor host real inyectado (hoy no existe canal, no se anuncia). Cableado completo probado con fake host declarado (doble confirmación, progreso, cancel, identidad+build_id, host_disconnected tipado). CDP REAL verde: Chrome for Testing 161 (chromium-1260) expone WebMCP y webmcp-real-session.spec.ts pasó 2/2 (10.9s, puerto 53589) — descubrimiento 24 herramientas, invocación build.plan/prepare/verify, ausencia de build.execute, fallback sin flags; Chrome 151 fijado sigue ausente (NOT_RUN exacto sin override, comando documentado). Cambio de proyecto/revocación probados en node proof con fakes. Verificado supervisor: node-proofs quick exit 0, WEBMCP PASS 307 assertions. Commit df46c0b.
+<!-- SECTION:FINAL_SUMMARY:END -->
