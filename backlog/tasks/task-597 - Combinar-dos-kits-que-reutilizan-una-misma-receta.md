@@ -1,9 +1,10 @@
 ---
 id: TASK-597
 title: Combinar dos kits que reutilizan una misma receta
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-27T20:13:28Z'
+updated_date: '2026-12-27T20:55:58Z'
 labels: []
 dependencies: []
 priority: medium
@@ -27,3 +28,9 @@ Fuente: Bevy-2D-R22-Rust.zip (KIT-02), integración 2026-12-27 sobre 1b8577e.
 - [ ] #2 Versiones históricas se siguen leyendo. Una galería sin sus dependencias informa de lo que falta.
 - [ ] #3 Retirar un kit mantiene dependencias de otros consumidores y respeta cambios manuales.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+find_kit_conflicts separa consumo de publicación: dos kits consumiendo la misma receta builtin (platformer_jump) ya no colisionan; receta no-builtin compartida sigue conflicto tipado. uninstall_kit rechaza retirar kit con dependientes (nombra, no borra). Caso examples/kits-combinados: dos kits + galería con dependencia fantasma bloqueada por nombre; instancias por tick independientes (A apex 145.50, B 281.83; mutar A 650→1100→423.00 sin tocar bytes ni ápice de B); play-scene --trace real coincide; edición manual intacta tras retirar uno. Verificado supervisor: tests del ejemplo 2/2. Commit 363c349.
+<!-- SECTION:FINAL_SUMMARY:END -->
