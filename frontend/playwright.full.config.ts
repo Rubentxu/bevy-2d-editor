@@ -32,6 +32,13 @@ import { defineConfig, devices } from "@playwright/test";
  *   launchers on own ports. TASK-554 adds the untagged
  *   task537/task538/task539/task541/task542/task543/task545/task546/
  *   task551/task552/task553 focal specs (UX wave) here the same way.
+ *   TASK-574 adds the untagged R15 LUMI focal specs
+ *   task556/task557/task559/task561/task562/task568/task570/task571/
+ *   task573 here the same way (their `@full` header lines are
+ *   comments, not Playwright tags — TASK-478 tag model); their
+ *   playwright.taskXXX.config.ts remain focal launchers on own
+ *   ports. task565/task567 hardcode their own vite origins, so they
+ *   run as titular dedicated steps in full.pipeline.kts instead.
  * - `dedicated`: the TASK-383 titular specs formerly run one by one
  *   on dedicated ports with a single worker (task269 pattern), plus
  *   task269-playground itself. Their dedicated ports existed for
@@ -238,6 +245,15 @@ export default defineConfig({
         "task551-mode-focus-escape.spec.ts",
         "task552-playground-language.spec.ts",
         "task553-chrome-consolidation.spec.ts",
+        "task556-lumi-import.spec.ts",
+        "task557-lumi-gui.spec.ts",
+        "task559-lumi-cross.spec.ts",
+        "task561-lumi-hybrid-e014.spec.ts",
+        "task562-discovery-measure.spec.ts",
+        "task568-lumi-camera-hud.spec.ts",
+        "task570-discovery.spec.ts",
+        "task571-play-match-surface.spec.ts",
+        "task573-create-activates.spec.ts",
       ],
       use: { ...devices["Desktop Chrome"] },
     },

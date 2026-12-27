@@ -425,6 +425,12 @@ test("TASK-403 profiles are explicit: quick pins the gate proofs, all discovers"
   // without refreshing this pin; fieldValidation (TASK-540) added by
   // TASK-554 after measuring quick(12) wall 1.004 s vs quick(13)
   // 1.014 s on this machine.
+  // TASK-574 pin refresh: 13 -> 14. addComponentCatalog (TASK-570)
+  // was already pinned in node-proofs.mjs quick without refreshing
+  // this pin (nodeTotal 13 -> 14 on disk); quick(14) wall measured
+  // 1.030 s on this machine in TASK-574 vs quick(13) 1.014 s in
+  // TASK-554 (+~0.02 s, inside the 30 s budget top), so the pin now
+  // matches what the quick gate already runs.
   assert.deepEqual(profileProofs("quick", REPO), [
     "frontend/src/services/webmcp-adapter.test.ts",
     "frontend/src/hooks/useDockPrefs.migration.test.ts",
@@ -439,6 +445,7 @@ test("TASK-403 profiles are explicit: quick pins the gate proofs, all discovers"
     "frontend/src/hooks/toast-feedback.test.ts",
     "frontend/src/services/project-backup.test.ts",
     "frontend/src/components/fieldValidation.test.ts",
+    "frontend/src/components/addComponentCatalog.test.ts",
   ]);
   assert.deepEqual(PROFILES.quick, profileProofs("quick", REPO));
   assert.equal(profileProofs("nope", REPO), null);
@@ -1426,11 +1433,23 @@ test("TASK-478 real configs derive the cohort union from per-project declaration
     "task551-mode-focus-escape.spec.ts",
     "task552-playground-language.spec.ts",
     "task553-chrome-consolidation.spec.ts",
+    // TASK-574: R15 LUMI wave untagged focals absorbed into full tasks
+    // (task565/task567 run as titular dedicated steps instead: their
+    // own hardcode vite origins).
+    "task556-lumi-import.spec.ts",
+    "task557-lumi-gui.spec.ts",
+    "task559-lumi-cross.spec.ts",
+    "task561-lumi-hybrid-e014.spec.ts",
+    "task562-discovery-measure.spec.ts",
+    "task568-lumi-camera-hud.spec.ts",
+    "task570-discovery.spec.ts",
+    "task571-play-match-surface.spec.ts",
+    "task573-create-activates.spec.ts",
   ]) {
     assert.ok(tasks.testMatch.includes(f), `${f} wired into full tasks`);
   }
   assert.ok(full.projects.find((p) => p.name === "chromium").testMatch.includes("task540-inspector-validation.spec.ts"), "task540 wired into full chromium");
-  assert.equal(full.union.length, 183, "160 pre-existing + 2 TASK-478 wave specs + 4 TASK-489 wave specs + 2 TASK-503 wave specs + 3 TASK-519 wave specs + 12 TASK-554 wave specs");
+  assert.equal(full.union.length, 192, "160 pre-existing + 2 TASK-478 wave specs + 4 TASK-489 wave specs + 2 TASK-503 wave specs + 3 TASK-519 wave specs + 12 TASK-554 wave specs + 9 TASK-574 wave specs");
   // The six intentional cross-project duplicate executions survive:
   const counts = {};
   for (const p of projectDeclarations(REPO, "playwright.full.config.ts")) {

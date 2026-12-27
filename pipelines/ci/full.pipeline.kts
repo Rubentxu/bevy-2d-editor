@@ -219,6 +219,14 @@ pipeline {
                 sh("bld e2e npx playwright test --config=playwright.task522.config.ts")
                 sh("bld e2e npx playwright test --config=playwright.task529.config.ts")
                 sh("bld e2e npx playwright test --config=playwright.task523.config.ts tests/task523-project-backup.spec.ts")
+                // TASK-574: R15 LUMI specs whose bodies hardcode their
+                // own vite origins cannot run on the shared :5173 cohort
+                // server — task565 proves survival across TWO origins
+                // (53175/53177, TASK-523 pattern) and task567 navigates
+                // to its 53167 origin explicitly. They run titular-only
+                // under their focal configs (own ports; :5173 untouched).
+                sh("bld e2e npx playwright test --config=playwright.task565.config.ts tests/task565-lumi-restore.spec.ts")
+                sh("bld e2e npx playwright test --config=playwright.task567.config.ts tests/task567-lumi-animation.spec.ts")
                 sh("bld e2e npx playwright test --config=playwright.full.config.ts")
             }
         }
