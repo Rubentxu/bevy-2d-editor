@@ -73,6 +73,25 @@
 //! itself (declared in each tool description), and the Code Mode
 //! bridge allowlist enforces a per-program subset host-side.
 //!
+//! TASK-588 game operations (`game.plan`/`play`/`stop`/`build`/
+//! `status`/`cancel`/`export`/`verify`): the catalog-derived MCP
+//! face of the TASK-587 typed operation — handlers delegate
+//! in-process to [`editor_application::doctor::game_build_cli::execute`]
+//! with the startup `--project-dir` injected (a caller-supplied
+//! `project_dir` must match it, else `invalid_input`), so the
+//! envelope and the `identity.revision`/`identity.build_id`
+//! receipts are byte-identical to CLI/SDK for the same project.
+//! Mutating verbs carry SEPARATE startup permissions
+//! (`--allow-game-build` = `project.game.build`, `--allow-game-play`,
+//! `--allow-game-stop`, `--allow-game-cancel`, `--allow-game-export`):
+//! absent permission fails closed with `permission_denied` carrying
+//! `required_permission` and a `next_action` naming the exact flag
+//! to restart with. Reads (`plan`/`status`/`verify`) need no flag.
+//! Game path arguments are relative (absolute/`..` refused):
+//! `template`/`ops_dir` resolve inside the project, `out_dir`/
+//! `build_dir`/`out`/`tar`/`progress_file` resolve beside it (the
+//! builder requires the build out outside the project tree).
+//!
 //! Bounded responses (never dump whole scenes):
 //! - `discover`/`scene.list`: `limit` default 20/50, max 100, with an
 //!   offset `cursor` (`next_cursor` when more items remain).
@@ -146,6 +165,26 @@ mod imp {
         /// description either way.
         #[arg(long)]
         read_only: bool,
+        /// TASK-588 separate permission `project.game.build`:
+        /// allow `game.build` (anything else stays denied).
+        #[arg(long)]
+        allow_game_build: bool,
+        /// TASK-588 separate permission `project.game.play`:
+        /// allow `game.play` (launch a built folder).
+        #[arg(long)]
+        allow_game_play: bool,
+        /// TASK-588 separate permission `project.game.stop`:
+        /// allow `game.stop` (end the latest play session).
+        #[arg(long)]
+        allow_game_stop: bool,
+        /// TASK-588 separate permission `project.game.cancel`:
+        /// allow `game.cancel` (abort one operation by id).
+        #[arg(long)]
+        allow_game_cancel: bool,
+        /// TASK-588 separate permission `project.game.export`:
+        /// allow `game.export` (pack a built folder to tar.gz).
+        #[arg(long)]
+        allow_game_export: bool,
     }
 
     /// Fetch a required string argument; missing/non-string is invalid input.
@@ -252,7 +291,11 @@ mod imp {
         }
 
         fn permission_denied(message: String) -> Self {
-            ToolError::Coded(json!({ "code": "permission_denied", "message": message }))
+            ToolError::Coded(json!({
+                "code": "permission_denied",
+                "message": message,
+                "next_action": "restart the MCP server with the required authorization (remove --read-only or add the named --allow-game-* flag)",
+            }))
         }
     }
 
@@ -987,6 +1030,12 @@ mod imp {
         project_dir: PathBuf,
         /// `--read-only`: refuse non-read tools with permission_denied.
         read_only: bool,
+        /// TASK-588 granted game permissions (startup flags).
+        allow_game_build: bool,
+        allow_game_play: bool,
+        allow_game_stop: bool,
+        allow_game_cancel: bool,
+        allow_game_export: bool,
     }
 
     impl EditorMcpServer {
@@ -1006,11 +1055,30 @@ mod imp {
             };
             let limit = arg_limit(args, DEFAULT_DISCOVER_LIMIT)?;
             let offset = arg_offset(args, "cursor")?;
+            // TASK-588 compact discovery by intention: an intent
+            // narrows to the operation ids that compose it, so a
+            // caller asking to build a game is not handed the whole
+            // catalog. Intersects with query/api/status filters.
+            let intent_ops: Option<&[&str]> = match arg_opt_string(args, "intent")?.as_deref() {
+                None => None,
+                Some("build-game") => Some(&[
+                    "game.plan", "game.build", "game.export", "game.verify", "game.status",
+                ]),
+                Some("play-game") => Some(&["game.play", "game.status", "game.stop"]),
+                Some("cancel-game") => Some(&["game.cancel", "game.status"]),
+                Some("export-game") => Some(&["game.export", "game.verify"]),
+                Some(other) => {
+                    return Err(SemanticError::InvalidInput(format!(
+                        "argument `intent` must be one of build-game, play-game, cancel-game, export-game, got {other}"
+                    )));
+                }
+            };
             let needle = query.to_lowercase();
             let matched: Vec<_> = CAPABILITIES
                 .iter()
                 .filter(|e| api.as_deref().is_none_or(|a| e.api == a))
                 .filter(|e| status_filter.is_none_or(|s| e.status == s))
+                .filter(|e| intent_ops.is_none_or(|ops| ops.contains(&e.id)))
                 .filter(|e| {
                     needle.is_empty()
                         || e.id.to_lowercase().contains(&needle)
@@ -1023,7 +1091,12 @@ mod imp {
                 .iter()
                 .map(|e| {
                     let passport = passport_for(e);
-                    json!({
+                    // TASK-588 effective capacity under THIS server's
+                    // startup authorization (read-only + separate
+                    // game flags), not just the declared passport.
+                    let tool = mcp_tool_name_for(e);
+                    let effective = self.effective_capability(passport.effect, tool.as_deref());
+                    let mut item = json!({
                         "id": e.id,
                         "api": e.api,
                         "operation": e.operation,
@@ -1031,7 +1104,17 @@ mod imp {
                         "adapter": e.adapter,
                         "effect": effect_label(passport.effect),
                         "required_permission": passport.required_permission,
-                    })
+                        "effective": effective,
+                    });
+                    if !effective {
+                        if let Some(next) = self.ineffective_next_action(
+                            passport.effect,
+                            tool.as_deref(),
+                        ) {
+                            item["next_action"] = json!(next);
+                        }
+                    }
+                    item
                 })
                 .collect();
             Ok(json!({
@@ -1051,7 +1134,10 @@ mod imp {
                 .find(|e| e.id == id || format!("{}.{}", e.api, e.operation) == id)
                 .ok_or_else(|| SemanticError::NotFound(format!("capability not found: {id}")))?;
             let passport = passport_for(entry);
-            Ok(json!({
+            let tool_name = mcp_tool_for(entry.api, entry.operation);
+            let effective =
+                self.effective_capability(passport.effect, tool_name.as_deref());
+            let mut described = json!({
                 "ok": true,
                 "tool": "describe",
                 "id": entry.id,
@@ -1068,7 +1154,16 @@ mod imp {
                 "implemented": passport.implemented,
                 "authorized": passport.authorized,
                 "verified": passport.verified,
-            }))
+                "effective": effective,
+            });
+            if !effective {
+                if let Some(next) =
+                    self.ineffective_next_action(passport.effect, tool_name.as_deref())
+                {
+                    described["next_action"] = json!(next);
+                }
+            }
+            Ok(described)
         }
 
         fn inspect(&self, args: &Map<String, Value>) -> Result<Value, SemanticError> {
@@ -1557,6 +1652,244 @@ mod imp {
             Ok(resolved.to_string_lossy().into_owned())
         }
 
+        /// TASK-588 separate game permission for a tool:
+        /// `(required_permission, startup_flag, granted)`.
+        fn game_grant(&self, tool: &str) -> Option<(&'static str, &'static str, bool)> {
+            match tool {
+                "game.build" => Some(("project.game.build", "--allow-game-build", self.allow_game_build)),
+                "game.play" => Some(("project.game.play", "--allow-game-play", self.allow_game_play)),
+                "game.stop" => Some(("project.game.stop", "--allow-game-stop", self.allow_game_stop)),
+                "game.cancel" => Some(("project.game.cancel", "--allow-game-cancel", self.allow_game_cancel)),
+                "game.export" => Some(("project.game.export", "--allow-game-export", self.allow_game_export)),
+                _ => None,
+            }
+        }
+
+        /// Effective capacity under this server's startup
+        /// authorization: `--read-only` blocks non-read effects;
+        /// mutating game verbs additionally need their own flag.
+        fn effective_capability(&self, effect: CapabilityEffect, tool: Option<&str>) -> bool {
+            if self.read_only && effect != CapabilityEffect::Read {
+                return false;
+            }
+            if let Some(tool) = tool {
+                if let Some((_, _, granted)) = self.game_grant(tool) {
+                    return granted;
+                }
+            }
+            true
+        }
+
+        fn ineffective_next_action(
+            &self,
+            effect: CapabilityEffect,
+            tool: Option<&str>,
+        ) -> Option<String> {
+            if let Some(tool) = tool {
+                if let Some((_, flag, false)) = self.game_grant(tool) {
+                    return Some(format!(
+                        "restart the MCP server with {flag} to grant this separate permission"
+                    ));
+                }
+            }
+            if self.read_only && effect != CapabilityEffect::Read {
+                return Some("restart the MCP server without --read-only".to_string());
+            }
+            None
+        }
+
+        /// TASK-588 game path confinement: relative paths only
+        /// (absolute or `..` refused). `beside=true` resolves
+        /// against the project parent (build/tar outputs live
+        /// outside the project tree by builder contract);
+        /// `beside=false` resolves inside the project.
+        fn game_resolve(
+            &self,
+            key: &str,
+            text: &str,
+            beside: bool,
+        ) -> Result<PathBuf, ToolError> {
+            let rel = PathBuf::from(text);
+            let escapes = rel.components().any(|c| matches!(c, std::path::Component::ParentDir));
+            if text.is_empty() || rel.is_absolute() || escapes {
+                return Err(SemanticError::InvalidInput(format!(
+                    "argument `{key}` must be a relative path without `..` (got {text:?}); it resolves {} the authorized project dir",
+                    if beside { "beside" } else { "inside" }
+                ))
+                .into());
+            }
+            let base = if beside {
+                self.project_dir
+                    .parent()
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| self.project_dir.clone())
+            } else {
+                self.project_dir.clone()
+            };
+            Ok(base.join(rel))
+        }
+
+        fn game_opt_arg(
+            args: &Map<String, Value>,
+            argv: &mut Vec<String>,
+            key: &str,
+            flag: &str,
+        ) -> Result<(), ToolError> {
+            if let Some(text) = arg_opt_string(args, key).map_err(ToolError::from)? {
+                argv.push(flag.to_string());
+                argv.push(text);
+            }
+            Ok(())
+        }
+
+        /// TASK-588 typed game operation over the shared
+        /// `game_build_cli::execute` dispatch (same core as CLI and
+        /// TS SDK): envelope and identities pass through verbatim.
+        fn execute_game(
+            &self,
+            tool: &str,
+            args: &Map<String, Value>,
+        ) -> Result<Value, ToolError> {
+            if let Some(Value::String(dir)) = args.get("project_dir") {
+                if PathBuf::from(dir) != self.project_dir {
+                    return Err(SemanticError::InvalidInput(
+                        "argument `project_dir` is fixed by the server --project-dir; this server is authorized for a different project".to_string(),
+                    )
+                    .into());
+                }
+            }
+            let sub = tool.strip_prefix("game.").unwrap_or(tool);
+            let allowed: &[&str] = match tool {
+                "game.plan" => &["project_dir", "profile", "target", "template", "start_scene", "expected_revision"],
+                "game.build" => &["project_dir", "ops_dir", "out_dir", "template", "profile", "target", "start_scene", "expected_template_digest", "expected_revision", "progress_file"],
+                "game.play" => &["project_dir", "ops_dir", "build_dir", "expected_revision"],
+                "game.status" | "game.stop" | "game.cancel" => &["project_dir", "ops_dir", "operation_id"],
+                "game.export" => &["project_dir", "build_dir", "out", "id", "force"],
+                "game.verify" => &["project_dir", "tar"],
+                _ => &[],
+            };
+            for key in args.keys() {
+                if !allowed.contains(&key.as_str()) {
+                    return Err(SemanticError::InvalidInput(format!(
+                        "unknown argument `{key}` for {tool}"
+                    ))
+                    .into());
+                }
+            }
+            let required = |key: &str| -> Result<String, ToolError> {
+                arg_string(args, key).map_err(ToolError::from)
+            };
+            // `--project-dir`/`--ops-dir` exist only on the
+            // project-bound subcommands; export packs any built
+            // folder and verify checks any tar, so they take
+            // neither (their path args stay confined beside the
+            // project). `plan` takes no ops dir (dry run).
+            let mut argv: Vec<String> = vec![sub.to_string()];
+            if !matches!(tool, "game.export" | "game.verify") {
+                argv.push("--project-dir".to_string());
+                argv.push(self.project_dir.to_string_lossy().into_owned());
+            }
+            if !matches!(tool, "game.plan" | "game.export" | "game.verify") {
+                if let Some(ops_dir) = arg_opt_string(args, "ops_dir").map_err(ToolError::from)? {
+                    let resolved = self.game_resolve("ops_dir", &ops_dir, false)?;
+                    argv.push("--ops-dir".to_string());
+                    argv.push(resolved.to_string_lossy().into_owned());
+                }
+            }
+            match tool {
+                "game.plan" => {
+                    Self::game_opt_arg(args, &mut argv, "profile", "--profile")?;
+                    Self::game_opt_arg(args, &mut argv, "target", "--target")?;
+                    if let Some(t) = arg_opt_string(args, "template").map_err(ToolError::from)? {
+                        argv.push("--template".to_string());
+                        argv.push(self.confined_import_source(&Value::String(t))?);
+                    }
+                    Self::game_opt_arg(args, &mut argv, "start_scene", "--start-scene")?;
+                    Self::game_opt_arg(args, &mut argv, "expected_revision", "--expected-revision")?;
+                }
+                "game.build" => {
+                    let out_dir = required("out_dir")?;
+                    let resolved = self.game_resolve("out_dir", &out_dir, true)?;
+                    argv.push("--out".to_string());
+                    argv.push(resolved.to_string_lossy().into_owned());
+                    if let Some(t) = arg_opt_string(args, "template").map_err(ToolError::from)? {
+                        argv.push("--template".to_string());
+                        argv.push(self.confined_import_source(&Value::String(t))?);
+                    }
+                    Self::game_opt_arg(args, &mut argv, "profile", "--profile")?;
+                    Self::game_opt_arg(args, &mut argv, "target", "--target")?;
+                    Self::game_opt_arg(args, &mut argv, "start_scene", "--start-scene")?;
+                    Self::game_opt_arg(args, &mut argv, "expected_template_digest", "--expected-template-digest")?;
+                    Self::game_opt_arg(args, &mut argv, "expected_revision", "--expected-revision")?;
+                    if let Some(pf) = arg_opt_string(args, "progress_file").map_err(ToolError::from)? {
+                        let resolved = self.game_resolve("progress_file", &pf, true)?;
+                        argv.push("--progress-file".to_string());
+                        argv.push(resolved.to_string_lossy().into_owned());
+                    }
+                }
+                "game.play" => {
+                    let build_dir = required("build_dir")?;
+                    let resolved = self.game_resolve("build_dir", &build_dir, true)?;
+                    argv.push("--build-dir".to_string());
+                    argv.push(resolved.to_string_lossy().into_owned());
+                    Self::game_opt_arg(args, &mut argv, "expected_revision", "--expected-revision")?;
+                }
+                "game.status" | "game.stop" | "game.cancel" => {
+                    Self::game_opt_arg(args, &mut argv, "operation_id", "--operation-id")?;
+                }
+                "game.export" => {
+                    let build_dir = required("build_dir")?;
+                    let resolved = self.game_resolve("build_dir", &build_dir, true)?;
+                    argv.push("--build-dir".to_string());
+                    argv.push(resolved.to_string_lossy().into_owned());
+                    let out = required("out")?;
+                    let resolved = self.game_resolve("out", &out, true)?;
+                    argv.push("--out".to_string());
+                    argv.push(resolved.to_string_lossy().into_owned());
+                    Self::game_opt_arg(args, &mut argv, "id", "--id")?;
+                    match args.get("force") {
+                        None | Some(Value::Null) | Some(Value::Bool(false)) => {}
+                        Some(Value::Bool(true)) => argv.push("--force".to_string()),
+                        Some(_) => {
+                            return Err(SemanticError::InvalidInput(
+                                "argument `force` must be a boolean".to_string(),
+                            )
+                            .into());
+                        }
+                    }
+                }
+                "game.verify" => {
+                    let tar = required("tar")?;
+                    let resolved = self.game_resolve("tar", &tar, true)?;
+                    argv.push("--tar".to_string());
+                    argv.push(resolved.to_string_lossy().into_owned());
+                }
+                _ => unreachable!("execute_game called with non-game tool {tool}"),
+            }
+            let result = editor_application::doctor::game_build_cli::execute(argv);
+            if result.exit_code == 0 {
+                let mut payload: Value =
+                    serde_json::from_str(result.stdout.trim()).map_err(|e| {
+                        ToolError::Coded(json!({
+                            "code": "store_error",
+                            "message": format!("shared game dispatch returned non-JSON success: {e}")
+                        }))
+                    })?;
+                if let Some(object) = payload.as_object_mut() {
+                    object.insert("tool".to_string(), json!(tool));
+                }
+                Ok(payload)
+            } else {
+                // Forward the whole TASK-587 envelope (phase,
+                // identity, error, next_action, progress) so MCP
+                // callers see the same receipt shape as CLI/SDK.
+                let envelope: Value = serde_json::from_str(result.stderr.trim()).unwrap_or_else(|_| {
+                    json!({ "error": { "code": "store_error", "message": result.stderr.trim() } })
+                });
+                Err(ToolError::Coded(envelope))
+            }
+        }
+
         fn dispatch(&self, name: &str, args: &Map<String, Value>) -> Result<Value, ToolError> {
             // Permission gate (declared in every tool description):
             // `--read-only` refuses non-read effects before anything
@@ -1580,6 +1913,27 @@ mod imp {
                     }
                     Some(_) => {}
                 }
+            }
+            // TASK-588 separate game permissions: each mutating
+            // game verb needs its own startup flag; denial names
+            // the required permission and the exact flag to
+            // restart with (`next_action`), before anything runs.
+            if let Some((permission, flag, false)) = self.game_grant(name) {
+                return Err(ToolError::Coded(json!({
+                    "code": "permission_denied",
+                    "message": format!(
+                        "tool `{name}` requires {permission}; server was not started with {flag} (separate per-operation permission)"
+                    ),
+                    "required_permission": permission,
+                    "next_action": format!("restart the MCP server with {flag}"),
+                })));
+            }
+            if matches!(
+                name,
+                "game.plan" | "game.play" | "game.stop" | "game.build"
+                    | "game.status" | "game.cancel" | "game.export" | "game.verify"
+            ) {
+                return self.execute_game(name, args);
             }
             let native: Result<Value, SemanticError> = match name {
                 "discover" => self.discover(args),
@@ -1640,6 +1994,7 @@ mod imp {
                     "properties": {
                         "query": { "type": "string" },
                         "api": { "type": "string" },
+                        "intent": { "type": "string", "enum": ["build-game", "play-game", "cancel-game", "export-game"] },
                         "status": { "type": "string", "enum": ["available", "ui-only", "not-implemented"] },
                         "limit": { "type": "integer", "minimum": 1, "maximum": MAX_PAGE_LIMIT },
                         "cursor": { "type": "string" }
@@ -1809,6 +2164,132 @@ mod imp {
                     }
                 })),
             ),
+            // TASK-588 typed game operations: same core and
+            // envelope as CLI/SDK; relative paths only (`template`/
+            // `ops_dir` inside the project, outputs beside it).
+            Tool::new(
+                "game.plan",
+                "Dry-run distribution plan for the authorized project \
+             (read): fingerprint is identity.revision for every surface.",
+                schema(json!({
+                    "type": "object",
+                    "properties": {
+                        "profile": { "type": "string" },
+                        "target": { "type": "string" },
+                        "template": { "type": "string" },
+                        "start_scene": { "type": "string" },
+                        "expected_revision": { "type": "string" },
+                        "project_dir": { "type": "string" }
+                    }
+                })),
+            ),
+            Tool::new(
+                "game.build",
+                "Build the playable folder beside the project (separate \
+             permission project.game.build / --allow-game-build): \
+             identity.build_id is the BUILD-INFO sha256.",
+                schema(json!({
+                    "type": "object",
+                    "properties": {
+                        "out_dir": { "type": "string" },
+                        "template": { "type": "string" },
+                        "profile": { "type": "string" },
+                        "target": { "type": "string" },
+                        "start_scene": { "type": "string" },
+                        "expected_template_digest": { "type": "string" },
+                        "expected_revision": { "type": "string" },
+                        "progress_file": { "type": "string" },
+                        "ops_dir": { "type": "string" },
+                        "project_dir": { "type": "string" }
+                    },
+                    "required": ["out_dir"]
+                })),
+            ),
+            Tool::new(
+                "game.play",
+                "Launch a built folder as a tracked session (separate \
+             permission project.game.play / --allow-game-play); \
+             replaying the same build is idempotent.",
+                schema(json!({
+                    "type": "object",
+                    "properties": {
+                        "build_dir": { "type": "string" },
+                        "expected_revision": { "type": "string" },
+                        "ops_dir": { "type": "string" },
+                        "project_dir": { "type": "string" }
+                    },
+                    "required": ["build_dir"]
+                })),
+            ),
+            Tool::new(
+                "game.stop",
+                "Stop the latest play session of this project (separate \
+             permission project.game.stop / --allow-game-stop).",
+                schema(json!({
+                    "type": "object",
+                    "properties": {
+                        "operation_id": { "type": "string" },
+                        "ops_dir": { "type": "string" },
+                        "project_dir": { "type": "string" }
+                    }
+                })),
+            ),
+            Tool::new(
+                "game.cancel",
+                "Cancel one managed operation by id (separate permission \
+             project.game.cancel / --allow-game-cancel).",
+                schema(json!({
+                    "type": "object",
+                    "properties": {
+                        "operation_id": { "type": "string" },
+                        "ops_dir": { "type": "string" },
+                        "project_dir": { "type": "string" }
+                    }
+                })),
+            ),
+            Tool::new(
+                "game.status",
+                "Status of the latest (or named) managed game operation \
+             for this project (read).",
+                schema(json!({
+                    "type": "object",
+                    "properties": {
+                        "operation_id": { "type": "string" },
+                        "ops_dir": { "type": "string" },
+                        "project_dir": { "type": "string" }
+                    }
+                })),
+            ),
+            Tool::new(
+                "game.export",
+                "Pack an existing built folder beside the project into \
+             tar.gz (separate permission project.game.export / \
+             --allow-game-export); never rebuilds.",
+                schema(json!({
+                    "type": "object",
+                    "properties": {
+                        "build_dir": { "type": "string" },
+                        "out": { "type": "string" },
+                        "id": { "type": "string" },
+                        "force": { "type": "boolean" },
+                        "project_dir": { "type": "string" }
+                    },
+                    "required": ["build_dir", "out"]
+                })),
+            ),
+            Tool::new(
+                "game.verify",
+                "Verify an exported tar.gz beside the project against \
+             its manifests on this host (read); same build_id as build.",
+                schema(json!({
+                    "type": "object",
+                    "properties": {
+                        "tar": { "type": "string" },
+                        "project_dir": { "type": "string" }
+                    },
+                    "required": ["tar"]
+                })),
+            ),
         ]
     }
 
@@ -1952,10 +2433,21 @@ mod imp {
              the editor-scene-cli codes (not_found, already_exists, \
              revision_conflict, invalid_input, store_error, permission_denied).",
                 derived_mcp_tools().len(),
-                if self.read_only {
-                    " (read-only server)"
-                } else {
-                    ""
+                {
+                    let mut suffix = String::new();
+                    if self.read_only {
+                        suffix.push_str(" (read-only server)");
+                    }
+                    let mut granted: Vec<&str> = Vec::new();
+                    if self.allow_game_build { granted.push("--allow-game-build"); }
+                    if self.allow_game_play { granted.push("--allow-game-play"); }
+                    if self.allow_game_stop { granted.push("--allow-game-stop"); }
+                    if self.allow_game_cancel { granted.push("--allow-game-cancel"); }
+                    if self.allow_game_export { granted.push("--allow-game-export"); }
+                    if !granted.is_empty() {
+                        suffix.push_str(&format!(" (game permissions granted: {})", granted.join(" ")));
+                    }
+                    suffix
                 }
             ));
             info
@@ -2003,6 +2495,11 @@ mod imp {
             service,
             project_dir: cli.project_dir,
             read_only: cli.read_only,
+            allow_game_build: cli.allow_game_build,
+            allow_game_play: cli.allow_game_play,
+            allow_game_stop: cli.allow_game_stop,
+            allow_game_cancel: cli.allow_game_cancel,
+            allow_game_export: cli.allow_game_export,
         };
         let running = match rmcp::service::serve_server(server, rmcp::transport::stdio()).await {
             Ok(running) => running,

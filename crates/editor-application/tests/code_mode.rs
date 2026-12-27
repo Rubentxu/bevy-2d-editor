@@ -1059,14 +1059,16 @@ for (;;) {
 #[test]
 #[ignore = "requires local OpenSandbox server + TASK195_SDK_BUNDLE_DIR (docs/code-mode-opensandbox.md)"]
 fn sdk_bundle_program_runs_inside_sandbox() {
-    let bundle_dir = PathBuf::from(
-        std::env::var("TASK195_SDK_BUNDLE_DIR").expect(
-            "TASK195_SDK_BUNDLE_DIR must point at the compiled TS SDK \
+    let bundle_dir = PathBuf::from(std::env::var("TASK195_SDK_BUNDLE_DIR").expect(
+        "TASK195_SDK_BUNDLE_DIR must point at the compiled TS SDK \
              (see docs/code-mode-opensandbox.md TASK-195 section)",
-        ),
-    );
+    ));
     let program = bundle_dir.join("mcp-codemode-roundtrip.js");
-    assert!(program.exists(), "compiled program at {}", program.display());
+    assert!(
+        program.exists(),
+        "compiled program at {}",
+        program.display()
+    );
     let bundle_arg = bundle_dir.to_string_lossy().into_owned();
 
     let tmp = TempDir::new("sdkbundle");
@@ -1087,7 +1089,10 @@ fn sdk_bundle_program_runs_inside_sandbox() {
     );
     assert_eq!(run.exit_code, 0, "envelope: {}", run.envelope);
     assert_eq!(run.envelope["outcome"], "completed");
-    assert_eq!(run.envelope["mcp_calls"], 12, "identical program, identical calls");
+    assert_eq!(
+        run.envelope["mcp_calls"], 12,
+        "identical program, identical calls"
+    );
     let stdout_tail = run.envelope["stdout_tail"].as_str().unwrap_or_default();
     assert!(
         stdout_tail.contains("MCP CODEMODE ROUNDTRIP PASS"),
@@ -1159,4 +1164,149 @@ fn legacy_opensandbox_api_key_flag_fails_pointing_at_env() {
         "no envelope on the legacy-flag path: {}",
         String::from_utf8_lossy(&out.stdout)
     );
+}
+
+/// TASK-588 game compose fixture (plan+build+export+verify).
+fn fixture_game_program() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/code_mode_game_compose.js")
+}
+
+/// Buildable project fixture for the game compose program
+/// (sleep-script template inside the project, TASK-587 pattern).
+fn write_game_project(root: &Path, name: &str) -> PathBuf {
+    let project = root.join("project");
+    std::fs::create_dir_all(project.join("scenes")).unwrap();
+    std::fs::create_dir_all(project.join("resources")).unwrap();
+    std::fs::create_dir_all(project.join("tpl")).unwrap();
+    std::fs::write(
+        project.join("project.json"),
+        format!(
+            "{{\"version\":\"0.1\",\"name\":\"{name}\",\"scenes\":[\"main\"],\"active_scene\":\"main\"}}"
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        project.join("scenes/main.scene.json"),
+        b"{\"version\":\"0.1\",\"scene_id\":\"main\",\"name\":\"Main\",\"entities\":[{\"id\":\"p\",\"local_id\":\"p\",\"name\":\"Player\",\"components\":[{\"type_id\":\"editor.Transform2D\",\"values\":{\"x\":0,\"y\":0}},{\"type_id\":\"editor.Sprite2D\",\"values\":{\"asset\":\"hero.png\"}}]}]}\n",
+    )
+    .unwrap();
+    std::fs::write(project.join("resources/hero.png"), b"png-bytes").unwrap();
+    let template = project.join("tpl/player");
+    std::fs::write(
+        &template,
+        "#!/bin/sh\nif [ \"$1\" = \"--help\" ]; then echo \"play-window fake\"; exit 0; fi\nexec sleep 30\n",
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&template, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    project
+}
+
+/// TASK-588 AC#2: one authorized Code Mode execution inside
+/// OpenSandbox composes plan+build+export+verify via MCP tools.
+/// The program runs in the sandbox; build artifacts stay on the
+/// host side of the bridge (only references cross). Without the
+/// per-verb allowlist entries the same program is denied at the
+/// bridge and builds nothing.
+#[test]
+#[ignore = "requires local OpenSandbox server (docs/code-mode-opensandbox.md)"]
+fn game_compose_plan_build_verify_inside_sandbox() {
+    let tmp = TempDir::new("game-compose");
+    let root = tmp.path().join("a");
+    let project = write_game_project(&root, "Compose Game");
+    let program = fixture_game_program();
+
+    // Unauthorized composition: plan is allowed, build is not.
+    let denied = run_with_provider(
+        &project,
+        &program,
+        &["--allow-tool", "game.plan"],
+        &[],
+    );
+    assert_eq!(denied.envelope["outcome"], "program_error", "{}", denied.envelope);
+    assert!(
+        denied.envelope["denied_calls"].as_u64().unwrap_or(0) >= 1,
+        "bridge must deny game.build: {}",
+        denied.envelope
+    );
+    assert!(
+        !root.join("game-build").exists(),
+        "denied composition must build nothing"
+    );
+    assert_sandbox_deleted(&denied.envelope);
+
+    // Authorized composition: separate per-verb permissions.
+    let run = run_with_provider(
+        &project,
+        &program,
+        &[
+            "--allow-tool", "game.plan",
+            "--allow-tool", "game.build",
+            "--allow-tool", "game.export",
+            "--allow-tool", "game.verify",
+        ],
+        &[],
+    );
+    assert_eq!(run.envelope["outcome"], "completed", "{}", run.envelope);
+    assert_eq!(run.envelope["ok"], true);
+    assert_eq!(run.envelope["mcp_calls"], 4, "{}", run.envelope);
+    assert_eq!(run.envelope["denied_calls"], 0);
+    let tools_used: Vec<&str> = run.envelope["tools_used"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t.as_str().unwrap())
+        .collect();
+    for expected in ["game.plan", "game.build", "game.export", "game.verify"] {
+        assert!(tools_used.contains(&expected), "tools_used {tools_used:?}");
+    }
+    let tail = run.envelope["stdout_tail"].as_str().unwrap();
+    assert!(tail.contains("GAME_COMPOSED build_id="), "marker missing: {tail:?}");
+    let build_id = tail
+        .split("build_id=")
+        .nth(1)
+        .unwrap()
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .to_string();
+    assert_eq!(build_id.len(), 64, "build_id is a sha256 reference: {build_id}");
+    // No binary/template bytes cross into the program context:
+    // the summary line carries references only.
+    assert!(
+        !tail.contains("exec sleep") && !tail.contains("play-window fake"),
+        "template bytes leaked into stdout: {tail:?}"
+    );
+    assert!(
+        run.envelope["stdout_bytes"].as_u64().unwrap() < 4096,
+        "bounded summary only: {}",
+        run.envelope
+    );
+
+    // Host-side receipt comparison: the direct typed core verifies
+    // the produced tar under the same build_id the sandboxed
+    // program reported.
+    let tar = root.join("game.tar.gz");
+    assert!(tar.is_file(), "export landed beside the project");
+    let result = editor_application::doctor::game_build_cli::execute(vec![
+        "verify".into(),
+        "--tar".into(),
+        tar.display().to_string(),
+    ]);
+    assert_eq!(result.exit_code, 0, "{}", result.stderr);
+    let report: Value = serde_json::from_str(result.stdout.trim()).unwrap();
+    assert_eq!(report["identity"]["build_id"], build_id);
+
+    eprintln!(
+        "MEASURE game-compose calls={} denied={} payload_bytes={} duration_ms={} wall_ms={}",
+        run.envelope["mcp_calls"],
+        run.envelope["denied_calls"],
+        run.envelope["payload_bytes"],
+        run.envelope["duration_ms"],
+        run.wall.as_millis()
+    );
+    assert_sandbox_deleted(&run.envelope);
 }

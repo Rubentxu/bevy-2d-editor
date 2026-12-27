@@ -1895,7 +1895,9 @@
       "effect": "read",
       "surfaces": [
         "cli",
-        "sdk"
+        "sdk",
+        "mcp",
+        "code-mode"
       ],
       "ui_only_surfaces": []
     },
@@ -1909,7 +1911,9 @@
       "effect": "external-write",
       "surfaces": [
         "cli",
-        "sdk"
+        "sdk",
+        "mcp",
+        "code-mode"
       ],
       "ui_only_surfaces": []
     },
@@ -1923,7 +1927,9 @@
       "effect": "external-write",
       "surfaces": [
         "cli",
-        "sdk"
+        "sdk",
+        "mcp",
+        "code-mode"
       ],
       "ui_only_surfaces": []
     },
@@ -1937,7 +1943,9 @@
       "effect": "external-write",
       "surfaces": [
         "cli",
-        "sdk"
+        "sdk",
+        "mcp",
+        "code-mode"
       ],
       "ui_only_surfaces": []
     },
@@ -1951,7 +1959,9 @@
       "effect": "read",
       "surfaces": [
         "cli",
-        "sdk"
+        "sdk",
+        "mcp",
+        "code-mode"
       ],
       "ui_only_surfaces": []
     },
@@ -1965,7 +1975,9 @@
       "effect": "external-write",
       "surfaces": [
         "cli",
-        "sdk"
+        "sdk",
+        "mcp",
+        "code-mode"
       ],
       "ui_only_surfaces": []
     },
@@ -1979,7 +1991,9 @@
       "effect": "external-write",
       "surfaces": [
         "cli",
-        "sdk"
+        "sdk",
+        "mcp",
+        "code-mode"
       ],
       "ui_only_surfaces": []
     },
@@ -1993,7 +2007,9 @@
       "effect": "read",
       "surfaces": [
         "cli",
-        "sdk"
+        "sdk",
+        "mcp",
+        "code-mode"
       ],
       "ui_only_surfaces": []
     }
@@ -4064,7 +4080,9 @@
       "required_permission": "project.read",
       "surfaces": [
         "cli",
-        "sdk"
+        "sdk",
+        "mcp",
+        "code-mode"
       ],
       "exception": null,
       "evidence": "pass",
@@ -4077,10 +4095,12 @@
       "id": "game.play",
       "contract": "editor-build-cli play",
       "effect": "external-write",
-      "required_permission": "project.external-write",
+      "required_permission": "project.game.play",
       "surfaces": [
         "cli",
-        "sdk"
+        "sdk",
+        "mcp",
+        "code-mode"
       ],
       "exception": null,
       "evidence": "pass",
@@ -4093,10 +4113,12 @@
       "id": "game.stop",
       "contract": "editor-build-cli stop",
       "effect": "external-write",
-      "required_permission": "project.external-write",
+      "required_permission": "project.game.stop",
       "surfaces": [
         "cli",
-        "sdk"
+        "sdk",
+        "mcp",
+        "code-mode"
       ],
       "exception": null,
       "evidence": "pass",
@@ -4109,10 +4131,12 @@
       "id": "game.build",
       "contract": "editor-build-cli build",
       "effect": "external-write",
-      "required_permission": "project.external-write",
+      "required_permission": "project.game.build",
       "surfaces": [
         "cli",
-        "sdk"
+        "sdk",
+        "mcp",
+        "code-mode"
       ],
       "exception": null,
       "evidence": "pass",
@@ -4128,7 +4152,9 @@
       "required_permission": "project.read",
       "surfaces": [
         "cli",
-        "sdk"
+        "sdk",
+        "mcp",
+        "code-mode"
       ],
       "exception": null,
       "evidence": "pass",
@@ -4141,10 +4167,12 @@
       "id": "game.cancel",
       "contract": "editor-build-cli cancel",
       "effect": "external-write",
-      "required_permission": "project.external-write",
+      "required_permission": "project.game.cancel",
       "surfaces": [
         "cli",
-        "sdk"
+        "sdk",
+        "mcp",
+        "code-mode"
       ],
       "exception": null,
       "evidence": "pass",
@@ -4157,10 +4185,12 @@
       "id": "game.export",
       "contract": "editor-build-cli export",
       "effect": "external-write",
-      "required_permission": "project.external-write",
+      "required_permission": "project.game.export",
       "surfaces": [
         "cli",
-        "sdk"
+        "sdk",
+        "mcp",
+        "code-mode"
       ],
       "exception": null,
       "evidence": "pass",
@@ -4176,7 +4206,9 @@
       "required_permission": "project.read",
       "surfaces": [
         "cli",
-        "sdk"
+        "sdk",
+        "mcp",
+        "code-mode"
       ],
       "exception": null,
       "evidence": "pass",

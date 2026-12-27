@@ -1584,7 +1584,9 @@ pub const CAPABILITIES: &[CapabilityEntry] = &[
         SURFACES_GUI_ONLY,
         &[],
     ),
-    // TASK-587 unified typed game operation (`game_build_cli`
+    // TASK-587 unified typed game operation (`game_build_cli`;
+    // TASK-588 adds the Mcp/CodeMode surfaces (not WebMcp) so the
+    // derived MCP tools and Code Mode allowlist pick these up.
     // dispatch in `editor-application` behind the
     // `editor-build-cli` binary; the TS SDK `GameSdk` drives the
     // same binary). One entry per operation; `runtime.launch`
@@ -1597,7 +1599,7 @@ pub const CAPABILITIES: &[CapabilityEntry] = &[
         "editor-application",
         "editor-build-cli plan",
         CapabilityEffect::Read,
-        SURFACES_CLI_SDK,
+        SURFACES_CLI_SDK_MCP_CODEMODE,
         &[],
     ),
     proto(
@@ -1607,7 +1609,7 @@ pub const CAPABILITIES: &[CapabilityEntry] = &[
         "editor-application",
         "editor-build-cli play",
         CapabilityEffect::ExternalWrite,
-        SURFACES_CLI_SDK,
+        SURFACES_CLI_SDK_MCP_CODEMODE,
         &[],
     ),
     proto(
@@ -1617,7 +1619,7 @@ pub const CAPABILITIES: &[CapabilityEntry] = &[
         "editor-application",
         "editor-build-cli stop",
         CapabilityEffect::ExternalWrite,
-        SURFACES_CLI_SDK,
+        SURFACES_CLI_SDK_MCP_CODEMODE,
         &[],
     ),
     proto(
@@ -1627,7 +1629,7 @@ pub const CAPABILITIES: &[CapabilityEntry] = &[
         "editor-application",
         "editor-build-cli build",
         CapabilityEffect::ExternalWrite,
-        SURFACES_CLI_SDK,
+        SURFACES_CLI_SDK_MCP_CODEMODE,
         &[],
     ),
     proto(
@@ -1637,7 +1639,7 @@ pub const CAPABILITIES: &[CapabilityEntry] = &[
         "editor-application",
         "editor-build-cli status",
         CapabilityEffect::Read,
-        SURFACES_CLI_SDK,
+        SURFACES_CLI_SDK_MCP_CODEMODE,
         &[],
     ),
     proto(
@@ -1647,7 +1649,7 @@ pub const CAPABILITIES: &[CapabilityEntry] = &[
         "editor-application",
         "editor-build-cli cancel",
         CapabilityEffect::ExternalWrite,
-        SURFACES_CLI_SDK,
+        SURFACES_CLI_SDK_MCP_CODEMODE,
         &[],
     ),
     proto(
@@ -1657,7 +1659,7 @@ pub const CAPABILITIES: &[CapabilityEntry] = &[
         "editor-application",
         "editor-build-cli export",
         CapabilityEffect::ExternalWrite,
-        SURFACES_CLI_SDK,
+        SURFACES_CLI_SDK_MCP_CODEMODE,
         &[],
     ),
     proto(
@@ -1667,7 +1669,7 @@ pub const CAPABILITIES: &[CapabilityEntry] = &[
         "editor-application",
         "editor-build-cli verify",
         CapabilityEffect::Read,
-        SURFACES_CLI_SDK,
+        SURFACES_CLI_SDK_MCP_CODEMODE,
         &[],
     ),
 ];
@@ -1760,6 +1762,22 @@ pub struct CapabilityPassport {
 }
 
 fn required_permission_of(entry: &CapabilityEntry, effect: CapabilityEffect) -> &'static str {
+    // TASK-588: the unified game operations carry SEPARATE
+    // permissions per mutating verb (generar/lanzar/detener/
+    // cancelar/exportar are distinct grants, never one shared
+    // external-write bucket): an MCP/Code Mode surface must be
+    // able to authorize `game.build` without also authorizing
+    // `game.play` or `game.export`. Reads keep `project.read`.
+    if entry.api == "editor-build-cli" {
+        return match entry.operation {
+            "game.build" => "project.game.build",
+            "game.play" => "project.game.play",
+            "game.stop" => "project.game.stop",
+            "game.cancel" => "project.game.cancel",
+            "game.export" => "project.game.export",
+            _ => "project.read",
+        };
+    }
     match effect {
         CapabilityEffect::Read => "project.read",
         CapabilityEffect::ExternalWrite => "project.external-write",
@@ -1930,6 +1948,10 @@ pub fn mcp_tool_name_for(entry: &CapabilityEntry) -> Option<String> {
         "editor-lens" => Some(format!("lens.{}", entry.operation)),
         "editor-playtest" => Some(format!("playtest.{}", entry.operation)),
         "editor-cli" => Some(entry.operation.to_string()),
+        // TASK-588: the typed game operation (`editor-build-cli`,
+        // TASK-587) backs one MCP tool per operation (`game.plan`,
+        // `game.build`, ...), exactly like `editor-cli` ops.
+        "editor-build-cli" => Some(entry.operation.to_string()),
         _ => None,
     }
 }

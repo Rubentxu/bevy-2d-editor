@@ -196,8 +196,8 @@ fn collect_bundle(root: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
             if !allowed {
                 continue;
             }
-            let bytes =
-                std::fs::read(&path).map_err(|e| format!("read bundle file {}: {e}", path.display()))?;
+            let bytes = std::fs::read(&path)
+                .map_err(|e| format!("read bundle file {}: {e}", path.display()))?;
             if (bytes.len() as u64) > MAX_PROGRAM_BYTES {
                 return Err(format!(
                     "bundle file {} is {} bytes, over the {MAX_PROGRAM_BYTES} byte limit",
@@ -213,7 +213,13 @@ fn collect_bundle(root: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
             }
             let relative = path
                 .strip_prefix(root)
-                .map_err(|e| format!("bundle path {} outside {}: {e}", path.display(), root.display()))?
+                .map_err(|e| {
+                    format!(
+                        "bundle path {} outside {}: {e}",
+                        path.display(),
+                        root.display()
+                    )
+                })?
                 .to_string_lossy()
                 .replace('\\', "/");
             out.push((relative, bytes));
@@ -513,10 +519,11 @@ struct McpClient {
 }
 
 impl McpClient {
-    fn spawn(server: &Path, project_dir: &Path) -> Result<Self, String> {
+    fn spawn(server: &Path, project_dir: &Path, extra_args: &[&str]) -> Result<Self, String> {
         let mut child = Command::new(server)
             .arg("--project-dir")
             .arg(project_dir)
+            .args(extra_args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -1484,6 +1491,18 @@ globalThis.mcp = {
   sceneList: (args = {}) => call("scene.list", args),
   lensList: (args = {}) => call("lens.list", args),
   lensQuery: (args) => call("lens.query", args),
+  // TASK-588 typed game operations (TASK-587 envelope verbatim):
+  // compose plan/build/export/verify in one execution; results
+  // carry references (identity.build_id, tar path) only — build
+  // bytes never travel through the bridge into this context.
+  gamePlan: (args = {}) => call("game.plan", args),
+  gameBuild: (args) => call("game.build", args),
+  gamePlay: (args) => call("game.play", args),
+  gameStop: (args = {}) => call("game.stop", args),
+  gameStatus: (args = {}) => call("game.status", args),
+  gameCancel: (args = {}) => call("game.cancel", args),
+  gameExport: (args) => call("game.export", args),
+  gameVerify: (args) => call("game.verify", args),
 };
 "##;
 
@@ -1493,7 +1512,23 @@ globalThis.mcp = {
 /// (`from_path` is additionally confined to the project dir by
 /// the MCP server); denying here keeps escapes out of the wire.
 fn path_violation(args: &serde_json::Map<String, Value>) -> Option<String> {
-    for key in ["path", "prefix", "logical_path", "from_path"] {
+    // TASK-588: game path arguments follow the same rule — a
+    // sandboxed program names only relative paths (the MCP server
+    // resolves `template`/`ops_dir` inside the project and
+    // outputs beside it, and re-checks underneath this bridge).
+    for key in [
+        "path",
+        "prefix",
+        "logical_path",
+        "from_path",
+        "template",
+        "out_dir",
+        "build_dir",
+        "tar",
+        "out",
+        "ops_dir",
+        "progress_file",
+    ] {
         if let Some(Value::String(text)) = args.get(key) {
             let absolute = text.starts_with('/') || text.starts_with('\\');
             let escapes = text.split('/').any(|segment| segment == "..");
@@ -1906,17 +1941,15 @@ fn validate_artifact_contract(cli: &Cli) -> Result<(), String> {
             ));
         }
     }
-    std::fs::create_dir_all(cli.artifact_out_dir.as_deref().expect("validated")).map_err(
-        |e| {
-            format!(
-                "cannot create artifact out dir {}: {e}",
-                cli.artifact_out_dir
-                    .as_deref()
-                    .expect("validated")
-                    .display()
-            )
-        },
-    )
+    std::fs::create_dir_all(cli.artifact_out_dir.as_deref().expect("validated")).map_err(|e| {
+        format!(
+            "cannot create artifact out dir {}: {e}",
+            cli.artifact_out_dir
+                .as_deref()
+                .expect("validated")
+                .display()
+        )
+    })
 }
 
 /// Read the program file under the size cap. `Err` carries
@@ -1928,7 +1961,10 @@ fn read_program_bytes(cli: &Cli) -> Result<Vec<u8>, String> {
             "program is {} bytes, over the {MAX_PROGRAM_BYTES} byte limit",
             bytes.len()
         )),
-        Err(e) => Err(format!("cannot read program {}: {e}", cli.program.display())),
+        Err(e) => Err(format!(
+            "cannot read program {}: {e}",
+            cli.program.display()
+        )),
     }
 }
 
@@ -1940,11 +1976,44 @@ fn resolve_project_dir(cli: &Cli) -> Result<PathBuf, String> {
         .map_err(|e| format!("project dir {}: {e}", cli.project_dir.display()))
 }
 
+/// TASK-588: MCP server `--allow-game-*` flags granted for
+/// exactly the game verbs present in `allowlist` (pure,
+/// unit-tested; the bridge allowlist above is checked first).
+fn game_permission_flags(allowlist: &HashSet<String>) -> Vec<&'static str> {
+    let mut flags = Vec::new();
+    if allowlist.contains("game.build") {
+        flags.push("--allow-game-build");
+    }
+    if allowlist.contains("game.play") {
+        flags.push("--allow-game-play");
+    }
+    if allowlist.contains("game.stop") {
+        flags.push("--allow-game-stop");
+    }
+    if allowlist.contains("game.cancel") {
+        flags.push("--allow-game-cancel");
+    }
+    if allowlist.contains("game.export") {
+        flags.push("--allow-game-export");
+    }
+    flags
+}
+
 /// Spawn + handshake the trusted MCP server. `Err` carries
 /// the exact `setup_error` message.
-fn spawn_mcp_client(cli: &Cli, project_dir: &Path) -> Result<McpClient, String> {
+fn spawn_mcp_client(
+    cli: &Cli,
+    project_dir: &Path,
+    allowlist: &HashSet<String>,
+) -> Result<McpClient, String> {
     let mcp_server = resolve_mcp_server(&cli.mcp_server);
-    let mut client = McpClient::spawn(&mcp_server, project_dir)?;
+    // TASK-588: the per-program allowlist is also the server's
+    // separate game-permission grant set — the trusted MCP child
+    // only receives the `--allow-game-*` flags for verbs this
+    // program was explicitly allowed to call, so the bridge and
+    // the server enforce the same per-operation permissions.
+    let game_flags = game_permission_flags(allowlist);
+    let mut client = McpClient::spawn(&mcp_server, project_dir, &game_flags)?;
     client.handshake()?;
     Ok(client)
 }
@@ -2078,14 +2147,7 @@ fn supervise_until_done(
             break;
         }
         if last_poll.elapsed() >= Duration::from_millis(15) {
-            poll_bridge(
-                execd,
-                client,
-                shared,
-                allowlist,
-                cli.max_calls,
-                &mut seen,
-            );
+            poll_bridge(execd, client, shared, allowlist, cli.max_calls, &mut seen);
             last_poll = Instant::now();
         }
         let reason = if Instant::now() >= shared.deadline_now() {
@@ -2111,10 +2173,7 @@ fn supervise_until_done(
 
 /// Bounded poll for the terminal exit status (the SSE
 /// error event is the fallback in the caller).
-fn poll_terminal_status(
-    execd: &ExecdClient,
-    execution_id: &Option<String>,
-) -> Option<i32> {
+fn poll_terminal_status(execd: &ExecdClient, execution_id: &Option<String>) -> Option<i32> {
     let mut status_exit: Option<i32> = None;
     if let Some(id) = &execution_id {
         let poll_deadline = Instant::now() + Duration::from_secs(2);
@@ -2311,7 +2370,15 @@ fn run(cli: Cli) -> (Value, u8) {
     let (cfg, control) = match open_provider(provider) {
         Ok(pair) => pair,
         Err(message) => {
-            return finish("provider_unavailable", None, 0, None, None, Some(message), &[]);
+            return finish(
+                "provider_unavailable",
+                None,
+                0,
+                None,
+                None,
+                Some(message),
+                &[],
+            );
         }
     };
 
@@ -2339,7 +2406,7 @@ fn run(cli: Cli) -> (Value, u8) {
     };
 
     // Trusted MCP server + handshake, still before any program runs.
-    let mut client = match spawn_mcp_client(&cli, &project_dir) {
+    let mut client = match spawn_mcp_client(&cli, &project_dir, &allowlist) {
         Ok(client) => client,
         Err(message) => {
             return finish("setup_error", None, 0, None, None, Some(message), &[]);
@@ -2412,8 +2479,7 @@ fn run(cli: Cli) -> (Value, u8) {
     // Supervision loop (this thread owns the MCP client): keep
     // answering bridge requests while the command stream lives;
     // the first budget to trip interrupts the sandbox command.
-    let kill_reason =
-        supervise_until_done(&execd, &mut client, &shared, &pump, &allowlist, &cli);
+    let kill_reason = supervise_until_done(&execd, &mut client, &shared, &pump, &allowlist, &cli);
     // execd closes the stream at command end/interrupt, and its
     // own timeout backstops the join: the pump always ends.
     let _ = pump_thread.join();
@@ -2482,6 +2548,30 @@ mod artifact_tests {
         ] {
             assert!(validate_collect_path(bad).is_err(), "must reject {bad:?}");
         }
+    }
+
+    /// TASK-588: server game flags mirror the allowlist exactly
+    /// — each mutating verb grants only its own flag.
+    #[test]
+    fn game_permission_flags_mirror_allowlist() {
+        let none: HashSet<String> = HashSet::new();
+        assert!(game_permission_flags(&none).is_empty());
+        let composed: HashSet<String> = ["game.plan", "game.build", "game.export", "game.verify"]
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        assert_eq!(
+            game_permission_flags(&composed),
+            vec!["--allow-game-build", "--allow-game-export"],
+            "reads need no flag; play/stop/cancel stay ungranted"
+        );
+        let all: HashSet<String> = [
+            "game.build", "game.play", "game.stop", "game.cancel", "game.export",
+        ]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+        assert_eq!(game_permission_flags(&all).len(), 5);
     }
 
     /// TASK-301: only loopback hosts may carry the provider

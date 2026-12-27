@@ -16,8 +16,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use editor_model::ids::{LocalId, StableId};
 use editor_bevy::adapter_impls::playtest_app::BevyDocumentPlayback;
+use editor_model::ids::{LocalId, StableId};
 use editor_model::{ComponentInstance, Entity, SceneDocument};
 use serde_json::{Value, json};
 
@@ -407,7 +407,10 @@ fn mcp_stdio_lenses() {
         .map(|t| t["name"].as_str().unwrap())
         .collect();
     for expected in ["lens.list", "lens.query"] {
-        assert!(names.contains(&expected), "tools/list missing {expected}: {names:?}");
+        assert!(
+            names.contains(&expected),
+            "tools/list missing {expected}: {names:?}"
+        );
     }
 
     // Inventory coherence: the lens surface is discoverable and
@@ -428,7 +431,15 @@ fn mcp_stdio_lenses() {
         .collect();
     assert_eq!(
         kinds,
-        vec!["gameplay", "animation", "level", "visual", "debug", "testing", "delivery"]
+        vec![
+            "gameplay",
+            "animation",
+            "level",
+            "visual",
+            "debug",
+            "testing",
+            "delivery"
+        ]
     );
 
     // Save a scene with one gameplay entity and one decorative tile.
@@ -467,13 +478,14 @@ fn mcp_stdio_lenses() {
     );
     assert_eq!(animation["total"], 0);
     let notes = animation["notes"].as_array().unwrap();
-    assert!(notes.iter().any(|n| n.as_str().unwrap().contains("NOT_RUN")));
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.as_str().unwrap().contains("NOT_RUN"))
+    );
 
     // Unknown lens and missing scene keep the TASK-176 error codes.
-    let bad_lens = client.call_error(
-        "lens.query",
-        json!({ "path": scene_path, "lens": "bogus" }),
-    );
+    let bad_lens = client.call_error("lens.query", json!({ "path": scene_path, "lens": "bogus" }));
     assert_eq!(bad_lens["error"]["code"], "invalid_input");
     let missing = client.call_error(
         "lens.query",
@@ -555,8 +567,16 @@ fn mcp_stdio_catalog_derived_surface() {
     );
     // Spot-check the previously hand-listed divergences are gone:
     // TASK-192/193 ops are present, declared exceptions are not.
-    for present in ["entity.create", "logic.create", "anim.assign", "capabilities.list"] {
-        assert!(names.iter().any(|n| n == present), "missing derived tool {present}");
+    for present in [
+        "entity.create",
+        "logic.create",
+        "anim.assign",
+        "capabilities.list",
+    ] {
+        assert!(
+            names.iter().any(|n| n == present),
+            "missing derived tool {present}"
+        );
     }
     assert!(
         !names.iter().any(|n| n == "scene.open"),
@@ -576,8 +596,14 @@ fn mcp_stdio_catalog_derived_surface() {
     let scene_get = tools.iter().find(|t| t["name"] == "scene.get").unwrap();
     assert_eq!(scene_get["annotations"]["readOnlyHint"], Value::Bool(true));
     let entity_create = tools.iter().find(|t| t["name"] == "entity.create").unwrap();
-    assert_eq!(entity_create["annotations"]["readOnlyHint"], Value::Bool(false));
-    assert_eq!(entity_create["annotations"]["openWorldHint"], Value::Bool(false));
+    assert_eq!(
+        entity_create["annotations"]["readOnlyHint"],
+        Value::Bool(false)
+    );
+    assert_eq!(
+        entity_create["annotations"]["openWorldHint"],
+        Value::Bool(false)
+    );
 
     // describe exposes the passport and the declared exception.
     let described = client.call("describe", json!({ "id": "entity.create" }));
@@ -585,7 +611,10 @@ fn mcp_stdio_catalog_derived_surface() {
     assert_eq!(described["effect"], "external-write");
     assert_eq!(described["required_permission"], "project.external-write");
     let open = client.call("describe", json!({ "id": "scene.open" }));
-    assert!(open["mcp_tool"].is_null(), "scene.open has no MCP tool: {open}");
+    assert!(
+        open["mcp_tool"].is_null(),
+        "scene.open has no MCP tool: {open}"
+    );
     assert!(
         open["exception"]
             .as_str()
@@ -644,7 +673,10 @@ fn mcp_stdio_authoring_and_logic_ops() {
         }),
     );
     let got = client.call("entity.get", json!({ "path": scene_path, "id": "hero" }));
-    assert_eq!(got["entity"]["components"][0]["values"]["translation"]["x"], json!(42));
+    assert_eq!(
+        got["entity"]["components"][0]["values"]["translation"]["x"],
+        json!(42)
+    );
 
     // B07: logic graph create/add/connect/validate/bind via MCP.
     let graph = client.call("logic.create", json!({ "logical_path": "logic/jump" }));
@@ -844,7 +876,10 @@ fn mcp_stdio_playtest_tools() {
     assert_eq!(verified["outcome"], "verified", "{verified}");
     assert_eq!(verified["tool"], "playtest.verify");
 
-    let diverged = client.call("playtest.verify", json!({ "replay": tampered_text.clone() }));
+    let diverged = client.call(
+        "playtest.verify",
+        json!({ "replay": tampered_text.clone() }),
+    );
     assert_eq!(diverged["outcome"], "diverged", "{diverged}");
     assert_eq!(diverged["first_divergent_tick"], 1);
 
@@ -938,8 +973,9 @@ fn mcp_stdio_playtest_tools_verify_document_project() {
             other => panic!("unexpected win script token {other}"),
         })
         .collect();
-    let replay = editor_application::playtest::record_document_replay(&doc, &inputs, &BevyDocumentPlayback)
-        .expect("document recording finishes");
+    let replay =
+        editor_application::playtest::record_document_replay(&doc, &inputs, &BevyDocumentPlayback)
+            .expect("document recording finishes");
     let replay_text = replay.to_json();
 
     let tmp = TempDir::new("playtest-doc");
@@ -1004,10 +1040,7 @@ fn mcp_stdio_playtest_payload_caps() {
     let mut client = McpClient::spawn(&project);
     handshake(&mut client);
 
-    let replay = client.call_error(
-        "playtest.verify",
-        json!({ "replay": oversized_replay }),
-    );
+    let replay = client.call_error("playtest.verify", json!({ "replay": oversized_replay }));
     assert_eq!(replay["error"]["code"], "invalid_input", "{replay}");
     assert_eq!(
         replay["error"]["message"],
@@ -1125,5 +1158,432 @@ fn mcp_stdio_anim_assign_autoplay_and_clip_remove_cascade() {
         "clip_auto_play key removed: {sprite}"
     );
 
+    client.shutdown();
+}
+
+// ─── TASK-588: typed game operations over real MCP stdio ───────
+//
+// The catalog-derived `game.*` tools delegate to the same
+// `game_build_cli::execute` core as CLI/SDK (TASK-587): receipts
+// (plan fingerprint, build_id) must match the direct CLI dispatch
+// for the same project, mutating verbs need separate startup
+// permissions, and the authorized project is fixed at startup.
+
+const GAME_ALL_FLAGS: &[&str] = &[
+    "--allow-game-build",
+    "--allow-game-play",
+    "--allow-game-stop",
+    "--allow-game-cancel",
+    "--allow-game-export",
+];
+
+/// Buildable project fixture (plan-clean scene + in-project
+/// sleep-script player template answering `--help` as
+/// play-window, the TASK-587 test pattern).
+fn write_game_project(root: &Path, name: &str) -> PathBuf {
+    let project = root.join("project");
+    std::fs::create_dir_all(project.join("scenes")).unwrap();
+    std::fs::create_dir_all(project.join("resources")).unwrap();
+    std::fs::create_dir_all(project.join("tpl")).unwrap();
+    std::fs::write(
+        project.join("project.json"),
+        format!(
+            "{{\"version\":\"0.1\",\"name\":\"{name}\",\"scenes\":[\"main\"],\"active_scene\":\"main\"}}"
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        project.join("scenes/main.scene.json"),
+        b"{\"version\":\"0.1\",\"scene_id\":\"main\",\"name\":\"Main\",\"entities\":[{\"id\":\"p\",\"local_id\":\"p\",\"name\":\"Player\",\"components\":[{\"type_id\":\"editor.Transform2D\",\"values\":{\"x\":0,\"y\":0}},{\"type_id\":\"editor.Sprite2D\",\"values\":{\"asset\":\"hero.png\"}}]}]}\n",
+    )
+    .unwrap();
+    std::fs::write(project.join("resources/hero.png"), b"png-bytes").unwrap();
+    let template = project.join("tpl/player");
+    std::fs::write(
+        &template,
+        "#!/bin/sh\nif [ \"$1\" = \"--help\" ]; then echo \"play-window fake\"; exit 0; fi\nexec sleep 30\n",
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&template, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    project
+}
+
+fn pid_alive(pid: u64) -> bool {
+    let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+        return false;
+    };
+    let Some(close) = stat.rfind(')') else {
+        return true;
+    };
+    stat[close + 2..].split_whitespace().next() != Some("Z")
+}
+
+fn wait_pid_dead(pid: u64) {
+    for _ in 0..60 {
+        if !pid_alive(pid) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    panic!("pid {pid} still alive (orphan played process)");
+}
+
+/// Kills the played pid on drop so a panicking test never leaves
+/// a `sleep 30` orphan behind.
+struct PidGuard(u64);
+
+impl Drop for PidGuard {
+    fn drop(&mut self) {
+        let _ = Command::new("kill").arg(self.0.to_string()).status();
+    }
+}
+
+fn game_cli(args: &[&str]) -> (i32, Value) {
+    let result = editor_application::doctor::game_build_cli::execute(
+        args.iter().map(|s| s.to_string()).collect(),
+    );
+    let text = if result.exit_code == 0 {
+        &result.stdout
+    } else {
+        &result.stderr
+    };
+    (
+        result.exit_code,
+        serde_json::from_str(text.trim()).unwrap_or(Value::Null),
+    )
+}
+
+/// TASK-588 AC#2/#3 evidence over real stdio, two projects:
+/// plan -> build -> retry (same build_id, no duplicate build)
+/// -> export -> verify, receipts equal to the direct CLI
+/// dispatch, wrong-project and absolute-path refusals.
+#[test]
+fn mcp_stdio_game_ops_plan_build_export_verify_two_projects() {
+    let tmp = TempDir::new("game588");
+    let root_a = tmp.path().join("a");
+    let root_b = tmp.path().join("b");
+    let project_a = write_game_project(&root_a, "Alpha Game");
+    let project_b = write_game_project(&root_b, "Beta Game");
+
+    let mut client_a = McpClient::spawn_with(&project_a, GAME_ALL_FLAGS);
+    handshake(&mut client_a);
+
+    let plan = client_a.call("game.plan", json!({ "template": "tpl/player" }));
+    assert_eq!(plan["ok"], true, "{plan}");
+    assert_eq!(plan["operation"], "plan");
+    assert_eq!(plan["phase"], "planned", "{plan}");
+    let fingerprint_a = plan["identity"]["revision"].as_str().unwrap().to_string();
+    assert_eq!(plan["fingerprint"], fingerprint_a);
+
+    let build_args = json!({
+        "out_dir": "dist-game",
+        "template": "tpl/player",
+        "expected_revision": fingerprint_a,
+        "ops_dir": "ops",
+    });
+    let built = client_a.call("game.build", build_args.clone());
+    assert_eq!(built["phase"], "built", "{built}");
+    let build_id_a = built["identity"]["build_id"].as_str().unwrap().to_string();
+    assert_eq!(built["build_info_sha256"], build_id_a);
+    let build_info_path = root_a.join("dist-game/BUILD-INFO.json");
+    let build_info_before = std::fs::read(&build_info_path).unwrap();
+
+    // Retry of the same managed build: identical receipt, the
+    // existing build folder is not duplicated or re-identified.
+    let rebuilt = client_a.call("game.build", build_args);
+    assert_eq!(rebuilt["identity"]["build_id"], build_id_a, "{rebuilt}");
+    assert_eq!(
+        std::fs::read(&build_info_path).unwrap(),
+        build_info_before,
+        "retry must reproduce the same BUILD-INFO, not a second build"
+    );
+
+    let exported = client_a.call(
+        "game.export",
+        json!({ "build_dir": "dist-game", "out": "game.tar.gz", "id": build_id_a }),
+    );
+    assert_eq!(exported["phase"], "exported", "{exported}");
+    assert_eq!(exported["identity"]["build_id"], build_id_a);
+
+    let verified = client_a.call("game.verify", json!({ "tar": "game.tar.gz" }));
+    assert_eq!(verified["status"], "verified_on_this_host", "{verified}");
+    assert_eq!(verified["identity"]["build_id"], build_id_a);
+
+    // Same receipts through the direct CLI/SDK core.
+    let (code, cli_plan) = game_cli(&[
+        "plan",
+        "--project-dir",
+        project_a.to_str().unwrap(),
+        "--template",
+        project_a.join("tpl/player").to_str().unwrap(),
+    ]);
+    assert_eq!(code, 0);
+    assert_eq!(cli_plan["identity"]["revision"], fingerprint_a);
+    let (code, cli_verify) = game_cli(&[
+        "verify",
+        "--tar",
+        root_a.join("game.tar.gz").to_str().unwrap(),
+    ]);
+    assert_eq!(code, 0, "{cli_verify}");
+    assert_eq!(cli_verify["identity"]["build_id"], build_id_a);
+
+    // Wrong project: this server is authorized for A only.
+    let wrong = client_a.call_error(
+        "game.plan",
+        json!({ "template": "tpl/player", "project_dir": project_b.to_str().unwrap() }),
+    );
+    assert_eq!(wrong["error"]["code"], "invalid_input", "{wrong}");
+    assert!(
+        wrong["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("different project"),
+        "{wrong}"
+    );
+
+    // Absolute output paths are refused on the MCP surface.
+    let absolute = client_a.call_error(
+        "game.build",
+        json!({ "out_dir": "/tmp/evil-out", "template": "tpl/player" }),
+    );
+    assert_eq!(absolute["error"]["code"], "invalid_input", "{absolute}");
+    assert!(
+        absolute["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("relative"),
+        "{absolute}"
+    );
+    client_a.shutdown();
+
+    // Second real project over its own stdio server: distinct
+    // fingerprint and build_id, same composed flow.
+    let mut client_b = McpClient::spawn_with(&project_b, GAME_ALL_FLAGS);
+    handshake(&mut client_b);
+    let plan_b = client_b.call("game.plan", json!({ "template": "tpl/player" }));
+    let fingerprint_b = plan_b["identity"]["revision"].as_str().unwrap().to_string();
+    assert_ne!(fingerprint_b, fingerprint_a);
+    let built_b = client_b.call(
+        "game.build",
+        json!({
+            "out_dir": "dist-game",
+            "template": "tpl/player",
+            "expected_revision": fingerprint_b,
+            "ops_dir": "ops",
+        }),
+    );
+    let build_id_b = built_b["identity"]["build_id"].as_str().unwrap().to_string();
+    assert_ne!(build_id_b, build_id_a);
+    // B has no tar yet: an integrity error from the shared core,
+    // not a permission refusal — reads need no game flag, and the
+    // project stayed buildable above.
+    let no_tar = client_b.call_error("game.verify", json!({ "tar": "game.tar.gz" }));
+    assert_ne!(no_tar["error"]["code"], "permission_denied", "{no_tar}");
+    client_b.shutdown();
+}
+
+/// TASK-588 AC#1: mutating game verbs need SEPARATE startup
+/// permissions; denial carries `next_action`. Reads
+/// (plan/status/verify) work with no game flag. Discovery by
+/// intention reports effective capacity per operation.
+#[test]
+fn mcp_stdio_game_permissions_are_separate() {
+    let tmp = TempDir::new("game588-perm");
+    let root = tmp.path().join("a");
+    let project = write_game_project(&root, "Perm Game");
+
+    // A tar built by the direct CLI core, for the read path.
+    let out = root.join("dist-game");
+    let (code, built) = game_cli(&[
+        "build",
+        "--project-dir",
+        project.to_str().unwrap(),
+        "--out",
+        out.to_str().unwrap(),
+        "--template",
+        project.join("tpl/player").to_str().unwrap(),
+    ]);
+    assert_eq!(code, 0, "{built}");
+    let (code, _) = game_cli(&[
+        "export",
+        "--build-dir",
+        out.to_str().unwrap(),
+        "--out",
+        root.join("game.tar.gz").to_str().unwrap(),
+    ]);
+    assert_eq!(code, 0);
+
+    let mut client = McpClient::spawn(&project);
+    handshake(&mut client);
+
+    // Reads need no flag.
+    let plan = client.call("game.plan", json!({ "template": "tpl/player" }));
+    assert_eq!(plan["phase"], "planned", "{plan}");
+    let status = client.call("game.status", json!({}));
+    assert_eq!(status["phase"], "not_running", "{status}");
+    let verified = client.call("game.verify", json!({ "tar": "game.tar.gz" }));
+    assert_eq!(verified["status"], "verified_on_this_host", "{verified}");
+
+    // Each mutating verb denied with its OWN permission + flag.
+    for (tool, args, permission, flag) in [
+        (
+            "game.build",
+            json!({ "out_dir": "dist-2", "template": "tpl/player" }),
+            "project.game.build",
+            "--allow-game-build",
+        ),
+        (
+            "game.play",
+            json!({ "build_dir": "dist-game" }),
+            "project.game.play",
+            "--allow-game-play",
+        ),
+        (
+            "game.stop",
+            json!({}),
+            "project.game.stop",
+            "--allow-game-stop",
+        ),
+        (
+            "game.cancel",
+            json!({}),
+            "project.game.cancel",
+            "--allow-game-cancel",
+        ),
+        (
+            "game.export",
+            json!({ "build_dir": "dist-game", "out": "x.tar.gz" }),
+            "project.game.export",
+            "--allow-game-export",
+        ),
+    ] {
+        let refused = client.call_error(tool, args);
+        assert_eq!(refused["error"]["code"], "permission_denied", "{tool}: {refused}");
+        assert_eq!(refused["error"]["required_permission"], permission, "{tool}");
+        assert!(
+            refused["error"]["next_action"]
+                .as_str()
+                .unwrap_or_default()
+                .contains(flag),
+            "{tool} denial must name its flag: {refused}"
+        );
+    }
+    assert!(!root.join("dist-2").exists(), "denied build wrote nothing");
+
+    // Discovery by intention: compact game subset + effective
+    // capacity under this server (build not granted, plan is).
+    let discovered = client.call("discover", json!({ "intent": "build-game", "limit": 10 }));
+    let items = discovered["items"].as_array().unwrap();
+    assert_eq!(items.len(), 5, "{discovered}");
+    assert!(items.iter().all(|i| i["id"].as_str().unwrap().starts_with("game.")));
+    let build_item = items.iter().find(|i| i["id"] == "game.build").unwrap();
+    assert_eq!(build_item["effective"], false);
+    assert_eq!(build_item["required_permission"], "project.game.build");
+    assert!(
+        build_item["next_action"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("--allow-game-build"),
+        "{build_item}"
+    );
+    let plan_item = items.iter().find(|i| i["id"] == "game.plan").unwrap();
+    assert_eq!(plan_item["effective"], true);
+    client.shutdown();
+
+    // Granting build alone does not unlock export (separate).
+    let mut client = McpClient::spawn_with(&project, &["--allow-game-build"]);
+    handshake(&mut client);
+    let built = client.call(
+        "game.build",
+        json!({ "out_dir": "dist-2", "template": "tpl/player" }),
+    );
+    assert_eq!(built["phase"], "built", "{built}");
+    let refused = client.call_error(
+        "game.export",
+        json!({ "build_dir": "dist-2", "out": "x.tar.gz" }),
+    );
+    assert_eq!(refused["error"]["code"], "permission_denied", "{refused}");
+    assert_eq!(refused["error"]["required_permission"], "project.game.export");
+    client.shutdown();
+}
+
+/// TASK-588 play/stop/cancel over MCP: idempotent play retry,
+/// cancel denied without its own flag (session untouched),
+/// cancel with the flag ends exactly that managed operation.
+#[test]
+fn mcp_stdio_game_play_stop_cancel() {
+    let tmp = TempDir::new("game588-play");
+    let root = tmp.path().join("a");
+    let project = write_game_project(&root, "Play Game");
+    let out = root.join("dist-game");
+    let (code, built) = game_cli(&[
+        "build",
+        "--project-dir",
+        project.to_str().unwrap(),
+        "--out",
+        out.to_str().unwrap(),
+        "--template",
+        project.join("tpl/player").to_str().unwrap(),
+    ]);
+    assert_eq!(code, 0, "{built}");
+
+    let mut client = McpClient::spawn_with(&project, &["--allow-game-play"]);
+    handshake(&mut client);
+    let played = client.call(
+        "game.play",
+        json!({ "build_dir": "dist-game", "ops_dir": "ops" }),
+    );
+    assert_eq!(played["phase"], "running", "{played}");
+    let pid = played["identity"]["pid"].as_u64().unwrap();
+    let operation_id = played["identity"]["operation_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let _guard = PidGuard(pid);
+    assert!(pid_alive(pid));
+
+    // Retry without duplicating the managed session.
+    let again = client.call(
+        "game.play",
+        json!({ "build_dir": "dist-game", "ops_dir": "ops" }),
+    );
+    assert_eq!(again["idempotent"], true, "{again}");
+    assert_eq!(again["identity"]["operation_id"], operation_id);
+    assert_eq!(again["identity"]["pid"], pid);
+
+    let status = client.call("game.status", json!({ "ops_dir": "ops" }));
+    assert_eq!(status["phase"], "running", "{status}");
+
+    // Cancel is a separate permission: denied, nothing ends.
+    let refused = client.call_error(
+        "game.cancel",
+        json!({ "operation_id": operation_id, "ops_dir": "ops" }),
+    );
+    assert_eq!(refused["error"]["code"], "permission_denied", "{refused}");
+    assert!(
+        refused["error"]["next_action"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("--allow-game-cancel"),
+        "{refused}"
+    );
+    assert!(pid_alive(pid), "denied cancel must signal nothing");
+    client.shutdown();
+
+    // With its own flag, cancel ends exactly that operation.
+    let mut client = McpClient::spawn_with(&project, &["--allow-game-cancel"]);
+    handshake(&mut client);
+    let cancelled = client.call(
+        "game.cancel",
+        json!({ "operation_id": operation_id, "ops_dir": "ops" }),
+    );
+    assert_eq!(cancelled["phase"], "cancelled", "{cancelled}");
+    wait_pid_dead(pid);
+    let status = client.call("game.status", json!({ "ops_dir": "ops" }));
+    assert_eq!(status["phase"], "cancelled", "{status}");
     client.shutdown();
 }
