@@ -92,6 +92,10 @@ release:
 build-game project_dir out_dir="dist/games/game" *args:
     ./scripts/build-game.sh build --project-dir {{project_dir}} --out {{out_dir}} {{args}}
 
+# Export an immutable TASK-580 build folder into a portable Linux tar.gz by its build id (TASK-582); never rebuilds or publishes, writes <out>.sha256. Consumer proof separately: ./scripts/export-game.sh consumer-test --tar <out.tar.gz>. Extra flags after -- : just export-game <build-dir> <out.tar.gz> -- --force
+export-game build_dir out_tar *args:
+    ./scripts/export-game.sh export --build-dir {{build_dir}} --out {{out_tar}} {{args}}
+
 # Build the headless scene player (play-scene binary)
 play-build:
     cargo build --release -p editor-bevy --bin play-scene
