@@ -18,7 +18,10 @@ fn passports_cover_inventory_and_validate() {
     let derived = passports();
     assert_eq!(derived.len(), CAPABILITIES.len());
     for (passport, entry) in derived.iter().zip(CAPABILITIES.iter()) {
-        assert_eq!(passport.id, entry.id, "passport order must follow inventory");
+        assert_eq!(
+            passport.id, entry.id,
+            "passport order must follow inventory"
+        );
         assert!(passport.declared, "{} must be declared", passport.id);
         assert!(
             !passport.contract.is_empty(),
@@ -31,10 +34,22 @@ fn passports_cover_inventory_and_validate() {
                 "{} is implemented but has no applicable surface",
                 passport.id
             );
-            assert!(passport.authorized, "{} implemented must be authorized here", passport.id);
+            assert!(
+                passport.authorized,
+                "{} implemented must be authorized here",
+                passport.id
+            );
         } else {
-            assert!(!passport.authorized, "{} not-implemented must not be authorized", passport.id);
-            assert!(!passport.verified, "{} not-implemented must not be verified", passport.id);
+            assert!(
+                !passport.authorized,
+                "{} not-implemented must not be authorized",
+                passport.id
+            );
+            assert!(
+                !passport.verified,
+                "{} not-implemented must not be verified",
+                passport.id
+            );
             assert!(
                 passport.exception.is_some(),
                 "{} not-implemented must carry a justified exception",
@@ -42,7 +57,11 @@ fn passports_cover_inventory_and_validate() {
             );
         }
         if passport.verified {
-            assert!(passport.implemented, "{} verified implies implemented", passport.id);
+            assert!(
+                passport.implemented,
+                "{} verified implies implemented",
+                passport.id
+            );
         }
     }
     validate_passports(&derived).expect("canonical passports must pass the TASK-187 gate");
@@ -83,7 +102,11 @@ fn passport_evidence_derives_from_predicates() {
             passport.id
         );
         if passport.evidence == EvidenceStatus::Pass {
-            assert!(passport.verified, "{} pass evidence requires verified", passport.id);
+            assert!(
+                passport.verified,
+                "{} pass evidence requires verified",
+                passport.id
+            );
         }
     }
     // One vocabulary, two spellings, owned by the enum.
@@ -97,8 +120,10 @@ fn passport_evidence_derives_from_predicates() {
     // TASK-277/321 contract intact: 114 real capabilities, none
     // gained or lost by the representation change. TASK-564 adds
     // `asset.create_tile_layer` (115): the public native route for
-    // creating a TileLayer, previously GUI-only.
-    assert_eq!(CAPABILITIES.len(), 115);
+    // creating a TileLayer, previously GUI-only. TASK-587 adds the
+    // 8 `editor-build-cli` game operations (123): plan/play/stop/
+    // build/status/cancel/export/verify in CLI+SDK.
+    assert_eq!(CAPABILITIES.len(), 123);
 }
 
 /// TASK-196: the WebMCP tool list is derived from the passports
@@ -143,7 +168,10 @@ fn derived_webmcp_tools_match_passport_surfaces() {
             .iter()
             .find(|p| p.id == *passport_id)
             .unwrap_or_else(|| panic!("derived tool {name} passport missing"));
-        assert!(passport.implemented, "{name}: derived tool must be implemented");
+        assert!(
+            passport.implemented,
+            "{name}: derived tool must be implemented"
+        );
         assert!(
             passport.surfaces.contains(&CapabilitySurface::WebMcp),
             "{name}: derived tool passport must declare the WebMcp surface"
@@ -153,7 +181,11 @@ fn derived_webmcp_tools_match_passport_surfaces() {
     let mut dedup = names.clone();
     dedup.sort();
     dedup.dedup();
-    assert_eq!(dedup.len(), names.len(), "derived WebMCP tool names must be unique");
+    assert_eq!(
+        dedup.len(),
+        names.len(),
+        "derived WebMCP tool names must be unique"
+    );
     // Session-only boundary: native filesystem / asset-bridge /
     // logic-bridge ops carry no WebMcp surface and never derive.
     for excluded in [
@@ -184,8 +216,7 @@ fn selection_and_change_set_do_not_derive_mcp_or_codemode_tools() {
     let mcp_tools = derived_mcp_tools();
     let mcp_names: Vec<&str> = mcp_tools.iter().map(|(n, _)| n.as_str()).collect();
     let codemode_tools = derived_codemode_tools();
-    let codemode_names: Vec<&str> =
-        codemode_tools.iter().map(|(n, _)| n.as_str()).collect();
+    let codemode_names: Vec<&str> = codemode_tools.iter().map(|(n, _)| n.as_str()).collect();
     for id in [
         "selection.resolve",
         "selection.annotate",
@@ -217,7 +248,10 @@ fn selection_and_change_set_do_not_derive_mcp_or_codemode_tools() {
     }
     // The PG ops with wired handlers keep deriving MCP tools.
     for present in ["discovery.query", "gallery.list", "playground.run"] {
-        assert!(mcp_names.contains(&present), "{present} must derive an MCP tool");
+        assert!(
+            mcp_names.contains(&present),
+            "{present} must derive an MCP tool"
+        );
     }
 }
 
@@ -230,7 +264,8 @@ fn gate_fails_without_adapter_or_justification() {
         .expect("victim passport exists");
     victim.surfaces = &[];
     victim.exception = None;
-    let errors = validate_passports(&mutated).expect_err("gate must fail: no adapter, no exception");
+    let errors =
+        validate_passports(&mutated).expect_err("gate must fail: no adapter, no exception");
     assert!(
         errors.iter().any(|e| e.contains("entity.create")),
         "error must name the offending capability: {errors:?}"
@@ -247,7 +282,9 @@ fn gate_fails_on_divergent_contract() {
     victim.contract = "editor-scene-cli entity-create (divergent)";
     let errors = validate_passports(&mutated).expect_err("gate must fail: divergent contract");
     assert!(
-        errors.iter().any(|e| e.contains("entity.create") && e.contains("diverges")),
+        errors
+            .iter()
+            .any(|e| e.contains("entity.create") && e.contains("diverges")),
         "error must name the divergence: {errors:?}"
     );
 }

@@ -35,7 +35,23 @@ export type SdkErrorKind =
   | "store_error"
   | "usage"
   | "transport"
-  | "unexpected";
+  | "unexpected"
+  // TASK-587 typed game-operation failures (`editor-build-cli`
+  // stable codes, carried verbatim in `error.code` on the wire).
+  | "blocked_plan"
+  | "no_start_scene"
+  | "stale_revision"
+  | "missing_template"
+  | "incompatible_template"
+  | "path_collision"
+  | "forbidden_inclusion"
+  | "integrity_mismatch"
+  | "incompatible_target"
+  | "build_id_mismatch"
+  | "operation_conflict"
+  | "pid_identity_mismatch"
+  | "play_failed"
+  | "io_error";
 
 interface SdkErrorBase {
   kind: SdkErrorKind;
@@ -44,7 +60,63 @@ interface SdkErrorBase {
   command?: string;
   /** Exit code of the CLI process, when the failure came from it. */
   exitCode?: number;
+  /** TASK-587 envelope phase (`planned`, `conflict`, `running`, …). */
+  phase?: string;
+  /** TASK-587 envelope next action (`build`, `replan`, `status`, …). */
+  nextAction?: string;
+  /** TASK-587 envelope identity (revision/build_id/pid/…), when sent. */
+  identity?: Record<string, unknown>;
+  /** TASK-587 `identity.operation_id`, when sent. */
+  operationId?: string;
 }
+
+/** TASK-587 game-operation failure kinds (discriminated, code-carrying). */
+export type GameErrorKind = Exclude<
+  SdkErrorKind,
+  | "not_found"
+  | "already_exists"
+  | "invalid_input"
+  | "incompatible_kit"
+  | "incompatible_version"
+  | "permission_denied"
+  | "not_installed"
+  | "store_error"
+  | "usage"
+  | "transport"
+  | "unexpected"
+  | "revision_conflict"
+>;
+
+export interface BlockedPlanError extends SdkErrorBase { kind: "blocked_plan" }
+export interface NoStartSceneError extends SdkErrorBase { kind: "no_start_scene" }
+export interface StaleRevisionError extends SdkErrorBase { kind: "stale_revision" }
+export interface MissingTemplateError extends SdkErrorBase { kind: "missing_template" }
+export interface IncompatibleTemplateError extends SdkErrorBase { kind: "incompatible_template" }
+export interface PathCollisionError extends SdkErrorBase { kind: "path_collision" }
+export interface ForbiddenInclusionError extends SdkErrorBase { kind: "forbidden_inclusion" }
+export interface IntegrityMismatchError extends SdkErrorBase { kind: "integrity_mismatch" }
+export interface IncompatibleTargetError extends SdkErrorBase { kind: "incompatible_target" }
+export interface BuildIdMismatchError extends SdkErrorBase { kind: "build_id_mismatch" }
+export interface OperationConflictError extends SdkErrorBase { kind: "operation_conflict" }
+export interface PidIdentityMismatchError extends SdkErrorBase { kind: "pid_identity_mismatch" }
+export interface PlayFailedError extends SdkErrorBase { kind: "play_failed" }
+export interface IoErrorInfo extends SdkErrorBase { kind: "io_error" }
+
+export type GameErrorInfo =
+  | BlockedPlanError
+  | NoStartSceneError
+  | StaleRevisionError
+  | MissingTemplateError
+  | IncompatibleTemplateError
+  | PathCollisionError
+  | ForbiddenInclusionError
+  | IntegrityMismatchError
+  | IncompatibleTargetError
+  | BuildIdMismatchError
+  | OperationConflictError
+  | PidIdentityMismatchError
+  | PlayFailedError
+  | IoErrorInfo;
 
 export interface NotFoundError extends SdkErrorBase {
   kind: "not_found";
@@ -152,7 +224,8 @@ export type SdkErrorInfo =
   | StoreErrorInfo
   | UsageError
   | TransportError
-  | UnexpectedError;
+  | UnexpectedError
+  | GameErrorInfo;
 
 /** Thrown SDK error carrying the discriminated `info` payload. */
 export class SdkError extends Error {
@@ -344,6 +417,24 @@ const CODE_TO_KIND: Record<string, SdkErrorKind> = {
   incompatible_kit: "incompatible_kit",
   permission_denied: "permission_denied",
   store_error: "store_error",
+  // TASK-587 `editor-build-cli` stable codes (game_build_cli.rs).
+  // Deliberately NOT added to SDK_MAPPED_ERROR_CODES: that list is
+  // the Rust `ErrorCode` wire subset, and these are CLI codes.
+  blocked_plan: "blocked_plan",
+  no_start_scene: "no_start_scene",
+  stale_revision: "stale_revision",
+  missing_template: "missing_template",
+  incompatible_template: "incompatible_template",
+  path_collision: "path_collision",
+  forbidden_inclusion: "forbidden_inclusion",
+  integrity_mismatch: "integrity_mismatch",
+  incompatible_target: "incompatible_target",
+  build_id_mismatch: "build_id_mismatch",
+  operation_conflict: "operation_conflict",
+  pid_identity_mismatch: "pid_identity_mismatch",
+  play_failed: "play_failed",
+  io: "io_error",
+  store: "io_error",
 };
 
 const EXIT_CODE_TO_KIND: Record<number, SdkErrorKind> = {
@@ -378,12 +469,33 @@ export function sdkErrorFromCliFailure(failure: CliFailure): SdkErrorInfo {
     ) {
       const envelope = parsed as {
         command?: unknown;
+        phase?: unknown;
+        next_action?: unknown;
+        identity?: unknown;
         error?: {
           code?: unknown;
           message?: unknown;
           expected_revision?: unknown;
           actual_revision?: unknown;
         };
+      };
+      // TASK-587 envelope extras, carried onto every mapped kind.
+      const identity =
+        typeof envelope.identity === "object" && envelope.identity !== null
+          ? (envelope.identity as Record<string, unknown>)
+          : undefined;
+      const extra: Pick<
+        SdkErrorBase,
+        "phase" | "nextAction" | "identity" | "operationId"
+      > = {
+        ...(typeof envelope.phase === "string" ? { phase: envelope.phase } : {}),
+        ...(typeof envelope.next_action === "string"
+          ? { nextAction: envelope.next_action }
+          : {}),
+        ...(identity ? { identity } : {}),
+        ...(typeof identity?.operation_id === "string"
+          ? { operationId: identity.operation_id }
+          : {}),
       };
       const code =
         typeof envelope.error?.code === "string" ? envelope.error.code : "";
@@ -397,6 +509,7 @@ export function sdkErrorFromCliFailure(failure: CliFailure): SdkErrorInfo {
       if (kind === "revision_conflict") {
         return {
           kind,
+          ...extra,
           message,
           command: cmd,
           exitCode,
@@ -414,21 +527,37 @@ export function sdkErrorFromCliFailure(failure: CliFailure): SdkErrorInfo {
         const base = { message, command: cmd, exitCode };
         switch (kind) {
           case "not_found":
-            return { kind, ...base };
+            return { kind, ...extra, ...base };
           case "already_exists":
-            return { kind, ...base };
+            return { kind, ...extra, ...base };
           case "invalid_input":
           case "incompatible_kit":
           case "permission_denied":
-            return { kind, ...base };
+            return { kind, ...extra, ...base };
           case "store_error":
-            return { kind, ...base };
+            return { kind, ...extra, ...base };
+          case "blocked_plan":
+          case "no_start_scene":
+          case "stale_revision":
+          case "missing_template":
+          case "incompatible_template":
+          case "path_collision":
+          case "forbidden_inclusion":
+          case "integrity_mismatch":
+          case "incompatible_target":
+          case "build_id_mismatch":
+          case "operation_conflict":
+          case "pid_identity_mismatch":
+          case "play_failed":
+          case "io_error":
+            return { kind, ...extra, ...base };
           default:
-            return { kind: "unexpected", ...base, raw: trimmed };
+            return { kind: "unexpected", ...extra, ...base, raw: trimmed };
         }
       }
       return {
         kind: "unexpected",
+        ...extra,
         message,
         command: cmd,
         exitCode,

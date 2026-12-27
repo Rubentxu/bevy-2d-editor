@@ -20,6 +20,10 @@
       "types": "./dist/cli-transport.d.ts",
       "default": "./dist/cli-transport.js"
     },
+    "./game-transport.js": {
+      "types": "./dist/game-transport.d.ts",
+      "default": "./dist/game-transport.js"
+    },
     "./persistent-transport.js": {
       "types": "./dist/persistent-transport.d.ts",
       "default": "./dist/persistent-transport.js"

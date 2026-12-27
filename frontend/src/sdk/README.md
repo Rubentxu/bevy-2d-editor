@@ -289,6 +289,50 @@ capability inventory, not invented data.
 discriminated errors and both undo paths, printing
 `LOGIC ANIMATION ROUNDTRIP PASS`.
 
+## Game operations (TASK-587)
+
+`GameSdk` drives the same `editor-build-cli` dispatcher as the CLI:
+`planGame`, `buildGame`, `playGame`, `stopGame`, `gameStatus`,
+`cancelGame`, `exportGame`, `verifyGame`. Every operation binds the
+explicit `projectDir` from the constructor and returns the stable
+envelope `{ok, operation, phase, identity, error, next_action,
+progress}` (wire snake_case, like the rest of the SDK);
+`identity.revision` is the `game.plan` fingerprint and
+`identity.build_id` the `BUILD-INFO.json` SHA-256, identical on both
+surfaces for the same project at the same revision — a folder built
+via the SDK verifies via the CLI and vice versa. Failures throw
+`SdkError` with discriminated game kinds (`blocked_plan`,
+`revision_conflict`, `operation_conflict`, `integrity_mismatch`,
+`build_id_mismatch`, `pid_identity_mismatch`, …) carrying `phase`,
+`nextAction` and `identity`. `playGame` plays a built folder as a
+tracked session; `stopGame`/`cancelGame` only ever signal the pid
+that session spawned (verified by `/proc` start time), so nothing
+foreign is killed and nothing is left orphaned. This does not
+replace `runtime.launch` (headless simulation) or `play-scene`
+(regression).
+
+```ts
+import { GameSdk } from "@bevy2d/editor-sdk";
+import { createNodeGameCliTransport } from "@bevy2d/editor-sdk/game-transport.js";
+
+const game = new GameSdk({
+  projectDir: "/path/to/project",
+  transport: createNodeGameCliTransport({ cliPath: "/path/to/editor-build-cli" }),
+});
+await game.validateCompatibility();
+const plan = await game.planGame({ template: "/path/to/play-window" });
+const built = await game.buildGame({
+  outDir: "/path/to/dist/game",
+  template: "/path/to/play-window",
+  expectedRevision: plan.identity.revision,
+});
+const played = await game.playGame({ buildDir: built.out_dir });
+const status = await game.gameStatus(); // phase: "running"
+await game.stopGame({ operationId: played.identity.operation_id });
+const exported = await game.exportGame({ buildDir: built.out_dir, out: "/path/to/game.tar.gz" });
+await game.verifyGame({ tar: exported.tar });
+```
+
 ## Limits
 
 - The CLI persists **scene documents**; a built `SceneAssetDocument`

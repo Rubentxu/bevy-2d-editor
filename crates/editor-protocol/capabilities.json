@@ -1884,6 +1884,118 @@
         "gui"
       ],
       "ui_only_surfaces": []
+    },
+    {
+      "id": "game.plan",
+      "api": "editor-build-cli",
+      "operation": "game.plan",
+      "status": "available",
+      "adapter": "editor-application",
+      "contract": "editor-build-cli plan",
+      "effect": "read",
+      "surfaces": [
+        "cli",
+        "sdk"
+      ],
+      "ui_only_surfaces": []
+    },
+    {
+      "id": "game.play",
+      "api": "editor-build-cli",
+      "operation": "game.play",
+      "status": "available",
+      "adapter": "editor-application",
+      "contract": "editor-build-cli play",
+      "effect": "external-write",
+      "surfaces": [
+        "cli",
+        "sdk"
+      ],
+      "ui_only_surfaces": []
+    },
+    {
+      "id": "game.stop",
+      "api": "editor-build-cli",
+      "operation": "game.stop",
+      "status": "available",
+      "adapter": "editor-application",
+      "contract": "editor-build-cli stop",
+      "effect": "external-write",
+      "surfaces": [
+        "cli",
+        "sdk"
+      ],
+      "ui_only_surfaces": []
+    },
+    {
+      "id": "game.build",
+      "api": "editor-build-cli",
+      "operation": "game.build",
+      "status": "available",
+      "adapter": "editor-application",
+      "contract": "editor-build-cli build",
+      "effect": "external-write",
+      "surfaces": [
+        "cli",
+        "sdk"
+      ],
+      "ui_only_surfaces": []
+    },
+    {
+      "id": "game.status",
+      "api": "editor-build-cli",
+      "operation": "game.status",
+      "status": "available",
+      "adapter": "editor-application",
+      "contract": "editor-build-cli status",
+      "effect": "read",
+      "surfaces": [
+        "cli",
+        "sdk"
+      ],
+      "ui_only_surfaces": []
+    },
+    {
+      "id": "game.cancel",
+      "api": "editor-build-cli",
+      "operation": "game.cancel",
+      "status": "available",
+      "adapter": "editor-application",
+      "contract": "editor-build-cli cancel",
+      "effect": "external-write",
+      "surfaces": [
+        "cli",
+        "sdk"
+      ],
+      "ui_only_surfaces": []
+    },
+    {
+      "id": "game.export",
+      "api": "editor-build-cli",
+      "operation": "game.export",
+      "status": "available",
+      "adapter": "editor-application",
+      "contract": "editor-build-cli export",
+      "effect": "external-write",
+      "surfaces": [
+        "cli",
+        "sdk"
+      ],
+      "ui_only_surfaces": []
+    },
+    {
+      "id": "game.verify",
+      "api": "editor-build-cli",
+      "operation": "game.verify",
+      "status": "available",
+      "adapter": "editor-application",
+      "contract": "editor-build-cli verify",
+      "effect": "read",
+      "surfaces": [
+        "cli",
+        "sdk"
+      ],
+      "ui_only_surfaces": []
     }
   ],
   "passports": [
@@ -3944,6 +4056,134 @@
       "implemented": true,
       "authorized": true,
       "verified": false
+    },
+    {
+      "id": "game.plan",
+      "contract": "editor-build-cli plan",
+      "effect": "read",
+      "required_permission": "project.read",
+      "surfaces": [
+        "cli",
+        "sdk"
+      ],
+      "exception": null,
+      "evidence": "pass",
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "game.play",
+      "contract": "editor-build-cli play",
+      "effect": "external-write",
+      "required_permission": "project.external-write",
+      "surfaces": [
+        "cli",
+        "sdk"
+      ],
+      "exception": null,
+      "evidence": "pass",
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "game.stop",
+      "contract": "editor-build-cli stop",
+      "effect": "external-write",
+      "required_permission": "project.external-write",
+      "surfaces": [
+        "cli",
+        "sdk"
+      ],
+      "exception": null,
+      "evidence": "pass",
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "game.build",
+      "contract": "editor-build-cli build",
+      "effect": "external-write",
+      "required_permission": "project.external-write",
+      "surfaces": [
+        "cli",
+        "sdk"
+      ],
+      "exception": null,
+      "evidence": "pass",
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "game.status",
+      "contract": "editor-build-cli status",
+      "effect": "read",
+      "required_permission": "project.read",
+      "surfaces": [
+        "cli",
+        "sdk"
+      ],
+      "exception": null,
+      "evidence": "pass",
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "game.cancel",
+      "contract": "editor-build-cli cancel",
+      "effect": "external-write",
+      "required_permission": "project.external-write",
+      "surfaces": [
+        "cli",
+        "sdk"
+      ],
+      "exception": null,
+      "evidence": "pass",
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "game.export",
+      "contract": "editor-build-cli export",
+      "effect": "external-write",
+      "required_permission": "project.external-write",
+      "surfaces": [
+        "cli",
+        "sdk"
+      ],
+      "exception": null,
+      "evidence": "pass",
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "game.verify",
+      "contract": "editor-build-cli verify",
+      "effect": "read",
+      "required_permission": "project.read",
+      "surfaces": [
+        "cli",
+        "sdk"
+      ],
+      "exception": null,
+      "evidence": "pass",
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
     }
   ]
 }

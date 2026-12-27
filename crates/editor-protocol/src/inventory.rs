@@ -128,7 +128,10 @@ impl EvidenceStatus {
     /// every variant except `NotImplemented` (declared only) and
     /// `NotRun` (declared not executed on this lane).
     pub const fn is_implemented(self) -> bool {
-        matches!(self, Self::Available | Self::UiOnly | Self::Pass | Self::Wired)
+        matches!(
+            self,
+            Self::Available | Self::UiOnly | Self::Pass | Self::Wired
+        )
     }
 }
 
@@ -1581,6 +1584,92 @@ pub const CAPABILITIES: &[CapabilityEntry] = &[
         SURFACES_GUI_ONLY,
         &[],
     ),
+    // TASK-587 unified typed game operation (`game_build_cli`
+    // dispatch in `editor-application` behind the
+    // `editor-build-cli` binary; the TS SDK `GameSdk` drives the
+    // same binary). One entry per operation; `runtime.launch`
+    // (simulation, TASK-194) and `play-scene` (regression) remain
+    // their separate surfaces and are not redeclared here.
+    proto(
+        "editor-build-cli",
+        "game.plan",
+        CapabilityStatus::Available,
+        "editor-application",
+        "editor-build-cli plan",
+        CapabilityEffect::Read,
+        SURFACES_CLI_SDK,
+        &[],
+    ),
+    proto(
+        "editor-build-cli",
+        "game.play",
+        CapabilityStatus::Available,
+        "editor-application",
+        "editor-build-cli play",
+        CapabilityEffect::ExternalWrite,
+        SURFACES_CLI_SDK,
+        &[],
+    ),
+    proto(
+        "editor-build-cli",
+        "game.stop",
+        CapabilityStatus::Available,
+        "editor-application",
+        "editor-build-cli stop",
+        CapabilityEffect::ExternalWrite,
+        SURFACES_CLI_SDK,
+        &[],
+    ),
+    proto(
+        "editor-build-cli",
+        "game.build",
+        CapabilityStatus::Available,
+        "editor-application",
+        "editor-build-cli build",
+        CapabilityEffect::ExternalWrite,
+        SURFACES_CLI_SDK,
+        &[],
+    ),
+    proto(
+        "editor-build-cli",
+        "game.status",
+        CapabilityStatus::Available,
+        "editor-application",
+        "editor-build-cli status",
+        CapabilityEffect::Read,
+        SURFACES_CLI_SDK,
+        &[],
+    ),
+    proto(
+        "editor-build-cli",
+        "game.cancel",
+        CapabilityStatus::Available,
+        "editor-application",
+        "editor-build-cli cancel",
+        CapabilityEffect::ExternalWrite,
+        SURFACES_CLI_SDK,
+        &[],
+    ),
+    proto(
+        "editor-build-cli",
+        "game.export",
+        CapabilityStatus::Available,
+        "editor-application",
+        "editor-build-cli export",
+        CapabilityEffect::ExternalWrite,
+        SURFACES_CLI_SDK,
+        &[],
+    ),
+    proto(
+        "editor-build-cli",
+        "game.verify",
+        CapabilityStatus::Available,
+        "editor-application",
+        "editor-build-cli verify",
+        CapabilityEffect::Read,
+        SURFACES_CLI_SDK,
+        &[],
+    ),
 ];
 
 /// JSON envelope rendered by [`inventory_json`].
@@ -1756,6 +1845,7 @@ fn verified_of(entry: &CapabilityEntry, implemented: bool) -> bool {
             | "editor-playtest"
             | "editor-sdk"
             | "editor-codemode"
+            | "editor-build-cli"
     )
 }
 
