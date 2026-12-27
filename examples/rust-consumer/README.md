@@ -182,6 +182,85 @@ pin del fragmento semilla 42, smoke del binario desde otro cwd).
   es el equivalente para consumidores Rust. Juego verificado por
   `play-scene --trace` headless; ventana interactiva: **NOT_RUN**.
 
+## TASK-624 (RS-03 R22): LUMI y los ejemplos desde Rust
+
+Tercer escenario sobre el mismo contrato in-process: la
+generación de niveles y los recorridos de autoría/exportación
+hoy en TS pasan a Rust. Los productores TS (`sdk/build.mjs`,
+`sdk/verify-cli.mjs`, `arte/check-sdk-import.mjs`,
+`campana/run-campana.mjs`) y el generador Python
+(`campana/gravedad/generar.py`, `arte/generar.py`) quedan como
+**referencia sin ejecución**: sus fixtures versionados son el
+oráculo y no se escriben.
+
+### Qué se porta
+
+| Productor TS/Py | Puerto Rust | Superficie |
+|---|---|---|
+| `examples/lumi/sdk/build.mjs` (autoría) | `rust_consumer::lumi` + bin `lumi-despertar` | `import_asset_file`, `create`, `create_entity` ×10, corrección `jump_force` 300→400, `upsert_animation_clip` ×6, `assign_animation_clip` ×10, sondas (tipo erróneo, revisión obsoleta, id duplicado), undo por edición inversa |
+| `examples/lumi/sdk/verify-cli.mjs` (estructural) | reapertura en `run_lumi` | servicio nuevo: `open`×2 idénticos, `get`, roles/posiciones/clips, `game.*`, sidecar |
+| `examples/lumi/arte/generar.py` (arte procedural) | `rust_consumer::arte` | atlas RGBA por semilla + PNG (zlib); LCG idéntico |
+| `examples/lumi/arte/check-sdk-import.mjs` | test `atlas_replacement_under_same_name_preserves_id` | importar 4201 y reimportar 4202 bajo el mismo nombre conserva el id |
+| `examples/lumi/campana/gravedad/generar.py` | `rust_consumer::campana::gravity_scene_json` | las 8 escenas de gravedad como documentos |
+| `examples/lumi/campana/run-campana.mjs` | `rust_consumer::campana::run_campaign` + bin `lumi-campana` | cadena nivel-1..8 por `play-scene`, `progreso.json` tras cada nivel |
+
+```sh
+cargo run --manifest-path examples/rust-consumer/Cargo.toml --bin lumi-despertar -- \
+  --project-dir /ruta/al/proyecto-lumi            # atlas procedural (semilla 4201)
+# opciones: --atlas <png> (importar otro fichero)  --seed <u32>
+
+cargo run --manifest-path examples/rust-consumer/Cargo.toml --bin lumi-campana -- \
+  --play-scene <bin play-scene> --scenes-dir <…/scenes> \
+  --scripts-dir <…/scripts> --out <progreso.json> [--force] [--campaign lumi]
+```
+
+### Comparativa con la versión congelada (medida, TASK-624)
+
+Referencia TS reproducida antes del puerto: `build.mjs` fresco
+en temporal (51 ops, PASS), `verify-cli.mjs` (PASS) y
+`run-campana.mjs` (8/8). Oráculo: fixtures de
+`examples/lumi/sdk/project/` y `R22/consumidores.md` +
+`sustitucion.csv` (zip `Bevy-2D-R22-Rust.zip`).
+
+| Recurso | Congelado (TS/fixture) | Rust (esta entrega) | Igualdad |
+|---|---|---|---|
+| Escena `el-despertar` | `f6fb7f77…d9a9` | `f6fb7f77…d9a9` (atlas fixture **y** procedural) | byte a byte (`diff` vacío) |
+| Sidecar `lumi.png.meta.json` | 1331 B | idéntico con atlas fixture | byte a byte |
+| Atlas RGBA semilla 4201 | `0a7c9bc5…706` (receta) | `0a7c9bc5…706` | píxeles idénticos |
+| Atlas PNG contenedor | `3918f59e…` (zlib del entorno) | otro zlib ⇒ otros bytes | **no canónico**: la receta fija el RGBA |
+| Semilla 4202 | solo difiere celda `tierra` | solo celda 5 (x∈[160,192)) | por píxel |
+| Mapa + grafos | 10 entidades, 6 clips | 10 entidades, 6 clips tras reapertura | idénticos |
+| Sondas build.mjs | `abc`→invalid_input, stale→revision_conflict, duplicado→already_exists | los tres rechazados sin escribir | verificado en `run_lumi` |
+| `play-scene` sobre la escena Rust | win 3/3·31, lose 1/3·30, puerta 1/3·34 playing, RESTART→win·31 | exactamente iguales (exit 0/1/2/0) | salida RESULT idéntica |
+| Campaña gravedad (8 niveles) | ticks 37,36,73,36,35,29,35,45 (resultados-590) | 8/8 win, mismos ticks | idéntico |
+| Campaña histórica (8 niveles) | ticks 35,57,55,35,47,30,36,99 (runner TS) | 8/8 win, mismos ticks | idéntico |
+| Escenas gravedad generadas | `generar.py --check` byte-idéntico (orden de inserción Python) | igualdad canónica de valor JSON + `revision_of_json_value` | canónica, no byte a byte (el puerto ordena claves) |
+
+Tests focales: `cargo test --manifest-path examples/rust-consumer/Cargo.toml`
+(7 nuevos RS-03 en `tests/lumi_rs03.rs`: atlas 4201/4202,
+reemplazo mismo nombre, build byte-idéntico al fixture,
+build procedural, 8 escenas canónicas, smoke del binario).
+
+### NOT_RUN (declarado)
+
+- **Runtime persistente in-process** (`launchRuntime`/`stepRuntime`
+  de build.mjs): métodos privados de `editor-sdk-server`; sin
+  extracción a librería no hay equivalente sin proceso. Las
+  cuatro rutas jugables se verificaron con `play-scene` sobre
+  la escena construida (arriba), que es la vía de producto.
+- **Rutas MCP y CodeMode** de `compare-560.mjs`: transporte MCP
+  y proveedor OpenSandbox fuera de reserva (RS-04). La edición
+  comparada (semilla_3 x 120→160) sí está cubierta in-process
+  por las sondas de autoría de RS-01/621.
+- **Vista web / GUI del kit y de LUMI**: frontend fuera de
+  reserva (el inspector ya quedó NOT_RUN en TASK-621); el
+  consumo web de estos proyectos no se ejercita aquí.
+- **Sondas `--con-huecos`** de build.mjs: desechables por
+  diseño (sin borrado público de escenas/assets); no portadas.
+- **Descubrimiento** (`capabilities`, `listGenerators`,
+  `describeGenerator`): inventario del servidor NDJSON; el
+  consumidor in-process no lo necesita para construir.
+
 ## Fuera del árbol
 
 El crate declara `[workspace]` propio y depende por path relativo

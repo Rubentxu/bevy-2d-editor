@@ -23,6 +23,20 @@
 /// jump-control surface and surface kinds.
 pub mod kit;
 
+/// TASK-624 (RS-03 R22): procedural LUMI atlas ported from
+/// `examples/lumi/arte/generar.py` — see the module docs.
+pub mod arte;
+
+/// TASK-624 (RS-03 R22): "El despertar" generated in-process —
+/// the Rust port of `examples/lumi/sdk/build.mjs` — see the
+/// module docs for the parity contract and NOT_RUN surface.
+pub mod lumi;
+
+/// TASK-624 (RS-03 R22): gravity-campaign level generation
+/// (port of `campana/gravedad/generar.py`) and the campaign
+/// recorrido (port of `campana/run-campana.mjs`).
+pub mod campana;
+
 use std::path::{Path, PathBuf};
 
 use editor_application::scene_service::{SceneService, SemanticError};
