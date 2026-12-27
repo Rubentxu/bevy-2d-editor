@@ -84,3 +84,44 @@ scenarios:
     not_run:
       - TASK46_FALSIFY=1 deliberately expects "DeliberatelyWrongName" after reload and must fail naming UAT-SHARED-002 (falsation hook for AC3; unset = normal pass).
       - Saving under the display name "Main" instead of scene_id "main" creates a parallel scene and reopen shows an empty doc (probed 2026-12-12; product residual, out of TASK-46 scope). This journey saves by scene_id to overwrite in place.
+  - id: UAT-SHARED-003
+    title: Build "El despertar" from an empty profile via the GUI (pure attempt, then assisted repetition)
+    origin_task: TASK-557
+    registry_task: TASK-557
+    backlog_tasks: [TASK-41, TASK-46, TASK-144, TASK-145, TASK-447, TASK-557]
+    uat_cases: [UAT-GAME-001, UAT-GAME-002, UAT-GAME-003, UAT-GAME-005, UAT-GAME-007, UAT-GAME-008, UAT-GAME-009, UAT-GAME-010, UAT-GAME-011, UAT-GAME-016, UAT-GAME-019]
+    spec_files:
+      - frontend/tests/task557-lumi-gui.spec.ts
+    command: >-
+      cd frontend && npx playwright test tests/task557-lumi-gui.spec.ts
+      --config=playwright.task557.config.ts --reporter=line
+    data: >-
+      Empty project (fresh browser profile, ?skip-welcome=1, own vite port
+      53157). Artwork: examples/lumi/arte/lumi.png (TASK-556) imported
+      through the Sprite2D "Import image…" control. No fixture mounted,
+      no bridge/OPFS writes; page.evaluate only reads state/pixels.
+    human_steps:
+      - Open the editor with empty storage; dismiss onboarding if shown.
+      - Click the + new-scene tab button and name the scene "El despertar". (Observed friction — the tab is created but the editor stays on "Default Scene"; the save dialog name carries the title — see not_run.)
+      - Cancel a second scene creation ("Descartada"); tabs and entity ids unchanged.
+      - Click "+ Add Entity" 10 times; rename inline — Lumi, Suelo, Plataforma1, Plataforma2, Plataforma3, Semilla1, Semilla2, Semilla3, Guardian, Puerta. Position/scale/color each in the Inspector (translation/scale/color fields, Enter commits).
+      - On Lumi, Sprite2D > "Import image…" > lumi.png; Inspector Animation — create regular-grid clip "reposo" (32x32 cells, 8 columns) and bind it.
+      - File > Save, fill "El despertar", Cancel — the document is byte-identical afterwards.
+      - PURE attempt stops here for gameplay — Add Component searches "patrol", "collision" and "health" all return "No matches" in an empty project (FIRST BLOCKER, see not_run). The Logic Binding picker offers only health_damage / platformer_jump / proximity_trigger — no patrol, no coin.
+      - Bind platformer_jump to Lumi (Inspector > Logic Bindings > + Add Logic Binding). Play — ArrowRight moves Lumi, Space jumps, Lumi lands and rests; walking into the guardian zone shows no lose surface. Stop > Play resumes at the play-end position, not the spawn (see not_run).
+      - ASSISTED repetition (oracle knowledge, burned pure attempt) — Inspector > AI Actions (collapsed) > + New Schema — create game.PlayerController (speed, jump_force) and game.EnemyPatrol (speed, patrol_range); add them via Add Component; rename Guardian>Enemy, Semilla1/2/3>Pickup (three identical rows), Puerta>Goal.
+      - Play assisted — the guardian patrols visibly. (Collection of the three seeds by keyboard driving was NOT achieved in the recorded run — see not_run.)
+    expected_outcomes:
+      - Scene tab "El despertar" exists; cancelling a second creation leaves tabs/entity ids untouched; cancelling the save dialog leaves the snapshot byte-identical.
+      - Hierarchy lists the 10 named actors at their Inspector positions/scales/tints; Lumi carries lumi.png with clip "reposo" bound (Sprite2D card + canvas poster cell).
+      - Pure Play — ArrowRight walks Lumi right, Space jump rises and lands to a stable rest, velocity does not persist after key release, mode bar reads Play/Scene around Stop.
+      - Assisted — both game.* schemas are created and added from visible controls; the guardian patrols back and forth in Play (canvas centroid moves).
+    not_run:
+      - 'FIRST BLOCKER (pure attempt) — Add Component in an empty project lists only editor.Sprite2D/Transform2D/Locked/LogicBinding/Name/Visible; searches patrol/collision/health/player/goal/pickup all read "No matches". No gameplay component is discoverable; the only escape is hand-creating schemas (exact game.* ids/fields are oracle knowledge) under the collapsed "AI Actions" Inspector section.'
+      - 'Magic names — collection/patrol-direction/goal markers key on exact entity names Pickup/Enemy/Goal with no GUI hint; three distinct seeds collapse to identical "Pickup" rows and Guardian/Puerta lose their author names.'
+      - 'No win/lose surface — touching the Goal with 3/3 seeds and touching the guardian show no banner/HUD/freeze in Play (gap-pinning asserts in the spec; tail after collection not yet executed green). Code inference — the preview never calls reset_match_state, so total_pickups stays 0 and the win latch cannot fire there.'
+      - 'Restart — Stop > Play resumes at the play-end transform instead of respawning at the authored spawn (observed identical head centroid across sessions); respawning despawned pickups was not achieved by plain Stop/Play. Code inference — stale fallback play-request replay re-snapshots current transforms, defeating Exit restore.'
+      - 'Assisted collection NOT_RUN — keyboard driving never collected a seed in the recorded run (15 attempts, seed presence unchanged; actor fell into a pit). Unresolved whether this is driving precision at ~8fps headless or the preview pickup-marker path for direct entities.'
+      - 'Cell framing — the clip UI has no start-cell offset, so seeds/guardian/door cannot be framed to their atlas cells from the GUI (only Lumi, cell 0, is framed); the spec leaves them as tinted quads.'
+      - 'Save/reopen tail (save "El despertar", reload, Load Project, id/component identity) is encoded in the spec but was not executed to green in the recorded run; TASK-41/UAT-SHARED-001 covers the generic pattern.'
+      - 'New-scene tab does not activate the created scene (editing continues on Default Scene); the journey relies on the save dialog name.'
