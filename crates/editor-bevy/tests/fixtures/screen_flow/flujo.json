@@ -1,0 +1,56 @@
+{
+  "comment": "Reconstrucción de los seis casos R20 (flujo.json/test_flujo.py no están en el repo; fuente Bevy-2D-R22-Rust.zip SES-02). La configuración es la pila por defecto del producto; los casos se ejecutan en screen_flow::tests::r20_flujo_cases y en preview_runtime (recorrido real con Escape/teclado/foco).",
+  "config": {
+    "root": "playing",
+    "screens": [
+      {"id": "playing", "phase": "Playing", "items": []},
+      {"id": "pause", "phase": "Paused", "items": [
+        {"id": "resume", "action": "pop_to_root"},
+        {"id": "settings", "action": "push:settings"},
+        {"id": "quit", "action": "host:quit"}
+      ]},
+      {"id": "settings", "phase": "Settings", "items": [
+        {"id": "back", "action": "pop"},
+        {"id": "volume", "action": "host:setting:volume"}
+      ]}
+    ],
+    "transitions": [
+      {"from": "playing", "event": "escape", "to": "pause", "kind": "push"},
+      {"from": "pause", "event": "escape", "to": "playing", "kind": "pop_to_root"},
+      {"from": "settings", "event": "escape", "to": "pause", "kind": "pop"}
+    ],
+    "automatic": []
+  },
+  "cases": [
+    {
+      "id": "r20-1-escape-opens-pause",
+      "events": ["escape"],
+      "expect": {"stack": ["playing", "pause"], "phase": "Paused", "focused": "resume"}
+    },
+    {
+      "id": "r20-2-escape-in-pause-resumes",
+      "events": ["escape", "escape"],
+      "expect": {"stack": ["playing"], "phase": "Playing", "focused": null}
+    },
+    {
+      "id": "r20-3-settings-over-pause-escape-returns-to-pause",
+      "events": ["escape", "focus_next", "activate", "escape"],
+      "expect": {"stack": ["playing", "pause"], "phase": "Paused", "focused": "settings"}
+    },
+    {
+      "id": "r20-4-keyboard-focus-wraps",
+      "events": ["escape", "focus_next", "focus_next", "focus_next", "focus_prev"],
+      "expect": {"stack": ["playing", "pause"], "phase": "Paused", "focused": "quit"}
+    },
+    {
+      "id": "r20-5-focus-loss-keeps-stack-and-focus",
+      "events": ["escape", "focus_next", "focus_loss"],
+      "expect": {"stack": ["playing", "pause"], "phase": "Paused", "focused": "settings"}
+    },
+    {
+      "id": "r20-6-settings-back-item-returns-to-pause",
+      "events": ["escape", "focus_next", "activate", "activate"],
+      "expect": {"stack": ["playing", "pause"], "phase": "Paused", "focused": "settings"}
+    }
+  ]
+}

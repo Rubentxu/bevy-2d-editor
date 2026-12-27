@@ -49,6 +49,7 @@ pub mod runtime_inspect;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod runtime_service;
 pub mod preview_runtime;
+pub mod screen_flow;
 pub mod sprite_materials;
 pub mod processor;
 pub mod rig;
@@ -177,6 +178,10 @@ pub use preview_inspector::{PreviewMappingEntry, PreviewMetrics, PreviewProvenan
 pub use editor_model::RebuildCause;
 pub use editor_model::causality::{CausalityEdge, CausalityEdgeKind};
 pub use preview_runtime::in_play_mode;
+pub use screen_flow::{
+    NavKind, ScreenFlowConfig, ScreenFlowError, ScreenPhase, ScreenStack, default_config,
+    validate_config,
+};
 pub use rig::{RigBevyError, RigBone, RigRoot, RigSpawn, apply_rig_pose, spawn_rig};
 pub use rig_runtime::{
     RIG_RUNTIME_TOLERANCE, RigInstanceRuntime, RigPreviewState, RigRuntime, RigRuntimeError,
