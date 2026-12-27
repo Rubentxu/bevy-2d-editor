@@ -227,6 +227,15 @@ pipeline {
                 // under their focal configs (own ports; :5173 untouched).
                 sh("bld e2e npx playwright test --config=playwright.task565.config.ts tests/task565-lumi-restore.spec.ts")
                 sh("bld e2e npx playwright test --config=playwright.task567.config.ts tests/task567-lumi-animation.spec.ts")
+                // TASK-592: R16 specs whose bodies hardcode their own
+                // vite origins cannot run on the shared :5173 cohort
+                // server — task581 proves the play package across TWO
+                // origins (53181/53182, TASK-523 pattern) and task586
+                // executes the dialog commands natively from its 53586
+                // origin. They run titular-only under their focal
+                // configs (own ports; :5173 untouched).
+                sh("bld e2e npx playwright test --config=playwright.task581.config.ts tests/task581-play-window.spec.ts")
+                sh("bld e2e npx playwright test --config=playwright.task586.config.ts tests/task586-build-export.spec.ts")
                 sh("bld e2e npx playwright test --config=playwright.full.config.ts")
             }
         }

@@ -422,8 +422,10 @@ fn capabilities_command_serves_task171_inventory() {
     // generator discovery operations + 13 TASK-238 rigging ops
     // + 2 TASK-247 selection ops + 3 TASK-248 ChangeSet ops
     // + 2 TASK-249 discovery ops + 5 TASK-255 gallery ops
-    // + 2 TASK-256 playground ops.
-    assert_eq!(cli_entries.len(), 76);
+    // + 2 TASK-256 playground ops + 1 TASK-564 tile-layer op
+    // (asset.create_tile_layer; pin refreshed by TASK-592 after a
+    // fresh-binary served==contract count of 77).
+    assert_eq!(cli_entries.len(), 77);
     assert!(
         cli_entries
             .iter()

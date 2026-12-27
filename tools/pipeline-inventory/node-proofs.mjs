@@ -49,6 +49,17 @@ export const PROFILES = {
     // TASK-570: Add Component picker catalog (game.* kit ordering,
     // search by id/purpose, name-marker hint) pure proof.
     "frontend/src/components/addComponentCatalog.test.ts",
+    // TASK-592: R16 handoff proofs pinned into quick (TASK-489/503
+    // pattern): play-window-handoff (TASK-581, consent dialog /
+    // package-only overlay vs OPFS / save-first revision) and
+    // build-export-handoff (TASK-586, selector → package → dialog
+    // commands); both were discoverable only via --profile all,
+    // which no pipeline invokes, so they read as node orphans.
+    // Both PASS headless in the --profile all run (29 and 47
+    // assertions); quick wall measured in TASK-592 (see
+    // budget-baseline.json method).
+    "frontend/src/services/play-window-handoff.test.ts",
+    "frontend/src/services/build-export-handoff.test.ts",
   ],
   all: null,
 };

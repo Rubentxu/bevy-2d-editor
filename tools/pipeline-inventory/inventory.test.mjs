@@ -432,6 +432,11 @@ test("TASK-403 profiles are explicit: quick pins the gate proofs, all discovers"
   // 1.030 s on this machine in TASK-574 vs quick(13) 1.014 s in
   // TASK-554 (+~0.02 s, inside the 30 s budget top), so the pin now
   // matches what the quick gate already runs.
+  // TASK-592 pin refresh: 14 -> 16. play-window-handoff (TASK-581)
+  // and build-export-handoff (TASK-586) pinned into quick after
+  // measuring quick(14) wall 1.092 s before vs quick(16) 1.311 s
+  // after on this machine (+~0.22 s, inside the 30 s budget top);
+  // both PASS headless (29 and 47 assertions).
   assert.deepEqual(profileProofs("quick", REPO), [
     "frontend/src/services/webmcp-adapter.test.ts",
     "frontend/src/hooks/useDockPrefs.migration.test.ts",
@@ -447,6 +452,8 @@ test("TASK-403 profiles are explicit: quick pins the gate proofs, all discovers"
     "frontend/src/services/project-backup.test.ts",
     "frontend/src/components/fieldValidation.test.ts",
     "frontend/src/components/addComponentCatalog.test.ts",
+    "frontend/src/services/play-window-handoff.test.ts",
+    "frontend/src/services/build-export-handoff.test.ts",
   ]);
   assert.deepEqual(PROFILES.quick, profileProofs("quick", REPO));
   assert.equal(profileProofs("nope", REPO), null);
