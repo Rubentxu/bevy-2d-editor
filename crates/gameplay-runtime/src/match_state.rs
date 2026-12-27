@@ -58,7 +58,6 @@ use bevy::sprite::Anchor;
 use crate::components::{
     EditorSpriteAsset, EnemyDirection, EnemyPatrol, Goal, Hazard, Pickup, PlayerController, Visible,
 };
-use crate::jump::JumpState;
 
 /// Overlap half-extent (px) for player-vs-hazard/enemy/goal contact:
 /// the 32 px actors' sprite half-extent, the rule the TASK-201
@@ -226,9 +225,9 @@ fn capture_initial(world: &World) -> Vec<InitialEntity> {
 }
 
 fn reset_jump_edge(world: &mut World) {
-    if let Some(mut jump) = world.get_resource_mut::<JumpState>() {
-        jump.space_was_pressed = false;
-    }
+    // TASK-576: restart clears the shared action inputs and the
+    // fixed-step accumulator together with the jump edge memory.
+    crate::runtime::clear_movement_inputs(world);
 }
 
 /// Begin (or restart) a match over the world's current named

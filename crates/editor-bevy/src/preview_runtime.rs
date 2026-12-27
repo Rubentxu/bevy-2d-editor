@@ -39,7 +39,8 @@ use crate::logic_evaluator::{self, PortValue};
 // `GameplayComponents`, so preview/headless/export share one
 // definition of components, parsing, markers, clock and inputs.
 use gameplay_runtime::{
-    GameplayComponents, MatchState, PlayerController, enemy_patrol_system, jump_system,
+    GameplayComponents, MatchState, MovementOwner, PlayerController, enemy_patrol_system,
+    jump_system,
     lab_carry_system, lab_mover_system, lab_platform_system, lab_projectile_system,
     lab_sensing_system, lab_tick_system, match_outcome_system, pickup_burst_system,
     pickup_collision_system,
@@ -2043,6 +2044,11 @@ fn in_edit_mode(mode: Res<PlayMode>) -> bool {
 pub fn add_preview_gameplay_systems(app: &mut App) {
     gameplay_runtime::init_gameplay_resources(app);
     app.init_resource::<MatchResetRequested>();
+    // TASK-576: fixed-step remainder for the preview velocity
+    // integrator + the Play-enter ambiguity report (owners resolved
+    // before export; see `apply_match_reset_request`).
+    app.init_resource::<PreviewStepAccumulator>();
+    app.init_resource::<AmbiguousMovementActors>();
     // TASK-571: Play-enter match reset (exclusive, needs `&mut
     // World` for `reset_match_state`). Ordered after the play-mode
     // request consumer (which snapshots transforms and raises the
@@ -2452,6 +2458,13 @@ fn process_play_mode_request(
     )>,
     // ADR-0042: Query EditorComponent + SceneInstanceChild for tunable baseline capture.
     baseline_components: Query<(&EditorComponent, &SceneInstanceChild)>,
+    // TASK-576 (AC2): mode change clears shared action inputs and the
+    // fixed-step accumulators. Option params keep bare test apps that
+    // never install the gameplay resources alive.
+    mut movement_clock: Option<ResMut<gameplay_runtime::MovementClock>>,
+    mut jump_state: Option<ResMut<gameplay_runtime::JumpState>>,
+    mut keys: Option<ResMut<ButtonInput<KeyCode>>>,
+    mut step_acc: Option<ResMut<PreviewStepAccumulator>>,
 ) {
     // H2.5 Block G: dual-write read — session first, fallback to FALLBACK thread_local.
     // TASK-59 fix: flatten the session slot — with a registered session the
@@ -2510,6 +2523,25 @@ fn process_play_mode_request(
                 }
             }
             *play_mode = PlayMode::Edit;
+            // TASK-576 (AC2): leaving Play clears held action inputs,
+            // the jump edge memory, and both fixed-step accumulators
+            // (Play enter clears them via reset_match_state +
+            // apply_match_reset_request), so no stale input or partial
+            // step leaks into the next Play session.
+            if let Some(mut clock) = movement_clock.as_deref_mut() {
+                clock.reset();
+            }
+            if let Some(mut jump) = jump_state.as_deref_mut() {
+                jump.space_was_pressed = false;
+            }
+            if let Some(mut keys) = keys.as_deref_mut() {
+                keys.release(KeyCode::ArrowLeft);
+                keys.release(KeyCode::ArrowRight);
+                keys.release(KeyCode::Space);
+            }
+            if let Some(mut acc) = step_acc.as_deref_mut() {
+                acc.remainder = 0.0;
+            }
             // TASK-571: Play may have despawned pickups and moved
             // actors; restoring transforms alone cannot bring them
             // back. Dirtying the preview makes the Edit-mode
@@ -2570,6 +2602,24 @@ fn apply_match_reset_request(world: &mut World) {
         return;
     }
     reset_match_state(world);
+    // TASK-576 (AC1/AC2): Play enter also clears the preview fixed-step
+    // remainder (reset_match_state already cleared the shared inputs
+    // and MovementClock) and reports actors whose movement owner is
+    // ambiguous, so resolution is requested before export instead of
+    // silently double-integrating them.
+    if let Some(mut acc) = world.get_resource_mut::<PreviewStepAccumulator>() {
+        acc.remainder = 0.0;
+    }
+    let ambiguous = ambiguous_movement_actor_names(world);
+    if !ambiguous.is_empty() {
+        eprintln!(
+            "[editor-bevy] TASK-576 ambiguous movement owner on {ambiguous:?}: \
+             PlayerController + LogicBinding without explicit MovementOwner — \
+             resolve the owner before export; in Play the legacy player route \
+             integrates these actors exactly once"
+        );
+    }
+    world.insert_resource(AmbiguousMovementActors(ambiguous));
     if let Some(mut flag) = world.get_resource_mut::<MatchResetRequested>() {
         flag.0 = false;
     }
@@ -3941,6 +3991,60 @@ pub(crate) fn integrate_step(
     velocity.grounded = grounded;
 }
 
+/// Fixed integrator step for the preview velocity route
+/// (TASK-576): 1/60 s regardless of render rate — the same step the
+/// shared player route consumes through
+/// `gameplay_runtime::MovementClock`, so both routes share one
+/// fixed step and the TASK-555 arc numbers hold at 30/60/144 FPS.
+pub(crate) const PREVIEW_FIXED_DT: f32 = 1.0 / 60.0;
+
+/// Largest fixed steps the preview integrator consumes per frame:
+/// 6 × 1/60 = 0.1 s, the same clamp as [`PREVIEW_MAX_DT`] — a longer
+/// frame slows preview time instead of tunnelling through floors.
+pub(crate) const PREVIEW_MAX_STEPS_PER_FRAME: usize = 6;
+
+/// Fixed-step remainder for [`integrate_preview_velocity`]
+/// (TASK-576). Initialized by [`add_preview_gameplay_systems`];
+/// apps registering the integrator without it keep the legacy
+/// variable-step behaviour.
+#[derive(Debug, Default, Resource)]
+pub struct PreviewStepAccumulator {
+    pub remainder: f32,
+}
+
+/// Actors whose movement owner is ambiguous (TASK-576): entities
+/// carrying both `game.PlayerController` and `editor.LogicBinding`
+/// with no explicit `MovementOwner`, captured at Play enter by
+/// `apply_match_reset_request`. Resolution must be requested before
+/// export; at runtime such actors integrate through the legacy
+/// player route only (exactly one integrator).
+#[derive(Debug, Default, Resource)]
+pub struct AmbiguousMovementActors(pub Vec<String>);
+
+/// Names of ambiguous movement actors in `world` (TASK-576, AC1):
+/// `PlayerController` + `LogicBinding` present, no explicit
+/// `MovementOwner`. Unnamed actors are reported by entity bits.
+pub(crate) fn ambiguous_movement_actor_names(world: &World) -> Vec<String> {
+    let mut names = Vec::new();
+    for entity in world.iter_entities() {
+        let entity = entity.id();
+        let ambiguous = gameplay_runtime::resolve_movement_owner(
+            world.get::<PlayerController>(entity).is_some(),
+            world.get::<LogicBinding>(entity).is_some(),
+            world.get::<MovementOwner>(entity).copied(),
+        )
+        .is_err();
+        if ambiguous {
+            let label = world
+                .get::<Name>(entity)
+                .map(|n| n.as_str().to_string())
+                .unwrap_or_else(|| format!("entity {}", entity.to_bits()));
+            names.push(label);
+        }
+    }
+    names
+}
+
 /// Play-mode preview integrator (TASK-147): the system that turns the
 /// `Velocity` accumulated by `apply_actuator_outputs` into motion.
 /// Floors are sprite entities without `Velocity` (static scenery such
@@ -3948,13 +4052,47 @@ pub(crate) fn integrate_step(
 /// carry a logic binding are movers, never floors. Ordered after the
 /// actuator consumer in Play; Edit preview deliberately does not
 /// integrate (authored entities must not drift while editing).
+///
+/// TASK-576: integration runs in fixed 1/60 s steps drawn from the
+/// [`PreviewStepAccumulator`] remainder (render-rate independent;
+/// at 60 FPS this is exactly the legacy one-step-per-frame path),
+/// and actors owned by the player route are skipped — an explicit
+/// `MovementOwner::PlayerController`, or an unresolved
+/// PlayerController+LogicBinding actor (legacy fallback) — so no
+/// actor is ever integrated by both routes.
 pub fn integrate_preview_velocity(
-    mut movables: Query<(&mut Transform, &mut Velocity, Option<&Sprite>)>,
+    mut movables: Query<(
+        &mut Transform,
+        &mut Velocity,
+        Option<&Sprite>,
+        Option<&PlayerController>,
+        Option<&MovementOwner>,
+    )>,
     floors_query: Query<(&Transform, Option<&Sprite>), Without<Velocity>>,
     images: Res<Assets<Image>>,
     time: Res<Time>,
+    mut step_acc: Option<ResMut<PreviewStepAccumulator>>,
 ) {
     let dt = time.delta_secs();
+    let (steps, step_dt) = match step_acc.as_deref_mut() {
+        Some(acc) => {
+            acc.remainder += dt.max(0.0);
+            // Epsilon guards the binary-fp floor (see MovementClock).
+            let mut n = (acc.remainder / PREVIEW_FIXED_DT + 1e-3).floor() as usize;
+            if n > PREVIEW_MAX_STEPS_PER_FRAME {
+                n = PREVIEW_MAX_STEPS_PER_FRAME;
+            }
+            if n == 0 {
+                return;
+            }
+            acc.remainder -= n as f32 * PREVIEW_FIXED_DT;
+            if acc.remainder < 0.0 || acc.remainder > PREVIEW_FIXED_DT {
+                acc.remainder = 0.0;
+            }
+            (n, PREVIEW_FIXED_DT)
+        }
+        None => (1, dt.clamp(0.0, PREVIEW_MAX_DT)),
+    };
     let floors: Vec<FloorRect> = floors_query
         .iter()
         .filter_map(|(transform, sprite)| {
@@ -3970,18 +4108,28 @@ pub fn integrate_preview_velocity(
         .collect();
     let virtual_top = floors.iter().map(|f| f.top).reduce(f32::min);
 
-    for (mut transform, mut velocity, sprite) in movables.iter_mut() {
-        let half_size = sprite
-            .map(|s| sprite_world_size(&transform, s, images.get(&s.image)) / 2.0)
-            .unwrap_or(Vec2::ZERO);
-        integrate_step(
-            &mut transform.translation,
-            &mut velocity,
-            half_size,
-            dt,
-            &floors,
-            virtual_top,
-        );
+    for _ in 0..steps {
+        for (mut transform, mut velocity, sprite, has_player, owner) in movables.iter_mut() {
+            // Single movement owner (TASK-576): player-owned actors
+            // (explicit, or unresolved both-routes legacy fallback)
+            // are integrated by the PlayerController route only.
+            let player_owned = owner == Some(&MovementOwner::PlayerController)
+                || (owner.is_none() && has_player.is_some());
+            if player_owned {
+                continue;
+            }
+            let half_size = sprite
+                .map(|s| sprite_world_size(&transform, s, images.get(&s.image)) / 2.0)
+                .unwrap_or(Vec2::ZERO);
+            integrate_step(
+                &mut transform.translation,
+                &mut velocity,
+                half_size,
+                step_dt,
+                &floors,
+                virtual_top,
+            );
+        }
     }
 }
 
@@ -6600,6 +6748,456 @@ mod play_camera_follow_tests {
             camera_pos(&app, camera),
             Vec3::new(10.0, 20.0, 999.0),
             "no PlayerController entity: camera untouched, no panic"
+        );
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// TASK-576 (PG-02 R16): one movement owner per actor in Play
+// ─────────────────────────────────────────────────────────────────────────────
+
+#[cfg(test)]
+mod task576_movement_owner_tests {
+    use super::*;
+    use gameplay_runtime::{TickInput, apply_tick_input, set_manual_clock};
+    use std::time::Duration;
+
+    fn logic_binding() -> LogicBinding {
+        LogicBinding {
+            asset_id: "task576-graph".to_string(),
+            version: 1,
+            dirty: false,
+            binding_version: 1,
+        }
+    }
+
+    fn task576_app(integrator_first: bool) -> App {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins);
+        app.add_plugins(bevy::input::InputPlugin);
+        app.world_mut().insert_resource(PlayMode::Playing);
+        app.world_mut().insert_resource(Assets::<Image>::default());
+        if integrator_first {
+            app.add_systems(Update, integrate_preview_velocity.run_if(in_play_mode));
+            add_preview_gameplay_systems(&mut app);
+        } else {
+            add_preview_gameplay_systems(&mut app);
+            app.add_systems(Update, integrate_preview_velocity.run_if(in_play_mode));
+        }
+        app.edit_schedule(Update, |schedule| {
+            schedule.set_executor(bevy::ecs::schedule::SingleThreadedExecutor::new());
+        });
+        app.update(); // warm-up on the empty world (first-frame delta is zero)
+        app
+    }
+
+    fn frames(app: &mut App, dt: f32, n: usize, input: TickInput) {
+        for _ in 0..n {
+            set_manual_clock(app.world_mut(), Duration::from_secs_f32(dt));
+            apply_tick_input(app.world_mut(), &input);
+            app.update();
+        }
+    }
+
+    fn translation(app: &App, entity: bevy::prelude::Entity) -> Vec3 {
+        app.world().get::<Transform>(entity).unwrap().translation
+    }
+
+    fn speed() -> f32 {
+        PlayerController::default().speed
+    }
+
+    /// Characterization matrix (AC1): player-only keeps the legacy
+    /// direct route, logic-only keeps the Velocity route, an actor
+    /// with neither never moves, and an actor with BOTH resolves to
+    /// exactly one integrator (never the sum of both routes).
+    #[test]
+    fn characterization_player_logic_both_and_neither() {
+        // Player only: ArrowRight for 1 simulated second at 60 Hz
+        // manual frames moves exactly speed * 1s (legacy semantics).
+        let mut app = task576_app(false);
+        let player_only = app
+            .world_mut()
+            .spawn((
+                SceneEntity,
+                Name::new("PlayerOnly"),
+                Transform::from_translation(Vec3::ZERO),
+                PlayerController::default(),
+            ))
+            .id();
+        frames(&mut app, 1.0 / 60.0, 60, TickInput::RIGHT);
+        let dx = translation(&app, player_only).x;
+        assert!(
+            (dx - speed()).abs() < 1.0,
+            "player-only legacy: dx={dx} expected ~{}",
+            speed()
+        );
+
+        // Logic only: Velocity route integrates linvel (100 px/s).
+        let mut app = task576_app(false);
+        let logic_only = app
+            .world_mut()
+            .spawn((
+                SceneEntity,
+                Name::new("LogicOnly"),
+                Transform::from_translation(Vec3::ZERO),
+                logic_binding(),
+                Velocity {
+                    linvel: Vec2::new(100.0, 0.0),
+                    grounded: true,
+                },
+            ))
+            .id();
+        frames(&mut app, 1.0 / 60.0, 60, TickInput::NONE);
+        let dx = translation(&app, logic_only).x;
+        assert!(
+            (dx - 100.0).abs() < 1.0,
+            "logic-only: dx={dx} expected ~100"
+        );
+
+        // Both routes on one actor, unresolved: exactly one
+        // integrator applies. The runtime fallback is the legacy
+        // PlayerController route (export/headless parity), so
+        // dx == speed * 1s, never speed + 100.
+        let mut app = task576_app(false);
+        let both = app
+            .world_mut()
+            .spawn((
+                SceneEntity,
+                Name::new("Both"),
+                Transform::from_translation(Vec3::ZERO),
+                PlayerController::default(),
+                logic_binding(),
+                Velocity {
+                    linvel: Vec2::new(100.0, 0.0),
+                    grounded: true,
+                },
+            ))
+            .id();
+        frames(&mut app, 1.0 / 60.0, 60, TickInput::RIGHT);
+        let dx = translation(&app, both).x;
+        assert!(
+            (dx - speed()).abs() < 1.0,
+            "both routes must resolve to ONE integrator: dx={dx} \
+             (double movement would be ~{})",
+            speed() + 100.0
+        );
+
+        // Neither route: no displacement from gameplay input.
+        let mut app = task576_app(false);
+        let neither = app
+            .world_mut()
+            .spawn((
+                SceneEntity,
+                Name::new("Neither"),
+                Transform::from_translation(Vec3::new(5.0, 7.0, 0.0)),
+            ))
+            .id();
+        frames(&mut app, 1.0 / 60.0, 60, TickInput::RIGHT);
+        assert_eq!(
+            translation(&app, neither),
+            Vec3::new(5.0, 7.0, 0.0),
+            "no movement owner: actor stays put"
+        );
+    }
+
+    /// AC3 (registration order): registering the preview velocity
+    /// integrator before the gameplay bundle (reversed vs the
+    /// production chain) changes nothing about the resolved motion.
+    #[test]
+    fn registration_order_does_not_change_resolved_motion() {
+        let mut results = Vec::new();
+        for integrator_first in [false, true] {
+            let mut app = task576_app(integrator_first);
+            let both = app
+                .world_mut()
+                .spawn((
+                    SceneEntity,
+                    Name::new("Both"),
+                    Transform::from_translation(Vec3::ZERO),
+                    PlayerController::default(),
+                    logic_binding(),
+                    Velocity {
+                        linvel: Vec2::new(100.0, 0.0),
+                        grounded: true,
+                    },
+                ))
+                .id();
+            frames(&mut app, 1.0 / 60.0, 60, TickInput::RIGHT);
+            results.push(translation(&app, both));
+        }
+        assert!(
+            (results[0].x - results[1].x).abs() < 0.01
+                && (results[0].y - results[1].y).abs() < 0.01,
+            "registration order must not change motion: {results:?}"
+        );
+        assert!(
+            (results[0].x - speed()).abs() < 1.0,
+            "resolved motion is the single legacy player route: {}",
+            results[0].x
+        );
+    }
+
+    /// AC3 (render rates): the same simulated second at 30/60/144
+    /// manual frame rates yields the same player displacement, the
+    /// same single jump impulse, and the same logic jump arc (fixed
+    /// steps make the arc render-independent, TASK-555 numbers).
+    #[test]
+    fn same_effect_per_pulse_at_30_60_144_fps() {
+        // Player route: hold Right 1s + one Space pulse at t=0
+        // (held 0.25s) — displacement and impulse are rate-invariant.
+        for rate in [30.0f32, 60.0, 144.0] {
+            let dt = 1.0 / rate;
+            let mut app = task576_app(false);
+            let player = app
+                .world_mut()
+                .spawn((
+                    SceneEntity,
+                    Name::new("Player"),
+                    Transform::from_translation(Vec3::ZERO),
+                    PlayerController::default(),
+                ))
+                .id();
+            let total = rate.round() as usize;
+            let held = (rate * 0.25).round() as usize;
+            for i in 0..total {
+                let input = TickInput {
+                    left: false,
+                    right: true,
+                    jump: i < held,
+                };
+                frames(&mut app, dt, 1, input);
+            }
+            let t = translation(&app, player);
+            assert!(
+                (t.x - speed()).abs() < 1.5,
+                "rate {rate}: dx={} expected ~{} (render-independent)",
+                t.x,
+                speed()
+            );
+            assert_eq!(
+                t.y,
+                PlayerController::default().jump_force * gameplay_runtime::JUMP_FRAME_DT,
+                "rate {rate}: exactly one jump impulse per pulse"
+            );
+        }
+
+        // Logic route: a 650 px/s impulse arc over a floor must reach
+        // the same apex and land at the same rest height at every
+        // render rate (the integrator steps at a fixed rate).
+        let mut apexes = Vec::new();
+        for rate in [30.0f32, 60.0, 144.0] {
+            let dt = 1.0 / rate;
+            let mut app = task576_app(false);
+            let world = app.world_mut();
+            // Floor: 896x100 sprite centered y=-274 → top at -224.
+            world.spawn((
+                SceneEntity,
+                Name::new("Ground"),
+                Transform::from_translation(Vec3::new(0.0, -274.0, 0.0)),
+                Sprite {
+                    custom_size: Some(Vec2::new(896.0, 100.0)),
+                    ..default()
+                },
+            ));
+            let mover = world
+                .spawn((
+                    SceneEntity,
+                    Name::new("Mover"),
+                    Transform::from_translation(Vec3::new(0.0, -200.0, 0.0)),
+                    Sprite {
+                        custom_size: Some(Vec2::new(48.0, 48.0)),
+                        ..default()
+                    },
+                    logic_binding(),
+                    Velocity {
+                        linvel: Vec2::new(0.0, 650.0),
+                        grounded: true,
+                    },
+                ))
+                .id();
+            let total = (rate * 2.0).round() as usize;
+            let mut apex = -200.0f32;
+            for _ in 0..total {
+                frames(&mut app, dt, 1, TickInput::NONE);
+                apex = apex.max(translation(&app, mover).y);
+            }
+            let rest = translation(&app, mover);
+            assert_eq!(rest.y, -200.0, "rate {rate}: mover lands back at rest");
+            apexes.push(apex);
+        }
+        let spread = apexes.iter().cloned().fold(f32::MIN, f32::max)
+            - apexes.iter().cloned().fold(f32::MAX, f32::min);
+        assert!(
+            spread <= 2.0,
+            "logic jump apex must be render-rate independent: {apexes:?}"
+        );
+        // TASK-555 arc at its native 60 Hz (rise within [130,165]).
+        let rise = apexes[1] + 200.0;
+        assert!(
+            (130.0..=165.0).contains(&rise),
+            "60 Hz apex rise {rise} keeps the TASK-555 arc"
+        );
+    }
+
+    /// AC1 explicit resolution: with `MovementOwner::Logic` the
+    /// velocity route alone integrates the actor (held ArrowRight
+    /// contributes nothing); with `MovementOwner::PlayerController`
+    /// the legacy route alone integrates it (linvel contributes
+    /// nothing). Never both.
+    #[test]
+    fn explicit_owner_selects_exactly_one_route() {
+        for (owner, expected_dx) in [
+            (MovementOwner::Logic, 100.0),
+            (MovementOwner::PlayerController, speed()),
+        ] {
+            let mut app = task576_app(false);
+            let actor = app
+                .world_mut()
+                .spawn((
+                    SceneEntity,
+                    Name::new("Owned"),
+                    Transform::from_translation(Vec3::ZERO),
+                    PlayerController::default(),
+                    logic_binding(),
+                    Velocity {
+                        linvel: Vec2::new(100.0, 0.0),
+                        grounded: true,
+                    },
+                    owner,
+                ))
+                .id();
+            frames(&mut app, 1.0 / 60.0, 60, TickInput::RIGHT);
+            let dx = translation(&app, actor).x;
+            assert!(
+                (dx - expected_dx).abs() < 1.5,
+                "owner {owner:?}: dx={dx} expected ~{expected_dx} (exactly one route)"
+            );
+        }
+    }
+
+    /// AC1/AC2: Play enter reports ambiguous actors (both routes, no
+    /// explicit owner) in `AmbiguousMovementActors`; explicit owners
+    /// and single-route actors are not reported. Exit clears inputs
+    /// and accumulators.
+    #[test]
+    fn play_enter_reports_ambiguous_and_exit_clears_inputs() {
+        use gameplay_runtime::{JumpState, MovementClock, TickInput as TI};
+        use std::sync::{Arc, Mutex};
+        let session = editor_application::EditorSession::new(
+            Arc::new(editor_application::InMemoryProjectStore::new()),
+            Arc::new(editor_model::time::FakeClock::new()),
+        );
+        let arc: Arc<Mutex<dyn editor_model::EditorSessionPort>> = Arc::new(Mutex::new(session));
+        editor_model::ports::install_composition_root(
+            editor_model::ports::CompositionRoot::new().with_editor_session(arc),
+        );
+
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins);
+        app.add_plugins(bevy::input::InputPlugin);
+        app.world_mut().insert_resource(PlayMode::Edit);
+        app.world_mut()
+            .insert_resource(TransformSnapshot::default());
+        app.add_systems(Update, process_play_mode_request);
+        add_preview_gameplay_systems(&mut app);
+        app.edit_schedule(Update, |schedule| {
+            schedule.set_executor(bevy::ecs::schedule::SingleThreadedExecutor::new());
+        });
+        app.update(); // warm-up
+        let world = app.world_mut();
+        world.spawn((
+            SceneEntity,
+            Name::new("AmbiguousHero"),
+            Transform::from_translation(Vec3::ZERO),
+            PlayerController::default(),
+            logic_binding(),
+            Velocity::default(),
+        ));
+        world.spawn((
+            SceneEntity,
+            Name::new("ResolvedHero"),
+            Transform::from_translation(Vec3::ZERO),
+            PlayerController::default(),
+            logic_binding(),
+            Velocity::default(),
+            MovementOwner::Logic,
+        ));
+        world.spawn((
+            SceneEntity,
+            Name::new("PlainPlayer"),
+            Transform::from_translation(Vec3::ZERO),
+            PlayerController::default(),
+        ));
+
+        let frame = |app: &mut App, input: TI| {
+            set_manual_clock(
+                app.world_mut(),
+                Duration::from_secs_f32(gameplay_runtime::DEFAULT_TICK_DT_SECS),
+            );
+            apply_tick_input(app.world_mut(), &input);
+            app.update();
+        };
+
+        // Enter Play holding Right+Jump for a couple of frames so the
+        // accumulators/edge memory hold observable state.
+        PLAY_MODE_REQUEST_FALLBACK.with(|r| *r.borrow_mut() = Some(PlayModeRequest::Enter));
+        frame(
+            &mut app,
+            TI {
+                left: false,
+                right: true,
+                jump: true,
+            },
+        );
+        frame(
+            &mut app,
+            TI {
+                left: false,
+                right: true,
+                jump: true,
+            },
+        );
+        assert!(
+            matches!(*app.world().resource::<PlayMode>(), PlayMode::Playing),
+            "Enter engages Play"
+        );
+        let reported = app.world().resource::<AmbiguousMovementActors>().0.clone();
+        assert_eq!(
+            reported,
+            vec!["AmbiguousHero".to_string()],
+            "only the unresolved both-routes actor is reported"
+        );
+        assert!(
+            app.world().resource::<JumpState>().space_was_pressed,
+            "edge memory observed before Exit"
+        );
+
+        // Exit Play: inputs and accumulators cleared (AC2).
+        PLAY_MODE_REQUEST_FALLBACK.with(|r| *r.borrow_mut() = Some(PlayModeRequest::Exit));
+        frame(&mut app, TI::NONE);
+        assert!(
+            matches!(*app.world().resource::<PlayMode>(), PlayMode::Edit),
+            "Exit returns to Edit"
+        );
+        assert_eq!(
+            app.world().resource::<MovementClock>().accumulator,
+            0.0,
+            "mode change clears the fixed-step accumulator"
+        );
+        assert_eq!(
+            app.world().resource::<PreviewStepAccumulator>().remainder,
+            0.0,
+            "mode change clears the integrator remainder"
+        );
+        assert!(
+            !app.world().resource::<JumpState>().space_was_pressed,
+            "mode change clears the jump edge memory"
+        );
+        let keys = app.world().resource::<ButtonInput<KeyCode>>();
+        assert!(
+            !keys.pressed(KeyCode::ArrowRight) && !keys.pressed(KeyCode::Space),
+            "mode change releases held action keys"
         );
     }
 }

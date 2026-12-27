@@ -50,6 +50,100 @@ impl Default for PlayerController {
     }
 }
 
+/// Explicit per-actor movement owner (TASK-576, PG-02 R16).
+///
+/// An actor can carry two movement routes: the legacy direct route
+/// ([`PlayerController`] systems writing `Transform` from the shared
+/// action input) and the logic route (`editor.LogicBinding` actuator
+/// outputs accumulated into a velocity and integrated). Without an
+/// owner both routes integrate the same actor and it moves twice.
+/// `MovementOwner` names the single route allowed to move the actor;
+/// the other route's systems skip the entity entirely.
+///
+/// Absence infers the owner from presence (legacy scenes unchanged):
+/// player-only → [`MovementOwner::PlayerController`], logic-only →
+/// [`MovementOwner::Logic`], neither → no owner. Both routes without
+/// an explicit owner is ambiguous (see [`resolve_movement_owner`]):
+/// the author must resolve it before export, and at runtime the
+/// effective fallback is the legacy player route so the editor never
+/// diverges from the headless/export profile (which has no velocity
+/// integrator) for unresolved scenes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "bevy2d", derive(Component))]
+pub enum MovementOwner {
+    /// The `game.PlayerController` direct route owns the actor.
+    PlayerController,
+    /// The logic-binding velocity route owns the actor.
+    Logic,
+}
+
+/// Both movement routes present on one actor with no explicit
+/// [`MovementOwner`]: resolution must be requested before export
+/// (AC1) instead of silently applying two integrators.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MovementAmbiguity {
+    pub has_player_controller: bool,
+    pub has_logic_binding: bool,
+}
+
+impl std::fmt::Display for MovementAmbiguity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "ambiguous movement owner: actor carries both \
+             game.PlayerController and editor.LogicBinding; assign an \
+             explicit MovementOwner before export"
+        )
+    }
+}
+
+impl std::error::Error for MovementAmbiguity {}
+
+/// Resolve the movement owner for one actor from its route presence
+/// and any explicit [`MovementOwner`].
+///
+/// - explicit owner → that owner (`Ok(Some(..))`)
+/// - player route only → `Ok(Some(PlayerController))` (legacy)
+/// - logic route only → `Ok(Some(Logic))` (legacy)
+/// - neither route → `Ok(None)`
+/// - both routes, no explicit owner → `Err(MovementAmbiguity)`:
+///   the caller (export gate, editor diagnosis) must ask for an
+///   explicit resolution before proceeding.
+pub fn resolve_movement_owner(
+    has_player_controller: bool,
+    has_logic_binding: bool,
+    explicit: Option<MovementOwner>,
+) -> Result<Option<MovementOwner>, MovementAmbiguity> {
+    if let Some(owner) = explicit {
+        return Ok(Some(owner));
+    }
+    match (has_player_controller, has_logic_binding) {
+        (true, true) => Err(MovementAmbiguity {
+            has_player_controller,
+            has_logic_binding,
+        }),
+        (true, false) => Ok(Some(MovementOwner::PlayerController)),
+        (false, true) => Ok(Some(MovementOwner::Logic)),
+        (false, false) => Ok(None),
+    }
+}
+
+/// The owner the runtime actually applies: [`resolve_movement_owner`]
+/// with the single-integrator fallback for the ambiguous case (the
+/// legacy player route), so an unresolved actor still moves exactly
+/// once in Play/simulation while the ambiguity is surfaced by
+/// [`resolve_movement_owner`] for resolution before export.
+pub fn effective_movement_owner(
+    has_player_controller: bool,
+    has_logic_binding: bool,
+    explicit: Option<MovementOwner>,
+) -> Option<MovementOwner> {
+    match resolve_movement_owner(has_player_controller, has_logic_binding, explicit) {
+        Ok(owner) => owner,
+        Err(_) => Some(MovementOwner::PlayerController),
+    }
+}
+
 /// Bevy mirror of `game.EnemyPatrol` (see
 /// `examples/platformer-minimal/schemas/game.EnemyPatrol.schema.json`).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -358,5 +452,51 @@ pub fn insert_missing_gameplay_markers(world: &mut World) {
     }
     for (entity, origin_x) in origin_targets {
         world.entity_mut(entity).insert(EnemyOrigin(origin_x));
+    }
+}
+
+// TASK-576: pure owner-resolution characterization (player / logic /
+// both / neither, explicit wins, ambiguous runtime fallback).
+#[cfg(test)]
+mod movement_owner_tests {
+    use super::*;
+
+    #[test]
+    fn resolution_matrix_player_logic_both_neither() {
+        assert_eq!(
+            resolve_movement_owner(true, false, None),
+            Ok(Some(MovementOwner::PlayerController)),
+            "player only keeps the legacy route"
+        );
+        assert_eq!(
+            resolve_movement_owner(false, true, None),
+            Ok(Some(MovementOwner::Logic)),
+            "logic only keeps the velocity route"
+        );
+        assert_eq!(resolve_movement_owner(false, false, None), Ok(None));
+        let ambiguous = resolve_movement_owner(true, true, None).unwrap_err();
+        assert!(ambiguous.has_player_controller && ambiguous.has_logic_binding);
+        assert!(
+            ambiguous.to_string().contains("before export"),
+            "diagnostic asks for resolution before export: {ambiguous}"
+        );
+    }
+
+    #[test]
+    fn explicit_owner_wins_and_ambiguous_falls_back_to_player() {
+        assert_eq!(
+            resolve_movement_owner(true, true, Some(MovementOwner::Logic)),
+            Ok(Some(MovementOwner::Logic))
+        );
+        assert_eq!(
+            resolve_movement_owner(true, true, Some(MovementOwner::PlayerController)),
+            Ok(Some(MovementOwner::PlayerController))
+        );
+        assert_eq!(
+            effective_movement_owner(true, true, None),
+            Some(MovementOwner::PlayerController),
+            "unresolved both-routes still integrates exactly once (legacy route)"
+        );
+        assert_eq!(effective_movement_owner(false, false, None), None);
     }
 }

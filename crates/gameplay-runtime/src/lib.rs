@@ -55,8 +55,9 @@ pub use collision::{
 pub use components::insert_missing_gameplay_markers;
 pub use components::{
     EditorSpriteAsset, EnemyDirection, EnemyOrigin, EnemyPatrol, GameplayComponents, Goal, Hazard,
-    Pickup, PlayerController, Visible, is_enemy_entity_name, is_goal_entity_name,
-    is_hazard_entity_name, is_pickup_entity_name, parse_enemy_patrol, parse_player_controller,
+    MovementAmbiguity, MovementOwner, Pickup, PlayerController, Visible, effective_movement_owner,
+    is_enemy_entity_name, is_goal_entity_name, is_hazard_entity_name, is_pickup_entity_name,
+    parse_enemy_patrol, parse_player_controller, resolve_movement_owner,
 };
 #[cfg(feature = "bevy2d")]
 pub use enemy_patrol::{EnemyPatrolPlugin, enemy_patrol_system};
@@ -79,7 +80,9 @@ pub use match_state::{
     match_outcome_system, reset_match_state, restore_match_state,
 };
 #[cfg(feature = "bevy2d")]
-pub use movement::{PlayerMovementPlugin, player_movement_system};
+pub use movement::{
+    MOVEMENT_FIXED_DT_SECS, MovementClock, PlayerMovementPlugin, player_movement_system,
+};
 #[cfg(feature = "bevy2d")]
 pub use reachability::execute_route;
 pub use reachability::{
@@ -105,5 +108,6 @@ pub use runtime::{
 #[cfg(feature = "bevy2d")]
 pub use runtime::{
     SharedGameplayPlugin, add_gameplay_plugins, add_gameplay_systems, add_manual_update_stack,
-    apply_tick_input, init_gameplay_resources, set_manual_clock, snapshot_scene,
+    apply_tick_input, clear_movement_inputs, init_gameplay_resources, set_manual_clock,
+    snapshot_scene,
 };

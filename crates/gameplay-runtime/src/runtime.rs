@@ -72,7 +72,7 @@ use crate::lab::{
 #[cfg(feature = "bevy2d")]
 use crate::match_state::{MatchState, match_outcome_system};
 #[cfg(feature = "bevy2d")]
-use crate::movement::player_movement_system;
+use crate::movement::{MovementClock, player_movement_system};
 
 /// Fixed simulation step for every tick: 0.1 s.
 pub const DEFAULT_TICK_DT_SECS: f32 = 0.1;
@@ -221,6 +221,30 @@ pub fn apply_tick_input(world: &mut World, input: &TickInput) {
     }
 }
 
+/// Clear the shared action inputs and the fixed-step accumulator
+/// (TASK-576, AC2): the jump edge memory resets
+/// (`JumpState::space_was_pressed = false`), every gameplay key is
+/// released in the `ButtonInput<KeyCode>` resource, and the
+/// [`MovementClock`] partial step is dropped. Called on match
+/// reset/restart ([`crate::match_state::reset_match_state`] /
+/// `restore_match_state`) and on editor mode changes, so no stale
+/// held key or banked fraction of a step leaks across the boundary.
+/// Tolerates worlds where any of the resources was never installed.
+#[cfg(feature = "bevy2d")]
+pub fn clear_movement_inputs(world: &mut World) {
+    if let Some(mut clock) = world.get_resource_mut::<MovementClock>() {
+        clock.reset();
+    }
+    if let Some(mut jump) = world.get_resource_mut::<JumpState>() {
+        jump.space_was_pressed = false;
+    }
+    if let Some(mut keys) = world.get_resource_mut::<ButtonInput<KeyCode>>() {
+        keys.release(KeyCode::ArrowLeft);
+        keys.release(KeyCode::ArrowRight);
+        keys.release(KeyCode::Space);
+    }
+}
+
 /// Install the controlled clock: every subsequent `App::update()`
 /// advances simulation time by exactly `dt`. Requires the time
 /// plugin (`MinimalPlugins` or `DefaultPlugins`) to have created
@@ -237,6 +261,7 @@ pub fn set_manual_clock(world: &mut World, dt: Duration) {
 #[cfg(feature = "bevy2d")]
 pub fn init_gameplay_resources(app: &mut App) {
     app.init_resource::<JumpState>();
+    app.init_resource::<MovementClock>();
     app.init_resource::<MatchState>();
     // Lab observable state (TASK-229): inert until Lab behaviours
     // are spawned, so pre-existing profiles are unaffected.
@@ -493,5 +518,35 @@ mod tests {
 
         let pickup = crate::components::GameplayComponents::from_components("Pickup", []);
         assert!(pickup.pickup);
+    }
+
+    #[test]
+    fn clear_movement_inputs_drops_accumulator_edge_and_keys() {
+        use crate::jump::JumpState;
+        use crate::movement::MovementClock;
+        let mut world = World::new();
+        world.insert_resource(ButtonInput::<KeyCode>::default());
+        world.insert_resource(MovementClock { accumulator: 0.01 });
+        world.insert_resource(JumpState {
+            space_was_pressed: true,
+            enabled: true,
+        });
+        apply_tick_input(
+            &mut world,
+            &TickInput {
+                left: true,
+                right: true,
+                jump: true,
+            },
+        );
+        clear_movement_inputs(&mut world);
+        assert_eq!(world.resource::<MovementClock>().accumulator, 0.0);
+        assert!(!world.resource::<JumpState>().space_was_pressed);
+        let keys = world.resource::<ButtonInput<KeyCode>>();
+        assert!(!keys.pressed(KeyCode::ArrowLeft));
+        assert!(!keys.pressed(KeyCode::ArrowRight));
+        assert!(!keys.pressed(KeyCode::Space));
+        // Tolerates a bare world with none of the resources.
+        clear_movement_inputs(&mut World::new());
     }
 }
