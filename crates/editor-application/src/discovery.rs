@@ -80,6 +80,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use editor_model::SceneDocument;
 use editor_model::ids::StableId;
+use editor_model::logic_graph::LogicNodeRole;
+use editor_model::logic_registry::{DestinationSupport, LogicDestination, node_type_support};
 use editor_model::scene_asset_catalog::SceneAssetCatalog;
 use editor_model::semantic_selection::{
     ResolutionContext, ResolvedRef, Selection, SelectionError, SemanticIntent, SemanticRef,
@@ -88,14 +90,17 @@ use editor_model::semantic_selection::{
 use editor_protocol::CapabilityEffect;
 use editor_protocol::CapabilityPassport;
 use editor_protocol::CapabilitySurface;
+use editor_protocol::EvidenceStatus;
 use editor_protocol::lenses::{
     DEFAULT_LENS_LIMIT, LensKind, LensQuery, MAX_LENS_LIMIT, query_lens, resolve_item,
 };
+use editor_protocol::passport_mcp_not_applicable;
 use serde::{Deserialize, Serialize};
 
 use crate::design_lens::{
     DesignLensContext, DesignLensDef, DesignRef, RefVerdict, builtin_lens, evaluate_lens,
 };
+use crate::gallery::{GalleryEntry, GalleryPreview};
 
 /// One selective, paginated discovery query over both lens
 /// systems plus the selection/intention context.
@@ -449,7 +454,9 @@ fn discover_context_refs(
             if !context_target_kinds.contains(&kind) {
                 context_target_kinds.push(kind);
             }
-            push_discovered_ref(seen_paths, refs,
+            push_discovered_ref(
+                seen_paths,
+                refs,
                 DiscoveredRef {
                     source: source.to_string(),
                     kind: resolved_ref.kind().to_string(),
@@ -529,7 +536,9 @@ fn discover_scene_refs(
                     .entity_name
                     .clone()
                     .unwrap_or_else(|| item.ref_path.clone());
-                push_discovered_ref(seen_paths, refs,
+                push_discovered_ref(
+                    seen_paths,
+                    refs,
                     DiscoveredRef {
                         source: format!("scene:{}", kind.as_str()),
                         kind: item.kind.clone(),
@@ -589,7 +598,9 @@ fn discover_design_refs(
                 excluded += 1;
                 continue;
             }
-            push_discovered_ref(seen_paths, refs,
+            push_discovered_ref(
+                seen_paths,
+                refs,
                 DiscoveredRef {
                     source: format!("design:{}", def.id),
                     kind: design_ref.scheme.clone(),
@@ -674,13 +685,7 @@ pub fn discover(
     // Design projections (TASK-232): built-in ids first,
     // then caller-supplied definitions; refs re-verified
     // against the borrowed registers.
-    excluded += discover_design_refs(
-        design_ctx,
-        query,
-        &mut seen_paths,
-        &mut refs,
-        &mut notes,
-    )?;
+    excluded += discover_design_refs(design_ctx, query, &mut seen_paths, &mut refs, &mut notes)?;
     if excluded > 0 {
         notes.push(format!(
             "{excluded} projected reference(s) excluded because they \
@@ -708,6 +713,704 @@ pub fn discover(
         capabilities_next_offset: caps_next,
         notes,
     })
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Piece discovery: available / prepared / tested (TASK-594, AF-01 R22)
+// ─────────────────────────────────────────────────────────────────────────────
+//
+// One intention query per piece — a logic node type, an inventory
+// capability, or a gallery entry — answering three separate
+// questions, each with its source cited in the answer:
+//
+// - *available*: the piece exists in its catalog/executor — a
+//   seeded node evaluator (TASK-593 table), a declared inventory
+//   passport, or a resolved gallery manifest presenting a live
+//   source package.
+// - *prepared*: it is loaded/registered for the named destination
+//   or surface — the node's output is applied (or returned to the
+//   caller) there, the passport exposes the operation on that
+//   surface, or a `gallery.preview` against this project is
+//   `ready`. A gap (an actuator whose output no applier consumes
+//   in that destination, a sensor with no live producer there, an
+//   MCP-excepted passport, an uninstalled kit dependency) is
+//   reported as not-prepared with the cause named — never as
+//   available-and-therefore-ready.
+// - *tested*: current evidence is linked to the prepared verdict
+//   — the TASK-593 registry guard for nodes, passport
+//   `evidence=pass` for capabilities, the entry's committed test
+//   reference (verified to exist at resolution) for gallery
+//   entries. Inventory presence alone is never evidence.
+//
+// Nothing here is a second truth table: every verdict derives
+// from the TASK-593 pure-data mirror
+// (`editor_model::logic_registry::builtin_node_support`), the
+// derived passports (`editor_protocol::passports`), or the
+// resolved gallery entries plus a preview the caller ran — the
+// same sources [`discover`] and the gallery service already
+// read. The query executes nothing and registers nothing; it
+// names what is missing (kit, permission, host, revision,
+// evidence) instead of inventing operations to fill the hole.
+// Appearing in the inventory never grants a permission: the
+// passport's `required_permission` is reported, and the
+// exposing surface's gate remains the only grantor.
+//
+// Two name disciplines (TASK-594 AC4): `runtime.inspect` is the
+// real method name of the persistent SDK transport
+// (`editor-sdk-server`), whose inventory passport is
+// `editor-sdk.runtime-session` — the query resolves the method
+// name to that passport and reports its true destination (SDK
+// surface only; the passport's MCP/CodeMode exception is cited
+// everywhere else). `session.inspect` names no dispatched
+// operation anywhere, so it comes back unknown: the inventory
+// is never completed by invention.
+
+/// What kind of piece a [`PieceQuery`] names (TASK-594).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PieceKind {
+    /// A built-in logic-graph node type (`sensor.*`,
+    /// `controller.*`, `actuator.*`).
+    LogicNode,
+    /// An inventory capability id (or the SDK method name
+    /// `runtime.inspect`, resolved to its passport).
+    Capability,
+    /// A gallery entry id (`gallery.platformer-kit`, ...).
+    GalleryEntry,
+}
+
+/// One intention: is this piece available, prepared for the
+/// named destination/surface, and backed by linked evidence?
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PieceQuery {
+    /// Piece identity in its kind's namespace.
+    pub piece: String,
+    /// Which namespace [`Self::piece`] names.
+    pub kind: PieceKind,
+    /// Logic destination token for node pieces: a
+    /// `LogicDestination::as_str` spelling (`preview`,
+    /// `headless`, `window`, `export`). Unknown or absent tokens
+    /// are reported as blockers, never defaulted — preparation
+    /// is only claimed per named destination.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub destination: Option<String>,
+    /// Surface the piece must be prepared for (capabilities and
+    /// gallery entries). `None` asks for preparation on any
+    /// surface the passport/entry declares.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface: Option<CapabilitySurface>,
+}
+
+/// The short committed test a piece cites as its evidence.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PieceTestRef {
+    /// Root-relative test file (gallery entries) or guard test
+    /// file (logic nodes).
+    pub file: String,
+    /// Test name inside the file, for navigation.
+    pub name: String,
+    /// Exact command that runs the short test.
+    pub command: String,
+}
+
+/// Answer of [`discover_piece`]: the three axes, each with its
+/// source, plus the blocking causes named instead of hidden.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PieceStatus {
+    /// Piece id as queried.
+    pub piece: String,
+    /// Namespace the piece was queried in.
+    pub kind: PieceKind,
+    /// Canonical id actually resolved (differs from [`Self::piece`]
+    /// only for the `runtime.inspect` method-name alias).
+    pub resolved_id: String,
+    /// Whether the underlying operation itself executed and
+    /// answered (gallery pieces with a caller-run preview).
+    /// `ok` is *not* readiness: a preview can execute
+    /// successfully (`operation_ok = true`) while `ready` stays
+    /// false (TASK-594 AC1). `None` where this pure query ran no
+    /// operation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation_ok: Option<bool>,
+    /// Exists in its catalog/executor (seeded evaluator,
+    /// declared passport, resolved gallery entry).
+    pub available: bool,
+    /// Loaded/registered for the named destination/surface
+    /// (or any declared surface when none was named).
+    pub prepared: bool,
+    /// Current evidence linked to the prepared verdict.
+    /// `false` whenever not prepared, and never upgraded by
+    /// inventory presence alone.
+    pub tested: bool,
+    /// Source proving (or denying) availability.
+    pub available_source: String,
+    /// Source proving (or denying, with cause) preparation.
+    pub prepared_source: String,
+    /// Source of the linked evidence (or why none is claimed).
+    pub tested_source: String,
+    /// Permission an authorizing surface must hold
+    /// (capabilities only). Reported, never granted: inventory
+    /// presence does not attribute permissions (TASK-594 AC2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub required_permission: Option<String>,
+    /// Parameter schema, source-wins (gallery entries; the
+    /// same precedence `gallery.preview` validates with).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parameters_schema: Option<serde_json::Value>,
+    /// Runnable example for the piece, verbatim (gallery
+    /// entries' `sdk_example`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub example: Option<String>,
+    /// Short committed test citing the piece's evidence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub short_test: Option<PieceTestRef>,
+    /// Blocking causes, classified by what is missing (kit,
+    /// permission, host, revision, evidence). Empty exactly
+    /// when the piece is prepared for the named context.
+    pub blockers: Vec<String>,
+    /// Limits and lane declarations carried instead of hidden.
+    pub notes: Vec<String>,
+}
+
+/// Short role token for source citations.
+fn piece_role_token(role: LogicNodeRole) -> &'static str {
+    match role {
+        LogicNodeRole::Sensor => "sensor",
+        LogicNodeRole::Controller => "controller",
+        LogicNodeRole::Actuator => "actuator",
+    }
+}
+
+/// Resolve a destination token through the enum's own
+/// inventory — valid spellings are derived, never re-listed.
+fn piece_destination_of(token: &str) -> Option<LogicDestination> {
+    LogicDestination::ALL
+        .iter()
+        .copied()
+        .find(|destination| destination.as_str() == token)
+}
+
+/// All-negative answer for a piece its namespace does not
+/// contain: unknown is reported as unknown, with the reason.
+fn unknown_piece(query: &PieceQuery, available_source: String, blocker: String) -> PieceStatus {
+    PieceStatus {
+        piece: query.piece.clone(),
+        kind: query.kind,
+        resolved_id: query.piece.clone(),
+        operation_ok: None,
+        available: false,
+        prepared: false,
+        tested: false,
+        available_source,
+        prepared_source: "not prepared: the piece is not available, so no destination or surface \
+             can be prepared for it"
+            .to_string(),
+        tested_source: "no linked evidence: an absent piece has no execution evidence to cite"
+            .to_string(),
+        required_permission: None,
+        parameters_schema: None,
+        example: None,
+        short_test: None,
+        blockers: vec![blocker],
+        notes: Vec::new(),
+    }
+}
+
+/// Node piece: availability and per-destination preparation
+/// derive from the TASK-593 table; evidence is its registry
+/// guard test.
+fn piece_status_node(query: &PieceQuery) -> PieceStatus {
+    let piece = query.piece.clone();
+    let Some(support) = node_type_support(&piece) else {
+        return unknown_piece(
+            query,
+            "editor_model::logic_registry::node_type_support (TASK-593): no entry".to_string(),
+            format!(
+                "evidence: node type '{piece}' has no seeded executor in \
+                 builtin_node_support (TASK-593); executing it is never invented"
+            ),
+        );
+    };
+    let role = piece_role_token(support.role);
+    let available_source = format!(
+        "builtin_node_support (TASK-593): '{piece}' is a seeded {role} executor \
+         (mirror of editor_bevy::logic_evaluator::seed_builtin_evaluators), \
+         not merely an authoring descriptor"
+    );
+    let mut blockers: Vec<String> = Vec::new();
+    let (prepared, prepared_source) = match query.destination.as_deref() {
+        None => {
+            blockers.push(
+                "host: no destination named; a node is prepared only per \
+                 destination (preview|headless|window|export)"
+                    .to_string(),
+            );
+            (
+                false,
+                "destination not named: preparation is per-destination and is \
+                 never defaulted"
+                    .to_string(),
+            )
+        }
+        Some(token) => match piece_destination_of(token) {
+            None => {
+                let valid: Vec<&str> = LogicDestination::ALL
+                    .iter()
+                    .map(|destination| destination.as_str())
+                    .collect();
+                blockers.push(format!(
+                    "host: unknown destination token '{token}'; valid tokens: {}",
+                    valid.join("|")
+                ));
+                (
+                    false,
+                    format!("destination '{token}' names no LogicDestination"),
+                )
+            }
+            Some(destination) => match support.support(destination) {
+                DestinationSupport::Works => (
+                    true,
+                    format!(
+                        "builtin_node_support '{piece}' in {} = Works (live inputs; \
+                         actuator output applied by the destination or returned \
+                         to the headless caller)",
+                        destination.as_str()
+                    ),
+                ),
+                DestinationSupport::EvaluatesNotApplied => {
+                    blockers.push(format!(
+                        "host: node '{piece}' evaluates in '{}' but its actuator \
+                         output has no applier there (evaluates-not-applied, \
+                         TASK-593); inside '{}' it is not prepared — appearing \
+                         available there would be a lie by omission",
+                        destination.as_str(),
+                        destination.as_str()
+                    ));
+                    (
+                        false,
+                        format!(
+                            "builtin_node_support '{piece}' in {} = EvaluatesNotApplied",
+                            destination.as_str()
+                        ),
+                    )
+                }
+                DestinationSupport::EvaluatesInert => {
+                    blockers.push(format!(
+                        "host: node '{piece}' runs on an inert sensor input in \
+                         '{}' (no live producer outside the editor preview, \
+                         TASK-593); it can never fire there",
+                        destination.as_str()
+                    ));
+                    (
+                        false,
+                        format!(
+                            "builtin_node_support '{piece}' in {} = EvaluatesInert",
+                            destination.as_str()
+                        ),
+                    )
+                }
+            },
+        },
+    };
+    let tested = prepared;
+    let tested_source = if tested {
+        format!(
+            "linked guard: crates/editor-application/tests/logic_destination_support.rs \
+             probes the real global registry and authoring descriptors against \
+             builtin_node_support (TASK-593), so the '{}' cell cannot drift \
+             silently; destination appliers keep their own suites",
+            query.destination.as_deref().unwrap_or_default()
+        )
+    } else {
+        "no evidence proves this piece works for the named destination: the \
+         linked guard proves the TASK-593 table, and the table proves \
+         non-application or inertness there"
+            .to_string()
+    };
+    PieceStatus {
+        piece: piece.clone(),
+        kind: query.kind,
+        resolved_id: piece,
+        operation_ok: None,
+        available: true,
+        prepared,
+        tested,
+        available_source,
+        prepared_source,
+        tested_source,
+        required_permission: None,
+        parameters_schema: None,
+        example: None,
+        short_test: Some(PieceTestRef {
+            file: "crates/editor-application/tests/logic_destination_support.rs".to_string(),
+            name: "logic_destination_support".to_string(),
+            command: "bld rust cargo test -p editor-application --test logic_destination_support"
+                .to_string(),
+        }),
+        blockers,
+        notes: vec![
+            "parameter ports (NodeDescriptor) are seeded with the executor in \
+             editor-bevy; the pure-data TASK-593 table carries support, not \
+             the parameter sheet, and this query does not invent it"
+                .to_string(),
+        ],
+    }
+}
+
+/// Capability piece: every axis derives from the one derived
+/// passport; the permission is reported, never granted.
+fn piece_status_capability(query: &PieceQuery, passports: &[CapabilityPassport]) -> PieceStatus {
+    // TASK-594 AC4: `runtime.inspect` is the dispatch method name
+    // of the persistent SDK transport (editor-sdk-server); the
+    // inventory passport backing it is editor-sdk.runtime-session.
+    // This is the single documented alias; every other id must
+    // exist verbatim in the inventory.
+    let (canonical, alias_note): (&str, Option<String>) = if query.piece == "runtime.inspect" {
+        (
+            "editor-sdk.runtime-session",
+            Some(
+                "method name 'runtime.inspect' dispatched by the persistent SDK \
+                 transport (editor-sdk-server); its inventory passport is \
+                 'editor-sdk.runtime-session'"
+                    .to_string(),
+            ),
+        )
+    } else {
+        (query.piece.as_str(), None)
+    };
+    let Some(passport) = passports.iter().find(|p| p.id == canonical) else {
+        return unknown_piece(
+            query,
+            "editor_protocol::passports (derived inventory): no entry".to_string(),
+            format!(
+                "evidence: capability '{}' is not in the capability inventory; \
+                 no operation is invented for it",
+                query.piece
+            ),
+        );
+    };
+    let surfaces_text: Vec<String> = passport
+        .surfaces
+        .iter()
+        .map(|surface| format!("{surface:?}"))
+        .collect();
+    let surfaces_text = surfaces_text.join(", ");
+    let available_source = format!(
+        "inventory passport '{}' (contract '{}', evidence {})",
+        passport.id,
+        passport.contract,
+        passport.evidence.wire_name()
+    );
+    let mut notes: Vec<String> = Vec::new();
+    if let Some(note) = alias_note {
+        notes.push(note);
+    }
+    notes.push(format!(
+        "permission: appearing in the inventory does not grant '{}'; the \
+         exposing surface's gate must hold required_permission '{}' \
+         (derivable from the passport, attributable by nothing here)",
+        passport.id, passport.required_permission
+    ));
+    notes.push(format!("contract: {}", passport.contract));
+    let mut blockers: Vec<String> = Vec::new();
+    let base_prepared =
+        passport.implemented && passport.authorized && passport.evidence != EvidenceStatus::UiOnly;
+    let (prepared, prepared_source) = if !passport.implemented {
+        blockers.push(format!(
+            "host: capability '{}' is declared but not implemented (no working \
+             adapter on any surface)",
+            passport.id
+        ));
+        (
+            false,
+            format!(
+                "passport '{}': implemented=false; declared only",
+                passport.id
+            ),
+        )
+    } else if passport.evidence == EvidenceStatus::UiOnly {
+        blockers.push(format!(
+            "host: capability '{}' is ui-only (frontend widget layer; no \
+             protocol operation backs it)",
+            passport.id
+        ));
+        (
+            false,
+            "passport evidence=ui-only: no protocol surface can be prepared".to_string(),
+        )
+    } else {
+        let exception_tail = passport
+            .exception
+            .map(|exception| format!("; declared exception: {exception}"))
+            .unwrap_or_default();
+        match query.surface {
+            Some(surface)
+                if passport.surfaces.contains(&surface)
+                    && !(passport_mcp_not_applicable(passport)
+                        && matches!(
+                            surface,
+                            CapabilitySurface::Mcp | CapabilitySurface::CodeMode
+                        )) =>
+            {
+                (
+                    base_prepared,
+                    format!(
+                        "exposed on surface {surface:?} (passport surfaces [{}])",
+                        surfaces_text
+                    ),
+                )
+            }
+            Some(surface) => {
+                blockers.push(format!(
+                    "host: capability '{}' is not prepared on surface {:?} \
+                     (passport surfaces [{}]){}",
+                    passport.id, surface, surfaces_text, exception_tail
+                ));
+                (
+                    false,
+                    format!(
+                        "passport '{}' does not expose surface {:?}",
+                        passport.id, surface
+                    ),
+                )
+            }
+            None => (
+                base_prepared,
+                format!(
+                    "implemented and exposed on at least one surface [{}]",
+                    surfaces_text
+                ),
+            ),
+        }
+    };
+    if !prepared && blockers.is_empty() {
+        blockers.push(format!(
+            "host: capability '{}' has no applicable surface adapter \
+             (passport surfaces [{}])",
+            passport.id, surfaces_text
+        ));
+    }
+    let tested = prepared && passport.verified;
+    let tested_source = if tested {
+        format!(
+            "passport evidence=pass: verified by the adapter crate's contract \
+             gate (contract '{}')",
+            passport.contract
+        )
+    } else if !passport.verified {
+        format!(
+            "evidence: passport verified=false (evidence={}); inventory \
+             presence is not execution evidence",
+            passport.evidence.wire_name()
+        )
+    } else {
+        "evidence: not prepared for the named surface, so no working \
+         evidence can be claimed for it there"
+            .to_string()
+    };
+    PieceStatus {
+        piece: query.piece.clone(),
+        kind: query.kind,
+        resolved_id: passport.id.to_string(),
+        operation_ok: None,
+        available: true,
+        prepared,
+        tested,
+        available_source,
+        prepared_source,
+        tested_source,
+        required_permission: Some(passport.required_permission.to_string()),
+        parameters_schema: None,
+        example: None,
+        short_test: None,
+        blockers,
+        notes,
+    }
+}
+
+/// Gallery piece: availability from resolution, preparation
+/// from the caller's preview (`ok` vs `ready` kept distinct),
+/// evidence from the entry's committed test reference.
+fn piece_status_gallery(
+    query: &PieceQuery,
+    entries: &[GalleryEntry],
+    preview: Option<&GalleryPreview>,
+) -> PieceStatus {
+    let Some(entry) = entries.iter().find(|e| e.manifest.id == query.piece) else {
+        return unknown_piece(
+            query,
+            "resolved gallery entries (gallery::resolve_entry): no entry".to_string(),
+            format!(
+                "kit: gallery entry '{}' is not among the resolved entries; \
+                 no entry is invented",
+                query.piece
+            ),
+        );
+    };
+    let manifest = &entry.manifest;
+    let available_source = format!(
+        "gallery manifest '{}' v{} presents {} '{}' from '{}'",
+        manifest.id,
+        manifest.version,
+        manifest.kind.as_str(),
+        manifest.source.expected_id,
+        manifest.source.path
+    );
+    let mut notes: Vec<String> = Vec::new();
+    if let Some(source_version) = &entry.source_version {
+        notes.push(format!(
+            "revision: entry v{} observes source package v{}",
+            manifest.version, source_version
+        ));
+    }
+    let parameters_schema = entry
+        .source_parameters_schema
+        .as_ref()
+        .unwrap_or(&manifest.parameters_schema)
+        .clone();
+    if entry.source_parameters_schema.is_some() {
+        notes.push(
+            "parameters: the source package schema wins over the manifest copy \
+             (the same precedence gallery.preview validates with)"
+                .to_string(),
+        );
+    }
+    notes.extend(entry.notes.iter().cloned());
+    let operation_ok = preview
+        .filter(|candidate| candidate.entry_id == manifest.id)
+        .map(|_| true);
+    let mut blockers: Vec<String> = Vec::new();
+    let (prepared, prepared_source) = if !entry.resolves {
+        blockers.push(format!(
+            "revision: entry '{}' does not resolve against its source: {}",
+            manifest.id,
+            entry.notes.join("; ")
+        ));
+        (false, "entry resolves=false at resolution time".to_string())
+    } else if query.surface == Some(CapabilitySurface::Gui) {
+        blockers.push(
+            "host: on the GUI lane gallery preparation is read/describe/preview \
+             plus scene-entry ChangeSet proposals (TASK-370/375); kit and \
+             generator installation stays native (CLI/SDK/MCP) — parameters, \
+             example and short test remain obtainable here"
+                .to_string(),
+        );
+        (
+            false,
+            "GUI-lane limit declared by the gallery bridge".to_string(),
+        )
+    } else {
+        match preview {
+            None => {
+                blockers.push(
+                    "host: the entry resolves, but no gallery.preview was run \
+                     against this project; installation readiness is NOT_RUN \
+                     in this query"
+                        .to_string(),
+                );
+                (
+                    false,
+                    "no preview run against this project (NOT_RUN here)".to_string(),
+                )
+            }
+            Some(candidate) if candidate.entry_id != manifest.id => {
+                blockers.push(format!(
+                    "host: the preview supplied describes entry '{}', not '{}'",
+                    candidate.entry_id, manifest.id
+                ));
+                (false, "preview/entry mismatch".to_string())
+            }
+            Some(candidate) => {
+                if candidate.ready {
+                    (
+                        true,
+                        "gallery.preview ready=true against this project \
+                         (blockers empty; instantiate re-validates before writing)"
+                            .to_string(),
+                    )
+                } else {
+                    // Verbatim preview blockers: they already name the
+                    // missing kit/dependency, conflict or drift.
+                    blockers.extend(candidate.blockers.iter().cloned());
+                    (
+                        false,
+                        "gallery.preview executed (ok) but ready=false: \
+                         instantiation would be refused with these blockers"
+                            .to_string(),
+                    )
+                }
+            }
+        }
+    };
+    let test_probe_skipped = entry
+        .notes
+        .iter()
+        .any(|note| note.contains("test_ref existence was not probed"));
+    let tested = prepared && !test_probe_skipped;
+    let tested_source = if test_probe_skipped {
+        format!(
+            "evidence: test_ref existence was not probed on this lane \
+             (declared NOT_RUN in the entry notes); the committed test '{}' \
+             ({}) is cited, not proven to exist here",
+            manifest.test_ref.name, manifest.test_ref.command
+        )
+    } else if prepared {
+        format!(
+            "committed test '{}' in '{}' ({}), verified to exist at \
+             resolution on the native lane (resolve_entry probe)",
+            manifest.test_ref.name, manifest.test_ref.file, manifest.test_ref.command
+        )
+    } else {
+        "evidence: not prepared (see blockers); a cited test_ref alone \
+         proves nothing about readiness here"
+            .to_string()
+    };
+    PieceStatus {
+        piece: query.piece.clone(),
+        kind: query.kind,
+        resolved_id: manifest.id.clone(),
+        operation_ok,
+        available: true,
+        prepared,
+        tested,
+        available_source,
+        prepared_source,
+        tested_source,
+        required_permission: None,
+        parameters_schema: Some(parameters_schema),
+        example: (!manifest.sdk_example.trim().is_empty()).then(|| manifest.sdk_example.clone()),
+        short_test: Some(PieceTestRef {
+            file: manifest.test_ref.file.clone(),
+            name: manifest.test_ref.name.clone(),
+            command: manifest.test_ref.command.clone(),
+        }),
+        blockers,
+        notes,
+    }
+}
+
+/// Answer available / prepared / tested for one piece, deriving
+/// every axis from its existing source (TASK-594): nodes from
+/// the TASK-593 executor table, capabilities from the derived
+/// passports in `passports`, gallery entries from the resolved
+/// `gallery_entries` plus the caller's `gallery_preview` (the
+/// preview the service ran against the project; `None` declares
+/// readiness NOT_RUN here). Pure: executes nothing, registers
+/// nothing, invents nothing — a piece absent from its namespace
+/// comes back unavailable with the cause named, and a gap in
+/// preparation or evidence is reported as such, never upgraded
+/// by catalog presence.
+pub fn discover_piece(
+    query: &PieceQuery,
+    passports: &[CapabilityPassport],
+    gallery_entries: &[GalleryEntry],
+    gallery_preview: Option<&GalleryPreview>,
+) -> PieceStatus {
+    match query.kind {
+        PieceKind::LogicNode => piece_status_node(query),
+        PieceKind::Capability => piece_status_capability(query, passports),
+        PieceKind::GalleryEntry => piece_status_gallery(query, gallery_entries, gallery_preview),
+    }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1279,6 +1982,10 @@ impl SceneService {
 mod tests {
     use super::*;
     use crate::design_lens::{GddDocument, GddIndex, RefUniverse};
+    use crate::gallery::{
+        GalleryEntry, GalleryKind, GalleryManifest, GalleryPreview, GalleryPreviewSpec,
+        GalleryRecipeRef, GallerySource, GalleryTestRef,
+    };
     use editor_model::ComponentInstance;
     use editor_model::document::Entity;
     use editor_model::ids::LocalId;
@@ -1582,8 +2289,7 @@ mod tests {
             steps: vec![step("only", unavailable.id, &[])],
             gaps: Vec::new(),
         };
-        let report =
-            validate_plan(&plan, &passport_set, &doc, &ResolutionContext::default());
+        let report = validate_plan(&plan, &passport_set, &doc, &ResolutionContext::default());
         assert!(!report.ready);
         match &report.steps[0].status {
             StepStatus::BlockedUnavailable {
@@ -1603,10 +2309,7 @@ mod tests {
             report.steps[0].detail
         );
         assert!(
-            report
-                .blockers
-                .iter()
-                .any(|b| b.contains(unavailable.id)),
+            report.blockers.iter().any(|b| b.contains(unavailable.id)),
             "blockers must name the capability: {:?}",
             report.blockers
         );
@@ -1655,5 +2358,426 @@ mod tests {
                 verdict.status
             );
         }
+    }
+
+    // ── TASK-594 piece discovery ─────────────────────────────────────
+
+    fn node_query(piece: &str, destination: Option<&str>) -> PieceQuery {
+        PieceQuery {
+            piece: piece.to_string(),
+            kind: PieceKind::LogicNode,
+            destination: destination.map(str::to_string),
+            surface: None,
+        }
+    }
+
+    fn capability_query(piece: &str, surface: Option<CapabilitySurface>) -> PieceQuery {
+        PieceQuery {
+            piece: piece.to_string(),
+            kind: PieceKind::Capability,
+            destination: None,
+            surface,
+        }
+    }
+
+    fn gallery_query(piece: &str, surface: Option<CapabilitySurface>) -> PieceQuery {
+        PieceQuery {
+            piece: piece.to_string(),
+            kind: PieceKind::GalleryEntry,
+            destination: None,
+            surface,
+        }
+    }
+
+    fn fabricated_entry(resolves: bool, notes: Vec<String>) -> GalleryEntry {
+        GalleryEntry {
+            manifest: GalleryManifest {
+                format_version: 1,
+                id: "gallery.fabricated".to_string(),
+                title: "Fabricated".to_string(),
+                description: String::new(),
+                kind: GalleryKind::Generator,
+                version: "1.0.0".to_string(),
+                license: None,
+                source: GallerySource {
+                    path: "kits/generators/fabricated".to_string(),
+                    expected_id: "gen.fabricated".to_string(),
+                },
+                parameters_schema: json!({ "type": "object", "properties": {} }),
+                dependencies: Vec::new(),
+                recipe: GalleryRecipeRef {
+                    kind: "generator".to_string(),
+                    ids: vec!["gen.fabricated".to_string()],
+                },
+                preview: GalleryPreviewSpec {
+                    summary: "fabricated".to_string(),
+                    artifacts: Vec::new(),
+                },
+                test_ref: GalleryTestRef {
+                    file: "crates/editor-application/tests/gallery.rs".to_string(),
+                    name: "fabricated gallery entry".to_string(),
+                    command: "bld rust cargo test -p editor-application --test gallery".to_string(),
+                },
+                sdk_example: "editor-scene-cli gallery-preview --id gallery.fabricated".to_string(),
+                default_target_path: None,
+                tags: Vec::new(),
+            },
+            resolves,
+            source_version: Some("1.0.0".to_string()),
+            source_parameters_schema: None,
+            source_dependencies: Vec::new(),
+            derived_facts: Vec::new(),
+            notes,
+        }
+    }
+
+    fn fabricated_preview(ready: bool, blockers: Vec<String>) -> GalleryPreview {
+        GalleryPreview {
+            entry_id: "gallery.fabricated".to_string(),
+            ready,
+            blockers,
+            planned_effects: Vec::new(),
+            effective_parameters: json!({}),
+            seed: Some(42),
+            target_path: None,
+            notes: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn piece_health_gap_is_available_not_prepared_not_tested() {
+        // TASK-593 inheritance: actuator.modify_health evaluates
+        // everywhere but only headless applies/returns its output.
+        let preview = discover_piece(
+            &node_query("actuator.modify_health", Some("preview")),
+            &[],
+            &[],
+            None,
+        );
+        assert!(preview.available, "{preview:?}");
+        assert!(!preview.prepared, "{preview:?}");
+        assert!(!preview.tested, "{preview:?}");
+        assert!(
+            preview
+                .blockers
+                .iter()
+                .any(|b| b.contains("no applier") && b.contains("preview")),
+            "cause must name the missing applier: {:?}",
+            preview.blockers
+        );
+        assert!(preview.tested_source.contains("no evidence proves"));
+
+        let headless = discover_piece(
+            &node_query("actuator.modify_health", Some("headless")),
+            &[],
+            &[],
+            None,
+        );
+        assert!(headless.available && headless.prepared && headless.tested);
+        assert!(headless.blockers.is_empty());
+        assert!(headless.tested_source.contains("logic_destination_support"));
+        assert_eq!(
+            headless.short_test.as_ref().map(|t| t.file.as_str()),
+            Some("crates/editor-application/tests/logic_destination_support.rs")
+        );
+    }
+
+    #[test]
+    fn piece_inert_sensor_and_destination_discipline() {
+        let window = discover_piece(
+            &node_query("sensor.collision", Some("window")),
+            &[],
+            &[],
+            None,
+        );
+        assert!(window.available && !window.prepared && !window.tested);
+        assert!(
+            window.blockers.iter().any(|b| b.contains("inert sensor")),
+            "{:?}",
+            window.blockers
+        );
+
+        let no_destination = discover_piece(&node_query("sensor.always", None), &[], &[], None);
+        assert!(no_destination.available && !no_destination.prepared);
+        assert!(
+            no_destination
+                .blockers
+                .iter()
+                .any(|b| b.contains("no destination named")),
+            "{:?}",
+            no_destination.blockers
+        );
+
+        let bogus_token =
+            discover_piece(&node_query("sensor.always", Some("orbit")), &[], &[], None);
+        assert!(!bogus_token.prepared);
+        assert!(
+            bogus_token
+                .blockers
+                .iter()
+                .any(|b| b.contains("unknown destination token 'orbit'")),
+            "{:?}",
+            bogus_token.blockers
+        );
+
+        let unknown = discover_piece(
+            &node_query("controller.not", Some("preview")),
+            &[],
+            &[],
+            None,
+        );
+        assert!(!unknown.available && !unknown.prepared && !unknown.tested);
+        assert!(
+            unknown.blockers[0].contains("no seeded executor"),
+            "{:?}",
+            unknown.blockers
+        );
+    }
+
+    #[test]
+    fn piece_capability_permission_is_reported_never_granted() {
+        let passports = passports();
+        let status = discover_piece(
+            &capability_query("gallery.instantiate", Some(CapabilitySurface::Cli)),
+            &passports,
+            &[],
+            None,
+        );
+        assert!(
+            status.available && status.prepared && status.tested,
+            "{status:?}"
+        );
+        assert_eq!(status.required_permission.as_deref(), Some("project.write"));
+        assert!(
+            status.notes.iter().any(|n| n.contains("does not grant")
+                && n.contains("required_permission 'project.write'")),
+            "inventory presence must not attribute the permission: {:?}",
+            status.notes
+        );
+        let wire = serde_json::to_string(&status).expect("status serializes");
+        assert!(!wire.contains("\"granted\":true"), "{wire}");
+    }
+
+    #[test]
+    fn piece_runtime_inspect_announced_only_on_its_true_surface() {
+        let passports = passports();
+        let sdk = discover_piece(
+            &capability_query("runtime.inspect", Some(CapabilitySurface::Sdk)),
+            &passports,
+            &[],
+            None,
+        );
+        assert_eq!(sdk.resolved_id, "editor-sdk.runtime-session");
+        assert!(sdk.available && sdk.prepared && sdk.tested, "{sdk:?}");
+        assert!(sdk.notes.iter().any(|n| n.contains("editor-sdk-server")));
+
+        let mcp = discover_piece(
+            &capability_query("runtime.inspect", Some(CapabilitySurface::Mcp)),
+            &passports,
+            &[],
+            None,
+        );
+        assert!(mcp.available && !mcp.prepared && !mcp.tested, "{mcp:?}");
+        assert!(
+            mcp.blockers
+                .iter()
+                .any(|b| b.contains("not prepared on surface")),
+            "{:?}",
+            mcp.blockers
+        );
+
+        // AC4 negative: session.inspect names no dispatched
+        // operation; completing the inventory must not invent it.
+        let invented = discover_piece(
+            &capability_query("session.inspect", Some(CapabilitySurface::Sdk)),
+            &passports,
+            &[],
+            None,
+        );
+        assert!(!invented.available && !invented.prepared && !invented.tested);
+        assert!(
+            invented.blockers[0].contains("not in the capability inventory"),
+            "{:?}",
+            invented.blockers
+        );
+    }
+
+    #[test]
+    fn piece_capability_unimplemented_and_ui_only_are_not_prepared() {
+        let declared = passport_for(&CapabilityEntry {
+            id: "entity.duplicate",
+            api: "editor-cli",
+            operation: "entity.duplicate",
+            status: CapabilityStatus::NotImplemented,
+            adapter: "none",
+            contract: "editor-scene-cli subcommand",
+            effect: CapabilityEffect::Write,
+            surfaces: &[CapabilitySurface::Cli],
+            ui_only_surfaces: &[],
+        });
+        let ui_only = passport_for(&CapabilityEntry {
+            id: "frontend.only-widget",
+            api: "frontend",
+            operation: "only-widget",
+            status: CapabilityStatus::UiOnly,
+            adapter: "frontend",
+            contract: "frontend catalog",
+            effect: CapabilityEffect::Write,
+            surfaces: &[CapabilitySurface::Gui],
+            ui_only_surfaces: &[CapabilitySurface::Gui],
+        });
+        let set = vec![declared, ui_only];
+
+        let declared_status = discover_piece(
+            &capability_query("entity.duplicate", Some(CapabilitySurface::Cli)),
+            &set,
+            &[],
+            None,
+        );
+        assert!(declared_status.available, "declared in the catalog");
+        assert!(!declared_status.prepared && !declared_status.tested);
+        assert!(
+            declared_status.blockers[0].contains("not implemented"),
+            "{:?}",
+            declared_status.blockers
+        );
+
+        let ui_status = discover_piece(
+            &capability_query("frontend.only-widget", Some(CapabilitySurface::Gui)),
+            &set,
+            &[],
+            None,
+        );
+        assert!(!ui_status.prepared && !ui_status.tested, "{ui_status:?}");
+        assert!(
+            ui_status.blockers[0].contains("ui-only"),
+            "{:?}",
+            ui_status.blockers
+        );
+    }
+
+    #[test]
+    fn piece_gallery_ok_distinct_from_ready() {
+        let entry = fabricated_entry(true, Vec::new());
+        let blocked_preview = fabricated_preview(
+            false,
+            vec!["dependency 'kit.x' is not installed".to_string()],
+        );
+        let blocked = discover_piece(
+            &gallery_query("gallery.fabricated", None),
+            &[],
+            std::slice::from_ref(&entry),
+            Some(&blocked_preview),
+        );
+        // AC1: the preview operation executed (ok) yet nothing
+        // is ready — the two axes must not collapse.
+        assert_eq!(blocked.operation_ok, Some(true));
+        assert!(blocked.available && !blocked.prepared && !blocked.tested);
+        assert!(
+            blocked.blockers.iter().any(|b| b.contains("kit.x")),
+            "{:?}",
+            blocked.blockers
+        );
+        assert!(blocked.parameters_schema.is_some());
+        assert!(blocked.example.is_some());
+        assert_eq!(
+            blocked.short_test.as_ref().map(|t| t.command.as_str()),
+            Some("bld rust cargo test -p editor-application --test gallery")
+        );
+
+        let ready_preview = fabricated_preview(true, Vec::new());
+        let ready = discover_piece(
+            &gallery_query("gallery.fabricated", None),
+            &[],
+            std::slice::from_ref(&entry),
+            Some(&ready_preview),
+        );
+        assert_eq!(ready.operation_ok, Some(true));
+        assert!(
+            ready.available && ready.prepared && ready.tested,
+            "{ready:?}"
+        );
+        assert!(
+            ready
+                .tested_source
+                .contains("verified to exist at resolution")
+        );
+    }
+
+    #[test]
+    fn piece_gallery_gaps_are_named_not_prepared() {
+        // No preview run: readiness is NOT_RUN here.
+        let entry = fabricated_entry(true, Vec::new());
+        let no_preview = discover_piece(
+            &gallery_query("gallery.fabricated", None),
+            &[],
+            std::slice::from_ref(&entry),
+            None,
+        );
+        assert!(no_preview.available && !no_preview.prepared && !no_preview.tested);
+        assert_eq!(no_preview.operation_ok, None);
+        assert!(
+            no_preview.blockers.iter().any(|b| b.contains("NOT_RUN")),
+            "{:?}",
+            no_preview.blockers
+        );
+
+        // Unresolved entry: revision cause, even with a ready preview.
+        let broken = fabricated_entry(
+            false,
+            vec!["source kit 'kits/x/kit.json' does not resolve: missing".to_string()],
+        );
+        let ready_preview = fabricated_preview(true, Vec::new());
+        let broken_status = discover_piece(
+            &gallery_query("gallery.fabricated", None),
+            &[],
+            std::slice::from_ref(&broken),
+            Some(&ready_preview),
+        );
+        assert!(!broken_status.prepared && !broken_status.tested);
+        assert!(
+            broken_status
+                .blockers
+                .iter()
+                .any(|b| b.contains("does not resolve")),
+            "{:?}",
+            broken_status.blockers
+        );
+
+        // Bytes-lane entry whose test-file probe was skipped:
+        // prepared may hold, tested must not (probe declared NOT_RUN).
+        let unprobed = fabricated_entry(
+            true,
+            vec!["test_ref existence was not probed on this path (NOT_RUN): 'x'".to_string()],
+        );
+        let unprobed_status = discover_piece(
+            &gallery_query("gallery.fabricated", None),
+            &[],
+            std::slice::from_ref(&unprobed),
+            Some(&ready_preview),
+        );
+        assert!(unprobed_status.prepared && !unprobed_status.tested);
+        assert!(unprobed_status.tested_source.contains("NOT_RUN"));
+
+        // GUI surface: fields stay obtainable, preparation does not.
+        let gui = discover_piece(
+            &gallery_query("gallery.fabricated", Some(CapabilitySurface::Gui)),
+            &[],
+            std::slice::from_ref(&entry),
+            Some(&ready_preview),
+        );
+        assert!(gui.available && !gui.prepared && !gui.tested);
+        assert!(gui.parameters_schema.is_some() && gui.example.is_some());
+        assert!(gui.short_test.is_some());
+
+        // Unknown entry: all-negative with the kit cause named.
+        let unknown = discover_piece(
+            &gallery_query("gallery.bogus", None),
+            &[],
+            std::slice::from_ref(&entry),
+            None,
+        );
+        assert!(!unknown.available && !unknown.prepared && !unknown.tested);
+        assert!(unknown.blockers[0].contains("not among the resolved entries"));
     }
 }

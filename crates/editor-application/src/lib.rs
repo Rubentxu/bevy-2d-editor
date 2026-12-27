@@ -12,12 +12,12 @@ pub mod authoring;
 pub mod changeset_service;
 pub mod design_lens;
 pub mod discovery;
-pub mod gallery;
 pub mod doctor;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod doctor_cli;
 pub mod experiments;
 pub mod extension;
+pub mod gallery;
 pub mod importer_registry;
 pub mod localization_service;
 // TASK-369: `playtest` is cross-target (verify/inspect/diagnose
@@ -29,23 +29,23 @@ pub mod playtest;
 // TASK-392: the CLI front-end drives playback execution, so it
 // follows the `playtest-execution` feature (default on; the
 // browser lane and every existing binary keep it).
-#[cfg(all(not(target_arch = "wasm32"), feature = "playtest-execution"))]
-pub mod playtest_cli;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod logic_animation;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod playground;
 pub mod playground_graphic;
-#[cfg(not(target_arch = "wasm32"))]
-pub mod logic_animation;
+#[cfg(all(not(target_arch = "wasm32"), feature = "playtest-execution"))]
+pub mod playtest_cli;
 pub mod ports;
 pub mod registry;
 pub mod reimport;
 pub mod rig_service;
 pub mod runtime_delta;
-pub mod selection_service;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod scene_cli;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod scene_service;
+pub mod selection_service;
 pub mod session;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod sprite_cli;
@@ -54,30 +54,24 @@ pub mod transaction;
 pub use adapters::in_memory::InMemoryProjectStore;
 #[cfg(not(target_arch = "wasm32"))]
 pub use authoring::{AssetFileInfo, EntitySummary, SceneAssetCatalogRow, SceneAssetInfo};
+pub use changeset_service::ChangeSetService;
+#[cfg(not(target_arch = "wasm32"))]
+pub use changeset_service::ChangeSetStoreError;
+pub use discovery::{
+    CapabilityHit, CompositionPlan, DiscoveredRef, DiscoveryQuery, DiscoveryResult, PieceKind,
+    PieceQuery, PieceStatus, PieceTestRef, PlanReport, PlanStep, StepStatus, StepVerdict, discover,
+    discover_piece, validate_plan,
+};
 pub use doctor::{
     ArtifactKind, ArtifactRef, CorrectionAuthorization, CorrectionKind, CorrectionOutcome,
     CorrectionRecord, DoctorCategory, DoctorConfig, DoctorError, DoctorImpact, DoctorMethod,
-    DoctorQuery, DoctorReport, DoctorSnapshot, Finding, FindingClass, FindingSeverity,
-    Measurement, apply_corrections, apply_doctor_command, diagnose, diagnose_document, impact_of,
+    DoctorQuery, DoctorReport, DoctorSnapshot, Finding, FindingClass, FindingSeverity, Measurement,
+    apply_corrections, apply_doctor_command, diagnose, diagnose_document, impact_of,
 };
-#[cfg(not(target_arch = "wasm32"))]
-pub use logic_animation::{LogicGraphCatalogRow, LogicGraphInfo};
-pub use ports::project_store::{ProjectStore, StoreEntry, StoreError};
-pub use registry::UserSchemaRegistry;
-#[cfg(not(target_arch = "wasm32"))]
-pub use rig_service::{RigInfo, RigStoreError};
-pub use changeset_service::ChangeSetService;
 pub use experiments::{
-    CancelOutcome, ExpireOutcome, ExperimentBudget, ExperimentError, ExperimentService,
-    ExperimentSpec, ExperimentSummary, GeneratorStepSpec, SessionBudget, SessionUsage,
-    StepInputRef, StepSummary, VariantSpec, VariantSummary,
-};
-#[cfg(not(target_arch = "wasm32"))]
-pub use changeset_service::ChangeSetStoreError;
-pub use rig_service::RigService;
-pub use discovery::{
-    CapabilityHit, CompositionPlan, DiscoveredRef, DiscoveryQuery, DiscoveryResult, PlanReport,
-    PlanStep, StepStatus, StepVerdict, discover, validate_plan,
+    CancelOutcome, ExperimentBudget, ExperimentError, ExperimentService, ExperimentSpec,
+    ExperimentSummary, ExpireOutcome, GeneratorStepSpec, SessionBudget, SessionUsage, StepInputRef,
+    StepSummary, VariantSpec, VariantSummary,
 };
 pub use gallery::{
     GalleryEntry, GalleryError, GalleryInstantiateOutcome, GalleryInstantiateRequest, GalleryKind,
@@ -91,6 +85,8 @@ pub use gallery::{
     resolve_entry,
 };
 #[cfg(not(target_arch = "wasm32"))]
+pub use logic_animation::{LogicGraphCatalogRow, LogicGraphInfo};
+#[cfg(not(target_arch = "wasm32"))]
 pub use playground::{
     PLAYGROUND_NOT_RUN, PlaygroundError, PlaygroundFlow, PlaygroundReport, PlaygroundSession,
     PlaygroundSnapshot, PlaygroundStep, StepFailure, StepOutcome,
@@ -100,12 +96,17 @@ pub use playground_graphic::{
     GraphicPlaygroundReport, GraphicPlaygroundSession, GraphicPlaygroundSnapshot,
     GraphicPlaygroundStep, GraphicStepFailure, GraphicStepOutcome,
 };
-pub use selection_service::SelectionService;
+pub use ports::project_store::{ProjectStore, StoreEntry, StoreError};
+pub use registry::UserSchemaRegistry;
+pub use rig_service::RigService;
 #[cfg(not(target_arch = "wasm32"))]
-pub use selection_service::SelectionStoreError;
+pub use rig_service::{RigInfo, RigStoreError};
 pub use runtime_delta::{ApplyBackPolicy, ApplyBackScope, RuntimeDelta};
 #[cfg(not(target_arch = "wasm32"))]
 pub use scene_service::{SceneInfo, SceneService, SemanticError};
+pub use selection_service::SelectionService;
+#[cfg(not(target_arch = "wasm32"))]
+pub use selection_service::SelectionStoreError;
 pub use session::{CacheEntry, DocumentSelection, EditorSession};
 // Re-export session and transaction types from editor_model (the model layer).
 // This allows editor-bevy to import these types without a circular dependency.
