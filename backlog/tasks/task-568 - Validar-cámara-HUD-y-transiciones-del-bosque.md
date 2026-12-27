@@ -1,10 +1,10 @@
 ---
 id: TASK-568
 title: Validar cámara, HUD y transiciones del bosque
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-27T08:59:10Z'
-updated_date: '2026-12-27T11:38:01Z'
+updated_date: '2026-12-27T11:53:57Z'
 labels:
   - r15
   - lumi
@@ -24,3 +24,9 @@ ordinal: 568000
 - [ ] #1 Seleccionar un objetivo observable y dos rutas aplicables.
 - [ ] #2 Probar un incremento jugable y registrar el primer límite. Dividir antes de promover si abarca más de una entrega.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Supervision reverifico: play_camera_follow verde sobre 2bcb47f. Antes no existia follow: camara desnuda en origen estatica. Ahora follow_player_camera centra al jugador en Play y restaura el origen autorado en Edit; HUD de TASK-571 reutilizado sin duplicar (contador y derrota observables en spec GUI real). Sin zonas que cruzar (escena unica): hueco nombrado para la campaña LUMI-15, declarado.
+<!-- SECTION:FINAL_SUMMARY:END -->
