@@ -1246,7 +1246,9 @@ fn game_cli(args: &[&str]) -> (i32, Value) {
     let result = editor_application::doctor::game_build_cli::execute(
         args.iter().map(|s| s.to_string()).collect(),
     );
-    let text = if result.exit_code == 0 {
+    // TASK-605: a blocked plan exits 1 on stdout (successful
+    // envelope); prefer whichever stream carries the JSON.
+    let text = if !result.stdout.trim().is_empty() {
         &result.stdout
     } else {
         &result.stderr
@@ -1509,6 +1511,94 @@ fn mcp_stdio_game_permissions_are_separate() {
     assert_eq!(refused["error"]["code"], "permission_denied", "{refused}");
     assert_eq!(refused["error"]["required_permission"], "project.game.export");
     client.shutdown();
+}
+
+/// TASK-605 AC#1+#3 over real stdio: the same blocked plan
+/// (incomplete project: active scene `ghost` is not among the
+/// declared scenes) keeps its causes and identity on MCP
+/// exactly as the CLI core reports them — a successful tool
+/// result with `phase: "blocked"`, never a bare store error —
+/// while an infrastructure failure stays a tool error. Under
+/// `--read-only` the blocked plan still answers (and leaves no
+/// build) and `game.build` is refused without effects.
+#[test]
+fn mcp_stdio_blocked_plan_preserves_diagnosis_and_readonly_refuses_build() {
+    let tmp = TempDir::new("game605-blocked");
+    let root = tmp.path().join("a");
+    let project = write_game_project(&root, "Blocked Game");
+    std::fs::write(
+        project.join("project.json"),
+        "{\"version\":\"0.1\",\"name\":\"Blocked Game\",\"scenes\":[\"main\"],\"active_scene\":\"ghost\"}",
+    )
+    .unwrap();
+
+    // CLI core receipt for the same project/template.
+    let (code, cli_plan) = game_cli(&[
+        "plan",
+        "--project-dir",
+        project.to_str().unwrap(),
+        "--template",
+        project.join("tpl/player").to_str().unwrap(),
+    ]);
+    assert_eq!(code, 1, "blocked CLI plan exits 1: {cli_plan}");
+    assert_eq!(cli_plan["phase"], "blocked", "{cli_plan}");
+    let cli_revision = cli_plan["identity"]["revision"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let cli_codes: Vec<String> = cli_plan["plan"]["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["code"].as_str().unwrap().to_string())
+        .collect();
+    assert!(cli_codes.iter().any(|c| c == "invalid_start_scene"));
+
+    let mut client = McpClient::spawn_with(&project, GAME_ALL_FLAGS);
+    handshake(&mut client);
+    let plan = client.call("game.plan", json!({ "template": "tpl/player" }));
+    assert_eq!(plan["ok"], true, "{plan}");
+    assert_eq!(plan["tool"], "game.plan", "{plan}");
+    assert_eq!(plan["phase"], "blocked", "{plan}");
+    assert_eq!(plan["blocked"], true, "{plan}");
+    assert_eq!(plan["next_action"], "fix_plan", "{plan}");
+    assert_eq!(plan["identity"]["revision"], cli_revision, "{plan}");
+    assert_eq!(plan["fingerprint"], cli_revision, "{plan}");
+    let mcp_codes: Vec<String> = plan["plan"]["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["code"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(mcp_codes, cli_codes, "MCP causes must equal CLI causes");
+
+    // Infrastructure/input failure stays an error, distinguishable
+    // from the blocked outcome above.
+    let infra = client.call_error("game.plan", json!({ "template": "tpl/nope" }));
+    assert_eq!(infra["error"]["code"], "invalid_input", "{infra}");
+    client.shutdown();
+    assert!(
+        !root.join("dist-game").exists(),
+        "blocked plan must not leave a build"
+    );
+
+    // No write authorization (--read-only): plan still diagnoses,
+    // build is refused and leaves nothing behind.
+    let mut readonly = McpClient::spawn_with(&project, &["--read-only"]);
+    handshake(&mut readonly);
+    let ro_plan = readonly.call("game.plan", json!({ "template": "tpl/player" }));
+    assert_eq!(ro_plan["phase"], "blocked", "{ro_plan}");
+    assert_eq!(ro_plan["identity"]["revision"], cli_revision, "{ro_plan}");
+    let refused = readonly.call_error(
+        "game.build",
+        json!({ "out_dir": "dist-game", "template": "tpl/player" }),
+    );
+    assert_eq!(refused["error"]["code"], "permission_denied", "{refused}");
+    readonly.shutdown();
+    assert!(
+        !root.join("dist-game").exists(),
+        "refused build must have no effects (no output folder)"
+    );
 }
 
 /// TASK-588 play/stop/cancel over MCP: idempotent play retry,

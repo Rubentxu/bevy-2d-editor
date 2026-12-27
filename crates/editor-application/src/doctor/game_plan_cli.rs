@@ -9,6 +9,10 @@
 //!   snapshot and prints it as one JSON object on stdout.
 //!   Exit 0 when no blocking diagnostic exists, 1 when at least
 //!   one blocking error is present (the plan is still printed).
+//!   The success payload carries the same TASK-587 envelope as
+//!   `editor-build-cli plan` (`operation`/`phase`/`identity`/
+//!   `next_action`/`progress`, TASK-605), additive over the
+//!   legacy `fingerprint`/`blocked`/`summary`/`plan` fields.
 //!
 //! Dry run: the project directory must already exist (it is
 //! never created), the store is only listed/read, no output
@@ -24,6 +28,7 @@ use editor_model::error_code::ErrorCode;
 use serde_json::json;
 
 use crate::adapters::filesystem::FilesystemProjectStore;
+use crate::doctor::game_build_cli::{progress_json, with_envelope};
 use crate::doctor::game_plan::{GamePlanRequest, TemplateRequest, build_game_plan};
 
 /// Outcome of one `game_plan_cli::execute` call.
@@ -127,20 +132,32 @@ fn run_plan(opts: &HashMap<String, String>) -> GamePlanExecResult {
     };
     match build_game_plan(store.as_ref(), &request) {
         Ok(plan) => {
-            let code = if plan.is_blocked() { 1 } else { 0 };
+            let blocked = plan.is_blocked();
+            let code = if blocked { 1 } else { 0 };
+            // TASK-605: same TASK-587 envelope `editor-build-cli
+            // plan` emits (shared helpers in `game_build_cli`),
+            // additive over the legacy fields below: a blocked
+            // plan keeps its diagnostics and fingerprint identity
+            // identical on every CLI surface.
+            let payload = with_envelope(
+                json!({
+                    "ok": true,
+                    "command": "plan",
+                    "fingerprint": plan.fingerprint.clone(),
+                    "blocked": blocked,
+                    "summary": serde_json::to_value(&plan.summary).expect("summary serializes"),
+                    "plan": serde_json::to_value(&plan).expect("plan serializes"),
+                }),
+                "plan",
+                if blocked { "blocked" } else { "planned" },
+                json!({"project_dir": project_dir.clone(), "revision": plan.fingerprint.clone(),
+                       "fingerprint": plan.fingerprint.clone()}),
+                if blocked { "fix_plan" } else { "build" },
+                progress_json(Some(100), None, None),
+            );
             GamePlanExecResult {
                 exit_code: code,
-                stdout: format!(
-                    "{}\n",
-                    json!({
-                        "ok": true,
-                        "command": "plan",
-                        "fingerprint": plan.fingerprint,
-                        "blocked": plan.is_blocked(),
-                        "summary": serde_json::to_value(&plan.summary).expect("summary serializes"),
-                        "plan": serde_json::to_value(&plan).expect("plan serializes"),
-                    })
-                ),
+                stdout: format!("{payload}\n"),
                 stderr: String::new(),
             }
         }

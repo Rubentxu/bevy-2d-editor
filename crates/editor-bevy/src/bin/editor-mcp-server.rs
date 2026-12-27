@@ -1744,7 +1744,10 @@ mod imp {
 
         /// TASK-588 typed game operation over the shared
         /// `game_build_cli::execute` dispatch (same core as CLI and
-        /// TS SDK): envelope and identities pass through verbatim.
+        /// TS SDK): envelope and identities pass through verbatim,
+        /// translated once by `translate_operation_result`
+        /// (TASK-605) so a blocked plan is a successful tool
+        /// result here exactly as on CLI/Rust API.
         fn execute_game(
             &self,
             tool: &str,
@@ -1867,26 +1870,29 @@ mod imp {
                 _ => unreachable!("execute_game called with non-game tool {tool}"),
             }
             let result = editor_application::doctor::game_build_cli::execute(argv);
-            if result.exit_code == 0 {
-                let mut payload: Value =
-                    serde_json::from_str(result.stdout.trim()).map_err(|e| {
-                        ToolError::Coded(json!({
-                            "code": "store_error",
-                            "message": format!("shared game dispatch returned non-JSON success: {e}")
-                        }))
-                    })?;
-                if let Some(object) = payload.as_object_mut() {
-                    object.insert("tool".to_string(), json!(tool));
+            // TASK-605: the single per-operation translation of
+            // the shared dispatch (`translate_operation_result`,
+            // contract in `game_build_cli`). Never branch on the
+            // exit code here: a blocked plan exits 1 with a
+            // successful stdout envelope (`ok: true`,
+            // `phase: "blocked"`) and must reach MCP callers with
+            // its `plan.diagnostics` causes and `identity.revision`
+            // fingerprint intact — identical to CLI and the typed
+            // Rust API. An infrastructure failure stays a failure
+            // envelope (`ok: false`) and is forwarded whole
+            // (phase, identity, error, next_action, progress) as
+            // the tool error, so MCP callers see the same receipt
+            // shape as CLI/SDK without mistaking it for a plan.
+            match editor_application::doctor::game_build_cli::translate_operation_result(
+                sub, &result,
+            ) {
+                Ok(mut payload) => {
+                    if let Some(object) = payload.as_object_mut() {
+                        object.insert("tool".to_string(), json!(tool));
+                    }
+                    Ok(payload)
                 }
-                Ok(payload)
-            } else {
-                // Forward the whole TASK-587 envelope (phase,
-                // identity, error, next_action, progress) so MCP
-                // callers see the same receipt shape as CLI/SDK.
-                let envelope: Value = serde_json::from_str(result.stderr.trim()).unwrap_or_else(|_| {
-                    json!({ "error": { "code": "store_error", "message": result.stderr.trim() } })
-                });
-                Err(ToolError::Coded(envelope))
+                Err(envelope) => Err(ToolError::Coded(envelope)),
             }
         }
 

@@ -633,6 +633,12 @@ fn cli_plan_is_a_dry_run() {
     let value: Value = serde_json::from_str(&result.stdout).expect("plan json on stdout");
     assert_eq!(value["ok"], json!(true));
     assert_eq!(value["plan"]["summary"]["scene_count"], json!(1));
+    // TASK-605: same TASK-587 envelope as `editor-build-cli plan`.
+    assert_eq!(value["operation"], json!("plan"));
+    assert_eq!(value["phase"], json!("planned"));
+    assert_eq!(value["identity"]["revision"], value["fingerprint"]);
+    assert_eq!(value["next_action"], json!("build"));
+    assert_eq!(value["error"], Value::Null);
     assert_eq!(tree_snapshot(&root), before, "dry run mutated the project");
 
     let missing = root.join("no-such-dir");

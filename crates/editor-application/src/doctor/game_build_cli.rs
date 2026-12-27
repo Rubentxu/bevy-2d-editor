@@ -68,6 +68,13 @@
 //! `--expected-revision <fingerprint>` plus `--progress-file`.
 //! `runtime.launch` (simulation) and `play-scene` (regression)
 //! are unchanged separate surfaces.
+//!
+//! TASK-605: [`translate_operation_result`] is the single
+//! per-operation translation of this output. Every adapter
+//! (MCP server, Code Mode over MCP, typed Rust callers) must go
+//! through it instead of branching on the exit code: a blocked
+//! plan is a successful envelope (`phase: "blocked"`, exit 1),
+//! while an infrastructure failure stays a failure envelope.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -104,7 +111,10 @@ const CANCEL_USAGE: &str =
 
 /// TASK-587 stable envelope pieces. `progress` always has the
 /// same keys (null when not applicable to the operation).
-fn progress_json(
+/// `pub(crate)` so the standalone `editor-game-plan-cli`
+/// (`game_plan_cli`) emits the identical plan envelope fields
+/// (TASK-605) instead of its own divergent subset.
+pub(crate) fn progress_json(
     percent: Option<u64>,
     completed: Option<u64>,
     total: Option<u64>,
@@ -117,13 +127,13 @@ fn progress_json(
     })
 }
 
-fn null_progress() -> serde_json::Value {
+pub(crate) fn null_progress() -> serde_json::Value {
     progress_json(None, None, None)
 }
 
 /// Insert the TASK-587 envelope (`operation`, `phase`, `identity`,
 /// `error: null`, `next_action`, `progress`) into a success payload.
-fn with_envelope(
+pub(crate) fn with_envelope(
     mut payload: serde_json::Value,
     operation: &str,
     phase: &str,
@@ -217,6 +227,65 @@ fn build_err(error: GameBuildError) -> GameBuildExecResult {
         exit_code,
         stdout: String::new(),
         stderr: format!("{payload}\n"),
+    }
+}
+
+/// TASK-605: the ONE per-operation output translation every
+/// surface consumes after [`execute`] — CLI contract, typed Rust
+/// API (`game_operation`), MCP (`editor-mcp-server`) and Code
+/// Mode (over MCP). Delegates to
+/// [`crate::doctor::game_operation::parse_operation_result`] so
+/// there is exactly one reading of the TASK-587 envelope:
+///
+/// - `Ok(payload)` is a successful envelope, INCLUDING a blocked
+///   plan (`ok: true`, `phase: "blocked"`, exit 1 on stdout): the
+///   payload carries the same `plan.diagnostics` causes and the
+///   same `identity.revision` fingerprint the CLI printed.
+/// - `Err(payload)` is a failure envelope (`ok: false`): an
+///   infrastructure/usage/integrity failure stays an error, with
+///   its stable `error.code`, `phase`, `identity`, `next_action`
+///   and any `error.diagnostics` untouched — never disguised as
+///   a blocked plan. Envelope-shape failures the parser cannot
+///   attribute to the operation (empty/malformed/crossed/no
+///   session id) become a `failed` envelope with a stable code
+///   (`empty_response`, `malformed_response`,
+///   `crossed_operation`, `missing_session_id`).
+pub fn translate_operation_result(
+    expected_operation: &str,
+    result: &GameBuildExecResult,
+) -> Result<serde_json::Value, serde_json::Value> {
+    use crate::doctor::game_operation::{GameOperationError, parse_operation_result};
+
+    match parse_operation_result(expected_operation, result) {
+        Ok(outcome) => Ok(outcome.payload),
+        Err(GameOperationError::OperationFailed { payload, .. }) => Err(payload),
+        Err(other) => {
+            let (code, message, next_action) = match &other {
+                GameOperationError::EmptyResponse { .. } => {
+                    ("empty_response", other.to_string(), "retry")
+                }
+                GameOperationError::MalformedResponse { .. } => {
+                    ("malformed_response", other.to_string(), "retry")
+                }
+                GameOperationError::CrossedOperation { .. } => {
+                    ("crossed_operation", other.to_string(), "retry")
+                }
+                GameOperationError::MissingSessionId { .. } => {
+                    ("missing_session_id", other.to_string(), "replan")
+                }
+                GameOperationError::OperationFailed { .. } => unreachable!("handled above"),
+            };
+            Err(json!({
+                "ok": false,
+                "command": expected_operation,
+                "operation": expected_operation,
+                "phase": "failed",
+                "identity": {},
+                "error": {"code": code, "message": message},
+                "next_action": next_action,
+                "progress": null_progress(),
+            }))
+        }
     }
 }
 

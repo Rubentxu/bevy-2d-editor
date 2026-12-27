@@ -14,10 +14,12 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use editor_application::adapters::filesystem::FilesystemProjectStore;
-use editor_application::doctor::game_build_cli::{GameBuildExecResult, execute};
+use editor_application::doctor::game_build_cli::{
+    GameBuildExecResult, execute, translate_operation_result,
+};
 use editor_application::doctor::game_operation::{GameOperationError, parse_operation_result};
 use editor_application::doctor::game_plan::{GamePlanRequest, TemplateRequest, build_game_plan};
-use serde_json::json;
+use serde_json::{Value, json};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -298,6 +300,67 @@ fn game_build_blocked_plan_exit1_preserves_diagnostics_in_process() {
         .map(|d| d["code"].as_str().expect("diagnostic code").to_string())
         .collect();
     assert_eq!(outcome_codes, service_codes);
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// TASK-605: `translate_operation_result` is the single
+/// per-operation translation CLI/MCP/Code Mode share: a blocked
+/// plan is an `Ok` payload byte-identical to the CLI stdout
+/// envelope (same causes, same identity), while an
+/// infrastructure failure (missing project dir) stays an `Err`
+/// failure envelope — never disguised as a blocked plan.
+#[test]
+fn game_build_translate_centralizes_blocked_plan_and_infra_failure() {
+    let root = temp_root("translate605");
+    let project = write_real_project(&root, "Test Game", "ghost");
+    let template = fake_template_sleep(&root);
+    let pd = project.display().to_string();
+    let tpl = template.display().to_string();
+
+    let raw = execute(args(&["plan", "--project-dir", &pd, "--template", &tpl]));
+    assert_eq!(raw.exit_code, 1, "blocked plan exits 1: {}", raw.stderr);
+    let payload = translate_operation_result("plan", &raw)
+        .expect("blocked plan translates to a successful outcome");
+    let cli_value: Value = serde_json::from_str(raw.stdout.trim()).expect("CLI stdout json");
+    assert_eq!(
+        payload, cli_value,
+        "translation must not alter the envelope"
+    );
+    assert_eq!(payload["phase"], "blocked");
+    assert_eq!(payload["blocked"], true);
+    assert_eq!(payload["next_action"], "fix_plan");
+    let revision = payload["identity"]["revision"]
+        .as_str()
+        .expect("revision A");
+    assert_eq!(payload["fingerprint"], revision);
+    let codes: Vec<&str> = payload["plan"]["diagnostics"]
+        .as_array()
+        .expect("diagnostics array")
+        .iter()
+        .filter_map(|d| d["code"].as_str())
+        .collect();
+    assert!(
+        codes.contains(&"invalid_start_scene"),
+        "blocked causes preserved: {codes:?}"
+    );
+
+    // Infrastructure failure: missing project directory.
+    let missing = root.join("no-such-project");
+    let raw = execute(args(&[
+        "plan",
+        "--project-dir",
+        &missing.display().to_string(),
+        "--template",
+        &tpl,
+    ]));
+    assert_eq!(raw.exit_code, 2, "{}", raw.stdout);
+    let failure = translate_operation_result("plan", &raw)
+        .expect_err("infra failure must stay an error, not a blocked outcome");
+    assert_eq!(failure["ok"], false);
+    assert_eq!(failure["operation"], "plan");
+    assert_eq!(failure["phase"], "failed");
+    assert_eq!(failure["error"]["code"], "invalid_input");
+    assert_ne!(failure["phase"], "blocked");
     std::fs::remove_dir_all(&root).ok();
 }
 

@@ -669,6 +669,12 @@ fn envelope_plan(
 /// program to isolate, hence no provider/sandbox requirement.
 /// The first failure stops the plan; the deadline is checked
 /// before every step (cancellation never starts later steps).
+/// TASK-605: a blocked `game.plan` step is a successful step
+/// result (`phase: "blocked"` with its diagnostics/identity,
+/// exactly as CLI/MCP report it), so composition can inspect
+/// the impediments and a following `game.build` step surfaces
+/// the structured `blocked_plan` failure — both recorded in
+/// `steps[]` with the call counters in the envelope.
 fn run_data_plan(cli: &Cli, plan_path: &Path) -> (Value, u8) {
     let allowlist: HashSet<String> = if cli.allow_tool.is_empty() {
         derived_allowlist(cli.allow_external_write)
@@ -783,8 +789,13 @@ fn run_data_plan(cli: &Cli, plan_path: &Path) -> (Value, u8) {
             results.insert(step.id.clone(), result);
         } else {
             let step_error = response.get("error").cloned().unwrap_or(Value::Null);
+            // TASK-605: a game failure envelope nests the human
+            // message at `error.message`; semantic/bridge errors
+            // carry it at the top. The recorded step error above
+            // keeps the whole structured value either way.
             let message = step_error["message"]
                 .as_str()
+                .or_else(|| step_error["error"]["message"].as_str())
                 .unwrap_or("step failed")
                 .to_string();
             records.push(json!({
@@ -1023,35 +1034,40 @@ impl McpClient {
         }
     }
 
-    /// `tools/call` returning the structured payload, or the tool's
-    /// structured `(code, message)` error as `Err`.
+    /// `tools/call` returning the structured payload, or the
+    /// tool's structured error value as `Err` (TASK-605): the
+    /// error is forwarded UNFLATTENED — a semantic `{code,
+    /// message}` object as-is, or a whole game-operation failure
+    /// envelope (`identity`, `error.diagnostics`, `next_action`
+    /// included) — so bridge consumers record the same causes
+    /// and identity the MCP/CLI surfaces reported instead of a
+    /// lossy `"code: message"` string. Transport failures become
+    /// `{code: "transport", message}`.
     fn call_tool(
         &mut self,
         name: &str,
         arguments: &Value,
         timeout: Duration,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, Value> {
+        let transport = |message: String| json!({ "code": "transport", "message": message });
         let result = self
             .request(
                 "tools/call",
                 json!({ "name": name, "arguments": arguments }),
                 timeout,
             )
-            .map_err(|e| format!("transport: {e}"))?;
+            .map_err(|e| transport(format!("transport: {e}")))?;
         let structured = result["structuredContent"].clone();
         if result.get("isError").and_then(Value::as_bool) == Some(true) {
-            let code = structured["error"]["code"]
-                .as_str()
-                .unwrap_or("tool_error")
-                .to_string();
-            let message = structured["error"]["message"]
-                .as_str()
-                .unwrap_or("tool failed")
-                .to_string();
-            return Err(format!("{code}: {message}"));
+            return Err(structured
+                .get("error")
+                .cloned()
+                .unwrap_or_else(|| transport("tool failed".to_string())));
         }
         if structured.is_null() {
-            return Err("transport: mcp result carried no structuredContent".to_string());
+            return Err(transport(
+                "mcp result carried no structuredContent".to_string(),
+            ));
         }
         Ok(structured)
     }
@@ -1904,9 +1920,20 @@ function call(tool, args = {}) {
   const run = chain.then(async () => {
     const response = await requestOnce(tool, args);
     if (!response.ok) {
-      const error = new Error(response.error?.message ?? "bridge error");
-      error.code = response.error?.code ?? "transport";
+      // TASK-605: bridge errors are structured — either a plain
+      // {code, message} or a whole game-operation envelope whose
+      // {code, message, diagnostics} nest under `error`. Surface
+      // the innermost code/message and keep the full payload
+      // (diagnostics, identity, next_action) on the Error.
+      const failure = response.error ?? {};
+      const inner = failure.error ?? failure;
+      const error = new Error(inner.message ?? failure.message ?? "bridge error");
+      error.code = inner.code ?? failure.code ?? "transport";
       error.tool = tool;
+      error.diagnostics = inner.diagnostics ?? failure.diagnostics ?? [];
+      if (failure.identity) error.identity = failure.identity;
+      if (failure.next_action) error.nextAction = failure.next_action;
+      error.envelope = failure;
       throw error;
     }
     return response.result;
@@ -2021,12 +2048,12 @@ fn bridge_handle(
     let timeout = shared.remaining() + Duration::from_secs(2);
     match client.call_tool(tool, &args, timeout) {
         Ok(result) => json!({ "ok": true, "result": result }),
-        Err(failure) => {
-            let (code, message) = failure
-                .split_once(": ")
-                .unwrap_or(("tool_error", failure.as_str()));
-            error_response(code, message.to_string())
-        }
+        // TASK-605: forward the structured error unflattened
+        // (semantic `{code, message}` or a whole game failure
+        // envelope with identity/diagnostics), so the sandbox
+        // shim and data-plan records keep the same causes the
+        // MCP surface reported.
+        Err(failure) => json!({ "ok": false, "error": failure }),
     }
 }
 

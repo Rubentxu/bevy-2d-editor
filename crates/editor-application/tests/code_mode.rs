@@ -1453,6 +1453,110 @@ fn data_plan_game_compose_without_provider() {
     assert_eq!(report["identity"]["build_id"], build_id);
 }
 
+/// TASK-605 AC#1+#2 (data-plan lane): composing plan+build over
+/// a blocked project records both calls and their results with
+/// the diagnosis intact — the plan step is a successful
+/// `phase: "blocked"` result whose causes/identity equal the
+/// CLI core receipt, and the build step fails with the whole
+/// structured `blocked_plan` envelope (no flattening, no build
+/// output). No provider participates in this lane.
+#[test]
+fn data_plan_blocked_game_plan_preserves_diagnosis() {
+    let tmp = TempDir::new("plan-blocked605");
+    let root = tmp.path().join("a");
+    let project = write_game_project(&root, "Blocked Game");
+    std::fs::write(
+        project.join("project.json"),
+        "{\"version\":\"0.1\",\"name\":\"Blocked Game\",\"scenes\":[\"main\"],\"active_scene\":\"ghost\"}",
+    )
+    .unwrap();
+
+    // CLI core receipt for the same project/template.
+    let cli_raw = editor_application::doctor::game_build_cli::execute(vec![
+        "plan".into(),
+        "--project-dir".into(),
+        project.display().to_string(),
+        "--template".into(),
+        project.join("tpl/player").display().to_string(),
+    ]);
+    assert_eq!(cli_raw.exit_code, 1, "{}", cli_raw.stderr);
+    let cli_plan: Value = serde_json::from_str(cli_raw.stdout.trim()).unwrap();
+    let cli_revision = cli_plan["identity"]["revision"].as_str().unwrap();
+    let cli_codes: Vec<String> = cli_plan["plan"]["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["code"].as_str().unwrap().to_string())
+        .collect();
+    assert!(cli_codes.iter().any(|c| c == "invalid_start_scene"));
+
+    let plan = write_plan(
+        tmp.path(),
+        "blocked-game-plan.json",
+        &json!({
+            "version": 1,
+            "steps": [
+                { "id": "plan", "tool": "game.plan", "args": { "template": "tpl/player" } },
+                { "id": "build", "tool": "game.build", "args": {
+                    "out_dir": "game-build",
+                    "template": "tpl/player",
+                    "expected_revision": "$plan.identity.revision",
+                    "ops_dir": "ops" } },
+            ]
+        }),
+    );
+    let run = run_data_plan(
+        &project,
+        &plan,
+        &["--allow-tool", "game.plan", "--allow-tool", "game.build"],
+        None,
+    );
+    assert_eq!(run.exit_code, 4, "envelope: {}", run.envelope);
+    assert_eq!(run.envelope["outcome"], "program_error");
+    assert_eq!(run.envelope["mcp_calls"], 2, "{}", run.envelope);
+    assert_eq!(run.envelope["denied_calls"], 0);
+    let steps = run.envelope["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 2, "{steps:?}");
+
+    // Plan step: successful blocked outcome, CLI-identical.
+    assert_eq!(steps[0]["ok"], true, "{steps:?}");
+    assert_eq!(steps[0]["result"]["phase"], "blocked", "{steps:?}");
+    assert_eq!(steps[0]["result"]["blocked"], true, "{steps:?}");
+    assert_eq!(
+        steps[0]["result"]["identity"]["revision"], cli_revision,
+        "{steps:?}"
+    );
+    let step_codes: Vec<String> = steps[0]["result"]["plan"]["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["code"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(step_codes, cli_codes, "Code Mode causes must equal CLI");
+
+    // Build step: structured blocked_plan failure, unflattened.
+    assert_eq!(steps[1]["ok"], false, "{steps:?}");
+    assert_eq!(steps[1]["error"]["phase"], "blocked", "{steps:?}");
+    assert_eq!(
+        steps[1]["error"]["error"]["code"], "blocked_plan",
+        "{steps:?}"
+    );
+    let lines = steps[1]["error"]["error"]["diagnostics"]
+        .as_array()
+        .expect("blocked_plan diagnostics recorded");
+    assert!(!lines.is_empty(), "{steps:?}");
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.as_str().is_some_and(|s| s.contains("ghost"))),
+        "build refusal must name the blocking cause: {steps:?}"
+    );
+    assert!(
+        !root.join("game-build").exists(),
+        "blocked composition must build nothing"
+    );
+}
+
 /// TASK-625 AC#2 (rejection): a non-allowlisted tool and a
 /// path-escaping argument are both denied at the same bridge
 /// enforcement the sandbox uses; the plan stops at the denied
