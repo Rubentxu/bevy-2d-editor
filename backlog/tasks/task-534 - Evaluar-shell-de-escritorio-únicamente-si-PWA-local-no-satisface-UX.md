@@ -1,10 +1,10 @@
 ---
 id: TASK-534
 title: Evaluar shell de escritorio únicamente si PWA/local no satisface UX
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-26T20:37:09Z'
-updated_date: '2026-12-26T20:37:48Z'
+updated_date: '2026-12-27T08:24:35Z'
 labels:
   - r14
   - distribucion
