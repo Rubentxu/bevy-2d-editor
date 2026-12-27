@@ -1,0 +1,15 @@
+{
+  "version": "0.1",
+  "type_id": "game.PlatformCollider",
+  "display_name": "Platform Collider",
+  "kind": "simple",
+  "auto_spawn": true,
+  "exports_to_bevy": true,
+  "fields": [
+    { "name": "half_width", "field_type": "F32", "default": 16.0, "constraints": [{ "Min": 0.0 }] },
+    { "name": "half_height", "field_type": "F32", "default": 16.0, "constraints": [{ "Min": 0.0 }] },
+    { "name": "anchor_x", "field_type": "F32", "default": 0.0, "constraints": [] },
+    { "name": "anchor_y", "field_type": "F32", "default": 0.0, "constraints": [] },
+    { "name": "one_way", "field_type": "Bool", "default": false, "constraints": [] }
+  ]
+}

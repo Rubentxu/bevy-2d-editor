@@ -1,0 +1,488 @@
+{
+  "tool": "scripts/validar-campana-590.mjs",
+  "task": "TASK-590",
+  "started_at": "2026-12-27T16:21:34.363Z",
+  "git_head": "ed2c801",
+  "project": "examples/lumi/campana/gravedad/project",
+  "binaries": {
+    "play_scene": {
+      "path": "/var/mnt/DiscoAgentic/Proyectos/10-rust/bevy-2d-editor/target/debug/play-scene",
+      "sha256": "70ee8e2e6f27387bf63f0d720dda4be76c2cc3e1dab7a0206961a80985175d56"
+    },
+    "play_window_dev": {
+      "path": "/var/mnt/DiscoAgentic/Proyectos/10-rust/bevy-2d-editor/target/debug/play-window",
+      "sha256": "79089829540af825b6d3a67e96fc3433c3f11b5e29e360d1bb93fd74f7d5853c"
+    },
+    "package_template": {
+      "path": "/var/mnt/DiscoAgentic/Proyectos/10-rust/bevy-2d-editor/target/debug/play-window",
+      "sha256": "79089829540af825b6d3a67e96fc3433c3f11b5e29e360d1bb93fd74f7d5853c"
+    }
+  },
+  "levels": {
+    "nivel-1": {
+      "scene_sha256": "128f6d07a65c130182c76d4b85c93748467cf6c5eb6872a9095e66c412c7d02a",
+      "script_sha256": "33a27a4fb2e4939c1546fae80c1a70700b14e924911f02a57e82b64ef52540ee",
+      "routes": {
+        "sdk": {
+          "exit": 0,
+          "ms": 123,
+          "result": "outcome=win score=3/3 ticks=37 player=(380.0004,-244)",
+          "result_sha256": "9a983be6016db96081dacd66aeca5ef58b2120410655b0356fafa9dbfa029426",
+          "trace_sha256": "6fdd8e7341cb2e8711fcac77eea141d3f3360638029da5fa218efb54585f11b0",
+          "trace_first": "tick=1 player=(-339.99994,-244) score=0/3 outcome=playing",
+          "trace_last": "tick=37 player=(380.0004,-244) score=3/3 outcome=win",
+          "error": null,
+          "stderr_tail": null
+        },
+        "replay": {
+          "exit": 0,
+          "ms": 148,
+          "result": "outcome=win score=3/3 ticks=37 player=(380.0004,-244)",
+          "result_sha256": "9a983be6016db96081dacd66aeca5ef58b2120410655b0356fafa9dbfa029426",
+          "trace_sha256": "6fdd8e7341cb2e8711fcac77eea141d3f3360638029da5fa218efb54585f11b0",
+          "trace_first": "tick=1 player=(-339.99994,-244) score=0/3 outcome=playing",
+          "trace_last": "tick=37 player=(380.0004,-244) score=3/3 outcome=win",
+          "error": null,
+          "stderr_tail": null
+        },
+        "paquete": {
+          "exit": 0,
+          "ms": 194,
+          "result": "outcome=win score=3/3 ticks=37 player=(380.0004,-244)",
+          "result_sha256": "9a983be6016db96081dacd66aeca5ef58b2120410655b0356fafa9dbfa029426",
+          "trace_sha256": "6fdd8e7341cb2e8711fcac77eea141d3f3360638029da5fa218efb54585f11b0",
+          "trace_first": "tick=1 player=(-339.99994,-244) score=0/3 outcome=playing",
+          "trace_last": "tick=37 player=(380.0004,-244) score=3/3 outcome=win",
+          "error": null,
+          "stderr_tail": null
+        }
+      },
+      "sdk_vs_replay_trace_divergence": null,
+      "jump_apex_y": 10.166696,
+      "jump_observed": true
+    },
+    "nivel-2": {
+      "scene_sha256": "ac175b0338635982271e517f382fdcee4168faa69a210b787b1bfff88d00fd7a",
+      "script_sha256": "d0a3af16ec3b0e3fe5a520973eebaaf3055dd8a27ccc46edb0025a72ba79ce9d",
+      "routes": {
+        "sdk": {
+          "exit": 0,
+          "ms": 119,
+          "result": "outcome=win score=3/3 ticks=36 player=(360.00034,-215.66666)",
+          "result_sha256": "dfdd58fe6e540743aefdc00a111bd82ddbbebe647c20ef5c7536930dc20db85a",
+          "trace_sha256": "832979fbadbbcc075d1c7fee2baac0f9081daa7199e913065325d4fffb9b15da",
+          "trace_first": "tick=1 player=(-339.99994,-244) score=0/3 outcome=playing",
+          "trace_last": "tick=36 player=(360.00034,-215.66666) score=3/3 outcome=win",
+          "error": null,
+          "stderr_tail": null
+        },
+        "replay": {
+          "exit": 0,
+          "ms": 150,
+          "result": "outcome=win score=3/3 ticks=36 player=(360.00034,-215.66666)",
+          "result_sha256": "dfdd58fe6e540743aefdc00a111bd82ddbbebe647c20ef5c7536930dc20db85a",
+          "trace_sha256": "832979fbadbbcc075d1c7fee2baac0f9081daa7199e913065325d4fffb9b15da",
+          "trace_first": "tick=1 player=(-339.99994,-244) score=0/3 outcome=playing",
+          "trace_last": "tick=36 player=(360.00034,-215.66666) score=3/3 outcome=win",
+          "error": null,
+          "stderr_tail": null
+        },
+        "paquete": {
+          "exit": 0,
+          "ms": 180,
+          "result": "outcome=win score=3/3 ticks=36 player=(360.00034,-215.66666)",
+          "result_sha256": "dfdd58fe6e540743aefdc00a111bd82ddbbebe647c20ef5c7536930dc20db85a",
+          "trace_sha256": "832979fbadbbcc075d1c7fee2baac0f9081daa7199e913065325d4fffb9b15da",
+          "trace_first": "tick=1 player=(-339.99994,-244) score=0/3 outcome=playing",
+          "trace_last": "tick=36 player=(360.00034,-215.66666) score=3/3 outcome=win",
+          "error": null,
+          "stderr_tail": null
+        }
+      },
+      "sdk_vs_replay_trace_divergence": null,
+      "jump_apex_y": -9.833314,
+      "jump_observed": true
+    },
+    "nivel-3": {
+      "scene_sha256": "55041e891969806fd2a2c3d00134485360fc94c1a34a64578de3afcc0b64bb29",
+      "script_sha256": "2a30eacaa3d7537aa3218bda77e3d32558274c27e4ce142d4d7c34904daa163d",
+      "routes": {
+        "sdk": {
+          "exit": 0,
+          "ms": 191,
+          "result": "outcome=win score=4/4 ticks=73 player=(540.0008,-244)",
+          "result_sha256": "d8770bb8ed01be5824643857852474afd3f7b49a61ef7442739d9072731ab667",
+          "trace_sha256": "42baa91694a563d43ca1ac606f3e42e77073bfa814a699fcc15803f2b1bcdeb0",
+          "trace_first": "tick=1 player=(-540.0001,-244) score=0/4 outcome=playing",
+          "trace_last": "tick=73 player=(540.0008,-244) score=4/4 outcome=win",
+          "error": null,
+          "stderr_tail": null
+        },
+        "replay": {
+          "exit": 0,
+          "ms": 205,
+          "result": "outcome=win score=4/4 ticks=73 player=(540.0008,-244)",
+          "result_sha256": "d8770bb8ed01be5824643857852474afd3f7b49a61ef7442739d9072731ab667",
+          "trace_sha256": "42baa91694a563d43ca1ac606f3e42e77073bfa814a699fcc15803f2b1bcdeb0",
+          "trace_first": "tick=1 player=(-540.0001,-244) score=0/4 outcome=playing",
+          "trace_last": "tick=73 player=(540.0008,-244) score=4/4 outcome=win",
+          "error": null,
+          "stderr_tail": null
+        },
+        "paquete": {
+          "exit": 0,
+          "ms": 264,
+          "result": "outcome=win score=4/4 ticks=73 player=(540.0008,-244)",
+          "result_sha256": "d8770bb8ed01be5824643857852474afd3f7b49a61ef7442739d9072731ab667",
+          "trace_sha256": "42baa91694a563d43ca1ac606f3e42e77073bfa814a699fcc15803f2b1bcdeb0",
+          "trace_first": "tick=1 player=(-540.0001,-244) score=0/4 outcome=playing",
+          "trace_last": "tick=73 player=(540.0008,-244) score=4/4 outcome=win",
+          "error": null,
+          "stderr_tail": null
+        }
+      },
+      "sdk_vs_replay_trace_divergence": null,
+      "jump_apex_y": 10.166696,
+      "jump_observed": true
+    },
+    "nivel-4": {
+      "scene_sha256": "7c4f22de3200fe03be29a4b8e3afd2c953b272466b8866d83b2a751f92a579f4",
+      "script_sha256": "401646744196443c4a5b1bdb4ca8b918b13c125df3439b76bf9abfd01218ee57",
+      "routes": {
+        "sdk": {
+          "exit": 0,
+          "ms": 117,
+          "result": "outcome=win score=3/3 ticks=36 player=(340.00027,-244)",
+          "result_sha256": "9cf5a21c0f7657129a98970d5d81b878a94c5cc389c43f0ac6dfa4d80810be65",
+          "trace_sha256": "70990b2a7cf3b16daeba05d24598637e41234f65f1bdb9e6f611765e0505d7a8",
+          "trace_first": "tick=1 player=(-339.99994,-244) score=0/3 outcome=playing",
+          "trace_last": "tick=36 player=(340.00027,-244) score=3/3 outcome=win",
+          "error": null,
+          "stderr_tail": null
+        },
+        "replay": {
+          "exit": 0,
+          "ms": 131,
+          "result": "outcome=win score=3/3 ticks=36 player=(340.00027,-244)",
+          "result_sha256": "9cf5a21c0f7657129a98970d5d81b878a94c5cc389c43f0ac6dfa4d80810be65",
+          "trace_sha256": "70990b2a7cf3b16daeba05d24598637e41234f65f1bdb9e6f611765e0505d7a8",
+          "trace_first": "tick=1 player=(-339.99994,-244) score=0/3 outcome=playing",
+          "trace_last": "tick=36 player=(340.00027,-244) score=3/3 outcome=win",
+          "error": null,
+          "stderr_tail": null
+        },
+        "paquete": {
+          "exit": 0,
+          "ms": 176,
+          "result": "outcome=win score=3/3 ticks=36 player=(340.00027,-244)",
+          "result_sha256": "9cf5a21c0f7657129a98970d5d81b878a94c5cc389c43f0ac6dfa4d80810be65",
+          "trace_sha256": "70990b2a7cf3b16daeba05d24598637e41234f65f1bdb9e6f611765e0505d7a8",
+          "trace_first": "tick=1 player=(-339.99994,-244) score=0/3 outcome=playing",
+          "trace_last": "tick=36 player=(340.00027,-244) score=3/3 outcome=win",
+          "error": null,
+          "stderr_tail": null
+        }
+      },
+      "sdk_vs_replay_trace_divergence": null,
+      "jump_apex_y": -99.83332,
+      "jump_observed": true
+    },
+    "nivel-5": {
+      "scene_sha256": "566ede36e5a8d0ad71430461bf0c4fd551609aaaa3b8752a9d21698cd76ecce3",
+      "script_sha256": "f20819a6051a92153adb63d02e178abf8dab74ca95dfefa3cd15aade9807f073",
+      "routes": {
+        "sdk": {
+          "exit": 0,
+          "ms": 120,
+          "result": "outcome=win score=5/5 ticks=35 player=(340.00027,-244)",
+          "result_sha256": "f1b0ab41ac987374a082f5cb89c7d3f3e8272202dfa20fcc0221e43ddf4b274e",
+          "trace_sha256": "2bb2e1490065118e334f10bbae42fa26cac5788b65e3b84d996474805f55f08e",
+          "trace_first": "tick=1 player=(-339.99994,-244) score=0/5 outcome=playing",
+          "trace_last": "tick=35 player=(340.00027,-244) score=5/5 outcome=win",
+          "error": null,
+          "stderr_tail": null
+        },
+        "replay": {
+          "exit": 0,
+          "ms": 128,
+          "result": "outcome=win score=5/5 ticks=35 player=(340.00027,-244)",
+          "result_sha256": "f1b0ab41ac987374a082f5cb89c7d3f3e8272202dfa20fcc0221e43ddf4b274e",
+          "trace_sha256": "2bb2e1490065118e334f10bbae42fa26cac5788b65e3b84d996474805f55f08e",
+          "trace_first": "tick=1 player=(-339.99994,-244) score=0/5 outcome=playing",
+          "trace_last": "tick=35 player=(340.00027,-244) score=5/5 outcome=win",
+          "error": null,
+          "stderr_tail": null
+        },
+        "paquete": {
+          "exit": 0,
+          "ms": 197,
+          "result": "outcome=win score=5/5 ticks=35 player=(340.00027,-244)",
+          "result_sha256": "f1b0ab41ac987374a082f5cb89c7d3f3e8272202dfa20fcc0221e43ddf4b274e",
+          "trace_sha256": "2bb2e1490065118e334f10bbae42fa26cac5788b65e3b84d996474805f55f08e",
+          "trace_first": "tick=1 player=(-339.99994,-244) score=0/5 outcome=playing",
+          "trace_last": "tick=35 player=(340.00027,-244) score=5/5 outcome=win",
+          "error": null,
+          "stderr_tail": null
+        }
+      },
+      "sdk_vs_replay_trace_divergence": null,
+      "jump_apex_y": -99.83332,
+      "jump_observed": true
+    },
+    "nivel-6": {
+      "scene_sha256": "5bd4c5ee455cb0ac1316b5c10dd1566444d53ff371beb1da9852ab0d7ab21be2",
+      "script_sha256": "233346a3f6ed273a8430481651db58f7fc56fb114e4a0607d2078361b92c4a40",
+      "routes": {
+        "sdk": {
+          "exit": 0,
+          "ms": 105,
+          "result": "outcome=win score=2/2 ticks=29 player=(259.9998,-236.49998)",
+          "result_sha256": "c98e0ec40aeee16aa63b62b8355009d46c171b5f607d7bfb0e3a40ef47815816",
+          "trace_sha256": "7549c60a18d1a570f67c7ee2139ac9b5dbf95b21b89bc98e614cdf5dc026a87e",
+          "trace_first": "tick=1 player=(-259.99994,-244) score=0/2 outcome=playing",
+          "trace_last": "tick=29 player=(259.9998,-236.49998) score=2/2 outcome=win",
+          "error": null,
+          "stderr_tail": null
+        },
+        "replay": {
+          "exit": 0,
+          "ms": 119,
+          "result": "outcome=win score=2/2 ticks=29 player=(259.9998,-236.49998)",
+          "result_sha256": "c98e0ec40aeee16aa63b62b8355009d46c171b5f607d7bfb0e3a40ef47815816",
+          "trace_sha256": "7549c60a18d1a570f67c7ee2139ac9b5dbf95b21b89bc98e614cdf5dc026a87e",
+          "trace_first": "tick=1 player=(-259.99994,-244) score=0/2 outcome=playing",
+          "trace_last": "tick=29 player=(259.9998,-236.49998) score=2/2 outcome=win",
+          "error": null,
+          "stderr_tail": null
+        },
+        "paquete": {
+          "exit": 0,
+          "ms": 185,
+          "result": "outcome=win score=2/2 ticks=29 player=(259.9998,-236.49998)",
+          "result_sha256": "c98e0ec40aeee16aa63b62b8355009d46c171b5f607d7bfb0e3a40ef47815816",
+          "trace_sha256": "7549c60a18d1a570f67c7ee2139ac9b5dbf95b21b89bc98e614cdf5dc026a87e",
+          "trace_first": "tick=1 player=(-259.99994,-244) score=0/2 outcome=playing",
+          "trace_last": "tick=29 player=(259.9998,-236.49998) score=2/2 outcome=win",
+          "error": null,
+          "stderr_tail": null
+        }
+      },
+      "sdk_vs_replay_trace_divergence": null,
+      "jump_apex_y": -99.83332,
+      "jump_observed": true
+    },
+    "nivel-7": {
+      "scene_sha256": "2afa1954d40ec9ded349ca4fde378d49270bd829219dab3610a9578bb00a3db1",
+      "script_sha256": "414ddeba5f096591fe19057389431e19b5f2656162617a4647c27a76ddd718a7",
+      "routes": {
+        "sdk": {
+          "exit": 0,
+          "ms": 125,
+          "result": "outcome=win score=2/2 ticks=35 player=(340.00027,-244)",
+          "result_sha256": "198137c9835be7e751683a402e4b5a8f1e0690bb60c5d01960c5f62c1d70cec9",
+          "trace_sha256": "8ca981bbeace48369c892cbedf390d6496106e070cfdeb63c3428ae62db95d05",
+          "trace_first": "tick=1 player=(-339.99994,-244) score=0/2 outcome=playing",
+          "trace_last": "tick=35 player=(340.00027,-244) score=2/2 outcome=win",
+          "error": null,
+          "stderr_tail": null
+        },
+        "replay": {
+          "exit": 0,
+          "ms": 141,
+          "result": "outcome=win score=2/2 ticks=35 player=(340.00027,-244)",
+          "result_sha256": "198137c9835be7e751683a402e4b5a8f1e0690bb60c5d01960c5f62c1d70cec9",
+          "trace_sha256": "8ca981bbeace48369c892cbedf390d6496106e070cfdeb63c3428ae62db95d05",
+          "trace_first": "tick=1 player=(-339.99994,-244) score=0/2 outcome=playing",
+          "trace_last": "tick=35 player=(340.00027,-244) score=2/2 outcome=win",
+          "error": null,
+          "stderr_tail": null
+        },
+        "paquete": {
+          "exit": 0,
+          "ms": 195,
+          "result": "outcome=win score=2/2 ticks=35 player=(340.00027,-244)",
+          "result_sha256": "198137c9835be7e751683a402e4b5a8f1e0690bb60c5d01960c5f62c1d70cec9",
+          "trace_sha256": "8ca981bbeace48369c892cbedf390d6496106e070cfdeb63c3428ae62db95d05",
+          "trace_first": "tick=1 player=(-339.99994,-244) score=0/2 outcome=playing",
+          "trace_last": "tick=35 player=(340.00027,-244) score=2/2 outcome=win",
+          "error": null,
+          "stderr_tail": null
+        }
+      },
+      "sdk_vs_replay_trace_divergence": null,
+      "jump_apex_y": -99.83332,
+      "jump_observed": true
+    },
+    "nivel-8": {
+      "scene_sha256": "394459d911037b96d8f23f44866cb8a643eb44f915309ea54115205d25773eef",
+      "script_sha256": "5f94e690cc8842bf2ec18cc0ba936fc248b080f36d43675b07437bddf181692d",
+      "routes": {
+        "sdk": {
+          "exit": 0,
+          "ms": 135,
+          "result": "outcome=win score=4/4 ticks=45 player=(440.0009,-244)",
+          "result_sha256": "27c59f79665ada7155e4d2291821fdde6719bc4462aaffeb6b8aa933f87ede51",
+          "trace_sha256": "011c84ba9184e7c4c112167c0343d1b76511cd6202a7d1cd59795c4b5b832421",
+          "trace_first": "tick=1 player=(-439.99994,-244) score=0/4 outcome=playing",
+          "trace_last": "tick=45 player=(440.0009,-244) score=4/4 outcome=win",
+          "error": null,
+          "stderr_tail": null
+        },
+        "replay": {
+          "exit": 0,
+          "ms": 165,
+          "result": "outcome=win score=4/4 ticks=45 player=(440.0009,-244)",
+          "result_sha256": "27c59f79665ada7155e4d2291821fdde6719bc4462aaffeb6b8aa933f87ede51",
+          "trace_sha256": "011c84ba9184e7c4c112167c0343d1b76511cd6202a7d1cd59795c4b5b832421",
+          "trace_first": "tick=1 player=(-439.99994,-244) score=0/4 outcome=playing",
+          "trace_last": "tick=45 player=(440.0009,-244) score=4/4 outcome=win",
+          "error": null,
+          "stderr_tail": null
+        },
+        "paquete": {
+          "exit": 0,
+          "ms": 211,
+          "result": "outcome=win score=4/4 ticks=45 player=(440.0009,-244)",
+          "result_sha256": "27c59f79665ada7155e4d2291821fdde6719bc4462aaffeb6b8aa933f87ede51",
+          "trace_sha256": "011c84ba9184e7c4c112167c0343d1b76511cd6202a7d1cd59795c4b5b832421",
+          "trace_first": "tick=1 player=(-439.99994,-244) score=0/4 outcome=playing",
+          "trace_last": "tick=45 player=(440.0009,-244) score=4/4 outcome=win",
+          "error": null,
+          "stderr_tail": null
+        }
+      },
+      "sdk_vs_replay_trace_divergence": null,
+      "jump_apex_y": -99.83332,
+      "jump_observed": true
+    }
+  },
+  "package": {
+    "template": "/var/mnt/DiscoAgentic/Proyectos/10-rust/bevy-2d-editor/target/debug/play-window",
+    "slug": "lumi-gravedad",
+    "build_info_sha256": "f50a6f618dd0d7f9f2610ffdfa4a1d3501e2efccd538ee00c30d04236ce8e3a7",
+    "build_exit": 0,
+    "export_exit": 0,
+    "verify_exit": 0,
+    "verify_json": "{\"build_id\":\"f50a6f618dd0d7f9f2610ffdfa4a1d3501e2efccd538ee00c30d04236ce8e3a7\",\"command\":\"verify\",\"error\":null,\"executable\":\"lumi-gravedad\",\"files_verified\":21,\"graphics\":{\"DISPLAY\":true,\"WAYLAND_DISPLAY\":true},\"host\":{\"arch\":\"x86_64\",\"os\":\"linux\"},\"icon\":null,\"identity\":{\"build_id\":\"f50a6f618dd0d7f9f2610ffdfa4a1d3501e2efccd538ee00c30d04236ce8e3a7\",\"plan_fingerprint\":\"8b4838f4e6662421b73b6f140965e",
+    "tar_sha256": "b09c826dc1762ebd46377a5e2fcecc815c9bb542e8a47e5bf11735981dac8284",
+    "player_sha256": "79089829540af825b6d3a67e96fc3433c3f11b5e29e360d1bb93fd74f7d5853c",
+    "launcher_sha256": "11dc57853d68ded29ce18f9aa48648cd651248149efe9a271cd5403cec00e6c6",
+    "start_scene": "scenes/nivel-1.scene.json",
+    "extracted_player_sha256": "79089829540af825b6d3a67e96fc3433c3f11b5e29e360d1bb93fd74f7d5853c",
+    "scripts_copied": [
+      {
+        "file": "data/scripts/nivel-1.win.txt",
+        "sha256": "33a27a4fb2e4939c1546fae80c1a70700b14e924911f02a57e82b64ef52540ee",
+        "matches_repo": true
+      },
+      {
+        "file": "data/scripts/nivel-2.win.txt",
+        "sha256": "d0a3af16ec3b0e3fe5a520973eebaaf3055dd8a27ccc46edb0025a72ba79ce9d",
+        "matches_repo": true
+      },
+      {
+        "file": "data/scripts/nivel-3.win.txt",
+        "sha256": "2a30eacaa3d7537aa3218bda77e3d32558274c27e4ce142d4d7c34904daa163d",
+        "matches_repo": true
+      },
+      {
+        "file": "data/scripts/nivel-4.win.txt",
+        "sha256": "401646744196443c4a5b1bdb4ca8b918b13c125df3439b76bf9abfd01218ee57",
+        "matches_repo": true
+      },
+      {
+        "file": "data/scripts/nivel-5.win.txt",
+        "sha256": "f20819a6051a92153adb63d02e178abf8dab74ca95dfefa3cd15aade9807f073",
+        "matches_repo": true
+      },
+      {
+        "file": "data/scripts/nivel-6.win.txt",
+        "sha256": "233346a3f6ed273a8430481651db58f7fc56fb114e4a0607d2078361b92c4a40",
+        "matches_repo": true
+      },
+      {
+        "file": "data/scripts/nivel-7.win.txt",
+        "sha256": "414ddeba5f096591fe19057389431e19b5f2656162617a4647c27a76ddd718a7",
+        "matches_repo": true
+      },
+      {
+        "file": "data/scripts/nivel-8.win.txt",
+        "sha256": "5f94e690cc8842bf2ec18cc0ba936fc248b080f36d43675b07437bddf181692d",
+        "matches_repo": true
+      },
+      {
+        "file": "data/scripts/probe-puerta-bloqueada.txt",
+        "sha256": "62387abd00079a8e3cf59716e74a0247b16969d2af3d908a0bd8b913d72ef6df",
+        "matches_repo": true
+      }
+    ],
+    "chain": {
+      "exit": 0,
+      "ms": 935,
+      "results": 8,
+      "advances": 7,
+      "complete": "CAMPAIGN_COMPLETE campaign=lumi-gravedad completed=8/8 new-game=--new-game",
+      "save_file": "/tmp/muse-262881a4635a/validar590-6Cg8vG/save-chain/lumi-gravedad/progreso.json",
+      "save_sha256": "935fd1e969bd0cd9e423515bab3230035374f616a00444ec0f30d167206f2d17",
+      "stderr_tail": null
+    }
+  },
+  "probes": {
+    "enemy_death": {
+      "via": "paquete",
+      "exit": 1,
+      "result": "outcome=lose_enemy score=1/3 ticks=28 player=(200.00009,-244)",
+      "expect": "exit=1 outcome=lose_enemy"
+    },
+    "locked_door": {
+      "via": "paquete",
+      "exit": 2,
+      "result": "outcome=playing score=2/3 ticks=36 player=(360.00034,-236.49998)",
+      "expect": "exit=2 outcome=playing score=2/3 (goal reached without every seed)"
+    },
+    "restart": {
+      "via": "paquete",
+      "exit": 2,
+      "result": "outcome=playing score=0/3 ticks=2 player=(-320,-240)",
+      "restart_line_seen": true,
+      "expect": "exit=2 outcome=playing + restart trace line + player back near spawn (x<=-300)"
+    },
+    "jump": {
+      "nivel_1_apex_y": 10.166696,
+      "observed": true,
+      "expect": "apex origin > -160 (spawn lane -244; gravity jump rises ~151)"
+    }
+  },
+  "mutation_check": {
+    "mutated": "nivel-3 pickup_1 x -380 -> -500 (off its platform)",
+    "baseline": "outcome=win score=4/4 ticks=73 player=(540.0008,-244)",
+    "mutated_result": "outcome=playing score=3/4 ticks=73 player=(540.0008,-244)",
+    "mutated_exit": 2,
+    "other_level_unchanged": "nivel-1",
+    "other_level_result_same": true,
+    "verdict": "PASS (solo nivel-3 diverge)"
+  },
+  "preview_chain_test": {
+    "binary": "/var/mnt/DiscoAgentic/Proyectos/10-rust/bevy-2d-editor/target/debug/deps/shared_gameplay_preview-5a4c20760fcf2f2a",
+    "exit": 0,
+    "ms": 117,
+    "tail": "test preview_registration_runs_shared_gameplay_in_play_mode ... ok |  | test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s",
+    "verdict": "PASS"
+  },
+  "window": {
+    "launcher": {
+      "exit": 124,
+      "alive": true,
+      "first_line": "play-window project=\"lumi-gravedad\" project_dir=/tmp/muse-262881a4635a/validar590-6Cg8vG/extract pkg (590)/lumi-gravedad/data scene=/tmp/muse-262881a4635a/validar590-6Cg8vG/extract pkg (590)/lumi-gravedad/data/scenes/nivel-1.scene.json scene_name=\"El despertar (gravedad)\" scene_id=\"nivel-1\" profile=platformer"
+    },
+    "campaign_from_nivel_5": {
+      "exit": 124,
+      "alive": true,
+      "first_line": "play-window: CAMPAIGN_SAVE game_id=lumi-gravedad dir=/tmp/muse-262881a4635a/validar590-6Cg8vG/save-window/lumi-gravedad source=fresh"
+    },
+    "verdict": "PASS (ventana viva al cortar por timeout)"
+  },
+  "first_failure": null,
+  "verdict": "PASS",
+  "duration_ms": 65753
+}

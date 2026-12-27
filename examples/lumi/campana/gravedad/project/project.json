@@ -1,0 +1,25 @@
+{
+  "version": "0.1",
+  "name": "lumi-gravedad",
+  "scenes": [
+    "nivel-1",
+    "nivel-2",
+    "nivel-3",
+    "nivel-4",
+    "nivel-5",
+    "nivel-6",
+    "nivel-7",
+    "nivel-8"
+  ],
+  "schemas": [
+    "game.PlayerController",
+    "game.EnemyPatrol",
+    "game.PlatformProfile",
+    "game.PlatformCollider"
+  ],
+  "active_scene": "nivel-1",
+  "scene_assets": [],
+  "worlds": [],
+  "active_world": null,
+  "_note": "Campaign project for TASK-590 (PG-15 R16): the eight-level Lumi campaign re-authored with the shared platform profile (TASK-578). Scenes live in scenes/, win scripts (tick tokens) in scripts/, sprite in resources/. The historical TASK-569 campaign in ../ (parent dir) is preserved untouched; this project is the separate new case declared by TASK-590. Buildable with scripts/build-game.sh; campaign chain runs in pair with ../campana.json via play-window --campaign (TASK-583)."
+}
