@@ -21,6 +21,14 @@
 //! different fingerprint and invalidates the previous plan.
 //! [`fingerprint_is_current`] re-resolves and compares.
 //!
+//! Playable identity only (TASK-618): editor panel preferences
+//! (`dock-prefs.json`) and transfer receipts (handoff/backup
+//! manifests) are provenance, never playable data. They are
+//! excluded from `inputs`/`fingerprint` and listed in
+//! `excluded_non_playable` instead, so the same scenes with or
+//! without them share one fingerprint; the receipt files remain
+//! on disk beside the project as external traceability.
+//!
 //! Dry run by construction: the only store operations are
 //! `list` / `read` / `exists`. Nothing is written, no output
 //! directory is created and no window/App is started.
@@ -76,6 +84,32 @@ const UNSUPPORTED_MEDIA_EXTS: &[&str] = &[
 /// Value keys whose array/string payloads declare dynamic
 /// resources (in addition to schema-typed asset fields).
 const DYNAMIC_RESOURCE_KEYS: &[&str] = &["assets", "resources", "files", "dynamic_resources"];
+
+/// Root store paths that are editor/transfer provenance, never
+/// playable data (TASK-618): panel preferences (`dock-prefs.json`,
+/// the OPFS editor-UI namespace) and transfer receipts
+/// (build/play handoff manifests, stale backup manifest). They
+/// stay outside plan inputs, the playable fingerprint and the
+/// shipped package; the receipt files themselves remain on disk
+/// beside the project as external traceability.
+pub const NON_PLAYABLE_ROOT_PATHS: &[&str] = &[
+    "dock-prefs.json",
+    "build-export-handoff.json",
+    "play-window-handoff.json",
+    "backup-manifest.json",
+];
+
+/// Whether a store path is non-playable provenance (exact root
+/// match, mirroring the frontend `isEditorUiOpfsFile` rule).
+pub fn is_non_playable_store_path(path: &str) -> bool {
+    NON_PLAYABLE_ROOT_PATHS.contains(&path)
+}
+
+/// Serde default for `PlanScene::source_kind` on pre-TASK-618
+/// plan payloads: they were also resolved from saved bytes.
+fn default_saved_source_kind() -> String {
+    "saved".to_string()
+}
 
 /// Caller request for one plan resolution.
 #[derive(Debug, Clone, Default)]
@@ -146,6 +180,13 @@ pub struct PlanScene {
     pub path: String,
     /// Content revision (SHA-256 hex) of the stored bytes.
     pub revision: String,
+    /// Provenance of the bytes behind `revision` (TASK-618 AC3):
+    /// always `"saved"` in a plan — last saved store bytes. A
+    /// plan never consumes a normalized live snapshot; the Play
+    /// handoff reports that choice in its own manifest
+    /// (`revision: saved|snapshot|saved-after-save`).
+    #[serde(default = "default_saved_source_kind")]
+    pub source_kind: String,
     /// Number of entities in the document.
     pub entity_count: usize,
 }
@@ -350,6 +391,14 @@ pub struct GamePlan {
     pub diagnostics: Vec<PlanDiagnostic>,
     /// Snapshot inputs the plan was resolved from.
     pub inputs: Vec<PlanInput>,
+    /// Non-playable provenance paths present in the snapshot
+    /// and excluded from `inputs`/`fingerprint`/package
+    /// (TASK-618): editor panel prefs and transfer receipts.
+    /// Names only — their content never enters playable
+    /// identity; the files stay beside the project as external
+    /// traceability.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub excluded_non_playable: Vec<String>,
     /// Hash of the sorted input revision map.
     pub fingerprint: String,
     /// Counters.
@@ -393,6 +442,9 @@ struct Snapshot {
     project_schemas: BTreeMap<String, (String, ComponentSchema)>,
     /// World documents by store path.
     worlds: BTreeMap<String, WorldDocument>,
+    /// Non-playable provenance paths seen and excluded
+    /// (TASK-618), in store-list order.
+    excluded_non_playable: Vec<String>,
     /// Raw `project.json` value, when present and parseable.
     project_raw: Option<Value>,
     /// Parsed `project.json`, when present and valid.
@@ -413,6 +465,7 @@ impl Snapshot {
             logic_by_logical: BTreeMap::new(),
             project_schemas: BTreeMap::new(),
             worlds: BTreeMap::new(),
+            excluded_non_playable: Vec::new(),
             project_raw: None,
             project: None,
             campaign: None,
@@ -422,6 +475,12 @@ impl Snapshot {
         snapshot.paths = entries.iter().map(|e| e.path.clone()).collect();
         for entry in &entries {
             if !entry.path.ends_with(".json") {
+                continue;
+            }
+            // TASK-618: editor prefs / transfer receipts never
+            // become plan inputs (nor playable identity).
+            if is_non_playable_store_path(&entry.path) {
+                snapshot.excluded_non_playable.push(entry.path.clone());
                 continue;
             }
             let bytes = store.read(&entry.path)?;
@@ -437,6 +496,11 @@ impl Snapshot {
     /// Record a lazily-read resource as an input; returns its
     /// revision, or the `"<absent>"` marker when missing.
     fn input_revision(&mut self, store: &dyn ProjectStore, path: &str) -> String {
+        // TASK-618: lazily-read provenance must not re-enter
+        // the input map through a stray reference.
+        if is_non_playable_store_path(path) {
+            return "<absent>".to_string();
+        }
         if let Some(revision) = self.inputs.get(path) {
             return revision.clone();
         }
@@ -1920,6 +1984,7 @@ pub fn build_game_plan(
                     name: record.doc.name.clone(),
                     path: path.clone(),
                     revision: record.revision.clone(),
+                    source_kind: default_saved_source_kind(),
                     entity_count: record.doc.entities.len(),
                 },
             )
@@ -2058,15 +2123,21 @@ pub fn build_game_plan(
             revision: revision.clone(),
         })
         .collect();
+    // TASK-618 belt-and-braces: provenance never enters the
+    // playable fingerprint even if a lazy read recorded it.
     let fingerprint_value = Value::Object(
         resolver
             .snapshot
             .inputs
             .iter()
+            .filter(|(path, _)| !is_non_playable_store_path(path))
             .map(|(path, revision)| (path.clone(), Value::String(revision.clone())))
             .collect(),
     );
     let fingerprint = revision_of_json_value(&fingerprint_value);
+    let mut excluded_non_playable = resolver.snapshot.excluded_non_playable.clone();
+    excluded_non_playable.sort();
+    excluded_non_playable.dedup();
 
     let blocking_errors = diagnostics
         .iter()
@@ -2098,6 +2169,7 @@ pub fn build_game_plan(
         dependencies,
         diagnostics,
         inputs,
+        excluded_non_playable,
         fingerprint,
         summary,
     })
@@ -2114,4 +2186,174 @@ pub fn fingerprint_is_current(
 ) -> Result<bool, GamePlanError> {
     let fresh = build_game_plan(store, request)?;
     Ok(fresh.fingerprint == plan.fingerprint)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::adapters::in_memory::InMemoryProjectStore;
+
+    fn scene_bytes(x: f64) -> Vec<u8> {
+        serde_json::to_vec(&serde_json::json!({
+            "version": "0.1",
+            "scene_id": "main",
+            "name": "Main",
+            "entities": [{
+                "id": "p", "local_id": "p", "name": "Player",
+                "components": [
+                    {"type_id": "editor.Transform2D", "values": {"x": x, "y": -3}},
+                    {"type_id": "editor.Sprite2D", "values": {"asset": "hero.png"}}
+                ]
+            }]
+        }))
+        .expect("scene json")
+    }
+
+    fn base_store() -> InMemoryProjectStore {
+        let store = InMemoryProjectStore::new();
+        store
+            .write(
+                "project.json",
+                br#"{"version":"0.1","name":"Test","scenes":["main"],"active_scene":"main"}"#,
+                true,
+            )
+            .expect("project.json");
+        store
+            .write("scenes/main.scene.json", &scene_bytes(12.5), true)
+            .expect("scene");
+        store
+            .write("resources/hero.png", b"png-bytes", true)
+            .expect("resource");
+        store
+            .write("tpl/player", b"player", true)
+            .expect("template");
+        store
+    }
+
+    fn plan_request() -> GamePlanRequest {
+        GamePlanRequest {
+            template: Some(TemplateRequest::StorePath("tpl/player".to_string())),
+            ..Default::default()
+        }
+    }
+
+    /// TASK-618 (L17-17): editor panel preferences and transfer
+    /// receipts are provenance, never playable data. Adding or
+    /// changing them must not move the playable identity.
+    #[test]
+    fn playable_identity_ignores_editor_prefs_and_transfer_receipts() {
+        let clean = build_game_plan(&base_store(), &plan_request()).expect("clean plan");
+
+        let store = base_store();
+        store
+            .write(
+                "dock-prefs.json",
+                br#"{"schemaVersion":4,"left":{"width":999}}"#,
+                true,
+            )
+            .expect("dock prefs");
+        store
+            .write(
+                "build-export-handoff.json",
+                br#"{"format":"bevy2d-build-export-handoff","excluded":[{"path":"dock-prefs.json","reason":"editor UI"}]}"#,
+                true,
+            )
+            .expect("build receipt");
+        store
+            .write(
+                "play-window-handoff.json",
+                br#"{"format":"bevy2d-play-window-handoff","excluded":[]}"#,
+                true,
+            )
+            .expect("play receipt");
+        store
+            .write(
+                "backup-manifest.json",
+                br#"{"format":"bevy2d-project-backup","files":[]}"#,
+                true,
+            )
+            .expect("backup manifest");
+        let dressed = build_game_plan(&store, &plan_request()).expect("dressed plan");
+
+        assert_eq!(
+            dressed.fingerprint, clean.fingerprint,
+            "editor prefs/receipts must not move the playable fingerprint"
+        );
+        for input in &dressed.inputs {
+            assert!(
+                !is_non_playable_store_path(&input.path),
+                "non-playable provenance leaked into plan inputs: {}",
+                input.path
+            );
+        }
+        // External traceability: excluded provenance is named
+        // (names only), clean plans name nothing.
+        assert!(clean.excluded_non_playable.is_empty());
+        assert_eq!(
+            dressed.excluded_non_playable,
+            vec![
+                "backup-manifest.json",
+                "build-export-handoff.json",
+                "dock-prefs.json",
+                "play-window-handoff.json"
+            ]
+        );
+
+        // Content-only drift in prefs/receipts (the R17 case:
+        // the receipt's `excluded` mention changes) keeps the
+        // same playable identity.
+        store
+            .write("dock-prefs.json", br#"{"schemaVersion":4}"#, true)
+            .expect("rewrite prefs");
+        store
+            .write(
+                "build-export-handoff.json",
+                br#"{"format":"bevy2d-build-export-handoff","excluded":[]}"#,
+                true,
+            )
+            .expect("rewrite receipt");
+        let redressed = build_game_plan(&store, &plan_request()).expect("redressed plan");
+        assert_eq!(redressed.fingerprint, clean.fingerprint);
+    }
+
+    /// TASK-618 AC3 (Rust plan side): a plan always reports the
+    /// last saved scene bytes (`source_kind: "saved"`, revision
+    /// over the stored bytes), never a normalized live snapshot;
+    /// physical values survive typed parsing unchanged.
+    #[test]
+    fn plan_reports_saved_source_and_physical_values_survive_parsing() {
+        let store = base_store();
+        let plan = build_game_plan(&store, &plan_request()).expect("plan");
+        assert_eq!(plan.scenes.len(), 1);
+        assert_eq!(plan.scenes[0].source_kind, "saved");
+        assert_eq!(
+            plan.scenes[0].revision,
+            revision_of_bytes(&scene_bytes(12.5)),
+            "scene revision is over the last saved bytes"
+        );
+
+        let snapshot = Snapshot::load(&store).expect("snapshot");
+        let record = &snapshot.scenes["scenes/main.scene.json"];
+        let transform = record.doc.entities[0]
+            .components
+            .iter()
+            .find(|c| c.type_id.as_str() == "editor.Transform2D")
+            .expect("transform component");
+        assert_eq!(transform.values["x"].as_f64(), Some(12.5));
+        assert_eq!(transform.values["y"].as_f64(), Some(-3.0));
+    }
+
+    /// TASK-618 AC2: changing a scene (a physical value) still
+    /// invalidates the playable identity.
+    #[test]
+    fn changing_a_scene_physical_value_invalidates_identity() {
+        let before = build_game_plan(&base_store(), &plan_request()).expect("plan");
+        let store = base_store();
+        store
+            .write("scenes/main.scene.json", &scene_bytes(13.0), true)
+            .expect("rewrite scene");
+        let after = build_game_plan(&store, &plan_request()).expect("plan after edit");
+        assert_ne!(before.fingerprint, after.fingerprint);
+        assert_ne!(before.scenes[0].revision, after.scenes[0].revision);
+    }
 }

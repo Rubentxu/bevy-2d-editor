@@ -22,14 +22,25 @@
  * Pure/read-only against its source seam (OPFS in production, a
  * fake in the node proof): nothing here writes to OPFS, mutates
  * the draft, or launches anything.
+ *
+ * TASK-618 (L17-17): transfer receipts are provenance, never
+ * playable data. A stale handoff/backup manifest found in
+ * storage is stripped from the collected files before hashing,
+ * planning and packing (recorded in `excluded` instead), so
+ * the same scenes with or without receipts — or with editor
+ * panel prefs present/absent — share one fingerprint; the
+ * fresh manifest at the package root remains the external
+ * traceability record and never ships as project data.
  */
 
 import {
   assertSafeBackupPath,
+  BACKUP_MANIFEST_PATH,
   buildDeterministicZip,
   collectBackup,
   listOpfsProjectFiles,
   sha256Hex,
+  type BackupExcluded,
   type BackupFileEntry,
 } from "./project-backup";
 
@@ -63,6 +74,27 @@ export const BUILD_EXPORT_VERSION = 1;
 export const BUILD_EXPORT_MANIFEST_PATH = "build-export-handoff.json";
 export const BUILD_EXPORT_PACKAGE_NAME = "bevy2d-build-export.zip";
 export const BUILD_EXPORT_EXTRACT_DIR = "bevy2d-build-files";
+
+/**
+ * Root transfer receipts (TASK-618): handoff/backup manifests
+ * are provenance records about a transfer, never project data.
+ * `play-window-handoff.json` mirrors
+ * `PLAY_WINDOW_HANDOFF_MANIFEST_PATH` in `play-window-handoff`;
+ * `backup-manifest.json` is already excluded by `collectBackup`
+ * with its own reason and is listed here so every receipt kind
+ * is stripped by one rule. Mirrors the Rust
+ * `NON_PLAYABLE_ROOT_PATHS` denylist in `game_plan`.
+ */
+export const TRANSFER_RECEIPT_PATHS: readonly string[] = [
+  BUILD_EXPORT_MANIFEST_PATH,
+  "play-window-handoff.json",
+  BACKUP_MANIFEST_PATH,
+];
+
+/** Whether a root storage path is a transfer receipt (exact match). */
+export function isTransferReceiptPath(path: string): boolean {
+  return TRANSFER_RECEIPT_PATHS.includes(path);
+}
 
 /** Distribution profiles the CLI accepts as a plain name (TASK-577 defaults `desktop`). */
 export const BUILD_EXPORT_PROFILES: readonly string[] = [
@@ -386,6 +418,34 @@ async function fingerprintOf(
 }
 
 /**
+ * Remove stale transfer receipts from a collected file set
+ * (TASK-618), recording each removal in `excluded` — the
+ * external traceability record — instead of letting receipt
+ * bytes enter the fingerprint, the plan or the package files.
+ * Idempotent: an already-stripped set (or an exclusion already
+ * recorded by `collectBackup`) passes through unchanged.
+ */
+function stripTransferReceipts(
+  files: ReadonlyMap<string, Uint8Array>,
+  excluded: readonly BackupExcluded[],
+): { files: Map<string, Uint8Array>; excluded: BackupExcluded[] } {
+  const nextFiles = new Map(files);
+  const nextExcluded: BackupExcluded[] = [...excluded];
+  for (const path of TRANSFER_RECEIPT_PATHS) {
+    if (!nextFiles.delete(path)) continue;
+    const reason =
+      "transfer receipt, not project data (kept outside the playable package; recorded here as external traceability)";
+    if (!nextExcluded.some((e) => e.path === path && e.reason === reason)) {
+      nextExcluded.push({ path, reason });
+    }
+  }
+  nextExcluded.sort((a, b) =>
+    `${a.path ?? ""}${a.reason}`.localeCompare(`${b.path ?? ""}${b.reason}`),
+  );
+  return { files: nextFiles, excluded: nextExcluded };
+}
+
+/**
  * One full capture of a revision: the plan derived from it plus
  * the exact bytes/hashes it was derived from (TASK-606). A
  * caller that plans and then packages the SAME request passes
@@ -412,7 +472,11 @@ export async function captureBuildExportSnapshot(
   source: BuildExportSource,
   options: { readonly selectedStartPath?: string | null } = {},
 ): Promise<BuildExportSnapshot> {
-  const collected = await collectBackup(source);
+  const rawCollected = await collectBackup(source);
+  const collected = stripTransferReceipts(
+    rawCollected.files,
+    rawCollected.excluded,
+  );
   const hashes = await hashesOf(collected.files);
   const plan = await buildPlanFromCollected(
     collected.files,
@@ -763,7 +827,11 @@ export async function buildBuildExportPackage(
   const guard = makePhaseGuard(options);
 
   await guard("collect", 0);
-  const collected = await collectBackup(source);
+  const rawCollected = await collectBackup(source);
+  const collected = stripTransferReceipts(
+    rawCollected.files,
+    rawCollected.excluded,
+  );
   const hashesAtCollect = await hashesOf(collected.files);
   const fingerprintBefore = await fingerprintOf(
     [...hashesAtCollect.entries()].map(([path, sha256]) => ({ path, sha256 })),
@@ -822,10 +890,28 @@ async function buildPackageFromCollected(
   options: BuildBuildExportPackageOptions,
   guard: BuildPhaseGuard,
 ): Promise<BuildExportPackage> {
+  // TASK-618 choke point: strip stale receipts even from a
+  // hand-built snapshot, and keep hashes/fingerprint aligned
+  // with the stripped file set. Capture/collect already strip,
+  // so this is normally a no-op.
+  const stripped = stripTransferReceipts(collected.files, collected.excluded);
+  const effectiveFiles = stripped.files;
+  const effectiveHashes = new Map(
+    [...hashesAtCollect].filter(([path]) => effectiveFiles.has(path)),
+  );
+  const effectiveFingerprintBefore =
+    effectiveHashes.size === hashesAtCollect.size
+      ? fingerprintBefore
+      : await fingerprintOf(
+          [...effectiveHashes.entries()].map(([path, sha256]) => ({
+            path,
+            sha256,
+          })),
+        );
   await guard("order", 1);
   const plan = await buildPlanFromCollected(
-    collected.files,
-    hashesAtCollect,
+    effectiveFiles,
+    effectiveHashes,
     options.startScenePath ?? null,
   );
   const blocking = plan.diagnostics.filter((d) => d.blocking);
@@ -844,13 +930,13 @@ async function buildPackageFromCollected(
 
   await guard("hash", 2);
   const entries: BackupFileEntry[] = [];
-  for (const path of [...collected.files.keys()].sort((a, b) =>
+  for (const path of [...effectiveFiles.keys()].sort((a, b) =>
     a.localeCompare(b),
   )) {
     entries.push({
       path,
-      bytes: collected.files.get(path)!.length,
-      sha256: hashesAtCollect.get(path)!,
+      bytes: effectiveFiles.get(path)!.length,
+      sha256: effectiveHashes.get(path)!,
     });
   }
 
@@ -872,21 +958,25 @@ async function buildPackageFromCollected(
     startScenePath,
     startResolution: plan.startResolution,
     estimateBytes: plan.estimateBytes,
-    fingerprintBefore,
+    fingerprintBefore: effectiveFingerprintBefore,
     files: entries,
-    excluded: collected.excluded,
+    excluded: stripped.excluded,
     diagnostics: plan.diagnostics,
   };
   await guard("verify", 4);
-  const recollected = await collectBackup(source);
+  const rawRecollected = await collectBackup(source);
+  const recollected = stripTransferReceipts(
+    rawRecollected.files,
+    rawRecollected.excluded,
+  );
   const hashesAfter = await hashesOf(recollected.files);
   const fingerprintAfter = await fingerprintOf(
     [...hashesAfter.entries()].map(([path, sha256]) => ({ path, sha256 })),
   );
-  const changedDuringBuild = fingerprintAfter !== fingerprintBefore;
+  const changedDuringBuild = fingerprintAfter !== effectiveFingerprintBefore;
   const changedSinceOpened = Boolean(
     options.openedFingerprint &&
-      options.openedFingerprint !== fingerprintBefore,
+      options.openedFingerprint !== effectiveFingerprintBefore,
   );
 
   const manifest: BuildExportManifest = {
@@ -908,7 +998,7 @@ async function buildPackageFromCollected(
         data:
           path === BUILD_EXPORT_MANIFEST_PATH
             ? finalManifestBytes
-            : collected.files.get(path)!,
+            : effectiveFiles.get(path)!,
       })),
   );
   const finalPackageSha256 = await sha256Hex(finalZipBytes);

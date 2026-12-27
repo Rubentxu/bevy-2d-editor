@@ -47,7 +47,11 @@
 //!   Rust sources, editor lock/shadow files) excludes
 //!   classification-only inputs and fails the build closed when
 //!   such a path belongs to the must-ship set (scenes, resolved
-//!   dependencies, manifest).
+//!   dependencies, manifest). Editor panel prefs and transfer
+//!   receipts are likewise never shipped nor fingerprinted
+//!   (TASK-618): the plan names them in `excluded_non_playable`
+//!   and BUILD-INFO repeats the list as external traceability,
+//!   while the receipt file itself stays beside the project.
 //! - **Path collisions refused**: the output may not overlap the
 //!   project root or contain the template file, and may not be an
 //!   existing file.
@@ -370,8 +374,15 @@ fn paths_overlap(a: &Path, b: &Path) -> bool {
 
 /// Deny-list for folder inclusion: editor state, progress saves,
 /// VCS data, Rust/editor sources and credential-shaped names must
-/// never ship in a game folder (fail closed).
+/// never ship in a game folder (fail closed). Non-playable
+/// provenance (editor panel prefs, transfer receipts —
+/// TASK-618, see `game_plan::is_non_playable_store_path`) is
+/// deny-listed here too: excluded from the folder, and a
+/// must-ship member of that kind fails the build closed.
 pub fn is_forbidden(store_path: &str) -> bool {
+    if crate::doctor::game_plan::is_non_playable_store_path(store_path) {
+        return true;
+    }
     let segments: Vec<&str> = store_path.split('/').collect();
     if segments
         .iter()
@@ -477,7 +488,7 @@ pub fn collect_files(plan: &GamePlan) -> Result<BTreeSet<String>, GameBuildError
     for path in &must_ship {
         if is_forbidden(path) {
             return Err(GameBuildError::ForbiddenInclusion(format!(
-                "'{path}' is deny-listed (progress, editor source or credential-shaped data never ships in a game folder)"
+                "'{path}' is deny-listed (progress, editor source, credential-shaped data, editor prefs or transfer receipts never ship in a game folder)"
             )));
         }
     }
@@ -495,7 +506,7 @@ pub fn collect_files(plan: &GamePlan) -> Result<BTreeSet<String>, GameBuildError
         }
         if is_forbidden(path) {
             return Err(GameBuildError::ForbiddenInclusion(format!(
-                "'{path}' is deny-listed (progress, editor source or credential-shaped data never ships in a game folder)"
+                "'{path}' is deny-listed (progress, editor source, credential-shaped data, editor prefs or transfer receipts never ship in a game folder)"
             )));
         }
     }
@@ -1070,6 +1081,25 @@ pub fn build_game(
             serde_json::Value::String(catalog_path.clone()),
         );
     }
+    // TASK-618 additive fields: playable scenes are the last
+    // saved store bytes (never a normalized live snapshot —
+    // per-scene `source_kind` rides in the plan), and any
+    // editor prefs / transfer receipts present in the project
+    // were excluded from identity and from this folder. The
+    // receipt itself stays beside the project (external
+    // traceability); only its name is recorded here.
+    if let Some(object) = info_json.as_object_mut() {
+        object.insert(
+            "scene_source".to_string(),
+            serde_json::Value::String("saved".to_string()),
+        );
+        if !plan.excluded_non_playable.is_empty() {
+            object.insert(
+                "excluded_non_playable".to_string(),
+                serde_json::json!(plan.excluded_non_playable),
+            );
+        }
+    }
     let info_bytes = format!(
         "{}\n",
         serde_json::to_string_pretty(&info_json)
@@ -1610,6 +1640,86 @@ mod tests {
             "incompatible_template"
         );
         assert!(check_target_strings("windows", "linux", "x86_64").is_err());
+        fs::remove_dir_all(&root).ok();
+    }
+
+    /// TASK-618 AC1: editor prefs and the transfer receipt
+    /// never ship in `data/`, never move the plan fingerprint,
+    /// and stay untouched beside the project (external
+    /// traceability); BUILD-INFO names them as excluded.
+    #[test]
+    fn transfer_receipts_and_editor_prefs_never_ship() {
+        let root = temp_root("receipt");
+        let template = fake_template(&root, "play-window — fake test template");
+        let project = root.join("project");
+        let out = root.join("dist").join("game");
+
+        let clean_plan = build_game_plan(
+            &store_with("hero.png"),
+            &GamePlanRequest {
+                template: Some(TemplateRequest::HostPath(template.clone())),
+                ..Default::default()
+            },
+        )
+        .expect("clean plan");
+
+        let store = store_with("hero.png");
+        store
+            .write(
+                "dock-prefs.json",
+                br#"{"schemaVersion":4,"left":{"width":320}}"#,
+                true,
+            )
+            .expect("dock prefs");
+        let receipt: &[u8] =
+            br#"{"format":"bevy2d-build-export-handoff","excluded":[{"path":"dock-prefs.json"}]}"#;
+        store
+            .write("build-export-handoff.json", receipt, true)
+            .expect("receipt");
+
+        let report = build_game(&store, &request(&project, &out, &template)).expect("build");
+
+        assert_eq!(report.plan_fingerprint, clean_plan.fingerprint);
+        assert!(
+            !out.join("data/dock-prefs.json").exists(),
+            "prefs never ship"
+        );
+        assert!(
+            !out.join("data/build-export-handoff.json").exists(),
+            "receipt never ships inside data/"
+        );
+        assert!(
+            report
+                .files
+                .iter()
+                .all(|f| !f.path.ends_with("dock-prefs.json")
+                    && !f.path.ends_with("build-export-handoff.json")),
+            "no provenance in the file manifest: {:?}",
+            report.files
+        );
+        // External traceability: the receipt is untouched in
+        // the project and BUILD-INFO names what was excluded.
+        assert_eq!(
+            store
+                .read("build-export-handoff.json")
+                .expect("receipt read"),
+            receipt
+        );
+        let info: serde_json::Value =
+            serde_json::from_slice(&fs::read(out.join("BUILD-INFO.json")).unwrap()).unwrap();
+        assert_eq!(info["scene_source"], "saved");
+        assert_eq!(
+            info["excluded_non_playable"],
+            serde_json::json!(["build-export-handoff.json", "dock-prefs.json"])
+        );
+        assert!(is_forbidden("dock-prefs.json"));
+        assert!(is_forbidden("build-export-handoff.json"));
+        assert!(is_forbidden("play-window-handoff.json"));
+        assert!(is_forbidden("backup-manifest.json"));
+        assert!(
+            !is_forbidden("resources/dock-prefs.json"),
+            "root-only rule, mirroring the frontend editor-UI path"
+        );
         fs::remove_dir_all(&root).ok();
     }
 
