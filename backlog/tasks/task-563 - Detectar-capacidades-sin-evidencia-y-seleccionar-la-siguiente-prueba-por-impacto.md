@@ -3,10 +3,10 @@ id: TASK-563
 title: >-
   Detectar capacidades sin evidencia y seleccionar la siguiente prueba por
   impacto
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-27T08:58:27Z'
-updated_date: '2026-12-27T08:59:42Z'
+updated_date: '2026-12-27T09:00:03Z'
 labels:
   - r15
   - lumi

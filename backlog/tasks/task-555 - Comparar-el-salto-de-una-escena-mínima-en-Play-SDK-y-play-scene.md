@@ -1,10 +1,10 @@
 ---
 id: TASK-555
 title: Comparar el salto de una escena mínima en Play, SDK y play-scene
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-27T08:57:19Z'
-updated_date: '2026-12-27T08:59:36Z'
+updated_date: '2026-12-27T09:00:01Z'
 labels:
   - r15
   - lumi

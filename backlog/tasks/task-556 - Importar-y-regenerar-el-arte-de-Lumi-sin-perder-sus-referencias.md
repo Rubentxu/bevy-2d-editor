@@ -1,10 +1,10 @@
 ---
 id: TASK-556
 title: Importar y regenerar el arte de Lumi sin perder sus referencias
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-27T08:57:27Z'
-updated_date: '2026-12-27T08:59:36Z'
+updated_date: '2026-12-27T09:00:02Z'
 labels:
   - r15
   - lumi
