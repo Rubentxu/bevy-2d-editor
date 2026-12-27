@@ -1,9 +1,10 @@
 ---
 id: TASK-573
 title: Activar la pestana al crear una escena nueva desde su dialogo
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-27T10:25:45Z'
+updated_date: '2026-12-27T11:05:30Z'
 labels:
   - r15
   - lumi
