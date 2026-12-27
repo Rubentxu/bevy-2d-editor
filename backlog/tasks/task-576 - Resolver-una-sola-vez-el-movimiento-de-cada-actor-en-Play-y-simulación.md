@@ -1,9 +1,10 @@
 ---
 id: TASK-576
 title: Resolver una sola vez el movimiento de cada actor en Play y simulación
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-27T14:54:26Z'
+updated_date: '2026-12-27T15:09:49Z'
 labels: []
 dependencies: []
 priority: high
@@ -27,3 +28,9 @@ Fuente: Bevy-2D-R16-Play-Build-Export.zip (PG-02), integración 2026-12-27 sobre
 - [ ] #2 Compartir entrada de acciones y paso fijo. Preservar tick y semántica legacy para jugadores existentes. Cambio de modo o reinicio limpia entradas y acumulador.
 - [ ] #3 Prueba con orden de registro alterado y 30/60/144 FPS produce un efecto por pulso y no depende del render. Mantener TASK-555 y Forest sin reescribir sus expectativas.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+MovementOwner explícito (PlayerController/Logic) con Err(MovementAmbiguity) ante ambos-sin-resolver; runtime integra una sola ruta y preview publica AmbiguousMovementActors. MovementClock fijo 1/60 compartido (tick legacy 0.1=6 pasos), latch just_pressed (pulso sub-frame: un impulso), clear_movement_inputs en reset/restore/modo. Verificado por supervisor: gameplay-runtime 54/54, task576 tests 5/5, TASK-555 10/10, forest 5/5, ignoradas harness 5/5. Commit 1f926a10. Residuo declarado: EnemyPatrol sin gate de propietario y cableado del gate en el crate de export (consumidores PG-04/06) fuera de la reserva de esta tarea.
+<!-- SECTION:FINAL_SUMMARY:END -->
