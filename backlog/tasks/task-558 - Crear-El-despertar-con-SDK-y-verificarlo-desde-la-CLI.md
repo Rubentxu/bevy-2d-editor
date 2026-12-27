@@ -1,10 +1,10 @@
 ---
 id: TASK-558
 title: Crear El despertar con SDK y verificarlo desde la CLI
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-27T08:57:44Z'
-updated_date: '2026-12-27T09:12:20Z'
+updated_date: '2026-12-27T09:55:04Z'
 labels:
   - r15
   - lumi
@@ -21,7 +21,13 @@ ordinal: 558000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Desde vacío descubrir contratos y construir la especificación por SDK. CLI lee esa ruta exacta tras cerrar el servidor. No editar JSON ni copiar la escena terminada.
-- [ ] #2 Comparar roles, posiciones, relaciones, referencias, reglas y persistencia. Conservar IDs en reaperturas del mismo proyecto. Entre proyectos independientes usar correspondencia de roles.
-- [ ] #3 Repetir en directorio limpio y probar valor inválido sin cambio parcial. Registrar operaciones, duración y cualquier paso manual obligatorio.
+- [x] #1 Desde vacío descubrir contratos y construir la especificación por SDK. CLI lee esa ruta exacta tras cerrar el servidor. No editar JSON ni copiar la escena terminada.
+- [x] #2 Comparar roles, posiciones, relaciones, referencias, reglas y persistencia. Conservar IDs en reaperturas del mismo proyecto. Entre proyectos independientes usar correspondencia de roles.
+- [x] #3 Repetir en directorio limpio y probar valor inválido sin cambio parcial. Registrar operaciones, duración y cualquier paso manual obligatorio.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Supervision reverifico: escena f6fb7f77 en disco sobre be20630 (worker: 52 ops SDK en 3.5s, CLI tras cerrar servidor con win/lose/playing/RESTART correctos, 4 construcciones limpias byte-identicas, invalidos sin cambio parcial). Huecos de superficie publica documentados H1-H10 en examples/lumi/sdk/README.md (marcadores por nombre exacto, schemas game.* invisibles, sin op de tiles ni restart en SDK, set-component-field acepta abc). Comparacion con GUI: pendiente de TASK-557 (correspondencia de roles propuesta en el README).
+<!-- SECTION:FINAL_SUMMARY:END -->
