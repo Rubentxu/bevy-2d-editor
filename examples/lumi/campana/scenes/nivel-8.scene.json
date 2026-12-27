@@ -1,0 +1,611 @@
+{
+  "entities": [
+    {
+      "components": [
+        {
+          "type_id": "editor.Name",
+          "values": {
+            "name": "Player"
+          }
+        },
+        {
+          "type_id": "editor.Transform2D",
+          "values": {
+            "rotation": 0,
+            "scale": {
+              "x": 1,
+              "y": 1
+            },
+            "translation": {
+              "x": -460,
+              "y": -240
+            }
+          }
+        },
+        {
+          "type_id": "editor.Sprite2D",
+          "values": {
+            "anchor": "Center",
+            "asset": "lumi.png",
+            "color": {
+              "a": 1.0,
+              "b": 1.0,
+              "g": 1.0,
+              "r": 1.0
+            }
+          }
+        },
+        {
+          "type_id": "editor.Visible",
+          "values": {
+            "visible": true
+          }
+        },
+        {
+          "type_id": "game.PlayerController",
+          "values": {
+            "jump_force": 400,
+            "speed": 200
+          }
+        }
+      ],
+      "id": "player",
+      "local_id": "player",
+      "name": "Player"
+    },
+    {
+      "components": [
+        {
+          "type_id": "editor.Name",
+          "values": {
+            "name": "Ground"
+          }
+        },
+        {
+          "type_id": "editor.Transform2D",
+          "values": {
+            "rotation": 0,
+            "scale": {
+              "x": 1000,
+              "y": 40
+            },
+            "translation": {
+              "x": 0,
+              "y": -280
+            }
+          }
+        },
+        {
+          "type_id": "editor.Sprite2D",
+          "values": {
+            "anchor": "BottomCenter",
+            "color": {
+              "a": 1,
+              "b": 0.3,
+              "g": 0.6,
+              "r": 0.3
+            }
+          }
+        },
+        {
+          "type_id": "editor.Visible",
+          "values": {
+            "visible": true
+          }
+        }
+      ],
+      "id": "ground",
+      "name": "Ground"
+    },
+    {
+      "components": [
+        {
+          "type_id": "editor.Name",
+          "values": {
+            "name": "Platform"
+          }
+        },
+        {
+          "type_id": "editor.Transform2D",
+          "values": {
+            "rotation": 0,
+            "scale": {
+              "x": 175,
+              "y": 24
+            },
+            "translation": {
+              "x": -372,
+              "y": -162
+            }
+          }
+        },
+        {
+          "type_id": "editor.Sprite2D",
+          "values": {
+            "anchor": "Center",
+            "color": {
+              "a": 1,
+              "b": 0.3,
+              "g": 0.6,
+              "r": 0.3
+            }
+          }
+        },
+        {
+          "type_id": "editor.Visible",
+          "values": {
+            "visible": true
+          }
+        }
+      ],
+      "id": "platform_0",
+      "name": "Platform"
+    },
+    {
+      "components": [
+        {
+          "type_id": "editor.Name",
+          "values": {
+            "name": "Platform"
+          }
+        },
+        {
+          "type_id": "editor.Transform2D",
+          "values": {
+            "rotation": 0,
+            "scale": {
+              "x": 127,
+              "y": 24
+            },
+            "translation": {
+              "x": -202,
+              "y": -109
+            }
+          }
+        },
+        {
+          "type_id": "editor.Sprite2D",
+          "values": {
+            "anchor": "Center",
+            "color": {
+              "a": 1,
+              "b": 0.3,
+              "g": 0.6,
+              "r": 0.3
+            }
+          }
+        },
+        {
+          "type_id": "editor.Visible",
+          "values": {
+            "visible": true
+          }
+        }
+      ],
+      "id": "platform_1",
+      "name": "Platform"
+    },
+    {
+      "components": [
+        {
+          "type_id": "editor.Name",
+          "values": {
+            "name": "Platform"
+          }
+        },
+        {
+          "type_id": "editor.Transform2D",
+          "values": {
+            "rotation": 0,
+            "scale": {
+              "x": 140,
+              "y": 24
+            },
+            "translation": {
+              "x": -77,
+              "y": -198
+            }
+          }
+        },
+        {
+          "type_id": "editor.Sprite2D",
+          "values": {
+            "anchor": "Center",
+            "color": {
+              "a": 1,
+              "b": 0.3,
+              "g": 0.6,
+              "r": 0.3
+            }
+          }
+        },
+        {
+          "type_id": "editor.Visible",
+          "values": {
+            "visible": true
+          }
+        }
+      ],
+      "id": "platform_2",
+      "name": "Platform"
+    },
+    {
+      "components": [
+        {
+          "type_id": "editor.Name",
+          "values": {
+            "name": "Platform"
+          }
+        },
+        {
+          "type_id": "editor.Transform2D",
+          "values": {
+            "rotation": 0,
+            "scale": {
+              "x": 177,
+              "y": 24
+            },
+            "translation": {
+              "x": 79,
+              "y": -122
+            }
+          }
+        },
+        {
+          "type_id": "editor.Sprite2D",
+          "values": {
+            "anchor": "Center",
+            "color": {
+              "a": 1,
+              "b": 0.3,
+              "g": 0.6,
+              "r": 0.3
+            }
+          }
+        },
+        {
+          "type_id": "editor.Visible",
+          "values": {
+            "visible": true
+          }
+        }
+      ],
+      "id": "platform_3",
+      "name": "Platform"
+    },
+    {
+      "components": [
+        {
+          "type_id": "editor.Name",
+          "values": {
+            "name": "Platform"
+          }
+        },
+        {
+          "type_id": "editor.Transform2D",
+          "values": {
+            "rotation": 0,
+            "scale": {
+              "x": 122,
+              "y": 24
+            },
+            "translation": {
+              "x": 198,
+              "y": -194
+            }
+          }
+        },
+        {
+          "type_id": "editor.Sprite2D",
+          "values": {
+            "anchor": "Center",
+            "color": {
+              "a": 1,
+              "b": 0.3,
+              "g": 0.6,
+              "r": 0.3
+            }
+          }
+        },
+        {
+          "type_id": "editor.Visible",
+          "values": {
+            "visible": true
+          }
+        }
+      ],
+      "id": "platform_4",
+      "name": "Platform"
+    },
+    {
+      "components": [
+        {
+          "type_id": "editor.Name",
+          "values": {
+            "name": "Platform"
+          }
+        },
+        {
+          "type_id": "editor.Transform2D",
+          "values": {
+            "rotation": 0,
+            "scale": {
+              "x": 176,
+              "y": 24
+            },
+            "translation": {
+              "x": 341,
+              "y": -137
+            }
+          }
+        },
+        {
+          "type_id": "editor.Sprite2D",
+          "values": {
+            "anchor": "Center",
+            "color": {
+              "a": 1,
+              "b": 0.3,
+              "g": 0.6,
+              "r": 0.3
+            }
+          }
+        },
+        {
+          "type_id": "editor.Visible",
+          "values": {
+            "visible": true
+          }
+        }
+      ],
+      "id": "platform_5",
+      "name": "Platform"
+    },
+    {
+      "components": [
+        {
+          "type_id": "editor.Name",
+          "values": {
+            "name": "Enemy"
+          }
+        },
+        {
+          "type_id": "editor.Transform2D",
+          "values": {
+            "rotation": 0,
+            "scale": {
+              "x": 1,
+              "y": 1
+            },
+            "translation": {
+              "x": 210,
+              "y": -150
+            }
+          }
+        },
+        {
+          "type_id": "editor.Sprite2D",
+          "values": {
+            "anchor": "Center",
+            "color": {
+              "a": 1,
+              "b": 0.2,
+              "g": 0.2,
+              "r": 0.9
+            }
+          }
+        },
+        {
+          "type_id": "game.EnemyPatrol",
+          "values": {
+            "patrol_range": 150,
+            "speed": 90
+          }
+        }
+      ],
+      "id": "enemy",
+      "name": "Enemy"
+    },
+    {
+      "components": [
+        {
+          "type_id": "editor.Name",
+          "values": {
+            "name": "Pickup"
+          }
+        },
+        {
+          "type_id": "editor.Transform2D",
+          "values": {
+            "rotation": 0,
+            "scale": {
+              "x": 1,
+              "y": 1
+            },
+            "translation": {
+              "x": 330,
+              "y": -65
+            }
+          }
+        },
+        {
+          "type_id": "editor.Sprite2D",
+          "values": {
+            "anchor": "Center",
+            "color": {
+              "a": 1,
+              "b": 0.2,
+              "g": 0.85,
+              "r": 0.95
+            }
+          }
+        }
+      ],
+      "id": "pickup_0",
+      "name": "Pickup"
+    },
+    {
+      "components": [
+        {
+          "type_id": "editor.Name",
+          "values": {
+            "name": "Pickup"
+          }
+        },
+        {
+          "type_id": "editor.Transform2D",
+          "values": {
+            "rotation": 0,
+            "scale": {
+              "x": 1,
+              "y": 1
+            },
+            "translation": {
+              "x": -81,
+              "y": -126
+            }
+          }
+        },
+        {
+          "type_id": "editor.Sprite2D",
+          "values": {
+            "anchor": "Center",
+            "color": {
+              "a": 1,
+              "b": 0.2,
+              "g": 0.85,
+              "r": 0.95
+            }
+          }
+        }
+      ],
+      "id": "pickup_1",
+      "name": "Pickup"
+    },
+    {
+      "components": [
+        {
+          "type_id": "editor.Name",
+          "values": {
+            "name": "Pickup"
+          }
+        },
+        {
+          "type_id": "editor.Transform2D",
+          "values": {
+            "rotation": 0,
+            "scale": {
+              "x": 1,
+              "y": 1
+            },
+            "translation": {
+              "x": -23,
+              "y": -208
+            }
+          }
+        },
+        {
+          "type_id": "editor.Sprite2D",
+          "values": {
+            "anchor": "Center",
+            "color": {
+              "a": 1,
+              "b": 0.2,
+              "g": 0.85,
+              "r": 0.95
+            }
+          }
+        }
+      ],
+      "id": "pickup_2",
+      "name": "Pickup"
+    },
+    {
+      "components": [
+        {
+          "type_id": "editor.Name",
+          "values": {
+            "name": "Pickup"
+          }
+        },
+        {
+          "type_id": "editor.Transform2D",
+          "values": {
+            "rotation": 0,
+            "scale": {
+              "x": 1,
+              "y": 1
+            },
+            "translation": {
+              "x": -172,
+              "y": -37
+            }
+          }
+        },
+        {
+          "type_id": "editor.Sprite2D",
+          "values": {
+            "anchor": "Center",
+            "color": {
+              "a": 1,
+              "b": 0.2,
+              "g": 0.85,
+              "r": 0.95
+            }
+          }
+        }
+      ],
+      "id": "pickup_3",
+      "name": "Pickup"
+    },
+    {
+      "components": [
+        {
+          "type_id": "editor.Name",
+          "values": {
+            "name": "Goal"
+          }
+        },
+        {
+          "type_id": "editor.Transform2D",
+          "values": {
+            "rotation": 0,
+            "scale": {
+              "x": 1,
+              "y": 1
+            },
+            "translation": {
+              "x": 460,
+              "y": 0
+            }
+          }
+        },
+        {
+          "type_id": "editor.Sprite2D",
+          "values": {
+            "anchor": "Center",
+            "asset": "lumi.png",
+            "color": {
+              "a": 1.0,
+              "b": 0.4,
+              "g": 0.9,
+              "r": 0.2
+            }
+          }
+        },
+        {
+          "type_id": "editor.Visible",
+          "values": {
+            "visible": true
+          }
+        }
+      ],
+      "id": "goal",
+      "local_id": "goal",
+      "name": "Goal"
+    }
+  ],
+  "name": "El molino final",
+  "scene_id": "nivel-8",
+  "version": "0.1"
+}

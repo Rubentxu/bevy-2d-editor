@@ -1,0 +1,61 @@
+{
+  "campaign": "lumi",
+  "levels": {
+    "nivel-1": {
+      "completed": true,
+      "outcome": "win",
+      "score": "3/3",
+      "ticks": 35,
+      "result": "RESULT outcome=win score=3/3 ticks=35 player=(340,-80) scene=/var/mnt/DiscoAgentic/Proyectos/10-rust/bevy-2d-editor/examples/lumi/campana/scenes/nivel-1.scene.json"
+    },
+    "nivel-2": {
+      "completed": true,
+      "outcome": "win",
+      "score": "3/3",
+      "ticks": 57,
+      "result": "RESULT outcome=win score=3/3 ticks=57 player=(340,-40) scene=/var/mnt/DiscoAgentic/Proyectos/10-rust/bevy-2d-editor/examples/lumi/campana/scenes/nivel-2.scene.json"
+    },
+    "nivel-3": {
+      "completed": true,
+      "outcome": "win",
+      "score": "4/4",
+      "ticks": 55,
+      "result": "RESULT outcome=win score=4/4 ticks=55 player=(540,-80) scene=/var/mnt/DiscoAgentic/Proyectos/10-rust/bevy-2d-editor/examples/lumi/campana/scenes/nivel-3.scene.json"
+    },
+    "nivel-4": {
+      "completed": true,
+      "outcome": "win",
+      "score": "3/3",
+      "ticks": 35,
+      "result": "RESULT outcome=win score=3/3 ticks=35 player=(340,-80) scene=/var/mnt/DiscoAgentic/Proyectos/10-rust/bevy-2d-editor/examples/lumi/campana/scenes/nivel-4.scene.json"
+    },
+    "nivel-5": {
+      "completed": true,
+      "outcome": "win",
+      "score": "5/5",
+      "ticks": 47,
+      "result": "RESULT outcome=win score=5/5 ticks=47 player=(340,0) scene=/var/mnt/DiscoAgentic/Proyectos/10-rust/bevy-2d-editor/examples/lumi/campana/scenes/nivel-5.scene.json"
+    },
+    "nivel-6": {
+      "completed": true,
+      "outcome": "win",
+      "score": "2/2",
+      "ticks": 30,
+      "result": "RESULT outcome=win score=2/2 ticks=30 player=(260,0) scene=/var/mnt/DiscoAgentic/Proyectos/10-rust/bevy-2d-editor/examples/lumi/campana/scenes/nivel-6.scene.json"
+    },
+    "nivel-7": {
+      "completed": true,
+      "outcome": "win",
+      "score": "2/2",
+      "ticks": 36,
+      "result": "RESULT outcome=win score=2/2 ticks=36 player=(360,-160) scene=/var/mnt/DiscoAgentic/Proyectos/10-rust/bevy-2d-editor/examples/lumi/campana/scenes/nivel-7.scene.json"
+    },
+    "nivel-8": {
+      "completed": true,
+      "outcome": "win",
+      "score": "4/4",
+      "ticks": 99,
+      "result": "RESULT outcome=win score=4/4 ticks=99 player=(440,0) scene=/var/mnt/DiscoAgentic/Proyectos/10-rust/bevy-2d-editor/examples/lumi/campana/scenes/nivel-8.scene.json"
+    }
+  }
+}
