@@ -40,7 +40,7 @@ use crate::logic_evaluator::{self, PortValue};
 // definition of components, parsing, markers, clock and inputs.
 use gameplay_runtime::{
     GameplayComponents, MatchState, MovementOwner, PlayerController, enemy_patrol_system,
-    jump_system,
+    jump::{jump_system, platform_profile_system},
     lab_carry_system, lab_mover_system, lab_platform_system, lab_projectile_system,
     lab_sensing_system, lab_tick_system, match_outcome_system, pickup_burst_system,
     pickup_collision_system,
@@ -2066,6 +2066,16 @@ pub fn add_preview_gameplay_systems(app: &mut App) {
         (
             player_movement_system,
             jump_system,
+            // TASK-578: shared platform integrator (gravity +
+            // swept landing over explicit colliders), same fixed
+            // order as the headless bundle — legacy movement/jump
+            // skip profile actors, pickup sees post-landing
+            // positions. Inert without PlatformProfile actors.
+            // Declared limit: an actor carrying BOTH a LogicBinding
+            // (preview Velocity route) and a PlatformProfile would
+            // integrate twice in Play — do not author both on one
+            // actor until the preview spawner guards it.
+            platform_profile_system,
             enemy_patrol_system,
             pickup_collision_system,
             // TASK-203: score/win/lose evaluation, same definition
@@ -2104,6 +2114,7 @@ pub fn add_preview_gameplay_systems(app: &mut App) {
             .after(advance_animation_clips)
             .after(player_movement_system)
             .after(jump_system)
+            .after(platform_profile_system)
             .after(enemy_patrol_system)
             .before(pickup_collision_system)
             .before(match_outcome_system)
@@ -7037,6 +7048,79 @@ mod task576_movement_owner_tests {
         assert!(
             (130.0..=165.0).contains(&rise),
             "60 Hz apex rise {rise} keeps the TASK-555 arc"
+        );
+    }
+
+    /// TASK-578 (Play route equivalence): a profile actor spawned
+    /// through the shared gameplay components jumps under the
+    /// preview Play chain with the same arc as the headless bundle
+    /// (650/1400 constants, TASK-555 rise [130,165]), lands on the
+    /// explicit collider (no sprite/texture involved), and the
+    /// legacy +40 impulse step does not also fire.
+    #[test]
+    fn platform_profile_actor_jumps_and_lands_in_play() {
+        use gameplay_runtime::components::{PlatformBody, PlatformCollider, PlatformProfile};
+        let mut app = task576_app(false);
+        let world = app.world_mut();
+        world.spawn((
+            SceneEntity,
+            Name::new("Ground"),
+            Transform::from_translation(Vec3::new(0.0, -244.0, 0.0)),
+            PlatformCollider::new([448.0, 20.0], [0.0, 0.0], false).unwrap(),
+        ));
+        let player = world
+            .spawn((
+                SceneEntity,
+                Name::new("Player"),
+                Transform::from_translation(Vec3::new(0.0, -200.0, 0.0)),
+                PlayerController::default(),
+                PlatformProfile::default(),
+                PlatformBody {
+                    grounded: true,
+                    ..PlatformBody::default()
+                },
+                PlatformCollider::new([24.0, 24.0], [0.0, 0.0], false).unwrap(),
+            ))
+            .id();
+
+        frames(&mut app, 1.0 / 60.0, 2, TickInput::NONE);
+        assert_eq!(translation(&app, player).y, -200.0, "resting on collider top");
+        // One Space frame: profile launch rises ~10 in the first
+        // 1/60 frame — the legacy step would teleport +40 at once.
+        frames(&mut app, 1.0 / 60.0, 1, TickInput::JUMP);
+        let first_y = translation(&app, player).y;
+        assert!(
+            first_y > -200.0 && first_y < -180.0,
+            "profile arc starts smoothly, no legacy impulse: {first_y}"
+        );
+        let mut apex = first_y;
+        let mut landed = false;
+        for _ in 0..180 {
+            frames(&mut app, 1.0 / 60.0, 1, TickInput::NONE);
+            let y = translation(&app, player).y;
+            apex = apex.max(y);
+            if app
+                .world()
+                .get::<PlatformBody>(player)
+                .map(|b| b.grounded)
+                .unwrap_or(false)
+            {
+                landed = true;
+                break;
+            }
+        }
+        assert!(landed, "profile actor lands in Play");
+        let rise = apex + 200.0;
+        assert!(
+            (130.0..=165.0).contains(&rise),
+            "Play profile arc rise {rise} matches headless/preview numbers"
+        );
+        assert_eq!(translation(&app, player).y, -200.0, "lands back at rest");
+        // Second jump only after landing: fresh press rises again.
+        frames(&mut app, 1.0 / 60.0, 1, TickInput::JUMP);
+        assert!(
+            translation(&app, player).y > -200.0,
+            "second jump after landing launches in Play"
         );
     }
 

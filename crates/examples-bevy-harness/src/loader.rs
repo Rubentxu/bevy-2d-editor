@@ -14,8 +14,9 @@ use crate::components::{
     PlayerController, Visible,
 };
 use gameplay_runtime::components::{
-    is_enemy_entity_name, is_goal_entity_name, is_hazard_entity_name, is_pickup_entity_name,
-    parse_enemy_patrol, parse_player_controller,
+    PlatformBody, PlatformCollider, PlatformProfile, is_enemy_entity_name, is_goal_entity_name,
+    is_hazard_entity_name, is_pickup_entity_name, parse_enemy_patrol, parse_platform_collider,
+    parse_platform_profile, parse_player_controller,
 };
 
 /// Result of translating one scene asset into a Bevy world.
@@ -47,6 +48,10 @@ pub struct SpawnReport {
 /// - `editor.Visible` → harness `Visible(bool)` component.
 /// - `game.PlayerController` → harness `PlayerController`.
 /// - `game.EnemyPatrol` → harness `EnemyPatrol`.
+/// - `game.PlatformProfile` → shared `PlatformProfile` +
+///   `PlatformBody` (TASK-578 optative gravity/landing profile).
+/// - `game.PlatformCollider` → shared `PlatformCollider`
+///   (explicit world-unit half extents + anchor offset).
 /// - Name-implied runtime markers (TASK-203): `"Pickup"` → `Pickup`,
 ///   `"Hazard*"` → `Hazard`, `"Goal"` → `Goal`, `"Enemy"` →
 ///   `EnemyDirection` + `EnemyOrigin(spawn_x)` for the
@@ -86,6 +91,16 @@ pub fn spawn_scene_asset(world: &mut World, doc: &SceneAssetDocument) -> SpawnRe
                 }
                 "game.EnemyPatrol" => {
                     bundle.enemy = Some(parse_enemy_patrol(&comp.values));
+                }
+                // TASK-578: optative platformer profile — presence
+                // opts the actor into the shared gravity/landing
+                // integrator; legacy scenes never author these and
+                // keep the legacy impulse profile unchanged.
+                "game.PlatformProfile" => {
+                    bundle.platform_profile = Some(parse_platform_profile(&comp.values));
+                }
+                "game.PlatformCollider" => {
+                    bundle.platform_collider = Some(parse_platform_collider(&comp.values));
                 }
                 _ => {
                     report.skipped_component_count += 1;
@@ -162,6 +177,8 @@ struct SpawnFromDoc {
     visible: Option<Visible>,
     player: Option<PlayerController>,
     enemy: Option<EnemyPatrol>,
+    platform_profile: Option<PlatformProfile>,
+    platform_collider: Option<PlatformCollider>,
 }
 
 impl SpawnFromDoc {
@@ -189,6 +206,16 @@ impl SpawnFromDoc {
         }
         if let Some(enemy) = self.enemy {
             entity.insert(enemy);
+        }
+        if let Some(profile) = self.platform_profile {
+            entity.insert(profile);
+            entity.insert(PlatformBody {
+                grounded: true,
+                ..PlatformBody::default()
+            });
+        }
+        if let Some(collider) = self.platform_collider {
+            entity.insert(collider);
         }
         // Marker name rules come from the shared runtime (TASK-190):
         // the same predicates seed the preview spawns and the export

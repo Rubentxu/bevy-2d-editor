@@ -22,8 +22,14 @@
 //! lane-step gameplay bundle (`gameplay-runtime`: movement, jump
 //! impulse, patrol, pickup, match outcome) at the fixed production
 //! tick (0.1 s) — the same simulation `play-scene` and the headless
-//! runner execute, with no gravity integrator. Presentation differs
-//! (window, camera, real keyboard), simulation never does.
+//! runner execute, with no gravity integrator. Scenes authoring
+//! `game.PlatformProfile` actors run `profile=platformer`
+//! instead (TASK-578): the same shared bundle plus the platform
+//! integrator (gravity, swept landing on explicit colliders,
+//! grounded-only jump) at the same fixed step — migration is
+//! optative, legacy scenes keep the legacy profile unchanged.
+//! Presentation differs (window, camera, real keyboard),
+//! simulation never does.
 //!
 //! ## Separation (input/presentation vs simulation)
 //!
@@ -79,11 +85,19 @@ use bevy::input::{InputPlugin, InputSystems};
 use bevy::prelude::*;
 use bevy::time::TimeUpdateStrategy;
 use bevy::window::{PrimaryWindow, WindowFocused};
+use editor_bevy::bevy_logic_binding::LogicBinding;
+use editor_bevy::logic_evaluator::{
+    PortValue, evaluate_logic_binding_headless, reset_headless_logic_state,
+};
 use editor_model::scene_asset::SceneAssetDocument;
 use examples_bevy_harness::{
     HeadlessRunner, MatchOutcome, PlayerController, TickInput, loader::spawn_scene_asset,
     scene_asset_from_editor_scene_json,
 };
+use gameplay_runtime::components::{
+    MovementOwner, PlatformBody, PlatformCollider, PlatformProfile,
+};
+use gameplay_runtime::jump::{PlatformClock, platform_profile_system};
 use gameplay_runtime::{
     DEFAULT_TICK_DT_SECS, JumpState, MatchState, enemy_patrol_system, init_gameplay_resources,
     jump_system, lab_carry_system, lab_mover_system, lab_platform_system, lab_projectile_system,
@@ -145,9 +159,11 @@ Headless script tokens: L, R, J, RJ, LJ, . / - / NONE, RESTART.
 
 Exit codes: 0 = WIN, 1 = LOSE, 2 = still playing at close/script end,
             3 = usage / IO / parse error.
-Profile: profile=legacy (shared gameplay-runtime fixed-step bundle, the same
-simulation as play-scene; no gravity). Project, scene and profile are
-printed at startup and shown in the window title.
+Profile: profile=legacy by default (shared gameplay-runtime fixed-step bundle,
+the same simulation as play-scene; no gravity); scenes authoring
+game.PlatformProfile actors run profile=platformer (shared gravity/landing,
+TASK-578). Project, scene and profile are printed at startup and shown in
+the window title.
 ";
 
 /// Generic run identity, derived from paths and file contents only —
@@ -159,26 +175,41 @@ struct PlayerIdentity {
     scene_path: PathBuf,
     scene_name: String,
     scene_id: String,
+    /// `legacy` unless the scene authors `game.PlatformProfile`
+    /// (TASK-578), in which case `platformer`.
+    profile: String,
 }
 
 impl PlayerIdentity {
     fn print_startup(&self) {
         println!(
-            "play-window project={:?} project_dir={} scene={} scene_name={:?} scene_id={:?} profile=legacy",
+            "play-window project={:?} project_dir={} scene={} scene_name={:?} scene_id={:?} profile={}",
             self.project_name,
             self.project_dir.display(),
             self.scene_path.display(),
             self.scene_name,
             self.scene_id,
+            self.profile,
         );
     }
 
     fn window_title(&self) -> String {
         format!(
-            "play-window — {} · {} · legacy",
-            self.project_name, self.scene_name
+            "play-window — {} · {} · {}",
+            self.project_name, self.scene_name, self.profile
         )
     }
+}
+
+/// `platformer` when any scene entity authors `game.PlatformProfile`
+/// (TASK-578 opt-in), else `legacy`. Pure document scan.
+fn profile_label_for_doc(doc: &SceneAssetDocument) -> &'static str {
+    let has_profile = doc.entities.iter().any(|e| {
+        e.components
+            .iter()
+            .any(|c| c.type_id.as_str() == "game.PlatformProfile")
+    });
+    if has_profile { "platformer" } else { "legacy" }
 }
 
 /// Resolve the identity for an open: explicit `--project` wins;
@@ -242,6 +273,7 @@ fn resolve_identity(
         scene_path: scene_path.to_path_buf(),
         scene_name: scene_name.to_string(),
         scene_id: scene_id.to_string(),
+        profile: "legacy".to_string(),
     }
 }
 
@@ -576,6 +608,7 @@ fn mirror_wasd(mut keys: ResMut<ButtonInput<KeyCode>>, mut mirror: ResMut<WasdMi
 fn clear_keys_on_focus_loss(
     mut keys: ResMut<ButtonInput<KeyCode>>,
     mut jump: ResMut<JumpState>,
+    mut platform: Option<ResMut<PlatformClock>>,
     mut reader: MessageReader<WindowFocused>,
 ) {
     for event in reader.read() {
@@ -584,6 +617,11 @@ fn clear_keys_on_focus_loss(
                 keys.release(key);
             }
             jump.space_was_pressed = false;
+            // TASK-578: same boundary for the platform edge memory —
+            // a Space held at focus loss must not look fresh on return.
+            if let Some(clock) = platform.as_deref_mut() {
+                clock.space_was_pressed = false;
+            }
         }
     }
 }
@@ -617,9 +655,13 @@ fn consume_jump_edge_while_paused(
     keys: Res<ButtonInput<KeyCode>>,
     vtime: Res<Time<Virtual>>,
     mut jump: ResMut<JumpState>,
+    mut platform: Option<ResMut<PlatformClock>>,
 ) {
     if vtime.is_paused() {
         jump.space_was_pressed = keys.pressed(KeyCode::Space);
+        if let Some(clock) = platform.as_deref_mut() {
+            clock.space_was_pressed = keys.pressed(KeyCode::Space);
+        }
     }
 }
 
@@ -649,6 +691,9 @@ fn restart_if_requested(world: &mut World) {
         return;
     }
     restore_match_state(world);
+    // TASK-578/579: a logic-driven restart starts from the same
+    // empty sensor/bus state as a fresh run (TASK-579 reset API).
+    reset_headless_logic_state();
     world.resource_mut::<Time<Virtual>>().unpause();
     if let Some(mut state) = world.get_resource_mut::<PlayerWindowState>() {
         state.paused = false;
@@ -804,6 +849,437 @@ fn presentation_fixup(world: &mut World) {
     }
 }
 
+// ─── TASK-578/579: headless logic wiring for the window ─────────
+
+/// Minimal session carrying only the actuator-output bus (and the
+/// logic activation ring), mirroring the `actuator_bus` test helper:
+/// `evaluate_logic_binding_headless` submits/drains through the
+/// session-owned bus, and the window owns no editor session. Every
+/// other port method is `unimplemented!` — the window path must
+/// never call them; if it starts to, failing loudly beats silently
+/// diverging from the preview session.
+struct WindowLogicSession {
+    bus: editor_model::runtime::ActuatorBus,
+    logic_activation_ring: std::collections::VecDeque<editor_model::LogicActivationEvent>,
+}
+
+impl WindowLogicSession {
+    fn new() -> Self {
+        Self {
+            bus: editor_model::runtime::ActuatorBus::new(),
+            logic_activation_ring: std::collections::VecDeque::new(),
+        }
+    }
+}
+
+impl editor_model::SceneSessionPort for WindowLogicSession {
+    fn scene_state_mut(
+        &mut self,
+        _: &editor_model::ids::DocumentPath,
+    ) -> &mut editor_model::SceneSessionState {
+        unimplemented!("WindowLogicSession: scene_state_mut not supported")
+    }
+    fn scene_state(
+        &self,
+        _: &editor_model::ids::DocumentPath,
+    ) -> Option<&editor_model::SceneSessionState> {
+        unimplemented!("WindowLogicSession: scene_state not supported")
+    }
+    fn focused_scene_path(&self) -> Option<editor_model::ids::DocumentPath> {
+        unimplemented!("WindowLogicSession: focused_scene_path not supported")
+    }
+    fn focus_scene_at(&mut self, _: &editor_model::ids::DocumentPath, _: editor_model::SceneFocus) {
+        unimplemented!("WindowLogicSession: focus_scene_at not supported")
+    }
+    fn unfocus_scene(&mut self) {
+        unimplemented!("WindowLogicSession: unfocus_scene not supported")
+    }
+    fn recent_change_sets_for(
+        &self,
+        _: &editor_model::ids::DocumentPath,
+    ) -> Vec<editor_model::ChangeSetSummary> {
+        unimplemented!("WindowLogicSession: recent_change_sets_for not supported")
+    }
+    fn all_recent_change_sets(&self) -> Vec<editor_model::ChangeSetSummary> {
+        unimplemented!("WindowLogicSession: all_recent_change_sets not supported")
+    }
+    fn active_document_path(&self) -> Option<&editor_model::ids::DocumentPath> {
+        unimplemented!("WindowLogicSession: active_document_path not supported")
+    }
+    fn push_recent_change_set(
+        &mut self,
+        _: &editor_model::ids::DocumentPath,
+        _: editor_model::ChangeSetSummary,
+    ) {
+        unimplemented!("WindowLogicSession: push_recent_change_set not supported")
+    }
+    fn world_state_mut(
+        &mut self,
+        _: &editor_model::ids::DocumentPath,
+    ) -> &mut editor_model::WorldSessionState {
+        unimplemented!("WindowLogicSession: world_state_mut not supported")
+    }
+    fn world_state(
+        &self,
+        _: &editor_model::ids::DocumentPath,
+    ) -> Option<&editor_model::WorldSessionState> {
+        unimplemented!("WindowLogicSession: world_state not supported")
+    }
+}
+
+impl editor_model::AssetSessionPort for WindowLogicSession {
+    fn asset_state_mut(
+        &mut self,
+        _: &editor_model::ids::DocumentPath,
+    ) -> &mut editor_model::AssetSessionState {
+        unimplemented!("WindowLogicSession: asset_state_mut not supported")
+    }
+    fn asset_state(
+        &self,
+        _: &editor_model::ids::DocumentPath,
+    ) -> Option<&editor_model::AssetSessionState> {
+        unimplemented!("WindowLogicSession: asset_state not supported")
+    }
+    fn focused_asset_path(&self) -> Option<editor_model::ids::DocumentPath> {
+        unimplemented!("WindowLogicSession: focused_asset_path not supported")
+    }
+    fn focus_asset_at(&mut self, _: &editor_model::ids::DocumentPath, _: editor_model::AssetFocus) {
+        unimplemented!("WindowLogicSession: focus_asset_at not supported")
+    }
+    fn unfocus_asset(&mut self) -> Option<editor_model::AssetFocus> {
+        unimplemented!("WindowLogicSession: unfocus_asset not supported")
+    }
+}
+
+impl editor_model::LogicSessionPort for WindowLogicSession {
+    fn logic_state_mut(
+        &mut self,
+        _: &editor_model::ids::DocumentPath,
+    ) -> &mut editor_model::LogicSessionState {
+        unimplemented!("WindowLogicSession: logic_state_mut not supported")
+    }
+    fn logic_state(
+        &self,
+        _: &editor_model::ids::DocumentPath,
+    ) -> Option<&editor_model::LogicSessionState> {
+        unimplemented!("WindowLogicSession: logic_state not supported")
+    }
+    fn logic_activation_ring_mut(
+        &mut self,
+    ) -> &mut std::collections::VecDeque<editor_model::LogicActivationEvent> {
+        &mut self.logic_activation_ring
+    }
+    fn logic_activation_ring(
+        &self,
+    ) -> &std::collections::VecDeque<editor_model::LogicActivationEvent> {
+        &self.logic_activation_ring
+    }
+}
+
+impl editor_model::RuntimeSessionPort for WindowLogicSession {
+    fn tunable_baselines_mut(
+        &mut self,
+    ) -> &mut std::collections::BTreeMap<String, serde_json::Value> {
+        unimplemented!("WindowLogicSession: tunable_baselines_mut not supported")
+    }
+    fn tunable_baselines(&self) -> &std::collections::BTreeMap<String, serde_json::Value> {
+        unimplemented!("WindowLogicSession: tunable_baselines not supported")
+    }
+    fn last_rebuild_cause_mut(&mut self) -> &mut Option<editor_model::RebuildCause> {
+        unimplemented!("WindowLogicSession: last_rebuild_cause_mut not supported")
+    }
+    fn last_rebuild_cause(&self) -> Option<&editor_model::RebuildCause> {
+        unimplemented!("WindowLogicSession: last_rebuild_cause not supported")
+    }
+    fn pending_causality_edges_mut(
+        &mut self,
+    ) -> &mut std::collections::BTreeMap<editor_model::StableId, Vec<editor_model::CausalityEdge>>
+    {
+        unimplemented!("WindowLogicSession: pending_causality_edges_mut not supported")
+    }
+    fn runtime_delta_buffer_mut(
+        &mut self,
+    ) -> &mut std::collections::VecDeque<editor_model::RuntimeDelta> {
+        unimplemented!("WindowLogicSession: runtime_delta_buffer_mut not supported")
+    }
+    fn runtime_delta_buffer(&self) -> &std::collections::VecDeque<editor_model::RuntimeDelta> {
+        unimplemented!("WindowLogicSession: runtime_delta_buffer not supported")
+    }
+    fn preview_inspector_mut(&mut self) -> &mut editor_model::PreviewInspectorState {
+        unimplemented!("WindowLogicSession: preview_inspector_mut not supported")
+    }
+    fn preview_inspector(&self) -> &editor_model::PreviewInspectorState {
+        unimplemented!("WindowLogicSession: preview_inspector not supported")
+    }
+    fn source_files_mut(&mut self) -> &mut editor_model::SourceFilesCache {
+        unimplemented!("WindowLogicSession: source_files_mut not supported")
+    }
+    fn source_files(&self) -> &editor_model::SourceFilesCache {
+        unimplemented!("WindowLogicSession: source_files not supported")
+    }
+    fn runtime_command_bus_mut(&mut self) -> &mut editor_model::runtime::LinearBus {
+        unimplemented!("WindowLogicSession: runtime_command_bus_mut not supported")
+    }
+    fn runtime_event_bus_mut(&mut self) -> &mut editor_model::runtime::LinearBus {
+        unimplemented!("WindowLogicSession: runtime_event_bus_mut not supported")
+    }
+    fn runtime_actuator_outputs_mut(&mut self) -> &mut editor_model::runtime::ActuatorBus {
+        &mut self.bus
+    }
+    fn runtime_hot_reload_requests_mut(
+        &mut self,
+    ) -> &mut Vec<editor_model::runtime::HotReloadRequest> {
+        unimplemented!("WindowLogicSession: runtime_hot_reload_requests_mut not supported")
+    }
+    fn runtime_play_mode_request_mut(
+        &mut self,
+    ) -> &mut Option<editor_model::runtime::PlayModeRequest> {
+        unimplemented!("WindowLogicSession: runtime_play_mode_request_mut not supported")
+    }
+    fn runtime_play_mode_request(&self) -> Option<&editor_model::runtime::PlayModeRequest> {
+        unimplemented!("WindowLogicSession: runtime_play_mode_request not supported")
+    }
+}
+
+/// Install a fresh bus-only session so headless logic evaluation
+/// (TASK-579) can submit/drain actuator outputs in this process.
+/// Idempotent per app build: each window/headless-twin build starts
+/// from an empty bus, like a fresh preview session.
+fn ensure_logic_session() {
+    let session = WindowLogicSession::new();
+    let arc: Arc<Mutex<dyn editor_model::EditorSessionPort>> = Arc::new(Mutex::new(session));
+    editor_model::ports::install_composition_root(
+        editor_model::ports::CompositionRoot::new().with_editor_session(arc),
+    );
+    reset_headless_logic_state();
+}
+
+/// One-shot diagnostics for bindings that fail headless evaluation
+/// (missing asset, unsupported node): printed once per entity+asset,
+/// never spammed per tick.
+#[derive(Debug, Default, Resource)]
+struct LogicBindingDiagnostics {
+    seen: std::collections::HashSet<(u64, String)>,
+}
+
+/// Impulse velocity scale of the preview consumer (TASK-147):
+/// recipe force 1.0 becomes a 650 u/s velocity change — the same
+/// take-off velocity the platform profile defaults to.
+const LOGIC_IMPULSE_VELOCITY_SCALE: f32 = 650.0;
+
+const LOGIC_SENSOR_KEYS: [KeyCode; 9] = [
+    KeyCode::Space,
+    KeyCode::ArrowLeft,
+    KeyCode::ArrowRight,
+    KeyCode::ArrowUp,
+    KeyCode::ArrowDown,
+    KeyCode::KeyA,
+    KeyCode::KeyD,
+    KeyCode::KeyW,
+    KeyCode::KeyS,
+];
+
+/// TASK-579 wiring (TASK-578 AC3): evaluate every
+/// `editor.LogicBinding` actor once per fixed tick with the held-key
+/// set of that tick and apply the drained outputs to the actor's
+/// [`PlatformBody`] — the same consumer rules as the preview
+/// (`actuator_bus::apply_actuator_outputs`): continuous axes use
+/// last-non-zero-wins (all-zero submits stop the actor), an up
+/// impulse launches only while grounded. Runs in `FixedUpdate`
+/// immediately before [`platform_profile_system`], so an impulse
+/// written this tick integrates this tick, exactly like the legacy
+/// jump in the shared bundle. Actors without a body (legacy scenes
+/// whose bindings were not seeded — see
+/// [`seed_platform_bodies_from_doc`]) are evaluated and drained but
+/// not moved: no integrator exists for them in this profile.
+#[allow(clippy::type_complexity)]
+fn evaluate_logic_bindings_headless(
+    keys: Res<ButtonInput<KeyCode>>,
+    mut diagnostics: Option<ResMut<LogicBindingDiagnostics>>,
+    mut q: Query<(
+        Entity,
+        &LogicBinding,
+        Option<&mut PlatformBody>,
+        Option<&PlayerController>,
+    )>,
+) {
+    if q.is_empty() {
+        return;
+    }
+    let held_keys: std::collections::HashSet<String> = LOGIC_SENSOR_KEYS
+        .iter()
+        .filter(|key| keys.pressed(**key))
+        .map(|key| format!("{key:?}"))
+        .collect();
+    for (entity, binding, body, _player) in &mut q {
+        let outputs = match evaluate_logic_binding_headless(
+            &binding.asset_id,
+            binding.version,
+            entity.to_bits(),
+            &held_keys,
+        ) {
+            Ok(outputs) => outputs,
+            Err(error) => {
+                let diagnosed = diagnostics
+                    .as_deref_mut()
+                    .is_some_and(|d| d.seen.insert((entity.to_bits(), binding.asset_id.clone())));
+                if diagnosed {
+                    eprintln!(
+                        "play-window: logic binding {} on entity {} not evaluated: {error}",
+                        binding.asset_id,
+                        entity.to_bits()
+                    );
+                }
+                continue;
+            }
+        };
+        let Some(mut body) = body else { continue };
+        // Continuous axes first (preview arbitration): last
+        // non-zero submitted value wins; an all-zero drain stops.
+        for field in ["velocity_x", "velocity_y"] {
+            let mut any = false;
+            let mut resolved = 0.0f32;
+            for output in outputs.iter().filter(|o| o.field == field) {
+                if let PortValue::Float(v) = output.value {
+                    any = true;
+                    if v != 0.0 {
+                        resolved = v;
+                    }
+                }
+            }
+            if any {
+                if field == "velocity_x" {
+                    body.velocity[0] = resolved;
+                } else {
+                    body.velocity[1] = resolved;
+                }
+            }
+        }
+        for output in outputs.iter().filter(|o| o.field == "impulse") {
+            match output.value {
+                PortValue::Vec2 { x, y } => {
+                    if y > 0.0 && body.grounded {
+                        body.velocity[1] += y * LOGIC_IMPULSE_VELOCITY_SCALE;
+                    } else if y < 0.0 {
+                        body.velocity[1] += y * LOGIC_IMPULSE_VELOCITY_SCALE;
+                    }
+                    if x != 0.0 {
+                        body.velocity[0] += x * LOGIC_IMPULSE_VELOCITY_SCALE;
+                    }
+                }
+                PortValue::Float(v) => {
+                    if v > 0.0 && body.grounded {
+                        body.velocity[1] += v * LOGIC_IMPULSE_VELOCITY_SCALE;
+                    } else if v < 0.0 {
+                        body.velocity[1] += v * LOGIC_IMPULSE_VELOCITY_SCALE;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Seed platform bodies/colliders the harness loader cannot:
+/// `editor.LogicBinding` actors gain a binding + default platform
+/// profile/body (grounded at authored placement, preview
+/// precedent) unless the scene already authored a profile, and
+/// `Ground`/`Platform*` scenery gains a solid explicit collider
+/// sized from its presentation quad (world units from
+/// `custom_size`/authored scale — never from a loaded texture).
+/// Runs after [`presentation_fixup`], before match capture, in
+/// both the windowed and headless-twin spawns.
+fn seed_sprite_half(world: &World, entity: Entity) -> [f32; 2] {
+    let scale = world
+        .get::<Transform>(entity)
+        .map(|t| t.scale.to_array())
+        .unwrap_or([1.0, 1.0, 1.0]);
+    let custom = world.get::<Sprite>(entity).and_then(|s| s.custom_size);
+    let (w, h) = match custom {
+        Some(size) => (size.x.abs(), size.y.abs()),
+        None => (
+            scale[0].abs() * SPRITE_QUAD_SIZE,
+            scale[1].abs() * SPRITE_QUAD_SIZE,
+        ),
+    };
+    [(w / 2.0).max(1.0), (h / 2.0).max(1.0)]
+}
+
+fn seed_platform_bodies_from_doc(world: &mut World, doc: &SceneAssetDocument) {
+    // Legacy scenes (no LogicBinding, no authored profile) are
+    // untouched: inserting components would move entities between
+    // archetypes and perturb name-keyed snapshot iteration order
+    // for duplicate-named scenery (TASK-555 historical scripts).
+    let relevant = doc.entities.iter().any(|e| {
+        e.components.iter().any(|c| {
+            c.type_id.as_str() == "editor.LogicBinding"
+                || c.type_id.as_str() == "game.PlatformProfile"
+        })
+    });
+    if !relevant {
+        return;
+    }
+    fn find_by_name(world: &World, name: &str) -> Option<Entity> {
+        world.iter_entities().find_map(|e| {
+            let e = e.id();
+            (world.get::<Name>(e).map(|n| n.as_str()) == Some(name)).then_some(e)
+        })
+    }
+    for doc_entity in &doc.entities {
+        let Some(entity) = find_by_name(world, &doc_entity.name) else {
+            continue;
+        };
+        let binding = doc_entity
+            .components
+            .iter()
+            .find(|c| c.type_id.as_str() == "editor.LogicBinding")
+            .and_then(|c| {
+                let asset_id = c.values.get("asset_id")?.as_str()?.to_string();
+                let version = c
+                    .values
+                    .get("version")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(1) as u32;
+                Some(LogicBinding {
+                    asset_id,
+                    version,
+                    dirty: false,
+                    binding_version: 1,
+                })
+            });
+        if let Some(binding) = binding {
+            if world.get::<LogicBinding>(entity).is_none() {
+                world.entity_mut(entity).insert(binding);
+            }
+            if world.get::<PlatformBody>(entity).is_none() {
+                let half = seed_sprite_half(world, entity);
+                let mut e = world.entity_mut(entity);
+                e.insert(PlatformProfile::default());
+                e.insert(PlatformBody {
+                    grounded: true,
+                    ..PlatformBody::default()
+                });
+                if e.get::<PlatformCollider>().is_none() {
+                    e.insert(PlatformCollider::new(half, [0.0, 0.0], false).unwrap_or_default());
+                }
+            }
+            if world.get::<PlayerController>(entity).is_none()
+                && world.get::<MovementOwner>(entity).is_none()
+            {
+                world.entity_mut(entity).insert(MovementOwner::Logic);
+            }
+        } else if (doc_entity.name == "Ground" || doc_entity.name.starts_with("Platform"))
+            && world.get::<PlatformCollider>(entity).is_none()
+            && world.get::<PlatformBody>(entity).is_none()
+        {
+            let half = seed_sprite_half(world, entity);
+            world
+                .entity_mut(entity)
+                .insert(PlatformCollider::new(half, [0.0, 0.0], false).unwrap_or_default());
+        }
+    }
+}
+
 /// Register the shared simulation in `FixedUpdate` at the production
 /// 0.1 s tick plus the input/presentation adapters. The system
 /// functions and their ordering constraints are exactly the shared
@@ -811,9 +1287,19 @@ fn presentation_fixup(world: &mut World) {
 /// schedule differs, so one fixed step equals one headless tick.
 /// Registration cannot call that helper because it targets `Update`.
 fn register_player_systems(app: &mut App) {
+    // TASK-578: the fixed simulation runs single-threaded. The
+    // logic evaluator's session bus and graph registry are
+    // thread-local (the same seam the WASM preview uses on its one
+    // thread); a pooled executor could run the adapter on a worker
+    // thread that never saw the installed session and silently
+    // drain zero outputs. Fixed-step counts stay identical.
+    app.edit_schedule(FixedUpdate, |schedule| {
+        schedule.set_executor(bevy::ecs::schedule::SingleThreadedExecutor::new());
+    });
     init_gameplay_resources(app);
     app.init_resource::<PlayerWindowState>();
     app.init_resource::<WasdMirrorState>();
+    app.init_resource::<LogicBindingDiagnostics>();
     app.insert_resource(Time::<Fixed>::from_duration(Duration::from_secs_f64(
         f64::from(DEFAULT_TICK_DT_SECS),
     )));
@@ -822,10 +1308,22 @@ fn register_player_systems(app: &mut App) {
         (
             player_movement_system,
             jump_system,
+            // TASK-578: shared platform integrator, same fixed
+            // order as the headless bundle (legacy routes skip
+            // profile actors; pickup sees post-landing positions).
+            platform_profile_system,
             enemy_patrol_system,
             pickup_collision_system,
             pickup_burst_system.after(pickup_collision_system),
         )
+            .run_if(fixed_step_allowed),
+    );
+    // TASK-579 wiring: evaluate LogicBindings headlessly once per
+    // fixed tick, before the platform integrator consumes outputs.
+    app.add_systems(
+        FixedUpdate,
+        evaluate_logic_bindings_headless
+            .before(platform_profile_system)
             .run_if(fixed_step_allowed),
     );
     app.add_systems(
@@ -841,6 +1339,7 @@ fn register_player_systems(app: &mut App) {
             .chain()
             .after(player_movement_system)
             .after(jump_system)
+            .after(platform_profile_system)
             .after(enemy_patrol_system)
             .before(pickup_collision_system)
             .run_if(fixed_step_allowed),
@@ -850,6 +1349,7 @@ fn register_player_systems(app: &mut App) {
         match_outcome_system
             .after(player_movement_system)
             .after(jump_system)
+            .after(platform_profile_system)
             .after(enemy_patrol_system)
             .after(pickup_collision_system)
             .after(lab_sensing_system)
@@ -898,6 +1398,7 @@ fn build_headless_player_app(
     if let Some(mirror) = mirror {
         app.insert_resource(FinalMirrorResource(mirror));
     }
+    ensure_logic_session();
     register_player_systems(&mut app);
     // Exactly one fixed step per `App::update()` — the headless
     // twin's contract with `drive_headless_tick`.
@@ -905,6 +1406,7 @@ fn build_headless_player_app(
     app.update();
     spawn_scene_asset(app.world_mut(), doc);
     presentation_fixup(app.world_mut());
+    seed_platform_bodies_from_doc(app.world_mut(), doc);
     reset_match_state(app.world_mut());
     app
 }
@@ -925,6 +1427,7 @@ fn spawn_world_exclusive(world: &mut World) {
     let doc = world.resource::<PendingScene>().0.clone();
     spawn_scene_asset(world, &doc);
     presentation_fixup(world);
+    seed_platform_bodies_from_doc(world, &doc);
     reset_match_state(world);
     let player = player_position_in_world(world).unwrap_or_default();
     world.spawn((
@@ -947,6 +1450,7 @@ fn build_windowed_app(
         }),
         ..default()
     }));
+    ensure_logic_session();
     app.insert_resource(identity);
     app.insert_resource(PendingScene(doc));
     app.insert_resource(FinalMirrorResource(mirror.clone()));
@@ -1059,7 +1563,8 @@ fn main() -> ExitCode {
             return ExitCode::from(3);
         }
     };
-    let identity = resolve_identity(&cli.scene, cli.project.as_deref(), &scene_name, &scene_id);
+    let mut identity = resolve_identity(&cli.scene, cli.project.as_deref(), &scene_name, &scene_id);
+    identity.profile = profile_label_for_doc(&doc).to_string();
     identity.print_startup();
     match cli.mode {
         Mode::Headless => match run_headless(&cli, &doc) {
@@ -1289,6 +1794,7 @@ mod tests {
     /// app (the same calls `restart_if_requested` performs).
     fn restart_fixed_app(app: &mut App) {
         restore_match_state(app.world_mut());
+        reset_headless_logic_state();
         app.world_mut().resource_mut::<Time<Virtual>>().unpause();
         let mut state = app.world_mut().resource_mut::<PlayerWindowState>();
         state.paused = false;
@@ -1402,6 +1908,188 @@ mod tests {
         assert_eq!(
             app.world().resource::<MatchState>().outcome,
             MatchOutcome::Playing
+        );
+    }
+
+    // TASK-578: profile fixture scene (explicit colliders, world
+    // units) — Player resting feet-on-floor, Pickup on the arc.
+    fn profile_fixture_doc(extra_player_components: &str, player_y: f32) -> SceneAssetDocument {
+        let json = format!(
+            r#"{{
+ "version": "0.1", "scene_id": "task578-fixture", "name": "Task578Fixture",
+ "entities": [
+  {{"id": "p", "name": "Player", "components": [
+    {{"type_id": "editor.Name", "values": {{"name": "Player"}}}},
+    {{"type_id": "editor.Transform2D", "values": {{"translation": {{"x": 0.0, "y": {player_y}}}, "rotation": 0.0, "scale": {{"x": 1.0, "y": 1.0}}}}}},
+    {{"type_id": "editor.Sprite2D", "values": {{"asset": "", "color": {{"r": 0.2, "g": 0.4, "b": 0.9, "a": 1.0}}, "anchor": "Center"}}}},
+    {{"type_id": "editor.Visible", "values": {{"visible": true}}}}
+    {extra_player_components}
+  ]}},
+  {{"id": "g", "name": "Ground", "components": [
+    {{"type_id": "editor.Name", "values": {{"name": "Ground"}}}},
+    {{"type_id": "editor.Transform2D", "values": {{"translation": {{"x": 0.0, "y": -244.0}}, "rotation": 0.0, "scale": {{"x": 896.0, "y": 40.0}}}}}},
+    {{"type_id": "editor.Sprite2D", "values": {{"asset": "", "color": {{"r": 0.3, "g": 0.6, "b": 0.3, "a": 1.0}}, "anchor": "Center"}}}},
+    {{"type_id": "editor.Visible", "values": {{"visible": true}}}},
+    {{"type_id": "game.PlatformCollider", "values": {{"half_width": 448.0, "half_height": 20.0, "anchor_x": 0.0, "anchor_y": 0.0, "one_way": false}}}}
+  ]}},
+  {{"id": "c", "name": "Pickup", "components": [
+    {{"type_id": "editor.Name", "values": {{"name": "Pickup"}}}},
+    {{"type_id": "editor.Transform2D", "values": {{"translation": {{"x": 0.0, "y": -52.0}}, "rotation": 0.0, "scale": {{"x": 1.0, "y": 1.0}}}}}},
+    {{"type_id": "editor.Sprite2D", "values": {{"asset": "", "color": {{"r": 0.95, "g": 0.8, "b": 0.2, "a": 1.0}}, "anchor": "Center"}}}},
+    {{"type_id": "editor.Visible", "values": {{"visible": true}}}}
+  ]}}
+ ]}}"#
+        );
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        scene_asset_from_editor_scene_json(&value, "/tmp/task578/fixture.scene.json")
+    }
+
+    fn named_world_pos(world: &World, name: &str) -> (f32, f32) {
+        for entity in world.iter_entities() {
+            let entity = entity.id();
+            if world.get::<Name>(entity).map(|n| n.as_str()) == Some(name) {
+                let t = world.get::<Transform>(entity).unwrap();
+                return (t.translation.x, t.translation.y);
+            }
+        }
+        panic!("entity {name} present");
+    }
+
+    #[test]
+    fn platform_profile_window_fixed_matches_headless_every_tick() {
+        // AC3 (window vs SDK/headless): same authored scene +
+        // inputs, snapshot comparison after EVERY tick under the
+        // agreed POSITION_TOLERANCE (1e-4; runs are sub-step
+        // identical, so this is a wide margin, not a fudge).
+        let extra = r#",
+    {"type_id": "game.PlayerController", "values": {"speed": 200.0, "jump_force": 400.0}},
+    {"type_id": "game.PlatformProfile", "values": {}},
+    {"type_id": "game.PlatformCollider", "values": {"half_width": 24.0, "half_height": 24.0, "anchor_x": 0.0, "anchor_y": 0.0, "one_way": false}}"#;
+        let doc = profile_fixture_doc(extra, -200.0);
+        assert_eq!(profile_label_for_doc(&doc), "platformer");
+
+        let mut app = build_headless_player_app(&doc, None);
+        let mut runner = HeadlessRunner::new(&BTreeMap::from([("scene".to_string(), doc.clone())]));
+        let script = [
+            TickInput::NONE,
+            TickInput::JUMP,
+            TickInput::NONE,
+            TickInput::JUMP, // mid-air re-press: must not launch
+            TickInput::NONE,
+            TickInput::RIGHT,
+            TickInput::RIGHT,
+        ];
+        let mut apex = -200.0f32;
+        let mut inputs: Vec<TickInput> = script.to_vec();
+        inputs.extend(std::iter::repeat_n(TickInput::NONE, 20));
+        for (i, input) in inputs.iter().enumerate() {
+            drive_headless_tick(&mut app, *input);
+            runner.tick(*input);
+            let fixed = snapshot_scene(app.world());
+            let headless = runner.snapshot();
+            fixed
+                .compare(&headless, gameplay_runtime::POSITION_TOLERANCE)
+                .unwrap_or_else(|e| panic!("tick {i} ({input:?}) diverges: {e}"));
+            apex = apex.max(named_world_pos(app.world(), "Player").1);
+        }
+        let rise = apex - (-200.0);
+        assert!(
+            (130.0..=165.0).contains(&rise),
+            "window arc rise {rise} matches preview/headless arc"
+        );
+        assert_eq!(
+            named_world_pos(app.world(), "Player").1,
+            -200.0,
+            "landed back on the authored floor top"
+        );
+        assert!(
+            runner.snapshot().translation("Pickup").is_none(),
+            "pickup collected on the arc in the headless route too"
+        );
+    }
+
+    #[test]
+    fn logic_bound_player_jumps_in_window_via_headless_evaluation() {
+        // TASK-579 wiring: a LogicBinding-only player (no
+        // PlayerController, the demo-plataformas shape) is seeded
+        // with a platform body and evaluated per fixed tick with
+        // the tick's held keys (TASK-578 seeding). Seeded collider
+        // half = presentation quad half (100/2=50): spawn centre
+        // y=-174 puts feet on the -224 floor top.
+        let extra = r#",
+    {"type_id": "editor.LogicBinding", "values": {"asset_id": "lga_recipe_jump", "version": 1}}"#;
+        let mut doc = profile_fixture_doc(extra, -174.0);
+        // Legacy logic scene: no authored PlatformCollider on the
+        // ground — seeding derives it from the presentation quad.
+        for entity in &mut doc.entities {
+            if entity.name == "Ground" {
+                entity
+                    .components
+                    .retain(|c| c.type_id.as_str() != "game.PlatformCollider");
+            }
+        }
+        let mut app = build_headless_player_app(&doc, None);
+        // Seeding checks.
+        let player_entity = app
+            .world()
+            .iter_entities()
+            .find_map(|e| {
+                let e = e.id();
+                (app.world().get::<Name>(e).map(|n| n.as_str()) == Some("Player")).then_some(e)
+            })
+            .expect("player spawned");
+        assert!(
+            app.world().get::<PlatformBody>(player_entity).is_some(),
+            "logic actor seeded with a platform body"
+        );
+        assert_eq!(
+            app.world().get::<MovementOwner>(player_entity),
+            Some(&MovementOwner::Logic),
+            "logic-only actor owned by the logic route"
+        );
+
+        drive_headless_tick(&mut app, TickInput::NONE);
+        let rest_y = named_world_pos(app.world(), "Player").1;
+        drive_headless_tick(&mut app, TickInput::JUMP);
+        let mut apex = named_world_pos(app.world(), "Player").1;
+        for _ in 0..30 {
+            drive_headless_tick(&mut app, TickInput::NONE);
+            apex = apex.max(named_world_pos(app.world(), "Player").1);
+        }
+        let rise = apex - rest_y;
+        assert!(
+            (130.0..=165.0).contains(&rise),
+            "logic jump arc rise {rise} (impulse 650 vs gravity 1400)"
+        );
+        assert_eq!(
+            named_world_pos(app.world(), "Player").1,
+            rest_y,
+            "logic actor lands back on the floor"
+        );
+        // Lateral recipe drive also reaches the body velocity.
+        let x0 = named_world_pos(app.world(), "Player").0;
+        for _ in 0..5 {
+            drive_headless_tick(&mut app, TickInput::RIGHT);
+        }
+        assert!(
+            named_world_pos(app.world(), "Player").0 > x0,
+            "ArrowRight logic drive moves the actor in the window"
+        );
+        // Declared route limit (first quantitative difference):
+        // the play-scene HeadlessRunner script path does not
+        // evaluate LogicBindings (TASK-555 pinned absence), so the
+        // same scene+inputs stay inert there — evaluator presence,
+        // not physics tolerance, explains the divergence.
+        let mut runner = HeadlessRunner::new(&BTreeMap::from([("scene".to_string(), doc.clone())]));
+        runner.tick(TickInput::JUMP);
+        runner.tick(TickInput::RIGHT);
+        assert_eq!(
+            runner
+                .snapshot()
+                .translation("Player")
+                .map(|t| (t[0], t[1])),
+            Some((0.0, -174.0)),
+            "play-scene script path: logic-bound actor inert (declared limit)"
         );
     }
 

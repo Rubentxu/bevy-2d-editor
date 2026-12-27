@@ -35,7 +35,7 @@
 
 use bevy::prelude::*;
 
-use crate::components::{MovementOwner, PlayerController};
+use crate::components::{MovementOwner, PlatformProfile, PlayerController};
 
 /// Fixed simulation sub-step consumed by [`player_movement_system`]
 /// through [`MovementClock`]: 1/60 s regardless of render rate. The
@@ -112,7 +112,12 @@ pub fn player_movement_system(
     time: Res<Time>,
     input: Res<ButtonInput<KeyCode>>,
     mut clock: Option<ResMut<MovementClock>>,
-    mut q: Query<(&mut Transform, &PlayerController, Option<&MovementOwner>)>,
+    mut q: Query<(
+        &mut Transform,
+        &PlayerController,
+        Option<&MovementOwner>,
+        Option<&PlatformProfile>,
+    )>,
 ) {
     let mut dir = 0.0;
     if input.pressed(KeyCode::ArrowRight) {
@@ -128,8 +133,13 @@ pub fn player_movement_system(
     if dir == 0.0 || dt == 0.0 {
         return;
     }
-    for (mut t, ctrl, owner) in &mut q {
+    for (mut t, ctrl, owner, profile) in &mut q {
         if owner == Some(&MovementOwner::Logic) {
+            continue;
+        }
+        // TASK-578: profile actors integrate X inside the platform
+        // sub-steps (same 1/60 step, one integrator per actor).
+        if profile.is_some() {
             continue;
         }
         t.translation.x += dir * ctrl.speed * dt;

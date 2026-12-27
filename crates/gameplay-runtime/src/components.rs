@@ -144,6 +144,189 @@ pub fn effective_movement_owner(
     }
 }
 
+/// Explicit platformer collider (TASK-578, PG-03 R16): half extents
+/// and anchor offset in **world units** (the scene's px-like units —
+/// the same units `Transform.translation` and `PlayerController`
+/// speeds already use), never derived from a loaded texture or
+/// sprite image size. The collider centre sits at
+/// `entity.translation + anchor_offset`, so an author who anchors a
+/// 48×24 body at its feet writes `anchor_offset: [0.0, 12.0]` with
+/// `half_size: [24.0, 12.0]` and the feet are exactly on the entity
+/// origin. `one_way` platforms are landed on from above only and
+/// passed through from below/sides; solid colliders also bonk a
+/// rising actor against their underside (see
+/// [`crate::jump::platform_step`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "bevy2d", derive(Component))]
+pub struct PlatformCollider {
+    /// Half extents of the box, in world units (must be finite, > 0).
+    pub half_size: [f32; 2],
+    /// Offset of the collider centre from the entity origin, in
+    /// world units. Explicit authored data — never inferred from
+    /// sprite anchors or image sizes.
+    pub anchor_offset: [f32; 2],
+    /// `true`: land from above, pass through otherwise.
+    /// `false`: solid top landing plus underside bonk.
+    pub one_way: bool,
+}
+
+impl PlatformCollider {
+    /// Validated constructor: `None` unless both half extents are
+    /// finite and positive and the anchor offset is finite.
+    pub fn new(half_size: [f32; 2], anchor_offset: [f32; 2], one_way: bool) -> Option<Self> {
+        if half_size.iter().all(|v| v.is_finite() && *v > 0.0)
+            && anchor_offset.iter().all(|v| v.is_finite())
+        {
+            Some(Self {
+                half_size,
+                anchor_offset,
+                one_way,
+            })
+        } else {
+            None
+        }
+    }
+
+    /// World-space box of this collider at `translation`:
+    /// `[left, right, top, bottom]`.
+    pub fn world_box(&self, translation: [f32; 3]) -> [f32; 4] {
+        let cx = translation[0] + self.anchor_offset[0];
+        let cy = translation[1] + self.anchor_offset[1];
+        [
+            cx - self.half_size[0],
+            cx + self.half_size[0],
+            cy + self.half_size[1],
+            cy - self.half_size[1],
+        ]
+    }
+}
+
+impl Default for PlatformCollider {
+    /// 16×16 world-unit half extents (32×32 body, the sample sprite
+    /// size), centred on the origin, solid. Only a fallback for a
+    /// profile actor whose scene authored no explicit collider.
+    fn default() -> Self {
+        Self {
+            half_size: [16.0, 16.0],
+            anchor_offset: [0.0, 0.0],
+            one_way: false,
+        }
+    }
+}
+
+/// Shared platformer physics profile (TASK-578): the authored,
+/// per-actor constants every route (editor preview / Play, headless
+/// SDK and `play-scene`, native `play-window`) integrates with the
+/// same fixed step. Presence of this component on an actor opts it
+/// out of the legacy impulse jump (TASK-555 characterisation) into
+/// gravity + swept landing; legacy scenes without it keep the
+/// legacy profile bit-for-bit — migration is optative, never
+/// automatic.
+///
+/// Defaults deliberately equal the preview integrator's constants
+/// (gravity 1400 u/s², terminal fall 900 u/s, jump impulse at
+/// force 1.0 = 650 u/s, TASK-147/555): a profile actor's arc rises
+/// ≈151 world units, the same arc the Play preview numbers pin, so
+/// editor, SDK and Player predict one another.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "bevy2d", derive(Component))]
+pub struct PlatformProfile {
+    /// Gravity, world units/s².
+    pub gravity: f32,
+    /// Terminal fall speed, world units/s (positive bound).
+    pub max_fall_speed: f32,
+    /// Take-off velocity on a grounded jump, world units/s.
+    pub jump_velocity: f32,
+}
+
+impl Default for PlatformProfile {
+    fn default() -> Self {
+        Self {
+            gravity: 1400.0,
+            max_fall_speed: 900.0,
+            jump_velocity: 650.0,
+        }
+    }
+}
+
+/// Runtime velocity state of a [`PlatformProfile`] actor (like
+/// [`EnemyDirection`], seeded at construction): horizontal velocity
+/// is driven per tick by the owning route (player input ×
+/// `PlayerController.speed`, or the logic route's `velocity_x`
+/// outputs), vertical velocity is owned by the platform integrator
+/// plus grounded jump/impulse launches. `grounded` is maintained by
+/// the integrator every substep and gates the next launch — a
+/// second jump is possible only after a landing sets it again.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "bevy2d", derive(Component))]
+pub struct PlatformBody {
+    /// Velocity in world units/s: `[vx, vy]`.
+    pub velocity: [f32; 2],
+    /// `true` while the collider rests on a landed top.
+    pub grounded: bool,
+}
+
+impl Default for PlatformBody {
+    fn default() -> Self {
+        Self {
+            velocity: [0.0, 0.0],
+            grounded: false,
+        }
+    }
+}
+
+fn field_f32(values: &Value, key: &str, fallback: f32) -> f32 {
+    values
+        .get(key)
+        .and_then(Value::as_f64)
+        .map(|v| v as f32)
+        .filter(|v| v.is_finite())
+        .unwrap_or(fallback)
+}
+
+/// Parse a `game.PlatformProfile` component's values. Missing or
+/// non-finite fields fall back to [`PlatformProfile::default`];
+/// physically meaningless values (non-positive gravity/terminal
+/// fall/jump velocity) also fall back per field, so a malformed
+/// scene degrades to the shared defaults instead of NaN physics.
+pub fn parse_platform_profile(values: &Value) -> PlatformProfile {
+    let default = PlatformProfile::default();
+    let positive = |key: &str, fallback: f32| {
+        let v = field_f32(values, key, fallback);
+        if v > 0.0 { v } else { fallback }
+    };
+    PlatformProfile {
+        gravity: positive("gravity", default.gravity),
+        max_fall_speed: positive("max_fall_speed", default.max_fall_speed),
+        jump_velocity: positive("jump_velocity", default.jump_velocity),
+    }
+}
+
+/// Parse a `game.PlatformCollider` component's values
+/// (`half_width`, `half_height`, `anchor_x`, `anchor_y`, `one_way`)
+/// in world units. Invalid half extents fall back to
+/// [`PlatformCollider::default`]; the anchor is explicit authored
+/// data and is preserved whenever finite.
+pub fn parse_platform_collider(values: &Value) -> PlatformCollider {
+    let default = PlatformCollider::default();
+    let half_size = [
+        field_f32(values, "half_width", default.half_size[0]),
+        field_f32(values, "half_height", default.half_size[1]),
+    ];
+    let anchor_offset = [
+        field_f32(values, "anchor_x", default.anchor_offset[0]),
+        field_f32(values, "anchor_y", default.anchor_offset[1]),
+    ];
+    let one_way = values
+        .get("one_way")
+        .and_then(Value::as_bool)
+        .unwrap_or(default.one_way);
+    PlatformCollider::new(half_size, anchor_offset, one_way).unwrap_or(PlatformCollider {
+        anchor_offset,
+        ..default
+    })
+}
+
 /// Bevy mirror of `game.EnemyPatrol` (see
 /// `examples/platformer-minimal/schemas/game.EnemyPatrol.schema.json`).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -308,6 +491,10 @@ pub struct GameplayComponents {
     pub pickup: bool,
     pub hazard: bool,
     pub goal: bool,
+    /// TASK-578: optative platformer profile + explicit collider.
+    /// `None` (legacy scenes) keeps the legacy impulse profile.
+    pub platform_profile: Option<PlatformProfile>,
+    pub platform_collider: Option<PlatformCollider>,
 }
 
 impl GameplayComponents {
@@ -327,6 +514,12 @@ impl GameplayComponents {
                 }
                 "game.EnemyPatrol" => {
                     resolved.enemy_patrol = Some(parse_enemy_patrol(values));
+                }
+                "game.PlatformProfile" => {
+                    resolved.platform_profile = Some(parse_platform_profile(values));
+                }
+                "game.PlatformCollider" => {
+                    resolved.platform_collider = Some(parse_platform_collider(values));
                 }
                 _ => {}
             }
@@ -368,6 +561,19 @@ impl GameplayComponents {
         if self.goal {
             cmd.insert(Goal);
         }
+        if let Some(profile) = self.platform_profile {
+            cmd.insert(profile);
+            // Authored placement is taken as resting (the preview
+            // `Velocity` spawn precedent): the integrator's first
+            // substeps prove or clear `grounded` this same tick.
+            cmd.insert(PlatformBody {
+                grounded: true,
+                ..PlatformBody::default()
+            });
+        }
+        if let Some(collider) = self.platform_collider {
+            cmd.insert(collider);
+        }
     }
 
     /// Insert every resolved component into an already-spawned entity
@@ -391,6 +597,19 @@ impl GameplayComponents {
         }
         if self.goal {
             entity.insert(Goal);
+        }
+        if let Some(profile) = self.platform_profile {
+            entity.insert(profile);
+            // Authored placement is taken as resting (the preview
+            // `Velocity` spawn precedent): the integrator's first
+            // substeps prove or clear `grounded` this same tick.
+            entity.insert(PlatformBody {
+                grounded: true,
+                ..PlatformBody::default()
+            });
+        }
+        if let Some(collider) = self.platform_collider {
+            entity.insert(collider);
         }
     }
 }
@@ -498,5 +717,80 @@ mod movement_owner_tests {
             "unresolved both-routes still integrates exactly once (legacy route)"
         );
         assert_eq!(effective_movement_owner(false, false, None), None);
+    }
+}
+
+// TASK-578: explicit-unit parsing + optative resolution.
+#[cfg(test)]
+mod platform_profile_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn profile_parse_defaults_match_preview_constants() {
+        let profile = parse_platform_profile(&json!({}));
+        assert_eq!(
+            profile,
+            PlatformProfile {
+                gravity: 1400.0,
+                max_fall_speed: 900.0,
+                jump_velocity: 650.0,
+            },
+            "defaults equal the preview integrator constants (TASK-147)"
+        );
+        // Non-finite / non-positive authored values degrade per field.
+        let degraded = parse_platform_profile(&json!({
+            "gravity": -5.0, "max_fall_speed": 0.0, "jump_velocity": 700.0
+        }));
+        assert_eq!(degraded.gravity, 1400.0);
+        assert_eq!(degraded.max_fall_speed, 900.0);
+        assert_eq!(degraded.jump_velocity, 700.0);
+    }
+
+    #[test]
+    fn collider_parse_keeps_explicit_anchor_and_units() {
+        let collider = parse_platform_collider(&json!({
+            "half_width": 24.0, "half_height": 12.0,
+            "anchor_x": 0.0, "anchor_y": 12.0, "one_way": true
+        }));
+        assert_eq!(collider.half_size, [24.0, 12.0]);
+        assert_eq!(collider.anchor_offset, [0.0, 12.0]);
+        assert!(collider.one_way);
+        // Feet-anchored body at translation y=100: bottom at 100.
+        let world_box = collider.world_box([0.0, 100.0, 0.0]);
+        assert_eq!(world_box[3], 100.0, "bottom = origin + anchor - half");
+        assert_eq!(world_box[2], 124.0, "top");
+        // Invalid extents fall back; finite anchor is preserved.
+        let fallback = parse_platform_collider(&json!({
+            "half_width": -1.0, "anchor_x": 3.0
+        }));
+        assert_eq!(fallback.half_size, [16.0, 16.0]);
+        assert_eq!(fallback.anchor_offset, [3.0, 0.0]);
+        assert_eq!(
+            PlatformCollider::new([0.0, 1.0], [0.0, 0.0], false),
+            None,
+            "zero half extent is rejected by the validated constructor"
+        );
+    }
+
+    #[test]
+    fn from_components_resolves_profile_optatively() {
+        let legacy = GameplayComponents::from_components(
+            "Player",
+            [("game.PlayerController", &json!({"speed": 200.0}))],
+        );
+        assert_eq!(legacy.platform_profile, None, "legacy scene: no profile");
+        assert_eq!(legacy.platform_collider, None);
+
+        let profiled = GameplayComponents::from_components(
+            "Player",
+            [
+                ("game.PlatformProfile", &json!({"gravity": 1200.0})),
+                ("game.PlatformCollider", &json!({"half_width": 20.0})),
+            ],
+        );
+        assert_eq!(profiled.platform_profile.unwrap().gravity, 1200.0);
+        assert_eq!(profiled.platform_profile.unwrap().jump_velocity, 650.0);
+        assert_eq!(profiled.platform_collider.unwrap().half_size, [20.0, 16.0]);
     }
 }

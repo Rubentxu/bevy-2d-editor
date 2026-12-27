@@ -63,7 +63,7 @@ use crate::components::EnemyDirection;
 #[cfg(feature = "bevy2d")]
 use crate::enemy_patrol::enemy_patrol_system;
 #[cfg(feature = "bevy2d")]
-use crate::jump::{JumpState, jump_system};
+use crate::jump::{JumpState, PlatformClock, jump_system, platform_profile_system};
 #[cfg(feature = "bevy2d")]
 use crate::lab::{
     LabState, lab_carry_system, lab_mover_system, lab_platform_system, lab_projectile_system,
@@ -235,6 +235,20 @@ pub fn clear_movement_inputs(world: &mut World) {
     if let Some(mut clock) = world.get_resource_mut::<MovementClock>() {
         clock.reset();
     }
+    // TASK-578: the platform profile's accumulator/edge memory and
+    // every body's velocity reset with the same boundary; bodies
+    // start ungrounded and must re-prove floor contact this run
+    // (no phantom jump from a stale grounded flag or fall speed).
+    if let Some(mut clock) = world.get_resource_mut::<PlatformClock>() {
+        clock.reset();
+    }
+    {
+        let mut q = world.query::<&mut crate::components::PlatformBody>();
+        for mut body in q.iter_mut(world) {
+            body.velocity = [0.0, 0.0];
+            body.grounded = false;
+        }
+    }
     if let Some(mut jump) = world.get_resource_mut::<JumpState>() {
         jump.space_was_pressed = false;
     }
@@ -262,6 +276,7 @@ pub fn set_manual_clock(world: &mut World, dt: Duration) {
 pub fn init_gameplay_resources(app: &mut App) {
     app.init_resource::<JumpState>();
     app.init_resource::<MovementClock>();
+    app.init_resource::<PlatformClock>();
     app.init_resource::<MatchState>();
     // Lab observable state (TASK-229): inert until Lab behaviours
     // are spawned, so pre-existing profiles are unaffected.
@@ -278,11 +293,16 @@ pub fn init_gameplay_resources(app: &mut App) {
 /// system functions with ordering/gating instead of calling this.
 #[cfg(feature = "bevy2d")]
 pub fn add_gameplay_systems(app: &mut App) {
+    // TASK-578 fixed order (AC2): legacy movement/jump (profile
+    // actors skipped) → platform integrator (input edge → launch →
+    // 1/60 sub-steps → swept landing) → patrol/lab → pickup
+    // collection sees post-landing positions → match outcome last.
     app.add_systems(
         Update,
         (
             player_movement_system,
             jump_system,
+            platform_profile_system,
             enemy_patrol_system,
             pickup_collision_system,
             // TASK-569: pickup burst fragments (spawned by the
@@ -308,6 +328,7 @@ pub fn add_gameplay_systems(app: &mut App) {
             .chain()
             .after(player_movement_system)
             .after(jump_system)
+            .after(platform_profile_system)
             .after(enemy_patrol_system)
             .before(pickup_collision_system),
     );
@@ -316,6 +337,7 @@ pub fn add_gameplay_systems(app: &mut App) {
         match_outcome_system
             .after(player_movement_system)
             .after(jump_system)
+            .after(platform_profile_system)
             .after(enemy_patrol_system)
             .after(pickup_collision_system)
             .after(lab_sensing_system),
