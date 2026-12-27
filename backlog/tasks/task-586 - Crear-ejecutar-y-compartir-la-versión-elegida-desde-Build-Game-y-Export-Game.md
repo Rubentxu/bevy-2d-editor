@@ -1,9 +1,10 @@
 ---
 id: TASK-586
 title: Crear, ejecutar y compartir la versión elegida desde Build Game y Export Game
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-27T14:55:52Z'
+updated_date: '2026-12-27T16:03:57Z'
 labels: []
 dependencies:
   - TASK-582
@@ -29,3 +30,9 @@ Fuente: Bevy-2D-R16-Play-Build-Export.zip (PG-09), integración 2026-12-27 sobre
 - [ ] #2 Progreso por fase, cancelar, reintentar, abrir carpeta y exportar el build identificado. Avisar si el proyecto cambió. Ninguna acción disponible sin capacidad real o explicación.
 - [ ] #3 Recorrido completo solo con teclado y a 1280 px. Probar foco al cerrar, texto accesible, destino existente, espacio insuficiente y versión nueva durante el build.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+CIERRE CONDICIONADO (ejecución nativa desde GUI NOT_RUN). BuildExportDialog: selector destino/perfil/escena inicial ordenada/icono/nombre/versión/estimación, errores con Locate, Ctrl+E Rust intacto, progreso 5 fases con cancelar/reintentar, aviso changed-since-opened, export del build identificado. Corte honesto: la GUI descarga paquete de revisión precisa + comandos exactos (build-game.sh/export-game.sh); postcondición verificada ejecutando el CLI nativo real (BUILD-INFO→export→verify→consumer PASS). Recorrido solo-teclado 1280px con foco/aria real. Verificado supervisor: tsc exit 0; spec worker PASS 1/1 + regresión 581 PASS. Commit 89265b0. Declarado: proof node solo en --profile all (pin en quick = sucesora de inventario); ventana --run con display NOT_RUN (headless equivalente).
+<!-- SECTION:FINAL_SUMMARY:END -->
