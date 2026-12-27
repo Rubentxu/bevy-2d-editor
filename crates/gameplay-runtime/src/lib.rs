@@ -31,6 +31,7 @@
 // `movement`, `match_state` — the latter's captured-entity
 // state is Bevy-typed) are gated whole; mixed modules gate
 // their execution items in place.
+pub mod campaign;
 pub mod collision;
 pub mod components;
 #[cfg(feature = "bevy2d")]
@@ -45,6 +46,12 @@ pub mod reachability;
 pub mod replay;
 pub mod runtime;
 
+pub use campaign::{
+    CampaignCatalog, CampaignLevel, CampaignProgress, CampaignRunner, HudSnapshot, LevelRecord,
+    LoadedSave, OutcomeAction, SAVE_APP_DIR, SAVE_BACKUP_FILE_NAME, SAVE_FILE_NAME,
+    SAVE_FORMAT_VERSION, SaveOutcome, SaveSource, SaveStore, default_save_dir, resolve_save_dir,
+    sanitize_game_id,
+};
 pub use collision::PICKUP_HITBOX_HALF;
 #[cfg(feature = "bevy2d")]
 pub use collision::{

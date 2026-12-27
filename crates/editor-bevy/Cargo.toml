@@ -10,7 +10,7 @@ license = "MIT OR Apache-2.0"
 crate-type = ["rlib"]
 
 [dependencies]
-bevy = { version = "0.20.1", default-features = false, features = ["2d", "png"] }
+bevy = { version = "0.20.1", default-features = false, features = ["2d", "png", "audio", "wav"] }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 console_error_panic_hook = "0.1"
