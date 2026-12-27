@@ -242,7 +242,23 @@ pub fn evaluate_logic_binding_headless(
     entity_bits: u64,
     held_keys: &HashSet<String>,
 ) -> Result<Vec<crate::actuator_bus::ActuatorOutput>, LogicError> {
-    evaluate_logic_binding_inner(asset_id, version, entity_bits, None, Some(held_keys))?;
+    evaluate_logic_binding_headless_with_sensors(asset_id, version, entity_bits, held_keys, None)
+}
+
+/// TASK-613: headless twin of [`evaluate_logic_binding_with_sensors`]
+/// — positional sensors (`sensor.collision` / `sensor.proximity`)
+/// read the per-step producer snapshot instead of the inert
+/// defaults, so coin/proximity recipes evaluate with the same
+/// world data in Player and harness as in the preview. `None`
+/// keeps the historical inert behaviour.
+pub fn evaluate_logic_binding_headless_with_sensors(
+    asset_id: &str,
+    version: u32,
+    entity_bits: u64,
+    held_keys: &HashSet<String>,
+    snapshot: Option<&crate::positional_sensors::PositionalSensorSnapshot>,
+) -> Result<Vec<crate::actuator_bus::ActuatorOutput>, LogicError> {
+    evaluate_logic_binding_inner(asset_id, version, entity_bits, snapshot, Some(held_keys))?;
     Ok(crate::actuator_bus::drain_actuator_outputs()
         .into_iter()
         .filter(|o| o.entity_bits == entity_bits)
@@ -365,10 +381,21 @@ fn warn_headless_logic(message: &str) {
 /// once) and the demand for an explicit owner is diagnosed once
 /// per actor. Actors without a body are evaluated and drained but
 /// not moved (no integrator exists for them in these profiles).
+///
+/// TASK-613: when the app installs a
+/// [`PositionalSensorSnapshot`](crate::positional_sensors::PositionalSensorSnapshot)
+/// (the producer runs before this system in Player and harness,
+/// exactly as in the preview), positional sensors read it, and
+/// `actuator.emit_signal` outputs of positional recipes are gated
+/// to the producer's rising edge this step — the headless twin of
+/// the preview's dirty-dispatch-on-edge, so a coin signal fires
+/// once per entry instead of once per tick stayed inside (no
+/// double count next to the `Pickup` score route).
 #[allow(clippy::type_complexity)]
 pub fn evaluate_logic_bindings_system(
     keys: Res<ButtonInput<KeyCode>>,
     mut diagnostics: Option<ResMut<HeadlessLogicDiagnostics>>,
+    snapshot: Option<Res<crate::positional_sensors::PositionalSensorSnapshot>>,
     mut q: Query<(
         Entity,
         Option<&crate::bevy_logic_binding::LogicBinding>,
@@ -417,24 +444,64 @@ pub fn evaluate_logic_bindings_system(
         {
             continue;
         }
-        let outputs =
-            match evaluate_logic_binding_headless(&asset_id, version, entity.to_bits(), &held_keys)
-            {
-                Ok(outputs) => outputs,
-                Err(error) => {
-                    let diagnosed = diagnostics
-                        .as_deref_mut()
-                        .is_some_and(|d| d.seen.insert((entity.to_bits(), asset_id.clone())));
-                    if diagnosed {
-                        warn_headless_logic(&format!(
-                            "[editor-bevy] logic binding {} on entity {} not evaluated: {error}",
-                            asset_id,
-                            entity.to_bits()
-                        ));
-                    }
-                    continue;
+        let mut outputs = match evaluate_logic_binding_headless_with_sensors(
+            &asset_id,
+            version,
+            entity.to_bits(),
+            &held_keys,
+            snapshot.as_deref(),
+        ) {
+            Ok(outputs) => outputs,
+            Err(error) => {
+                let diagnosed = diagnostics
+                    .as_deref_mut()
+                    .is_some_and(|d| d.seen.insert((entity.to_bits(), asset_id.clone())));
+                if diagnosed {
+                    warn_headless_logic(&format!(
+                        "[editor-bevy] logic binding {} on entity {} not evaluated: {error}",
+                        asset_id,
+                        entity.to_bits()
+                    ));
                 }
-            };
+                continue;
+            }
+        };
+        // TASK-613 signal gate: a positional recipe's emit_signal
+        // outputs pass only on the producer's rising edge this
+        // step (preview parity: dirty dispatch fires on the edge).
+        // Without a snapshot there is nothing to gate against and
+        // outputs keep the historical every-tick behaviour.
+        if let Some(snap) = snapshot.as_deref() {
+            if let Some(asset) = get_logic_graph_asset(&asset_id) {
+                let sensor_nodes: Vec<&NodeId> = asset
+                    .nodes
+                    .iter()
+                    .filter(|n| {
+                        matches!(
+                            n.node_type_id.as_str(),
+                            "sensor.collision" | "sensor.proximity"
+                        )
+                    })
+                    .map(|n| &n.node_id)
+                    .collect();
+                if !sensor_nodes.is_empty() {
+                    let fired = sensor_nodes
+                        .iter()
+                        .any(|n| snap.fired_edge(entity.to_bits(), n));
+                    if !fired {
+                        let signal_ids: HashSet<&str> = asset
+                            .nodes
+                            .iter()
+                            .filter(|n| n.node_type_id.as_str() == "actuator.emit_signal")
+                            .filter_map(|n| {
+                                n.field_values.get("signal_id").and_then(|v| v.as_str())
+                            })
+                            .collect();
+                        outputs.retain(|o| !signal_ids.contains(o.field.as_str()));
+                    }
+                }
+            }
+        }
         if let Some(mut body) = body {
             apply_logic_outputs_to_platform_body(&outputs, &mut body);
         }

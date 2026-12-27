@@ -222,6 +222,19 @@ pub fn build_document_app(doc: &SceneDocument) -> Result<App, PlaytestError> {
         schedule.set_executor(bevy::ecs::schedule::SingleThreadedExecutor::new());
     });
     app.init_resource::<HeadlessLogicDiagnostics>();
+    // TASK-613: positional producer before the shared evaluation,
+    // exactly as in the preview — coin/proximity recipes read the
+    // same per-step snapshot and register activations in this
+    // harness. Producer-only bindings (no Bevy LogicBinding after a
+    // restore) are covered via their LogicBindingData link.
+    app.init_resource::<crate::positional_sensors::PositionalSensorSnapshot>();
+    app.init_resource::<crate::positional_sensors::SensorActivationLog>();
+    app.init_resource::<crate::sensor_state_cache::SensorStateCache>();
+    app.add_systems(
+        Update,
+        crate::positional_sensors::update_positional_sensors
+            .before(evaluate_logic_bindings_system),
+    );
     app.add_systems(
         Update,
         evaluate_logic_bindings_system.before(platform_profile_system),

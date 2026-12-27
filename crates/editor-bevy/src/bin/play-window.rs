@@ -2213,6 +2213,12 @@ fn register_player_systems(app: &mut App, audio_device_available: bool) {
     app.init_resource::<PlayerWindowState>();
     app.init_resource::<WasdMirrorState>();
     app.init_resource::<HeadlessLogicDiagnostics>();
+    // TASK-613 (declared minimal wiring; title/progress/results are
+    // TASK-617's): positional producer snapshot + activation
+    // register, same producer the preview and harness run per step.
+    app.init_resource::<editor_bevy::positional_sensors::PositionalSensorSnapshot>();
+    app.init_resource::<editor_bevy::positional_sensors::SensorActivationLog>();
+    app.init_resource::<editor_bevy::sensor_state_cache::SensorStateCache>();
     // TASK-584: cue observer over the default bank; audible
     // only when the caller declares a device (window app with
     // its audio backend present), silent-recorded otherwise.
@@ -2236,6 +2242,14 @@ fn register_player_systems(app: &mut App, audio_device_available: bool) {
     // per fixed tick through the shared system (owner-guarded,
     // TASK-612 AC2), before the platform integrator consumes the
     // intents recorded on the bodies this same tick.
+    // TASK-613: positional producer immediately before the shared
+    // evaluation (preview/harness parity for coin/proximity).
+    app.add_systems(
+        FixedUpdate,
+        editor_bevy::positional_sensors::update_positional_sensors
+            .before(evaluate_logic_bindings_system)
+            .run_if(fixed_step_allowed),
+    );
     app.add_systems(
         FixedUpdate,
         evaluate_logic_bindings_system
@@ -4117,6 +4131,108 @@ mod tests {
         let mut app2 = build_headless_player_app(&doc, None);
         let trace2 = drive_logic_tape(&mut app2);
         assert_eq!(trace2, trace1, "fresh reload reproduces the tape exactly");
+    }
+
+    #[test]
+    fn coin_proximity_tape_matches_preview_and_harness_in_window() {
+        // TASK-613 AC1/AC2 (Player route): the same 10-step tape
+        // (fuera → borde gap2 → toque → dentro ×2 → salida →
+        // fuera → cruce rápido → salida → dentro) over coin and
+        // proximity owners resting at x=0 (100px boxes, half-sum
+        // 100) registers actor/emitter/tick once per entry.
+        // Declared minimal TASK-613 wiring in
+        // `register_player_systems`; no title/progress/results code.
+        let json = r#"{
+ "version": "0.1", "scene_id": "task613-fixture", "name": "Task613Fixture",
+ "entities": [
+  {"id": "p", "name": "Player", "components": [
+    {"type_id": "editor.Name", "values": {"name": "Player"}},
+    {"type_id": "editor.Transform2D", "values": {"translation": {"x": 500.0, "y": -174.0}, "rotation": 0.0, "scale": {"x": 1.0, "y": 1.0}}},
+    {"type_id": "editor.Sprite2D", "values": {"asset": "", "color": {"r": 0.2, "g": 0.4, "b": 0.9, "a": 1.0}, "anchor": "Center"}},
+    {"type_id": "editor.Visible", "values": {"visible": true}},
+    {"type_id": "game.PlayerController", "values": {"speed": 200.0, "jump_force": 400.0}}
+  ]},
+  {"id": "c", "name": "Coin", "components": [
+    {"type_id": "editor.Name", "values": {"name": "Coin"}},
+    {"type_id": "editor.Transform2D", "values": {"translation": {"x": 0.0, "y": -174.0}, "rotation": 0.0, "scale": {"x": 1.0, "y": 1.0}}},
+    {"type_id": "editor.Sprite2D", "values": {"asset": "", "color": {"r": 0.95, "g": 0.8, "b": 0.2, "a": 1.0}, "anchor": "Center"}},
+    {"type_id": "editor.Visible", "values": {"visible": true}},
+    {"type_id": "editor.LogicBinding", "values": {"asset_id": "lga_recipe_coin", "version": 1}}
+  ]},
+  {"id": "z", "name": "Zone", "components": [
+    {"type_id": "editor.Name", "values": {"name": "Zone"}},
+    {"type_id": "editor.Transform2D", "values": {"translation": {"x": 0.0, "y": -174.0}, "rotation": 0.0, "scale": {"x": 1.0, "y": 1.0}}},
+    {"type_id": "editor.Sprite2D", "values": {"asset": "", "color": {"r": 0.2, "g": 0.9, "b": 0.4, "a": 1.0}, "anchor": "Center"}},
+    {"type_id": "editor.Visible", "values": {"visible": true}},
+    {"type_id": "editor.LogicBinding", "values": {"asset_id": "lga_recipe_proximity", "version": 1}}
+  ]},
+  {"id": "g", "name": "Ground", "components": [
+    {"type_id": "editor.Name", "values": {"name": "Ground"}},
+    {"type_id": "editor.Transform2D", "values": {"translation": {"x": 0.0, "y": -244.0}, "rotation": 0.0, "scale": {"x": 896.0, "y": 40.0}}},
+    {"type_id": "editor.Sprite2D", "values": {"asset": "", "color": {"r": 0.3, "g": 0.6, "b": 0.3, "a": 1.0}, "anchor": "Center"}},
+    {"type_id": "editor.Visible", "values": {"visible": true}},
+    {"type_id": "game.PlatformCollider", "values": {"half_width": 448.0, "half_height": 20.0, "anchor_x": 0.0, "anchor_y": 0.0, "one_way": false}}
+  ]}
+ ]}"#;
+        let value: serde_json::Value = serde_json::from_str(json).unwrap();
+        let doc = scene_asset_from_editor_scene_json(&value, "/tmp/task613/fixture.scene.json");
+        let mut app = build_headless_player_app(&doc, None);
+        let coin = named_entity(app.world(), "Coin");
+        let zone = named_entity(app.world(), "Zone");
+        let player = named_entity(app.world(), "Player");
+        let sensor_coin = editor_model::logic_graph::NodeId::new("sensor_coin");
+        let sensor_prox = editor_model::logic_graph::NodeId::new("sensor_prox");
+        let steps: [(f32, f32, f32); 10] = [
+            (500.0, 0.0, 400.0),
+            (102.0, 0.0, 2.0),
+            (100.0, 1.0, 0.0),
+            (0.0, 1.0, 0.0),
+            (0.0, 1.0, 0.0),
+            (500.0, 0.0, 400.0),
+            (600.0, 0.0, 500.0),
+            (-500.0, 1.0, 0.0),
+            (-500.0, 0.0, 400.0),
+            (0.0, 1.0, 0.0),
+        ];
+        for (step, (dx, want_coin, want_gap)) in steps.iter().enumerate() {
+            app.world_mut()
+                .get_mut::<Transform>(player)
+                .unwrap()
+                .translation
+                .x = *dx;
+            drive_headless_tick(&mut app, TickInput::NONE);
+            let snap = app
+                .world()
+                .resource::<editor_bevy::positional_sensors::PositionalSensorSnapshot>();
+            assert_eq!(
+                snap.get(coin.to_bits(), &sensor_coin),
+                Some(*want_coin),
+                "player step {step} dx={dx} coin"
+            );
+            assert_eq!(
+                snap.get(zone.to_bits(), &sensor_prox),
+                Some(*want_gap),
+                "player step {step} dx={dx} proximity gap"
+            );
+        }
+        let log = app
+            .world()
+            .resource::<editor_bevy::positional_sensors::SensorActivationLog>();
+        let coins = log.for_actor(coin.to_bits());
+        let prox = log.for_actor(zone.to_bits());
+        assert_eq!(coins.len(), 3, "player coin entries: {coins:?}");
+        assert_eq!(prox.len(), 3, "player proximity entries: {prox:?}");
+        for (entry, want_tick) in coins.iter().zip([2u64, 7, 9]) {
+            assert_eq!(entry.tick, want_tick, "player coin tick: {entry:?}");
+            assert_eq!(entry.actor_name, "Coin");
+            assert_eq!(entry.emitter_bits, player.to_bits());
+            assert_eq!(entry.emitter_name, "Player");
+            assert_eq!(entry.signal_id.as_deref(), Some("coin_collected"));
+        }
+        for (entry, want_tick) in prox.iter().zip([2u64, 7, 9]) {
+            assert_eq!(entry.tick, want_tick, "player proximity tick: {entry:?}");
+            assert_eq!(entry.signal_id.as_deref(), Some("player_nearby"));
+        }
     }
 
     #[test]

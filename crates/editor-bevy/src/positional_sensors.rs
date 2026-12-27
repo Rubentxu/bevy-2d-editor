@@ -29,6 +29,36 @@
 //! Evaluators stay thin readers: `evaluate_logic_binding_with_sensors`
 //! (logic_evaluator.rs) overlays the snapshot value for positional sensor
 //! nodes; without a snapshot they emit the inert defaults (0.0 / MAX).
+//!
+//! TASK-613 (BR-03): the same producer feeds every destination —
+//! the preview (Play and Edit), the Player window and the headless
+//! harness all run this system once per world step before evaluating
+//! bindings, so coin (`sensor.collision`) and proximity
+//! (`sensor.proximity`) read the same per-step world data
+//! (positions/bounds as of that step, `MatchState.tick` when the
+//! profile carries one, else a per-step counter).
+//!
+//! Legacy label resolution stays explicit and unchanged:
+//! `target_tag` matches effective names after trimming, ASCII
+//! case-insensitively; the owner never matches itself; an empty
+//! tag matches nothing (fail-closed); many matches resolve as
+//! before (any overlap for collision, minimum gap for proximity).
+//! When more than one entity matches, the resolution is ambiguous:
+//! the producer records it in
+//! [`PositionalSensorSnapshot::ambiguous_targets`] (matched bits
+//! sorted, identical on every run with the same world) and warns
+//! once per distinct matched set — but still resolves with the
+//! legacy any/min rule, so the existing proximity contract (strict
+//! downstream compare, edge-only firing) is preserved.
+//!
+//! Fast crossings: endpoint positions are the snapshot value,
+//! except that a target which started and ended the step outside
+//! but whose swept path intersected the owner during the step
+//! (previous→current AABBs) counts as intersecting for that step
+//! (value 1.0 / gap 0.0). A target leaving the volume still reads
+//! its endpoint value on the exit step. Every rising edge appends
+//! to [`SensorActivationLog`] with tick, actor (sensor owner),
+//! emitter (matched target), node, signal and value.
 
 use std::collections::{HashMap, HashSet};
 
@@ -161,33 +191,187 @@ pub fn compute_sensor_value_among(
     owner: &Aabb,
     matched: &[SensorCandidate],
 ) -> (f32, bool) {
-    let mut has_target = false;
-    let mut best_gap = f32::MAX;
-    for cand in matched {
-        if cand.entity_bits == owner_bits {
-            continue;
+    let eval = evaluate_sensor_among(
+        is_collision,
+        owner_bits,
+        owner,
+        None,
+        matched,
+        &HashMap::new(),
+    );
+    (eval.value, eval.has_target)
+}
+
+/// Result of one sensor evaluation: the port value, whether any
+/// target matched, and the deterministic emitter — the matched
+/// candidate that determines the value (first overlapping by
+/// entity bits for collision, nearest by gap with lowest-bits
+/// tie-break for proximity; TASK-613).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SensorEval {
+    pub value: f32,
+    pub has_target: bool,
+    pub chosen_bits: Option<u64>,
+}
+
+fn aabb_center(a: &Aabb) -> (f32, f32) {
+    ((a.min_x + a.max_x) / 2.0, (a.min_y + a.max_y) / 2.0)
+}
+
+fn translate_aabb(a: &Aabb, dx: f32, dy: f32) -> Aabb {
+    Aabb {
+        min_x: a.min_x + dx,
+        min_y: a.min_y + dy,
+        max_x: a.max_x + dx,
+        max_y: a.max_y + dy,
+    }
+}
+
+fn union_aabb(a: &Aabb, b: &Aabb) -> Aabb {
+    Aabb {
+        min_x: a.min_x.min(b.min_x),
+        min_y: a.min_y.min(b.min_y),
+        max_x: a.max_x.max(b.max_x),
+        max_y: a.max_y.max(b.max_y),
+    }
+}
+
+/// Swept box of a candidate relative to the owner: the union of
+/// its previous box (re-expressed in the owner's current frame)
+/// and its current box — the AABB of the volume the candidate
+/// swept through during the step (TASK-613 fast crossings).
+fn swept_relative_aabb(
+    owner_prev: Option<Aabb>,
+    owner: &Aabb,
+    cand_prev: Option<Aabb>,
+    cand: &Aabb,
+) -> Aabb {
+    let start = match (owner_prev, cand_prev) {
+        (Some(op), Some(cp)) => {
+            let (ocx, ocy) = aabb_center(owner);
+            let (opx, opy) = aabb_center(&op);
+            translate_aabb(&cp, ocx - opx, ocy - opy)
         }
-        has_target = true;
+        (None, Some(cp)) => cp,
+        _ => return *cand,
+    };
+    union_aabb(&start, cand)
+}
+
+/// Evaluate one sensor over already-matched candidates, with the
+/// previous step's boxes for fast-crossing detection (TASK-613):
+/// the endpoint value wins, except a candidate that was outside
+/// at both endpoints but swept through the owner counts as
+/// intersecting this step. Candidates are considered in ascending
+/// `entity_bits` order so the chosen emitter is reproducible.
+pub fn evaluate_sensor_among(
+    is_collision: bool,
+    owner_bits: u64,
+    owner: &Aabb,
+    owner_prev: Option<Aabb>,
+    matched: &[SensorCandidate],
+    prev: &HashMap<u64, Aabb>,
+) -> SensorEval {
+    let mut sorted: Vec<&SensorCandidate> = matched
+        .iter()
+        .filter(|c| c.entity_bits != owner_bits)
+        .collect();
+    sorted.sort_by_key(|c| c.entity_bits);
+    let has_target = !sorted.is_empty();
+
+    // Endpoint evaluation (the historical instantaneous rule).
+    let mut chosen_bits: Option<u64> = None;
+    let mut best_gap = f32::MAX;
+    let mut endpoint_hit = false;
+    for cand in &sorted {
         if is_collision {
             if aabb_overlap(owner, &cand.aabb) {
-                return (1.0, true);
+                endpoint_hit = true;
+                chosen_bits = Some(cand.entity_bits);
+                break;
             }
         } else {
             let gap = aabb_gap(owner, &cand.aabb);
             if gap == 0.0 {
-                return (0.0, true);
+                endpoint_hit = true;
+                chosen_bits = Some(cand.entity_bits);
+                best_gap = 0.0;
+                break;
             }
             if gap < best_gap {
                 best_gap = gap;
+                chosen_bits = Some(cand.entity_bits);
             }
         }
     }
+
+    // Fast crossing: outside at both endpoints, path intersects.
+    let mut cross_bits: Option<u64> = None;
+    if !endpoint_hit {
+        let owner_prev_box = owner_prev.unwrap_or(*owner);
+        for cand in &sorted {
+            let Some(cand_prev) = prev.get(&cand.entity_bits).copied() else {
+                continue;
+            };
+            let prev_hit = if is_collision {
+                aabb_overlap(&owner_prev_box, &cand_prev)
+            } else {
+                aabb_gap(&owner_prev_box, &cand_prev) == 0.0
+            };
+            if prev_hit {
+                continue;
+            }
+            let swept = swept_relative_aabb(owner_prev, owner, Some(cand_prev), &cand.aabb);
+            let crossed = if is_collision {
+                aabb_overlap(owner, &swept)
+            } else {
+                aabb_gap(owner, &swept) == 0.0
+            };
+            if crossed {
+                cross_bits = Some(cand.entity_bits);
+                break;
+            }
+        }
+    }
+
     if is_collision {
-        (0.0, has_target)
+        if endpoint_hit {
+            SensorEval {
+                value: 1.0,
+                has_target,
+                chosen_bits,
+            }
+        } else if let Some(bits) = cross_bits {
+            SensorEval {
+                value: 1.0,
+                has_target,
+                chosen_bits: Some(bits),
+            }
+        } else {
+            SensorEval {
+                value: 0.0,
+                has_target,
+                chosen_bits: None,
+            }
+        }
+    } else if cross_bits.is_some() {
+        SensorEval {
+            value: 0.0,
+            has_target,
+            chosen_bits: cross_bits,
+        }
     } else if has_target {
-        (best_gap, true)
+        SensorEval {
+            value: best_gap,
+            has_target,
+            chosen_bits,
+        }
     } else {
-        (f32::MAX, false)
+        SensorEval {
+            value: f32::MAX,
+            has_target,
+            chosen_bits: None,
+        }
     }
 }
 
@@ -206,13 +390,27 @@ pub fn group_candidates(candidates: &[SensorCandidate]) -> HashMap<String, Vec<S
 // Snapshot resource
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// Per-frame positional sensor values keyed by `(entity_bits, node_id)`.
-/// Rebuilt by the producer every frame; evaluators read it via
+/// Per-step positional sensor values keyed by `(entity_bits, node_id)`.
+/// Rebuilt by the producer every step; evaluators read it via
 /// `evaluate_logic_binding_with_sensors`. No entry = no snapshot =
 /// evaluator inert defaults (0.0 collision, `f32::MAX` proximity).
+///
+/// TASK-613 additions: the rising edges fired this step
+/// ([`fired_edge`](Self::fired_edge), used by the headless evaluator
+/// to emit signals once per entry), the ambiguous legacy-label
+/// resolutions observed this step
+/// ([`ambiguous_targets`](Self::ambiguous_targets)), the previous
+/// step's candidate boxes (fast-crossing sweep), and a step
+/// counter used as tick fallback when the app carries no
+/// `MatchState`.
 #[derive(Resource, Debug, Default)]
 pub struct PositionalSensorSnapshot {
     values: HashMap<(u64, NodeId), f32>,
+    edges_fired: std::collections::HashSet<(u64, NodeId)>,
+    ambiguous_targets: Vec<AmbiguousSensorTarget>,
+    previous_aabbs: HashMap<u64, Aabb>,
+    ambiguous_warned: std::collections::HashSet<String>,
+    step_counter: u64,
 }
 
 impl PositionalSensorSnapshot {
@@ -224,8 +422,27 @@ impl PositionalSensorSnapshot {
         self.values.insert((entity_bits, node_id), value);
     }
 
+    /// Start a new producer step: drop last step's values, edges
+    /// and ambiguity records (previous boxes and the one-time-warn
+    /// memory survive) and return this step's counter index.
+    pub fn begin_step(&mut self) -> u64 {
+        let step = self.step_counter;
+        self.step_counter += 1;
+        self.values.clear();
+        self.edges_fired.clear();
+        self.ambiguous_targets.clear();
+        step
+    }
+
+    /// Full reset of per-step state (values, edges, ambiguity and
+    /// previous boxes); the step counter and warn memory restart.
     pub fn clear(&mut self) {
         self.values.clear();
+        self.edges_fired.clear();
+        self.ambiguous_targets.clear();
+        self.previous_aabbs.clear();
+        self.ambiguous_warned.clear();
+        self.step_counter = 0;
     }
 
     pub fn len(&self) -> usize {
@@ -235,6 +452,156 @@ impl PositionalSensorSnapshot {
     pub fn is_empty(&self) -> bool {
         self.values.is_empty()
     }
+
+    /// Whether the sensor fired its rising edge in the current step.
+    pub fn fired_edge(&self, entity_bits: u64, node_id: &NodeId) -> bool {
+        self.edges_fired.contains(&(entity_bits, node_id.clone()))
+    }
+
+    /// Ambiguous legacy-label resolutions recorded this step
+    /// (more than one matched target), in producer order.
+    pub fn ambiguous_targets(&self) -> &[AmbiguousSensorTarget] {
+        &self.ambiguous_targets
+    }
+
+    /// Previous step's box for one candidate (fast-crossing sweep).
+    pub fn previous_aabb(&self, entity_bits: u64) -> Option<Aabb> {
+        self.previous_aabbs.get(&entity_bits).copied()
+    }
+}
+
+/// One ambiguous legacy `target_tag` resolution observed in a
+/// step (TASK-613): more than one entity matched the label. The
+/// matched set is sorted by entity bits so the record is
+/// identical on every run over the same world.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AmbiguousSensorTarget {
+    pub tick: u64,
+    pub owner_bits: u64,
+    pub owner_name: String,
+    pub sensor_node_id: NodeId,
+    /// Authored `target_tag` (trimmed).
+    pub target_tag: String,
+    /// `(entity_bits, effective_name)` of every matched entity
+    /// (owner excluded), sorted by bits.
+    pub matched: Vec<(u64, String)>,
+}
+
+/// Which positional sensor recipe activated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SensorActivationKind {
+    Collision,
+    Proximity,
+}
+
+impl SensorActivationKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Collision => "collision",
+            Self::Proximity => "proximity",
+        }
+    }
+}
+
+/// One recorded positional-sensor activation (TASK-613, AC2):
+/// appended by the producer on each rising edge, in every
+/// destination. `actor` is the sensor owner (the entity carrying
+/// the binding, e.g. the coin); `emitter` is the matched target
+/// that caused the activation (e.g. the player); `tick` is the
+/// step's `MatchState.tick` when present, else the producer's
+/// step counter.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SensorActivation {
+    pub tick: u64,
+    pub actor_bits: u64,
+    pub actor_name: String,
+    pub emitter_bits: u64,
+    pub emitter_name: String,
+    pub sensor_node_id: NodeId,
+    /// Downstream `actuator.emit_signal` id, when the graph wires
+    /// the sensor to one (compare-mediated or direct).
+    pub signal_id: Option<String>,
+    pub value: f32,
+    pub kind: SensorActivationKind,
+}
+
+/// Append-only register of positional-sensor activations
+/// (TASK-613). Installed by every destination (preview, Player,
+/// harness); the producer appends on rising edges only, so one
+/// entry per entry into the volume — never per tick stayed inside.
+#[derive(Resource, Debug, Default)]
+pub struct SensorActivationLog {
+    entries: Vec<SensorActivation>,
+}
+
+impl SensorActivationLog {
+    pub fn push(&mut self, entry: SensorActivation) {
+        self.entries.push(entry);
+    }
+
+    pub fn entries(&self) -> &[SensorActivation] {
+        &self.entries
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub fn clear(&mut self) {
+        self.entries.clear();
+    }
+
+    /// Activations whose actor (sensor owner) is `actor_bits`, in
+    /// recording order.
+    pub fn for_actor(&self, actor_bits: u64) -> Vec<&SensorActivation> {
+        self.entries
+            .iter()
+            .filter(|e| e.actor_bits == actor_bits)
+            .collect()
+    }
+
+    /// Activations for one downstream signal id, in recording order.
+    pub fn for_signal(&self, signal_id: &str) -> Vec<&SensorActivation> {
+        self.entries
+            .iter()
+            .filter(|e| e.signal_id.as_deref() == Some(signal_id))
+            .collect()
+    }
+}
+
+/// Downstream `actuator.emit_signal` id for a sensor node, if the
+/// graph wires it (directly or through one compare) to an emit
+/// node. First match in asset edge order (TASK-613 register).
+pub fn downstream_signal_id(asset: &LogicGraphAsset, sensor_node: &NodeId) -> Option<String> {
+    let signal_of = |node_id: &NodeId| -> Option<String> {
+        asset
+            .nodes
+            .iter()
+            .find(|n| &n.node_id == node_id && n.node_type_id.as_str() == "actuator.emit_signal")
+            .and_then(|n| n.field_values.get("signal_id"))
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string())
+    };
+    for edge in &asset.edges {
+        if edge.from_node != *sensor_node {
+            continue;
+        }
+        if let Some(signal) = signal_of(&edge.to_node) {
+            return Some(signal);
+        }
+        for edge2 in &asset.edges {
+            if edge2.from_node == edge.to_node {
+                if let Some(signal) = signal_of(&edge2.to_node) {
+                    return Some(signal);
+                }
+            }
+        }
+    }
+    None
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -325,15 +692,26 @@ pub fn build_candidates(
         .collect()
 }
 
-/// Positional sensor producer (TASK-161). Runs in Play before
+/// Positional sensor producer (TASK-161; per-step register and
+/// ambiguity signalling TASK-613). Runs in Play before
 /// `dispatch_dirty_bindings` and in Edit after `rebuild_preview_world`
-/// before `apply_actuator_outputs_in_preview`. Writes the snapshot and
-/// fires `SensorEvent` only on the 0→1 edge; prunes `SensorStateCache`
-/// to live entities (the leak spike §3.5 flagged).
+/// before `apply_actuator_outputs_in_preview`; Player and harness
+/// run it once per world step before the shared headless evaluation.
+/// Writes the snapshot and fires `SensorEvent` only on the 0→1 edge;
+/// prunes `SensorStateCache` to live entities (the leak spike §3.5
+/// flagged). `tick` comes from `MatchState` when the profile
+/// carries one, else from the snapshot's per-step counter.
 #[allow(clippy::type_complexity)]
 pub fn update_positional_sensors(
     mut commands: Commands,
-    bindings: Query<(Entity, &LogicBinding)>,
+    // Binding identity: the Bevy component when present, else the
+    // plain-data link a match restore respawns (TASK-612/613), so a
+    // restored coin/proximity owner keeps producing sensors.
+    bindings: Query<(
+        Entity,
+        Option<&LogicBinding>,
+        Option<&gameplay_runtime::components::LogicBindingData>,
+    )>,
     entities: Query<(
         Entity,
         &Transform,
@@ -344,22 +722,34 @@ pub fn update_positional_sensors(
     images: Option<Res<Assets<Image>>>,
     mut snapshot: ResMut<PositionalSensorSnapshot>,
     mut cache: Option<ResMut<SensorStateCache>>,
+    mut log: Option<ResMut<SensorActivationLog>>,
+    match_state: Option<Res<gameplay_runtime::MatchState>>,
 ) {
     use crate::logic_evaluator::get_logic_graph_asset;
 
     let candidates = build_candidates(&entities, images.as_deref());
     let groups = group_candidates(&candidates);
     let live_bits: HashSet<u64> = candidates.iter().map(|c| c.entity_bits).collect();
-    snapshot.clear();
+    let step_index = snapshot.begin_step();
+    let tick = match_state.as_deref().map(|s| s.tick).unwrap_or(step_index);
+    let prev_boxes = snapshot.previous_aabbs.clone();
 
-    for (entity, binding) in bindings.iter() {
+    for (entity, binding, data) in bindings.iter() {
+        let Some(asset_id) = binding
+            .as_ref()
+            .map(|b| b.asset_id.clone())
+            .or_else(|| data.as_ref().map(|d| d.asset_id.clone()))
+        else {
+            continue;
+        };
         let entity_bits = entity.to_bits();
         let Some(owner) = candidates.iter().find(|c| c.entity_bits == entity_bits) else {
             continue;
         };
-        let Some(asset) = get_logic_graph_asset(&binding.asset_id) else {
+        let Some(asset) = get_logic_graph_asset(&asset_id) else {
             continue;
         };
+        let owner_prev = prev_boxes.get(&entity_bits).copied();
         for node in &asset.nodes {
             let is_collision = match node.node_type_id.as_str() {
                 "sensor.collision" => true,
@@ -374,28 +764,102 @@ pub fn update_positional_sensors(
             // Fail-closed: an empty tag matches nothing, not even unnamed
             // candidates (grouped under "").
             let tag = target_tag.trim();
-            let matched = if tag.is_empty() {
-                &[][..]
+            let matched: &[SensorCandidate] = if tag.is_empty() {
+                &[]
             } else {
                 groups
                     .get(&tag.to_ascii_lowercase())
                     .map(|v| v.as_slice())
                     .unwrap_or(&[])
             };
-            let (value, has_target) =
-                compute_sensor_value_among(is_collision, entity_bits, &owner.aabb, matched);
+            let eval = evaluate_sensor_among(
+                is_collision,
+                entity_bits,
+                &owner.aabb,
+                owner_prev,
+                matched,
+                &prev_boxes,
+            );
+            let value = eval.value;
             snapshot.set(entity_bits, node.node_id.clone(), value);
-            let active = sensor_is_active(&asset, node, value, has_target);
+
+            // TASK-613 ambiguity: >1 matched target for the legacy
+            // label. Recorded sorted (reproducible) and warned once
+            // per distinct matched set; resolution stays any/min.
+            let mut matched_sorted: Vec<(u64, String)> = matched
+                .iter()
+                .filter(|c| c.entity_bits != entity_bits)
+                .map(|c| (c.entity_bits, c.effective_name.clone()))
+                .collect();
+            matched_sorted.sort();
+            if matched_sorted.len() > 1 {
+                let warn_key = format!(
+                    "{}|{}|{}|{:?}",
+                    entity_bits,
+                    node.node_id.as_str(),
+                    tag,
+                    matched_sorted.iter().map(|(b, _)| b).collect::<Vec<_>>()
+                );
+                if snapshot.ambiguous_warned.insert(warn_key) {
+                    eprintln!(
+                        "[editor-bevy] positional sensor {} on entity {} ({}): ambiguous \
+                         target_tag '{}' matches {} entities {:?}; legacy any/min \
+                         resolution applied — narrow the label or rename targets to \
+                         disambiguate",
+                        node.node_id.as_str(),
+                        entity_bits,
+                        owner.effective_name,
+                        tag,
+                        matched_sorted.len(),
+                        matched_sorted
+                    );
+                }
+                snapshot.ambiguous_targets.push(AmbiguousSensorTarget {
+                    tick,
+                    owner_bits: entity_bits,
+                    owner_name: owner.effective_name.clone(),
+                    sensor_node_id: node.node_id.clone(),
+                    target_tag: tag.to_string(),
+                    matched: matched_sorted,
+                });
+            }
+
+            let active = sensor_is_active(&asset, node, value, eval.has_target);
             let prev = cache
                 .as_deref()
                 .map(|c| c.get_previous(entity_bits, &node.node_id))
                 .unwrap_or(false);
             if SensorStateCache::was_edge_fire(prev, active) {
+                snapshot
+                    .edges_fired
+                    .insert((entity_bits, node.node_id.clone()));
                 commands.trigger(SensorEvent {
                     entity_bits,
                     node_id: node.node_id.clone(),
                     payload: Some(PortValue::Float(value)),
                 });
+                if let Some(log) = log.as_deref_mut() {
+                    let chosen = eval
+                        .chosen_bits
+                        .and_then(|bits| candidates.iter().find(|c| c.entity_bits == bits));
+                    log.push(SensorActivation {
+                        tick,
+                        actor_bits: entity_bits,
+                        actor_name: owner.effective_name.clone(),
+                        emitter_bits: chosen.map(|c| c.entity_bits).unwrap_or(entity_bits),
+                        emitter_name: chosen
+                            .map(|c| c.effective_name.clone())
+                            .unwrap_or_else(|| owner.effective_name.clone()),
+                        sensor_node_id: node.node_id.clone(),
+                        signal_id: downstream_signal_id(&asset, &node.node_id),
+                        value,
+                        kind: if is_collision {
+                            SensorActivationKind::Collision
+                        } else {
+                            SensorActivationKind::Proximity
+                        },
+                    });
+                }
             }
             if let Some(cache) = cache.as_deref_mut() {
                 cache.update(entity_bits, node.node_id.clone(), active);
@@ -403,6 +867,12 @@ pub fn update_positional_sensors(
         }
     }
 
+    // Previous-step boxes for the next sweep, pruned to live entities.
+    snapshot.previous_aabbs = candidates
+        .iter()
+        .map(|c| (c.entity_bits, c.aabb))
+        .filter(|(bits, _)| live_bits.contains(bits))
+        .collect();
     if let Some(cache) = cache.as_deref_mut() {
         cache.retain_entities(&live_bits);
     }
@@ -885,6 +1355,69 @@ mod tests {
         assert!(
             median < std::time::Duration::from_millis(1),
             "producer pass median {median:?} exceeds the 1ms TASK-161 budget"
+        );
+    }
+
+    // ── TASK-613: fast-crossing sweep + deterministic emitter ──
+
+    #[test]
+    fn swept_crossing_outside_to_outside_counts_intersecting() {
+        let owner = box_at(0.0, 0.0, 40.0);
+        let prev = HashMap::from([(7u64, box_at(-200.0, 0.0, 40.0))]);
+        let crossed = vec![cand(7, "Player", box_at(200.0, 0.0, 40.0))];
+        let eval = evaluate_sensor_among(true, 1, &owner, Some(owner), &crossed, &prev);
+        assert_eq!(eval.value, 1.0, "endpoint outside but path crossed");
+        assert_eq!(eval.chosen_bits, Some(7));
+        let evalp = evaluate_sensor_among(false, 1, &owner, Some(owner), &crossed, &prev);
+        assert_eq!(evalp.value, 0.0, "proximity min gap along the crossing path is 0");
+        // Same-side move outside→outside far away: no crossing.
+        let stayed = vec![cand(7, "Player", box_at(-300.0, 0.0, 40.0))];
+        let eval2 = evaluate_sensor_among(true, 1, &owner, Some(owner), &stayed, &prev);
+        assert_eq!(eval2.value, 0.0);
+        assert_eq!(eval2.chosen_bits, None);
+    }
+
+    #[test]
+    fn exit_step_reads_endpoint_not_swept_path() {
+        // Inside at previous step, outside now: the exit step value
+        // is the endpoint (0.0), preserving the historical
+        // instantaneous snapshot on the way out.
+        let owner = box_at(0.0, 0.0, 40.0);
+        let prev = HashMap::from([(7u64, box_at(0.0, 0.0, 40.0))]);
+        let outside = vec![cand(7, "Player", box_at(200.0, 0.0, 40.0))];
+        let eval = evaluate_sensor_among(true, 1, &owner, Some(owner), &outside, &prev);
+        assert_eq!(eval.value, 0.0);
+        let evalp = evaluate_sensor_among(false, 1, &owner, Some(owner), &outside, &prev);
+        assert_eq!(evalp.value, 160.0, "exit gap is the endpoint gap");
+    }
+
+    #[test]
+    fn emitter_choice_is_deterministic_nearest_then_lowest_bits() {
+        let owner = box_at(0.0, 0.0, 10.0);
+        let candidates = vec![
+            cand(9, "Player", box_at(30.0, 0.0, 10.0)), // gap 20
+            cand(3, "Player", box_at(-30.0, 0.0, 10.0)), // gap 20 (tie)
+            cand(5, "Player", box_at(18.0, 0.0, 10.0)), // gap 8 (nearest)
+        ];
+        let eval = evaluate_sensor_among(false, 1, &owner, None, &candidates, &HashMap::new());
+        assert_eq!(eval.value, 8.0);
+        assert_eq!(eval.chosen_bits, Some(5), "nearest wins");
+        let tie = vec![candidates[0].clone(), candidates[1].clone()];
+        let eval = evaluate_sensor_among(false, 1, &owner, None, &tie, &HashMap::new());
+        assert_eq!(eval.chosen_bits, Some(3), "tie breaks to lowest bits");
+    }
+
+    #[test]
+    fn downstream_signal_follows_compare_to_emit() {
+        let asset = proximity_chain_asset("test/t613-signal");
+        assert_eq!(
+            downstream_signal_id(&asset, &NodeId::new("sensor_prox")).as_deref(),
+            Some("player_nearby")
+        );
+        assert_eq!(
+            downstream_signal_id(&asset, &NodeId::new("ctrl_compare")).as_deref(),
+            Some("player_nearby"),
+            "direct sensor predecessor resolves too"
         );
     }
 }
