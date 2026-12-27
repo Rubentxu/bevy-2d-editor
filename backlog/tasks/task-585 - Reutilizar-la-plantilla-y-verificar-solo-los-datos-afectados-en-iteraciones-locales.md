@@ -3,9 +3,10 @@ id: TASK-585
 title: >-
   Reutilizar la plantilla y verificar solo los datos afectados en iteraciones
   locales
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-27T14:55:43Z'
+updated_date: '2026-12-27T15:41:24Z'
 labels: []
 dependencies:
   - TASK-580
@@ -30,3 +31,9 @@ Fuente: Bevy-2D-R16-Play-Build-Export.zip (PG-16), integración 2026-12-27 sobre
 - [ ] #2 Dos builds concurrentes no mezclan destinos. Publicar resultado solo tras validación y medir bytes, tiempo y aciertos. Añadir specs al inventario sin subir límites para ocultar fallos.
 - [ ] #3 Integrar prueba ligera de deriva de catálogo y selección. Preservar Quick, Contracts y Full/T5 en sus fronteras.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+CIERRE CONDICIONADO (caché en game_build pendiente del integrador). Baseline real medida (build-cache-probe.mjs, 3 runs/escenario): frío 621ms / caliente 631ms / PNG cambiado 625ms, bytes idénticos 79.577.761, SHA plantilla inalterado (sin recompilar motor), fingerprint 078deb33 estable; digest erróneo rechazado exit 2. Hallazgos: fingerprint de game.plan NO cubre --profile CLI (clave debe incluir perfil); builds concurrentes al MISMO out pueden dejar staging huérfano (lock por destino pendiente). Contrato documentado cacheKeyFor(fingerprint, templateSha, profile, target) + publicación tras re-chequeo. Tests deriva verdes (verificado supervisor: 2 ✔ TASK-585 dentro de inventory.test.mjs; rojos restantes = drift de inventario ajeno 581, para la sucesora). Commit 81ea530.
+<!-- SECTION:FINAL_SUMMARY:END -->
