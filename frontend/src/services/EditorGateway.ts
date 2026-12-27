@@ -31,7 +31,7 @@
  */
 
 import { waitForEditorReady } from "../editor-ready/wait";
-import { parseTypedWasmError } from "../sdk/errors";
+import { parseTypedWasmError } from "./typed-wasm-error";
 import { getEngineBridge } from "../engine-bridge";
 
 /**
@@ -1456,6 +1456,8 @@ export function getBridgeFn(
  * write/export throws are the shared `{code, message}` JSON
  * string; legacy plain-string throws keep `code` absent and the
  * raw text as `error` (identical to the pre-336 behaviour).
+ * TASK-623: the parser is bridge-local (`typed-wasm-error.ts`,
+ * reading the Rust `error_object()` contract) — no SDK import.
  */
 function wasmThrownError(e: unknown): { error: string; code?: string } {
   const raw = e instanceof Error ? e.message : String(e);

@@ -12,8 +12,9 @@
  * TS↔Rust wire-contract golden (`crates/editor-protocol/
  * wire-contract.json`, generated from Rust — never hand-written
  * here): scene snapshot, pending changeset and typed error
- * shapes must match what this suite's fake bridge and the SDK
- * error mapper expect, so a Rust wire change that regenerates
+ * shapes must match what this suite's fake bridge and the bridge
+ * typed-error parser (`typed-wasm-error.ts`, TASK-623 — formerly
+ * the SDK error mapper) expect, so a Rust wire change that regenerates
  * the golden breaks this proof until TS catches up. What is
  * simulated, and declared as such:
  *   - the WebMCP client: a fake `modelContext` with Chromium 151
@@ -69,11 +70,7 @@ import {
   type BuildExportSource,
 } from "./build-export-handoff";
 import { sha256Hex } from "./project-backup";
-import {
-  SDK_MAPPED_ERROR_CODES,
-  parseTypedWasmError,
-  sdkErrorFromCliFailure,
-} from "../sdk/errors";
+import { parseTypedWasmError } from "./typed-wasm-error";
 
 // ── tiny assertion helpers (no test framework in this repo; the quick
 // gate's frontend-node-tests stage compiles+runs this file) ──────────────
@@ -1207,8 +1204,8 @@ async function main(): Promise<void> {
   eq(pgDescribed.ok, true, "describe playground.run: found in catalog");
 
   // TASK-331: the Rust-generated wire-contract golden must match
-  // the shapes this suite (fake bridge) and the SDK error mapper
-  // expect. Regenerating the golden after a Rust serde change
+  // the shapes this suite (fake bridge) and the bridge typed-error
+  // parser expect. Regenerating the golden after a Rust serde change
   // breaks these assertions until the TS side is updated.
   const wireGolden = await loadWireContractGolden();
   eq(
@@ -1276,28 +1273,10 @@ async function main(): Promise<void> {
     "Coin",
     "wire golden: applied op created the golden entity",
   );
-  // The SDK error mapper must read the Rust typed error verbatim:
-  // `code` discriminates the kind, revision fields map across.
-  const mappedGoldenError = sdkErrorFromCliFailure({
-    exitCode: 4,
-    command: "wire-contract",
-    stderr: JSON.stringify({
-      ok: false,
-      command: "wire-contract",
-      error: wireGolden.typed_error,
-    }),
-  });
-  eq(
-    mappedGoldenError.kind,
-    "revision_conflict",
-    "wire golden: SDK mapper kind from typed_error code",
-  );
-  check(
-    mappedGoldenError.kind === "revision_conflict" &&
-      mappedGoldenError.expectedRevision === "3:scene-1" &&
-      mappedGoldenError.actualRevision === "4:scene-1",
-    "wire golden: SDK mapper reads expected/actual revision",
-  );
+  // TASK-623: the bridge typed-error parser reads the Rust typed
+  // error verbatim — `code`/`message` plus expected/actual revision
+  // (asserted with the rest of the golden typed-error checks below;
+  // this replaces the former SDK CLI-mapper check on the same case).
 
   // TASK-336: the golden publishes the full Rust `ErrorCode`
   // vocabulary; every code TS branches on must be declared there.
@@ -1315,7 +1294,16 @@ async function main(): Promise<void> {
     "wire golden: error_codes is sorted",
   );
   const TS_CONSUMED_ERROR_CODES: readonly string[] = [
-    ...SDK_MAPPED_ERROR_CODES,
+    // Codes the bridge/tests branch on or emit (TASK-623: formerly
+    // `SDK_MAPPED_ERROR_CODES` from src/sdk; the Rust golden above
+    // is the authority these are checked against):
+    "not_found",
+    "already_exists",
+    "revision_conflict",
+    "invalid_input",
+    "incompatible_kit",
+    "permission_denied",
+    "store_error",
     // Typed WASM write lane (gateway receipts + importer throws):
     "unsupported",
     "invalid_actor",
@@ -1350,6 +1338,16 @@ async function main(): Promise<void> {
   check(
     parsedTyped.message.length > 0,
     "wire golden: parseTypedWasmError reads typed_error message",
+  );
+  eq(
+    parsedTyped.expectedRevision,
+    "3:scene-1",
+    "TASK-623 wire golden: bridge parser conserves expected_revision",
+  );
+  eq(
+    parsedTyped.actualRevision,
+    "4:scene-1",
+    "TASK-623 wire golden: bridge parser conserves actual_revision",
   );
   check(
     parsedTyped.recoveryRequired === undefined,
@@ -1398,27 +1396,27 @@ async function main(): Promise<void> {
         "injected gallery failure on call 3",
     "TASK-421: parser surfaces divergent resources typed",
   );
-  // The SDK mapper must map every consumed code to its kind.
-  const EXPECTED_CODE_KINDS: ReadonlyArray<readonly [string, string]> = [
-    ["not_found", "not_found"],
-    ["already_exists", "already_exists"],
-    ["revision_conflict", "revision_conflict"],
-    ["invalid_input", "invalid_input"],
-    ["incompatible_kit", "incompatible_kit"],
-    ["permission_denied", "permission_denied"],
-    ["store_error", "store_error"],
+  // TASK-623: the bridge parser must conserve every consumed code
+  // and its message verbatim (formerly the SDK CLI mapper loop).
+  const EXPECTED_CONSUMED_CODES: readonly string[] = [
+    "not_found",
+    "already_exists",
+    "revision_conflict",
+    "invalid_input",
+    "incompatible_kit",
+    "permission_denied",
+    "store_error",
   ];
-  for (const [code, kind] of EXPECTED_CODE_KINDS) {
-    const mapped = sdkErrorFromCliFailure({
-      exitCode: 4,
-      command: "wire-contract",
-      stderr: JSON.stringify({
-        ok: false,
-        command: "wire-contract",
-        error: { code, message: `golden probe for ${code}` },
-      }),
-    });
-    eq(mapped.kind, kind, `wire golden: SDK mapper maps code ${code}`);
+  for (const code of EXPECTED_CONSUMED_CODES) {
+    const parsed = parseTypedWasmError(
+      JSON.stringify({ code, message: `golden probe for ${code}` }),
+    );
+    eq(parsed.code, code, `wire golden: bridge parser conserves code ${code}`);
+    eq(
+      parsed.message,
+      `golden probe for ${code}`,
+      `wire golden: bridge parser conserves message for ${code}`,
+    );
   }
 
   // TASK-498: coherent observation + own-result revision + typed

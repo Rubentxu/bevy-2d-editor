@@ -14,7 +14,7 @@
  */
 
 import { waitForEditorReady } from "../editor-ready/wait";
-import { parseTypedWasmError } from "../sdk/errors";
+import { parseTypedWasmError } from "./typed-wasm-error";
 import { getEngineBridge } from "../engine-bridge";
 
 /** Window augmented with the WASM bridge. */
@@ -147,7 +147,8 @@ async function callNoArg<T>(
  * TASK-336: map a thrown WASM value onto the failure variant.
  * Typed importer throws are the shared `{code, message}` JSON
  * string (e.g. `code: "unsupported"`); legacy plain strings keep
- * the raw text with no `code`.
+ * the raw text with no `code`. TASK-623: bridge-local parser
+ * (`typed-wasm-error.ts`) — no SDK import.
  */
 function importerFailure(e: unknown): {
   ok: false;

@@ -1139,6 +1139,91 @@ function proofLogicDegradedRecovery595(): void {
   }
 }
 
+// ── TASK-623: typed WASM throws through the bridge-local parser ────────────
+
+async function proofTypedWasmErrorBridge623(): Promise<void> {
+  // A Rust `error_object()` throw (revision conflict, golden shape)
+  // reaches the gateway consumer as the frozen `{error, code}` pair:
+  // message verbatim, stable Rust code discriminating. The parser
+  // (`typed-wasm-error.ts`) additionally conserves expected/actual
+  // revision — asserted over the wire-contract golden in the WebMCP
+  // node proof; the gateway surface itself is unchanged.
+  const conflictMessage =
+    "proposal revision conflict: expected base 3:scene-1, actual 4:scene-1; refusing to apply stale proposal";
+  const conflictRun = createEditorGateway({
+    playground_run_graphic: () => {
+      throw JSON.stringify({
+        code: "revision_conflict",
+        message: conflictMessage,
+        expected_revision: "3:scene-1",
+        actual_revision: "4:scene-1",
+      });
+    },
+  });
+  const conflictResult = await conflictRun.runPlaygroundFlow({ flow_id: "f" });
+  check(!conflictResult.ok, "TASK-623 gateway: typed revision_conflict errors");
+  eq(
+    conflictResult.ok ? null : conflictResult.error,
+    conflictMessage,
+    "TASK-623 gateway: typed message conserved verbatim",
+  );
+  eq(
+    conflictResult.ok ? null : conflictResult.code,
+    "revision_conflict",
+    "TASK-623 gateway: typed code conserved (Rust ErrorCode string)",
+  );
+
+  // Recovery-required throw (TASK-421): code/message stay verbatim
+  // on the gateway surface; consumers branch on `code`, never text.
+  const recoveryMessage =
+    "apply failed at op 1: apply of ChangeSet 'cs1' failed: RECOVERY REQUIRED: rollback failed";
+  const recoveryRun = createEditorGateway({
+    playground_run_graphic: () => {
+      throw JSON.stringify({
+        code: "apply_failed",
+        message: recoveryMessage,
+        index: 1,
+        reason: "apply of ChangeSet 'cs1' failed: RECOVERY REQUIRED",
+        cause: "injected gallery failure on call 2",
+        recovery_required: true,
+        divergent_resources: [
+          {
+            index: 0,
+            target_path: "scenes/a.scene.json",
+            error: "injected gallery failure on call 3",
+          },
+        ],
+      });
+    },
+  });
+  const recoveryResult = await recoveryRun.runPlaygroundFlow({ flow_id: "f" });
+  check(!recoveryResult.ok, "TASK-623 gateway: recovery throw errors");
+  eq(
+    recoveryResult.ok ? null : recoveryResult.code,
+    "apply_failed",
+    "TASK-623 gateway: recovery throw keeps apply_failed code",
+  );
+
+  // Legacy plain-string throw: raw text, no code (pre-336 behaviour).
+  const plainRun = createEditorGateway({
+    playground_run_graphic: () => {
+      throw "boom plain";
+    },
+  });
+  const plainResult = await plainRun.runPlaygroundFlow({ flow_id: "f" });
+  check(!plainResult.ok, "TASK-623 gateway: plain throw errors");
+  eq(
+    plainResult.ok ? null : plainResult.error,
+    "boom plain",
+    "TASK-623 gateway: plain throw keeps raw text",
+  );
+  eq(
+    plainResult.ok ? "present" : plainResult.code,
+    undefined,
+    "TASK-623 gateway: plain throw carries no code",
+  );
+}
+
 // ── run ────────────────────────────────────────────────────────────────────
 
 async function main(): Promise<void> {
@@ -1149,6 +1234,7 @@ async function main(): Promise<void> {
   );
   await proofGatewayDecoding();
   await proofTypedCallBridge();
+  await proofTypedWasmErrorBridge623();
   proofLogicCapabilityAndClassifier();
   proofLogicReadHealth();
   await proofLogicObservation495();
