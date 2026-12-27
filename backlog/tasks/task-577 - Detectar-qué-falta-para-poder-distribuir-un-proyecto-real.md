@@ -1,9 +1,10 @@
 ---
 id: TASK-577
 title: Detectar qué falta para poder distribuir un proyecto real
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-27T14:54:34Z'
+updated_date: '2026-12-27T15:13:12Z'
 labels: []
 dependencies: []
 priority: high
@@ -27,3 +28,9 @@ Fuente: Bevy-2D-R16-Play-Build-Export.zip (PG-04), integración 2026-12-27 sobre
 - [ ] #2 Diagnósticos navegables de controlador, gráfica o plugin no soportado, archivo ausente, formato incompatible, ID duplicado, pérdida de semántica y destino sin plantilla. Distinguir error bloqueante de aviso cosmético.
 - [ ] #3 Ejecutar en seco sin crear salida ni arrancar ventana. Cambiar una dependencia invalida el plan. Cubrir LUMI y otro proyecto sin rutas fijas.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+editor-game-plan-cli (doctor/game_plan.rs): perfil/inicio/escenas ordenadas/transiciones/cierre transitivo con orígenes y variantes; 8 diagnósticos bloqueantes + semantic_loss/unreachable como aviso, navegables (code/severity/origin_path/origin_ref/hint); fingerprint con inputs por fichero, fingerprint_is_current para invalidación; dry-run puro (list/read/exists). Verificado por supervisor: --test game_plan 13/13. Commit 2758b3e. Plan LUMI real: 8 escenas, lumi.png ausente detectado bloqueante (exit 1).
+<!-- SECTION:FINAL_SUMMARY:END -->
