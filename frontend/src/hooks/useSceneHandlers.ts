@@ -1917,21 +1917,18 @@ export function useSceneHandlers(
     async (name: string, copyContent = false) => {
       // TASK-28: creating a scene from a dirty asset/code document
       // defers behind that guard (continuation creates + lands in
-      // scene mode); from scene mode creation never switches away
-      // from the current scene, so dirty scene edits are preserved
-      // by the backend registry and no guard is needed there.
+      // scene mode).
       if (guardDialogOpen) return;
       // TASK-539: `copyContent` is true only when the user ticked
       // the create dialog's explicit copy option — the default
       // create is always an empty scene, never a silent clone.
       if (deferSceneTarget({ type: "scene-create", name, copyContent }))
         return;
+      let createdId: string;
       try {
-        if (copyContent) {
-          await sceneCreateCopy(name);
-        } else {
-          await sceneCreate(name);
-        }
+        createdId = copyContent
+          ? await sceneCreateCopy(name)
+          : await sceneCreate(name);
       } catch (e) {
         // TASK-537: a refused create (e.g. MAX_SCENES) must surface
         // instead of becoming an unhandled rejection behind the
@@ -1939,9 +1936,53 @@ export function useSceneHandlers(
         addToast(`Create scene failed: ${e}`, "error");
         return;
       }
+      const observation = await scenes.refresh();
+      // TASK-573: creating from the dialog activates the new tab.
+      // Rust `scene_create` still never claims current from a
+      // focused provisional document (TASK-537), so activation is
+      // this explicit switch — through `switchSceneNow`, the same
+      // guarded path as a tab click: a dirty current scene opens
+      // the unsaved-changes guard first (Save persists and lands
+      // here, Discard lands here without saving, Cancel keeps
+      // editing the current scene with the new tab registered but
+      // inactive). `createdId` is the registry id actually used
+      // (deduplicated on a name clash), matched against the
+      // just-published observation.
+      if (!observation.scenes.some((s) => s.id === createdId)) {
+        addToast(
+          `Created scene "${createdId}" but it was not observed in the scene list — activate it from its tab when it appears`,
+          "error",
+        );
+        return;
+      }
+      if (createdId === scenes.currentId) return;
+      let switched: boolean;
+      try {
+        switched = await switchSceneNow(createdId);
+      } catch (e) {
+        addToast(
+          `Created scene "${createdId}" but activating it failed: ${e}`,
+          "error",
+        );
+        return;
+      }
+      if (!switched) return;
       await scenes.refresh();
+      // Same landing as a tab click from a document mode: creating
+      // from a clean asset/code document shows the new scene.
+      if (DOCUMENT_TARGET_MODES.has(workspace.editorMode)) {
+        requestMode("scene");
+      }
     },
-    [scenes, guardDialogOpen, deferSceneTarget, addToast],
+    [
+      scenes,
+      guardDialogOpen,
+      deferSceneTarget,
+      addToast,
+      switchSceneNow,
+      workspace,
+      requestMode,
+    ],
   );
 
   const handleDeleteScene = useCallback(
@@ -2340,14 +2381,32 @@ export function useSceneHandlers(
       }
       if (target?.type === "scene-create") {
         // TASK-539: the deferred continuation honors the same
-        // explicit copy choice the dialog recorded.
-        void (target.copyContent
-          ? sceneCreateCopy(target.name)
-          : sceneCreate(target.name))
-          .then(() => scenes.refresh())
-          .then(() => {
-            workspace.setEditorMode("scene");
-          });
+        // explicit copy choice the dialog recorded. TASK-573: it
+        // also activates the new scene like the immediate path —
+        // through `switchSceneNow`, so a still-dirty scene opens
+        // its unsaved-changes guard instead of being bypassed.
+        void (async () => {
+          let createdId: string;
+          try {
+            createdId = target.copyContent
+              ? await sceneCreateCopy(target.name)
+              : await sceneCreate(target.name);
+          } catch (e) {
+            addToast(`Create scene failed: ${e}`, "error");
+            return;
+          }
+          await scenes.refresh();
+          try {
+            await switchSceneNow(createdId);
+          } catch (e) {
+            addToast(
+              `Created scene "${createdId}" but activating it failed: ${e}`,
+              "error",
+            );
+            return;
+          }
+          workspace.setEditorMode("scene");
+        })();
         return;
       }
       if (target?.type === "close") {
@@ -2388,6 +2447,7 @@ export function useSceneHandlers(
       switchSceneNow,
       scenes,
       fallbackAfterClose,
+      addToast,
     ],
   );
 

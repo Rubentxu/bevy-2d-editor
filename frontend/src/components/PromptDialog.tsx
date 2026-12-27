@@ -13,6 +13,12 @@ interface Props {
    * callers with a one-argument handler are unaffected.
    */
   checkboxLabel?: string;
+  /**
+   * TASK-573: optional plain-language line under the title naming
+   * what confirming does beyond creating (e.g. the new scene
+   * becomes the active tab).
+   */
+  description?: string;
   onConfirm: (value: string, checkboxChecked: boolean) => void;
   onCancel: () => void;
   validator?: (value: string) => string | null;
@@ -29,6 +35,7 @@ export default function PromptDialog({
   placeholder = "",
   defaultValue = "",
   checkboxLabel,
+  description,
   onConfirm,
   onCancel,
   validator,
@@ -99,6 +106,19 @@ export default function PromptDialog({
         aria-labelledby="prompt-dialog-title"
       >
         <h3 id="prompt-dialog-title">{title}</h3>
+        {description && (
+          <p
+            data-testid="prompt-dialog-description"
+            style={{
+              margin: "0 0 12px",
+              fontSize: 13,
+              lineHeight: 1.45,
+              color: "#cbd5e0",
+            }}
+          >
+            {description}
+          </p>
+        )}
         <form onSubmit={handleSubmit}>
           <label
             htmlFor="prompt-dialog-input"

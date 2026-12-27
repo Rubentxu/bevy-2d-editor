@@ -24,8 +24,12 @@
  *     (hierarchy 0, snapshot entities 0) once switched to.
  *  3. Creating WITH that option yields a scene holding a copy of
  *     the current scene's entities.
- *  4. Creating never steals focus (TASK-537 regression witness):
- *     the current scene and its contents stay put after create.
+ *  4. Creating activates the new scene (TASK-573): from a clean
+ *     source the switch is immediate; from a dirty source the
+ *     activation waits behind the unsaved-changes guard and the
+ *     current scene stays put until it resolves. (Rust create
+ *     itself still never claims current from a provisional focus
+ *     — TASK-537 — the frontend switch is explicit.)
  *
  * Run: ./node_modules/.bin/playwright test \
  *   tests/task539-new-scene-empty.spec.ts \
@@ -182,12 +186,12 @@ test.describe("TASK-539 new scene empty by default (explicit copy option)", () =
     await openFreshEditor(page);
     await dump(page, "boot");
 
-    // ── 1. Create EMPTY without the copy option: focus stays on
-    //        the boot document (TASK-537), then switching to the
-    //        new scene shows an empty hierarchy (AC1).
+    // ── 1. Create EMPTY without the copy option: TASK-573 activates
+    //        the new tab directly (clean boot source, no guard), so
+    //        the empty hierarchy shows with no manual tab change.
     await openCreateDialog(page, EMPTY, false);
     await dump(page, "after-create-empty");
-    expect((await snapshot(page)).name).not.toBe(EMPTY);
+    expect((await snapshot(page)).name).toBe(EMPTY);
     await clickTabDiscardingIfGuarded(page, EMPTY);
     await dump(page, "on-empty");
     expect((await snapshot(page)).name).toBe(EMPTY);
@@ -201,16 +205,17 @@ test.describe("TASK-539 new scene empty by default (explicit copy option)", () =
     expect(sourceEntities).toHaveLength(1);
     await dump(page, "empty-with-1-entity");
 
-    // ── 2. Create COPY with the explicit option: creating still
-    //        does not steal focus (TASK-537), and switching to the
-    //        copy (through the dirty guard, Save) shows the copied
-    //        entity (AC1's explicit-choice clause).
+    // ── 2. Create COPY with the explicit option: the TASK-573
+    //        activation waits behind the dirty guard (source stays
+    //        put), and resolving it (Save) lands on the copy showing
+    //        the copied entity (AC1's explicit-choice clause).
     await openCreateDialog(page, COPY, true);
     await dump(page, "after-create-copy");
     expect((await snapshot(page)).name).toBe(EMPTY);
     await expectHierarchy(page, 1);
 
-    await page.locator(`[data-testid="scene-tab-${COPY}"]`).click();
+    // The TASK-573 activation already opened the guard on create
+    // (a second tab click would be intercepted by its overlay).
     await expect(page.locator('[data-testid="unsaved-dialog"]')).toBeVisible({
       timeout: 15_000,
     });

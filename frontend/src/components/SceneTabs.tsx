@@ -328,6 +328,7 @@ export default function SceneTabs({
           label="Scene name"
           placeholder="New Scene"
           defaultValue="New Scene"
+          description="The new scene will become the active tab so you can start editing it right away."
           checkboxLabel="Copy the current scene's contents into the new scene (leave off to start with an empty scene)"
           onConfirm={handleNewSceneSubmit}
           onCancel={() => setNewSceneDialogOpen(false)}

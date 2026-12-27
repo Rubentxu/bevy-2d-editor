@@ -17,10 +17,12 @@
  *   provisional→registered transition around creation/switching.
  *
  * Defined behavior (this spec, real WASM + OPFS + UI):
- *  1. Create A from the fresh editor, switch to it, add 1 entity.
- *     Create B: BOTH tabs remain visible, focus stays on A with its
- *     entity. Switch to B through the dirty guard (Save) — B is
- *     empty (independent content), add 2 entities.
+ *  1. Create A from the fresh editor (TASK-573: creation activates
+ *     A directly), add 1 entity. Create B: BOTH tabs remain
+ *     visible, focus stays on A with its entity because the
+ *     activation waits behind the dirty guard. Switch to B through
+ *     the guard (Save) — B is empty (independent content), add 2
+ *     entities.
  *  2. Assets > Scenes lists both scenes and its rows switch scenes
  *     (through the same dirty guard). Switching back A<->B loses
  *     nothing.
@@ -205,9 +207,11 @@ test.describe("TASK-537 real multi-scene (create/switch/save/reload)", () => {
     expect((await snapshot(page)).name).toBe(A);
     await expectHierarchy(page, 1);
 
-    // Switch to B with A dirty: the guard must ask (AC3); Save runs
-    // the TASK-504 receipt path, then the switch lands on empty B.
-    await page.locator(`[data-testid="scene-tab-${B}"]`).click();
+    // Switch to B with A dirty: TASK-573 activation on create must
+    // ask through the same guard (AC3) — it is already open behind
+    // the create (no second tab click; the overlay would intercept
+    // it). Save runs the TASK-504 receipt path, then the switch
+    // lands on empty B.
     await expect(page.locator('[data-testid="unsaved-dialog"]')).toBeVisible({
       timeout: 15_000,
     });
