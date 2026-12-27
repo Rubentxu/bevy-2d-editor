@@ -47,7 +47,10 @@ pub mod runtime;
 
 pub use collision::PICKUP_HITBOX_HALF;
 #[cfg(feature = "bevy2d")]
-pub use collision::{PickupCollisionPlugin, pickup_collision_system};
+pub use collision::{
+    BURST_FRAGMENT_SIZE, BURST_FRAGMENTS, BURST_LIFE_SECS, PickupBurst, PickupCollisionPlugin,
+    pickup_burst_system, pickup_collision_system,
+};
 #[cfg(feature = "bevy2d")]
 pub use components::insert_missing_gameplay_markers;
 pub use components::{

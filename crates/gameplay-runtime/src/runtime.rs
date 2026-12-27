@@ -57,7 +57,7 @@ use bevy::prelude::*;
 use bevy::time::TimeUpdateStrategy;
 
 #[cfg(feature = "bevy2d")]
-use crate::collision::pickup_collision_system;
+use crate::collision::{pickup_burst_system, pickup_collision_system};
 #[cfg(feature = "bevy2d")]
 use crate::components::EnemyDirection;
 #[cfg(feature = "bevy2d")]
@@ -260,6 +260,10 @@ pub fn add_gameplay_systems(app: &mut App) {
             jump_system,
             enemy_patrol_system,
             pickup_collision_system,
+            // TASK-569: pickup burst fragments (spawned by the
+            // collision system above, advanced here; unnamed, so
+            // snapshots/replay hashes never see them).
+            pickup_burst_system.after(pickup_collision_system),
         ),
     );
     // Lab chain (TASK-229): after movement/jump/patrol (sensors see

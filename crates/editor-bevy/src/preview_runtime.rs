@@ -41,7 +41,8 @@ use crate::logic_evaluator::{self, PortValue};
 use gameplay_runtime::{
     GameplayComponents, MatchState, PlayerController, enemy_patrol_system, jump_system,
     lab_carry_system, lab_mover_system, lab_platform_system, lab_projectile_system,
-    lab_sensing_system, lab_tick_system, match_outcome_system, pickup_collision_system,
+    lab_sensing_system, lab_tick_system, match_outcome_system, pickup_burst_system,
+    pickup_collision_system,
     player_movement_system, reset_match_state,
 };
 use crate::state::{
@@ -2111,6 +2112,18 @@ pub fn add_preview_gameplay_systems(app: &mut App) {
         publish_match_state
             .run_if(in_play_mode)
             .after(match_outcome_system),
+    );
+    // TASK-569: pickup burst fragments, same definition as the
+    // headless bundle — spawned by `pickup_collision_system` on
+    // collection, advanced here in Play. Unnamed sprites reusing
+    // the pickup's sprite, so they render where the pickup did
+    // and never enter snapshots or the match capture.
+    app.add_systems(
+        Update,
+        pickup_burst_system
+            .run_if(in_play_mode)
+            .after(pickup_collision_system)
+            .before(emit_events),
     );
 }
 
