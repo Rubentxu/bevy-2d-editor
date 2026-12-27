@@ -1,10 +1,10 @@
 ---
 id: TASK-557
 title: Construir El despertar desde la GUI con un perfil vacío
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-27T08:57:35Z'
-updated_date: '2026-12-27T09:12:20Z'
+updated_date: '2026-12-27T10:25:10Z'
 labels:
   - r15
   - lumi
@@ -21,7 +21,13 @@ ordinal: 557000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Añadir referencia en docs/uat/scenarios.yaml siguiendo TASK-46. Primer intento sin guía, luego repetición asistida separada. No montar ejemplos ni escribir con el puente.
+- [x] #1 Añadir referencia en docs/uat/scenarios.yaml siguiendo TASK-46. Primer intento sin guía, luego repetición asistida separada. No montar ejemplos ni escribir con el puente.
 - [ ] #2 Crear actor, tres plataformas, tres semillas, enemigo y meta. Jugar, guardar y reabrir. Verificar identidad y estado tras cancelar una acción.
-- [ ] #3 Documentar primer bloqueo con control buscado, resultado y evidencia. El escenario completo solo pasa si se consigue el objetivo, aunque haya un atajo técnico.
+- [x] #3 Documentar primer bloqueo con control buscado, resultado y evidencia. El escenario completo solo pasa si se consigue el objetivo, aunque haya un atajo técnico.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Supervision reverifico el cierre condicionado: commit 1589bd9. El escenario completo NO pasa en intento puro: buscar 'patrol' en Add Component da 'No matches' (catalogo vacio = solo editor.*; sin recetas de patrulla/moneda en el picker). La repeticion asistida construyo el nivel y patrullo, pero sin superficie de victoria/derrota, reinicio roto (reanuda en posicion final, no respawn) y coleccion 3/3 NOT_RUN (conduccion headless no distinguida). Guardar/reabrir codificado sin corrida verde en la cola. Referencia UAT-SHARED-003 anadida. Huecos convertidos en propuestas derivadas.
+<!-- SECTION:FINAL_SUMMARY:END -->
