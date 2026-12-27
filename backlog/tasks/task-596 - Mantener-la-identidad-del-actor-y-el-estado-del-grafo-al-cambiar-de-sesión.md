@@ -1,9 +1,10 @@
 ---
 id: TASK-596
 title: Mantener la identidad del actor y el estado del grafo al cambiar de sesión
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-27T20:13:19Z'
+updated_date: '2026-12-27T20:52:41Z'
 labels: []
 dependencies:
   - TASK-593
@@ -28,3 +29,9 @@ Fuente: Bevy-2D-R22-Rust.zip (BR-07), integración 2026-12-27 sobre 1b8577e.
 - [ ] #2 Dos sesiones, recarga y reinicio no mezclan historial, eventos ni cachés. Ningún puerto ajeno a la evaluación resulta necesario.
 - [ ] #3 Un grafo de usuario con identificador nuevo se carga por revisión o falla explícitamente antes de jugar.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Identidad estable sin buscar por nombre: apareamiento entidad documento↔spawneada por (nombre autoral+traslación) consumiendo cada entidad una vez + SceneStableId; homónimos conservan binding/cuerpo/MovementOwner::Logic/señales. Reinicio conserva enlace actor↔grafo vía campo mínimo InitialEntity.logic_binding (datos planos) + restore_logic_bindings sin duplicar; sesiones limpian bus/keys (TASK-579). Grafos de usuario cargados por revisión exacta (logic_graphs/*.logic.json); sin resolución exit 3 campana/transición detenida como fallo de carga. Verificado supervisor: play-window 21/21 (worker: editor-bevy lib 519, gameplay-runtime 81). Commit 8e74286. Límite declarado: registro thread_local del evaluador no limpiable vía API pública (re-registro por asset_id por sesión).
+<!-- SECTION:FINAL_SUMMARY:END -->
