@@ -107,19 +107,21 @@ use bevy::time::TimeUpdateStrategy;
 use bevy::window::{PrimaryWindow, WindowFocused};
 use editor_bevy::bevy_logic_binding::LogicBinding;
 use editor_bevy::logic_evaluator::{
-    PortValue, evaluate_logic_binding_headless, reset_headless_logic_state,
+    PortValue, evaluate_logic_binding_headless, get_logic_graph_asset, register_logic_graph,
+    reset_headless_logic_state,
 };
 use editor_bevy::player_presentation::{
     AudioCue, AudioCueBus, CueFire, MatchObservation, PresentationSupport, cues_for_transition,
     decl_from_values, default_cue_bank, diagnose_presentation, resolve_sprite,
 };
-use editor_model::scene_asset::SceneAssetDocument;
+use editor_bevy::preview_runtime::SceneStableId;
+use editor_model::scene_asset::{SceneAssetDocument, SceneAssetEntity};
 use examples_bevy_harness::{
     HeadlessRunner, MatchOutcome, PlayerController, TickInput, loader::spawn_scene_asset,
     scene_asset_from_editor_scene_json,
 };
 use gameplay_runtime::components::{
-    MovementOwner, PlatformBody, PlatformCollider, PlatformProfile,
+    LogicBindingData, MovementOwner, PlatformBody, PlatformCollider, PlatformProfile,
 };
 use gameplay_runtime::jump::{PlatformClock, platform_profile_system};
 use gameplay_runtime::{
@@ -771,6 +773,34 @@ fn consume_jump_edge_while_paused(
     }
 }
 
+/// Re-attach the Bevy `LogicBinding` component from the plain
+/// [`LogicBindingData`] link the match snapshot restored
+/// (TASK-596): `restore_match_state` respawns captured actors
+/// without the editor-bevy component, so without this the same
+/// actor would come back unbound and its graph would never
+/// evaluate again. Actors already carrying a binding are left
+/// untouched (no duplication).
+fn restore_logic_bindings(world: &mut World) {
+    let links: Vec<(Entity, LogicBindingData)> = world
+        .iter_entities()
+        .map(|e| e.id())
+        .filter_map(|e| {
+            world
+                .get::<LogicBindingData>(e)
+                .filter(|_| world.get::<LogicBinding>(e).is_none())
+                .map(|data| (e, data.clone()))
+        })
+        .collect();
+    for (entity, data) in links {
+        world.entity_mut(entity).insert(LogicBinding {
+            asset_id: data.asset_id,
+            version: data.version,
+            dirty: false,
+            binding_version: 1,
+        });
+    }
+}
+
 /// `R` restarts through the shared runtime restore (respawns the
 /// captured initial match), unpauses and clears the jump edge.
 /// Exclusive because `restore_match_state` needs `&mut World`.
@@ -816,6 +846,7 @@ fn restart_if_requested(world: &mut World) {
         return;
     }
     restore_match_state(world);
+    restore_logic_bindings(world);
     // TASK-578/579: a logic-driven restart starts from the same
     // empty sensor/bus state as a fresh run (TASK-579 reset API).
     reset_headless_logic_state();
@@ -1219,6 +1250,17 @@ fn campaign_transition_if_pending(world: &mut World) {
         }
     };
     diagnose_doc_presentation(&doc, &target);
+    // TASK-596 (AC3): a user graph that neither loads from the
+    // project nor resolves at the binding revision fails the
+    // transition explicitly instead of playing the next level
+    // with silently inert actors (staying, like a load failure).
+    let logic_problems = prepare_logic_graphs(&catalog_dir, &doc);
+    if !logic_problems.is_empty() {
+        for problem in &logic_problems {
+            eprintln!("play-window: CAMPAIGN_TRANSITION failed to load {target}: {problem}");
+        }
+        return;
+    }
     // Apply commands queued against the finished level (the
     // winning tick's pickup despawn/burst spawns) while its
     // entities still exist, then queue the level despawns
@@ -1251,7 +1293,9 @@ fn campaign_transition_if_pending(world: &mut World) {
     world.flush();
     spawn_scene_asset(world, &doc);
     presentation_fixup(world, Some(&doc));
-    seed_platform_bodies_from_doc(world, &doc);
+    for problem in seed_platform_bodies_from_doc(world, &doc) {
+        eprintln!("play-window: {problem}");
+    }
     reset_match_state(world);
     reset_headless_logic_state();
     if let Some((px, py)) = player_position_in_world(world) {
@@ -1789,7 +1833,133 @@ fn seed_sprite_half(world: &World, entity: Entity) -> [f32; 2] {
     [(w / 2.0).max(1.0), (h / 2.0).max(1.0)]
 }
 
-fn seed_platform_bodies_from_doc(world: &mut World, doc: &SceneAssetDocument) {
+/// The name and authored translation the harness loader spawns
+/// for one document entity: the `editor.Name` value when authored
+/// (else the document name, which is also the loader fallback),
+/// and the `editor.Transform2D` translation (else origin, the
+/// loader default). Both sides parse the same JSON numbers the
+/// same way, so the pair matches the spawned entity exactly.
+fn authored_name_and_pos(doc_entity: &SceneAssetEntity) -> (String, [f32; 2]) {
+    let name = doc_entity
+        .components
+        .iter()
+        .find(|c| c.type_id.as_str() == "editor.Name")
+        .and_then(|c| c.values.get("name").and_then(|v| v.as_str()))
+        .unwrap_or(doc_entity.name.as_str())
+        .to_string();
+    let mut pos = [0.0f32; 2];
+    if let Some(values) = doc_entity
+        .components
+        .iter()
+        .find(|c| c.type_id.as_str() == "editor.Transform2D")
+        .map(|c| &c.values)
+    {
+        if let Some(translation) = values.get("translation") {
+            pos[0] = translation.get("x").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+            pos[1] = translation.get("y").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+        }
+    }
+    (name, pos)
+}
+
+/// Pre-play validation of every `editor.LogicBinding` in `doc`
+/// against the evaluator registry (TASK-596, AC3): a user graph
+/// with a new identifier resolves only when its asset is
+/// registered at exactly the binding's revision; otherwise the
+/// problem is reported here, before any tick evaluates it.
+fn logic_binding_problems(doc: &SceneAssetDocument) -> Vec<String> {
+    let mut problems = Vec::new();
+    for doc_entity in &doc.entities {
+        let Some(component) = doc_entity
+            .components
+            .iter()
+            .find(|c| c.type_id.as_str() == "editor.LogicBinding")
+        else {
+            continue;
+        };
+        let actor = doc_entity.local_id.as_str();
+        let Some(asset_id) = component.values.get("asset_id").and_then(|v| v.as_str()) else {
+            problems.push(format!(
+                "LOGIC_BINDING actor={actor} name={} has no asset_id",
+                doc_entity.name
+            ));
+            continue;
+        };
+        let version = component
+            .values
+            .get("version")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(1) as u32;
+        match get_logic_graph_asset(asset_id) {
+            None => problems.push(format!(
+                "LOGIC_BINDING actor={actor} name={} asset={asset_id} version={version} not found (no graph registered with this id)",
+                doc_entity.name
+            )),
+            Some(asset) if asset.version != version => problems.push(format!(
+                "LOGIC_BINDING actor={actor} name={} asset={asset_id} version={version} mismatch (registered revision {})",
+                doc_entity.name, asset.version
+            )),
+            Some(_) => {}
+        }
+    }
+    problems
+}
+
+/// Register the project-owned user graphs into the evaluator
+/// registry (TASK-596, AC3): every `logic_graphs/*.logic.json`
+/// (GUI persistence layout) and `logic-graphs/*.json` (packaged
+/// demo layout) under `project_dir` whose body parses as a
+/// `LogicGraphAsset`. Unparseable bodies are explicit problems,
+/// never silently skipped. Missing directories are not errors.
+fn register_project_logic_graphs(project_dir: &Path) -> Vec<String> {
+    let mut problems = Vec::new();
+    for (subdir, suffix) in [("logic_graphs", ".logic.json"), ("logic-graphs", ".json")] {
+        let dir = project_dir.join(subdir);
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut paths: Vec<PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.extension().is_some_and(|ext| ext == "json")
+                    && p.file_name()
+                        .map(|n| n.to_string_lossy().ends_with(suffix))
+                        .unwrap_or(false)
+            })
+            .collect();
+        paths.sort();
+        for path in paths {
+            let parsed = std::fs::read_to_string(&path)
+                .map_err(|e| e.to_string())
+                .and_then(|raw| {
+                    serde_json::from_str::<editor_bevy::logic_graph::LogicGraphAsset>(&raw)
+                        .map_err(|e| e.to_string())
+                });
+            match parsed {
+                Ok(asset) => register_logic_graph(asset),
+                Err(error) => problems.push(format!(
+                    "LOGIC_GRAPH file={} could not be loaded: {error}",
+                    path.display()
+                )),
+            }
+        }
+    }
+    problems
+}
+
+/// Load the project's user graphs and validate the scene's
+/// bindings against the registry (TASK-596, AC3). Non-empty means
+/// an explicit failure before playing: callers abort startup
+/// (exit 3) or, for a campaign transition, stay on the current
+/// level like a scene-load failure.
+fn prepare_logic_graphs(project_dir: &Path, doc: &SceneAssetDocument) -> Vec<String> {
+    let mut problems = register_project_logic_graphs(project_dir);
+    problems.extend(logic_binding_problems(doc));
+    problems
+}
+
+fn seed_platform_bodies_from_doc(world: &mut World, doc: &SceneAssetDocument) -> Vec<String> {
     // Legacy scenes (no LogicBinding, no authored profile) are
     // untouched: inserting components would move entities between
     // archetypes and perturb name-keyed snapshot iteration order
@@ -1801,39 +1971,94 @@ fn seed_platform_bodies_from_doc(world: &mut World, doc: &SceneAssetDocument) {
         })
     });
     if !relevant {
-        return;
+        return Vec::new();
     }
-    fn find_by_name(world: &World, name: &str) -> Option<Entity> {
-        world.iter_entities().find_map(|e| {
-            let e = e.id();
-            (world.get::<Name>(e).map(|n| n.as_str()) == Some(name)).then_some(e)
-        })
-    }
+    // TASK-596 (AC1): match each document entity to its spawned
+    // entity by the loader identity pair (authored name +
+    // authored translation), consuming each spawned entity once,
+    // and stamp the stable `local_id` on it. The visible name
+    // alone is not an identity: two homonymous actors previously
+    // both resolved to the first spawned entity, so the twin's
+    // binding/body/owner were silently lost. Actors sharing name
+    // AND position remain indistinguishable in the spawned world;
+    // they pair in document order.
+    let mut problems = Vec::new();
+    let mut used: std::collections::HashSet<Entity> = std::collections::HashSet::new();
     for doc_entity in &doc.entities {
-        let Some(entity) = find_by_name(world, &doc_entity.name) else {
+        let (name, pos) = authored_name_and_pos(doc_entity);
+        let entity = world.iter_entities().find_map(|e| {
+            let e = e.id();
+            if used.contains(&e) {
+                return None;
+            }
+            let named = world.get::<Name>(e).map(|n| n.as_str()) == Some(name.as_str());
+            let placed = world
+                .get::<Transform>(e)
+                .map(|t| t.translation.x == pos[0] && t.translation.y == pos[1])
+                .unwrap_or(false);
+            (named && placed).then_some(e)
+        });
+        let Some(entity) = entity else {
+            if doc_entity
+                .components
+                .iter()
+                .any(|c| c.type_id.as_str() == "editor.LogicBinding")
+            {
+                problems.push(format!(
+                    "LOGIC_BINDING actor={} name={} has no spawned entity at authored placement",
+                    doc_entity.local_id.as_str(),
+                    doc_entity.name
+                ));
+            }
             continue;
         };
-        let binding = doc_entity
+        used.insert(entity);
+        // Stable identity stamp: the same `SceneStableId` the
+        // preview spawner inserts (authored entity id), so the
+        // actor keeps this identity across session changes.
+        world
+            .entity_mut(entity)
+            .insert(SceneStableId(doc_entity.local_id.as_str().to_string()));
+        let binding_component = doc_entity
             .components
             .iter()
-            .find(|c| c.type_id.as_str() == "editor.LogicBinding")
-            .and_then(|c| {
-                let asset_id = c.values.get("asset_id")?.as_str()?.to_string();
-                let version = c
-                    .values
-                    .get("version")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(1) as u32;
-                Some(LogicBinding {
-                    asset_id,
-                    version,
+            .find(|c| c.type_id.as_str() == "editor.LogicBinding");
+        let binding = match binding_component {
+            None => None,
+            Some(c) => match c.values.get("asset_id").and_then(|v| v.as_str()) {
+                Some(asset_id) => Some(LogicBinding {
+                    asset_id: asset_id.to_string(),
+                    version: c
+                        .values
+                        .get("version")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(1) as u32,
                     dirty: false,
                     binding_version: 1,
-                })
-            });
+                }),
+                None => {
+                    problems.push(format!(
+                        "LOGIC_BINDING actor={} name={} has no asset_id",
+                        doc_entity.local_id.as_str(),
+                        doc_entity.name
+                    ));
+                    None
+                }
+            },
+        };
         if let Some(binding) = binding {
             if world.get::<LogicBinding>(entity).is_none() {
-                world.entity_mut(entity).insert(binding);
+                world.entity_mut(entity).insert(binding.clone());
+            }
+            // Snapshot link (TASK-596): the same graph asset +
+            // revision as plain data, so `restore_match_state`
+            // respawns this actor bound to the same graph after
+            // a restart instead of dropping the binding.
+            if world.get::<LogicBindingData>(entity).is_none() {
+                world.entity_mut(entity).insert(LogicBindingData {
+                    asset_id: binding.asset_id.clone(),
+                    version: binding.version,
+                });
             }
             if world.get::<PlatformBody>(entity).is_none() {
                 let half = seed_sprite_half(world, entity);
@@ -1852,7 +2077,8 @@ fn seed_platform_bodies_from_doc(world: &mut World, doc: &SceneAssetDocument) {
             {
                 world.entity_mut(entity).insert(MovementOwner::Logic);
             }
-        } else if (doc_entity.name == "Ground" || doc_entity.name.starts_with("Platform"))
+        } else if binding_component.is_none()
+            && (doc_entity.name == "Ground" || doc_entity.name.starts_with("Platform"))
             && world.get::<PlatformCollider>(entity).is_none()
             && world.get::<PlatformBody>(entity).is_none()
         {
@@ -1862,6 +2088,8 @@ fn seed_platform_bodies_from_doc(world: &mut World, doc: &SceneAssetDocument) {
                 .insert(PlatformCollider::new(half, [0.0, 0.0], false).unwrap_or_default());
         }
     }
+    problems.extend(logic_binding_problems(doc));
+    problems
 }
 
 /// Register the shared simulation in `FixedUpdate` at the production
@@ -2008,7 +2236,9 @@ fn build_headless_player_app(
     app.update();
     spawn_scene_asset(app.world_mut(), doc);
     presentation_fixup(app.world_mut(), Some(doc));
-    seed_platform_bodies_from_doc(app.world_mut(), doc);
+    for problem in seed_platform_bodies_from_doc(app.world_mut(), doc) {
+        eprintln!("play-window: {problem}");
+    }
     reset_match_state(app.world_mut());
     app
 }
@@ -2029,7 +2259,9 @@ fn spawn_world_exclusive(world: &mut World) {
     let doc = world.resource::<PendingScene>().0.clone();
     spawn_scene_asset(world, &doc);
     presentation_fixup(world, Some(&doc));
-    seed_platform_bodies_from_doc(world, &doc);
+    for problem in seed_platform_bodies_from_doc(world, &doc) {
+        eprintln!("play-window: {problem}");
+    }
     reset_match_state(world);
     let player = player_position_in_world(world).unwrap_or_default();
     world.spawn((
@@ -2273,6 +2505,15 @@ fn run_campaign_headless(campaign_path: &Path, opts: &CampaignOptions) -> Result
         let scene_path = launch.scene_path_for(&level_id);
         let (doc, _scene_id, scene_name) = load_scene_document(&scene_path)?;
         diagnose_doc_presentation(&doc, &level_id);
+        // TASK-596 (AC3): unresolved user graphs fail explicitly
+        // before this level plays.
+        let logic_problems = prepare_logic_graphs(&launch.catalog_dir, &doc);
+        if !logic_problems.is_empty() {
+            return Err(format!(
+                "level {level_id} has unresolved logic bindings: {}",
+                logic_problems.join("; ")
+            ));
+        }
         let script_path = launch.catalog.script_path(&launch.catalog_dir, &level_id);
         let script_text = std::fs::read_to_string(&script_path).map_err(|e| {
             format!(
@@ -2546,6 +2787,15 @@ fn main() -> ExitCode {
                     }
                 };
                 diagnose_doc_presentation(&doc, &launch.start_level);
+                // TASK-596 (AC3): unresolved user graphs fail
+                // explicitly before the window opens.
+                let logic_problems = prepare_logic_graphs(&launch.catalog_dir, &doc);
+                if !logic_problems.is_empty() {
+                    for problem in &logic_problems {
+                        eprintln!("play-window: error: {problem}");
+                    }
+                    return ExitCode::from(3);
+                }
                 let mut identity =
                     resolve_identity(&scene_path, cli.project.as_deref(), &scene_name, &scene_id);
                 identity.profile = profile_label_for_doc(&doc).to_string();
@@ -2583,6 +2833,16 @@ fn main() -> ExitCode {
     let mut identity = resolve_identity(&scene, cli.project.as_deref(), &scene_name, &scene_id);
     identity.profile = profile_label_for_doc(&doc).to_string();
     identity.print_startup();
+    // TASK-596 (AC3): load project user graphs and fail
+    // explicitly (exit 3) before playing when a binding's graph
+    // is missing or its revision does not match.
+    let logic_problems = prepare_logic_graphs(&identity.project_dir, &doc);
+    if !logic_problems.is_empty() {
+        for problem in &logic_problems {
+            eprintln!("play-window: error: {problem}");
+        }
+        return ExitCode::from(3);
+    }
     match cli.mode {
         Mode::Headless => match run_headless(&cli, &doc) {
             Ok(code) => ExitCode::from(code as u8),
@@ -2811,6 +3071,7 @@ mod tests {
     /// app (the same calls `restart_if_requested` performs).
     fn restart_fixed_app(app: &mut App) {
         restore_match_state(app.world_mut());
+        restore_logic_bindings(app.world_mut());
         reset_headless_logic_state();
         app.world_mut().resource_mut::<Time<Virtual>>().unpause();
         let mut state = app.world_mut().resource_mut::<PlayerWindowState>();
@@ -3107,6 +3368,220 @@ mod tests {
                 .map(|t| (t[0], t[1])),
             Some((0.0, -174.0)),
             "play-scene script path: logic-bound actor inert (declared limit)"
+        );
+    }
+
+    #[test]
+    fn homonymous_logic_actors_keep_own_binding_body_and_motion() {
+        // TASK-596 (BR-07 R22, AC1): two actors sharing the same
+        // visible name and the same recipe must each keep their own
+        // binding, platform body and motion state. Identity is the
+        // loader stable id (`local_id`), never the visible name:
+        // seeding by name binds only the first "Player" and leaves
+        // the homonymous twin inert.
+        let extra = r#",
+    {"type_id": "editor.LogicBinding", "values": {"asset_id": "lga_recipe_jump", "version": 1}}"#;
+        let mut doc = profile_fixture_doc(extra, -174.0);
+        for entity in &mut doc.entities {
+            if entity.name == "Ground" {
+                entity
+                    .components
+                    .retain(|c| c.type_id.as_str() != "game.PlatformCollider");
+            }
+        }
+        // Homonymous twin: same name, same recipe, own stable id
+        // and own authored position.
+        let mut twin = doc.entities[0].clone();
+        twin.local_id = editor_model::ids::SceneAssetLocalId::new("p2".to_string());
+        twin.local_path = "p2".to_string();
+        for component in &mut twin.components {
+            if component.type_id.as_str() == "editor.Transform2D" {
+                component.values["translation"]["x"] = serde_json::json!(100.0);
+            }
+        }
+        doc.entities.push(twin);
+
+        let mut app = build_headless_player_app(&doc, None);
+        let mut players: Vec<Entity> = app
+            .world()
+            .iter_entities()
+            .map(|e| e.id())
+            .filter(|e| app.world().get::<Name>(*e).map(|n| n.as_str()) == Some("Player"))
+            .collect();
+        assert_eq!(players.len(), 2, "both homonymous actors spawned");
+        players.sort_by_key(|e| e.index());
+        let authored_x: Vec<f32> = players
+            .iter()
+            .map(|e| app.world().get::<Transform>(*e).unwrap().translation.x)
+            .collect();
+        assert_eq!(authored_x, vec![0.0, 100.0], "authored placements");
+        let stamps: Vec<String> = players
+            .iter()
+            .map(|e| {
+                app.world()
+                    .get::<SceneStableId>(*e)
+                    .unwrap_or_else(|| panic!("each actor stamped with its stable id"))
+                    .0
+                    .clone()
+            })
+            .collect();
+        assert_eq!(
+            stamps,
+            vec!["p".to_string(), "p2".to_string()],
+            "each homonymous actor carries its own stable id"
+        );
+        for (i, entity) in players.iter().enumerate() {
+            let binding = app
+                .world()
+                .get::<LogicBinding>(*entity)
+                .unwrap_or_else(|| panic!("actor {i} must carry its own LogicBinding"));
+            assert_eq!(binding.asset_id, "lga_recipe_jump", "actor {i} recipe");
+            assert_eq!(binding.version, 1, "actor {i} revision");
+            assert!(
+                app.world().get::<PlatformBody>(*entity).is_some(),
+                "actor {i} must carry its own platform body"
+            );
+            assert_eq!(
+                app.world().get::<MovementOwner>(*entity),
+                Some(&MovementOwner::Logic),
+                "actor {i} owned by the logic route"
+            );
+        }
+        // Own signals: the same held key drives both actors.
+        for _ in 0..5 {
+            drive_headless_tick(&mut app, TickInput::RIGHT);
+        }
+        for (i, entity) in players.iter().enumerate() {
+            let x = app.world().get::<Transform>(*entity).unwrap().translation.x;
+            assert!(
+                x > authored_x[i],
+                "actor {i} moved right on its own signal: {x}"
+            );
+        }
+        // Restart conserves identity and clears transient state
+        // (TASK-576/579): authored placements return, bindings stay.
+        // Restore respawns entities, so handles are re-queried by
+        // authored placement (the declared identity) afterwards.
+        restart_fixed_app(&mut app);
+        let mut respawned: Vec<Entity> = app
+            .world()
+            .iter_entities()
+            .map(|e| e.id())
+            .filter(|e| app.world().get::<Name>(*e).map(|n| n.as_str()) == Some("Player"))
+            .collect();
+        assert_eq!(respawned.len(), 2, "both actors respawned");
+        respawned.sort_by(|a, b| {
+            let ax = app.world().get::<Transform>(*a).unwrap().translation.x;
+            let bx = app.world().get::<Transform>(*b).unwrap().translation.x;
+            ax.partial_cmp(&bx).unwrap_or(std::cmp::Ordering::Equal)
+        });
+        for (i, entity) in respawned.iter().enumerate() {
+            let x = app.world().get::<Transform>(*entity).unwrap().translation.x;
+            assert_eq!(x, authored_x[i], "actor {i} restored to authored x");
+            let binding = app
+                .world()
+                .get::<LogicBinding>(*entity)
+                .unwrap_or_else(|| panic!("actor {i} binding survives restart"));
+            assert_eq!(
+                binding.asset_id, "lga_recipe_jump",
+                "actor {i} graph after restart"
+            );
+            assert_eq!(binding.version, 1, "actor {i} revision after restart");
+            assert!(
+                app.world().get::<PlatformBody>(*entity).is_some(),
+                "actor {i} body survives restart"
+            );
+        }
+        players = respawned;
+        // Own jump arcs after the restart.
+        drive_headless_tick(&mut app, TickInput::NONE);
+        let rest_y: Vec<f32> = players
+            .iter()
+            .map(|e| app.world().get::<Transform>(*e).unwrap().translation.y)
+            .collect();
+        drive_headless_tick(&mut app, TickInput::JUMP);
+        for _ in 0..30 {
+            drive_headless_tick(&mut app, TickInput::NONE);
+        }
+        for (i, entity) in players.iter().enumerate() {
+            let y = app.world().get::<Transform>(*entity).unwrap().translation.y;
+            assert!(
+                y <= rest_y[i] + 1.0,
+                "actor {i} landed back: {y} vs {}",
+                rest_y[i]
+            );
+        }
+    }
+
+    #[test]
+    fn user_graph_loads_by_revision_or_is_reported_before_playing() {
+        // TASK-596 (AC3): a user graph with an identifier the
+        // builtins do not know resolves only after its project
+        // body is loaded at exactly the binding revision; a
+        // missing graph or a revision mismatch is reported
+        // explicitly before any tick runs.
+        let mut user = get_logic_graph_asset("lga_recipe_jump").expect("builtin jump recipe");
+        user.asset_id = "lga_task596_user_jump".to_string();
+        user.version = 2;
+        let extra = r#",
+    {"type_id": "editor.LogicBinding", "values": {"asset_id": "lga_task596_user_jump", "version": 2}}"#;
+        let doc = profile_fixture_doc(extra, -174.0);
+        let before = logic_binding_problems(&doc);
+        assert!(
+            before.iter().any(|p| p.contains("not found")),
+            "unregistered user graph must be reported before loading: {before:?}"
+        );
+
+        let dir = std::env::temp_dir().join(format!(
+            "task596-user-graph-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let graphs_dir = dir.join("logic_graphs");
+        std::fs::create_dir_all(&graphs_dir).expect("temp project graphs dir");
+        std::fs::write(
+            graphs_dir.join("user_jump.logic.json"),
+            serde_json::to_string(&user).unwrap(),
+        )
+        .expect("write user graph body");
+        let load_problems = register_project_logic_graphs(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            load_problems.is_empty(),
+            "project graph loads: {load_problems:?}"
+        );
+        assert!(
+            logic_binding_problems(&doc).is_empty(),
+            "binding resolves at revision 2 after loading"
+        );
+
+        // Revision mismatch stays an explicit problem.
+        let mut mismatch_doc = doc.clone();
+        for entity in &mut mismatch_doc.entities {
+            for component in &mut entity.components {
+                if component.type_id.as_str() == "editor.LogicBinding" {
+                    component.values["version"] = serde_json::json!(99);
+                }
+            }
+        }
+        let mismatch = logic_binding_problems(&mismatch_doc);
+        assert!(
+            mismatch.iter().any(|p| p.contains("mismatch")),
+            "revision mismatch must be reported: {mismatch:?}"
+        );
+
+        // And the loaded-by-revision graph actually drives the actor.
+        let mut app = build_headless_player_app(&doc, None);
+        let x0 = named_world_pos(app.world(), "Player").0;
+        for _ in 0..5 {
+            drive_headless_tick(&mut app, TickInput::RIGHT);
+        }
+        assert!(
+            named_world_pos(app.world(), "Player").0 > x0,
+            "user graph at revision 2 moves its actor"
         );
     }
 

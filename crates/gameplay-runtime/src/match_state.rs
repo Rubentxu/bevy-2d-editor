@@ -56,8 +56,9 @@ use bevy::prelude::*;
 use bevy::sprite::Anchor;
 
 use crate::components::{
-    EditorSpriteAsset, EnemyDirection, EnemyOrigin, EnemyPatrol, Goal, Hazard, MovementOwner,
-    Pickup, PlatformBody, PlatformCollider, PlatformProfile, PlayerController, Visible,
+    EditorSpriteAsset, EnemyDirection, EnemyOrigin, EnemyPatrol, Goal, Hazard, LogicBindingData,
+    MovementOwner, Pickup, PlatformBody, PlatformCollider, PlatformProfile, PlayerController,
+    Visible,
 };
 
 /// Overlap half-extent (px) for player-vs-hazard/enemy/goal contact:
@@ -116,6 +117,10 @@ pub struct InitialEntity {
     pub platform_body: Option<PlatformBody>,
     pub platform_collider: Option<PlatformCollider>,
     pub movement_owner: Option<MovementOwner>,
+    /// Graph binding link (TASK-596): captured so a restart
+    /// respawns the same actor bound to the same graph asset at
+    /// the same revision instead of dropping the binding.
+    pub logic_binding: Option<LogicBindingData>,
     pub enemy_origin: Option<EnemyOrigin>,
     pub pickup: bool,
     pub hazard: bool,
@@ -231,6 +236,7 @@ fn capture_initial(world: &World) -> Vec<InitialEntity> {
             platform_body: world.get::<PlatformBody>(entity).copied(),
             platform_collider: world.get::<PlatformCollider>(entity).copied(),
             movement_owner: world.get::<MovementOwner>(entity).copied(),
+            logic_binding: world.get::<LogicBindingData>(entity).cloned(),
             enemy_origin: world.get::<EnemyOrigin>(entity).copied(),
             pickup: world.get::<Pickup>(entity).is_some(),
             hazard: world.get::<Hazard>(entity).is_some(),
@@ -322,6 +328,9 @@ pub fn restore_match_state(world: &mut World) {
         }
         if let Some(owner) = &init.movement_owner {
             entity.insert(*owner);
+        }
+        if let Some(binding) = &init.logic_binding {
+            entity.insert(binding.clone());
         }
         if let Some(origin) = &init.enemy_origin {
             entity.insert(*origin);

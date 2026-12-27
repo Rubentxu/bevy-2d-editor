@@ -77,6 +77,20 @@ pub enum MovementOwner {
     Logic,
 }
 
+/// Plain-data identity of a graph binding (TASK-596): which logic
+/// graph asset, at which revision, an actor is bound to. The
+/// Bevy `LogicBinding` component lives in `editor-bevy` (the
+/// evaluator side); the shared runtime only carries these data
+/// so the match snapshot can capture and restore the binding
+/// link across a restart without depending on `editor-bevy`.
+/// Absence means the actor has no graph binding.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "bevy2d", derive(Component))]
+pub struct LogicBindingData {
+    pub asset_id: String,
+    pub version: u32,
+}
+
 /// Both movement routes present on one actor with no explicit
 /// [`MovementOwner`]: resolution must be requested before export
 /// (AC1) instead of silently applying two integrators.
