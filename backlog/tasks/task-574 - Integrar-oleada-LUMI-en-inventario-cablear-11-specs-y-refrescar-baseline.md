@@ -1,10 +1,10 @@
 ---
 id: TASK-574
 title: 'Integrar oleada LUMI en inventario: cablear 11 specs y refrescar baseline'
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-27T12:15:13Z'
-updated_date: '2026-12-27T12:15:22Z'
+updated_date: '2026-12-27T12:43:36Z'
 labels:
   - agent-first
   - r15
@@ -22,7 +22,13 @@ No ejecutes el FULL: integra los artefactos de verificacion de la oleada R15 LUM
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 inventory.mjs/orphans.mjs/budget.mjs en verde: 0 specs huerfanas de la oleada LUMI
-- [ ] #2 Cada spec cableada ejecuta en su gate declarado segun politica sin debilitar asserts (GAP-PINs de 557 aislados con evidencia si fallan)
-- [ ] #3 Baseline refrescado solo con conteos medidos
+- [x] #1 inventory.mjs/orphans.mjs/budget.mjs en verde: 0 specs huerfanas de la oleada LUMI
+- [x] #2 Cada spec cableada ejecuta en su gate declarado segun politica sin debilitar asserts (GAP-PINs de 557 aislados con evidencia si fallan)
+- [x] #3 Baseline refrescado solo con conteos medidos
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Supervision reverifico el trio en HEAD: inventory PASS, orphans 0, budget PASS sobre e6be7c8. Las 11 specs LUMI quedan cableadas en sus cohortes/pasos titulares con baseline refrescado por conteo medido. Los GAP-PIN de TASK-557 quedan aislados con evidencia en el informe del worker, sin asserts debilitados ni verde fingido.
+<!-- SECTION:FINAL_SUMMARY:END -->
