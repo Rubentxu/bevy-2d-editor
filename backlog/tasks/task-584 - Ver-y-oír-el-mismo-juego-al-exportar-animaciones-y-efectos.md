@@ -1,0 +1,31 @@
+---
+id: TASK-584
+title: Ver y oír el mismo juego al exportar animaciones y efectos
+status: To Do
+assignee: []
+created_date: '2026-12-27T14:55:35Z'
+labels: []
+dependencies:
+  - TASK-577
+  - TASK-580
+priority: medium
+ordinal: 584000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+PG-14 · Evitar exportaciones con dibujos sustituidos, animaciones estáticas o archivos de sonido sin consumidor.
+Presentación del Player y resolución de recursos.
+PREPARE_MINIMAL · una tarea por worker · revisar autorizaciones antes del primer efecto
+Antecedentes TASK-62, TASK-198, TASK-219, TASK-226, TASK-567, TASK-569
+Capturas por estado y comparación con tolerancia visual, evento de audio y prueba en equipo con salida.
+Fuente: Bevy-2D-R16-Play-Build-Export.zip (PG-14), integración 2026-12-27 sobre a896843.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 Probar recortes del atlas, transparencia, fuente, dos instantes de clip y efecto de recogida. Rig, shader o plugin sin soporte explícito genera diagnóstico accionable.
+- [ ] #2 Salto, recogida y victoria disparan una vez su WAV. El modo sin dispositivo de audio sigue siendo jugable con aviso. Confirmar escucha real o declarar pendiente.
+- [ ] #3 Comprobar referencias y licencias dentro del paquete trasladado. Presentación no cambia la trayectoria ni el score.
+<!-- AC:END -->
