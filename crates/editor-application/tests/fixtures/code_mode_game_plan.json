@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "steps": [
+    { "id": "plan", "tool": "game.plan", "args": { "template": "tpl/player" } },
+    {
+      "id": "build",
+      "tool": "game.build",
+      "args": {
+        "out_dir": "game-build",
+        "template": "tpl/player",
+        "expected_revision": "$plan.identity.revision",
+        "ops_dir": "ops"
+      }
+    },
+    {
+      "id": "export",
+      "tool": "game.export",
+      "args": {
+        "build_dir": "game-build",
+        "out": "game.tar.gz",
+        "id": "$build.identity.build_id"
+      }
+    },
+    {
+      "id": "verify",
+      "tool": "game.verify",
+      "args": { "tar": "game.tar.gz" }
+    }
+  ]
+}

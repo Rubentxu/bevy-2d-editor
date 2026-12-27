@@ -557,7 +557,7 @@ PY
   surface code-mode-functional NOT_RUN "no authorized OpenSandbox provider configured on this host (EDITOR_CODEMODE_OPENSANDBOX_URL unset, no --opensandbox-url); sandbox execution NOT_RUN and never retried on host; run with a loopback OpenSandbox provider to certify" $(( $(now_s) - T0 ))
 else
   surface code-mode-fail-closed NOT_RUN "provider URL configured (EDITOR_CODEMODE_OPENSANDBOX_URL set); fail-closed leg not exercised in this configuration" $(( $(now_s) - T0 ))
-  surface code-mode-functional NOT_RUN "OpenSandbox URL configured but a sandbox program run (bundle-dir + reachable provider) is not exercised by this certifier; no host fallback attempted" $(( $(now_s) - T0 ))
+  surface code-mode-functional NOT_RUN "OpenSandbox URL configured but a sandbox program run (isolated --program + reachable provider) is not exercised by this certifier; no host fallback attempted" $(( $(now_s) - T0 ))
 fi
 
 # --- surfaces: web bundle journey (TASK-522 spec on candidate bytes) + WebMCP probe ---

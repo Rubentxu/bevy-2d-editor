@@ -8,10 +8,13 @@
 # It discovers the already-installed opensandbox-server binary and
 # docker images (no downloads; see docs/code-mode-opensandbox.md),
 # writes a loopback-only sandbox.toml on a free port, starts the
-# server, builds the TASK-195 SDK bundle when TASK195_SDK_BUNDLE_DIR
-# is unset, freshens sibling binaries (TASK-326 prelude), runs both
+# server, freshens sibling binaries (TASK-326 prelude), runs both
 # ignored suites, stops the server (and removes only the containers
 # this run created), and writes a JSON evidence record.
+#
+# TASK-625: no TS SDK bundle is built or staged anymore — the
+# former bundle recorrido was replaced by the Rust data-plan lane
+# (`editor-code-mode --plan`, always-run, no provider needed).
 #
 # Evidence: OPENSANDBOX_EVIDENCE_OUT (default
 # target/pipeline-receipts/opensandbox-provider-last-run.json) with
@@ -20,13 +23,12 @@
 # Overrides: OPENSANDBOX_SERVER_BIN, OPENSANDBOX_TEST_PORT (first
 # free port from there, scanning +10), TASK189_TEST_OPENSANDBOX_API_KEY
 # (synthetic loopback key by default, never a real secret),
-# TASK195_SDK_BUNDLE_DIR, OPENSANDBOX_BUNDLE_DIR,
 # OPENSANDBOX_LANE_WORKDIR, KEEP_SERVER=1 (leave server running;
 # cleanup then only happens via the printed kill command).
 #
 # Exit: 0 = 16/16 passed; 1 = a suite failed; 2 = prerequisite
-# missing (server binary, docker image, frontend node_modules) —
-# the exact blocker is printed, nothing is downloaded.
+# missing (server binary, docker image) — the exact blocker is
+# printed, nothing is downloaded.
 set -u
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -152,20 +154,9 @@ log "server healthy on http://127.0.0.1:$PORT version=$SERVER_VERSION"
 export TASK189_TEST_OPENSANDBOX_URL="http://127.0.0.1:$PORT"
 export TASK189_TEST_OPENSANDBOX_API_KEY="$API_KEY"
 
-# ── SDK bundle (TASK-195): build when the caller did not provide one ──
-BUNDLE_SOURCE="caller TASK195_SDK_BUNDLE_DIR"
-if [ -z "${TASK195_SDK_BUNDLE_DIR:-}" ] || [ ! -f "${TASK195_SDK_BUNDLE_DIR:-}/mcp-codemode-roundtrip.js" ]; then
-  [ -x frontend/node_modules/.bin/tsc ] || die "frontend/node_modules/.bin/tsc missing; run: cd frontend && npm ci (this lane does not install on its own)"
-  BUNDLE_DIR="${OPENSANDBOX_BUNDLE_DIR:-$WORKDIR/sdk-bundle}"
-  mkdir -p "$BUNDLE_DIR"
-  log "building SDK bundle -> $BUNDLE_DIR (frontend/src/sdk via tsc)"
-  frontend/node_modules/.bin/tsc -p frontend/src/sdk/tsconfig.json --noEmit false --outDir "$BUNDLE_DIR" --rootDir frontend/src/sdk \
-    || die "tsc SDK bundle build failed"
-  printf '{"type":"module"}\n' > "$BUNDLE_DIR/package.json"
-  export TASK195_SDK_BUNDLE_DIR="$BUNDLE_DIR"
-  BUNDLE_SOURCE="built by lane into $BUNDLE_DIR"
-fi
-log "SDK bundle: $BUNDLE_SOURCE"
+# TASK-625: the lane no longer builds or stages any TS SDK bundle
+# (the former TASK-195 bundle test was replaced by the Rust
+# data-plan lane). Nothing here reads frontend/src/sdk or npm.
 
 # ── ALSA prelude + sibling-binary freshen (TASK-326 contracts prelude) ──
 if pkg-config --modversion alsa >/dev/null 2>&1; then
@@ -200,7 +191,7 @@ log "RUN generators (--ignored, expect 5): TASK189_TEST_OPENSANDBOX_URL=$TASK189
 bld rust cargo test -p editor-application --test generators --locked -- --ignored > "$WORKDIR/generators.log" 2>&1
 GEN_EXIT=$?
 tail -n 5 "$WORKDIR/generators.log"
-log "RUN code_mode (--ignored, expect 11): TASK195_SDK_BUNDLE_DIR=$TASK195_SDK_BUNDLE_DIR bld rust cargo test -p editor-application --test code_mode --locked -- --ignored"
+log "RUN code_mode (--ignored, expect 11): bld rust cargo test -p editor-application --test code_mode --locked -- --ignored"
 bld rust cargo test -p editor-application --test code_mode --locked -- --ignored > "$WORKDIR/code_mode.log" 2>&1
 CM_EXIT=$?
 tail -n 5 "$WORKDIR/code_mode.log"
@@ -233,7 +224,6 @@ rec = {
   "dateUtc": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
   "server": {"binary": "$SERVER_BIN", "version": "$SERVER_VERSION", "url": "http://127.0.0.1:$PORT", "workdir": "$WORKDIR"},
   "images": ["opensandbox/execd:release-1.3.0", "opensandbox/egress:release-1.3.0", "node:latest"],
-  "sdkBundle": "$BUNDLE_SOURCE",
   "commands": [
     "bld rust cargo build -p editor-bevy --locked (sibling freshen)",
     "bld rust cargo test -p editor-application --test generators --locked -- --ignored",

@@ -209,16 +209,17 @@ pipeline {
         // read (`TASK189_TEST_OPENSANDBOX_URL`, plus
         // `TASK189_TEST_OPENSANDBOX_API_KEY` for a non-default key; the
         // tests fall back to the documented local server/key when the
-        // key var is unset). The one code_mode test that additionally
-        // needs TASK195_SDK_BUNDLE_DIR is skipped visibly (libtest
-        // --skip) when only the URL is set.
+        // key var is unset).
+        // TASK-625: no test here needs a compiled TS SDK bundle any
+        // more (former TASK195_SDK_BUNDLE_DIR branch removed; the
+        // data-plan lane runs always-on without a provider).
         // TASK-333: a missing URL no longer exits 0 in silence. The
         // PipelineK DSL has no stage-skip/not-run state and a red
         // stage would block local development, so this stage records
         // its outcome in target/pipeline-receipts/
         // .opensandbox-provider-tests.status (NOT_RUN executed=0
-        // notRun=16 / PARTIAL executed=15 notRun=1 / PASS executed=16
-        // notRun=0), prints a NOT_RUN line, and exits 0. The
+        // notRun=16 / PASS executed=16 notRun=0), prints a NOT_RUN
+        // line, and exits 0. The
         // record-contracts-receipt stage below turns that into the
         // receipt: `opensandbox-provider-tests` appears in checks[]
         // only on PASS, and a notRun[] entry (TASK-296 receipt format
@@ -239,15 +240,9 @@ pipeline {
             else
               echo 'RUN opensandbox-provider-tests: TASK189_TEST_OPENSANDBOX_URL set; running ignored OpenSandbox provider tests (--ignored)'
               bld rust cargo test -p editor-application --test generators --locked -- --ignored || exit 1
-              if [ -n "${'$'}TASK195_SDK_BUNDLE_DIR" ]; then
-                bld rust cargo test -p editor-application --test code_mode --locked -- --ignored || exit 1
-                printf 'PASS executed=16 notRun=0\n' > "${'$'}status_file"
-                echo 'PASS opensandbox-provider-tests: 16/16 provider tests executed (generators 5 + code_mode 11)'
-              else
-                echo 'NOT_RUN opensandbox-sdk-bundle: TASK195_SDK_BUNDLE_DIR not set; sdk_bundle_program_runs_inside_sandbox NOT EXECUTED (1 of 16; every other provider test runs; receipt will carry PARTIAL notRun)'
-                bld rust cargo test -p editor-application --test code_mode --locked -- --ignored --skip sdk_bundle_program_runs_inside_sandbox || exit 1
-                printf 'PARTIAL executed=15 notRun=1\n' > "${'$'}status_file"
-              fi
+              bld rust cargo test -p editor-application --test code_mode --locked -- --ignored || exit 1
+              printf 'PASS executed=16 notRun=0\n' > "${'$'}status_file"
+              echo 'PASS opensandbox-provider-tests: 16/16 provider tests executed (generators 5 + code_mode 11)'
             fi
             """
             )
@@ -294,7 +289,7 @@ pipeline {
         // HEAD+tree before it closes a task.
         // TASK-333: `opensandbox-provider-tests` lands in checks[]
         // only when the provider stage above executed all 16 tests
-        // (status file PASS). NOT_RUN/PARTIAL/missing status instead
+        // (status file PASS). NOT_RUN/missing status instead
         // land in a notRun[] entry (testsExecuted/testsNotRun), so
         // the receipt never claims the provider tests passed when
         // they did not run — and the SUMMARY line below keeps that
@@ -326,10 +321,6 @@ pipeline {
                   checks="${'$'}checks,\"opensandbox-provider-tests\""
                   notrun=''
                   summary='opensandbox-provider-tests=PASS (16/16 executed)'
-                  ;;
-                "PARTIAL executed=15 notRun=1")
-                  notrun=',"notRun":[{"check":"opensandbox-provider-tests","status":"PARTIAL","testsExecuted":15,"testsNotRun":1,"notRunTests":["sdk_bundle_program_runs_inside_sandbox"],"reason":"TASK195_SDK_BUNDLE_DIR not set"}]'
-                  summary='opensandbox-provider-tests=PARTIAL (15/16 executed; sdk_bundle_program_runs_inside_sandbox NOT_RUN)'
                   ;;
                 "NOT_RUN executed=0 notRun=16")
                   notrun=',"notRun":[{"check":"opensandbox-provider-tests","status":"NOT_RUN","testsExecuted":0,"testsNotRun":16,"reason":"TASK189_TEST_OPENSANDBOX_URL not set"}]'

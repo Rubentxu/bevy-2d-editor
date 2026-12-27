@@ -175,8 +175,7 @@ ciegas (fallaría por conexión, no por el código).
 
 El stage `opensandbox-provider-tests` de
 `pipelines/gates/contracts.pipeline.kts` solo ejecuta estos tests
-si el llamante exporta `TASK189_TEST_OPENSANDBOX_URL` (y
-`TASK195_SDK_BUNDLE_DIR` para el test del bundle SDK). Sin URL,
+si el llamante exporta `TASK189_TEST_OPENSANDBOX_URL`. Sin URL,
 el gate **no** cuenta un verde silencioso (TASK-333): el stage
 imprime `NOT_RUN`, sale 0 para no bloquear el desarrollo local, y
 el recibo `target/pipeline-receipts/contracts.json` registra la
@@ -202,8 +201,7 @@ exige las imágenes locales `opensandbox/execd:release-1.3.0`,
 `opensandbox/egress:release-1.3.0` y `node:latest`, elige el
 primer puerto libre desde `OPENSANDBOX_TEST_PORT` (def. 18089),
 escribe un `sandbox.toml` loopback en un workdir temporal,
-arranca el servidor, compila el bundle SDK de TASK-195 si falta
-`TASK195_SDK_BUNDLE_DIR`, aplica el prelude ALSA y el freshen de
+arranca el servidor, aplica el prelude ALSA y el freshen de
 binarios hermanos de TASK-326, ejecuta `generators --ignored`
 (5) y `code_mode --ignored` (11), para el servidor y retira solo
 los contenedores creados en esa ejecución. Deja evidencia JSON
@@ -247,7 +245,15 @@ contenedores residuales de la ejecución.
 - Limpieza: `GET /sandboxes` vacío tras las ejecuciones; el
   servidor de control se para al terminar la tarea.
 
-## TASK-195: mismo programa SDK fuera y dentro (bundle --bundle-dir)
+## TASK-195: mismo programa SDK fuera y dentro (bundle --bundle-dir) — histórico, sustituido por TASK-625
+
+> TASK-625 retiró este recorrido: ya no se compila ni se sube
+> ningún bundle SDK TypeScript, el test
+> `sdk_bundle_program_runs_inside_sandbox` no existe, y el script
+> de la lane y el pipeline ya no conocen `TASK195_SDK_BUNDLE_DIR`.
+> La sección siguiente es el registro histórico de la medición;
+> el recorrido normal vigente es el plan de datos Rust de la
+> siguiente sección.
 
 Desde TASK-195 la allowlist por defecto de Code Mode y las tools
 del MCP se derivan del catálogo de pasaportes (B01): no hay lista
@@ -295,3 +301,38 @@ del runner (bytes de fichero puente request+response) y ~652 ms
 medidos por el host (arranque del sandbox incluido en el sobre,
 no en el programa). Tokens: NOT_RUN (no hay LLM en este bucle);
 los bytes son un proxy declarado, nunca tokens.
+
+## TASK-625: plan de datos Rust (recorrido normal, sin proveedor)
+
+El recorrido de producto ya no es un programa JS: es un plan de
+datos JSON (`--plan`) que `editor-code-mode` ejecuta en Rust
+contra el MCP de confianza con los mismos permisos del puente
+(allowlist derivada o `--allow-tool`, confinamiento de rutas,
+presupuestos `--max-calls`/`--timeout-ms`, flags `game.*`
+derivados). Sin sandbox, sin proveedor, sin Node y sin paquete
+npm. Pasos: `{"id","tool","args"}`; una cadena de argumento de
+la forma exacta `$paso.ruta.punteada` se resuelve desde el
+resultado de un paso anterior. Ejemplo versionado del recorrido
+plan→build→export→verify:
+`crates/editor-application/tests/fixtures/code_mode_game_plan.json`.
+
+```sh
+editor-code-mode --project-dir /tmp/proj --plan plan.json \
+  --allow-tool game.plan --allow-tool game.build \
+  --allow-tool game.export --allow-tool game.verify
+# envelope: outcome=completed, mode=data-plan, provider_url=null,
+# sandbox_id=null, steps=[{id,tool,ok,result}, ...]
+```
+
+Corte exacto (qué sigue en JS y por qué): `--program` (y el
+staging genérico `--bundle-dir` para ficheros explícitos del
+llamante, usado por el harness de generators TASK-239) quedan
+SOLO como ejecución aislada explícita de programas arbitrarios
+dentro de OpenSandbox; sin proveedor configured/alcanzable se
+rechazan fail-closed y nunca corren en el host. Migrar también
+el huésped (imagen Node) a Rust es un cambio separado de imagen
+e interfaz (R22) y no forma parte de TASK-625. Tests always-run
+de la lane de planes: `data_plan_*` en
+`crates/editor-application/tests/code_mode.rs` (escena compuesta,
+game compose sin proveedor, rechazo por allowlist y por ruta,
+límites/cancelación, repetición sin duplicar, validación).

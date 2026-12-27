@@ -4,11 +4,16 @@
 //! runtime + execd) — never on the host — and reaches the MCP
 //! tools only through the host-enforced file bridge.
 //!
-//! Two groups:
+//! Three groups:
 //! - Always-run (no provider needed): the fail-closed gate.
 //!   Without a configured provider, or with an unreachable one,
 //!   the binary must reject with `provider_unavailable` and
 //!   execute nothing anywhere.
+//! - Always-run (TASK-625): the Rust data-plan lane (`--plan`).
+//!   Data-only step batches run in the host binary against the
+//!   trusted MCP server with bridge-equivalent permissions and
+//!   NO provider/sandbox/Node/npm involvement; these tests scrub
+//!   (or bogus-set) the provider env to prove independence.
 //! - Provider tests (`#[ignore]`): they need the local
 //!   OpenSandbox server documented in
 //!   `docs/code-mode-opensandbox.md` (loopback, local images
@@ -1046,88 +1051,15 @@ for (;;) {
     assert_sandbox_deleted(&run.envelope);
 }
 
-/// TASK-195: the IDENTICAL compiled TS SDK program
-/// (`frontend/src/sdk/mcp-codemode-roundtrip.ts`) that runs
-/// outside via the direct MCP transport also runs inside
-/// OpenSandbox via `--bundle-dir`, producing the same store
-/// result (scene + logic graph; the service-generated logic
-/// `asset_id` is the only run-varying field, pre-existing).
-/// Requires the compiled bundle (runbook in
-/// docs/code-mode-opensandbox.md, TASK-195 section):
-///   TASK195_SDK_BUNDLE_DIR=<tsc output dir> \
-///     cargo test -p editor-application --test code_mode -- --ignored
-#[test]
-#[ignore = "requires local OpenSandbox server + TASK195_SDK_BUNDLE_DIR (docs/code-mode-opensandbox.md)"]
-fn sdk_bundle_program_runs_inside_sandbox() {
-    let bundle_dir = PathBuf::from(std::env::var("TASK195_SDK_BUNDLE_DIR").expect(
-        "TASK195_SDK_BUNDLE_DIR must point at the compiled TS SDK \
-             (see docs/code-mode-opensandbox.md TASK-195 section)",
-    ));
-    let program = bundle_dir.join("mcp-codemode-roundtrip.js");
-    assert!(
-        program.exists(),
-        "compiled program at {}",
-        program.display()
-    );
-    let bundle_arg = bundle_dir.to_string_lossy().into_owned();
-
-    let tmp = TempDir::new("sdkbundle");
-    let project = tmp.path().join("project");
-    // TASK-305: the roundtrip program writes scenes/logic; the
-    // trusted harness opts into external-write tools explicitly.
-    let run = run_with_provider(
-        &project,
-        &program,
-        &[
-            "--bundle-dir",
-            &bundle_arg,
-            "--timeout-ms",
-            "60000",
-            "--allow-external-write",
-        ],
-        &[],
-    );
-    assert_eq!(run.exit_code, 0, "envelope: {}", run.envelope);
-    assert_eq!(run.envelope["outcome"], "completed");
-    assert_eq!(
-        run.envelope["mcp_calls"], 12,
-        "identical program, identical calls"
-    );
-    let stdout_tail = run.envelope["stdout_tail"].as_str().unwrap_or_default();
-    assert!(
-        stdout_tail.contains("MCP CODEMODE ROUNDTRIP PASS"),
-        "program must complete its assertions: {stdout_tail}"
-    );
-    assert!(
-        stdout_tail.contains("mode=sandbox-bridge"),
-        "program must report its bridge mode: {stdout_tail}"
-    );
-
-    // Same store result as the outside direct-MCP run.
-    let scene: Value = serde_json::from_slice(
-        &std::fs::read(project.join("scenes/main.scene.json")).expect("scene in store"),
-    )
-    .unwrap();
-    assert_eq!(scene["entities"][0]["name"], "Hero");
-    assert_eq!(
-        scene["entities"][0]["components"][0]["values"]["translation"]["x"],
-        json!(42)
-    );
-    let logic: Value = serde_json::from_slice(
-        &std::fs::read(project.join("logic_graphs/logic/jump.logic.json"))
-            .expect("logic graph in store"),
-    )
-    .unwrap();
-    let node_ids: Vec<&str> = logic["nodes"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|n| n["node_id"].as_str().unwrap())
-        .collect();
-    assert_eq!(node_ids, vec!["key", "impulse"]);
-    assert_eq!(logic["edges"][0]["to_port"], "activate");
-    assert_sandbox_deleted(&run.envelope);
-}
+/// TASK-625 (RS-04/R22): the former TASK-195 TS-SDK bundle recorrido
+/// (`sdk_bundle_program_runs_inside_sandbox`, 12 calls through
+/// `--bundle-dir`) is REMOVED: no compiled npm bundle is built,
+/// staged or required by this lane anymore. Its replacement is
+/// the Rust data-plan lane at the end of this file (`--plan`:
+/// no provider, no sandbox, no Node), which proves the same
+/// observable store result with data-only steps. Generic
+/// `--bundle-dir` staging remains for the generator sandbox
+/// harness (TASK-239, `generators` suite), not for any SDK.
 
 /// TASK-330: the legacy `--opensandbox-api-key` flag was
 /// removed — the binary fails immediately, pointing at the
@@ -1220,13 +1152,12 @@ fn game_compose_plan_build_verify_inside_sandbox() {
     let program = fixture_game_program();
 
     // Unauthorized composition: plan is allowed, build is not.
-    let denied = run_with_provider(
-        &project,
-        &program,
-        &["--allow-tool", "game.plan"],
-        &[],
+    let denied = run_with_provider(&project, &program, &["--allow-tool", "game.plan"], &[]);
+    assert_eq!(
+        denied.envelope["outcome"], "program_error",
+        "{}",
+        denied.envelope
     );
-    assert_eq!(denied.envelope["outcome"], "program_error", "{}", denied.envelope);
     assert!(
         denied.envelope["denied_calls"].as_u64().unwrap_or(0) >= 1,
         "bridge must deny game.build: {}",
@@ -1243,10 +1174,14 @@ fn game_compose_plan_build_verify_inside_sandbox() {
         &project,
         &program,
         &[
-            "--allow-tool", "game.plan",
-            "--allow-tool", "game.build",
-            "--allow-tool", "game.export",
-            "--allow-tool", "game.verify",
+            "--allow-tool",
+            "game.plan",
+            "--allow-tool",
+            "game.build",
+            "--allow-tool",
+            "game.export",
+            "--allow-tool",
+            "game.verify",
         ],
         &[],
     );
@@ -1264,7 +1199,10 @@ fn game_compose_plan_build_verify_inside_sandbox() {
         assert!(tools_used.contains(&expected), "tools_used {tools_used:?}");
     }
     let tail = run.envelope["stdout_tail"].as_str().unwrap();
-    assert!(tail.contains("GAME_COMPOSED build_id="), "marker missing: {tail:?}");
+    assert!(
+        tail.contains("GAME_COMPOSED build_id="),
+        "marker missing: {tail:?}"
+    );
     let build_id = tail
         .split("build_id=")
         .nth(1)
@@ -1273,7 +1211,11 @@ fn game_compose_plan_build_verify_inside_sandbox() {
         .next()
         .unwrap()
         .to_string();
-    assert_eq!(build_id.len(), 64, "build_id is a sha256 reference: {build_id}");
+    assert_eq!(
+        build_id.len(),
+        64,
+        "build_id is a sha256 reference: {build_id}"
+    );
     // No binary/template bytes cross into the program context:
     // the summary line carries references only.
     assert!(
@@ -1309,4 +1251,406 @@ fn game_compose_plan_build_verify_inside_sandbox() {
         run.wall.as_millis()
     );
     assert_sandbox_deleted(&run.envelope);
+}
+
+// ---------------------------------------------------------------------------
+// TASK-625 (RS-04/R22): Rust data-plan lane (`--plan`). These are
+// ALWAYS-RUN tests: no OpenSandbox provider, no sandbox, no Node
+// and no npm/SDK bundle participates. The provider env is scrubbed
+// (or pointed at a closed loopback port) to prove the plan path
+// never consults it. NOT_RUN for the isolated-program lane stays
+// exactly as before: without a provider, `--program` rejects
+// fail-closed (see `fail_closed_*` above) and never runs on host.
+// ---------------------------------------------------------------------------
+
+/// Run `editor-code-mode --plan` with the provider env scrubbed
+/// first; `provider` only ever sets a BOGUS endpoint to prove the
+/// plan path ignores it.
+fn run_data_plan(
+    project: &Path,
+    plan: &Path,
+    extra_args: &[&str],
+    provider: Option<&str>,
+) -> CodeModeRun {
+    let mut cmd = Command::new(code_mode_binary());
+    cmd.arg("--project-dir")
+        .arg(project)
+        .arg("--plan")
+        .arg(plan)
+        .args(extra_args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .env_remove("EDITOR_CODEMODE_OPENSANDBOX_URL")
+        .env_remove("EDITOR_CODEMODE_OPENSANDBOX_API_KEY")
+        .env_remove("EDITOR_CODEMODE_OPENSANDBOX_IMAGE");
+    if let Some(url) = provider {
+        cmd.env("EDITOR_CODEMODE_OPENSANDBOX_URL", url)
+            .env("EDITOR_CODEMODE_OPENSANDBOX_API_KEY", "bogus-plan-key");
+    }
+    let started = Instant::now();
+    let mut child = ChildGuard(cmd.spawn().expect("spawn editor-code-mode --plan"));
+    let stdout = child.0.stdout.take().expect("child stdout");
+    let (tx, rx) = channel::<String>();
+    std::thread::spawn(move || {
+        let mut text = String::new();
+        let mut reader = BufReader::new(stdout);
+        let _ = reader.read_to_string(&mut text);
+        let _ = tx.send(text);
+    });
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        if let Some(status) = child.0.try_wait().expect("wait editor-code-mode") {
+            let text = rx.recv_timeout(Duration::from_secs(5)).unwrap_or_default();
+            let envelope: Value =
+                serde_json::from_str(text.trim()).expect("envelope is one JSON object");
+            return CodeModeRun {
+                envelope,
+                exit_code: status.code().unwrap_or(-1),
+                wall: started.elapsed(),
+            };
+        }
+        assert!(
+            Instant::now() < deadline,
+            "editor-code-mode --plan did not finish within 60s"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn write_plan(dir: &Path, name: &str, value: &Value) -> PathBuf {
+    let path = dir.join(name);
+    std::fs::write(&path, serde_json::to_string_pretty(value).unwrap()).unwrap();
+    path
+}
+
+/// The scene round-trip as data: create -> save under the create
+/// revision (`$create.revision`) -> get. Same document as the
+/// TASK-177 composed JS fixture, performed without any program.
+fn scene_plan_value() -> Value {
+    json!({
+        "version": 1,
+        "steps": [
+            { "id": "create", "tool": "scene.create", "args": {
+                "path": "scenes/plan.scene.json",
+                "scene_id": "scene-composed", "name": "Composed" } },
+            { "id": "save", "tool": "scene.save", "args": {
+                "path": "scenes/plan.scene.json",
+                "document": composed_document(),
+                "expected_revision": "$create.revision" } },
+            { "id": "get", "tool": "scene.get", "args": {
+                "path": "scenes/plan.scene.json" } },
+        ]
+    })
+}
+
+fn fixture_game_plan() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/code_mode_game_plan.json")
+}
+
+/// TASK-625 AC#2 (allowed operation): a data plan composes
+/// create/save/get with `$ref` chaining and NO provider — here
+/// the provider env even points at a closed loopback port and
+/// the plan still completes, because no code runs anywhere.
+#[test]
+fn data_plan_composes_scene_without_provider() {
+    let tmp = TempDir::new("plan-scene");
+    let project = tmp.path().join("project");
+    let plan = write_plan(tmp.path(), "scene-plan.json", &scene_plan_value());
+    let bogus = format!("http://127.0.0.1:{}", closed_loopback_port());
+
+    let run = run_data_plan(
+        &project,
+        &plan,
+        &[
+            "--allow-tool",
+            "scene.create",
+            "--allow-tool",
+            "scene.save",
+            "--allow-tool",
+            "scene.get",
+        ],
+        Some(&bogus),
+    );
+    assert_eq!(run.exit_code, 0, "envelope: {}", run.envelope);
+    assert_eq!(run.envelope["outcome"], "completed");
+    assert_eq!(run.envelope["ok"], true);
+    assert_eq!(run.envelope["mode"], "data-plan");
+    assert_eq!(run.envelope["provider_url"], Value::Null);
+    assert_eq!(run.envelope["sandbox_id"], Value::Null);
+    assert_eq!(run.envelope["mcp_calls"], 3);
+    assert_eq!(run.envelope["denied_calls"], 0);
+    let steps = run.envelope["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 3);
+    assert!(steps.iter().all(|s| s["ok"] == json!(true)), "{steps:?}");
+    assert_eq!(
+        steps[1]["result"]["revision"], steps[2]["result"]["revision"],
+        "save landed under the create revision and get re-reads it"
+    );
+    assert_eq!(steps[2]["result"]["entity_count"], json!(2));
+
+    let stored: Value = serde_json::from_slice(
+        &std::fs::read(project.join("scenes/plan.scene.json")).expect("scene in store"),
+    )
+    .unwrap();
+    let mut names: Vec<&str> = stored["entities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["name"].as_str().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(names, vec!["Coin", "Player"]);
+}
+
+/// TASK-625 headline: the TASK-588 plan->build->export->verify
+/// recorrido (formerly the JS fixture inside OpenSandbox) as a
+/// pure Rust data plan — same build_id binding, no provider.
+#[test]
+fn data_plan_game_compose_without_provider() {
+    let tmp = TempDir::new("plan-game");
+    let root = tmp.path().join("a");
+    let project = write_game_project(&root, "Plan Game");
+
+    let run = run_data_plan(
+        &project,
+        &fixture_game_plan(),
+        &[
+            "--allow-tool",
+            "game.plan",
+            "--allow-tool",
+            "game.build",
+            "--allow-tool",
+            "game.export",
+            "--allow-tool",
+            "game.verify",
+        ],
+        None,
+    );
+    assert_eq!(run.exit_code, 0, "envelope: {}", run.envelope);
+    assert_eq!(run.envelope["outcome"], "completed");
+    assert_eq!(run.envelope["mcp_calls"], 4);
+    assert_eq!(run.envelope["denied_calls"], 0);
+    let steps = run.envelope["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 4);
+    assert!(steps.iter().all(|s| s["ok"] == json!(true)), "{steps:?}");
+    let fingerprint = steps[0]["result"]["identity"]["revision"].as_str().unwrap();
+    assert_eq!(steps[1]["result"]["identity"]["revision"], fingerprint);
+    let build_id = steps[1]["result"]["identity"]["build_id"].as_str().unwrap();
+    assert_eq!(build_id.len(), 64, "build_id is a sha256 reference");
+    assert_eq!(steps[2]["result"]["identity"]["build_id"], build_id);
+    assert_eq!(steps[3]["result"]["identity"]["build_id"], build_id);
+    assert_eq!(steps[3]["result"]["status"], "verified_on_this_host");
+
+    let tar = root.join("game.tar.gz");
+    assert!(tar.is_file(), "export landed beside the project");
+    let result = editor_application::doctor::game_build_cli::execute(vec![
+        "verify".into(),
+        "--tar".into(),
+        tar.display().to_string(),
+    ]);
+    assert_eq!(result.exit_code, 0, "{}", result.stderr);
+    let report: Value = serde_json::from_str(result.stdout.trim()).unwrap();
+    assert_eq!(report["identity"]["build_id"], build_id);
+}
+
+/// TASK-625 AC#2 (rejection): a non-allowlisted tool and a
+/// path-escaping argument are both denied at the same bridge
+/// enforcement the sandbox uses; the plan stops at the denied
+/// step (later steps never execute) and writes nothing.
+#[test]
+fn data_plan_rejects_denied_tool_and_path_escape() {
+    let tmp = TempDir::new("plan-deny");
+    let project = tmp.path().join("project");
+
+    // Denied tool: only scene.get is allowed; create is refused
+    // and the following get step must not run.
+    let denied_plan = write_plan(
+        tmp.path(),
+        "denied.json",
+        &json!({ "version": 1, "steps": [
+            { "id": "create", "tool": "scene.create", "args": {
+                "path": "scenes/nope.scene.json", "scene_id": "x", "name": "X" } },
+            { "id": "get", "tool": "scene.get", "args": {
+                "path": "scenes/nope.scene.json" } },
+        ]}),
+    );
+    let run = run_data_plan(&project, &denied_plan, &["--allow-tool", "scene.get"], None);
+    assert_eq!(run.exit_code, 4, "envelope: {}", run.envelope);
+    assert_eq!(run.envelope["outcome"], "program_error");
+    assert_eq!(run.envelope["denied_calls"], 1);
+    assert_eq!(run.envelope["mcp_calls"], 0);
+    let steps = run.envelope["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 1, "plan must stop at the denied step");
+    assert_eq!(steps[0]["error"]["code"], "denied");
+    assert!(
+        !project.join("scenes/nope.scene.json").exists(),
+        "denied plan must write nothing"
+    );
+
+    // Path escape: allowed tool, escaping argument.
+    let escape_plan = write_plan(
+        tmp.path(),
+        "escape.json",
+        &json!({ "version": 1, "steps": [
+            { "id": "create", "tool": "scene.create", "args": {
+                "path": "../evil.scene.json", "scene_id": "x", "name": "X" } },
+        ]}),
+    );
+    let run = run_data_plan(
+        &project,
+        &escape_plan,
+        &["--allow-tool", "scene.create"],
+        None,
+    );
+    assert_eq!(run.exit_code, 4, "envelope: {}", run.envelope);
+    assert_eq!(run.envelope["denied_calls"], 1);
+    assert_eq!(run.envelope["mcp_calls"], 0);
+    let steps = run.envelope["steps"].as_array().unwrap();
+    assert_eq!(steps[0]["error"]["code"], "denied_path");
+    assert!(
+        !tmp.path().join("evil.scene.json").exists(),
+        "escaping path must never land outside the project"
+    );
+}
+
+/// TASK-625 AC#2 (limits + cancellation): the call budget stops
+/// the plan after exactly the budgeted forwards, and an already
+/// expired deadline cancels before the first step — in both
+/// cases later steps are never executed.
+#[test]
+fn data_plan_limits_call_budget_and_cancels_on_timeout() {
+    let tmp = TempDir::new("plan-limits");
+    let project = tmp.path().join("project");
+    let chatty = write_plan(
+        tmp.path(),
+        "chatty.json",
+        &json!({ "version": 1, "steps": [
+            { "id": "s1", "tool": "discover", "args": { "api": "editor-mcp", "limit": 1 } },
+            { "id": "s2", "tool": "discover", "args": { "api": "editor-mcp", "limit": 1 } },
+            { "id": "s3", "tool": "discover", "args": { "api": "editor-mcp", "limit": 1 } },
+            { "id": "s4", "tool": "discover", "args": { "api": "editor-mcp", "limit": 1 } },
+        ]}),
+    );
+
+    let run = run_data_plan(&project, &chatty, &["--max-calls", "2"], None);
+    assert_eq!(run.exit_code, 7, "envelope: {}", run.envelope);
+    assert_eq!(run.envelope["outcome"], "call_limit");
+    assert_eq!(run.envelope["mcp_calls"], 2, "budget forwards exactly 2");
+    assert_eq!(run.envelope["steps"].as_array().unwrap().len(), 2);
+
+    // Zero timeout: the deadline is already expired when the
+    // step loop starts, so cancellation is deterministic.
+    let run = run_data_plan(&project, &chatty, &["--timeout-ms", "0"], None);
+    assert_eq!(run.exit_code, 5, "envelope: {}", run.envelope);
+    assert_eq!(run.envelope["outcome"], "timeout");
+    assert_eq!(run.envelope["mcp_calls"], 0);
+    assert_eq!(run.envelope["steps"].as_array().unwrap().len(), 0);
+}
+
+/// TASK-625 AC#3: repeating a write plan does not duplicate —
+/// the replayed `scene.create` is rejected (`already_exists`
+/// underneath), the plan stops before `save`, and the stored
+/// scene stays byte-for-byte identical with its 2 entities.
+#[test]
+fn data_plan_repeated_write_does_not_duplicate() {
+    let tmp = TempDir::new("plan-repeat");
+    let project = tmp.path().join("project");
+    let plan = write_plan(tmp.path(), "scene-plan.json", &scene_plan_value());
+    let args = [
+        "--allow-tool",
+        "scene.create",
+        "--allow-tool",
+        "scene.save",
+        "--allow-tool",
+        "scene.get",
+    ];
+
+    let first = run_data_plan(&project, &plan, &args, None);
+    assert_eq!(first.exit_code, 0, "first run: {}", first.envelope);
+    let scene_path = project.join("scenes/plan.scene.json");
+    let bytes_after_first = std::fs::read(&scene_path).unwrap();
+
+    let second = run_data_plan(&project, &plan, &args, None);
+    assert_eq!(
+        second.exit_code, 4,
+        "replay must be rejected: {}",
+        second.envelope
+    );
+    assert_eq!(second.envelope["outcome"], "program_error");
+    let steps = second.envelope["steps"].as_array().unwrap();
+    assert_eq!(
+        steps.len(),
+        1,
+        "replay stops at the create step; save never re-runs"
+    );
+    assert_eq!(steps[0]["ok"], json!(false));
+
+    let bytes_after_second = std::fs::read(&scene_path).unwrap();
+    assert_eq!(
+        bytes_after_second, bytes_after_first,
+        "repeated write execution must not duplicate or overwrite state"
+    );
+    let stored: Value = serde_json::from_slice(&bytes_after_second).unwrap();
+    assert_eq!(stored["entities"].as_array().unwrap().len(), 2);
+}
+
+/// TASK-625 validation: a forward `$ref` and a duplicate step id
+/// are `setup_error`s decided before anything executes (zero
+/// forwarded calls, zero files) — malformed plans never run.
+#[test]
+fn data_plan_validation_rejects_bad_plans_without_executing() {
+    let tmp = TempDir::new("plan-invalid");
+    let project = tmp.path().join("project");
+    let args = ["--allow-tool", "scene.create", "--allow-tool", "scene.save"];
+
+    let forward = write_plan(
+        tmp.path(),
+        "forward.json",
+        &json!({ "version": 1, "steps": [
+            { "id": "save", "tool": "scene.save", "args": {
+                "path": "scenes/x.scene.json", "document": composed_document(),
+                "expected_revision": "$create.revision" } },
+            { "id": "create", "tool": "scene.create", "args": {
+                "path": "scenes/x.scene.json", "scene_id": "x", "name": "X" } },
+        ]}),
+    );
+    let run = run_data_plan(&project, &forward, &args, None);
+    assert_eq!(run.exit_code, 8, "envelope: {}", run.envelope);
+    assert_eq!(run.envelope["outcome"], "setup_error");
+    assert_eq!(run.envelope["mcp_calls"], 0);
+    assert!(
+        run.envelope["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("not an earlier step"),
+        "error: {}",
+        run.envelope["error"]
+    );
+
+    let duplicate = write_plan(
+        tmp.path(),
+        "duplicate.json",
+        &json!({ "version": 1, "steps": [
+            { "id": "a", "tool": "scene.create", "args": {
+                "path": "scenes/x.scene.json", "scene_id": "x", "name": "X" } },
+            { "id": "a", "tool": "scene.create", "args": {
+                "path": "scenes/y.scene.json", "scene_id": "y", "name": "Y" } },
+        ]}),
+    );
+    let run = run_data_plan(&project, &duplicate, &args, None);
+    assert_eq!(run.exit_code, 8, "envelope: {}", run.envelope);
+    assert_eq!(run.envelope["outcome"], "setup_error");
+    assert_eq!(run.envelope["mcp_calls"], 0);
+    assert!(
+        run.envelope["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("duplicate"),
+        "error: {}",
+        run.envelope["error"]
+    );
+    assert!(
+        !project.join("scenes/x.scene.json").exists(),
+        "invalid plans must execute nothing"
+    );
 }

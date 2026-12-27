@@ -89,6 +89,44 @@
 //!   they were executed against it (see the task evidence). No
 //!   claim is made about multi-tenant or remote deployments.
 //!
+//! TASK-625 (RS-04/R22): the NORMAL product path is a Rust data
+//! plan (`--plan PLAN.json`), not a program. A plan is data only
+//! — an ordered list of `{id, tool, args}` steps naming MCP tools
+//! from the same allowlist the bridge enforces (derived default
+//! excluding `external-write`, or explicit `--allow-tool`), with
+//! the same path confinement, `--max-calls` budget, `--timeout-ms`
+//! deadline and the same derived `game.*` server permissions. A
+//! string argument of the exact form `$step.path.to.value`
+//! resolves against an earlier step's result (no code, no
+//! expression language); any other string is a literal. Plans
+//! run in this Rust process against the trusted MCP server:
+//! NO sandbox, NO provider, NO Node and NO npm package are
+//! involved, so the plan/build/verify game composition and the
+//! scene create/save/get round-trips work wherever the MCP
+//! server binary is available. A step failure (denial, path
+//! escape, tool error, unresolved reference) stops the plan —
+//! later steps never execute — and a repeated write step cannot
+//! duplicate state: the underlying services reject the replay
+//! (`already_exists`, revision conflicts) instead of applying
+//! it twice.
+//!
+//! The JavaScript program path (`--program`, optionally with
+//! `--bundle-dir` staging explicit caller files) is retained
+//! ONLY as the explicit isolated-execution mode above: it still
+//! requires a reachable loopback OpenSandbox provider, still
+//! never runs on the host, and is no longer the default or the
+//! product recorrido. Exact cut (TASK-625): `--bundle-dir` no
+//! longer uploads a compiled TypeScript product SDK and no
+//! `@bevy2d/sdk` module is read, uploaded or required by either
+//! mode; the flag remains solely as generic multi-file staging
+//! for the generator sandbox harness (host-generated wrapper +
+//! entry script, TASK-239), which is not a product-SDK contract.
+//! Migrating the sandbox guest itself from Node to Rust is a
+//! separate image/interface change (R22) and is NOT done here:
+//! what stays in JS, deliberately, is arbitrary sandboxed
+//! programs (and generator entries) that a caller explicitly
+//! asks to isolate; everything data-shaped goes through `--plan`.
+//!
 //! Programs are ES modules (`package.json` type:module is
 //! written into the sandbox) using top-level await and the
 //! injected `mcp` global:
@@ -131,7 +169,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use clap::Parser;
+use clap::{ArgGroup, Parser};
 use serde_json::{Value, json};
 
 /// Default wall-clock budget for one program execution.
@@ -268,21 +306,34 @@ fn derived_allowlist(include_external_write: bool) -> HashSet<String> {
         .collect()
 }
 
-/// Isolated composed execution of a JS program against the MCP
-/// tools, inside an OpenSandbox sandbox (TASK-189). Without a
-/// reachable provider the run is rejected and nothing executes.
+/// Code Mode (TASK-625): exactly one execution input — a Rust
+/// data plan (`--plan`, the normal product path, no sandbox) or
+/// an isolated JS program (`--program`, explicit opt-in, needs
+/// a reachable OpenSandbox provider; TASK-189).
 #[derive(Debug, Parser)]
-#[command(name = "editor-code-mode", version, about, long_about = None)]
+#[command(name = "editor-code-mode", version, about, long_about = None,
+    group(ArgGroup::new("execution_input").required(true).args(["program", "plan"])))]
 struct Cli {
     /// Authorized project directory for the MCP server; all scene
     /// paths resolve inside it.
     #[arg(long)]
     project_dir: PathBuf,
+    /// Rust data plan (JSON, TASK-625): the normal product path.
+    /// `{"version":1,"steps":[{"id":"s","tool":"scene.get",
+    /// "args":{...}}]}` executed in this process against the
+    /// trusted MCP server with the bridge permissions (allowlist,
+    /// path confinement, call/time budgets). Argument strings of
+    /// the exact form `$step.dotted.path` resolve from an earlier
+    /// step's result. No provider, sandbox, Node or npm package.
+    #[arg(long)]
+    plan: Option<PathBuf>,
     /// JavaScript program (ES module) to run in the sandbox. It
     /// is uploaded into the sandbox and executed with Node
-    /// there; no host Node is involved any more.
+    /// there; no host Node is involved any more. Explicit
+    /// isolated-execution mode only (TASK-625): without a
+    /// reachable provider the run is rejected, never hosted.
     #[arg(long)]
-    program: PathBuf,
+    program: Option<PathBuf>,
     /// `editor-mcp-server` binary (default: sibling of this binary).
     #[arg(long)]
     mcp_server: Option<PathBuf>,
@@ -302,13 +353,15 @@ struct Cli {
     /// the default entirely.
     #[arg(long)]
     allow_external_write: bool,
-    /// Directory of compiled JS modules to upload into the
-    /// sandbox under `/work/bundle/` (TASK-195: the compiled TS
-    /// SDK, so the identical SDK program that runs outside via
-    /// the MCP transport also runs inside). The program file
-    /// itself is then expected at the bundle root and is run
-    /// from there; only `.js`/`.mjs`/`.json` files are uploaded,
-    /// each capped at the program size limit.
+    /// Directory of explicit caller JS/JSON files to stage into
+    /// the sandbox under `/work/bundle/` for an isolated
+    /// `--program` run; the program file itself is then expected
+    /// at the bundle root and is run from there. Only
+    /// `.js`/`.mjs`/`.json` files are uploaded, each capped at
+    /// the program size limit. TASK-625 cut: this is generic
+    /// staging for the generator sandbox harness (TASK-239) —
+    /// it no longer carries a compiled TypeScript product SDK,
+    /// and no SDK bundle is a Code Mode contract or default.
     #[arg(long)]
     bundle_dir: Option<PathBuf>,
     /// Wall-clock budget in milliseconds; on expiry the sandbox
@@ -364,6 +417,388 @@ struct Cli {
     /// and nothing is kept, never a silent truncation.
     #[arg(long, default_value_t = DEFAULT_MAX_ARTIFACT_BYTES)]
     max_artifact_bytes: u64,
+}
+
+/// One validated data-plan step (TASK-625).
+#[derive(Debug, Clone)]
+struct PlanStep {
+    id: String,
+    tool: String,
+    args: Value,
+}
+
+/// Hard cap on steps in one data plan (the 1 MiB file cap is the
+/// other bound; the call budget stops execution regardless).
+const MAX_PLAN_STEPS: usize = 1024;
+
+/// Parse one `$step.path` reference into segments. `None` when
+/// malformed (no step id, or an empty segment). A bare `$` or a
+/// string not starting with `$` is a literal, never a reference.
+fn parse_ref(text: &str) -> Option<Vec<String>> {
+    let rest = text.strip_prefix('$')?;
+    if rest.is_empty() {
+        return None;
+    }
+    let segments: Vec<String> = rest.split('.').map(str::to_string).collect();
+    if segments.iter().any(|s| s.is_empty()) {
+        return None;
+    }
+    Some(segments)
+}
+
+/// Collect every exact-`$ref` string occurring in a JSON value.
+fn collect_ref_strings(value: &Value, out: &mut Vec<String>) {
+    match value {
+        Value::String(text) if text.starts_with('$') && text.len() > 1 => {
+            out.push(text.clone());
+        }
+        Value::Array(items) => {
+            for item in items {
+                collect_ref_strings(item, out);
+            }
+        }
+        Value::Object(map) => {
+            for item in map.values() {
+                collect_ref_strings(item, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Parse and statically validate a data plan: version 1, 1..=
+/// [`MAX_PLAN_STEPS`] steps, unique ids (explicit, or `step<N>`
+/// 1-based when omitted), non-empty tool names, object args, and
+/// every `$ref` naming a strictly earlier step. `Err` is the
+/// exact `setup_error` message; nothing has executed yet.
+fn parse_data_plan(bytes: &[u8]) -> Result<Vec<PlanStep>, String> {
+    let root: Value =
+        serde_json::from_slice(bytes).map_err(|e| format!("data plan is not valid JSON: {e}"))?;
+    let obj = root
+        .as_object()
+        .ok_or_else(|| "data plan root must be a JSON object".to_string())?;
+    if obj.get("version").and_then(Value::as_u64) != Some(1) {
+        return Err(format!(
+            "data plan `version` must be 1, got {}",
+            obj.get("version").cloned().unwrap_or(Value::Null)
+        ));
+    }
+    let raw_steps = obj
+        .get("steps")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "data plan `steps` must be an array".to_string())?;
+    if raw_steps.is_empty() {
+        return Err("data plan `steps` must not be empty".to_string());
+    }
+    if raw_steps.len() > MAX_PLAN_STEPS {
+        return Err(format!(
+            "data plan has {} steps, over the {MAX_PLAN_STEPS} step limit",
+            raw_steps.len()
+        ));
+    }
+    let mut steps: Vec<PlanStep> = Vec::with_capacity(raw_steps.len());
+    let mut seen_ids: HashSet<String> = HashSet::new();
+    for (index, raw) in raw_steps.iter().enumerate() {
+        let step_obj = raw
+            .as_object()
+            .ok_or_else(|| format!("plan step {} must be an object", index + 1))?;
+        let tool = step_obj
+            .get("tool")
+            .and_then(Value::as_str)
+            .filter(|t| !t.is_empty())
+            .ok_or_else(|| format!("plan step {} needs a non-empty `tool` string", index + 1))?
+            .to_string();
+        let id = match step_obj.get("id") {
+            Some(Value::String(text)) if !text.is_empty() => text.clone(),
+            Some(_) => {
+                return Err(format!(
+                    "plan step {} `id` must be a non-empty string",
+                    index + 1
+                ));
+            }
+            None => format!("step{}", index + 1),
+        };
+        if !seen_ids.insert(id.clone()) {
+            return Err(format!("duplicate plan step id `{id}`"));
+        }
+        let args = match step_obj.get("args") {
+            Some(value @ Value::Object(_)) => value.clone(),
+            Some(_) => return Err(format!("plan step `{id}` `args` must be a JSON object")),
+            None => json!({}),
+        };
+        steps.push(PlanStep { id, tool, args });
+    }
+    // Static reference check: `$ref` ids must name earlier steps
+    // (a forward or unknown reference is a setup error, so a
+    // malformed plan never executes a single step).
+    for (index, step) in steps.iter().enumerate() {
+        let mut refs = Vec::new();
+        collect_ref_strings(&step.args, &mut refs);
+        for reference in refs {
+            let segments = parse_ref(&reference).ok_or_else(|| {
+                format!(
+                    "plan step `{}` has malformed reference `{reference}`",
+                    step.id
+                )
+            })?;
+            let target = &segments[0];
+            let earlier = steps[..index].iter().any(|s| &s.id == target);
+            if !earlier {
+                return Err(format!(
+                    "plan step `{}` references `{reference}`, but `{target}` \
+                     is not an earlier step id",
+                    step.id
+                ));
+            }
+        }
+    }
+    Ok(steps)
+}
+
+/// Resolve every exact-`$ref` string in one step's args against
+/// earlier step results. Dotted segments traverse objects by key
+/// and arrays by numeric index. `Err` names the failing
+/// reference; the caller stops the plan without executing it.
+fn resolve_step_refs(args: &Value, results: &HashMap<String, Value>) -> Result<Value, String> {
+    match args {
+        Value::String(text) if text.starts_with('$') && text.len() > 1 => {
+            let segments =
+                parse_ref(text).ok_or_else(|| format!("malformed reference `{text}`"))?;
+            let mut current = results.get(&segments[0]).ok_or_else(|| {
+                format!("reference `{text}` names unknown step `{}`", segments[0])
+            })?;
+            for segment in &segments[1..] {
+                current = match current {
+                    Value::Object(map) => map
+                        .get(segment)
+                        .ok_or_else(|| format!("reference `{text}` has no field `{segment}`"))?,
+                    Value::Array(items) => {
+                        let index: usize = segment.parse().map_err(|_| {
+                            format!(
+                                "reference `{text}` segment `{segment}` is not \
+                                 an array index"
+                            )
+                        })?;
+                        items.get(index).ok_or_else(|| {
+                            format!("reference `{text}` index {index} is out of range")
+                        })?
+                    }
+                    other => {
+                        return Err(format!(
+                            "reference `{text}` cannot descend into {} at \
+                             `{segment}`",
+                            match other {
+                                Value::Null => "null",
+                                Value::Bool(_) => "a boolean",
+                                Value::Number(_) => "a number",
+                                Value::String(_) => "a string",
+                                _ => "a value",
+                            }
+                        ));
+                    }
+                };
+            }
+            Ok(current.clone())
+        }
+        Value::String(_) | Value::Number(_) | Value::Bool(_) | Value::Null => Ok(args.clone()),
+        Value::Array(items) => items
+            .iter()
+            .map(|item| resolve_step_refs(item, results))
+            .collect::<Result<Vec<Value>, String>>()
+            .map(Value::Array),
+        Value::Object(map) => {
+            let mut out = serde_json::Map::with_capacity(map.len());
+            for (key, value) in map {
+                out.insert(key.clone(), resolve_step_refs(value, results)?);
+            }
+            Ok(Value::Object(out))
+        }
+    }
+}
+
+/// Build the data-plan result envelope. Same counter/limit field
+/// names as the program envelope; `provider`/`sandbox_id` are
+/// null by construction — a data plan never touches a provider.
+fn envelope_plan(
+    outcome: &str,
+    duration_ms: u128,
+    shared: &Shared,
+    allowlist: &HashSet<String>,
+    cli: &Cli,
+    steps: &[Value],
+    error: Option<String>,
+) -> Value {
+    let mut sorted_allowlist: Vec<&String> = allowlist.iter().collect();
+    sorted_allowlist.sort();
+    let mut out = json!({
+        "ok": outcome == "completed",
+        "outcome": outcome,
+        "exit_code": if outcome == "completed" { json!(0) } else { Value::Null },
+        "duration_ms": duration_ms,
+        "mode": "data-plan",
+        "provider": Value::Null,
+        "provider_url": Value::Null,
+        "sandbox_id": Value::Null,
+        "execution_id": Value::Null,
+        "program_pid": Value::Null,
+        "mcp_calls": shared.forwarded_calls.load(Ordering::SeqCst),
+        "denied_calls": shared.denied_calls.load(Ordering::SeqCst),
+        "payload_bytes": shared.payload_bytes.load(Ordering::SeqCst),
+        "tools_used": shared.tools_used.lock().expect("tools_used lock").clone(),
+        "allowlist": sorted_allowlist,
+        "allow_external_write": cli.allow_external_write,
+        "limits": {
+            "timeout_ms": cli.timeout_ms,
+            "max_calls": cli.max_calls,
+            "max_output_bytes": cli.max_output_bytes,
+        },
+        "steps": steps,
+    });
+    if let Some(error) = error {
+        out["error"] = json!(error);
+    }
+    out
+}
+
+/// Execute one Rust data plan (TASK-625): the normal Code Mode
+/// path. Steps run sequentially in this process against the
+/// trusted MCP server through the very same `bridge_handle`
+/// enforcement the sandbox bridge uses (allowlist, path
+/// confinement, call budget), so data batches carry equivalent
+/// permissions without executing any caller code — there is no
+/// program to isolate, hence no provider/sandbox requirement.
+/// The first failure stops the plan; the deadline is checked
+/// before every step (cancellation never starts later steps).
+fn run_data_plan(cli: &Cli, plan_path: &Path) -> (Value, u8) {
+    let allowlist: HashSet<String> = if cli.allow_tool.is_empty() {
+        derived_allowlist(cli.allow_external_write)
+    } else {
+        cli.allow_tool.iter().cloned().collect()
+    };
+    let shared = Shared::new(cli.timeout_ms);
+    let finish =
+        |outcome: &str, duration_ms: u128, steps: &[Value], error: Option<String>| -> (Value, u8) {
+            let env = envelope_plan(outcome, duration_ms, &shared, &allowlist, cli, steps, error);
+            (env, exit_code_for(outcome))
+        };
+
+    let bytes = match std::fs::read(plan_path) {
+        Ok(bytes) if (bytes.len() as u64) <= MAX_PROGRAM_BYTES => bytes,
+        Ok(bytes) => {
+            return finish(
+                "setup_error",
+                0,
+                &[],
+                Some(format!(
+                    "data plan is {} bytes, over the {MAX_PROGRAM_BYTES} byte limit",
+                    bytes.len()
+                )),
+            );
+        }
+        Err(e) => {
+            return finish(
+                "setup_error",
+                0,
+                &[],
+                Some(format!(
+                    "cannot read data plan {}: {e}",
+                    plan_path.display()
+                )),
+            );
+        }
+    };
+    let steps = match parse_data_plan(&bytes) {
+        Ok(steps) => steps,
+        Err(message) => return finish("setup_error", 0, &[], Some(message)),
+    };
+    let project_dir = match resolve_project_dir(cli) {
+        Ok(path) => path,
+        Err(message) => return finish("setup_error", 0, &[], Some(message)),
+    };
+    let mut client = match spawn_mcp_client(cli, &project_dir, &allowlist) {
+        Ok(client) => client,
+        Err(message) => return finish("setup_error", 0, &[], Some(message)),
+    };
+
+    // Budget clock arms at plan execution (spawn/handshake are
+    // setup overhead, mirroring the sandbox launch semantics).
+    shared.reset_deadline(cli.timeout_ms);
+    let started = Instant::now();
+    let mut results: HashMap<String, Value> = HashMap::new();
+    let mut records: Vec<Value> = Vec::new();
+    let mut outcome = "completed";
+    let mut error: Option<String> = None;
+    for step in &steps {
+        if Instant::now() >= shared.deadline_now() {
+            outcome = "timeout";
+            error = Some(format!(
+                "data plan exceeded the {}ms timeout before step `{}`; \
+                 remaining steps not executed",
+                cli.timeout_ms, step.id
+            ));
+            break;
+        }
+        if shared.forwarded_calls.load(Ordering::SeqCst) >= cli.max_calls {
+            shared.call_limit_hit.store(true, Ordering::SeqCst);
+            outcome = "call_limit";
+            error = Some(format!(
+                "data plan step `{}` would exceed the {}-call budget; \
+                 remaining steps not executed",
+                step.id, cli.max_calls
+            ));
+            break;
+        }
+        let resolved = match resolve_step_refs(&step.args, &results) {
+            Ok(value) => value,
+            Err(message) => {
+                records.push(json!({
+                    "id": step.id, "tool": step.tool, "ok": false,
+                    "error": { "code": "unresolved_ref", "message": message },
+                }));
+                outcome = "program_error";
+                error = Some(format!(
+                    "step `{}` ({}) failed: reference did not resolve",
+                    step.id, step.tool
+                ));
+                break;
+            }
+        };
+        let request = json!({ "tool": step.tool, "args": resolved });
+        let mut req_line = serde_json::to_string(&request).unwrap_or_default();
+        req_line.push('\n');
+        shared
+            .payload_bytes
+            .fetch_add(req_line.len() as u64, Ordering::SeqCst);
+        let response = bridge_handle(&request, &mut client, &shared, &allowlist, cli.max_calls);
+        let mut resp_line = serde_json::to_string(&response).unwrap_or_default();
+        resp_line.push('\n');
+        shared
+            .payload_bytes
+            .fetch_add(resp_line.len() as u64, Ordering::SeqCst);
+        if response.get("ok").and_then(Value::as_bool) == Some(true) {
+            let result = response.get("result").cloned().unwrap_or(Value::Null);
+            records.push(json!({
+                "id": step.id, "tool": step.tool, "ok": true, "result": result,
+            }));
+            results.insert(step.id.clone(), result);
+        } else {
+            let step_error = response.get("error").cloned().unwrap_or(Value::Null);
+            let message = step_error["message"]
+                .as_str()
+                .unwrap_or("step failed")
+                .to_string();
+            records.push(json!({
+                "id": step.id, "tool": step.tool, "ok": false, "error": step_error,
+            }));
+            outcome = "program_error";
+            error = Some(format!(
+                "step `{}` ({}) failed: {message}",
+                step.id, step.tool
+            ));
+            break;
+        }
+    }
+    finish(outcome, started.elapsed().as_millis(), &records, error)
 }
 
 /// Provider configuration resolved from flags/env. The API key
@@ -1955,16 +2390,19 @@ fn validate_artifact_contract(cli: &Cli) -> Result<(), String> {
 /// Read the program file under the size cap. `Err` carries
 /// the exact `setup_error` message.
 fn read_program_bytes(cli: &Cli) -> Result<Vec<u8>, String> {
-    match std::fs::read(&cli.program) {
+    // The `execution_input` group guarantees exactly one of
+    // `--plan`/`--program`; the plan path returns before here.
+    let program = cli
+        .program
+        .as_deref()
+        .expect("program mode guarantees --program (clap group)");
+    match std::fs::read(program) {
         Ok(bytes) if (bytes.len() as u64) <= MAX_PROGRAM_BYTES => Ok(bytes),
         Ok(bytes) => Err(format!(
             "program is {} bytes, over the {MAX_PROGRAM_BYTES} byte limit",
             bytes.len()
         )),
-        Err(e) => Err(format!(
-            "cannot read program {}: {e}",
-            cli.program.display()
-        )),
+        Err(e) => Err(format!("cannot read program {}: {e}", program.display())),
     }
 }
 
@@ -2099,7 +2537,8 @@ fn stage_program_files(
         }
         let program_name = cli
             .program
-            .file_name()
+            .as_deref()
+            .and_then(|p| p.file_name())
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| "program.js".to_string());
         format!("{WORK_DIR}/bundle/{program_name}")
@@ -2326,6 +2765,12 @@ fn collect_run_artifacts(
 /// Fail-closed: without a configured, reachable provider the
 /// answer is `provider_unavailable` and nothing executes.
 fn run(cli: Cli) -> (Value, u8) {
+    // TASK-625: the data-plan path never reaches the provider
+    // gate below — there is no caller code to isolate.
+    if let Some(plan_path) = &cli.plan {
+        let plan_path = plan_path.clone();
+        return run_data_plan(&cli, &plan_path);
+    }
     let allowlist: HashSet<String> = if cli.allow_tool.is_empty() {
         derived_allowlist(cli.allow_external_write)
     } else {
@@ -2434,10 +2879,11 @@ fn run(cli: Cli) -> (Value, u8) {
     // Upload program + shim + module manifest. execd creates
     // parent directories (probed), so the bridge dirs appear
     // with the first response upload; the shim also mkdirs.
-    // With `--bundle-dir` (TASK-195) the compiled SDK modules are
+    // With `--bundle-dir` the caller's explicit files are
     // uploaded under `/work/bundle/` and the program runs from
-    // the bundle root, so one identical SDK program source runs
-    // outside (MCP transport) and inside (this bridge).
+    // the bundle root (generic staging for the generator
+    // sandbox harness; TASK-625 removed the compiled-TS-SDK
+    // bundle contract from this path).
     let program_sandbox_path = match stage_program_files(&cli, program_bytes, &execd) {
         Ok(path) => path,
         Err(message) => {
@@ -2566,7 +3012,11 @@ mod artifact_tests {
             "reads need no flag; play/stop/cancel stay ungranted"
         );
         let all: HashSet<String> = [
-            "game.build", "game.play", "game.stop", "game.cancel", "game.export",
+            "game.build",
+            "game.play",
+            "game.stop",
+            "game.cancel",
+            "game.export",
         ]
         .into_iter()
         .map(str::to_string)
@@ -2667,6 +3117,101 @@ mod artifact_tests {
         let mut reader = Cursor::new(raw);
         let out = read_body_capped(&mut reader, &headers, 64).unwrap();
         assert_eq!(out, b"0123456789");
+    }
+
+    /// TASK-625: plan parsing assigns positional ids, rejects
+    /// duplicates and statically rejects forward/unknown refs —
+    /// a malformed plan fails before anything executes.
+    #[test]
+    fn data_plan_parse_validates_ids_and_refs() {
+        let ok = br#"{"version":1,"steps":[
+            {"tool":"game.plan","args":{"template":"tpl/player"}},
+            {"id":"build","tool":"game.build",
+             "args":{"expected_revision":"$step1.identity.revision"}}
+        ]}"#;
+        let steps = parse_data_plan(ok).unwrap();
+        assert_eq!(steps.len(), 2);
+        assert_eq!(steps[0].id, "step1", "omitted id gets positional id");
+        assert_eq!(steps[1].id, "build");
+
+        for (name, bad) in [
+            (
+                "duplicate id",
+                br#"{"version":1,"steps":[
+                    {"id":"a","tool":"x.a"},
+                    {"id":"a","tool":"x.b"}]}"#
+                    .as_slice(),
+            ),
+            (
+                "forward ref",
+                br#"{"version":1,"steps":[
+                    {"id":"a","tool":"x.a","args":{"v":"$b.rev"}},
+                    {"id":"b","tool":"x.b"}]}"#
+                    .as_slice(),
+            ),
+            (
+                "unknown ref",
+                br#"{"version":1,"steps":[
+                    {"id":"a","tool":"x.a","args":{"v":"$nope.rev"}}]}"#
+                    .as_slice(),
+            ),
+            (
+                "malformed ref",
+                br#"{"version":1,"steps":[
+                    {"id":"a","tool":"x.a","args":{"v":"$a..rev"}}]}"#
+                    .as_slice(),
+            ),
+            (
+                "wrong version",
+                br#"{"version":2,"steps":[{"tool":"x.a"}]}"#.as_slice(),
+            ),
+            ("empty steps", br#"{"version":1,"steps":[]}"#.as_slice()),
+            (
+                "non-object args",
+                br#"{"version":1,"steps":[{"tool":"x.a","args":[1]}]}"#.as_slice(),
+            ),
+        ] {
+            assert!(
+                parse_data_plan(bad).is_err(),
+                "{name} plan must be rejected"
+            );
+        }
+    }
+
+    /// TASK-625: `$ref` resolution traverses objects and arrays,
+    /// substitutes exact strings only, and fails loudly on a
+    /// missing path (never a silent literal).
+    #[test]
+    fn data_plan_ref_resolution() {
+        let mut results: HashMap<String, Value> = HashMap::new();
+        results.insert(
+            "plan".to_string(),
+            json!({ "identity": { "revision": "rev-1" }, "items": ["a", "b"] }),
+        );
+        let args = json!({
+            "expected_revision": "$plan.identity.revision",
+            "second": "$plan.items.1",
+            "literal": "plain $not-a-ref-at-start",
+            "bare_dollar": "$",
+            "nested": [{ "deep": "$plan.identity" }],
+        });
+        let resolved = resolve_step_refs(&args, &results).unwrap();
+        assert_eq!(resolved["expected_revision"], json!("rev-1"));
+        assert_eq!(resolved["second"], json!("b"));
+        assert_eq!(resolved["literal"], json!("plain $not-a-ref-at-start"));
+        assert_eq!(resolved["bare_dollar"], json!("$"));
+        assert_eq!(
+            resolved["nested"][0]["deep"],
+            json!({ "revision": "rev-1" })
+        );
+        assert!(
+            resolve_step_refs(&json!({ "v": "$plan.identity.missing" }), &results).is_err(),
+            "missing field must fail resolution"
+        );
+        assert!(
+            resolve_step_refs(&json!({ "v": "$plan.items.9" }), &results).is_err(),
+            "out-of-range index must fail resolution"
+        );
     }
 }
 
