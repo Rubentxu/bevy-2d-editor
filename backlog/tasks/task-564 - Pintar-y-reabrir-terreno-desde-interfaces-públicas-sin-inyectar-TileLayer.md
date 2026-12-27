@@ -4,7 +4,7 @@ title: Pintar y reabrir terreno desde interfaces públicas sin inyectar TileLaye
 status: To Do
 assignee: []
 created_date: '2026-12-27T08:58:36Z'
-updated_date: '2026-12-27T08:59:42Z'
+updated_date: '2026-12-27T10:25:54Z'
 labels:
   - r15
   - lumi
@@ -25,3 +25,9 @@ ordinal: 564000
 - [ ] #2 Si falta operación, identificar seam de autoría existente y proponer la ampliación mínima, con decisión de exposición. Si ya existe, actualizar ejemplo sin nueva API.
 - [ ] #3 El ejemplo demuestra la vía pública o declara explícitamente la preparación adicional. Una escritura privada no acredita paridad.
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Iteracion LUMI-1 (TASK-558 H6): tampoco existe op publica de crear capa de tiles (paintTile devuelve 'scene not found: ground'); este alcance debe cerrar la creacion de capa por superficie publica, no solo pintar sobre una existente.
+<!-- SECTION:NOTES:END -->

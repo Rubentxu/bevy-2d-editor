@@ -4,7 +4,7 @@ title: Reducir una regresión procedural hasta obtener su ejemplo mínimo
 status: To Do
 assignee: []
 created_date: '2026-12-27T08:58:53Z'
-updated_date: '2026-12-27T08:59:44Z'
+updated_date: '2026-12-27T10:25:55Z'
 labels:
   - r15
   - lumi
@@ -25,3 +25,9 @@ ordinal: 566000
 - [ ] #2 Reproducir con misma semilla, reducir entradas o entidades preservando causa y guardar la variante mínima. No modificar la referencia para que pase.
 - [ ] #3 Ejecutar pequeña muestra por impacto y rotar resto en sesión exploratoria presupuestada. Sin bucle activo al agotar presupuesto.
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Iteracion LUMI-1 (TASK-558 H3): el generador platformer inalcanzable desde vacio (listGenerators=0, describeGenerator not_found, sin op de ejecutar generador en SDK); la regresion procedural incluye esa inalcanzabilidad como caso.
+<!-- SECTION:NOTES:END -->
