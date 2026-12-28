@@ -16,6 +16,7 @@ use editor_model::graph_kernel::{
 };
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::OnceLock;
 
 // WASM bindings — only compiled on wasm32 target
@@ -147,10 +148,17 @@ thread_local! {
     /// Initialized lazily on first access.
     static LOGIC_GRAPH_REGISTRY: RefCell<Option<HashMap<String, LogicGraphAsset>>> =
         const { RefCell::new(None) };
+    /// Per-asset registry generation (TASK-734): bumped on every
+    /// `register_logic_graph` for that asset_id, so re-registering an
+    /// edited graph (same id, even same version) invalidates its
+    /// compiled logic plan. Keyed by asset_id alongside the registry.
+    static LOGIC_GRAPH_GENERATIONS: RefCell<HashMap<String, u64>> =
+        RefCell::new(HashMap::new());
 }
 
 /// Register a LogicGraphAsset in the in-memory registry.
 pub fn register_logic_graph(asset: LogicGraphAsset) {
+    let asset_id = asset.asset_id.clone();
     LOGIC_GRAPH_REGISTRY.with(|cell| {
         let mut reg = cell.borrow_mut();
         if reg.is_none() {
@@ -165,6 +173,13 @@ pub fn register_logic_graph(asset: LogicGraphAsset) {
         } else {
             reg.as_mut().unwrap().insert(asset.asset_id.clone(), asset);
         }
+    });
+    // TASK-734: every registration (first insert or edition) bumps
+    // the asset's registry generation, invalidating its cached plan.
+    LOGIC_GRAPH_GENERATIONS.with(|cell| {
+        let mut generations = cell.borrow_mut();
+        let generation = generations.entry(asset_id).or_insert(0);
+        *generation = generation.wrapping_add(1);
     });
 }
 
@@ -181,6 +196,16 @@ pub fn get_logic_graph_asset(asset_id: &str) -> Option<LogicGraphAsset> {
         }
         reg.as_ref()?.get(asset_id).cloned()
     })
+}
+
+/// Like [`get_logic_graph_asset`], but also returns the asset's
+/// current registry generation (TASK-734) for use as part of the
+/// compiled-plan cache key.
+fn get_logic_graph_asset_with_generation(asset_id: &str) -> Option<(LogicGraphAsset, u64)> {
+    let asset = get_logic_graph_asset(asset_id)?;
+    let generation =
+        LOGIC_GRAPH_GENERATIONS.with(|cell| cell.borrow().get(asset_id).copied().unwrap_or(0));
+    Some((asset, generation))
 }
 
 /// Evaluate a logic binding: find graph by asset_id, run sensor→controller→actuator.
@@ -610,8 +635,9 @@ fn evaluate_logic_binding_inner(
     held_keys: Option<&HashSet<String>>,
     marker_source: Option<&mut Vec<PendingAnimationMarker>>,
 ) -> Result<(), LogicError> {
-    // Step 1: Find the LogicGraphAsset by asset_id
-    let asset = get_logic_graph_asset(asset_id)
+    // Step 1: Find the LogicGraphAsset by asset_id, with its
+    // registry generation for the plan cache key (TASK-734).
+    let (asset, generation) = get_logic_graph_asset_with_generation(asset_id)
         .ok_or_else(|| LogicError::AssetNotFound(asset_id.to_string()))?;
 
     // Step 2: Version check
@@ -623,21 +649,21 @@ fn evaluate_logic_binding_inner(
         });
     }
 
-    // Steps 2b+3 (TASK-579 AC3, TASK-663): validate executors and plan
-    // the execution order over the borrowed asset BEFORE any node
-    // evaluates, so an unsupported node or a cycle aborts before the
-    // first effect (no partial actuator outputs). Sensors run first
-    // (they have no input dependencies), then controllers, then
-    // actuators; edges go from output port of source to input port of
-    // target, ordered by the kernel's Kahn algorithm.
-    let execution_order = plan_execution_order(&asset)?;
+    // Steps 2b+3 (TASK-579 AC3, TASK-663, TASK-734): validate
+    // executors and plan the execution order over the borrowed asset
+    // BEFORE any node evaluates, so an unsupported node or a cycle
+    // aborts before the first effect (no partial actuator outputs).
+    // The compiled plan (Kahn order + typed in/out slots) is reused
+    // across evaluations while `(asset_id, version, generation)` is
+    // unchanged, and recompiled after any re-registration (edition).
+    let plan = get_or_compile_logic_plan(&asset, generation)?;
 
     // Step 4: Run sensors first, collect their output values
     // Step 5: Run controllers, propagating values through the graph
     // Step 6: Run actuators, calling submit_actuator_output for each
     evaluate_nodes_in_order(
         &asset,
-        &execution_order,
+        &plan,
         entity_bits,
         snapshot,
         held_keys,
@@ -663,16 +689,193 @@ fn validate_executors(asset: &LogicGraphAsset) -> Result<(), LogicError> {
     Ok(())
 }
 
-/// Plan one evaluation (TASK-663): validate executors first, then
-/// order the nodes — both over the borrowed asset, before any node
-/// evaluates. No order or dialect is cached between evaluations: the
-/// dialect's adjacency is rebuilt per plan and dropped with it, so
-/// the only allocation is the returned `Vec<NodeId>` (ids only).
-/// The validation-first order preserves the historical diagnostics:
-/// an unsupported node is reported even when the graph also cycles.
-fn plan_execution_order(asset: &LogicGraphAsset) -> Result<Vec<NodeId>, LogicError> {
+/// Compiled logic plan (TASK-734): the reusable, typed form of one
+/// asset revision — Kahn execution order plus per-node input/output
+/// value slots — built once per `(asset_id, version, registry
+/// generation)` and shared by every evaluation (every actor, every
+/// tick) until the asset is re-registered.
+///
+/// Slot semantics reproduce the previous per-evaluation scans
+/// exactly, so determinism, descriptor input ordering, missing-input
+/// defaults and traces are unchanged:
+/// - one slot per distinct `(from_node, from_port)` edge key, in
+///   first-appearance (asset edge) order;
+/// - incoming slots per node follow the historical gather order:
+///   asset edge order, stable-sorted by the target descriptor's
+///   declared input-port order (undeclared ports last, in edge
+///   order) when a descriptor exists;
+/// - outgoing slots per node follow asset edge order, and output
+///   `i` is written to outgoing slot `i` (duplicate edges to the
+///   same slot overwrite, as the old `(NodeId, PortId)` map did);
+/// - a node id resolves to the last node carrying it (the old
+///   `node_map` collect), so duplicate-id assets evaluate with the
+///   same nodes as before.
+struct CompiledLogicPlan {
+    /// Resolved node index (into `asset.nodes`) per execution position.
+    order_node_indexes: Vec<usize>,
+    /// Node id per execution position (diagnostics).
+    order_node_ids: Vec<NodeId>,
+    /// Input value-slot ids per execution position, in gather order.
+    incoming_slots: Vec<Vec<usize>>,
+    /// Output value-slot ids per execution position, in asset edge order.
+    outgoing_slots: Vec<Vec<usize>>,
+    /// Number of distinct `(from_node, from_port)` value slots.
+    slot_count: usize,
+}
+
+enum CachedLogicPlanKind {
+    Plan(Rc<CompiledLogicPlan>),
+    /// Compilation diagnostic, cached so precedence (unsupported
+    /// before cycle) and the reported node are identical on hits.
+    Error(LogicError),
+}
+
+struct CachedLogicPlan {
+    version: u32,
+    generation: u64,
+    kind: CachedLogicPlanKind,
+}
+
+thread_local! {
+    /// One compiled plan per asset_id (TASK-734), validated against
+    /// `(version, generation)` on every lookup: an edition bumps the
+    /// generation, a new revision changes the version, and either
+    /// recompiles. Bounded by the number of registered assets.
+    static LOGIC_PLAN_CACHE: RefCell<HashMap<String, CachedLogicPlan>> =
+        RefCell::new(HashMap::new());
+}
+
+/// Return the cached compiled plan for `asset` at `generation`, or
+/// compile and cache it. The global node registry is an immutable
+/// `OnceLock` singleton after seeding, so executor validation and
+/// descriptor port order captured at compile time cannot drift
+/// while the asset revision is unchanged.
+fn get_or_compile_logic_plan(
+    asset: &LogicGraphAsset,
+    generation: u64,
+) -> Result<Rc<CompiledLogicPlan>, LogicError> {
+    let cached = LOGIC_PLAN_CACHE.with(|cell| {
+        let cache = cell.borrow();
+        cache
+            .get(&asset.asset_id)
+            .filter(|entry| entry.version == asset.version && entry.generation == generation)
+            .map(|entry| match &entry.kind {
+                CachedLogicPlanKind::Plan(plan) => Ok(plan.clone()),
+                CachedLogicPlanKind::Error(error) => Err(error.clone()),
+            })
+    });
+    if let Some(cached) = cached {
+        return cached;
+    }
+    let (kind, result) = match compile_logic_plan(asset) {
+        Ok(plan) => {
+            let plan = Rc::new(plan);
+            (CachedLogicPlanKind::Plan(plan.clone()), Ok(plan))
+        }
+        Err(error) => (CachedLogicPlanKind::Error(error.clone()), Err(error)),
+    };
+    LOGIC_PLAN_CACHE.with(|cell| {
+        cell.borrow_mut().insert(
+            asset.asset_id.clone(),
+            CachedLogicPlan {
+                version: asset.version,
+                generation,
+                kind,
+            },
+        );
+    });
+    result
+}
+
+/// Compile one asset revision: validate executors first, then order
+/// the nodes with the kernel's Kahn algorithm and precompute the
+/// typed in/out slots — all over the borrowed asset, before any
+/// node evaluates. The validation-first order preserves the
+/// historical diagnostics: an unsupported node is reported even
+/// when the graph also cycles.
+fn compile_logic_plan(asset: &LogicGraphAsset) -> Result<CompiledLogicPlan, LogicError> {
     validate_executors(asset)?;
-    topological_sort(asset).ok_or(LogicError::CycleDetected)
+    let order_ids = topological_sort(asset).ok_or(LogicError::CycleDetected)?;
+
+    // Node resolution exactly as the old per-evaluation `node_map`
+    // collect: the last node carrying an id wins.
+    let node_index_by_id: HashMap<NodeId, usize> = asset
+        .nodes
+        .iter()
+        .enumerate()
+        .map(|(index, node)| (node.node_id.clone(), index))
+        .collect();
+
+    // One value slot per distinct (from_node, from_port), assigned
+    // in first-appearance (asset edge) order.
+    let mut slot_by_key: HashMap<(NodeId, PortId), usize> = HashMap::new();
+    for edge in &asset.edges {
+        let next_slot = slot_by_key.len();
+        slot_by_key
+            .entry((edge.from_node.clone(), edge.from_port.clone()))
+            .or_insert(next_slot);
+    }
+    let slot_of = |slot_by_key: &HashMap<(NodeId, PortId), usize>, edge: &LogicEdge| {
+        slot_by_key[&(edge.from_node.clone(), edge.from_port.clone())]
+    };
+
+    let registry = global_node_registry();
+    let mut plan = CompiledLogicPlan {
+        order_node_indexes: Vec::with_capacity(order_ids.len()),
+        order_node_ids: Vec::with_capacity(order_ids.len()),
+        incoming_slots: Vec::with_capacity(order_ids.len()),
+        outgoing_slots: Vec::with_capacity(order_ids.len()),
+        slot_count: slot_by_key.len(),
+    };
+    for node_id in &order_ids {
+        let node_index = node_index_by_id
+            .get(node_id)
+            .copied()
+            .ok_or_else(|| LogicError::NodeNotFound(node_id.clone()))?;
+        let node = &asset.nodes[node_index];
+
+        // Incoming slots in the historical gather order (see the
+        // `CompiledLogicPlan` contract above).
+        let mut incoming_edges: Vec<&LogicEdge> = asset
+            .edges
+            .iter()
+            .filter(|edge| &edge.to_node == &node.node_id)
+            .collect();
+        if let Some(descriptor) = registry.descriptor(&node.node_type_id) {
+            let port_order: HashMap<&str, usize> = descriptor
+                .inputs
+                .iter()
+                .enumerate()
+                .map(|(index, port)| (port.port_id.as_str(), index))
+                .collect();
+            incoming_edges.sort_by_key(|edge| {
+                port_order
+                    .get(edge.to_port.as_str())
+                    .copied()
+                    .unwrap_or(usize::MAX)
+            });
+        }
+        plan.incoming_slots.push(
+            incoming_edges
+                .iter()
+                .map(|edge| slot_of(&slot_by_key, edge))
+                .collect(),
+        );
+
+        // Outgoing slots in asset edge order.
+        plan.outgoing_slots.push(
+            asset
+                .edges
+                .iter()
+                .filter(|edge| &edge.from_node == &node.node_id)
+                .map(|edge| slot_of(&slot_by_key, edge))
+                .collect(),
+        );
+
+        plan.order_node_indexes.push(node_index);
+        plan.order_node_ids.push(node_id.clone());
+    }
+    Ok(plan)
 }
 
 /// Kahn topological order over the borrowed asset. Returns None if a
@@ -694,10 +897,14 @@ fn topological_sort(asset: &LogicGraphAsset) -> Option<Vec<NodeId>> {
     Some(out)
 }
 
-/// Evaluate all nodes in the given order (result of topological sort).
+/// Evaluate all nodes in the compiled plan's order (TASK-734):
+/// nodes are addressed by plan index, inputs are read from the
+/// plan's typed slots (missing slot ⇒ the historical empty-Action
+/// default), and outputs are written back to the node's outgoing
+/// slots — no edge scans, node maps or port-order sorts per tick.
 fn evaluate_nodes_in_order(
     asset: &LogicGraphAsset,
-    order: &[NodeId],
+    plan: &CompiledLogicPlan,
     entity_bits: u64,
     snapshot: Option<&crate::positional_sensors::PositionalSensorSnapshot>,
     held_keys: Option<&HashSet<String>>,
@@ -705,21 +912,26 @@ fn evaluate_nodes_in_order(
 ) -> Result<(), LogicError> {
     let registry = global_node_registry();
 
-    // Build a map from NodeId to LogicNode for O(1) lookup
-    let node_map: HashMap<NodeId, &LogicNode> =
-        asset.nodes.iter().map(|n| (n.node_id.clone(), n)).collect();
+    // Value slots for this evaluation, populated as nodes run.
+    let mut slot_values: Vec<Option<PortValue>> = vec![None; plan.slot_count];
 
-    // Build a map from (NodeId, PortId) to PortValue for input resolution
-    // This is populated as nodes are evaluated
-    let mut port_values: HashMap<(NodeId, PortId), PortValue> = HashMap::new();
+    for (position, &node_index) in plan.order_node_indexes.iter().enumerate() {
+        let node = asset
+            .nodes
+            .get(node_index)
+            .ok_or_else(|| LogicError::NodeNotFound(plan.order_node_ids[position].clone()))?;
 
-    for node_id in order {
-        let node = node_map
-            .get(node_id)
-            .ok_or_else(|| LogicError::NodeNotFound(node_id.clone()))?;
-
-        // Gather inputs for this node from port_values (set by upstream nodes)
-        let input_values = gather_input_values(node, &asset.edges, &port_values)?;
+        // Gather inputs for this node from its compiled incoming
+        // slots (values set by upstream nodes); a slot no upstream
+        // node wrote to keeps the missing-input default.
+        let input_values: Vec<PortValue> = plan.incoming_slots[position]
+            .iter()
+            .map(|&slot| {
+                slot_values[slot]
+                    .clone()
+                    .unwrap_or_else(|| PortValue::Action(String::new()))
+            })
+            .collect();
 
         // Evaluate the node
         let evaluator = registry.get_evaluator(&node.node_type_id);
@@ -800,86 +1012,18 @@ fn evaluate_nodes_in_order(
             (None, None, None) => evaluator.evaluate(node, &input_values),
         };
 
-        // Store output values for downstream nodes
-        store_output_values(node, &outputs, &asset.edges, &mut port_values)?;
+        // Store output values for downstream nodes: output `i`
+        // goes to outgoing slot `i` (asset edge order), exactly as
+        // the previous edge scan + `(NodeId, PortId)` map did.
+        for (index, &slot) in plan.outgoing_slots[position].iter().enumerate() {
+            if index < outputs.len() {
+                slot_values[slot] = Some(outputs[index].clone());
+            }
+        }
 
         // If actuator, submit to the bus
         if node.role == LogicNodeRole::Actuator {
             submit_actuator_outputs_from_node(node, &outputs, entity_bits);
-        }
-    }
-
-    Ok(())
-}
-
-/// Gather input values for a node from edges and port_values map.
-fn gather_input_values(
-    node: &LogicNode,
-    edges: &[LogicEdge],
-    port_values: &HashMap<(NodeId, PortId), PortValue>,
-) -> Result<Vec<PortValue>, LogicError> {
-    // Find edges that target this node
-    let mut input_edges: Vec<&LogicEdge> = edges
-        .iter()
-        .filter(|e| &e.to_node == &node.node_id)
-        .collect();
-
-    // Order inputs by the target node's declared input ports (TASK-147):
-    // evaluators address inputs by descriptor position (e.g. gate
-    // condition=[0], trigger=[1]), so edge insertion order in the asset
-    // must not leak into evaluation. Ports the descriptor does not
-    // declare keep their relative edge order after the declared ones.
-    let registry = global_node_registry();
-    if let Some(descriptor) = registry.descriptor(&node.node_type_id) {
-        let port_order: HashMap<&str, usize> = descriptor
-            .inputs
-            .iter()
-            .enumerate()
-            .map(|(i, p)| (p.port_id.as_str(), i))
-            .collect();
-        input_edges.sort_by_key(|e| {
-            port_order
-                .get(e.to_port.as_str())
-                .copied()
-                .unwrap_or(usize::MAX)
-        });
-    }
-
-    // Collect inputs in that deterministic order
-    let mut inputs: Vec<PortValue> = Vec::new();
-    for input_edge in input_edges {
-        if let Some(value) =
-            port_values.get(&(input_edge.from_node.clone(), input_edge.from_port.clone()))
-        {
-            inputs.push(value.clone());
-        } else {
-            // Missing input — use default
-            inputs.push(PortValue::Action(String::new()));
-        }
-    }
-
-    Ok(inputs)
-}
-
-/// Store output values from a node into the port_values map.
-fn store_output_values(
-    node: &LogicNode,
-    outputs: &[PortValue],
-    edges: &[LogicEdge],
-    port_values: &mut HashMap<(NodeId, PortId), PortValue>,
-) -> Result<(), LogicError> {
-    // Find edges that originate from this node
-    let output_edges: Vec<&LogicEdge> = edges
-        .iter()
-        .filter(|e| &e.from_node == &node.node_id)
-        .collect();
-
-    for (i, output_edge) in output_edges.iter().enumerate() {
-        if i < outputs.len() {
-            port_values.insert(
-                (output_edge.from_node.clone(), output_edge.from_port.clone()),
-                outputs[i].clone(),
-            );
         }
     }
 
@@ -1646,7 +1790,7 @@ impl NodeEvaluator for GateEvaluator {
         }
 
         // The trigger is the Action input, wherever it sits (TASK-147):
-        // `gather_input_values` only delivers wired edges, so the jump
+        // the compiled plan only delivers wired edges, so the jump
         // recipe wires just the sensor into `trigger` and the vector has
         // a single element at [0] — reading inputs[1] would always miss
         // it. Fully wired graphs deliver [condition(Bool), trigger(Action)]
