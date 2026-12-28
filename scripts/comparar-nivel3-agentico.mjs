@@ -70,11 +70,20 @@
  *
  * Verdicts per route: PASS only with primary executed evidence
  * (complete per-token trace, final outcome win, full score)
- * AND no divergence vs the pattern. Executed without victory
- * or with a first divergence is FAIL. Never executed (binary
- * or host unavailable, transport refused) is NOT_RUN with
- * cause + condition and victory never accredited: a summary
- * without a trace proves nothing about tick equality.
+ * AND complete parity vs the pattern (TASK-673): every row must
+ * carry comparable token, score, outcome, physical step (route
+ * tick_count vs pattern paso_fisico) and finite player position,
+ * with the position inside PLAYER_TOL. Local victory (trace +
+ * win + full score, route-only) is reported separately from
+ * parity: parity "incomplete" means a required field is absent
+ * or not comparable (there are no differing values to name);
+ * parity "divergent" names the first differing field/index.
+ * Both block PASS and victory accreditation; only divergence
+ * is a mismatch. Executed without local victory is FAIL.
+ * Never executed (binary or host unavailable, transport
+ * refused) is NOT_RUN with cause + condition and victory never
+ * accredited: a summary without a trace proves nothing about
+ * tick equality.
  *
  * Usage:
  *   node scripts/comparar-nivel3-agentico.mjs [--skip-build]
@@ -218,27 +227,48 @@ function victoryCheck(rows, tokenCount, pickupCount, stepsPerToken) {
     victory_observed: Boolean(complete && last?.outcome === "win" && full),
   };
 }
-/* First divergence vs the 667 pattern rows (play route). Field
- * order per token: score, outcome, tick_count vs paso_fisico,
- * player (beyond PLAYER_TOL). */
-function firstDivergence(patternRows, routeRows) {
+/* Parity vs the 667 pattern rows (play route), separate from
+ * local victory (victoryCheck). Every row must be comparable:
+ * token, tick_token, score, outcome, physical step (route
+ * tick_count vs pattern paso_fisico) and a finite player
+ * position on both sides. estado:
+ *   complete   — every field comparable and equal (player
+ *                within PLAYER_TOL);
+ *   incomplete — a required field is absent/non-finite/not
+ *                comparable on either side (first: campo,
+ *                indice, patron/ruta values, motivo);
+ *   divergent  — comparable values differ (first names campo,
+ *                indice, tick_token and both values).
+ * Field order per row: token, tick_token, score, outcome,
+ * tick_count, player. */
+const isFiniteNum = (v) => typeof v === "number" && Number.isFinite(v);
+function parityCheck(patternRows, routeRows) {
   const n = Math.max(patternRows.length, routeRows.length);
   for (let i = 0; i < n; i++) {
     const p = patternRows[i], r = routeRows[i];
-    if (!p || !r) return { tick_token: (p ?? r).tick_token, campo: "filas", patron: p ?? null, ruta: r ?? null };
-    if (r.score !== p.score) return { tick_token: r.tick_token, campo: "score", patron: p.score, ruta: r.score };
-    if (r.outcome !== p.outcome) return { tick_token: r.tick_token, campo: "outcome", patron: p.outcome, ruta: r.outcome };
+    if (!p || !r) return { estado: "divergent", first: { tick_token: (p ?? r).tick_token ?? i + 1, indice: i, campo: "filas", patron: p ?? null, ruta: r ?? null } };
+    const at = (obj) => ({ tick_token: r.tick_token ?? p.tick_token ?? i + 1, indice: i, ...obj });
+    const incomplete = (obj) => ({ estado: "incomplete", first: at(obj) });
+    const divergent = (obj) => ({ estado: "divergent", first: at(obj) });
+    if (r.token == null || p.token == null) return incomplete({ campo: "token", patron: p.token ?? null, ruta: r.token ?? null, motivo: "token ausente en patrón o ruta" });
+    if (r.token !== p.token) return divergent({ campo: "token", patron: p.token, ruta: r.token });
+    if (r.tick_token == null || p.tick_token == null) return incomplete({ campo: "tick_token", patron: p.tick_token ?? null, ruta: r.tick_token ?? null, motivo: "tick_token ausente en patrón o ruta" });
+    if (r.tick_token !== p.tick_token) return divergent({ campo: "tick_token", patron: p.tick_token, ruta: r.tick_token });
+    if (r.score == null || p.score == null) return incomplete({ campo: "score", patron: p.score ?? null, ruta: r.score ?? null, motivo: "score ausente en patrón o ruta" });
+    if (r.score !== p.score) return divergent({ campo: "score", patron: p.score, ruta: r.score });
+    if (r.outcome == null || p.outcome == null) return incomplete({ campo: "outcome", patron: p.outcome ?? null, ruta: r.outcome ?? null, motivo: "outcome ausente en patrón o ruta" });
+    if (r.outcome !== p.outcome) return divergent({ campo: "outcome", patron: p.outcome, ruta: r.outcome });
     const pf = p.paso_fisico;
-    if (pf && r.tick_count != null) {
-      const tickOk = pf.exacto ? r.tick_count === pf.valor : (r.tick_count >= pf.min && r.tick_count <= pf.max);
-      if (!tickOk) return { tick_token: r.tick_token, campo: "tick_count", patron: pf, ruta: r.tick_count };
-    }
+    const pfOk = pf != null && (pf.exacto ? isFiniteNum(pf.valor) : isFiniteNum(pf.min) && isFiniteNum(pf.max));
+    if (!pfOk || !isFiniteNum(r.tick_count)) return incomplete({ campo: "tick_count", patron: pf ?? null, ruta: r.tick_count ?? null, motivo: !isFiniteNum(r.tick_count) ? "tick_count de ruta ausente o no finito" : "paso_fisico del patrón ausente o no comparable" });
+    const tickOk = pf.exacto ? r.tick_count === pf.valor : (r.tick_count >= pf.min && r.tick_count <= pf.max);
+    if (!tickOk) return divergent({ campo: "tick_count", patron: pf, ruta: r.tick_count });
     const pp = parsePlayerStr(p.player);
-    if (pp && r.player && (Math.abs(r.player[0] - pp[0]) > PLAYER_TOL || Math.abs(r.player[1] - pp[1]) > PLAYER_TOL)) {
-      return { tick_token: r.tick_token, campo: "player", patron: p.player, ruta: r.player };
-    }
+    const rp = Array.isArray(r.player) && r.player.length === 2 && r.player.every(isFiniteNum) ? r.player : null;
+    if (!pp || !rp) return incomplete({ campo: "player", patron: p.player ?? null, ruta: r.player ?? null, motivo: !rp ? "posición de ruta ausente o no finita" : "posición del patrón no comparable" });
+    if (Math.abs(rp[0] - pp[0]) > PLAYER_TOL || Math.abs(rp[1] - pp[1]) > PLAYER_TOL) return divergent({ campo: "player", patron: p.player, ruta: r.player });
   }
-  return null;
+  return { estado: "complete", first: null };
 }
 
 /* ---------- self-test of AC1/AC2 logic (same functions as runs) ---------- */
@@ -251,10 +281,41 @@ function selfTest() {
   ];
   /* Physical tick_count: 6, 12, and 17 (terminal step inside token 3). */
   const eqRows = P.map((p) => ({ tick_token: p.tick_token, token: p.token, player: parsePlayerStr(p.player), score: p.score, outcome: p.outcome, tick_count: [6, 12, 17][p.tick_token - 1] }));
-  const eqOk = firstDivergence(P, eqRows) === null && victoryCheck(eqRows, 3, 4, S).victory_observed;
+  const eqParity = parityCheck(P, eqRows);
+  const eqOk = eqParity.estado === "complete" && eqParity.first === null && victoryCheck(eqRows, 3, 4, S).victory_observed;
   const divRows = structuredClone(eqRows); divRows[1].score = "0/4";
-  const div = firstDivergence(P, divRows);
-  const divOk = div?.campo === "score" && div?.tick_token === 2;
+  const divParity = parityCheck(P, divRows);
+  const div = divParity.first;
+  const divOk = divParity.estado === "divergent" && div?.campo === "score" && div?.tick_token === 2 && div?.indice === 1;
+  /* TASK-673: local victory is separate from pattern parity.
+   * A missing position leaves parity INCOMPLETE (not silently
+   * equal, not a value mismatch) and blocks accreditation,
+   * even though the local win/score trace still holds. */
+  const missingPlayer = structuredClone(eqRows); missingPlayer[1].player = null;
+  const mp = parityCheck(P, missingPlayer);
+  const missingPlayerOk = mp.estado === "incomplete" && mp.first?.campo === "player" && mp.first?.tick_token === 2 && mp.first?.indice === 1
+    && victoryCheck(missingPlayer, 3, 4, S).victory_observed === true;
+  const nonFinite = structuredClone(eqRows); nonFinite[1].player = [Number.NaN, 0];
+  const nf = parityCheck(P, nonFinite);
+  const nonFiniteOk = nf.estado === "incomplete" && nf.first?.campo === "player" && nf.first?.tick_token === 2;
+  /* A changed token is a divergence naming its index; a
+   * missing token is incomplete parity. */
+  const tokenChanged = structuredClone(eqRows); tokenChanged[1].token = "L";
+  const tc = parityCheck(P, tokenChanged);
+  const tokenOk = tc.estado === "divergent" && tc.first?.campo === "token" && tc.first?.tick_token === 2 && tc.first?.indice === 1 && tc.first?.patron === "R" && tc.first?.ruta === "L";
+  const tokenMissing = structuredClone(eqRows); tokenMissing[0].token = null;
+  const tm = parityCheck(P, tokenMissing);
+  const tokenMissingOk = tm.estado === "incomplete" && tm.first?.campo === "token" && tm.first?.tick_token === 1;
+  const tickMissing = structuredClone(eqRows); tickMissing[1].tick_count = null;
+  const tk = parityCheck(P, tickMissing);
+  const tickMissingOk = tk.estado === "incomplete" && tk.first?.campo === "tick_count" && tk.first?.tick_token === 2;
+  /* PLAYER_TOL preserved: inside tolerance is parity-complete,
+   * outside is a player divergence. */
+  const withinTol = structuredClone(eqRows); withinTol[1].player = [20.5, 0];
+  const withinOk = parityCheck(P, withinTol).estado === "complete";
+  const outsideTol = structuredClone(eqRows); outsideTol[1].player = [22, 0];
+  const ot = parityCheck(P, outsideTol);
+  const outsideOk = ot.estado === "divergent" && ot.first?.campo === "player" && ot.first?.tick_token === 2;
   /* Summary without trace: final row claims win but the trace
    * is truncated — victory must NOT be accredited. */
   const truncated = eqRows.slice(0, 2);
@@ -269,7 +330,8 @@ function selfTest() {
   const unexpOk = victoryCheck(unexpanded, 3, 4, S).trace_complete === false && !victoryCheck(unexpanded, 3, 4, S).victory_observed;
   const expanded = expandTokenInputs("RJ", S);
   const expOk = expanded.length === S && expanded[0].jump === true && expanded.slice(1).every((i) => i.jump === false && i.right === true);
-  const ok = eqOk && divOk && truncOk && noWinOk && unexpOk && expOk;
+  const ok = eqOk && divOk && truncOk && noWinOk && unexpOk && expOk
+    && missingPlayerOk && nonFiniteOk && tokenOk && tokenMissingOk && tickMissingOk && withinOk && outsideOk;
   return {
     status: ok ? "PASS" : "FAIL",
     detail: {
@@ -279,6 +341,13 @@ function selfTest() {
       complete_trace_without_win_not_victory: noWinOk,
       unexpanded_1tick_per_token_never_complete: unexpOk,
       expand_token_single_jump_edge_first_step_only: expOk,
+      missing_position_parity_incomplete_local_victory_kept: missingPlayerOk,
+      nonfinite_position_parity_incomplete: nonFiniteOk,
+      changed_token_divergent_names_index: tokenOk,
+      missing_token_parity_incomplete: tokenMissingOk,
+      missing_tick_count_parity_incomplete: tickMissingOk,
+      position_within_tolerance_parity_complete: withinOk,
+      position_outside_tolerance_player_divergence: outsideOk,
       divergence_found: div,
     },
   };
@@ -719,7 +788,7 @@ function notRunRecord(ruta, transporte, binPath, cause, condition) {
     ruta, transporte, status: "NOT_RUN", victory_accredited: false,
     command: null, exit: null, ms: null,
     revision_ejecutada: routeRevision({ binary_path: binPath, binary_sha256: existsSync(binPath) ? sha256File(binPath) : null }),
-    reglas_host: null, batches: [], progreso: null, primer_tick_distinto: null,
+    reglas_host: null, batches: [], progreso: null, primer_tick_distinto: null, paridad: null,
     primary: null, cause, condition,
   };
 }
@@ -748,10 +817,13 @@ async function runRoute(ruta, transporte, binPath, execute) {
   const rows = rec.rows ?? [];
   const vc = victoryCheck(rows, tokens.length, pickupCount, rules.steps_per_token);
   const batchError = (rec.batches ?? []).some((b) => b.error || b.cancelled || b.ops_executed !== b.ops_requested);
-  const div = patternRows ? firstDivergence(patternRows, rows) : null;
+  const parity = patternRows
+    ? parityCheck(patternRows, rows)
+    : { estado: "incomplete", first: { campo: "patron", tick_token: null, indice: null, patron: null, ruta: null, motivo: "sin filas del patrón 667 comparables" } };
+  const div = parity.first;
   const snap = rec.launch_snapshot ?? {};
   const complete = vc.trace_complete && !batchError && !rec.feed_error;
-  const status = complete && vc.victory_observed && div === null ? "PASS" : "FAIL";
+  const status = complete && vc.victory_observed && parity.estado === "complete" ? "PASS" : "FAIL";
   const out = {
     ruta, transporte, status,
     victory_accredited: Boolean(status === "PASS" && vc.victory_observed),
@@ -792,14 +864,16 @@ async function runRoute(ruta, transporte, binPath, execute) {
       filas_por_token: rows,
     },
     primer_tick_distinto: div,
-    primary: { ...vc, batch_error: batchError, patron_disponible: Boolean(patternRows) },
+    paridad: { estado: parity.estado, primera: parity.first },
+    primary: { ...vc, batch_error: batchError, patron_disponible: Boolean(patternRows), paridad_estado: parity.estado },
     cause: status === "PASS" ? null
       : !complete ? `traza incompleta o lote con error (filas=${vc.trace_rows}/${tokens.length} batch_error=${batchError} feed_error=${rec.feed_error ?? "ninguno"})`
       : !vc.victory_observed ? `sin victoria observada: outcome=${vc.final_outcome} score=${vc.final_score} (catálogo pickup_count=${pickupCount})`
+      : parity.estado === "incomplete" ? `victoria local sin paridad completa: campo ausente o no comparable ${JSON.stringify(div)}`
       : `victoria sin igualdad de traza: primer tick distinto=${JSON.stringify(div)}`,
   };
   if (status !== "PASS") failAt(`ruta:${ruta}`, out.cause);
-  console.log(`comparar-agentico ${ruta}: ${status} final=${vc.final_outcome ?? "?"} score=${vc.final_score ?? "?"} primer_tick=${div ? `${div.campo}@${div.tick_token}` : "sin-divergencia"}`);
+  console.log(`comparar-agentico ${ruta}: ${status} final=${vc.final_outcome ?? "?"} score=${vc.final_score ?? "?"} paridad=${parity.estado} primer_tick=${div ? `${div.campo}@${div.tick_token}` : "sin-divergencia"}`);
   return out;
 }
 const routeDefs = [
@@ -831,9 +905,9 @@ const patternOk = Boolean(patternRows) && ev.rutas_667?.veredicto === "PASS"
 const executedRoutes = routes.filter((r) => r.status !== "NOT_RUN");
 const ac1 = (!rules.error && executedRoutes.length > 0 && executedRoutes.every((r) => r.reglas_host?.honra_declaradas === true)) ? "PASS" : "FAIL";
 const ac2RouteOk = (r) => r.status === "PASS"
-  ? Boolean(r.victory_accredited && r.primary?.victory_observed && r.progreso?.traza_completa)
+  ? Boolean(r.victory_accredited && r.primary?.victory_observed && r.progreso?.traza_completa && r.paridad?.estado === "complete")
   : r.status === "FAIL"
-    ? Boolean(r.primer_tick_distinto && r.victory_accredited === false)
+    ? Boolean((r.primer_tick_distinto || r.paridad?.estado === "incomplete") && r.victory_accredited === false)
     : Boolean(r.cause && r.condition && r.victory_accredited === false);
 const ac2 = ev.self_test.status === "FAIL" ? "FAIL"
   : (!patternOk ? "FAIL" : (routes.length === 3 && routes.every(ac2RouteOk)) ? "PASS" : "FAIL");
@@ -843,7 +917,7 @@ ev.acceptance = {
     ? routes.map((r) => `${r.ruta}=${r.status} host_tick_dt=${r.reglas_host?.tick_dt_secs ?? "n/a"} version=${r.reglas_host?.simulation_rules_version ?? "n/a"} steps=${r.reglas_host?.steps_per_token ?? "n/a"} honra=${r.reglas_host?.honra_declaradas ?? "n/a"}`).join(" · ")
     : "ninguna ruta ejecutada: sin evidencia de snapshot para AC1",
   AC2: ac2,
-  AC2_detail: `self-test=${ev.self_test.status} · patrón667=${patternOk ? "PASS" : "no-PASS"} · victoria solo acreditada con traza física completa (tick_count 6,12,...; terminal en intervalo) + win + score pleno, sin divergencia (ningún resumen sin traza acredita) · NOT_RUN sin victoria: ${routes.filter((r) => r.status === "NOT_RUN").map((r) => r.ruta).join(",") || "ninguna"} · rutas sin victoria acreditada: ${routes.filter((r) => !r.victory_accredited).map((r) => `${r.ruta}${r.primer_tick_distinto ? ` primera-divergencia=${r.primer_tick_distinto.campo}@${r.primer_tick_distinto.tick_token}` : ""}`).join(",") || "ninguna"}`,
+  AC2_detail: `self-test=${ev.self_test.status} · patrón667=${patternOk ? "PASS" : "no-PASS"} · victoria acreditada solo con victoria local (traza física completa tick_count 6,12,...; terminal en intervalo + win + score pleno) Y paridad complete vs patrón (token, tick_token, score, outcome, paso y posición finita dentro de tolerancia comparables en cada fila); paridad incomplete (campo ausente/no comparable) o divergent nombra campo/índice sin acreditar victoria (ningún resumen sin traza acredita) · NOT_RUN sin victoria: ${routes.filter((r) => r.status === "NOT_RUN").map((r) => r.ruta).join(",") || "ninguna"} · rutas sin victoria acreditada: ${routes.filter((r) => !r.victory_accredited).map((r) => `${r.ruta}${r.primer_tick_distinto ? ` primera-divergencia=${r.primer_tick_distinto.campo}@${r.primer_tick_distinto.tick_token}` : ""}`).join(",") || "ninguna"}`,
   por_ruta: Object.fromEntries(routes.map((r) => [r.ruta, r.status])),
   rutas_667_nivel3: ev.rutas_667 ? { veredicto: ev.rutas_667.veredicto, play: ev.rutas_667.play, player: ev.rutas_667.player, ejecutor_rust_cli: ev.rutas_667.ejecutor_rust_cli } : null,
 };
