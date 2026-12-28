@@ -563,28 +563,14 @@ fn evaluate_logic_binding_inner(
         });
     }
 
-    // Step 2b (TASK-579, AC3): blocking pre-flight — every node must
-    // have a registered executor before ANY node evaluates, so an
-    // unsupported operation cannot leave partial actuator outputs
-    // behind. The first unsupported node (graph order) is reported.
-    {
-        let registry = global_node_registry();
-        for node in &asset.nodes {
-            if registry.get_evaluator(&node.node_type_id).is_none() {
-                return Err(LogicError::UnsupportedNode {
-                    node_id: node.node_id.clone(),
-                    node_type_id: node.node_type_id.clone(),
-                });
-            }
-        }
-    }
-
-    // Step 3: Build execution order via topological sort of edges
-    // Sensors run first (they have no input dependencies), then controllers, then actuators.
-    // Edges go from output port of source node to input port of target node.
-    // We do a Kahn's algorithm: nodes with all inputs satisfied can run.
-    let execution_order =
-        topological_sort(&asset.nodes, &asset.edges).ok_or(LogicError::CycleDetected)?;
+    // Steps 2b+3 (TASK-579 AC3, TASK-663): validate executors and plan
+    // the execution order over the borrowed asset BEFORE any node
+    // evaluates, so an unsupported node or a cycle aborts before the
+    // first effect (no partial actuator outputs). Sensors run first
+    // (they have no input dependencies), then controllers, then
+    // actuators; edges go from output port of source to input port of
+    // target, ordered by the kernel's Kahn algorithm.
+    let execution_order = plan_execution_order(&asset)?;
 
     // Step 4: Run sensors first, collect their output values
     // Step 5: Run controllers, propagating values through the graph
@@ -594,23 +580,44 @@ fn evaluate_logic_binding_inner(
     Ok(())
 }
 
-/// Kahn's algorithm topological sort. Returns None if a cycle exists.
+/// Blocking pre-flight (TASK-579 AC3): every node must have a
+/// registered executor. The first unsupported node (graph order) is
+/// reported; the asset is only borrowed, never cloned.
+fn validate_executors(asset: &LogicGraphAsset) -> Result<(), LogicError> {
+    let registry = global_node_registry();
+    for node in &asset.nodes {
+        if registry.get_evaluator(&node.node_type_id).is_none() {
+            return Err(LogicError::UnsupportedNode {
+                node_id: node.node_id.clone(),
+                node_type_id: node.node_type_id.clone(),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Plan one evaluation (TASK-663): validate executors first, then
+/// order the nodes — both over the borrowed asset, before any node
+/// evaluates. No order or dialect is cached between evaluations: the
+/// dialect's adjacency is rebuilt per plan and dropped with it, so
+/// the only allocation is the returned `Vec<NodeId>` (ids only).
+/// The validation-first order preserves the historical diagnostics:
+/// an unsupported node is reported even when the graph also cycles.
+fn plan_execution_order(asset: &LogicGraphAsset) -> Result<Vec<NodeId>, LogicError> {
+    validate_executors(asset)?;
+    topological_sort(asset).ok_or(LogicError::CycleDetected)
+}
+
+/// Kahn topological order over the borrowed asset. Returns None if a
+/// cycle exists.
 ///
-/// Migrated to `editor_model::graph_kernel::topological_sort` (ADR-0053). The
-/// kernel is the canonical owner of the algorithm; this wrapper adapts to the
-/// `(nodes, edges) -> Option<Vec<NodeId>>` signature the rest of the evaluator
-/// uses.
-fn topological_sort(nodes: &[LogicNode], edges: &[LogicEdge]) -> Option<Vec<NodeId>> {
-    let asset = LogicGraphAsset {
-        asset_id: String::new(),
-        logical_path: String::new(),
-        version: 0,
-        builtin: false,
-        nodes: nodes.to_vec(),
-        edges: edges.to_vec(),
-        extension_data: std::collections::BTreeMap::new(),
-    };
-    let dialect = LogicGraphDialect::new(&asset);
+/// The kernel (`editor_model::graph_kernel::topological_sort`,
+/// ADR-0053) is the canonical owner of the algorithm; this adapter
+/// runs it over a `LogicGraphDialect` view of `asset` itself — no
+/// temporary asset with cloned node/edge vectors is built. Only the
+/// ordered node ids are cloned into the result.
+fn topological_sort(asset: &LogicGraphAsset) -> Option<Vec<NodeId>> {
+    let dialect = LogicGraphDialect::new(asset);
     let order_indexes = kernel_topological_sort(&dialect).ok()?;
     let mut out: Vec<NodeId> = Vec::with_capacity(order_indexes.len());
     for idx in order_indexes {
@@ -2423,7 +2430,12 @@ mod integration_tests {
             },
         ];
 
-        let order = topological_sort(&nodes, &edges);
+        let asset = LogicGraphAsset {
+            nodes,
+            edges,
+            ..Default::default()
+        };
+        let order = topological_sort(&asset);
         assert!(order.is_some());
         let order = order.unwrap();
         assert_eq!(order.len(), 3);
@@ -2503,7 +2515,12 @@ mod integration_tests {
             },
         ];
 
-        let order = topological_sort(&nodes, &edges);
+        let asset = LogicGraphAsset {
+            nodes,
+            edges,
+            ..Default::default()
+        };
+        let order = topological_sort(&asset);
         assert!(order.is_some());
         let order = order.unwrap();
         assert_eq!(order.len(), 4);
@@ -2554,8 +2571,270 @@ mod integration_tests {
             },
         ];
 
-        let order = topological_sort(&nodes, &edges);
+        let asset = LogicGraphAsset {
+            nodes,
+            edges,
+            ..Default::default()
+        };
+        let order = topological_sort(&asset);
         assert!(order.is_none());
+    }
+
+    // §TASK-663 (AC1): ordering a branched (diamond) graph over the
+    // borrowed asset yields the kernel's order and leaves the asset's
+    // node/edge vectors untouched (same backing storage, no clone).
+    #[test]
+    fn test_topological_sort_borrowed_asset_branched_no_clone() {
+        let node = |id: &str, role: LogicNodeRole, ty: &str| LogicNode {
+            node_id: NodeId::new(id),
+            role,
+            node_type_id: NodeTypeId::new(ty),
+            field_values: serde_json::json!({}),
+            controller_id: None,
+        };
+        let edge = |from: &str, from_port: &str, to: &str, to_port: &str| LogicEdge {
+            from_node: NodeId::new(from),
+            from_port: PortId::new(from_port),
+            to_node: NodeId::new(to),
+            to_port: PortId::new(to_port),
+        };
+        let asset = LogicGraphAsset {
+            nodes: vec![
+                node("start", LogicNodeRole::Sensor, "sensor.always"),
+                node("left", LogicNodeRole::Controller, "controller.if"),
+                node("right", LogicNodeRole::Controller, "controller.and"),
+                node("end", LogicNodeRole::Actuator, "actuator.translate"),
+            ],
+            edges: vec![
+                edge("start", "tick", "left", "condition"),
+                edge("start", "tick", "right", "a"),
+                edge("left", "done", "end", "trigger"),
+                edge("right", "out", "end", "trigger"),
+            ],
+            ..Default::default()
+        };
+        let nodes_ptr = asset.nodes.as_ptr();
+        let edges_ptr = asset.edges.as_ptr();
+
+        let order = topological_sort(&asset).expect("diamond graph is acyclic");
+        let ids: Vec<&str> = order.iter().map(|id| id.as_str()).collect();
+        // Deterministic kernel (Kahn, insertion order) result.
+        assert_eq!(ids, vec!["start", "left", "right", "end"]);
+
+        // Same order the kernel produces over a dialect borrowed
+        // directly from this asset (independent recomputation).
+        let dialect = LogicGraphDialect::new(&asset);
+        let kernel_ids: Vec<NodeId> = kernel_topological_sort(&dialect)
+            .expect("diamond graph is acyclic")
+            .into_iter()
+            .map(|idx| asset.nodes[idx.0 as usize].node_id.clone())
+            .collect();
+        assert_eq!(order, kernel_ids);
+
+        // Ordering did not clone/replace the asset's vectors.
+        assert_eq!(asset.nodes.as_ptr(), nodes_ptr);
+        assert_eq!(asset.edges.as_ptr(), edges_ptr);
+        assert_eq!(asset.nodes.len(), 4);
+        assert_eq!(asset.edges.len(), 4);
+    }
+
+    // §TASK-663 (AC1): a branched sensor → two actuators graph
+    // evaluates with the same outputs as before the borrowed-asset
+    // refactor (both translations, in execution order).
+    #[test]
+    fn test_evaluate_branched_graph_outputs_unchanged() {
+        use crate::actuator_bus::drain_actuator_outputs;
+
+        crate::actuator_bus::test_helpers::install_fresh_session();
+        let _ = drain_actuator_outputs();
+
+        let node = |id: &str, role: LogicNodeRole, ty: &str, fv: serde_json::Value| LogicNode {
+            node_id: NodeId::new(id),
+            role,
+            node_type_id: NodeTypeId::new(ty),
+            field_values: fv,
+            controller_id: None,
+        };
+        let graph = LogicGraphAsset {
+            asset_id: "test/task663-branched".to_string(),
+            logical_path: "test/task663-branched".to_string(),
+            version: 1,
+            nodes: vec![
+                node(
+                    "start",
+                    LogicNodeRole::Sensor,
+                    "sensor.always",
+                    serde_json::json!({}),
+                ),
+                node(
+                    "left",
+                    LogicNodeRole::Actuator,
+                    "actuator.translate",
+                    serde_json::json!({ "x": 10.0, "y": 20.0 }),
+                ),
+                node(
+                    "right",
+                    LogicNodeRole::Actuator,
+                    "actuator.translate",
+                    serde_json::json!({ "x": 30.0, "y": 40.0 }),
+                ),
+            ],
+            edges: vec![
+                LogicEdge {
+                    from_node: NodeId::new("start"),
+                    from_port: PortId::new("tick"),
+                    to_node: NodeId::new("left"),
+                    to_port: PortId::new("trigger"),
+                },
+                LogicEdge {
+                    from_node: NodeId::new("start"),
+                    from_port: PortId::new("tick"),
+                    to_node: NodeId::new("right"),
+                    to_port: PortId::new("trigger"),
+                },
+            ],
+            ..Default::default()
+        };
+        register_logic_graph(graph);
+
+        let entity_bits: u64 = 6631;
+        let result = evaluate_logic_binding("test/task663-branched", 1, entity_bits);
+        assert!(result.is_ok(), "expected ok, got {:?}", result);
+
+        let outputs = drain_actuator_outputs();
+        assert_eq!(outputs.len(), 2, "outputs: {:?}", outputs);
+        assert_eq!(outputs[0].entity_bits, entity_bits);
+        assert_eq!(outputs[0].field, "translation");
+        assert_eq!(outputs[0].value, PortValue::Vec2 { x: 10.0, y: 20.0 });
+        assert_eq!(outputs[1].entity_bits, entity_bits);
+        assert_eq!(outputs[1].field, "translation");
+        assert_eq!(outputs[1].value, PortValue::Vec2 { x: 30.0, y: 40.0 });
+    }
+
+    // §TASK-663 (AC2): a cyclic graph aborts with CycleDetected
+    // before any actuator effect reaches the bus.
+    #[test]
+    fn test_evaluate_cycle_aborts_before_first_effect() {
+        use crate::actuator_bus::drain_actuator_outputs;
+
+        crate::actuator_bus::test_helpers::install_fresh_session();
+        let _ = drain_actuator_outputs();
+
+        let graph = LogicGraphAsset {
+            asset_id: "test/task663-cycle".to_string(),
+            logical_path: "test/task663-cycle".to_string(),
+            version: 1,
+            nodes: vec![
+                LogicNode {
+                    node_id: NodeId::new("sensor"),
+                    role: LogicNodeRole::Sensor,
+                    node_type_id: NodeTypeId::new("sensor.always"),
+                    field_values: serde_json::json!({}),
+                    controller_id: None,
+                },
+                LogicNode {
+                    node_id: NodeId::new("actuator"),
+                    role: LogicNodeRole::Actuator,
+                    node_type_id: NodeTypeId::new("actuator.translate"),
+                    field_values: serde_json::json!({ "x": 1.0, "y": 2.0 }),
+                    controller_id: None,
+                },
+            ],
+            edges: vec![
+                LogicEdge {
+                    from_node: NodeId::new("sensor"),
+                    from_port: PortId::new("tick"),
+                    to_node: NodeId::new("actuator"),
+                    to_port: PortId::new("trigger"),
+                },
+                // Back-edge closes the cycle: no valid order exists.
+                LogicEdge {
+                    from_node: NodeId::new("actuator"),
+                    from_port: PortId::new("done"),
+                    to_node: NodeId::new("sensor"),
+                    to_port: PortId::new("tick"),
+                },
+            ],
+            ..Default::default()
+        };
+        register_logic_graph(graph);
+
+        let result = evaluate_logic_binding("test/task663-cycle", 1, 6632);
+        let err = result.expect_err("cyclic graph must abort");
+        assert!(matches!(err, LogicError::CycleDetected), "got {:?}", err);
+        assert_eq!(
+            err.to_string(),
+            "cycle detected in graph: no valid execution order"
+        );
+        assert!(
+            drain_actuator_outputs().is_empty(),
+            "cycle must abort before the first actuator effect"
+        );
+    }
+
+    // §TASK-663 (AC2): a node without executor aborts with the
+    // TASK-579 UnsupportedNode diagnostic before any actuator effect.
+    #[test]
+    fn test_evaluate_unsupported_node_aborts_before_first_effect() {
+        use crate::actuator_bus::drain_actuator_outputs;
+
+        crate::actuator_bus::test_helpers::install_fresh_session();
+        let _ = drain_actuator_outputs();
+
+        let graph = LogicGraphAsset {
+            asset_id: "test/task663-unsupported".to_string(),
+            logical_path: "test/task663-unsupported".to_string(),
+            version: 1,
+            nodes: vec![
+                LogicNode {
+                    node_id: NodeId::new("sensor"),
+                    role: LogicNodeRole::Sensor,
+                    node_type_id: NodeTypeId::new("sensor.always"),
+                    field_values: serde_json::json!({}),
+                    controller_id: None,
+                },
+                LogicNode {
+                    node_id: NodeId::new("actuator"),
+                    role: LogicNodeRole::Actuator,
+                    node_type_id: NodeTypeId::new("actuator.translate"),
+                    field_values: serde_json::json!({ "x": 1.0, "y": 2.0 }),
+                    controller_id: None,
+                },
+                LogicNode {
+                    node_id: NodeId::new("bogus"),
+                    role: LogicNodeRole::Controller,
+                    node_type_id: NodeTypeId::new("controller.task663_bogus"),
+                    field_values: serde_json::json!({}),
+                    controller_id: None,
+                },
+            ],
+            edges: vec![LogicEdge {
+                from_node: NodeId::new("sensor"),
+                from_port: PortId::new("tick"),
+                to_node: NodeId::new("actuator"),
+                to_port: PortId::new("trigger"),
+            }],
+            ..Default::default()
+        };
+        register_logic_graph(graph);
+
+        let result = evaluate_logic_binding("test/task663-unsupported", 1, 6633);
+        let err = result.expect_err("unsupported node must abort");
+        assert!(
+            matches!(&err, LogicError::UnsupportedNode { node_id, node_type_id }
+                if node_id.as_str() == "bogus"
+                    && node_type_id.as_str() == "controller.task663_bogus"),
+            "got {:?}",
+            err
+        );
+        assert_eq!(
+            err.to_string(),
+            "unsupported_controller: logic node 'bogus' ('controller.task663_bogus') has no executor; replace it with a supported logic node or register an executor for that node type"
+        );
+        assert!(
+            drain_actuator_outputs().is_empty(),
+            "unsupported node must abort before the first actuator effect"
+        );
     }
 
     // §T8: evaluate_logic_binding — sensor → controller chain (no actuator)
