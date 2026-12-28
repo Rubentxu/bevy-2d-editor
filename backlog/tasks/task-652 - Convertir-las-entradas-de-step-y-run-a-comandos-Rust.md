@@ -1,9 +1,10 @@
 ---
 id: TASK-652
 title: Convertir las entradas de step y run a comandos Rust
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-28T09:36:26Z'
+updated_date: '2026-12-28T11:31:54Z'
 labels:
   - r24
   - r24-16
@@ -26,6 +27,12 @@ Entregar con revisión, prueba ejecutada y resultado por criterio. Indicar NOT_R
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Omitir input mantiene el control y enviar un objeto vacío lo libera en ambos métodos.
-- [ ] #2 Un booleano inválido o exceso de ticks conserva estado y revisión y devuelve invalid_input.
+- [x] #1 Omitir input mantiene el control y enviar un objeto vacío lo libera en ambos métodos.
+- [x] #2 Un booleano inválido o exceso de ticks conserva estado y revisión y devuelve invalid_input.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+AdvanceRequest/AdvanceKind tipados compartidos por step/run (ausente/null conserva, {} libera; caps por operación; precedencias de revisión/idempotencia 647/648 conservadas). Evidencia: runtime_inspect627 -> 12 passed y runtime_batch628 -> 3 passed (supervisor reverificó el fichero principal). Commit en esta oleada.
+<!-- SECTION:FINAL_SUMMARY:END -->
