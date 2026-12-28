@@ -1,0 +1,46 @@
+---
+id: TASK-732
+title: Retirar wrappers TypeScript solo tras acreditar ausencia de consumidores
+status: To Do
+assignee: []
+created_date: '2026-12-28T21:47:14Z'
+labels:
+  - r26
+  - r26-b20
+  - frontend
+dependencies:
+  - TASK-710
+  - TASK-723
+priority: low
+ordinal: 732000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+R26 · r26-b20 · P2 · fuentes: R26-20, PILOTO-DEAD
+Base auditada: 581146a89c4f16b18697910793dfb5abb99742d4
+Candidatos nominales: useSceneComponents, exportDynamicScene/hotReloadSource/hotReloadAsset, menuConfig, callNoArg, antiguo waitForEditorReady. 105 diagnósticos piloto no equivalen a funcionalidades muertas.
+
+Propietario funcional: frontend. Alcance candidato: frontend/src/hooks/useSceneComponents.ts, frontend/src/engine-bridge.ts, frontend/src/data/menus.ts, frontend/src/services/importers.ts. En el handoff resolver archivos reales y reservar ámbitos compartidos; no es una autorización de escritura.
+Antecedentes existentes (no reabrir): TASK-689.
+No objetivos: Conservar contratos y comportamiento existentes; no rehacer tareas cerradas.
+
+Evidencia primaria:
+- https://github.com/Rubentxu/bevy-2d-editor/blob/581146a89c4f16b18697910793dfb5abb99742d4/frontend/src/hooks/useSceneComponents.ts#L34
+- https://github.com/Rubentxu/bevy-2d-editor/blob/581146a89c4f16b18697910793dfb5abb99742d4/frontend/src/engine-bridge.ts#L2166
+- https://github.com/Rubentxu/bevy-2d-editor/blob/581146a89c4f16b18697910793dfb5abb99742d4/frontend/src/data/menus.ts#L715
+- https://github.com/Rubentxu/bevy-2d-editor/blob/581146a89c4f16b18697910793dfb5abb99742d4/frontend/src/services/importers.ts#L130
+
+Verificación proporcional (resolver selectores/entorno vigentes antes de ejecutar):
+- tsc --noEmit con bindings WASM generados; pruebas y bundle; sin ocultar diagnósticos mediante any.
+
+Entregar revisión exacta, pruebas ejecutadas y resultado por AC, evidencia de efecto/contrato y límites. NOT_RUN no es PASS. Reutilizar Quick/Contracts/Full obligatorios y receipts válidos en los puntos exigidos. No cerrar con mock si se exige destino real; no repetir suite completa por costumbre.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 Matriz por candidato de alcance TS, exports, registro dinámico, bundles, consumers y test; preservar ForceReload y usos activos.
+- [ ] #2 Eliminar solo wrappers privados demostrados; documentar compatibilidad de export backend, no retirar API por grep.
+- [ ] #3 Typecheck, proof y smoke de rutas relevantes; eliminar excepción específica si queda obsoleta.
+<!-- AC:END -->
