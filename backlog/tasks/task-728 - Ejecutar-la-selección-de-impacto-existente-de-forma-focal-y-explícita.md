@@ -1,9 +1,10 @@
 ---
 id: TASK-728
 title: Ejecutar la selección de impacto existente de forma focal y explícita
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-28T21:46:28Z'
+updated_date: '2026-12-28T22:14:14Z'
 labels:
   - r26
   - r26-b46
@@ -38,7 +39,13 @@ Entregar revisión exacta, pruebas ejecutadas y resultado por AC, evidencia de e
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Comandos de plan validados contra tipo/argv conocido y revisión actual; plan viejo o incertidumbre escalada explícita.
-- [ ] #2 Cada prueba ejecutada emite resultado y cobertura; no se confunde recomendación con PASS.
-- [ ] #3 Mantener Quick/Contracts/Full obligatorios y no ejecutar full desatendido por mera incertidumbre.
+- [x] #1 Comandos de plan validados contra tipo/argv conocido y revisión actual; plan viejo o incertidumbre escalada explícita.
+- [x] #2 Cada prueba ejecutada emite resultado y cobertura; no se confunde recomendación con PASS.
+- [x] #3 Mantener Quick/Contracts/Full obligatorios y no ejecutar full desatendido por mera incertidumbre.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Cerrada con commit 6664f38 (verificado por supervisor: selection.mjs + inventory.test.mjs; tests TASK-728 reproducidos 6 pass/0 fail). Todo plan lleva revision {head,treeKey} y veredicto NOT_RUN (recomendación != PASS); --execute opt-in valida argv conocidos sin shell y frescura de revisión (plan viejo/sin sello/desconocido -> negativa exit 2, cero pasos); full exige --allow-full. Gates intactos. Los 3 fallos de la suite del área verificados preexistentes sin el cambio (árbol compartido sucio). Límite: sin bld en PATH el paso cargo fallaría con error reportado, no oculto.
+<!-- SECTION:FINAL_SUMMARY:END -->
