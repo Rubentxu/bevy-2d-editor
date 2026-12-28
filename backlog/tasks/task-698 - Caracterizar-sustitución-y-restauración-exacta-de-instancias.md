@@ -1,9 +1,10 @@
 ---
 id: TASK-698
 title: Caracterizar sustitución y restauración exacta de instancias
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-28T21:40:47Z'
+updated_date: '2026-12-28T22:12:22Z'
 labels:
   - r26
   - r26-b07
@@ -39,7 +40,13 @@ Entregar revisión exacta, pruebas ejecutadas y resultado por AC, evidencia de e
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Demostrar A→B, undo byte-equivalente del documento/mapas/overrides, redo y batch con dos refs/revisiones distintas.
-- [ ] #2 Si falla, resolver cuerpos por ref/revisión y restaurar memento interno exacto; si no falla, conservar comportamiento y explicar evidencia.
-- [ ] #3 Mantener autoridad de historial TASK-507 y atribución undo TASK-509, sin exponer Restore interno en CommandEnvelope.
+- [x] #1 Demostrar A→B, undo byte-equivalente del documento/mapas/overrides, redo y batch con dos refs/revisiones distintas.
+- [x] #2 Si falla, resolver cuerpos por ref/revisión y restaurar memento interno exacto; si no falla, conservar comportamiento y explicar evidencia.
+- [x] #3 Mantener autoridad de historial TASK-507 y atribución undo TASK-509, sin exponer Restore interno en CommandEnvelope.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Cerrada con commit 78cbb82 (verificado en disco por supervisor: processor.rs + transaction_bridge.rs, resolve_asset_body presente). ReplaceInstanceAsset restaura la memento exacta sin resync (undo/redo byte-equivalentes) y resuelve cuerpos por (ref,versión); memento rechazada como entrada pública en frontera directa y batch, carril interno intacto. Evidencia en worktree limpio sobre e9d8a2a (árbol principal roto por WIP ajeno): task698 5, processor 56, overrides 20, transaction 5, scene_command_instances 10, batch_boundary 8 passed con bld. NOT_RUN: tests en árbol principal y WASM/E2E declarados. Los renames LocalId preexistentes excluidos por hunks siguen sin commitear (otra sesión).
+<!-- SECTION:FINAL_SUMMARY:END -->
