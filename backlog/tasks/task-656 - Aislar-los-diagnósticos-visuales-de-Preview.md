@@ -1,9 +1,10 @@
 ---
 id: TASK-656
 title: Aislar los diagnósticos visuales de Preview
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-28T09:37:04Z'
+updated_date: '2026-12-28T10:25:58Z'
 labels:
   - preview
   - r24
@@ -25,6 +26,12 @@ Entregar con revisión, prueba ejecutada y resultado por criterio. Indicar NOT_R
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Dos fallos de la misma imagen producen el mismo diagnóstico deduplicado que hoy.
-- [ ] #2 Corregir una imagen elimina solo su aviso y mantiene los avisos ajenos.
+- [x] #1 Dos fallos de la misma imagen producen el mismo diagnóstico deduplicado que hoy.
+- [x] #2 Corregir una imagen elimina solo su aviso y mantiene los avisos ajenos.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Extraído ImageProfileDiagnostics (preview_diagnostics.rs) desde SpriteDiagnostics en preview_runtime.rs sin cambio de comportamiento; firmas públicas y publish_to_session intactos. Evidencia: CARGO_TARGET_DIR=$PWD/target bld rust cargo test -p editor-bevy --lib preview_diagnostics prune preview_warnings published_diagnostics wasm_probes -> 8 passed (supervisor reverificado). Commit ea896d6.
+<!-- SECTION:FINAL_SUMMARY:END -->

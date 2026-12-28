@@ -1,9 +1,10 @@
 ---
 id: TASK-644
 title: Proteger pausa y aislamiento de intentos con una prueba Rust rápida
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-28T09:35:10Z'
+updated_date: '2026-12-28T10:25:59Z'
 labels:
   - contratos
   - r24
@@ -25,6 +26,12 @@ Entregar con revisión, prueba ejecutada y resultado por criterio. Indicar NOT_R
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Una orden de prueba documentada ejecuta los casos Rust en modo headless. Un paso pausado explícito avanza una vez y el nuevo intento parte de la escena inicial.
-- [ ] #2 Un avance normal en pausa y una orden a la sesión cerrada se rechazan. La segunda sesión conserva revisión, inputs y tick.
+- [x] #1 Una orden de prueba documentada ejecuta los casos Rust en modo headless. Un paso pausado explícito avanza una vez y el nuevo intento parte de la escena inicial.
+- [x] #2 Un avance normal en pausa y una orden a la sesión cerrada se rechazan. La segunda sesión conserva revisión, inputs y tick.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Fixture runtime_inspect627.rs ampliada con filtro task644: pausa (step/run/tape rechazados), step_once explícito +1 tick, cierre y relanzamiento desde escena inicial, segunda sesión conserva revisión/inputs/tick. Orden: CARGO_TARGET_DIR=$PWD/target bld rust cargo test -p editor-bevy --test runtime_inspect627 -- task644 -> 2 passed + 1 existente (supervisor reverificado). Solo tests, sin producción. Commit 6711647.
+<!-- SECTION:FINAL_SUMMARY:END -->
