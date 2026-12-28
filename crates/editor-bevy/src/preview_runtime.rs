@@ -192,6 +192,16 @@ enum TextureProfileRead {
     },
 }
 
+/// TASK-656: the per-asset image/profile registry lives in the
+/// sibling `preview_diagnostics` module (registered here so the
+/// crate root stays untouched); `SpriteDiagnostics` composes it and
+/// keeps this unit's remaining concerns (invalidations, material /
+/// instance-projection diagnostics, warnings, bridge publication).
+#[path = "preview_diagnostics.rs"]
+mod preview_diagnostics;
+
+use preview_diagnostics::ImageProfileDiagnostics;
+
 /// TASK-411: per-world owner of sprite diagnostics and pending image
 /// invalidations.
 ///
@@ -210,9 +220,9 @@ enum TextureProfileRead {
 /// no second global registry.
 #[derive(Resource, Default)]
 pub struct SpriteDiagnostics {
-    image: Vec<SpriteImageDiagnostic>,
-    /// Per-asset texture profile outcomes (TASK-63), upserted on resolution.
-    profile: Vec<TextureProfileDiagnostic>,
+    /// TASK-656: image failures + texture-profile outcomes, extracted
+    /// to `preview_diagnostics::ImageProfileDiagnostics`.
+    registry: ImageProfileDiagnostics,
     material: Vec<SpriteMaterialDiagnostic>,
     /// TASK-435: incomplete Scene Instance projections of the latest
     /// rebuild (missing reference / invalid resolution / missing
@@ -230,12 +240,12 @@ pub struct SpriteDiagnostics {
 impl SpriteDiagnostics {
     /// Snapshot of this world's Sprite2D resolution failures (one per asset).
     pub fn image_diagnostics(&self) -> Vec<SpriteImageDiagnostic> {
-        self.image.clone()
+        self.registry.image_diagnostics()
     }
 
     /// Snapshot of this world's texture-profile outcomes (one per profiled asset).
     pub fn profile_diagnostics(&self) -> Vec<TextureProfileDiagnostic> {
-        self.profile.clone()
+        self.registry.profile_diagnostics()
     }
 
     /// Snapshot of this world's sprite-material failures.
@@ -252,16 +262,11 @@ impl SpriteDiagnostics {
     }
 
     pub(crate) fn record_image(&mut self, asset: &str, error: &str) {
-        if !self.image.iter().any(|x| x.asset == asset) {
-            self.image.push(SpriteImageDiagnostic {
-                asset: asset.to_string(),
-                error: error.to_string(),
-            });
-        }
+        self.registry.record_image(asset, error);
     }
 
     pub(crate) fn clear_image(&mut self, asset: &str) {
-        self.image.retain(|x| x.asset != asset);
+        self.registry.clear_image(asset);
     }
 
     /// TASK-382: drop image diagnostics whose asset is no longer
@@ -269,28 +274,19 @@ impl SpriteDiagnostics {
     /// `live_sprite_image_assets`); still-referenced missing assets
     /// keep theirs.
     pub(crate) fn prune_image(&mut self, live_assets: &HashSet<String>) {
-        self.image.retain(|x| live_assets.contains(&x.asset));
+        self.registry.prune_image(live_assets);
     }
 
     pub(crate) fn clear_image_and_profile(&mut self) {
-        self.image.clear();
-        self.profile.clear();
+        self.registry.clear_image_and_profile();
     }
 
     pub(crate) fn record_profile(&mut self, diagnostic: TextureProfileDiagnostic) {
-        if let Some(existing) = self
-            .profile
-            .iter_mut()
-            .find(|x| x.asset == diagnostic.asset)
-        {
-            *existing = diagnostic;
-        } else {
-            self.profile.push(diagnostic);
-        }
+        self.registry.record_profile(diagnostic);
     }
 
     pub(crate) fn clear_profile(&mut self, asset: &str) {
-        self.profile.retain(|x| x.asset != asset);
+        self.registry.clear_profile(asset);
     }
 
     pub(crate) fn record_material(&mut self, entity: &str, preset: &str, error: &str) {
@@ -365,7 +361,8 @@ impl SpriteDiagnostics {
     /// and rendered by the frontend as `.rpi-warnings`.
     pub fn warnings(&self) -> Vec<String> {
         let mut warnings: Vec<String> = self
-            .image
+            .registry
+            .image()
             .iter()
             .map(|d| {
                 format!(
@@ -398,8 +395,8 @@ impl SpriteDiagnostics {
         // identity (asset/entity) and field order survive intact;
         // JSON is produced only by the `#[wasm_bindgen]` probes.
         let _ = crate::ports_bridge::with_runtime_mut(|sess| {
-            sess.set_sprite_image_diagnostics(self.image.clone());
-            sess.set_sprite_profile_diagnostics(self.profile.clone());
+            sess.set_sprite_image_diagnostics(self.registry.image_diagnostics());
+            sess.set_sprite_profile_diagnostics(self.registry.profile_diagnostics());
             sess.set_sprite_material_diagnostics(self.material.clone());
         });
     }
