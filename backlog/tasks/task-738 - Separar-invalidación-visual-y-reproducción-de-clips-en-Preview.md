@@ -1,9 +1,10 @@
 ---
 id: TASK-738
 title: Separar invalidación visual y reproducción de clips en Preview
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-28T21:48:21Z'
+updated_date: '2026-12-28T23:37:29Z'
 labels:
   - r26
   - r26-b26
@@ -38,7 +39,13 @@ Entregar revisión exacta, pruebas ejecutadas y resultado por AC, evidencia de e
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Aislar reproducción, poster/seek y actualización visual por propietario; reusar preview_diagnostics y preview_texture_resolution.
-- [ ] #2 Mantener schedule/order, reexports, clip con marker y frame visible; sin duplicar componente gameplay.
-- [ ] #3 Caracterizar cambios de clip y rebuild antes/después, comparar diagnóstico.
+- [x] #1 Aislar reproducción, poster/seek y actualización visual por propietario; reusar preview_diagnostics y preview_texture_resolution.
+- [x] #2 Mantener schedule/order, reexports, clip con marker y frame visible; sin duplicar componente gameplay.
+- [x] #3 Caracterizar cambios de clip y rebuild antes/después, comparar diagnóstico.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Cerrada; integrada como 059ac08 (candidato 0525ef9 de worktree aislado vía índice temporal; merge-tree limpio). Nuevo submódulo preview_animation.rs con owners separados: reproducción (AnimationPlayback/AnimRequest, apply_entity_intents, rebind_stale_state), poster/seek (binding de spawn, gate TASK-169, seek como intent) y actualización visual (apply_no_state_visual, apply_playback_frame); advance_animation_clips compone en el mismo orden, sin tocar líneas de schedule. Evidencia: preview_runtime 78 passed baseline y tras movimiento literal, 82 con 4 tests de caracterización nuevos; lib editor-bevy 619 passed/1 ignored; cargo check wasm32 Finished. NOT_RUN honesto: Play en navegador focal (solo compilación wasm32).
+<!-- SECTION:FINAL_SUMMARY:END -->
