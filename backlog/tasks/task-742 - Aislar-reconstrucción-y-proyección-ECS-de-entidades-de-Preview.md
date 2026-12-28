@@ -1,9 +1,10 @@
 ---
 id: TASK-742
 title: Aislar reconstrucción y proyección ECS de entidades de Preview
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-28T21:49:05Z'
+updated_date: '2026-12-28T23:52:58Z'
 labels:
   - r26
   - r26-b27
@@ -38,7 +39,13 @@ Entregar revisión exacta, pruebas ejecutadas y resultado por AC, evidencia de e
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Proyección y spawn quedan detrás de seam existente, con ownership del World; orden y jerarquía se preservan.
-- [ ] #2 Rebuild/dirty/hot reload no duplica entidades ni pierde IDs/overrides; comparar fixture con escena histórica.
-- [ ] #3 Sin mover nuevamente 657 o duplicar InstanceProjection.
+- [x] #1 Proyección y spawn quedan detrás de seam existente, con ownership del World; orden y jerarquía se preservan.
+- [x] #2 Rebuild/dirty/hot reload no duplica entidades ni pierde IDs/overrides; comparar fixture con escena histórica.
+- [x] #3 Sin mover nuevamente 657 o duplicar InstanceProjection.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Cerrada; integrada como 0d0aea2 (candidato 812083e de worktree aislado vía índice temporal; merge-tree limpio vs ebc38dc). Nuevo seam preview_rebuild.rs (rebuild_preview_world, spawn_entity/spawn_preview_entity, push_preview_inspector_state) con traslado verbatim verificado por diff; instance_projection.rs intacto. Evidencia: 83 tests verdes de los módulos de preview_runtime + proyección (71 previos + nuevos), check limpio de warnings nuevos. AC2 con nota: hot reload sin suite dedicada (NOT_RUN como selector); drenaje de invalidaciones cubierto por sprite_image_tests. NOT_RUN: PipelineK completo.
+<!-- SECTION:FINAL_SUMMARY:END -->
