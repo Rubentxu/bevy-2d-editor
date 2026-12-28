@@ -227,6 +227,13 @@ pub enum ErrorCode {
     WorkspaceTooLarge,
     /// A level reference does not resolve in the catalog.
     MissingLevelRef,
+
+    // ── Project persistence (load_project gate)
+    /// No project has been saved yet: the expected first-run absence,
+    /// not a load failure (TASK-709). Distinct from a corrupt stored
+    /// project (`InvalidFormat`) and an unreadable store (`StoreError`)
+    /// so consumers can offer the next action instead of an error.
+    NoSavedProject,
 }
 
 impl ErrorCode {
@@ -327,6 +334,7 @@ impl ErrorCode {
         ErrorCode::DispatchKernelError,
         ErrorCode::WorkspaceTooLarge,
         ErrorCode::MissingLevelRef,
+        ErrorCode::NoSavedProject,
     ];
 
     /// Codes declared for a future surface with no live producer
@@ -430,6 +438,7 @@ impl ErrorCode {
             ErrorCode::DispatchKernelError => "dispatch_kernel_error",
             ErrorCode::WorkspaceTooLarge => "workspace_too_large",
             ErrorCode::MissingLevelRef => "missing_level_ref",
+            ErrorCode::NoSavedProject => "no_saved_project",
         }
     }
 

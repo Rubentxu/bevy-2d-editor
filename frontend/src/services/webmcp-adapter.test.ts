@@ -1327,6 +1327,9 @@ async function main(): Promise<void> {
     "dispatch_validation_failed",
     "dispatch_execution_failed",
     "dispatch_kernel_error",
+    // TASK-709: load_project first-run absence branched on by
+    // useSceneHandlers (`isNoSavedProjectError`):
+    "no_saved_project",
   ];
   const undeclared = TS_CONSUMED_ERROR_CODES.filter(
     (code) => !goldenCodeSet.has(code),
@@ -1420,6 +1423,7 @@ async function main(): Promise<void> {
     "incompatible_kit",
     "permission_denied",
     "store_error",
+    "no_saved_project",
   ];
   for (const code of EXPECTED_CONSUMED_CODES) {
     const parsed = parseTypedWasmError(
@@ -1432,6 +1436,50 @@ async function main(): Promise<void> {
       `wire golden: bridge parser conserves message for ${code}`,
     );
   }
+
+  // TASK-709: the load_project gate throws typed {code, message}
+  // (producer shape from editor-bevy via
+  // `editor_protocol::dispatch_error::typed_error_string`):
+  // absence, corruption and IO carry distinct codes with the
+  // historical messages verbatim, so `isNoSavedProjectError` can
+  // branch on the code (legacy bare text only when code is null).
+  const parsedAbsence = parseTypedWasmError(
+    JSON.stringify({
+      code: "no_saved_project",
+      message: "project.json not found",
+    }),
+  );
+  eq(
+    parsedAbsence.code,
+    "no_saved_project",
+    "TASK-709: absence carries the no_saved_project wire code",
+  );
+  eq(
+    parsedAbsence.message,
+    "project.json not found",
+    "TASK-709: absence keeps the historical message verbatim",
+  );
+  const parsedCorrupt = parseTypedWasmError(
+    JSON.stringify({
+      code: "invalid_format",
+      message: "Parse error: expected value",
+    }),
+  );
+  check(
+    parsedCorrupt.code !== parsedAbsence.code,
+    "TASK-709: corruption is not confused with absence",
+  );
+  const parsedLegacy = parseTypedWasmError("project.json not found");
+  eq(
+    parsedLegacy.code,
+    null,
+    "TASK-709: legacy plain throw carries no code (fallback precondition)",
+  );
+  eq(
+    parsedLegacy.message,
+    "project.json not found",
+    "TASK-709: legacy plain throw keeps its raw text",
+  );
 
   // TASK-498: coherent observation + own-result revision + typed
   // causes, over a stub gateway that exposes ONLY the coherent

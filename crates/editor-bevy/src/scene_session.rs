@@ -2379,20 +2379,41 @@ pub(crate) async fn warm_asset_body_cache() {
 /// Load complete project: project.json + schemas + all scenes (atomic).
 #[cfg(target_arch = "wasm32")]
 pub(crate) async fn load_project() -> Result<(), JsValue> {
+    // TASK-709: typed `{code, message}` throws, mirroring the
+    // `load_project` wasm export in `lib.rs` (TASK-336 shape);
+    // messages stay byte-identical to the historical plain strings.
+    use editor_model::error_code::ErrorCode;
+    use editor_protocol::dispatch_error::typed_error_string;
     if !crate::js_exists(crate::persistence::PROJECT_FILE).await {
-        return Err(JsValue::from_str("project.json not found"));
+        return Err(JsValue::from_str(&typed_error_string(
+            ErrorCode::NoSavedProject,
+            "project.json not found",
+        )));
     }
     let project_json = crate::js_load_file(crate::persistence::PROJECT_FILE)
         .await
-        .map_err(|e| JsValue::from_str(&e))?;
-    let mut project: crate::ProjectMetadata = serde_json::from_str(&project_json)
-        .map_err(|e| JsValue::from_str(&format!("Parse error: {}", e)))?;
+        .map_err(|e| JsValue::from_str(&typed_error_string(ErrorCode::StoreError, &e)))?;
+    let mut project: crate::ProjectMetadata = serde_json::from_str(&project_json).map_err(|e| {
+        JsValue::from_str(&typed_error_string(
+            ErrorCode::InvalidFormat,
+            &format!("Parse error: {}", e),
+        ))
+    })?;
     // SEM-5 (SDD-0046 S3): migrate old project formats; future versions
     // surface a typed error (never a silent empty project).
     let v = editor_model::migration::parse_version_string("ProjectMetadata", &project.version)
-        .map_err(|e| JsValue::from_str(&e.to_string()))?;
-    editor_model::migration::migrate::project_metadata(v, &mut project)
-        .map_err(|e| JsValue::from_str(&e.to_string()))?;
+        .map_err(|e| {
+            JsValue::from_str(&typed_error_string(
+                ErrorCode::UnsupportedVersion,
+                &e.to_string(),
+            ))
+        })?;
+    editor_model::migration::migrate::project_metadata(v, &mut project).map_err(|e| {
+        JsValue::from_str(&typed_error_string(
+            ErrorCode::UnsupportedVersion,
+            &e.to_string(),
+        ))
+    })?;
 
     // Step A: Clear the active-path asset body cache (H2.4; formerly `ASSET_BODY_CACHE` thread_local).
     crate::asset_state::with_asset_body_cache_mut(|cache| {

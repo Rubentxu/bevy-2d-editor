@@ -44,6 +44,7 @@ import {
 } from "../services/scenes";
 import { findSourceLocation } from "../services/code-files";
 import { createSceneApi } from "../services/scene-api";
+import { parseTypedWasmError } from "../services/typed-wasm-error";
 import {
   codeDiscardedMessage,
   codeSavedMessage,
@@ -446,20 +447,41 @@ function isPlayWindowSwitch(switchId: string | null): boolean {
 }
 
 /**
- * TASK-542: the Rust `load_project` binding signals the expected
- * first-run state ("nothing saved yet") by rejecting with exactly
- * `project.json not found` — its `js_exists(PROJECT_FILE)` guard in
- * editor-bevy `lib.rs` — while every real load failure (unreadable
- * file, parse error, migration/schema errors) rejects with a
- * different cause. Matching that exact cause is what lets
- * `handleLoad` show the empty state instead of a raw error toast,
- * without a `project_exists` pre-check that would skip the load
- * attempt other surfaces (and their bridge spies) rely on.
+ * TASK-542/TASK-709: the Rust `load_project` binding signals the
+ * expected first-run state ("nothing saved yet") with the stable
+ * `ErrorCode::NoSavedProject` wire code (`no_saved_project`) in its
+ * typed `{code, message}` throw — its `js_exists(PROJECT_FILE)`
+ * guard in editor-bevy — while real load failures carry distinct
+ * codes (corrupt file `invalid_format`, unreadable store
+ * `store_error`, unsupported version `unsupported_version`).
+ * Branching on the code is what lets `handleLoad` show the empty
+ * state instead of a raw error toast, without a `project_exists`
+ * pre-check that would skip the load attempt other surfaces (and
+ * their bridge spies) rely on. The historical message text stays
+ * verbatim for legacy surfaces that still read it.
  */
 export const NO_SAVED_PROJECT_ERROR = "project.json not found";
 
+/** Stable Rust `ErrorCode` wire string for the no-saved-project absence. */
+export const NO_SAVED_PROJECT_CODE = "no_saved_project";
+
 export function isNoSavedProjectError(e: unknown): boolean {
-  return String(e).trim() === NO_SAVED_PROJECT_ERROR;
+  const typed = parseTypedWasmError(String(e));
+  // An explicit code is authoritative in both directions
+  // (TASK-459 pattern): a coded failure is the absence only when
+  // its code says so, whatever its message text. The bare legacy
+  // string matches only when no code rode along (TASK-709 AC2).
+  if (typed.code !== null) return typed.code === NO_SAVED_PROJECT_CODE;
+  return typed.message.trim() === NO_SAVED_PROJECT_ERROR;
+}
+
+/**
+ * Human text of a bridge failure: the typed message when the Rust
+ * throw carried one, else the raw legacy text — so toasts never
+ * leak the `{code, message}` JSON wire shape.
+ */
+function loadErrorMessage(e: unknown): string {
+  return parseTypedWasmError(String(e)).message;
 }
 
 export interface SceneHandlersContext {
@@ -941,7 +963,7 @@ export function useSceneHandlers(
         }
         addToast(`Opened ${SAMPLES[id].label} example`, "success");
       } catch (e) {
-        addToast(`Open example failed: ${e}`, "error");
+        addToast(`Open example failed: ${loadErrorMessage(e)}`, "error");
       }
     },
     [
@@ -1314,7 +1336,7 @@ export function useSceneHandlers(
         workspace.setSelectedEntityId(null);
       }
     } catch (e) {
-      // TASK-542: "project.json not found" is the expected
+      // TASK-542/TASK-709: coded absence (`no_saved_project`) is the expected
       // first-run state, not a load failure — show the empty
       // state with its next actions (save the current scene /
       // open an example) instead of the raw error toast the UX
@@ -1325,7 +1347,7 @@ export function useSceneHandlers(
         dialogs.setNoSavedProjectOpen(true);
         return;
       }
-      addToast(`Load project failed: ${e}`, "error");
+      addToast(`Load project failed: ${loadErrorMessage(e)}`, "error");
     }
   }, [
     scene,
@@ -1419,7 +1441,7 @@ export function useSceneHandlers(
         "success",
       );
     } catch (e) {
-      addToast(`Import project backup failed: ${e}`, "error");
+      addToast(`Import project backup failed: ${loadErrorMessage(e)}`, "error");
     }
   }, [
     scene,
