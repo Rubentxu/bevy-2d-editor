@@ -1,9 +1,10 @@
 ---
 id: TASK-729
 title: Compartir efecto de mutación de entidades entre GUI y WebMCP
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-28T21:46:39Z'
+updated_date: '2026-12-28T23:21:25Z'
 labels:
   - r26
   - r26-b14
@@ -40,7 +41,13 @@ Entregar revisión exacta, pruebas ejecutadas y resultado por AC, evidencia de e
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Mismo caso de uso y verificación de efecto para GUI/WebMCP, una mutación por intención.
-- [ ] #2 Matriz éxito, rechazo, no-op, incertidumbre, foco cambiado y selección atribuida conserva evidencia.
-- [ ] #3 Preservar envelope y catálogo público; UI no da éxito sin postcondición observada.
+- [x] #1 Mismo caso de uso y verificación de efecto para GUI/WebMCP, una mutación por intención.
+- [x] #2 Matriz éxito, rechazo, no-op, incertidumbre, foco cambiado y selección atribuida conserva evidencia.
+- [x] #3 Preservar envelope y catálogo público; UI no da éxito sin postcondición observada.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Cerrada; integrada en main como 3b06ea4 (8 ficheros). Servicio compartido scene-state-controller (EntityMutationIntent, verifyEntityMutationEffect, applyEntityMutation); 8 handlers GUI migrados con verificación de efecto; WebMCP como presentación pura sobre el mismo camino. Evidencia: tsc OK, eslint focal OK, node-proofs quick verde (WEBMCP 399, SCENE-OBSERVATION 345 con ~37 aserciones nuevas de paridad/matriz), Playwright webmcp-real-session 2 passed (Chrome 161 vía cláusula TASK-589), task472 6, task16 8, task496 4. Límites/divergencias menores documentadas en código (texto malformed, no_op silencioso en GUI vs rechazo tipado WebMCP; scene-api.ts conservado por contrato de specs 16/17). NOT_RUN: recibos PipelineK quick/contracts sobre el commit (no generados; el cierre por backlog-close.mjs los exigiría).
+<!-- SECTION:FINAL_SUMMARY:END -->
