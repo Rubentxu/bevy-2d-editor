@@ -1,9 +1,11 @@
 ---
 id: TASK-722
 title: Compartir catálogo de archivos y lectura OPFS por sesión
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - mcode-goal
 created_date: '2026-12-28T21:45:19Z'
+updated_date: '2026-12-28T22:54:17Z'
 labels:
   - r26
   - r26-b18
@@ -40,3 +42,15 @@ Entregar revisión exacta, pruebas ejecutadas y resultado por AC, evidencia de e
 - [ ] #2 Preservar catálogo al cambiar sesión y liberar listeners; ninguna vista queda obsoleta sin indicación.
 - [ ] #3 Comparar llamadas OPFS y latencia de actualización con varios consumidores.
 <!-- AC:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+created: 2026-12-28T22:54:16Z
+
+---
+
+Reserva mcode-goal (sesión MiniMax Code): implementación en worktree aislado; no duplicar. Coordinación acordada con el operador.
+
+---
+<!-- COMMENTS:END -->

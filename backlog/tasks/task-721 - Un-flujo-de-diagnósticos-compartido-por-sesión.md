@@ -1,9 +1,11 @@
 ---
 id: TASK-721
 title: Un flujo de diagnósticos compartido por sesión
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - mcode-goal
 created_date: '2026-12-28T21:45:08Z'
+updated_date: '2026-12-28T22:53:51Z'
 labels:
   - r26
   - r26-b17
@@ -43,3 +45,15 @@ Entregar revisión exacta, pruebas ejecutadas y resultado por AC, evidencia de e
 - [ ] #2 Montaje/desmontaje limpia listeners, fallo conserva stale correctamente y nueva revisión invalida caché.
 - [ ] #3 Medir llamadas WASM por minuto, p95 y pérdida de eventos en escenario fijo antes/después, sin prometer speedup previo.
 <!-- AC:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+created: 2026-12-28T22:53:51Z
+
+---
+
+Reserva mcode-goal (sesión MiniMax Code): implementación en worktree aislado; no duplicar. Coordinación acordada con el operador.
+
+---
+<!-- COMMENTS:END -->
