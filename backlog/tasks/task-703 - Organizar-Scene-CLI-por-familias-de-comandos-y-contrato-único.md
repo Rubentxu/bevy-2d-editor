@@ -1,9 +1,10 @@
 ---
 id: TASK-703
 title: Organizar Scene CLI por familias de comandos y contrato único
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-28T21:41:43Z'
+updated_date: '2026-12-28T22:19:02Z'
 labels:
   - r26
   - r26-b35
@@ -36,7 +37,13 @@ Entregar revisión exacta, pruebas ejecutadas y resultado por AC, evidencia de e
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Familias de comandos/parseo se organizan por dueño, conservar handlers y errores existentes.
-- [ ] #2 Golden help, nombres, opciones, JSON, códigos y rutas de dispatch idénticos salvo corrección explícita.
-- [ ] #3 No duplicar catálogo MCP ni tablas de descubrimiento.
+- [x] #1 Familias de comandos/parseo se organizan por dueño, conservar handlers y errores existentes.
+- [x] #2 Golden help, nombres, opciones, JSON, códigos y rutas de dispatch idénticos salvo corrección explícita.
+- [x] #3 No duplicar catálogo MCP ni tablas de descubrimiento.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Cerrada con commit 534d4f9 (verificado por supervisor: scene_cli.rs de 4622 líneas sustituido por 12 módulos familia + mod.rs con el contrato único). Handlers/errores/exit-codes conservados verbatim; capabilities sigue reenviando inventory_json sin tabla nueva. Única corrección declarada: orden del --help global agrupado por familia. Evidencia: scene_cli/rig_cli/logic_animation_cli/authoring_cli 18/18, rig_parity/design_lens/atlas/task572 21/21, --lib cli 18/18; baseline binario: help 97/97 idéntico, capabilities sha256 idéntico, sondas JSON/códigos idénticas. NOT_RUN: workspace completo y receipts. El árbol principal deja de estar roto por este WIP.
+<!-- SECTION:FINAL_SUMMARY:END -->
