@@ -1,8 +1,10 @@
 //! Actuator Output Bus — typed command bus for logic actuator results.
 //!
-//! H2.5 Block A2: bus is now session-owned via `crate::ports_bridge::with_session_mut`.
-//! No thread-local cells remain. The session-owned `editor_model::runtime::ActuatorBus`
-//! replaces the previous private `thread_local! ACTUATOR_OUTPUT_BUS`.
+//! H2.5 Block A2: bus is session-owned (no thread-local bus cells remain).
+//! TASK-681: delivery goes through the narrow
+//! `crate::ports_bridge::ActuatorDeliveryPort` — the session-backed
+//! adapter in production, a host-installed adapter (play-window
+//! Player) where no editor session exists.
 //!
 //! - `ActuatorOutput` / `ActuatorBus`: typed payload + FIFO queue (in editor_model::runtime)
 //! - `submit_actuator_output()`: called by actuator evaluators; pushes to session bus
@@ -10,7 +12,6 @@
 
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
-use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 use crate::logic_evaluator::PortValue;
@@ -23,17 +24,17 @@ use gameplay_runtime::MatchState;
 use gameplay_runtime::components::{Health, MovementOwner, PlatformBody, PlayerController};
 use gameplay_runtime::{effective_movement_owner, resolve_movement_owner};
 
-thread_local! {
-    /// Actors already diagnosed for an ambiguous movement owner, so
-    /// the per-frame consumer warns once per actor, not per drain.
-    static AMBIGUOUS_OWNER_WARNED: std::cell::RefCell<HashSet<u64>> =
-        RefCell::new(HashSet::new());
-}
+// Actors already diagnosed for an ambiguous movement owner are
+// tracked in a system `Local` inside `apply_actuator_outputs`
+// (TASK-702): per schedule/world state, so two worlds never share
+// the warned set. No thread-local cells remain in this module.
 
-/// Submit an actuator output to the session-owned bus.
+/// Submit an actuator output through the narrow delivery port
+/// (TASK-681): the session-owned bus in production, the
+/// host-installed adapter where no session exists.
 ///
 /// Called by actuator evaluators during graph evaluation to queue a component write.
-/// Returns silently if no session is installed (e.g. tests that exercise the bus
+/// Returns silently if no delivery target is installed (e.g. tests that exercise the bus
 /// without booting the full editor).
 pub fn submit_actuator_output(entity: Entity, field: &str, value: PortValue) {
     let output = ActuatorOutput {
@@ -41,19 +42,40 @@ pub fn submit_actuator_output(entity: Entity, field: &str, value: PortValue) {
         field: field.to_string(),
         value,
     };
-    crate::ports_bridge::with_session_mut(|s| {
-        s.runtime_actuator_outputs_mut().submit(output);
-    });
+    crate::ports_bridge::deliver_actuator_output(output);
 }
 
-/// Drain all pending actuator outputs from the session-owned bus.
+/// Drain all pending actuator outputs from the resolved delivery
+/// target (TASK-681): installed host port, else the session bus.
 ///
 /// Returns the collected outputs and leaves the bus empty.
 /// Call this from `apply_actuator_outputs` at the start of each frame.
-/// Returns `Vec::new()` if no session is installed.
+/// Returns `Vec::new()` if no delivery target is installed.
 pub fn drain_actuator_outputs() -> Vec<ActuatorOutput> {
-    crate::ports_bridge::with_session_mut(|s| s.runtime_actuator_outputs_mut().drain())
-        .unwrap_or_default()
+    crate::ports_bridge::drain_actuator_deliveries()
+}
+
+/// Submit one actuator output to `world`'s explicit delivery
+/// resource (TASK-702): the narrow port the world itself carries,
+/// with no session consulted. A no-op when the world has none.
+pub fn submit_actuator_output_to(
+    world: &World,
+    entity: Entity,
+    field: &str,
+    value: PortValue,
+) {
+    let output = ActuatorOutput {
+        entity_bits: entity.to_bits(),
+        field: field.to_string(),
+        value,
+    };
+    crate::ports_bridge::deliver_actuator_output_to_world(world, output);
+}
+
+/// Drain `world`'s explicit delivery resource (TASK-702); empty
+/// when the world carries no delivery port.
+pub fn drain_actuator_outputs_from(world: &World) -> Vec<ActuatorOutput> {
+    crate::ports_bridge::drain_actuator_deliveries_from_world(world)
 }
 
 /// Bevy system: drain the actuator output bus and write values back to entity components.
@@ -95,6 +117,9 @@ pub(crate) const IMPULSE_VELOCITY_SCALE: f32 = 650.0;
 ///
 /// Extension point: add more field matches as more actuator types land.
 pub fn apply_actuator_outputs(
+    // TASK-702: this world's explicit narrow delivery port. When
+    // present it is the only drain source — no session consulted.
+    delivery: Option<Res<crate::ports_bridge::ActuatorDelivery>>,
     ports: Option<Res<crate::ports_bridge::PortsRoot>>,
     mut transforms: Query<&mut Transform>,
     mut sprites: Query<&mut Sprite>,
@@ -114,11 +139,26 @@ pub fn apply_actuator_outputs(
     // `Option` keeps apps that never install `AnimationPlayback` alive
     // (intent then diagnoses instead of applying); production installs it.
     mut playback: Option<ResMut<crate::preview_runtime::AnimationPlayback>>,
+    // TASK-702: warned actors for this schedule/world only.
+    mut warned: Local<HashSet<u64>>,
 ) {
-    let outputs = ports
-        .as_ref()
-        .and_then(|p| p.0.with_session_mut(|s| s.runtime_actuator_outputs_mut().drain()))
-        .unwrap_or_else(drain_actuator_outputs);
+    // TASK-702: an explicit per-world delivery resource wins over
+    // every ambient resolution below.
+    // TASK-681: a host-installed narrow delivery port (Player)
+    // owns the bus — drain it ahead of any session view so submit
+    // and drain cannot split across two adapters.
+    let outputs = if let Some(delivery) = delivery.as_ref() {
+        delivery.drain()
+    } else if crate::ports_bridge::actuator_delivery_port_installed() {
+        drain_actuator_outputs()
+    } else {
+        ports
+            .as_ref()
+            .and_then(|p| {
+                p.0.with_session_mut(|s| s.runtime_actuator_outputs_mut().drain())
+            })
+            .unwrap_or_else(drain_actuator_outputs)
+    };
     if outputs.is_empty() {
         return;
     }
@@ -165,8 +205,7 @@ pub fn apply_actuator_outputs(
         let explicit_owner = owners.get(entity).ok().copied();
         let ambiguous = resolve_movement_owner(has_ctrl, true, explicit_owner).is_err();
         if ambiguous {
-            let first =
-                AMBIGUOUS_OWNER_WARNED.with(|warned| warned.borrow_mut().insert(entity.to_bits()));
+            let first = warned.insert(entity.to_bits());
             if first {
                 crate::preview_runtime::warn_animation_clip(&format!(
                     "[editor-bevy] logic movement intents on entity {} suppressed: \
@@ -587,6 +626,9 @@ pub(crate) mod test_helpers {
     /// booting the full editor (no scene, no asset state — just the
     /// actuator-output FIFO queue).
     pub(crate) fn install_fresh_session() {
+        // TASK-681: a fresh session-backed root must not inherit a
+        // stale host delivery port from an earlier test on this thread.
+        crate::ports_bridge::clear_actuator_delivery_port();
         let session = MinimalSession::new();
         let arc: Arc<Mutex<dyn editor_model::EditorSessionPort>> = Arc::new(Mutex::new(session));
         editor_model::ports::install_composition_root(editor_model::ports::CompositionRoot::new().with_editor_session(arc));
@@ -734,5 +776,171 @@ mod tests {
 
         let second = drain_actuator_outputs();
         assert_eq!(second.len(), 0, "bus should be empty after drain");
+    }
+
+    // TASK-702 AC1: a world carrying the explicit delivery resource
+    // round-trips actuations with no session installed at all.
+    #[test]
+    fn test_world_resource_roundtrip_without_session() {
+        use crate::ports_bridge::ActuatorDelivery;
+
+        let mut world = World::new();
+        world.insert_resource(ActuatorDelivery::in_memory());
+        let entity = Entity::from_bits(702_001);
+
+        submit_actuator_output_to(&world, entity, "impulse", PortValue::Vec2 { x: 0.0, y: 1.0 });
+        submit_actuator_output_to(&world, entity, "translation", PortValue::Vec2 { x: 3.0, y: 4.0 });
+
+        let outputs = drain_actuator_outputs_from(&world);
+        assert_eq!(outputs.len(), 2, "both outputs queued on the world's own port");
+        assert_eq!(outputs[0].field, "impulse", "FIFO order preserved");
+        assert_eq!(outputs[1].field, "translation");
+        assert!(drain_actuator_outputs_from(&world).is_empty(), "drained world is empty");
+    }
+
+    // TASK-702 AC3: two worlds do not share delivery state.
+    #[test]
+    fn test_two_worlds_do_not_share_delivery_state() {
+        use crate::ports_bridge::ActuatorDelivery;
+
+        let mut world_a = World::new();
+        world_a.insert_resource(ActuatorDelivery::in_memory());
+        let mut world_b = World::new();
+        world_b.insert_resource(ActuatorDelivery::in_memory());
+        let entity = Entity::from_bits(702_002);
+
+        submit_actuator_output_to(&world_a, entity, "impulse", PortValue::Vec2 { x: 0.0, y: 1.0 });
+        submit_actuator_output_to(&world_b, entity, "translation", PortValue::Vec2 { x: 9.0, y: 9.0 });
+
+        let b_outputs = drain_actuator_outputs_from(&world_b);
+        assert_eq!(b_outputs.len(), 1);
+        assert_eq!(b_outputs[0].field, "translation", "world B sees only its own output");
+
+        let a_outputs = drain_actuator_outputs_from(&world_a);
+        assert_eq!(a_outputs.len(), 1);
+        assert_eq!(a_outputs[0].field, "impulse", "world A output untouched by B's drain");
+    }
+
+    // TASK-702 AC2: the minimal in-memory fake carries the same
+    // impulse and activation event as the session-backed adapter.
+    #[test]
+    fn test_in_memory_fake_matches_session_adapter_impulse_and_event() {
+        use crate::ports_bridge::{
+            ActuatorDeliveryPort, InMemoryActuatorDelivery, SessionActuatorDelivery,
+        };
+        use std::sync::{Arc, Mutex};
+
+        let impulse = ActuatorOutput {
+            entity_bits: 702_003,
+            field: "impulse".to_string(),
+            value: PortValue::Vec2 { x: 0.0, y: 1.0 },
+        };
+        let event = editor_model::logic_activation::LogicActivationEvent {
+            node_id: "sensor".to_string(),
+            triggered_at_ms: 702,
+            payload_summary: Some("v1".to_string()),
+        };
+
+        let mut fake = InMemoryActuatorDelivery::new();
+        fake.submit_actuator_output(impulse.clone());
+        fake.record_logic_activation(event.clone());
+        let fake_outputs = fake.drain_actuator_outputs();
+
+        let session_arc: Arc<Mutex<dyn editor_model::EditorSessionPort>> =
+            Arc::new(Mutex::new(super::test_helpers::MinimalSession::new()));
+        let mut session_adapter = SessionActuatorDelivery::new(session_arc.clone());
+        session_adapter.submit_actuator_output(impulse.clone());
+        session_adapter.record_logic_activation(event.clone());
+        let session_outputs = session_adapter.drain_actuator_outputs();
+        let session_ring: Vec<_> = {
+            use editor_model::LogicSessionPort;
+            session_arc
+                .lock()
+                .unwrap()
+                .logic_activation_ring()
+                .iter()
+                .cloned()
+                .collect()
+        };
+
+        assert_eq!(fake_outputs.len(), 1);
+        assert_eq!(fake_outputs[0].entity_bits, impulse.entity_bits);
+        assert_eq!(fake_outputs[0].field, "impulse");
+        assert!(matches!(fake_outputs[0].value, PortValue::Vec2 { x: 0.0, y: 1.0 }));
+        assert_eq!(session_outputs.len(), 1);
+        assert_eq!(session_outputs[0].field, fake_outputs[0].field);
+        assert!(matches!(session_outputs[0].value, PortValue::Vec2 { x: 0.0, y: 1.0 }));
+        assert_eq!(fake.activations().iter().collect::<Vec<_>>(), session_ring.iter().collect::<Vec<_>>());
+        assert_eq!(fake.activations().front(), Some(&event));
+    }
+
+    // TASK-702 AC2: contention on the world's port drops delivery
+    // without panicking or blocking, then recovers once released.
+    #[test]
+    fn test_contended_world_port_drops_then_recovers() {
+        use crate::ports_bridge::{ActuatorDelivery, ActuatorDeliveryPort, InMemoryActuatorDelivery};
+        use std::sync::{Arc, Mutex};
+
+        let port: Arc<Mutex<dyn ActuatorDeliveryPort>> =
+            Arc::new(Mutex::new(InMemoryActuatorDelivery::new()));
+        let mut world = World::new();
+        world.insert_resource(ActuatorDelivery::new(port.clone()));
+        let entity = Entity::from_bits(702_004);
+
+        let _guard = port.lock().unwrap();
+        submit_actuator_output_to(&world, entity, "impulse", PortValue::Vec2 { x: 0.0, y: 1.0 });
+        assert!(
+            drain_actuator_outputs_from(&world).is_empty(),
+            "contended drain reads as empty"
+        );
+        drop(_guard);
+
+        submit_actuator_output_to(&world, entity, "impulse", PortValue::Vec2 { x: 0.0, y: 1.0 });
+        assert_eq!(drain_actuator_outputs_from(&world).len(), 1, "released port delivers again");
+    }
+
+    // TASK-702 AC1+AC3: the apply system drains only its own
+    // world's resource; a second app without submissions is unmoved.
+    #[test]
+    fn test_apply_system_uses_world_resource_only() {
+        use crate::ports_bridge::ActuatorDelivery;
+        use crate::preview_runtime::Velocity;
+
+        let mut app = App::new();
+        app.insert_resource(ActuatorDelivery::in_memory());
+        app.add_systems(Update, apply_actuator_outputs);
+        app.edit_schedule(Update, |schedule| {
+            schedule.set_executor(bevy::ecs::schedule::SingleThreadedExecutor::new());
+        });
+        let moved = app
+            .world_mut()
+            .spawn((Transform::default(), Velocity { grounded: true, ..Default::default() }))
+            .id();
+
+        let mut other = App::new();
+        other.insert_resource(ActuatorDelivery::in_memory());
+        other.add_systems(Update, apply_actuator_outputs);
+        other.edit_schedule(Update, |schedule| {
+            schedule.set_executor(bevy::ecs::schedule::SingleThreadedExecutor::new());
+        });
+        let still = other
+            .world_mut()
+            .spawn((Transform::default(), Velocity { grounded: true, ..Default::default() }))
+            .id();
+
+        submit_actuator_output_to(app.world(), moved, "impulse", PortValue::Vec2 { x: 0.0, y: 1.0 });
+        app.update();
+        other.update();
+
+        assert_eq!(
+            app.world().get::<Velocity>(moved).unwrap().linvel.y,
+            IMPULSE_VELOCITY_SCALE,
+            "own world impulse applied"
+        );
+        assert_eq!(
+            other.world().get::<Velocity>(still).unwrap().linvel.y,
+            0.0,
+            "other world unaffected"
+        );
     }
 }

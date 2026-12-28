@@ -362,6 +362,139 @@ pub fn record_logic_activation(event: editor_model::logic_activation::LogicActiv
     }
 }
 
+/// Minimal in-memory [`ActuatorDeliveryPort`] (TASK-702): a plain
+/// FIFO bus plus the activation ring, with no session behind it.
+/// Backs headless runs and tests, and carries the same impulse
+/// outputs and activation events as [`SessionActuatorDelivery`].
+#[derive(Debug, Default)]
+pub struct InMemoryActuatorDelivery {
+    bus: editor_model::runtime::ActuatorBus,
+    activations: editor_model::logic_activation::LogicActivationRing,
+}
+
+impl InMemoryActuatorDelivery {
+    /// An empty delivery queue and activation ring.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Recorded activation events, oldest first.
+    pub fn activations(&self) -> &editor_model::logic_activation::LogicActivationRing {
+        &self.activations
+    }
+}
+
+impl ActuatorDeliveryPort for InMemoryActuatorDelivery {
+    fn submit_actuator_output(&mut self, output: editor_model::runtime::ActuatorOutput) {
+        self.bus.submit(output);
+    }
+
+    fn drain_actuator_outputs(&mut self) -> Vec<editor_model::runtime::ActuatorOutput> {
+        self.bus.drain()
+    }
+
+    fn record_logic_activation(
+        &mut self,
+        event: editor_model::logic_activation::LogicActivationEvent,
+    ) {
+        editor_model::logic_activation::ring_push(&mut self.activations, event);
+    }
+}
+
+/// The narrow delivery port as an explicit Bevy `World` resource
+/// (TASK-702): each world receives its port by insertion, so
+/// actuation needs no universal `EditorSession` and two worlds
+/// never share delivery state unless the host clones the same
+/// adapter into both on purpose. Locking keeps the historic
+/// single-`try_lock` semantics: while contended (or poisoned),
+/// submit/record drop silently and drain reads as empty.
+#[derive(bevy::prelude::Resource)]
+pub struct ActuatorDelivery(pub Arc<Mutex<dyn ActuatorDeliveryPort>>);
+
+impl ActuatorDelivery {
+    /// Wrap an existing narrow port as a world resource.
+    pub fn new(port: Arc<Mutex<dyn ActuatorDeliveryPort>>) -> Self {
+        Self(port)
+    }
+
+    /// A fresh in-memory port (headless/tests): its own queue and
+    /// activation ring, owned by this world alone.
+    pub fn in_memory() -> Self {
+        Self(Arc::new(Mutex::new(InMemoryActuatorDelivery::new())))
+    }
+
+    /// Handle to the wrapped port, for hosts that must pre-seed or
+    /// inspect the adapter behind the resource.
+    pub fn port(&self) -> Arc<Mutex<dyn ActuatorDeliveryPort>> {
+        self.0.clone()
+    }
+
+    /// Queue one actuator output; silently dropped while contended.
+    pub fn submit(&self, output: editor_model::runtime::ActuatorOutput) {
+        if let Ok(mut guard) = self.0.try_lock() {
+            guard.submit_actuator_output(output);
+        }
+    }
+
+    /// Drain queued outputs; empty while contended.
+    pub fn drain(&self) -> Vec<editor_model::runtime::ActuatorOutput> {
+        self.0
+            .try_lock()
+            .map(|mut guard| guard.drain_actuator_outputs())
+            .unwrap_or_default()
+    }
+
+    /// Record one logic activation; silently dropped while contended.
+    pub fn record(&self, event: editor_model::logic_activation::LogicActivationEvent) {
+        if let Ok(mut guard) = self.0.try_lock() {
+            guard.record_logic_activation(event);
+        }
+    }
+}
+
+/// Install `port` on `world` as its explicit delivery resource,
+/// replacing any previous one on that world only.
+pub fn install_actuator_delivery_on_world(
+    world: &mut bevy::prelude::World,
+    port: Arc<Mutex<dyn ActuatorDeliveryPort>>,
+) {
+    world.insert_resource(ActuatorDelivery::new(port));
+}
+
+/// Deliver one output to `world`'s explicit delivery resource
+/// (TASK-702); a no-op when the world carries none. Never resolves
+/// through an ambient session or another world's port.
+pub fn deliver_actuator_output_to_world(
+    world: &bevy::prelude::World,
+    output: editor_model::runtime::ActuatorOutput,
+) {
+    if let Some(delivery) = world.get_resource::<ActuatorDelivery>() {
+        delivery.submit(output);
+    }
+}
+
+/// Drain `world`'s explicit delivery resource (TASK-702); empty
+/// when the world carries none or the port is contended.
+pub fn drain_actuator_deliveries_from_world(
+    world: &bevy::prelude::World,
+) -> Vec<editor_model::runtime::ActuatorOutput> {
+    world
+        .get_resource::<ActuatorDelivery>()
+        .map(|delivery| delivery.drain())
+        .unwrap_or_default()
+}
+
+/// Record one activation on `world`'s explicit delivery resource
+/// (TASK-702); a no-op when the world carries none.
+pub fn record_logic_activation_to_world(
+    world: &bevy::prelude::World,
+    event: editor_model::logic_activation::LogicActivationEvent,
+) {
+    if let Some(delivery) = world.get_resource::<ActuatorDelivery>() {
+        delivery.record(event);
+    }
+}
+
 /// The installed root's project store, if wired.
 pub fn with_project_store() -> Option<Arc<dyn ProjectStore>> {
     editor_model::ports::with_composition_root(|root| root.project_store()).flatten()
