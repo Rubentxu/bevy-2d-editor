@@ -38,7 +38,10 @@
 //!   contact box completely between steps; near passes outside
 //!   the box activate nothing. Swept arrivals keep the same
 //!   precedence chain, and the historical version keeps the
-//!   endpoint-only rule (see [`match_outcome_system`]).
+//!   endpoint-only rule (see [`match_outcome_system`]). TASK-646:
+//!   the point rule and the sweep share the strict
+//!   `CONTACT_EDGE_POLICY`, so exact-face rest is stable from
+//!   the first tick and no longer flips to contact on tick 2.
 //! - **Win** — player overlap with a [`Goal`] entity once every
 //!   pickup is collected (`total_pickups > 0` and none remain).
 //! - **Restart** — [`restore_match_state`] respawns the captured
@@ -217,8 +220,17 @@ impl MatchState {
     }
 }
 
+/// Endpoint contact under the shared edge policy (TASK-646):
+/// the same strict box interior the relative sweep uses, so
+/// exact-face rest reads identically with and without sweep
+/// history (the historical 10 Hz version evaluates this rule
+/// alone, verbatim).
 fn overlaps(a: &Vec3, b: &Vec3) -> bool {
-    (a.x - b.x).abs() < ACTOR_OVERLAP_HALF && (a.y - b.y).abs() < ACTOR_OVERLAP_HALF
+    crate::collision::CONTACT_EDGE_POLICY.point_within_box(
+        (a.x - b.x).abs(),
+        (a.y - b.y).abs(),
+        (ACTOR_OVERLAP_HALF, ACTOR_OVERLAP_HALF),
+    )
 }
 
 /// TASK-636 relative sweep for one contact pair: the segment of
@@ -227,7 +239,10 @@ fn overlaps(a: &Vec3, b: &Vec3) -> bool {
 /// [`ACTOR_OVERLAP_HALF`] box. Both actors move between steps
 /// (patrolling enemy, fast player), so only the relative
 /// segment decides whether they met mid-step; a near pass
-/// outside the box never crosses it.
+/// outside the box never crosses it. TASK-646: the sweep uses
+/// the same strict [`crate::collision::CONTACT_EDGE_POLICY`] as
+/// [`overlaps`], so a graze of the face or rest exactly on it
+/// never registers here either.
 fn swept_contact(
     prev_target: Option<Vec3>,
     prev_player: Option<Vec3>,
@@ -237,7 +252,7 @@ fn swept_contact(
     let (Some(prev_target), Some(prev_player)) = (prev_target, prev_player) else {
         return false;
     };
-    crate::collision::segment_crosses_box(
+    crate::collision::CONTACT_EDGE_POLICY.segment_crosses(
         (prev_target.x - prev_player.x, prev_target.y - prev_player.y),
         (target.x - player.x, target.y - player.y),
         (ACTOR_OVERLAP_HALF, ACTOR_OVERLAP_HALF),
@@ -782,6 +797,184 @@ mod tests {
         tick60(&mut app, TickInput::NONE); // collects pickup, records previous boxes
         tick60(&mut app, TickInput::RIGHT);
         assert_eq!(outcome_of(&app), MatchOutcome::LoseEnemy);
+    }
+
+    /// TASK-646 (AC1, red before the fix): at 60 Hz a player at
+    /// rest exactly on the contact face of a hazard, an enemy
+    /// or the (unlocked) goal reads the same on the first tick
+    /// (endpoint only, no history) and the second (degenerate
+    /// sweep): no contact either tick. ±0.01 around the
+    /// half-extent is equally stable from tick 1.
+    #[test]
+    fn edge_rest_contact_is_stable_over_first_60hz_ticks() {
+        let tick60_dt = Duration::from_secs_f32(1.0 / 60.0);
+        // Hazard exactly on each face and at the corner.
+        for (dx, dy) in [(32.0, 0.0), (0.0, 32.0), (32.0, 32.0), (-32.0, 0.0)] {
+            let mut app = test_app_at(tick60_dt);
+            let world = app.world_mut();
+            spawn_player(world, 0.0, 0.0);
+            world.spawn((
+                Name::new("Hazard"),
+                Transform::from_translation(Vec3::new(dx, dy, 0.0)),
+                Hazard,
+            ));
+            reset_match_state(world);
+            tick60(&mut app, TickInput::NONE);
+            assert_eq!(
+                outcome_of(&app),
+                MatchOutcome::Playing,
+                "hazard at ({dx}, {dy}): first tick"
+            );
+            tick60(&mut app, TickInput::NONE);
+            assert_eq!(
+                outcome_of(&app),
+                MatchOutcome::Playing,
+                "hazard at ({dx}, {dy}): second tick must match the first"
+            );
+        }
+        // 0.01 inside the face: hazard contact on tick 1, stable.
+        let mut app = test_app_at(tick60_dt);
+        let world = app.world_mut();
+        spawn_player(world, 0.0, 0.0);
+        world.spawn((
+            Name::new("Hazard"),
+            Transform::from_translation(Vec3::new(31.99, 0.0, 0.0)),
+            Hazard,
+        ));
+        reset_match_state(world);
+        tick60(&mut app, TickInput::NONE);
+        assert_eq!(outcome_of(&app), MatchOutcome::LoseHazard);
+        tick60(&mut app, TickInput::NONE);
+        assert_eq!(
+            outcome_of(&app),
+            MatchOutcome::LoseHazard,
+            "terminal outcome is stable"
+        );
+        // 0.01 outside the face: never contact.
+        let mut app = test_app_at(tick60_dt);
+        let world = app.world_mut();
+        spawn_player(world, 0.0, 0.0);
+        world.spawn((
+            Name::new("Hazard"),
+            Transform::from_translation(Vec3::new(32.01, 0.0, 0.0)),
+            Hazard,
+        ));
+        reset_match_state(world);
+        tick60(&mut app, TickInput::NONE);
+        tick60(&mut app, TickInput::NONE);
+        assert_eq!(outcome_of(&app), MatchOutcome::Playing);
+        // Idle enemy exactly on the face: playing both ticks.
+        let mut app = test_app_at(tick60_dt);
+        let world = app.world_mut();
+        spawn_player(world, 0.0, 0.0);
+        spawn_fast_enemy(world, 32.0, 0.0, 0.0);
+        reset_match_state(world);
+        tick60(&mut app, TickInput::NONE);
+        assert_eq!(outcome_of(&app), MatchOutcome::Playing);
+        tick60(&mut app, TickInput::NONE);
+        assert_eq!(
+            outcome_of(&app),
+            MatchOutcome::Playing,
+            "enemy face rest: second tick must match the first"
+        );
+        // Unlocked goal exactly on the face: no win either tick
+        // (the pickup at the player is collected on tick 1).
+        let mut app = test_app_at(tick60_dt);
+        let world = app.world_mut();
+        spawn_player(world, 0.0, 0.0);
+        world.spawn((
+            Name::new("Pickup"),
+            Transform::from_translation(Vec3::ZERO),
+            Pickup,
+        ));
+        world.spawn((
+            Name::new("Goal"),
+            Transform::from_translation(Vec3::new(32.0, 0.0, 0.0)),
+            Goal,
+        ));
+        reset_match_state(world);
+        tick60(&mut app, TickInput::NONE);
+        assert_eq!(
+            outcome_of(&app),
+            MatchOutcome::Playing,
+            "goal face rest: pickup collected, no win on tick 1"
+        );
+        tick60(&mut app, TickInput::NONE);
+        assert_eq!(
+            outcome_of(&app),
+            MatchOutcome::Playing,
+            "goal face rest: second tick must match the first"
+        );
+    }
+
+    /// TASK-646 (AC2, red before the fix): a match restore
+    /// respawns every actor with fresh ids and no sweep
+    /// history; a player respawned exactly on an enemy's
+    /// contact face must not gain a phantom swept contact on
+    /// the second tick.
+    #[test]
+    fn restore_respawn_at_edge_produces_no_phantom_contact() {
+        let mut app = test_app_at(Duration::from_secs_f32(1.0 / 60.0));
+        let world = app.world_mut();
+        spawn_player(world, 0.0, 0.0);
+        spawn_fast_enemy(world, 32.0, 0.0, 0.0);
+        reset_match_state(world);
+        restore_match_state(app.world_mut());
+        tick60(&mut app, TickInput::NONE);
+        assert_eq!(outcome_of(&app), MatchOutcome::Playing);
+        tick60(&mut app, TickInput::NONE);
+        assert_eq!(
+            outcome_of(&app),
+            MatchOutcome::Playing,
+            "respawned actors have no sweep history: no phantom contact"
+        );
+    }
+
+    /// TASK-646 (AC2 negative): an exterior step that never
+    /// enters the contact box — here a pass ending exactly on
+    /// the face from outside — activates nothing.
+    #[test]
+    fn exterior_step_ending_on_face_activates_nothing() {
+        let mut app = test_app_at(Duration::from_secs_f32(1.0 / 60.0));
+        let world = app.world_mut();
+        let player = spawn_player(world, -100.0, 0.0);
+        world.spawn((
+            Name::new("Hazard"),
+            Transform::from_translation(Vec3::ZERO),
+            Hazard,
+        ));
+        reset_match_state(world);
+        tick60(&mut app, TickInput::NONE); // records the previous position
+        let world = app.world_mut();
+        world.get_mut::<Transform>(player).unwrap().translation = Vec3::new(-32.0, 0.0, 0.0);
+        tick60(&mut app, TickInput::NONE);
+        assert_eq!(outcome_of(&app), MatchOutcome::Playing);
+        // ...and rest on the face afterwards.
+        tick60(&mut app, TickInput::NONE);
+        assert_eq!(
+            outcome_of(&app),
+            MatchOutcome::Playing,
+            "ending and resting on the face is not contact"
+        );
+    }
+
+    /// TASK-646 guard: at the historical 10 Hz tick the strict
+    /// endpoint rule at exact-edge rest is unchanged (replays
+    /// reproduce): playing on both ticks.
+    #[test]
+    fn edge_rest_at_historical_10hz_keeps_endpoint_rule() {
+        let mut app = test_app();
+        let world = app.world_mut();
+        spawn_player(world, 0.0, 0.0);
+        world.spawn((
+            Name::new("Hazard"),
+            Transform::from_translation(Vec3::new(32.0, 0.0, 0.0)),
+            Hazard,
+        ));
+        reset_match_state(world);
+        tick(&mut app);
+        tick(&mut app);
+        assert_eq!(outcome_of(&app), MatchOutcome::Playing);
     }
 
     /// TASK-636 (AC3 guard): at the historical 10 Hz tick the

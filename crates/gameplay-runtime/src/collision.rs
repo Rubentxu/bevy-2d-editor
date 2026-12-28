@@ -90,6 +90,70 @@ pub fn is_historical_tick_dt(dt_secs: f32) -> bool {
     (dt_secs - crate::runtime::DEFAULT_TICK_DT_SECS).abs() < 1e-4
 }
 
+/// Contact edge policy (TASK-646): whether a relative position
+/// exactly on a contact-box face counts as contact. One policy
+/// governs both the endpoint (point) rule and the relative
+/// sweep in the pickup collision and the match outcome, so a
+/// pair at rest exactly on the edge reads the same on the first
+/// tick (endpoint only, no history) and on every later tick
+/// (the sweep sees the degenerate segment): before TASK-646
+/// the point rule was strict (`|d| < half`) while the sweep
+/// treated the box as closed, so exact-edge rest flipped from
+/// no-contact to contact on tick 2 and a tangential graze
+/// registered through the sweep alone.
+///
+/// Versioning: the historical 0.1 s tick keeps its
+/// endpoint-only strict rule verbatim (no sweep, replays
+/// unchanged — [`is_historical_tick_dt`]); the current version
+/// (and bare registrations) shares [`CONTACT_EDGE_POLICY`]
+/// between point rule and sweep. The strict edge creates no
+/// new contacts over the historical point rule — it only
+/// removes sweep-only touches of the face — so the TASK-643
+/// level-3 crossing, which enters the box interior, is
+/// unaffected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContactEdgePolicy {
+    /// Open box: the face itself is not contact (`|d| < half`).
+    Strict,
+    /// Closed box: touching the face is contact (`|d| <= half`).
+    Inclusive,
+}
+
+impl ContactEdgePolicy {
+    /// Endpoint (point) contact for an offset already reduced
+    /// to per-axis absolute values against `half`: Strict is
+    /// `abs_x < half.0 && abs_y < half.1`, Inclusive admits the
+    /// faces (`<=`).
+    pub fn point_within_box(self, abs_x: f32, abs_y: f32, half: (f32, f32)) -> bool {
+        match self {
+            ContactEdgePolicy::Strict => abs_x < half.0 && abs_y < half.1,
+            ContactEdgePolicy::Inclusive => abs_x <= half.0 && abs_y <= half.1,
+        }
+    }
+
+    /// Relative-sweep contact under this edge policy: does the
+    /// segment `from → to` meet the box centred on the origin
+    /// with the given half-extents? Strict requires a point of
+    /// the segment strictly inside the box (a tangential graze,
+    /// an endpoint on the face, or rest on the face do not
+    /// count, matching [`Self::point_within_box`]); Inclusive
+    /// counts any touch of the closed box.
+    pub fn segment_crosses(self, from: (f32, f32), to: (f32, f32), half: (f32, f32)) -> bool {
+        match self {
+            ContactEdgePolicy::Strict => segment_crosses_open_box(from, to, half),
+            ContactEdgePolicy::Inclusive => segment_crosses_closed_box(from, to, half),
+        }
+    }
+}
+
+/// The contact edge policy of the current tick version
+/// (TASK-646), shared by the pickup endpoint rule and sweep
+/// and by the match hazard/enemy/goal point rule and sweep.
+/// The historical 10 Hz version evaluates the same strict
+/// point rule without any sweep (see [`is_historical_tick_dt`]),
+/// so historical recordings reproduce verbatim.
+pub const CONTACT_EDGE_POLICY: ContactEdgePolicy = ContactEdgePolicy::Strict;
+
 /// Slab test: does the segment `from → to` intersect the closed
 /// box centred on the origin with the given half-extents
 /// (TASK-636)? Touching counts as intersecting. This is the
@@ -100,7 +164,19 @@ pub fn is_historical_tick_dt(dt_secs: f32) -> bool {
 /// while a near pass whose segment stays outside does not.
 /// O(1) per pair; the sweep only runs where the endpoint rule
 /// already missed.
+///
+/// TASK-646: this public helper keeps the closed-box
+/// ([`ContactEdgePolicy::Inclusive`]) contract the TASK-636
+/// positional sensors consume. The pickup and match contacts
+/// use [`CONTACT_EDGE_POLICY`] (strict) instead, so their point
+/// rule and sweep share one edge policy.
 pub fn segment_crosses_box(from: (f32, f32), to: (f32, f32), half: (f32, f32)) -> bool {
+    ContactEdgePolicy::Inclusive.segment_crosses(from, to, half)
+}
+
+/// Closed-box slab test (the pre-TASK-646 body, verbatim):
+/// touching the face counts as intersecting.
+fn segment_crosses_closed_box(from: (f32, f32), to: (f32, f32), half: (f32, f32)) -> bool {
     let mut t_min = 0.0f32;
     let mut t_max = 1.0f32;
     for (start, end, extent) in [(from.0, to.0, half.0), (from.1, to.1, half.1)] {
@@ -125,6 +201,35 @@ pub fn segment_crosses_box(from: (f32, f32), to: (f32, f32), half: (f32, f32)) -
     true
 }
 
+/// Open-box slab test (TASK-646): contact iff some point of the
+/// segment lies strictly inside the box — the swept form of
+/// [`ContactEdgePolicy::Strict::point_within_box`]. A
+/// tangential graze, an endpoint exactly on a face and exact
+/// rest on the face/corner therefore never register, while a
+/// segment entering the interior (a full crossing, or ending
+/// strictly inside) does.
+fn segment_crosses_open_box(from: (f32, f32), to: (f32, f32), half: (f32, f32)) -> bool {
+    let mut t_min = f32::NEG_INFINITY;
+    let mut t_max = f32::INFINITY;
+    for (start, end, extent) in [(from.0, to.0, half.0), (from.1, to.1, half.1)] {
+        let delta = end - start;
+        if delta.abs() <= f32::EPSILON {
+            if start.abs() >= extent {
+                return false;
+            }
+            continue;
+        }
+        let mut t1 = (-extent - start) / delta;
+        let mut t2 = (extent - start) / delta;
+        if t1 > t2 {
+            std::mem::swap(&mut t1, &mut t2);
+        }
+        t_min = t_min.max(t1);
+        t_max = t_max.min(t2);
+    }
+    t_min.max(0.0) < t_max.min(1.0)
+}
+
 /// Despawns every `Pickup` entity within `PICKUP_HITBOX_HALF` of the
 /// player in both axes.
 ///
@@ -144,6 +249,11 @@ pub fn segment_crosses_box(from: (f32, f32), to: (f32, f32), half: (f32, f32)) -
 /// has no previous entry and falls back to the endpoint rule
 /// for its first step, so a restore teleport can never sweep.
 /// The historical version keeps the endpoint-only rule verbatim.
+///
+/// TASK-646: endpoint and sweep share [`CONTACT_EDGE_POLICY`]
+/// (strict), so exact-edge rest reads identically with and
+/// without sweep history; the historical version already
+/// evaluated that same point rule alone.
 #[cfg(feature = "bevy2d")]
 pub fn pickup_collision_system(
     mut commands: Commands,
@@ -176,14 +286,19 @@ pub fn pickup_collision_system(
         live.insert(pickup_e);
         let dx = (px - pickup_t.translation.x).abs();
         let dy = (py - pickup_t.translation.y).abs();
-        let endpoint = dx < PICKUP_HITBOX_HALF && dy < PICKUP_HITBOX_HALF;
+        let endpoint =
+            CONTACT_EDGE_POLICY.point_within_box(dx, dy, (PICKUP_HITBOX_HALF, PICKUP_HITBOX_HALF));
         let crossed = !endpoint
             && sweep
             && player_prev.is_some_and(|pp| {
                 prev_pickups.get(&pickup_e).is_some_and(|pickup_prev| {
                     let from = (pickup_prev.x - pp.x, pickup_prev.y - pp.y);
                     let to = (pickup_t.translation.x - px, pickup_t.translation.y - py);
-                    segment_crosses_box(from, to, (PICKUP_HITBOX_HALF, PICKUP_HITBOX_HALF))
+                    CONTACT_EDGE_POLICY.segment_crosses(
+                        from,
+                        to,
+                        (PICKUP_HITBOX_HALF, PICKUP_HITBOX_HALF),
+                    )
                 })
             });
         if endpoint || crossed {
@@ -383,6 +498,99 @@ mod tests {
         );
     }
 
+    /// TASK-646 helper: player at rest at `(dx, dy)` from a
+    /// pickup at the origin, at the given tick.
+    fn resting_app(tick_dt: Duration, dx: f32, dy: f32) -> App {
+        let mut app = app_at(tick_dt);
+        let world = app.world_mut();
+        world.spawn((
+            Name::new("Player"),
+            Transform::from_translation(Vec3::new(dx, dy, 0.0)),
+            PlayerController::default(),
+        ));
+        world.spawn((
+            Name::new("Pickup"),
+            Transform::from_translation(Vec3::new(0.0, 0.0, 0.0)),
+            Sprite::default(),
+            crate::components::Pickup,
+        ));
+        app
+    }
+
+    /// TASK-646 (AC1, red before the fix): at 60 Hz a player at
+    /// rest exactly on the hitbox face (and at the corner) must
+    /// read the same on the first tick (endpoint only, no
+    /// history) and the second (degenerate sweep): no contact
+    /// either tick. At ±0.01 around each half-extent the verdict
+    /// is likewise stable from tick 1.
+    #[test]
+    fn pickup_edge_rest_is_stable_over_first_60hz_ticks() {
+        let tick = Duration::from_secs_f32(1.0 / 60.0);
+        let half = PICKUP_HITBOX_HALF;
+        // (dx, dy, collected) at rest, asserted on both ticks.
+        let cases = [
+            (half, 0.0, false),
+            (0.0, half, false),
+            (half, half, false),
+            (-half, 0.0, false),
+            (0.0, -half, false),
+            (half - 0.01, 0.0, true),
+            (0.0, half - 0.01, true),
+            (half - 0.01, half - 0.01, true),
+            (half + 0.01, 0.0, false),
+            (0.0, half + 0.01, false),
+            (half + 0.01, half + 0.01, false),
+        ];
+        for (dx, dy, collected) in cases {
+            let mut app = resting_app(tick, dx, dy);
+            tick_at(&mut app, tick);
+            assert_eq!(
+                pickup_count(&app) == 0,
+                collected,
+                "rest at ({dx}, {dy}): first tick verdict"
+            );
+            tick_at(&mut app, tick);
+            assert_eq!(
+                pickup_count(&app) == 0,
+                collected,
+                "rest at ({dx}, {dy}): second tick must match the first"
+            );
+        }
+    }
+
+    /// TASK-646 (AC1/AC2 negative): a 60 Hz pass grazing the
+    /// hitbox face exactly (and one 0.01 outside it) never
+    /// enters the box interior, so it collects nothing; the
+    /// full crossings of TASK-636 still collect (covered there).
+    #[test]
+    fn pickup_tangential_edge_pass_collects_nothing_at_60hz() {
+        let tick = Duration::from_secs_f32(1.0 / 60.0);
+        let half = PICKUP_HITBOX_HALF;
+        for y in [half, half + 0.01] {
+            let mut app = crossing_app(tick, y);
+            tick_at(&mut app, tick);
+            teleport_player(&mut app, 100.0, y);
+            tick_at(&mut app, tick);
+            assert_eq!(
+                pickup_count(&app),
+                1,
+                "pass at y={y} never enters the hitbox interior"
+            );
+        }
+    }
+
+    /// TASK-646 guard: the historical 10 Hz version keeps the
+    /// strict endpoint rule at exact-edge rest (replays
+    /// unchanged): the pickup is never collected.
+    #[test]
+    fn pickup_edge_rest_at_historical_10hz_never_collects() {
+        let tick = Duration::from_secs_f32(DEFAULT_TICK_DT_SECS);
+        let mut app = resting_app(tick, PICKUP_HITBOX_HALF, 0.0);
+        tick_at(&mut app, tick);
+        tick_at(&mut app, tick);
+        assert_eq!(pickup_count(&app), 1, "historical endpoint rule, unchanged");
+    }
+
     /// TASK-636 (AC3 guard): the historical 10 Hz tick keeps the
     /// endpoint-only rule, so historical recordings reproduce.
     #[test]
@@ -511,5 +719,61 @@ mod tests {
                 "fragment speed is fixed: {v}"
             );
         }
+    }
+}
+
+/// TASK-646 pure edge-policy contract (no Bevy): the strict
+/// policy excludes the face/corner in both the point rule and
+/// the sweep, while the public TASK-636 helper keeps its
+/// closed-box (touching counts) semantics for the positional
+/// sensors that consume it.
+#[cfg(test)]
+mod edge_policy_tests {
+    use super::{segment_crosses_box, ContactEdgePolicy};
+
+    const HALF: (f32, f32) = (16.0, 16.0);
+
+    #[test]
+    fn strict_point_excludes_the_face_inclusive_includes_it() {
+        let strict = ContactEdgePolicy::Strict;
+        let inclusive = ContactEdgePolicy::Inclusive;
+        assert!(!strict.point_within_box(16.0, 0.0, HALF));
+        assert!(inclusive.point_within_box(16.0, 0.0, HALF));
+        assert!(
+            !strict.point_within_box(16.0, 16.0, HALF),
+            "the corner is face too"
+        );
+        assert!(!strict.point_within_box(0.0, 16.0, HALF));
+        assert!(strict.point_within_box(15.99, 15.99, HALF));
+        assert!(!strict.point_within_box(16.01, 0.0, HALF));
+        assert!(!inclusive.point_within_box(16.01, 0.0, HALF));
+    }
+
+    #[test]
+    fn strict_sweep_needs_box_interior_inclusive_counts_touching() {
+        let strict = ContactEdgePolicy::Strict;
+        // Degenerate segment (exact rest) on the face/corner.
+        assert!(!strict.segment_crosses((16.0, 0.0), (16.0, 0.0), HALF));
+        assert!(!strict.segment_crosses((16.0, 16.0), (16.0, 16.0), HALF));
+        assert!(!strict.segment_crosses((0.0, -16.0), (0.0, -16.0), HALF));
+        assert!(strict.segment_crosses((15.99, 0.0), (15.99, 0.0), HALF));
+        // Tangential graze along the face; ending exactly on it.
+        assert!(!strict.segment_crosses((-100.0, 16.0), (100.0, 16.0), HALF));
+        assert!(!strict.segment_crosses((-100.0, 0.0), (-16.0, 0.0), HALF));
+        // Ending strictly inside registers (the point rule agrees).
+        assert!(strict.segment_crosses((-100.0, 0.0), (-15.99, 0.0), HALF));
+        // Full crossing registers; outside/inside parallel passes.
+        assert!(strict.segment_crosses((-100.0, 0.0), (100.0, 0.0), HALF));
+        assert!(!strict.segment_crosses((-100.0, 16.01), (100.0, 16.01), HALF));
+        assert!(strict.segment_crosses((-100.0, 15.99), (100.0, 15.99), HALF));
+        // Leaving from the face outward never enters the interior.
+        assert!(!strict.segment_crosses((16.0, 0.0), (100.0, 0.0), HALF));
+        // Entering from the face registers once strictly inside.
+        assert!(strict.segment_crosses((16.0, 0.0), (0.0, 0.0), HALF));
+        // The public TASK-636 helper keeps its closed-box contract.
+        assert!(segment_crosses_box((16.0, 0.0), (16.0, 0.0), HALF));
+        assert!(segment_crosses_box((-100.0, 16.0), (100.0, 16.0), HALF));
+        assert!(segment_crosses_box((-100.0, 0.0), (100.0, 0.0), HALF));
+        assert!(!segment_crosses_box((-100.0, 16.01), (100.0, 16.01), HALF));
     }
 }
