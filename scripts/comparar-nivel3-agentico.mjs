@@ -60,6 +60,22 @@
  * the accredited plan truncated at exactly that step
  * (disclosed in the evidence; the probe never accredits).
  *
+ * TASK-678 (R25-08): intermediate physical steps consume
+ * summary snapshots (summary:true on runtime.step and
+ * runtime.inspect, TASK-654): substeps inside a token and
+ * non-terminal tokens never recompute the full-tape hash;
+ * only the terminal receipt and the route final snapshot
+ * are taken full (closing fingerprints, excluded from the
+ * avoided-visits count). Summary snapshots carry the same
+ * row data (position, score, outcome, tick_count), so the
+ * result and first divergence vs the pattern are
+ * unchanged. Per route, hash_visits records summary/full/
+ * closing calls, entries actually visited and entries
+ * avoided (a summary snapshot at tick_count k avoids the
+ * k entries a full snapshot would have walked; for the
+ * interactive routes, n consecutive steps requested full
+ * in both calls = n(n+1) entries).
+ *
  * Declared rules (TASK-670 AC1, commit 1cdfa08): nivel-3
  * declares sim-rules-v2-60hz (tick 1/60 s, token = 6 steps)
  * and runtime.launch now honours the declaration: the
@@ -330,8 +346,39 @@ function selfTest() {
   const unexpOk = victoryCheck(unexpanded, 3, 4, S).trace_complete === false && !victoryCheck(unexpanded, 3, 4, S).victory_observed;
   const expanded = expandTokenInputs("RJ", S);
   const expOk = expanded.length === S && expanded[0].jump === true && expanded.slice(1).every((i) => i.jump === false && i.right === true);
+  /* TASK-678 (R25-08): a summary snapshot carries the same
+   * row data as a full one (only the fingerprint fields
+   * differ), so result and first divergence vs the pattern
+   * are unchanged; intermediate ops request summary while
+   * the terminal step/inspect stay full; the avoided-visits
+   * counter sums tick_count per summary snapshot (n steps
+   * in two calls = n(n+1)) and closing fulls stay out. */
+  const fullSnapA = { tick_count: 12, match_outcome: "playing", score: 1, total_pickups: 4, focus_entity: "Player", entities: [{ name: "Player", translation: [20, 0] }], inputs_hash: "abc", inputs_hash_verified: true, inputs_hash_entries_visited: 12 };
+  const summarySnapA = { ...fullSnapA, inputs_hash: null, inputs_hash_verified: false, inputs_hash_entries_visited: 0 };
+  const rowEqOk = JSON.stringify(snapshotRow("R", 1, summarySnapA, S)) === JSON.stringify(snapshotRow("R", 1, fullSnapA, S))
+    && parityCheck(P, [eqRows[0], snapshotRow("R", 1, summarySnapA, S), eqRows[2]]).estado === "complete";
+  const counterT = newHashVisitCounter();
+  for (let k = 1; k <= 3; k++) {
+    accountSummaryVisit(counterT, { tick_count: k, inputs_hash_entries_visited: 0 });
+    accountSummaryVisit(counterT, { tick_count: k, inputs_hash_entries_visited: 0 });
+  }
+  accountFullVisit(counterT, { inputs_hash_entries_visited: 3 }, true);
+  const counterOk = counterT.resumen.llamadas === 6 && counterT.resumen.entradas_visitadas === 0
+    && counterT.resumen.entradas_evitadas === 12 && counterT.cierre.entradas_visitadas === 3 && counterT.anomalias === 0;
+  const stepSummaryOp = tokenStepOp({ right: true }, true);
+  const stepFullOp = tokenStepOp({ right: true });
+  const planStepsT = codeModePlanSteps("scenes/x.json", [[{ right: true }, { right: true }], [{ right: true }]], {
+    stepSummary: (tokenIdx, subIdx) => !(tokenIdx === 1 && subIdx === 0),
+    inspectSummary: (tokenIdx) => tokenIdx < 1,
+  });
+  const planOpsT = planStepsT.filter((s) => s.tool === "runtime.batch").flatMap((s) => s.args.ops);
+  const planSummaryOk = stepSummaryOp.params.summary === true && !("summary" in stepFullOp.params)
+    && planOpsT[0].params.summary === true && planOpsT[1].params.summary === true
+    && planOpsT[2].params.summary === true
+    && !("summary" in planOpsT[3].params) && !("summary" in planOpsT[4].params);
   const ok = eqOk && divOk && truncOk && noWinOk && unexpOk && expOk
-    && missingPlayerOk && nonFiniteOk && tokenOk && tokenMissingOk && tickMissingOk && withinOk && outsideOk;
+    && missingPlayerOk && nonFiniteOk && tokenOk && tokenMissingOk && tickMissingOk && withinOk && outsideOk
+    && rowEqOk && counterOk && planSummaryOk;
   return {
     status: ok ? "PASS" : "FAIL",
     detail: {
@@ -348,6 +395,9 @@ function selfTest() {
       missing_tick_count_parity_incomplete: tickMissingOk,
       position_within_tolerance_parity_complete: withinOk,
       position_outside_tolerance_player_divergence: outsideOk,
+      summary_snapshot_row_matches_full: rowEqOk,
+      hash_counter_avoids_nplus1_and_excludes_closing: counterOk,
+      intermediate_ops_summary_terminal_ops_full: planSummaryOk,
       divergence_found: div,
     },
   };
@@ -368,9 +418,46 @@ function expandTokenInputs(token, stepsPerToken) {
   }
   return inputs;
 }
-function tokenBatchOps(inputs) {
-  const ops = inputs.map((input) => ({ method: "runtime.step", params: { ticks: 1, input } }));
-  ops.push({ method: "runtime.inspect", params: {} });
+/* TASK-678 (R25-08): inputs_hash entry-visit accounting.
+ * A summary snapshot reports inputs_hash_entries_visited=0
+ * and its tick_count entries are the ones a full snapshot
+ * would have walked (avoided). Full snapshots taken as
+ * closing receipts (terminal token / final snapshot) are
+ * bucketed apart so they stay out of the avoided count. */
+function newHashVisitCounter() {
+  return {
+    pasos_fisicos: 0,
+    resumen: { llamadas: 0, entradas_visitadas: 0, entradas_evitadas: 0 },
+    completo: { llamadas: 0, entradas_visitadas: 0 },
+    cierre: { llamadas: 0, entradas_visitadas: 0 },
+    anomalias: 0,
+  };
+}
+function visitedEntries(snap) {
+  const v = snap?.inputs_hash_entries_visited;
+  return Number.isFinite(v) ? v : null;
+}
+function accountSummaryVisit(counter, snap) {
+  const visited = visitedEntries(snap);
+  const tickCount = snap?.tick_count;
+  counter.resumen.llamadas += 1;
+  if (visited === null || visited !== 0 || !Number.isFinite(tickCount)) counter.anomalias += 1;
+  if (visited !== null) counter.resumen.entradas_visitadas += visited;
+  if (visited === 0 && Number.isFinite(tickCount)) counter.resumen.entradas_evitadas += tickCount;
+}
+function accountFullVisit(counter, snap, cierre) {
+  const visited = visitedEntries(snap);
+  const bucket = cierre ? counter.cierre : counter.completo;
+  bucket.llamadas += 1;
+  if (visited === null) counter.anomalias += 1;
+  else bucket.entradas_visitadas += visited;
+}
+function hashVisitSnapshot(counter, evitadasEsperadas) {
+  return { ...structuredClone(counter), evitadas_esperadas: evitadasEsperadas ?? null };
+}
+function tokenBatchOps(inputs, { summaryStep, summaryInspect }) {
+  const ops = inputs.map((input, i) => tokenStepOp(input, summaryStep(i)));
+  ops.push({ method: "runtime.inspect", params: summaryInspect ? { summary: true } : {} });
   return ops;
 }
 /* Rows from Code Mode batch results: inspect records in
@@ -393,30 +480,52 @@ function batchRecord(b) {
 /* Interactive feeding (MCP stdio, WebMCP sidecar): one
  * validated runtime.batch per physics step ([step, inspect]),
  * observing the outcome after every step so feeding stops
- * at the first terminal step and never overshoots it. */
+ * at the first terminal step and never overshoots it.
+ * TASK-678 (R25-08): every feeding step/inspect pair is
+ * requested summary (summary:true); the outcome, tick and
+ * row data are read from the summary snapshot online, so
+ * the stop at the first terminal step stays immediate. On
+ * that terminal step only, one full inspect is taken as
+ * the closing terminal receipt (closing fingerprint,
+ * outside the avoided-visits count) and feeding stops. */
 async function feedExpandedInteractive(dispatchBatch, tokens, stepsPerToken) {
   const rows = [];
   const batches = [];
+  const hashCounter = newHashVisitCounter();
   let stoppedAtTerminal = false;
   let feedError = null;
   outer:
   for (let idx = 0; idx < tokens.length; idx++) {
     let lastSnap = null;
     for (const input of expandTokenInputs(tokens[idx], stepsPerToken)) {
-      const b = await dispatchBatch([tokenStepOp(input), { method: "runtime.inspect", params: {} }]);
+      const b = await dispatchBatch([tokenStepOp(input, true), { method: "runtime.inspect", params: { summary: true } }]);
       batches.push(batchRecord(b));
+      const stepRec = (b?.results ?? []).find((r) => r.method === "runtime.step" && r.ok);
+      accountSummaryVisit(hashCounter, stepRec?.result?.snapshot);
       const insp = (b?.results ?? []).find((r) => r.method === "runtime.inspect" && r.ok);
       if (!insp) { feedError = `sin inspect ok en token ${idx + 1}`; break outer; }
+      accountSummaryVisit(hashCounter, insp.result);
+      hashCounter.pasos_fisicos += 1;
       lastSnap = insp.result;
-      if (isTerminalOutcome(lastSnap?.match_outcome)) { stoppedAtTerminal = true; break; }
+      if (isTerminalOutcome(lastSnap?.match_outcome)) {
+        stoppedAtTerminal = true;
+        const cierreBatch = await dispatchBatch([{ method: "runtime.inspect", params: {} }]);
+        batches.push(batchRecord(cierreBatch));
+        const cierreInsp = (cierreBatch?.results ?? []).find((r) => r.method === "runtime.inspect" && r.ok);
+        if (!cierreInsp) { feedError = `sin inspect completo de cierre en token ${idx + 1}`; break outer; }
+        accountFullVisit(hashCounter, cierreInsp.result, true);
+        lastSnap = cierreInsp.result;
+        break;
+      }
     }
     rows.push(snapshotRow(tokens[idx], idx, lastSnap, stepsPerToken));
     if (stoppedAtTerminal) break;
   }
-  return { rows, batches, stoppedAtTerminal, feedError };
+  const n = hashCounter.pasos_fisicos;
+  return { rows, batches, stoppedAtTerminal, feedError, hashCounter, evitadasEsperadas: n * (n + 1) };
 }
-function tokenStepOp(input) {
-  return { method: "runtime.step", params: { ticks: 1, input } };
+function tokenStepOp(input, summary = false) {
+  return { method: "runtime.step", params: { ticks: 1, input, ...(summary ? { summary: true } : {}) } };
 }
 function killChild(child) {
   try { child.kill("SIGTERM"); } catch { /* already gone */ }
@@ -475,6 +584,9 @@ async function executeMcpStdio({ mcpBin, projectDir, sceneRel, tokens, stepsPerT
     rec.expansion = { steps_per_token: stepsPerToken, parada_terminal: fed.stoppedAtTerminal ? "primer paso terminal (online, por subpaso)" : "sin parada (sin outcome terminal)" };
     const snap = await call("runtime.inspect", { session_id: sid });
     rec.final_snapshot = snap;
+    /* Recibo final completo (TASK-678): huella de cierre. */
+    accountFullVisit(fed.hashCounter, snap, true);
+    rec.hash_visits = hashVisitSnapshot(fed.hashCounter, fed.evitadasEsperadas);
     try { await call("runtime.close", { session_id: sid }); } catch { /* close best-effort */ }
     return rec;
   } finally {
@@ -554,6 +666,9 @@ async function executeWebmcp({ mcpBin, projectDir, outDir, sceneRel, tokens, ste
     rec.feed_error = fed.feedError;
     rec.expansion = { steps_per_token: stepsPerToken, parada_terminal: fed.stoppedAtTerminal ? "primer paso terminal (online, por subpaso)" : "sin parada (sin outcome terminal)" };
     rec.final_snapshot = await dispatch("runtime.inspect", { session_id: sid });
+    /* Recibo final completo (TASK-678): huella de cierre. */
+    accountFullVisit(fed.hashCounter, rec.final_snapshot, true);
+    rec.hash_visits = hashVisitSnapshot(fed.hashCounter, fed.evitadasEsperadas);
     try { await dispatch("runtime.close", { session_id: sid }); } catch { /* close best-effort */ }
     rec.stderr_tail = stderrTail.trim().slice(-500) || null;
     return rec;
@@ -570,7 +685,13 @@ async function executeWebmcp({ mcpBin, projectDir, outDir, sceneRel, tokens, ste
  * terminal tick_count observed in the probe's own step
  * snapshots. Both plans execute entirely through this route;
  * only the stopping step is learned from the probe. */
-function codeModePlanSteps(sceneRel, tokenInputsList) {
+/* TASK-678 (R25-08): planOpts.stepSummary(tokenIdx, subIdx)
+ * and planOpts.inspectSummary(tokenIdx) decide per op
+ * whether the snapshot is requested summary (true) or full
+ * (false, the default response). */
+function codeModePlanSteps(sceneRel, tokenInputsList, planOpts = {}) {
+  const stepSummary = planOpts.stepSummary ?? (() => true);
+  const inspectSummary = planOpts.inspectSummary ?? (() => true);
   const steps = [{ id: "launch", tool: "runtime.launch", args: { path: sceneRel } }];
   let pending = [];
   let batchIdx = 0;
@@ -579,17 +700,20 @@ function codeModePlanSteps(sceneRel, tokenInputsList) {
     steps.push({ id: `batch${batchIdx++}`, tool: "runtime.batch", args: { session_id: "$launch.session_id", ops: pending } });
     pending = [];
   };
-  for (const inputs of tokenInputsList) {
-    const ops = tokenBatchOps(inputs);
+  tokenInputsList.forEach((inputs, tokenIdx) => {
+    const ops = tokenBatchOps(inputs, {
+      summaryStep: (subIdx) => stepSummary(tokenIdx, subIdx),
+      summaryInspect: inspectSummary(tokenIdx),
+    });
     if (pending.length + ops.length > MAX_BATCH_OPS) flush();
     pending.push(...ops);
-  }
+  });
   flush();
   steps.push({ id: "close", tool: "runtime.close", args: { session_id: "$launch.session_id" } });
   return steps;
 }
-function runCodeModePlan({ codeModeBin, mcpBin, projectDir, sceneRel, tokenInputsList, planPath, routeTimeoutMs }) {
-  const steps = codeModePlanSteps(sceneRel, tokenInputsList);
+function runCodeModePlan({ codeModeBin, mcpBin, projectDir, sceneRel, tokenInputsList, planPath, planOpts, routeTimeoutMs }) {
+  const steps = codeModePlanSteps(sceneRel, tokenInputsList, planOpts);
   mkdirSync(dirname(planPath), { recursive: true });
   writeFileSync(planPath, JSON.stringify({ version: 1, steps }, null, 2) + "\n");
   const cmdArgs = [
@@ -631,7 +755,18 @@ function runCodeModePlan({ codeModeBin, mcpBin, projectDir, sceneRel, tokenInput
 }
 function executeCodeMode({ codeModeBin, mcpBin, projectDir, sceneRel, tokens, stepsPerToken, routeTimeoutMs }) {
   const fullInputs = tokens.map((t) => expandTokenInputs(t, stepsPerToken));
-  const probe = runCodeModePlan({ codeModeBin, mcpBin, projectDir, sceneRel, tokenInputsList: fullInputs, planPath: PROBE_PLAN_PATH, routeTimeoutMs });
+  const hashCounter = newHashVisitCounter();
+  /* TASK-678 (R25-08): the discarded probe requests every
+   * snapshot summary (it only locates the first terminal
+   * step by outcome/tick_count, both present in summary).
+   * The accredited plan — known stop included — requests
+   * summary for every intermediate step and non-terminal
+   * token inspect, and full only for the terminal step,
+   * its token inspect and (without a terminal) the final
+   * token inspect: closing fingerprints, excluded from
+   * the avoided count. The accredited plan always runs
+   * separately so its final receipt is complete. */
+  const probe = runCodeModePlan({ codeModeBin, mcpBin, projectDir, sceneRel, tokenInputsList: fullInputs, planPath: PROBE_PLAN_PATH, planOpts: { stepSummary: () => true, inspectSummary: () => true }, routeTimeoutMs });
   let terminalTick = null;
   probeScan:
   for (const b of probe.batchResults) {
@@ -642,32 +777,79 @@ function executeCodeMode({ codeModeBin, mcpBin, projectDir, sceneRel, tokens, st
       }
     }
   }
-  let accredited = probe;
+  for (const b of probe.batchResults) {
+    for (const r of b?.results ?? []) {
+      if (r.method === "runtime.step" && r.ok) { accountSummaryVisit(hashCounter, r.result?.snapshot); hashCounter.pasos_fisicos += 1; }
+      else if (r.method === "runtime.inspect" && r.ok) accountSummaryVisit(hashCounter, r.result);
+    }
+  }
+  let accredited = null;
   let tokensFed = tokens;
   let truncated = false;
+  let termTokenIdx = null;
+  let lastFedTokenIdx = tokens.length - 1;
   if (terminalTick != null) {
-    const termTokenIdx = Math.floor((terminalTick - 1) / stepsPerToken);
+    termTokenIdx = Math.floor((terminalTick - 1) / stepsPerToken);
     const termSubstep = terminalTick - termTokenIdx * stepsPerToken;
+    lastFedTokenIdx = termTokenIdx;
     tokensFed = tokens.slice(0, termTokenIdx + 1);
     const fedInputs = fullInputs.slice(0, termTokenIdx + 1);
     fedInputs[termTokenIdx] = fedInputs[termTokenIdx].slice(0, termSubstep);
-    accredited = runCodeModePlan({ codeModeBin, mcpBin, projectDir, sceneRel, tokenInputsList: fedInputs, planPath: PLAN_PATH, routeTimeoutMs });
+    accredited = runCodeModePlan({ codeModeBin, mcpBin, projectDir, sceneRel, tokenInputsList: fedInputs, planPath: PLAN_PATH, planOpts: {
+      stepSummary: (tokenIdx, subIdx) => (tokenIdx * stepsPerToken + subIdx) < terminalTick - 1,
+      inspectSummary: (tokenIdx) => tokenIdx < termTokenIdx,
+    }, routeTimeoutMs });
     truncated = true;
+  } else {
+    accredited = runCodeModePlan({ codeModeBin, mcpBin, projectDir, sceneRel, tokenInputsList: fullInputs, planPath: PLAN_PATH, planOpts: {
+      stepSummary: () => true,
+      inspectSummary: (tokenIdx) => tokenIdx < lastFedTokenIdx,
+    }, routeTimeoutMs });
+  }
+  {
+    let stepGlobal = 0;
+    let inspectSeen = 0;
+    for (const b of accredited.batchResults) {
+      for (const r of b?.results ?? []) {
+        if (r.method === "runtime.step" && r.ok) {
+          if (terminalTick != null && stepGlobal === terminalTick - 1) accountFullVisit(hashCounter, r.result?.snapshot, true);
+          else accountSummaryVisit(hashCounter, r.result?.snapshot);
+          stepGlobal += 1;
+          hashCounter.pasos_fisicos += 1;
+        } else if (r.method === "runtime.inspect" && r.ok) {
+          if (inspectSeen === lastFedTokenIdx) accountFullVisit(hashCounter, r.result, true);
+          else accountSummaryVisit(hashCounter, r.result);
+          inspectSeen += 1;
+        }
+      }
+    }
+  }
+  const sum1to = (n) => (n * (n + 1)) / 2;
+  const totalSteps = tokens.length * stepsPerToken;
+  let evitadasEsperadas = sum1to(totalSteps);
+  for (let t = 1; t <= tokens.length; t++) evitadasEsperadas += t * stepsPerToken;
+  if (terminalTick != null) {
+    evitadasEsperadas += sum1to(terminalTick - 1);
+    for (let t = 1; t <= termTokenIdx; t++) evitadasEsperadas += t * stepsPerToken;
+  } else {
+    evitadasEsperadas += sum1to(totalSteps);
+    for (let t = 1; t < tokens.length; t++) evitadasEsperadas += t * stepsPerToken;
   }
   const rec = {
-    comandos: truncated ? [probe.command, accredited.command] : [accredited.command],
+    comandos: [probe.command, accredited.command],
     exit: accredited.exit, ms: probe.ms + accredited.ms, batches: accredited.batchResults.map(batchRecord),
     launch_snapshot: accredited.launchSnapshot,
-    plan_path: truncated ? PLAN_PATH : PROBE_PLAN_PATH,
+    plan_path: PLAN_PATH,
     plan_sha256: accredited.planSha256,
     probe_plan_path: PROBE_PLAN_PATH,
     probe_plan_sha256: probe.planSha256,
     stderr_tail: accredited.stderrTail,
     envelope_outcome: accredited.envelope?.outcome ?? null,
     mcp_calls: accredited.envelope?.mcp_calls ?? null,
+    hash_visits: hashVisitSnapshot(hashCounter, evitadasEsperadas),
     discovery: truncated
-      ? { probe: "descartado, nunca acredita", terminal_tick_count: terminalTick, terminal_token: Math.floor((terminalTick - 1) / stepsPerToken) + 1, terminal_substep: terminalTick - Math.floor((terminalTick - 1) / stepsPerToken) * stepsPerToken, plan_acreditado_truncado: true }
-      : { probe: "descartado, nunca acredita", terminal_tick_count: null, plan_acreditado_truncado: false },
+      ? { probe: "descartado, nunca acredita", snapshots_intermedios_resumen: true, terminal_tick_count: terminalTick, terminal_token: Math.floor((terminalTick - 1) / stepsPerToken) + 1, terminal_substep: terminalTick - Math.floor((terminalTick - 1) / stepsPerToken) * stepsPerToken, plan_acreditado_truncado: true }
+      : { probe: "descartado, nunca acredita", snapshots_intermedios_resumen: true, terminal_tick_count: null, plan_acreditado_truncado: false },
     expansion: { steps_per_token: stepsPerToken, parada_terminal: truncated ? "primer paso terminal (plan sonda + plan acreditado truncado, misma ruta)" : "sin parada (sin outcome terminal en la sonda)" },
     feed_error: null,
   };
@@ -789,6 +971,7 @@ function notRunRecord(ruta, transporte, binPath, cause, condition) {
     command: null, exit: null, ms: null,
     revision_ejecutada: routeRevision({ binary_path: binPath, binary_sha256: existsSync(binPath) ? sha256File(binPath) : null }),
     reglas_host: null, batches: [], progreso: null, primer_tick_distinto: null, paridad: null,
+    hash_visits: null,
     primary: null, cause, condition,
   };
 }
@@ -817,12 +1000,13 @@ async function runRoute(ruta, transporte, binPath, execute) {
   const rows = rec.rows ?? [];
   const vc = victoryCheck(rows, tokens.length, pickupCount, rules.steps_per_token);
   const batchError = (rec.batches ?? []).some((b) => b.error || b.cancelled || b.ops_executed !== b.ops_requested);
+  const hashAnomaly = (rec.hash_visits?.anomalias ?? 0) > 0;
   const parity = patternRows
     ? parityCheck(patternRows, rows)
     : { estado: "incomplete", first: { campo: "patron", tick_token: null, indice: null, patron: null, ruta: null, motivo: "sin filas del patrón 667 comparables" } };
   const div = parity.first;
   const snap = rec.launch_snapshot ?? {};
-  const complete = vc.trace_complete && !batchError && !rec.feed_error;
+  const complete = vc.trace_complete && !batchError && !rec.feed_error && !hashAnomaly;
   const status = complete && vc.victory_observed && parity.estado === "complete" ? "PASS" : "FAIL";
   const out = {
     ruta, transporte, status,
@@ -856,6 +1040,7 @@ async function runRoute(ruta, transporte, binPath, execute) {
     expansion: rec.expansion ?? null,
     discovery: rec.discovery ?? null,
     feed_error: rec.feed_error ?? null,
+    hash_visits: rec.hash_visits ?? null,
     batches: rec.batches ?? [],
     stderr_tail: rec.stderr_tail ?? null,
     progreso: {
@@ -867,13 +1052,13 @@ async function runRoute(ruta, transporte, binPath, execute) {
     paridad: { estado: parity.estado, primera: parity.first },
     primary: { ...vc, batch_error: batchError, patron_disponible: Boolean(patternRows), paridad_estado: parity.estado },
     cause: status === "PASS" ? null
-      : !complete ? `traza incompleta o lote con error (filas=${vc.trace_rows}/${tokens.length} batch_error=${batchError} feed_error=${rec.feed_error ?? "ninguno"})`
+      : !complete ? `traza incompleta o lote con error (filas=${vc.trace_rows}/${tokens.length} batch_error=${batchError} feed_error=${rec.feed_error ?? "ninguno"} hash_anomalias=${rec.hash_visits?.anomalias ?? 0})`
       : !vc.victory_observed ? `sin victoria observada: outcome=${vc.final_outcome} score=${vc.final_score} (catálogo pickup_count=${pickupCount})`
       : parity.estado === "incomplete" ? `victoria local sin paridad completa: campo ausente o no comparable ${JSON.stringify(div)}`
       : `victoria sin igualdad de traza: primer tick distinto=${JSON.stringify(div)}`,
   };
   if (status !== "PASS") failAt(`ruta:${ruta}`, out.cause);
-  console.log(`comparar-agentico ${ruta}: ${status} final=${vc.final_outcome ?? "?"} score=${vc.final_score ?? "?"} paridad=${parity.estado} primer_tick=${div ? `${div.campo}@${div.tick_token}` : "sin-divergencia"}`);
+  console.log(`comparar-agentico ${ruta}: ${status} final=${vc.final_outcome ?? "?"} score=${vc.final_score ?? "?"} paridad=${parity.estado} primer_tick=${div ? `${div.campo}@${div.tick_token}` : "sin-divergencia"} evitadas=${rec.hash_visits?.resumen?.entradas_evitadas ?? "?"}`);
   return out;
 }
 const routeDefs = [
@@ -911,6 +1096,24 @@ const ac2RouteOk = (r) => r.status === "PASS"
     : Boolean(r.cause && r.condition && r.victory_accredited === false);
 const ac2 = ev.self_test.status === "FAIL" ? "FAIL"
   : (!patternOk ? "FAIL" : (routes.length === 3 && routes.every(ac2RouteOk)) ? "PASS" : "FAIL");
+/* TASK-678 (R25-08) acceptance: AC1 = intermediate steps
+ * consumed in summary mode with a full closing receipt per
+ * executed route (terminal receipt + final snapshot taken
+ * full; the online stop at the first terminal step is
+ * already required for a PASS trace). AC2 = avoided visits
+ * match the expected count (interactive: n(n+1) for n
+ * physical steps in the step+inspect pair, closing
+ * fingerprints excluded) with zero entries actually
+ * visited in summary and parity complete (same result and
+ * first divergence as the full-snapshot flow). */
+const ac678FeedOk = (r) => (r.hash_visits?.resumen?.llamadas ?? 0) > 0
+  && (r.hash_visits?.cierre?.llamadas ?? 0) > 0 && (r.hash_visits?.anomalias ?? 1) === 0;
+const ac678CountOk = (r) => r.hash_visits?.resumen?.entradas_visitadas === 0
+  && r.hash_visits?.evitadas_esperadas != null
+  && r.hash_visits.evitadas_esperadas === r.hash_visits?.resumen?.entradas_evitadas
+  && r.paridad?.estado === "complete";
+const ac678_1 = executedRoutes.length > 0 && executedRoutes.every(ac678FeedOk) ? "PASS" : "FAIL";
+const ac678_2 = ac678_1 === "PASS" && executedRoutes.every(ac678CountOk) ? "PASS" : "FAIL";
 ev.acceptance = {
   AC1: ac1,
   AC1_detail: executedRoutes.length
@@ -920,13 +1123,17 @@ ev.acceptance = {
   AC2_detail: `self-test=${ev.self_test.status} · patrón667=${patternOk ? "PASS" : "no-PASS"} · victoria acreditada solo con victoria local (traza física completa tick_count 6,12,...; terminal en intervalo + win + score pleno) Y paridad complete vs patrón (token, tick_token, score, outcome, paso y posición finita dentro de tolerancia comparables en cada fila); paridad incomplete (campo ausente/no comparable) o divergent nombra campo/índice sin acreditar victoria (ningún resumen sin traza acredita) · NOT_RUN sin victoria: ${routes.filter((r) => r.status === "NOT_RUN").map((r) => r.ruta).join(",") || "ninguna"} · rutas sin victoria acreditada: ${routes.filter((r) => !r.victory_accredited).map((r) => `${r.ruta}${r.primer_tick_distinto ? ` primera-divergencia=${r.primer_tick_distinto.campo}@${r.primer_tick_distinto.tick_token}` : ""}`).join(",") || "ninguna"}`,
   por_ruta: Object.fromEntries(routes.map((r) => [r.ruta, r.status])),
   rutas_667_nivel3: ev.rutas_667 ? { veredicto: ev.rutas_667.veredicto, play: ev.rutas_667.play, player: ev.rutas_667.player, ejecutor_rust_cli: ev.rutas_667.ejecutor_rust_cli } : null,
+  AC_T678_1: ac678_1,
+  AC_T678_1_detail: routes.map((r) => `${r.ruta}: resumen_llamadas=${r.hash_visits?.resumen?.llamadas ?? "n/a"} cierre_llamadas=${r.hash_visits?.cierre?.llamadas ?? "n/a"} anomalias=${r.hash_visits?.anomalias ?? "n/a"}`).join(" · "),
+  AC_T678_2: ac678_2,
+  AC_T678_2_detail: `${routes.map((r) => `${r.ruta}: evitadas=${r.hash_visits?.resumen?.entradas_evitadas ?? "n/a"} esperadas=${r.hash_visits?.evitadas_esperadas ?? "n/a"} visitadas_resumen=${r.hash_visits?.resumen?.entradas_visitadas ?? "n/a"} visitadas_cierre_excluidas=${r.hash_visits?.cierre?.entradas_visitadas ?? "n/a"} paridad=${r.paridad?.estado ?? "n/a"}`).join(" · ")} · huellas de cierre excluidas del recuento de evitadas`,
 };
-const anyFail = !patternOk || ac1 === "FAIL" || ac2 === "FAIL" || routes.some((r) => r.status === "FAIL");
+const anyFail = !patternOk || ac1 === "FAIL" || ac2 === "FAIL" || ac678_1 === "FAIL" || ac678_2 === "FAIL" || routes.some((r) => r.status === "FAIL");
 ev.verdict = anyFail ? "FAIL" : (routes.some((r) => r.status === "NOT_RUN") ? "PARTIAL" : "PASS");
 ev.duration_ms = Date.now() - Date.parse(startedAt);
 mkdirSync(dirname(OUT), { recursive: true });
 writeFileSync(OUT, JSON.stringify(ev, null, 2) + "\n");
-console.log(`comparar-agentico: verdict=${ev.verdict} AC1=${ev.acceptance.AC1} AC2=${ev.acceptance.AC2} self_test=${ev.self_test.status}`);
-for (const r of routes) console.log(`comparar-agentico ${r.ruta}: ${r.status} victory_accredited=${r.victory_accredited} progreso=${r.progreso ? `${r.progreso.filas}/${tokens.length}` : "NOT_RUN"} primer_tick=${r.primer_tick_distinto ? `${r.primer_tick_distinto.campo}@${r.primer_tick_distinto.tick_token}` : "n/a"}`);
+console.log(`comparar-agentico: verdict=${ev.verdict} AC1=${ev.acceptance.AC1} AC2=${ev.acceptance.AC2} T678_AC1=${ev.acceptance.AC_T678_1} T678_AC2=${ev.acceptance.AC_T678_2} self_test=${ev.self_test.status}`);
+for (const r of routes) console.log(`comparar-agentico ${r.ruta}: ${r.status} victory_accredited=${r.victory_accredited} progreso=${r.progreso ? `${r.progreso.filas}/${tokens.length}` : "NOT_RUN"} primer_tick=${r.primer_tick_distinto ? `${r.primer_tick_distinto.campo}@${r.primer_tick_distinto.tick_token}` : "n/a"} evitadas=${r.hash_visits?.resumen?.entradas_evitadas ?? "n/a"}`);
 console.log(`comparar-agentico: evidencia ${OUT}`);
 process.exit(anyFail ? 1 : 0);
