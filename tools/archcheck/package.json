@@ -9,7 +9,7 @@
   },
   "scripts": {
     "check": "tsx check.ts",
-    "test": "tsx check.test.ts"
+    "test": "tsx check.test.ts && node --test eslint-ratchet.test.mjs clippy-ratchet.test.mjs"
   },
   "devDependencies": {
     "@types/node": "^20.0.0",

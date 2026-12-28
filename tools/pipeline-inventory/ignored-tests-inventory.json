@@ -1,0 +1,857 @@
+{
+  "schema_version": 1,
+  "task": "TASK-736",
+  "method": "generated from scanIgnored(root) over crates/**/*.rs (line-anchored #[ignore] attributes, test = decorated fn). level uses the existing cost levels (L1 headless/contracts, L2 explicit --ignored full/GPU/bench lanes) plus manual for maintainer-only regenerators and unwired operator lanes; via is the executable command naming each test; gate is verified against the pipeline text by ignored-inventory.mjs --check; provider names the external requirement (opensandbox/gpu/audio-device/none).",
+  "entries": [
+    {
+      "file": "crates/editor-application/src/adapters/filesystem.rs",
+      "test": "bench_atomic_save_sync_cost",
+      "owner": "quality",
+      "reason": "benchmark: measures save latency; run explicitly with --ignored --nocapture",
+      "level": "L2",
+      "via": "bld rust cargo test -p editor-application --lib --locked -- --ignored bench_atomic_save_sync_cost",
+      "provider": "none",
+      "gate": "manual"
+    },
+    {
+      "file": "crates/editor-application/tests/code_mode.rs",
+      "test": "composed_program_creates_and_validates_scene",
+      "owner": "TASK-291",
+      "reason": "requires local OpenSandbox server (docs/code-mode-opensandbox.md)",
+      "level": "L1",
+      "via": "bld rust cargo test -p editor-application --test code_mode --locked -- --ignored composed_program_creates_and_validates_scene",
+      "provider": "opensandbox",
+      "gate": "contracts:opensandbox-provider-tests"
+    },
+    {
+      "file": "crates/editor-application/tests/code_mode.rs",
+      "test": "composed_vs_direct_mcp_measurement",
+      "owner": "TASK-291",
+      "reason": "requires local OpenSandbox server (docs/code-mode-opensandbox.md)",
+      "level": "L1",
+      "via": "bld rust cargo test -p editor-application --test code_mode --locked -- --ignored composed_vs_direct_mcp_measurement",
+      "provider": "opensandbox",
+      "gate": "contracts:opensandbox-provider-tests"
+    },
+    {
+      "file": "crates/editor-application/tests/code_mode.rs",
+      "test": "allowlist_denial_blocks_tool_and_writes_nothing",
+      "owner": "TASK-291",
+      "reason": "requires local OpenSandbox server (docs/code-mode-opensandbox.md)",
+      "level": "L1",
+      "via": "bld rust cargo test -p editor-application --test code_mode --locked -- --ignored allowlist_denial_blocks_tool_and_writes_nothing",
+      "provider": "opensandbox",
+      "gate": "contracts:opensandbox-provider-tests"
+    },
+    {
+      "file": "crates/editor-application/tests/code_mode.rs",
+      "test": "path_escape_denied_at_bridge",
+      "owner": "TASK-291",
+      "reason": "requires local OpenSandbox server (docs/code-mode-opensandbox.md)",
+      "level": "L1",
+      "via": "bld rust cargo test -p editor-application --test code_mode --locked -- --ignored path_escape_denied_at_bridge",
+      "provider": "opensandbox",
+      "gate": "contracts:opensandbox-provider-tests"
+    },
+    {
+      "file": "crates/editor-application/tests/code_mode.rs",
+      "test": "host_secrets_and_provider_key_absent_in_sandbox",
+      "owner": "TASK-291",
+      "reason": "requires local OpenSandbox server (docs/code-mode-opensandbox.md)",
+      "level": "L1",
+      "via": "bld rust cargo test -p editor-application --test code_mode --locked -- --ignored host_secrets_and_provider_key_absent_in_sandbox",
+      "provider": "opensandbox",
+      "gate": "contracts:opensandbox-provider-tests"
+    },
+    {
+      "file": "crates/editor-application/tests/code_mode.rs",
+      "test": "egress_denied_inside_sandbox",
+      "owner": "TASK-291",
+      "reason": "requires local OpenSandbox server (docs/code-mode-opensandbox.md)",
+      "level": "L1",
+      "via": "bld rust cargo test -p editor-application --test code_mode --locked -- --ignored egress_denied_inside_sandbox",
+      "provider": "opensandbox",
+      "gate": "contracts:opensandbox-provider-tests"
+    },
+    {
+      "file": "crates/editor-application/tests/code_mode.rs",
+      "test": "sandbox_resource_limits_enforced",
+      "owner": "TASK-291",
+      "reason": "requires local OpenSandbox server (docs/code-mode-opensandbox.md)",
+      "level": "L1",
+      "via": "bld rust cargo test -p editor-application --test code_mode --locked -- --ignored sandbox_resource_limits_enforced",
+      "provider": "opensandbox",
+      "gate": "contracts:opensandbox-provider-tests"
+    },
+    {
+      "file": "crates/editor-application/tests/code_mode.rs",
+      "test": "timeout_kills_looping_program_in_sandbox",
+      "owner": "TASK-291",
+      "reason": "requires local OpenSandbox server (docs/code-mode-opensandbox.md)",
+      "level": "L1",
+      "via": "bld rust cargo test -p editor-application --test code_mode --locked -- --ignored timeout_kills_looping_program_in_sandbox",
+      "provider": "opensandbox",
+      "gate": "contracts:opensandbox-provider-tests"
+    },
+    {
+      "file": "crates/editor-application/tests/code_mode.rs",
+      "test": "output_limit_cuts_abusive_program",
+      "owner": "TASK-291",
+      "reason": "requires local OpenSandbox server (docs/code-mode-opensandbox.md)",
+      "level": "L1",
+      "via": "bld rust cargo test -p editor-application --test code_mode --locked -- --ignored output_limit_cuts_abusive_program",
+      "provider": "opensandbox",
+      "gate": "contracts:opensandbox-provider-tests"
+    },
+    {
+      "file": "crates/editor-application/tests/code_mode.rs",
+      "test": "call_limit_cuts_program",
+      "owner": "TASK-291",
+      "reason": "requires local OpenSandbox server (docs/code-mode-opensandbox.md)",
+      "level": "L1",
+      "via": "bld rust cargo test -p editor-application --test code_mode --locked -- --ignored call_limit_cuts_program",
+      "provider": "opensandbox",
+      "gate": "contracts:opensandbox-provider-tests"
+    },
+    {
+      "file": "crates/editor-application/tests/code_mode.rs",
+      "test": "game_compose_plan_build_verify_inside_sandbox",
+      "owner": "TASK-291",
+      "reason": "requires local OpenSandbox server (docs/code-mode-opensandbox.md)",
+      "level": "L1",
+      "via": "bld rust cargo test -p editor-application --test code_mode --locked -- --ignored game_compose_plan_build_verify_inside_sandbox",
+      "provider": "opensandbox",
+      "gate": "contracts:opensandbox-provider-tests"
+    },
+    {
+      "file": "crates/editor-application/tests/composable_demo.rs",
+      "test": "regenerate_composable_demo_bsn",
+      "owner": "quality",
+      "reason": "regenerator — run with --ignored to rewrite export/*.bsn",
+      "level": "manual",
+      "via": "bld rust cargo test -p editor-application --test composable_demo --locked -- --ignored regenerate_composable_demo_bsn",
+      "provider": "none",
+      "gate": "manual"
+    },
+    {
+      "file": "crates/editor-application/tests/composition_lab.rs",
+      "test": "regenerate_composition_lab_bsn",
+      "owner": "quality",
+      "reason": "regenerator — run with --ignored to rewrite export/composition-lab.bsn",
+      "level": "manual",
+      "via": "bld rust cargo test -p editor-application --test composition_lab --locked -- --ignored regenerate_composition_lab_bsn",
+      "provider": "none",
+      "gate": "manual"
+    },
+    {
+      "file": "crates/editor-application/tests/composition_lab.rs",
+      "test": "lab_authored_from_empty_wins_and_reopens_with_rig",
+      "owner": "TASK-293",
+      "reason": "slow level (TASK-293): spawns editor-sdk-server twice with restart; full pipeline composition-lab-slow stage (--release --ignored, by name)",
+      "level": "L2",
+      "via": "bld rust cargo test -p editor-application --test composition_lab --release --locked -- --ignored lab_authored_from_empty_wins_and_reopens_with_rig",
+      "provider": "none",
+      "gate": "full:composition-lab-slow"
+    },
+    {
+      "file": "crates/editor-application/tests/composition_lab.rs",
+      "test": "explorer_blueprint_variants_reproduce_in_bevy",
+      "owner": "TASK-293",
+      "reason": "slow level (TASK-293): builds a full Bevy rig App per test; full pipeline composition-lab-slow stage (--release --ignored, by name)",
+      "level": "L2",
+      "via": "bld rust cargo test -p editor-application --test composition_lab --release --locked -- --ignored explorer_blueprint_variants_reproduce_in_bevy",
+      "provider": "none",
+      "gate": "full:composition-lab-slow"
+    },
+    {
+      "file": "crates/editor-application/tests/composition_lab.rs",
+      "test": "creature_blueprint_variants_reproduce_in_bevy",
+      "owner": "TASK-293",
+      "reason": "slow level (TASK-293): builds a full Bevy rig App per test; full pipeline composition-lab-slow stage (--release --ignored, by name)",
+      "level": "L2",
+      "via": "bld rust cargo test -p editor-application --test composition_lab --release --locked -- --ignored creature_blueprint_variants_reproduce_in_bevy",
+      "provider": "none",
+      "gate": "full:composition-lab-slow"
+    },
+    {
+      "file": "crates/editor-application/tests/composition_lab.rs",
+      "test": "mechanism_rig_reproduces_in_bevy",
+      "owner": "TASK-293",
+      "reason": "slow level (TASK-293): builds a full Bevy rig App per test; full pipeline composition-lab-slow stage (--release --ignored, by name)",
+      "level": "L2",
+      "via": "bld rust cargo test -p editor-application --test composition_lab --release --locked -- --ignored mechanism_rig_reproduces_in_bevy",
+      "provider": "none",
+      "gate": "full:composition-lab-slow"
+    },
+    {
+      "file": "crates/editor-application/tests/forest_adventure.rs",
+      "test": "regenerate_level1_bsn",
+      "owner": "quality",
+      "reason": "regenerator — run with --ignored to rewrite export/level1.bsn",
+      "level": "manual",
+      "via": "bld rust cargo test -p editor-application --test forest_adventure --locked -- --ignored regenerate_level1_bsn",
+      "provider": "none",
+      "gate": "manual"
+    },
+    {
+      "file": "crates/editor-application/tests/generators.rs",
+      "test": "sandbox_deterministic_and_matches_native",
+      "owner": "TASK-291",
+      "reason": "needs a local OpenSandbox server (docs/code-mode-opensandbox.md)",
+      "level": "L1",
+      "via": "bld rust cargo test -p editor-application --test generators --locked -- --ignored sandbox_deterministic_and_matches_native",
+      "provider": "opensandbox",
+      "gate": "contracts:opensandbox-provider-tests"
+    },
+    {
+      "file": "crates/editor-application/tests/generators.rs",
+      "test": "sandbox_timeout_budget_interrupts",
+      "owner": "TASK-291",
+      "reason": "needs a local OpenSandbox server (docs/code-mode-opensandbox.md)",
+      "level": "L1",
+      "via": "bld rust cargo test -p editor-application --test generators --locked -- --ignored sandbox_timeout_budget_interrupts",
+      "provider": "opensandbox",
+      "gate": "contracts:opensandbox-provider-tests"
+    },
+    {
+      "file": "crates/editor-application/tests/generators.rs",
+      "test": "sandbox_large_artifact_over_old_cap_published_intact",
+      "owner": "TASK-291",
+      "reason": "needs a local OpenSandbox server (docs/code-mode-opensandbox.md)",
+      "level": "L1",
+      "via": "bld rust cargo test -p editor-application --test generators --locked -- --ignored sandbox_large_artifact_over_old_cap_published_intact",
+      "provider": "opensandbox",
+      "gate": "contracts:opensandbox-provider-tests"
+    },
+    {
+      "file": "crates/editor-application/tests/generators.rs",
+      "test": "sandbox_noisy_stdout_does_not_contaminate_artifact",
+      "owner": "TASK-291",
+      "reason": "needs a local OpenSandbox server (docs/code-mode-opensandbox.md)",
+      "level": "L1",
+      "via": "bld rust cargo test -p editor-application --test generators --locked -- --ignored sandbox_noisy_stdout_does_not_contaminate_artifact",
+      "provider": "opensandbox",
+      "gate": "contracts:opensandbox-provider-tests"
+    },
+    {
+      "file": "crates/editor-application/tests/generators.rs",
+      "test": "sandbox_oversized_artifact_rejected_without_publishing",
+      "owner": "TASK-291",
+      "reason": "needs a local OpenSandbox server (docs/code-mode-opensandbox.md)",
+      "level": "L1",
+      "via": "bld rust cargo test -p editor-application --test generators --locked -- --ignored sandbox_oversized_artifact_rejected_without_publishing",
+      "provider": "opensandbox",
+      "gate": "contracts:opensandbox-provider-tests"
+    },
+    {
+      "file": "crates/editor-application/tests/sprite_illuminator_light.rs",
+      "test": "lit_slope_facing_light_is_brighter_than_opposite_slope",
+      "owner": "quality",
+      "reason": "GPU offscreen render (bld, explicit --ignored like offscreen_render)",
+      "level": "L2",
+      "via": "bld rust cargo test -p editor-application --test sprite_illuminator_light --locked -- --ignored lit_slope_facing_light_is_brighter_than_opposite_slope",
+      "provider": "gpu",
+      "gate": "manual"
+    },
+    {
+      "file": "crates/editor-application/tests/task410_snapshot_bench.rs",
+      "test": "bench_snapshot_costs",
+      "owner": "TASK-410",
+      "reason": "bench: run with --ignored --nocapture (see file header)",
+      "level": "L2",
+      "via": "bld rust cargo test -p editor-application --test task410_snapshot_bench --locked -- --ignored bench_snapshot_costs",
+      "provider": "none",
+      "gate": "manual"
+    },
+    {
+      "file": "crates/editor-bevy/src/source_files.rs",
+      "test": "invalidate_source_cache_clears_only_target",
+      "owner": "quality",
+      "reason": "H2.2: cache CRUD moved to editor-application (see editor-application/tests/source_files_cache.rs); end-to-end facade test lands with the H2.6 mock harness",
+      "level": "L1",
+      "via": "bld rust cargo test -p editor-bevy --lib --locked -- --ignored invalidate_source_cache_clears_only_target",
+      "provider": "none",
+      "gate": "manual"
+    },
+    {
+      "file": "crates/editor-bevy/tests/bsn_codegen_canonical_sample.rs",
+      "test": "regenerate_player_bsn",
+      "owner": "quality",
+      "reason": "regenerator — run with --ignored to overwrite the committed .bsn references",
+      "level": "manual",
+      "via": "bld rust cargo test -p editor-bevy --test bsn_codegen_canonical_sample --locked -- --ignored regenerate_player_bsn",
+      "provider": "none",
+      "gate": "manual"
+    },
+    {
+      "file": "crates/editor-bevy/tests/bsn_codegen_canonical_sample.rs",
+      "test": "regenerate_enemy_bsn",
+      "owner": "quality",
+      "reason": "regenerator — run with --ignored to overwrite the committed .bsn references",
+      "level": "manual",
+      "via": "bld rust cargo test -p editor-bevy --test bsn_codegen_canonical_sample --locked -- --ignored regenerate_enemy_bsn",
+      "provider": "none",
+      "gate": "manual"
+    },
+    {
+      "file": "crates/editor-bevy/tests/bsn_codegen_canonical_sample.rs",
+      "test": "regenerate_ground_bsn",
+      "owner": "quality",
+      "reason": "regenerator — run with --ignored to overwrite the committed .bsn references",
+      "level": "manual",
+      "via": "bld rust cargo test -p editor-bevy --test bsn_codegen_canonical_sample --locked -- --ignored regenerate_ground_bsn",
+      "provider": "none",
+      "gate": "manual"
+    },
+    {
+      "file": "crates/editor-bevy/tests/bsn_codegen_canonical_sample.rs",
+      "test": "regenerate_pickup_bsn",
+      "owner": "quality",
+      "reason": "regenerator — run with --ignored to overwrite the committed .bsn references",
+      "level": "manual",
+      "via": "bld rust cargo test -p editor-bevy --test bsn_codegen_canonical_sample --locked -- --ignored regenerate_pickup_bsn",
+      "provider": "none",
+      "gate": "manual"
+    },
+    {
+      "file": "crates/editor-bevy/tests/code_export_character_sample.rs",
+      "test": "regenerate",
+      "owner": "quality",
+      "reason": "regenerator — run with --ignored to overwrite the harness scene_character_generated.rs",
+      "level": "manual",
+      "via": "bld rust cargo test -p editor-bevy --test code_export_character_sample --locked -- --ignored regenerate",
+      "provider": "none",
+      "gate": "manual"
+    },
+    {
+      "file": "crates/editor-bevy/tests/code_export_minimal_sample.rs",
+      "test": "regenerate",
+      "owner": "quality",
+      "reason": "regenerator — run with --ignored to overwrite the harness scene_generated.rs",
+      "level": "manual",
+      "via": "bld rust cargo test -p editor-bevy --test code_export_minimal_sample --locked -- --ignored regenerate",
+      "provider": "none",
+      "gate": "manual"
+    },
+    {
+      "file": "crates/editor-bevy/tests/player_presentation.rs",
+      "test": "offscreen_resolved_sprite_renders_two_tints",
+      "owner": "quality",
+      "reason": "explicit GPU run: bld rust cargo test -p editor-bevy --test player_presentation -- --ignored --nocapture",
+      "level": "L2",
+      "via": "bld rust cargo test -p editor-bevy --test player_presentation --locked -- --ignored offscreen_resolved_sprite_renders_two_tints",
+      "provider": "gpu",
+      "gate": "manual"
+    },
+    {
+      "file": "crates/editor-bevy/tests/task463_revision_scalar.rs",
+      "test": "bench_1000_reads_10_vs_10000_entities",
+      "owner": "TASK-463",
+      "reason": "release bench (TASK-463): run explicitly with --release --ignored --nocapture",
+      "level": "L2",
+      "via": "bld rust cargo test -p editor-bevy --test task463_revision_scalar --locked -- --ignored bench_1000_reads_10_vs_10000_entities",
+      "provider": "none",
+      "gate": "manual"
+    },
+    {
+      "file": "crates/editor-bevy/tests/task497_batch_bench.rs",
+      "test": "bench_phases",
+      "owner": "TASK-497",
+      "reason": "release bench (TASK-497): run explicitly with --release --ignored --nocapture",
+      "level": "L2",
+      "via": "bld rust cargo test -p editor-bevy --test task497_batch_bench --locked -- --ignored bench_phases",
+      "provider": "none",
+      "gate": "manual"
+    },
+    {
+      "file": "crates/editor-bevy/tests/task515_full_path_bench.rs",
+      "test": "bench_full_path",
+      "owner": "TASK-515",
+      "reason": "release bench (TASK-515): run explicitly with --release --ignored --nocapture",
+      "level": "L2",
+      "via": "bld rust cargo test -p editor-bevy --test task515_full_path_bench --locked -- --ignored bench_full_path",
+      "provider": "none",
+      "gate": "manual"
+    },
+    {
+      "file": "crates/editor-bevy/tests/task559_lumi_cross.rs",
+      "test": "regenerate_task559_bsn",
+      "owner": "TASK-559",
+      "reason": "regenerates committed BSN exports; run explicitly",
+      "level": "manual",
+      "via": "bld rust cargo test -p editor-bevy --test task559_lumi_cross --locked -- --ignored regenerate_task559_bsn",
+      "provider": "none",
+      "gate": "manual"
+    },
+    {
+      "file": "crates/editor-bevy/tests/task567_lumi_animation.rs",
+      "test": "regenerate_task567_rig_payload",
+      "owner": "TASK-567",
+      "reason": "regenerate examples/lumi/rig-studio-567.json",
+      "level": "manual",
+      "via": "bld rust cargo test -p editor-bevy --test task567_lumi_animation --locked -- --ignored regenerate_task567_rig_payload",
+      "provider": "none",
+      "gate": "manual"
+    },
+    {
+      "file": "crates/editor-bevy/tests/task640_real_listening.rs",
+      "test": "cue_wavs_are_consumed_in_real_time_by_the_default_device",
+      "owner": "TASK-640",
+      "reason": "TASK-640 real-device listening: needs a host output device; run explicitly with --ignored --nocapture",
+      "level": "L2",
+      "via": "bld rust cargo test -p editor-bevy --test task640_real_listening --locked -- --ignored cue_wavs_are_consumed_in_real_time_by_the_default_device",
+      "provider": "audio-device",
+      "gate": "manual"
+    },
+    {
+      "file": "crates/editor-bevy/tests/task651_inspect_cost_measurement.rs",
+      "test": "measure_inspect_latency_growing_history",
+      "owner": "TASK-651",
+      "reason": "TASK-651 wall-clock measurement: run explicitly in release (see module docs)",
+      "level": "L2",
+      "via": "bld rust cargo test -p editor-bevy --test task651_inspect_cost_measurement --locked -- --ignored measure_inspect_latency_growing_history",
+      "provider": "none",
+      "gate": "manual"
+    },
+    {
+      "file": "crates/editor-bevy/tests/task734_logic_plan_cache.rs",
+      "test": "bench_100_actors_common_graph",
+      "owner": "TASK-734",
+      "reason": "reproducible benchmark; run explicitly with --ignored --nocapture",
+      "level": "L2",
+      "via": "bld rust cargo test -p editor-bevy --test task734_logic_plan_cache --locked -- --ignored bench_100_actors_common_graph",
+      "provider": "none",
+      "gate": "manual"
+    },
+    {
+      "file": "crates/editor-bevy/tests/task738_trigger_path.rs",
+      "test": "bench_trigger_path",
+      "owner": "TASK-738",
+      "reason": "reproducible benchmark; run explicitly with --ignored --nocapture",
+      "level": "L2",
+      "via": "bld rust cargo test -p editor-bevy --test task738_trigger_path --locked -- --ignored bench_trigger_path",
+      "provider": "none",
+      "gate": "manual"
+    },
+    {
+      "file": "crates/editor-model/src/bounded_history.rs",
+      "test": "bench_sizing_and_counter_costs",
+      "owner": "TASK-436",
+      "reason": "TASK-436 cost bench; run explicitly with --ignored --nocapture",
+      "level": "L2",
+      "via": "bld rust cargo test -p editor-model --lib --locked -- --ignored bench_sizing_and_counter_costs",
+      "provider": "none",
+      "gate": "manual"
+    },
+    {
+      "file": "crates/examples-bevy-harness/tests/bsn_ready.rs",
+      "test": "generated_bsn_instantiates_and_ready_fires",
+      "owner": "examples-bevy-harness",
+      "reason": "Run explicitly with: cargo test -p examples-bevy-harness --test bsn_ready -- --ignored",
+      "level": "L2",
+      "via": "bld rust cargo test -p examples-bevy-harness --test bsn_ready --release --locked -- --ignored generated_bsn_instantiates_and_ready_fires",
+      "provider": "none",
+      "gate": "full:rust-workspace"
+    },
+    {
+      "file": "crates/examples-bevy-harness/tests/bsn_ready.rs",
+      "test": "ready_fires_for_descendants_before_root",
+      "owner": "examples-bevy-harness",
+      "reason": "Run explicitly with: cargo test -p examples-bevy-harness --test bsn_ready -- --ignored",
+      "level": "L2",
+      "via": "bld rust cargo test -p examples-bevy-harness --test bsn_ready --release --locked -- --ignored ready_fires_for_descendants_before_root",
+      "provider": "none",
+      "gate": "full:rust-workspace"
+    },
+    {
+      "file": "crates/examples-bevy-harness/tests/bsn_ready.rs",
+      "test": "queued_spawn_ready_after_async_image_loads",
+      "owner": "examples-bevy-harness",
+      "reason": "Run explicitly with: cargo test -p examples-bevy-harness --test bsn_ready -- --ignored",
+      "level": "L2",
+      "via": "bld rust cargo test -p examples-bevy-harness --test bsn_ready --release --locked -- --ignored queued_spawn_ready_after_async_image_loads",
+      "provider": "none",
+      "gate": "full:rust-workspace"
+    },
+    {
+      "file": "crates/examples-bevy-harness/tests/causal_observability.rs",
+      "test": "causal_events_record_real_system_effects",
+      "owner": "examples-bevy-harness",
+      "reason": "Run explicitly with: bld rust cargo test -p examples-bevy-harness --test causal_observability -- --ignored",
+      "level": "L2",
+      "via": "bld rust cargo test -p examples-bevy-harness --test causal_observability --release --locked -- --ignored causal_events_record_real_system_effects",
+      "provider": "none",
+      "gate": "full:rust-workspace"
+    },
+    {
+      "file": "crates/examples-bevy-harness/tests/causal_observability.rs",
+      "test": "metrics_match_queried_events",
+      "owner": "examples-bevy-harness",
+      "reason": "Run explicitly with: bld rust cargo test -p examples-bevy-harness --test causal_observability -- --ignored",
+      "level": "L2",
+      "via": "bld rust cargo test -p examples-bevy-harness --test causal_observability --release --locked -- --ignored metrics_match_queried_events",
+      "provider": "none",
+      "gate": "full:rust-workspace"
+    },
+    {
+      "file": "crates/examples-bevy-harness/tests/causal_observability.rs",
+      "test": "failed_jump_is_diagnosed_by_stage",
+      "owner": "examples-bevy-harness",
+      "reason": "Run explicitly with: bld rust cargo test -p examples-bevy-harness --test causal_observability -- --ignored",
+      "level": "L2",
+      "via": "bld rust cargo test -p examples-bevy-harness --test causal_observability --release --locked -- --ignored failed_jump_is_diagnosed_by_stage",
+      "provider": "none",
+      "gate": "full:rust-workspace"
+    },
+    {
+      "file": "crates/examples-bevy-harness/tests/causal_observability.rs",
+      "test": "receipt_binds_artefact_identity_and_rejects_stale",
+      "owner": "examples-bevy-harness",
+      "reason": "Run explicitly with: bld rust cargo test -p examples-bevy-harness --test causal_observability -- --ignored",
+      "level": "L2",
+      "via": "bld rust cargo test -p examples-bevy-harness --test causal_observability --release --locked -- --ignored receipt_binds_artefact_identity_and_rejects_stale",
+      "provider": "none",
+      "gate": "full:rust-workspace"
+    },
+    {
+      "file": "crates/examples-bevy-harness/tests/causal_observability.rs",
+      "test": "patrol_reflection_is_recorded",
+      "owner": "examples-bevy-harness",
+      "reason": "Run explicitly with: bld rust cargo test -p examples-bevy-harness --test causal_observability -- --ignored",
+      "level": "L2",
+      "via": "bld rust cargo test -p examples-bevy-harness --test causal_observability --release --locked -- --ignored patrol_reflection_is_recorded",
+      "provider": "none",
+      "gate": "full:rust-workspace"
+    },
+    {
+      "file": "crates/examples-bevy-harness/tests/causal_observability.rs",
+      "test": "provenance_separates_observed_inputs_from_inferred_diffs",
+      "owner": "examples-bevy-harness",
+      "reason": "Run explicitly with: bld rust cargo test -p examples-bevy-harness --test causal_observability -- --ignored",
+      "level": "L2",
+      "via": "bld rust cargo test -p examples-bevy-harness --test causal_observability --release --locked -- --ignored provenance_separates_observed_inputs_from_inferred_diffs",
+      "provider": "none",
+      "gate": "full:rust-workspace"
+    },
+    {
+      "file": "crates/examples-bevy-harness/tests/causal_observability.rs",
+      "test": "receipt_binds_artefact_and_environment_and_rejects_stale",
+      "owner": "examples-bevy-harness",
+      "reason": "Run explicitly with: bld rust cargo test -p examples-bevy-harness --test causal_observability -- --ignored",
+      "level": "L2",
+      "via": "bld rust cargo test -p examples-bevy-harness --test causal_observability --release --locked -- --ignored receipt_binds_artefact_and_environment_and_rejects_stale",
+      "provider": "none",
+      "gate": "full:rust-workspace"
+    },
+    {
+      "file": "crates/examples-bevy-harness/tests/causal_observability.rs",
+      "test": "incremental_query_is_far_smaller_than_full_dump",
+      "owner": "examples-bevy-harness",
+      "reason": "Run explicitly with: bld rust cargo test -p examples-bevy-harness --test causal_observability -- --ignored --nocapture",
+      "level": "L2",
+      "via": "bld rust cargo test -p examples-bevy-harness --test causal_observability --release --locked -- --ignored incremental_query_is_far_smaller_than_full_dump",
+      "provider": "none",
+      "gate": "full:rust-workspace"
+    },
+    {
+      "file": "crates/examples-bevy-harness/tests/enemy_patrol.rs",
+      "test": "enemy_patrols_right_initially",
+      "owner": "examples-bevy-harness",
+      "reason": "Run explicitly with: cargo test -p examples-bevy-harness --test enemy_patrol -- --ignored",
+      "level": "L2",
+      "via": "bld rust cargo test -p examples-bevy-harness --test enemy_patrol --release --locked -- --ignored enemy_patrols_right_initially",
+      "provider": "none",
+      "gate": "full:rust-workspace"
+    },
+    {
+      "file": "crates/examples-bevy-harness/tests/enemy_patrol.rs",
+      "test": "enemy_reverses_at_boundary",
+      "owner": "examples-bevy-harness",
+      "reason": "Run explicitly with: cargo test -p examples-bevy-harness --test enemy_patrol -- --ignored",
+      "level": "L2",
+      "via": "bld rust cargo test -p examples-bevy-harness --test enemy_patrol --release --locked -- --ignored enemy_reverses_at_boundary",
+      "provider": "none",
+      "gate": "full:rust-workspace"
+    },
+    {
+      "file": "crates/examples-bevy-harness/tests/enemy_patrol.rs",
+      "test": "enemy_reverses_at_left_boundary",
+      "owner": "examples-bevy-harness",
+      "reason": "Run explicitly with: cargo test -p examples-bevy-harness --test enemy_patrol -- --ignored",
+      "level": "L2",
+      "via": "bld rust cargo test -p examples-bevy-harness --test enemy_patrol --release --locked -- --ignored enemy_reverses_at_left_boundary",
+      "provider": "none",
+      "gate": "full:rust-workspace"
+    },
+    {
+      "file": "crates/examples-bevy-harness/tests/enemy_patrol.rs",
+      "test": "enemy_unaffected_by_player_movement",
+      "owner": "examples-bevy-harness",
+      "reason": "Run explicitly with: cargo test -p examples-bevy-harness --test enemy_patrol -- --ignored",
+      "level": "L2",
+      "via": "bld rust cargo test -p examples-bevy-harness --test enemy_patrol --release --locked -- --ignored enemy_unaffected_by_player_movement",
+      "provider": "none",
+      "gate": "full:rust-workspace"
+    },
+    {
+      "file": "crates/examples-bevy-harness/tests/export_character.rs",
+      "test": "generated_character_preset_clip_and_marker_events_execute",
+      "owner": "examples-bevy-harness",
+      "reason": "Run explicitly with: cargo test -p examples-bevy-harness --test export_character -- --ignored",
+      "level": "L2",
+      "via": "bld rust cargo test -p examples-bevy-harness --test export_character --release --locked -- --ignored generated_character_preset_clip_and_marker_events_execute",
+      "provider": "none",
+      "gate": "full:rust-workspace"
+    },
+    {
+      "file": "crates/examples-bevy-harness/tests/export_minimal.rs",
+      "test": "generated_scene_compiles_runs_and_entity_matches",
+      "owner": "examples-bevy-harness",
+      "reason": "Run explicitly with: cargo test -p examples-bevy-harness --test export_minimal -- --ignored",
+      "level": "L2",
+      "via": "bld rust cargo test -p examples-bevy-harness --test export_minimal --release --locked -- --ignored generated_scene_compiles_runs_and_entity_matches",
+      "provider": "none",
+      "gate": "full:rust-workspace"
+    },
+    {
+      "file": "crates/examples-bevy-harness/tests/headless_runtime.rs",
+      "test": "headless_scenario_matches_analytic_expectations",
+      "owner": "examples-bevy-harness",
+      "reason": "Run explicitly with: bld rust cargo test -p examples-bevy-harness --test headless_runtime -- --ignored",
+      "level": "L2",
+      "via": "bld rust cargo test -p examples-bevy-harness --test headless_runtime --release --locked -- --ignored headless_scenario_matches_analytic_expectations",
+      "provider": "none",
+      "gate": "full:rust-workspace"
+    },
+    {
+      "file": "crates/examples-bevy-harness/tests/headless_runtime.rs",
+      "test": "headless_replay_is_deterministic_within_tolerance",
+      "owner": "examples-bevy-harness",
+      "reason": "Run explicitly with: bld rust cargo test -p examples-bevy-harness --test headless_runtime -- --ignored",
+      "level": "L2",
+      "via": "bld rust cargo test -p examples-bevy-harness --test headless_runtime --release --locked -- --ignored headless_replay_is_deterministic_within_tolerance",
+      "provider": "none",
+      "gate": "full:rust-workspace"
+    },
+    {
+      "file": "crates/examples-bevy-harness/tests/headless_runtime.rs",
+      "test": "headless_simulation_does_not_depend_on_presentation",
+      "owner": "examples-bevy-harness",
+      "reason": "Run explicitly with: bld rust cargo test -p examples-bevy-harness --test headless_runtime -- --ignored",
+      "level": "L2",
+      "via": "bld rust cargo test -p examples-bevy-harness --test headless_runtime --release --locked -- --ignored headless_simulation_does_not_depend_on_presentation",
+      "provider": "none",
+      "gate": "full:rust-workspace"
+    },
+    {
+      "file": "crates/examples-bevy-harness/tests/headless_runtime.rs",
+      "test": "headless_different_inputs_diverge_and_compare_detects_it",
+      "owner": "examples-bevy-harness",
+      "reason": "Run explicitly with: bld rust cargo test -p examples-bevy-harness --test headless_runtime -- --ignored",
+      "level": "L2",
+      "via": "bld rust cargo test -p examples-bevy-harness --test headless_runtime --release --locked -- --ignored headless_different_inputs_diverge_and_compare_detects_it",
+      "provider": "none",
+      "gate": "full:rust-workspace"
+    },
+    {
+      "file": "crates/examples-bevy-harness/tests/jump.rs",
+      "test": "player_jumps_on_space_press",
+      "owner": "examples-bevy-harness",
+      "reason": "Run explicitly with: cargo test -p examples-bevy-harness --test jump -- --ignored",
+      "level": "L2",
+      "via": "bld rust cargo test -p examples-bevy-harness --test jump --release --locked -- --ignored player_jumps_on_space_press",
+      "provider": "none",
+      "gate": "full:rust-workspace"
+    },
+    {
+      "file": "crates/examples-bevy-harness/tests/jump.rs",
+      "test": "player_does_not_jump_without_input",
+      "owner": "examples-bevy-harness",
+      "reason": "Run explicitly with: cargo test -p examples-bevy-harness --test jump -- --ignored",
+      "level": "L2",
+      "via": "bld rust cargo test -p examples-bevy-harness --test jump --release --locked -- --ignored player_does_not_jump_without_input",
+      "provider": "none",
+      "gate": "full:rust-workspace"
+    },
+    {
+      "file": "crates/examples-bevy-harness/tests/jump.rs",
+      "test": "jump_only_affects_player",
+      "owner": "examples-bevy-harness",
+      "reason": "Run explicitly with: cargo test -p examples-bevy-harness --test jump -- --ignored",
+      "level": "L2",
+      "via": "bld rust cargo test -p examples-bevy-harness --test jump --release --locked -- --ignored jump_only_affects_player",
+      "provider": "none",
+      "gate": "full:rust-workspace"
+    },
+    {
+      "file": "crates/examples-bevy-harness/tests/load_sample.rs",
+      "test": "sample_round_trips_into_bevy_world",
+      "owner": "examples-bevy-harness",
+      "reason": "Run explicitly with: cargo test -p examples-bevy-harness -- --ignored",
+      "level": "L2",
+      "via": "bld rust cargo test -p examples-bevy-harness --test load_sample --release --locked -- --ignored sample_round_trips_into_bevy_world",
+      "provider": "none",
+      "gate": "full:rust-workspace"
+    },
+    {
+      "file": "crates/examples-bevy-harness/tests/offscreen_render.rs",
+      "test": "offscreen_render_real_png_and_visual_tolerances",
+      "owner": "examples-bevy-harness",
+      "reason": "Run explicitly with: bld rust cargo test --offline -p examples-bevy-harness --test offscreen_render -- --ignored --nocapture",
+      "level": "L2",
+      "via": "bld rust cargo test -p examples-bevy-harness --test offscreen_render --release --locked -- --ignored offscreen_render_real_png_and_visual_tolerances",
+      "provider": "gpu",
+      "gate": "full:rust-workspace"
+    },
+    {
+      "file": "crates/examples-bevy-harness/tests/pickup_collision.rs",
+      "test": "pickup_despawns_when_player_overlaps",
+      "owner": "examples-bevy-harness",
+      "reason": "Run explicitly with: cargo test -p examples-bevy-harness --test pickup_collision -- --ignored",
+      "level": "L2",
+      "via": "bld rust cargo test -p examples-bevy-harness --test pickup_collision --release --locked -- --ignored pickup_despawns_when_player_overlaps",
+      "provider": "none",
+      "gate": "full:rust-workspace"
+    },
+    {
+      "file": "crates/examples-bevy-harness/tests/pickup_collision.rs",
+      "test": "pickup_unchanged_when_player_far",
+      "owner": "examples-bevy-harness",
+      "reason": "Run explicitly with: cargo test -p examples-bevy-harness --test pickup_collision -- --ignored",
+      "level": "L2",
+      "via": "bld rust cargo test -p examples-bevy-harness --test pickup_collision --release --locked -- --ignored pickup_unchanged_when_player_far",
+      "provider": "none",
+      "gate": "full:rust-workspace"
+    },
+    {
+      "file": "crates/examples-bevy-harness/tests/pickup_collision.rs",
+      "test": "pickup_collision_only_affects_pickup_marker",
+      "owner": "examples-bevy-harness",
+      "reason": "Run explicitly with: cargo test -p examples-bevy-harness --test pickup_collision -- --ignored",
+      "level": "L2",
+      "via": "bld rust cargo test -p examples-bevy-harness --test pickup_collision --release --locked -- --ignored pickup_collision_only_affects_pickup_marker",
+      "provider": "none",
+      "gate": "full:rust-workspace"
+    },
+    {
+      "file": "crates/examples-bevy-harness/tests/platformer_scenario.rs",
+      "test": "agent_validates_movement_jump_and_grounding_headless",
+      "owner": "examples-bevy-harness",
+      "reason": "Run explicitly with: bld rust cargo test -p examples-bevy-harness --test platformer_scenario -- --ignored",
+      "level": "L2",
+      "via": "bld rust cargo test -p examples-bevy-harness --test platformer_scenario --release --locked -- --ignored agent_validates_movement_jump_and_grounding_headless",
+      "provider": "none",
+      "gate": "full:rust-workspace"
+    },
+    {
+      "file": "crates/examples-bevy-harness/tests/platformer_scenario.rs",
+      "test": "deliberate_false_expectations_are_detected",
+      "owner": "examples-bevy-harness",
+      "reason": "Run explicitly with: bld rust cargo test -p examples-bevy-harness --test platformer_scenario -- --ignored",
+      "level": "L2",
+      "via": "bld rust cargo test -p examples-bevy-harness --test platformer_scenario --release --locked -- --ignored deliberate_false_expectations_are_detected",
+      "provider": "none",
+      "gate": "full:rust-workspace"
+    },
+    {
+      "file": "crates/examples-bevy-harness/tests/player_movement.rs",
+      "test": "player_translates_right_on_arrow_right",
+      "owner": "examples-bevy-harness",
+      "reason": "Run explicitly with: cargo test -p examples-bevy-harness --test player_movement -- --ignored",
+      "level": "L2",
+      "via": "bld rust cargo test -p examples-bevy-harness --test player_movement --release --locked -- --ignored player_translates_right_on_arrow_right",
+      "provider": "none",
+      "gate": "full:rust-workspace"
+    },
+    {
+      "file": "crates/examples-bevy-harness/tests/player_movement.rs",
+      "test": "player_stays_still_with_no_input",
+      "owner": "examples-bevy-harness",
+      "reason": "Run explicitly with: cargo test -p examples-bevy-harness --test player_movement -- --ignored",
+      "level": "L2",
+      "via": "bld rust cargo test -p examples-bevy-harness --test player_movement --release --locked -- --ignored player_stays_still_with_no_input",
+      "provider": "none",
+      "gate": "full:rust-workspace"
+    },
+    {
+      "file": "crates/examples-bevy-harness/tests/player_movement.rs",
+      "test": "player_translates_left_on_arrow_left",
+      "owner": "examples-bevy-harness",
+      "reason": "Run explicitly with: cargo test -p examples-bevy-harness --test player_movement -- --ignored",
+      "level": "L2",
+      "via": "bld rust cargo test -p examples-bevy-harness --test player_movement --release --locked -- --ignored player_translates_left_on_arrow_left",
+      "provider": "none",
+      "gate": "full:rust-workspace"
+    },
+    {
+      "file": "crates/examples-bevy-harness/tests/player_movement.rs",
+      "test": "enemy_is_unaffected_by_player_input",
+      "owner": "examples-bevy-harness",
+      "reason": "Run explicitly with: cargo test -p examples-bevy-harness --test player_movement -- --ignored",
+      "level": "L2",
+      "via": "bld rust cargo test -p examples-bevy-harness --test player_movement --release --locked -- --ignored enemy_is_unaffected_by_player_input",
+      "provider": "none",
+      "gate": "full:rust-workspace"
+    },
+    {
+      "file": "crates/examples-bevy-harness/tests/production_render.rs",
+      "test": "production_texture_animation_and_executed_export_render",
+      "owner": "examples-bevy-harness",
+      "reason": "Run explicitly with: bld rust cargo test -p examples-bevy-harness --test production_render -- --ignored --nocapture",
+      "level": "L2",
+      "via": "bld rust cargo test -p examples-bevy-harness --test production_render --release --locked -- --ignored production_texture_animation_and_executed_export_render",
+      "provider": "gpu",
+      "gate": "full:rust-workspace"
+    },
+    {
+      "file": "crates/examples-bevy-harness/tests/shared_runtime_equivalence.rs",
+      "test": "headless_and_export_profiles_are_equivalent",
+      "owner": "examples-bevy-harness",
+      "reason": "Run explicitly with: bld rust cargo test -p examples-bevy-harness --test shared_runtime_equivalence -- --ignored",
+      "level": "L2",
+      "via": "bld rust cargo test -p examples-bevy-harness --test shared_runtime_equivalence --release --locked -- --ignored headless_and_export_profiles_are_equivalent",
+      "provider": "none",
+      "gate": "full:rust-workspace"
+    },
+    {
+      "file": "crates/examples-bevy-harness/tests/shared_runtime_equivalence.rs",
+      "test": "deliberate_failure_is_detected_in_both_profiles",
+      "owner": "examples-bevy-harness",
+      "reason": "Run explicitly with: bld rust cargo test -p examples-bevy-harness --test shared_runtime_equivalence -- --ignored",
+      "level": "L2",
+      "via": "bld rust cargo test -p examples-bevy-harness --test shared_runtime_equivalence --release --locked -- --ignored deliberate_failure_is_detected_in_both_profiles",
+      "provider": "none",
+      "gate": "full:rust-workspace"
+    },
+    {
+      "file": "crates/examples-bevy-harness/tests/task555_jump_differential.rs",
+      "test": "task555_minimal_scene_jump_characterization_headless",
+      "owner": "TASK-555",
+      "reason": "Run explicitly with: bld rust cargo test -p examples-bevy-harness --test task555_jump_differential -- --ignored --nocapture",
+      "level": "L2",
+      "via": "bld rust cargo test -p examples-bevy-harness --test task555_jump_differential --release --locked -- --ignored task555_minimal_scene_jump_characterization_headless",
+      "provider": "none",
+      "gate": "full:rust-workspace"
+    },
+    {
+      "file": "crates/examples-bevy-harness/tests/task555_jump_differential.rs",
+      "test": "task555_demo_scene_jump_is_absent_headless",
+      "owner": "TASK-555",
+      "reason": "Run explicitly with: bld rust cargo test -p examples-bevy-harness --test task555_jump_differential -- --ignored --nocapture",
+      "level": "L2",
+      "via": "bld rust cargo test -p examples-bevy-harness --test task555_jump_differential --release --locked -- --ignored task555_demo_scene_jump_is_absent_headless",
+      "provider": "none",
+      "gate": "full:rust-workspace"
+    },
+    {
+      "file": "crates/gameplay-runtime/tests/pickup_cost_measurement.rs",
+      "test": "measure_full_pickup_system_cost",
+      "owner": "TASK-650",
+      "reason": "TASK-650 wall-clock measurement: run explicitly in release (see module docs)",
+      "level": "L2",
+      "via": "bld rust cargo test -p gameplay-runtime --test pickup_cost_measurement --locked -- --ignored measure_full_pickup_system_cost",
+      "provider": "none",
+      "gate": "manual"
+    }
+  ]
+}

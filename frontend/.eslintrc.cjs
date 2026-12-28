@@ -25,11 +25,17 @@ module.exports = {
     },
   },
   rules: {
+    // React 17+ automatic JSX transform: the global React import is no
+    // longer required, so this rule is obsolete (not a debt waiver).
     "react/react-in-jsx-scope": "off",
-    "react/no-unescaped-entities": "off",
-    "react-hooks/exhaustive-deps": "off",
-    "@typescript-eslint/no-explicit-any": "off",
-    "@typescript-eslint/no-unused-vars": "off",
+    // TASK-736: the formerly disabled quality rules are active as errors.
+    // Existing violations are baselined per file/rule by
+    // tools/archcheck/eslint-ratchet.mjs (npm run lint), which forbids new
+    // debt and counts inline disable directives too (no indiscriminate any).
+    "react/no-unescaped-entities": "error",
+    "react-hooks/exhaustive-deps": "error",
+    "@typescript-eslint/no-explicit-any": "error",
+    "@typescript-eslint/no-unused-vars": "error",
   },
   overrides: [
     {

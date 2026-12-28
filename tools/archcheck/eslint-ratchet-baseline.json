@@ -1,0 +1,609 @@
+{
+  "schema_version": 1,
+  "task": "TASK-736",
+  "method": "per-file/per-rule counts from eslint src --format json with the four re-enabled rules forced to error, plus inline eslint-disable directives naming those rules (disable:<rule>). owner=quality (functional owner at TASK-736); every entry is shrink-only: new file/rule pairs and count growth fail.",
+  "entries": [
+    {
+      "file": "frontend/src/App.tsx",
+      "rule": "@typescript-eslint/no-explicit-any",
+      "max": 3,
+      "owner": "quality",
+      "reason": "pre-existing @typescript-eslint/no-explicit-any violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/App.tsx",
+      "rule": "@typescript-eslint/no-unused-vars",
+      "max": 48,
+      "owner": "quality",
+      "reason": "pre-existing @typescript-eslint/no-unused-vars violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/components/AIAssistantPanel.tsx",
+      "rule": "@typescript-eslint/no-unused-vars",
+      "max": 1,
+      "owner": "quality",
+      "reason": "pre-existing @typescript-eslint/no-unused-vars violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/components/AppShell.tsx",
+      "rule": "@typescript-eslint/no-unused-vars",
+      "max": 2,
+      "owner": "quality",
+      "reason": "pre-existing @typescript-eslint/no-unused-vars violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/components/AssetAuthoringView.tsx",
+      "rule": "@typescript-eslint/no-explicit-any",
+      "max": 3,
+      "owner": "quality",
+      "reason": "pre-existing @typescript-eslint/no-explicit-any violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/components/AtlasStudioPanel.tsx",
+      "rule": "@typescript-eslint/no-explicit-any",
+      "max": 4,
+      "owner": "quality",
+      "reason": "pre-existing @typescript-eslint/no-explicit-any violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/components/AutoLayerPanel.tsx",
+      "rule": "@typescript-eslint/no-unused-vars",
+      "max": 2,
+      "owner": "quality",
+      "reason": "pre-existing @typescript-eslint/no-unused-vars violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/components/AutoLayerPanel.tsx",
+      "rule": "react-hooks/exhaustive-deps",
+      "max": 4,
+      "owner": "quality",
+      "reason": "pre-existing react-hooks/exhaustive-deps violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/components/BuildExportDialog.tsx",
+      "rule": "disable:react-hooks/exhaustive-deps",
+      "max": 1,
+      "owner": "quality",
+      "reason": "pre-existing disable:react-hooks/exhaustive-deps violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/components/CanvasEntityDrag.tsx",
+      "rule": "@typescript-eslint/no-explicit-any",
+      "max": 1,
+      "owner": "quality",
+      "reason": "pre-existing @typescript-eslint/no-explicit-any violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/components/ChangeWorkbenchPanel.tsx",
+      "rule": "disable:react-hooks/exhaustive-deps",
+      "max": 1,
+      "owner": "quality",
+      "reason": "pre-existing disable:react-hooks/exhaustive-deps violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/components/ComponentCard.tsx",
+      "rule": "@typescript-eslint/no-explicit-any",
+      "max": 6,
+      "owner": "quality",
+      "reason": "pre-existing @typescript-eslint/no-explicit-any violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/components/ComponentEditor.tsx",
+      "rule": "@typescript-eslint/no-explicit-any",
+      "max": 4,
+      "owner": "quality",
+      "reason": "pre-existing @typescript-eslint/no-explicit-any violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/components/Dock/DockLayout.tsx",
+      "rule": "@typescript-eslint/no-unused-vars",
+      "max": 2,
+      "owner": "quality",
+      "reason": "pre-existing @typescript-eslint/no-unused-vars violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/components/HierarchyPanel.tsx",
+      "rule": "@typescript-eslint/no-unused-vars",
+      "max": 2,
+      "owner": "quality",
+      "reason": "pre-existing @typescript-eslint/no-unused-vars violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/components/Inspector/AnimationClipSection.tsx",
+      "rule": "@typescript-eslint/no-explicit-any",
+      "max": 2,
+      "owner": "quality",
+      "reason": "pre-existing @typescript-eslint/no-explicit-any violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/components/Inspector/AnimationClipSection.tsx",
+      "rule": "disable:@typescript-eslint/no-explicit-any",
+      "max": 1,
+      "owner": "quality",
+      "reason": "pre-existing disable:@typescript-eslint/no-explicit-any violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/components/Inspector/AnimationClipSection.tsx",
+      "rule": "disable:react-hooks/exhaustive-deps",
+      "max": 2,
+      "owner": "quality",
+      "reason": "pre-existing disable:react-hooks/exhaustive-deps violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/components/InspectorPanel.tsx",
+      "rule": "@typescript-eslint/no-explicit-any",
+      "max": 12,
+      "owner": "quality",
+      "reason": "pre-existing @typescript-eslint/no-explicit-any violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/components/InspectorPanel.tsx",
+      "rule": "@typescript-eslint/no-unused-vars",
+      "max": 2,
+      "owner": "quality",
+      "reason": "pre-existing @typescript-eslint/no-unused-vars violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/components/InspectorPanel.tsx",
+      "rule": "react-hooks/exhaustive-deps",
+      "max": 1,
+      "owner": "quality",
+      "reason": "pre-existing react-hooks/exhaustive-deps violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/components/Menu/MenuDropdown.tsx",
+      "rule": "react-hooks/exhaustive-deps",
+      "max": 1,
+      "owner": "quality",
+      "reason": "pre-existing react-hooks/exhaustive-deps violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/components/MenuBar.tsx",
+      "rule": "@typescript-eslint/no-unused-vars",
+      "max": 5,
+      "owner": "quality",
+      "reason": "pre-existing @typescript-eslint/no-unused-vars violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/components/MenuBar.tsx",
+      "rule": "react-hooks/exhaustive-deps",
+      "max": 1,
+      "owner": "quality",
+      "reason": "pre-existing react-hooks/exhaustive-deps violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/components/ModeContextBar.tsx",
+      "rule": "@typescript-eslint/no-unused-vars",
+      "max": 2,
+      "owner": "quality",
+      "reason": "pre-existing @typescript-eslint/no-unused-vars violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/components/PlaygroundPanel.tsx",
+      "rule": "react/no-unescaped-entities",
+      "max": 2,
+      "owner": "quality",
+      "reason": "pre-existing react/no-unescaped-entities violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/components/ProjectAssetBrowser.tsx",
+      "rule": "@typescript-eslint/no-explicit-any",
+      "max": 2,
+      "owner": "quality",
+      "reason": "pre-existing @typescript-eslint/no-explicit-any violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/components/ProjectAssetBrowser.tsx",
+      "rule": "@typescript-eslint/no-unused-vars",
+      "max": 5,
+      "owner": "quality",
+      "reason": "pre-existing @typescript-eslint/no-unused-vars violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/components/ProposalCard.tsx",
+      "rule": "@typescript-eslint/no-explicit-any",
+      "max": 21,
+      "owner": "quality",
+      "reason": "pre-existing @typescript-eslint/no-explicit-any violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/components/ProposalCard.tsx",
+      "rule": "@typescript-eslint/no-unused-vars",
+      "max": 1,
+      "owner": "quality",
+      "reason": "pre-existing @typescript-eslint/no-unused-vars violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/components/RigStudioPanel.tsx",
+      "rule": "@typescript-eslint/no-explicit-any",
+      "max": 7,
+      "owner": "quality",
+      "reason": "pre-existing @typescript-eslint/no-explicit-any violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/components/RigStudioPanel.tsx",
+      "rule": "disable:react-hooks/exhaustive-deps",
+      "max": 1,
+      "owner": "quality",
+      "reason": "pre-existing disable:react-hooks/exhaustive-deps violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/components/RigStudioPanel.tsx",
+      "rule": "react/no-unescaped-entities",
+      "max": 2,
+      "owner": "quality",
+      "reason": "pre-existing react/no-unescaped-entities violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/components/RuntimePreviewInspector.tsx",
+      "rule": "@typescript-eslint/no-unused-vars",
+      "max": 3,
+      "owner": "quality",
+      "reason": "pre-existing @typescript-eslint/no-unused-vars violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/components/SchemaAuthoringPanel.tsx",
+      "rule": "@typescript-eslint/no-explicit-any",
+      "max": 8,
+      "owner": "quality",
+      "reason": "pre-existing @typescript-eslint/no-explicit-any violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/components/SchemaAuthoringPanel.tsx",
+      "rule": "react-hooks/exhaustive-deps",
+      "max": 1,
+      "owner": "quality",
+      "reason": "pre-existing react-hooks/exhaustive-deps violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/components/SchemaAuthoringPanel.tsx",
+      "rule": "react/no-unescaped-entities",
+      "max": 2,
+      "owner": "quality",
+      "reason": "pre-existing react/no-unescaped-entities violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/components/SchemaFieldRow.tsx",
+      "rule": "@typescript-eslint/no-explicit-any",
+      "max": 5,
+      "owner": "quality",
+      "reason": "pre-existing @typescript-eslint/no-explicit-any violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/components/SearchTab.tsx",
+      "rule": "@typescript-eslint/no-explicit-any",
+      "max": 2,
+      "owner": "quality",
+      "reason": "pre-existing @typescript-eslint/no-explicit-any violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/components/SearchTab.tsx",
+      "rule": "react/no-unescaped-entities",
+      "max": 2,
+      "owner": "quality",
+      "reason": "pre-existing react/no-unescaped-entities violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/components/SpriteStudioPanel.tsx",
+      "rule": "@typescript-eslint/no-explicit-any",
+      "max": 5,
+      "owner": "quality",
+      "reason": "pre-existing @typescript-eslint/no-explicit-any violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/components/StatusBar.tsx",
+      "rule": "@typescript-eslint/no-unused-vars",
+      "max": 2,
+      "owner": "quality",
+      "reason": "pre-existing @typescript-eslint/no-unused-vars violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/components/TileCanvas.tsx",
+      "rule": "disable:react-hooks/exhaustive-deps",
+      "max": 1,
+      "owner": "quality",
+      "reason": "pre-existing disable:react-hooks/exhaustive-deps violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/components/TilesetPanel.tsx",
+      "rule": "react-hooks/exhaustive-deps",
+      "max": 3,
+      "owner": "quality",
+      "reason": "pre-existing react-hooks/exhaustive-deps violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/components/ValidationCenter.tsx",
+      "rule": "@typescript-eslint/no-unused-vars",
+      "max": 1,
+      "owner": "quality",
+      "reason": "pre-existing @typescript-eslint/no-unused-vars violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/components/ValidationCenter.tsx",
+      "rule": "disable:react-hooks/exhaustive-deps",
+      "max": 2,
+      "owner": "quality",
+      "reason": "pre-existing disable:react-hooks/exhaustive-deps violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/components/WelcomeOverlay.tsx",
+      "rule": "react/no-unescaped-entities",
+      "max": 1,
+      "owner": "quality",
+      "reason": "pre-existing react/no-unescaped-entities violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/components/WorldWorkspace.tsx",
+      "rule": "@typescript-eslint/no-unused-vars",
+      "max": 7,
+      "owner": "quality",
+      "reason": "pre-existing @typescript-eslint/no-unused-vars violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/editor-ready/EditorReadyGate.tsx",
+      "rule": "@typescript-eslint/no-unused-vars",
+      "max": 1,
+      "owner": "quality",
+      "reason": "pre-existing @typescript-eslint/no-unused-vars violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/editor-ready/wait.ts",
+      "rule": "@typescript-eslint/no-explicit-any",
+      "max": 1,
+      "owner": "quality",
+      "reason": "pre-existing @typescript-eslint/no-explicit-any violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/engine-bridge.ts",
+      "rule": "@typescript-eslint/no-explicit-any",
+      "max": 16,
+      "owner": "quality",
+      "reason": "pre-existing @typescript-eslint/no-explicit-any violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/engine-bridge.ts",
+      "rule": "@typescript-eslint/no-unused-vars",
+      "max": 3,
+      "owner": "quality",
+      "reason": "pre-existing @typescript-eslint/no-unused-vars violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/hooks/scene-state-controller.ts",
+      "rule": "@typescript-eslint/no-explicit-any",
+      "max": 2,
+      "owner": "quality",
+      "reason": "pre-existing @typescript-eslint/no-explicit-any violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/hooks/useAIAssistant.ts",
+      "rule": "@typescript-eslint/no-explicit-any",
+      "max": 12,
+      "owner": "quality",
+      "reason": "pre-existing @typescript-eslint/no-explicit-any violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/hooks/useAIAssistant.ts",
+      "rule": "@typescript-eslint/no-unused-vars",
+      "max": 2,
+      "owner": "quality",
+      "reason": "pre-existing @typescript-eslint/no-unused-vars violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/hooks/useAIAssistant.ts",
+      "rule": "react-hooks/exhaustive-deps",
+      "max": 1,
+      "owner": "quality",
+      "reason": "pre-existing react-hooks/exhaustive-deps violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/hooks/useAppCommandPalette.tsx",
+      "rule": "react-hooks/exhaustive-deps",
+      "max": 3,
+      "owner": "quality",
+      "reason": "pre-existing react-hooks/exhaustive-deps violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/hooks/useAppModeController.tsx",
+      "rule": "disable:react-hooks/exhaustive-deps",
+      "max": 3,
+      "owner": "quality",
+      "reason": "pre-existing disable:react-hooks/exhaustive-deps violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/hooks/useAppModeController.tsx",
+      "rule": "react-hooks/exhaustive-deps",
+      "max": 1,
+      "owner": "quality",
+      "reason": "pre-existing react-hooks/exhaustive-deps violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/hooks/useChangeWorkbench.ts",
+      "rule": "@typescript-eslint/no-unused-vars",
+      "max": 2,
+      "owner": "quality",
+      "reason": "pre-existing @typescript-eslint/no-unused-vars violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/hooks/useCodeFiles.ts",
+      "rule": "@typescript-eslint/no-unused-vars",
+      "max": 1,
+      "owner": "quality",
+      "reason": "pre-existing @typescript-eslint/no-unused-vars violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/hooks/useDialogKeyboard.ts",
+      "rule": "react-hooks/exhaustive-deps",
+      "max": 1,
+      "owner": "quality",
+      "reason": "pre-existing react-hooks/exhaustive-deps violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/hooks/useDockPrefs.ts",
+      "rule": "@typescript-eslint/no-unused-vars",
+      "max": 1,
+      "owner": "quality",
+      "reason": "pre-existing @typescript-eslint/no-unused-vars violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/hooks/useEditorWorkspaceController.ts",
+      "rule": "@typescript-eslint/no-unused-vars",
+      "max": 3,
+      "owner": "quality",
+      "reason": "pre-existing @typescript-eslint/no-unused-vars violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/hooks/useFullscreen.ts",
+      "rule": "@typescript-eslint/no-unused-vars",
+      "max": 1,
+      "owner": "quality",
+      "reason": "pre-existing @typescript-eslint/no-unused-vars violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/hooks/useGlobalSearch.ts",
+      "rule": "@typescript-eslint/no-explicit-any",
+      "max": 10,
+      "owner": "quality",
+      "reason": "pre-existing @typescript-eslint/no-explicit-any violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/hooks/useGlobalSearch.ts",
+      "rule": "@typescript-eslint/no-unused-vars",
+      "max": 1,
+      "owner": "quality",
+      "reason": "pre-existing @typescript-eslint/no-unused-vars violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/hooks/useGlobalSearch.ts",
+      "rule": "disable:react-hooks/exhaustive-deps",
+      "max": 1,
+      "owner": "quality",
+      "reason": "pre-existing disable:react-hooks/exhaustive-deps violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/hooks/useLogicActivation.ts",
+      "rule": "react-hooks/exhaustive-deps",
+      "max": 1,
+      "owner": "quality",
+      "reason": "pre-existing react-hooks/exhaustive-deps violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/hooks/useLogicGraph.ts",
+      "rule": "@typescript-eslint/no-unused-vars",
+      "max": 2,
+      "owner": "quality",
+      "reason": "pre-existing @typescript-eslint/no-unused-vars violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/hooks/useSceneAssets.ts",
+      "rule": "@typescript-eslint/no-unused-vars",
+      "max": 2,
+      "owner": "quality",
+      "reason": "pre-existing @typescript-eslint/no-unused-vars violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/hooks/useSceneHandlers.ts",
+      "rule": "@typescript-eslint/no-explicit-any",
+      "max": 2,
+      "owner": "quality",
+      "reason": "pre-existing @typescript-eslint/no-explicit-any violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/hooks/useSceneHandlers.ts",
+      "rule": "@typescript-eslint/no-unused-vars",
+      "max": 5,
+      "owner": "quality",
+      "reason": "pre-existing @typescript-eslint/no-unused-vars violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/hooks/useSceneHandlers.ts",
+      "rule": "react-hooks/exhaustive-deps",
+      "max": 3,
+      "owner": "quality",
+      "reason": "pre-existing react-hooks/exhaustive-deps violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/hooks/useWorldWorkspace.ts",
+      "rule": "@typescript-eslint/no-unused-vars",
+      "max": 2,
+      "owner": "quality",
+      "reason": "pre-existing @typescript-eslint/no-unused-vars violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/services/ai-assistant.ts",
+      "rule": "@typescript-eslint/no-explicit-any",
+      "max": 1,
+      "owner": "quality",
+      "reason": "pre-existing @typescript-eslint/no-explicit-any violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/services/ai-assistant.ts",
+      "rule": "@typescript-eslint/no-unused-vars",
+      "max": 2,
+      "owner": "quality",
+      "reason": "pre-existing @typescript-eslint/no-unused-vars violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/services/autoLayer.ts",
+      "rule": "disable:@typescript-eslint/no-explicit-any",
+      "max": 5,
+      "owner": "quality",
+      "reason": "pre-existing disable:@typescript-eslint/no-explicit-any violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/services/bsnImport.ts",
+      "rule": "@typescript-eslint/no-unused-vars",
+      "max": 1,
+      "owner": "quality",
+      "reason": "pre-existing @typescript-eslint/no-unused-vars violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/services/build-export-handoff.ts",
+      "rule": "@typescript-eslint/no-unused-vars",
+      "max": 1,
+      "owner": "quality",
+      "reason": "pre-existing @typescript-eslint/no-unused-vars violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/services/diagnostics-observation.test.ts",
+      "rule": "@typescript-eslint/no-unused-vars",
+      "max": 2,
+      "owner": "quality",
+      "reason": "pre-existing @typescript-eslint/no-unused-vars violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/services/scene-assets.ts",
+      "rule": "disable:@typescript-eslint/no-explicit-any",
+      "max": 2,
+      "owner": "quality",
+      "reason": "pre-existing disable:@typescript-eslint/no-explicit-any violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/services/scene-components.ts",
+      "rule": "@typescript-eslint/no-unused-vars",
+      "max": 1,
+      "owner": "quality",
+      "reason": "pre-existing @typescript-eslint/no-unused-vars violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/services/tilesets.ts",
+      "rule": "@typescript-eslint/no-explicit-any",
+      "max": 2,
+      "owner": "quality",
+      "reason": "pre-existing @typescript-eslint/no-explicit-any violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/services/validation-center.ts",
+      "rule": "@typescript-eslint/no-explicit-any",
+      "max": 2,
+      "owner": "quality",
+      "reason": "pre-existing @typescript-eslint/no-explicit-any violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/services/webmcp-runtime-host.test.ts",
+      "rule": "prefer-const",
+      "max": 1,
+      "owner": "quality",
+      "reason": "pre-existing prefer-const violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    }
+  ]
+}

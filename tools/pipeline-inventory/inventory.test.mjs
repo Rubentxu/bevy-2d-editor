@@ -20,6 +20,7 @@ import { RUST_COHORT_PILOT, cohortCommand } from "./rust-cohorts.mjs";
 import { BUILD_CACHE_CASES, cacheKeyFor } from "./build-cache-probe.mjs";
 import { PROFILES, profileProofs, nodeProofCommand, isEntrypointMain, resolveConcurrency, DEFAULT_CONCURRENCY } from "./node-proofs.mjs";
 import { existsSync } from "node:fs";
+import { checkIgnoredInventory, diffInventory, executionStatuses, scanIgnored, validateGateClaims, validateInventory } from "./ignored-inventory.mjs";
 
 const REPO = join(import.meta.dirname, "..", "..");
 
@@ -2885,4 +2886,165 @@ test("TASK-728 unverified playwright lane reports discoveredTests null instead o
   assert.ok(pw, "generic playwright lane executed");
   assert.equal(pw.coverage.playwright.discoveredTests, null);
   assert.deepEqual(pw.coverage.playwright.unverifiedSpecs, ["rig-studio.spec.ts"]);
+});
+
+// ── TASK-736: ignored-test inventory (owner/reason/level/via/provider, NOT_RUN != PASS)
+
+test("TASK-736 scanIgnored finds line-anchored ignore attributes with their decorated test and ignores doc mentions", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ignored-inventory-scan-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, "crates/demo/tests"), { recursive: true });
+  mkdirSync(join(root, "crates/demo/src"), { recursive: true });
+  writeFileSync(
+    join(root, "crates/demo/tests/ignored_test.rs"),
+    "//! doc-comment mention of `#[ignore]` must not count\n" +
+      "#[test]\nfn runs_always() {}\n" +
+      "#[test]\n#[ignore = \"needs a provider\"]\nfn needs_provider_a() {}\n" +
+      "#[ignore]\n#[test]\nfn needs_provider_b() {}\n",
+  );
+  writeFileSync(
+    join(root, "crates/demo/src/lib.rs"),
+    "#[test]\n#[ignore = \"lib bench\"]\nfn lib_bench() {}\n",
+  );
+  const scanned = scanIgnored(root);
+  assert.deepEqual(
+    scanned.map((s) => [s.file, s.test, s.reason]),
+    [
+      ["crates/demo/src/lib.rs", "lib_bench", "lib bench"],
+      ["crates/demo/tests/ignored_test.rs", "needs_provider_a", "needs a provider"],
+      ["crates/demo/tests/ignored_test.rs", "needs_provider_b", ""],
+    ],
+  );
+});
+
+test("TASK-736 validateInventory requires owner/reason/level/via/provider and executable via naming the test", () => {
+  const base = {
+    file: "crates/demo/tests/demo.rs",
+    test: "needs_provider",
+    owner: "quality",
+    reason: "provider contract",
+    level: "L1",
+    via: "bld rust cargo test -p demo --test demo --locked -- --ignored needs_provider",
+    provider: "opensandbox",
+    gate: "contracts:opensandbox-provider-tests",
+  };
+  assert.deepEqual(validateInventory({ schema_version: 1, entries: [base] }), []);
+  assert.ok(validateInventory({ schema_version: 1, entries: [{ ...base, owner: "" }] }).some((p) => p.includes("owner")));
+  assert.ok(validateInventory({ schema_version: 1, entries: [{ ...base, reason: "TODO" }] }).some((p) => p.includes("TODO")));
+  assert.ok(validateInventory({ schema_version: 1, entries: [{ ...base, level: "L9" }] }).some((p) => p.includes("level")));
+  assert.ok(validateInventory({ schema_version: 1, entries: [{ ...base, provider: "cloud" }] }).some((p) => p.includes("provider")));
+  assert.ok(validateInventory({ schema_version: 1, entries: [{ ...base, gate: "ci" }] }).some((p) => p.includes("gate")));
+  assert.ok(validateInventory({ schema_version: 1, entries: [{ ...base, via: "cargo test" }] }).some((p) => p.includes("executable")));
+  assert.ok(validateInventory({ schema_version: 1, entries: [{ ...base, via: "bld rust cargo test -p demo --locked -- --ignored other" }] }).some((p) => p.includes("does not name")));
+  assert.ok(validateInventory({ schema_version: 1, entries: [{ ...base, gate: "manual" }].map((e) => ({ ...e, provider: "opensandbox" })) }).some((p) => p.includes("manual gate")));
+  assert.ok(validateInventory({ schema_version: 1, entries: [base, { ...base }] }).some((p) => p.includes("duplicate")));
+});
+
+test("TASK-736 diffInventory flags undocumented ignored tests and orphan entries", () => {
+  const scanned = [
+    { file: "crates/a/tests/a.rs", line: 1, test: "kept", reason: "" },
+    { file: "crates/a/tests/a.rs", line: 2, test: "new_one", reason: "" },
+  ];
+  const entries = [
+    { file: "crates/a/tests/a.rs", test: "kept" },
+    { file: "crates/a/tests/a.rs", test: "gone" },
+  ];
+  const diff = diffInventory(scanned, entries);
+  assert.deepEqual(diff.undocumented.map((i) => i.test), ["new_one"]);
+  assert.deepEqual(diff.orphans.map((e) => e.test), ["gone"]);
+});
+
+test("TASK-736 validateGateClaims requires the real pipeline wiring, not just a declared gate", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ignored-inventory-gates-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, "pipelines/gates"), { recursive: true });
+  mkdirSync(join(root, "pipelines/ci"), { recursive: true });
+  writeFileSync(join(root, "pipelines/gates/contracts.pipeline.kts"), 'stage("opensandbox-provider-tests") { sh("cargo test -p editor-application --test code_mode -- --ignored") }\n');
+  writeFileSync(join(root, "pipelines/ci/full.pipeline.kts"), 'stage("rust-workspace") { sh("bld rust cargo test -p examples-bevy-harness --release --locked -- --ignored") }\nstage("composition-lab-slow") { sh("cargo test -p editor-application --test composition_lab -- --ignored lab_authored_from_empty_wins_and_reopens_with_rig") }\n');
+  const providerEntry = {
+    file: "crates/editor-application/tests/code_mode.rs",
+    test: "provider_one",
+    gate: "contracts:opensandbox-provider-tests",
+  };
+  const harnessEntry = {
+    file: "crates/examples-bevy-harness/tests/jump.rs",
+    test: "player_jumps_on_space_press",
+    gate: "full:rust-workspace",
+  };
+  const slowEntry = {
+    file: "crates/editor-application/tests/composition_lab.rs",
+    test: "lab_authored_from_empty_wins_and_reopens_with_rig",
+    gate: "full:composition-lab-slow",
+  };
+  assert.deepEqual(validateGateClaims(root, [providerEntry, harnessEntry, slowEntry]), []);
+  assert.ok(
+    validateGateClaims(root, [slowEntry, { ...slowEntry, test: "missing_filter" }]).some((p) => p.includes("missing_filter")),
+    "composition-lab-slow must name the exact test filter",
+  );
+  writeFileSync(join(root, "pipelines/gates/contracts.pipeline.kts"), 'stage("opensandbox-provider-tests") { sh("cargo test -p editor-application --test code_mode") }\n');
+  assert.ok(validateGateClaims(root, [providerEntry]).some((p) => p.includes("--ignored")));
+});
+
+test("TASK-736 provider tests report NOT_RUN unless the contracts receipt attests execution; NOT_RUN is never PASS", (t) => {
+  const root = makeFixture(t);
+  mkdirSync(join(root, "crates/editor-application/tests"), { recursive: true });
+  writeFileSync(
+    join(root, "crates/editor-application/tests/code_mode.rs"),
+    "#[test]\n#[ignore = \"requires local OpenSandbox server\"]\nfn provider_one() {}\n",
+  );
+  writeFileSync(
+    join(root, "pipelines/gates/contracts.pipeline.kts"),
+    'stage("opensandbox-provider-tests") { sh("cargo test -p editor-application --test code_mode -- --ignored") }\n',
+  );
+  const entry = {
+    file: "crates/editor-application/tests/code_mode.rs",
+    test: "provider_one",
+    owner: "TASK-291",
+    reason: "requires local OpenSandbox server",
+    level: "L1",
+    via: "bld rust cargo test -p editor-application --test code_mode --locked -- --ignored provider_one",
+    provider: "opensandbox",
+    gate: "contracts:opensandbox-provider-tests",
+  };
+  const invPath = join(root, "tools/pipeline-inventory/ignored-tests-inventory.json");
+  mkdirSync(join(root, "tools/pipeline-inventory"), { recursive: true });
+  writeFileSync(invPath, JSON.stringify({ schema_version: 1, entries: [entry] }));
+
+  // No receipt: wired but NOT_RUN, never PASS.
+  let checked = checkIgnoredInventory(root);
+  assert.deepEqual(checked.problems, []);
+  assert.equal(checked.summary.wired, 1);
+  assert.equal(checked.summary.pass, 0, "missing receipt must not count as PASS");
+  assert.equal(checked.summary.notRun, 1);
+  assert.equal(checked.statuses[0].status, "NOT_RUN");
+
+  // Receipt with notRun[]: still NOT_RUN, never PASS.
+  mkdirSync(join(root, "target/pipeline-receipts"), { recursive: true });
+  writeFileSync(
+    join(root, "target/pipeline-receipts/contracts.json"),
+    JSON.stringify({ checks: [], notRun: [{ check: "opensandbox-provider-tests", status: "NOT_RUN", testsExecuted: 0, testsNotRun: 1 }] }),
+  );
+  checked = checkIgnoredInventory(root);
+  assert.equal(checked.summary.pass, 0, "NOT_RUN receipt must not count as PASS");
+  assert.equal(checked.statuses[0].status, "NOT_RUN");
+  assert.match(checked.statuses[0].reason, /NOT_RUN/);
+
+  // Receipt checks[] with provider pass: execution is attested (1/1).
+  writeFileSync(
+    join(root, "target/pipeline-receipts/contracts.json"),
+    JSON.stringify({ checks: ["opensandbox-provider-tests"], notRun: [] }),
+  );
+  checked = checkIgnoredInventory(root);
+  assert.equal(checked.summary.pass, 1);
+  assert.equal(checked.statuses[0].status, "PASS");
+});
+
+test("TASK-736 real repo: every #[ignore] is documented with valid fields and no stale entry", () => {
+  const checked = checkIgnoredInventory(REPO);
+  assert.deepEqual(checked.problems, [], checked.problems.join("\n"));
+  assert.equal(checked.summary.scanned, checked.summary.documented);
+  assert.ok(checked.summary.scanned >= 80, "current repository has 83+ ignore attributes at audit base");
+  assert.equal(checked.summary.pass + checked.summary.notRun, checked.summary.documented);
+  const undocumented = checked.diff.undocumented.map((u) => u.file + "::" + u.test);
+  assert.deepEqual(undocumented, []);
 });

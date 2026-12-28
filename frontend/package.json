@@ -8,7 +8,7 @@
     "dev": "vite",
     "build": "node ../tools/wasm-build/wasm-build.mjs ensure && tsc && vite build",
     "build:check": "npm run build && node scripts/check-bundle-size.mjs",
-    "lint": "eslint src --max-warnings 0",
+    "lint": "node ../tools/archcheck/eslint-ratchet.mjs",
     "format": "prettier --write src/**/*.{ts,tsx}",
     "format:check": "prettier --check src/**/*.{ts,tsx}",
     "preview": "vite preview",

@@ -97,6 +97,14 @@ pipeline {
             )
         }
 
+        // TASK-736 (R26 b49): every #[ignore] test needs an owned/justified
+        // inventory entry (owner/reason/level/via executable/provider) and
+        // gate claims are checked against the real pipelines. NOT_RUN is
+        // reported as NOT_RUN, never counted as PASS.
+        stage("ignored-inventory") {
+            sh("node tools/pipeline-inventory/ignored-inventory.mjs --check")
+        }
+
         // TASK-262: suite counts must not drop below the versioned baseline
         // (budget-baseline.json); orphans or coverage loss fail the gate.
         stage("test-budget") {
@@ -197,6 +205,27 @@ pipeline {
             """
             . tools/alsa-prelude.sh
             bld rust cargo check --workspace --all-targets --locked
+            """
+            )
+        }
+
+        // TASK-736 (R26 b49): Clippy no-new-debt ratchet per mode/feature
+        // set and per file/lint. Baseline entries are justified (owner +
+        // reason, shrink-only); new Clippy debt fails. Modes: native
+        // workspace default features/all targets, wasm32 shipped libs
+        // with default features, and the no-bevy interpretation profile
+        // (editor-application/gameplay-runtime/editor-semantic-cohort
+        // --no-default-features --lib). --cap-lints warn keeps the
+        // pre-existing deny-level lint reportable instead of aborting
+        // downstream crates; compile errors still fail.
+        stage("clippy-ratchet") {
+            sh(
+            """
+            set -e
+            . tools/alsa-prelude.sh
+            node tools/archcheck/clippy-ratchet.mjs --mode native --run
+            node tools/archcheck/clippy-ratchet.mjs --mode wasm --run
+            node tools/archcheck/clippy-ratchet.mjs --mode no-bevy --run
             """
             )
         }
@@ -336,6 +365,34 @@ pipeline {
             }
         }
 
+        // TASK-736 (AC3): affected contracts incorporate the full
+        // architecture-fitness family (previously full-only): Cargo
+        // dependency graph, globals/thread_local inventory and frontend
+        // bridge boundary. Full keeps running the same checks.
+        stage("cargo-graph") {
+            dir("tools/archcheck-cargo") {
+                sh("bash ../npm-ci-if-stale.sh")
+                sh("npm run check")
+                sh("npm test")
+            }
+        }
+
+        stage("globals-inventory") {
+            dir("tools/archcheck-globals") {
+                sh("bash ../npm-ci-if-stale.sh")
+                sh("npm run check")
+                sh("npm test")
+            }
+        }
+
+        stage("frontend-bridge") {
+            dir("tools/archcheck-frontend") {
+                sh("bash ../npm-ci-if-stale.sh")
+                sh("npm run check")
+                sh("npm test")
+            }
+        }
+
         // The packaging oracle's own tests: invalidation and stale-artifact detection (TASK-243).
         stage("wasm-build-tool-tests") {
             sh("node --test tools/wasm-build/wasm-build.test.mjs")
@@ -395,7 +452,7 @@ pipeline {
             set -e
             set -o pipefail
             mkdir -p target/pipeline-receipts
-            checks='"spec-inventory","suite-inventory","test-budget","impact-selection-plan","pipelines-validate","editor-model-tests","workspace-check","editor-application-tests","editor-bevy-tests","gallery-corpus","architecture-fitness","wasm-build-tool-tests","wasm-artifact","frontend-static-gates"'
+            checks='"spec-inventory","ignored-inventory","suite-inventory","test-budget","impact-selection-plan","pipelines-validate","editor-model-tests","workspace-check","clippy-ratchet","editor-application-tests","editor-bevy-tests","gallery-corpus","architecture-fitness","cargo-graph","globals-inventory","frontend-bridge","wasm-build-tool-tests","wasm-artifact","frontend-static-gates"'
             notrun=''
             summary='opensandbox-provider-tests=NOT_RUN (0/16 executed; status file missing)'
             notrun=',"notRun":[{"check":"opensandbox-provider-tests","status":"UNKNOWN","testsExecuted":0,"testsNotRun":16,"reason":"provider status file missing; stage did not record an outcome"}]'

@@ -9,6 +9,12 @@ pipeline {
             sh("node tools/pipeline-inventory/orphans.mjs")
         }
 
+        // TASK-736 (R26 b49): per-test #[ignore] inventory (owner/reason/
+        // level/via/provider); NOT_RUN is never counted as PASS.
+        stage("ignored-inventory") {
+            sh("node tools/pipeline-inventory/ignored-inventory.mjs --check")
+        }
+
         // TASK-478: static declaration vs real Playwright discovery
         // (--list per cohort config; listing discovers, never executes).
         // Outside Quick by design: Quick keeps the subprocess-free
@@ -156,6 +162,21 @@ pipeline {
             sh("bld rust cargo test -p examples-bevy-harness --release --locked -- --ignored")
             sh("bld rust cargo check -p editor-bevy --target wasm32-unknown-unknown --locked")
             sh("bld rust cargo doc --no-deps -p editor-model -p editor-application")
+        }
+
+        // TASK-736 (R26 b49): Clippy no-new-debt ratchet (native/wasm/no-bevy
+        // feature profiles). Full keeps every mandatory check above and
+        // adds the same ratchet contracts enforces.
+        stage("clippy-ratchet") {
+            sh(
+            """
+            set -e
+            . tools/alsa-prelude.sh
+            node tools/archcheck/clippy-ratchet.mjs --mode native --run
+            node tools/archcheck/clippy-ratchet.mjs --mode wasm --run
+            node tools/archcheck/clippy-ratchet.mjs --mode no-bevy --run
+            """
+            )
         }
 
         // TASK-293 (audit 2026-12 H4): composition_lab slow level.
