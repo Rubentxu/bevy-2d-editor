@@ -1,0 +1,150 @@
+{
+  "asset_id": "lga_usuario_qa01_salto",
+  "logical_path": "qa01/salto-usuario",
+  "version": 1,
+  "builtin": false,
+  "nodes": [
+    {
+      "node_id": "usuario_sensor_space",
+      "role": "sensor",
+      "node_type_id": "sensor.key_pressed",
+      "field_values": {
+        "key": "Space"
+      },
+      "controller_id": null
+    },
+    {
+      "node_id": "usuario_gate",
+      "role": "controller",
+      "node_type_id": "controller.gate",
+      "field_values": {
+        "enabled": true
+      },
+      "controller_id": null
+    },
+    {
+      "node_id": "usuario_actuator_jump",
+      "role": "actuator",
+      "node_type_id": "actuator.apply_impulse",
+      "field_values": {
+        "direction": "up",
+        "force": 1.0
+      },
+      "controller_id": null
+    },
+    {
+      "node_id": "usuario_sensor_right",
+      "role": "sensor",
+      "node_type_id": "sensor.key_pressed",
+      "field_values": {
+        "key": "ArrowRight"
+      },
+      "controller_id": null
+    },
+    {
+      "node_id": "usuario_actuator_right",
+      "role": "actuator",
+      "node_type_id": "actuator.set_velocity",
+      "field_values": {
+        "direction": "right",
+        "speed": 220.0
+      },
+      "controller_id": null
+    },
+    {
+      "node_id": "usuario_sensor_left",
+      "role": "sensor",
+      "node_type_id": "sensor.key_pressed",
+      "field_values": {
+        "key": "ArrowLeft"
+      },
+      "controller_id": null
+    },
+    {
+      "node_id": "usuario_actuator_left",
+      "role": "actuator",
+      "node_type_id": "actuator.set_velocity",
+      "field_values": {
+        "direction": "left",
+        "speed": 220.0
+      },
+      "controller_id": null
+    },
+    {
+      "node_id": "usuario_sensor_d",
+      "role": "sensor",
+      "node_type_id": "sensor.key_pressed",
+      "field_values": {
+        "key": "KeyD"
+      },
+      "controller_id": null
+    },
+    {
+      "node_id": "usuario_actuator_d",
+      "role": "actuator",
+      "node_type_id": "actuator.set_velocity",
+      "field_values": {
+        "direction": "right",
+        "speed": 220.0
+      },
+      "controller_id": null
+    },
+    {
+      "node_id": "usuario_sensor_a",
+      "role": "sensor",
+      "node_type_id": "sensor.key_pressed",
+      "field_values": {
+        "key": "KeyA"
+      },
+      "controller_id": null
+    },
+    {
+      "node_id": "usuario_actuator_a",
+      "role": "actuator",
+      "node_type_id": "actuator.set_velocity",
+      "field_values": {
+        "direction": "left",
+        "speed": 220.0
+      },
+      "controller_id": null
+    }
+  ],
+  "edges": [
+    {
+      "from_node": "usuario_sensor_space",
+      "from_port": "pressed",
+      "to_node": "usuario_gate",
+      "to_port": "trigger"
+    },
+    {
+      "from_node": "usuario_gate",
+      "from_port": "out",
+      "to_node": "usuario_actuator_jump",
+      "to_port": "activate"
+    },
+    {
+      "from_node": "usuario_sensor_right",
+      "from_port": "pressed",
+      "to_node": "usuario_actuator_right",
+      "to_port": "trigger"
+    },
+    {
+      "from_node": "usuario_sensor_left",
+      "from_port": "pressed",
+      "to_node": "usuario_actuator_left",
+      "to_port": "trigger"
+    },
+    {
+      "from_node": "usuario_sensor_d",
+      "from_port": "pressed",
+      "to_node": "usuario_actuator_d",
+      "to_port": "trigger"
+    },
+    {
+      "from_node": "usuario_sensor_a",
+      "from_port": "pressed",
+      "to_node": "usuario_actuator_a",
+      "to_port": "trigger"
+    }
+  ]
+}

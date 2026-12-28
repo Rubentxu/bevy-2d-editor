@@ -1,0 +1,19 @@
+{
+  "version": "0.1",
+  "simulation_rules_version": "sim-rules-v2-60hz",
+  "name": "lumi-qa01-grafo",
+  "scenes": [
+    "externa-grafo"
+  ],
+  "schemas": [
+    "game.PlayerController",
+    "game.EnemyPatrol",
+    "game.PlatformProfile",
+    "game.PlatformCollider"
+  ],
+  "active_scene": "externa-grafo",
+  "scene_assets": [],
+  "worlds": [],
+  "active_world": null,
+  "_note": "TASK-637 (QA-01) derivative project: external scene escena externa-grafo whose player is driven ONLY by a user-authored logic graph (editor.LogicBinding -> logic_graphs/salto-usuario-qa01.logic.json, asset_id lga_usuario_qa01_salto, own identifier, builtin=false). Geometry cloned from gravedad nivel-7 (ground-only) without touching the closed campaign scenes; PlayerController removed so any jump/lateral motion in the packaged player traces can only come from evaluating the user graph. Drivers tick at 1/60s per sim-rules-v2-60hz (TASK-633)."
+}
