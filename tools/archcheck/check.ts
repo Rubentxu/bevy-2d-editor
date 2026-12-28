@@ -454,7 +454,6 @@ const ASSERTIONS: Assertion[] = [
       for (const file of files) {
         // Skip the sanctioned files
         if (/useSceneState\.tsx?$/.test(file)) continue; // useSceneState is the sanctioned hook
-        if (/scene-session/.test(file)) continue; // scene-session owns its own state
         if (/EditorGateway/.test(file)) continue; // EditorGateway is the WASM boundary
         const content = readFileSync(file, "utf8");
         // Strip comments to avoid false positives
