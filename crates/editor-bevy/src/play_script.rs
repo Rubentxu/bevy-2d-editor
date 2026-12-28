@@ -20,14 +20,66 @@
 //! the JS comparator lives in `play_script_corpus.json` at the
 //! crate root; the tests below pin it to this parser and to
 //! `SimulationRulesVersion::expand_token`.
+//!
+//! Script advance (TASK-684): [`advance_action`] is the single
+//! home of "expand one action, feed its steps, stop at the
+//! first terminal step inside the token" that `play-scene` and
+//! `play-window` (headless and campaign runs) used to repeat.
+//! Tokens ([`ScriptToken`], 100 ms currency) and physical steps
+//! ([`PhysicalStep`], the rules version's cadence) are distinct
+//! types; expansion itself stays with
+//! [`SimulationRulesVersion::expand_token`] in `gameplay-runtime`.
 
-use gameplay_runtime::TickInput;
+use gameplay_runtime::{SimulationRulesVersion, TickInput};
 
-/// One scripted action: a tick input, or a match restart
-/// (`HeadlessRunner::restart` / `restore_match_state`).
+/// One 100 ms script-token input: the currency scripts are
+/// counted in (TASK-633). A token is handed to [`expand_token`]
+/// and becomes one physical step at 10 Hz or six at 60 Hz
+/// ([`PhysicalStep`]); it is never fed to the simulation
+/// directly, so token and step are distinct types (TASK-684).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScriptToken(TickInput);
+
+impl ScriptToken {
+    /// Wrap a raw input as a script token.
+    pub const fn new(input: TickInput) -> Self {
+        Self(input)
+    }
+
+    /// The token's held directions and jump press.
+    pub const fn input(self) -> TickInput {
+        self.0
+    }
+}
+
+impl From<TickInput> for ScriptToken {
+    fn from(input: TickInput) -> Self {
+        Self(input)
+    }
+}
+
+/// One physical simulation step at a rules version's cadence
+/// (0.1 s at 10 Hz, 1/60 s at 60 Hz). Steps are minted only by
+/// [`expand_token`]: the first step of a token carries its full
+/// input (the single jump edge), later steps carry the held
+/// directions with jump released — a hand-built step could
+/// smuggle in a second edge, so there is no public constructor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PhysicalStep(TickInput);
+
+impl PhysicalStep {
+    /// The input to apply on this step.
+    pub const fn input(self) -> TickInput {
+        self.0
+    }
+}
+
+/// One scripted action: a tick token (see [`ScriptToken`]), or
+/// a match restart (`HeadlessRunner::restart` /
+/// `restore_match_state`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScriptAction {
-    Tick(TickInput),
+    Tick(ScriptToken),
     Restart,
 }
 
@@ -38,21 +90,22 @@ pub enum ScriptAction {
 /// - `.` / `-` / `NONE` — no input
 /// - `RESTART` — restore the initial match state
 pub fn parse_token(token: &str) -> Result<ScriptAction, String> {
+    let tick = ScriptAction::Tick;
     match token.to_ascii_uppercase().as_str() {
-        "L" | "LEFT" => Ok(ScriptAction::Tick(TickInput::LEFT)),
-        "R" | "RIGHT" => Ok(ScriptAction::Tick(TickInput::RIGHT)),
-        "J" | "JUMP" => Ok(ScriptAction::Tick(TickInput::JUMP)),
-        "RJ" => Ok(ScriptAction::Tick(TickInput {
+        "L" | "LEFT" => Ok(tick(ScriptToken::new(TickInput::LEFT))),
+        "R" | "RIGHT" => Ok(tick(ScriptToken::new(TickInput::RIGHT))),
+        "J" | "JUMP" => Ok(tick(ScriptToken::new(TickInput::JUMP))),
+        "RJ" => Ok(tick(ScriptToken::new(TickInput {
             left: false,
             right: true,
             jump: true,
-        })),
-        "LJ" => Ok(ScriptAction::Tick(TickInput {
+        }))),
+        "LJ" => Ok(tick(ScriptToken::new(TickInput {
             left: true,
             right: false,
             jump: true,
-        })),
-        "." | "-" | "NONE" => Ok(ScriptAction::Tick(TickInput::NONE)),
+        }))),
+        "." | "-" | "NONE" => Ok(tick(ScriptToken::new(TickInput::NONE))),
         "RESTART" => Ok(ScriptAction::Restart),
         other => Err(format!("unknown script token `{other}`")),
     }
@@ -80,25 +133,126 @@ pub fn parse_script(text: &str) -> Result<Vec<ScriptAction>, String> {
     Ok(actions)
 }
 
+/// Expand one 100 ms [`ScriptToken`] into the physical steps
+/// of `version`, delegating the cadence and the
+/// single-jump-edge rule to
+/// [`SimulationRulesVersion::expand_token`].
+pub fn expand_token(version: SimulationRulesVersion, token: ScriptToken) -> Vec<PhysicalStep> {
+    version
+        .expand_token(token.input())
+        .into_iter()
+        .map(PhysicalStep)
+        .collect()
+}
+
+/// The simulation surface the script advance needs (TASK-684):
+/// apply one physical step, restart the match, and report
+/// whether the outcome is terminal. `HeadlessRunner`
+/// implements it in native builds (below); the tests drive a
+/// fake runner through the same code path.
+pub trait ScriptStepRunner {
+    /// Advance the simulation by one physical step.
+    fn apply_physical_step(&mut self, step: PhysicalStep);
+    /// Restore the initial match state.
+    fn restart_match(&mut self);
+    /// Whether the match outcome is terminal.
+    fn outcome_is_terminal(&self) -> bool;
+}
+
+/// What [`advance_action`] did with one scripted action.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActionAdvance {
+    /// A `RESTART` action: the match was restored and the
+    /// token counter reset to zero.
+    Restarted,
+    /// A tick token arrived after a terminal outcome: it was
+    /// skipped — not counted, no steps fed — so a later
+    /// `RESTART` can still be honoured.
+    SkippedAfterTerminal,
+    /// A tick token was counted and expanded; `steps_run`
+    /// physical steps were fed, stopping at the first terminal
+    /// step inside the token.
+    Advanced { steps_run: u32 },
+}
+
+/// Advance the simulation by one scripted action (TASK-684):
+/// the single home of the loop both play binaries used to
+/// repeat. `tokens_run` counts tokens (100 ms currency), is
+/// reset by `RESTART`, and is left untouched by a skipped
+/// token. Trace and RESULT printing stay with the caller,
+/// which reads the returned [`ActionAdvance`].
+pub fn advance_action<R: ScriptStepRunner>(
+    runner: &mut R,
+    version: SimulationRulesVersion,
+    action: ScriptAction,
+    tokens_run: &mut u64,
+) -> ActionAdvance {
+    match action {
+        ScriptAction::Restart => {
+            runner.restart_match();
+            *tokens_run = 0;
+            ActionAdvance::Restarted
+        }
+        ScriptAction::Tick(token) => {
+            // Once the match is terminal, tick tokens are
+            // skipped (the outcome no longer changes) but the
+            // scan continues so a later RESTART is honoured
+            // and the second match plays out.
+            if runner.outcome_is_terminal() {
+                return ActionAdvance::SkippedAfterTerminal;
+            }
+            *tokens_run += 1;
+            let mut steps_run = 0;
+            for step in expand_token(version, token) {
+                runner.apply_physical_step(step);
+                steps_run += 1;
+                if runner.outcome_is_terminal() {
+                    break;
+                }
+            }
+            ActionAdvance::Advanced { steps_run }
+        }
+    }
+}
+
+// The `examples-bevy-harness` dependency is native-only (the
+// WASM library never drives scripts), mirroring Cargo's target
+// split; both play binaries run natively against this impl.
+#[cfg(not(target_arch = "wasm32"))]
+impl ScriptStepRunner for examples_bevy_harness::HeadlessRunner {
+    fn apply_physical_step(&mut self, step: PhysicalStep) {
+        self.tick(step.input());
+    }
+
+    fn restart_match(&mut self) {
+        self.restart();
+    }
+
+    fn outcome_is_terminal(&self) -> bool {
+        self.match_state().outcome.is_terminal()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn known_tokens_and_historical_aliases() {
+        let tick = |input: TickInput| ScriptAction::Tick(ScriptToken::new(input));
         let cases = [
-            ("L", ScriptAction::Tick(TickInput::LEFT)),
-            ("LEFT", ScriptAction::Tick(TickInput::LEFT)),
-            ("left", ScriptAction::Tick(TickInput::LEFT)),
-            ("R", ScriptAction::Tick(TickInput::RIGHT)),
-            ("RIGHT", ScriptAction::Tick(TickInput::RIGHT)),
-            ("right", ScriptAction::Tick(TickInput::RIGHT)),
-            ("J", ScriptAction::Tick(TickInput::JUMP)),
-            ("JUMP", ScriptAction::Tick(TickInput::JUMP)),
-            ("jump", ScriptAction::Tick(TickInput::JUMP)),
+            ("L", tick(TickInput::LEFT)),
+            ("LEFT", tick(TickInput::LEFT)),
+            ("left", tick(TickInput::LEFT)),
+            ("R", tick(TickInput::RIGHT)),
+            ("RIGHT", tick(TickInput::RIGHT)),
+            ("right", tick(TickInput::RIGHT)),
+            ("J", tick(TickInput::JUMP)),
+            ("JUMP", tick(TickInput::JUMP)),
+            ("jump", tick(TickInput::JUMP)),
             (
                 "RJ",
-                ScriptAction::Tick(TickInput {
+                tick(TickInput {
                     left: false,
                     right: true,
                     jump: true,
@@ -106,7 +260,7 @@ mod tests {
             ),
             (
                 "rj",
-                ScriptAction::Tick(TickInput {
+                tick(TickInput {
                     left: false,
                     right: true,
                     jump: true,
@@ -114,16 +268,16 @@ mod tests {
             ),
             (
                 "LJ",
-                ScriptAction::Tick(TickInput {
+                tick(TickInput {
                     left: true,
                     right: false,
                     jump: true,
                 }),
             ),
-            (".", ScriptAction::Tick(TickInput::NONE)),
-            ("-", ScriptAction::Tick(TickInput::NONE)),
-            ("NONE", ScriptAction::Tick(TickInput::NONE)),
-            ("none", ScriptAction::Tick(TickInput::NONE)),
+            (".", tick(TickInput::NONE)),
+            ("-", tick(TickInput::NONE)),
+            ("NONE", tick(TickInput::NONE)),
+            ("none", tick(TickInput::NONE)),
             ("RESTART", ScriptAction::Restart),
             ("restart", ScriptAction::Restart),
         ];
@@ -146,24 +300,25 @@ mod tests {
 
     #[test]
     fn script_splits_on_whitespace_and_commas_and_skips_comments() {
+        let tick = |input: TickInput| ScriptAction::Tick(ScriptToken::new(input));
         assert_eq!(
             parse_script("L,R RJ\nLJ . - NONE RESTART #heading\n").unwrap(),
             [
-                ScriptAction::Tick(TickInput::LEFT),
-                ScriptAction::Tick(TickInput::RIGHT),
-                ScriptAction::Tick(TickInput {
+                tick(TickInput::LEFT),
+                tick(TickInput::RIGHT),
+                tick(TickInput {
                     left: false,
                     right: true,
                     jump: true,
                 }),
-                ScriptAction::Tick(TickInput {
+                tick(TickInput {
                     left: true,
                     right: false,
                     jump: true,
                 }),
-                ScriptAction::Tick(TickInput::NONE),
-                ScriptAction::Tick(TickInput::NONE),
-                ScriptAction::Tick(TickInput::NONE),
+                tick(TickInput::NONE),
+                tick(TickInput::NONE),
+                tick(TickInput::NONE),
                 ScriptAction::Restart,
             ]
         );
@@ -175,7 +330,7 @@ mod tests {
 
     #[test]
     fn comment_runs_to_end_of_line() {
-        let tick = |input: TickInput| ScriptAction::Tick(input);
+        let tick = |input: TickInput| ScriptAction::Tick(ScriptToken::new(input));
         // The R25 probe case: words after `#` are comment text,
         // never orders (previously AVANCE/INICIAL leaked through).
         assert_eq!(
@@ -234,7 +389,7 @@ mod tests {
             } else {
                 assert_eq!(
                     action,
-                    ScriptAction::Tick(input_of(&entry["input"])),
+                    ScriptAction::Tick(ScriptToken::new(input_of(&entry["input"]))),
                     "token `{token}`"
                 );
             }
@@ -259,7 +414,7 @@ mod tests {
             );
             let token = entry["token"].as_str().expect("token string");
             let base = match parse_token(token).unwrap() {
-                ScriptAction::Tick(input) => input,
+                ScriptAction::Tick(token) => token.input(),
                 ScriptAction::Restart => panic!("RESTART has no expansion vector (`{token}`)"),
             };
             let expected: Vec<TickInput> = entry["steps"]
@@ -318,5 +473,133 @@ mod tests {
             error.contains(version) && error.contains("unknown simulation rules version"),
             "unknown version diagnostic must name the id, got: {error}"
         );
+    }
+
+    /* TASK-684: the extracted advance. A fake runner latches
+     * terminal after a chosen number of physical steps, so the
+     * stop-inside-token, skip-after-terminal and
+     * restart-resets-count rules are pinned without a scene. */
+    struct FakeRunner {
+        steps: Vec<PhysicalStep>,
+        restarts: u32,
+        terminal: bool,
+        steps_until_terminal: Option<u32>,
+    }
+
+    impl FakeRunner {
+        fn new() -> Self {
+            Self {
+                steps: Vec::new(),
+                restarts: 0,
+                terminal: false,
+                steps_until_terminal: None,
+            }
+        }
+    }
+
+    impl ScriptStepRunner for FakeRunner {
+        fn apply_physical_step(&mut self, step: PhysicalStep) {
+            self.steps.push(step);
+            if let Some(left) = self.steps_until_terminal.as_mut()
+                && *left > 0
+            {
+                *left -= 1;
+                if *left == 0 {
+                    self.terminal = true;
+                }
+            }
+        }
+
+        fn restart_match(&mut self) {
+            self.restarts += 1;
+            self.steps.clear();
+            self.terminal = false;
+        }
+
+        fn outcome_is_terminal(&self) -> bool {
+            self.terminal
+        }
+    }
+
+    #[test]
+    fn expand_token_mints_physical_steps_with_a_single_jump_edge() {
+        let rj = ScriptToken::new(TickInput {
+            left: false,
+            right: true,
+            jump: true,
+        });
+        let steps = expand_token(SimulationRulesVersion::Current60Hz, rj);
+        assert_eq!(steps.len(), 6);
+        assert_eq!(steps[0].input(), rj.input());
+        for step in &steps[1..] {
+            assert_eq!(
+                step.input(),
+                TickInput {
+                    left: false,
+                    right: true,
+                    jump: false,
+                }
+            );
+        }
+        // 10 Hz: the token is its single physical step.
+        let steps = expand_token(SimulationRulesVersion::Historical10Hz, rj);
+        assert_eq!(steps.len(), 1);
+        assert_eq!(steps[0].input(), rj.input());
+    }
+
+    #[test]
+    fn sixty_hz_token_stops_at_the_terminal_step_inside_it() {
+        let mut runner = FakeRunner::new();
+        runner.steps_until_terminal = Some(3);
+        let mut tokens_run = 0;
+        let advance = advance_action(
+            &mut runner,
+            SimulationRulesVersion::Current60Hz,
+            ScriptAction::Tick(ScriptToken::new(TickInput {
+                left: false,
+                right: true,
+                jump: true,
+            })),
+            &mut tokens_run,
+        );
+        assert_eq!(advance, ActionAdvance::Advanced { steps_run: 3 });
+        assert_eq!(tokens_run, 1);
+        assert_eq!(runner.steps.len(), 3);
+        assert!(runner.steps[0].input().jump);
+        assert!(!runner.steps[1].input().jump);
+        assert!(runner.terminal);
+    }
+
+    #[test]
+    fn tick_after_terminal_is_skipped_without_counting() {
+        let mut runner = FakeRunner::new();
+        runner.terminal = true;
+        let mut tokens_run = 7;
+        let advance = advance_action(
+            &mut runner,
+            SimulationRulesVersion::Historical10Hz,
+            ScriptAction::Tick(ScriptToken::new(TickInput::RIGHT)),
+            &mut tokens_run,
+        );
+        assert_eq!(advance, ActionAdvance::SkippedAfterTerminal);
+        assert_eq!(tokens_run, 7);
+        assert!(runner.steps.is_empty());
+    }
+
+    #[test]
+    fn restart_resets_the_token_count_and_clears_terminal() {
+        let mut runner = FakeRunner::new();
+        runner.terminal = true;
+        let mut tokens_run = 5;
+        let advance = advance_action(
+            &mut runner,
+            SimulationRulesVersion::Historical10Hz,
+            ScriptAction::Restart,
+            &mut tokens_run,
+        );
+        assert_eq!(advance, ActionAdvance::Restarted);
+        assert_eq!(tokens_run, 0);
+        assert_eq!(runner.restarts, 1);
+        assert!(!runner.terminal);
     }
 }

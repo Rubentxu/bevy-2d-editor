@@ -125,7 +125,7 @@ use editor_bevy::logic_evaluator::{
     HeadlessLogicDiagnostics, evaluate_logic_bindings_system, get_logic_graph_asset,
     register_logic_graph, reset_headless_logic_state,
 };
-use editor_bevy::play_script::{ScriptAction, parse_script};
+use editor_bevy::play_script::{ActionAdvance, advance_action, parse_script};
 use editor_bevy::player_presentation::{
     AudioCue, AudioCueBus, CueFire, MatchObservation, PresentationSupport, cues_for_transition,
     decl_from_values, default_cue_bank, diagnose_presentation, resolve_sprite,
@@ -152,7 +152,7 @@ use gameplay_runtime::{
 // shared `add_gameplay_systems_in`; the in-binary tests still
 // reference the individual systems to build variant schedules.
 #[cfg(test)]
-use editor_bevy::play_script::parse_token;
+use editor_bevy::play_script::{ScriptAction, ScriptToken, parse_token};
 #[cfg(test)]
 use gameplay_runtime::{
     enemy_patrol_system, jump_system, lab_carry_system, lab_mover_system, lab_platform_system,
@@ -2688,40 +2688,26 @@ fn run_campaign_headless(campaign_path: &Path, opts: &CampaignOptions) -> Result
         );
         // TASK-633: 100 ms tokens (see play-scene): ticks and
         // trace lines count tokens; feeding stops at the first
-        // terminal step inside a token.
+        // terminal step inside a token. TASK-684: the advance
+        // itself is `play_script::advance_action`.
         let mut tokens_run: u64 = 0;
         for action in &actions {
-            match action {
-                ScriptAction::Restart => {
-                    runner.restart();
-                    tokens_run = 0;
-                    if opts.trace {
-                        println!("restart score=0 outcome=playing");
-                    }
+            match advance_action(&mut runner, rules_version, *action, &mut tokens_run) {
+                ActionAdvance::Restarted if opts.trace => {
+                    println!("restart score=0 outcome=playing");
                 }
-                ScriptAction::Tick(input) => {
-                    if runner.match_state().outcome.is_terminal() {
-                        continue;
-                    }
-                    tokens_run += 1;
-                    for step in rules_version.expand_token(*input) {
-                        runner.tick(step);
-                        if runner.match_state().outcome.is_terminal() {
-                            break;
-                        }
-                    }
-                    if opts.trace {
-                        let state = runner.match_state();
-                        println!(
-                            "tick={} player={} score={}/{} outcome={}",
-                            tokens_run,
-                            fmt_position(player_position_in_world(runner.world())),
-                            state.score,
-                            state.total_pickups,
-                            state.outcome.as_str()
-                        );
-                    }
+                ActionAdvance::Advanced { .. } if opts.trace => {
+                    let state = runner.match_state();
+                    println!(
+                        "tick={} player={} score={}/{} outcome={}",
+                        tokens_run,
+                        fmt_position(player_position_in_world(runner.world())),
+                        state.score,
+                        state.total_pickups,
+                        state.outcome.as_str()
+                    );
                 }
+                _ => {}
             }
         }
         let state = runner.match_state().clone();
@@ -2845,40 +2831,26 @@ fn run_headless(
         |runner: &HeadlessRunner| fmt_position(player_position_in_world(runner.world()));
     // TASK-633: 100 ms tokens (see play-scene): ticks and
     // trace lines count tokens; feeding stops at the first
-    // terminal step inside a token.
+    // terminal step inside a token. TASK-684: the advance
+    // itself is `play_script::advance_action`.
     let mut tokens_run: u64 = 0;
     for action in &actions {
-        match action {
-            ScriptAction::Restart => {
-                runner.restart();
-                tokens_run = 0;
-                if cli.trace {
-                    println!("restart score=0 outcome=playing");
-                }
+        match advance_action(&mut runner, rules_version, *action, &mut tokens_run) {
+            ActionAdvance::Restarted if cli.trace => {
+                println!("restart score=0 outcome=playing");
             }
-            ScriptAction::Tick(input) => {
-                if runner.match_state().outcome.is_terminal() {
-                    continue;
-                }
-                tokens_run += 1;
-                for step in rules_version.expand_token(*input) {
-                    runner.tick(step);
-                    if runner.match_state().outcome.is_terminal() {
-                        break;
-                    }
-                }
+            ActionAdvance::Advanced { .. } if cli.trace => {
                 let state = runner.match_state();
-                if cli.trace {
-                    println!(
-                        "tick={} player={} score={}/{} outcome={}",
-                        tokens_run,
-                        fmt_player(&runner),
-                        state.score,
-                        state.total_pickups,
-                        state.outcome.as_str()
-                    );
-                }
+                println!(
+                    "tick={} player={} score={}/{} outcome={}",
+                    tokens_run,
+                    fmt_player(&runner),
+                    state.score,
+                    state.total_pickups,
+                    state.outcome.as_str()
+                );
             }
+            _ => {}
         }
     }
     let state = runner.match_state();
@@ -3199,15 +3171,15 @@ mod tests {
         // Script token table (play-scene contract) agrees.
         assert_eq!(
             parse_token("L").unwrap(),
-            ScriptAction::Tick(TickInput::LEFT)
+            ScriptAction::Tick(ScriptToken::new(TickInput::LEFT))
         );
         assert_eq!(
             parse_token("RJ").unwrap(),
-            ScriptAction::Tick(TickInput {
+            ScriptAction::Tick(ScriptToken::new(TickInput {
                 left: false,
                 right: true,
                 jump: true
-            })
+            }))
         );
         assert_eq!(parse_token("RESTART").unwrap(), ScriptAction::Restart);
         assert!(parse_token("TELEPORT").is_err());
@@ -3485,11 +3457,11 @@ mod tests {
         for action in parse_script(script).expect("script parses") {
             match action {
                 ScriptAction::Restart => restart_fixed_app(&mut app),
-                ScriptAction::Tick(input) => {
+                ScriptAction::Tick(token) => {
                     if app.world().resource::<MatchState>().outcome.is_terminal() {
                         continue;
                     }
-                    drive_headless_tick(&mut app, input);
+                    drive_headless_tick(&mut app, token.input());
                 }
             }
         }
@@ -3510,11 +3482,11 @@ mod tests {
         for action in parse_script(script).expect("script parses") {
             match action {
                 ScriptAction::Restart => runner.restart(),
-                ScriptAction::Tick(input) => {
+                ScriptAction::Tick(token) => {
                     if runner.match_state().outcome.is_terminal() {
                         continue;
                     }
-                    runner.tick(input);
+                    runner.tick(token.input());
                 }
             }
         }

@@ -58,7 +58,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use bevy::prelude::*;
-use editor_bevy::play_script::{ScriptAction, parse_script};
+use editor_bevy::play_script::{ActionAdvance, advance_action, parse_script};
 use editor_bevy::scene_asset::SceneAssetDocument;
 use examples_bevy_harness::{
     HeadlessRunner, MatchOutcome, PlayerController, scene_asset_from_editor_scene_json,
@@ -388,44 +388,28 @@ fn run(cli: &Cli) -> Result<i32, String> {
     // trace lines count tokens (at 10 Hz one token is one tick,
     // so historical output is unchanged); a 60 Hz token feeds
     // six steps with a single jump edge and feeding stops at
-    // the first terminal step inside the token.
+    // the first terminal step inside the token. TASK-684: the
+    // per-action advance (expand, feed, stop at terminal) is
+    // `play_script::advance_action`; only the trace printing
+    // and the token tally stay here.
     let mut tokens_run: u64 = 0;
     for action in &actions {
-        match action {
-            ScriptAction::Restart => {
-                runner.restart();
-                tokens_run = 0;
-                if cli.trace {
-                    println!("restart score=0 outcome=playing");
-                }
+        match advance_action(&mut runner, rules_version, *action, &mut tokens_run) {
+            ActionAdvance::Restarted if cli.trace => {
+                println!("restart score=0 outcome=playing");
             }
-            ScriptAction::Tick(input) => {
-                // Once the match is terminal, tick tokens are
-                // skipped (the outcome no longer changes) but
-                // the scan continues so a later RESTART is
-                // honoured and the second match plays out.
-                if runner.match_state().outcome.is_terminal() {
-                    continue;
-                }
-                tokens_run += 1;
-                for step in rules_version.expand_token(*input) {
-                    runner.tick(step);
-                    if runner.match_state().outcome.is_terminal() {
-                        break;
-                    }
-                }
+            ActionAdvance::Advanced { .. } if cli.trace => {
                 let state = runner.match_state();
-                if cli.trace {
-                    println!(
-                        "tick={} player={} score={}/{} outcome={}",
-                        tokens_run,
-                        fmt_player(&runner),
-                        state.score,
-                        state.total_pickups,
-                        state.outcome.as_str()
-                    );
-                }
+                println!(
+                    "tick={} player={} score={}/{} outcome={}",
+                    tokens_run,
+                    fmt_player(&runner),
+                    state.score,
+                    state.total_pickups,
+                    state.outcome.as_str()
+                );
             }
+            _ => {}
         }
     }
 
