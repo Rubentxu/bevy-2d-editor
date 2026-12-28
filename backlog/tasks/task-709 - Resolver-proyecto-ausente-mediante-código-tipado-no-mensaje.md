@@ -1,9 +1,10 @@
 ---
 id: TASK-709
 title: Resolver proyecto ausente mediante código tipado, no mensaje
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-28T21:42:55Z'
+updated_date: '2026-12-28T22:38:04Z'
 labels:
   - r26
   - r26-b11
@@ -36,7 +37,13 @@ Entregar revisión exacta, pruebas ejecutadas y resultado por AC, evidencia de e
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Ausencia, corrupción y error IO se discriminan por código estable y no se confunden.
-- [ ] #2 Compatibilidad antigua solo si falta código; UX de Load sin proyecto ofrece siguiente acción.
-- [ ] #3 Golden contrato y consumidor preservan wire y localización de texto.
+- [x] #1 Ausencia, corrupción y error IO se discriminan por código estable y no se confunden.
+- [x] #2 Compatibilidad antigua solo si falta código; UX de Load sin proyecto ofrece siguiente acción.
+- [x] #3 Golden contrato y consumidor preservan wire y localización de texto.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Cerrada con commit 76d2960 (verificado por supervisor: 7 ficheros, código no_saved_project presente). Discriminación por código estable con JSON tipado y textos históricos intactos; frontend ramifica por código y solo cae al texto legacy sin código; toasts muestran mensaje humano. Evidencia: error_code 4 passed, editor-protocol --locked verde (wire_contract +1 línea exacta), cargo check wasm32 --lib Finished, quick PASS completo, tsc exit 0. NOT_RUN declarado: spec Playwright task542 (exige build WASM + navegador; el rerun de TASK-697 en curso cubre la lane de navegador). Los hunks ajenos de lib.rs quedaron fuera del commit.
+<!-- SECTION:FINAL_SUMMARY:END -->
