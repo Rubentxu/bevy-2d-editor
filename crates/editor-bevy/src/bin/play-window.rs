@@ -1806,21 +1806,25 @@ fn presentation_fixup(world: &mut World, doc: Option<&SceneAssetDocument>) {
     }
 }
 
-// ─── TASK-578/579: headless logic wiring for the window ─────────
+// ─── TASK-578/579 + TASK-681: narrow actuator delivery for the window ──
 
-/// Minimal session carrying only the actuator-output bus (and the
-/// logic activation ring), mirroring the `actuator_bus` test helper:
-/// `evaluate_logic_binding_headless` submits/drains through the
-/// session-owned bus, and the window owns no editor session. Every
-/// other port method is `unimplemented!` — the window path must
-/// never call them; if it starts to, failing loudly beats silently
-/// diverging from the preview session.
-struct WindowLogicSession {
+/// Player adapter for the evaluator's narrow delivery port
+/// (TASK-681): it owns only the two things headless logic
+/// evaluation touches in this process — the actuator-output bus
+/// (`evaluate_logic_binding_headless` submits/drains through it)
+/// and the logic activation ring. It implements just that
+/// contract; the window owns no editor session, so no session
+/// method is faked here. The production
+/// [`SessionActuatorDelivery`](editor_bevy::ports_bridge::SessionActuatorDelivery)
+/// adapts the current session to the same three operations, and
+/// both adapters deliver the same impulse outputs and activation
+/// events for the same evaluation (parity-tested below).
+struct WindowActuatorDelivery {
     bus: editor_model::runtime::ActuatorBus,
     logic_activation_ring: std::collections::VecDeque<editor_model::LogicActivationEvent>,
 }
 
-impl WindowLogicSession {
+impl WindowActuatorDelivery {
     fn new() -> Self {
         Self {
             bus: editor_model::runtime::ActuatorBus::new(),
@@ -1829,185 +1833,32 @@ impl WindowLogicSession {
     }
 }
 
-impl editor_model::SceneSessionPort for WindowLogicSession {
-    fn scene_state_mut(
-        &mut self,
-        _: &editor_model::ids::DocumentPath,
-    ) -> &mut editor_model::SceneSessionState {
-        unimplemented!("WindowLogicSession: scene_state_mut not supported")
+impl editor_bevy::ports_bridge::ActuatorDeliveryPort for WindowActuatorDelivery {
+    fn submit_actuator_output(&mut self, output: editor_model::runtime::ActuatorOutput) {
+        self.bus.submit(output);
     }
-    fn scene_state(
-        &self,
-        _: &editor_model::ids::DocumentPath,
-    ) -> Option<&editor_model::SceneSessionState> {
-        unimplemented!("WindowLogicSession: scene_state not supported")
+
+    fn drain_actuator_outputs(&mut self) -> Vec<editor_model::runtime::ActuatorOutput> {
+        self.bus.drain()
     }
-    fn focused_scene_path(&self) -> Option<editor_model::ids::DocumentPath> {
-        unimplemented!("WindowLogicSession: focused_scene_path not supported")
-    }
-    fn focus_scene_at(&mut self, _: &editor_model::ids::DocumentPath, _: editor_model::SceneFocus) {
-        unimplemented!("WindowLogicSession: focus_scene_at not supported")
-    }
-    fn unfocus_scene(&mut self) {
-        unimplemented!("WindowLogicSession: unfocus_scene not supported")
-    }
-    fn recent_change_sets_for(
-        &self,
-        _: &editor_model::ids::DocumentPath,
-    ) -> Vec<editor_model::ChangeSetSummary> {
-        unimplemented!("WindowLogicSession: recent_change_sets_for not supported")
-    }
-    fn all_recent_change_sets(&self) -> Vec<editor_model::ChangeSetSummary> {
-        unimplemented!("WindowLogicSession: all_recent_change_sets not supported")
-    }
-    fn active_document_path(&self) -> Option<&editor_model::ids::DocumentPath> {
-        unimplemented!("WindowLogicSession: active_document_path not supported")
-    }
-    fn push_recent_change_set(
-        &mut self,
-        _: &editor_model::ids::DocumentPath,
-        _: editor_model::ChangeSetSummary,
-    ) {
-        unimplemented!("WindowLogicSession: push_recent_change_set not supported")
-    }
-    fn world_state_mut(
-        &mut self,
-        _: &editor_model::ids::DocumentPath,
-    ) -> &mut editor_model::WorldSessionState {
-        unimplemented!("WindowLogicSession: world_state_mut not supported")
-    }
-    fn world_state(
-        &self,
-        _: &editor_model::ids::DocumentPath,
-    ) -> Option<&editor_model::WorldSessionState> {
-        unimplemented!("WindowLogicSession: world_state not supported")
+
+    fn record_logic_activation(&mut self, event: editor_model::LogicActivationEvent) {
+        editor_model::logic_activation::ring_push(&mut self.logic_activation_ring, event);
     }
 }
 
-impl editor_model::AssetSessionPort for WindowLogicSession {
-    fn asset_state_mut(
-        &mut self,
-        _: &editor_model::ids::DocumentPath,
-    ) -> &mut editor_model::AssetSessionState {
-        unimplemented!("WindowLogicSession: asset_state_mut not supported")
-    }
-    fn asset_state(
-        &self,
-        _: &editor_model::ids::DocumentPath,
-    ) -> Option<&editor_model::AssetSessionState> {
-        unimplemented!("WindowLogicSession: asset_state not supported")
-    }
-    fn focused_asset_path(&self) -> Option<editor_model::ids::DocumentPath> {
-        unimplemented!("WindowLogicSession: focused_asset_path not supported")
-    }
-    fn focus_asset_at(&mut self, _: &editor_model::ids::DocumentPath, _: editor_model::AssetFocus) {
-        unimplemented!("WindowLogicSession: focus_asset_at not supported")
-    }
-    fn unfocus_asset(&mut self) -> Option<editor_model::AssetFocus> {
-        unimplemented!("WindowLogicSession: unfocus_asset not supported")
-    }
-}
-
-impl editor_model::LogicSessionPort for WindowLogicSession {
-    fn logic_state_mut(
-        &mut self,
-        _: &editor_model::ids::DocumentPath,
-    ) -> &mut editor_model::LogicSessionState {
-        unimplemented!("WindowLogicSession: logic_state_mut not supported")
-    }
-    fn logic_state(
-        &self,
-        _: &editor_model::ids::DocumentPath,
-    ) -> Option<&editor_model::LogicSessionState> {
-        unimplemented!("WindowLogicSession: logic_state not supported")
-    }
-    fn logic_activation_ring_mut(
-        &mut self,
-    ) -> &mut std::collections::VecDeque<editor_model::LogicActivationEvent> {
-        &mut self.logic_activation_ring
-    }
-    fn logic_activation_ring(
-        &self,
-    ) -> &std::collections::VecDeque<editor_model::LogicActivationEvent> {
-        &self.logic_activation_ring
-    }
-}
-
-impl editor_model::RuntimeSessionPort for WindowLogicSession {
-    fn tunable_baselines_mut(
-        &mut self,
-    ) -> &mut std::collections::BTreeMap<String, serde_json::Value> {
-        unimplemented!("WindowLogicSession: tunable_baselines_mut not supported")
-    }
-    fn tunable_baselines(&self) -> &std::collections::BTreeMap<String, serde_json::Value> {
-        unimplemented!("WindowLogicSession: tunable_baselines not supported")
-    }
-    fn last_rebuild_cause_mut(&mut self) -> &mut Option<editor_model::RebuildCause> {
-        unimplemented!("WindowLogicSession: last_rebuild_cause_mut not supported")
-    }
-    fn last_rebuild_cause(&self) -> Option<&editor_model::RebuildCause> {
-        unimplemented!("WindowLogicSession: last_rebuild_cause not supported")
-    }
-    fn pending_causality_edges_mut(
-        &mut self,
-    ) -> &mut std::collections::BTreeMap<editor_model::StableId, Vec<editor_model::CausalityEdge>>
-    {
-        unimplemented!("WindowLogicSession: pending_causality_edges_mut not supported")
-    }
-    fn runtime_delta_buffer_mut(
-        &mut self,
-    ) -> &mut std::collections::VecDeque<editor_model::RuntimeDelta> {
-        unimplemented!("WindowLogicSession: runtime_delta_buffer_mut not supported")
-    }
-    fn runtime_delta_buffer(&self) -> &std::collections::VecDeque<editor_model::RuntimeDelta> {
-        unimplemented!("WindowLogicSession: runtime_delta_buffer not supported")
-    }
-    fn preview_inspector_mut(&mut self) -> &mut editor_model::PreviewInspectorState {
-        unimplemented!("WindowLogicSession: preview_inspector_mut not supported")
-    }
-    fn preview_inspector(&self) -> &editor_model::PreviewInspectorState {
-        unimplemented!("WindowLogicSession: preview_inspector not supported")
-    }
-    fn source_files_mut(&mut self) -> &mut editor_model::SourceFilesCache {
-        unimplemented!("WindowLogicSession: source_files_mut not supported")
-    }
-    fn source_files(&self) -> &editor_model::SourceFilesCache {
-        unimplemented!("WindowLogicSession: source_files not supported")
-    }
-    fn runtime_command_bus_mut(&mut self) -> &mut editor_model::runtime::LinearBus {
-        unimplemented!("WindowLogicSession: runtime_command_bus_mut not supported")
-    }
-    fn runtime_event_bus_mut(&mut self) -> &mut editor_model::runtime::LinearBus {
-        unimplemented!("WindowLogicSession: runtime_event_bus_mut not supported")
-    }
-    fn runtime_actuator_outputs_mut(&mut self) -> &mut editor_model::runtime::ActuatorBus {
-        &mut self.bus
-    }
-    fn runtime_hot_reload_requests_mut(
-        &mut self,
-    ) -> &mut Vec<editor_model::runtime::HotReloadRequest> {
-        unimplemented!("WindowLogicSession: runtime_hot_reload_requests_mut not supported")
-    }
-    fn runtime_play_mode_request_mut(
-        &mut self,
-    ) -> &mut Option<editor_model::runtime::PlayModeRequest> {
-        unimplemented!("WindowLogicSession: runtime_play_mode_request_mut not supported")
-    }
-    fn runtime_play_mode_request(&self) -> Option<&editor_model::runtime::PlayModeRequest> {
-        unimplemented!("WindowLogicSession: runtime_play_mode_request not supported")
-    }
-}
-
-/// Install a fresh bus-only session so headless logic evaluation
-/// (TASK-579) can submit/drain actuator outputs in this process.
-/// Idempotent per app build: each window/headless-twin build starts
-/// from an empty bus, like a fresh preview session.
+/// Install a fresh Player delivery adapter so headless logic
+/// evaluation (TASK-579) can submit/drain actuator outputs in
+/// this process, alongside an empty composition root (no editor
+/// session installed: any other session read in the window path
+/// stays absent, exactly as before this port existed).
+/// Idempotent per app build: each window/headless-twin build
+/// starts from an empty bus, like a fresh preview session.
 fn ensure_logic_session() {
-    let session = WindowLogicSession::new();
-    let arc: Arc<Mutex<dyn editor_model::EditorSessionPort>> = Arc::new(Mutex::new(session));
-    editor_model::ports::install_composition_root(
-        editor_model::ports::CompositionRoot::new().with_editor_session(arc),
-    );
+    editor_model::ports::install_composition_root(editor_model::ports::CompositionRoot::new());
+    let delivery: Arc<Mutex<dyn editor_bevy::ports_bridge::ActuatorDeliveryPort>> =
+        Arc::new(Mutex::new(WindowActuatorDelivery::new()));
+    editor_bevy::ports_bridge::install_actuator_delivery_port(delivery);
     reset_headless_logic_state();
 }
 
@@ -4451,6 +4302,207 @@ mod tests {
             origins.windows(2).all(|w| w[0] == w[1]),
             "AC3 legacy: enemy origin seeds identical across rates: {origins:?}"
         );
+    }
+
+    // TASK-681 (AC2): both delivery adapters — the Player's
+    // window adapter and the session-backed adapter over the
+    // current production session — carry the same impulse
+    // output and the same activation event for the same calls.
+    #[test]
+    fn both_delivery_adapters_carry_same_impulse_and_activation_event() {
+        use editor_bevy::logic_evaluator::PortValue;
+        use editor_bevy::ports_bridge::{ActuatorDeliveryPort, SessionActuatorDelivery};
+
+        let impulse = editor_bevy::actuator_bus::ActuatorOutput {
+            entity_bits: 681_001,
+            field: "impulse".to_string(),
+            value: PortValue::Vec2 { x: 0.0, y: 1.0 },
+        };
+        let event = editor_model::LogicActivationEvent {
+            node_id: "sensor".to_string(),
+            triggered_at_ms: 681,
+            payload_summary: Some("v1".to_string()),
+        };
+
+        // Player adapter: direct narrow-port calls only.
+        let mut window = WindowActuatorDelivery::new();
+        window.submit_actuator_output(impulse.clone());
+        window.record_logic_activation(event.clone());
+        let window_outputs = window.drain_actuator_outputs();
+        let window_ring: Vec<_> = window.logic_activation_ring.iter().cloned().collect();
+
+        // Session adapter over the current production session.
+        let session_arc: Arc<Mutex<dyn editor_model::EditorSessionPort>> =
+            Arc::new(Mutex::new(editor_application::EditorSession::new(
+                Arc::new(editor_application::InMemoryProjectStore::new()),
+                Arc::new(editor_model::time::FakeClock::new()),
+            )));
+        let mut session_adapter = SessionActuatorDelivery::new(session_arc.clone());
+        session_adapter.submit_actuator_output(impulse.clone());
+        session_adapter.record_logic_activation(event.clone());
+        let session_outputs = session_adapter.drain_actuator_outputs();
+        let session_ring: Vec<_> = {
+            use editor_model::LogicSessionPort;
+            let guard = session_arc.lock().unwrap();
+            guard.logic_activation_ring().iter().cloned().collect()
+        };
+
+        for (label, outputs) in [("window", &window_outputs), ("session", &session_outputs)] {
+            assert_eq!(outputs.len(), 1, "{label} adapter carries one impulse");
+            assert_eq!(outputs[0].entity_bits, impulse.entity_bits, "{label}");
+            assert_eq!(outputs[0].field, "impulse", "{label}");
+            assert!(
+                matches!(outputs[0].value, PortValue::Vec2 { x, y } if x == 0.0 && y == 1.0),
+                "{label} impulse value: {:?}",
+                outputs[0].value
+            );
+        }
+        assert_eq!(
+            window_ring,
+            vec![event.clone()],
+            "window ring carries the event"
+        );
+        assert_eq!(
+            session_ring,
+            vec![event.clone()],
+            "session ring carries the event"
+        );
+        assert_eq!(window_ring, session_ring, "same event in both adapters");
+    }
+
+    // TASK-681 (AC1+AC2): the evaluator depends only on the
+    // narrow delivery port. With no editor session installed in
+    // the composition root, the decided jump impulse is still
+    // delivered through the Player adapter — and through the
+    // session-backed adapter installed the same way it delivers
+    // the identical impulse, with the activation event landing
+    // on the session ring.
+    #[test]
+    fn evaluator_impulse_parity_across_both_delivery_adapters() {
+        use editor_bevy::logic_evaluator::{PortValue, evaluate_logic_binding_headless};
+        use editor_bevy::logic_graph::{
+            LogicEdge, LogicGraphAsset, LogicNode, LogicNodeRole, NodeId, NodeTypeId, PortId,
+        };
+        use editor_bevy::ports_bridge::{ActuatorDeliveryPort, SessionActuatorDelivery};
+        use std::collections::HashSet;
+
+        // Restore the window delivery installation on drop so a
+        // panic here cannot leak the session adapter into tests
+        // sharing this thread (the app builders reinstall it,
+        // but only when they run).
+        struct RestoreWindowDelivery;
+        impl Drop for RestoreWindowDelivery {
+            fn drop(&mut self) {
+                ensure_logic_session();
+            }
+        }
+        let _restore = RestoreWindowDelivery;
+
+        // Jump chain (TASK-664 shape): sensor -> gate ->
+        // apply_impulse(up, 1.0). `decide_apply_impulse` decides
+        // purely; delivery through the port is the adapter's job.
+        register_logic_graph(LogicGraphAsset {
+            asset_id: "test/task681-jump-parity".to_string(),
+            logical_path: "test/task681-jump-parity".to_string(),
+            version: 1,
+            nodes: vec![
+                LogicNode {
+                    node_id: NodeId::new("sensor"),
+                    role: LogicNodeRole::Sensor,
+                    node_type_id: NodeTypeId::new("sensor.key_pressed"),
+                    field_values: serde_json::json!({ "key": "Space" }),
+                    controller_id: None,
+                },
+                LogicNode {
+                    node_id: NodeId::new("gate"),
+                    role: LogicNodeRole::Controller,
+                    node_type_id: NodeTypeId::new("controller.gate"),
+                    field_values: serde_json::json!({ "enabled": true }),
+                    controller_id: None,
+                },
+                LogicNode {
+                    node_id: NodeId::new("actuator"),
+                    role: LogicNodeRole::Actuator,
+                    node_type_id: NodeTypeId::new("actuator.apply_impulse"),
+                    field_values: serde_json::json!({ "direction": "up", "force": 1.0 }),
+                    controller_id: None,
+                },
+            ],
+            edges: vec![
+                LogicEdge {
+                    from_node: NodeId::new("sensor"),
+                    from_port: PortId::new("pressed"),
+                    to_node: NodeId::new("gate"),
+                    to_port: PortId::new("trigger"),
+                },
+                LogicEdge {
+                    from_node: NodeId::new("gate"),
+                    from_port: PortId::new("out"),
+                    to_node: NodeId::new("actuator"),
+                    to_port: PortId::new("activate"),
+                },
+            ],
+            ..Default::default()
+        });
+
+        let held: HashSet<String> = ["Space".to_string()].into_iter().collect();
+        let entity_bits = 681_002u64;
+
+        // Leg 1 — Player adapter, empty composition root (no
+        // editor session at all): the narrow port alone carries
+        // the evaluator's delivery.
+        ensure_logic_session();
+        reset_headless_logic_state();
+        let window_outputs =
+            evaluate_logic_binding_headless("test/task681-jump-parity", 1, entity_bits, &held)
+                .unwrap();
+
+        // Leg 2 — session-backed adapter installed as the narrow
+        // port (root still holds no session; the adapter owns
+        // its session arc).
+        let session_arc: Arc<Mutex<dyn editor_model::EditorSessionPort>> =
+            Arc::new(Mutex::new(editor_application::EditorSession::new(
+                Arc::new(editor_application::InMemoryProjectStore::new()),
+                Arc::new(editor_model::time::FakeClock::new()),
+            )));
+        let delivery: Arc<Mutex<dyn ActuatorDeliveryPort>> = Arc::new(Mutex::new(
+            SessionActuatorDelivery::new(session_arc.clone()),
+        ));
+        editor_bevy::ports_bridge::install_actuator_delivery_port(delivery);
+        reset_headless_logic_state();
+        let session_outputs =
+            evaluate_logic_binding_headless("test/task681-jump-parity", 1, entity_bits, &held)
+                .unwrap();
+
+        for (label, outputs) in [("window", &window_outputs), ("session", &session_outputs)] {
+            assert_eq!(outputs.len(), 1, "{label}: exactly one impulse, got {outputs:?}");
+            assert_eq!(outputs[0].entity_bits, entity_bits, "{label}");
+            assert_eq!(outputs[0].field, "impulse", "{label}");
+            assert!(
+                matches!(outputs[0].value, PortValue::Vec2 { x, y } if x == 0.0 && y == 1.0),
+                "{label} impulse value: {:?}",
+                outputs[0].value
+            );
+        }
+        assert!(
+            editor_bevy::actuator_bus::drain_actuator_outputs().is_empty(),
+            "the headless drain leaves the session bus empty too"
+        );
+
+        // The activation event recorded through the bridge lands
+        // on the current session's ring under the session adapter.
+        let event = editor_model::LogicActivationEvent {
+            node_id: "sensor".to_string(),
+            triggered_at_ms: 681,
+            payload_summary: Some("v1".to_string()),
+        };
+        editor_bevy::ports_bridge::record_logic_activation(event.clone());
+        let session_ring: Vec<_> = {
+            use editor_model::LogicSessionPort;
+            let guard = session_arc.lock().unwrap();
+            guard.logic_activation_ring().iter().cloned().collect()
+        };
+        assert_eq!(session_ring, vec![event], "bridge-recorded event on the session ring");
     }
 
     #[test]

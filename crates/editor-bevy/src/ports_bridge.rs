@@ -43,6 +43,10 @@ pub fn root() -> Option<CompositionRoot> {
 pub fn install_on_app(app: &mut bevy::prelude::App, root: CompositionRoot) {
     app.insert_resource(PortsRoot(root.clone()));
     editor_model::ports::install_composition_root(root);
+    // A fresh production root delivers through its own session
+    // (TASK-681): drop any host-installed narrow delivery port so
+    // actuator delivery cannot keep flowing to a stale adapter.
+    clear_actuator_delivery_port();
 }
 
 /// Run a closure with mutable access to the installed root's session,
@@ -179,6 +183,183 @@ pub fn with_runtime_mut<R, F: FnOnce(&mut dyn RuntimeSessionPort) -> R>(f: F) ->
 /// Read-only access to only the runtime sub-state.
 pub fn with_runtime<R, F: FnOnce(&dyn RuntimeSessionPort) -> R>(f: F) -> Option<R> {
     editor_model::ports::with_composition_root(|root| root.with_runtime(f)).flatten()
+}
+
+// ─── TASK-681: narrow actuator-delivery port for the evaluator ───
+//
+// The logic evaluator needs exactly two things from a session:
+// delivery of actuator outputs (submit/drain) and recording of
+// logic activations. [`ActuatorDeliveryPort`] is exactly that
+// contract — three methods, no fictive surface. Two adapters
+// implement it:
+//
+// - [`SessionActuatorDelivery`] adapts the current
+//   [`EditorSessionPort`] session (production preview/WASM): the
+//   session's own actuator bus and activation ring, with the same
+//   single-`try_lock`, drop-on-unavailable semantics the historic
+//   `with_session_mut` delivery had.
+// - A host without a full editor session (the play-window Player)
+//   installs its own minimal adapter performing only these three
+//   operations, instead of implementing the whole session port
+//   with `unimplemented!` stubs.
+//
+// An installed host adapter takes precedence; without one,
+// delivery resolves to the installed session's adapter. Both
+// adapters therefore see the same outputs and activation events.
+
+/// The evaluator's narrow session dependency (TASK-681): actuator
+/// delivery plus activation recording, nothing else.
+pub trait ActuatorDeliveryPort: Send {
+    /// Queue one actuator output for its consumer.
+    fn submit_actuator_output(&mut self, output: editor_model::runtime::ActuatorOutput);
+
+    /// Drain every queued actuator output, leaving the queue empty.
+    fn drain_actuator_outputs(&mut self) -> Vec<editor_model::runtime::ActuatorOutput>;
+
+    /// Record one logic activation event on the activation ring.
+    fn record_logic_activation(
+        &mut self,
+        event: editor_model::logic_activation::LogicActivationEvent,
+    );
+}
+
+/// Adapter over the current editor session (TASK-681): forwards
+/// delivery to the session-owned actuator bus and activation
+/// ring. Locking mirrors [`with_session_mut`] (one `try_lock`):
+/// delivery silently drops while the session is absent, contended
+/// or poisoned, and a drain then reads as empty.
+pub struct SessionActuatorDelivery {
+    session: Arc<Mutex<dyn EditorSessionPort>>,
+}
+
+impl SessionActuatorDelivery {
+    /// Adapt the given session behind the narrow port.
+    pub fn new(session: Arc<Mutex<dyn EditorSessionPort>>) -> Self {
+        Self { session }
+    }
+
+    /// Adapt the session installed in the border root, if any.
+    pub fn from_installed_session() -> Option<Self> {
+        root().and_then(|r| r.editor_session()).map(Self::new)
+    }
+
+    fn with_session<R, F: FnOnce(&mut dyn EditorSessionPort) -> R>(&self, f: F) -> Option<R> {
+        self.session.try_lock().ok().map(|mut guard| f(&mut *guard))
+    }
+}
+
+impl ActuatorDeliveryPort for SessionActuatorDelivery {
+    fn submit_actuator_output(&mut self, output: editor_model::runtime::ActuatorOutput) {
+        let _ = self.with_session(|s| s.runtime_actuator_outputs_mut().submit(output));
+    }
+
+    fn drain_actuator_outputs(&mut self) -> Vec<editor_model::runtime::ActuatorOutput> {
+        self.with_session(|s| s.runtime_actuator_outputs_mut().drain())
+            .unwrap_or_default()
+    }
+
+    fn record_logic_activation(
+        &mut self,
+        event: editor_model::logic_activation::LogicActivationEvent,
+    ) {
+        let _ = self.with_session(|s| {
+            editor_model::logic_activation::ring_push(s.logic_activation_ring_mut(), event);
+        });
+    }
+}
+
+thread_local! {
+    /// Host-installed narrow delivery port (TASK-681), mirroring
+    /// the border container's ambient-seam pattern: hosts that own
+    /// no editor session (the Player) install their adapter here.
+    static ACTUATOR_DELIVERY_PORT: std::cell::RefCell<
+        Option<Arc<Mutex<dyn ActuatorDeliveryPort>>>,
+    > = const { std::cell::RefCell::new(None) };
+}
+
+/// Install the host's narrow delivery adapter, replacing any
+/// previous one. While installed it receives every delivery the
+/// bridge makes, ahead of the session-backed adapter.
+pub fn install_actuator_delivery_port(port: Arc<Mutex<dyn ActuatorDeliveryPort>>) {
+    ACTUATOR_DELIVERY_PORT.with(|cell| *cell.borrow_mut() = Some(port));
+}
+
+/// Drop the host-installed narrow delivery adapter; delivery
+/// resolves to the installed session again.
+pub fn clear_actuator_delivery_port() {
+    ACTUATOR_DELIVERY_PORT.with(|cell| *cell.borrow_mut() = None);
+}
+
+/// Whether a host narrow delivery port is currently installed.
+pub fn actuator_delivery_port_installed() -> bool {
+    ACTUATOR_DELIVERY_PORT
+        .try_with(|cell| cell.borrow().is_some())
+        .unwrap_or(false)
+}
+
+fn installed_delivery_port() -> Option<Arc<Mutex<dyn ActuatorDeliveryPort>>> {
+    ACTUATOR_DELIVERY_PORT
+        .try_with(|cell| cell.borrow().clone())
+        .ok()
+        .flatten()
+}
+
+enum DeliveryTarget {
+    Installed(Arc<Mutex<dyn ActuatorDeliveryPort>>),
+    Session(SessionActuatorDelivery),
+}
+
+fn delivery_target() -> Option<DeliveryTarget> {
+    if let Some(port) = installed_delivery_port() {
+        return Some(DeliveryTarget::Installed(port));
+    }
+    SessionActuatorDelivery::from_installed_session().map(DeliveryTarget::Session)
+}
+
+/// Deliver one actuator output to the resolved adapter (TASK-681):
+/// the installed host port when present, else the current
+/// session's bus. Silently dropped when neither exists or the
+/// target is contended — the historic no-session behavior.
+pub fn deliver_actuator_output(output: editor_model::runtime::ActuatorOutput) {
+    match delivery_target() {
+        Some(DeliveryTarget::Installed(port)) => {
+            if let Ok(mut guard) = port.try_lock() {
+                guard.submit_actuator_output(output);
+            }
+        }
+        Some(DeliveryTarget::Session(mut adapter)) => {
+            adapter.submit_actuator_output(output);
+        }
+        None => {}
+    }
+}
+
+/// Drain every actuator output queued on the resolved adapter
+/// (TASK-681); empty when no adapter resolves.
+pub fn drain_actuator_deliveries() -> Vec<editor_model::runtime::ActuatorOutput> {
+    match delivery_target() {
+        Some(DeliveryTarget::Installed(port)) => port
+            .try_lock()
+            .map(|mut guard| guard.drain_actuator_outputs())
+            .unwrap_or_default(),
+        Some(DeliveryTarget::Session(mut adapter)) => adapter.drain_actuator_outputs(),
+        None => Vec::new(),
+    }
+}
+
+/// Record one logic activation on the resolved adapter (TASK-681).
+pub fn record_logic_activation(event: editor_model::logic_activation::LogicActivationEvent) {
+    match delivery_target() {
+        Some(DeliveryTarget::Installed(port)) => {
+            if let Ok(mut guard) = port.try_lock() {
+                guard.record_logic_activation(event);
+            }
+        }
+        Some(DeliveryTarget::Session(mut adapter)) => {
+            adapter.record_logic_activation(event);
+        }
+        None => {}
+    }
 }
 
 /// The installed root's project store, if wired.
