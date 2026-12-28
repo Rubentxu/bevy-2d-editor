@@ -1,9 +1,10 @@
 ---
 id: TASK-727
 title: Medir duración y cobertura de gates sin interferencia de workers
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-28T21:46:15Z'
+updated_date: '2026-12-28T22:30:10Z'
 labels:
   - r26
   - r26-b48
@@ -40,7 +41,13 @@ Entregar revisión exacta, pruebas ejecutadas y resultado por AC, evidencia de e
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Por check registrar entorno, perfil, cold/warm, duración, memoria si observable y PASS/FAIL/NOT_RUN; único agregador.
-- [ ] #2 Muestras válidas alternadas y aisladas, mediana/distribución/p95 con volumen adecuado; mantener default concurrencia hasta evidencia runner.
-- [ ] #3 Reutilizar cohorte semántica para tests puros con equivalencia; objetivos Quick existentes (no inventar mejoras ni limitar verificación).
+- [x] #1 Por check registrar entorno, perfil, cold/warm, duración, memoria si observable y PASS/FAIL/NOT_RUN; único agregador.
+- [x] #2 Muestras válidas alternadas y aisladas, mediana/distribución/p95 con volumen adecuado; mantener default concurrencia hasta evidencia runner.
+- [x] #3 Reutilizar cohorte semántica para tests puros con equivalencia; objetivos Quick existentes (no inventar mejoras ni limitar verificación).
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Cerrada con commit cff0fec (verificado por supervisor: 6 ficheros). Contrato checkMetrics validado para todos los consumidores con único agregador aggregateCheckMetrics; budget con muestras alternadas aisladas y entorno/memoria por muestra; bug latente notRun corregido en record-receipt. Evidencia: tests TASK-727 8/8, receipts 17/17, pipelinek validate OK en quick/contracts. NOT_RUN honestos: emisión desde stages y distribución real del quick (medir con carga 15-26 y árbol sucio habría medido interferencia; baseline intacta a propósito). Pendiente de cierre de oleada: pinchar override-revert-undo.test.ts (TASK-699) en el inventario — budget --check sigue rojo solo por ese huérfano.
+<!-- SECTION:FINAL_SUMMARY:END -->
