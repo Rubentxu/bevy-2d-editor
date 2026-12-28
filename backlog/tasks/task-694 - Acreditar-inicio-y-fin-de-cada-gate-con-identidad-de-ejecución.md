@@ -1,9 +1,10 @@
 ---
 id: TASK-694
 title: Acreditar inicio y fin de cada gate con identidad de ejecución
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-28T21:39:53Z'
+updated_date: '2026-12-28T22:00:56Z'
 labels:
   - r26
   - r26-b01
@@ -38,7 +39,13 @@ Entregar revisión exacta, pruebas ejecutadas y resultado por AC, evidencia de e
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Stamp por run con HEAD inicial, huella dirty/untracked, identidad herramienta/target/perfil y origen de evidencias; comprobar ambos extremos antes de PASS.
-- [ ] #2 Dos commits limpios diferentes, modificaciones durante ejecución y dos runs simultáneos se rechazan o aíslan sin sobrescribir evidencia ajena; un run idéntico acredita atomicidad.
-- [ ] #3 Receipts antiguos o identidad incompleta no se reutilizan como PASS; conservar checks obligatorios, contrato de backlog-close y evidencia por criterio.
+- [x] #1 Stamp por run con HEAD inicial, huella dirty/untracked, identidad herramienta/target/perfil y origen de evidencias; comprobar ambos extremos antes de PASS.
+- [x] #2 Dos commits limpios diferentes, modificaciones durante ejecución y dos runs simultáneos se rechazan o aíslan sin sobrescribir evidencia ajena; un run idéntico acredita atomicidad.
+- [x] #3 Receipts antiguos o identidad incompleta no se reutilizan como PASS; conservar checks obligatorios, contrato de backlog-close y evidencia por criterio.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Cerrada; cambios en commit 3aaebf7 ya en origin/main (índice compartido con TASK-701, contenido íntegro; verificado por supervisor: receipts.test.mjs 12/12 pass reproducido, stamp pipeline-run-stamp/v1 presente). Identidad por run: treeKey incluye HEAD, stamp JSON por run con claim atómico, mint verifica ambos extremos, receipt sin identidad completa nunca PASS. pipelinek validate OK en quick y contracts. Límites declarados: gate Quick real FAIL preexistente ajeno (orphan override-revert-undo.test.ts de TASK-699 pendiente de pin en inventario, lo recoge b47/cierre de oleada); contracts real NOT_RUN; run crasheado bloquea su stamp hasta TTL.
+<!-- SECTION:FINAL_SUMMARY:END -->
