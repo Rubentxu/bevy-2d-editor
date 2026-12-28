@@ -21,6 +21,13 @@
 //! crate root; the tests below pin it to this parser and to
 //! `SimulationRulesVersion::expand_token`.
 //!
+//! Consumers (TASK-713): `play-window`'s `cli` seam resolves
+//! `--script`/`--inputs` into text and feeds it to
+//! [`parse_script`] here; its window keyboard adapter maps
+//! physical keys onto [`TickInput`] presentation-side. Neither
+//! re-implements this grammar — the extractor and the advance
+//! below stay the only homes.
+//!
 //! Script advance (TASK-684): [`advance_action`] is the single
 //! home of "expand one action, feed its steps, stop at the
 //! first terminal step inside the token" that `play-scene` and

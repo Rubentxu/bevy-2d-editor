@@ -45,6 +45,15 @@
 //!   100 ms currency (TASK-633): at 60 Hz each token expands
 //!   to six steps with a single jump edge, and RESULT `ticks`
 //!   count tokens, exactly as `play-scene`.
+//! - **Input / CLI / pause seams** (TASK-713): flag parsing is
+//!   the pure `cli::parse_cli_args` (script *source* recorded,
+//!   file read deferred to `Cli::resolve_script`; script grammar
+//!   stays in `editor_bevy::play_script`, consumed once); the
+//!   keyboard adapter (`keyboard` module) owns the alias union
+//!   and its arrow projection/restore; pause, jump-edge capture
+//!   while paused and the focus-loss boundary (`pause` module)
+//!   own `PlayerWindowState`. Each seam changes for its own
+//!   reason; flags, exit codes and behaviour are unchanged.
 //! - **Input**: a presentation-side adapter captures, every
 //!   `PreUpdate`, the union intention (arrows or `A`/`D`, plus
 //!   `Space`) from the untouched physical device state (TASK-676:
@@ -160,27 +169,19 @@ use gameplay_runtime::{
     pickup_burst_system, pickup_collision_system,
 };
 
-/// Gate for every fixed-step simulation system: while paused — or
-/// on the frame a restart landed in `PreUpdate` — no fixed step
-/// runs. The accumulator still consumes its banked timesteps in
-/// the gated schedule run, so pause/restart take effect on the
-/// very frame they are pressed, not one tick later (banking the
-/// frame's delta happens inside `FixedMain`, after `PreUpdate`,
-/// so discarding overstep from `PreUpdate` would be too early).
-fn fixed_step_allowed(state: Res<PlayerWindowState>) -> bool {
-    !state.paused && !state.restart_suppress
-}
-
-/// Clears the one-frame restart suppression (set in `PreUpdate`,
-/// consumed by the same frame's `FixedMain`, cleared in `Update`).
-fn clear_restart_suppress(mut state: ResMut<PlayerWindowState>) {
-    state.restart_suppress = false;
-}
 /// Texture-less loader sprites whose transform scale is 1 fall back
 /// to the preview/offscreen colour quad size.
 const SPRITE_QUAD_SIZE: f32 = 100.0;
 
-const HELP: &str = "\
+/// CLI seam (TASK-713): argument parsing and script-source
+/// resolution. Pure `parse_cli_args` over an explicit argument
+/// list, separated from the environment/filesystem (`parse_cli`
+/// + `Cli::resolve_script`); script grammar stays in
+/// `editor_bevy::play_script` and is consumed, never duplicated.
+mod cli {
+    use super::*;
+
+    pub(super) const HELP: &str = "\
 play-window — play an editor scene in a native Bevy window (TASK-575)
 
 Usage:
@@ -245,7 +246,216 @@ the same simulation as play-scene; no gravity); scenes authoring
 game.PlatformProfile actors run profile=platformer (shared gravity/landing,
 TASK-578). Project, scene and profile are printed at startup and shown in
 the window title.
-";
+    ";
+
+    #[derive(Debug, Clone, PartialEq)]
+    pub(super) enum Mode {
+        Window,
+        Headless,
+    }
+
+    /// Where the headless script text comes from, before resolution
+    /// (the `cli` seam): the pure parser records the source and
+    /// validates its combinations; reading a `--script` file is the
+    /// separate IO step in [`Cli::resolve_script`]. Script *grammar*
+    /// is never parsed here — the resolved text feeds
+    /// `editor_bevy::play_script::parse_script` exactly once
+    /// (TASK-659/684/685, corpus shared with the JS comparator).
+    #[derive(Debug, Clone, PartialEq)]
+    pub(super) enum ScriptSource {
+        File(PathBuf),
+        Inline(String),
+    }
+
+    #[derive(Debug, Clone)]
+    pub(super) struct Cli {
+        pub(super) scene: Option<PathBuf>,
+        pub(super) project: Option<PathBuf>,
+        pub(super) mode: Mode,
+        pub(super) script: Option<ScriptSource>,
+        /// Script text after [`Cli::resolve_script`]: the inline
+        /// `--inputs` text, or the `--script` file contents once
+        /// read; `None` in window mode and campaign-headless runs
+        /// (per-level scripts are read by the campaign runner).
+        pub(super) script_text: Option<String>,
+        pub(super) trace: bool,
+        pub(super) campaign: Option<PathBuf>,
+        pub(super) from: Option<String>,
+        pub(super) save_dir: Option<PathBuf>,
+        pub(super) game_id: Option<String>,
+        pub(super) no_save: bool,
+        pub(super) new_game: bool,
+    }
+
+    impl Cli {
+        /// Resolve the script source into `script_text` (the IO half
+        /// of the `cli` seam): `--script` files are read here with
+        /// the historical error wording; `--inputs` text is already
+        /// in hand. Pure parsing/validation lives in
+        /// `parse_cli_args`; this step runs once from `parse_cli`
+        /// before any scene loads, preserving error precedence and
+        /// the exit-3 usage path in `main`.
+        pub(super) fn resolve_script(&mut self) -> Result<(), String> {
+            self.script_text = match &self.script {
+                Some(ScriptSource::File(path)) => Some(
+                    std::fs::read_to_string(path)
+                        .map_err(|e| format!("cannot read script {}: {e}", path.display()))?,
+                ),
+                Some(ScriptSource::Inline(text)) => Some(text.clone()),
+                None => None,
+            };
+            Ok(())
+        }
+    }
+
+    /// Pure CLI parser (the `cli` seam): takes the argument list
+    /// instead of reading the environment and never touches the
+    /// filesystem — a `--script` path is recorded as
+    /// [`ScriptSource::File`] for `Cli::resolve_script`. Flags,
+    /// validation order and error strings are the historical
+    /// ones `main` maps to help / exit 3.
+    pub(super) fn parse_cli_args(args: &[String]) -> Result<Option<Cli>, String> {
+        let mut scene: Option<PathBuf> = None;
+        let mut project: Option<PathBuf> = None;
+        let mut script: Option<PathBuf> = None;
+        let mut inputs: Option<String> = None;
+        let mut campaign: Option<PathBuf> = None;
+        let mut from: Option<String> = None;
+        let mut save_dir: Option<PathBuf> = None;
+        let mut game_id: Option<String> = None;
+        let mut headless = false;
+        let mut window = false;
+        let mut trace = false;
+        let mut no_save = false;
+        let mut new_game = false;
+        let mut i = 0;
+        while i < args.len() {
+            let arg = args[i].clone();
+            i += 1;
+            match arg.as_str() {
+                "--help" | "-h" => return Ok(None),
+                "--window" => window = true,
+                "--headless" => headless = true,
+                "--trace" => trace = true,
+                "--no-save" => no_save = true,
+                "--new-game" => new_game = true,
+                "--scene" | "--project" | "--script" | "--inputs" | "--campaign" | "--from"
+                | "--save-dir" | "--game-id" => {
+                    let value = args
+                        .get(i)
+                        .ok_or_else(|| format!("missing value for `{arg}`"))?;
+                    i += 1;
+                    match arg.as_str() {
+                        "--scene" => scene = Some(PathBuf::from(value)),
+                        "--project" => project = Some(PathBuf::from(value)),
+                        "--script" => script = Some(PathBuf::from(value)),
+                        "--campaign" => campaign = Some(PathBuf::from(value)),
+                        "--from" => from = Some(value.clone()),
+                        "--save-dir" => save_dir = Some(PathBuf::from(value)),
+                        "--game-id" => game_id = Some(value.clone()),
+                        _ => inputs = Some(value.clone()),
+                    }
+                }
+                other => return Err(format!("unknown argument `{other}`")),
+            }
+        }
+        if headless && window {
+            return Err("pass only one of --window / --headless".to_string());
+        }
+        let mode = if headless {
+            Mode::Headless
+        } else {
+            Mode::Window
+        };
+        if campaign.is_none() {
+            for (present, flag) in [
+                (from.is_some(), "--from"),
+                (save_dir.is_some(), "--save-dir"),
+                (game_id.is_some(), "--game-id"),
+                (no_save, "--no-save"),
+                (new_game, "--new-game"),
+            ] {
+                if present {
+                    return Err(format!("{flag} needs --campaign <campana.json>"));
+                }
+            }
+            if scene.is_none() {
+                return Err("missing required --scene <scene.json>".to_string());
+            }
+        }
+        if campaign.is_some() && mode == Mode::Headless && scene.is_some() {
+            return Err(
+                "--scene is not used with --campaign --headless (the chain runs from the resume level or --from)"
+                    .to_string(),
+            );
+        }
+        let script = match (&mode, &script, &inputs) {
+            (Mode::Window, None, None) => None,
+            (Mode::Window, _, _) => {
+                return Err(
+                    "--script/--inputs need --headless (window mode reads the real keyboard)"
+                        .to_string(),
+                );
+            }
+            (Mode::Headless, _, _) if campaign.is_some() => {
+                if script.is_some() || inputs.is_some() {
+                    return Err(
+                        "--script/--inputs are not used with --campaign --headless (per-level scripts/<id>.win.txt beside the catalog)"
+                            .to_string(),
+                    );
+                }
+                None
+            }
+            (Mode::Headless, Some(path), None) => Some(ScriptSource::File(path.clone())),
+            (Mode::Headless, None, Some(text)) => Some(ScriptSource::Inline(text.clone())),
+            (Mode::Headless, Some(_), Some(_)) => {
+                return Err("pass only one of --script / --inputs".to_string());
+            }
+            (Mode::Headless, None, None) => {
+                return Err(
+                    "missing inputs: pass --headless with --script <file> or --inputs <tokens>"
+                        .to_string(),
+                );
+            }
+        };
+        let script_text = match &script {
+            Some(ScriptSource::Inline(text)) => Some(text.clone()),
+            _ => None,
+        };
+        if trace && mode == Mode::Window {
+            return Err("--trace needs --headless".to_string());
+        }
+        Ok(Some(Cli {
+            scene,
+            project,
+            mode,
+            script,
+            script_text,
+            trace,
+            campaign,
+            from,
+            save_dir,
+            game_id,
+            no_save,
+            new_game,
+        }))
+    }
+
+    /// Environment-reading entry point: pure-parse `std::env::args`,
+    /// then resolve the script source (the only filesystem step).
+    pub(super) fn parse_cli() -> Result<Option<Cli>, String> {
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        let mut cli = parse_cli_args(&args)?;
+        if let Some(cli) = cli.as_mut() {
+            cli.resolve_script()?;
+        }
+        Ok(cli)
+    }
+}
+
+use self::cli::{Cli, HELP, Mode, parse_cli};
+#[cfg(test)]
+use self::cli::{ScriptSource, parse_cli_args};
 
 /// Generic run identity, derived from paths and file contents only —
 /// no project or game name is ever embedded in this binary.
@@ -488,172 +698,6 @@ fn code_for_outcome(outcome: MatchOutcome) -> i32 {
     }
 }
 
-/// Pure keyboard→simulation mapping (the input adapter's contract):
-/// physical arrows and `A`/`D` are the same simulation input, and
-/// `Space` is jump. The intention is the union of the alias keys:
-/// releasing one alias while the other stays held keeps the
-/// direction (TASK-676). Production captures this union every
-/// `PreUpdate` from the untouched physical device state
-/// (`capture_keyboard_intention`), projects it onto the arrow
-/// keys only inside the fixed steps the legacy movement reader
-/// consumes (`project_keyboard_intention`), and restores the
-/// physical arrow bits afterwards (`restore_physical_arrows`) —
-/// the device state is never rewritten from the `A`/`D` aliases.
-fn tick_input_from_keys(pressed: impl Fn(KeyCode) -> bool) -> TickInput {
-    TickInput {
-        left: pressed(KeyCode::ArrowLeft) || pressed(KeyCode::KeyA),
-        right: pressed(KeyCode::ArrowRight) || pressed(KeyCode::KeyD),
-        jump: pressed(KeyCode::Space),
-    }
-}
-
-#[derive(Debug, Clone, PartialEq)]
-enum Mode {
-    Window,
-    Headless,
-}
-
-#[derive(Debug, Clone)]
-struct Cli {
-    scene: Option<PathBuf>,
-    project: Option<PathBuf>,
-    mode: Mode,
-    script_text: Option<String>,
-    trace: bool,
-    campaign: Option<PathBuf>,
-    from: Option<String>,
-    save_dir: Option<PathBuf>,
-    game_id: Option<String>,
-    no_save: bool,
-    new_game: bool,
-}
-
-fn parse_cli() -> Result<Option<Cli>, String> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let mut scene: Option<PathBuf> = None;
-    let mut project: Option<PathBuf> = None;
-    let mut script: Option<PathBuf> = None;
-    let mut inputs: Option<String> = None;
-    let mut campaign: Option<PathBuf> = None;
-    let mut from: Option<String> = None;
-    let mut save_dir: Option<PathBuf> = None;
-    let mut game_id: Option<String> = None;
-    let mut headless = false;
-    let mut window = false;
-    let mut trace = false;
-    let mut no_save = false;
-    let mut new_game = false;
-    let mut i = 0;
-    while i < args.len() {
-        let arg = args[i].clone();
-        i += 1;
-        match arg.as_str() {
-            "--help" | "-h" => return Ok(None),
-            "--window" => window = true,
-            "--headless" => headless = true,
-            "--trace" => trace = true,
-            "--no-save" => no_save = true,
-            "--new-game" => new_game = true,
-            "--scene" | "--project" | "--script" | "--inputs" | "--campaign" | "--from"
-            | "--save-dir" | "--game-id" => {
-                let value = args
-                    .get(i)
-                    .ok_or_else(|| format!("missing value for `{arg}`"))?;
-                i += 1;
-                match arg.as_str() {
-                    "--scene" => scene = Some(PathBuf::from(value)),
-                    "--project" => project = Some(PathBuf::from(value)),
-                    "--script" => script = Some(PathBuf::from(value)),
-                    "--campaign" => campaign = Some(PathBuf::from(value)),
-                    "--from" => from = Some(value.clone()),
-                    "--save-dir" => save_dir = Some(PathBuf::from(value)),
-                    "--game-id" => game_id = Some(value.clone()),
-                    _ => inputs = Some(value.clone()),
-                }
-            }
-            other => return Err(format!("unknown argument `{other}`")),
-        }
-    }
-    if headless && window {
-        return Err("pass only one of --window / --headless".to_string());
-    }
-    let mode = if headless {
-        Mode::Headless
-    } else {
-        Mode::Window
-    };
-    if campaign.is_none() {
-        for (present, flag) in [
-            (from.is_some(), "--from"),
-            (save_dir.is_some(), "--save-dir"),
-            (game_id.is_some(), "--game-id"),
-            (no_save, "--no-save"),
-            (new_game, "--new-game"),
-        ] {
-            if present {
-                return Err(format!("{flag} needs --campaign <campana.json>"));
-            }
-        }
-        if scene.is_none() {
-            return Err("missing required --scene <scene.json>".to_string());
-        }
-    }
-    if campaign.is_some() && mode == Mode::Headless && scene.is_some() {
-        return Err(
-            "--scene is not used with --campaign --headless (the chain runs from the resume level or --from)"
-                .to_string(),
-        );
-    }
-    let script_text = match (&mode, &script, &inputs) {
-        (Mode::Window, None, None) => None,
-        (Mode::Window, _, _) => {
-            return Err(
-                "--script/--inputs need --headless (window mode reads the real keyboard)"
-                    .to_string(),
-            );
-        }
-        (Mode::Headless, _, _) if campaign.is_some() => {
-            if script.is_some() || inputs.is_some() {
-                return Err(
-                    "--script/--inputs are not used with --campaign --headless (per-level scripts/<id>.win.txt beside the catalog)"
-                        .to_string(),
-                );
-            }
-            None
-        }
-        (Mode::Headless, Some(path), None) => Some(
-            std::fs::read_to_string(path)
-                .map_err(|e| format!("cannot read script {}: {e}", path.display()))?,
-        ),
-        (Mode::Headless, None, Some(text)) => Some(text.clone()),
-        (Mode::Headless, Some(_), Some(_)) => {
-            return Err("pass only one of --script / --inputs".to_string());
-        }
-        (Mode::Headless, None, None) => {
-            return Err(
-                "missing inputs: pass --headless with --script <file> or --inputs <tokens>"
-                    .to_string(),
-            );
-        }
-    };
-    if trace && mode == Mode::Window {
-        return Err("--trace needs --headless".to_string());
-    }
-    Ok(Some(Cli {
-        scene,
-        project,
-        mode,
-        script_text,
-        trace,
-        campaign,
-        from,
-        save_dir,
-        game_id,
-        no_save,
-        new_game,
-    }))
-}
-
 fn fmt_position(position: Option<(f32, f32)>) -> String {
     match position {
         Some((x, y)) => format!("({x},{y})"),
@@ -675,55 +719,343 @@ fn player_position_in_world(world: &World) -> Option<(f32, f32)> {
 
 // ─── Input adapter + window state (presentation side only) ───────
 
-/// Windowed-play state mirrored next to the simulation's own
-/// `MatchState` (which stays the single source of score/outcome).
-#[derive(Debug, Default, Resource)]
-struct PlayerWindowState {
-    paused: bool,
-    terminal: bool,
-    /// Set by the restart frame; gates that frame's fixed steps.
-    restart_suppress: bool,
-    /// Previous-frame pressed memory for P/R/Esc/Q. Edge detection
-    /// combines this with `just_pressed`: the engine clears
-    /// `just_pressed` in `PreUpdate` before systems after
-    /// `InputSystems` run, so a direct `press()` driver would lose
-    /// it (the real winit path re-latches it from messages in the
-    /// same pass). `pressed`-edge covers drivers, `just_pressed`
-    /// covers sub-frame taps on the real path.
-    prev_p: bool,
-    prev_r: bool,
-    prev_quit: bool,
-    prev_q: bool,
-}
+/// Keyboard seam (TASK-713): the presentation-side input
+/// adapter — pure key→`TickInput` mapping, the captured union
+/// intention, its projection onto the arrows for the fixed
+/// steps, and the physical-arrow restore. Reasons to change
+/// here (aliases, focus/pause boundaries reset it from `pause`)
+/// are distinct from CLI parsing and from pause state.
+mod keyboard {
+    use super::*;
 
-fn key_edge(keys: &ButtonInput<KeyCode>, key: KeyCode, previous: &mut bool) -> bool {
-    let now = keys.pressed(key);
-    let edge = (now && !*previous) || keys.just_pressed(key);
-    *previous = now;
-    edge
-}
+    /// Pure keyboard→simulation mapping (the input adapter's contract):
+    /// physical arrows and `A`/`D` are the same simulation input, and
+    /// `Space` is jump. The intention is the union of the alias keys:
+    /// releasing one alias while the other stays held keeps the
+    /// direction (TASK-676). Production captures this union every
+    /// `PreUpdate` from the untouched physical device state
+    /// (`capture_keyboard_intention`), projects it onto the arrow
+    /// keys only inside the fixed steps the legacy movement reader
+    /// consumes (`project_keyboard_intention`), and restores the
+    /// physical arrow bits afterwards (`restore_physical_arrows`) —
+    /// the device state is never rewritten from the `A`/`D` aliases.
+    pub(super) fn tick_input_from_keys(pressed: impl Fn(KeyCode) -> bool) -> TickInput {
+        TickInput {
+            left: pressed(KeyCode::ArrowLeft) || pressed(KeyCode::KeyA),
+            right: pressed(KeyCode::ArrowRight) || pressed(KeyCode::KeyD),
+            jump: pressed(KeyCode::Space),
+        }
+    }
 
-/// Derived keyboard intention (TASK-676): the pure union of the
-/// physical arrows and `A`/`D` captured from the untouched device
-/// state, plus the physical arrow snapshot written back by the
-/// `PostUpdate` restore after the fixed steps consumed the
-/// projected arrows. `a_held`/`d_held` keep the last physical
-/// `A`/`D` state; the pause/focus/restart/transition boundaries
-/// reset the whole memory so no stale alias leaks across them.
-#[derive(Debug, Default, Resource)]
-struct WasdMirrorState {
-    a_held: bool,
-    d_held: bool,
-    intention: TickInput,
-    physical_left: bool,
-    physical_right: bool,
-}
+    /// Derived keyboard intention (TASK-676): the pure union of the
+    /// physical arrows and `A`/`D` captured from the untouched device
+    /// state, plus the physical arrow snapshot written back by the
+    /// `PostUpdate` restore after the fixed steps consumed the
+    /// projected arrows. `a_held`/`d_held` keep the last physical
+    /// `A`/`D` state; the pause/focus/restart/transition boundaries
+    /// reset the whole memory so no stale alias leaks across them.
+    #[derive(Debug, Default, Resource)]
+    pub(super) struct WasdMirrorState {
+        pub(super) a_held: bool,
+        pub(super) d_held: bool,
+        pub(super) intention: TickInput,
+        pub(super) physical_left: bool,
+        pub(super) physical_right: bool,
+    }
 
-impl WasdMirrorState {
-    fn reset(&mut self) {
-        *self = Self::default();
+    impl WasdMirrorState {
+        pub(super) fn reset(&mut self) {
+            *self = Self::default();
+        }
+    }
+
+    pub(super) const GAMEPLAY_KEYS: [KeyCode; 5] = [
+        KeyCode::ArrowLeft,
+        KeyCode::ArrowRight,
+        KeyCode::Space,
+        KeyCode::KeyA,
+        KeyCode::KeyD,
+    ];
+
+    pub(super) fn key_edge(keys: &ButtonInput<KeyCode>, key: KeyCode, previous: &mut bool) -> bool {
+        let now = keys.pressed(key);
+        let edge = (now && !*previous) || keys.just_pressed(key);
+        *previous = now;
+        edge
+    }
+
+    /// Capture the keyboard intention as the union of the alias keys
+    /// (TASK-676): a pure read of the physical device state through
+    /// `tick_input_from_keys` — the same logic the token-mapping test
+    /// pins. Nothing is written to the device here, so releasing `A`
+    /// while the physical `ArrowLeft` stays held (or vice versa) can
+    /// never release the other alias: the union simply stays true
+    /// until both aliases are up. Runs in `PreUpdate` after the
+    /// engine keyboard system; the arrow bits it reads are physical
+    /// because `restore_physical_arrows` wrote the previous frame's
+    /// snapshot back in `PostUpdate`.
+    pub(super) fn capture_keyboard_intention(
+        keys: Res<ButtonInput<KeyCode>>,
+        mut state: ResMut<WasdMirrorState>,
+    ) {
+        state.intention = tick_input_from_keys(|key| keys.pressed(key));
+        state.physical_left = keys.pressed(KeyCode::ArrowLeft);
+        state.physical_right = keys.pressed(KeyCode::ArrowRight);
+        state.a_held = keys.pressed(KeyCode::KeyA);
+        state.d_held = keys.pressed(KeyCode::KeyD);
+    }
+
+    /// Project the captured union onto `ArrowLeft`/`ArrowRight` for
+    /// the fixed steps that read only the arrows (the legacy movement
+    /// system; the platform integrator reads the union itself, so
+    /// the projection is a no-op for it). Runs in `FixedUpdate`
+    /// before those readers, gated like every simulation system.
+    /// `Space` is never projected: its physical bit already is the
+    /// jump input the edge capture latches.
+    pub(super) fn project_keyboard_intention(
+        mut keys: ResMut<ButtonInput<KeyCode>>,
+        state: Res<WasdMirrorState>,
+    ) {
+        if state.intention.left {
+            keys.press(KeyCode::ArrowLeft);
+        } else {
+            keys.release(KeyCode::ArrowLeft);
+        }
+        if state.intention.right {
+            keys.press(KeyCode::ArrowRight);
+        } else {
+            keys.release(KeyCode::ArrowRight);
+        }
+    }
+
+    /// Write the physical arrow snapshot back after the fixed steps
+    /// consumed the projection (TASK-676): the device bits again say
+    /// exactly what the player's fingers do, so the next frame's
+    /// union reads untainted physical state — no alias can stick,
+    /// and no physical arrow is ever lost to a projected release.
+    pub(super) fn restore_physical_arrows(
+        mut keys: ResMut<ButtonInput<KeyCode>>,
+        state: Res<WasdMirrorState>,
+    ) {
+        if state.physical_left {
+            keys.press(KeyCode::ArrowLeft);
+        } else {
+            keys.release(KeyCode::ArrowLeft);
+        }
+        if state.physical_right {
+            keys.press(KeyCode::ArrowRight);
+        } else {
+            keys.release(KeyCode::ArrowRight);
+        }
     }
 }
+
+/// Pause/focus seam (TASK-713): windowed-play pause state,
+/// the fixed-step gate, jump-edge capture while paused, and
+/// the focus-loss boundary. Restart stays at the crate root
+/// for now because it also drives the campaign-new-game
+/// transition (TASK-735's seam).
+mod pause {
+    use super::*;
+
+    /// Windowed-play state mirrored next to the simulation's own
+    /// `MatchState` (which stays the single source of score/outcome).
+    #[derive(Debug, Default, Resource)]
+    pub(super) struct PlayerWindowState {
+        pub(super) paused: bool,
+        pub(super) terminal: bool,
+        /// Set by the restart frame; gates that frame's fixed steps.
+        pub(super) restart_suppress: bool,
+        /// Previous-frame pressed memory for P/R/Esc/Q. Edge detection
+        /// combines this with `just_pressed`: the engine clears
+        /// `just_pressed` in `PreUpdate` before systems after
+        /// `InputSystems` run, so a direct `press()` driver would lose
+        /// it (the real winit path re-latches it from messages in the
+        /// same pass). `pressed`-edge covers drivers, `just_pressed`
+        /// covers sub-frame taps on the real path.
+        pub(super) prev_p: bool,
+        pub(super) prev_r: bool,
+        pub(super) prev_quit: bool,
+        pub(super) prev_q: bool,
+    }
+
+    /// Gate for every fixed-step simulation system: while paused — or
+    /// on the frame a restart landed in `PreUpdate` — no fixed step
+    /// runs. The accumulator still consumes its banked timesteps in
+    /// the gated schedule run, so pause/restart take effect on the
+    /// very frame they are pressed, not one tick later (banking the
+    /// frame's delta happens inside `FixedMain`, after `PreUpdate`,
+    /// so discarding overstep from `PreUpdate` would be too early).
+    pub(super) fn fixed_step_allowed(state: Res<PlayerWindowState>) -> bool {
+        !state.paused && !state.restart_suppress
+    }
+
+    /// Clears the one-frame restart suppression (set in `PreUpdate`,
+    /// consumed by the same frame's `FixedMain`, cleared in `Update`).
+    pub(super) fn clear_restart_suppress(mut state: ResMut<PlayerWindowState>) {
+        state.restart_suppress = false;
+    }
+
+    /// Release every gameplay key (A/D and the arrows included),
+    /// reset the derived intention/snapshot memory, and discard any
+    /// latched jump edge — the shared boundary both focus loss and
+    /// pause entry apply (TASK-600; the platform clock gets the
+    /// same reset, TASK-578), so nothing held or tapped before the
+    /// boundary leaks movement or a jump across it.
+    fn release_gameplay_keys(
+        keys: &mut ButtonInput<KeyCode>,
+        mirror: &mut WasdMirrorState,
+        jump: &mut JumpState,
+        platform: Option<&mut PlatformClock>,
+    ) {
+        for key in GAMEPLAY_KEYS {
+            keys.release(key);
+        }
+        mirror.reset();
+        jump.space_was_pressed = false;
+        jump.pending_edge = false;
+        if let Some(clock) = platform {
+            clock.space_was_pressed = false;
+            clock.pending_edge = false;
+        }
+    }
+
+    /// Every-frame jump-edge capture (TASK-600): observations run
+    /// on every render frame in `PreUpdate`, even frames where no
+    /// fixed step runs, so a brief tap between fixed steps is
+    /// latched (`pending_edge`) and conserved until the first
+    /// effective `FixedUpdate` consumes it. While paused the
+    /// capture discards instead: a tap made during pause is dropped
+    /// here (and by `consume_jump_edge_while_paused`), never fired
+    /// on resume (AC2).
+    pub(super) fn capture_jump_edge_window(
+        keys: Res<ButtonInput<KeyCode>>,
+        vtime: Res<Time<Virtual>>,
+        state: Res<PlayerWindowState>,
+        mut jump: Option<ResMut<JumpState>>,
+        mut platform: Option<ResMut<PlatformClock>>,
+    ) {
+        let pressed_now = keys.pressed(KeyCode::Space);
+        let just_pressed = keys.just_pressed(KeyCode::Space);
+        let paused = state.paused || vtime.is_paused();
+        if let Some(jump) = jump.as_deref_mut() {
+            if paused {
+                discard_jump_edge(
+                    &mut jump.space_was_pressed,
+                    &mut jump.pending_edge,
+                    pressed_now,
+                );
+            } else {
+                observe_jump_edge(
+                    &mut jump.space_was_pressed,
+                    &mut jump.pending_edge,
+                    pressed_now,
+                    just_pressed,
+                );
+            }
+        }
+        if let Some(clock) = platform.as_deref_mut() {
+            if paused {
+                discard_jump_edge(
+                    &mut clock.space_was_pressed,
+                    &mut clock.pending_edge,
+                    pressed_now,
+                );
+            } else {
+                observe_jump_edge(
+                    &mut clock.space_was_pressed,
+                    &mut clock.pending_edge,
+                    pressed_now,
+                    just_pressed,
+                );
+            }
+        }
+    }
+
+    /// Focus loss must never leave stuck keys: release every gameplay
+    /// key (A/D included, plus the derived intention and physical
+    /// snapshot memory) and reset the
+    /// jump edge memory (otherwise a Space held when focus was lost
+    /// would look like a fresh press on refocus). TASK-600: the
+    /// latched pending edge is discarded with the same boundary.
+    pub(super) fn clear_keys_on_focus_loss(
+        mut keys: ResMut<ButtonInput<KeyCode>>,
+        mut jump: ResMut<JumpState>,
+        mut platform: Option<ResMut<PlatformClock>>,
+        mut mirror: ResMut<WasdMirrorState>,
+        mut reader: MessageReader<WindowFocused>,
+    ) {
+        for event in reader.read() {
+            if !event.focused {
+                release_gameplay_keys(&mut keys, &mut mirror, &mut jump, platform.as_deref_mut());
+            }
+        }
+    }
+
+    /// `P` toggles pause (ignored once the match is terminal; `R` is
+    /// the way out of a finished match). Pausing `Time<Virtual>` stops
+    /// the fixed schedule, which freezes the whole simulation.
+    /// TASK-600 (AC4/AC2): entering pause releases every gameplay key
+    /// (A/D and the arrows included, derived intention and physical
+    /// snapshot memory reset) and discards any latched jump edge, so nothing held or
+    /// tapped before/during the pause leaks movement or a jump into
+    /// the resumed run; keys take effect again on a fresh press.
+    pub(super) fn pause_toggle(
+        mut keys: ResMut<ButtonInput<KeyCode>>,
+        mut vtime: ResMut<Time<Virtual>>,
+        mut state: ResMut<PlayerWindowState>,
+        mut jump: ResMut<JumpState>,
+        mut platform: Option<ResMut<PlatformClock>>,
+        mut mirror: ResMut<WasdMirrorState>,
+    ) {
+        let edge = key_edge(&keys, KeyCode::KeyP, &mut state.prev_p);
+        if state.terminal || !edge {
+            return;
+        }
+        if vtime.is_paused() {
+            vtime.unpause();
+            state.paused = false;
+            println!("play-window: resumed");
+        } else {
+            vtime.pause();
+            state.paused = true;
+            release_gameplay_keys(&mut keys, &mut mirror, &mut jump, platform.as_deref_mut());
+            println!("play-window: paused (P resume, R restart)");
+        }
+    }
+
+    /// While paused, keep consuming the Space edge memory so a press
+    /// made during pause does not fire a jump on resume. TASK-600:
+    /// the latched pending edge is discarded on the same frames
+    /// (the capture system already discards while paused; this is
+    /// the belt-and-braces guarantee for the pause-entry frame).
+    pub(super) fn consume_jump_edge_while_paused(
+        keys: Res<ButtonInput<KeyCode>>,
+        vtime: Res<Time<Virtual>>,
+        mut jump: ResMut<JumpState>,
+        mut platform: Option<ResMut<PlatformClock>>,
+    ) {
+        if vtime.is_paused() {
+            jump.space_was_pressed = keys.pressed(KeyCode::Space);
+            jump.pending_edge = false;
+            if let Some(clock) = platform.as_deref_mut() {
+                clock.space_was_pressed = keys.pressed(KeyCode::Space);
+                clock.pending_edge = false;
+            }
+        }
+    }
+}
+
+use self::keyboard::{
+    GAMEPLAY_KEYS, WasdMirrorState, capture_keyboard_intention, key_edge,
+    project_keyboard_intention, restore_physical_arrows,
+};
+#[cfg(test)]
+use self::keyboard::tick_input_from_keys;
+use self::pause::{
+    PlayerWindowState, capture_jump_edge_window, clear_keys_on_focus_loss,
+    clear_restart_suppress, consume_jump_edge_while_paused, fixed_step_allowed, pause_toggle,
+};
 
 /// Final report mirrored out of the app (the windowed `App` is
 /// replaced by an empty shell when `run()` returns, so the outcome
@@ -759,215 +1091,6 @@ struct FinalMirrorResource(Arc<Mutex<FinalReport>>);
 
 #[derive(Debug, Clone, Resource)]
 struct PendingScene(SceneAssetDocument);
-
-const GAMEPLAY_KEYS: [KeyCode; 5] = [
-    KeyCode::ArrowLeft,
-    KeyCode::ArrowRight,
-    KeyCode::Space,
-    KeyCode::KeyA,
-    KeyCode::KeyD,
-];
-
-/// Capture the keyboard intention as the union of the alias keys
-/// (TASK-676): a pure read of the physical device state through
-/// `tick_input_from_keys` — the same logic the token-mapping test
-/// pins. Nothing is written to the device here, so releasing `A`
-/// while the physical `ArrowLeft` stays held (or vice versa) can
-/// never release the other alias: the union simply stays true
-/// until both aliases are up. Runs in `PreUpdate` after the
-/// engine keyboard system; the arrow bits it reads are physical
-/// because `restore_physical_arrows` wrote the previous frame's
-/// snapshot back in `PostUpdate`.
-fn capture_keyboard_intention(keys: Res<ButtonInput<KeyCode>>, mut state: ResMut<WasdMirrorState>) {
-    state.intention = tick_input_from_keys(|key| keys.pressed(key));
-    state.physical_left = keys.pressed(KeyCode::ArrowLeft);
-    state.physical_right = keys.pressed(KeyCode::ArrowRight);
-    state.a_held = keys.pressed(KeyCode::KeyA);
-    state.d_held = keys.pressed(KeyCode::KeyD);
-}
-
-/// Project the captured union onto `ArrowLeft`/`ArrowRight` for
-/// the fixed steps that read only the arrows (the legacy movement
-/// system; the platform integrator reads the union itself, so
-/// the projection is a no-op for it). Runs in `FixedUpdate`
-/// before those readers, gated like every simulation system.
-/// `Space` is never projected: its physical bit already is the
-/// jump input the edge capture latches.
-fn project_keyboard_intention(mut keys: ResMut<ButtonInput<KeyCode>>, state: Res<WasdMirrorState>) {
-    if state.intention.left {
-        keys.press(KeyCode::ArrowLeft);
-    } else {
-        keys.release(KeyCode::ArrowLeft);
-    }
-    if state.intention.right {
-        keys.press(KeyCode::ArrowRight);
-    } else {
-        keys.release(KeyCode::ArrowRight);
-    }
-}
-
-/// Write the physical arrow snapshot back after the fixed steps
-/// consumed the projection (TASK-676): the device bits again say
-/// exactly what the player's fingers do, so the next frame's
-/// union reads untainted physical state — no alias can stick,
-/// and no physical arrow is ever lost to a projected release.
-fn restore_physical_arrows(mut keys: ResMut<ButtonInput<KeyCode>>, state: Res<WasdMirrorState>) {
-    if state.physical_left {
-        keys.press(KeyCode::ArrowLeft);
-    } else {
-        keys.release(KeyCode::ArrowLeft);
-    }
-    if state.physical_right {
-        keys.press(KeyCode::ArrowRight);
-    } else {
-        keys.release(KeyCode::ArrowRight);
-    }
-}
-
-/// Every-frame jump-edge capture (TASK-600): observations run
-/// on every render frame in `PreUpdate`, even frames where no
-/// fixed step runs, so a brief tap between fixed steps is
-/// latched (`pending_edge`) and conserved until the first
-/// effective `FixedUpdate` consumes it. While paused the
-/// capture discards instead: a tap made during pause is dropped
-/// here (and by `consume_jump_edge_while_paused`), never fired
-/// on resume (AC2).
-fn capture_jump_edge_window(
-    keys: Res<ButtonInput<KeyCode>>,
-    vtime: Res<Time<Virtual>>,
-    state: Res<PlayerWindowState>,
-    mut jump: Option<ResMut<JumpState>>,
-    mut platform: Option<ResMut<PlatformClock>>,
-) {
-    let pressed_now = keys.pressed(KeyCode::Space);
-    let just_pressed = keys.just_pressed(KeyCode::Space);
-    let paused = state.paused || vtime.is_paused();
-    if let Some(jump) = jump.as_deref_mut() {
-        if paused {
-            discard_jump_edge(
-                &mut jump.space_was_pressed,
-                &mut jump.pending_edge,
-                pressed_now,
-            );
-        } else {
-            observe_jump_edge(
-                &mut jump.space_was_pressed,
-                &mut jump.pending_edge,
-                pressed_now,
-                just_pressed,
-            );
-        }
-    }
-    if let Some(clock) = platform.as_deref_mut() {
-        if paused {
-            discard_jump_edge(
-                &mut clock.space_was_pressed,
-                &mut clock.pending_edge,
-                pressed_now,
-            );
-        } else {
-            observe_jump_edge(
-                &mut clock.space_was_pressed,
-                &mut clock.pending_edge,
-                pressed_now,
-                just_pressed,
-            );
-        }
-    }
-}
-
-/// Focus loss must never leave stuck keys: release every gameplay
-/// key (A/D included, plus the derived intention and physical
-/// snapshot memory) and reset the
-/// jump edge memory (otherwise a Space held when focus was lost
-/// would look like a fresh press on refocus). TASK-600: the
-/// latched pending edge is discarded with the same boundary.
-fn clear_keys_on_focus_loss(
-    mut keys: ResMut<ButtonInput<KeyCode>>,
-    mut jump: ResMut<JumpState>,
-    mut platform: Option<ResMut<PlatformClock>>,
-    mut mirror: ResMut<WasdMirrorState>,
-    mut reader: MessageReader<WindowFocused>,
-) {
-    for event in reader.read() {
-        if !event.focused {
-            for key in GAMEPLAY_KEYS {
-                keys.release(key);
-            }
-            mirror.reset();
-            jump.space_was_pressed = false;
-            jump.pending_edge = false;
-            // TASK-578: same boundary for the platform edge memory —
-            // a Space held at focus loss must not look fresh on return.
-            if let Some(clock) = platform.as_deref_mut() {
-                clock.space_was_pressed = false;
-                clock.pending_edge = false;
-            }
-        }
-    }
-}
-
-/// `P` toggles pause (ignored once the match is terminal; `R` is
-/// the way out of a finished match). Pausing `Time<Virtual>` stops
-/// the fixed schedule, which freezes the whole simulation.
-/// TASK-600 (AC4/AC2): entering pause releases every gameplay key
-/// (A/D and the arrows included, derived intention and physical
-/// snapshot memory reset) and discards any latched jump edge, so nothing held or
-/// tapped before/during the pause leaks movement or a jump into
-/// the resumed run; keys take effect again on a fresh press.
-fn pause_toggle(
-    mut keys: ResMut<ButtonInput<KeyCode>>,
-    mut vtime: ResMut<Time<Virtual>>,
-    mut state: ResMut<PlayerWindowState>,
-    mut jump: ResMut<JumpState>,
-    mut platform: Option<ResMut<PlatformClock>>,
-    mut mirror: ResMut<WasdMirrorState>,
-) {
-    let edge = key_edge(&keys, KeyCode::KeyP, &mut state.prev_p);
-    if state.terminal || !edge {
-        return;
-    }
-    if vtime.is_paused() {
-        vtime.unpause();
-        state.paused = false;
-        println!("play-window: resumed");
-    } else {
-        vtime.pause();
-        state.paused = true;
-        for key in GAMEPLAY_KEYS {
-            keys.release(key);
-        }
-        mirror.reset();
-        jump.space_was_pressed = false;
-        jump.pending_edge = false;
-        if let Some(clock) = platform.as_deref_mut() {
-            clock.space_was_pressed = false;
-            clock.pending_edge = false;
-        }
-        println!("play-window: paused (P resume, R restart)");
-    }
-}
-
-/// While paused, keep consuming the Space edge memory so a press
-/// made during pause does not fire a jump on resume. TASK-600:
-/// the latched pending edge is discarded on the same frames
-/// (the capture system already discards while paused; this is
-/// the belt-and-braces guarantee for the pause-entry frame).
-fn consume_jump_edge_while_paused(
-    keys: Res<ButtonInput<KeyCode>>,
-    vtime: Res<Time<Virtual>>,
-    mut jump: ResMut<JumpState>,
-    mut platform: Option<ResMut<PlatformClock>>,
-) {
-    if vtime.is_paused() {
-        jump.space_was_pressed = keys.pressed(KeyCode::Space);
-        jump.pending_edge = false;
-        if let Some(clock) = platform.as_deref_mut() {
-            clock.space_was_pressed = keys.pressed(KeyCode::Space);
-            clock.pending_edge = false;
-        }
-    }
-}
 
 /// Re-attach the Bevy `LogicBinding` component from the plain
 /// [`LogicBindingData`] link the match snapshot restored
@@ -5053,6 +5176,159 @@ mod tests {
         }
         // rustdoc-level contract: the module docs name the controls too.
         assert!(module_doc_mentions_controls());
+    }
+
+    // ─── TASK-713 cli seam ────────────────────────────────
+    // The pure parser takes an explicit argument list and never
+    // touches the filesystem or the environment; `main` maps its
+    // `Err` to exit 3 and `Ok(None)` to help/exit 0, exactly as
+    // before. Error strings and validation order are pinned here
+    // because they are the user-visible usage contract.
+
+    fn argv(parts: &[&str]) -> Vec<String> {
+        parts.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn cli_parser_preserves_flags_errors_and_help() {
+        let ok = |parts: &[&str]| parse_cli_args(&argv(parts)).expect("parses").expect("cli");
+        // Help short-circuits to None in both spellings.
+        assert!(parse_cli_args(&argv(&["--help"])).unwrap().is_none());
+        assert!(parse_cli_args(&argv(&["-h"])).unwrap().is_none());
+        // Unknown flag / missing value keep their historical wording.
+        assert_eq!(
+            parse_cli_args(&argv(&["--bogus"])).unwrap_err(),
+            "unknown argument `--bogus`"
+        );
+        assert_eq!(
+            parse_cli_args(&argv(&["--scene"])).unwrap_err(),
+            "missing value for `--scene`"
+        );
+        // Mode conflict and required-flag checks, in historical order.
+        assert_eq!(
+            parse_cli_args(&argv(&["--window", "--headless", "--scene", "s.json"])).unwrap_err(),
+            "pass only one of --window / --headless"
+        );
+        assert_eq!(
+            parse_cli_args(&argv(&[])).unwrap_err(),
+            "missing required --scene <scene.json>"
+        );
+        assert_eq!(
+            parse_cli_args(&argv(&["--scene", "s.json", "--new-game"])).unwrap_err(),
+            "--new-game needs --campaign <campana.json>"
+        );
+        // Script-source combinations.
+        assert_eq!(
+            parse_cli_args(&argv(&["--scene", "s.json"])).unwrap().unwrap().script,
+            None
+        );
+        assert_eq!(
+            parse_cli_args(&argv(&["--scene", "s.json", "--script", "x.win.txt"])).unwrap_err(),
+            "--script/--inputs need --headless (window mode reads the real keyboard)"
+        );
+        assert_eq!(
+            parse_cli_args(&argv(&["--scene", "s.json", "--headless"])).unwrap_err(),
+            "missing inputs: pass --headless with --script <file> or --inputs <tokens>"
+        );
+        assert_eq!(
+            parse_cli_args(&argv(&[
+                "--scene", "s.json", "--headless", "--script", "x.txt", "--inputs", "L",
+            ]))
+            .unwrap_err(),
+            "pass only one of --script / --inputs"
+        );
+        assert_eq!(
+            parse_cli_args(&argv(&["--scene", "s.json", "--trace"])).unwrap_err(),
+            "--trace needs --headless"
+        );
+        // Campaign combinations.
+        assert_eq!(
+            parse_cli_args(&argv(&[
+                "--campaign", "c.json", "--headless", "--scene", "s.json",
+            ]))
+            .unwrap_err(),
+            "--scene is not used with --campaign --headless (the chain runs from the resume level or --from)"
+        );
+        let campaign = ok(&["--campaign", "c.json", "--headless"]);
+        assert_eq!(campaign.mode, Mode::Headless);
+        assert_eq!(campaign.script, None);
+        // A plain window run records its scene and stays windowed.
+        let windowed = ok(&["--scene", "s.json", "--project", "proj"]);
+        assert_eq!(windowed.mode, Mode::Window);
+        assert_eq!(windowed.scene, Some(PathBuf::from("s.json")));
+        assert_eq!(windowed.project, Some(PathBuf::from("proj")));
+    }
+
+    #[test]
+    fn cli_script_source_resolution_is_the_only_filesystem_step() {
+        // Pure parse records the file source without reading it:
+        // a nonexistent path parses fine and only resolution fails,
+        // with the historical wording (exit 3 via `main`).
+        let mut from_file = parse_cli_args(&argv(&[
+            "--scene",
+            "s.json",
+            "--headless",
+            "--script",
+            "no-such-script-713.win.txt",
+        ]))
+        .unwrap()
+        .expect("cli");
+        assert_eq!(
+            from_file.script,
+            Some(ScriptSource::File(PathBuf::from(
+                "no-such-script-713.win.txt"
+            )))
+        );
+        assert_eq!(from_file.script_text, None);
+        let err = from_file.resolve_script().unwrap_err();
+        assert!(
+            err.starts_with("cannot read script no-such-script-713.win.txt: "),
+            "got: {err}"
+        );
+        // Inline inputs resolve to themselves, no filesystem involved.
+        let mut inline = parse_cli_args(&argv(&[
+            "--scene",
+            "s.json",
+            "--headless",
+            "--inputs",
+            "L,R",
+        ]))
+        .unwrap()
+        .expect("cli");
+        assert_eq!(inline.script, Some(ScriptSource::Inline("L,R".to_string())));
+        inline.resolve_script().unwrap();
+        assert_eq!(inline.script_text.as_deref(), Some("L,R"));
+    }
+
+    #[test]
+    fn cli_inputs_feed_the_shared_script_parser_without_a_second_extractor() {
+        // TASK-713 AC3: resolved `--inputs` text is consumed by the
+        // one shared extractor (`play_script::parse_script`, with
+        // the TASK-685/693 line-comment corpus semantics) — the
+        // cli seam adds no grammar of its own.
+        let mut cli = parse_cli_args(&argv(&[
+            "--scene",
+            "s.json",
+            "--headless",
+            "--inputs",
+            "# avance inicial\nL R # trailing words\nRJ\n",
+        ]))
+        .unwrap()
+        .expect("cli");
+        cli.resolve_script().unwrap();
+        let tick = |input: TickInput| ScriptAction::Tick(ScriptToken::new(input));
+        assert_eq!(
+            parse_script(cli.script_text.as_deref().expect("resolved")).unwrap(),
+            [
+                tick(TickInput::LEFT),
+                tick(TickInput::RIGHT),
+                tick(TickInput {
+                    left: false,
+                    right: true,
+                    jump: true,
+                }),
+            ]
+        );
     }
 
     fn module_doc_mentions_controls() -> bool {
