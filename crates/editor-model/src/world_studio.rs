@@ -2055,6 +2055,103 @@ fn empty_tile_layer(width: u32, height: u32, tileset_id: &str) -> TileLayer {
     )
 }
 
+/// A Tiled **global** tile id, exactly as written in a tilelayer's
+/// `data` array: `0` is the empty cell, any other value addresses a
+/// tile across the map's tilesets. Deliberately a distinct type
+/// from [`LocalTileIndex`]: the two are related only by the
+/// checked `firstgid` shift in [`TiledGid::local_index`] /
+/// [`LocalTileIndex::to_tiled_gid`], never by a bare cast — an
+/// unchecked `gid as u32` silently truncated a raw value such as
+/// 4_294_967_297 (2^32 + 1) to gid 1 (local index 0) instead of
+/// rejecting it as the out-of-range input it is (TASK-719).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TiledGid(u32);
+
+impl TiledGid {
+    /// The empty-cell gid.
+    pub const EMPTY: TiledGid = TiledGid(0);
+
+    /// Validate a raw JSON number as a gid. Range is checked here,
+    /// *before* the flipped-flag mask or the `firstgid` shift see
+    /// the value: anything above `u32::MAX` is a
+    /// [`WorldStudioError::Parse`] naming the raw value, never a
+    /// truncation.
+    pub fn from_raw(raw: u64) -> Result<Self, WorldStudioError> {
+        u32::try_from(raw).map(TiledGid).map_err(|_| {
+            WorldStudioError::Parse(format!("gid {raw} exceeds the u32 range of a Tiled gid"))
+        })
+    }
+
+    /// The raw global id.
+    pub fn get(self) -> u32 {
+        self.0
+    }
+
+    /// Whether this is the empty cell (gid 0).
+    pub fn is_empty(self) -> bool {
+        self == TiledGid::EMPTY
+    }
+
+    /// Resolve this gid against a tileset's `firstgid` to its
+    /// 0-based index within that tileset. Gid 0 (empty) resolves
+    /// to `None`; a flipped-tile flag bit keeps the existing
+    /// `UnsupportedFormat` rejection, and a nonzero gid below
+    /// `firstgid` keeps the existing `Parse` rejection.
+    pub fn local_index(self, firstgid: u32) -> Result<Option<LocalTileIndex>, WorldStudioError> {
+        if self.0 & 0xE000_0000 != 0 {
+            return Err(WorldStudioError::UnsupportedFormat(
+                "flipped-tile gid flags are outside the declared subset".to_string(),
+            ));
+        }
+        if self.is_empty() {
+            return Ok(None);
+        }
+        match self.0.checked_sub(firstgid) {
+            Some(local) => Ok(Some(LocalTileIndex(local))),
+            None => Err(WorldStudioError::Parse(format!(
+                "gid {} below tileset firstgid {firstgid}",
+                self.0
+            ))),
+        }
+    }
+}
+
+/// A tile's 0-based index **within its own tileset** — the value
+/// stored as [`TileRef::local_index`](crate::tileset::TileRef) and
+/// produced by the Wang derivation. Distinct from [`TiledGid`]:
+/// converting to a global id needs the tileset's `firstgid` and
+/// can overflow, which [`LocalTileIndex::to_tiled_gid`] checks
+/// instead of wrapping (TASK-719).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct LocalTileIndex(u32);
+
+impl LocalTileIndex {
+    /// Wrap a local index already known to be local (e.g. one read
+    /// from a [`TileRef`](crate::tileset::TileRef)).
+    pub fn new(local_index: u32) -> Self {
+        LocalTileIndex(local_index)
+    }
+
+    /// The 0-based index within the tileset.
+    pub fn get(self) -> u32 {
+        self.0
+    }
+
+    /// The global Tiled gid under `firstgid`, or
+    /// [`WorldStudioError::UnsupportedFormat`] when the addition
+    /// overflows `u32` (e.g. local `u32::MAX` under firstgid 1 has
+    /// no gid: it would wrap to gid 0, the empty cell).
+    pub fn to_tiled_gid(self, firstgid: u32) -> Result<TiledGid, WorldStudioError> {
+        self.0.checked_add(firstgid).map(TiledGid).ok_or_else(|| {
+            WorldStudioError::UnsupportedFormat(format!(
+                "local tile index {} has no Tiled gid under firstgid {firstgid}: \
+                 the sum exceeds the u32 range of a Tiled gid",
+                self.0
+            ))
+        })
+    }
+}
+
 /// Import a Tiled **JSON** map into the world model.
 ///
 /// Declared subset: finite maps, one tileset, array-encoded tile data
@@ -2172,29 +2269,25 @@ pub fn import_tiled(json_text: &str) -> Result<GeneratedWorld, WorldStudioError>
                 // loss, so they stay inside the subset.
                 let mut cells_to_paint: Vec<(TileCoord, TileRef)> = Vec::new();
                 for (i, cell) in data.iter().enumerate() {
-                    let gid = cell.as_u64().ok_or_else(|| {
+                    let raw_gid = cell.as_u64().ok_or_else(|| {
                         WorldStudioError::Parse(
                             "tilelayer data holds a non-integer gid".to_string(),
                         )
                     })?;
-                    if gid & 0xE000_0000 != 0 {
-                        return Err(WorldStudioError::UnsupportedFormat(
-                            "flipped-tile gid flags are outside the declared subset".to_string(),
-                        ));
-                    }
-                    if gid == 0 {
+                    // TASK-719: range-validate the raw gid before
+                    // the flipped-flag mask or the firstgid shift
+                    // see it (`TiledGid::from_raw` runs first), then
+                    // resolve gid -> local index through the typed
+                    // constructor. Gid 0 (empty) resolves to None.
+                    let gid = TiledGid::from_raw(raw_gid)?;
+                    let Some(local) = gid.local_index(firstgid)? else {
                         continue;
-                    }
-                    let local = (gid as u32).checked_sub(firstgid).ok_or_else(|| {
-                        WorldStudioError::Parse(format!(
-                            "gid {gid} below tileset firstgid {firstgid}"
-                        ))
-                    })?;
+                    };
                     let coord =
                         TileCoord::new((i as u32 % width) as i32, (i as u32 / width) as i32);
                     let tile = TileRef {
                         tileset_id: tileset_id.clone(),
-                        local_index: local,
+                        local_index: local.get(),
                     };
                     if let Some(existing) = tile_layer.get_tile(&coord) {
                         if *existing != tile {
@@ -2351,7 +2444,20 @@ pub fn export_tiled(world: &GeneratedWorld) -> Result<String, WorldStudioError> 
         if coord.x < 0 || coord.y < 0 || coord.x >= w as i32 || coord.y >= h as i32 {
             continue;
         }
-        data[(coord.y as u32 * w + coord.x as u32) as usize] = tile.local_index + 1;
+        // TASK-719: the export emits firstgid 1 (below), so the gid
+        // is `local_index + 1` — through the checked typed
+        // conversion, never a wrapping `+ 1` (local `u32::MAX`
+        // would wrap to gid 0, silently losing the tile, or panic
+        // on overflow in debug builds).
+        let gid = LocalTileIndex::new(tile.local_index)
+            .to_tiled_gid(1)
+            .map_err(|e| match e {
+                WorldStudioError::UnsupportedFormat(msg) => WorldStudioError::UnsupportedFormat(
+                    format!("cell ({}, {}): {msg}", coord.x, coord.y),
+                ),
+                other => other,
+            })?;
+        data[(coord.y as u32 * w + coord.x as u32) as usize] = gid.get();
     }
     let mut tiled_objects: Vec<serde_json::Value> = Vec::new();
     let mut next_id = 1u32;

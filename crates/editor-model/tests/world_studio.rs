@@ -641,6 +641,195 @@ fn single_tile_layer_and_representable_overlaps_preserved() {
     assert_eq!(tile_local(&with_same, 2, 1), Some(2));
 }
 
+/// TASK-719 helper: a 4x2 Tiled map with a caller-chosen `firstgid`
+/// and raw `u64` cell values, so out-of-`u32` gids (which a `u32`
+/// fixture array cannot even spell) reach the importer verbatim.
+fn tiled_map_raw_gids(firstgid: u64, data: [u64; 8]) -> String {
+    serde_json::json!({
+        "type": "map", "width": 4, "height": 2,
+        "tilewidth": 16, "tileheight": 16, "infinite": false,
+        "layers": [{
+            "type": "tilelayer", "name": "Ground",
+            "width": 4, "height": 2, "data": data,
+        }],
+        "tilesets": [{"firstgid": firstgid, "name": "world_tileset"}],
+    })
+    .to_string()
+}
+
+/// TASK-719 AC1/AC3 (invalid corpus): a raw gid outside the `u32`
+/// range must be rejected by range validation *before* the
+/// flipped-flag mask or the `firstgid` subtraction ever see it.
+/// The old `(gid as u32)` cast truncated 4_294_967_297 to 1 and
+/// silently imported it as local index 0.
+#[test]
+fn tiled_gid_out_of_u32_range_rejected_before_flags_and_firstgid() {
+    // 2^32 + 1: truncates to gid 1 (local 0) under the old cast.
+    let wrapped = import_tiled(&tiled_map_raw_gids(1, [4_294_967_297, 0, 0, 0, 0, 0, 0, 0]));
+    match wrapped {
+        Err(WorldStudioError::Parse(msg)) => {
+            assert!(msg.contains("4294967297"), "must name the raw gid: {msg}");
+            assert!(msg.contains("u32"), "must name the u32 range: {msg}");
+        }
+        other => panic!("out-of-u32 gid must be a Parse range error, got {other:?}"),
+    }
+
+    // Exactly 2^32: truncates to gid 0 (the empty cell) under the
+    // old cast, losing a painted cell without any error.
+    let at_limit = import_tiled(&tiled_map_raw_gids(1, [4_294_967_296, 0, 0, 0, 0, 0, 0, 0]));
+    match at_limit {
+        Err(WorldStudioError::Parse(msg)) => {
+            assert!(msg.contains("4294967296"), "must name the raw gid: {msg}");
+            assert!(msg.contains("u32"), "must name the u32 range: {msg}");
+        }
+        other => panic!("2^32 gid must be a Parse range error, got {other:?}"),
+    }
+
+    // A flipped flag bit *and* an out-of-range bit (0x1_8000_0000):
+    // range validation runs first, so this is the Parse range
+    // error, not the UnsupportedFormat flipped-flags error.
+    let flipped_and_wide =
+        import_tiled(&tiled_map_raw_gids(1, [0x1_8000_0000, 0, 0, 0, 0, 0, 0, 0]));
+    match flipped_and_wide {
+        Err(WorldStudioError::Parse(msg)) => {
+            assert!(
+                msg.contains("u32"),
+                "range must be checked before flags: {msg}"
+            );
+        }
+        other => panic!("wide flipped gid must fail on range first, got {other:?}"),
+    }
+
+    // u64::MAX is out of range too, never a wrap to a valid tile.
+    let max = import_tiled(&tiled_map_raw_gids(1, [u64::MAX, 0, 0, 0, 0, 0, 0, 0]));
+    assert!(
+        matches!(max, Err(WorldStudioError::Parse(_))),
+        "u64::MAX gid must be a Parse range error, got {max:?}"
+    );
+}
+
+/// TASK-719 AC1/AC3 (representable corpus): gid 0 is the empty
+/// cell, `gid == firstgid` is local index 0, larger in-range gids
+/// shift by `firstgid`, and the largest flag-free in-range gid
+/// still imports. Existing error semantics for in-range values
+/// (below-firstgid Parse, flipped-flag UnsupportedFormat) are
+/// preserved verbatim.
+#[test]
+fn tiled_gid_representable_corpus_and_preserved_errors() {
+    // Empty cells paint nothing; firstgid 1 ⇒ gid 1 is local 0.
+    let basic = import_tiled(&tiled_map_raw_gids(1, [0, 1, 2, 0, 0, 0, 0, 0])).unwrap();
+    assert_eq!(basic.tile_layer.tile_count(), 2);
+    assert_eq!(tile_local(&basic, 0, 0), None, "gid 0 must stay empty");
+    assert_eq!(tile_local(&basic, 1, 0), Some(0));
+    assert_eq!(tile_local(&basic, 2, 0), Some(1));
+
+    // A non-1 firstgid shifts the local index: gid == firstgid is
+    // local 0, gid == firstgid + 2 is local 2.
+    let shifted = import_tiled(&tiled_map_raw_gids(5, [5, 7, 0, 0, 0, 0, 0, 0])).unwrap();
+    assert_eq!(tile_local(&shifted, 0, 0), Some(0));
+    assert_eq!(tile_local(&shifted, 1, 0), Some(2));
+
+    // The largest flag-free gid (0x1FFF_FFFF) maps to the largest
+    // representable local index under firstgid 1.
+    let top = import_tiled(&tiled_map_raw_gids(1, [0x1FFF_FFFF, 0, 0, 0, 0, 0, 0, 0])).unwrap();
+    assert_eq!(tile_local(&top, 0, 0), Some(0x1FFF_FFFE));
+
+    // Below firstgid (but nonzero) keeps the existing Parse error.
+    let below = import_tiled(&tiled_map_raw_gids(5, [4, 0, 0, 0, 0, 0, 0, 0]));
+    match below {
+        Err(WorldStudioError::Parse(msg)) => {
+            assert!(msg.contains("gid 4 below tileset firstgid 5"), "got: {msg}");
+        }
+        other => panic!("below-firstgid gid must keep its Parse error, got {other:?}"),
+    }
+
+    // An in-range flipped gid keeps the existing
+    // UnsupportedFormat error.
+    let flipped = import_tiled(&tiled_map_raw_gids(1, [0x8000_0001, 0, 0, 0, 0, 0, 0, 0]));
+    assert!(
+        matches!(flipped, Err(WorldStudioError::UnsupportedFormat(_))),
+        "in-range flipped gid must keep UnsupportedFormat, got {flipped:?}"
+    );
+}
+
+/// TASK-719 AC1 (export side of the same boundary): a tile whose
+/// local index is `u32::MAX` has no Tiled gid under firstgid 1 —
+/// `local_index + 1` must fail typed instead of wrapping to gid 0
+/// (the empty cell) or panicking on overflow.
+#[test]
+fn tiled_export_rejects_local_index_without_gid() {
+    let mut world = import_tiled(&tiled_map_with_tile_layers(&[(
+        "Ground",
+        [1, 0, 0, 0, 0, 0, 0, 0],
+    )]))
+    .unwrap();
+    world.tile_layer.paint_tile(
+        TileCoord::new(1, 0),
+        TileRef {
+            tileset_id: "world_tileset".to_string(),
+            local_index: u32::MAX,
+        },
+    );
+    match export_tiled(&world) {
+        Err(WorldStudioError::UnsupportedFormat(msg)) => {
+            assert!(msg.contains("(1, 0)"), "msg must name the cell: {msg}");
+        }
+        other => panic!("unrepresentable local index must be UnsupportedFormat, got {other:?}"),
+    }
+}
+
+/// TASK-719 AC2: the minimal typed boundary distinguishes a
+/// global gid from a local tile index. Range validation happens
+/// in `TiledGid::from_raw`; the `firstgid` shift and its overflow
+/// are checked conversions in both directions. `TileRef`'s wire
+/// (`local_index: u32`) is untouched — no ID migration.
+#[test]
+fn tiled_gid_and_local_index_are_distinct_checked_types() {
+    use editor_model::world_studio::{LocalTileIndex, TiledGid};
+
+    // Range: 2^32 + 1 never becomes a gid.
+    assert!(matches!(
+        TiledGid::from_raw(4_294_967_297),
+        Err(WorldStudioError::Parse(_))
+    ));
+    assert_eq!(TiledGid::from_raw(u32::MAX as u64).unwrap().get(), u32::MAX);
+
+    // Gid 0 is empty and has no local index under any firstgid.
+    assert_eq!(TiledGid::EMPTY.local_index(1), Ok(None));
+    assert!(TiledGid::EMPTY.is_empty());
+
+    // gid == firstgid is local 0; the shift is checked below it.
+    assert_eq!(
+        TiledGid::from_raw(5).unwrap().local_index(5),
+        Ok(Some(LocalTileIndex::new(0)))
+    );
+    assert_eq!(
+        TiledGid::from_raw(7).unwrap().local_index(5),
+        Ok(Some(LocalTileIndex::new(2)))
+    );
+    assert!(matches!(
+        TiledGid::from_raw(4).unwrap().local_index(5),
+        Err(WorldStudioError::Parse(_))
+    ));
+
+    // The reverse shift checks its overflow instead of wrapping.
+    assert_eq!(
+        LocalTileIndex::new(0).to_tiled_gid(1).unwrap(),
+        TiledGid::from_raw(1).unwrap()
+    );
+    assert!(matches!(
+        LocalTileIndex::new(u32::MAX).to_tiled_gid(1),
+        Err(WorldStudioError::UnsupportedFormat(_))
+    ));
+    assert_eq!(
+        LocalTileIndex::new(u32::MAX - 1)
+            .to_tiled_gid(1)
+            .unwrap()
+            .get(),
+        u32::MAX
+    );
+}
+
 /// AC: LDtk subset roundtrip — import → export → import is equal,
 /// including the preserved AutoLayer rule definitions.
 #[test]
