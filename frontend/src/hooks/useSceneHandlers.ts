@@ -44,10 +44,7 @@ import {
 } from "../services/scenes";
 import { findSourceLocation } from "../services/code-files";
 import { parseTypedWasmError } from "../services/typed-wasm-error";
-import {
-  codeDiscardedMessage,
-  codeSavedMessage,
-} from "./toast-feedback";
+import { codeDiscardedMessage, codeSavedMessage } from "./toast-feedback";
 import {
   getAssetDocumentJson,
   parseInstanceChild,
@@ -82,12 +79,9 @@ import {
 import {
   buildPlayWindowPackageFromOpfs,
   downloadPlayWindowPackage,
-  PlayWindowHandoffError,
-  playWindowResultInfo,
   type PlayWindowDialogState,
   type PlayWindowDirtyChoice,
   type PlayWindowHandoffMode,
-  type PlayWindowRevisionKind,
 } from "../services/play-window-handoff";
 import {
   buildBuildExportPackageFromOpfs,
@@ -98,6 +92,9 @@ import {
   type BuildExportMode,
 } from "../services/build-export-handoff";
 import { BuildExportDialogController } from "./build-export-dialog-controller";
+import { DocumentLifecycleController } from "./document-lifecycle-controller";
+import { ProjectBackupController } from "./project-backup-controller";
+import { PlayWindowController } from "./play-window-controller";
 import {
   createSceneFeature,
   type SceneFeature,
@@ -109,7 +106,6 @@ import {
 import { mountSample, SAMPLES, type SampleId } from "../services/sampleLoader";
 import { callBridge, callBridgeSync } from "../services/bridge-call";
 import { resolveMultiEditDestinations } from "./multiSelectProjection";
-import { confirmSaveReceipt } from "./scene-list-reconciliation";
 import type { SceneListObservation } from "./useScenes";
 import type { NavigationTarget } from "../types/navigation";
 import type {
@@ -484,43 +480,15 @@ export interface EntityWithComponents {
 // are gone: one dialog, one resolution semantics, no stale reply
 // can navigate.
 
-/**
- * TASK-542/TASK-709: the Rust `load_project` binding signals the
- * expected first-run state ("nothing saved yet") with the stable
- * `ErrorCode::NoSavedProject` wire code (`no_saved_project`) in its
- * typed `{code, message}` throw — its `js_exists(PROJECT_FILE)`
- * guard in editor-bevy — while real load failures carry distinct
- * codes (corrupt file `invalid_format`, unreadable store
- * `store_error`, unsupported version `unsupported_version`).
- * Branching on the code is what lets `handleLoad` show the empty
- * state instead of a raw error toast, without a `project_exists`
- * pre-check that would skip the load attempt other surfaces (and
- * their bridge spies) rely on. The historical message text stays
- * verbatim for legacy surfaces that still read it.
- */
-export const NO_SAVED_PROJECT_ERROR = "project.json not found";
-
-/** Stable Rust `ErrorCode` wire string for the no-saved-project absence. */
-export const NO_SAVED_PROJECT_CODE = "no_saved_project";
-
-export function isNoSavedProjectError(e: unknown): boolean {
-  const typed = parseTypedWasmError(String(e));
-  // An explicit code is authoritative in both directions
-  // (TASK-459 pattern): a coded failure is the absence only when
-  // its code says so, whatever its message text. The bare legacy
-  // string matches only when no code rode along (TASK-709 AC2).
-  if (typed.code !== null) return typed.code === NO_SAVED_PROJECT_CODE;
-  return typed.message.trim() === NO_SAVED_PROJECT_ERROR;
-}
-
-/**
- * Human text of a bridge failure: the typed message when the Rust
- * throw carried one, else the raw legacy text — so toasts never
- * leak the `{code, message}` JSON wire shape.
- */
-function loadErrorMessage(e: unknown): string {
-  return parseTypedWasmError(String(e)).message;
-}
+// TASK-733: `NO_SAVED_PROJECT_*` / `isNoSavedProjectError` /
+// `loadErrorMessage` moved verbatim into
+// `./document-lifecycle-controller.ts` with the load workflow;
+// re-exported here so existing importers keep their seam.
+export {
+  NO_SAVED_PROJECT_CODE,
+  NO_SAVED_PROJECT_ERROR,
+  isNoSavedProjectError,
+} from "./document-lifecycle-controller";
 
 export interface SceneHandlersContext {
   scene: SceneStateApi;
@@ -814,9 +782,7 @@ export interface SceneHandlers {
  * viewport / dialog-flag context, return a flat bag of memoised
  * handlers that App.tsx previously declared inline.
  */
-export function useSceneHandlers(
-  ctx: SceneHandlersContext,
-): SceneHandlers {
+export function useSceneHandlers(ctx: SceneHandlersContext): SceneHandlers {
   const {
     scene,
     workspace,
@@ -834,6 +800,13 @@ export function useSceneHandlers(
     code,
     sceneFeature: injectedSceneFeature,
   } = ctx;
+
+  // TASK-733: freshest composition context for the extracted
+  // per-workflow controllers. Controller instances are created
+  // once (BuildExport pattern); their deps read through this ref
+  // so no callback ever acts on a stale render's slices.
+  const latestCtxRef = useRef(ctx);
+  latestCtxRef.current = ctx;
 
   // TASK-26: single scene-feature instance. App injects the same
   // instance AppShell receives; the fallback keeps any other context
@@ -901,6 +874,10 @@ export function useSceneHandlers(
     documentGuardGateRef.current = new PendingIntentGate<DocumentGuardIntent>();
   }
   const documentGuardSeqRef = useRef(0);
+  // TASK-733: mirror for the backup controller's file-selected
+  // guard (the composed value is derived below, after the
+  // scene/document guard state exists).
+  const guardDialogOpenRef = useRef(false);
   const [documentGuardBusy, setDocumentGuardBusy] = useState(false);
   const syncDocumentGuardBusy = useCallback(() => {
     setDocumentGuardBusy(documentGuardGateRef.current?.busy ?? false);
@@ -945,34 +922,13 @@ export function useSceneHandlers(
     [workspace],
   );
 
-  // The continuation handle earlier-defined callbacks (the
-  // naming-modal confirm above the import block) invoke without a
-  // forward reference. Declared here, assigned in the TASK-523
-  // block below on every render.
-  const continueImportRef = useRef<
-    | ((opts: {
-        backup: ValidatedBackup;
-        skipSceneCheck?: boolean;
-        skipCodeCheck?: boolean;
-        skipAssetCheck?: boolean;
-      }) => void)
-    | null
-  >(null);
-
-  // TASK-581: native-window handoff dialog state and the flight
-  // token that lets Cancel invalidate a build in progress. The
-  // builder itself is defined in the TASK-581 block below and
-  // reached from handleSaveConfirm through this ref (same
-  // forward-reference pattern as the backup import).
-  const [playWindowDialogState, setPlayWindowDialogState] =
-    useState<PlayWindowDialogState>({ kind: "closed" });
-  const playWindowTokenRef = useRef(0);
   // TASK-586/TASK-692: Build/Export dialog state machine lives in
   // BuildExportDialogController (mode-aware titles/toasts, flight
   // token owned there); this hook only wires it to React. The
   // `__be586PhaseDelayMs` seam stays here, at the wiring boundary.
-  const buildExportControllerRef =
-    useRef<BuildExportDialogController | null>(null);
+  const buildExportControllerRef = useRef<BuildExportDialogController | null>(
+    null,
+  );
   if (buildExportControllerRef.current === null) {
     buildExportControllerRef.current = new BuildExportDialogController({
       planFromOpfs: planBuildExportFromOpfs,
@@ -981,9 +937,11 @@ export function useSceneHandlers(
       addToast,
       getPhaseDelayMs: () => {
         const seam = (
-          globalThis.window as unknown as {
-            __be586PhaseDelayMs?: unknown;
-          } | undefined
+          globalThis.window as unknown as
+            | {
+                __be586PhaseDelayMs?: unknown;
+              }
+            | undefined
         )?.__be586PhaseDelayMs;
         return typeof seam === "number" && seam > 0 ? seam : 0;
       },
@@ -997,15 +955,6 @@ export function useSceneHandlers(
   const switchSceneNowRef = useRef<(id: string) => Promise<boolean>>(
     async () => false,
   );
-  const buildPlayWindowRef = useRef<
-    | ((args: {
-        mode: PlayWindowHandoffMode;
-        revision: PlayWindowRevisionKind;
-        token: number;
-      }) => Promise<void>)
-    | null
-  >(null);
-
 
   // TASK-496: selection intent current at any instant, mirrored
   // into a ref so an async completion reads the intent as of
@@ -1063,47 +1012,125 @@ export function useSceneHandlers(
     documentGenerationRef.current += 1;
   }, []);
 
-  // TASK-148: open a registered repo example (e.g. demo-plataformas)
-  // from the GUI. Mounts the example files into OPFS (textures via
-  // the GUI import path), rehydrates the engine mirror, then runs the
-  // same load_project + refresh sequence as handleLoad. Raw
-  // continuation — the dirty-guard resolutions land here directly,
-  // mirroring switchSceneNow vs handleTabClick. Defined early
-  // because handleSaveConfirm's dependency array references it.
-  const openSampleNow = useCallback(
-    async (id: SampleId) => {
-      const mountResult = await mountSample(id);
-      if (!mountResult.ok) {
-        addToast(
-          `Open example failed: ${mountResult.errors.join("; ")}`,
-          "error",
-        );
-        return;
-      }
-      const intentBefore = intentAtDispatch();
-      try {
-        await callBridge("load_project");
-        // TASK-537: same list re-observation as handleLoad.
-        await scenes.refresh();
-        await scene.refresh();
-        // TASK-512: same reload guard as handleLoad.
-        bumpDocumentGeneration();
-        if (!selectionSetMoved(intentBefore, intentAtDispatch())) {
-          workspace.setSelectedEntityId(null);
-        }
-        addToast(`Opened ${SAMPLES[id].label} example`, "success");
-      } catch (e) {
-        addToast(`Open example failed: ${loadErrorMessage(e)}`, "error");
-      }
-    },
-    [
-      scene,
-      scenes,
-      workspace,
-      addToast,
-      intentAtDispatch,
+  // TASK-733: per-workflow controllers, composed once here and
+  // wired to React below (subscribe/getSnapshot where they own
+  // dialog state). The root hook keeps only composition: the
+  // TASK-720 gates above, the selection-intent/generation refs,
+  // and the guarded public entries that delegate here. Save/load/
+  // sample/restore → DocumentLifecycleController; backup export/
+  // import chain + replacement confirmation →
+  // ProjectBackupController; native-window launch dialog →
+  // PlayWindowController. Build/Export stays in its TASK-692
+  // controller above (not re-extracted).
+  const lifecycleControllerRef = useRef<DocumentLifecycleController | null>(
+    null,
+  );
+  if (lifecycleControllerRef.current === null) {
+    lifecycleControllerRef.current = new DocumentLifecycleController({
+      saveScene: sceneSave,
+      refreshScenes: () => latestCtxRef.current.scenes.refresh(),
+      refreshScene: () => latestCtxRef.current.scene.refresh(),
+      loadProject: () => callBridge("load_project"),
+      mountSample,
+      sampleLabel: (id) => SAMPLES[id].label,
+      addToast: (message, severity) =>
+        latestCtxRef.current.addToast(message, severity),
+      captureSelectionIntent: intentAtDispatch,
+      selectionMovedSince: (before) =>
+        selectionSetMoved(before, intentAtDispatch()),
       bumpDocumentGeneration,
-    ],
+      clearSelectionAfterReload: () =>
+        latestCtxRef.current.workspace.setSelectedEntityId(null),
+      onNoSavedProject: () =>
+        latestCtxRef.current.dialogs.setNoSavedProjectOpen(true),
+      logSaved: (path) => console.log(`Saved to ${path}`),
+      ensureStorageQuota,
+      backupPayloadBytes,
+      restoreBackupToOpfs,
+      rehydrateProjectStore: async () => {
+        const rehydrate = getBridgeFn("rehydrate_project_store");
+        if (typeof rehydrate === "function") {
+          await rehydrate();
+        }
+      },
+      getEditorMode: () => latestCtxRef.current.workspace.editorMode,
+      closeAssetDocument: () => latestCtxRef.current.assets.close(),
+      clearActiveAssetPath: () =>
+        latestCtxRef.current.dialogs.setActiveAssetLogicalPath(null),
+      setEditorMode: (mode) =>
+        latestCtxRef.current.workspace.setEditorMode(mode),
+    });
+  }
+  const lifecycleController = lifecycleControllerRef.current;
+  const saveSceneByName = lifecycleController.saveSceneByName;
+  const openSampleNow = lifecycleController.openSampleNow;
+
+  const projectBackupControllerRef = useRef<ProjectBackupController | null>(
+    null,
+  );
+  if (projectBackupControllerRef.current === null) {
+    projectBackupControllerRef.current = new ProjectBackupController({
+      addToast: (message, severity) =>
+        latestCtxRef.current.addToast(message, severity),
+      isGuardDialogOpen: () => guardDialogOpenRef.current,
+      getScenesSnapshot: () => {
+        const snap = latestCtxRef.current.scenes;
+        return {
+          scenes: snap.scenes,
+          currentId: snap.currentId,
+          currentDirty: snap.currentDirty,
+        };
+      },
+      getEditorMode: () => latestCtxRef.current.workspace.editorMode,
+      isCodeDirty: () => latestCtxRef.current.code.dirty,
+      isAssetDirty: () => latestCtxRef.current.assets.dirty,
+      getCodeDraft: () => latestCtxRef.current.code.getDraft?.() ?? null,
+      nextSceneGuardSeq: () => ++sceneGuardSeqRef.current,
+      offerSceneGuard,
+      offerDocumentGuard,
+      listProjectFiles: listOpfsProjectFiles,
+      exportToBrowser: exportProjectBackupToBrowser,
+      validateBackup,
+      restoreNow: (backup) => lifecycleController.restoreBackupNow(backup),
+    });
+  }
+  const projectBackupController = projectBackupControllerRef.current;
+  const projectBackupConfirmMessage = useSyncExternalStore(
+    projectBackupController.subscribe,
+    projectBackupController.getSnapshot,
+  );
+
+  const playWindowControllerRef = useRef<PlayWindowController | null>(null);
+  if (playWindowControllerRef.current === null) {
+    playWindowControllerRef.current = new PlayWindowController({
+      addToast: (message, severity) =>
+        latestCtxRef.current.addToast(message, severity),
+      isPlayModeActive: () =>
+        latestCtxRef.current.workspace.editorMode === "play",
+      getSceneSnapshotRaw: () => callBridgeSync("get_scene_snapshot"),
+      getCodeDraft: () => latestCtxRef.current.code.getDraft?.() ?? null,
+      getScenesSnapshot: () => {
+        const snap = latestCtxRef.current.scenes;
+        return { scenes: snap.scenes, currentId: snap.currentId };
+      },
+      buildPackage: buildPlayWindowPackageFromOpfs,
+      downloadPackage: downloadPlayWindowPackage,
+      saveSceneByName: lifecycleController.saveSceneByName,
+      offerAfterSavePlayWindow: (mode) =>
+        afterSaveGateRef.current?.open(
+          afterSavePlayWindowIntent(++afterSaveSeqRef.current, mode),
+        ),
+      cancelAfterSavePlayWindow: () => {
+        const gate = afterSaveGateRef.current;
+        if (gate?.intent?.kind === "play-window") gate.cancel();
+      },
+      openSaveModal: () => latestCtxRef.current.dialogs.setSaveModalOpen(true),
+    });
+  }
+  const playWindowController = playWindowControllerRef.current;
+  const playWindowDialogState = useSyncExternalStore(
+    playWindowController.subscribe,
+    playWindowController.getSnapshot,
   );
 
   // ── TASK-28: the single guarded document-switch entry point ──────────
@@ -1127,8 +1154,8 @@ export function useSceneHandlers(
   // backend log/registry and survive (TASK-27 AC1); scene-document
   // switches are guarded separately at the scene-tab level.
   const guardDialogOpen =
-    pendingSceneGuardIntent !== null ||
-    workspace.pendingDocumentGuard !== null;
+    pendingSceneGuardIntent !== null || workspace.pendingDocumentGuard !== null;
+  guardDialogOpenRef.current = guardDialogOpen;
 
   const requestMode = useCallback(
     (mode: EditorMode): boolean => {
@@ -1260,64 +1287,6 @@ export function useSceneHandlers(
     dialogs.setSaveModalOpen(true);
   }, [dialogs]);
 
-  /**
-   * TASK-357: one save path behind the modal confirm and Ctrl+S.
-   * TASK-504 (R12-A): the save confirms over the PERSISTED receipt
-   * returned by the Rust write itself (`sceneSave` →
-   * `SaveSceneReceipt`: destination + scene id + persisted focus
-   * revision + post-write focus state). No `load_project` runs as a
-   * save side effect: reloading rebuilt EVERY registry entry from
-   * disk with fresh logs and replaced the focused document, which
-   * discarded another tab's in-flight edits/history (and this
-   * scene's post-snapshot edits) before confirmation even looked.
-   * The Rust save now registers/baselines only the destination and
-   * stamps/cleans the focus only when it still is the persisted
-   * revision; the frontend re-reads only the scene LIST (registry
-   * observation) and confirms the receipt against it.
-   */
-  // TASK-488: resolves true only when the save fully confirmed, so
-  // chained continuations (save-and-switch) never proceed on a
-  // failed or superseded save.
-  // TASK-493 (R11-D) AC1: confirmation binds the REGISTERED
-  // identity observed after the save — clean, not stale/error.
-  // TASK-504 refusal causes are typed (`confirmSaveReceipt`):
-  // receipt-destination mismatch, draft advanced during the write
-  // (snapshot persisted, draft still dirty), dirty-again entry,
-  // unobserved registration, stale/error observation. Every refusal
-  // preserves dirty and never navigates.
-  const saveSceneByName = useCallback(
-    async (name: string): Promise<boolean> => {
-      let receipt;
-      try {
-        receipt = await sceneSave(name);
-      } catch (e) {
-        addToast(`Save failed: ${e}`, "error");
-        return false;
-      }
-      const observation = await scenes.refresh();
-      const verdict = confirmSaveReceipt(receipt, name, observation);
-      if (!verdict.confirmed) {
-        const message =
-          verdict.cause === "receipt-mismatch"
-            ? `Save failed: the persisted receipt does not match scene "${name}" — nothing was confirmed and your edits are preserved; save again`
-            : verdict.cause === "draft-advanced"
-              ? `Saved a snapshot of "${name}" to ${receipt.path}, but you kept editing during the save — the current draft is still unsaved; save again when ready`
-              : verdict.cause === "dirty-after-save"
-                ? `Saved scene "${name}" to ${receipt.path}, but the document changed right after saving so it is dirty again — keep editing and save again`
-                : verdict.cause === "stale-or-error"
-                  ? `Saved scene "${name}" to ${receipt.path}, but the scene list could not be observed (${observation.error ?? "stale"}) — save again to confirm`
-                  : `Saved scene "${name}" to ${receipt.path}, but no registered scene "${name}" was observed after saving — save again to confirm`;
-        addToast(message, "error");
-        return false;
-      }
-      await scene.refresh();
-      console.log(`Saved to ${receipt.path}`);
-      addToast(`Saved scene "${name}"`, "success");
-      return true;
-    },
-    [addToast, scene, scenes],
-  );
-
   const handleSaveConfirm = useCallback(
     async (name: string) => {
       dialogs.setSaveModalOpen(false);
@@ -1353,11 +1322,9 @@ export function useSceneHandlers(
         // TASK-523: deferred validated-backup import — the save
         // just confirmed, so continue through any remaining
         // guards (code/asset) to the replacement
-        // confirmation/restore. Via the ref: the continuation is
-        // defined below this callback (assigned every render
-        // before any click).
+        // confirmation/restore (TASK-733: backup controller).
         case "import-backup":
-          continueImportRef.current?.({
+          void projectBackupController.continueAfterGuards({
             backup: intent.backup,
             skipSceneCheck: true,
           });
@@ -1366,11 +1333,7 @@ export function useSceneHandlers(
         // the native-window package from the saved revision (the
         // dialog reopens in its done state with the command).
         case "play-window":
-          await buildPlayWindowRef.current?.({
-            mode: intent.mode,
-            revision: "saved-after-save",
-            token: playWindowTokenRef.current,
-          });
+          await playWindowController.buildAfterSave(intent.mode);
           return;
         case "scene-switch":
           try {
@@ -1384,7 +1347,16 @@ export function useSceneHandlers(
           return;
       }
     },
-    [dialogs, saveSceneByName, scene, scenes, addToast, openSampleNow],
+    [
+      dialogs,
+      saveSceneByName,
+      scene,
+      scenes,
+      addToast,
+      openSampleNow,
+      projectBackupController,
+      playWindowController,
+    ],
   );
 
   // TASK-493 AC3: naming-modal Cancel. Drops any deferred
@@ -1399,11 +1371,11 @@ export function useSceneHandlers(
     // mode (the draft stays exactly as edited; reopen to retry).
     const gate = afterSaveGateRef.current;
     if (gate?.intent?.kind === "play-window") {
-      playWindowTokenRef.current += 1;
+      playWindowController.invalidateFlight();
     }
     gate?.cancel();
     dialogs.setSaveModalOpen(false);
-  }, [dialogs]);
+  }, [dialogs, playWindowController]);
 
   /**
    * TASK-357: Ctrl+S. The menus advertise Ctrl+S for Save Scene
@@ -1446,48 +1418,6 @@ export function useSceneHandlers(
     dialogs.setAboutOpen(true);
   }, [dialogs]);
 
-  const handleLoad = useCallback(async () => {
-    const intentBefore = intentAtDispatch();
-    try {
-      await callBridge("load_project");
-      // TASK-537: load_project rebuilds the whole registry from
-      // OPFS (every persisted scene, not just the active one), so
-      // the tab list must re-observe in the same beat instead of
-      // waiting on the event/poll safety net.
-      await scenes.refresh();
-      await scene.refresh();
-      // TASK-512: the reload replaces the document instance —
-      // bump its generation so no older flight can write into it —
-      // but clearing the selection still yields to a selection the
-      // user made during the flight.
-      bumpDocumentGeneration();
-      if (!selectionSetMoved(intentBefore, intentAtDispatch())) {
-        workspace.setSelectedEntityId(null);
-      }
-    } catch (e) {
-      // TASK-542/TASK-709: coded absence (`no_saved_project`) is the expected
-      // first-run state, not a load failure — show the empty
-      // state with its next actions (save the current scene /
-      // open an example) instead of the raw error toast the UX
-      // audit captured with no way forward (shot 67). A corrupt
-      // or unreadable saved project rejects with a different
-      // cause and keeps the error toast below, cause included.
-      if (isNoSavedProjectError(e)) {
-        dialogs.setNoSavedProjectOpen(true);
-        return;
-      }
-      addToast(`Load project failed: ${loadErrorMessage(e)}`, "error");
-    }
-  }, [
-    scene,
-    scenes,
-    workspace,
-    dialogs,
-    addToast,
-    intentAtDispatch,
-    bumpDocumentGeneration,
-  ]);
-
   // TASK-538: public Open Sample entry. With a dirty scene document
   // the mount + load_project in openSampleNow would silently
   // replace the edited document (UX audit shots 51-52), so the
@@ -1515,349 +1445,6 @@ export function useSceneHandlers(
     },
     [guardDialogOpen, scenes, openSampleNow, offerSceneGuard],
   );
-
-  // ── TASK-523: project backup export/import ─────────────────────
-  // Export reads OPFS directly (the persisted project) and folds a
-  // dirty code draft over its persisted source; unsaved *scene*
-  // edits exist only in the session, so they are named as excluded
-  // (toast + manifest) instead of silently dropped. Import
-  // validates the whole set first, then resolves dirty destination
-  // work through the existing guards in chain order — scene dialog
-  // (TASK-538 route), code/asset leave guards (`import-backup`
-  // DocumentTarget) — then an explicit replacement confirmation
-  // when the destination already holds a project, and only then
-  // writes. The `skip*Check` options mark the guard this chain
-  // already resolved: render closures captured before a save
-  // flight would otherwise re-report that same document dirty and
-  // loop the dialog.
-  const [projectBackupConfirmMessage, setProjectBackupConfirmMessage] =
-    useState<string | null>(null);
-  // TASK-720: the replacement-confirmation payload, claimed — and
-  // cleared — synchronously by Confirm/Cancel, so a double-click
-  // cannot restore twice and a cancelled confirmation drops its
-  // bytes with the same settle.
-  const pendingRestoreRef = useRef<ValidatedBackup | null>(null);
-  const claimPendingRestore = useCallback((): ValidatedBackup | null => {
-    const backup = pendingRestoreRef.current;
-    pendingRestoreRef.current = null;
-    return backup;
-  }, []);
-
-  const doRestoreNow = useCallback(async (validated: ValidatedBackup) => {
-    try {
-      await ensureStorageQuota(backupPayloadBytes(validated));
-      const { written, deleted } = await restoreBackupToOpfs(validated);
-      const rehydrate = getBridgeFn("rehydrate_project_store");
-      if (typeof rehydrate === "function") {
-        await rehydrate();
-      }
-      const intentBefore = intentAtDispatch();
-      await callBridge("load_project");
-      await scenes.refresh();
-      await scene.refresh();
-      bumpDocumentGeneration();
-      if (!selectionSetMoved(intentBefore, intentAtDispatch())) {
-        workspace.setSelectedEntityId(null);
-      }
-      // A code draft / asset document open over the replaced files
-      // would keep showing the OLD project text: leave those modes
-      // (their guards already resolved above) so the restored
-      // project is what every surface shows.
-      if (workspace.editorMode === "asset-authoring") {
-        assets.close();
-        dialogs.setActiveAssetLogicalPath(null);
-      }
-      if (workspace.editorMode !== "scene") {
-        workspace.setEditorMode("scene");
-      }
-      const draftNote = validated.manifest.codeDraft
-        ? `, including the code draft for ${validated.manifest.codeDraft.path}`
-        : "";
-      const staleNote =
-        deleted > 0 ? `; removed ${deleted} stale destination file(s)` : "";
-      addToast(
-        `Imported project backup: ${written} file(s) restored${draftNote}${staleNote}`,
-        "success",
-      );
-    } catch (e) {
-      addToast(`Import project backup failed: ${loadErrorMessage(e)}`, "error");
-    }
-  }, [
-    scene,
-    scenes,
-    workspace,
-    assets,
-    dialogs,
-    addToast,
-    intentAtDispatch,
-    bumpDocumentGeneration,
-  ]);
-
-  const continueImportAfterGuards = useCallback(
-    async (opts: {
-      backup: ValidatedBackup;
-      skipSceneCheck?: boolean;
-      skipCodeCheck?: boolean;
-      skipAssetCheck?: boolean;
-    }) => {
-      const backup = opts.backup;
-      if (!opts.skipSceneCheck && scenes.currentDirty) {
-        const current = scenes.scenes.find((s) => s.id === scenes.currentId);
-        offerSceneGuard(
-          importBackupIntent(
-            ++sceneGuardSeqRef.current,
-            backup,
-            current?.name ?? scenes.currentId ?? "Current scene",
-          ),
-        );
-        return;
-      }
-      if (
-        !opts.skipCodeCheck &&
-        workspace.editorMode === "code" &&
-        code.dirty
-      ) {
-        offerDocumentGuard("code", { type: "import-backup", backup });
-        return;
-      }
-      if (
-        !opts.skipAssetCheck &&
-        workspace.editorMode === "asset-authoring" &&
-        assets.dirty
-      ) {
-        offerDocumentGuard("asset", { type: "import-backup", backup });
-        return;
-      }
-      let destinationFiles: string[];
-      try {
-        // dock-prefs.json is editor UI state, not a project: a
-        // destination holding only prefs is still an empty origin
-        // (no replacement confirmation, nothing project-like lost).
-        destinationFiles = (await listOpfsProjectFiles()).filter(
-          (p) => !isEditorUiOpfsFile(p),
-        );
-      } catch (e) {
-        addToast(`Import project backup failed: ${e}`, "error");
-        return;
-      }
-      if (destinationFiles.length > 0) {
-        const count = backup.files.size;
-        const draft = backup.manifest.codeDraft;
-        pendingRestoreRef.current = backup;
-        setProjectBackupConfirmMessage(
-          `Replace the project stored in this browser with the backup ` +
-            `(${count} file(s)${draft ? `, including the code draft for ${draft.path}` : ""})? ` +
-            `The current project's files will be removed. Export a backup of it first if you may need it back.`,
-        );
-        return;
-      }
-      await doRestoreNow(backup);
-    },
-    [
-      scenes,
-      code,
-      assets,
-      workspace,
-      addToast,
-      doRestoreNow,
-      offerSceneGuard,
-      offerDocumentGuard,
-    ],
-  );
-  continueImportRef.current = (opts) => {
-    void continueImportAfterGuards(opts);
-  };
-
-  const handleExportProjectBackup = useCallback(async () => {
-    try {
-      const draft = code.getDraft?.() ?? null;
-      const current = scenes.scenes.find((s) => s.id === scenes.currentId);
-      const result = await exportProjectBackupToBrowser({
-        codeDraft: draft
-          ? {
-              opfsPath: draft.opfsPath,
-              content: draft.content,
-              dirty: draft.dirty,
-            }
-          : null,
-        dirtySceneName: scenes.currentDirty
-          ? (current?.name ?? scenes.currentId ?? "current scene")
-          : null,
-      });
-      const draftNote = result.codeDraftPath
-        ? `, including your unsaved code draft (${result.codeDraftPath})`
-        : "";
-      // dock-prefs.json is routine (editor UI state, recorded in
-      // the manifest) — only notable exclusions (unsaved scene
-      // edits, .tmp shadows) downgrade the toast to a warning.
-      const notableExcluded = result.excluded.filter(
-        (e) => !(e.path && isEditorUiOpfsFile(e.path)),
-      );
-      const excludedNote =
-        notableExcluded.length > 0
-          ? ` Excluded: ${notableExcluded
-              .map((e) => e.path ?? e.reason)
-              .join("; ")}. Save the scene (Ctrl+S) and export again to include it.`
-          : "";
-      addToast(
-        `Exported project backup (${result.fileCount} file(s)${draftNote}).${excludedNote} ` +
-          `Keep the zip outside the browser — the project lives in this origin's OPFS and does not follow you to another origin, profile or browser.`,
-        notableExcluded.length > 0 ? "warning" : "success",
-      );
-    } catch (e) {
-      addToast(`Export project backup failed: ${e}`, "error");
-    }
-  }, [code, scenes, addToast]);
-
-  // ── TASK-581: native-window handoff (explicit package + CLI) ───
-  // The installed Studio exposes no host channel (serve-bundle is
-  // static-only), so confirming builds a downloadable package of
-  // one precise revision and shows the `play-window` command —
-  // nothing is launched, connected or executed from the page.
-  // Snapshot reads the current document (`get_scene_snapshot`,
-  // read-only precedent in useScenes) and overlays it inside the
-  // package only: OPFS, the dirty flag and undo history are never
-  // touched. Save-first reuses the receipt-confirmed save above;
-  // for an unregistered scene it defers through the naming modal
-  // (the after-save intent), exactly like the backup import.
-  const doBuildPlayWindow = useCallback(
-    async (args: {
-      mode: PlayWindowHandoffMode;
-      revision: PlayWindowRevisionKind;
-      token: number;
-    }) => {
-      const stale = () => args.token !== playWindowTokenRef.current;
-      try {
-        let snapshotSceneJson: string | null = null;
-        if (args.revision === "snapshot") {
-          const raw = callBridgeSync("get_scene_snapshot");
-          snapshotSceneJson =
-            typeof raw === "string"
-              ? raw
-              : raw === null || raw === undefined
-                ? null
-                : JSON.stringify(raw);
-          if (!snapshotSceneJson) {
-            throw new PlayWindowHandoffError(
-              "No current scene document is available for a temporary snapshot — open a scene, or save first and package the saved revision.",
-            );
-          }
-        }
-        const draft = code.getDraft?.() ?? null;
-        const current = scenes.scenes.find((s) => s.id === scenes.currentId);
-        const pkg = await buildPlayWindowPackageFromOpfs({
-          mode: args.mode,
-          revision: args.revision,
-          snapshotSceneJson,
-          currentSceneId: scenes.currentId,
-          currentSceneName: current?.name ?? null,
-          codeDraft: draft
-            ? {
-                opfsPath: draft.opfsPath,
-                content: draft.content,
-                dirty: draft.dirty,
-              }
-            : null,
-        });
-        if (stale()) return;
-        downloadPlayWindowPackage(pkg);
-        setPlayWindowDialogState({
-          kind: "done",
-          result: playWindowResultInfo(pkg),
-        });
-        addToast(
-          `Native-window package downloaded (${pkg.fileCount} file(s), ${pkg.manifest.revision} revision, target ${pkg.scenePath}) — run the play-window command to open it. Nothing was launched.`,
-          "success",
-        );
-      } catch (e) {
-        if (stale()) return;
-        setPlayWindowDialogState({
-          kind: "error",
-          mode: args.mode,
-          message: e instanceof Error ? e.message : String(e),
-        });
-        addToast(`Play in native window failed: ${e}`, "error");
-      }
-    },
-    [code, scenes, addToast],
-  );
-  buildPlayWindowRef.current = doBuildPlayWindow;
-
-  const handleOpenPlayWindow = useCallback(
-    (mode: PlayWindowHandoffMode) => {
-      if (workspace.editorMode === "play") {
-        addToast(
-          "Stop the integrated preview first — the native-window package is prepared from the editing document, not the running preview.",
-          "warning",
-        );
-        return;
-      }
-      setPlayWindowDialogState({ kind: "choose", mode });
-    },
-    [workspace.editorMode, addToast],
-  );
-
-  const handlePlayWindowConfirm = useCallback(
-    async (args: {
-      mode: PlayWindowHandoffMode;
-      choice: PlayWindowDirtyChoice | "saved";
-    }) => {
-      const token = ++playWindowTokenRef.current;
-      if (args.choice === "save-first") {
-        const byId = scenes.scenes.find((s) => s.id === scenes.currentId);
-        if (byId && !byId.provisional && !byId.nameAnchored) {
-          setPlayWindowDialogState({ kind: "working", mode: args.mode });
-          const saved = await saveSceneByName(byId.name);
-          if (token !== playWindowTokenRef.current) return;
-          if (!saved) {
-            setPlayWindowDialogState({
-              kind: "error",
-              mode: args.mode,
-              message:
-                "The save did not confirm, so no package was built — your edits are preserved exactly as they were. Retry, or use a temporary snapshot instead.",
-            });
-            return;
-          }
-          await doBuildPlayWindow({
-            mode: args.mode,
-            revision: "saved-after-save",
-            token,
-          });
-          return;
-        }
-        // No registered identity to save under: the existing
-        // naming modal runs first (Cancel there cancels the
-        // package too); its confirmed save continues below via
-        // the after-save intent in handleSaveConfirm.
-        afterSaveGateRef.current?.open(
-          afterSavePlayWindowIntent(++afterSaveSeqRef.current, args.mode),
-        );
-        setPlayWindowDialogState({ kind: "closed" });
-        dialogs.setSaveModalOpen(true);
-        return;
-      }
-      setPlayWindowDialogState({ kind: "working", mode: args.mode });
-      await doBuildPlayWindow({
-        mode: args.mode,
-        revision: args.choice === "snapshot" ? "snapshot" : "saved",
-        token,
-      });
-    },
-    [scenes, dialogs, saveSceneByName, doBuildPlayWindow],
-  );
-
-  const handlePlayWindowCancel = useCallback(() => {
-    playWindowTokenRef.current += 1;
-    const gate = afterSaveGateRef.current;
-    if (gate?.intent?.kind === "play-window") gate.cancel();
-    setPlayWindowDialogState({ kind: "closed" });
-  }, []);
-
-  const handlePlayWindowBack = useCallback(() => {
-    setPlayWindowDialogState((prev) =>
-      prev.kind === "error" ? { kind: "choose", mode: prev.mode } : prev,
-    );
-  }, []);
 
   // ── TASK-586/TASK-692: Build Game / Export Game ─────────────────
   // Dialog control (state machine, flight token, mode-aware
@@ -1889,9 +1476,7 @@ export function useSceneHandlers(
       const stem = base.endsWith(".scene.json")
         ? base.slice(0, -".scene.json".length)
         : base;
-      const hit = scenes.scenes.find(
-        (s) => s.name === stem || s.id === stem,
-      );
+      const hit = scenes.scenes.find((s) => s.name === stem || s.id === stem);
       if (hit) {
         void switchSceneNowRef.current(hit.id);
         addToast(
@@ -1907,42 +1492,6 @@ export function useSceneHandlers(
     },
     [scenes.scenes, addToast, buildExportController],
   );
-
-  const handleProjectBackupFileSelected = useCallback(
-    async (file: File) => {
-      if (guardDialogOpen) {
-        addToast(
-          "Import project backup cancelled: finish the open unsaved-changes decision first. Nothing was imported.",
-          "error",
-        );
-        return;
-      }
-      let backup: ValidatedBackup;
-      try {
-        const bytes = new Uint8Array(await file.arrayBuffer());
-        backup = await validateBackup(bytes);
-      } catch (e) {
-        addToast(
-          `Import project backup failed: ${e} Nothing was imported.`,
-          "error",
-        );
-        return;
-      }
-      await continueImportAfterGuards({ backup });
-    },
-    [guardDialogOpen, addToast, continueImportAfterGuards],
-  );
-
-  const handleProjectBackupConfirm = useCallback(async () => {
-    setProjectBackupConfirmMessage(null);
-    const backup = claimPendingRestore();
-    if (backup) await doRestoreNow(backup);
-  }, [doRestoreNow, claimPendingRestore]);
-
-  const handleProjectBackupCancel = useCallback(() => {
-    setProjectBackupConfirmMessage(null);
-    claimPendingRestore();
-  }, [claimPendingRestore]);
 
   // TASK-542: actions of the no-saved-project dialog `handleLoad`
   // opens on the expected first-run absence. Each action closes
@@ -2004,8 +1553,7 @@ export function useSceneHandlers(
           kind: "reparent",
           entityId,
           newParentId: newParent,
-          oldParentId:
-            entities.find((e) => e.id === entityId)?.parent ?? null,
+          oldParentId: entities.find((e) => e.id === entityId)?.parent ?? null,
         },
         { authorship: "user", timestamp: Date.now() },
       );
@@ -2297,9 +1845,7 @@ export function useSceneHandlers(
     // nobody touched the intent during the flight. A selection
     // change or a document switch meanwhile wins — the entity
     // still lands in the document above.
-    if (
-      createdEntityTakesSelection(intentBefore, selectionIntentRef.current)
-    ) {
+    if (createdEntityTakesSelection(intentBefore, selectionIntentRef.current)) {
       workspace.setSelectedEntityId(newId);
       // TASK-97: carry keyboard focus to the new row (see helper).
       focusCreatedEntityRow(newId);
@@ -2409,8 +1955,7 @@ export function useSceneHandlers(
       // TASK-539: `copyContent` is true only when the user ticked
       // the create dialog's explicit copy option — the default
       // create is always an empty scene, never a silent clone.
-      if (deferSceneTarget({ type: "scene-create", name, copyContent }))
-        return;
+      if (deferSceneTarget({ type: "scene-create", name, copyContent })) return;
       let createdId: string;
       try {
         createdId = copyContent
@@ -2555,10 +2100,7 @@ export function useSceneHandlers(
     // scene.
     if (currentScene?.provisional || currentScene?.nameAnchored) {
       afterSaveGateRef.current?.open(
-        afterSaveIntentFromSceneGuard(
-          ++afterSaveSeqRef.current,
-          claimed,
-        ),
+        afterSaveIntentFromSceneGuard(++afterSaveSeqRef.current, claimed),
       );
       clearSceneGuard();
       dialogs.setSaveModalOpen(true);
@@ -2594,7 +2136,7 @@ export function useSceneHandlers(
       // confirmed, continue through remaining guards to
       // confirmation/restore.
       case "import-backup":
-        await continueImportAfterGuards({
+        await projectBackupController.continueAfterGuards({
           backup: intent.backup,
           skipSceneCheck: true,
         });
@@ -2612,7 +2154,7 @@ export function useSceneHandlers(
     addToast,
     saveSceneByName,
     openSampleNow,
-    continueImportAfterGuards,
+    projectBackupController,
     syncSceneGuardBusy,
     clearSceneGuard,
   ]);
@@ -2678,7 +2220,7 @@ export function useSceneHandlers(
         await openSampleNow(intent.sampleId);
         return;
       case "import-backup":
-        await continueImportAfterGuards({
+        await projectBackupController.continueAfterGuards({
           backup: intent.backup,
           skipSceneCheck: true,
         });
@@ -2693,7 +2235,7 @@ export function useSceneHandlers(
     scene,
     addToast,
     openSampleNow,
-    continueImportAfterGuards,
+    projectBackupController,
     syncSceneGuardBusy,
   ]);
 
@@ -2934,8 +2476,8 @@ export function useSceneHandlers(
         // TASK-523: the code/asset guard just resolved this import;
         // continue through any guard not yet visited (scene check
         // skipped only when the chain already resolved it — the
-        // ref-assigned continuation carries the skip for `from`).
-        continueImportRef.current?.({
+        // controller continuation carries the skip for `from`).
+        void projectBackupController.continueAfterGuards({
           backup: target.backup,
           ...(from === "code"
             ? { skipCodeCheck: true }
@@ -3382,9 +2924,7 @@ export function useSceneHandlers(
   // lane (handleCreateEntity / TASK-442): dispatch AddEntity, then
   // verify against the re-read asset document before reporting the
   // new local_id to the caller.
-  const handleAssetAddEntity = useCallback(async (): Promise<
-    string | null
-  > => {
+  const handleAssetAddEntity = useCallback(async (): Promise<string | null> => {
     // Name suffix scan mirrors handleCreateEntity; the document is
     // read through the same bridge the verify step below uses
     // (SceneAssetsApi does not carry the live document).
@@ -3814,16 +3354,16 @@ export function useSceneHandlers(
     handleSaveShortcut,
     handleSaveWorkspacePresetSubmit,
     handleAbout,
-    handleLoad,
+    handleLoad: lifecycleController.loadProject,
     handleNoSavedProjectSave,
     handleNoSavedProjectOpenSample,
     handleNoSavedProjectCancel,
     handleOpenSample,
-    handleExportProjectBackup,
-    handleProjectBackupFileSelected,
+    handleExportProjectBackup: projectBackupController.exportBackup,
+    handleProjectBackupFileSelected: projectBackupController.handleFileSelected,
     projectBackupConfirmMessage,
-    handleProjectBackupConfirm,
-    handleProjectBackupCancel,
+    handleProjectBackupConfirm: projectBackupController.confirm,
+    handleProjectBackupCancel: projectBackupController.cancel,
     handleTabClick,
     handleNewScene,
     handleDeleteScene,
@@ -3865,11 +3405,11 @@ export function useSceneHandlers(
     handleActivateDocumentTab,
     handleJumpToSource,
     handleTogglePlay,
-    handleOpenPlayWindow,
+    handleOpenPlayWindow: playWindowController.open,
     playWindowDialogState,
-    handlePlayWindowConfirm,
-    handlePlayWindowCancel,
-    handlePlayWindowBack,
+    handlePlayWindowConfirm: playWindowController.confirm,
+    handlePlayWindowCancel: playWindowController.cancel,
+    handlePlayWindowBack: playWindowController.back,
     handleOpenBuildExport,
     buildExportDialogState,
     handleBuildExportConfirm: buildExportController.confirm,

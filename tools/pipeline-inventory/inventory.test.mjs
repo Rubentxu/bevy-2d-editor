@@ -450,6 +450,13 @@ test("TASK-403 profiles are explicit: quick pins the gate proofs, all discovers"
   // last 2 node orphans; both PASS headless (20 and 29 assertions),
   // full quick(20) profile measured 5.395 s on this machine (inside
   // the 30 s budget top).
+  // TASK-733 pin refresh: 21 -> 28. The pin had drifted (TASK-721
+  // diagnostics-observation, TASK-697 scenes-discard, TASK-720
+  // scene-navigation-intent and TASK-722 asset-files-store were
+  // pinned in node-proofs.mjs without a refresh); refreshed to the
+  // exact quick list, now including the TASK-733 lifecycle/backup/
+  // play-window controller proofs (46 + 38 + 37 assertions PASS
+  // headless; full quick re-measured in TASK-733).
   // TASK-692 pin refresh: 20 -> 21. build-export-dialog-controller
   // (hooks) pinned into quick in node-proofs.mjs (TASK-679 second
   // follow-up) after the contracts gate flagged it as the last node
@@ -476,7 +483,14 @@ test("TASK-403 profiles are explicit: quick pins the gate proofs, all discovers"
     "frontend/src/services/webmcp-runtime-host.test.ts",
     "frontend/src/hooks/useProblems.test.ts",
     "frontend/src/services/validation-center.test.ts",
+    "frontend/src/services/diagnostics-observation.test.ts",
     "frontend/src/hooks/build-export-dialog-controller.test.ts",
+    "frontend/src/services/scenes-discard.test.ts",
+    "frontend/src/hooks/scene-navigation-intent.test.ts",
+    "frontend/src/services/asset-files-store.test.ts",
+    "frontend/src/hooks/document-lifecycle-controller.test.ts",
+    "frontend/src/hooks/project-backup-controller.test.ts",
+    "frontend/src/hooks/play-window-controller.test.ts",
   ]);
   assert.deepEqual(PROFILES.quick, profileProofs("quick", REPO));
   assert.equal(profileProofs("nope", REPO), null);

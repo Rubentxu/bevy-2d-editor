@@ -101,6 +101,13 @@ export const PROFILES = {
     // reads (single-flight, event/session invalidation, stale-on-error,
     // listener release, fixed-scenario before/after measurement).
     "frontend/src/services/asset-files-store.test.ts",
+    // TASK-733: document lifecycle / project backup / play-window
+    // controller proofs pinned into quick (same criterion as the
+    // pins above: the extracted per-workflow controllers must
+    // regression-run in the quick gate, not only under --profile all).
+    "frontend/src/hooks/document-lifecycle-controller.test.ts",
+    "frontend/src/hooks/project-backup-controller.test.ts",
+    "frontend/src/hooks/play-window-controller.test.ts",
   ],
   all: null,
 };
