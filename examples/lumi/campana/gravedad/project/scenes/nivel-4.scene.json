@@ -495,5 +495,6 @@
   ],
   "name": "Guardi\u00e1n veloz (gravedad)",
   "scene_id": "nivel-4",
-  "version": "0.1"
+  "version": "0.1",
+  "simulation_rules_version": "sim-rules-v2-60hz"
 }

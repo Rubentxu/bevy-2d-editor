@@ -69,6 +69,9 @@ fn recorded_replay() -> Replay {
             format_version: gameplay_runtime::REPLAY_FORMAT_VERSION,
             runtime_version: gameplay_runtime::REPLAY_RUNTIME_VERSION,
             world_fingerprint: "doc-world-v1:probe".to_string(),
+            simulation_rules_version: gameplay_runtime::SimulationRulesVersion::Historical10Hz
+                .id()
+                .to_string(),
             tick_dt_nanos: 100_000_000,
             tick_count: 3,
             digest_algo: REPLAY_DIGEST_ALGO.to_string(),

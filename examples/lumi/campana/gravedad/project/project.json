@@ -1,5 +1,6 @@
 {
   "version": "0.1",
+  "simulation_rules_version": "sim-rules-v2-60hz",
   "name": "lumi-gravedad",
   "scenes": [
     "nivel-1",
@@ -21,5 +22,5 @@
   "scene_assets": [],
   "worlds": [],
   "active_world": null,
-  "_note": "Campaign project for TASK-590 (PG-15 R16): the eight-level Lumi campaign re-authored with the shared platform profile (TASK-578). Scenes live in scenes/, win scripts (tick tokens) in scripts/, sprite in resources/. The historical TASK-569 campaign in ../ (parent dir) is preserved untouched; this project is the separate new case declared by TASK-590. Buildable with scripts/build-game.sh; campaign chain runs in pair with ../campana.json via play-window --campaign (TASK-583)."
+  "_note": "Campaign project for TASK-590 (PG-15 R16): the eight-level Lumi campaign re-authored with the shared platform profile (TASK-578). Scenes live in scenes/, win scripts (tick tokens) in scripts/, sprite in resources/. The historical TASK-569 campaign in ../ (parent dir) is preserved untouched; this project is the separate new case declared by TASK-590. Buildable with scripts/build-game.sh; campaign chain runs in pair with ../campana.json via play-window --campaign (TASK-583). TASK-633 (SIM-06): this project declares simulation_rules_version sim-rules-v2-60hz (also in campana.json and every scene): drivers tick at 1/60s and expand each 100ms script token into six steps with a single jump edge; the historical 10 Hz parent campaign declares nothing and keeps its profile."
 }

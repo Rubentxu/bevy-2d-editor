@@ -18,6 +18,14 @@ substeps 1/60 x6 per 0.1s tick, patrol, pickup/outcome rules)
 validated tick-by-tick against the play-scene oracle trace, then
 oracle-verified. This script only fixes scene/resource/controller.
 
+TASK-633 (SIM-06): every scene declares
+"simulation_rules_version": "sim-rules-v2-60hz". The migration to
+the 60 Hz rules version changes no geometry: the declared version
+tells the drivers (play-scene, play-window headless/campaign/
+window) to tick at 1/60 s and expand each 100 ms script token
+into six steps with a single jump edge. The historical 10 Hz
+campaign in ../ (parent dir) is untouched and declares nothing.
+
 Usage: python3 generar.py [--check]
   --check: fail (exit 1) if any committed scene differs.
 """
@@ -63,7 +71,7 @@ def scene(name, sid, W, platforms, pickups, enemy, goal_x, spawn_x):
     for i, (px, py) in enumerate(pickups):
         ents.append(ent(f"pickup_{i}", "Pickup", px, py, visible=False, sprite=PICKUP_SPRITE))
     ents.append(ent("goal", "Goal", goal_x, -244, sprite=GOAL_SPRITE))
-    return {"entities": ents, "name": name, "scene_id": sid, "version": "0.1"}
+    return {"entities": ents, "name": name, "scene_id": sid, "version": "0.1", "simulation_rules_version": "sim-rules-v2-60hz"}
 
 LEVELS = {
  "nivel-1": dict(name="El despertar (gravedad)", platforms=[(-180,-202,160),(60,-162,180),(240,-212,140)], pickups=[(-300,-244),(-180,-174),(60,-134)], enemy={"x":170,"y":-244,"speed":60,"range":110}, goal_x=360, spawn_x=-360, W=800),

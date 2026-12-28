@@ -45,7 +45,6 @@
 //!   always compared exactly.
 
 use std::collections::BTreeMap;
-#[cfg(feature = "bevy2d")]
 use std::time::Duration;
 
 // TASK-392: the snapshot/input/clock types above the execution
@@ -81,6 +80,163 @@ use crate::movement::{MovementClock, player_movement_system};
 
 /// Fixed simulation step for every tick: 0.1 s.
 pub const DEFAULT_TICK_DT_SECS: f32 = 0.1;
+
+/// Versioned simulation rules (TASK-633, SIM-06): the declared
+/// physics-tick version a project, campaign catalog, scene,
+/// replay or package runs under. Two versions exist:
+///
+/// - [`SimulationRulesVersion::Historical10Hz`] — the legacy
+///   0.1 s tick ([`DEFAULT_TICK_DT_SECS`]) every pre-TASK-633
+///   recording, project and script was authored against.
+///   Declared id: `sim-rules-v1-10hz`.
+/// - [`SimulationRulesVersion::Current60Hz`] — the 1/60 s tick.
+///   Declared id: `sim-rules-v2-60hz`.
+///
+/// The effective version is always *declared* in the artifact
+/// (`simulation_rules_version` in project/campaign/scene JSON,
+/// in [`crate::replay::ReplayHeader`], and therefore in every
+/// package that ships those files); it is never inferred
+/// silently from neighbouring fields. The one declared
+/// exception is absence: artifacts written before this field
+/// existed carry no declaration and are read as the historical
+/// version — the only tick version that ever produced them.
+/// An unknown id is a typed load diagnostic
+/// ([`SimulationRulesVersion::parse`]) and stops the load
+/// before any tick runs.
+///
+/// A 100 ms token (the currency of the historical win scripts
+/// and scripted drivers) equals one step at 10 Hz and six
+/// steps at 60 Hz ([`SimulationRulesVersion::expand_token`]):
+/// the first step carries the full token (the single jump
+/// edge), the remaining steps carry the held directions with
+/// jump released. Durations authored in ticks of one version
+/// convert to another conserving physical time
+/// ([`SimulationRulesVersion::convert_life_ticks`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum SimulationRulesVersion {
+    /// Historical 10 Hz rules: one 0.1 s physics tick.
+    #[default]
+    Historical10Hz,
+    /// Current 60 Hz rules: one 1/60 s physics tick.
+    Current60Hz,
+}
+
+/// The rules version artifacts without a declaration are read
+/// under: the historical 10 Hz version (see
+/// [`SimulationRulesVersion`]).
+pub const DEFAULT_SIMULATION_RULES_VERSION: SimulationRulesVersion =
+    SimulationRulesVersion::Historical10Hz;
+
+impl SimulationRulesVersion {
+    /// Every supported version, oldest first.
+    pub const ALL: [Self; 2] = [Self::Historical10Hz, Self::Current60Hz];
+
+    /// Stable declared identifier carried in JSON artifacts.
+    pub fn id(&self) -> &'static str {
+        match self {
+            Self::Historical10Hz => "sim-rules-v1-10hz",
+            Self::Current60Hz => "sim-rules-v2-60hz",
+        }
+    }
+
+    /// Parse a declared identifier. Unknown ids fail with a
+    /// diagnostic naming the found id and every supported one —
+    /// callers stop the load with it instead of guessing.
+    pub fn parse(id: &str) -> Result<Self, String> {
+        match id.trim() {
+            "sim-rules-v1-10hz" => Ok(Self::Historical10Hz),
+            "sim-rules-v2-60hz" => Ok(Self::Current60Hz),
+            other => Err(format!(
+                "unknown simulation rules version '{other}': supported versions are \
+                 'sim-rules-v1-10hz' (historical, tick 0.1s) and \
+                 'sim-rules-v2-60hz' (tick 1/60s); refusing to load under an undeclared rules version"
+            )),
+        }
+    }
+
+    /// Canonical physics tick duration of this version.
+    pub fn tick_dt(&self) -> Duration {
+        match self {
+            Self::Historical10Hz => Duration::from_secs_f32(DEFAULT_TICK_DT_SECS),
+            Self::Current60Hz => Duration::from_secs_f32(1.0 / 60.0),
+        }
+    }
+
+    /// Canonical physics tick duration, in seconds.
+    pub fn tick_dt_secs(&self) -> f32 {
+        self.tick_dt().as_secs_f32()
+    }
+
+    /// Canonical version for an exact tick duration, if any.
+    /// Non-canonical durations have no version: profiles may
+    /// still tick at them (TASK-611), but they cannot declare
+    /// a rules version.
+    pub fn from_tick_dt(tick_dt: Duration) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|version| version.tick_dt() == tick_dt)
+    }
+
+    /// Whole steps of this version inside one historical
+    /// 100 ms token: 1 at 10 Hz, 6 at 60 Hz.
+    pub fn steps_per_100ms(&self) -> u32 {
+        let token_nanos = Self::Historical10Hz.tick_dt().as_nanos();
+        let step_nanos = self.tick_dt().as_nanos().max(1);
+        ((token_nanos + step_nanos / 2) / step_nanos) as u32
+    }
+
+    /// Expand one 100 ms [`TickInput`] token into this
+    /// version's steps: the first step carries the token
+    /// unchanged (the single jump edge), later steps carry the
+    /// held directions with jump released, so one token can
+    /// never present more than one jump edge.
+    pub fn expand_token(&self, token: TickInput) -> Vec<TickInput> {
+        let steps = self.steps_per_100ms().max(1) as usize;
+        (0..steps)
+            .map(|index| {
+                if index == 0 {
+                    token
+                } else {
+                    TickInput {
+                        left: token.left,
+                        right: token.right,
+                        jump: false,
+                    }
+                }
+            })
+            .collect()
+    }
+
+    /// Physical duration, in seconds, of `life_ticks` ticks
+    /// counted under this version.
+    pub fn life_duration_secs(&self, life_ticks: u32) -> f32 {
+        life_ticks as f32 * self.tick_dt_secs()
+    }
+
+    /// Ticks of this version spanning `duration_secs` (rounded
+    /// to nearest; zero stays zero).
+    pub fn ticks_for_duration(&self, duration_secs: f32) -> u32 {
+        if duration_secs <= 0.0 {
+            return 0;
+        }
+        (duration_secs / self.tick_dt_secs()).round() as u32
+    }
+
+    /// Convert a lifetime counted in ticks of `from` into
+    /// ticks of this version, conserving physical duration
+    /// (rounded to nearest, minimum one tick for a positive
+    /// lifetime). Historical→current is exact (×6);
+    /// current→historical rounds to the nearest 100 ms unit.
+    pub fn convert_life_ticks(&self, life_ticks: u32, from: Self) -> u32 {
+        if life_ticks == 0 {
+            return 0;
+        }
+        let from_nanos = from.tick_dt().as_nanos();
+        let to_nanos = self.tick_dt().as_nanos().max(1);
+        let converted = (life_ticks as u128 * from_nanos + to_nanos / 2) / to_nanos;
+        converted.max(1) as u32
+    }
+}
 
 /// Position tolerance for comparing two runs of the same inputs.
 /// See the module docs for the rationale.

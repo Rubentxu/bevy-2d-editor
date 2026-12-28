@@ -110,8 +110,8 @@ pub use replay::{
     verify_replay,
 };
 pub use runtime::{
-    ANALYTIC_TOLERANCE, DEFAULT_TICK_DT_SECS, EntitySnapshot, POSITION_TOLERANCE, SceneSnapshot,
-    TickInput,
+    ANALYTIC_TOLERANCE, DEFAULT_SIMULATION_RULES_VERSION, DEFAULT_TICK_DT_SECS, EntitySnapshot,
+    POSITION_TOLERANCE, SceneSnapshot, SimulationRulesVersion, TickInput,
 };
 #[cfg(feature = "bevy2d")]
 pub use runtime::{

@@ -250,7 +250,12 @@ pub struct ShotRequest {
     pub from: [f32; 2],
     /// Initial velocity (world units/s).
     pub velocity: [f32; 2],
-    /// Lifetime in movement ticks (≥ 1).
+    /// Lifetime in historical 100 ms units (≥ 1): one unit is
+    /// one tick of [`crate::runtime::SimulationRulesVersion::Historical10Hz`],
+    /// i.e. 0.1 s of flight, whatever tick version the profile
+    /// runs. The projectile system converts it into profile
+    /// ticks at spawn (TASK-633), so the physical flight time
+    /// is the same under the 10 Hz and 60 Hz rules versions.
     pub life_ticks: u32,
     /// Shot half-extent for impact overlap.
     pub half: f32,
@@ -490,7 +495,9 @@ impl SeekMover {
 pub struct Projectile {
     /// Velocity (world units/s).
     pub velocity: [f32; 2],
-    /// Remaining lifetime in movement ticks.
+    /// Remaining lifetime in profile movement ticks (the
+    /// originating [`ShotRequest::life_ticks`] historical units
+    /// converted at spawn, TASK-633).
     pub life_ticks: u32,
     /// Shot half-extent for impact overlap.
     pub half: f32,
@@ -817,6 +824,7 @@ pub fn lab_mover_system(
 pub fn lab_projectile_system(
     mut commands: Commands,
     time: Res<Time>,
+    clock: Option<Res<crate::runtime::WorldStepClock>>,
     mut state: Option<ResMut<LabState>>,
     mut q: Query<(
         Entity,
@@ -829,6 +837,23 @@ pub fn lab_projectile_system(
     )>,
 ) {
     let dt = time.delta_secs();
+    // TASK-633: a shot's `life_ticks` counts historical 100 ms
+    // units; convert to this profile's declared tick (the
+    // shared step clock, TASK-611) so physical flight time is
+    // conserved across rules versions — 10 units fly 1.0 s at
+    // 10 Hz and at 60 Hz (60 profile ticks) alike. Bare
+    // registrations without the clock keep the literal count.
+    let profile_tick_secs = clock.as_deref().map(|c| c.tick_dt());
+    let to_profile_ticks = |life_ticks: u32| -> u32 {
+        match profile_tick_secs {
+            Some(tick_secs) if tick_secs > 0.0 && life_ticks > 0 => {
+                let converted =
+                    (life_ticks as f32 * crate::runtime::DEFAULT_TICK_DT_SECS / tick_secs).round();
+                converted.max(1.0) as u32
+            }
+            _ => life_ticks,
+        }
+    };
     // Spawn queued shots (visible to this query next tick).
     if let Some(state) = state.as_deref_mut() {
         let pending: Vec<ShotRequest> = state.pending_shots.drain(..).collect();
@@ -839,7 +864,7 @@ pub fn lab_projectile_system(
                 Transform::from_translation(Vec3::new(shot.from[0], shot.from[1], 0.0)),
                 Projectile {
                     velocity: shot.velocity,
-                    life_ticks: shot.life_ticks,
+                    life_ticks: to_profile_ticks(shot.life_ticks),
                     half: shot.half,
                     behavior: shot.behavior,
                     age: 0,

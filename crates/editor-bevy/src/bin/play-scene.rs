@@ -32,6 +32,18 @@
 //! (tick tokens after a terminal outcome are skipped), so a
 //! lose-then-restart-then-play script runs to its second match.
 //!
+//! TASK-633: a scene may declare its simulation rules version
+//! (`simulation_rules_version` at the scene JSON top level).
+//! Tokens are 100 ms currency: under the historical 10 Hz
+//! version one token is one tick; under the 60 Hz version one
+//! token expands to six steps with a single jump edge
+//! ([`SimulationRulesVersion::expand_token`]). RESULT `ticks`
+//! and trace lines count tokens (identical to ticks at
+//! 10 Hz), while `tick=` trace numbers are token indices —
+//! the physical step count lives in the match state. A scene
+//! without the declaration runs the historical version; an
+//! unknown declared id stops the load with a diagnostic.
+//!
 //! ```text
 //! play-scene --scene examples/forest-adventure/scenes/level1.scene.json \
 //!            --script examples/forest-adventure/scripts/win.txt
@@ -50,6 +62,7 @@ use editor_bevy::scene_asset::SceneAssetDocument;
 use examples_bevy_harness::{
     HeadlessRunner, MatchOutcome, PlayerController, TickInput, scene_asset_from_editor_scene_json,
 };
+use gameplay_runtime::SimulationRulesVersion;
 
 const HELP: &str = "\
 play-scene — play an editor scene match with scripted inputs (TASK-203)
@@ -97,6 +110,24 @@ fn parse_token(token: &str) -> Result<Action, String> {
         "." | "-" | "NONE" => Ok(Action::Tick(TickInput::NONE)),
         "RESTART" => Ok(Action::Restart),
         other => Err(format!("unknown script token `{other}`")),
+    }
+}
+
+/// The simulation rules version a scene document declares
+/// (TASK-633): absent reads as the historical version (the
+/// declared absence rule), an unknown id is a load diagnostic.
+fn declared_rules_version(
+    doc: &serde_json::Value,
+    path: &std::path::Path,
+) -> Result<SimulationRulesVersion, String> {
+    match doc.get("simulation_rules_version") {
+        None => Ok(SimulationRulesVersion::Historical10Hz),
+        Some(serde_json::Value::String(id)) => SimulationRulesVersion::parse(id)
+            .map_err(|diagnostic| format!("scene {}: {diagnostic}", path.display())),
+        Some(other) => Err(format!(
+            "scene {}: simulation_rules_version must be a string id, found {other}",
+            path.display()
+        )),
     }
 }
 
@@ -364,26 +395,43 @@ fn run(cli: &Cli) -> Result<i32, String> {
         return Err("script contains no actions".to_string());
     }
     let logical_path = path.display().to_string();
-    let asset = match &cli.source {
+    let (asset, rules_version) = match &cli.source {
         Source::Scene(_) => {
             let raw = std::fs::read_to_string(path)
                 .map_err(|e| format!("cannot read scene {}: {e}", path.display()))?;
             let doc: serde_json::Value = serde_json::from_str(&raw)
                 .map_err(|e| format!("scene {} is not JSON: {e}", path.display()))?;
-            scene_asset_from_editor_scene_json(&doc, &logical_path)
+            let version = declared_rules_version(&doc, path)?;
+            (
+                scene_asset_from_editor_scene_json(&doc, &logical_path),
+                version,
+            )
         }
         Source::Bsn(_) => {
             let raw = std::fs::read_to_string(path)
                 .map_err(|e| format!("cannot read BSN {}: {e}", path.display()))?;
-            load_bsn_document(&raw, &logical_path)?
+            (
+                load_bsn_document(&raw, &logical_path)?,
+                SimulationRulesVersion::Historical10Hz,
+            )
         }
     };
-    let mut runner = HeadlessRunner::new(&BTreeMap::from([(logical_path, asset)]));
+    let mut runner = HeadlessRunner::with_tick_dt(
+        &BTreeMap::from([(logical_path, asset)]),
+        rules_version.tick_dt_secs(),
+    );
 
+    // TASK-633: tokens are 100 ms currency. RESULT `ticks` and
+    // trace lines count tokens (at 10 Hz one token is one tick,
+    // so historical output is unchanged); a 60 Hz token feeds
+    // six steps with a single jump edge and feeding stops at
+    // the first terminal step inside the token.
+    let mut tokens_run: u64 = 0;
     for action in &actions {
         match action {
             Action::Restart => {
                 runner.restart();
+                tokens_run = 0;
                 if cli.trace {
                     println!("restart score=0 outcome=playing");
                 }
@@ -396,12 +444,18 @@ fn run(cli: &Cli) -> Result<i32, String> {
                 if runner.match_state().outcome.is_terminal() {
                     continue;
                 }
-                runner.tick(*input);
+                tokens_run += 1;
+                for step in rules_version.expand_token(*input) {
+                    runner.tick(step);
+                    if runner.match_state().outcome.is_terminal() {
+                        break;
+                    }
+                }
                 let state = runner.match_state();
                 if cli.trace {
                     println!(
                         "tick={} player={} score={}/{} outcome={}",
-                        state.tick,
+                        tokens_run,
                         fmt_player(&runner),
                         state.score,
                         state.total_pickups,
@@ -413,7 +467,7 @@ fn run(cli: &Cli) -> Result<i32, String> {
     }
 
     let state = runner.match_state();
-    let ticks = state.outcome_tick.unwrap_or(runner.tick_count());
+    let ticks = tokens_run;
     println!(
         "RESULT outcome={} score={}/{} ticks={} player={} scene={}",
         state.outcome.as_str(),

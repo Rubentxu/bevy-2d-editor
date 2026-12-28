@@ -695,5 +695,6 @@
   ],
   "name": "El molino final (gravedad)",
   "scene_id": "nivel-8",
-  "version": "0.1"
+  "version": "0.1",
+  "simulation_rules_version": "sim-rules-v2-60hz"
 }

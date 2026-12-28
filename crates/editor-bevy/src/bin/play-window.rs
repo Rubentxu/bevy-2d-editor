@@ -20,9 +20,12 @@
 //!
 //! `profile=legacy` names the simulation profile: the shared
 //! lane-step gameplay bundle (`gameplay-runtime`: movement, jump
-//! impulse, patrol, pickup, match outcome) at the fixed production
-//! tick (0.1 s) — the same simulation `play-scene` and the headless
-//! runner execute, with no gravity integrator. Scenes authoring
+//! impulse, patrol, pickup, match outcome) at the declared
+//! rules version's fixed tick (TASK-633: historical 0.1 s
+//! unless the campaign catalog, scene or project declares
+//! `sim-rules-v2-60hz`, tick 1/60 s) — the same simulation
+//! `play-scene` and the headless runner execute, with no
+//! gravity integrator. Scenes authoring
 //! `game.PlatformProfile` actors run `profile=platformer`
 //! instead (TASK-578): the same shared bundle plus the platform
 //! integrator (gravity, swept landing on explicit colliders,
@@ -34,10 +37,14 @@
 //! ## Separation (input/presentation vs simulation)
 //!
 //! - **Simulation**: the shared `gameplay-runtime` system functions,
-//!   registered in `FixedUpdate` with a 0.1 s fixed timestep (Bevy
-//!   publishes that timestep as generic `Time` during `FixedUpdate`,
-//!   so the systems see exactly the headless manual-clock delta).
-//!   One fixed step here is one headless tick there.
+//!   registered in `FixedUpdate` with the declared version's
+//!   fixed timestep (Bevy publishes that timestep as generic
+//!   `Time` during `FixedUpdate`, so the systems see exactly
+//!   the headless manual-clock delta). One fixed step here is
+//!   one headless tick there. Headless script tokens stay
+//!   100 ms currency (TASK-633): at 60 Hz each token expands
+//!   to six steps with a single jump edge, and RESULT `ticks`
+//!   count tokens, exactly as `play-scene`.
 //! - **Input**: a presentation-side adapter in `PreUpdate` mirrors
 //!   physical `A`/`D` onto the `ArrowLeft`/`ArrowRight` keys the
 //!   simulation reads (arrows and `Space` pass through untouched),
@@ -129,8 +136,9 @@ use gameplay_runtime::jump::{
 };
 use gameplay_runtime::{
     CampaignCatalog, CampaignProgress, CampaignRunner, DEFAULT_TICK_DT_SECS, HudSnapshot,
-    JumpState, MatchState, NoStepAnchor, OutcomeAction, SaveSource, SaveStore, default_save_dir,
-    init_gameplay_resources, reset_match_state, restore_match_state,
+    JumpState, MatchState, NoStepAnchor, OutcomeAction, SaveSource, SaveStore,
+    SimulationRulesVersion, default_save_dir, init_gameplay_resources, reset_match_state,
+    restore_match_state,
 };
 // TASK-611: the step systems themselves are registered by the
 // shared `add_gameplay_systems_in`; the in-binary tests still
@@ -241,6 +249,12 @@ struct PlayerIdentity {
     /// `legacy` unless the scene authors `game.PlatformProfile`
     /// (TASK-578), in which case `platformer`.
     profile: String,
+    /// Declared simulation rules version governing this run's
+    /// tick (TASK-633): from the campaign catalog, else the
+    /// scene/project declaration, else historical. Consumed
+    /// only to install the fixed tick in
+    /// `register_player_systems`.
+    simulation_rules_version: SimulationRulesVersion,
 }
 
 impl PlayerIdentity {
@@ -337,6 +351,7 @@ fn resolve_identity(
         scene_name: scene_name.to_string(),
         scene_id: scene_id.to_string(),
         profile: "legacy".to_string(),
+        simulation_rules_version: SimulationRulesVersion::Historical10Hz,
     }
 }
 
@@ -349,11 +364,60 @@ fn read_project_name(project_dir: &Path) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
+/// The simulation rules version a scene JSON *value* declares
+/// (TASK-633): `Some` when the field is present, `None` when
+/// absent (the caller applies the declared absence rule). An
+/// unknown id is a load diagnostic naming `source`.
+fn declared_scene_rules_version(
+    doc: &serde_json::Value,
+    source: &str,
+) -> Result<Option<SimulationRulesVersion>, String> {
+    match doc.get("simulation_rules_version") {
+        None => Ok(None),
+        Some(serde_json::Value::String(id)) => SimulationRulesVersion::parse(id)
+            .map(Some)
+            .map_err(|diagnostic| format!("{source}: {diagnostic}")),
+        Some(other) => Err(format!(
+            "{source}: simulation_rules_version must be a string id, found {other}"
+        )),
+    }
+}
+
+/// The simulation rules version a `project.json` declares
+/// (TASK-633), `None` when the file or the field is absent. An
+/// unknown declared id is a diagnostic, never a silent default.
+fn declared_project_rules_version(
+    project_dir: &Path,
+) -> Result<Option<SimulationRulesVersion>, String> {
+    let raw = match std::fs::read_to_string(project_dir.join("project.json")) {
+        Ok(raw) => raw,
+        Err(_) => return Ok(None),
+    };
+    let doc: serde_json::Value = serde_json::from_str(&raw).map_err(|e| {
+        format!(
+            "project {} is not JSON: {e}",
+            project_dir.join("project.json").display()
+        )
+    })?;
+    declared_scene_rules_version(&doc, &format!("project {}", project_dir.display()))
+}
+
 /// Load an editor scene JSON into the document the harness loader
 /// spawns (same conversion `play-scene` performs), validating the
 /// flat shape first so malformed input is a usage error (exit 3),
-/// never a panic from the converter.
-fn load_scene_document(path: &Path) -> Result<(SceneAssetDocument, String, String), String> {
+/// never a panic from the converter. Also returns the scene's
+/// declared simulation rules version (TASK-633; `None` = absent).
+fn load_scene_document(
+    path: &Path,
+) -> Result<
+    (
+        SceneAssetDocument,
+        String,
+        String,
+        Option<SimulationRulesVersion>,
+    ),
+    String,
+> {
     let raw = std::fs::read_to_string(path)
         .map_err(|e| format!("cannot read scene {}: {e}", path.display()))?;
     let doc: serde_json::Value = serde_json::from_str(&raw)
@@ -396,8 +460,9 @@ fn load_scene_document(path: &Path) -> Result<(SceneAssetDocument, String, Strin
         .and_then(serde_json::Value::as_str)
         .unwrap_or(&stem)
         .to_string();
+    let declared = declared_scene_rules_version(&doc, &format!("scene {}", path.display()))?;
     let asset = scene_asset_from_editor_scene_json(&doc, &path.display().to_string());
-    Ok((asset, scene_id, scene_name))
+    Ok((asset, scene_id, scene_name, declared))
 }
 
 /// `play-scene` exit-code mapping, shared by both modes here.
@@ -1454,7 +1519,7 @@ fn campaign_transition_if_pending(world: &mut World) {
         )
     };
     let scene_path = catalog.scene_path(&catalog_dir, &target);
-    let (doc, scene_id, scene_name) = match load_scene_document(&scene_path) {
+    let (doc, scene_id, scene_name, scene_version) = match load_scene_document(&scene_path) {
         Ok(loaded) => loaded,
         Err(error) => {
             eprintln!(
@@ -1464,6 +1529,19 @@ fn campaign_transition_if_pending(world: &mut World) {
             return;
         }
     };
+    // TASK-633: a scene declaring a different rules version
+    // than its campaign never loads mid-chain.
+    if let Some(version) = scene_version
+        && version != catalog.simulation_rules_version
+    {
+        eprintln!(
+            "play-window: CAMPAIGN_TRANSITION failed to load {}: scene declares rules version '{}' but the campaign declares '{}' (staying on {from_level})",
+            scene_path.display(),
+            version.id(),
+            catalog.simulation_rules_version.id()
+        );
+        return;
+    }
     diagnose_doc_presentation(&doc, &target);
     // TASK-596 (AC3): a user graph that neither loads from the
     // project nor resolves at the binding revision fails the
@@ -2195,15 +2273,16 @@ fn seed_platform_bodies_from_doc(world: &mut World, doc: &SceneAssetDocument) ->
     problems
 }
 
-/// Register the shared simulation in `FixedUpdate` at the production
-/// 0.1 s tick plus the input/presentation adapters. The step
-/// itself is the single shared registration
+/// Register the shared simulation in `FixedUpdate` at the
+/// declared rules version's tick (TASK-633; production default
+/// the historical 0.1 s tick) plus the input/presentation
+/// adapters. The step itself is the single shared registration
 /// (`gameplay_runtime::add_gameplay_systems_in`, TASK-611) — the
 /// same system set, chain order and step clock as headless and
 /// preview Play; only the schedule (FixedUpdate), the gate
 /// (`fixed_step_allowed`) and the window-local adapters around
 /// it differ, so one fixed step equals one headless tick.
-fn register_player_systems(app: &mut App, audio_device_available: bool) {
+fn register_player_systems(app: &mut App, audio_device_available: bool, tick_dt: Duration) {
     // TASK-578: the fixed simulation runs single-threaded. The
     // logic evaluator's session bus and graph registry are
     // thread-local (the same seam the WASM preview uses on its one
@@ -2227,9 +2306,10 @@ fn register_player_systems(app: &mut App, audio_device_available: bool) {
     // only when the caller declares a device (window app with
     // its audio backend present), silent-recorded otherwise.
     app.insert_resource(AudioObserverResource::new(audio_device_available));
-    app.insert_resource(Time::<Fixed>::from_duration(Duration::from_secs_f64(
-        f64::from(DEFAULT_TICK_DT_SECS),
-    )));
+    app.insert_resource(Time::<Fixed>::from_duration(tick_dt));
+    // TASK-633: declare the same tick on the shared step clock
+    // (at the historical tick this is the clock's default).
+    gameplay_runtime::set_world_step_tick_dt(app.world_mut(), tick_dt);
     // TASK-611: the shared world step (step clock, movement,
     // jump, platform integrator, patrol, Lab chain, pickup,
     // burst, match outcome — one chain, tick-gated) in
@@ -2338,7 +2418,13 @@ fn build_player_app(
     }
     ensure_logic_session();
     // Headless twin: no audio backend/device — cues record silent.
-    register_player_systems(&mut app, false);
+    // TASK-633: the twin stays at the historical tick (its
+    // scenarios pin the 0.1 s step and one-token-one-tick drivers).
+    register_player_systems(
+        &mut app,
+        false,
+        Duration::from_secs_f32(DEFAULT_TICK_DT_SECS),
+    );
     *app.world_mut().resource_mut::<TimeUpdateStrategy>() = strategy;
     app.update();
     spawn_scene_asset(app.world_mut(), doc);
@@ -2394,6 +2480,7 @@ fn build_windowed_app(
         ..default()
     }));
     ensure_logic_session();
+    let tick_dt = identity.simulation_rules_version.tick_dt();
     app.insert_resource(identity);
     app.insert_resource(PendingScene(doc));
     app.insert_resource(FinalMirrorResource(mirror.clone()));
@@ -2409,7 +2496,7 @@ fn build_windowed_app(
     // Assets<AudioSource>); actual listening in a given
     // environment stays declared NOT_RUN by the bus warnings.
     let audio_device_available = app.world().get_resource::<Assets<AudioSource>>().is_some();
-    register_player_systems(&mut app, audio_device_available);
+    register_player_systems(&mut app, audio_device_available, tick_dt);
     if campaign_finished {
         // Opening an already-complete campaign lands directly
         // on its final screen (R starts a new game).
@@ -2650,7 +2737,21 @@ fn run_campaign_headless(campaign_path: &Path, opts: &CampaignOptions) -> Result
             continue;
         }
         let scene_path = launch.scene_path_for(&level_id);
-        let (doc, _scene_id, scene_name) = load_scene_document(&scene_path)?;
+        let (doc, _scene_id, scene_name, scene_version) = load_scene_document(&scene_path)?;
+        // TASK-633: the catalog's declared rules version
+        // governs the chain; a scene declaring another version
+        // stops the chain before the level plays.
+        let rules_version = launch.catalog.simulation_rules_version;
+        if let Some(version) = scene_version
+            && version != rules_version
+        {
+            return Err(format!(
+                "level {level_id} scene {} declares rules version '{}' but the campaign declares '{}'",
+                scene_path.display(),
+                version.id(),
+                rules_version.id()
+            ));
+        }
         diagnose_doc_presentation(&doc, &level_id);
         // TASK-596 (AC3): unresolved user graphs fail explicitly
         // before this level plays.
@@ -2677,11 +2778,19 @@ fn run_campaign_headless(campaign_path: &Path, opts: &CampaignOptions) -> Result
             ));
         }
         let logical_path = scene_path.display().to_string();
-        let mut runner = HeadlessRunner::new(&BTreeMap::from([(logical_path, doc)]));
+        let mut runner = HeadlessRunner::with_tick_dt(
+            &BTreeMap::from([(logical_path, doc)]),
+            rules_version.tick_dt_secs(),
+        );
+        // TASK-633: 100 ms tokens (see play-scene): ticks and
+        // trace lines count tokens; feeding stops at the first
+        // terminal step inside a token.
+        let mut tokens_run: u64 = 0;
         for action in &actions {
             match action {
                 Action::Restart => {
                     runner.restart();
+                    tokens_run = 0;
                     if opts.trace {
                         println!("restart score=0 outcome=playing");
                     }
@@ -2690,12 +2799,18 @@ fn run_campaign_headless(campaign_path: &Path, opts: &CampaignOptions) -> Result
                     if runner.match_state().outcome.is_terminal() {
                         continue;
                     }
-                    runner.tick(*input);
+                    tokens_run += 1;
+                    for step in rules_version.expand_token(*input) {
+                        runner.tick(step);
+                        if runner.match_state().outcome.is_terminal() {
+                            break;
+                        }
+                    }
                     if opts.trace {
                         let state = runner.match_state();
                         println!(
                             "tick={} player={} score={}/{} outcome={}",
-                            state.tick,
+                            tokens_run,
                             fmt_position(player_position_in_world(runner.world())),
                             state.score,
                             state.total_pickups,
@@ -2706,7 +2821,7 @@ fn run_campaign_headless(campaign_path: &Path, opts: &CampaignOptions) -> Result
             }
         }
         let state = runner.match_state().clone();
-        let ticks = state.outcome_tick.unwrap_or(runner.tick_count());
+        let ticks = tokens_run;
         let player = fmt_position(player_position_in_world(runner.world()));
         println!(
             "RESULT outcome={} score={}/{} ticks={ticks} player={player} scene={}",
@@ -2799,7 +2914,11 @@ fn run_campaign_headless(campaign_path: &Path, opts: &CampaignOptions) -> Result
 /// Historical-script path through `HeadlessRunner` — the exact
 /// construction `play-scene` uses (same loader, same tick loop,
 /// same RESULT line, same exit codes).
-fn run_headless(cli: &Cli, doc: &SceneAssetDocument) -> Result<i32, String> {
+fn run_headless(
+    cli: &Cli,
+    doc: &SceneAssetDocument,
+    rules_version: SimulationRulesVersion,
+) -> Result<i32, String> {
     let script_text = cli
         .script_text
         .as_deref()
@@ -2814,13 +2933,21 @@ fn run_headless(cli: &Cli, doc: &SceneAssetDocument) -> Result<i32, String> {
         .map(|p| p.display().to_string())
         .unwrap_or_default();
     let logical_path = scene_display.clone();
-    let mut runner = HeadlessRunner::new(&BTreeMap::from([(logical_path, doc.clone())]));
+    let mut runner = HeadlessRunner::with_tick_dt(
+        &BTreeMap::from([(logical_path, doc.clone())]),
+        rules_version.tick_dt_secs(),
+    );
     let fmt_player =
         |runner: &HeadlessRunner| fmt_position(player_position_in_world(runner.world()));
+    // TASK-633: 100 ms tokens (see play-scene): ticks and
+    // trace lines count tokens; feeding stops at the first
+    // terminal step inside a token.
+    let mut tokens_run: u64 = 0;
     for action in &actions {
         match action {
             Action::Restart => {
                 runner.restart();
+                tokens_run = 0;
                 if cli.trace {
                     println!("restart score=0 outcome=playing");
                 }
@@ -2829,12 +2956,18 @@ fn run_headless(cli: &Cli, doc: &SceneAssetDocument) -> Result<i32, String> {
                 if runner.match_state().outcome.is_terminal() {
                     continue;
                 }
-                runner.tick(*input);
+                tokens_run += 1;
+                for step in rules_version.expand_token(*input) {
+                    runner.tick(step);
+                    if runner.match_state().outcome.is_terminal() {
+                        break;
+                    }
+                }
                 let state = runner.match_state();
                 if cli.trace {
                     println!(
                         "tick={} player={} score={}/{} outcome={}",
-                        state.tick,
+                        tokens_run,
                         fmt_player(&runner),
                         state.score,
                         state.total_pickups,
@@ -2845,7 +2978,7 @@ fn run_headless(cli: &Cli, doc: &SceneAssetDocument) -> Result<i32, String> {
         }
     }
     let state = runner.match_state();
-    let ticks = state.outcome_tick.unwrap_or(runner.tick_count());
+    let ticks = tokens_run;
     println!(
         "RESULT outcome={} score={}/{} ticks={} player={} scene={}",
         state.outcome.as_str(),
@@ -2923,13 +3056,27 @@ fn main() -> ExitCode {
                 };
                 announce_campaign_load(&launch, "play-window: ");
                 let scene_path = launch.scene_path_for(&launch.start_level);
-                let (doc, scene_id, scene_name) = match load_scene_document(&scene_path) {
-                    Ok(loaded) => loaded,
-                    Err(message) => {
-                        eprintln!("play-window: error: {message}");
-                        return ExitCode::from(3);
-                    }
-                };
+                let (doc, scene_id, scene_name, scene_version) =
+                    match load_scene_document(&scene_path) {
+                        Ok(loaded) => loaded,
+                        Err(message) => {
+                            eprintln!("play-window: error: {message}");
+                            return ExitCode::from(3);
+                        }
+                    };
+                // TASK-633: the catalog declaration governs
+                // the window tick; a disagreeing scene stops.
+                if let Some(version) = scene_version
+                    && version != launch.catalog.simulation_rules_version
+                {
+                    eprintln!(
+                        "play-window: error: scene {} declares rules version '{}' but the campaign declares '{}'",
+                        scene_path.display(),
+                        version.id(),
+                        launch.catalog.simulation_rules_version.id()
+                    );
+                    return ExitCode::from(3);
+                }
                 diagnose_doc_presentation(&doc, &launch.start_level);
                 // TASK-596 (AC3): unresolved user graphs fail
                 // explicitly before the window opens.
@@ -2942,6 +3089,7 @@ fn main() -> ExitCode {
                 }
                 let mut identity =
                     resolve_identity(&scene_path, cli.project.as_deref(), &scene_name, &scene_id);
+                identity.simulation_rules_version = launch.catalog.simulation_rules_version;
                 identity.profile = profile_label_for_doc(&doc).to_string();
                 identity.print_startup();
                 println!(
@@ -2967,7 +3115,7 @@ fn main() -> ExitCode {
         .scene
         .clone()
         .expect("parse_cli requires --scene without --campaign");
-    let (doc, scene_id, scene_name) = match load_scene_document(&scene) {
+    let (doc, scene_id, scene_name, scene_version) = match load_scene_document(&scene) {
         Ok(loaded) => loaded,
         Err(message) => {
             eprintln!("play-window: error: {message}");
@@ -2976,6 +3124,32 @@ fn main() -> ExitCode {
     };
     diagnose_doc_presentation(&doc, &scene_name);
     let mut identity = resolve_identity(&scene, cli.project.as_deref(), &scene_name, &scene_id);
+    // TASK-633: effective version for a --scene run: the
+    // scene's own declaration, else the project's, else the
+    // historical absence rule. Both declared and disagreeing
+    // stops the load with a diagnostic.
+    let project_version = match declared_project_rules_version(&identity.project_dir) {
+        Ok(version) => version,
+        Err(message) => {
+            eprintln!("play-window: error: {message}");
+            return ExitCode::from(3);
+        }
+    };
+    let rules_version = match (scene_version, project_version) {
+        (Some(scene_v), Some(project_v)) if scene_v != project_v => {
+            eprintln!(
+                "play-window: error: scene {} declares rules version '{}' but project {} declares '{}'",
+                scene.display(),
+                scene_v.id(),
+                identity.project_dir.display(),
+                project_v.id()
+            );
+            return ExitCode::from(3);
+        }
+        (Some(version), _) | (None, Some(version)) => version,
+        (None, None) => SimulationRulesVersion::Historical10Hz,
+    };
+    identity.simulation_rules_version = rules_version;
     identity.profile = profile_label_for_doc(&doc).to_string();
     identity.print_startup();
     // TASK-596 (AC3): load project user graphs and fail
@@ -2989,7 +3163,7 @@ fn main() -> ExitCode {
         return ExitCode::from(3);
     }
     match cli.mode {
-        Mode::Headless => match run_headless(&cli, &doc) {
+        Mode::Headless => match run_headless(&cli, &doc, rules_version) {
             Ok(code) => ExitCode::from(code as u8),
             Err(message) => {
                 eprintln!("play-window: error: {message}");
@@ -3010,7 +3184,7 @@ mod tests {
     }
 
     fn load_doc(rel: &str) -> SceneAssetDocument {
-        let (doc, _, _) =
+        let (doc, _, _, _) =
             load_scene_document(&repo_root().join(rel)).expect("committed scene loads");
         doc
     }
@@ -4778,7 +4952,7 @@ mod tests {
         // opens once with entities/camera/input/score reset;
         // win nivel-2 -> campaign complete; R -> new game.
         let (pkg, _catalog_path, save_base) = write_mini_campaign("window");
-        let (doc1, _, _) = load_scene_document(&pkg.join("scenes/nivel-1.scene.json")).unwrap();
+        let (doc1, _, _, _) = load_scene_document(&pkg.join("scenes/nivel-1.scene.json")).unwrap();
         let mut app = build_headless_player_app(&doc1, None);
         let catalog = CampaignCatalog::parse(
             r#"{"campaign":"mini","levels":[
@@ -4961,7 +5135,7 @@ mod tests {
         // fresh profile): open on the last level, win it, and
         // every reporting surface says route end at 1/2.
         let (pkg, _catalog_path, save_base) = write_mini_campaign("routeend617");
-        let (doc2, _, _) = load_scene_document(&pkg.join("scenes/nivel-2.scene.json")).unwrap();
+        let (doc2, _, _, _) = load_scene_document(&pkg.join("scenes/nivel-2.scene.json")).unwrap();
         let mirror = Arc::new(Mutex::new(FinalReport::default()));
         let mut app = build_headless_player_app(&doc2, Some(mirror.clone()));
         let catalog = CampaignCatalog::parse(
@@ -5026,7 +5200,7 @@ mod tests {
         let (pkg, _catalog_path, save_base) = write_mini_campaign("close617");
         let scene1 = pkg.join("scenes/nivel-1.scene.json");
         let scene2 = pkg.join("scenes/nivel-2.scene.json");
-        let (doc1, _, _) = load_scene_document(&scene1).unwrap();
+        let (doc1, _, _, _) = load_scene_document(&scene1).unwrap();
         let mirror = Arc::new(Mutex::new(FinalReport::default()));
         let mut app = build_headless_player_app(&doc1, Some(mirror.clone()));
         app.insert_resource(PlayerIdentity {
@@ -5036,6 +5210,7 @@ mod tests {
             scene_name: "nivel-1".to_string(),
             scene_id: "nivel-1".to_string(),
             profile: "legacy".to_string(),
+            simulation_rules_version: SimulationRulesVersion::Historical10Hz,
         });
         let catalog = CampaignCatalog::parse(
             r#"{"campaign":"mini","levels":[

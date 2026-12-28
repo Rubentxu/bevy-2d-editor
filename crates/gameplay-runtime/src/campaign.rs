@@ -107,10 +107,18 @@ pub struct CampaignLevel {
 /// Ordered campaign catalog (the `campana.json` shape): a game
 /// id plus the level chain. The successor of a level is its
 /// `next` field when present, else the next entry in order.
+///
+/// TASK-633: the catalog also declares the campaign's
+/// simulation rules version (`simulation_rules_version`,
+/// [`crate::runtime::SimulationRulesVersion`]). An absent field
+/// reads as the historical version (the declared absence rule
+/// for pre-versioning catalogs); an unknown id fails the load
+/// with its diagnostic before any level runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CampaignCatalog {
     pub game_id: String,
     pub levels: Vec<CampaignLevel>,
+    pub simulation_rules_version: crate::runtime::SimulationRulesVersion,
 }
 
 impl CampaignCatalog {
@@ -190,7 +198,23 @@ impl CampaignCatalog {
                 .map(sanitize_game_id)
                 .unwrap_or_else(|| "game".to_string())
         });
-        Ok(Self { game_id, levels })
+        let simulation_rules_version = match obj.get("simulation_rules_version") {
+            None => crate::runtime::DEFAULT_SIMULATION_RULES_VERSION,
+            Some(serde_json::Value::String(id)) => {
+                crate::runtime::SimulationRulesVersion::parse(id)
+                    .map_err(|diagnostic| format!("campaign catalog: {diagnostic}"))?
+            }
+            Some(other) => {
+                return Err(format!(
+                    "campaign catalog: simulation_rules_version must be a string id, found {other}"
+                ));
+            }
+        };
+        Ok(Self {
+            game_id,
+            levels,
+            simulation_rules_version,
+        })
     }
 
     pub fn level_ids(&self) -> Vec<&str> {

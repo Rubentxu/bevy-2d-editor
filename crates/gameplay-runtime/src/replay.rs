@@ -16,9 +16,14 @@
 //! - [`ReplayHeader`]: format version, runtime-systems version,
 //!   world fingerprint (the C19 canonical `world_hash` of
 //!   `editor_model::world_studio::GeneratedWorld`, or a document
-//!   hash supplied by the caller), the recorded tick duration
-//!   (`tick_dt_nanos`, exact — playback never reads the wall
-//!   clock), the declared tick count and the digest algorithm id.
+//!   hash supplied by the caller), the declared simulation
+//!   rules version (TASK-633, [`SimulationRulesVersion`]), the
+//!   recorded tick duration (`tick_dt_nanos`, exact — playback
+//!   never reads the wall clock), the declared tick count and
+//!   the digest algorithm id. An unknown rules version, or one
+//!   contradicting `tick_dt_nanos`, fails validation before
+//!   any tick runs; files recorded before the field existed
+//!   read as the historical version (see the version type).
 //! - [`ReplayTick`]: 0-based index, input, queued shots,
 //!   post-tick [`SceneSnapshot`], the Lab events fired that tick,
 //!   a match/inventory state summary and the tick digest. The
@@ -119,7 +124,10 @@ use crate::lab::ShotRequest;
 use crate::lab::{Door, ImpactTarget, Inventory, LabState, MovingPlatform, ShotRequest};
 #[cfg(feature = "bevy2d")]
 use crate::match_state::{MatchState, reset_match_state};
-use crate::runtime::{DEFAULT_TICK_DT_SECS, SceneSnapshot, TickInput};
+use crate::runtime::{
+    DEFAULT_SIMULATION_RULES_VERSION, DEFAULT_TICK_DT_SECS, SceneSnapshot, SimulationRulesVersion,
+    TickInput,
+};
 #[cfg(feature = "bevy2d")]
 use crate::runtime::{add_manual_update_stack, apply_tick_input, set_manual_clock, snapshot_scene};
 
@@ -158,7 +166,15 @@ pub const REPLAY_DETERMINISM_LIMITS: &[&str] = &[
     "no hash-map iteration order or memory addresses in the digest payload (BTreeMap canonical order; Lab kinds via Debug shortest round-trip formatting)",
     "the only transcendental-adjacent operation in the registered systems is IEEE-754 correctly-rounded sqrt; adding sin/cos/exp/pow systems requires re-declaring these limits and bumping REPLAY_RUNTIME_VERSION",
     "verification requires the identical world fingerprint and runtime version; unknown format/runtime/digest_algo ids fail typed before any tick runs",
+    "the header declares its simulation rules version (TASK-633): playback runs the recorded version's tick, an unknown version or one contradicting tick_dt_nanos fails typed before any tick, and pre-versioning recordings read as the historical 10 Hz version",
 ];
+
+/// Serde default for [`ReplayHeader::simulation_rules_version`]:
+/// the historical version id (see the field docs for the
+/// declared absence rule).
+fn default_simulation_rules_version_id() -> String {
+    DEFAULT_SIMULATION_RULES_VERSION.id().to_string()
+}
 
 /// Replay header: everything playback needs that is not per-tick.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -172,6 +188,15 @@ pub struct ReplayHeader {
     /// Playback against a different fingerprint diverges at
     /// tick 0 before any input is consumed.
     pub world_fingerprint: String,
+    /// Declared simulation rules version id (TASK-633;
+    /// [`SimulationRulesVersion::id`]). Files recorded before
+    /// this field existed omit it and read as the historical
+    /// version ([`DEFAULT_SIMULATION_RULES_VERSION`]) — the
+    /// declared absence rule, never an inference from
+    /// `tick_dt_nanos`, which validation cross-checks against
+    /// the declared version's canonical tick.
+    #[serde(default = "default_simulation_rules_version_id")]
+    pub simulation_rules_version: String,
     /// Tick duration as recorded, in nanoseconds (exact
     /// `Duration` the recorder installed every tick).
     pub tick_dt_nanos: u64,
@@ -180,6 +205,15 @@ pub struct ReplayHeader {
     pub tick_count: u64,
     /// Digest algorithm id ([`REPLAY_DIGEST_ALGO`]).
     pub digest_algo: String,
+}
+
+impl ReplayHeader {
+    /// The declared simulation rules version, parsed typed:
+    /// unknown ids return the [`SimulationRulesVersion::parse`]
+    /// diagnostic instead of a guessed version.
+    pub fn declared_rules_version(&self) -> Result<SimulationRulesVersion, String> {
+        SimulationRulesVersion::parse(&self.simulation_rules_version)
+    }
 }
 
 /// One recorded tick.
@@ -333,10 +367,43 @@ impl Replay {
                 supported: REPLAY_DIGEST_ALGO.to_string(),
             });
         }
+        // TASK-633: the declared rules version must be known
+        // and must agree with the recorded tick duration —
+        // playback never reinterprets a recording under a
+        // different tick version than the one it declares.
+        let rules_version =
+            h.declared_rules_version()
+                .map_err(|diagnostic| ReplayError::UnsupportedVersion {
+                    kind: "simulation_rules".to_string(),
+                    found: h.simulation_rules_version.clone(),
+                    supported: format!(
+                        "{} (diagnostic: {diagnostic})",
+                        SimulationRulesVersion::ALL
+                            .iter()
+                            .map(|version| version.id())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
+                })?;
         if h.tick_dt_nanos == 0 {
             return Err(ReplayError::InvalidFormat(
                 "tick_dt_nanos is zero".to_string(),
             ));
+        }
+        // 1 ms of slack absorbs Duration↔f32 conversion noise
+        // in hand-written headers; a version mismatch differs
+        // by ~83 ms and is caught here.
+        const RULES_TICK_TOLERANCE_NANOS: u64 = 1_000_000;
+        let canonical_nanos = rules_version.tick_dt().as_nanos() as u64;
+        if h.tick_dt_nanos.abs_diff(canonical_nanos) > RULES_TICK_TOLERANCE_NANOS {
+            return Err(ReplayError::InvalidFormat(format!(
+                "declared simulation rules version '{}' ticks at {}ns but the recording \
+                 carries tick_dt_nanos={}: refusing to reinterpret the recording under \
+                 a different tick version",
+                rules_version.id(),
+                canonical_nanos,
+                h.tick_dt_nanos
+            )));
         }
         if h.world_fingerprint.trim().is_empty() {
             return Err(ReplayError::InvalidFormat(
@@ -668,6 +735,7 @@ fn first_difference(
 pub struct ReplayRecorder {
     world_fingerprint: String,
     tick_dt: Duration,
+    rules_version: SimulationRulesVersion,
     ticks: Vec<ReplayTick>,
 }
 
@@ -676,12 +744,32 @@ impl ReplayRecorder {
     /// Start recording against `world_fingerprint` (C19
     /// `world_hash` or a caller-computed document hash; must be
     /// non-empty) at a fixed tick duration.
+    ///
+    /// TASK-633: the recording declares the simulation rules
+    /// version of its tick. A canonical tick
+    /// ([`SimulationRulesVersion::from_tick_dt`]) declares its
+    /// own version; a legacy custom tick keeps the historical
+    /// declaration (and will be flagged by validation's
+    /// consistency cross-check at playback if its duration
+    /// contradicts the declaration). Use
+    /// [`with_simulation_rules_version`](Self::with_simulation_rules_version)
+    /// to declare explicitly.
     pub fn new(world_fingerprint: impl Into<String>, tick_dt: Duration) -> Self {
         Self {
             world_fingerprint: world_fingerprint.into(),
+            rules_version: SimulationRulesVersion::from_tick_dt(tick_dt)
+                .unwrap_or(DEFAULT_SIMULATION_RULES_VERSION),
             tick_dt,
             ticks: Vec::new(),
         }
+    }
+
+    /// Declare the simulation rules version stamped into the
+    /// finished header (TASK-633), overriding the tick-derived
+    /// default of [`new`](Self::new).
+    pub fn with_simulation_rules_version(mut self, version: SimulationRulesVersion) -> Self {
+        self.rules_version = version;
+        self
     }
 
     /// Ticks recorded so far.
@@ -740,6 +828,7 @@ impl ReplayRecorder {
                 format_version: REPLAY_FORMAT_VERSION,
                 runtime_version: REPLAY_RUNTIME_VERSION,
                 world_fingerprint: self.world_fingerprint,
+                simulation_rules_version: self.rules_version.id().to_string(),
                 tick_dt_nanos: self.tick_dt.as_nanos() as u64,
                 tick_count,
                 digest_algo: REPLAY_DIGEST_ALGO.to_string(),

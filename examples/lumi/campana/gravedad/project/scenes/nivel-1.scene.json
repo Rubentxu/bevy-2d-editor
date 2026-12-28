@@ -495,5 +495,6 @@
   ],
   "name": "El despertar (gravedad)",
   "scene_id": "nivel-1",
-  "version": "0.1"
+  "version": "0.1",
+  "simulation_rules_version": "sim-rules-v2-60hz"
 }
