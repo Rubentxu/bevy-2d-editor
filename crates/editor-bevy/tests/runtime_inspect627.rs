@@ -37,6 +37,12 @@
 //! demonstrated victory is accredited only by the separately
 //! derived validation from observed assertions — grouped by
 //! the `task645` name filter.
+//!
+//! TASK-648 (R24-04): an idempotency key replays only the same
+//! intention (action + normalized arguments, revision
+//! precondition excluded, per-session cache); reusing the key
+//! for another command is an `idempotency_conflict` that
+//! mutates nothing — grouped by the `task648` name filter.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -99,6 +105,16 @@ fn write_scene(dir: &Path) {
 
 fn params(value: Value) -> Map<String, Value> {
     value.as_object().expect("params object").clone()
+}
+
+/// TASK-648: params object built by inserting keys in the given
+/// order, to present the same intention with reordered fields.
+fn params_in_order(entries: Vec<(&str, Value)>) -> Map<String, Value> {
+    let mut map = Map::new();
+    for (key, value) in entries {
+        map.insert(key.to_string(), value);
+    }
+    map
 }
 
 fn launch(service: &mut RuntimeService) -> String {
@@ -1140,5 +1156,508 @@ fn task645_declared_passed_without_observation_unverified_and_stale() {
         verdict["derived_validation"]["status"],
         json!("unverified"),
         "{verdict}"
+    );
+}
+
+/// TASK-648, AC1: repeating the same intention — fields
+/// reordered, tick inputs spelled with every flag explicit,
+/// defaults made explicit — under the original
+/// `expected_revision` replays the stored receipt without
+/// advancing anything. The revision precondition is not part
+/// of the intention identity.
+#[test]
+fn task648_same_intention_reordered_replays_without_advancing() {
+    let project = TempDir::new("648a");
+    let dir = project.0.clone();
+    write_scene(&dir);
+    let mut service = RuntimeService::new(Some(dir));
+    let session_id = launch(&mut service);
+
+    let first = service
+        .dispatch_method(
+            "runtime.step",
+            &params(json!({
+                "session_id": session_id, "ticks": 2, "input": {"right": true},
+                "idempotency_key": "t648-ac1", "expected_revision": 0
+            })),
+        )
+        .expect("first step");
+    assert_eq!(first["receipt"]["action"], json!("runtime.step"), "{first}");
+    assert_eq!(first["receipt"]["revision"], json!(1), "{first}");
+    assert_eq!(first["snapshot"]["tick_count"], json!(2), "{first}");
+    assert_ne!(
+        first["receipt"]["idempotent_replay"],
+        json!(true),
+        "{first}"
+    );
+
+    // Same intention, scrambled field order (nested input
+    // included), every flag explicit, original revision.
+    let repeat = service
+        .dispatch_method(
+            "runtime.step",
+            &params_in_order(vec![
+                ("expected_revision", json!(0)),
+                (
+                    "input",
+                    Value::Object(params_in_order(vec![
+                        ("jump", json!(false)),
+                        ("right", json!(true)),
+                        ("left", json!(false)),
+                    ])),
+                ),
+                ("idempotency_key", json!("t648-ac1")),
+                ("session_id", json!(session_id)),
+                ("ticks", json!(2)),
+            ]),
+        )
+        .expect("reordered repeat replays");
+    assert_eq!(
+        repeat["receipt"]["idempotent_replay"],
+        json!(true),
+        "{repeat}"
+    );
+    assert_eq!(repeat["receipt"]["revision"], json!(1), "{repeat}");
+    assert_eq!(repeat["snapshot"]["tick_count"], json!(2), "{repeat}");
+    let after = inspect(&mut service, &session_id);
+    assert_eq!(after["revision"], json!(1), "{after}");
+    assert_eq!(after["tick_count"], json!(2), "{after}");
+    assert_eq!(
+        after["held_input"],
+        json!({"left": false, "right": true, "jump": false}),
+        "{after}"
+    );
+
+    // `runtime.input`: partial flags vs explicit flags, under
+    // the original revision.
+    let input_first = service
+        .dispatch_method(
+            "runtime.input",
+            &params(json!({
+                "session_id": session_id, "input": {"left": true},
+                "idempotency_key": "t648-ac1-input", "expected_revision": 1
+            })),
+        )
+        .expect("first input");
+    assert_eq!(input_first["revision"], json!(2), "{input_first}");
+    let input_repeat = service
+        .dispatch_method(
+            "runtime.input",
+            &params_in_order(vec![
+                (
+                    "input",
+                    Value::Object(params_in_order(vec![
+                        ("right", json!(false)),
+                        ("jump", json!(false)),
+                        ("left", json!(true)),
+                    ])),
+                ),
+                ("session_id", json!(session_id)),
+                ("expected_revision", json!(1)),
+                ("idempotency_key", json!("t648-ac1-input")),
+            ]),
+        )
+        .expect("input repeat replays");
+    assert_eq!(
+        input_repeat["receipt"]["idempotent_replay"],
+        json!(true),
+        "{input_repeat}"
+    );
+    assert_eq!(
+        input_repeat["receipt"]["revision"],
+        json!(2),
+        "{input_repeat}"
+    );
+    assert_eq!(input_repeat["left"], json!(true), "{input_repeat}");
+
+    // Step defaults are normalized: omitted `ticks` is the same
+    // intention as explicit `ticks: 1`.
+    let default_first = service
+        .dispatch_method(
+            "runtime.step",
+            &params(json!({
+                "session_id": session_id, "input": {"jump": true},
+                "idempotency_key": "t648-ac1-default", "expected_revision": 2
+            })),
+        )
+        .expect("default-ticks step");
+    assert_eq!(default_first["revision"], json!(3), "{default_first}");
+    assert_eq!(
+        default_first["snapshot"]["tick_count"],
+        json!(3),
+        "{default_first}"
+    );
+    let default_repeat = service
+        .dispatch_method(
+            "runtime.step",
+            &params(json!({
+                "ticks": 1, "input": {"left": false, "right": false, "jump": true},
+                "session_id": session_id, "expected_revision": 2,
+                "idempotency_key": "t648-ac1-default"
+            })),
+        )
+        .expect("explicit-default repeat replays");
+    assert_eq!(
+        default_repeat["receipt"]["idempotent_replay"],
+        json!(true),
+        "{default_repeat}"
+    );
+    assert_eq!(
+        default_repeat["receipt"]["revision"],
+        json!(3),
+        "{default_repeat}"
+    );
+    let after = inspect(&mut service, &session_id);
+    assert_eq!(after["revision"], json!(3), "{after}");
+    assert_eq!(after["tick_count"], json!(3), "{after}");
+    assert_eq!(
+        after["held_input"],
+        json!({"left": false, "right": false, "jump": true}),
+        "{after}"
+    );
+}
+
+/// TASK-648, AC2: reusing a confirmed key for another action
+/// or another direction/argument set is an
+/// `idempotency_conflict` that changes nothing — tick,
+/// revision, held input and pause state all stay — and does
+/// not poison the key: the original intention still replays
+/// and a fresh key still executes.
+#[test]
+fn task648_key_reuse_other_action_or_direction_conflicts() {
+    let project = TempDir::new("648b");
+    let dir = project.0.clone();
+    write_scene(&dir);
+    let mut service = RuntimeService::new(Some(dir));
+    let session_id = launch(&mut service);
+
+    let first = service
+        .dispatch_method(
+            "runtime.step",
+            &params(json!({
+                "session_id": session_id, "ticks": 1, "input": {"right": true},
+                "idempotency_key": "t648-ac2", "expected_revision": 0
+            })),
+        )
+        .expect("first step");
+    assert_eq!(first["receipt"]["revision"], json!(1), "{first}");
+    assert_eq!(first["snapshot"]["tick_count"], json!(1), "{first}");
+
+    // Another direction, another tick count, and three other
+    // actions (run with the very same ticks+input included):
+    // every reuse of the key must conflict without mutating.
+    for (method, body) in [
+        (
+            "runtime.step",
+            json!({"session_id": session_id, "ticks": 1, "input": {"left": true},
+                   "idempotency_key": "t648-ac2"}),
+        ),
+        (
+            "runtime.step",
+            json!({"session_id": session_id, "ticks": 2, "input": {"right": true},
+                   "idempotency_key": "t648-ac2"}),
+        ),
+        (
+            "runtime.run",
+            json!({"session_id": session_id, "ticks": 1, "input": {"right": true},
+                   "idempotency_key": "t648-ac2"}),
+        ),
+        (
+            "runtime.input",
+            json!({"session_id": session_id, "input": {"right": true},
+                   "idempotency_key": "t648-ac2"}),
+        ),
+        (
+            "runtime.pause",
+            json!({"session_id": session_id, "paused": true,
+                   "idempotency_key": "t648-ac2"}),
+        ),
+    ] {
+        let err = expect_err(service.dispatch_method(method, &params(body)), method);
+        assert_eq!(
+            err["code"],
+            json!("idempotency_conflict"),
+            "{method}: {err}"
+        );
+        assert_eq!(err["idempotency_key"], json!("t648-ac2"), "{method}: {err}");
+        assert_eq!(
+            err["stored_action"],
+            json!("runtime.step"),
+            "{method}: {err}"
+        );
+        assert_eq!(err["requested_action"], json!(method), "{method}: {err}");
+        let now = inspect(&mut service, &session_id);
+        assert_eq!(now["tick_count"], json!(1), "{method}: {now}");
+        assert_eq!(now["revision"], json!(1), "{method}: {now}");
+        assert_eq!(
+            now["held_input"],
+            json!({"left": false, "right": true, "jump": false}),
+            "{method}: {now}"
+        );
+        assert_eq!(now["paused"], json!(false), "{method}: {now}");
+    }
+
+    // The key is not poisoned: the original intention still
+    // replays, and a fresh key still executes normally.
+    let replay = service
+        .dispatch_method(
+            "runtime.step",
+            &params(json!({
+                "session_id": session_id, "ticks": 1, "input": {"right": true},
+                "idempotency_key": "t648-ac2", "expected_revision": 0
+            })),
+        )
+        .expect("original intention still replays");
+    assert_eq!(
+        replay["receipt"]["idempotent_replay"],
+        json!(true),
+        "{replay}"
+    );
+    assert_eq!(replay["receipt"]["revision"], json!(1), "{replay}");
+    assert_eq!(replay["snapshot"]["tick_count"], json!(1), "{replay}");
+
+    let fresh = service
+        .dispatch_method(
+            "runtime.step",
+            &params(json!({
+                "session_id": session_id, "ticks": 1, "input": {"right": true},
+                "idempotency_key": "t648-ac2-fresh", "expected_revision": 1
+            })),
+        )
+        .expect("fresh key executes");
+    assert_eq!(fresh["revision"], json!(2), "{fresh}");
+    assert_eq!(fresh["snapshot"]["tick_count"], json!(2), "{fresh}");
+}
+
+/// TASK-648, AC2: the key cache is per-session — a second
+/// session may use the same key for a different intention and
+/// executes it; conflicts stay inside the session that owns
+/// the key and change neither session.
+#[test]
+fn task648_same_key_independent_per_session() {
+    let project = TempDir::new("648c");
+    let dir = project.0.clone();
+    write_scene(&dir);
+    let mut service = RuntimeService::new(Some(dir));
+    let first_id = launch(&mut service);
+    let second_id = launch(&mut service);
+    assert_ne!(first_id, second_id);
+
+    let first = service
+        .dispatch_method(
+            "runtime.step",
+            &params(json!({
+                "session_id": first_id, "ticks": 1, "input": {"right": true},
+                "idempotency_key": "t648-shared", "expected_revision": 0
+            })),
+        )
+        .expect("first session step");
+    assert_eq!(first["receipt"]["revision"], json!(1), "{first}");
+
+    // Same key, different intention, OTHER session: executes.
+    let second = service
+        .dispatch_method(
+            "runtime.step",
+            &params(json!({
+                "session_id": second_id, "ticks": 1, "input": {"left": true},
+                "idempotency_key": "t648-shared", "expected_revision": 0
+            })),
+        )
+        .expect("second session may reuse the key");
+    assert_eq!(second["receipt"]["revision"], json!(1), "{second}");
+    assert_ne!(
+        second["receipt"]["idempotent_replay"],
+        json!(true),
+        "second session executes under the shared key: {second}"
+    );
+    assert_eq!(second["snapshot"]["tick_count"], json!(1), "{second}");
+    assert_eq!(
+        second["snapshot"]["held_input"],
+        json!({"left": true, "right": false, "jump": false}),
+        "{second}"
+    );
+
+    // The second session replays its OWN intention under the key.
+    let second_replay = service
+        .dispatch_method(
+            "runtime.step",
+            &params(json!({
+                "session_id": second_id, "ticks": 1,
+                "input": {"jump": false, "left": true, "right": false},
+                "idempotency_key": "t648-shared", "expected_revision": 0
+            })),
+        )
+        .expect("second session replays its intention");
+    assert_eq!(
+        second_replay["receipt"]["idempotent_replay"],
+        json!(true),
+        "{second_replay}"
+    );
+    assert_eq!(
+        second_replay["snapshot"]["tick_count"],
+        json!(1),
+        "{second_replay}"
+    );
+
+    // The first session still conflicts on the other direction,
+    // and the second still conflicts on another action; neither
+    // session changes.
+    let err = expect_err(
+        service.dispatch_method(
+            "runtime.step",
+            &params(json!({
+                "session_id": first_id, "ticks": 1, "input": {"left": true},
+                "idempotency_key": "t648-shared"
+            })),
+        ),
+        "first session reused key with other direction",
+    );
+    assert_eq!(err["code"], json!("idempotency_conflict"), "{err}");
+    let err = expect_err(
+        service.dispatch_method(
+            "runtime.input",
+            &params(json!({
+                "session_id": second_id, "input": {"right": true},
+                "idempotency_key": "t648-shared"
+            })),
+        ),
+        "second session reused key for other action",
+    );
+    assert_eq!(err["code"], json!("idempotency_conflict"), "{err}");
+    assert_eq!(err["stored_action"], json!("runtime.step"), "{err}");
+    assert_eq!(err["requested_action"], json!("runtime.input"), "{err}");
+
+    let first_now = inspect(&mut service, &first_id);
+    assert_eq!(first_now["tick_count"], json!(1), "{first_now}");
+    assert_eq!(first_now["revision"], json!(1), "{first_now}");
+    assert_eq!(
+        first_now["held_input"],
+        json!({"left": false, "right": true, "jump": false}),
+        "{first_now}"
+    );
+    let second_now = inspect(&mut service, &second_id);
+    assert_eq!(second_now["tick_count"], json!(1), "{second_now}");
+    assert_eq!(second_now["revision"], json!(1), "{second_now}");
+    assert_eq!(
+        second_now["held_input"],
+        json!({"left": true, "right": false, "jump": false}),
+        "{second_now}"
+    );
+    assert_eq!(second_now["paused"], json!(false), "{second_now}");
+}
+
+/// TASK-648 (batch surface): a batch key replays the same ops
+/// (reordered, explicit flags) without re-executing, and the
+/// same key with other ops — or for a single step — conflicts
+/// without changing the session.
+#[test]
+fn task648_batch_key_reuse_conflicts_and_replay() {
+    let project = TempDir::new("648d");
+    let dir = project.0.clone();
+    write_scene(&dir);
+    let mut service = RuntimeService::new(Some(dir));
+    let session_id = launch(&mut service);
+
+    let batch = service
+        .dispatch_method(
+            "runtime.batch",
+            &params(json!({
+                "session_id": session_id,
+                "idempotency_key": "t648-batch",
+                "expected_revision": 0,
+                "ops": [
+                    { "method": "runtime.step",
+                      "params": { "ticks": 1, "input": {"right": true} } },
+                    { "method": "runtime.pause", "params": { "paused": true } }
+                ]
+            })),
+        )
+        .expect("batch");
+    assert_eq!(
+        batch["receipt"]["action"],
+        json!("runtime.batch"),
+        "{batch}"
+    );
+    assert_eq!(batch["receipt"]["revision"], json!(2), "{batch}");
+    assert_eq!(batch["ops_executed"], json!(2), "{batch}");
+
+    // Same ops, scrambled field order and explicit input flags,
+    // original revision: replay, nothing re-executes (the step
+    // sub-op would now be paused-rejected if it ran again).
+    let replay = service
+        .dispatch_method(
+            "runtime.batch",
+            &params(json!({
+                "ops": [
+                    { "params": { "input": {"jump": false, "right": true, "left": false},
+                                  "ticks": 1 },
+                      "method": "runtime.step" },
+                    { "params": { "paused": true }, "method": "runtime.pause" }
+                ],
+                "expected_revision": 0,
+                "session_id": session_id,
+                "idempotency_key": "t648-batch"
+            })),
+        )
+        .expect("batch replay");
+    assert_eq!(
+        replay["receipt"]["idempotent_replay"],
+        json!(true),
+        "{replay}"
+    );
+    assert_eq!(replay["receipt"]["revision"], json!(2), "{replay}");
+    assert_eq!(replay["ops_executed"], json!(2), "{replay}");
+    assert_eq!(
+        replay["results"].as_array().expect("results").len(),
+        2,
+        "{replay}"
+    );
+    let now = inspect(&mut service, &session_id);
+    assert_eq!(now["revision"], json!(2), "{now}");
+    assert_eq!(now["tick_count"], json!(1), "{now}");
+    assert_eq!(now["paused"], json!(true), "{now}");
+
+    // Other ops under the batch key: conflict, nothing changes.
+    let err = expect_err(
+        service.dispatch_method(
+            "runtime.batch",
+            &params(json!({
+                "session_id": session_id,
+                "idempotency_key": "t648-batch",
+                "ops": [
+                    { "method": "runtime.step",
+                      "params": { "ticks": 1, "input": {"left": true} } }
+                ]
+            })),
+        ),
+        "batch key reused with other ops",
+    );
+    assert_eq!(err["code"], json!("idempotency_conflict"), "{err}");
+    assert_eq!(err["stored_action"], json!("runtime.batch"), "{err}");
+    assert_eq!(err["requested_action"], json!("runtime.batch"), "{err}");
+
+    // And the batch key for a single step: also a conflict
+    // (the guard wins over the paused rejection).
+    let err = expect_err(
+        service.dispatch_method(
+            "runtime.step",
+            &params(json!({
+                "session_id": session_id, "ticks": 1, "input": {"right": true},
+                "idempotency_key": "t648-batch"
+            })),
+        ),
+        "batch key reused for a step",
+    );
+    assert_eq!(err["code"], json!("idempotency_conflict"), "{err}");
+    assert_eq!(err["requested_action"], json!("runtime.step"), "{err}");
+
+    let now = inspect(&mut service, &session_id);
+    assert_eq!(now["revision"], json!(2), "{now}");
+    assert_eq!(now["tick_count"], json!(1), "{now}");
+    assert_eq!(now["paused"], json!(true), "{now}");
+    assert_eq!(
+        now["held_input"],
+        json!({"left": false, "right": true, "jump": false}),
+        "{now}"
     );
 }

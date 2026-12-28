@@ -28,6 +28,13 @@
 //!   guard, so a retry after a lost response still replays.
 //!   Every confirmed mutation returns `receipt` (+ top-level
 //!   `revision`) binding action, key, new revision and tick.
+//! - TASK-648 (R24-04): the stored entry also carries the
+//!   producing command's identity — action plus normalized
+//!   intention arguments, revision precondition excluded. A
+//!   repeat replays only the same intention; reusing the key
+//!   for another action or other arguments is refused with
+//!   `idempotency_conflict` and mutates nothing. The cache is
+//!   per-session, so the same key stays usable in any session.
 //! - `runtime.pause {paused}` / `runtime.step_once` mirror the
 //!   preview `PlaySession` gate: while paused, multi-tick
 //!   advances are rejected and one `step_once` advances exactly
@@ -101,6 +108,16 @@ pub const MAX_BATCH_TICKS: u64 = 10_000;
 /// Retained idempotency keys per session (FIFO eviction).
 const MAX_APPLIED_KEYS: usize = 256;
 
+/// TASK-648: one confirmed result kept for idempotent replay,
+/// with the identity of the command that produced it (action +
+/// normalized intention fingerprint) so a later reuse of the
+/// key for a different command can be refused.
+struct StoredIdempotentResult {
+    action: String,
+    fingerprint: String,
+    result: Value,
+}
+
 /// One launched runtime session.
 struct RuntimeSession {
     runner: HeadlessRunner,
@@ -112,8 +129,9 @@ struct RuntimeSession {
     revision: u64,
     /// Pause gate mirroring the preview `PlaySession` (TASK-627).
     paused: bool,
-    /// idempotency_key -> stored confirmed result (with receipt).
-    applied: BTreeMap<String, Value>,
+    /// idempotency_key -> stored confirmed result (with receipt)
+    /// and the producing command's identity fingerprint.
+    applied: BTreeMap<String, StoredIdempotentResult>,
     applied_order: VecDeque<String>,
     /// Entity the session is "about": PlayerController carrier,
     /// else an entity named Player, else the first entity.
@@ -267,6 +285,167 @@ fn parse_tick_input(params: &Map<String, Value>) -> Result<TickInput, Value> {
     }
 }
 
+/// TASK-648: semantic value of one tick input, always with all
+/// three flags explicit (absent/null flags read as `false` by
+/// [`tick_input_from`]).
+fn tick_input_value(input: &TickInput) -> Value {
+    json!({ "left": input.left, "right": input.right, "jump": input.jump })
+}
+
+/// TASK-648: the input argument of an advance as presented:
+/// `None` when absent/null ("keep the held input"), otherwise
+/// the normalized replacement input.
+fn semantic_optional_input(params: &Map<String, Value>) -> Result<Option<Value>, Value> {
+    match params.get("input") {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => tick_input_from(value).map(|input| Some(tick_input_value(&input))),
+    }
+}
+
+/// TASK-648: canonical JSON with every object's keys sorted, so
+/// field reordering cannot change an operation's identity.
+fn canonicalize_value(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            let mut entries: Vec<(&String, &Value)> = map.iter().collect();
+            entries.sort_by(|a, b| a.0.cmp(b.0));
+            let mut out = Map::new();
+            for (key, entry) in entries {
+                out.insert(key.clone(), canonicalize_value(entry));
+            }
+            Value::Object(out)
+        }
+        Value::Array(items) => Value::Array(items.iter().map(canonicalize_value).collect()),
+        other => other.clone(),
+    }
+}
+
+/// TASK-648: raw arguments minus the session and the guards,
+/// with null-valued keys dropped — the fallback identity for
+/// operations this service only reaches inside a batch.
+fn raw_intention_args(params: &Map<String, Value>) -> Value {
+    let mut out = Map::new();
+    for (key, value) in params {
+        if matches!(
+            key.as_str(),
+            "session_id" | "idempotency_key" | "expected_revision"
+        ) {
+            continue;
+        }
+        if value.is_null() {
+            continue;
+        }
+        out.insert(key.clone(), value.clone());
+    }
+    Value::Object(out)
+}
+
+/// TASK-648: the normalized intention arguments of one command:
+/// the semantic arguments its handler executes (defaults
+/// resolved, tick inputs expanded to all three flags) and
+/// nothing else — in particular not `session_id` (the cache is
+/// per-session) and not the revision precondition
+/// (`expected_revision`) or the key itself, which are guards,
+/// not intention.
+fn intention_args(action: &str, params: &Map<String, Value>) -> Result<Value, Value> {
+    match action {
+        "runtime.step" => Ok(json!({
+            "ticks": arg_u64(params, "ticks")?.unwrap_or(1),
+            "input": semantic_optional_input(params)?,
+        })),
+        "runtime.run" => Ok(json!({
+            "ticks": arg_u64(params, "ticks")?.ok_or_else(|| {
+                err("invalid_input", "argument `ticks` is required".to_string())
+            })?,
+            "input": semantic_optional_input(params)?,
+        })),
+        "runtime.input" => Ok(json!({
+            "input": semantic_optional_input(params)?
+                .unwrap_or_else(|| tick_input_value(&TickInput::NONE)),
+        })),
+        "runtime.pause" => match params.get("paused") {
+            Some(Value::Bool(paused)) => Ok(json!({ "paused": paused })),
+            _ => Err(err(
+                "invalid_input",
+                "argument `paused` must be a boolean".to_string(),
+            )),
+        },
+        "runtime.step_once" => Ok(json!({})),
+        "runtime.tape" => {
+            let tape = params
+                .get("tape")
+                .and_then(Value::as_array)
+                .ok_or_else(|| {
+                    err(
+                        "invalid_input",
+                        "argument `tape` must be an array of input objects".to_string(),
+                    )
+                })?;
+            let inputs: Vec<Value> = tape
+                .iter()
+                .map(|entry| tick_input_from(entry).map(|input| tick_input_value(&input)))
+                .collect::<Result<Vec<_>, Value>>()?;
+            Ok(json!({
+                "tape": inputs,
+                "max_ticks": arg_u64(params, "max_ticks")?.unwrap_or(tape.len() as u64),
+                "wait_for_kind": arg_opt_string(params, "wait_for_kind"),
+            }))
+        }
+        "runtime.batch" => {
+            let raw_ops = params.get("ops").and_then(Value::as_array).ok_or_else(|| {
+                err(
+                    "invalid_input",
+                    "argument `ops` must be an array of {method, params} objects".to_string(),
+                )
+            })?;
+            let mut ops = Vec::with_capacity(raw_ops.len());
+            for raw in raw_ops {
+                let object = raw.as_object().ok_or_else(|| {
+                    err("invalid_input", "batch op must be an object".to_string())
+                })?;
+                let method = object
+                    .get("method")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| {
+                        err("invalid_input", "batch op must name a `method`".to_string())
+                    })?;
+                let sub = match object.get("params") {
+                    None | Some(Value::Null) => Map::new(),
+                    Some(Value::Object(map)) => map.clone(),
+                    Some(_) => {
+                        return Err(err(
+                            "invalid_input",
+                            "batch op `params` must be an object".to_string(),
+                        ));
+                    }
+                };
+                ops.push(json!({
+                    "method": method,
+                    "args": intention_args(method, &sub)?,
+                }));
+            }
+            Ok(json!({ "ops": ops }))
+        }
+        _ => Ok(raw_intention_args(params)),
+    }
+}
+
+/// TASK-648: stable identity of one intended command (action +
+/// normalized intention arguments, canonicalized), as stored
+/// beside its confirmed result in the per-session cache.
+fn operation_fingerprint(action: &str, params: &Map<String, Value>) -> Result<String, Value> {
+    let identity = json!({
+        "action": action,
+        "args": intention_args(action, params)?,
+    });
+    serde_json::to_string(&canonicalize_value(&identity)).map_err(|error| {
+        err(
+            "invalid_input",
+            format!("operation is not serializable: {error}"),
+        )
+    })
+}
+
 fn layer_kind_name(layer: &editor_model::scene_asset::LevelLayer) -> &'static str {
     match layer {
         editor_model::scene_asset::LevelLayer::SceneInstance(_) => "scene_instance",
@@ -404,15 +583,40 @@ impl RuntimeService {
     /// idempotency replay wins first (retry safety), then the
     /// optimistic revision check. `Some(result)` = replay this
     /// stored confirmed result instead of executing.
+    ///
+    /// TASK-648 (R24-04): a stored key replays ONLY the same
+    /// intention — same action with the same normalized
+    /// arguments (see [`operation_fingerprint`]), revision
+    /// precondition excluded. Reusing the key for another
+    /// command (different action or different arguments) is an
+    /// `idempotency_conflict` and mutates nothing; the cache is
+    /// per-session, so another session may use the same key for
+    /// any intention. Arguments that do not even parse cannot
+    /// be the stored intention, so they conflict too.
     fn check_guard(
         session: &RuntimeSession,
         params: &Map<String, Value>,
+        action: &str,
     ) -> Result<Option<Value>, Value> {
         if let Some(key) = arg_idempotency_key(params)? {
             if let Some(stored) = session.applied.get(&key) {
-                let mut replay = stored.clone();
-                replay["receipt"]["idempotent_replay"] = json!(true);
-                return Ok(Some(replay));
+                let incoming = operation_fingerprint(action, params);
+                if matches!(&incoming, Ok(fingerprint) if *fingerprint == stored.fingerprint) {
+                    let mut replay = stored.result.clone();
+                    replay["receipt"]["idempotent_replay"] = json!(true);
+                    return Ok(Some(replay));
+                }
+                return Err(json!({
+                    "code": "idempotency_conflict",
+                    "message": format!(
+                        "idempotency key `{key}` was already confirmed for \
+                         `{}` in this session; refusing `{action}` under the same key",
+                        stored.action
+                    ),
+                    "idempotency_key": key,
+                    "stored_action": stored.action,
+                    "requested_action": action,
+                }));
             }
         }
         if let Some(expected) = arg_u64(params, "expected_revision")? {
@@ -435,6 +639,12 @@ impl RuntimeService {
     /// the revision at top level, and (when keyed) store the
     /// result for idempotent replay. Callers bump
     /// `session.revision` first when the action mutated.
+    ///
+    /// TASK-648: beside the result, the cache stores the
+    /// operation's action + normalized intention fingerprint
+    /// (see [`operation_fingerprint`]) so `check_guard` can tell
+    /// a retry of the same intention from reuse of the key for
+    /// another command.
     fn confirm(
         session: &mut RuntimeSession,
         params: &Map<String, Value>,
@@ -451,6 +661,12 @@ impl RuntimeService {
         result["receipt"] = receipt;
         result["revision"] = json!(session.revision);
         if let Some(key) = &key {
+            // The command executed, so its intention parses; the
+            // raw-args fallback only guards the invariant.
+            let fingerprint = operation_fingerprint(action, params).unwrap_or_else(|_| {
+                let identity = json!({ "action": action, "args": raw_intention_args(params) });
+                serde_json::to_string(&canonicalize_value(&identity)).unwrap_or_default()
+            });
             if !session.applied.contains_key(key) {
                 session.applied_order.push_back(key.clone());
                 while session.applied_order.len() > MAX_APPLIED_KEYS {
@@ -459,7 +675,14 @@ impl RuntimeService {
                     }
                 }
             }
-            session.applied.insert(key.clone(), result.clone());
+            session.applied.insert(
+                key.clone(),
+                StoredIdempotentResult {
+                    action: action.to_string(),
+                    fingerprint,
+                    result: result.clone(),
+                },
+            );
         }
         Ok(result)
     }
@@ -596,7 +819,7 @@ impl RuntimeService {
         let input_given = params.get("input").is_some_and(|v| !v.is_null());
         let id = arg_string(params, "session_id")?;
         let session = self.session_mut(params)?;
-        if let Some(replay) = Self::check_guard(session, params)? {
+        if let Some(replay) = Self::check_guard(session, params, "runtime.step")? {
             return Ok(replay);
         }
         Self::reject_if_paused(session, "runtime.step")?;
@@ -626,7 +849,7 @@ impl RuntimeService {
         let input_given = params.get("input").is_some_and(|v| !v.is_null());
         let id = arg_string(params, "session_id")?;
         let session = self.session_mut(params)?;
-        if let Some(replay) = Self::check_guard(session, params)? {
+        if let Some(replay) = Self::check_guard(session, params, "runtime.run")? {
             return Ok(replay);
         }
         Self::reject_if_paused(session, "runtime.run")?;
@@ -660,7 +883,7 @@ impl RuntimeService {
     fn runtime_input(&mut self, params: &Map<String, Value>) -> Result<Value, Value> {
         let held = parse_tick_input(params)?;
         let session = self.session_mut(params)?;
-        if let Some(replay) = Self::check_guard(session, params)? {
+        if let Some(replay) = Self::check_guard(session, params, "runtime.input")? {
             return Ok(replay);
         }
         session.held = held;
@@ -688,7 +911,7 @@ impl RuntimeService {
             }
         };
         let session = self.session_mut(params)?;
-        if let Some(replay) = Self::check_guard(session, params)? {
+        if let Some(replay) = Self::check_guard(session, params, "runtime.pause")? {
             return Ok(replay);
         }
         session.paused = paused;
@@ -702,7 +925,7 @@ impl RuntimeService {
     fn runtime_step_once(&mut self, params: &Map<String, Value>) -> Result<Value, Value> {
         let id = arg_string(params, "session_id")?;
         let session = self.session_mut(params)?;
-        if let Some(replay) = Self::check_guard(session, params)? {
+        if let Some(replay) = Self::check_guard(session, params, "runtime.step_once")? {
             return Ok(replay);
         }
         if !session.paused {
@@ -781,7 +1004,7 @@ impl RuntimeService {
             .collect::<Result<Vec<_>, Value>>()?;
         let id = arg_string(params, "session_id")?;
         let session = self.session_mut(params)?;
-        if let Some(replay) = Self::check_guard(session, params)? {
+        if let Some(replay) = Self::check_guard(session, params, "runtime.tape")? {
             return Ok(replay);
         }
         Self::reject_if_paused(session, "runtime.tape")?;
@@ -1360,7 +1583,7 @@ impl RuntimeService {
         // revision check), exactly like every mutating method.
         {
             let session = self.session_mut(params)?;
-            if let Some(replay) = Self::check_guard(session, params)? {
+            if let Some(replay) = Self::check_guard(session, params, "runtime.batch")? {
                 return Ok(replay);
             }
             // Fresh batch = fresh intent (mirrors runtime.run):
