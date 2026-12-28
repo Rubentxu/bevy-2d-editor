@@ -1,9 +1,11 @@
 ---
 id: TASK-732
 title: Retirar wrappers TypeScript solo tras acreditar ausencia de consumidores
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - mcode-goal
 created_date: '2026-12-28T21:47:14Z'
+updated_date: '2026-12-28T23:12:57Z'
 labels:
   - r26
   - r26-b20
@@ -44,3 +46,15 @@ Entregar revisión exacta, pruebas ejecutadas y resultado por AC, evidencia de e
 - [ ] #2 Eliminar solo wrappers privados demostrados; documentar compatibilidad de export backend, no retirar API por grep.
 - [ ] #3 Typecheck, proof y smoke de rutas relevantes; eliminar excepción específica si queda obsoleta.
 <!-- AC:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+created: 2026-12-28T23:12:57Z
+
+---
+
+Reserva mcode-goal (sesión MiniMax Code): implementación en worktree aislado; no duplicar. Coordinación acordada con el operador.
+
+---
+<!-- COMMENTS:END -->
