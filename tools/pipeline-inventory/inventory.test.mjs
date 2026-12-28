@@ -6,6 +6,7 @@ import { chmodSync, mkdtempSync, mkdirSync, readdirSync, rmSync, symlinkSync, un
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import { inventory } from "./inventory.mjs";
@@ -17,7 +18,7 @@ import { compareCounts, BASELINE_PATH, GALLERY_CORPUS_WARM_BUDGET_S } from "./bu
 import { analyzeCoverage, deriveCell, loadCatalog } from "./capability-coverage.mjs";
 import { RUST_COHORT_PILOT, cohortCommand } from "./rust-cohorts.mjs";
 import { BUILD_CACHE_CASES, cacheKeyFor } from "./build-cache-probe.mjs";
-import { PROFILES, profileProofs, nodeProofCommand } from "./node-proofs.mjs";
+import { PROFILES, profileProofs, nodeProofCommand, isEntrypointMain, resolveConcurrency, DEFAULT_CONCURRENCY } from "./node-proofs.mjs";
 import { existsSync } from "node:fs";
 
 const REPO = join(import.meta.dirname, "..", "..");
@@ -401,10 +402,10 @@ for (const e of args.filter((a) => !a.startsWith("-"))) {
 }
 
 const RUNNER_CLI = join(REPO, "tools/pipeline-inventory/node-proofs.mjs");
-function runRunnerCli(root, profile) {
+function runRunnerCli(root, profile, entry = RUNNER_CLI) {
   const tmp = join(root, "tmp");
   mkdirSync(tmp, { recursive: true });
-  const res = spawnSync(process.execPath, [RUNNER_CLI, "--root", root, "--profile", profile], {
+  const res = spawnSync(process.execPath, [entry, "--root", root, "--profile", profile], {
     encoding: "utf8",
     env: { ...process.env, TMPDIR: tmp },
   });
@@ -515,6 +516,70 @@ test("TASK-403 unknown profile and missing esbuild are red with cause, never sil
   assert.equal(noBin.status, 1);
   assert.ok(noBin.stderr.includes("esbuild binary missing"), noBin.stderr);
   assert.deepEqual(noBin.leftovers, []);
+});
+
+test("TASK-695 symlink entrypoint resolves to the same runner; direct and symlink inventories match", (t) => {
+  const root = makeProofFixture(t);
+  const link = join(root, "node-proofs-link.mjs");
+  symlinkSync(RUNNER_CLI, link);
+  const runnerUrl = pathToFileURL(RUNNER_CLI).href;
+  assert.equal(isEntrypointMain(RUNNER_CLI, runnerUrl), true, "direct entry is main");
+  assert.equal(isEntrypointMain(link, runnerUrl), true, "symlink entry is main");
+  assert.equal(isEntrypointMain(join(REPO, "tools/pipeline-inventory/inventory.test.mjs"), runnerUrl), false, "importer is not the entrypoint");
+  assert.equal(isEntrypointMain(undefined, runnerUrl), false, "no argv[1] is not main");
+  const direct = runRunnerCli(root, "all");
+  const viaLink = runRunnerCli(root, "all", link);
+  assert.equal(direct.status, 0, direct.stderr);
+  assert.equal(viaLink.status, 0, viaLink.stderr);
+  assert.equal(viaLink.stdout, direct.stdout, "symlink executes exactly the direct inventory");
+  assert.equal(viaLink.stdout.split("proof-ok").length - 1, 2, "both proofs executed via symlink");
+  assert.deepEqual(viaLink.leftovers, [], "temp bundle dir removed via symlink");
+});
+
+test("TASK-695 invalid and missing profile fail from a symlink, never silent PASS", (t) => {
+  const root = makeProofFixture(t);
+  const link = join(root, "node-proofs-link.mjs");
+  symlinkSync(RUNNER_CLI, link);
+  const invalid = runRunnerCli(root, "nope", link);
+  assert.equal(invalid.status, 1);
+  assert.ok(invalid.stderr.includes("unknown profile 'nope'"), invalid.stderr);
+  assert.ok(!invalid.stdout.includes("proof-ok"), "no proof ran on an invalid profile");
+  const missing = spawnSync(process.execPath, [link, "--root", root], { encoding: "utf8" });
+  assert.equal(missing.status, 1, "missing --profile is red via symlink (pilot regression)");
+  assert.ok((missing.stderr ?? "").includes("--profile required"), missing.stderr);
+});
+
+test("TASK-695 importing node-proofs as a module does not run proofs", (t) => {
+  const root = makeProofFixture(t);
+  const importer = join(root, "importer.mjs");
+  writeFileSync(
+    importer,
+    `import * as m from ${JSON.stringify(pathToFileURL(RUNNER_CLI).href)};\nconsole.log("imported", typeof m.runNodeProofs);\n`,
+  );
+  const res = spawnSync(process.execPath, [importer], { encoding: "utf8" });
+  assert.equal(res.status, 0, res.stderr);
+  assert.ok(res.stdout.includes("imported function"), res.stdout);
+  assert.ok(!res.stdout.includes("proof-ok"), "import must not execute proofs");
+  assert.ok(!(res.stderr ?? "").includes("node-proofs:"), "import must not report a run");
+});
+
+test("TASK-679/TASK-695 concurrency resolution: default 1, explicit/env 1|2, rest invalid", () => {
+  const prev = process.env.NODE_PROOFS_CONCURRENCY;
+  delete process.env.NODE_PROOFS_CONCURRENCY;
+  try {
+    assert.equal(DEFAULT_CONCURRENCY, 1);
+    assert.equal(resolveConcurrency(undefined), 1, "default stays sequential");
+    assert.equal(resolveConcurrency(1), 1);
+    assert.equal(resolveConcurrency(2), 2);
+    assert.equal(resolveConcurrency("2"), 2);
+    process.env.NODE_PROOFS_CONCURRENCY = "2";
+    assert.equal(resolveConcurrency(undefined), 2, "env beats default");
+    assert.equal(resolveConcurrency(1), 1, "explicit beats env");
+    for (const bad of [0, 3, "9", "x"]) assert.equal(resolveConcurrency(bad), null, String(bad));
+  } finally {
+    if (prev === undefined) delete process.env.NODE_PROOFS_CONCURRENCY;
+    else process.env.NODE_PROOFS_CONCURRENCY = prev;
+  }
 });
 
 test("TASK-403 inventory wires node proofs via the runner profile invoked by a pipeline", (t) => {

@@ -11,7 +11,7 @@
 // sets the exit code. Profiles are unaffected by the concurrency setting.
 // Usage: node tools/pipeline-inventory/node-proofs.mjs --profile <quick|all> [--root <dir>] [--concurrency <1|2>]
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -278,14 +278,36 @@ export async function runNodeProofs({ root, profile, tmpParent = tmpdir(), concu
   }
 }
 
-const isMain = process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1];
+// TASK-695: entrypoint detection must follow symlinks. Node resolves the
+// main module to its real path in import.meta.url but keeps process.argv[1]
+// as invoked, so a direct string compare misses a symlinked launch and the
+// runner silently exited 0 without executing anything (invalid or missing
+// profile included). Compare real paths on both sides instead.
+export function isEntrypointMain(entryPath, moduleUrl) {
+  if (!entryPath) return false;
+  try {
+    return realpathSync(resolve(entryPath)) === realpathSync(fileURLToPath(moduleUrl));
+  } catch {
+    return false;
+  }
+}
+
+function moduleRealPath() {
+  try {
+    return realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return fileURLToPath(import.meta.url);
+  }
+}
+
+const isMain = isEntrypointMain(process.argv[1], import.meta.url);
 if (isMain) {
   const args = process.argv.slice(2);
   const pick = (flag) => {
     const i = args.indexOf(flag);
     return i >= 0 ? args[i + 1] : null;
   };
-  const root = resolve(pick("--root") ?? join(fileURLToPath(import.meta.url), "..", "..", ".."));
+  const root = resolve(pick("--root") ?? join(moduleRealPath(), "..", "..", ".."));
   const profile = pick("--profile");
   if (!profile) {
     console.error(`node-proofs: --profile required (known: ${Object.keys(PROFILES).join(", ")})`);
