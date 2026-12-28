@@ -28,11 +28,15 @@
  *  - `current-scene`: the open scene (snapshot identity in
  *    snapshot mode; registry identity in saved modes).
  *  - `project-start`: `project.json`'s `active_scene`, resolved
- *    against the scene files in the package (scene_id, scene
- *    name, or file stem). When it does not resolve, the first
- *    scene listed in `project.json scenes[]` (then the first
- *    scene file) is used AND the fallback is recorded in the
- *    manifest/`startResolution` — never a silent substitution.
+ *    against the scene files in the package through the
+ *    shared `scene-resolver` (TASK-672): exact scene_id, then
+ *    exact path, then unique alias (scene name or file stem);
+ *    a same-category collision is ambiguous and never resolved
+ *    by candidate order. When it does not resolve (or is
+ *    ambiguous), the first scene listed in `project.json
+ *    scenes[]` (then the first scene file) is used AND the
+ *    fallback is recorded in the manifest/`startResolution`
+ *    — never a silent substitution.
  */
 
 import {
@@ -44,6 +48,10 @@ import {
   type BackupFileEntry,
   type CodeDraftForBackup,
 } from "./project-backup";
+import {
+  resolveSceneToken,
+  sceneResolutionViaLabel,
+} from "./scene-resolver";
 
 export type PlayWindowHandoffMode = "current-scene" | "project-start";
 
@@ -132,13 +140,6 @@ function parseSceneCandidate(
   }
 }
 
-function fileStem(path: string): string {
-  const base = path.split("/").pop() ?? path;
-  return base.endsWith(".scene.json")
-    ? base.slice(0, -".scene.json".length)
-    : base;
-}
-
 /** Package-only path for a never-saved scene's snapshot overlay. */
 export function snapshotScenePath(
   name: string | null,
@@ -180,6 +181,31 @@ function parseProjectJson(
   }
 }
 
+/**
+ * TASK-672: resolve the first token that resolves, through
+ * the shared resolver (exact ID → exact path → unique alias).
+ * An ambiguous token is an explicit error naming the
+ * colliding scenes — never the first candidate in input
+ * order. Returns undefined when no token resolves.
+ */
+function pickSceneByTokens(
+  candidates: readonly SceneCandidate[],
+  tokens: readonly (string | null | undefined)[],
+  ambiguousTail: string,
+): SceneCandidate | undefined {
+  for (const token of tokens) {
+    if (!token) continue;
+    const resolution = resolveSceneToken(candidates, token);
+    if (resolution.kind === "ambiguous") {
+      throw new PlayWindowHandoffError(
+        `"${token}" matches ${resolution.candidates.length} scenes by ${sceneResolutionViaLabel(resolution.via)} (${resolution.candidates.map((c) => c.path).join(", ")}) — ambiguous, so nothing was downloaded. ${ambiguousTail}`,
+      );
+    }
+    if (resolution.kind === "resolved") return resolution.candidate;
+  }
+  return undefined;
+}
+
 function resolveProjectStart(
   candidates: readonly SceneCandidate[],
   project: ProjectJsonShape | null,
@@ -193,22 +219,21 @@ function resolveProjectStart(
     typeof project?.active_scene === "string" && project.active_scene
       ? project.active_scene
       : null;
-  const byToken = (token: string): SceneCandidate | undefined =>
-    candidates.find(
-      (c) =>
-        c.sceneId === token ||
-        c.name === token ||
-        fileStem(c.path) === token ||
-        c.path === token,
-    );
+  // Why the declared start did not resolve, when it did not:
+  // the fallback resolution strings below record it verbatim.
+  let declaredFailure: string | null = null;
   if (declared) {
-    const hit = byToken(declared);
-    if (hit) {
+    const resolution = resolveSceneToken(candidates, declared);
+    if (resolution.kind === "resolved") {
       return {
-        candidate: hit,
+        candidate: resolution.candidate,
         resolution: `project.json active_scene "${declared}"`,
       };
     }
+    declaredFailure =
+      resolution.kind === "ambiguous"
+        ? `project.json active_scene "${declared}" is ambiguous (matches ${resolution.candidates.map((c) => c.path).join(", ")} by ${sceneResolutionViaLabel(resolution.via)})`
+        : `project.json active_scene "${declared}" does not resolve to a scene file in this package`;
   }
   const listed = Array.isArray(project?.scenes)
     ? project.scenes.filter(
@@ -216,12 +241,12 @@ function resolveProjectStart(
       )
     : [];
   for (const token of listed) {
-    const hit = byToken(token);
-    if (hit) {
+    const resolution = resolveSceneToken(candidates, token);
+    if (resolution.kind === "resolved") {
       return {
-        candidate: hit,
-        resolution: declared
-          ? `project.json active_scene "${declared}" does not resolve to a scene file in this package; using the first resolvable scene listed in project.json scenes[] ("${token}")`
+        candidate: resolution.candidate,
+        resolution: declaredFailure
+          ? `${declaredFailure}; using the first resolvable scene listed in project.json scenes[] ("${token}")`
           : `project.json declares no active_scene; using the first resolvable scene listed in project.json scenes[] ("${token}")`,
       };
     }
@@ -229,8 +254,8 @@ function resolveProjectStart(
   const first = [...candidates].sort((a, b) => a.path.localeCompare(b.path))[0];
   return {
     candidate: first,
-    resolution: declared
-      ? `project.json active_scene "${declared}" does not resolve to a scene file in this package; using the first scene file ("${first.path}")`
+    resolution: declaredFailure
+      ? `${declaredFailure}; using the first scene file ("${first.path}")`
       : `project.json declares no active_scene or scenes[]; using the first scene file ("${first.path}")`,
   };
 }
@@ -296,12 +321,13 @@ export async function buildPlayWindowPackage(
     const candidatesBefore = [...files.entries()]
       .map(([p, b]) => parseSceneCandidate(p, b))
       .filter((c): c is SceneCandidate => c !== null);
-    const existing = snapshotIdentity.sceneId
-      ? candidatesBefore.find((c) => c.sceneId === snapshotIdentity!.sceneId)
-      : undefined;
-    const overlayPath = existing
-      ? existing.path
-      : snapshotScenePath(snapshotIdentity.name, snapshotIdentity.sceneId);
+    const byId = snapshotIdentity.sceneId
+      ? resolveSceneToken(candidatesBefore, snapshotIdentity.sceneId)
+      : null;
+    const overlayPath =
+      byId?.kind === "resolved"
+        ? byId.candidate.path
+        : snapshotScenePath(snapshotIdentity.name, snapshotIdentity.sceneId);
     assertSafeBackupPath(overlayPath);
     files.set(overlayPath, bytes);
   }
@@ -315,14 +341,11 @@ export async function buildPlayWindowPackage(
   let startResolution: string | null = null;
   if (options.mode === "current-scene") {
     if (options.revision === "snapshot") {
-      const hit = snapshotIdentity?.sceneId
-        ? candidates.find((c) => c.sceneId === snapshotIdentity!.sceneId)
-        : undefined;
-      const found =
-        hit ??
-        candidates.find(
-          (c) => snapshotIdentity?.name && c.name === snapshotIdentity.name,
-        );
+      const found = pickSceneByTokens(
+        candidates,
+        [snapshotIdentity?.sceneId, snapshotIdentity?.name],
+        "Save the scene first and retry.",
+      );
       if (!found) {
         throw new PlayWindowHandoffError(
           "The temporary snapshot did not resolve to a scene file in the package — nothing was downloaded; save the scene first and retry.",
@@ -330,13 +353,11 @@ export async function buildPlayWindowPackage(
       }
       target = found;
     } else {
-      const hit =
-        (options.currentSceneId
-          ? candidates.find((c) => c.sceneId === options.currentSceneId)
-          : undefined) ??
-        (options.currentSceneName
-          ? candidates.find((c) => c.name === options.currentSceneName)
-          : undefined);
+      const hit = pickSceneByTokens(
+        candidates,
+        [options.currentSceneId, options.currentSceneName],
+        "Save the scene first, or use a temporary snapshot.",
+      );
       if (!hit) {
         throw new PlayWindowHandoffError(
           `Could not find the saved file for the current scene "${options.currentSceneName ?? options.currentSceneId ?? "?"}" in this origin's storage — save the scene first, or use a temporary snapshot.`,

@@ -56,6 +56,12 @@
  * `revision_conflict` instead of ever falsely matching.
  * Equality is guaranteed for projects whose references all
  * resolve — the buildable case `build.execute` acts on.
+ *
+ * TASK-672 (R25-02): start-scene tokens resolve through the
+ * shared `scene-resolver` (exact ID → exact path → unique
+ * alias, same-category collisions rejected), never by the
+ * first candidate in input order — see that module for the
+ * documented order and its Rust `game.plan` parity.
  */
 
 import {
@@ -68,6 +74,10 @@ import {
   type BackupExcluded,
   type BackupFileEntry,
 } from "./project-backup";
+import {
+  resolveSceneToken,
+  sceneResolutionViaLabel,
+} from "./scene-resolver";
 
 export type BuildExportMode = "build" | "export";
 
@@ -238,13 +248,6 @@ function parseSceneCandidate(
   }
 }
 
-function fileStem(path: string): string {
-  const base = path.split("/").pop() ?? path;
-  return base.endsWith(".scene.json")
-    ? base.slice(0, -".scene.json".length)
-    : base;
-}
-
 function isIconPath(path: string): boolean {
   const base = path.split("/").pop() ?? path;
   const lower = base.toLowerCase();
@@ -324,14 +327,10 @@ function orderScenes(
   const project = parseProjectJson(files.get("project.json"));
   const diagnostics: BuildExportDiagnostic[] = [];
 
-  const byToken = (token: string): SceneCandidate | undefined =>
-    candidates.find(
-      (c) =>
-        c.sceneId === token ||
-        c.name === token ||
-        fileStem(c.path) === token ||
-        c.path === token,
-    );
+  // TASK-672: one shared resolver (exact ID → exact path →
+  // unique alias; same-category collisions rejected as
+  // ambiguous) — never the first candidate in input order.
+  const resolveToken = (token: string) => resolveSceneToken(candidates, token);
 
   const listed = Array.isArray(project?.scenes)
     ? project.scenes.filter(
@@ -341,8 +340,18 @@ function orderScenes(
   const ordered: SceneCandidate[] = [];
   const seen = new Set<string>();
   listed.forEach((token, index) => {
-    const hit = byToken(token);
-    if (!hit) {
+    const resolution = resolveToken(token);
+    if (resolution.kind === "ambiguous") {
+      diagnostics.push({
+        code: "ambiguous_listed_scene",
+        message: `project.json scenes[${index}] lists "${token}" but it matches ${resolution.candidates.length} scenes by ${sceneResolutionViaLabel(resolution.via)} (${resolution.candidates.map((c) => c.path).join(", ")}) — that entry is ambiguous and orders no scene. Give each scene a unique id, name and file stem, or list the exact scene_id/path.`,
+        originPath: "project.json",
+        originRef: `scenes[${index}]`,
+        blocking: true,
+      });
+      return;
+    }
+    if (resolution.kind === "not-found") {
       diagnostics.push({
         code: "missing_listed_scene",
         message: `project.json scenes[${index}] lists "${token}" but no scene file in this package matches it — that scene will not ship. Restore the scene file or remove the entry.`,
@@ -352,6 +361,7 @@ function orderScenes(
       });
       return;
     }
+    const hit = resolution.candidate;
     if (!seen.has(hit.path)) {
       seen.add(hit.path);
       ordered.push(hit);
@@ -401,26 +411,47 @@ function orderScenes(
     typeof project?.active_scene === "string" && project.active_scene
       ? project.active_scene
       : null;
+  // Why the declared start did not resolve, when it did not:
+  // the fallback resolution strings below record it verbatim.
+  let declaredFailure: string | null = null;
   if (declared) {
-    const hit = byToken(declared);
-    if (hit) {
+    const resolution = resolveToken(declared);
+    if (resolution.kind === "resolved") {
       return {
         rows: ordered,
-        start: hit,
+        start: resolution.candidate,
         resolution: `project.json active_scene "${declared}"`,
         diagnostics,
       };
     }
+    if (resolution.kind === "ambiguous") {
+      const paths = resolution.candidates.map((c) => c.path).join(", ");
+      diagnostics.push({
+        code: "ambiguous_start_scene",
+        message: `project.json active_scene "${declared}" matches ${resolution.candidates.length} scenes by ${sceneResolutionViaLabel(resolution.via)} (${paths}) — ambiguous, so it cannot choose the start scene. Give each scene a unique id, name and file stem, or set active_scene to an exact scene_id/path.`,
+        originPath: "project.json",
+        originRef: "active_scene",
+        blocking: false,
+      });
+      declaredFailure = `project.json active_scene "${declared}" is ambiguous (matches ${paths} by ${sceneResolutionViaLabel(resolution.via)})`;
+    } else {
+      declaredFailure = `project.json active_scene "${declared}" does not resolve to a scene file in this package`;
+    }
   }
-  const firstListed = listed
-    .map((t) => byToken(t))
-    .find((c): c is SceneCandidate => c !== undefined);
+  let firstListed: SceneCandidate | undefined;
+  for (const token of listed) {
+    const resolution = resolveToken(token);
+    if (resolution.kind === "resolved") {
+      firstListed = resolution.candidate;
+      break;
+    }
+  }
   if (firstListed) {
     return {
       rows: ordered,
       start: firstListed,
-      resolution: declared
-        ? `project.json active_scene "${declared}" does not resolve to a scene file in this package; using the first resolvable scene listed in project.json scenes[] ("${firstListed.path}")`
+      resolution: declaredFailure
+        ? `${declaredFailure}; using the first resolvable scene listed in project.json scenes[] ("${firstListed.path}")`
         : `project.json declares no active_scene; using the first resolvable scene listed in project.json scenes[] ("${firstListed.path}")`,
       diagnostics,
     };
@@ -429,8 +460,8 @@ function orderScenes(
   return {
     rows: ordered,
     start: first,
-    resolution: declared
-      ? `project.json active_scene "${declared}" does not resolve to a scene file in this package; using the first ordered scene ("${first.path}")`
+    resolution: declaredFailure
+      ? `${declaredFailure}; using the first ordered scene ("${first.path}")`
       : `project.json declares no active_scene or scenes[]; using the first ordered scene ("${first.path}")`,
     diagnostics,
   };

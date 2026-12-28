@@ -28,6 +28,11 @@ import {
   type BuildExportSource,
 } from "./build-export-handoff";
 import { readBackupZip, sha256Hex } from "./project-backup";
+import {
+  resolveSceneToken,
+  sceneFileStem,
+  type SceneResolutionCandidate,
+} from "./scene-resolver";
 
 let assertions = 0;
 
@@ -418,7 +423,215 @@ async function proofFingerprintParity641(): Promise<void> {
   );
 }
 
+/**
+ * TASK-672 (R25-02): start-scene resolution must not depend on
+ * candidate order. "shared" is A's name but B's scene_id, so the
+ * documented category order (exact ID, then exact path, then
+ * unique alias) must select B with the input in either order —
+ * the old mixed `find` selected whichever candidate came first.
+ */
+function crossFiles(reversed: boolean): Map<string, Uint8Array> {
+  const a: [string, Uint8Array] = [
+    "scenes/A.scene.json",
+    enc.encode(sceneJson("id-a", "shared", "a1")),
+  ];
+  const b: [string, Uint8Array] = [
+    "scenes/B.scene.json",
+    enc.encode(sceneJson("shared", "Bee", "b1")),
+  ];
+  const c: [string, Uint8Array] = [
+    "scenes/C.scene.json",
+    enc.encode(sceneJson("id-c", "Cee", "c1")),
+  ];
+  const project: [string, Uint8Array] = [
+    "project.json",
+    enc.encode(
+      JSON.stringify({
+        version: "0.1",
+        name: "cross672",
+        scenes: ["shared", "Cee"],
+        active_scene: "shared",
+      }),
+    ),
+  ];
+  const scenes = reversed ? [b, a, c] : [a, b, c];
+  return new Map<string, Uint8Array>([project, ...scenes]);
+}
+
+async function proofOrderIndependent672(): Promise<void> {
+  for (const reversed of [false, true]) {
+    const tag = reversed ? "B/A" : "A/B";
+    const plan = await planBuildExport(fakeSource(crossFiles(reversed)));
+    eq(
+      plan.startScenePath,
+      "scenes/B.scene.json",
+      `672 ${tag}: active_scene "shared" resolves by exact ID (B), not by first candidate`,
+    );
+    eq(
+      plan.scenes.map((s) => s.path),
+      ["scenes/B.scene.json", "scenes/C.scene.json", "scenes/A.scene.json"],
+      `672 ${tag}: listed "shared" orders B first in both input orders`,
+    );
+    // Manual selection (exact path) stays valid and wins over active_scene.
+    const manual = await planBuildExport(fakeSource(crossFiles(reversed)), {
+      selectedStartPath: "scenes/A.scene.json",
+    });
+    eq(
+      manual.startScenePath,
+      "scenes/A.scene.json",
+      `672 ${tag}: manual start selection still wins`,
+    );
+    // Export mode runs the same plan: no manual choice → B starts.
+    const pkg = await buildBuildExportPackage(fakeSource(crossFiles(reversed)), {
+      mode: "export",
+      profile: "desktop",
+      target: "linux",
+      destination: "dist/games/cross672",
+    });
+    eq(
+      pkg.startScenePath,
+      "scenes/B.scene.json",
+      `672 ${tag}: export package start scene is B in both orders`,
+    );
+  }
+
+  // Alias collision: two scenes share the name "dup". The listed
+  // token is ambiguous and must be rejected, never first-picked.
+  const dupFiles = new Map<string, Uint8Array>([
+    [
+      "project.json",
+      enc.encode(
+        JSON.stringify({
+          version: "0.1",
+          name: "dup672",
+          scenes: ["dup", "Alpha"],
+          active_scene: "Alpha",
+        }),
+      ),
+    ],
+    ["scenes/Alpha.scene.json", enc.encode(sceneJson("id-alpha", "Alpha", "a1"))],
+    ["scenes/One.scene.json", enc.encode(sceneJson("id-one", "dup", "o1"))],
+    ["scenes/Two.scene.json", enc.encode(sceneJson("id-two", "dup", "t1"))],
+  ]);
+  const dupPlan = await planBuildExport(fakeSource(dupFiles));
+  const diag = dupPlan.diagnostics.find(
+    (d) => d.code === "ambiguous_listed_scene",
+  );
+  check(diag !== undefined, "672: alias collision raises ambiguous_listed_scene");
+  check(diag!.blocking, "672: ambiguous listed scene blocks the build");
+  await rejects(
+    () =>
+      buildBuildExportPackage(fakeSource(dupFiles), {
+        mode: "build",
+        profile: "desktop",
+        target: "linux",
+        destination: "dist/games/dup672",
+      }),
+    "672: package build refuses an ambiguous listed scene",
+    "Cannot build yet",
+  );
+}
+
+/**
+ * TASK-672 unit matrix for the shared resolver: documented
+ * order ID → path → unique alias, same-category collisions
+ * rejected without fallthrough, result invariant under
+ * candidate reordering (A/B and B/A).
+ */
+function proofSceneResolver672(): void {
+  eq(sceneFileStem("scenes/A.scene.json"), "A", "672 unit: stem of a scene path");
+  eq(sceneFileStem("plain.json"), "plain.json", "672 unit: stem of a non-scene path");
+  const cand = (
+    path: string,
+    sceneId: string | null,
+    name: string | null,
+  ): SceneResolutionCandidate => ({ path, sceneId, name });
+  const both = (list: readonly SceneResolutionCandidate[]) => [
+    list,
+    [...list].reverse(),
+  ];
+  const resolvedPath = (
+    list: readonly SceneResolutionCandidate[],
+    token: string,
+  ): string => {
+    const r = resolveSceneToken(list, token);
+    return r.kind === "resolved" ? `${r.candidate.path} via ${r.via}` : r.kind;
+  };
+
+  // ID beats alias (name) and path-beats-alias, in both orders.
+  const cross = [
+    cand("scenes/A.scene.json", "id-a", "shared"),
+    cand("scenes/B.scene.json", "shared", "Bee"),
+  ];
+  for (const list of both(cross)) {
+    eq(resolvedPath(list, "shared"), "scenes/B.scene.json via id", "672 unit: exact ID beats alias name, either order");
+    eq(resolvedPath(list, "Bee"), "scenes/B.scene.json via alias", "672 unit: unique alias name resolves");
+    eq(resolvedPath(list, "A"), "scenes/A.scene.json via alias", "672 unit: unique alias stem resolves");
+    eq(resolvedPath(list, "scenes/A.scene.json"), "scenes/A.scene.json via path", "672 unit: exact path resolves");
+  }
+  // ID beats path: A's id is B's exact path.
+  const idVsPath = [
+    cand("scenes/A.scene.json", "scenes/B.scene.json", "Ay"),
+    cand("scenes/B.scene.json", "id-b", "Bee"),
+  ];
+  for (const list of both(idVsPath)) {
+    eq(resolvedPath(list, "scenes/B.scene.json"), "scenes/A.scene.json via id", "672 unit: exact ID beats exact path, either order");
+  }
+  // Path beats alias: A's name is B's exact path.
+  const pathVsAlias = [
+    cand("scenes/A.scene.json", "id-a", "scenes/B.scene.json"),
+    cand("scenes/B.scene.json", "id-b", "Bee"),
+  ];
+  for (const list of both(pathVsAlias)) {
+    eq(resolvedPath(list, "scenes/B.scene.json"), "scenes/B.scene.json via path", "672 unit: exact path beats alias, either order");
+  }
+  // Alias collision (name vs stem of another scene): ambiguous,
+  // candidates sorted by path in both orders.
+  const aliasClash = [
+    cand("scenes/Zed.scene.json", "id-z", "x"),
+    cand("scenes/x.scene.json", "id-x", "Other"),
+  ];
+  for (const list of both(aliasClash)) {
+    const r = resolveSceneToken(list, "x");
+    eq(r.kind, "ambiguous", "672 unit: alias name-vs-stem collision is ambiguous");
+    if (r.kind === "ambiguous") {
+      eq(r.via, "alias", "672 unit: alias collision reports the alias category");
+      eq(
+        r.candidates.map((c) => c.path),
+        ["scenes/Zed.scene.json", "scenes/x.scene.json"],
+        "672 unit: ambiguous candidates are path-sorted, order-invariant",
+      );
+    }
+  }
+  // ID collision: rejected, no fallthrough to the path match.
+  const idClash = [
+    cand("scenes/A.scene.json", "t", "Ay"),
+    cand("scenes/B.scene.json", "t", "Bee"),
+    cand("t", "id-c", "Cee"),
+  ];
+  for (const list of both(idClash)) {
+    const r = resolveSceneToken(list, "t");
+    eq(r.kind, "ambiguous", "672 unit: duplicate ID is ambiguous, no path fallthrough");
+    if (r.kind === "ambiguous") eq(r.via, "id", "672 unit: ID collision reports the id category");
+  }
+  // Same scene listed twice (same path) is not a collision.
+  const dup = cand("scenes/A.scene.json", "id-a", "Ay");
+  eq(
+    resolvedPath([dup, dup], "id-a"),
+    "scenes/A.scene.json via id",
+    "672 unit: duplicate entry for one path still resolves",
+  );
+  eq(resolveSceneToken(cross, "ghost").kind, "not-found", "672 unit: unknown token is not-found");
+  eq(resolveSceneToken(cross, "").kind, "not-found", "672 unit: empty token is not-found");
+  // Null identities never match.
+  const nulls = [cand("scenes/A.scene.json", null, null)];
+  eq(resolveSceneToken(nulls, "A").kind, "resolved", "672 unit: stem alias still matches a null name/id scene");
+  eq(resolveSceneToken(nulls, "null").kind, "not-found", "672 unit: null id/name never match");
+}
+
 async function main(): Promise<void> {
+  proofSceneResolver672();
+  await proofOrderIndependent672();
   await proofPlan();
   await proofFingerprintParity641();
   await proofMissingListedScene();

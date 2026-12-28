@@ -328,9 +328,119 @@ async function proofProjectStart(): Promise<void> {
   );
 }
 
+/**
+ * TASK-672 (R25-02): "shared" is A's name but B's scene_id.
+ * Exact ID must win over alias in both candidate orders; the
+ * old mixed `find` picked whichever candidate came first.
+ */
+function crossFiles(reversed: boolean): Map<string, Uint8Array> {
+  const a: [string, Uint8Array] = [
+    "scenes/A.scene.json",
+    enc.encode(sceneJson("id-a", "shared", "a1")),
+  ];
+  const b: [string, Uint8Array] = [
+    "scenes/B.scene.json",
+    enc.encode(sceneJson("shared", "Bee", "b1")),
+  ];
+  const project: [string, Uint8Array] = [
+    "project.json",
+    enc.encode(
+      JSON.stringify({
+        version: "0.1",
+        name: "cross672",
+        scenes: ["shared"],
+        active_scene: "shared",
+      }),
+    ),
+  ];
+  return new Map<string, Uint8Array>(
+    reversed ? [project, b, a] : [project, a, b],
+  );
+}
+
+async function proofOrderIndependent672(): Promise<void> {
+  for (const reversed of [false, true]) {
+    const tag = reversed ? "B/A" : "A/B";
+    const byActive = await buildPlayWindowPackage(
+      fakeSource(crossFiles(reversed)),
+      { mode: "project-start", revision: "saved" },
+    );
+    eq(
+      byActive.scenePath,
+      "scenes/B.scene.json",
+      `672 ${tag}: active_scene resolves by exact ID (B) in both orders`,
+    );
+    const byId = await buildPlayWindowPackage(fakeSource(crossFiles(reversed)), {
+      mode: "current-scene",
+      revision: "saved",
+      currentSceneId: "shared",
+      currentSceneName: "Bee",
+    });
+    eq(
+      byId.scenePath,
+      "scenes/B.scene.json",
+      `672 ${tag}: current-scene by id selects B in both orders`,
+    );
+    const manual = await buildPlayWindowPackage(
+      fakeSource(crossFiles(reversed)),
+      {
+        mode: "current-scene",
+        revision: "saved",
+        currentSceneId: "id-a",
+        currentSceneName: "shared",
+      },
+    );
+    eq(
+      manual.scenePath,
+      "scenes/A.scene.json",
+      `672 ${tag}: valid current-scene selection is maintained`,
+    );
+  }
+
+  // Alias collision: active_scene "dup" matches two scene names.
+  // It must be rejected as ambiguous (recorded fallback), never
+  // resolved to whichever candidate came first.
+  const dupFiles = new Map<string, Uint8Array>([
+    [
+      "project.json",
+      enc.encode(
+        JSON.stringify({
+          version: "0.1",
+          name: "dup672",
+          scenes: ["dup", "Alpha"],
+          active_scene: "dup",
+        }),
+      ),
+    ],
+    ["scenes/Alpha.scene.json", enc.encode(sceneJson("id-alpha", "Alpha", "a1"))],
+    ["scenes/One.scene.json", enc.encode(sceneJson("id-one", "dup", "o1"))],
+    ["scenes/Two.scene.json", enc.encode(sceneJson("id-two", "dup", "t1"))],
+  ]);
+  for (const reversed of [false, true]) {
+    const files = reversed
+      ? new Map([...dupFiles].reverse())
+      : dupFiles;
+    const pkg = await buildPlayWindowPackage(fakeSource(files), {
+      mode: "project-start",
+      revision: "saved",
+    });
+    const tag = reversed ? "B/A" : "A/B";
+    eq(
+      pkg.scenePath,
+      "scenes/Alpha.scene.json",
+      `672 ${tag}: ambiguous alias falls back to the first resolvable listed scene`,
+    );
+    check(
+      (pkg.manifest.startResolution ?? "").includes("ambiguous"),
+      `672 ${tag}: alias collision is recorded in startResolution`,
+    );
+  }
+}
+
 // ── main ─────────────────────────────────────────────────────────────
 
 async function main(): Promise<void> {
+  await proofOrderIndependent672();
   await proofSavedCurrentScene();
   await proofSnapshotOverlay();
   await proofProjectStart();
