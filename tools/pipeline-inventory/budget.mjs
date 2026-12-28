@@ -56,6 +56,55 @@ export const BASELINE_PATH = join(fileURLToPath(import.meta.url), "..", "budget-
 export const QUICK_WARM_BUDGET_S = 30;
 export const GALLERY_CORPUS_WARM_BUDGET_S = 30;
 
+// TASK-666 (R24-14): cost-level map onto the EXISTING cohorts/stages.
+// No new budget is created per level — five parallel budgets would
+// contradict the two tops above. Each level names the pipeline stage
+// that already owns it, the exact command, and which existing budget
+// (if any) governs it. The full release validation stays mandatory:
+// L4 is the release pipeline itself, never a focal substitute.
+export const COST_LEVELS = [
+  {
+    level: "L0",
+    name: "pure Rust math & model + inventory/node proofs",
+    pipeline: "pipelines/ci/quick.pipeline.kts",
+    stage: "suite-inventory, pipelines-validate, frontend-node-tests, editor-model-lib",
+    command: "bld rust pipelinek run pipelines/ci/quick.pipeline.kts",
+    budget: "quickWarmMaxS (QUICK_WARM_BUDGET_S=30 s warm; cold unbounded, compile-cache property)",
+  },
+  {
+    level: "L1",
+    name: "Bevy headless runtime (no window/GPU)",
+    pipeline: "pipelines/gates/contracts.pipeline.kts",
+    stage: "editor-model-tests, workspace-check, editor-application-tests, editor-bevy-tests, gallery-corpus",
+    command: "bld rust cargo test -p editor-application --test gallery_corpus --locked (gallery leg)",
+    budget: "galleryCorpusWarmMaxS=30 s for the gallery leg only; the rest is gate-green/red, no wall budget",
+  },
+  {
+    level: "L2",
+    name: "offscreen render / GPU probes (explicit --ignored only)",
+    pipeline: "pipelines/ci/full.pipeline.kts",
+    stage: "rust-workspace (examples-bevy-harness --ignored), composition-lab-slow",
+    command: "bld rust cargo test -p examples-bevy-harness --release --locked -- --ignored",
+    budget: "none (outside quick by construction: #[ignore]d, never in quick.pipeline.kts)",
+  },
+  {
+    level: "L3",
+    name: "Playwright real UX (browser cohorts)",
+    pipeline: "pipelines/ci/full.pipeline.kts",
+    stage: "playwright-cohort (smoke/domain/a11y/persistence/full + dedicated titular steps)",
+    command: "bld e2e npx playwright test --config=<cohort>",
+    budget: "none (outside quick by construction: no Playwright stage in quick)",
+  },
+  {
+    level: "L4",
+    name: "release candidate certification (full validation preserved)",
+    pipeline: "pipelines/release/release.pipeline.kts",
+    stage: "preflight, native-build, web-bundle, package, consumer-smoke, consumer-certification, release-promotion, checksums",
+    command: "pipelinek run pipelines/release/release.pipeline.kts",
+    budget: "none new (release gates on consumer-smoke/certification verdicts, not wall budgets)",
+  },
+];
+
 export function currentCounts(root) {
   const inv = inventory(root);
   return {

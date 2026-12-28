@@ -911,6 +911,50 @@ Inventory preserved: `inventory.mjs`, `orphans.mjs`,
 
 Decision: **adopted** (AC2: net improvement demonstrated).
 
+## R24 cost levels mapped to existing cohorts (TASK-666)
+
+TASK-666 (R24-14) assigns the R24 tests to cost levels **without
+creating five new budgets**: the levels map onto the cohorts and
+stages that already exist, and the only wall tops stay the two in
+`budget-baseline.json` (`quickWarmMaxS` 30 s, `galleryCorpusWarmMaxS`
+30 s; `QUICK_WARM_BUDGET_S` in `budget.mjs` was verified at 30 s
+before measuring, as the card required). The machine-readable form
+is `COST_LEVELS` in `tools/pipeline-inventory/budget.mjs`.
+
+| Level | Responsible pipeline + stage(s) | Command (owner) | Budget |
+| --- | --- | --- | --- |
+| L0 pure model + proofs | `quick.pipeline.kts`: suite-inventory, pipelines-validate, frontend-node-tests, editor-model-lib | `bld rust pipelinek run pipelines/ci/quick.pipeline.kts` | quick warm ≤ 30 s; cold unbounded |
+| L1 headless runtime | `contracts.pipeline.kts`: editor-model-tests, workspace-check, editor-application-tests, editor-bevy-tests, gallery-corpus | gallery leg: `bld rust cargo test -p editor-application --test gallery_corpus --locked` | gallery warm ≤ 30 s; rest green/red only |
+| L2 offscreen/GPU | `full.pipeline.kts`: rust-workspace (`examples-bevy-harness --ignored`), composition-lab-slow | `bld rust cargo test -p examples-bevy-harness --release --locked -- --ignored` | none; outside quick by construction |
+| L3 Playwright UX | `full.pipeline.kts`: playwright-cohort | `bld e2e npx playwright test --config=<cohort>` | none; outside quick by construction |
+| L4 release certification | `release.pipeline.kts`: preflight → checksums | `pipelinek run pipelines/release/release.pipeline.kts` | none new; full validation preserved |
+
+R24 anchors: `runtime_inspect627` task644/task645/task647 cases are
+L1 (contracts `editor-bevy-tests`); `pickup_cost_measurement`
+(TASK-650) is a deliberate manual L1 release bench behind
+`#[ignore]` (21st unwired lane, baseline refreshed 20 → 21);
+`player_presentation` GPU capture stays L2 (`#[ignore]`d, explicit
+run only). GPU/offscreen suites never enter `quick.pipeline.kts`:
+the file contains no Playwright, harness or `--ignored` stage.
+
+Measured TASK-666 (TASK-262 method; load 21–35 declared, shared
+machine): quick gate 3× warm (`CARGO_TARGET_DIR=$PWD/target`) walls
+94.133 s / 384.214 s / 251.195 s and 1× cold (fresh `mktemp` target,
+195592780 B, removed after) 106.169 s. Every run ran all four
+substantive legs green (editor-model-lib 767 passed each time) and
+exited 1 only at `record-quick-receipt` because concurrent sessions
+changed `backlog/` mid-run (tree fingerprint mismatch, receipt not
+minted): failure-path walls under load, not steady state, so
+`quickGate.warmS` records the median (251.195 s) with
+`warmWithinBudget=false` — the 30 s top itself is unchanged.
+Coverage at baseline `a66a2e3`: specs 282/282, rust 238 targets,
+tools 9, node proofs 18, gallery 5, configs 81 (66 unreferenced,
+info), provider 16 wired / 0 executed in last gate (receipt state,
+informational). Orphan rule re-probed in TASK-666: a temporary
+unwired `zz-task666-probe.spec.ts` makes `inventory.mjs`,
+`orphans.mjs` and `budget.mjs --check` all exit 1 naming it; probe
+removed, trio green again.
+
 ## Limits
 
 - `editor-bevy` test targets (incl. `rig_runtime`) did not compile in
