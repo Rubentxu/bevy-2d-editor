@@ -27,10 +27,10 @@ use std::collections::{HashMap, HashSet};
 use wasm_bindgen::prelude::*;
 
 use crate::actuator_bus;
-use crate::bevy_anchor::anchor_str_to_bevy_anchor;
 use crate::bevy_logic_binding::LogicBinding;
-use crate::document::{Entity, SceneDocument, StableId};
-use crate::dynamic_scene::is_known_anchor_str;
+use crate::document::SceneDocument;
+#[cfg(test)]
+use crate::document::{Entity, StableId};
 use crate::instance_projection::PreviewEntity;
 use crate::logic_dispatch;
 use crate::logic_evaluator::{self, PortValue};
@@ -44,14 +44,14 @@ use crate::state::{
     mark_dirty, with_asset_body_cache_mut, with_logic_graph_mut,
 };
 use crate::{
-    BevyEntity, OperationLogState, PlayMode, PlayPhase, PlaySession, SceneDocumentState,
-    SceneEntity, SceneInstanceChild, TransformSnapshot, source_files,
+    OperationLogState, PlayMode, PlayPhase, PlaySession, SceneDocumentState, SceneEntity,
+    SceneInstanceChild, TransformSnapshot, source_files,
 };
 use gameplay_runtime::components::PlatformBody;
 use gameplay_runtime::{
-    GameplayComponents, JumpState, MatchState, MovementOwner, PlayerController,
-    advance_world_step_clock, jump::capture_jump_edge_system, match_outcome_system,
-    pickup_collision_system, player_movement_system, reset_match_state,
+    JumpState, MatchState, MovementOwner, PlayerController, advance_world_step_clock,
+    jump::capture_jump_edge_system, match_outcome_system, pickup_collision_system,
+    player_movement_system, reset_match_state,
 };
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -197,7 +197,7 @@ use preview_texture_resolution::{
     TextureProfileRead, decode_sprite_png, resolve_sprite_image_with, sprite_asset_store_path,
     texture_profile_from_sidecar_read,
 };
-use preview_texture_resolution::{drain_sprite_image_invalidations, resolve_sprite_image};
+use preview_texture_resolution::resolve_sprite_image;
 
 /// TASK-656: the per-asset image/profile registry lives in the
 /// sibling `preview_diagnostics` module (registered here so the
@@ -251,13 +251,36 @@ pub use preview_animation::{
     rename_animation_clip, resume_animation_clip, seek_animation_clip, set_animation_clip,
     set_sprite_animation_clip, start_animation_clip, stop_animation_clip, upsert_animation_clip,
 };
-pub(crate) use preview_animation::{queue_logic_set_clip, warn_animation_clip};
 use editor_model::animation_clip::{AnimationClip, AtlasRect};
+use preview_animation::advance_animation_clips;
+#[cfg(test)]
 use preview_animation::{
-    advance_animation_clips, apply_clip_poster_frame, atlas_rect_to_bevy,
-    build_animation_binding, parse_sprite_clip_binding, restore_authored_sprite,
-    should_show_clip_poster,
+    apply_clip_poster_frame, atlas_rect_to_bevy, build_animation_binding,
+    parse_sprite_clip_binding, restore_authored_sprite, should_show_clip_poster,
 };
+pub(crate) use preview_animation::{queue_logic_set_clip, warn_animation_clip};
+
+/// TASK-742 (R26-b27): ECS rebuild and entity spawn projection live
+/// in the sibling `preview_rebuild` module (registered here so the
+/// crate root stays untouched): it owns `rebuild_preview_world`
+/// (dirty-gated despawn/respawn, instance-projection consumption,
+/// per-rebuild reconciliation) and the `spawn_entity` /
+/// `spawn_preview_entity` Commands construction, reusing
+/// `build_sprite_from_values` (TASK-657 texture resolution, kept
+/// here), `preview_animation` binding/poster helpers (TASK-738)
+/// and `crate::instance_projection` (not duplicated). This unit
+/// keeps registering `rebuild_preview_world` in the same schedule
+/// positions; the World owns the spawned entities through
+/// `Commands`, with document/projection order and tags unchanged.
+#[path = "preview_rebuild.rs"]
+mod preview_rebuild;
+
+// Registered only by `start_engine` (wasm32); the allow keeps native
+// `--lib` checks free of the import warning that cfg(wasm32) causes.
+#[allow(unused_imports)]
+use preview_rebuild::rebuild_preview_world;
+#[cfg(test)]
+use preview_rebuild::spawn_entity;
 
 /// TASK-411: per-world owner of sprite diagnostics and pending image
 /// invalidations.
@@ -648,11 +671,11 @@ fn build_sprite_from_values(
 
 #[cfg(target_arch = "wasm32")]
 use crate::sprite_materials::SpriteMaterialPresetPlugin;
-use crate::sprite_materials::attach_sprite_material;
 pub use crate::sprite_materials::{
     SpriteDissolveMaterial, SpriteFlashMaterial, SpriteMaterialDiagnostic,
 };
-use editor_model::sprite_material::{ParsedSpriteMaterial, SpriteMaterialPreset};
+#[cfg(test)]
+use editor_model::sprite_material::SpriteMaterialPreset;
 
 /// JS probe: current sprite-material diagnostics as a JSON array string.
 #[wasm_bindgen]
@@ -1798,674 +1821,9 @@ fn process_hot_reload_requests_with_root(
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// rebuild_preview_world + helpers (push_preview_inspector_state, spawn_*)
+// rebuild_preview_world + spawn projection — extracted to `preview_rebuild`
+// (TASK-742; registered beside `preview_animation` above).
 // ─────────────────────────────────────────────────────────────────────────────
-
-/// Respawns scene entities when the SceneDocumentState dirty flag is set.
-/// Triggered by `dispatch_command` setting DIRTY_FLAG via mark_dirty().
-///
-/// Design decision 3: Syncs SceneDocumentState.document from SCENE_DOC on every
-/// dirty tick. This fixes both multi-scene switching AND pre-existing preview
-/// staleness where entity edits never reached the canvas.
-///
-/// Design decision 7: Also projects Scene Instances via `project_instances`
-/// and spawns them with `SceneEntity` + `SceneInstanceChild` tags.
-fn rebuild_preview_world(
-    mut commands: Commands,
-    mut state: ResMut<SceneDocumentState>,
-    mut images: ResMut<Assets<Image>>,
-    mut sprite_cache: ResMut<SpriteImageCache>,
-    mut diagnostics: ResMut<SpriteDiagnostics>,
-    // TASK-58: preset material assets. `Option` keeps apps that never
-    // registered `SpriteMaterialPresetPlugin` alive (preset then diagnoses
-    // instead of applying); the production preview always registers it.
-    mut flash_materials: Option<ResMut<Assets<SpriteFlashMaterial>>>,
-    mut dissolve_materials: Option<ResMut<Assets<SpriteDissolveMaterial>>>,
-    scene_entities: Query<BevyEntity, With<SceneEntity>>,
-) {
-    // Check both the resource dirty flag and the cross-thread flag
-    let external_dirty = crate::scene_session::is_dirty();
-    if !state.dirty && !external_dirty {
-        return;
-    }
-
-    // Sync document from `EditorSession.active_scene` (H2.3 — replaces the
-    // SCENE_DOC thread_local). This ensures the preview reflects the
-    // currently focused scene after a switch.
-    if let Some(doc) = crate::scene_session::snapshot_active_doc() {
-        state.document = doc;
-    }
-
-    // TASK-57: apply hot-reload sprite invalidations before spawning so
-    // re-imported assets re-decode instead of serving stale handles.
-    drain_sprite_image_invalidations(&mut images, &mut sprite_cache, &mut diagnostics);
-
-    // TASK-58: material diagnostics describe the world being spawned now;
-    // drop the previous rebuild's entries before re-recording.
-    diagnostics.clear_material();
-    // TASK-435: instance-projection diagnostics describe this rebuild
-    // the same way; re-recorded from the projection below.
-    diagnostics.clear_instance_projection();
-
-    // Despawn existing scene entities (Camera2d survives)
-    for entity in scene_entities.iter() {
-        commands.entity(entity).despawn();
-    }
-
-    // TASK-59: scene clip definitions for spawn-time animation bindings.
-    let clips = state.document.animation_clips();
-
-    // Spawn authored entities from the document
-    for entity in state.document.entities.iter() {
-        spawn_entity(
-            &mut commands,
-            entity,
-            &mut images,
-            &mut sprite_cache,
-            &mut diagnostics,
-            flash_materials.as_deref_mut(),
-            dissolve_materials.as_deref_mut(),
-            &clips,
-        );
-    }
-
-    // Project and spawn Scene Instances
-    let resolver = |asset_ref: &crate::scene_asset::AssetReference| -> Option<crate::scene_asset::SceneAssetDocument> {
-        crate::state::with_asset_body_cache(|cache| cache.get(asset_ref.as_str()).cloned())
-    };
-    let (projected, projection_diagnostics) =
-        crate::instance_projection::project_instances_with_diagnostics(&state.document, &resolver);
-    for diagnostic in &projection_diagnostics {
-        diagnostics.record_instance_projection(diagnostic);
-    }
-
-    for preview in &projected {
-        spawn_preview_entity(
-            &mut commands,
-            preview,
-            &mut images,
-            &mut sprite_cache,
-            &mut diagnostics,
-            flash_materials.as_deref_mut(),
-            dissolve_materials.as_deref_mut(),
-            &clips,
-        );
-    }
-
-    // TASK-382: reconcile sprite-image diagnostics against the live
-    // references of the world just spawned. Assets no longer referenced
-    // by any authored/projected Sprite2D or scene clip atlas lose their
-    // (phantom) diagnostics; still-referenced missing assets keep theirs.
-    // Runs before `push_preview_inspector_state` refreshes warnings.
-    let live_assets = live_sprite_image_assets(&state.document, &projected, &clips);
-    diagnostics.prune_image(&live_assets);
-
-    // runtime-preview-inspector: push mapping + provenance + bump rebuild_count
-    push_preview_inspector_state(&state.document, &projected, &diagnostics);
-
-    state.dirty = false;
-    crate::scene_session::clear_dirty();
-}
-
-/// Update the runtime preview inspector thread-locals after a rebuild.
-/// `projected` is the list returned by `project_instances` for the same doc.
-fn push_preview_inspector_state(
-    doc: &SceneDocument,
-    projected: &[PreviewEntity],
-    diagnostics: &SpriteDiagnostics,
-) {
-    use crate::preview_inspector::{
-        PreviewMappingEntry, PreviewProvenance, set_mapping, set_provenance,
-    };
-    use std::collections::BTreeMap;
-
-    let mut mapping: Vec<PreviewMappingEntry> = Vec::new();
-    let mut provenance: BTreeMap<StableId, PreviewProvenance> = BTreeMap::new();
-
-    // Build per-instance mapping/provenance from doc.instances + projected.
-    for instance in doc.instances.values() {
-        let projected_for_instance: Vec<&PreviewEntity> = projected
-            .iter()
-            .filter(|p| p.stable_id == instance.instance_id)
-            .collect();
-        if projected_for_instance.is_empty() {
-            continue;
-        }
-        // For the listing we keep one entry per (instance, root local_id) pair.
-        // We expose the asset_ref of the instance plus the local_id of the
-        // first projected root for context.
-        for preview in projected_for_instance {
-            mapping.push(PreviewMappingEntry {
-                stable_id: preview.stable_id.clone(),
-                local_id: preview.local_id.clone(),
-                asset_ref: instance.asset_ref.clone(),
-                component_count: preview.component_values.len(),
-            });
-            provenance.insert(
-                preview.stable_id.clone(),
-                PreviewProvenance {
-                    stable_id: preview.stable_id.clone(),
-                    local_id: preview.local_id.clone(),
-                    asset_ref: instance.asset_ref.clone(),
-                    components: preview
-                        .component_values
-                        .iter()
-                        .map(|c| c.type_id.clone())
-                        .collect(),
-                    is_from_instance: true,
-                    causality_edges: Vec::new(), // §6: stamped by submit_actuator_output
-                },
-            );
-        }
-    }
-
-    set_mapping(mapping);
-    set_provenance(provenance);
-    // §6: Apply any causality edges collected during logic evaluation.
-    // Note: full BevyEntity→StableId mapping requires Query iteration;
-    // edges stamped by submit_actuator_output are stored by entity bits
-    // and converted using the scene_entity query in apply_actuator_outputs.
-    crate::preview_inspector::apply_pending_causality_edges();
-    crate::preview_inspector::increment_rebuild_count();
-    // TASK-124: refresh runtime-facing warnings from the Sprite2D image
-    // diagnostics recorded while spawning above (missing/undecodable image
-    // assets), so `PreviewMetrics.warnings` reflects this rebuild.
-    crate::preview_inspector::set_warnings(diagnostics.warnings());
-    // TASK-411: refresh the bridge-published diagnostic snapshot from
-    // this world's resource (image + profile + material lists).
-    diagnostics.publish_to_session();
-}
-
-fn spawn_entity(
-    commands: &mut Commands,
-    entity: &Entity,
-    images: &mut Assets<Image>,
-    sprite_cache: &mut SpriteImageCache,
-    diagnostics: &mut SpriteDiagnostics,
-    flash_materials: Option<&mut Assets<SpriteFlashMaterial>>,
-    dissolve_materials: Option<&mut Assets<SpriteDissolveMaterial>>,
-    clips: &[AnimationClip],
-) {
-    use bevy::prelude::Name as BevyName;
-    use bevy::sprite::Anchor;
-
-    let mut name: Option<BevyName> = None;
-    let mut transform: Option<Transform> = None;
-    let mut sprite: Option<Sprite> = None;
-    let mut sprite_values: Option<serde_json::Value> = None;
-    let mut anchor_str: Option<String> = None;
-    let mut sprite_image: Option<Handle<Image>> = None;
-    let mut parsed_material: Option<ParsedSpriteMaterial> = None;
-    let mut logic_binding: Option<LogicBinding> = None;
-
-    for component in &entity.components {
-        match component.type_id.as_str() {
-            "editor.Name" => {
-                if let Some(name_val) = component.values.get("name") {
-                    if let Some(name_str) = name_val.as_str() {
-                        name = Some(BevyName::new(name_str.to_string()));
-                    }
-                }
-            }
-            "editor.Transform2D" => {
-                let translation = component
-                    .values
-                    .get("translation")
-                    .and_then(|v| v.get("x").zip(v.get("y")))
-                    .map(|(x, y)| {
-                        Vec3::new(
-                            x.as_f64().unwrap_or(0.0) as f32,
-                            y.as_f64().unwrap_or(0.0) as f32,
-                            0.0,
-                        )
-                    })
-                    .unwrap_or(Vec3::ZERO);
-
-                let rotation = component
-                    .values
-                    .get("rotation")
-                    .and_then(|v| v.as_f64())
-                    .unwrap_or(0.0) as f32;
-
-                let scale = component
-                    .values
-                    .get("scale")
-                    .and_then(|v| v.get("x").zip(v.get("y")))
-                    .map(|(x, y)| {
-                        Vec3::new(
-                            x.as_f64().unwrap_or(1.0) as f32,
-                            y.as_f64().unwrap_or(1.0) as f32,
-                            1.0,
-                        )
-                    })
-                    .unwrap_or(Vec3::new(1.0, 1.0, 1.0));
-
-                transform = Some(
-                    Transform::from_translation(translation)
-                        .with_rotation(Quat::from_rotation_z(rotation))
-                        .with_scale(scale),
-                );
-            }
-            "editor.Sprite2D" => {
-                // TASK-57: resolve Sprite2D.asset through the shared rule
-                // (real image, color quad when unassigned, magenta fallback
-                // + diagnostic when unresolvable).
-                // TASK-58: also capture the resolved image + material preset.
-                let (built_sprite, built_anchor, built_image, built_material) =
-                    build_sprite_from_values(
-                        &component.values,
-                        &format!("entity {}", entity.id),
-                        images,
-                        sprite_cache,
-                        diagnostics,
-                    );
-                sprite = Some(built_sprite);
-                sprite_image = built_image;
-                parsed_material = Some(built_material);
-                sprite_values = Some(component.values.clone());
-
-                // Read anchor string. Missing → silent Center default.
-                // We track the raw string so we can warn on invalid values after the
-                // mapping; the Bevy Anchor Component itself is inserted after Sprite
-                // (so it overrides the `#[require(Anchor)]` auto-insert).
-                anchor_str = built_anchor;
-            }
-            // LogicBinding: same parse as spawn_preview_entity (instance
-            // children). Authored entities skipped this before, so a logic
-            // binding on a clip-bound authored entity could never evaluate
-            // in preview; TASK-60 needs it for SetAnimation/marker graphs.
-            "editor.LogicBinding" => {
-                let asset_id = component
-                    .values
-                    .get("asset_id")
-                    .and_then(|v| v.as_str())
-                    .map(String::from)
-                    .unwrap_or_default();
-                let version = component
-                    .values
-                    .get("version")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(0) as u32;
-                // R1: binding_version starts at 1 (non-zero = evaluated at least once)
-                // dirty = true so the first dispatch pass evaluates this binding
-                logic_binding = Some(LogicBinding {
-                    asset_id,
-                    version,
-                    dirty: true,
-                    binding_version: 1,
-                });
-            }
-            // Skip editorial-only components: editor.Visible, editor.Locked
-            _ => {}
-        }
-    }
-
-    // TASK-161: effective-name fallback — without `editor.Name`, spawn
-    // the Bevy `Name` from `Entity.name` so positional sensor matching
-    // (`target_tag`) finds authored entities like `Player` (spike §4.1).
-    if name.is_none() && !entity.name.trim().is_empty() {
-        name = Some(BevyName::new(entity.name.clone()));
-    }
-
-    // TASK-190: shared gameplay construction — typed `game.*`
-    // components parsed by `gameplay-runtime` (same defaults and
-    // marker name rules as the harness loader and export profile),
-    // so Play mode runs the production systems over authored
-    // entities instead of a preview-only interpretation.
-    let gameplay_name = name
-        .as_ref()
-        .map(|n| n.as_str().to_string())
-        .unwrap_or_else(|| entity.name.clone());
-    let gameplay = GameplayComponents::from_components(
-        &gameplay_name,
-        entity
-            .components
-            .iter()
-            .map(|c| (c.type_id.as_str(), &c.values)),
-    );
-
-    // Build and spawn the entity
-    let mut cmd = commands.spawn_empty();
-    cmd.insert(SceneEntity);
-    gameplay.apply_to_commands(&mut cmd);
-
-    if let Some(n) = name {
-        cmd.insert(n);
-    }
-    if let Some(t) = transform {
-        cmd.insert(t);
-    }
-    if let Some(mut s) = sprite {
-        // TASK-59: capture the animation binding before the sprite moves.
-        let binding = sprite_values.as_ref().and_then(|values| {
-            build_animation_binding(values, &s, clips, &format!("entity {}", entity.id))
-        });
-        // TASK-150 (F-17): poster the clip's first frame onto the sprite
-        // BEFORE it enters the world, so the first rendered frame after a
-        // load never shows the whole sheet. The binding above already
-        // captured the authored appearance for the no-poster
-        // (`clip_auto_play=false`) path.
-        if let Some(b) = &binding {
-            if should_show_clip_poster(b) {
-                apply_clip_poster_frame(
-                    &mut s,
-                    b,
-                    images,
-                    sprite_cache,
-                    diagnostics,
-                    &format!("entity {}", entity.id),
-                );
-            }
-        }
-        // Insert Sprite first — Bevy's `#[require(Anchor)]` auto-inserts
-        // `Anchor::default()` (= Anchor::CENTER) at this point.
-        cmd.insert(s);
-
-        // Insert our Anchor AFTER Sprite so it overrides the auto-required default.
-        let raw_anchor = anchor_str.as_deref().unwrap_or("Center");
-        if !is_known_anchor_str(raw_anchor) {
-            // Use web-sys console.warn directly so the message reaches the browser
-            // devtools / Playwright console listeners (Bevy's warn! goes to the
-            // logger plugin, which is not configured to forward to the browser
-            // console in this WASM build).
-            #[cfg(target_arch = "wasm32")]
-            {
-                let msg = format!(
-                    "[editor-bevy] Sprite2D anchor '{}' on entity {} is not recognized; using Center",
-                    raw_anchor, entity.id
-                );
-                web_sys::console::warn_1(&JsValue::from_str(&msg));
-            }
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                eprintln!(
-                    "[editor-bevy] Sprite2D anchor '{}' on entity {} is not recognized; using Center",
-                    raw_anchor, entity.id
-                );
-            }
-        }
-        let bevy_anchor = anchor_str_to_bevy_anchor(raw_anchor);
-        cmd.insert(Anchor::from(bevy_anchor.0));
-
-        // TASK-58: attach the authored Flash/Dissolve preset, if any.
-        if let Some(parsed) = &parsed_material {
-            attach_sprite_material(
-                &mut cmd,
-                &format!("entity {}", entity.id),
-                &sprite_image,
-                parsed,
-                flash_materials,
-                dissolve_materials,
-                diagnostics,
-            );
-        }
-        if let Some(binding) = binding {
-            cmd.insert(SceneStableId(entity.id.as_str().to_string()));
-            cmd.insert(binding);
-        }
-    }
-    if let Some(lb) = logic_binding {
-        cmd.insert(lb);
-        // Add Velocity component for logic binding preview physics
-        // (same pairing as spawn_preview_entity). Grounded at spawn:
-        // authored placement is taken as resting (TASK-147) until the
-        // integrator's first pass finds no floor under the entity.
-        cmd.insert(Velocity {
-            grounded: true,
-            ..Default::default()
-        });
-    }
-}
-
-/// Spawn a projected entity from a Scene Instance.
-///
-/// This is similar to `spawn_entity` but uses the `PreviewEntity` structure
-/// which carries the stable_id from the instance's id_map and the local_id
-/// from the source asset. The entity is tagged with `SceneInstanceChild`
-/// so it can be identified and despawned separately from authored entities.
-fn spawn_preview_entity(
-    commands: &mut Commands,
-    preview: &PreviewEntity,
-    images: &mut Assets<Image>,
-    sprite_cache: &mut SpriteImageCache,
-    diagnostics: &mut SpriteDiagnostics,
-    flash_materials: Option<&mut Assets<SpriteFlashMaterial>>,
-    dissolve_materials: Option<&mut Assets<SpriteDissolveMaterial>>,
-    clips: &[AnimationClip],
-) {
-    use bevy::prelude::Name as BevyName;
-    use bevy::sprite::Anchor;
-
-    let mut name: Option<BevyName> = None;
-    let mut transform: Option<Transform> = None;
-    let mut sprite: Option<Sprite> = None;
-    let mut sprite_values: Option<serde_json::Value> = None;
-    let mut anchor_str: Option<String> = None;
-    let mut sprite_image: Option<Handle<Image>> = None;
-    let mut parsed_material: Option<ParsedSpriteMaterial> = None;
-    let mut logic_binding: Option<LogicBinding> = None;
-
-    for component in &preview.component_values {
-        match component.type_id.as_str() {
-            "editor.Name" => {
-                if let Some(name_val) = component.values.get("name") {
-                    if let Some(name_str) = name_val.as_str() {
-                        name = Some(BevyName::new(name_str.to_string()));
-                    }
-                }
-            }
-            "editor.Transform2D" => {
-                let translation = component
-                    .values
-                    .get("translation")
-                    .and_then(|v| v.get("x").zip(v.get("y")))
-                    .map(|(x, y)| {
-                        Vec3::new(
-                            x.as_f64().unwrap_or(0.0) as f32,
-                            y.as_f64().unwrap_or(0.0) as f32,
-                            0.0,
-                        )
-                    })
-                    .unwrap_or(Vec3::ZERO);
-
-                let rotation = component
-                    .values
-                    .get("rotation")
-                    .and_then(|v| v.as_f64())
-                    .unwrap_or(0.0) as f32;
-
-                let scale = component
-                    .values
-                    .get("scale")
-                    .and_then(|v| v.get("x").zip(v.get("y")))
-                    .map(|(x, y)| {
-                        Vec3::new(
-                            x.as_f64().unwrap_or(1.0) as f32,
-                            y.as_f64().unwrap_or(1.0) as f32,
-                            1.0,
-                        )
-                    })
-                    .unwrap_or(Vec3::new(1.0, 1.0, 1.0));
-
-                transform = Some(
-                    Transform::from_translation(translation)
-                        .with_rotation(Quat::from_rotation_z(rotation))
-                        .with_scale(scale),
-                );
-            }
-            "editor.Sprite2D" => {
-                // TASK-57: same shared resolution rule as authored entities.
-                // TASK-58: same material-preset capture as authored entities.
-                let (built_sprite, built_anchor, built_image, built_material) =
-                    build_sprite_from_values(
-                        &component.values,
-                        &format!(
-                            "instance {} local {}",
-                            preview.stable_id.as_str(),
-                            preview.local_id.as_str()
-                        ),
-                        images,
-                        sprite_cache,
-                        diagnostics,
-                    );
-                sprite = Some(built_sprite);
-                sprite_image = built_image;
-                parsed_material = Some(built_material);
-                sprite_values = Some(component.values.clone());
-                anchor_str = built_anchor;
-            }
-            // LogicBinding: deserialize asset_id and version for the dispatch scheduler
-            "editor.LogicBinding" => {
-                let asset_id = component
-                    .values
-                    .get("asset_id")
-                    .and_then(|v| v.as_str())
-                    .map(String::from)
-                    .unwrap_or_default();
-                let version = component
-                    .values
-                    .get("version")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(0) as u32;
-                // R1: binding_version starts at 1 (non-zero = evaluated at least once)
-                // dirty = true so the first dispatch pass evaluates this binding
-                logic_binding = Some(LogicBinding {
-                    asset_id,
-                    version,
-                    dirty: true,
-                    binding_version: 1,
-                });
-            }
-            // Skip editorial-only components
-            _ => {}
-        }
-    }
-
-    // Build and spawn the entity with SceneInstanceChild tag
-    let mut cmd = commands.spawn_empty();
-    cmd.insert(SceneEntity);
-    cmd.insert(SceneInstanceChild {
-        instance_id: preview.stable_id.clone(),
-        local_id: preview.local_id.clone(),
-    });
-
-    // ADR-0042: Store all component values as JSON so process_play_mode_request
-    // can capture tunable baselines at PlayModeEnter without re-running project_instances.
-    // Nested structure: { "editor.Transform2D": {"translation": {...}}, ... }
-    let mut merged_values = serde_json::Map::new();
-    for comp in &preview.component_values {
-        if let Some(obj) = comp.values.as_object() {
-            let nested: serde_json::Map<String, serde_json::Value> =
-                obj.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-            merged_values.insert(
-                comp.type_id.as_str().to_string(),
-                serde_json::Value::Object(nested),
-            );
-        }
-    }
-    let merged = serde_json::Value::Object(merged_values);
-    cmd.insert(EditorComponent(ComponentInstance {
-        type_id: crate::schema::ComponentTypeId::new(""), // unused — values are self-contained
-        values: merged,
-    }));
-
-    // TASK-190: shared gameplay construction, same rule as
-    // `spawn_entity` (authored entities): typed `game.*` components
-    // + markers resolved by `gameplay-runtime` from the projected
-    // component values and the resolved entity name.
-    let gameplay_name = name
-        .as_ref()
-        .map(|n| n.as_str().to_string())
-        .unwrap_or_default();
-    let gameplay = GameplayComponents::from_components(
-        &gameplay_name,
-        preview
-            .component_values
-            .iter()
-            .map(|c| (c.type_id.as_str(), &c.values)),
-    );
-    gameplay.apply_to_commands(&mut cmd);
-
-    if let Some(n) = name {
-        cmd.insert(n);
-    }
-    if let Some(t) = transform {
-        cmd.insert(t);
-    }
-    if let Some(mut s) = sprite {
-        // TASK-59: same binding rule as authored entities; the playback key
-        // distinguishes instance children by stable/local pair.
-        let binding = sprite_values.as_ref().and_then(|values| {
-            build_animation_binding(
-                values,
-                &s,
-                clips,
-                &format!(
-                    "instance {} local {}",
-                    preview.stable_id.as_str(),
-                    preview.local_id.as_str()
-                ),
-            )
-        });
-        // TASK-150 (F-17): same first-frame poster as `spawn_entity`, keyed
-        // by the same stable/local pair the playback system queries.
-        let stable_key = format!(
-            "{}/{}",
-            preview.stable_id.as_str(),
-            preview.local_id.as_str()
-        );
-        if let Some(b) = &binding {
-            if should_show_clip_poster(b) {
-                apply_clip_poster_frame(
-                    &mut s,
-                    b,
-                    images,
-                    sprite_cache,
-                    diagnostics,
-                    &format!(
-                        "instance {} local {}",
-                        preview.stable_id.as_str(),
-                        preview.local_id.as_str()
-                    ),
-                );
-            }
-        }
-        cmd.insert(s);
-        let raw_anchor = anchor_str.as_deref().unwrap_or("Center");
-        let bevy_anchor = anchor_str_to_bevy_anchor(raw_anchor);
-        cmd.insert(Anchor::from(bevy_anchor.0));
-
-        // TASK-58: attach the authored Flash/Dissolve preset, if any.
-        if let Some(parsed) = &parsed_material {
-            attach_sprite_material(
-                &mut cmd,
-                &format!(
-                    "instance {} local {}",
-                    preview.stable_id.as_str(),
-                    preview.local_id.as_str()
-                ),
-                &sprite_image,
-                parsed,
-                flash_materials,
-                dissolve_materials,
-                diagnostics,
-            );
-        }
-        if let Some(binding) = binding {
-            cmd.insert(SceneStableId(stable_key));
-            cmd.insert(binding);
-        }
-    }
-    if let Some(lb) = logic_binding {
-        cmd.insert(lb);
-        // Add Velocity component for logic binding preview physics
-        // (grounded at spawn, as in spawn_entity — TASK-147).
-        cmd.insert(Velocity {
-            grounded: true,
-            ..Default::default()
-        });
-    }
-}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // process_commands
@@ -4172,7 +3530,11 @@ mod sprite_image_tests {
             let mut images = world.remove_resource::<Assets<Image>>().unwrap();
             let mut cache = world.remove_resource::<SpriteImageCache>().unwrap();
             let mut diag = world.remove_resource::<SpriteDiagnostics>().unwrap();
-            drain_sprite_image_invalidations(&mut images, &mut cache, &mut diag);
+            super::preview_texture_resolution::drain_sprite_image_invalidations(
+                &mut images,
+                &mut cache,
+                &mut diag,
+            );
             world.insert_resource(images);
             world.insert_resource(cache);
             world.insert_resource(diag);
@@ -4220,7 +3582,11 @@ mod sprite_image_tests {
             let mut images = world_b.remove_resource::<Assets<Image>>().unwrap();
             let mut cache = world_b.remove_resource::<SpriteImageCache>().unwrap();
             let mut diag = world_b.remove_resource::<SpriteDiagnostics>().unwrap();
-            drain_sprite_image_invalidations(&mut images, &mut cache, &mut diag);
+            super::preview_texture_resolution::drain_sprite_image_invalidations(
+                &mut images,
+                &mut cache,
+                &mut diag,
+            );
             world_b.insert_resource(images);
             world_b.insert_resource(cache);
             world_b.insert_resource(diag);
