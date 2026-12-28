@@ -1,9 +1,10 @@
 ---
 id: TASK-739
 title: Acotar responsabilidades residuales de RuntimeService tras R24
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-28T21:48:32Z'
+updated_date: '2026-12-28T23:28:35Z'
 labels:
   - r26
   - r26-b50
@@ -38,7 +39,13 @@ Entregar revisión exacta, pruebas ejecutadas y resultado por AC, evidencia de e
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Inventario de símbolos y ownership; extraer solo seams residuales probados con razón de cambio distinta, conservar servicio compuesto.
-- [ ] #2 Resultados y serialización presupuesto, limit y stop_reason permanecen exactos; snapshots y sesiones sin full tape adicional.
-- [ ] #3 Pruebas pure/cohort donde aplicable; no mover código solo por tamaño o reabrir 653/686.
+- [x] #1 Inventario de símbolos y ownership; extraer solo seams residuales probados con razón de cambio distinta, conservar servicio compuesto.
+- [x] #2 Resultados y serialización presupuesto, limit y stop_reason permanecen exactos; snapshots y sesiones sin full tape adicional.
+- [x] #3 Pruebas pure/cohort donde aplicable; no mover código solo por tamaño o reabrir 653/686.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Cerrada; integrada como 7ebd488 (candidato 88575e8 de worktree aislado vía índice temporal; merge-tree limpio). RuntimeService queda como servicio compuesto (lifecycle/sesión/guards/handlers/dispatch) con 5 seams extraídos verbatim: params, fingerprint, observation, receipts, launch. Evidencia: baseline y post runtime_inspect627 30 passed, runtime_batch628 3 passed (boundaries 9999/10000/10001), 9 tests puros nuevos, doctests 3 passed. NOT_RUN: gates PipelineK y suite --workspace (verificación focal proporcional según ficha).
+<!-- SECTION:FINAL_SUMMARY:END -->
