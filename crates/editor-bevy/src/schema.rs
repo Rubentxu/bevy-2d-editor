@@ -309,3 +309,255 @@ mod ports_bridge {
         f(&mut *guard)
     }
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Schema catalog workflows (TASK-725, R26 b31)
+//
+// The catalog/authoring operations that used to live in the `editor-bevy`
+// root now live here, next to `register_schema`/`combined_registry`. The
+// cores are typed and `JsValue`-free (except the OPFS workflows at the
+// bottom, which are `pub(crate)` and only reachable from the root
+// `#[wasm_bindgen]` wrappers) so they are exercisable from native tests.
+// Error `Display` texts reproduce the historical JS strings exactly.
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// Errors of the schema-catalog workflows, by cause, so the root
+/// wrappers can reproduce the historical JS encodings exactly.
+#[derive(Debug)]
+pub enum SchemaCatalogError {
+    /// JSON parse failure (`Parse error: …`).
+    Parse(String),
+    /// Registry refusal (built-in protection, validation, …).
+    Registry(SchemaError),
+    /// No schema with the given type_id (`Schema not found: …`).
+    NotFound(String),
+    /// Serialization failure (message preserved verbatim).
+    Serialize(String),
+    /// `create_scene_component` received a non-SceneComponent schema.
+    WrongKind,
+    /// `create_scene_component` received an empty/missing binding.
+    MissingBinding,
+}
+
+impl std::fmt::Display for SchemaCatalogError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Parse(e) => write!(f, "Parse error: {}", e),
+            Self::Registry(e) => write!(f, "{}", e),
+            Self::NotFound(type_id) => write!(f, "Schema not found: {}", type_id),
+            Self::Serialize(e) => write!(f, "{}", e),
+            Self::WrongKind => write!(f, "create_scene_component requires kind = SceneComponent"),
+            Self::MissingBinding => {
+                write!(f, "create_scene_component requires non-empty bound_scene_asset_ref")
+            }
+        }
+    }
+}
+
+impl std::error::Error for SchemaCatalogError {}
+
+impl From<SchemaError> for SchemaCatalogError {
+    fn from(e: SchemaError) -> Self {
+        Self::Registry(e)
+    }
+}
+
+/// Serialize the schema registered under `type_id` (historical
+/// `get_schema_json` core from the root).
+pub fn schema_json(type_id: &str) -> Result<String, SchemaCatalogError> {
+    let schema = get_schema(type_id).ok_or_else(|| SchemaCatalogError::NotFound(type_id.to_string()))?;
+    serde_json::to_string(&schema).map_err(|e| SchemaCatalogError::Serialize(e.to_string()))
+}
+
+/// Source-location JSON for `type_id`, or `"null"` when the type is
+/// unknown or carries no location (historical behavior).
+pub fn source_location_json(type_id: &str) -> String {
+    match get_schema(type_id) {
+        Some(schema) => {
+            serde_json::to_string(&schema.source_location).unwrap_or_else(|_| "null".to_string())
+        }
+        None => "null".to_string(),
+    }
+}
+
+/// Stable IDs of entities in `doc` carrying a component of `type_id`.
+pub fn entity_ids_with_component_type(
+    doc: &crate::document::SceneDocument,
+    type_id: &str,
+) -> Vec<String> {
+    doc.entities
+        .iter()
+        .filter(|e| e.components.iter().any(|c| c.type_id == type_id))
+        .map(|e| e.id.as_str().to_string())
+        .collect()
+}
+
+/// Register a schema from JSON (in-memory only, no OPFS save).
+/// Built-in schemas (editor.*) are rejected by the registry.
+pub fn register_schema_from_json(schema_json: &str) -> Result<(), SchemaCatalogError> {
+    let schema: ComponentSchema =
+        serde_json::from_str(schema_json).map_err(|e| SchemaCatalogError::Parse(e.to_string()))?;
+    register_schema(schema)?;
+    Ok(())
+}
+
+/// Create a new SceneComponent schema and register it. Returns the
+/// registered schema's `type_id`. The schema's `kind` MUST be
+/// `SceneComponent` and `bound_scene_asset_ref` MUST be non-empty;
+/// the bound asset itself is not validated here (the caller creates
+/// it via the scene-asset catalog first), exactly as before.
+pub fn create_scene_component(schema_json: &str) -> Result<String, SchemaCatalogError> {
+    let schema: ComponentSchema =
+        serde_json::from_str(schema_json).map_err(|e| SchemaCatalogError::Parse(e.to_string()))?;
+    if schema.kind != SchemaKind::SceneComponent {
+        return Err(SchemaCatalogError::WrongKind);
+    }
+    match &schema.bound_scene_asset_ref {
+        Some(s) if !s.is_empty() => {}
+        _ => return Err(SchemaCatalogError::MissingBinding),
+    }
+    let type_id = schema.type_id.to_string();
+    register_schema(schema)?;
+    Ok(type_id)
+}
+
+/// Bind an existing schema to a scene asset, or clear the binding
+/// (`None`/empty downgrades SceneComponent → Simple). Re-registers
+/// the mutated schema through the standard path.
+pub fn bind_scene_to_schema(
+    type_id: &str,
+    scene_asset_id: Option<&str>,
+) -> Result<(), SchemaCatalogError> {
+    let mut schema =
+        get_schema(type_id).ok_or_else(|| SchemaCatalogError::NotFound(type_id.to_string()))?;
+    match scene_asset_id {
+        Some(s) if !s.is_empty() => {
+            schema.kind = SchemaKind::SceneComponent;
+            schema.bound_scene_asset_ref = Some(s.to_string());
+        }
+        _ => {
+            schema.kind = SchemaKind::Simple;
+            schema.bound_scene_asset_ref = None;
+        }
+    }
+    register_schema(schema)?;
+    Ok(())
+}
+
+/// Type IDs of the combined registry (built-ins + user), in registry order.
+pub fn list_schema_type_ids() -> Vec<ComponentTypeId> {
+    combined_registry().into_iter().map(|s| s.type_id).collect()
+}
+
+/// All schemas with `kind = SceneComponent` from the combined registry.
+pub fn list_scene_component_schemas() -> Vec<ComponentSchema> {
+    combined_registry()
+        .into_iter()
+        .filter(|s| s.kind == SchemaKind::SceneComponent)
+        .collect()
+}
+
+/// Combined registry size (built-ins + user).
+pub fn combined_registry_size() -> usize {
+    combined_registry().len()
+}
+
+/// The full combined registry (built-ins + user) as a JSON array string;
+/// `"[]"` on serialization failure, as before.
+pub fn combined_schemas_json() -> String {
+    let schemas = combined_registry();
+    serde_json::to_string(&schemas).unwrap_or_else(|_| "[]".to_string())
+}
+
+#[cfg(target_arch = "wasm32")]
+use wasm_bindgen::JsValue;
+
+/// Helper: update project.json's schemas list (add or remove a type_id).
+#[cfg(target_arch = "wasm32")]
+pub(crate) async fn update_project_schemas(type_id: &str, add: bool) -> Result<(), String> {
+    let mut project = if crate::js_exists(crate::persistence::PROJECT_FILE).await {
+        match crate::js_load_file(crate::persistence::PROJECT_FILE).await {
+            Ok(json_str) => {
+                match serde_json::from_str::<crate::ProjectMetadata>(&json_str) {
+                    Ok(mut pm) => {
+                        // SEM-5 (SDD-0046 S3): same as update_project_metadata —
+                        // a silent default here would destroy a future-version
+                        // project.json on write-back.
+                        let v = editor_model::migration::parse_version_string(
+                            "crate::ProjectMetadata",
+                            &pm.version,
+                        )
+                        .map_err(|e| e.to_string())?;
+                        editor_model::migration::migrate::project_metadata(v, &mut pm)
+                            .map_err(|e| e.to_string())?;
+                        pm
+                    }
+                    Err(_) => crate::ProjectMetadata::default(),
+                }
+            }
+            Err(_) => crate::ProjectMetadata::default(),
+        }
+    } else {
+        crate::ProjectMetadata::default()
+    };
+
+    if add {
+        if !project.schemas.contains(&type_id.to_string()) {
+            project.schemas.push(type_id.to_string());
+        }
+    } else {
+        project.schemas.retain(|s| s != type_id);
+    }
+
+    let json = serde_json::to_string(&project).map_err(|e| e.to_string())?;
+    crate::js_save_file(crate::persistence::PROJECT_FILE, &json).await
+}
+
+
+/// Save a schema to OPFS at `schemas/<type_id>.schema.json`.
+#[cfg(target_arch = "wasm32")]
+pub(crate) async fn save_schema(type_id: &str) -> Result<String, JsValue> {
+    let schema_json = schema_json(type_id).map_err(|e| JsValue::from_str(&e.to_string()))?;
+    let path = crate::persistence::schema_path(type_id);
+    crate::js_save_file(&path, &schema_json)
+        .await
+        .map_err(|e| JsValue::from_str(&e))?;
+    update_project_schemas(type_id, true)
+        .await
+        .map_err(|e| JsValue::from_str(&e))?;
+    Ok(path)
+}
+
+
+/// Load a schema from OPFS and register it in the combined registry.
+#[cfg(target_arch = "wasm32")]
+pub(crate) async fn load_schema(type_id: &str) -> Result<String, JsValue> {
+    let path = crate::persistence::schema_path(type_id);
+    let json_str = crate::js_load_file(&path)
+        .await
+        .map_err(|e| JsValue::from_str(&e))?;
+    let schema: ComponentSchema = serde_json::from_str(&json_str)
+        .map_err(|e| JsValue::from_str(&format!("Parse error: {}", e)))?;
+    register_schema(schema).map_err(|e| JsValue::from_str(&e.to_string()))?;
+    Ok(json_str)
+}
+
+
+/// Delete a schema from OPFS and unregister it (built-ins protected).
+#[cfg(target_arch = "wasm32")]
+pub(crate) async fn delete_schema(type_id: &str) -> Result<(), JsValue> {
+    if is_builtin_type(type_id) {
+        return Err(JsValue::from_str("Cannot delete built-in schema"));
+    }
+    let path = crate::persistence::schema_path(type_id);
+    let promise = crate::opfs_delete_file_raw(&path);
+    crate::js_await(promise)
+        .await
+        .map_err(|e| JsValue::from_str(&format!("{:?}", e)))?;
+    unregister_schema(type_id).map_err(|e| JsValue::from_str(&e.to_string()))?;
+    update_project_schemas(type_id, false)
+        .await
+        .map_err(|e| JsValue::from_str(&e))?;
+    Ok(())
+}
+

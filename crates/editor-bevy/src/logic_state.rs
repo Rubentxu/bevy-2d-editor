@@ -1280,3 +1280,286 @@ pub(crate) mod test_session {
         }
     }
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Dispatch / undo / catalog workflows (TASK-725, R26 b31)
+//
+// The logic-graph dispatch, undo/redo, log-state and catalog reads
+// that used to live in the `editor-bevy` root now live here, next to
+// the session accessors they compose. The native cores are
+// typed/`JsValue`-free so they are exercisable from native tests;
+// the OPFS create/open workflows at the bottom are `pub(crate)` and
+// only reachable from the root `#[wasm_bindgen]` wrappers, which keep
+// the historical signatures and error texts.
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// Kernel path: route a logic command through LogicTransactionKernel.
+///
+/// TASK-14 (mirrors `dispatch_asset_command_via_kernel`): take the
+/// focused doc+log out of the session slot so the kernel call does not
+/// hold the session mutex, capture the fallible outcome first, write
+/// the doc+log back BEFORE propagating any error with `?`, and only
+/// then return. Returning early from inside the take would silently
+/// lose the open graph, its undo history, and its dirty state on any
+/// rejected command.
+pub fn dispatch_logic_command_via_kernel(cmd: crate::logic_command::LogicCommand) -> Result<String, String> {
+    use crate::transaction_bridge::logic_transaction_kernel;
+    use editor_model::session::HistoryScope;
+    use editor_model::transaction::{ChangeOrigin, ChangeSet};
+
+    let timestamp = crate::time::now_nanos();
+
+    // Wrap single command in a ChangeSet.
+    let mut cs = ChangeSet::new(
+        format!("logic-cmd-{}", timestamp),
+        ChangeOrigin::Human,
+        editor_model::Principal::User,
+        "logic edit".to_string(),
+    );
+    cs.add_resource(editor_model::ResourceKind::LogicGraph, "logic/current.graph.json");
+    cs.push_op(cmd.clone());
+
+    let taken = crate::ports_bridge::with_session_mut(|sess| {
+        let state = sess.logic_state_mut(&editor_model::ids::DocumentPath::new(crate::logic_state::ACTIVE_LOGIC_GRAPH_PATH));
+        (state.active_doc.take(), state.active_log.take())
+    })
+    .ok_or_else(|| "EditorSession unavailable".to_string())?;
+    let (mut doc_opt, mut log_opt) = taken;
+
+    let outcome = (|| -> Result<String, String> {
+        let doc = doc_opt.as_mut().ok_or_else(|| {
+            "No logic graph open — call create_logic_graph_asset first".to_string()
+        })?;
+
+        let mut history = HistoryScope::new();
+        let kernel = logic_transaction_kernel();
+
+        let receipt = kernel
+            .apply_atomic(&cs, doc, &mut history)
+            .map_err(|e| format!("kernel apply failed: {}", e))?;
+
+        // Extract the inverse.
+        let inverse =
+            receipt
+                .inverses
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| crate::logic_command::LogicCommand::RemoveNode {
+                    node_id: crate::logic_graph::NodeId(String::new()),
+                });
+
+        // Record in logic operation log for undo/redo.
+        log_opt
+            .get_or_insert_with(LogicOperationLog::new)
+            .record(&cmd, inverse.clone());
+
+        serde_json::to_string(&inverse).map_err(|e| format!("Failed to serialize inverse: {}", e))
+    })();
+
+    // Write the (possibly mutated) doc+log back in both cases, and
+    // only then propagate a captured error (TASK-13 lesson).
+    // TASK-337: a lost write-back is an error, not `Ok` over the
+    // pre-command graph.
+    let written = crate::ports_bridge::with_session_mut(|sess| {
+        let state = sess.logic_state_mut(&editor_model::ids::DocumentPath::new(crate::logic_state::ACTIVE_LOGIC_GRAPH_PATH));
+        state.active_doc = doc_opt;
+        state.active_log = log_opt;
+    });
+    match written {
+        Some(()) => outcome,
+        None => Err("EditorSession unavailable".to_string()),
+    }
+}
+
+/// Legacy v0.88 path: direct dispatch through logic_command::apply.
+/// v0.91 PR5: removed. The kernel path is the only dispatch (ADR-0032).
+
+
+/// Undo the last logic command against the focused graph. Returns
+/// the historical `"null"` JSON result on success; error texts are
+/// preserved (`No logic graph open`, `No session registered`,
+/// operation-log errors, serialization failures).
+pub fn undo_logic() -> Result<String, String> {
+    with_logic_doc_and_log_mut(|doc, log| {
+        log.undo(doc).map_err(|e| e.to_string())?;
+        serde_json::to_string(&())
+            .map_err(|e| format!("Failed to serialize: {}", e))
+    })
+    .map_err(|e| e.to_string())?
+}
+
+/// Redo the next logic command against the focused graph.
+pub fn redo_logic() -> Result<String, String> {
+    with_logic_doc_and_log_mut(|doc, log| {
+        log.redo(doc).map_err(|e| e.to_string())?;
+        serde_json::to_string(&())
+            .map_err(|e| format!("Failed to serialize: {}", e))
+    })
+    .map_err(|e| e.to_string())?
+}
+
+/// Logic operation log metadata as JSON (size/can_undo/can_redo/cursor).
+pub fn logic_log_state_json() -> String {
+    with_logic_log(|log| {
+        serde_json::json!({
+            "size": log.get_log_size(),
+            "can_undo": log.can_undo(),
+            "can_redo": log.can_redo(),
+            "cursor": log.get_cursor(),
+        })
+        .to_string()
+    })
+}
+
+/// The active `LogicGraphAsset` as JSON (`No logic graph open` when
+/// none is focused, as before).
+pub fn logic_graph_json() -> Result<String, String> {
+    with_logic_graph_mut(|doc_opt| {
+        let doc = doc_opt.as_ref().ok_or_else(|| "No logic graph open".to_string())?;
+        serde_json::to_string(doc).map_err(|e| format!("Failed to serialize: {}", e))
+    })
+}
+
+/// Create a new empty `LogicGraphAsset`, set it as the active graph
+/// and clear its operation log (non-WASM core; the WASM workflow
+/// additionally registers the catalog entry and saves the body).
+pub fn create_logic_graph_asset_in_memory(
+    asset_id: &str,
+    logical_path: &str,
+) -> Result<String, String> {
+    let doc = crate::logic_graph::LogicGraphAsset {
+        asset_id: asset_id.to_string(),
+        logical_path: logical_path.to_string(),
+        version: 1,
+        ..Default::default()
+    };
+    let json =
+        serde_json::to_string(&doc).map_err(|e| format!("Failed to serialize: {}", e))?;
+    with_logic_graph_mut(|doc_opt| {
+        *doc_opt = Some(doc);
+    });
+    with_logic_log_mut(|log| {
+        log.clear();
+    });
+    Ok(json)
+}
+
+/// All logic graph assets from the in-memory catalog, as JSON.
+/// Seeds built-in recipes first so they appear in the listing.
+pub fn list_logic_graph_assets_json() -> Result<String, String> {
+    seed_builtin_recipes_to_catalog();
+    let entries: Vec<crate::logic_graph::LogicGraphCatalogEntry> =
+        with_logic_graph_catalog(|cat| cat.list_all().to_vec());
+    serde_json::to_string(&entries)
+        .map_err(|e| format!("Failed to serialize: {}", e))
+}
+
+/// Current logic graph catalog revision. Monotonic: moves once per
+/// applied catalog mutation. Does NOT seed built-ins (a read must
+/// stay side-effect free), as before.
+pub fn logic_graph_catalog_revision() -> u64 {
+    with_logic_graph_catalog(|cat| cat.revision())
+}
+
+/// Node descriptors from the global registry, as JSON.
+pub fn node_descriptors_json() -> Result<String, String> {
+    let registry = crate::logic_evaluator::global_node_registry();
+    let descriptors: Vec<_> = registry.all_descriptors().values().cloned().collect();
+    serde_json::to_string(&descriptors)
+        .map_err(|e| format!("Failed to serialize: {}", e))
+}
+
+#[cfg(target_arch = "wasm32")]
+use wasm_bindgen::JsValue;
+
+/// Create a new empty LogicGraphAsset and set it as the active graph.
+/// Saves the body to OPFS (catalog-first per ADR-0019) and registers in the
+/// in-memory catalog.
+#[cfg(target_arch = "wasm32")]
+pub(crate) async fn create_logic_graph_asset(
+    asset_id: &str,
+    logical_path: &str,
+) -> Result<String, JsValue> {
+    use crate::logic_graph::{LogicGraphAsset, LogicGraphCatalogEntry};
+
+    let doc = LogicGraphAsset {
+        asset_id: asset_id.to_string(),
+        logical_path: logical_path.to_string(),
+        version: 1,
+        ..Default::default()
+    };
+
+    let now = crate::time::now_millis();
+
+    // 1. Register in the in-memory catalog
+    let entry = LogicGraphCatalogEntry {
+        asset_id: asset_id.to_string(),
+        logical_path: logical_path.to_string(),
+        builtin: false,
+        created_at: now,
+        updated_at: now,
+    };
+    with_logic_graph_catalog_mut(|cat| {
+        // Ignore duplicate errors — if it's already registered, just proceed
+        let _ = cat.register(entry);
+    });
+
+    // 2. Save body to OPFS (catalog-first: body saved after catalog registration)
+    if let Err(e) = crate::logic_graph::save_logic_graph_body(&doc).await {
+        // Log but don't fail — the in-memory state is valid
+        web_sys::console::error_1(
+            &format!("[create_logic_graph_asset] OPFS save failed: {}", e).into(),
+        );
+    }
+
+    // 3. Set as active graph
+    with_logic_graph_mut(|doc_opt| {
+        *doc_opt = Some(doc.clone());
+    });
+
+    // 4. Clear the operation log for the new graph
+    with_logic_log_mut(|log| {
+        log.clear();
+    });
+
+    serde_json::to_string(&doc)
+        .map_err(|e| JsValue::from_str(&format!("Failed to serialize: {}", e)))
+}
+
+
+/// Open an existing LogicGraphAsset from OPFS by asset_id.
+#[cfg(target_arch = "wasm32")]
+pub(crate) async fn open_logic_graph_asset(asset_id: &str) -> Result<String, JsValue> {
+    // 1. Look up the catalog entry
+    let entry = with_logic_graph_catalog(|cat| cat.get(asset_id).cloned())
+        .ok_or_else(|| JsValue::from_str(&format!("Logic graph not found: {}", asset_id)))?;
+
+    // 2. Load the body. Built-in recipes live embedded in the binary
+    // (catalogued by seed_builtin_recipes_to_catalog, bodies via
+    // logic_recipes) and have no OPFS file, so serve them from the
+    // recipe registry; user graphs load from OPFS as before.
+    let doc: crate::logic_graph::LogicGraphAsset = if entry.builtin {
+        crate::logic_evaluator::get_logic_graph_asset(asset_id).ok_or_else(|| {
+            JsValue::from_str(&format!("Built-in logic recipe not found: {}", asset_id))
+        })?
+    } else {
+        crate::logic_graph::load_logic_graph_body(&entry.logical_path)
+            .await
+            .map_err(|e| JsValue::from_str(&e))?
+    };
+
+    // 3. Set as active graph
+    with_logic_graph_mut(|doc_opt| {
+        *doc_opt = Some(doc.clone());
+    });
+
+    // 4. Clear the operation log
+    with_logic_log_mut(|log| {
+        log.clear();
+    });
+
+    serde_json::to_string(&doc)
+        .map_err(|e| JsValue::from_str(&format!("Failed to serialize: {}", e)))
+}
+
+
