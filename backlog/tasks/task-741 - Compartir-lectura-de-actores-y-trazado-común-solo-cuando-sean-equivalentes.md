@@ -1,9 +1,10 @@
 ---
 id: TASK-741
 title: Compartir lectura de actores y trazado común solo cuando sean equivalentes
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-28T21:48:54Z'
+updated_date: '2026-12-28T23:23:03Z'
 labels:
   - r26
   - r26-b39
@@ -40,7 +41,13 @@ Entregar revisión exacta, pruebas ejecutadas y resultado por AC, evidencia de e
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Extraer solo lectura/proyección de actor común con fixtures de valores ausentes y custom.
-- [ ] #2 Contrastar bucles de traza; si equivalentes compartir observación sin reextraer advance_action; si no, documentar diferencia.
-- [ ] #3 Golden salida y paridad headless idénticas; no unificar formatos distintos legítimos.
+- [x] #1 Extraer solo lectura/proyección de actor común con fixtures de valores ausentes y custom.
+- [x] #2 Contrastar bucles de traza; si equivalentes compartir observación sin reextraer advance_action; si no, documentar diferencia.
+- [x] #3 Golden salida y paridad headless idénticas; no unificar formatos distintos legítimos.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Cerrada; integrada como 782b433 (candidato eb631ff de worktree aislado vía índice temporal; merge-tree limpio). Extraídos a actor_reading (posición/nombre/semilla de sprite/find_spawned_entity consumible una vez) y a play_script (formatters de traza/resultado); advance_action y el seam presentation intactos. Evidencia: lib focal actor_reading+play_script 21/21; bin play-window 43/43; golden byte-idéntico antes/después (cmp limpio, exits 0/2/0) en play-scene y play-window headless con win/trace/restart. NOT_RUN: cadena campaign headless contra catálogo real E2E y PipelineK completo (gate de integración). El RESULT de ventana no se unificó (diferencia legítima documentada).
+<!-- SECTION:FINAL_SUMMARY:END -->
