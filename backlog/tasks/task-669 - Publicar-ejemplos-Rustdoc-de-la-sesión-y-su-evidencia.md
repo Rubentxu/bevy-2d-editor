@@ -1,9 +1,10 @@
 ---
 id: TASK-669
 title: Publicar ejemplos Rustdoc de la sesión y su evidencia
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-28T09:39:09Z'
+updated_date: '2026-12-28T11:40:07Z'
 labels:
   - r24
   - r24-18
@@ -28,6 +29,12 @@ Entregar con revisión, prueba ejecutada y resultado por criterio. Indicar NOT_R
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Ejecutar los doctests con las características requeridas por el servicio y comprobar una repetición idempotente.
-- [ ] #2 El ejemplo distingue una ejecución vinculada con aserción fallida de una victoria verificada.
+- [x] #1 Ejecutar los doctests con las características requeridas por el servicio y comprobar una repetición idempotente.
+- [x] #2 El ejemplo distingue una ejecución vinculada con aserción fallida de una victoria verificada.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Rustdoc del módulo/servicio/dispatch con política de revisión enlazada (647), precedencia idempotencia (648) y lectura de evidencia valid vs derived_validation (645); tres ejemplos ejecutables reales. Evidencia: cargo test -p editor-bevy --doc runtime_service -> 3 passed (supervisor reverificado). Solo documentación (+405 líneas doc). Commit en esta oleada.
+<!-- SECTION:FINAL_SUMMARY:END -->
