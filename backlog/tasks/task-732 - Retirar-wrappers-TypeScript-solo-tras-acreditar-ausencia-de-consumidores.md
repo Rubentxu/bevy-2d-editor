@@ -1,11 +1,11 @@
 ---
 id: TASK-732
 title: Retirar wrappers TypeScript solo tras acreditar ausencia de consumidores
-status: In Progress
+status: Done
 assignee:
   - mcode-goal
 created_date: '2026-12-28T21:47:14Z'
-updated_date: '2026-12-28T23:12:57Z'
+updated_date: '2026-12-28T23:23:16Z'
 labels:
   - r26
   - r26-b20
@@ -42,10 +42,16 @@ Entregar revisión exacta, pruebas ejecutadas y resultado por AC, evidencia de e
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Matriz por candidato de alcance TS, exports, registro dinámico, bundles, consumers y test; preservar ForceReload y usos activos.
-- [ ] #2 Eliminar solo wrappers privados demostrados; documentar compatibilidad de export backend, no retirar API por grep.
-- [ ] #3 Typecheck, proof y smoke de rutas relevantes; eliminar excepción específica si queda obsoleta.
+- [x] #1 Matriz por candidato de alcance TS, exports, registro dinámico, bundles, consumers y test; preservar ForceReload y usos activos.
+- [x] #2 Eliminar solo wrappers privados demostrados; documentar compatibilidad de export backend, no retirar API por grep.
+- [x] #3 Typecheck, proof y smoke de rutas relevantes; eliminar excepción específica si queda obsoleta.
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Integrada en main como 6489234. Matriz AST (frontend/src + tests + configs/imports dinámicos/barrels): useSceneComponents.ts, wrappers exportDynamicScene/DynamicSceneExportResult/ExportWarning, hotReloadSource/hotReloadAsset, const menuConfig, helper privado callNoArg y modulo utils/waitForEditorReady sin consumidores -> eliminados (-205/+7 en 6 ficheros). Preservados forceReload (useHotReloadStatus), bindings backend export_dynamic_scene_wasm/hot_reload_*_wasm/force_reload_wasm y callNoArg vivo de EditorGateway. Sin excepcion obsoleta que retirar. Evidencia: archcheck-frontend npm run check ratchet OK (0 nuevas) y npm test PASS; node proofs quick RC=0; eslint focal RC=0; prettier OK en menus/importers (engine-bridge con deriva preexistente); tsc solo error preexistente wasm/editor_application.js ausente; orphans PASS. NOT_RUN: E2E/Playwright y suite Full (sin WASM/browser).
+<!-- SECTION:NOTES:END -->
 
 ## Comments
 
@@ -58,3 +64,9 @@ Reserva mcode-goal (sesión MiniMax Code): implementación en worktree aislado; 
 
 ---
 <!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Cerrada; integrada en main como 6489234. Matriz de consumidores por AST y retirada de wrappers TS muertos (useSceneComponents, exportDynamicScene/hotReload*, menuConfig, callNoArg privado, utils/waitForEditorReady); bindings backend y forceReload preservados. archcheck-frontend ratchet OK, quick proofs RC=0, eslint/prettier focal OK. NOT_RUN: E2E/Playwright y Full.
+<!-- SECTION:FINAL_SUMMARY:END -->
