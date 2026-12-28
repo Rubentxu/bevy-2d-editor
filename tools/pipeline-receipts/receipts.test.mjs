@@ -87,14 +87,32 @@ function splitZBuffer(buf) {
 // Independent oracle: the former standalone JS fingerprint algorithm
 // (pre-TASK-402 backlog-close), reimplemented here only as an oracle
 // to prove the canonical shell algorithm byte-identical to it.
+// TASK-694: a complete run identity for hand-written fixtures.
+function validRun(head, treeKey, source = QUICK_SOURCE) {
+  return {
+    runId: "run-test-fixture",
+    source,
+    profile: "quick",
+    headStart: head,
+    headEnd: head,
+    treeKeyStart: treeKey,
+    treeKeyEnd: treeKey,
+    startedAt: "2026-01-01T00:00:00Z",
+    endedAt: "2026-01-01T00:01:00Z",
+    targetDir: "/tmp/receipts-target",
+    tool: { git: "git version fixture", node: "v-fixture" },
+  };
+}
 function oracleTreeKey(dir) {
+  // TASK-694: payload starts with the HEAD line (clean commits differ).
+  const head = spawnSync("git", ["rev-parse", "HEAD"], { cwd: dir, maxBuffer: 64 * 1024 * 1024 }).stdout;
   const diff = spawnSync("git", ["diff", "HEAD"], { cwd: dir, maxBuffer: 64 * 1024 * 1024 }).stdout;
   const untracked = spawnSync(
     "git",
     ["ls-files", "--others", "--exclude-standard", "-z", "--", ":(exclude)frontend/target"],
     { cwd: dir, maxBuffer: 64 * 1024 * 1024 },
   ).stdout;
-  const parts = [diff];
+  const parts = [head, diff];
   for (const rel of splitZBuffer(untracked)) {
     const abs = Buffer.concat([Buffer.from(dir + "/", "utf8"), rel]);
     let st;
@@ -155,15 +173,43 @@ test("TASK-402 shared contract: weird receipts yield problems, never throws, nev
   const { receiptProblems, readReceipt } = await import(join(TOOLS, "receipt-contract.mjs"));
   const expected = { head: "h1", treeKey: "t1", source: QUICK_SOURCE, requiredChecks: QUICK_CHECKS };
   const codes = (r) => receiptProblems(r, expected).map((p) => p.code);
-  assert.deepEqual(codes({ head: "h1", treeKey: "t1", source: QUICK_SOURCE, checks: QUICK_CHECKS }), []);
+  assert.deepEqual(codes({ head: "h1", treeKey: "t1", source: QUICK_SOURCE, checks: QUICK_CHECKS, run: validRun("h1", "t1") }), []);
   for (const bad of [null, "str", 42, true, []]) {
     assert.deepEqual(codes(bad), ["not-object"], `receipt ${JSON.stringify(bad)}`);
   }
   assert.deepEqual(
     codes({ head: {}, treeKey: null, source: 7, checks: "x" }),
-    ["head", "treeKey", "source", "checks", "checks", "checks", "checks"],
+    ["head", "treeKey", "source", "run", "checks", "checks", "checks", "checks"],
   );
-  assert.deepEqual(codes({ head: "h1", treeKey: "t1", source: QUICK_SOURCE, checks: ["inventory"] }), ["checks", "checks", "checks"]);
+  assert.deepEqual(codes({ head: "h1", treeKey: "t1", source: QUICK_SOURCE, checks: ["inventory"], run: validRun("h1", "t1") }), ["checks", "checks", "checks"]);
+  // TASK-694: old-format / identity-incomplete receipts are never PASS.
+  assert.deepEqual(codes({ head: "h1", treeKey: "t1", source: QUICK_SOURCE, checks: QUICK_CHECKS }), ["run"]);
+  const runCases = [
+    [{ ...validRun("h1", "t1"), runId: "" }, "runId"],
+    [{ ...validRun("h1", "t1"), headStart: "OTHER" }, "headStart"],
+    [{ ...validRun("h1", "t1"), headEnd: "OTHER" }, "headEnd"],
+    [{ ...validRun("h1", "t1"), treeKeyStart: "OTHER" }, "treeKeyStart"],
+    [{ ...validRun("h1", "t1"), treeKeyEnd: "OTHER" }, "treeKeyEnd"],
+    [{ ...validRun("h1", "t1"), source: "elsewhere" }, "run.source"],
+    [{ ...validRun("h1", "t1"), profile: "" }, "run.profile"],
+    [{ ...validRun("h1", "t1"), targetDir: "" }, "run.targetDir"],
+    [{ ...validRun("h1", "t1"), startedAt: "not-a-date" }, "startedAt"],
+    [{ ...validRun("h1", "t1"), endedAt: "2025-01-01T00:00:00Z" }, "endedAt"],
+    [{ ...validRun("h1", "t1"), tool: null }, "run.tool"],
+    [{ ...validRun("h1", "t1"), tool: { git: "", node: "v1" } }, "tool.git"],
+    [{ ...validRun("h1", "t1"), tool: { git: "g" } }, "tool.node"],
+  ];
+  for (const [run, needle] of runCases) {
+    const problems = receiptProblems({ head: "h1", treeKey: "t1", source: QUICK_SOURCE, checks: QUICK_CHECKS, run }, expected);
+    assert.ok(problems.some((p) => p.code === "run" && p.message.includes(needle)), `run case ${needle}: ${JSON.stringify(problems)}`);
+  }
+  assert.ok(
+    receiptProblems(
+      { head: "h1", treeKey: "t1", source: QUICK_SOURCE, checks: QUICK_CHECKS, run: validRun("h1", "t1") },
+      { ...expected, runId: "run-other" },
+    ).some((p) => p.code === "run" && p.message.includes("runId mismatch")),
+    "expected runId mismatch must be named",
+  );
   const dir = mkdtempSync(join(tmpdir(), "receipts-contract-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   assert.equal(readReceipt(join(dir, "missing.json")).problem.code, "missing");
@@ -181,7 +227,7 @@ test("TASK-402 check CLIs agree with the contract (silent PASS, named FAIL, no T
   const dir = mkdtempSync(join(tmpdir(), "receipts-cli-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const receiptPath = join(dir, "quick.json");
-  writeFileSync(receiptPath, JSON.stringify({ head: "h1", treeKey: "t1", source: QUICK_SOURCE, checks: QUICK_CHECKS }) + "\n");
+  writeFileSync(receiptPath, JSON.stringify({ head: "h1", treeKey: "t1", source: QUICK_SOURCE, checks: QUICK_CHECKS, run: validRun("h1", "t1") }) + "\n");
   let r = run("node", [QUICK_CHECK, receiptPath, "h1", "t1", "inventory"], { cwd: REPO });
   assert.equal(r.status, 0, r.stderr);
   assert.equal(r.stdout, "", "valid check stays silent");
@@ -207,8 +253,17 @@ test("TASK-402 check CLIs agree with the contract (silent PASS, named FAIL, no T
   assert.match(r.stderr, /usage:/);
 });
 
-function recordSync(dir, dest, source, checksJson, notrun = "", stamp = "") {
-  return run("bash", [RECORD, dest, source, checksJson, notrun, stamp], { cwd: dir });
+function recordSync(dir, dest, source, checksJson, notrun = "", stamp = "", profile = "") {
+  // TASK-694: minting requires a run stamp. Stamp "auto" captures a
+  // fresh per-call stamp (unique path, so concurrent writers each own
+  // their run) with the mint's source/profile before recording.
+  let stampPath = stamp;
+  if (stamp === "auto") {
+    stampPath = `target/pipeline-receipts/.test-start-${process.pid}-${Math.random().toString(16).slice(2)}.tree`;
+    const cap = run("bash", [CAPTURE, stampPath, source, profile || "quick"], { cwd: dir });
+    assert.equal(cap.status, 0, `auto capture failed: ${cap.stderr}`);
+  }
+  return run("bash", [RECORD, dest, source, checksJson, notrun, stampPath, profile], { cwd: dir });
 }
 
 test("TASK-402 atomic publish under concurrency: readers never see a partial receipt; final is one whole payload", async (t) => {
@@ -216,13 +271,19 @@ test("TASK-402 atomic publish under concurrency: readers never see a partial rec
   const dir = makeFixture(t);
   const destRel = "target/pipeline-receipts/quick.json";
   const destAbs = join(dir, destRel);
-  const seed = recordSync(dir, destRel, QUICK_SOURCE, '["seed"]');
+  const seed = recordSync(dir, destRel, QUICK_SOURCE, '["seed"]', "", "auto");
   assert.equal(seed.status, 0, seed.stderr);
   const head = git(dir, "rev-parse", "HEAD").trim();
   const tree = shellTreeKey(dir).stdout.trim();
   const writers = [];
   for (let i = 0; i < 8; i++) {
-    writers.push(execFileP("bash", [RECORD, destRel, QUICK_SOURCE, JSON.stringify([`w${i}`]), "", ""], { cwd: dir }));
+    // TASK-694: each concurrent writer owns an isolated run stamp.
+    const stamp = `target/pipeline-receipts/.writer-start-${i}.tree`;
+    writers.push(
+      execFileP("bash", [CAPTURE, stamp, QUICK_SOURCE, "quick"], { cwd: dir }).then(() =>
+        execFileP("bash", [RECORD, destRel, QUICK_SOURCE, JSON.stringify([`w${i}`]), "", stamp, "quick"], { cwd: dir }),
+      ),
+    );
   }
   let writersDone = false;
   const counts = { reads: 0, whole: 0, partial: 0 };
@@ -262,25 +323,29 @@ test("TASK-402 write failures publish nothing and preserve the prior receipt byt
   const dir = makeFixture(t);
   const destRel = "target/pipeline-receipts/quick.json";
   const destAbs = join(dir, destRel);
-  assert.equal(recordSync(dir, destRel, QUICK_SOURCE, '["seed"]').status, 0);
+  assert.equal(recordSync(dir, destRel, QUICK_SOURCE, '["seed"]', "", "auto").status, 0);
   const before = readFileSync(destAbs, "utf8");
   // Malformed checks JSON must be caught by producer self-validation.
-  let r = recordSync(dir, destRel, QUICK_SOURCE, "not-json");
+  let r = recordSync(dir, destRel, QUICK_SOURCE, "not-json", "", "auto");
   assert.notEqual(r.status, 0);
   assert.match(r.stderr, /NOT recorded/);
   assert.equal(readFileSync(destAbs, "utf8"), before);
   // Destination is a directory: refuse before touching anything.
   const dirDest = join(dir, "target/pipeline-receipts/a-directory");
   mkdirSync(dirDest, { recursive: true });
-  r = recordSync(dir, "target/pipeline-receipts/a-directory", QUICK_SOURCE, '["x"]');
+  r = recordSync(dir, "target/pipeline-receipts/a-directory", QUICK_SOURCE, '["x"]', "", "auto");
   assert.notEqual(r.status, 0);
   assert.match(r.stderr, /is a directory/);
   assert.deepEqual(readdirSync(dirDest), []);
   // Read-only receipt directory: temp creation fails, prior receipt intact.
+  // The stamp is captured BEFORE the chmod so the failure under test is
+  // record-receipt's own temp creation, not the auto-capture helper's.
+  const roStamp = "target/pipeline-receipts/.ro-start.tree";
+  assert.equal(run("bash", [CAPTURE, roStamp, QUICK_SOURCE, "quick"], { cwd: dir }).status, 0);
   const receiptDir = dirname(destAbs);
   chmodSync(receiptDir, 0o500);
   try {
-    r = recordSync(dir, destRel, QUICK_SOURCE, '["other"]');
+    r = recordSync(dir, destRel, QUICK_SOURCE, '["other"]', "", roStamp);
     assert.notEqual(r.status, 0, `stderr was: ${r.stderr}`);
     assert.match(r.stderr, /NOT recorded/);
   } finally {
@@ -299,7 +364,20 @@ test("TASK-402 start stamp: mid-execution change refuses mint; missing stamp ref
   const stampAbs = join(dir, stampRel);
   let r = run("bash", [CAPTURE, stampRel], { cwd: dir });
   assert.equal(r.status, 0, r.stderr);
-  assert.equal(readFileSync(stampAbs, "utf8").trim(), shellTreeKey(dir).stdout.trim());
+  // TASK-694: the stamp is a per-run JSON identity, not a bare treeKey.
+  const stampJson = JSON.parse(readFileSync(stampAbs, "utf8"));
+  assert.equal(stampJson.format, "pipeline-run-stamp/v1");
+  assert.match(stampJson.runId, /^run-/);
+  assert.equal(stampJson.headStart, git(dir, "rev-parse", "HEAD").trim());
+  assert.equal(stampJson.treeKeyStart, shellTreeKey(dir).stdout.trim());
+  assert.equal(typeof stampJson.startedAt, "string");
+  assert.equal(stampJson.profile, "default");
+  assert.ok(stampJson.targetDir.endsWith("target"), `targetDir recorded: ${stampJson.targetDir}`);
+  assert.match(stampJson.tool.git, /^git version /);
+  assert.match(stampJson.tool.node, /^v/);
+  assert.match(stampJson.tool.treeKeySha256, /^[0-9a-f]{64}$/);
+  assert.match(stampJson.tool.captureStartTreeSha256, /^[0-9a-f]{64}$/);
+  assert.ok(existsSync(`${stampAbs}.claim`), "capture claims the stamp slot for its run");
   // Inputs change while the gate "runs": minting must refuse (red site).
   writeFileSync(join(dir, "tracked.txt"), "v3-mid-run-edit\n");
   r = recordSync(dir, destRel, QUICK_SOURCE, JSON.stringify(QUICK_CHECKS), "", stampRel);
@@ -312,6 +390,18 @@ test("TASK-402 start stamp: mid-execution change refuses mint; missing stamp ref
   r = recordSync(dir, destRel, QUICK_SOURCE, JSON.stringify(QUICK_CHECKS), "", stampRel);
   assert.equal(r.status, 0, r.stderr);
   assert.ok(existsSync(destAbs));
+  // TASK-694: the receipt carries the stamp's run identity with both
+  // extremes, and a successful mint consumes stamp+claim (no re-mint).
+  const minted = JSON.parse(readFileSync(destAbs, "utf8"));
+  assert.equal(minted.run.runId, stampJson.runId);
+  assert.equal(minted.run.headStart, minted.head);
+  assert.equal(minted.run.headEnd, minted.head);
+  assert.equal(minted.run.treeKeyStart, minted.treeKey);
+  assert.equal(minted.run.treeKeyEnd, minted.treeKey);
+  assert.equal(minted.run.source, QUICK_SOURCE);
+  assert.ok(minted.run.endedAt >= minted.run.startedAt, `${minted.run.startedAt}..${minted.run.endedAt}`);
+  assert.equal(existsSync(stampAbs), false, "successful mint consumes its stamp");
+  assert.equal(existsSync(`${stampAbs}.claim`), false, "successful mint consumes its claim");
   // Missing stamp at mint time: refuse, prior receipt untouched.
   const before = readFileSync(destAbs, "utf8");
   r = recordSync(dir, destRel, QUICK_SOURCE, JSON.stringify(QUICK_CHECKS), "", "target/pipeline-receipts/.absent-stamp");
@@ -341,7 +431,7 @@ test("TASK-402 backlog-close dry-run over the shared contract: valid passes, nul
   const quickPath = join(receiptDir, "quick.json");
   const contractsPath = join(receiptDir, "contracts.json");
   const writeValid = () => {
-    writeFileSync(quickPath, JSON.stringify({ head, treeKey: tree, source: QUICK_SOURCE, checks: QUICK_CHECKS }) + "\n");
+    writeFileSync(quickPath, JSON.stringify({ head, treeKey: tree, source: QUICK_SOURCE, checks: QUICK_CHECKS, run: validRun(head, tree) }) + "\n");
     writeFileSync(
       contractsPath,
       JSON.stringify({
@@ -349,6 +439,7 @@ test("TASK-402 backlog-close dry-run over the shared contract: valid passes, nul
         treeKey: tree,
         source: "pipelines/gates/contracts.pipeline.kts",
         checks: ["workspace-check", "editor-application-tests", "editor-bevy-tests"],
+        run: validRun(head, tree, "pipelines/gates/contracts.pipeline.kts"),
       }) + "\n",
     );
   };
@@ -359,6 +450,16 @@ test("TASK-402 backlog-close dry-run over the shared contract: valid passes, nul
   assert.match(r.stdout, /RECEIPT OK quick/);
   assert.match(r.stdout, /RECEIPT OK contracts/);
   assert.match(r.stdout, /DRY-RUN would run: backlog task edit TASK-402/);
+  // TASK-694: old-format receipts (no run identity) block the close too.
+  writeFileSync(
+    contractsPath,
+    JSON.stringify({ head, treeKey: tree, source: "pipelines/gates/contracts.pipeline.kts", checks: ["workspace-check", "editor-application-tests", "editor-bevy-tests"] }) + "\n",
+  );
+  r = close();
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /CLOSE BLOCKED gate "contracts": .*lacks run identity/);
+  assert.doesNotMatch(r.stdout, /DRY-RUN/);
+  writeValid();
   // JSON-null contracts receipt: formerly a TypeError crash; now a clean block.
   writeFileSync(contractsPath, "null\n");
   r = close();
@@ -392,10 +493,145 @@ test("TASK-402 selection receipt status over the shared contract (null is unpars
   assert.equal(quickReceiptStatus(dir, opts).status, "absent");
   writeFileSync(receiptPath, "null\n");
   assert.equal(quickReceiptStatus(dir, opts).status, "unparseable");
-  writeFileSync(receiptPath, JSON.stringify({ head: "h1", treeKey: "t1", source: QUICK_SOURCE, checks: QUICK_CHECKS }));
+  writeFileSync(receiptPath, JSON.stringify({ head: "h1", treeKey: "t1", source: QUICK_SOURCE, checks: QUICK_CHECKS, run: validRun("h1", "t1") }));
   assert.equal(quickReceiptStatus(dir, opts).status, "valid");
+  // TASK-694: old-format receipt (no run identity) reads stale, never valid.
+  writeFileSync(receiptPath, JSON.stringify({ head: "h1", treeKey: "t1", source: QUICK_SOURCE, checks: QUICK_CHECKS }));
+  assert.equal(quickReceiptStatus(dir, opts).status, "stale");
   writeFileSync(receiptPath, JSON.stringify({ head: "h1", treeKey: "OTHER", source: QUICK_SOURCE, checks: QUICK_CHECKS }));
   assert.equal(quickReceiptStatus(dir, opts).status, "stale");
-  writeFileSync(receiptPath, JSON.stringify({ head: "h1", treeKey: "t1", source: QUICK_SOURCE, checks: ["inventory"] }));
+  writeFileSync(receiptPath, JSON.stringify({ head: "h1", treeKey: "t1", source: QUICK_SOURCE, checks: ["inventory"], run: validRun("h1", "t1") }));
   assert.equal(quickReceiptStatus(dir, opts).status, "incomplete");
+});
+
+// TASK-694: clean fixture (base commit only, tree clean afterwards).
+function makeCleanFixture(t) {
+  const dir = mkdtempSync(join(tmpdir(), "receipts-clean-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 3 }));
+  git(dir, "init", "-q", "-b", "main");
+  git(dir, "config", "user.email", "receipts@test.invalid");
+  git(dir, "config", "user.name", "receipts-test");
+  git(dir, "config", "commit.gpgsign", "false");
+  writeFileSync(join(dir, ".gitignore"), "target/\n");
+  writeFileSync(join(dir, "tracked.txt"), "v1\n");
+  git(dir, "add", "-A");
+  git(dir, "commit", "-q", "-m", "chore: clean base");
+  return dir;
+}
+
+test("TASK-694 two different clean commits fingerprint differently; a HEAD move mid-run refuses mint and cross-commit reuse", (t) => {
+  const dir = makeCleanFixture(t);
+  const destRel = "target/pipeline-receipts/quick.json";
+  const destAbs = join(dir, destRel);
+  const stampRel = "target/pipeline-receipts/.quick-start.tree";
+  const headA = git(dir, "rev-parse", "HEAD").trim();
+  const treeA = shellTreeKey(dir).stdout.trim();
+  // Mint a complete receipt at clean commit A.
+  assert.equal(run("bash", [CAPTURE, stampRel, QUICK_SOURCE, "quick"], { cwd: dir }).status, 0);
+  let r = recordSync(dir, destRel, QUICK_SOURCE, JSON.stringify(QUICK_CHECKS), "", stampRel, "quick");
+  assert.equal(r.status, 0, r.stderr);
+  const receiptA = readFileSync(destAbs, "utf8");
+  // Second clean commit B: empty diff, but fingerprint and HEAD differ.
+  writeFileSync(join(dir, "tracked.txt"), "v2-clean\n");
+  git(dir, "add", "-A");
+  git(dir, "commit", "-q", "-m", "chore: clean second");
+  const headB = git(dir, "rev-parse", "HEAD").trim();
+  const treeB = shellTreeKey(dir).stdout.trim();
+  assert.notEqual(headB, headA);
+  assert.notEqual(treeB, treeA, "empty diff must still distinguish clean commits (TASK-694)");
+  assert.equal(oracleTreeKey(dir), treeB);
+  // The A receipt does not validate as evidence for B.
+  r = run("node", [QUICK_CHECK, destAbs, headB, treeB, "inventory"], { cwd: REPO });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /invalid/);
+  // A run that starts at B and sees HEAD move to C mid-execution cannot mint.
+  assert.equal(run("bash", [CAPTURE, stampRel, QUICK_SOURCE, "quick"], { cwd: dir }).status, 0);
+  writeFileSync(join(dir, "tracked.txt"), "v3-clean\n");
+  git(dir, "add", "-A");
+  git(dir, "commit", "-q", "-m", "chore: clean third");
+  r = recordSync(dir, destRel, QUICK_SOURCE, JSON.stringify(QUICK_CHECKS), "", stampRel, "quick");
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /HEAD changed during execution/);
+  assert.match(r.stderr, /NOT recorded/);
+  assert.equal(readFileSync(destAbs, "utf8"), receiptA, "refused mint leaves the prior receipt byte-identical");
+});
+
+test("TASK-694 simultaneous runs on one stamp path: second capture refused untouched; isolated stamp paths mint whole receipts", (t) => {
+  const dir = makeFixture(t);
+  const destRel = "target/pipeline-receipts/quick.json";
+  const destAbs = join(dir, destRel);
+  const stampRel = "target/pipeline-receipts/.shared-start.tree";
+  const stampAbs = join(dir, stampRel);
+  assert.equal(run("bash", [CAPTURE, stampRel, QUICK_SOURCE, "quick"], { cwd: dir }).status, 0);
+  const firstStamp = readFileSync(stampAbs, "utf8");
+  const firstRun = JSON.parse(firstStamp).runId;
+  // Second simultaneous run on the same stamp path: refused, no overwrite.
+  let r = run("bash", [CAPTURE, stampRel, QUICK_SOURCE, "quick"], { cwd: dir });
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /already claimed by a concurrent run/);
+  assert.equal(readFileSync(stampAbs, "utf8"), firstStamp, "refused capture leaves the owner's stamp byte-identical");
+  // The owning run still mints; afterwards the path is free for a new run.
+  r = recordSync(dir, destRel, QUICK_SOURCE, JSON.stringify(QUICK_CHECKS), "", stampRel, "quick");
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(JSON.parse(readFileSync(destAbs, "utf8")).run.runId, firstRun);
+  assert.equal(run("bash", [CAPTURE, stampRel, QUICK_SOURCE, "quick"], { cwd: dir }).status, 0);
+  assert.notEqual(JSON.parse(readFileSync(stampAbs, "utf8")).runId, firstRun);
+  // Isolated paths: two runs mint sequentially; final receipt is one whole run.
+  const s1 = "target/pipeline-receipts/.iso1.tree";
+  const s2 = "target/pipeline-receipts/.iso2.tree";
+  assert.equal(run("bash", [CAPTURE, s1, QUICK_SOURCE, "quick"], { cwd: dir }).status, 0);
+  assert.equal(run("bash", [CAPTURE, s2, QUICK_SOURCE, "quick"], { cwd: dir }).status, 0);
+  const run1 = JSON.parse(readFileSync(join(dir, s1), "utf8")).runId;
+  const run2 = JSON.parse(readFileSync(join(dir, s2), "utf8")).runId;
+  assert.notEqual(run1, run2);
+  assert.equal(recordSync(dir, destRel, QUICK_SOURCE, '["iso-1"]', "", s1, "quick").status, 0);
+  assert.equal(recordSync(dir, destRel, QUICK_SOURCE, '["iso-2"]', "", s2, "quick").status, 0);
+  const final = JSON.parse(readFileSync(destAbs, "utf8"));
+  assert.deepEqual(final.checks, ["iso-2"]);
+  assert.equal(final.run.runId, run2, "last whole publish wins; no torn or foreign evidence");
+  assert.equal(existsSync(join(dir, s1)), false);
+  assert.equal(existsSync(join(dir, s2)), false);
+});
+
+test("TASK-694 mint guards: no stamp, legacy bare-treeKey stamp, tampered claim, source/profile mismatch all refuse without touching dest", (t) => {
+  const dir = makeFixture(t);
+  const destRel = "target/pipeline-receipts/quick.json";
+  const destAbs = join(dir, destRel);
+  const stampRel = "target/pipeline-receipts/.guard-start.tree";
+  const stampAbs = join(dir, stampRel);
+  // No stamp at all: usage failure, nothing published.
+  let r = recordSync(dir, destRel, QUICK_SOURCE, '["x"]', "", "");
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /usage:/);
+  assert.equal(existsSync(destAbs), false);
+  assert.equal(run("bash", [CAPTURE, stampRel, QUICK_SOURCE, "quick"], { cwd: dir }).status, 0);
+  const goodStamp = readFileSync(stampAbs, "utf8");
+  const goodClaim = readFileSync(`${stampAbs}.claim`, "utf8");
+  // Legacy bare-treeKey stamp content is not a TASK-694 identity.
+  writeFileSync(stampAbs, shellTreeKey(dir).stdout);
+  r = recordSync(dir, destRel, QUICK_SOURCE, '["x"]', "", stampRel, "quick");
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /not a pipeline-run-stamp\/v1/);
+  assert.equal(existsSync(destAbs), false);
+  writeFileSync(stampAbs, goodStamp);
+  // Tampered claim: the stamp's run no longer owns the slot.
+  writeFileSync(`${stampAbs}.claim`, "run-bogus 1\n");
+  r = recordSync(dir, destRel, QUICK_SOURCE, '["x"]', "", stampRel, "quick");
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /claim mismatch/);
+  assert.equal(existsSync(destAbs), false);
+  writeFileSync(`${stampAbs}.claim`, goodClaim);
+  // Evidence-origin and profile mismatches refuse; the stamp survives both.
+  r = recordSync(dir, destRel, "pipelines/gates/contracts.pipeline.kts", '["x"]', "", stampRel, "quick");
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /evidence origin mismatch/);
+  r = recordSync(dir, destRel, QUICK_SOURCE, '["x"]', "", stampRel, "contracts");
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /profile mismatch/);
+  assert.equal(existsSync(destAbs), false);
+  assert.equal(existsSync(stampAbs), true, "refused mints do not consume the stamp");
+  // The intact stamp still mints.
+  r = recordSync(dir, destRel, QUICK_SOURCE, JSON.stringify(QUICK_CHECKS), "", stampRel, "quick");
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(existsSync(destAbs));
 });

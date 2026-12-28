@@ -31,7 +31,7 @@ pipeline {
             """
             set -e
             set -o pipefail
-            tools/pipeline-receipts/capture-start-tree.sh target/pipeline-receipts/.contracts-start.tree || echo "RUN spec-inventory: start tree fingerprint capture failed; full run follows and minting requires a matching start stamp at the end"
+            tools/pipeline-receipts/capture-start-tree.sh target/pipeline-receipts/.contracts-start.tree pipelines/gates/contracts.pipeline.kts contracts || echo "RUN spec-inventory: start tree fingerprint capture failed; full run follows and minting requires a matching start stamp at the end"
             head=${'$'}(git rev-parse HEAD) || head=''
             tree=${'$'}(tools/pipeline-receipts/tree-key.sh) || tree=''
             r=target/pipeline-receipts/quick.json
@@ -320,6 +320,11 @@ pipeline {
         // strict on fingerprint capture failure, and refused when the
         // tree changed since the .contracts-start.tree stamp captured by
         // spec-inventory (red; no receipt recorded).
+        // TASK-694: the stamp is a per-run identity (runId, HEAD inicial,
+        // huella, herramienta/target/perfil, origen) claimed against
+        // concurrent runs; the receipt carries run{} with both extremes
+        // and record-receipt.sh verifies them (plus the claim) before
+        // PASS, consuming stamp+claim on publish.
         stage("record-contracts-receipt") {
             sh(
             """
@@ -348,7 +353,7 @@ pipeline {
               esac
             fi
             checks_json="[${'$'}checks]"
-            tools/pipeline-receipts/record-receipt.sh target/pipeline-receipts/contracts.json pipelines/gates/contracts.pipeline.kts "${'$'}checks_json" "${'$'}notrun" target/pipeline-receipts/.contracts-start.tree || { echo "ERROR record-contracts-receipt: receipt NOT recorded (see cause above); contracts evidence NOT minted"; exit 1; }
+            tools/pipeline-receipts/record-receipt.sh target/pipeline-receipts/contracts.json pipelines/gates/contracts.pipeline.kts "${'$'}checks_json" "${'$'}notrun" target/pipeline-receipts/.contracts-start.tree contracts || { echo "ERROR record-contracts-receipt: receipt NOT recorded (see cause above); contracts evidence NOT minted"; exit 1; }
             echo "SUMMARY contracts: ${'$'}summary (full checks in receipt checks[]/notRun[])"
             """
             )

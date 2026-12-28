@@ -6,28 +6,40 @@
 # no proof it matched the tree the checks actually ran on).
 #
 # Usage: record-receipt.sh <dest> <source> <checks-json-array>
-#                          <notrun-json-fragment-or-empty> <start-stamp-or-empty>
+#                          <notrun-json-fragment-or-empty> <start-stamp>
+#                          [profile]
 #
 # Guarantees (any failure exits 1, publishes nothing, and leaves a
 # pre-existing dest receipt byte-identical):
 #   - HEAD and treeKey are computed now (tree-key.sh, fail-closed);
-#   - when a start stamp is given it must exist and equal the current
-#     treeKey, proving inputs did not change during execution;
+#   - TASK-694: the start stamp is REQUIRED and must be a
+#     pipeline-run-stamp/v1 JSON whose run still owns its <stamp>.claim,
+#     whose headStart/treeKeyStart equal the current HEAD/treeKey
+#     (both extremes checked: a mid-run commit or edit — including a
+#     move to another clean commit — refuses the mint), and whose
+#     source/profile match this mint (profile arg, when given);
+#   - the receipt carries the full run identity (runId, head/tree at
+#     both extremes, startedAt/endedAt, source, profile, targetDir,
+#     tool identity) copied from the stamp, and is validated against
+#     the shared contract (receipt-contract.mjs) before publish;
 #   - the JSON is written to a unique temp file in dest's directory,
-#     validated against the shared contract (receipt-contract.mjs:
-#     exact head/treeKey/source + checks[]) and fsynced BEFORE publish;
+#     fsynced BEFORE publish;
 #   - publication is a same-directory rename (atomic): concurrent
 #     readers see either the old complete receipt or the new complete
 #     receipt, never a truncated one; concurrent minters each publish
-#     a complete receipt and the last rename wins whole.
+#     a complete receipt and the last rename wins whole;
+#   - TASK-694: a successful publish consumes stamp+claim (only while
+#     the claim still carries this stamp's runId), so the same stamp
+#     cannot mint twice and a finished run frees its stamp path.
 set -o pipefail
 dest=${1:-}
 source=${2:-}
 checks_json=${3:-}
 notrun_frag=${4:-}
 stamp=${5:-}
-if [ -z "$dest" ] || [ -z "$source" ] || [ -z "$checks_json" ]; then
-  echo "record-receipt: usage: record-receipt.sh <dest> <source> <checks-json-array> <notrun-fragment-or-empty> <start-stamp-or-empty>" >&2
+profile=${6:-}
+if [ -z "$dest" ] || [ -z "$source" ] || [ -z "$checks_json" ] || [ -z "$stamp" ]; then
+  echo "record-receipt: usage: record-receipt.sh <dest> <source> <checks-json-array> <notrun-fragment-or-empty> <start-stamp> [profile]" >&2
   exit 1
 fi
 here=$(cd -- "$(dirname -- "$0")" && pwd) || {
@@ -49,47 +61,114 @@ esac
 case "$tree" in
   *[!0-9a-f]*|'') fail "malformed tree fingerprint '$tree'" ;;
 esac
-if [ -n "$stamp" ]; then
-  [ -f "$stamp" ] || fail "start stamp '$stamp' missing (pipeline start identity was not captured)"
-  start_tree=$(cat -- "$stamp") || fail "cannot read start stamp '$stamp'"
-  start_tree=$(printf '%s' "$start_tree" | tr -d '[:space:]')
-  [ "$start_tree" = "$tree" ] || fail "tree changed during execution (start ${start_tree:-<empty>} != mint $tree)"
-fi
+[ -f "$stamp" ] || fail "start stamp '$stamp' missing (pipeline start identity was not captured)"
 tmp=$(mktemp -- "$dir/.record-receipt.XXXXXX") || fail "cannot create temp receipt in '$dir'"
 trap 'rm -f -- "$tmp"' EXIT
-printf '{"head":"%s","treeKey":"%s","checks":%s%s,"source":"%s"}\n' "$head" "$tree" "$checks_json" "$notrun_frag" "$source" > "$tmp" \
-  || fail "cannot write temp receipt"
 chmod 0644 -- "$tmp" || fail "cannot chmod temp receipt"
-RECEIPT_TMP="$tmp" RECEIPT_HEAD="$head" RECEIPT_TREE="$tree" RECEIPT_SOURCE="$source" RECEIPT_CHECKS_JSON="$checks_json" \
-  RECEIPT_CONTRACT="$here/receipt-contract.mjs" node --input-type=module -e '
-    import { openSync, fsyncSync, closeSync } from "node:fs";
+# The node block owns stamp parsing, claim/profile/source/extreme
+# verification, receipt assembly (incl. the TASK-694 run identity),
+# contract self-validation and fsync. It prints RUNID:<id> on success
+# so the shell can consume exactly its own stamp+claim after publish.
+mint_out=$(
+RECEIPT_TMP="$tmp" RECEIPT_HEAD="$head" RECEIPT_TREE="$tree" RECEIPT_SOURCE="$source" \
+RECEIPT_CHECKS_JSON="$checks_json" RECEIPT_NOTRUN_FRAG="$notrun_frag" \
+RECEIPT_STAMP="$stamp" RECEIPT_PROFILE="$profile" \
+RECEIPT_CONTRACT="$here/receipt-contract.mjs" node --input-type=module -e '
+    import { openSync, fsyncSync, closeSync, readFileSync, writeFileSync } from "node:fs";
     import { pathToFileURL } from "node:url";
     const { receiptFileProblems } = await import(pathToFileURL(process.env.RECEIPT_CONTRACT).href);
+    const fail = (msg) => { console.error(`record-receipt: ${msg}`); process.exit(1); };
     const tmp = process.env.RECEIPT_TMP;
+    let stamp;
+    try {
+      stamp = JSON.parse(readFileSync(process.env.RECEIPT_STAMP, "utf8"));
+    } catch (e) {
+      fail(`start stamp ${process.env.RECEIPT_STAMP} is not a pipeline-run-stamp/v1 JSON (TASK-694 identity required; re-capture at gate start): ${e.message}`);
+    }
+    if (!stamp || typeof stamp !== "object" || stamp.format !== "pipeline-run-stamp/v1") {
+      fail(`start stamp ${process.env.RECEIPT_STAMP} is not a pipeline-run-stamp/v1 JSON (TASK-694 identity required; re-capture at gate start)`);
+    }
+    const claimPath = `${process.env.RECEIPT_STAMP}.claim`;
+    let claimRunId = "";
+    try {
+      claimRunId = readFileSync(claimPath, "utf8").trim().split(/\s+/)[0] ?? "";
+    } catch (e) {
+      fail(`start stamp claim ${claimPath} missing or unreadable (run ownership cannot be proven; another run may own this stamp): ${e.message}`);
+    }
+    if (claimRunId !== stamp.runId) {
+      fail(`start stamp claim mismatch (stamp run ${String(stamp.runId)} != claim run ${claimRunId}); a concurrent run owns this stamp path`);
+    }
+    if (stamp.headStart !== process.env.RECEIPT_HEAD) {
+      fail(`HEAD changed during execution (start ${String(stamp.headStart).slice(0, 12)} != mint ${process.env.RECEIPT_HEAD.slice(0, 12)}); checks ran on the previous HEAD and cannot be attributed to the current one`);
+    }
+    if (stamp.treeKeyStart !== process.env.RECEIPT_TREE) {
+      fail(`tree changed during execution (start ${String(stamp.treeKeyStart).slice(0, 12)} != mint ${process.env.RECEIPT_TREE.slice(0, 12)})`);
+    }
+    if (stamp.source && stamp.source !== process.env.RECEIPT_SOURCE) {
+      fail(`evidence origin mismatch (stamp source ${stamp.source} != mint source ${process.env.RECEIPT_SOURCE})`);
+    }
+    const profile = process.env.RECEIPT_PROFILE || stamp.profile || "default";
+    if (process.env.RECEIPT_PROFILE && stamp.profile && stamp.profile !== profile) {
+      fail(`profile mismatch (stamp profile ${stamp.profile} != mint profile ${profile})`);
+    }
     let required;
     try {
       required = JSON.parse(process.env.RECEIPT_CHECKS_JSON);
     } catch (e) {
-      console.error(`record-receipt: checks argument is not valid JSON: ${e.message}`);
-      process.exit(1);
+      fail(`checks argument is not valid JSON: ${e.message}`);
     }
-    if (!Array.isArray(required)) {
-      console.error("record-receipt: checks argument is not a JSON array");
-      process.exit(1);
+    if (!Array.isArray(required)) fail("checks argument is not a JSON array");
+    const receipt = {
+      head: process.env.RECEIPT_HEAD,
+      treeKey: process.env.RECEIPT_TREE,
+      checks: required,
+      source: process.env.RECEIPT_SOURCE,
+      run: {
+        runId: stamp.runId,
+        source: process.env.RECEIPT_SOURCE,
+        profile,
+        headStart: stamp.headStart,
+        headEnd: process.env.RECEIPT_HEAD,
+        treeKeyStart: stamp.treeKeyStart,
+        treeKeyEnd: process.env.RECEIPT_TREE,
+        startedAt: stamp.startedAt,
+        endedAt: new Date().toISOString().replace(/\.\d+Z$/, "Z"),
+        targetDir: stamp.targetDir,
+        tool: stamp.tool,
+      },
+    };
+    const notrunFrag = process.env.RECEIPT_NOTRUN_FRAG;
+    if (notrunFrag) {
+      let extra;
+      try {
+        extra = JSON.parse(`{"_notrun_fragment":1${notrunFrag}}`);
+      } catch (e) {
+        fail(`notRun fragment is not valid JSON: ${e.message}`);
+      }
+      receipt.notRun = extra._notrun_fragment;
     }
+    writeFileSync(tmp, JSON.stringify(receipt) + "\n");
     const { problems } = receiptFileProblems(tmp, {
       head: process.env.RECEIPT_HEAD,
       treeKey: process.env.RECEIPT_TREE,
       source: process.env.RECEIPT_SOURCE,
       requiredChecks: required,
+      runId: stamp.runId,
     });
     if (problems.length > 0) {
-      console.error(`record-receipt: temp receipt failed self-validation: ${problems.map((p) => p.message).join("; ")}`);
-      process.exit(1);
+      fail(`temp receipt failed self-validation: ${problems.map((p) => p.message).join("; ")}`);
     }
     const fd = openSync(tmp, "r");
     try { fsyncSync(fd); } finally { closeSync(fd); }
-  ' || fail "temp receipt failed validation"
+    console.log(`RUNID:${stamp.runId}`);
+  ' 2>&1) || fail "stamp/receipt validation failed: $mint_out"
+run_id=$(printf '%s\n' "$mint_out" | sed -n 's/^RUNID://p' | head -n 1)
+[ -n "$run_id" ] || fail "internal error: minting run identity not returned"
 mv -- "$tmp" "$dest" || fail "cannot publish receipt (rename failed)"
 trap - EXIT
-echo "RECEIPT recorded: $dest head=$head tree=$tree"
+# Consume stamp+claim, only while the claim still carries this runId.
+claim_run=$(awk 'NR==1 {print $1}' "$stamp.claim" 2>/dev/null)
+if [ "$claim_run" = "$run_id" ]; then
+  rm -f -- "$stamp" "$stamp.claim" || echo "record-receipt: WARNING: published receipt but could not consume stamp '$stamp' (+claim); remove them before reusing this stamp path" >&2
+fi
+echo "RECEIPT recorded: $dest head=$head tree=$tree runId=$run_id"

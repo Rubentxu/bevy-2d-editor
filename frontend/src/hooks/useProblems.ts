@@ -10,7 +10,7 @@
  * a second independent fetch by the badge would drain issues before
  * the panel ever saw them.
  *
- * Semantics (TASK-675):
+ * Semantics (TASK-675, per-source since TASK-701):
  * - base issues come from the current unified aggregator
  *   (`getAllValidationIssuesResult`), whose single pass also carries
  *   the initial sprite observation — there is no separate initial
@@ -18,12 +18,21 @@
  * - sprite diagnostics are re-polled every 5s through the same
  *   shared decoder/mapper in validation-center and merged by id
  *   (last wins);
- * - every observation is discriminated (`available` / `invalid` /
- *   `absent`): on `invalid`/`absent` the last known issues are kept
- *   and the snapshot reports `stale` with `lastObservedAt`, so the
- *   age of the carried-over observation stays visible; alerts are
- *   retired only by an `available` list (a valid empty list clears
- *   its slice);
+ * - every source (primary / override / dirty / sprite) keeps its own
+ *   discriminated status, generation and last valid read: on
+ *   `invalid`/`absent` only that source's last known issues are kept
+ *   (marked stale via its error), and only an `available` list
+ *   replaces its slice — a valid empty list clears exactly that
+ *   slice, never the others;
+ * - each observation carries the generation allocated when its
+ *   query started, so a late-finishing older query (general fetch
+ *   vs sprite poll race) is dropped instead of overwriting newer
+ *   information;
+ * - the snapshot exposes per-source timestamps/errors/generations;
+ *   `lastObservedAt` is the *oldest* last-valid observation across
+ *   sources (the whole snapshot is only as fresh as its stalest
+ *   slice — never `Math.max` across sources), and `stale` is true
+ *   while any source carries an error;
  * - `loading` stays true until the first base fetch settles.
  *
  * The slice transitions live in the pure `applyBaseObservation` /
@@ -38,15 +47,17 @@ import {
   type SpriteIssuesResult,
   type ValidationIssue,
   type ValidationIssuesResult,
+  type ValidationSourceId,
+  type ValidationSourceObservation,
 } from "../services/validation-center";
 
 /**
  * TASK-382: sprite-derived issue ids (mirrors the id schemes minted by
  * `mapSpriteDiagnostics` in validation-center). A successful sprite
  * observation is the freshest truth for these codes — it must also
- * prune them from the cached base snapshot, or a diagnostic already
+ * prune them from the cached base slices, or a diagnostic already
  * pruned at the bridge (asset cleared/substituted) would keep
- * rendering from `baseIssues` until the next base refetch.
+ * rendering from the base slices until the next base refetch.
  */
 function isSpriteDerivedId(id: string): boolean {
   return (
@@ -60,40 +71,139 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/** Pure per-slice observation state behind the shared snapshot. */
+/** Source ids whose observations the store keeps separately (TASK-701). */
+export type ProblemsSourceId = ValidationSourceId;
+
+/**
+ * One source's kept observation: its last valid read (`issues` +
+ * `observedAt`), its current failure (`error`, null when the last
+ * applied observation was `available`), and the generation of the
+ * last applied observation (0 = none applied yet).
+ */
+export interface ProblemsSourceSliceState {
+  issues: ValidationIssue[];
+  observedAt: number | null;
+  error: string | null;
+  generation: number;
+}
+
+function emptySlice(): ProblemsSourceSliceState {
+  return { issues: [], observedAt: null, error: null, generation: 0 };
+}
+
+/** Pure per-source observation state behind the shared snapshot. */
 export interface ProblemsStoreState {
-  baseIssues: ValidationIssue[];
-  spriteIssues: ValidationIssue[];
-  /** Epoch ms of the last `available` base observation, if any. */
-  baseObservedAt: number | null;
-  /** Epoch ms of the last `available` sprite observation, if any. */
-  spriteObservedAt: number | null;
-  /** Last base failure; kept issues from before it are stale. */
-  baseError: string | null;
-  /** Last sprite failure; kept issues from before it are stale. */
-  spriteError: string | null;
+  primary: ProblemsSourceSliceState;
+  override: ProblemsSourceSliceState;
+  dirty: ProblemsSourceSliceState;
+  sprite: ProblemsSourceSliceState;
+  /**
+   * Schema/AI issues drained by the last applied pass whose primary
+   * source succeeded (the one-shot local registries ride with the
+   * primary slice: a primary failure never drains them).
+   */
+  localIssues: ValidationIssue[];
   /** True once the first base attempt has settled (success or failure). */
   baseSettled: boolean;
 }
 
 export function createInitialProblemsState(): ProblemsStoreState {
   return {
-    baseIssues: [],
-    spriteIssues: [],
-    baseObservedAt: null,
-    spriteObservedAt: null,
-    baseError: null,
-    spriteError: null,
+    primary: emptySlice(),
+    override: emptySlice(),
+    dirty: emptySlice(),
+    sprite: emptySlice(),
+    localIssues: [],
     baseSettled: false,
   };
 }
 
+interface SliceObservation {
+  status: "available" | "invalid" | "absent";
+  items?: ValidationIssue[];
+  error?: string;
+  generation?: number;
+}
+
 /**
- * Fold one discriminated aggregation result into the state. On
- * `available` the base slice is replaced (a valid empty list retires
- * its alerts) and the sprite slice follows its own discriminated
- * status from the same pass; on `invalid`/`absent` both slices and
- * their observation timestamps are kept untouched.
+ * Fold one source observation into its slice (TASK-701). A
+ * late/out-of-order observation — generation not newer than the
+ * last applied one — is dropped untouched (same reference back):
+ * it must not overwrite fresher issues, timestamps or errors.
+ * `available` replaces the slice (a valid `[]` clears exactly this
+ * source); `invalid`/`absent` keep the last valid read and mark it
+ * stale via `error`. Observations without a generation (legacy
+ * literals) always apply.
+ */
+function applySourceSlice(
+  slice: ProblemsSourceSliceState,
+  observation: SliceObservation,
+  now: number,
+): ProblemsSourceSliceState {
+  if (
+    observation.generation !== undefined &&
+    slice.generation > 0 &&
+    observation.generation <= slice.generation
+  ) {
+    return slice;
+  }
+  if (observation.status === "available") {
+    return {
+      issues: observation.items ?? [],
+      observedAt: now,
+      error: null,
+      generation: observation.generation ?? slice.generation,
+    };
+  }
+  return {
+    issues: slice.issues,
+    observedAt: slice.observedAt,
+    error: observation.error ?? "unknown validation failure",
+    generation: observation.generation ?? slice.generation,
+  };
+}
+
+function observationFromSource(
+  observation: ValidationSourceObservation,
+): SliceObservation {
+  return observation.status === "available"
+    ? {
+        status: "available",
+        items: observation.items,
+        generation: observation.generation,
+      }
+    : {
+        status: observation.status,
+        error: observation.error,
+        generation: observation.generation,
+      };
+}
+
+function observationFromSprite(sprite: SpriteIssuesResult): SliceObservation {
+  return sprite.status === "available"
+    ? {
+        status: "available",
+        items: sprite.issues,
+        generation: sprite.generation,
+      }
+    : {
+        status: sprite.status,
+        error: sprite.error,
+        generation: sprite.generation,
+      };
+}
+
+/**
+ * Fold one discriminated aggregation result into the state,
+ * per source (TASK-701). Each source in `result.sources` is applied
+ * to its own slice under the generation guard: an `available` slice
+ * replaces (a valid `[]` clears only that source), a failed slice
+ * keeps its last valid read marked stale. On a top-level
+ * primary failure the secondary observations carried by the same
+ * pass still apply to their slices, while the primary slice and
+ * the drained local (schema/AI) issues stay untouched. Results
+ * without `sources` (pre-TASK-701 literals) keep the former
+ * wholesale-base behaviour.
  */
 export function applyBaseObservation(
   state: ProblemsStoreState,
@@ -101,51 +211,144 @@ export function applyBaseObservation(
   now: number,
 ): ProblemsStoreState {
   if (result.status !== "available") {
-    return { ...state, baseError: result.error, baseSettled: true };
-  }
-  const baseIssues = result.issues.filter((i) => !isSpriteDerivedId(i.id));
-  if (result.sprite.status === "available") {
+    if (!result.sources) {
+      return {
+        ...state,
+        primary: applySourceSlice(
+          state.primary,
+          { status: result.status, error: result.error },
+          now,
+        ),
+        sprite: result.sprite
+          ? applySourceSlice(
+              state.sprite,
+              observationFromSprite(result.sprite),
+              now,
+            )
+          : state.sprite,
+        baseSettled: true,
+      };
+    }
     return {
       ...state,
-      baseIssues,
-      baseObservedAt: now,
-      baseError: null,
+      primary: applySourceSlice(
+        state.primary,
+        observationFromSource(result.sources.primary),
+        now,
+      ),
+      override: applySourceSlice(
+        state.override,
+        observationFromSource(result.sources.override),
+        now,
+      ),
+      dirty: applySourceSlice(
+        state.dirty,
+        observationFromSource(result.sources.dirty),
+        now,
+      ),
+      sprite: applySourceSlice(
+        state.sprite,
+        observationFromSource(result.sources.sprite),
+        now,
+      ),
       baseSettled: true,
-      spriteIssues: result.sprite.issues,
-      spriteObservedAt: now,
-      spriteError: null,
     };
   }
+  if (!result.sources) {
+    // Legacy literal without per-source observations: `issues` is
+    // the whole base, as before TASK-701.
+    const retired = (
+      slice: ProblemsSourceSliceState,
+    ): ProblemsSourceSliceState => ({
+      issues: [],
+      observedAt: now,
+      error: null,
+      generation: slice.generation,
+    });
+    return {
+      ...state,
+      primary: applySourceSlice(
+        state.primary,
+        {
+          status: "available",
+          items: result.issues.filter((i) => !isSpriteDerivedId(i.id)),
+        },
+        now,
+      ),
+      override: retired(state.override),
+      dirty: retired(state.dirty),
+      localIssues: [],
+      sprite: applySourceSlice(
+        state.sprite,
+        observationFromSprite(result.sprite),
+        now,
+      ),
+      baseSettled: true,
+    };
+  }
+  const primary = applySourceSlice(
+    state.primary,
+    observationFromSource(result.sources.primary),
+    now,
+  );
   return {
     ...state,
-    baseIssues,
-    baseObservedAt: now,
-    baseError: null,
+    primary,
+    override: applySourceSlice(
+      state.override,
+      observationFromSource(result.sources.override),
+      now,
+    ),
+    dirty: applySourceSlice(
+      state.dirty,
+      observationFromSource(result.sources.dirty),
+      now,
+    ),
+    sprite: applySourceSlice(
+      state.sprite,
+      observationFromSource(result.sources.sprite),
+      now,
+    ),
+    // Local schema/AI issues were drained by this pass iff its
+    // primary observation applied; a late pass must not re-clear
+    // (or resurrect) them.
+    localIssues:
+      primary !== state.primary && result.localIssues !== undefined
+        ? result.localIssues
+        : state.localIssues,
     baseSettled: true,
-    spriteError: result.sprite.error,
   };
 }
 
 /**
  * Fold one discriminated sprite poll into the state. Only an
- * `available` poll replaces the sprite slice (and prunes
- * sprite-derived ids from the base cache, TASK-382); `invalid` /
- * `absent` keep the last sprite observation and its timestamp.
+ * applied `available` poll replaces the sprite slice (and prunes
+ * sprite-derived ids from the base slices, TASK-382); `invalid` /
+ * `absent` — or a late poll dropped by the generation guard —
+ * keep the last sprite observation and its timestamp.
  */
 export function applySpriteObservation(
   state: ProblemsStoreState,
   result: SpriteIssuesResult,
   now: number,
 ): ProblemsStoreState {
-  if (result.status !== "available") {
-    return { ...state, spriteError: result.error };
+  const sprite = applySourceSlice(
+    state.sprite,
+    observationFromSprite(result),
+    now,
+  );
+  if (result.status !== "available" || sprite === state.sprite) {
+    return { ...state, sprite };
   }
+  const prune = (issues: ValidationIssue[]): ValidationIssue[] =>
+    issues.filter((i) => !isSpriteDerivedId(i.id));
   return {
     ...state,
-    spriteIssues: result.issues,
-    spriteObservedAt: now,
-    spriteError: null,
-    baseIssues: state.baseIssues.filter((i) => !isSpriteDerivedId(i.id)),
+    sprite,
+    primary: { ...state.primary, issues: prune(state.primary.issues) },
+    override: { ...state.override, issues: prune(state.override.issues) },
+    dirty: { ...state.dirty, issues: prune(state.dirty.issues) },
+    localIssues: prune(state.localIssues),
   };
 }
 
@@ -153,23 +356,37 @@ export interface ProblemsSnapshot {
   issues: ValidationIssue[];
   loading: boolean;
   /**
-   * Message of the last base-fetch failure (TASK-343 made the legacy
-   * aggregation throw instead of returning a false empty list; the
-   * discriminated aggregator reports it here). Surfaced so callers
-   * can render an error state; the badge simply counts the issues
-   * that did load. Kept issues from before the failure stay listed.
+   * Message of the last base-source failure, primary first, then
+   * override, then dirty (TASK-343 made the legacy aggregation throw
+   * instead of returning a false empty list; the discriminated
+   * aggregator reports failures here). Surfaced so callers can
+   * render an error state; the badge simply counts the issues that
+   * did load. Kept issues from before the failure stay listed.
    */
   error: string | null;
   /** Last sprite-poll failure, if the sprite slice is carried over. */
   spriteError: string | null;
   /**
-   * Epoch ms of the newest `available` observation behind `issues`
-   * (TASK-675), or null before the first one. Failures never move
-   * it, so `observationAgeMs(lastObservedAt, now)` is the age of the
-   * data being shown.
+   * Epoch ms of the oldest last-valid observation behind `issues`
+   * across sources (TASK-701: the snapshot as a whole is only as
+   * fresh as its stalest slice — a fresh sprite poll must not make
+   * an old base read look current, so this is a min, never
+   * `Math.max`), or null before the first one. Failures never move
+   * it, so `observationAgeMs(lastObservedAt, now)` is the age of
+   * the oldest data being shown. Per-source times are below.
    */
   lastObservedAt: number | null;
-  /** True when a slice is showing a carried-over observation after a failure. */
+  /** Oldest last-valid observation among the base sources, if any. */
+  baseObservedAt: number | null;
+  /** Last valid sprite observation, if any. */
+  spriteObservedAt: number | null;
+  /** Per-source last-valid observation times (TASK-701). */
+  sourceObservedAt: Record<ProblemsSourceId, number | null>;
+  /** Per-source current failure, if that slice is carried over stale. */
+  sourceErrors: Record<ProblemsSourceId, string | null>;
+  /** Per-source generation of the last applied observation (0 = none). */
+  sourceGenerations: Record<ProblemsSourceId, number>;
+  /** True when any source is showing a carried-over observation after a failure. */
   stale: boolean;
 }
 
@@ -177,19 +394,51 @@ export function problemsSnapshotFromState(
   state: ProblemsStoreState,
 ): ProblemsSnapshot {
   const byId = new Map<string, ValidationIssue>();
-  for (const issue of [...state.baseIssues, ...state.spriteIssues]) {
+  for (const issue of [
+    ...state.primary.issues,
+    ...state.override.issues,
+    ...state.dirty.issues,
+    ...state.localIssues,
+    ...state.sprite.issues,
+  ]) {
     byId.set(issue.id, issue);
   }
-  const observed = [state.baseObservedAt, state.spriteObservedAt].filter(
+  const sourceObservedAt: Record<ProblemsSourceId, number | null> = {
+    primary: state.primary.observedAt,
+    override: state.override.observedAt,
+    dirty: state.dirty.observedAt,
+    sprite: state.sprite.observedAt,
+  };
+  const sourceErrors: Record<ProblemsSourceId, string | null> = {
+    primary: state.primary.error,
+    override: state.override.error,
+    dirty: state.dirty.error,
+    sprite: state.sprite.error,
+  };
+  const sourceGenerations: Record<ProblemsSourceId, number> = {
+    primary: state.primary.generation,
+    override: state.override.generation,
+    dirty: state.dirty.generation,
+    sprite: state.sprite.generation,
+  };
+  const times = Object.values(sourceObservedAt).filter(
     (t): t is number => t !== null,
   );
+  const baseTimes = [state.primary, state.override, state.dirty]
+    .map((s) => s.observedAt)
+    .filter((t): t is number => t !== null);
   return {
     issues: [...byId.values()],
     loading: !state.baseSettled,
-    error: state.baseError,
-    spriteError: state.spriteError,
-    lastObservedAt: observed.length > 0 ? Math.max(...observed) : null,
-    stale: state.baseError !== null || state.spriteError !== null,
+    error: state.primary.error ?? state.override.error ?? state.dirty.error,
+    spriteError: state.sprite.error,
+    lastObservedAt: times.length > 0 ? Math.min(...times) : null,
+    baseObservedAt: baseTimes.length > 0 ? Math.min(...baseTimes) : null,
+    spriteObservedAt: state.sprite.observedAt,
+    sourceObservedAt,
+    sourceErrors,
+    sourceGenerations,
+    stale: Object.values(sourceErrors).some((e) => e !== null),
   };
 }
 
@@ -228,6 +477,15 @@ function fetchBase(): Promise<void> {
       storeState = applyBaseObservation(storeState, result, Date.now());
       if (result.status !== "available") {
         console.warn("[useProblems] validation unavailable:", result.error);
+      } else if (result.sources) {
+        for (const [source, observation] of Object.entries(result.sources)) {
+          if (observation.status !== "available") {
+            console.warn(
+              `[useProblems] ${source} validation unavailable:`,
+              observation.error,
+            );
+          }
+        }
       } else if (result.sprite.status !== "available") {
         console.warn(
           "[useProblems] sprite diagnostics unavailable:",

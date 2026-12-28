@@ -21,12 +21,24 @@
  *   cache (TASK-382)
  * - invalid/absent base → last base observation kept with error
  * - available empty base list → alerts retired (valid empty only)
+ * - TASK-701: per-source slices (primary/override/dirty/sprite)
+ *   keep their own last valid read, error and generation; a valid
+ *   `[]` clears only its own source, a failed source keeps its
+ *   stale read without making the snapshot look all-fresh
+ *   (`lastObservedAt` is the oldest source time, never max)
+ * - TASK-701 disorder: a late general fetch must not overwrite a
+ *   newer sprite poll (and vice versa) — generations decide, not
+ *   completion order; a newer sprite failure blocks an older
+ *   available poll; a primary failure still applies the secondary
+ *   observations carried by the same pass
  */
 
 import type {
   SpriteIssuesResult,
   ValidationIssue,
   ValidationIssuesResult,
+  ValidationSourceObservation,
+  ValidationSourceObservations,
 } from "../services/validation-center";
 import {
   applyBaseObservation,
@@ -72,20 +84,107 @@ function ids(state: ProblemsStoreState): string[] {
   return problemsSnapshotFromState(state).issues.map((i) => i.id);
 }
 
-const spriteAvailable = (issues: ValidationIssue[]): SpriteIssuesResult => ({
-  status: "available",
-  issues,
-});
+const spriteAvailable = (
+  issues: ValidationIssue[],
+  generation?: number,
+): SpriteIssuesResult =>
+  generation === undefined
+    ? { status: "available", issues }
+    : { status: "available", issues, generation, observedAt: 0 };
+
+function srcAvail(
+  items: ValidationIssue[],
+  generation: number,
+): ValidationSourceObservation {
+  return { status: "available", items, generation, observedAt: 0 };
+}
+
+function srcFail(
+  status: "invalid" | "absent",
+  error: string,
+  generation: number,
+): ValidationSourceObservation {
+  return { status, error, generation };
+}
+
+function spriteSourceFrom(
+  sprite: SpriteIssuesResult,
+  fallbackGeneration: number,
+): ValidationSourceObservation {
+  if (sprite.status === "available") {
+    return srcAvail(sprite.issues, sprite.generation ?? fallbackGeneration);
+  }
+  return srcFail(
+    sprite.status,
+    sprite.error,
+    sprite.generation ?? fallbackGeneration,
+  );
+}
+
+function spriteResultFrom(
+  observation: ValidationSourceObservation,
+): SpriteIssuesResult {
+  return observation.status === "available"
+    ? {
+        status: "available",
+        issues: observation.items,
+        generation: observation.generation,
+        observedAt: observation.observedAt,
+      }
+    : {
+        status: observation.status,
+        error: observation.error,
+        generation: observation.generation,
+      };
+}
+
+// Each call is a newer aggregator pass: per-source generations grow
+// together, as the real counters do pass over pass.
+let passCounter = 0;
 
 const baseAvailable = (
   issues: ValidationIssue[],
   sprite: SpriteIssuesResult,
-): ValidationIssuesResult => ({
-  status: "available",
-  issues,
-  sprite,
-  observedAt: 0,
-});
+  localIssues: ValidationIssue[] = [],
+): ValidationIssuesResult => {
+  const generation = ++passCounter;
+  return {
+    status: "available",
+    issues: [...issues, ...localIssues],
+    sprite,
+    sources: {
+      primary: srcAvail(issues, generation),
+      override: srcAvail([], generation),
+      dirty: srcAvail([], generation),
+      sprite: spriteSourceFrom(sprite, generation),
+    },
+    localIssues,
+    generation,
+    observedAt: 0,
+  };
+};
+
+function mkAvailable(
+  sources: ValidationSourceObservations,
+  localIssues: ValidationIssue[] = [],
+): ValidationIssuesResult {
+  const items = (o: ValidationSourceObservation): ValidationIssue[] =>
+    o.status === "available" ? o.items : [];
+  return {
+    status: "available",
+    issues: [
+      ...items(sources.primary),
+      ...items(sources.override),
+      ...items(sources.dirty),
+      ...localIssues,
+    ],
+    sprite: spriteResultFrom(sources.sprite),
+    sources,
+    localIssues,
+    generation: sources.primary.generation,
+    observedAt: 0,
+  };
+}
 
 function proofLifecycle(): void {
   const spriteIssue = issue("sprite-image-hero.png");
@@ -176,8 +275,12 @@ function proofLifecycle(): void {
     "available empty sprite list: sprite alert retired, base alert kept",
   );
   check(
-    !snap4.stale && snap4.spriteError === null && snap4.lastObservedAt === 8000,
-    "available empty sprite list: fresh again, observed at t=8000",
+    !snap4.stale &&
+      snap4.spriteError === null &&
+      snap4.spriteObservedAt === 8000 &&
+      snap4.sourceObservedAt.primary === 1000 &&
+      snap4.lastObservedAt === 1000,
+    "available empty sprite list: sprite fresh at t=8000, base still t=1000 — snapshot not announced all-fresh (min, not max)",
   );
 
   // t=9000: base fetch fails — last base observation kept, stale.
@@ -191,13 +294,14 @@ function proofLifecycle(): void {
   check(
     snap5.stale &&
       snap5.error === "wasm payload corrupt" &&
-      snap5.lastObservedAt === 8000,
-    "invalid base fetch: error shown, stale, observation time kept",
+      snap5.lastObservedAt === 1000 &&
+      snap5.spriteObservedAt === 8000,
+    "invalid base fetch: error shown, stale, per-source times kept (primary t=1000, sprite t=8000)",
   );
   eq(
     observationAgeMs(snap5.lastObservedAt, 9000),
-    1000,
-    "invalid base fetch: observation age is 1000ms at t=9000",
+    8000,
+    "invalid base fetch: oldest observation age is 8000ms at t=9000",
   );
 
   // t=10000: valid empty base (+ sprite) lists retire everything.
@@ -220,10 +324,18 @@ function proofSpritePrunesBaseCache(): void {
   // sprite poll, even when that poll's list is empty.
   const seeded: ProblemsStoreState = {
     ...createInitialProblemsState(),
-    baseIssues: [issue("w1"), issue("sprite-image-old.png")],
-    spriteIssues: [issue("sprite-image-old.png")],
-    baseObservedAt: 100,
-    spriteObservedAt: 100,
+    primary: {
+      issues: [issue("w1"), issue("sprite-image-old.png")],
+      observedAt: 100,
+      error: null,
+      generation: 1,
+    },
+    sprite: {
+      issues: [issue("sprite-image-old.png")],
+      observedAt: 100,
+      error: null,
+      generation: 1,
+    },
     baseSettled: true,
   };
   const pruned = applySpriteObservation(seeded, spriteAvailable([]), 200);
@@ -274,8 +386,249 @@ function proofBaseSpriteSliceFailureKeepsLastSprite(): void {
     snap.stale &&
       snap.error === null &&
       snap.spriteError !== null &&
-      snap.lastObservedAt === 2000,
-    "base pass with invalid sprite slice: stale sprite, fresh base timestamp",
+      snap.sourceObservedAt.primary === 2000 &&
+      snap.spriteObservedAt === 1000 &&
+      snap.lastObservedAt === 1000,
+    "base pass with invalid sprite slice: stale sprite (t=1000), fresh base (t=2000), snapshot fresh-as-of oldest source",
+  );
+}
+
+function proofOutOfOrderAndPartialErrors(): void {
+  const w1 = issue("w1");
+  const w2 = issue("w2");
+  const ov1 = issue("override-orphaned-inst1");
+  const ov2 = issue("override-stale-inst2");
+  const di1 = issue("dirty-scene-scene1");
+  const spA = issue("sprite-image-a.png");
+  const spB = issue("sprite-image-b.png");
+  const spC = issue("sprite-image-c.png");
+  const spZ = issue("sprite-image-z.png");
+  const local1 = issue("schema-local1");
+
+  // ── Disorder: general fetch vs sprite poll race (TASK-701) ──
+  // t=1000: pass gen1 observes every source.
+  const s1 = applyBaseObservation(
+    createInitialProblemsState(),
+    mkAvailable({
+      primary: srcAvail([w1], 1),
+      override: srcAvail([ov1], 1),
+      dirty: srcAvail([di1], 1),
+      sprite: srcAvail([spA], 1),
+    }),
+    1000,
+  );
+  eq(
+    ids(s1),
+    [
+      "w1",
+      "override-orphaned-inst1",
+      "dirty-scene-scene1",
+      "sprite-image-a.png",
+    ],
+    "disorder setup: all four slices shown separately",
+  );
+
+  // t=3000: a sprite poll that started after the next general pass
+  // (sprite gen3) completes first and applies.
+  const s2 = applySpriteObservation(s1, spriteAvailable([spB], 3), 3000);
+  eq(
+    ids(s2),
+    [
+      "w1",
+      "override-orphaned-inst1",
+      "dirty-scene-scene1",
+      "sprite-image-b.png",
+    ],
+    "sprite poll gen3: sprite slice replaced, base slices kept",
+  );
+
+  // t=4000: the general pass started earlier (gen2 everywhere)
+  // finishes late. Its primary slice is newer (gen2 > 1) and
+  // applies, but its sprite slice (gen2 < 3) must not overwrite
+  // the newer poll.
+  const s3 = applyBaseObservation(
+    s2,
+    mkAvailable({
+      primary: srcAvail([w2], 2),
+      override: srcAvail([ov1], 2),
+      dirty: srcAvail([di1], 2),
+      sprite: srcAvail([spA], 2),
+    }),
+    4000,
+  );
+  const snap3 = problemsSnapshotFromState(s3);
+  eq(
+    snap3.issues.map((i) => i.id),
+    [
+      "w2",
+      "override-orphaned-inst1",
+      "dirty-scene-scene1",
+      "sprite-image-b.png",
+    ],
+    "late general fetch: primary replaced, stale sprite slice dropped (gen2 < gen3)",
+  );
+  check(
+    snap3.spriteObservedAt === 3000 &&
+      snap3.sourceObservedAt.primary === 4000 &&
+      snap3.lastObservedAt === 3000 &&
+      snap3.sourceGenerations.sprite === 3 &&
+      snap3.sourceGenerations.primary === 2 &&
+      !snap3.stale,
+    "late general fetch: sprite timestamp/generation kept, snapshot fresh-as-of t=3000",
+  );
+
+  // A late sprite poll (gen2) landing after that is dropped too.
+  const s4 = applySpriteObservation(s3, spriteAvailable([spA], 2), 6000);
+  eq(
+    ids(s4),
+    [
+      "w2",
+      "override-orphaned-inst1",
+      "dirty-scene-scene1",
+      "sprite-image-b.png",
+    ],
+    "late sprite poll gen2: dropped, newer sprite read kept",
+  );
+
+  // t=7000: a general pass whose sprite slice is genuinely newer
+  // (gen4) does replace the sprite slice.
+  const s5 = applyBaseObservation(
+    s4,
+    mkAvailable({
+      primary: srcAvail([w2], 4),
+      override: srcAvail([ov1], 4),
+      dirty: srcAvail([di1], 4),
+      sprite: srcAvail([spC], 4),
+    }),
+    7000,
+  );
+  check(
+    ids(s5).includes("sprite-image-c.png") &&
+      problemsSnapshotFromState(s5).spriteObservedAt === 7000,
+    "general pass with newer sprite gen4: sprite slice replaced at t=7000",
+  );
+
+  // A newer sprite failure (gen5) applies as an error and then
+  // blocks an older available poll (gen4) from resurrecting freshness.
+  const s6 = applySpriteObservation(
+    s5,
+    { status: "invalid", error: "sprite gen5 corrupt", generation: 5 },
+    8000,
+  );
+  const s7 = applySpriteObservation(s6, spriteAvailable([spZ], 4), 9000);
+  const snap7 = problemsSnapshotFromState(s7);
+  check(
+    ids(s7).includes("sprite-image-c.png") &&
+      snap7.spriteError === "sprite gen5 corrupt" &&
+      snap7.stale &&
+      snap7.spriteObservedAt === 7000,
+    "newer sprite failure blocks older available poll: stale read kept, marked stale",
+  );
+
+  // ── Partial errors: [] clears only its own source (TASK-701) ──
+  const p1 = applyBaseObservation(
+    createInitialProblemsState(),
+    mkAvailable(
+      {
+        primary: srcAvail([w1], 1),
+        override: srcAvail([ov1], 1),
+        dirty: srcAvail([di1], 1),
+        sprite: srcAvail([], 1),
+      },
+      [local1],
+    ),
+    1000,
+  );
+  eq(
+    ids(p1),
+    ["w1", "override-orphaned-inst1", "dirty-scene-scene1", "schema-local1"],
+    "partial setup: primary+override+dirty+local shown",
+  );
+
+  // t=2000: override corrupt, dirty valid [], primary new issue.
+  const p2 = applyBaseObservation(
+    p1,
+    mkAvailable({
+      primary: srcAvail([w2], 2),
+      override: srcFail("invalid", "get_resync_reports: corrupt", 2),
+      dirty: srcAvail([], 2),
+      sprite: srcAvail([], 2),
+    }),
+    2000,
+  );
+  const snapP2 = problemsSnapshotFromState(p2);
+  eq(
+    snapP2.issues.map((i) => i.id),
+    ["w2", "override-orphaned-inst1"],
+    "partial failure: dirty [] cleared only dirty, override failure kept its stale read, primary replaced",
+  );
+  check(
+    snapP2.stale &&
+      snapP2.sourceErrors.override === "get_resync_reports: corrupt" &&
+      snapP2.sourceErrors.primary === null &&
+      snapP2.sourceObservedAt.override === 1000 &&
+      snapP2.sourceObservedAt.dirty === 2000 &&
+      snapP2.sourceObservedAt.primary === 2000 &&
+      snapP2.lastObservedAt === 1000 &&
+      snapP2.error === "get_resync_reports: corrupt",
+    "partial failure: override stale at t=1000, others fresh at t=2000, snapshot not announced all-fresh",
+  );
+
+  // t=3000: override valid [] now clears only the override slice.
+  const p3 = applyBaseObservation(
+    p2,
+    mkAvailable({
+      primary: srcAvail([w2], 3),
+      override: srcAvail([], 3),
+      dirty: srcAvail([], 3),
+      sprite: srcAvail([], 3),
+    }),
+    3000,
+  );
+  const snapP3 = problemsSnapshotFromState(p3);
+  eq(
+    snapP3.issues.map((i) => i.id),
+    ["w2"],
+    "valid [] per source: override cleared, primary kept",
+  );
+  check(
+    !snapP3.stale &&
+      snapP3.sourceErrors.override === null &&
+      snapP3.lastObservedAt === 3000,
+    "valid [] per source: stale cleared, all sources observed at t=3000",
+  );
+
+  // ── Primary failure carrying secondary observations ──
+  // The primary slice keeps its last valid read (stale, error
+  // shown) while the same pass's override/sprite observations
+  // still apply to their own slices.
+  const p4 = applyBaseObservation(
+    p3,
+    {
+      status: "invalid",
+      error: "get_validation_issues_wasm: corrupt",
+      sources: {
+        primary: srcFail("invalid", "get_validation_issues_wasm: corrupt", 4),
+        override: srcAvail([ov2], 4),
+        dirty: srcAvail([], 4),
+        sprite: srcAvail([spZ], 4),
+      },
+    },
+    4000,
+  );
+  const snapP4 = problemsSnapshotFromState(p4);
+  eq(
+    snapP4.issues.map((i) => i.id),
+    ["w2", "override-stale-inst2", "sprite-image-z.png"],
+    "primary failure with secondaries: primary stale kept, override and sprite applied",
+  );
+  check(
+    snapP4.stale &&
+      snapP4.error === "get_validation_issues_wasm: corrupt" &&
+      snapP4.sourceObservedAt.primary === 3000 &&
+      snapP4.sourceObservedAt.override === 4000 &&
+      snapP4.sourceObservedAt.sprite === 4000,
+    "primary failure with secondaries: primary error at t=3000 read, secondaries fresh at t=4000",
   );
 }
 
@@ -284,6 +637,7 @@ function proofBaseSpriteSliceFailureKeepsLastSprite(): void {
 proofLifecycle();
 proofSpritePrunesBaseCache();
 proofBaseSpriteSliceFailureKeepsLastSprite();
+proofOutOfOrderAndPartialErrors();
 console.log(
   `USEPROBLEMS NODE PROOF (TASK-675): PASS (${assertions} assertions)`,
 );

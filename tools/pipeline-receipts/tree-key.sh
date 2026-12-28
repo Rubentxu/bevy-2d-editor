@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 # TASK-396/402: working-tree fingerprint for pipeline receipts (TASK-296/390).
-# Prints the 64-hex treeKey: sha256 over `git diff HEAD` plus, per untracked
-# file (gitignore respected; frontend/target/ build residue excluded), a
+# TASK-694: the payload now starts with the HEAD sha line, so two different
+# clean commits fingerprint differently (an empty `git diff HEAD` alone
+# could not distinguish them, letting a stamp/receipt minted on one clean
+# commit claim evidence for another). Prints the 64-hex treeKey: sha256
+# over "<HEAD>\n" + `git diff HEAD` plus, per untracked file (gitignore
+# respected; frontend/target/ build residue excluded), a
 # "<sha256(content)> <path>" line. This is the ONLY implementation of the
 # fingerprint algorithm: JS consumers (scripts/backlog-close.mjs) invoke
 # this script instead of reimplementing it, and receipts.test.mjs proves
@@ -23,7 +27,18 @@ payload=$(mktemp) || {
   exit 1
 }
 trap 'rm -f "$payload"' EXIT
+head=$(git rev-parse HEAD) || {
+  echo "tree-key: cannot read HEAD; fingerprint NOT computed" >&2
+  exit 1
+}
+case "$head" in
+  *[!0-9a-f]*|'')
+    echo "tree-key: malformed HEAD '$head'; fingerprint NOT computed" >&2
+    exit 1
+    ;;
+esac
 {
+  printf '%s\n' "$head" || exit 1
   git diff HEAD || exit 1
   git ls-files --others --exclude-standard -z -- ':(exclude)frontend/target' | while IFS= read -r -d '' f; do
     [ -f "$f" ] || continue

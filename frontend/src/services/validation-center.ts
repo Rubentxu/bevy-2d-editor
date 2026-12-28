@@ -151,15 +151,16 @@ interface WasmValidationIssue {
  * and logic validation issues.
  */
 async function getWasmIssues(): Promise<ValidationIssue[]> {
-  try {
-    await waitForEngine();
-  } catch {
-    return [];
-  }
+  // No catch→[] here (TASK-701): an engine/bridge failure must reach
+  // the aggregator so it is classified `invalid`/`absent` for the
+  // primary slice instead of masquerading as a valid empty list.
+  await waitForEngine();
   const raw = await callBridge("get_validation_issues_wasm");
-  const parsed: WasmValidationIssue[] =
-    typeof raw === "string" ? JSON.parse(raw) : raw;
-  return parsed.map((iss) => ({
+  const parsed: unknown = typeof raw === "string" ? JSON.parse(raw) : raw;
+  if (!Array.isArray(parsed)) {
+    throw new Error("invalid validation payload: expected an array");
+  }
+  return (parsed as WasmValidationIssue[]).map((iss) => ({
     ...iss,
     category: iss.category as ValidationIssue["category"],
     domain: categoryToDomain(iss.category as ValidationIssue["category"]),
@@ -181,14 +182,16 @@ export interface ResyncReport {
 }
 
 async function getOverrideResyncIssues(): Promise<ValidationIssue[]> {
-  try {
-    await waitForEngine();
-  } catch {
-    return [];
-  }
+  // No catch→[] (TASK-701): failures propagate to the aggregator's
+  // per-source classification (override slice invalid/absent).
+  await waitForEngine();
   const result = await callBridge("get_resync_reports");
-  const reports: Array<[string, ResyncReport]> =
+  const parsed: unknown =
     typeof result === "string" ? JSON.parse(result) : result;
+  if (!Array.isArray(parsed)) {
+    throw new Error("invalid resync payload: expected an array");
+  }
+  const reports = parsed as Array<[string, ResyncReport]>;
   const issues: ValidationIssue[] = [];
 
   for (const [instanceId, report] of reports) {
@@ -246,32 +249,31 @@ interface SceneInfo {
 }
 
 async function listScenesExtended(): Promise<SceneInfo[]> {
-  try {
-    await waitForEngine();
-  } catch {
-    return [];
-  }
+  // No catch→[] (TASK-701): failures propagate to the aggregator's
+  // per-source classification (dirty slice invalid/absent).
+  await waitForEngine();
   const result = await callBridge("list_scenes_extended");
-  return typeof result === "string" ? JSON.parse(result) : result;
+  const parsed: unknown =
+    typeof result === "string" ? JSON.parse(result) : result;
+  if (!Array.isArray(parsed)) {
+    throw new Error("invalid scenes payload: expected an array");
+  }
+  return parsed as SceneInfo[];
 }
 
 async function getDirtySceneIssues(): Promise<ValidationIssue[]> {
-  try {
-    const scenes = await listScenesExtended();
-    return scenes
-      .filter((s) => s.is_dirty)
-      .map((s): ValidationIssue => ({
-        id: `dirty-scene-${s.id}`,
-        severity: "info",
-        category: "dirty",
-        domain: "scene",
-        code: "dirty_scene",
-        message: `Scene "${s.name}" has unsaved changes`,
-        affected_scene_id: s.id,
-      }));
-  } catch {
-    return [];
-  }
+  const scenes = await listScenesExtended();
+  return scenes
+    .filter((s) => s.is_dirty)
+    .map((s): ValidationIssue => ({
+      id: `dirty-scene-${s.id}`,
+      severity: "info",
+      category: "dirty",
+      domain: "scene",
+      code: "dirty_scene",
+      message: `Scene "${s.name}" has unsaved changes`,
+      affected_scene_id: s.id,
+    }));
 }
 
 // ── Schema authoring issues ────────────────────────────────────────────────────
@@ -390,6 +392,31 @@ export function decodeDiagnosticList(raw: unknown): DiagnosticListResult {
   };
 }
 
+/**
+ * Per-source query generations (TASK-701). Each counter is allocated
+ * when a fetch for that source *starts*, so an observation carries the
+ * sequence of the query that produced it even when overlapping
+ * queries finish out of order: a late-finishing older query bears a
+ * smaller generation than the newer query that already applied, and
+ * holders (`useProblems`) drop it instead of letting it overwrite
+ * fresher information. Sources are independent: primary, override,
+ * dirty and sprite each keep their own counter, status and last
+ * valid read.
+ */
+export type ValidationSourceId = "primary" | "override" | "dirty" | "sprite";
+
+const _sourceGenerations: Record<ValidationSourceId, number> = {
+  primary: 0,
+  override: 0,
+  dirty: 0,
+  sprite: 0,
+};
+
+function nextSourceGeneration(source: ValidationSourceId): number {
+  _sourceGenerations[source] += 1;
+  return _sourceGenerations[source];
+}
+
 type SpriteDiagnosticGetter =
   | "get_sprite_image_diagnostics"
   | "get_sprite_material_diagnostics"
@@ -412,11 +439,20 @@ async function fetchDiagnosticList(
   return { status: decoded.status, error: `${name}: ${decoded.error}` };
 }
 
-/** Discriminated sprite-diagnostics observation (TASK-675). */
+/**
+ * Discriminated sprite-diagnostics observation (TASK-675), stamped
+ * with the sprite query generation allocated at fetch start
+ * (TASK-701) so holders can drop a late-finishing older poll.
+ */
 export type SpriteIssuesResult =
-  | { status: "available"; issues: ValidationIssue[] }
-  | { status: "invalid"; error: string }
-  | { status: "absent"; error: string };
+  | {
+      status: "available";
+      issues: ValidationIssue[];
+      generation?: number;
+      observedAt?: number;
+    }
+  | { status: "invalid"; error: string; generation?: number }
+  | { status: "absent"; error: string; generation?: number };
 
 /**
  * TASK-84 AC3: mirror the Sprite2D bridge diagnostics as validation
@@ -500,12 +536,17 @@ export function mapSpriteDiagnostics(
  * or engine is unavailable. Never throws.
  */
 export async function fetchSpriteIssues(): Promise<SpriteIssuesResult> {
+  // Generation allocated at fetch start (TASK-701): if this poll
+  // finishes after a newer one already applied, its smaller
+  // generation tells the holder to drop it.
+  const generation = nextSourceGeneration("sprite");
   try {
     await waitForEngine();
   } catch (error) {
     return {
       status: "absent",
       error: `engine not ready: ${errorText(error)}`,
+      generation,
     };
   }
   const [images, materials, textures] = await Promise.all([
@@ -513,12 +554,14 @@ export async function fetchSpriteIssues(): Promise<SpriteIssuesResult> {
     fetchDiagnosticList("get_sprite_material_diagnostics"),
     fetchDiagnosticList("get_texture_profile_diagnostics"),
   ]);
-  if (images.status !== "available") return images;
-  if (materials.status !== "available") return materials;
-  if (textures.status !== "available") return textures;
+  if (images.status !== "available") return { ...images, generation };
+  if (materials.status !== "available") return { ...materials, generation };
+  if (textures.status !== "available") return { ...textures, generation };
   return {
     status: "available",
     issues: mapSpriteDiagnostics(images.items, materials.items, textures.items),
+    generation,
+    observedAt: Date.now(),
   };
 }
 
@@ -542,25 +585,63 @@ export async function fetchSpriteIssues(): Promise<SpriteIssuesResult> {
  * state instead of a false "healthy" empty list.
  */
 /**
- * Discriminated result of one full validation aggregation (TASK-675).
- * `available` carries the non-sprite issues plus the sprite slice's
- * own discriminated result from the same single fetch, so a sprite
- * failure never masquerades as a valid empty sprite list.
- * `invalid` = a present payload could not be decoded;
- * `absent` = the primary getter is unavailable. Never throws.
+ * One source's slice of an aggregation pass (TASK-701): primary,
+ * override, dirty and sprite each report their own discriminated
+ * status, the generation allocated when that source's fetch started,
+ * and their own items/timestamp when `available`. A failed slice
+ * carries no items — holders keep their last valid read for that
+ * source and mark it stale instead of retiring it as empty.
+ */
+export type ValidationSourceObservation =
+  | {
+      status: "available";
+      items: ValidationIssue[];
+      generation: number;
+      observedAt: number;
+    }
+  | { status: "invalid" | "absent"; error: string; generation: number };
+
+export type ValidationSourceObservations = Record<
+  ValidationSourceId,
+  ValidationSourceObservation
+>;
+
+/**
+ * Discriminated result of one full validation aggregation (TASK-675,
+ * per-source since TASK-701). The top-level status still describes
+ * the primary WASM source (`invalid` = present payload could not be
+ * decoded, `absent` = primary getter unavailable); the secondary
+ * sources ride along in `sources` from the same pass — including on
+ * a primary failure, so a valid `[]` from override/dirty/sprite
+ * clears only its own slice while the primary slice stays stale.
+ * `available` carries the non-sprite issues of the slices that
+ * succeeded (WASM, override, dirty, schema, AI) plus the sprite
+ * slice's own discriminated result, so no failure masquerades as a
+ * valid empty list. Never throws.
  */
 export type ValidationIssuesResult =
   | {
       status: "available";
-      /** Aggregated non-sprite issues (WASM, override, dirty, schema, AI). */
+      /** Aggregated issues of the available non-sprite slices (WASM, override, dirty, schema, AI). */
       issues: ValidationIssue[];
       /** Sprite slice of the same fetch, discriminated on its own. */
       sprite: SpriteIssuesResult;
+      /** Per-source observations of this pass (TASK-701), when present. */
+      sources?: ValidationSourceObservations;
+      /** Schema/AI issues drained by this pass (empty unless primary succeeded). */
+      localIssues?: ValidationIssue[];
+      /** Primary source generation of this pass. */
+      generation: number;
       /** When this observation was taken (epoch ms). */
       observedAt: number;
     }
-  | { status: "invalid"; error: string }
-  | { status: "absent"; error: string };
+  | {
+      status: "invalid" | "absent";
+      error: string;
+      /** Per-source observations of this pass, when fetched (TASK-701). */
+      sources?: ValidationSourceObservations;
+      sprite?: SpriteIssuesResult;
+    };
 
 /** Dedupe by id (last wins) and sort errors → warnings → info, then domain, then code. */
 function dedupeAndSortIssues(issues: ValidationIssue[]): ValidationIssue[] {
@@ -581,46 +662,101 @@ function dedupeAndSortIssues(issues: ValidationIssue[]): ValidationIssue[] {
 }
 
 /**
- * One discriminated aggregation pass (TASK-675): the current unified
- * aggregator (`getAllValidationIssues`) with its sprite slice exposed
- * instead of silently flattened to []. The schema/AI queues are
- * drained only after the WASM source succeeds, so a failed load
- * never loses registered issues. Never throws.
+ * Classify one source failure (TASK-701): a missing getter / engine
+ * not ready is `absent`, a present-but-undecodable payload (or any
+ * other bridge throw) is `invalid`. The error names the bridge call.
  */
-export async function getAllValidationIssuesResult(): Promise<ValidationIssuesResult> {
-  let wasmIssues: ValidationIssue[];
-  try {
-    wasmIssues = await getWasmIssues();
-  } catch (error) {
-    const message = errorText(error);
-    return message.includes("export not available")
-      ? { status: "absent", error: message }
-      : { status: "invalid", error: message };
-  }
-  try {
-    const [overrideIssues, dirtyIssues, schemaIssues, aiFailures, sprite] =
-      await Promise.all([
-        getOverrideResyncIssues().catch(() => []),
-        getDirtySceneIssues().catch(() => []),
-        Promise.resolve(getSchemaIssues()),
-        Promise.resolve(getAIProposalFailures()),
-        fetchSpriteIssues(),
-      ]);
+function fetchValidationSource(
+  source: Exclude<ValidationSourceId, "sprite">,
+  label: string,
+  fetcher: () => Promise<ValidationIssue[]>,
+): Promise<ValidationSourceObservation> {
+  const generation = nextSourceGeneration(source);
+  return fetcher().then(
+    (items): ValidationSourceObservation => ({
+      status: "available",
+      items,
+      generation,
+      observedAt: Date.now(),
+    }),
+    (error: unknown): ValidationSourceObservation => {
+      const message = errorText(error);
+      const status = /export not available|not ready|unavailable/i.test(message)
+        ? "absent"
+        : "invalid";
+      return { status, error: `${label}: ${message}`, generation };
+    },
+  );
+}
+
+function spriteSourceObservation(
+  sprite: SpriteIssuesResult,
+): ValidationSourceObservation {
+  const generation = sprite.generation ?? 0;
+  if (sprite.status === "available") {
     return {
       status: "available",
-      issues: dedupeAndSortIssues([
-        ...wasmIssues,
-        ...overrideIssues,
-        ...dirtyIssues,
-        ...schemaIssues,
-        ...aiFailures,
-      ]),
-      sprite,
-      observedAt: Date.now(),
+      items: sprite.issues,
+      generation,
+      observedAt: sprite.observedAt ?? Date.now(),
     };
-  } catch (error) {
-    return { status: "invalid", error: errorText(error) };
   }
+  return { status: sprite.status, error: sprite.error, generation };
+}
+
+/**
+ * One discriminated aggregation pass (TASK-675, per-source since
+ * TASK-701): every source — primary, override, dirty, sprite — is
+ * fetched and reported on its own, with no catch→[] anywhere, so a
+ * failed source never retires its alerts as if a valid empty list
+ * had arrived. The schema/AI queues are drained only after the
+ * primary source succeeds, so a failed load never loses registered
+ * issues; when the primary fails, the secondary observations from
+ * the same pass still ride along so their slices can move (or be
+ * cleared by a valid `[]`) independently. Never throws.
+ */
+export async function getAllValidationIssuesResult(): Promise<ValidationIssuesResult> {
+  const primary = await fetchValidationSource(
+    "primary",
+    "get_validation_issues_wasm",
+    getWasmIssues,
+  );
+  const localIssues =
+    primary.status === "available"
+      ? [...getSchemaIssues(), ...getAIProposalFailures()]
+      : [];
+  const [override, dirty, sprite] = await Promise.all([
+    fetchValidationSource(
+      "override",
+      "get_resync_reports",
+      getOverrideResyncIssues,
+    ),
+    fetchValidationSource("dirty", "list_scenes_extended", getDirtySceneIssues),
+    fetchSpriteIssues(),
+  ]);
+  const sources: ValidationSourceObservations = {
+    primary,
+    override,
+    dirty,
+    sprite: spriteSourceObservation(sprite),
+  };
+  if (primary.status !== "available") {
+    return { status: primary.status, error: primary.error, sources, sprite };
+  }
+  return {
+    status: "available",
+    issues: dedupeAndSortIssues([
+      ...primary.items,
+      ...(override.status === "available" ? override.items : []),
+      ...(dirty.status === "available" ? dirty.items : []),
+      ...localIssues,
+    ]),
+    sprite,
+    sources,
+    localIssues,
+    generation: primary.generation,
+    observedAt: Date.now(),
+  };
 }
 
 export async function getAllValidationIssues(): Promise<ValidationIssue[]> {
@@ -630,9 +766,10 @@ export async function getAllValidationIssues(): Promise<ValidationIssue[]> {
     // error state instead of a false "healthy" empty list.
     throw new Error(result.error);
   }
-  // Secondary mirrors stay lenient here ([]): a sprite failure only
-  // drops the sprite slice from this legacy flat list, while the
-  // discriminated result above surfaces it to `useProblems`.
+  // Secondary sources stay lenient here: a failed override/dirty/
+  // sprite slice contributes nothing to this legacy flat list, while
+  // the discriminated result above surfaces each slice's own status
+  // to `useProblems` (TASK-701).
   const spriteIssues =
     result.sprite.status === "available" ? result.sprite.issues : [];
   return dedupeAndSortIssues([...result.issues, ...spriteIssues]);

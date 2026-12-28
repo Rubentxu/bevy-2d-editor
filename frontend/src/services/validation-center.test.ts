@@ -22,6 +22,11 @@
  *   stays `invalid` beside available primary issues; the legacy
  *   flat list stays lenient for secondaries but still throws on a
  *   primary failure (TASK-343), without draining the schema queue
+ * - TASK-701 per-source: override/dirty failures are reported as
+ *   their own `invalid`/`absent` slices (never catch→[]), a valid
+ *   `[]` is `available` for exactly that source, every source
+ *   carries a generation that grows per pass, and a primary
+ *   failure still carries the secondary observations of the pass
  */
 
 import { getEngineBridge } from "../engine-bridge";
@@ -381,6 +386,213 @@ async function proofAggregatorPrimaryFailure(): Promise<void> {
   );
 }
 
+// ── TASK-701 per-source partial failures + generations ─────────────
+
+const RESYNC_ORPHANED = JSON.stringify([
+  ["inst1", { active: 0, orphaned: 1, stale: 0, conflict: 0, rebound: 0 }],
+]);
+const SCENES_ONE_DIRTY = JSON.stringify([
+  { id: "scene1", name: "Main", is_dirty: true, is_active: true },
+]);
+
+async function proofPerSourcePartialFailures(): Promise<void> {
+  // Override corrupt: its own slice is invalid (never available
+  // []), primary + dirty + sprite still deliver their issues.
+  installBridge({
+    ...countingBridge({}),
+    get_resync_reports: () => "not-json{",
+    list_scenes_extended: () => SCENES_ONE_DIRTY,
+  });
+  const overrideCorrupt = await getAllValidationIssuesResult();
+  check(
+    overrideCorrupt.status === "available",
+    "per-source override-corrupt: top level still available (primary ok)",
+  );
+  if (overrideCorrupt.status !== "available") return;
+  const ocSources = overrideCorrupt.sources;
+  check(
+    ocSources !== undefined,
+    "per-source override-corrupt: sources present on available result",
+  );
+  if (!ocSources) return;
+  check(
+    ocSources.override.status === "invalid" &&
+      (ocSources.override as { error: string }).error.includes(
+        "get_resync_reports",
+      ),
+    "per-source override-corrupt: override slice invalid, naming the getter (no catch→[])",
+  );
+  check(
+    ocSources.dirty.status === "available" &&
+      (ocSources.dirty as { items: { id: string }[] }).items[0]?.id ===
+        "dirty-scene-scene1",
+    "per-source override-corrupt: dirty slice available with its issue",
+  );
+  eq(
+    overrideCorrupt.issues.map((i) => i.id).sort(),
+    ["dirty-scene-scene1", "w1"],
+    "per-source override-corrupt: flat issues keep primary+dirty, drop only override",
+  );
+  const legacyAfterOverride = await getAllValidationIssues();
+  eq(
+    legacyAfterOverride.map((i) => i.id).sort(),
+    ["dirty-scene-scene1", "sprite-image-hero.png", "w1"],
+    "legacy after override-corrupt: no throw, override slice only dropped",
+  );
+
+  // Override getter missing: absent, not invalid and not [].
+  const withoutOverride = { ...countingBridge({}) };
+  delete withoutOverride["get_resync_reports"];
+  installBridge(withoutOverride);
+  const overrideAbsent = await getAllValidationIssuesResult();
+  check(
+    overrideAbsent.status === "available" &&
+      overrideAbsent.sources?.override.status === "absent",
+    "per-source override-absent: missing getter is absent for override only",
+  );
+
+  // Dirty corrupt + non-array: dirty slice invalid, named; the
+  // valid override slice still delivers its issue.
+  installBridge({
+    ...countingBridge({}),
+    get_resync_reports: () => RESYNC_ORPHANED,
+    list_scenes_extended: () => "corrupt{",
+  });
+  const dirtyCorrupt = await getAllValidationIssuesResult();
+  check(
+    dirtyCorrupt.status === "available" &&
+      dirtyCorrupt.sources?.dirty.status === "invalid" &&
+      dirtyCorrupt.sources.override.status === "available" &&
+      dirtyCorrupt.issues.some((i) => i.id === "override-orphaned-inst1"),
+    "per-source dirty-corrupt: dirty invalid, override issue kept",
+  );
+
+  installBridge({
+    ...countingBridge({}),
+    list_scenes_extended: () => '{"id":"scene1"}',
+  });
+  const dirtyNonArray = await getAllValidationIssuesResult();
+  check(
+    dirtyNonArray.status === "available" &&
+      dirtyNonArray.sources?.dirty.status === "invalid",
+    "per-source dirty-nonarray: non-array payload is invalid, not empty",
+  );
+
+  // Valid [] differs per source: with override/dirty getters
+  // returning [], those slices are available with no items while a
+  // corrupt sprite getter stays invalid.
+  installBridge({
+    ...countingBridge({}),
+    get_sprite_image_diagnostics: () => "corrupt{",
+  });
+  const emptySecondaries = await getAllValidationIssuesResult();
+  check(
+    emptySecondaries.status === "available",
+    "per-source valid []: top level available",
+  );
+  if (emptySecondaries.status !== "available" || !emptySecondaries.sources) {
+    return;
+  }
+  const esSources = emptySecondaries.sources;
+  check(
+    esSources.override.status === "available" &&
+      (esSources.override as { items: unknown[] }).items.length === 0 &&
+      esSources.dirty.status === "available" &&
+      esSources.sprite.status === "invalid",
+    "per-source valid []: override/dirty available-empty, sprite invalid — slices independent",
+  );
+}
+
+async function proofPrimaryFailureCarriesSecondaries(): Promise<void> {
+  registerSchemaIssue({
+    severity: "warning",
+    category: "schema",
+    domain: "code",
+    code: "schema_after_primary_failure",
+    message: "must survive the failed pass",
+  });
+  installBridge({
+    ...countingBridge({}),
+    get_validation_issues_wasm: () => "not-json{",
+    get_resync_reports: () => RESYNC_ORPHANED,
+    list_scenes_extended: () => SCENES_ONE_DIRTY,
+  });
+  const failed = await getAllValidationIssuesResult();
+  check(
+    failed.status === "invalid",
+    "primary-failure-carries: top level invalid (primary corrupt)",
+  );
+  const failedSources = failed.sources;
+  check(
+    failedSources !== undefined &&
+      failedSources.override.status === "available" &&
+      failedSources.dirty.status === "available" &&
+      failedSources.sprite.status === "available",
+    "primary-failure-carries: secondary observations ride the failed pass",
+  );
+  check(
+    failedSources?.primary.status === "invalid" &&
+      failed.sprite?.status === "available",
+    "primary-failure-carries: primary slice invalid beside available sprite",
+  );
+
+  installBridge(countingBridge({}));
+  const recovered = await getAllValidationIssuesResult();
+  check(
+    recovered.status === "available" &&
+      recovered.issues.some((i) => i.code === "schema_after_primary_failure"),
+    "primary-failure-carries: schema queue not drained by the failed pass",
+  );
+}
+
+async function proofSourceGenerationsIncrease(): Promise<void> {
+  installBridge(countingBridge({}));
+  const first = await getAllValidationIssuesResult();
+  const second = await getAllValidationIssuesResult();
+  check(
+    first.status === "available" && second.status === "available",
+    "generations: both passes available",
+  );
+  if (first.status !== "available" || second.status !== "available") return;
+  const gens = (r: typeof first) => ({
+    primary: r.sources?.primary.generation ?? -1,
+    override: r.sources?.override.generation ?? -1,
+    dirty: r.sources?.dirty.generation ?? -1,
+    sprite: r.sources?.sprite.generation ?? -1,
+  });
+  const g1 = gens(first);
+  const g2 = gens(second);
+  check(
+    g1.primary > 0 &&
+      g2.primary > g1.primary &&
+      g2.override > g1.override &&
+      g2.dirty > g1.dirty &&
+      g2.sprite > g1.sprite,
+    "generations: every source generation grows pass over pass (primary/override/dirty/sprite)",
+  );
+
+  // Standalone sprite polls share the sprite counter with the
+  // aggregator's sprite slice, so overlap stays comparable.
+  const poll = await fetchSpriteIssues();
+  check(
+    poll.status === "available" && (poll.generation ?? 0) > g2.sprite,
+    "generations: standalone sprite poll generation continues the sprite sequence",
+  );
+
+  // A corrupt material getter is named when image is fine.
+  installBridge({
+    get_sprite_image_diagnostics: () => SPRITE_IMAGE_PAYLOAD,
+    get_sprite_material_diagnostics: () => "corrupt{",
+    get_texture_profile_diagnostics: () => EMPTY_LIST,
+  });
+  const materialCorrupt = await fetchSpriteIssues();
+  check(
+    materialCorrupt.status === "invalid" &&
+      materialCorrupt.error.includes("get_sprite_material_diagnostics"),
+    "sprite fetch: corrupt material getter is invalid and named (image ok)",
+  );
+}
+
 // ── main ─────────────────────────────────────────────────────────────
 
 async function main(): Promise<void> {
@@ -390,6 +602,9 @@ async function main(): Promise<void> {
   await proofAggregatorSinglePass();
   await proofAggregatorSpriteCorruptStaysInvalid();
   await proofAggregatorPrimaryFailure();
+  await proofPerSourcePartialFailures();
+  await proofPrimaryFailureCarriesSecondaries();
+  await proofSourceGenerationsIncrease();
   console.log(
     `VALIDATION-CENTER NODE PROOF (TASK-675): PASS (${assertions} assertions)`,
   );

@@ -664,7 +664,14 @@ test("TASK-399 receipt validity is reported and never omits a step", (t) => {
   const writeReceipt = (v) => writeFileSync(receiptPath, typeof v === "string" ? v : JSON.stringify(v));
   const opts = { head: "h1", treeKey: "t1", metadataLoader: () => galleryMeta };
 
-  writeReceipt({ head: "h1", treeKey: "t1", source: "pipelines/ci/quick.pipeline.kts", checks: quickChecks });
+  // TASK-694: a valid receipt must carry complete run identity.
+  const quickRun = {
+    runId: "run-fixture", source: "pipelines/ci/quick.pipeline.kts", profile: "quick",
+    headStart: "h1", headEnd: "h1", treeKeyStart: "t1", treeKeyEnd: "t1",
+    startedAt: "2026-01-01T00:00:00Z", endedAt: "2026-01-01T00:01:00Z",
+    targetDir: "/tmp/target", tool: { git: "git version fixture", node: "v-fixture" },
+  };
+  writeReceipt({ head: "h1", treeKey: "t1", source: "pipelines/ci/quick.pipeline.kts", checks: quickChecks, run: quickRun });
   let plan = planSelection(root, files, opts);
   assert.equal(plan.receipt.status, "valid");
   assert.deepEqual(commandsOf(plan), base, "a valid receipt removes no step; gates stay intact");
@@ -674,7 +681,7 @@ test("TASK-399 receipt validity is reported and never omits a step", (t) => {
   assert.equal(plan.receipt.status, "stale");
   assert.deepEqual(commandsOf(plan), base);
 
-  writeReceipt({ head: "h1", treeKey: "t1", source: "pipelines/ci/quick.pipeline.kts", checks: ["inventory"] });
+  writeReceipt({ head: "h1", treeKey: "t1", source: "pipelines/ci/quick.pipeline.kts", checks: ["inventory"], run: quickRun });
   plan = planSelection(root, files, opts);
   assert.equal(plan.receipt.status, "incomplete");
   assert.deepEqual(commandsOf(plan), base);
@@ -987,6 +994,13 @@ test("TASK-404 a valid receipt is informational on a transitive plan and removes
       treeKey: "t1",
       source: "pipelines/ci/quick.pipeline.kts",
       checks: ["inventory", "pipelines-validate", "frontend-node-tests", "editor-model-lib"],
+      // TASK-694: complete run identity for a valid receipt fixture.
+      run: {
+        runId: "run-fixture", source: "pipelines/ci/quick.pipeline.kts", profile: "quick",
+        headStart: "h1", headEnd: "h1", treeKeyStart: "t1", treeKeyEnd: "t1",
+        startedAt: "2026-01-01T00:00:00Z", endedAt: "2026-01-01T00:01:00Z",
+        targetDir: "/tmp/target", tool: { git: "git version fixture", node: "v-fixture" },
+      },
     }),
   );
   const files = ["crates/demo/src/lib.rs"];

@@ -817,8 +817,11 @@ export function quickReceiptStatus(root, { head = null, treeKey = null } = {}) {
   if (problems.some((p) => p.code === "not-object")) {
     return { status: "unparseable", detail: "receipt is not a JSON object" };
   }
-  if (problems.some((p) => p.code === "head" || p.code === "treeKey" || p.code === "source")) {
-    return { status: "stale", detail: problems[0].message };
+  // TASK-694: a "run" problem (missing/incomplete run identity) is
+  // stale evidence too — an old-format receipt is never valid here.
+  if (problems.some((p) => p.code === "head" || p.code === "treeKey" || p.code === "source" || p.code === "run")) {
+    const first = problems.find((p) => ["head", "treeKey", "source", "run"].includes(p.code)) ?? problems[0];
+    return { status: "stale", detail: first.message };
   }
   const missing = problems.filter((p) => p.code === "checks").map((p) => p.message.replace('checks[] lacks required check "', "").replace('"', ""));
   return { status: "incomplete", detail: `checks[] lacks: ${missing.join(", ")}` };

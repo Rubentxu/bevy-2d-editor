@@ -2,11 +2,14 @@
 pipeline {
     stages {
         // Capture start tree first; receipt minting refuses if the tree changed (TASK-402).
+        // TASK-694: the stamp is a per-run identity (runId + HEAD inicial +
+        // huella + herramienta/target/perfil + origen); a second concurrent
+        // quick run on the same stamp path is refused at capture.
         stage("suite-inventory") {
             sh(
             """
             set -e
-            tools/pipeline-receipts/capture-start-tree.sh target/pipeline-receipts/.quick-start.tree || { echo "ERROR suite-inventory: cannot capture start tree fingerprint; gate aborted (no receipt will be minted)"; exit 1; }
+            tools/pipeline-receipts/capture-start-tree.sh target/pipeline-receipts/.quick-start.tree pipelines/ci/quick.pipeline.kts quick || { echo "ERROR suite-inventory: cannot capture start tree fingerprint; gate aborted (no receipt will be minted)"; exit 1; }
             node tools/pipeline-inventory/inventory.mjs
             """
             )
@@ -32,7 +35,7 @@ pipeline {
             sh(
             """
             set -e
-            tools/pipeline-receipts/record-receipt.sh target/pipeline-receipts/quick.json pipelines/ci/quick.pipeline.kts '["inventory","pipelines-validate","frontend-node-tests","editor-model-lib"]' '' target/pipeline-receipts/.quick-start.tree || { echo "ERROR record-quick-receipt: receipt NOT recorded (see cause above); quick evidence NOT minted"; exit 1; }
+            tools/pipeline-receipts/record-receipt.sh target/pipeline-receipts/quick.json pipelines/ci/quick.pipeline.kts '["inventory","pipelines-validate","frontend-node-tests","editor-model-lib"]' '' target/pipeline-receipts/.quick-start.tree quick || { echo "ERROR record-quick-receipt: receipt NOT recorded (see cause above); quick evidence NOT minted"; exit 1; }
             """
             )
         }
