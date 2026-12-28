@@ -1,9 +1,10 @@
 ---
 id: TASK-706
 title: Incluir identidad y estado del optimizador en la caché WASM
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-28T21:42:18Z'
+updated_date: '2026-12-28T22:06:34Z'
 labels:
   - r26
   - r26-b43
@@ -35,7 +36,13 @@ Entregar revisión exacta, pruebas ejecutadas y resultado por AC, evidencia de e
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Resolver PackagingProfile/optimizer antes de comparar; huella incluye versión, modo, flags y estado.
-- [ ] #2 Missing→available, cambio versión/flags y no-opt→optimizado invalidan; legado conservador, no-opt no certifica release óptima.
-- [ ] #3 Pruebas de hash, cache hit válido y cold/warm con artefacto real; NOT_RUN explícito si falta binario.
+- [x] #1 Resolver PackagingProfile/optimizer antes de comparar; huella incluye versión, modo, flags y estado.
+- [x] #2 Missing→available, cambio versión/flags y no-opt→optimizado invalidan; legado conservador, no-opt no certifica release óptima.
+- [x] #3 Pruebas de hash, cache hit válido y cold/warm con artefacto real; NOT_RUN explícito si falta binario.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Cerrada; commit c0fbd31 ya en origin/main (verificado por supervisor). Stamp WASM v2 con identidad del optimizador (estado/fuente/modo/versión/flags) resuelta antes de comparar; legado v1 nunca verifica y fuerza un reempaquetado; --no-opt nunca certifica release óptima. Evidencia: wasm-build.test.mjs 23 pass/0 fail; ensure/verify reales frío y caliente reproducidos por el worker con wasm-opt 133. INCIDENCIA índice compartido: el commit barrió además world_studio.rs+test del worker b04 (contenido íntegro, ya publicado; TASK-708 referenciará el resto de su wave). No se reescribe historial publicado.
+<!-- SECTION:FINAL_SUMMARY:END -->
