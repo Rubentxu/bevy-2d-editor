@@ -97,7 +97,8 @@ use crate::playtest::verify_replay;
 use crate::playtest::PlaytestError;
 #[cfg(feature = "playtest-execution")]
 use crate::playtest::{
-    CorrectionOutcome, diagnose_divergence, parse_replay_text, verify_replay_text,
+    CorrectionOutcome, contrast_replay_text, diagnose_divergence, parse_replay_text,
+    verify_replay_text,
 };
 use crate::scene_service::{SceneService, SemanticError};
 use crate::selection_service::{SelectionService, SelectionStoreError};
@@ -762,8 +763,18 @@ impl PlaygroundSession {
         now_ms: u64,
     ) -> Result<Value, PlaygroundError> {
         let radius = window_radius.unwrap_or_else(crate::playtest::default_window_radius);
-        let mut detail = verify_replay_text(replay_text, radius)?;
-        if !propose_correction {
+        // TASK-634: a package-layer incompatibility (revision/
+        // fingerprint) is a contrast outcome with its own
+        // window, not a bare step error — the Game Inspector
+        // opens the same envelope the Rust API returns.
+        let mut detail = match verify_replay_text(replay_text, radius) {
+            Ok(detail) => detail,
+            Err(error) => match contrast_replay_text(replay_text, radius) {
+                Ok(envelope) if envelope["outcome"] == json!("incompatible") => envelope,
+                _ => return Err(PlaygroundError::from(error)),
+            },
+        };
+        if !propose_correction || detail["outcome"] == json!("incompatible") {
             return Ok(detail);
         }
         // Typed playback for the copilot half (same core, same

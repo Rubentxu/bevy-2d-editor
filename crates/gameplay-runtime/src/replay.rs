@@ -167,6 +167,7 @@ pub const REPLAY_DETERMINISM_LIMITS: &[&str] = &[
     "the only transcendental-adjacent operation in the registered systems is IEEE-754 correctly-rounded sqrt; adding sin/cos/exp/pow systems requires re-declaring these limits and bumping REPLAY_RUNTIME_VERSION",
     "verification requires the identical world fingerprint and runtime version; unknown format/runtime/digest_algo ids fail typed before any tick runs",
     "the header declares its simulation rules version (TASK-633): playback runs the recorded version's tick, an unknown version or one contradicting tick_dt_nanos fails typed before any tick, and pre-versioning recordings read as the historical 10 Hz version",
+    "coordinates compare under POSITION_TOLERANCE (1e-4 world units per axis, SceneSnapshot::compare) when two runs are checked for equivalence; Lab events, entity presence, match outcome and counts always compare exactly; the tick digest is bit-exact only on the recording platform/binary and cross-platform playback must never be required to reproduce it bit-for-bit — inspect the first divergence (tick, entity, field) instead (TASK-634)",
 ];
 
 /// Serde default for [`ReplayHeader::simulation_rules_version`]:
@@ -214,6 +215,98 @@ impl ReplayHeader {
     pub fn declared_rules_version(&self) -> Result<SimulationRulesVersion, String> {
         SimulationRulesVersion::parse(&self.simulation_rules_version)
     }
+
+    /// Package-layer incompatibility of this header (TASK-634),
+    /// if any: the first header field playback cannot accept,
+    /// named with its expected vs recorded value. Pure header
+    /// check mirroring [`Replay::validate`]'s version rules —
+    /// no tick runs and no world is needed. Surfaces that open
+    /// the divergence window for a *package* failure (unknown
+    /// or contradicted simulation-rules revision, unsupported
+    /// format/runtime/digest) report tick 0 (before any tick),
+    /// no entity (the header itself) and this field, using the
+    /// same window shape as a simulation divergence.
+    pub fn package_incompatibility(&self) -> Option<PackageContrast> {
+        if self.format_version != REPLAY_FORMAT_VERSION {
+            return Some(PackageContrast {
+                field: "header.format_version",
+                expected: REPLAY_FORMAT_VERSION.to_string(),
+                actual: self.format_version.to_string(),
+            });
+        }
+        if self.runtime_version != REPLAY_RUNTIME_VERSION {
+            return Some(PackageContrast {
+                field: "header.runtime_version",
+                expected: REPLAY_RUNTIME_VERSION.to_string(),
+                actual: self.runtime_version.to_string(),
+            });
+        }
+        if self.digest_algo != REPLAY_DIGEST_ALGO {
+            return Some(PackageContrast {
+                field: "header.digest_algo",
+                expected: REPLAY_DIGEST_ALGO.to_string(),
+                actual: self.digest_algo.clone(),
+            });
+        }
+        let rules_version = match self.declared_rules_version() {
+            Ok(version) => version,
+            Err(_) => {
+                return Some(PackageContrast {
+                    field: "header.simulation_rules_version",
+                    expected: SimulationRulesVersion::ALL
+                        .iter()
+                        .map(|version| version.id())
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    actual: self.simulation_rules_version.clone(),
+                });
+            }
+        };
+        if self.tick_dt_nanos == 0 {
+            return Some(PackageContrast {
+                field: "header.tick_dt_nanos",
+                expected: "> 0".to_string(),
+                actual: "0".to_string(),
+            });
+        }
+        // Same 1 ms slack as `validate`: absorbs Duration↔f32
+        // conversion noise, never a version-sized gap.
+        const RULES_TICK_TOLERANCE_NANOS: u64 = 1_000_000;
+        let canonical_nanos = rules_version.tick_dt().as_nanos() as u64;
+        if self.tick_dt_nanos.abs_diff(canonical_nanos) > RULES_TICK_TOLERANCE_NANOS {
+            return Some(PackageContrast {
+                field: "header.tick_dt_nanos",
+                expected: format!(
+                    "{}ns for declared version '{}'",
+                    canonical_nanos,
+                    rules_version.id()
+                ),
+                actual: self.tick_dt_nanos.to_string(),
+            });
+        }
+        if self.world_fingerprint.trim().is_empty() {
+            return Some(PackageContrast {
+                field: "header.world_fingerprint",
+                expected: "non-empty".to_string(),
+                actual: self.world_fingerprint.clone(),
+            });
+        }
+        None
+    }
+}
+
+/// One package-layer incompatibility (TASK-634): the header
+/// field playback refused, with expected vs recorded values.
+/// Tick is always 0 (the failure precedes every tick) and
+/// there is no entity — the header is the divergent "entity".
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PackageContrast {
+    /// Dotted header field, e.g. `header.simulation_rules_version`.
+    pub field: &'static str,
+    /// Value(s) this build can play back.
+    pub expected: String,
+    /// Value recorded in the file.
+    pub actual: String,
 }
 
 /// One recorded tick.
@@ -602,6 +695,59 @@ pub enum FirstDifference {
     EncodingDrift,
 }
 
+impl FirstDifference {
+    /// Entity named by this difference, if any (display name
+    /// from the runtime snapshot; document identity resolution
+    /// stays the caller's layer, TASK-268). `None` for
+    /// Lab-event, summary and encoding differences.
+    pub fn entity_name(&self) -> Option<&str> {
+        match self {
+            Self::EntityMissingInPlayback { name }
+            | Self::EntityExtraInPlayback { name }
+            | Self::EntityAxis { name, .. }
+            | Self::EnemyDirection { name, .. } => Some(name),
+            Self::LabEvents { .. } | Self::StateSummary | Self::EncodingDrift => None,
+        }
+    }
+
+    /// Stable field label of the divergent field (TASK-634):
+    /// `translation.x|y|z`, `enemy_direction`, `presence`,
+    /// `lab_events`, `state_summary` or `digest`. This is the
+    /// "campo" every surface shows next to tick and entity; it
+    /// names the observed field only, never a proven cause.
+    pub fn field_label(&self) -> String {
+        match self {
+            Self::EntityAxis { axis, .. } => match axis {
+                0 => "translation.x".to_string(),
+                1 => "translation.y".to_string(),
+                2 => "translation.z".to_string(),
+                other => format!("translation[{other}]"),
+            },
+            Self::EnemyDirection { .. } => "enemy_direction".to_string(),
+            Self::EntityMissingInPlayback { .. } | Self::EntityExtraInPlayback { .. } => {
+                "presence".to_string()
+            }
+            Self::LabEvents { .. } => "lab_events".to_string(),
+            Self::StateSummary => "state_summary".to_string(),
+            Self::EncodingDrift => "digest".to_string(),
+        }
+    }
+
+    /// Stable snake_case kind code of this difference kind.
+    pub fn contrast_kind(&self) -> &'static str {
+        match self {
+            Self::EntityAxis { .. } => "entity_axis",
+            Self::EnemyDirection { .. } => "enemy_direction",
+            Self::EntityMissingInPlayback { .. } | Self::EntityExtraInPlayback { .. } => {
+                "entity_presence"
+            }
+            Self::LabEvents { .. } => "lab_events",
+            Self::StateSummary => "state_summary",
+            Self::EncodingDrift => "encoding_drift",
+        }
+    }
+}
+
 /// Minimal legible field-level diff between the recorded tick
 /// and the playback tick: first missing/extra entity, first
 /// axis or direction mismatch, else first Lab-event or
@@ -913,6 +1059,23 @@ pub struct DivergenceReport {
     /// Recorded ticks in `[tick - radius, tick + radius]`,
     /// clipped to the recording, with per-tick status.
     pub window: Vec<WindowTick>,
+}
+
+impl DivergenceReport {
+    /// Entity named by the first difference, if any.
+    pub fn entity_name(&self) -> Option<&str> {
+        self.first_difference.entity_name()
+    }
+
+    /// Stable field label of the first divergent field.
+    pub fn field_label(&self) -> String {
+        self.first_difference.field_label()
+    }
+
+    /// Stable snake_case kind code of the first difference.
+    pub fn contrast_kind(&self) -> &'static str {
+        self.first_difference.contrast_kind()
+    }
 }
 
 /// Outcome of [`inspect_replay`]: either the whole recording

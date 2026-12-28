@@ -26,8 +26,9 @@ use wasm_bindgen::prelude::wasm_bindgen;
 
 use editor_application::playground_graphic::GraphicPlaygroundFlow;
 use editor_application::playtest::{
-    PlaytestError, default_window_radius, diagnose_divergence, diagnose_divergence_for_entity,
-    inspect_replay_text, parse_replay_text, verify_replay, verify_replay_text,
+    PlaytestError, contrast_replay_text, default_window_radius, diagnose_divergence,
+    diagnose_divergence_for_entity, inspect_replay_text, parse_replay_text, verify_replay,
+    verify_replay_text,
 };
 use editor_model::error_code::ErrorCode;
 use editor_model::ids::StableId;
@@ -232,6 +233,24 @@ pub fn playground_playtest_verify(
     window_radius: Option<u64>,
 ) -> Result<JsValue, JsValue> {
     let envelope = verify_replay_text(
+        replay_json,
+        window_radius.unwrap_or_else(default_window_radius),
+    )
+    .map_err(|e| playtest_throw(&e))?;
+    value_to_js(&envelope)
+}
+
+/// Contrast a replay (TASK-634): the same envelope the Rust
+/// API returns, including package-layer incompatibilities
+/// (`outcome: "incompatible"`, package `contrast` at tick 0,
+/// bounded `temporal_window`) that verify throws on. The
+/// Game Inspector opens this window; no session transfers.
+#[wasm_bindgen]
+pub fn playground_playtest_contrast(
+    replay_json: &str,
+    window_radius: Option<u64>,
+) -> Result<JsValue, JsValue> {
+    let envelope = contrast_replay_text(
         replay_json,
         window_radius.unwrap_or_else(default_window_radius),
     )

@@ -90,6 +90,7 @@ async function bootToEditor(page: Page): Promise<void> {
     () =>
       typeof (window as any).__editorTest__.playground_run_graphic === "function" &&
       typeof (window as any).__editorTest__.playground_playtest_verify === "function" &&
+      typeof (window as any).__editorTest__.playground_playtest_contrast === "function" &&
       typeof (window as any).__editorTest__.playground_playtest_inspect === "function" &&
       typeof (window as any).__editorTest__.playground_playtest_diagnose === "function" &&
       typeof (window as any).__editorTest__.load_scene_json === "function",
@@ -152,6 +153,75 @@ test.describe("Replay bridge + visor (TASK-369)", () => {
     expect(diagnosed.diagnosis.correction.status).toBe("refused");
     expect(diagnosed.diagnosis.correction.code).toBe("insufficient_evidence");
 
+    // ── 2b. TASK-634: contrast opens the same temporal window
+    // the diagnosis report carries (GUI and Rust API alike):
+    // tick/entity/field named, window ticks+statuses identical.
+    const contrasted = await page.evaluate((replayJson) => {
+      const raw = (window as any).__editorTest__.playground_playtest_contrast(
+        replayJson,
+        null,
+      );
+      return typeof raw === "string" ? JSON.parse(raw) : raw;
+    }, tampered);
+    log369("contrast-tampered", {
+      outcome: contrasted?.outcome,
+      contrast: contrasted?.contrast,
+      window: contrasted?.temporal_window?.map(
+        (t: { tick: unknown; status: unknown }) => [t.tick, t.status],
+      ),
+    });
+    expect(contrasted.outcome).toBe("diverged");
+    expect(contrasted.contrast.layer).toBe("simulation");
+    expect(contrasted.contrast.tick).toBe(1);
+    expect(contrasted.contrast.entity_name).toBe("Player");
+    expect(contrasted.contrast.field).toBe("translation.x");
+    expect(contrasted.verification_layers.package.status).toBe("passed");
+    expect(contrasted.verification_layers.simulation.status).toBe("diverged");
+    expect(contrasted.verification_layers.interactive.status).toBe("not_run");
+    const contrastWindow = (
+      contrasted.temporal_window as Array<{ tick: unknown; status: unknown }>
+    ).map((t) => [t.tick, t.status]);
+    const reportWindow = (
+      diagnosed.report.window as Array<{ tick: unknown; status: unknown }>
+    ).map((t) => [t.tick, t.status]);
+    expect(contrastWindow).toEqual(reportWindow);
+
+    // ── 2c. TASK-634: unknown simulation-rules revision is a
+    // package contrast at tick 0 — same envelope shape, no
+    // tick reached, simulation layer not_run.
+    const badRevision = JSON.parse(intact) as {
+      header: Record<string, unknown>;
+    };
+    badRevision.header.simulation_rules_version = "sim-rules-v9-999hz";
+    const incompatible = await page.evaluate((replayJson) => {
+      const raw = (window as any).__editorTest__.playground_playtest_contrast(
+        replayJson,
+        null,
+      );
+      return typeof raw === "string" ? JSON.parse(raw) : raw;
+    }, JSON.stringify(badRevision));
+    log369("contrast-bad-revision", {
+      outcome: incompatible?.outcome,
+      contrast: incompatible?.contrast,
+    });
+    expect(incompatible.outcome).toBe("incompatible");
+    expect(incompatible.contrast.layer).toBe("package");
+    expect(incompatible.contrast.tick).toBe(0);
+    // `null` fields arrive as `undefined` through the
+    // serde_wasm_bindgen map lane — either means "no entity".
+    expect(incompatible.contrast.entity_name ?? null).toBeNull();
+    expect(incompatible.contrast.field).toBe(
+      "header.simulation_rules_version",
+    );
+    expect(incompatible.verification_layers.package.status).toBe("failed");
+    expect(incompatible.verification_layers.simulation.status).toBe("not_run");
+    expect(incompatible.verification_layers.interactive.status).toBe("not_run");
+    for (const t of incompatible.temporal_window as Array<{
+      status: unknown;
+    }>) {
+      expect(t.status).toBe("not_reached");
+    }
+
     // ── 3. Direct bridge: recorded-side inspect. ──
     const inspected = await page.evaluate((replayJson) => {
       const raw = (window as any).__editorTest__.playground_playtest_inspect(
@@ -201,6 +271,11 @@ test.describe("Replay bridge + visor (TASK-369)", () => {
     await expect(divergence).toBeVisible({ timeout: 30_000 });
     await expect(divergence).toContainText("ent-player");
     await expect(divergence).toContainText("Tick: 1");
+    // TASK-634: the visor opens the bounded temporal window
+    // (same ticks the Rust contrast envelope carries).
+    const window = page.getByTestId("pg-divergence-window-0");
+    await expect(window).toBeVisible();
+    await expect(window).toContainText("Tick 1: divergent");
     await expect(page.getByTestId("pg-step-hypotheses-0")).toBeVisible();
     await expect(page.getByTestId("pg-step-correction-0")).toContainText(
       "insufficient_evidence",

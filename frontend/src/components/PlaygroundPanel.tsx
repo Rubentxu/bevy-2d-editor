@@ -259,8 +259,47 @@ function PlaytestDetailSections({
       ? diagnosis.hypotheses
       : [];
   const tick = observation?.tick ?? d.first_divergent_tick;
+  // TASK-634: the unified contrast + temporal window the Rust
+  // API returns (`contrast`, `temporal_window`) — rendered
+  // verbatim so GUI and API Rust open the same window. The
+  // report's structured first difference is the fallback for
+  // envelopes produced before the contrast field existed.
+  const contrast = asRecord(d.contrast);
+  const report = asRecord(d.report);
+  const firstDiffRaw = report ? asRecord(report.first_difference) : null;
+  const firstDiffEntry = firstDiffRaw ? Object.entries(firstDiffRaw)[0] : undefined;
+  const firstDiffKind = firstDiffEntry?.[0];
+  const firstDiff = firstDiffEntry ? asRecord(firstDiffEntry[1]) : null;
+  const firstDiffField = (() => {
+    if (!firstDiffKind) return undefined;
+    if (firstDiffKind === "EntityAxis") {
+      const axis = firstDiff?.axis;
+      return typeof axis === "number" && axis >= 0 && axis <= 2
+        ? `translation.${"xyz"[axis]}`
+        : "translation";
+    }
+    if (firstDiffKind === "EnemyDirection") return "enemy_direction";
+    if (
+      firstDiffKind === "EntityMissingInPlayback" ||
+      firstDiffKind === "EntityExtraInPlayback"
+    )
+      return "presence";
+    if (firstDiffKind === "LabEvents") return "lab_events";
+    if (firstDiffKind === "StateSummary") return "state_summary";
+    if (firstDiffKind === "EncodingDrift") return "digest";
+    return firstDiffKind;
+  })();
+  const windowTicks = Array.isArray(d.temporal_window)
+    ? d.temporal_window
+    : Array.isArray(report?.window)
+      ? report.window
+      : [];
   const hasFacts =
-    observation !== null || tick !== undefined || d.outcome === "diverged";
+    observation !== null ||
+    contrast !== null ||
+    tick !== undefined ||
+    d.outcome === "diverged" ||
+    d.outcome === "incompatible";
   const factDetail =
     (typeof observation?.detail === "string" ? observation.detail : null) ??
     (typeof d.detail === "string" ? d.detail : null) ??
@@ -296,8 +335,53 @@ function PlaytestDetailSections({
                 </li>
               </>
             )}
+            {!observation && (contrast !== null || firstDiff !== null) && (
+              <>
+                {contrast && (
+                  <li>
+                    Layer: {fmtVal(contrast.layer)} · kind{" "}
+                    {fmtVal(contrast.kind)}
+                  </li>
+                )}
+                <li>
+                  Entity:{" "}
+                  {fmtVal(
+                    contrast?.entity_name ??
+                      firstDiff?.name ??
+                      "none (package header)",
+                  )}
+                </li>
+                <li>
+                  Field: {fmtVal(contrast?.field ?? firstDiffField)}
+                </li>
+                {contrast && (
+                  <li>
+                    Expected (recorded): {fmtVal(contrast.expected)} ·
+                    Observed (playback): {fmtVal(contrast.actual)}
+                  </li>
+                )}
+              </>
+            )}
             {factDetail && <li>{factDetail}</li>}
           </ul>
+          {windowTicks.length > 0 && (
+            <div
+              className="pg-divergence-window"
+              data-testid={`pg-divergence-window-${index}`}
+            >
+              <h5>Temporal window</h5>
+              <ul>
+                {windowTicks.map((w, i) => {
+                  const wr = asRecord(w);
+                  return (
+                    <li key={i}>
+                      Tick {fmtVal(wr?.tick)}: {fmtVal(wr?.status)}
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          )}
         </div>
       )}
       {hypotheses.length > 0 && (

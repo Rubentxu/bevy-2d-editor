@@ -1890,6 +1890,10 @@ async function doInitEngine(
     replayJson: string,
     windowRadius?: number | null,
   ) => wasm.playground_playtest_verify(replayJson, windowRadius ?? null);
+  bridgeApi.playground_playtest_contrast = (
+    replayJson: string,
+    windowRadius?: number | null,
+  ) => wasm.playground_playtest_contrast(replayJson, windowRadius ?? null);
   bridgeApi.playground_playtest_inspect = (
     replayJson: string,
     centerTick?: number | null,

@@ -99,7 +99,7 @@ pub use reachability::{
 };
 pub use replay::{
     DEFAULT_DIVERGENCE_WINDOW_RADIUS, DivergenceReport, FirstDifference, InspectionOutcome,
-    REFERENCE_LAB_FINGERPRINT, REPLAY_DETERMINISM_LIMITS, REPLAY_DIGEST_ALGO,
+    PackageContrast, REFERENCE_LAB_FINGERPRINT, REPLAY_DETERMINISM_LIMITS, REPLAY_DIGEST_ALGO,
     REPLAY_FORMAT_VERSION, REPLAY_RUNTIME_VERSION, RenderWindow, RenderWindowTick, Replay,
     ReplayError, ReplayHeader, ReplayTick, ReplayVerdict, WindowStatus, WindowTick,
     reference_tick_dt, render_window,

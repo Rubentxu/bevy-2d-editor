@@ -215,6 +215,62 @@ async function proofGatewayDecoding(): Promise<void> {
     "playtest verify: invalid JSON names the export and the cause",
   );
 
+  // TASK-634: the contrast lane carries the same envelope the
+  // Rust API returns (package incompatibility at tick 0 with
+  // its bounded temporal window) through the gateway verbatim.
+  const contrastEnvelope = {
+    ok: true,
+    outcome: "incompatible",
+    contrast: {
+      layer: "package",
+      kind: "simulation_rules",
+      tick: 0,
+      entity_name: null,
+      field: "header.simulation_rules_version",
+      expected: "sim-rules-v1-10hz, sim-rules-v2-60hz",
+      actual: "sim-rules-v9-999hz",
+    },
+    temporal_window: [
+      { tick: 0, status: "not_reached" },
+      { tick: 1, status: "not_reached" },
+    ],
+    verification_layers: {
+      package: { status: "failed" },
+      simulation: { status: "not_run" },
+      interactive: { status: "not_run" },
+    },
+  };
+  const contrastGateway = createEditorGateway({
+    playground_playtest_contrast: () => JSON.stringify(contrastEnvelope),
+  });
+  const contrastResult = await contrastGateway.contrastPlaygroundReplay("{}");
+  check(
+    contrastResult.ok &&
+      (contrastResult.value as { outcome?: unknown }).outcome ===
+        "incompatible" &&
+      (
+        contrastResult.value as {
+          contrast?: { field?: unknown; tick?: unknown };
+        }
+      ).contrast?.field === "header.simulation_rules_version" &&
+      (
+        contrastResult.value as {
+          contrast?: { field?: unknown; tick?: unknown };
+        }
+      ).contrast?.tick === 0,
+    "playtest contrast: package envelope passes the gateway verbatim (tick 0, field named)",
+  );
+  const badContrast = createEditorGateway({
+    playground_playtest_contrast: () => "not-json",
+  });
+  const badContrastResult = await badContrast.contrastPlaygroundReplay("{}");
+  check(
+    !badContrastResult.ok &&
+      badContrastResult.error.includes("playground_playtest_contrast") &&
+      badContrastResult.error.includes("invalid JSON"),
+    "playtest contrast: invalid JSON names the export and the cause",
+  );
+
   // Scene snapshot lane: the declared empty/null exception.
   const emptySnapshot = createEditorGateway({
     get_scene_snapshot: () => "",

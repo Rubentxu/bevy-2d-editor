@@ -72,8 +72,8 @@ use editor_model::semantic_selection::{ObservedRevision, document_revision};
 // adapter supplies execution, this crate supplies interpretation.
 use gameplay_runtime::{
     DEFAULT_DIVERGENCE_WINDOW_RADIUS, DivergenceReport, FirstDifference, InspectionOutcome,
-    REPLAY_DETERMINISM_LIMITS, REPLAY_DIGEST_ALGO, Replay, ReplayError, TickInput,
-    is_enemy_entity_name, render_window,
+    POSITION_TOLERANCE, REPLAY_DETERMINISM_LIMITS, REPLAY_DIGEST_ALGO, Replay, ReplayError,
+    TickInput, is_enemy_entity_name, render_window,
 };
 #[cfg(feature = "playtest-execution")]
 use gameplay_runtime::{
@@ -189,22 +189,232 @@ fn outcome_envelope(
     let mut envelope = determinism_declaration();
     envelope["ok"] = json!(true);
     envelope["world"] = world;
+    envelope["coordinate_tolerance"] = coordinate_tolerance_declaration();
+    envelope["verification_layers"] = verification_layers(replay, Some(outcome), None);
     match outcome {
         InspectionOutcome::Verified(verdict) => {
             envelope["outcome"] = json!("verified");
             envelope["verdict"] = serde_json::to_value(verdict).expect("verdict always serializes");
             envelope["ticks_verified"] = json!(verdict.ticks_verified);
             envelope["final_digest"] = json!(verdict.final_digest);
+            envelope["contrast"] = Value::Null;
+            let last = replay.ticks.len().saturating_sub(1) as u64;
+            envelope["temporal_window"] = json!(
+                render_window(replay, last, window_radius)
+                    .ticks
+                    .iter()
+                    .map(|tick| json!({
+                        "tick": tick.tick,
+                        "status": "verified",
+                        "expected_digest": tick.expected_digest,
+                    }))
+                    .collect::<Vec<_>>()
+            );
         }
         InspectionOutcome::Diverged(report) => {
             envelope["outcome"] = json!("diverged");
             envelope["report"] = serde_json::to_value(report).expect("report always serializes");
             envelope["first_divergent_tick"] = json!(report.tick);
+            envelope["contrast"] = simulation_contrast(report);
+            envelope["temporal_window"] =
+                serde_json::to_value(&report.window).expect("window always serializes");
             envelope["render_window"] =
                 serde_json::to_value(render_window(replay, report.tick, window_radius))
                     .expect("render window always serializes");
         }
     }
+    envelope
+}
+
+/// Coordinate/event comparison contract (TASK-634, AC3),
+/// carried by every contrast envelope: coordinates compare
+/// under [`POSITION_TOLERANCE`] for run-equivalence checks,
+/// Lab events and the match result always compare exactly,
+/// and cross-platform playback is never required to
+/// reproduce the recording digest bit-for-bit.
+fn coordinate_tolerance_declaration() -> Value {
+    json!({
+        "position_tolerance": POSITION_TOLERANCE,
+        "scope": "SceneSnapshot::compare coordinate axes (world units per axis)",
+        "events": "exact",
+        "result": "exact",
+        "cross_platform_binary_equality": false,
+        "digest": "bit-exact only on the recording platform and binary (see determinism_limits)",
+    })
+}
+
+/// The three verification layers, kept explicitly separate
+/// (TASK-634): `package` (header fingerprint/versions — no
+/// tick runs), `simulation` (tick-by-tick playback over the
+/// shared core) and `interactive` (a live play session —
+/// a replay contrast never opens one and transfers none).
+fn verification_layers(
+    replay: &Replay,
+    outcome: Option<&InspectionOutcome>,
+    package_failure: Option<Value>,
+) -> Value {
+    let package = match package_failure {
+        Some(failure) => failure,
+        None => json!({
+            "status": "passed",
+            "world_fingerprint": replay.header.world_fingerprint,
+            "simulation_rules_version": replay.header.simulation_rules_version,
+            "runtime_version": replay.header.runtime_version,
+            "format_version": replay.header.format_version,
+            "digest_algo": replay.header.digest_algo,
+        }),
+    };
+    let simulation = match outcome {
+        Some(InspectionOutcome::Verified(verdict)) => json!({
+            "status": "verified",
+            "ticks_verified": verdict.ticks_verified,
+            "final_digest": verdict.final_digest,
+        }),
+        Some(InspectionOutcome::Diverged(report)) => json!({
+            "status": "diverged",
+            "first_divergent_tick": report.tick,
+            "ticks_verified_before": report.ticks_verified_before,
+        }),
+        None => json!({
+            "status": "not_run",
+            "reason": "package contrast failed before any tick ran",
+        }),
+    };
+    json!({
+        "package": package,
+        "simulation": simulation,
+        "interactive": {
+            "status": "not_run",
+            "reason": "a replay contrast opens only the bounded temporal \
+                       window around the first divergent tick; no live \
+                       interactive session is opened or transferred",
+        },
+    })
+}
+
+/// Unified simulation contrast (TASK-634): layer, kind, first
+/// divergent tick, entity, field and expected-vs-actual values
+/// — the exact object the Game Inspector renders, so GUI and
+/// Rust API explain a divergence identically. Names the
+/// observed field only; causal hypotheses stay the diagnosis
+/// layer's job (TASK-268).
+fn simulation_contrast(report: &DivergenceReport) -> Value {
+    let (expected, actual) = match &report.first_difference {
+        FirstDifference::EntityAxis {
+            expected, actual, ..
+        } => (json!(expected), json!(actual)),
+        FirstDifference::EnemyDirection {
+            expected, actual, ..
+        } => (json!(expected), json!(actual)),
+        FirstDifference::EntityMissingInPlayback { .. } => (json!(true), json!(false)),
+        FirstDifference::EntityExtraInPlayback { .. } => (json!(false), json!(true)),
+        FirstDifference::LabEvents {
+            expected_count,
+            actual_count,
+        } => (json!(expected_count), json!(actual_count)),
+        FirstDifference::StateSummary => (
+            json!(report.expected_tick.state_summary),
+            json!(report.actual_summary),
+        ),
+        FirstDifference::EncodingDrift => (
+            json!(report.expected_digest),
+            json!(report.actual_digest),
+        ),
+    };
+    json!({
+        "layer": "simulation",
+        "kind": report.contrast_kind(),
+        "tick": report.tick,
+        "entity_name": report.entity_name(),
+        "field": report.field_label(),
+        "expected": expected,
+        "actual": actual,
+        "detail": report.detail,
+    })
+}
+
+/// Package contrast for a replay that playback refused before
+/// any tick (TASK-634): header incompatibility first (unknown
+/// or contradicted simulation-rules revision, unsupported
+/// format/runtime/digest), else the world-fingerprint gate.
+/// Tick is 0 by construction — the failure precedes the run.
+fn package_contrast_value(replay: &Replay, actual_fingerprint: &str) -> Option<Value> {
+    if let Some(incompatibility) = replay.header.package_incompatibility() {
+        let kind = match incompatibility.field {
+            "header.world_fingerprint" => "world_fingerprint",
+            "header.simulation_rules_version" | "header.tick_dt_nanos" => "simulation_rules",
+            "header.format_version" | "header.runtime_version" | "header.digest_algo" => {
+                "package_version"
+            }
+            _ => "invalid_header",
+        };
+        return Some(json!({
+            "layer": "package",
+            "kind": kind,
+            "tick": 0,
+            "entity_name": null,
+            "field": incompatibility.field,
+            "expected": incompatibility.expected,
+            "actual": incompatibility.actual,
+        }));
+    }
+    if replay.header.world_fingerprint != actual_fingerprint {
+        return Some(json!({
+            "layer": "package",
+            "kind": "world_fingerprint",
+            "tick": 0,
+            "entity_name": null,
+            "field": "header.world_fingerprint",
+            "expected": replay.header.world_fingerprint,
+            "actual": actual_fingerprint,
+        }));
+    }
+    None
+}
+
+/// Envelope for a package-layer incompatibility: same shape
+/// as a simulation divergence (contrast + bounded temporal
+/// window + separated layers), with every window tick
+/// `not_reached` — playback never ran. The window carries at
+/// most `2 * radius + 1` recorded ticks; the whole session
+/// is never transferred by default.
+fn package_incompatible_envelope(
+    replay: &Replay,
+    window_radius: u64,
+    world: Value,
+    contrast: Value,
+) -> Value {
+    let mut envelope = determinism_declaration();
+    envelope["ok"] = json!(true);
+    envelope["outcome"] = json!("incompatible");
+    envelope["world"] = world;
+    envelope["coordinate_tolerance"] = coordinate_tolerance_declaration();
+    let package_layer = json!({
+        "status": "failed",
+        "field": contrast["field"],
+        "expected": contrast["expected"],
+        "actual": contrast["actual"],
+    });
+    envelope["verification_layers"] = verification_layers(replay, None, Some(package_layer));
+    envelope["contrast"] = contrast;
+    envelope["first_divergent_tick"] = json!(0);
+    envelope["temporal_window"] = json!(
+        replay
+            .ticks
+            .iter()
+            .filter(|tick| tick.tick <= window_radius)
+            .map(|tick| json!({
+                "tick": tick.tick,
+                "status": "not_reached",
+                "expected_digest": tick.digest,
+                "snapshot": serde_json::to_value(&tick.snapshot)
+                    .expect("snapshot always serializes"),
+            }))
+            .collect::<Vec<_>>()
+    );
+    envelope["render_window"] =
+        serde_json::to_value(render_window(replay, 0, window_radius))
+            .expect("render window always serializes");
     envelope
 }
 
@@ -230,6 +440,42 @@ pub fn verify_replay_text(text: &str, window_radius: u64) -> Result<Value, Playt
         window_radius,
         reference_lab_world(),
     ))
+}
+
+/// Contrast a replay against the reference Lab (TASK-634):
+/// the [`verify_replay_text`] envelope, except that a
+/// package-layer incompatibility (unknown/contradicted
+/// simulation-rules revision, unsupported version, foreign
+/// world fingerprint) returns the same envelope shape with
+/// `outcome: "incompatible"`, a package `contrast` at tick 0
+/// and a bounded `temporal_window` of `not_reached` ticks —
+/// instead of a bare typed error with no tick, entity or
+/// field. Malformed JSON and non-package failures keep the
+/// typed errors of [`verify_replay_text`]. This is the
+/// envelope the GUI Game Inspector opens; it transfers only
+/// the bounded window, never the whole session by default.
+#[cfg(feature = "playtest-execution")]
+pub fn contrast_replay_text(text: &str, window_radius: u64) -> Result<Value, PlaytestError> {
+    let replay = parse_replay_text(text)?;
+    match verify_replay(&replay, window_radius) {
+        Ok(outcome) => Ok(outcome_envelope(
+            &outcome,
+            &replay,
+            window_radius,
+            reference_lab_world(),
+        )),
+        Err(error) => {
+            match package_contrast_value(&replay, REFERENCE_LAB_FINGERPRINT) {
+                Some(contrast) => Ok(package_incompatible_envelope(
+                    &replay,
+                    window_radius,
+                    reference_lab_world(),
+                    contrast,
+                )),
+                None => Err(error),
+            }
+        }
+    }
 }
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -403,6 +649,37 @@ pub fn verify_replay_document_text(
         window_radius,
         document_world(doc),
     ))
+}
+
+/// [`contrast_replay_text`] over a document world (TASK-634):
+/// same envelope and package-failure shape, with `world`
+/// naming the document and the fingerprint gate derived
+/// from it. Non-package failures keep their typed errors.
+pub fn contrast_replay_document_text(
+    text: &str,
+    doc: &SceneDocument,
+    window_radius: u64,
+    playback: &dyn DocumentPlayback,
+) -> Result<Value, PlaytestError> {
+    let replay = parse_replay_text(text)?;
+    let fingerprint = document_world_fingerprint(doc);
+    match verify_replay_document(&replay, doc, window_radius, playback) {
+        Ok(outcome) => Ok(outcome_envelope(
+            &outcome,
+            &replay,
+            window_radius,
+            document_world(doc),
+        )),
+        Err(error) => match package_contrast_value(&replay, &fingerprint) {
+            Some(contrast) => Ok(package_incompatible_envelope(
+                &replay,
+                window_radius,
+                document_world(doc),
+                contrast,
+            )),
+            None => Err(error),
+        },
+    }
 }
 
 /// Recorded-side inspection of a replay document (no playback):

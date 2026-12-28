@@ -1018,6 +1018,14 @@ export interface EditorGateway {
     replayJson: string,
     windowRadius?: number | null,
   ): Promise<ReadResult<unknown>>;
+  /** Contrast a replay (TASK-634): the shared envelope incl.
+   * package incompatibilities (`outcome: "incompatible"`,
+   * `contrast`, bounded `temporal_window`, separated
+   * `verification_layers`) — the Game Inspector window. */
+  contrastPlaygroundReplay(
+    replayJson: string,
+    windowRadius?: number | null,
+  ): Promise<ReadResult<unknown>>;
   /** Recorded-side replay inspection (TASK-369, no playback). */
   inspectPlaygroundReplay(
     replayJson: string,
@@ -1348,6 +1356,10 @@ export interface WindowWithBridge {
   playground_generators_describe?: (id: string) => Promise<unknown> | unknown;
   // ── Replay bridge (TASK-369) ────────────────────────────────────
   playground_playtest_verify?: (
+    replayJson: string,
+    windowRadius?: number | null,
+  ) => Promise<unknown> | unknown;
+  playground_playtest_contrast?: (
     replayJson: string,
     windowRadius?: number | null,
   ) => Promise<unknown> | unknown;
@@ -2529,6 +2541,15 @@ export function createEditorGateway(bridge?: WindowWithBridge): EditorGateway {
       return callPlaytestExport(
         "playground_playtest_verify",
         verify ? () => verify(replayJson, windowRadius ?? null) : undefined,
+      );
+    },
+    contrastPlaygroundReplay: async (replayJson, windowRadius) => {
+      await ensureReady();
+      const w = bridgeRef();
+      const contrast = w?.playground_playtest_contrast;
+      return callPlaytestExport(
+        "playground_playtest_contrast",
+        contrast ? () => contrast(replayJson, windowRadius ?? null) : undefined,
       );
     },
     inspectPlaygroundReplay: async (replayJson, centerTick, radius) => {
