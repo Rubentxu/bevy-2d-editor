@@ -450,6 +450,11 @@ test("TASK-403 profiles are explicit: quick pins the gate proofs, all discovers"
   // last 2 node orphans; both PASS headless (20 and 29 assertions),
   // full quick(20) profile measured 5.395 s on this machine (inside
   // the 30 s budget top).
+  // TASK-737 pin refresh: 28 -> 31. scene-entity-actions (75
+  // assertions), asset-entity-actions (32) and panel-composition
+  // (32) controller proofs pinned into quick; full quick(31)
+  // re-measured 6.2 s on this machine in TASK-737 (inside the
+  // 30 s budget top), all three PASS headless.
   // TASK-733 pin refresh: 21 -> 28. The pin had drifted (TASK-721
   // diagnostics-observation, TASK-697 scenes-discard, TASK-720
   // scene-navigation-intent and TASK-722 asset-files-store were
@@ -491,6 +496,9 @@ test("TASK-403 profiles are explicit: quick pins the gate proofs, all discovers"
     "frontend/src/hooks/document-lifecycle-controller.test.ts",
     "frontend/src/hooks/project-backup-controller.test.ts",
     "frontend/src/hooks/play-window-controller.test.ts",
+    "frontend/src/hooks/scene-entity-actions-controller.test.ts",
+    "frontend/src/hooks/asset-entity-actions-controller.test.ts",
+    "frontend/src/hooks/panel-composition-controller.test.ts",
   ]);
   assert.deepEqual(PROFILES.quick, profileProofs("quick", REPO));
   assert.equal(profileProofs("nope", REPO), null);

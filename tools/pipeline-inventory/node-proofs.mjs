@@ -108,6 +108,14 @@ export const PROFILES = {
     "frontend/src/hooks/document-lifecycle-controller.test.ts",
     "frontend/src/hooks/project-backup-controller.test.ts",
     "frontend/src/hooks/play-window-controller.test.ts",
+    // TASK-737: entity-actions / asset-entity-actions /
+    // panel-composition controller proofs pinned into quick (same
+    // criterion as the pins above: the extracted per-workflow
+    // controllers must regression-run in the quick gate, not only
+    // under --profile all). Full quick wall re-measured in TASK-737.
+    "frontend/src/hooks/scene-entity-actions-controller.test.ts",
+    "frontend/src/hooks/asset-entity-actions-controller.test.ts",
+    "frontend/src/hooks/panel-composition-controller.test.ts",
   ],
   all: null,
 };

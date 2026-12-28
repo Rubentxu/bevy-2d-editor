@@ -52,20 +52,14 @@ import {
 } from "../services/scene-assets";
 import {
   captureSelectionIntent,
-  createdEntityTakesSelection,
   selectionAfterHistory,
-  selectionAfterVerifiedDelete,
   selectionSetMoved,
-  verifyComponentInDocument,
   type EntityMutationApplication,
   type EntityMutationAuthorship,
   type EntityMutationIntent,
   type SelectionIntentSnapshot,
 } from "./scene-state-controller";
-import {
-  getBridgeFn,
-  isExportUnavailableError,
-} from "../services/EditorGateway";
+import { getBridgeFn } from "../services/EditorGateway";
 import {
   backupPayloadBytes,
   ensureStorageQuota,
@@ -96,6 +90,12 @@ import { DocumentLifecycleController } from "./document-lifecycle-controller";
 import { ProjectBackupController } from "./project-backup-controller";
 import { PlayWindowController } from "./play-window-controller";
 import {
+  SceneEntityActionsController,
+  focusCreatedEntityRow,
+} from "./scene-entity-actions-controller";
+import { AssetEntityActionsController } from "./asset-entity-actions-controller";
+import { PanelCompositionController } from "./panel-composition-controller";
+import {
   createSceneFeature,
   type SceneFeature,
 } from "../features/scene/scene-feature";
@@ -105,7 +105,6 @@ import {
 } from "../services/logic-graphs";
 import { mountSample, SAMPLES, type SampleId } from "../services/sampleLoader";
 import { callBridge, callBridgeSync } from "../services/bridge-call";
-import { resolveMultiEditDestinations } from "./multiSelectProjection";
 import type { SceneListObservation } from "./useScenes";
 import type { NavigationTarget } from "../types/navigation";
 import type {
@@ -138,37 +137,6 @@ const DOCUMENT_TARGET_MODES: ReadonlySet<EditorMode> = new Set([
 ]);
 
 /**
- * TASK-97: after creating an entity the selection moves to it, but
- * DOM focus used to stay wherever it was (BODY after pressing `n`,
- * the create button after a mouse click), forcing keyboard users to
- * tab from the top of the page to reach the new row. Poll once per
- * frame for the row the creation render is about to mount and focus
- * it — unless the user has already moved into a text field in the
- * meantime. Rows are already focusable (roving tabindex plus the
- * onFocus sync in HierarchyPanel), so no panel change is needed. A
- * row outside the virtualized window never mounts; the bounded
- * poll then expires silently and focus stays put.
- */
-function focusCreatedEntityRow(newId: string): void {
-  if (typeof document === "undefined") return;
-  const selector = `[data-testid="hierarchy-entity-${newId}"]`;
-  let attempts = 0;
-  const tryFocus = () => {
-    const el = document.querySelector<HTMLElement>(selector);
-    if (el) {
-      const active = document.activeElement as HTMLElement | null;
-      const typing = active?.closest(
-        'input,textarea,select,[contenteditable="true"]',
-      );
-      if (!typing) el.focus();
-      return;
-    }
-    if (++attempts < 120) requestAnimationFrame(tryFocus);
-  };
-  requestAnimationFrame(tryFocus);
-}
-
-/**
  * Imperative scene state interface — only the operations App.tsx needs.
  */
 export interface SceneStateApi {
@@ -185,60 +153,6 @@ export interface SceneStateApi {
     intent: EntityMutationIntent,
     authorship: EntityMutationAuthorship,
   ) => Promise<EntityMutationApplication>;
-}
-
-/**
- * TASK-729 GUI presentation of one shared entity-mutation
- * application. Returns true when the caller may proceed with its
- * post-verification side effects (selection/focus writes);
- * otherwise surfaces the verified cause once as an error toast
- * and returns false, so no caller can claim success — or move
- * selection/focus — without an observed postcondition.
- *
- * `confirmed` and `no_op` both proceed: a no-op means the
- * requested state already held before dispatch and the revision
- * did not advance, i.e. the dispatch snapshot just published by
- * the controller lane shows exactly the requested state and no
- * mutation is being claimed (the WebMCP lane, which must accredit
- * mutations to a remote caller, still refuses it as
- * `effect_no_op`). Custody-blocked and observation-failed
- * applications dispatched nothing; their toasts say so.
- */
-function entityMutationProceeded(
-  application: EntityMutationApplication,
-  label: string,
-  addToast: AddToastFn,
-): boolean {
-  if (application.status === "custody_pending") {
-    addToast(`${label} failed: ${application.cause}`, "error");
-    return false;
-  }
-  if (application.status === "observation_failed") {
-    const observation = application.observation;
-    const detail =
-      observation.status === "ok"
-        ? "no scene document is open"
-        : observation.status === "unstable"
-          ? "scene kept moving during observation"
-          : observation.status === "contended"
-            ? `editor session ${observation.access}`
-            : observation.error;
-    addToast(
-      `${label} failed: could not observe the scene before dispatch (${detail}); command did not run`,
-      "error",
-    );
-    return false;
-  }
-  const outcome = application.outcome;
-  if (outcome.kind === "confirmed" || outcome.kind === "no_op") {
-    return true;
-  }
-  const unavailable = outcome.kind === "error" && outcome.unavailable;
-  addToast(
-    `${label} ${unavailable ? "unavailable" : "failed"}: ${outcome.cause}`,
-    "error",
-  );
-  return false;
 }
 
 /**
@@ -783,6 +697,9 @@ export interface SceneHandlers {
  * handlers that App.tsx previously declared inline.
  */
 export function useSceneHandlers(ctx: SceneHandlersContext): SceneHandlers {
+  // TASK-737: `fullscreen` / `viewport` / `ai` / `entities` /
+  // `focusedFloatingPanel` are no longer destructured — the panel
+  // and entity controllers read them fresh through `latestCtxRef`.
   const {
     scene,
     workspace,
@@ -790,13 +707,8 @@ export function useSceneHandlers(ctx: SceneHandlersContext): SceneHandlers {
     scenes,
     dialogs,
     dock,
-    fullscreen,
-    viewport,
     assetEntries,
     addToast,
-    ai,
-    entities,
-    focusedFloatingPanel,
     code,
     sceneFeature: injectedSceneFeature,
   } = ctx;
@@ -955,6 +867,9 @@ export function useSceneHandlers(ctx: SceneHandlersContext): SceneHandlers {
   const switchSceneNowRef = useRef<(id: string) => Promise<boolean>>(
     async () => false,
   );
+  // TASK-737: forward for the entity controller's bound-logic entry
+  // (`requestMode` is defined below for the hook's own entries).
+  const requestModeRef = useRef<(mode: EditorMode) => boolean>(() => true);
 
   // TASK-496: selection intent current at any instant, mirrored
   // into a ref so an async completion reads the intent as of
@@ -1133,6 +1048,129 @@ export function useSceneHandlers(ctx: SceneHandlersContext): SceneHandlers {
     playWindowController.getSnapshot,
   );
 
+  // TASK-737: entity actions and user-panel composition, composed
+  // once here like the TASK-733 controllers above. Scene-entity
+  // presentation + selection/focus writes →
+  // SceneEntityActionsController (shared TASK-729 lane stays in
+  // scene-state-controller); asset-document commands →
+  // AssetEntityActionsController; floats/resize/toggles/canvas →
+  // PanelCompositionController. Navigation, document guards and
+  // history reconciliation stay in this hook. Build/Export stays
+  // in its TASK-692 controller above (not re-extracted).
+  const sceneEntityControllerRef = useRef<SceneEntityActionsController | null>(
+    null,
+  );
+  if (sceneEntityControllerRef.current === null) {
+    sceneEntityControllerRef.current = new SceneEntityActionsController({
+      dispatchEntityMutation: (intent, authorship) =>
+        latestCtxRef.current.scene.dispatchEntityMutation(intent, authorship),
+      getEntities: () => latestCtxRef.current.entities,
+      addToast: (message, severity) =>
+        latestCtxRef.current.addToast(message, severity),
+      refreshScene: () => latestCtxRef.current.scene.refresh(),
+      parseInstanceChild,
+      upsertInstanceOverride: upsertOverride,
+      captureIntent: intentAtDispatch,
+      currentIntent: intentAtDispatch,
+      clearSelection: () => latestCtxRef.current.workspace.clearSelection(),
+      setSelectedIds: (ids) =>
+        latestCtxRef.current.workspace.setSelectedIds(ids),
+      setSelectedEntityId: (id) =>
+        latestCtxRef.current.workspace.setSelectedEntityId(id),
+      focusCreated: focusCreatedEntityRow,
+      makeEntityId: () =>
+        `ent_${Date.now()}_${Math.floor(Math.random() * 1e6).toString(36)}`,
+      now: Date.now,
+      openLogicGraphAsset,
+      markPendingBoundLogicOpen,
+      enterLogicMode: () => requestModeRef.current("logic"),
+    });
+  }
+  const sceneEntityController = sceneEntityControllerRef.current;
+
+  const assetEntityControllerRef = useRef<AssetEntityActionsController | null>(
+    null,
+  );
+  if (assetEntityControllerRef.current === null) {
+    assetEntityControllerRef.current = new AssetEntityActionsController({
+      dispatchAsset: (command) => latestCtxRef.current.assets.dispatch(command),
+      undoAsset: () => latestCtxRef.current.assets.undo(),
+      redoAsset: () => latestCtxRef.current.assets.redo(),
+      saveAsset: () => latestCtxRef.current.assets.save(),
+      getAssetDocumentJson,
+      addToast: (message, severity) =>
+        latestCtxRef.current.addToast(message, severity),
+      makeEntityId: () =>
+        `ent_${Date.now()}_${Math.floor(Math.random() * 1e6).toString(36)}`,
+    });
+  }
+  const assetEntityController = assetEntityControllerRef.current;
+
+  const panelControllerRef = useRef<PanelCompositionController | null>(null);
+  if (panelControllerRef.current === null) {
+    panelControllerRef.current = new PanelCompositionController({
+      getDockPrefs: () => latestCtxRef.current.dock.prefs,
+      removeFloat: (panelId) => latestCtxRef.current.dock.removeFloat(panelId),
+      setFloatRect: (panelId, rect) =>
+        latestCtxRef.current.dock.setFloatRect(panelId, rect),
+      movePanelTo: (panelId, target) =>
+        latestCtxRef.current.dock.movePanel(panelId, target),
+      setFocusedFloatingPanel: (id) =>
+        latestCtxRef.current.dialogs.setFocusedFloatingPanel(id),
+      getFocusedFloatingPanel: () => latestCtxRef.current.focusedFloatingPanel,
+      getWindowSize: () =>
+        typeof window === "undefined"
+          ? null
+          : { width: window.innerWidth, height: window.innerHeight },
+      now: Date.now,
+      setLeftWidth: (w) => latestCtxRef.current.dock.setLeftWidth(w),
+      setRightWidth: (w) => latestCtxRef.current.dock.setRightWidth(w),
+      setBottomHeight: (h) => latestCtxRef.current.dock.setBottomHeight(h),
+      setStatusBarHeight: (h) =>
+        latestCtxRef.current.dock.setStatusBarHeight(h),
+      setRightTopHeight: (h) => latestCtxRef.current.dock.setRightTopHeight(h),
+      toggleLeft: () => latestCtxRef.current.dock.toggleLeft(),
+      toggleOutline: () => latestCtxRef.current.dock.toggleOutline(),
+      toggleProperties: () => latestCtxRef.current.dock.toggleProperties(),
+      toggleBottom: () => latestCtxRef.current.dock.toggleBottom(),
+      toggleFullscreen: () => latestCtxRef.current.fullscreen.toggle(),
+      setAiPanelOpen: (updater) =>
+        latestCtxRef.current.dialogs.setAiPanelOpen(updater),
+      setValidationCenterOpen: (updater) =>
+        latestCtxRef.current.dialogs.setValidationCenterOpen(updater),
+      setTilesetPanelOpen: (updater) =>
+        latestCtxRef.current.dialogs.setTilesetPanelOpen(updater),
+      setSelectedTilesetId: (id) =>
+        latestCtxRef.current.dialogs.setSelectedTilesetId(id),
+      setAutoLayerPanelOpen: (updater) =>
+        latestCtxRef.current.dialogs.setAutoLayerPanelOpen(updater),
+      setRigStudioOpen: (updater) =>
+        latestCtxRef.current.dialogs.setRigStudioOpen(updater),
+      setAtlasStudioOpen: (updater) =>
+        latestCtxRef.current.dialogs.setAtlasStudioOpen(updater),
+      setSpriteStudioOpen: (updater) =>
+        latestCtxRef.current.dialogs.setSpriteStudioOpen(updater),
+      setEnabledSources: (updater) =>
+        latestCtxRef.current.dialogs.setEnabledSources(updater),
+      setApplyingIds: (updater) =>
+        latestCtxRef.current.dialogs.setApplyingIds(updater),
+      setIsDragOverCanvas: (over) =>
+        latestCtxRef.current.dialogs.setIsDragOverCanvas(over),
+      submitAI: (dispatch) => latestCtxRef.current.ai.submit(dispatch),
+      applyProposal: (proposalId, dispatch) =>
+        latestCtxRef.current.ai.applyProposal(proposalId, dispatch),
+      getSceneDispatch: () => latestCtxRef.current.scene.dispatch,
+      resetViewport: () => latestCtxRef.current.viewport.reset(),
+      fitViewport: () => latestCtxRef.current.viewport.fitToContent(),
+      placeInstance: (assetId, translation) =>
+        latestCtxRef.current.assets.placeInstance(assetId, translation),
+      getCanvasViewport: () => latestCtxRef.current.viewport,
+      addToast: (message, severity) =>
+        latestCtxRef.current.addToast(message, severity),
+    });
+  }
+  const panelController = panelControllerRef.current;
+
   // ── TASK-28: the single guarded document-switch entry point ──────────
   // Every production path that changes the active document funnels
   // through `requestMode` (tab click, Ctrl+1..4, menus, command
@@ -1178,6 +1216,7 @@ export function useSceneHandlers(ctx: SceneHandlersContext): SceneHandlers {
     },
     [workspace, assets, code, guardDialogOpen, offerDocumentGuard],
   );
+  requestModeRef.current = requestMode;
 
   // Defer a scene-document target (tab switch / create) behind the
   // active dirty guard. Returns true when deferred. Scene-tab
@@ -1517,159 +1556,9 @@ export function useSceneHandlers(ctx: SceneHandlersContext): SceneHandlers {
     dialogs.setNoSavedProjectOpen(false);
   }, [dialogs]);
 
-  // ── Entity field rename / set-field / add-remove component ──────────────
-  const handleRename = useCallback(
-    async (entityId: string, newName: string) => {
-      // TASK-540 AC3: an empty/whitespace entity name is rejected
-      // here (single dispatch choke point) so inspector and
-      // hierarchy can never diverge on it; the Inspector field
-      // additionally reverts its draft with an inline message.
-      if (newName.trim() === "") {
-        addToast("Rename failed: entity name must not be empty", "error");
-        return;
-      }
-      // TASK-729: shared lane — the rename is verified against
-      // the returned document (new name present) before this
-      // handler stays silent; a no-effect reply now surfaces
-      // instead of looking like success.
-      const application = await scene.dispatchEntityMutation(
-        { kind: "rename", entityId, newName },
-        { authorship: "user", timestamp: Date.now() },
-      );
-      entityMutationProceeded(application, "Rename", addToast);
-    },
-    [scene, addToast],
-  );
-
-  // TASK-16: HierarchyPanel drag intent → shared entity lane
-  // (TASK-729; the SceneApi envelope builder it replaces is the
-  // same wire, now built by `buildEntityMutationCommand`).
-  // Rust rejects cycles / unknown ids; surface that via toast (same
-  // channel as handleRename) instead of swallowing it.
-  const handleReparent = useCallback(
-    async (entityId: string, newParent: string | null) => {
-      const application = await scene.dispatchEntityMutation(
-        {
-          kind: "reparent",
-          entityId,
-          newParentId: newParent,
-          oldParentId: entities.find((e) => e.id === entityId)?.parent ?? null,
-        },
-        { authorship: "user", timestamp: Date.now() },
-      );
-      entityMutationProceeded(application, "Reparent", addToast);
-    },
-    [entities, scene, addToast],
-  );
-
-  const handleSetField = useCallback(
-    async (entityId: string, typeId: string, fieldPath: string, value: any) => {
-      // TASK-79: instance children are not materialized in doc.entities
-      // (PlaceInstance only registers the SceneInstance), so a
-      // SetComponentField here would target a non-existent doc entity
-      // and be lost. Route the edit to a real ComponentOverride via
-      // upsert_override_wasm instead: it persists in the saved scene
-      // document inside the instance and survives reload.
-      const instanceChild = parseInstanceChild(entityId);
-      if (instanceChild) {
-        try {
-          await upsertOverride(
-            instanceChild.instance_id,
-            instanceChild.local_id,
-            typeId,
-            fieldPath.split("."),
-            value,
-          );
-          await scene.refresh();
-        } catch (e) {
-          addToast(`Set instance field failed: ${e}`, "error");
-        }
-        return;
-      }
-      const application = await scene.dispatchEntityMutation(
-        { kind: "setField", entityId, typeId, fieldPath, value },
-        { authorship: "user", timestamp: Date.now() },
-      );
-      entityMutationProceeded(application, "Set field", addToast);
-    },
-    [scene, addToast],
-  );
-
-  const handleRemoveComponent = useCallback(
-    async (entityId: string, typeId: string) => {
-      const application = await scene.dispatchEntityMutation(
-        { kind: "removeComponent", entityId, typeId },
-        { authorship: "user", timestamp: Date.now() },
-      );
-      entityMutationProceeded(application, "Remove component", addToast);
-    },
-    [scene, addToast],
-  );
-
-  const handleSetFieldOnMultiple = useCallback(
-    async (
-      entityIds: string[],
-      typeId: string,
-      fieldPath: string,
-      value: unknown,
-    ) => {
-      if (entityIds.length === 0) return;
-      // TASK-474: destinations = requested entities, in document order
-      // and deduplicated, that own the component AND carry the field's
-      // top-level key (absent != null; the inspector never offers group
-      // edits for unavailable fields — this is the defensive mirror,
-      // shared with TASK-475's Rust alignment). Set-based membership:
-      // no linear `includes` scan per entity.
-      const owningIds = resolveMultiEditDestinations(
-        entities,
-        entityIds,
-        typeId,
-        fieldPath,
-      );
-      if (owningIds.length === 0) {
-        addToast("No selected entities own that component.", "error");
-        return;
-      }
-      const application = await scene.dispatchEntityMutation(
-        {
-          kind: "setFieldMultiple",
-          entityIds: owningIds,
-          typeId,
-          fieldPath,
-          value,
-        },
-        {
-          authorship: "user",
-          timestamp: Date.now(),
-          rationale: `Multi-edit ${typeId}.${fieldPath} on ${owningIds.length} entities`,
-        },
-      );
-      entityMutationProceeded(application, "Set field on multiple", addToast);
-    },
-    [entities, scene, addToast],
-  );
-
-  const handleAddComponent = useCallback(
-    async (
-      entityId: string,
-      typeId: string,
-      values: Record<string, unknown> = {},
-    ) => {
-      // TASK-442 + TASK-729: "no error" is not success. The shared
-      // lane verifies the add against the returned document
-      // (entity + component + materialized/requested fields,
-      // with the no-op/indeterminate split); anything but a
-      // confirmed (or observed no-op) add surfaces the cause and
-      // never communicates success. A missing dispatch binding
-      // stays the unavailable lane (TASK-442 AC1).
-      const application = await scene.dispatchEntityMutation(
-        { kind: "addComponent", entityId, typeId, values },
-        { authorship: "user", timestamp: Date.now() },
-      );
-      entityMutationProceeded(application, "Add component", addToast);
-    },
-    [scene, addToast],
-  );
+  // TASK-737: entity field rename / set-field / add-remove
+  // component live in SceneEntityActionsController (wired above);
+  // the bag below delegates to it.
 
   // ── Logic graph / recipe workflows ─────────────────────────────────────
   // TASK-28: routed through `requestMode` so a dirty asset/code
@@ -1681,43 +1570,9 @@ export function useSceneHandlers(ctx: SceneHandlersContext): SceneHandlers {
     [requestMode],
   );
 
-  // TASK-156 (F-11/P-08): "Open Logic" must land on the graph already
-  // bound to the entity, not on the recipe picker. Resolve the bound
-  // asset from the entity's `editor.LogicBinding` component, load it
-  // into the backend active slot, and mark it as the pending bound
-  // open so LogicGraphEditor skips the picker for exactly that graph.
-  // No binding asset (or a failed load) keeps the picker destination:
-  // the user still has to choose a recipe (AC2).
-  const handleOpenBoundLogic = useCallback(
-    async (entityId: string) => {
-      const entity = entities.find((e) => e.id === entityId);
-      const binding = entity?.components.find(
-        (c) =>
-          c.type_id === "editor.LogicBinding" ||
-          c.type_id.startsWith("LogicBinding"),
-      );
-      const assetId =
-        typeof binding?.values?.asset_id === "string" &&
-        binding.values.asset_id !== ""
-          ? binding.values.asset_id
-          : null;
-      if (assetId !== null) {
-        try {
-          await openLogicGraphAsset(assetId);
-          markPendingBoundLogicOpen(assetId);
-        } catch (e) {
-          addToast(
-            `Could not open bound logic graph "${assetId}": ${
-              e instanceof Error ? e.message : String(e)
-            }`,
-            "error",
-          );
-        }
-      }
-      requestMode("logic");
-    },
-    [entities, addToast, requestMode],
-  );
+  // TASK-737: bound-logic resolution (TASK-156) lives in
+  // SceneEntityActionsController.openBoundLogic; the guarded mode
+  // switch it lands on stays in this hook.
 
   const handleCreateFromRecipe = useCallback(() => {
     requestMode("logic");
@@ -1731,126 +1586,8 @@ export function useSceneHandlers(ctx: SceneHandlersContext): SceneHandlers {
     requestMode("logic");
   }, [requestMode]);
 
-  // ── Entity CRUD ────────────────────────────────────────────────────────
-  // TASK-472: a rejected delete (explicit error, or a no-error
-  // reply whose snapshot still carries the entity) leaves the
-  // selection intact with a single error toast — the selection
-  // update below runs only after the returned document verifies
-  // the removal. TASK-496: the verified removal is semantic —
-  // only the deleted id leaves the selection current at
-  // completion (a selection made during the flight survives); a
-  // document switch during the flight leaves the new document's
-  // selection untouched.
-  const handleDeleteEntity = useCallback(
-    async (id: string) => {
-      if (!id) return;
-      const intentBefore = intentAtDispatch();
-      // TASK-729: shared lane (single id keeps the `DeleteEntity`
-      // wire). Only a confirmed — or observed no-op, where the id
-      // was already absent — deletion may clean the selection.
-      const application = await scene.dispatchEntityMutation(
-        { kind: "delete", entityIds: [id] },
-        { authorship: "keyboard", timestamp: Date.now() },
-      );
-      if (!entityMutationProceeded(application, "Delete entity", addToast)) {
-        return;
-      }
-      const nextSelection = selectionAfterVerifiedDelete(
-        intentBefore,
-        selectionIntentRef.current,
-        [id],
-      );
-      if (nextSelection !== null) {
-        if (nextSelection.length === 0) workspace.clearSelection();
-        else workspace.setSelectedIds(new Set(nextSelection));
-      }
-    },
-    [scene, workspace, addToast, intentAtDispatch],
-  );
-
-  const handleDeleteEntities = useCallback(
-    async (ids: Iterable<string>) => {
-      const arr = Array.from(ids);
-      if (arr.length === 0) return;
-      const intentBefore = intentAtDispatch();
-      // TASK-729: shared lane (many ids keep the atomic `Batch`
-      // wire). Only a confirmed — or observed no-op — deletion
-      // may clean the selection.
-      const application = await scene.dispatchEntityMutation(
-        { kind: "delete", entityIds: arr },
-        { authorship: "keyboard", timestamp: Date.now() },
-      );
-      if (!entityMutationProceeded(application, "Delete entities", addToast)) {
-        return;
-      }
-      // TASK-496: semantic removal (see handleDeleteEntity) —
-      // only the verified-deleted ids leave the current
-      // selection; a document switch during the flight writes
-      // nothing.
-      const nextSelection = selectionAfterVerifiedDelete(
-        intentBefore,
-        selectionIntentRef.current,
-        arr,
-      );
-      if (nextSelection !== null) {
-        if (nextSelection.length === 0) workspace.clearSelection();
-        else workspace.setSelectedIds(new Set(nextSelection));
-      }
-    },
-    [scene, workspace, addToast, intentAtDispatch],
-  );
-
-  const handleCreateEntity = useCallback(async () => {
-    let maxSuffix = 0;
-    const re = /^Entity (\d+)$/;
-    for (const e of entities) {
-      const m = re.exec(e.name);
-      if (m) {
-        const n = parseInt(m[1], 10);
-        if (!Number.isNaN(n) && n > maxSuffix) maxSuffix = n;
-      }
-    }
-    const newName = `Entity ${maxSuffix + 1}`;
-    const newId = `ent_${Date.now()}_${Math.floor(Math.random() * 1e6).toString(36)}`;
-    const intentBefore = intentAtDispatch();
-    // TASK-358: the CTA creates a *visible* entity in one click.
-    // The template is exactly the manual path (Add Component with
-    // empty values): the bridge materializes the schema defaults
-    // for Transform2D (origin) and Sprite2D (white quad, Center)
-    // on the CreateEntity arm just like on AddComponent, so no
-    // sprite shape is invented here. One atomic CreateEntity keeps
-    // undo a single step (inverse: DeleteEntity).
-    // TASK-729: shared lane. The visible-starter template above
-    // stays GUI policy, passed as the intention's components.
-    const application = await scene.dispatchEntityMutation(
-      {
-        kind: "create",
-        entityId: newId,
-        name: newName,
-        components: [
-          { type_id: "editor.Transform2D", values: {} },
-          { type_id: "editor.Sprite2D", values: {} },
-        ],
-      },
-      { authorship: "user", timestamp: Date.now() },
-    );
-    // TASK-472: only a document-verified creation may move the
-    // selection or request focus for the new row. A rejected (or
-    // no-effect) create leaves both untouched with one error
-    // toast — never select/focus an id the document does not hold.
-    if (!entityMutationProceeded(application, "Create entity", addToast)) {
-      return;
-    }
-    // TASK-496: selection + focus move to the new row only when
-    // nobody touched the intent during the flight. A selection
-    // change or a document switch meanwhile wins — the entity
-    // still lands in the document above.
-    if (createdEntityTakesSelection(intentBefore, selectionIntentRef.current)) {
-      workspace.setSelectedEntityId(newId);
-      // TASK-97: carry keyboard focus to the new row (see helper).
-      focusCreatedEntityRow(newId);
-    }
-  }, [entities, scene, workspace, addToast, intentAtDispatch]);
+  // TASK-737: entity create/delete (TASK-472/496 verified
+  // selection semantics) live in SceneEntityActionsController.
 
   // ── Multi-scene ────────────────────────────────────────────────────────
   // Raw backend scene switch (with the backend dirty prompt). The
@@ -2847,367 +2584,13 @@ export function useSceneHandlers(ctx: SceneHandlersContext): SceneHandlers {
     }
   }, [workspace, code, requestMode]);
 
-  // ── Asset command dispatch (C-2 adapter wraps fieldPath as [fieldPath]) ─
-  const handleAssetCommit = useCallback(
-    async (localId: string, typeId: string, fieldPath: string, value: any) => {
-      const command = {
-        type: "SetComponentValue",
-        local_id: localId,
-        type_id: typeId,
-        field_path: [fieldPath],
-        value,
-      };
-      await assets.dispatch(command);
-    },
-    [assets],
-  );
+  // TASK-737: asset command dispatch (C-2) lives in
+  // AssetEntityActionsController (wired above).
 
-  const handleAssetAddComponent = useCallback(
-    async (localId: string, typeId: string) => {
-      const command = {
-        type: "AddComponent",
-        local_id: localId,
-        type_id: typeId,
-        values: {},
-      };
-      // TASK-442: same verified-outcome contract as the scene
-      // lane. A thrown dispatch (missing binding or core
-      // rejection) surfaces its cause instead of escaping as an
-      // unhandled rejection that looks like success; a resolved
-      // dispatch is verified against the re-read asset document
-      // (entity by `local_id` + component + materialized values).
-      try {
-        await assets.dispatch(command);
-      } catch (e) {
-        const cause = e instanceof Error ? e.message : String(e);
-        addToast(
-          isExportUnavailableError(cause)
-            ? `Add component unavailable: ${cause}`
-            : `Add component failed: ${cause}`,
-          "error",
-        );
-        return;
-      }
-      try {
-        const doc: unknown = JSON.parse(await getAssetDocumentJson());
-        const outcome = verifyComponentInDocument(doc, localId, typeId, {
-          idKey: "local_id",
-        });
-        if (!outcome.ok) {
-          addToast(`Add component failed: ${outcome.cause}`, "error");
-        }
-      } catch (e) {
-        const cause = e instanceof Error ? e.message : String(e);
-        addToast(
-          `Add component failed: could not verify the asset document after dispatch: ${cause}`,
-          "error",
-        );
-      }
-    },
-    [assets, addToast],
-  );
-
-  const handleAssetRemoveComponent = useCallback(
-    async (localId: string, typeId: string) => {
-      const command = {
-        type: "RemoveComponent",
-        local_id: localId,
-        type_id: typeId,
-      };
-      await assets.dispatch(command);
-    },
-    [assets],
-  );
-
-  // TASK-456: scene-parity entity creation for Scene Assets. Same
-  // starter template and verified-outcome contract as the scene
-  // lane (handleCreateEntity / TASK-442): dispatch AddEntity, then
-  // verify against the re-read asset document before reporting the
-  // new local_id to the caller.
-  const handleAssetAddEntity = useCallback(async (): Promise<string | null> => {
-    // Name suffix scan mirrors handleCreateEntity; the document is
-    // read through the same bridge the verify step below uses
-    // (SceneAssetsApi does not carry the live document).
-    let maxSuffix = 0;
-    const re = /^Entity (\d+)$/;
-    try {
-      const current = JSON.parse(await getAssetDocumentJson()) as {
-        entities?: Array<{ name: string }>;
-      };
-      for (const e of current.entities ?? []) {
-        const m = re.exec(e.name);
-        if (m) {
-          const n = parseInt(m[1], 10);
-          if (!Number.isNaN(n) && n > maxSuffix) maxSuffix = n;
-        }
-      }
-    } catch {
-      // No readable document: the dispatch below surfaces the cause.
-    }
-    const newName = `Entity ${maxSuffix + 1}`;
-    const localId = `ent_${Date.now()}_${Math.floor(Math.random() * 1e6).toString(36)}`;
-    // TASK-456: same end-state template as handleCreateEntity, but
-    // with the builtin defaults spelled out. The scene bridge
-    // materializes them from the builtin registry; the asset
-    // processor only materializes user-registry schemas (plus the
-    // Sprite2D material keys), so {} would leave Transform2D/Sprite2D
-    // field-less in the re-read document (probe-verified).
-    const command = {
-      type: "AddEntity",
-      local_id: localId,
-      name: newName,
-      local_path: `/${newName.replace(/\s+/g, "_")}`,
-      components: [
-        {
-          type_id: "editor.Transform2D",
-          values: {
-            translation: { x: 0, y: 0 },
-            rotation: 0,
-            scale: { x: 1, y: 1 },
-          },
-        },
-        {
-          type_id: "editor.Sprite2D",
-          values: {
-            asset: "",
-            color: { r: 1, g: 1, b: 1, a: 1 },
-            anchor: "Center",
-          },
-        },
-      ],
-    };
-    try {
-      await assets.dispatch(command);
-    } catch (e) {
-      const cause = e instanceof Error ? e.message : String(e);
-      addToast(
-        isExportUnavailableError(cause)
-          ? `Add entity unavailable: ${cause}`
-          : `Add entity failed: ${cause}`,
-        "error",
-      );
-      return null;
-    }
-    try {
-      const doc = JSON.parse(await getAssetDocumentJson()) as {
-        entities?: Array<{ local_id: string }>;
-      };
-      if (!doc.entities?.some((e) => e.local_id === localId)) {
-        addToast(
-          "Add entity failed: the asset document does not contain the new entity after dispatch.",
-          "error",
-        );
-        return null;
-      }
-    } catch (e) {
-      const cause = e instanceof Error ? e.message : String(e);
-      addToast(
-        `Add entity failed: could not verify the asset document after dispatch: ${cause}`,
-        "error",
-      );
-      return null;
-    }
-    return localId;
-  }, [assets, addToast]);
-
-  const handleAssetRemoveEntity = useCallback(
-    async (localId: string) => {
-      const command = {
-        type: "RemoveEntity",
-        local_id: localId,
-      };
-      try {
-        await assets.dispatch(command);
-      } catch (e) {
-        const cause = e instanceof Error ? e.message : String(e);
-        addToast(`Remove entity failed: ${cause}`, "error");
-      }
-    },
-    [assets, addToast],
-  );
-
-  const handleAssetUndo = useCallback(async () => {
-    await assets.undo();
-  }, [assets]);
-
-  const handleAssetRedo = useCallback(async () => {
-    await assets.redo();
-  }, [assets]);
-
-  const handleAssetSave = useCallback(async () => {
-    try {
-      await assets.save();
-    } catch (e) {
-      // TASK-74 (AC2): a failed asset save (e.g. "No asset open" ->
-      // AssetNotOpenError when the backend slot is empty) must show
-      // in the UI with a recovery path, not escape as an unhandled
-      // pageerror. The recovery is the visible Back action plus
-      // reopening an asset from the Project Browser.
-      const message = e instanceof Error ? e.message : String(e);
-      const noAssetOpen =
-        (e instanceof Error && e.name === "AssetNotOpenError") ||
-        message.includes("No asset open");
-      addToast(
-        noAssetOpen
-          ? `Save failed: ${message} — open a Scene Asset from the Project Browser, or use Back to Scene to return to the scene.`
-          : `Save failed: ${message}`,
-        "error",
-      );
-    }
-  }, [assets, addToast]);
-
-  // ── Canvas drag-drop ──────────────────────────────────────────────────
-  const handleCanvasDragOver = useCallback(
-    (e: React.DragEvent) => {
-      if (
-        e.dataTransfer.types.includes("application/x-bevy-asset-id") ||
-        e.dataTransfer.types.includes("Files")
-      ) {
-        e.preventDefault();
-        e.dataTransfer.dropEffect = "copy";
-        dialogs.setIsDragOverCanvas(true);
-      }
-    },
-    [dialogs],
-  );
-
-  const handleCanvasDragLeave = useCallback(
-    (e: React.DragEvent) => {
-      if (
-        e.relatedTarget instanceof Node &&
-        e.currentTarget.contains(e.relatedTarget)
-      ) {
-        return;
-      }
-      dialogs.setIsDragOverCanvas(false);
-    },
-    [dialogs],
-  );
-
-  const handleCanvasDrop = useCallback(
-    async (e: React.DragEvent) => {
-      e.preventDefault();
-      dialogs.setIsDragOverCanvas(false);
-      const assetId = e.dataTransfer.getData("application/x-bevy-asset-id");
-      if (!assetId) return;
-      const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
-      const translation = {
-        x: (e.clientX - rect.left - viewport.pan.x) / viewport.zoom,
-        y: (e.clientY - rect.top - viewport.pan.y) / viewport.zoom,
-      };
-      try {
-        await assets.placeInstance(assetId, translation);
-      } catch (err) {
-        addToast(`Drop failed: ${err}`, "error");
-      }
-    },
-    [assets, viewport, addToast, dialogs],
-  );
-
-  // ── Floating panel management ─────────────────────────────────────────
-  const handleFloatPanel = useCallback(
-    (panelId: PanelId) => {
-      const existing = dock.prefs.floats[panelId];
-      if (existing) {
-        dock.removeFloat(panelId);
-        return;
-      }
-      const width =
-        panelId === "bottom"
-          ? 720
-          : Math.max(
-              280,
-              dock.prefs.left.width || dock.prefs.right.width || 320,
-            );
-      const height = panelId === "bottom" ? 280 : 420;
-      const rect: FloatingPanelState = {
-        x:
-          typeof window === "undefined"
-            ? 64
-            : Math.max(0, Math.floor(window.innerWidth * 0.06)),
-        y:
-          typeof window === "undefined"
-            ? 64
-            : Math.max(0, Math.floor(window.innerHeight * 0.08)),
-        width,
-        height,
-        last_floated_at: Date.now(),
-      };
-      dock.setFloatRect(panelId, rect);
-      dialogs.setFocusedFloatingPanel(panelId);
-    },
-    [dock, dialogs],
-  );
-
-  const handleDockFloatingPanel = useCallback(
-    (panelId: PanelId) => {
-      dock.removeFloat(panelId);
-      if (focusedFloatingPanel === panelId) {
-        dialogs.setFocusedFloatingPanel(null);
-      }
-    },
-    [dock, focusedFloatingPanel, dialogs],
-  );
-
-  const handleMovePanel = useCallback(
-    (panelId: PanelId, target: DockableRegion) =>
-      dock.movePanel(panelId, target),
-    [dock],
-  );
-
-  // ── Dock resize ───────────────────────────────────────────────────────
-  const handleResizeLeft = useCallback(
-    (delta: number) => dock.setLeftWidth(dock.prefs.left.width + delta),
-    [dock],
-  );
-
-  const handleResizeRight = useCallback(
-    (delta: number) => dock.setRightWidth(dock.prefs.right.width - delta),
-    [dock],
-  );
-
-  const handleResizeBottom = useCallback(
-    (delta: number) => dock.setBottomHeight(dock.prefs.bottom.height - delta),
-    [dock],
-  );
-
-  const handleResizeStatusBar = useCallback(
-    (delta: number) =>
-      dock.setStatusBarHeight(dock.prefs.statusBar.height - delta),
-    [dock],
-  );
-
-  const handleResizeRightSplit = useCallback(
-    (deltaPx: number) => {
-      const pctDelta = (deltaPx / Math.max(dock.prefs.right.width, 200)) * 50;
-      dock.setRightTopHeight(dock.prefs.right.topHeight + pctDelta);
-    },
-    [dock],
-  );
-
-  // ── AI panel toggles ──────────────────────────────────────────────────
-  const handleToggleAI = useCallback(() => {
-    dialogs.setAiPanelOpen((prev: boolean) => !prev);
-  }, [dialogs]);
-
-  const handleContextToggle = useCallback(
-    (sourceName: string, enabled: boolean) => {
-      dialogs.setEnabledSources((prev) => {
-        const next = new Set(prev);
-        if (enabled) {
-          next.add(sourceName);
-        } else {
-          next.delete(sourceName);
-        }
-        return next;
-      });
-    },
-    [dialogs],
-  );
-
-  const handleToggleValidationCenter = useCallback(() => {
-    dialogs.setValidationCenterOpen((prev: boolean) => !prev);
-  }, [dialogs]);
+  // TASK-737: canvas drag-drop, floats, dock resize and panel
+  // toggles live in PanelCompositionController (wired above).
+  // Validation-center navigation stays here: it is guarded
+  // navigation (TASK-28), not composition.
 
   const handleValidationCenterNavigate = useCallback(
     async (issue: import("../services/validation-center").ValidationIssue) => {
@@ -3253,95 +2636,21 @@ export function useSceneHandlers(ctx: SceneHandlersContext): SceneHandlers {
     ],
   );
 
-  const handleToggleTileset = useCallback(() => {
-    dialogs.setTilesetPanelOpen((prev: boolean) => !prev);
-  }, [dialogs]);
-
-  const handleSelectTileset = useCallback(
-    (tileset: TilesetMetadata) => {
-      dialogs.setSelectedTilesetId(tileset.id);
-    },
-    [dialogs],
-  );
-
-  const handleToggleAutoLayer = useCallback(() => {
-    dialogs.setAutoLayerPanelOpen((prev: boolean) => !prev);
-  }, [dialogs]);
-
-  const handleToggleRigStudio = useCallback(() => {
-    dialogs.setRigStudioOpen((prev: boolean) => !prev);
-  }, [dialogs]);
-
-  const handleToggleAtlasStudio = useCallback(() => {
-    dialogs.setAtlasStudioOpen((prev: boolean) => !prev);
-  }, [dialogs]);
-
-  const handleToggleSpriteStudio = useCallback(() => {
-    dialogs.setSpriteStudioOpen((prev: boolean) => !prev);
-  }, [dialogs]);
-
-  const handleSubmitAI = useCallback(async () => {
-    await ai.submit(scene.dispatch);
-  }, [ai, scene]);
-
-  const handleApplyProposal = useCallback(
-    async (proposalId: string) => {
-      dialogs.setApplyingIds((prev) => new Set([...prev, proposalId]));
-      try {
-        await ai.applyProposal(proposalId, scene.dispatch);
-      } finally {
-        dialogs.setApplyingIds((prev) => {
-          const next = new Set(prev);
-          next.delete(proposalId);
-          return next;
-        });
-      }
-    },
-    [ai, scene, dialogs],
-  );
-
-  // ── Viewport ──────────────────────────────────────────────────────────
-  const handleResetViewport = useCallback(() => {
-    viewport.reset();
-  }, [viewport]);
-
-  const handleFitViewport = useCallback(() => {
-    viewport.fitToContent();
-  }, [viewport]);
-
-  // ── Dock toggles ──────────────────────────────────────────────────────
-  const handleToggleLeftDock = useCallback(() => {
-    dock.toggleLeft();
-  }, [dock]);
-
-  const handleToggleOutlineDock = useCallback(() => {
-    dock.toggleOutline();
-  }, [dock]);
-
-  const handleTogglePropertiesDock = useCallback(() => {
-    dock.toggleProperties();
-  }, [dock]);
-
-  const handleToggleBottomDock = useCallback(() => {
-    dock.toggleBottom();
-  }, [dock]);
-
-  const handleToggleFullscreen = useCallback(() => {
-    fullscreen.toggle();
-  }, [fullscreen]);
+  // TASK-737: tileset/studio toggles, AI submit/apply, viewport
+  // and dock/fullscreen toggles live in PanelCompositionController.
 
   return {
-    handleDeleteEntity,
-    handleDeleteEntities,
-    handleCreateEntity,
-    handleRename,
-    handleReparent,
-    handleSetField,
-    handleSetFieldOnMultiple,
-    handleAddComponent,
-    handleRemoveComponent,
+    handleDeleteEntity: sceneEntityController.deleteEntity,
+    handleDeleteEntities: sceneEntityController.deleteEntities,
+    handleCreateEntity: sceneEntityController.createEntity,
+    handleRename: sceneEntityController.rename,
+    handleReparent: sceneEntityController.reparent,
+    handleSetField: sceneEntityController.setField,
+    handleSetFieldOnMultiple: sceneEntityController.setFieldOnMultiple,
+    handleAddComponent: sceneEntityController.addComponent,
+    handleRemoveComponent: sceneEntityController.removeComponent,
     handleAttachLogic,
-    handleOpenBoundLogic,
+    handleOpenBoundLogic: sceneEntityController.openBoundLogic,
     handleCreateFromRecipe,
     handleInspectRuntimeLogic,
     handleSwitchToLogicMode,
@@ -3391,14 +2700,14 @@ export function useSceneHandlers(ctx: SceneHandlersContext): SceneHandlers {
     handleCodeCancelBack,
     documentGuardBusy,
     handleCloseDocumentTab,
-    handleAssetCommit,
-    handleAssetAddComponent,
-    handleAssetRemoveComponent,
-    handleAssetAddEntity,
-    handleAssetRemoveEntity,
-    handleAssetUndo,
-    handleAssetRedo,
-    handleAssetSave,
+    handleAssetCommit: assetEntityController.commit,
+    handleAssetAddComponent: assetEntityController.addComponent,
+    handleAssetRemoveComponent: assetEntityController.removeComponent,
+    handleAssetAddEntity: assetEntityController.addEntity,
+    handleAssetRemoveEntity: assetEntityController.removeEntity,
+    handleAssetUndo: assetEntityController.undo,
+    handleAssetRedo: assetEntityController.redo,
+    handleAssetSave: assetEntityController.save,
     handleOpenLogic,
     handleOpenCode,
     handleOpenWorldWorkspace,
@@ -3418,35 +2727,35 @@ export function useSceneHandlers(ctx: SceneHandlersContext): SceneHandlers {
     handleBuildExportBack: buildExportController.back,
     handleBuildExportRetry: buildExportController.retry,
     handleBuildExportLocate,
-    handleCanvasDragOver,
-    handleCanvasDragLeave,
-    handleCanvasDrop,
-    handleFloatPanel,
-    handleDockFloatingPanel,
-    handleMovePanel,
-    handleResizeLeft,
-    handleResizeRight,
-    handleResizeBottom,
-    handleResizeStatusBar,
-    handleResizeRightSplit,
-    handleToggleAI,
-    handleContextToggle,
-    handleToggleValidationCenter,
+    handleCanvasDragOver: panelController.canvasDragOver,
+    handleCanvasDragLeave: panelController.canvasDragLeave,
+    handleCanvasDrop: panelController.canvasDrop,
+    handleFloatPanel: panelController.floatPanel,
+    handleDockFloatingPanel: panelController.dockFloatingPanel,
+    handleMovePanel: panelController.movePanel,
+    handleResizeLeft: panelController.resizeLeft,
+    handleResizeRight: panelController.resizeRight,
+    handleResizeBottom: panelController.resizeBottom,
+    handleResizeStatusBar: panelController.resizeStatusBar,
+    handleResizeRightSplit: panelController.resizeRightSplit,
+    handleToggleAI: panelController.toggleAI,
+    handleContextToggle: panelController.contextToggle,
+    handleToggleValidationCenter: panelController.toggleValidationCenter,
     handleValidationCenterNavigate,
-    handleToggleTileset,
-    handleSelectTileset,
-    handleToggleAutoLayer,
-    handleToggleRigStudio,
-    handleToggleAtlasStudio,
-    handleToggleSpriteStudio,
-    handleSubmitAI,
-    handleApplyProposal,
-    handleResetViewport,
-    handleFitViewport,
-    handleToggleLeftDock,
-    handleToggleOutlineDock,
-    handleTogglePropertiesDock,
-    handleToggleBottomDock,
-    handleToggleFullscreen,
+    handleToggleTileset: panelController.toggleTileset,
+    handleSelectTileset: panelController.selectTileset,
+    handleToggleAutoLayer: panelController.toggleAutoLayer,
+    handleToggleRigStudio: panelController.toggleRigStudio,
+    handleToggleAtlasStudio: panelController.toggleAtlasStudio,
+    handleToggleSpriteStudio: panelController.toggleSpriteStudio,
+    handleSubmitAI: panelController.submitAI,
+    handleApplyProposal: panelController.applyProposal,
+    handleResetViewport: panelController.resetViewport,
+    handleFitViewport: panelController.fitViewport,
+    handleToggleLeftDock: panelController.toggleLeftDock,
+    handleToggleOutlineDock: panelController.toggleOutlineDock,
+    handleTogglePropertiesDock: panelController.togglePropertiesDock,
+    handleToggleBottomDock: panelController.toggleBottomDock,
+    handleToggleFullscreen: panelController.toggleFullscreen,
   };
 }
