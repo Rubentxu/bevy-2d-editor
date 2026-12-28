@@ -76,6 +76,7 @@ pub mod tile_layer;
 pub mod tileset;
 pub mod time;
 pub mod transaction_bridge;
+pub mod visual_interpolation;
 #[cfg(target_arch = "wasm32")]
 pub mod wasm;
 mod wasm_auto_layer;

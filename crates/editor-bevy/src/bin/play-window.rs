@@ -55,7 +55,10 @@
 //!   and restart (`R`, via the shared `restore_match_state`).
 //! - **Presentation**: window/title, camera follow, sprite sizing
 //!   for texture-less loader sprites. None of it feeds simulation:
-//!   gameplay systems read translations and markers only.
+//!   gameplay systems read translations and markers only. The
+//!   camera follow consumes TASK-635's interpolated visual
+//!   position (read-only over physics transforms); title/progress
+//!   behaviour is unchanged.
 //!
 //! ## Controls
 //!
@@ -1451,11 +1454,19 @@ fn sync_window_title(
 /// Camera follows the player (presentation; mirrors the preview's
 /// Play camera so the avatar never leaves the frame).
 fn follow_player_camera(
+    // TASK-635: interpolated visual position when the layer is
+    // installed; verbatim physics copy otherwise (unchanged).
+    visual: Option<Res<editor_bevy::visual_interpolation::VisualInterpolationState>>,
     mut cameras: Query<&mut Transform, (With<Camera2d>, Without<PlayerController>)>,
-    players: Query<&Transform, (With<PlayerController>, Without<Camera2d>)>,
+    players: Query<(Entity, &Transform), (With<PlayerController>, Without<Camera2d>)>,
 ) {
-    let Ok(player) = players.single() else { return };
-    let (x, y) = (player.translation.x, player.translation.y);
+    let Ok((entity, player)) = players.single() else {
+        return;
+    };
+    let target = visual
+        .and_then(|state| state.visual_position(entity))
+        .unwrap_or(player.translation);
+    let (x, y) = (target.x, target.y);
     for mut camera in &mut cameras {
         camera.translation.x = x;
         camera.translation.y = y;
@@ -2293,6 +2304,10 @@ fn register_player_systems(app: &mut App, audio_device_available: bool, tick_dt:
         schedule.set_executor(bevy::ecs::schedule::SingleThreadedExecutor::new());
     });
     init_gameplay_resources(app);
+    // TASK-635 (declared minimal wiring): visual interpolation
+    // state for the camera follow; the recorder only reads
+    // physics transforms and never writes actor state.
+    app.init_resource::<editor_bevy::visual_interpolation::VisualInterpolationState>();
     app.init_resource::<PlayerWindowState>();
     app.init_resource::<WasdMirrorState>();
     app.init_resource::<HeadlessLogicDiagnostics>();
@@ -2372,6 +2387,13 @@ fn register_player_systems(app: &mut App, audio_device_available: bool, tick_dt:
             clear_restart_suppress,
         )
             .chain(),
+    );
+    // TASK-635: record post-fixed-step physics positions before
+    // the camera follow consumes the interpolated position (the
+    // fixed schedule has already run by `Update`).
+    app.add_systems(
+        Update,
+        editor_bevy::visual_interpolation::record_visual_positions.before(follow_player_camera),
     );
     // TASK-583 exclusive level transition: after the latch and
     // the observer have read the finished level, before the

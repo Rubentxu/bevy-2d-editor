@@ -2376,6 +2376,9 @@ pub fn add_preview_gameplay_systems(app: &mut App) {
     // integrator + the Play-enter ambiguity report (owners resolved
     // before export; see `apply_match_reset_request`).
     app.init_resource::<PreviewStepAccumulator>();
+    // TASK-635: visual interpolation state (presentation only; the
+    // recorder below only reads physics transforms).
+    app.init_resource::<crate::visual_interpolation::VisualInterpolationState>();
     app.init_resource::<AmbiguousMovementActors>();
     // TASK-571: Play-enter match reset (exclusive, needs `&mut
     // World` for `reset_match_state`). Ordered after the play-mode
@@ -2453,6 +2456,17 @@ pub fn add_preview_gameplay_systems(app: &mut App) {
         publish_match_state
             .run_if(play_ready)
             .after(match_outcome_system),
+    );
+    // TASK-635: record physics positions for visual interpolation
+    // after the step chain and the preview integrator have written
+    // this frame's transforms. Read-only over actors; gated to
+    // simulating Play exactly like the step it observes.
+    app.add_systems(
+        Update,
+        crate::visual_interpolation::record_visual_positions
+            .run_if(play_simulating)
+            .after(match_outcome_system)
+            .after(integrate_preview_velocity),
     );
 }
 
@@ -3369,11 +3383,18 @@ fn publish_match_state(
 #[allow(dead_code)] // registered in the wasm app builder; native tests drive it directly
 fn follow_player_camera(
     mode: Res<PlayMode>,
+    // TASK-635: when the visual layer is installed, the camera
+    // follows the player's interpolated (purely visual) position;
+    // absent it, the legacy verbatim copy below is unchanged.
+    visual: Option<Res<crate::visual_interpolation::VisualInterpolationState>>,
     mut cameras: Query<
         &mut Transform,
         (With<Camera2d>, Without<SceneEntity>, Without<PlayerController>),
     >,
-    players: Query<&Transform, (With<PlayerController>, Without<Camera2d>)>,
+    players: Query<
+        (bevy::prelude::Entity, &Transform),
+        (With<PlayerController>, Without<Camera2d>),
+    >,
 ) {
     let Some(mut camera) = cameras.iter_mut().next() else {
         return;
@@ -3381,9 +3402,11 @@ fn follow_player_camera(
     let z = camera.translation.z;
     match *mode {
         PlayMode::Playing => {
-            if let Some(player) = players.iter().next() {
-                camera.translation =
-                    Vec3::new(player.translation.x, player.translation.y, z);
+            if let Some((entity, player)) = players.iter().next() {
+                let target = visual
+                    .and_then(|state| state.visual_position(entity))
+                    .unwrap_or(player.translation);
+                camera.translation = Vec3::new(target.x, target.y, z);
             }
         }
         PlayMode::Edit => {
