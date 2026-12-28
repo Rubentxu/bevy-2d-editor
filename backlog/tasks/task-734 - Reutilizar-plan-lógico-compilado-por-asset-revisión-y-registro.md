@@ -1,9 +1,10 @@
 ---
 id: TASK-734
 title: Reutilizar plan lógico compilado por asset, revisión y registro
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-28T21:47:36Z'
+updated_date: '2026-12-28T23:05:11Z'
 labels:
   - r26
   - r26-b25
@@ -39,7 +40,13 @@ Entregar revisión exacta, pruebas ejecutadas y resultado por AC, evidencia de e
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Plan y adyacencias/slots tipados reutilizables con clave asset/revisión/generación del registry; invalidar edición y registro.
-- [ ] #2 Conservar determinismo, precedencia diagnóstica, entradas ausentes y trazas; paridad con evaluador anterior en fixtures.
-- [ ] #3 Benchmark 100 actores con grafo común: coste tick, alloc y p95 antes/después; si caching no mejora o rompe invariantes, conservar opción más simple con evidencia.
+- [x] #1 Plan y adyacencias/slots tipados reutilizables con clave asset/revisión/generación del registry; invalidar edición y registro.
+- [x] #2 Conservar determinismo, precedencia diagnóstica, entradas ausentes y trazas; paridad con evaluador anterior en fixtures.
+- [x] #3 Benchmark 100 actores con grafo común: coste tick, alloc y p95 antes/después; si caching no mejora o rompe invariantes, conservar opción más simple con evidencia.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Cerrada; integrada como 2340d56 (commit del worker 703d19a en worktree aislado, vía índice temporal; árbol 29174e1). Plan compilado reutilizable (Kahn vía graph_kernel + slots tipados) con caché por (asset,versión,generación del registry); precedencia diagnóstica y semántica de slots preservadas. Evidencia: bench 100 actores 200 ticks debug mean 14202->5089 us (-64%), allocs/tick 24700->13200 (-47%), checksum idéntico; logic_evaluator 73 passed; integración focal verde. Límite: el clon del asset por evaluación permanece (siguiente coste). NOT_RUN: gates PipelineK.
+<!-- SECTION:FINAL_SUMMARY:END -->

@@ -1,9 +1,10 @@
 ---
 id: TASK-735
 title: Separar campaña, ciclo de intento y presentación del Player
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-28T21:47:47Z'
+updated_date: '2026-12-28T23:05:12Z'
 labels:
   - r26
   - r26-b34
@@ -40,7 +41,13 @@ Entregar revisión exacta, pruebas ejecutadas y resultado por AC, evidencia de e
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Separar caso de campaña y presentación de wiring; conservar guardado, avance, resultado y salida.
-- [ ] #2 Paridad Play/Player/headless del corpus y transición nivel a nivel automatizada; no declarar partida humana.
-- [ ] #3 Evaluar scheduling paralelo solo como benchmark opcional después de retirar estado ambiental y con determinismo; no activarlo sin mejora.
+- [x] #1 Separar caso de campaña y presentación de wiring; conservar guardado, avance, resultado y salida.
+- [x] #2 Paridad Play/Player/headless del corpus y transición nivel a nivel automatizada; no declarar partida humana.
+- [x] #3 Evaluar scheduling paralelo solo como benchmark opcional después de retirar estado ambiental y con determinismo; no activarlo sin mejora.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Cerrada; integrada como 6c51a23 (commit del worker 76332c0 en worktree aislado, vía índice temporal). Seams campaign/attempt/presentation en play-window con cuerpos verbatim; player_presentation.rs no requirió cambios. Evidencia: play-window bin 43 passed (x2), player_presentation 15 passed/1 ignored GPU, play_script 12 passed; smoke real campaña LUMI 8/8 con progreso persistido. NOT_RUN honestos: teclado real en ventana (no sustituye TASK-638) y benchmark paralelo (precondición de retirar estado ambiental no cumplida; scheduler sin cambios semánticos).
+<!-- SECTION:FINAL_SUMMARY:END -->
