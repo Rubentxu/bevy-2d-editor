@@ -81,6 +81,11 @@ export const PROFILES = {
     // invokes, so they read as node orphans in the contracts gate).
     "frontend/src/hooks/useProblems.test.ts",
     "frontend/src/services/validation-center.test.ts",
+    // TASK-692: build-export dialog controller proof pinned into
+    // quick (same criterion as the pins above: discoverable only via
+    // --profile all, which no pipeline invokes, so it read as the
+    // last node orphan in the contracts gate).
+    "frontend/src/hooks/build-export-dialog-controller.test.ts",
   ],
   all: null,
 };
