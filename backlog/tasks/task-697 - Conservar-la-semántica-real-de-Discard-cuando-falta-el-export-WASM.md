@@ -1,9 +1,11 @@
 ---
 id: TASK-697
 title: Conservar la semántica real de Discard cuando falta el export WASM
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - mcode-goal
 created_date: '2026-12-28T21:40:35Z'
+updated_date: '2026-12-28T23:56:55Z'
 labels:
   - r26
   - r26-b06
@@ -43,3 +45,15 @@ Entregar revisión exacta, pruebas ejecutadas y resultado por AC, evidencia de e
 - [ ] #2 Con binding real, descartar y reabrir demuestra que la edición no persiste; Save y Cancel conservan semántica.
 - [ ] #3 Fixture de puente degradado y recorrido real; registrar NOT_RUN cuando el navegador no esté disponible.
 <!-- AC:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+created: 2026-12-28T23:56:55Z
+
+---
+
+Reserva mcode-goal (sesión MiniMax Code): la implementación 11a0ed4 ya está en main; esta reserva cubre el rerun pendiente del journey Playwright TASK-138/444 (AC2/AC3) en worktree aislado /tmp/mcode-697. No duplicar; coordinar con la sesión muse.
+
+---
+<!-- COMMENTS:END -->
