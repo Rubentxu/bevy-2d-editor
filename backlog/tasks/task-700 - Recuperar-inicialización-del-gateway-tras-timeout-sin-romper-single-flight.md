@@ -1,9 +1,10 @@
 ---
 id: TASK-700
 title: Recuperar inicialización del gateway tras timeout sin romper single-flight
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-28T21:41:10Z'
+updated_date: '2026-12-28T21:56:18Z'
 labels:
   - r26
   - r26-b09
@@ -37,7 +38,13 @@ Entregar revisión exacta, pruebas ejecutadas y resultado por AC, evidencia de e
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Promesas concurrentes comparten vuelo vigente; tras rechazo, solo se invalida ese vuelo y el segundo intento llega al motor.
-- [ ] #2 Una respuesta antigua no limpia vuelo más reciente; reintento éxito y fallo verificables.
-- [ ] #3 Conservar recuperación OPFS y comportamiento del arranque existente.
+- [x] #1 Promesas concurrentes comparten vuelo vigente; tras rechazo, solo se invalida ese vuelo y el segundo intento llega al motor.
+- [x] #2 Una respuesta antigua no limpia vuelo más reciente; reintento éxito y fallo verificables.
+- [x] #3 Conservar recuperación OPFS y comportamiento del arranque existente.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Cerrada con commit 3fd9d72 (verificado en disco por supervisor: único fichero EditorGateway.ts, guarda sharedReadyPromise===flight en línea 1847). La promesa de readiness rechazada ya no se retiene: el reintento crea vuelo nuevo. Evidencia del worker: proof Node 14 checks PASS (pre-fix FAIL reproducido), quick exit 0, tsc exit 0, spec focal engine-init-recovery 3 passed en Vite propio 53713. Límite: el solape de AC2 se fabrica vía __resetEditorGatewayForTests; no se commiteó test nuevo (proof en TMPDIR).
+<!-- SECTION:FINAL_SUMMARY:END -->
