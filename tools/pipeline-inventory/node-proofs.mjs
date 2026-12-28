@@ -75,6 +75,12 @@ export const PROFILES = {
     // contract, /v1/runtime/dispatch) pinned into quick for the
     // same reason; declared stub sidecar, real executor+sockets.
     "frontend/src/services/webmcp-runtime-host.test.ts",
+    // TASK-675: useProblems hook proof and validation-center service
+    // proof pinned into quick (same criterion as the pins above: they
+    // were discoverable only via --profile all, which no pipeline
+    // invokes, so they read as node orphans in the contracts gate).
+    "frontend/src/hooks/useProblems.test.ts",
+    "frontend/src/services/validation-center.test.ts",
   ],
   all: null,
 };
