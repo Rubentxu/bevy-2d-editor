@@ -1,9 +1,10 @@
 ---
 id: TASK-695
 title: Hacer que el lanzador Node ejecute y falle desde enlaces simbólicos
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-28T21:40:10Z'
+updated_date: '2026-12-28T21:54:48Z'
 labels:
   - r26
   - r26-b02
@@ -36,7 +37,13 @@ Entregar revisión exacta, pruebas ejecutadas y resultado por AC, evidencia de e
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Entrada directa y por symlink ejecutan exactamente el mismo inventario válido; perfil inválido o ausente no termina PASS.
-- [ ] #2 Importar como módulo no dispara pruebas; errores de child/esbuild se propagan y el informe distingue ejecución de ausencia.
-- [ ] #3 Mantener concurrencia configurable TASK-679 y default actual; comprobar Node soportado y 24 según entorno real.
+- [x] #1 Entrada directa y por symlink ejecutan exactamente el mismo inventario válido; perfil inválido o ausente no termina PASS.
+- [x] #2 Importar como módulo no dispara pruebas; errores de child/esbuild se propagan y el informe distingue ejecución de ausencia.
+- [x] #3 Mantener concurrencia configurable TASK-679 y default actual; comprobar Node soportado y 24 según entorno real.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Cerrada con commit fe29645. node-proofs.mjs compara entrypoint por realpath (directo y symlink ejecutan lo mismo); perfil inválido/ausente desde symlink ya no termina PASS (verificado por supervisor: symlink --profile nope -> exit 1). Suite focal inventory.test.mjs 105 pass/0 fail (Node 25.9.0) y 10 pass en Node 24.21.0; trío inventory/orphans/budget PASS exit 0. Límite: hermanos con el patrón isMain (budget/inventory ya cubiertos parcialmente por b46/b47 de esta oleada) conservan el bug latente fuera de alcance; receipts PipelineK NOT_RUN, no reclamados.
+<!-- SECTION:FINAL_SUMMARY:END -->
