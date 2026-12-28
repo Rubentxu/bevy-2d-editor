@@ -3,8 +3,14 @@
 // (profile "quick") and the impact selector (profile "all", discovery).
 // Failures are red with cause: child output is inherited, child exit codes are
 // preserved, and the temp bundle dir is removed on success and on failure.
-// Usage: node tools/pipeline-inventory/node-proofs.mjs --profile <quick|all> [--root <dir>]
-import { spawnSync } from "node:child_process";
+// Proof execution is one node process per proof file; concurrency is
+// configurable (1 or 2, TASK-679) via --concurrency or NODE_PROOFS_CONCURRENCY
+// and defaults to the conservative sequential 1. With 2, child output is
+// captured and replayed in profile order (stable report), no new proof is
+// launched after a failure, and the first failing proof in profile order
+// sets the exit code. Profiles are unaffected by the concurrency setting.
+// Usage: node tools/pipeline-inventory/node-proofs.mjs --profile <quick|all> [--root <dir>] [--concurrency <1|2>]
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
@@ -108,8 +114,82 @@ function bundledOutput(outDir, entriesAbs, entryAbs) {
   return join(outDir, basename(entryAbs).replace(/\.ts$/, ".js"));
 }
 
+export const DEFAULT_CONCURRENCY = 1;
+export const MAX_CONCURRENCY = 2;
+export const CONCURRENCY_ENV = "NODE_PROOFS_CONCURRENCY";
+
+// TASK-679: explicit option beats env beats the conservative default (1,
+// sequential). Only 1 or 2 are accepted; anything else resolves to null so
+// the caller fails red with cause instead of silently picking a value.
+export function resolveConcurrency(value) {
+  const raw = value ?? process.env[CONCURRENCY_ENV];
+  if (raw === undefined || raw === "") return DEFAULT_CONCURRENCY;
+  const n = typeof raw === "number" ? raw : Number(raw);
+  return n === 1 || n === 2 ? n : null;
+}
+
+function runProofCaptured(file, cwd) {
+  return new Promise((resolvePromise) => {
+    const child = spawn(process.execPath, [file], { cwd, stdio: ["ignore", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    let error = null;
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (d) => { stdout += d; });
+    child.stderr.on("data", (d) => { stderr += d; });
+    child.on("error", (e) => { error = e; });
+    child.on("close", (status, signal) => resolvePromise({ status, signal, error, stdout, stderr }));
+  });
+}
+
+// Bounded pool (limit 2): at most `limit` proof processes run at once, one
+// process per proof file. After any failure no new proof is launched (the
+// in-flight sibling finishes), captured output is replayed in profile
+// order, and the first failure in profile order sets the exit code.
+async function runProofsConcurrent(jobs, limit, root) {
+  const results = new Array(jobs.length);
+  let next = 0;
+  let failed = false;
+  async function worker() {
+    while (!failed) {
+      const i = next;
+      next += 1;
+      if (i >= jobs.length) return;
+      const r = await runProofCaptured(jobs[i].out, root);
+      results[i] = r;
+      if (r.error || r.status !== 0) failed = true;
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(limit, jobs.length) }, worker));
+  for (let i = 0; i < jobs.length; i += 1) {
+    const r = results[i];
+    if (!r) continue;
+    if (r.stdout) process.stdout.write(r.stdout);
+    if (r.stderr) process.stderr.write(r.stderr);
+  }
+  for (let i = 0; i < jobs.length; i += 1) {
+    const r = results[i];
+    if (!r) continue;
+    if (r.error) {
+      console.error(`node-proofs: cannot run proof ${jobs[i].proof} (${r.error.message})`);
+      return 1;
+    }
+    if (r.status !== 0) {
+      console.error(`node-proofs: proof failed: ${jobs[i].proof} (exit ${r.status ?? "signal"})`);
+      return r.status ?? 1;
+    }
+  }
+  return 0;
+}
+
 // Returns the process exit code: 0 only when esbuild and every proof passed.
-export function runNodeProofs({ root, profile, tmpParent = tmpdir() } = {}) {
+export async function runNodeProofs({ root, profile, tmpParent = tmpdir(), concurrency } = {}) {
+  const resolvedConcurrency = resolveConcurrency(concurrency);
+  if (resolvedConcurrency === null) {
+    console.error(`node-proofs: invalid concurrency '${concurrency ?? process.env[CONCURRENCY_ENV]}' (expected 1 or 2)`);
+    return 1;
+  }
   const proofs = profileProofs(profile, root);
   if (!proofs) {
     console.error(`node-proofs: unknown profile '${profile}' (known: ${Object.keys(PROFILES).join(", ")})`);
@@ -153,6 +233,18 @@ export function runNodeProofs({ root, profile, tmpParent = tmpdir() } = {}) {
       return bundle.status ?? 1;
     }
     const entriesAbs = proofs.map((f) => join(root, f));
+    if (resolvedConcurrency === 2) {
+      const jobs = [];
+      for (let i = 0; i < proofs.length; i += 1) {
+        const out = bundledOutput(outDir, entriesAbs, entriesAbs[i]);
+        if (!existsSync(out)) {
+          console.error(`node-proofs: bundled output missing for ${proofs[i]} (expected ${out}); esbuild outdir layout changed?`);
+          return 1;
+        }
+        jobs.push({ proof: proofs[i], out });
+      }
+      return await runProofsConcurrent(jobs, resolvedConcurrency, root);
+    }
     for (let i = 0; i < proofs.length; i += 1) {
       const out = bundledOutput(outDir, entriesAbs, entriesAbs[i]);
       if (!existsSync(out)) {
@@ -188,5 +280,5 @@ if (isMain) {
     console.error(`node-proofs: --profile required (known: ${Object.keys(PROFILES).join(", ")})`);
     process.exit(1);
   }
-  process.exit(runNodeProofs({ root, profile }));
+  process.exit(await runNodeProofs({ root, profile, concurrency: pick("--concurrency") ?? undefined }));
 }
