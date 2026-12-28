@@ -3,9 +3,10 @@ id: TASK-726
 title: >-
   Consolidar configuración y descubrimiento Playwright por identidad de
   escenario
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-28T21:46:03Z'
+updated_date: '2026-12-28T22:20:27Z'
 labels:
   - r26
   - r26-b47
@@ -40,7 +41,13 @@ Entregar revisión exacta, pruebas ejecutadas y resultado por AC, evidencia de e
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Factory declarativa conserva IDs/proyectos, puertos y multi-origen; discovery incluye smoke/persistence/a11y/dedicados.
-- [ ] #2 Comparar identidad semántica de casos y vías antes/después, detectar caso ausente/vacío; --list no sustituye ejecución.
-- [ ] #3 Solo ajustar budget si cobertura idéntica demostrada; preservar perfiles y 14 invocaciones full donde proceda.
+- [x] #1 Factory declarativa conserva IDs/proyectos, puertos y multi-origen; discovery incluye smoke/persistence/a11y/dedicados.
+- [x] #2 Comparar identidad semántica de casos y vías antes/después, detectar caso ausente/vacío; --list no sustituye ejecución.
+- [x] #3 Solo ajustar budget si cobertura idéntica demostrada; preservar perfiles y 14 invocaciones full donde proceda.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Cerrada con commit 1465c1b (verificado por supervisor: 85 ficheros, factory presente; orphans.mjs PASS re-ejecutado). Factory declarativa playwright.factory.ts con los 82 configs delegando y literales preservados para el parser estático; discovery por defecto = configs ejecutados por pipelines (15) con identidad semántica de casos y detección de vacío/grep-only. Evidencia: snapshot resuelto y declaraciones 82/82 sin diffs, --list 16 configs idéntico, contraste real 15/15, smoke 74 passed, titular focal 1 passed. budget.mjs intacto (reserva b48). NOT_RUN: full gate completo. Queda para cierre de oleada: pinchar override-revert-undo.test.ts (TASK-699) y configs task697/task699 sin trackear.
+<!-- SECTION:FINAL_SUMMARY:END -->
