@@ -5,190 +5,47 @@
  * One fetch, one snapshot: BottomDock (badge) and ProblemsTab (list)
  * both read this store, so the badge can never disagree with the list
  * it stands for. A single store is also required by the source
- * itself: `getValidationIssues()` consumes the one-shot schema/AI
+ * itself: the unified aggregation drains the one-shot schema/AI
  * registries in validation-center (their getters clear the batch), so
  * a second independent fetch by the badge would drain issues before
  * the panel ever saw them.
  *
- * Semantics preserved from the former ProblemsTab-local fetching:
- * - base issues (`getValidationIssues`) are fetched on first
- *   subscription and again on panel mount (`refreshProblems`),
- *   in-flight deduped;
- * - sprite diagnostics are re-polled every 5s and merged by id
- *   (last wins), keeping the last known list when a getter is
- *   unavailable;
+ * Semantics (TASK-675):
+ * - base issues come from the current unified aggregator
+ *   (`getAllValidationIssuesResult`), whose single pass also carries
+ *   the initial sprite observation — there is no separate initial
+ *   sprite query;
+ * - sprite diagnostics are re-polled every 5s through the same
+ *   shared decoder/mapper in validation-center and merged by id
+ *   (last wins);
+ * - every observation is discriminated (`available` / `invalid` /
+ *   `absent`): on `invalid`/`absent` the last known issues are kept
+ *   and the snapshot reports `stale` with `lastObservedAt`, so the
+ *   age of the carried-over observation stays visible; alerts are
+ *   retired only by an `available` list (a valid empty list clears
+ *   its slice);
  * - `loading` stays true until the first base fetch settles.
+ *
+ * The slice transitions live in the pure `applyBaseObservation` /
+ * `applySpriteObservation` functions below (proven headlessly in
+ * `useProblems.test.ts`); this module only owns the subscription,
+ * the in-flight dedupe, and the 5s poll cadence.
  */
 import { useSyncExternalStore } from "react";
 import {
-  getValidationIssues,
+  fetchSpriteIssues,
+  getAllValidationIssuesResult,
+  type SpriteIssuesResult,
   type ValidationIssue,
+  type ValidationIssuesResult,
 } from "../services/validation-center";
-import { getBridgeFn } from "../services/EditorGateway";
-
-/** Parse a diagnostics bridge payload (JSON string or already-parsed). */
-function parseDiagnosticList(raw: unknown): Record<string, unknown>[] {
-  try {
-    const parsed: unknown = typeof raw === "string" ? JSON.parse(raw) : raw;
-    return Array.isArray(parsed)
-      ? (parsed.filter((d) => typeof d === "object" && d !== null) as Record<
-          string,
-          unknown
-        >[])
-      : [];
-  } catch {
-    return [];
-  }
-}
-
-async function fetchDiagnostics(
-  name: string,
-): Promise<Record<string, unknown>[] | null> {
-  const bridgeFn = getBridgeFn(name);
-  if (typeof bridgeFn !== "function") return null;
-  try {
-    const raw = await (bridgeFn as () => Promise<unknown> | unknown)();
-    return parseDiagnosticList(raw);
-  } catch {
-    return null;
-  }
-}
-
-/**
- * TASK-68: mirror the Sprite2D bridge diagnostics as Problems issues so
- * the magenta fallback, the unapplied material preset, and the degraded
- * texture profile are visible beyond the Inspector card. Applied texture
- * profiles are healthy state, not problems, and are skipped. Returns null
- * when a getter is unavailable so the caller keeps the last known list.
- */
-async function fetchSpriteIssues(): Promise<ValidationIssue[] | null> {
-  const [images, materials, textures] = await Promise.all([
-    fetchDiagnostics("get_sprite_image_diagnostics"),
-    fetchDiagnostics("get_sprite_material_diagnostics"),
-    fetchDiagnostics("get_texture_profile_diagnostics"),
-  ]);
-  if (images === null || materials === null || textures === null) {
-    return null;
-  }
-  const issues: ValidationIssue[] = [];
-  for (const d of images) {
-    const asset = String(d.asset ?? "");
-    if (!asset) continue;
-    issues.push({
-      id: `sprite-image-${asset}`,
-      severity: "error",
-      category: "catalog",
-      domain: "asset",
-      code: "sprite_image_not_found",
-      message: `Sprite image "${asset}" not found — showing magenta fallback. ${String(d.error ?? "")}`,
-      affected_asset_id: asset,
-      affected_component_type_id: "editor.Sprite2D",
-      affected_field_path: "asset",
-    });
-  }
-  for (const d of materials) {
-    const entity = String(d.entity ?? "");
-    const preset = String(d.preset ?? "");
-    const entityId = entity.startsWith("entity ")
-      ? entity.slice("entity ".length)
-      : entity;
-    issues.push({
-      id: `sprite-material-${entity}-${preset}`,
-      severity: "warning",
-      category: "catalog",
-      domain: "scene",
-      code: "sprite_material_not_applied",
-      message: `Material preset "${preset}" not applied: ${String(d.error ?? "")}`,
-      affected_entity_id: entityId || undefined,
-      affected_component_type_id: "editor.Sprite2D",
-      affected_field_path: "material_preset",
-    });
-  }
-  for (const d of textures) {
-    if (d.applied === true) continue;
-    const asset = String(d.asset ?? "");
-    const profileName = String(d.profile ?? "");
-    const reason = String(d.reason ?? "");
-    if (!asset) continue;
-    const detail =
-      reason === "source_changed"
-        ? "source changed since the profile was recorded — showing original with default sampling"
-        : reason === "derived_missing"
-          ? "derived asset missing — showing original with default sampling"
-          : "showing original with default sampling";
-    issues.push({
-      id: `texture-profile-${asset}-${reason}`,
-      severity: "warning",
-      category: "catalog",
-      domain: "asset",
-      code: `texture_profile_${reason}`,
-      message: `Texture profile ${profileName} not applied (${reason}): ${detail}.`,
-      affected_asset_id: asset,
-      affected_component_type_id: "editor.Sprite2D",
-      affected_field_path: "asset",
-    });
-  }
-  return issues;
-}
-
-export interface ProblemsSnapshot {
-  issues: ValidationIssue[];
-  loading: boolean;
-  /**
-   * Message of the last base-fetch failure (TASK-343 made
-   * `getValidationIssues` throw instead of returning a false empty
-   * list). Surfaced here so callers can render an error state; the
-   * badge simply counts the issues that did load.
-   */
-  error: string | null;
-}
-
-let baseIssues: ValidationIssue[] = [];
-let spriteIssues: ValidationIssue[] = [];
-let loaded = false;
-let loadError: string | null = null;
-let snapshot: ProblemsSnapshot = { issues: [], loading: true, error: null };
-let baseInFlight: Promise<void> | null = null;
-let started = false;
-const listeners = new Set<() => void>();
-
-function emit(): void {
-  listeners.forEach((listener) => listener());
-}
-
-function recompute(): void {
-  const byId = new Map<string, ValidationIssue>();
-  for (const issue of [...baseIssues, ...spriteIssues]) {
-    byId.set(issue.id, issue);
-  }
-  snapshot = { issues: [...byId.values()], loading: !loaded, error: loadError };
-  emit();
-}
-
-function fetchBase(): Promise<void> {
-  if (baseInFlight) return baseInFlight;
-  baseInFlight = (async () => {
-    try {
-      baseIssues = await getValidationIssues();
-      loadError = null;
-    } catch (error) {
-      console.warn("[useProblems] validation unavailable:", error);
-      loadError = error instanceof Error ? error.message : String(error);
-    } finally {
-      loaded = true;
-      baseInFlight = null;
-      recompute();
-    }
-  })();
-  return baseInFlight;
-}
 
 /**
  * TASK-382: sprite-derived issue ids (mirrors the id schemes minted by
- * `fetchSpriteIssues` here and `getSpriteIssues` in validation-center).
- * A successful sprite poll is the freshest truth for these codes — it
- * must also prune them from the cached base snapshot, or a diagnostic
- * already pruned at the bridge (asset cleared/substituted) would keep
+ * `mapSpriteDiagnostics` in validation-center). A successful sprite
+ * observation is the freshest truth for these codes — it must also
+ * prune them from the cached base snapshot, or a diagnostic already
+ * pruned at the bridge (asset cleared/substituted) would keep
  * rendering from `baseIssues` until the next base refetch.
  */
 function isSpriteDerivedId(id: string): boolean {
@@ -199,23 +56,239 @@ function isSpriteDerivedId(id: string): boolean {
   );
 }
 
-async function pollSprite(): Promise<void> {
-  const next = await fetchSpriteIssues();
-  if (next !== null) {
-    spriteIssues = next;
-    baseIssues = baseIssues.filter((i) => !isSpriteDerivedId(i.id));
-    recompute();
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/** Pure per-slice observation state behind the shared snapshot. */
+export interface ProblemsStoreState {
+  baseIssues: ValidationIssue[];
+  spriteIssues: ValidationIssue[];
+  /** Epoch ms of the last `available` base observation, if any. */
+  baseObservedAt: number | null;
+  /** Epoch ms of the last `available` sprite observation, if any. */
+  spriteObservedAt: number | null;
+  /** Last base failure; kept issues from before it are stale. */
+  baseError: string | null;
+  /** Last sprite failure; kept issues from before it are stale. */
+  spriteError: string | null;
+  /** True once the first base attempt has settled (success or failure). */
+  baseSettled: boolean;
+}
+
+export function createInitialProblemsState(): ProblemsStoreState {
+  return {
+    baseIssues: [],
+    spriteIssues: [],
+    baseObservedAt: null,
+    spriteObservedAt: null,
+    baseError: null,
+    spriteError: null,
+    baseSettled: false,
+  };
+}
+
+/**
+ * Fold one discriminated aggregation result into the state. On
+ * `available` the base slice is replaced (a valid empty list retires
+ * its alerts) and the sprite slice follows its own discriminated
+ * status from the same pass; on `invalid`/`absent` both slices and
+ * their observation timestamps are kept untouched.
+ */
+export function applyBaseObservation(
+  state: ProblemsStoreState,
+  result: ValidationIssuesResult,
+  now: number,
+): ProblemsStoreState {
+  if (result.status !== "available") {
+    return { ...state, baseError: result.error, baseSettled: true };
   }
+  const baseIssues = result.issues.filter((i) => !isSpriteDerivedId(i.id));
+  if (result.sprite.status === "available") {
+    return {
+      ...state,
+      baseIssues,
+      baseObservedAt: now,
+      baseError: null,
+      baseSettled: true,
+      spriteIssues: result.sprite.issues,
+      spriteObservedAt: now,
+      spriteError: null,
+    };
+  }
+  return {
+    ...state,
+    baseIssues,
+    baseObservedAt: now,
+    baseError: null,
+    baseSettled: true,
+    spriteError: result.sprite.error,
+  };
+}
+
+/**
+ * Fold one discriminated sprite poll into the state. Only an
+ * `available` poll replaces the sprite slice (and prunes
+ * sprite-derived ids from the base cache, TASK-382); `invalid` /
+ * `absent` keep the last sprite observation and its timestamp.
+ */
+export function applySpriteObservation(
+  state: ProblemsStoreState,
+  result: SpriteIssuesResult,
+  now: number,
+): ProblemsStoreState {
+  if (result.status !== "available") {
+    return { ...state, spriteError: result.error };
+  }
+  return {
+    ...state,
+    spriteIssues: result.issues,
+    spriteObservedAt: now,
+    spriteError: null,
+    baseIssues: state.baseIssues.filter((i) => !isSpriteDerivedId(i.id)),
+  };
+}
+
+export interface ProblemsSnapshot {
+  issues: ValidationIssue[];
+  loading: boolean;
+  /**
+   * Message of the last base-fetch failure (TASK-343 made the legacy
+   * aggregation throw instead of returning a false empty list; the
+   * discriminated aggregator reports it here). Surfaced so callers
+   * can render an error state; the badge simply counts the issues
+   * that did load. Kept issues from before the failure stay listed.
+   */
+  error: string | null;
+  /** Last sprite-poll failure, if the sprite slice is carried over. */
+  spriteError: string | null;
+  /**
+   * Epoch ms of the newest `available` observation behind `issues`
+   * (TASK-675), or null before the first one. Failures never move
+   * it, so `observationAgeMs(lastObservedAt, now)` is the age of the
+   * data being shown.
+   */
+  lastObservedAt: number | null;
+  /** True when a slice is showing a carried-over observation after a failure. */
+  stale: boolean;
+}
+
+export function problemsSnapshotFromState(
+  state: ProblemsStoreState,
+): ProblemsSnapshot {
+  const byId = new Map<string, ValidationIssue>();
+  for (const issue of [...state.baseIssues, ...state.spriteIssues]) {
+    byId.set(issue.id, issue);
+  }
+  const observed = [state.baseObservedAt, state.spriteObservedAt].filter(
+    (t): t is number => t !== null,
+  );
+  return {
+    issues: [...byId.values()],
+    loading: !state.baseSettled,
+    error: state.baseError,
+    spriteError: state.spriteError,
+    lastObservedAt: observed.length > 0 ? Math.max(...observed) : null,
+    stale: state.baseError !== null || state.spriteError !== null,
+  };
+}
+
+/** Age in ms of an observation taken at `lastObservedAt` (null if none). */
+export function observationAgeMs(
+  lastObservedAt: number | null,
+  now: number,
+): number | null {
+  if (lastObservedAt === null) return null;
+  return Math.max(0, now - lastObservedAt);
+}
+
+let storeState: ProblemsStoreState = createInitialProblemsState();
+let snapshot: ProblemsSnapshot = problemsSnapshotFromState(storeState);
+let baseInFlight: Promise<void> | null = null;
+let spriteInFlight: Promise<void> | null = null;
+let started = false;
+const listeners = new Set<() => void>();
+
+function emit(): void {
+  listeners.forEach((listener) => listener());
+}
+
+function recompute(): void {
+  snapshot = problemsSnapshotFromState(storeState);
+  emit();
+}
+
+function fetchBase(): Promise<void> {
+  if (baseInFlight) return baseInFlight;
+  baseInFlight = (async () => {
+    try {
+      // Single aggregator pass: also carries the initial sprite
+      // observation, so startup needs no separate sprite query.
+      const result = await getAllValidationIssuesResult();
+      storeState = applyBaseObservation(storeState, result, Date.now());
+      if (result.status !== "available") {
+        console.warn("[useProblems] validation unavailable:", result.error);
+      } else if (result.sprite.status !== "available") {
+        console.warn(
+          "[useProblems] sprite diagnostics unavailable:",
+          result.sprite.error,
+        );
+      }
+    } catch (error) {
+      // Defensive: the discriminated aggregator never throws, but a
+      // throw must still keep the last observation, not clear it.
+      console.warn("[useProblems] validation unavailable:", error);
+      storeState = applyBaseObservation(
+        storeState,
+        { status: "invalid", error: errorText(error) },
+        Date.now(),
+      );
+    } finally {
+      baseInFlight = null;
+      recompute();
+    }
+  })();
+  return baseInFlight;
+}
+
+function pollSprite(): Promise<void> {
+  if (spriteInFlight) return spriteInFlight;
+  spriteInFlight = (async () => {
+    try {
+      const result = await fetchSpriteIssues();
+      storeState = applySpriteObservation(storeState, result, Date.now());
+      if (result.status !== "available") {
+        console.warn(
+          "[useProblems] sprite diagnostics unavailable:",
+          result.error,
+        );
+      }
+    } catch (error) {
+      console.warn("[useProblems] sprite diagnostics unavailable:", error);
+      storeState = applySpriteObservation(
+        storeState,
+        { status: "absent", error: errorText(error) },
+        Date.now(),
+      );
+    } finally {
+      spriteInFlight = null;
+      recompute();
+    }
+  })();
+  return spriteInFlight;
 }
 
 function ensureStarted(): void {
   if (started) return;
   started = true;
   void fetchBase();
-  void pollSprite();
   // TASK-68 cadence, now at store lifetime so the dock badge stays
-  // fresh while the Problems tab is not open.
-  window.setInterval(() => void pollSprite(), 5000);
+  // fresh while the Problems tab is not open. The first sprite
+  // observation already rode the aggregator pass above (TASK-675:
+  // one initial query), so polling starts here, not at startup.
+  if (typeof window !== "undefined") {
+    window.setInterval(() => void pollSprite(), 5000);
+  }
 }
 
 /** Re-run the base validation fetch (panel mount / manual refresh). */

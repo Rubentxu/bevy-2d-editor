@@ -333,57 +333,104 @@ function getAIProposalFailures(): ValidationIssue[] {
 
 // ── Sprite diagnostics (TASK-84 AC3) ──────────────────────────────────────────
 
-/** Parse a diagnostics bridge payload (JSON string or already-parsed). */
-function parseDiagnosticList(raw: unknown): Record<string, unknown>[] {
-  try {
-    const parsed: unknown = typeof raw === "string" ? JSON.parse(raw) : raw;
-    return Array.isArray(parsed)
-      ? (parsed.filter((d) => typeof d === "object" && d !== null) as Record<
-          string,
-          unknown
-        >[])
-      : [];
-  } catch {
-    return [];
-  }
+/**
+ * Discriminated result of decoding one diagnostics bridge payload
+ * (TASK-675): a corrupt payload (`invalid`) is never again
+ * indistinguishable from a valid empty list (`available` with no
+ * items), and a missing getter/payload (`absent`) is distinct from
+ * both. Holders of a previous observation keep it on
+ * `invalid`/`absent`; only `available` may replace it — including
+ * retiring alerts after a valid empty list.
+ */
+export type DiagnosticListResult =
+  | { status: "available"; items: Record<string, unknown>[] }
+  | { status: "invalid"; error: string }
+  | { status: "absent"; error: string };
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
-async function fetchDiagnosticList(
-  name:
-    | "get_sprite_image_diagnostics"
-    | "get_sprite_material_diagnostics"
-    | "get_texture_profile_diagnostics",
-): Promise<Record<string, unknown>[] | null> {
-  try {
-    const raw = await callBridge(name);
-    return parseDiagnosticList(raw);
-  } catch {
-    return null;
+/**
+ * Shared decoder for diagnostics bridge payloads (JSON string or
+ * already-parsed), used by both this service and `useProblems`
+ * (TASK-675). A present-but-unparseable or non-array payload is
+ * `invalid`; a null/undefined payload is `absent`; an array is
+ * `available` (non-object entries dropped, as before).
+ */
+export function decodeDiagnosticList(raw: unknown): DiagnosticListResult {
+  if (raw === null || raw === undefined) {
+    return { status: "absent", error: "diagnostic payload absent" };
   }
+  let parsed: unknown;
+  if (typeof raw === "string") {
+    try {
+      parsed = JSON.parse(raw);
+    } catch (error) {
+      return {
+        status: "invalid",
+        error: `invalid diagnostic payload: ${errorText(error)}`,
+      };
+    }
+  } else {
+    parsed = raw;
+  }
+  if (!Array.isArray(parsed)) {
+    return {
+      status: "invalid",
+      error: "invalid diagnostic payload: expected an array",
+    };
+  }
+  return {
+    status: "available",
+    items: parsed.filter((d) => typeof d === "object" && d !== null) as Record<
+      string,
+      unknown
+    >[],
+  };
 }
+
+type SpriteDiagnosticGetter =
+  | "get_sprite_image_diagnostics"
+  | "get_sprite_material_diagnostics"
+  | "get_texture_profile_diagnostics";
+
+async function fetchDiagnosticList(
+  name: SpriteDiagnosticGetter,
+): Promise<DiagnosticListResult> {
+  let raw: unknown;
+  try {
+    raw = await callBridge(name);
+  } catch (error) {
+    return {
+      status: "absent",
+      error: `${name} unavailable: ${errorText(error)}`,
+    };
+  }
+  const decoded = decodeDiagnosticList(raw);
+  if (decoded.status === "available") return decoded;
+  return { status: decoded.status, error: `${name}: ${decoded.error}` };
+}
+
+/** Discriminated sprite-diagnostics observation (TASK-675). */
+export type SpriteIssuesResult =
+  | { status: "available"; issues: ValidationIssue[] }
+  | { status: "invalid"; error: string }
+  | { status: "absent"; error: string };
 
 /**
  * TASK-84 AC3: mirror the Sprite2D bridge diagnostics as validation
  * issues — the same mapping ProblemsTab (TASK-68) builds from the same
  * three getters, so the Validation Center and ProblemsTab counts agree.
  * Applied texture profiles are healthy state, not problems, and are
- * skipped. Returns [] when any getter is unavailable (mirrors the
- * ProblemsTab keep-last-known-empty behaviour for a one-shot fetch).
+ * skipped. Shared by the aggregator and the `useProblems` sprite poll
+ * (TASK-675) so the two surfaces cannot drift apart.
  */
-async function getSpriteIssues(): Promise<ValidationIssue[]> {
-  try {
-    await waitForEngine();
-  } catch {
-    return [];
-  }
-  const [images, materials, textures] = await Promise.all([
-    fetchDiagnosticList("get_sprite_image_diagnostics"),
-    fetchDiagnosticList("get_sprite_material_diagnostics"),
-    fetchDiagnosticList("get_texture_profile_diagnostics"),
-  ]);
-  if (images === null || materials === null || textures === null) {
-    return [];
-  }
+export function mapSpriteDiagnostics(
+  images: Record<string, unknown>[],
+  materials: Record<string, unknown>[],
+  textures: Record<string, unknown>[],
+): ValidationIssue[] {
   const issues: ValidationIssue[] = [];
   for (const d of images) {
     const asset = String(d.asset ?? "");
@@ -445,6 +492,36 @@ async function getSpriteIssues(): Promise<ValidationIssue[]> {
   return issues;
 }
 
+/**
+ * Fetch the three sprite-diagnostics getters once and decode them with
+ * the shared decoder (TASK-675). The first non-`available` getter (in
+ * image → material → texture order) decides the result: `invalid`
+ * when its payload is present but corrupt, `absent` when the getter
+ * or engine is unavailable. Never throws.
+ */
+export async function fetchSpriteIssues(): Promise<SpriteIssuesResult> {
+  try {
+    await waitForEngine();
+  } catch (error) {
+    return {
+      status: "absent",
+      error: `engine not ready: ${errorText(error)}`,
+    };
+  }
+  const [images, materials, textures] = await Promise.all([
+    fetchDiagnosticList("get_sprite_image_diagnostics"),
+    fetchDiagnosticList("get_sprite_material_diagnostics"),
+    fetchDiagnosticList("get_texture_profile_diagnostics"),
+  ]);
+  if (images.status !== "available") return images;
+  if (materials.status !== "available") return materials;
+  if (textures.status !== "available") return textures;
+  return {
+    status: "available",
+    issues: mapSpriteDiagnostics(images.items, materials.items, textures.items),
+  };
+}
+
 // ── Public API ────────────────────────────────────────────────────────────────
 
 /**
@@ -460,39 +537,38 @@ async function getSpriteIssues(): Promise<ValidationIssue[]> {
  * 6. Sprite diagnostics      — image / material / texture (TASK-68 getters,
  *    same mapping ProblemsTab mirrors — TASK-84 AC3)
  *
- * @throws When the primary WASM validation bridge fails (TASK-343): the
- *   failure propagates so callers render an error state instead of a
- *   false "healthy" empty list. Secondary mirrors stay lenient ([]).
- *   The schema/AI queues are drained only after the WASM source succeeds,
- *   so a failed load never loses registered issues.
+ * `getAllValidationIssues` keeps the TASK-343 contract: it throws when
+ * the primary WASM validation bridge fails, so callers render an error
+ * state instead of a false "healthy" empty list.
  */
-export async function getAllValidationIssues(): Promise<ValidationIssue[]> {
-  const wasmIssues = await getWasmIssues();
-  const [overrideIssues, dirtyIssues, schemaIssues, aiFailures, spriteIssues] =
-    await Promise.all([
-      getOverrideResyncIssues().catch(() => []),
-      getDirtySceneIssues().catch(() => []),
-      Promise.resolve(getSchemaIssues()),
-      Promise.resolve(getAIProposalFailures()),
-      getSpriteIssues().catch(() => []),
-    ]);
+/**
+ * Discriminated result of one full validation aggregation (TASK-675).
+ * `available` carries the non-sprite issues plus the sprite slice's
+ * own discriminated result from the same single fetch, so a sprite
+ * failure never masquerades as a valid empty sprite list.
+ * `invalid` = a present payload could not be decoded;
+ * `absent` = the primary getter is unavailable. Never throws.
+ */
+export type ValidationIssuesResult =
+  | {
+      status: "available";
+      /** Aggregated non-sprite issues (WASM, override, dirty, schema, AI). */
+      issues: ValidationIssue[];
+      /** Sprite slice of the same fetch, discriminated on its own. */
+      sprite: SpriteIssuesResult;
+      /** When this observation was taken (epoch ms). */
+      observedAt: number;
+    }
+  | { status: "invalid"; error: string }
+  | { status: "absent"; error: string };
 
-  // Dedupe by id (last wins) so totals match ProblemsTab, which merges
-  // the same base + sprite sources through a by-id map.
+/** Dedupe by id (last wins) and sort errors → warnings → info, then domain, then code. */
+function dedupeAndSortIssues(issues: ValidationIssue[]): ValidationIssue[] {
   const byId = new Map<string, ValidationIssue>();
-  for (const issue of [
-    ...wasmIssues,
-    ...overrideIssues,
-    ...dirtyIssues,
-    ...schemaIssues,
-    ...aiFailures,
-    ...spriteIssues,
-  ]) {
+  for (const issue of issues) {
     byId.set(issue.id, issue);
   }
   const all = [...byId.values()];
-
-  // Sort: errors → warnings → info; within same severity sort by domain then code.
   const severityRank = { error: 0, warning: 1, info: 2 } as const;
   all.sort((a, b) => {
     if (severityRank[a.severity] !== severityRank[b.severity]) {
@@ -501,14 +577,72 @@ export async function getAllValidationIssues(): Promise<ValidationIssue[]> {
     if (a.domain !== b.domain) return a.domain.localeCompare(b.domain);
     return a.code.localeCompare(b.code);
   });
-
   return all;
+}
+
+/**
+ * One discriminated aggregation pass (TASK-675): the current unified
+ * aggregator (`getAllValidationIssues`) with its sprite slice exposed
+ * instead of silently flattened to []. The schema/AI queues are
+ * drained only after the WASM source succeeds, so a failed load
+ * never loses registered issues. Never throws.
+ */
+export async function getAllValidationIssuesResult(): Promise<ValidationIssuesResult> {
+  let wasmIssues: ValidationIssue[];
+  try {
+    wasmIssues = await getWasmIssues();
+  } catch (error) {
+    const message = errorText(error);
+    return message.includes("export not available")
+      ? { status: "absent", error: message }
+      : { status: "invalid", error: message };
+  }
+  try {
+    const [overrideIssues, dirtyIssues, schemaIssues, aiFailures, sprite] =
+      await Promise.all([
+        getOverrideResyncIssues().catch(() => []),
+        getDirtySceneIssues().catch(() => []),
+        Promise.resolve(getSchemaIssues()),
+        Promise.resolve(getAIProposalFailures()),
+        fetchSpriteIssues(),
+      ]);
+    return {
+      status: "available",
+      issues: dedupeAndSortIssues([
+        ...wasmIssues,
+        ...overrideIssues,
+        ...dirtyIssues,
+        ...schemaIssues,
+        ...aiFailures,
+      ]),
+      sprite,
+      observedAt: Date.now(),
+    };
+  } catch (error) {
+    return { status: "invalid", error: errorText(error) };
+  }
+}
+
+export async function getAllValidationIssues(): Promise<ValidationIssue[]> {
+  const result = await getAllValidationIssuesResult();
+  if (result.status !== "available") {
+    // TASK-343: the primary failure propagates so callers render an
+    // error state instead of a false "healthy" empty list.
+    throw new Error(result.error);
+  }
+  // Secondary mirrors stay lenient here ([]): a sprite failure only
+  // drops the sprite slice from this legacy flat list, while the
+  // discriminated result above surfaces it to `useProblems`.
+  const spriteIssues =
+    result.sprite.status === "available" ? result.sprite.issues : [];
+  return dedupeAndSortIssues([...result.issues, ...spriteIssues]);
 }
 
 /**
  * Backwards-compatible alias — existing callers that imported getValidationIssues
  * from this module continue to work without changes.
- * @deprecated Use getAllValidationIssues() for the unified aggregation.
+ * @deprecated Use getAllValidationIssues() for the unified aggregation, or
+ * getAllValidationIssuesResult() for the discriminated observation (TASK-675).
  */
 export async function getValidationIssues(): Promise<ValidationIssue[]> {
   return getAllValidationIssues();
