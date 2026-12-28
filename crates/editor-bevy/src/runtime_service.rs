@@ -35,6 +35,11 @@
 //!   for another action or other arguments is refused with
 //!   `idempotency_conflict` and mutates nothing. The cache is
 //!   per-session, so the same key stays usable in any session.
+//! - TASK-652 (R24-16): `runtime.step`/`runtime.run` decode
+//!   their params at the edge into one shared typed
+//!   `AdvanceRequest` (per-operation tick cap; absent input
+//!   keeps the held control, an empty object releases it); the
+//!   TASK-648 fingerprint derives from that same decode.
 //! - `runtime.pause {paused}` / `runtime.step_once` mirror the
 //!   preview `PlaySession` gate: while paused, multi-tick
 //!   advances are rejected and one `step_once` advances exactly
@@ -292,13 +297,125 @@ fn tick_input_value(input: &TickInput) -> Value {
     json!({ "left": input.left, "right": input.right, "jump": input.jump })
 }
 
+/// The `input` argument as a typed candidate: `None` when
+/// absent/null ("keep the held input"), otherwise the
+/// replacement to hold (an empty object decodes to
+/// `Some(TickInput::NONE)`, releasing every key).
+fn decoded_optional_input(params: &Map<String, Value>) -> Result<Option<TickInput>, Value> {
+    match params.get("input") {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => tick_input_from(value).map(Some),
+    }
+}
+
 /// TASK-648: the input argument of an advance as presented:
 /// `None` when absent/null ("keep the held input"), otherwise
 /// the normalized replacement input.
 fn semantic_optional_input(params: &Map<String, Value>) -> Result<Option<Value>, Value> {
-    match params.get("input") {
-        None | Some(Value::Null) => Ok(None),
-        Some(value) => tick_input_from(value).map(|input| Some(tick_input_value(&input))),
+    decoded_optional_input(params).map(|input| input.as_ref().map(tick_input_value))
+}
+
+/// TASK-652 (R24-16): the two bounded advances share one typed
+/// edge decode; only the tick default/requirement and the cap
+/// differ per operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AdvanceKind {
+    Step,
+    Run,
+}
+
+impl AdvanceKind {
+    fn action(self) -> &'static str {
+        match self {
+            Self::Step => "runtime.step",
+            Self::Run => "runtime.run",
+        }
+    }
+
+    fn tick_cap(self) -> u64 {
+        match self {
+            Self::Step => MAX_STEP_TICKS,
+            Self::Run => MAX_RUN_TICKS,
+        }
+    }
+
+    fn cap_noun(self) -> &'static str {
+        match self {
+            Self::Step => "step",
+            Self::Run => "run",
+        }
+    }
+}
+
+/// TASK-652: one `runtime.step`/`runtime.run` request decoded
+/// from JSON params at the handler edge. `ticks` is resolved
+/// per operation (step defaults to 1, run requires it); the
+/// input candidate keeps the absent-vs-neutral distinction
+/// (`Ok(None)` keeps the held control, `Ok(Some(_))` replaces
+/// it). An input rejection rides inside the request and is
+/// surfaced by [`AdvanceRequest::candidate_for`] only after
+/// the guard and the pause gate, preserving the TASK-647/648
+/// precedence; the cap is validated separately
+/// ([`AdvanceRequest::validate_cap`]) so the TASK-648
+/// fingerprint below stays cap-free, exactly as before.
+struct AdvanceRequest {
+    ticks: u64,
+    input: Result<Option<TickInput>, Value>,
+}
+
+impl AdvanceRequest {
+    fn decode(kind: AdvanceKind, params: &Map<String, Value>) -> Result<Self, Value> {
+        let ticks = match kind {
+            AdvanceKind::Step => arg_u64(params, "ticks")?.unwrap_or(1),
+            AdvanceKind::Run => arg_u64(params, "ticks")?
+                .ok_or_else(|| err("invalid_input", "argument `ticks` is required".to_string()))?,
+        };
+        Ok(Self {
+            ticks,
+            input: decoded_optional_input(params),
+        })
+    }
+
+    fn validate_cap(&self, kind: AdvanceKind) -> Result<(), Value> {
+        if self.ticks > kind.tick_cap() {
+            return Err(err(
+                "invalid_input",
+                format!(
+                    "argument `ticks` exceeds the {} cap of {}",
+                    kind.cap_noun(),
+                    kind.tick_cap()
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    /// The candidate replacement for the held input, or the
+    /// deferred input rejection.
+    fn candidate(&self) -> Result<Option<TickInput>, Value> {
+        match &self.input {
+            Ok(candidate) => Ok(*candidate),
+            Err(error) => Err(error.clone()),
+        }
+    }
+
+    /// The shared keep-vs-replace decision: the candidate to
+    /// confirm afterwards and the effective input to tick with
+    /// (the candidate, or the held input when none was given).
+    fn candidate_for(&self, held: TickInput) -> Result<(Option<TickInput>, TickInput), Value> {
+        let candidate = self.candidate()?;
+        Ok((candidate, candidate.unwrap_or(held)))
+    }
+
+    /// TASK-648: the normalized intention arguments — the same
+    /// `{ticks, input}` the previous per-handler parsing fed
+    /// the fingerprint.
+    fn intention_args(&self) -> Result<Value, Value> {
+        let input = self.input.as_ref().map_err(|error| error.clone())?;
+        Ok(json!({
+            "ticks": self.ticks,
+            "input": input.as_ref().map(tick_input_value),
+        }))
     }
 }
 
@@ -349,16 +466,11 @@ fn raw_intention_args(params: &Map<String, Value>) -> Value {
 /// not intention.
 fn intention_args(action: &str, params: &Map<String, Value>) -> Result<Value, Value> {
     match action {
-        "runtime.step" => Ok(json!({
-            "ticks": arg_u64(params, "ticks")?.unwrap_or(1),
-            "input": semantic_optional_input(params)?,
-        })),
-        "runtime.run" => Ok(json!({
-            "ticks": arg_u64(params, "ticks")?.ok_or_else(|| {
-                err("invalid_input", "argument `ticks` is required".to_string())
-            })?,
-            "input": semantic_optional_input(params)?,
-        })),
+        // TASK-652: the fingerprint intention for both advances
+        // is the shared typed request's — same normalized
+        // `{ticks, input}` as the handlers execute.
+        "runtime.step" => AdvanceRequest::decode(AdvanceKind::Step, params)?.intention_args(),
+        "runtime.run" => AdvanceRequest::decode(AdvanceKind::Run, params)?.intention_args(),
         "runtime.input" => Ok(json!({
             "input": semantic_optional_input(params)?
                 .unwrap_or_else(|| tick_input_value(&TickInput::NONE)),
@@ -809,75 +921,70 @@ impl RuntimeService {
     }
 
     fn runtime_step(&mut self, params: &Map<String, Value>) -> Result<Value, Value> {
-        let ticks = arg_u64(params, "ticks")?.unwrap_or(1);
-        if ticks > MAX_STEP_TICKS {
-            return Err(err(
-                "invalid_input",
-                format!("argument `ticks` exceeds the step cap of {MAX_STEP_TICKS}"),
-            ));
-        }
-        let input_given = params.get("input").is_some_and(|v| !v.is_null());
-        let id = arg_string(params, "session_id")?;
-        let session = self.session_mut(params)?;
-        if let Some(replay) = Self::check_guard(session, params, "runtime.step")? {
-            return Ok(replay);
-        }
-        Self::reject_if_paused(session, "runtime.step")?;
-        let candidate = if input_given {
-            Some(parse_tick_input(params)?)
-        } else {
-            None
-        };
-        let held = candidate.unwrap_or(session.held);
-        for _ in 0..ticks {
-            session.runner.tick(held);
-        }
-        session.confirm_advance(candidate, ticks);
-        let result = json!({ "snapshot": Self::snapshot_for(&id.clone(), session) });
-        Self::confirm(session, params, "runtime.step", result)
+        self.runtime_advance(AdvanceKind::Step, params)
     }
 
     fn runtime_run(&mut self, params: &Map<String, Value>) -> Result<Value, Value> {
-        let ticks = arg_u64(params, "ticks")?
-            .ok_or_else(|| err("invalid_input", "argument `ticks` is required".to_string()))?;
-        if ticks > MAX_RUN_TICKS {
-            return Err(err(
-                "invalid_input",
-                format!("argument `ticks` exceeds the run cap of {MAX_RUN_TICKS}"),
-            ));
-        }
-        let input_given = params.get("input").is_some_and(|v| !v.is_null());
+        self.runtime_advance(AdvanceKind::Run, params)
+    }
+
+    /// TASK-652: the shared bounded advance behind
+    /// `runtime.step`/`runtime.run`. The typed request is
+    /// decoded at the edge (ticks + per-operation cap first,
+    /// before the session lookup, as both handlers did); its
+    /// input rejection surfaces only after the guard and the
+    /// pause gate, so a stale revision, a stored idempotency
+    /// key or a paused rejection still wins over a malformed
+    /// input and never touches `held` (TASK-647/648). Step
+    /// executes exactly the requested ticks; run resets the
+    /// cancel flag and stops when it is raised.
+    fn runtime_advance(
+        &mut self,
+        kind: AdvanceKind,
+        params: &Map<String, Value>,
+    ) -> Result<Value, Value> {
+        let action = kind.action();
+        let request = AdvanceRequest::decode(kind, params)?;
+        request.validate_cap(kind)?;
         let id = arg_string(params, "session_id")?;
         let session = self.session_mut(params)?;
-        if let Some(replay) = Self::check_guard(session, params, "runtime.run")? {
+        if let Some(replay) = Self::check_guard(session, params, action)? {
             return Ok(replay);
         }
-        Self::reject_if_paused(session, "runtime.run")?;
-        let candidate = if input_given {
-            Some(parse_tick_input(params)?)
-        } else {
-            None
-        };
-        session.cancelled.store(false, Ordering::SeqCst);
-        let flag = Arc::clone(&session.cancelled);
-        let held = candidate.unwrap_or(session.held);
-        let mut executed: u64 = 0;
-        while executed < ticks {
-            if flag.load(Ordering::SeqCst) {
-                break;
+        Self::reject_if_paused(session, action)?;
+        let (candidate, held) = request.candidate_for(session.held)?;
+        let executed = match kind {
+            AdvanceKind::Step => {
+                for _ in 0..request.ticks {
+                    session.runner.tick(held);
+                }
+                request.ticks
             }
-            session.runner.tick(held);
-            executed += 1;
-        }
-        let cancelled = executed < ticks;
+            AdvanceKind::Run => {
+                session.cancelled.store(false, Ordering::SeqCst);
+                let flag = Arc::clone(&session.cancelled);
+                let mut executed: u64 = 0;
+                while executed < request.ticks {
+                    if flag.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    session.runner.tick(held);
+                    executed += 1;
+                }
+                executed
+            }
+        };
         session.confirm_advance(candidate, executed);
-        let result = json!({
-            "ticks_requested": ticks,
-            "ticks_executed": executed,
-            "cancelled": cancelled,
-            "snapshot": Self::snapshot_for(&id, session),
-        });
-        Self::confirm(session, params, "runtime.run", result)
+        let result = match kind {
+            AdvanceKind::Step => json!({ "snapshot": Self::snapshot_for(&id, session) }),
+            AdvanceKind::Run => json!({
+                "ticks_requested": request.ticks,
+                "ticks_executed": executed,
+                "cancelled": executed < request.ticks,
+                "snapshot": Self::snapshot_for(&id, session),
+            }),
+        };
+        Self::confirm(session, params, action, result)
     }
 
     fn runtime_input(&mut self, params: &Map<String, Value>) -> Result<Value, Value> {

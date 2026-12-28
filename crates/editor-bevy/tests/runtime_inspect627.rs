@@ -43,6 +43,14 @@
 //! precondition excluded, per-session cache); reusing the key
 //! for another command is an `idempotency_conflict` that
 //! mutates nothing — grouped by the `task648` name filter.
+//!
+//! TASK-652 (R24-16): `runtime.step`/`runtime.run` decode one
+//! shared typed request at the edge — omitted input keeps the
+//! held control, an empty object releases it, in both methods;
+//! an invalid boolean or over-cap ticks is `invalid_input`
+//! that conserves tick, revision and held input (and the
+//! TASK-647/648 guard precedence over a malformed input) —
+//! grouped by the `task652` name filter.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -1660,4 +1668,378 @@ fn task648_batch_key_reuse_conflicts_and_replay() {
         json!({"left": false, "right": true, "jump": false}),
         "{now}"
     );
+}
+
+/// TASK-652, AC1: omitting `input` keeps the held control and
+/// sending an empty object releases it, in both `runtime.step`
+/// and `runtime.run` (a ticked body and the zero-tick bodies);
+/// `null` reads as omitted. Absent and empty stay distinct
+/// intentions under an idempotency key (TASK-648 fingerprint
+/// over the same decoded request).
+#[test]
+fn task652_absent_input_keeps_held_empty_object_releases_in_step_and_run() {
+    let project = TempDir::new("652a");
+    let dir = project.0.clone();
+    write_scene(&dir);
+    let mut service = RuntimeService::new(Some(dir));
+    let session_id = launch(&mut service);
+
+    // Hold `right` with one ticked step.
+    let stepped = service
+        .dispatch_method(
+            "runtime.step",
+            &params(json!({
+                "session_id": session_id, "ticks": 1, "input": {"right": true}
+            })),
+        )
+        .expect("step holds right");
+    assert_eq!(stepped["revision"], json!(1), "{stepped}");
+    assert_eq!(
+        stepped["snapshot"]["held_input"],
+        json!({"left": false, "right": true, "jump": false}),
+        "{stepped}"
+    );
+
+    // AC1 (step): omitted input keeps the held control.
+    let stepped = service
+        .dispatch_method(
+            "runtime.step",
+            &params(json!({ "session_id": session_id, "ticks": 1 })),
+        )
+        .expect("step without input keeps held");
+    assert_eq!(stepped["revision"], json!(2), "{stepped}");
+    assert_eq!(stepped["snapshot"]["tick_count"], json!(2), "{stepped}");
+    assert_eq!(
+        stepped["snapshot"]["held_input"],
+        json!({"left": false, "right": true, "jump": false}),
+        "omitted input must keep held: {stepped}"
+    );
+
+    // AC1 (step): an empty object releases every key.
+    let stepped = service
+        .dispatch_method(
+            "runtime.step",
+            &params(json!({
+                "session_id": session_id, "ticks": 1, "input": {}
+            })),
+        )
+        .expect("step with empty input releases held");
+    assert_eq!(stepped["revision"], json!(3), "{stepped}");
+    assert_eq!(stepped["snapshot"]["tick_count"], json!(3), "{stepped}");
+    assert_eq!(
+        stepped["snapshot"]["held_input"],
+        json!({"left": false, "right": false, "jump": false}),
+        "empty object must release held: {stepped}"
+    );
+
+    // Hold `jump` with one ticked run.
+    let ran = service
+        .dispatch_method(
+            "runtime.run",
+            &params(json!({
+                "session_id": session_id, "ticks": 1, "input": {"jump": true}
+            })),
+        )
+        .expect("run holds jump");
+    assert_eq!(ran["revision"], json!(4), "{ran}");
+    assert_eq!(
+        ran["snapshot"]["held_input"],
+        json!({"left": false, "right": false, "jump": true}),
+        "{ran}"
+    );
+
+    // AC1 (run): omitted input keeps the held control.
+    let ran = service
+        .dispatch_method(
+            "runtime.run",
+            &params(json!({ "session_id": session_id, "ticks": 1 })),
+        )
+        .expect("run without input keeps held");
+    assert_eq!(ran["revision"], json!(5), "{ran}");
+    assert_eq!(ran["snapshot"]["tick_count"], json!(5), "{ran}");
+    assert_eq!(
+        ran["snapshot"]["held_input"],
+        json!({"left": false, "right": false, "jump": true}),
+        "omitted input must keep held: {ran}"
+    );
+
+    // AC1 (run): an empty object releases every key.
+    let ran = service
+        .dispatch_method(
+            "runtime.run",
+            &params(json!({
+                "session_id": session_id, "ticks": 1, "input": {}
+            })),
+        )
+        .expect("run with empty input releases held");
+    assert_eq!(ran["revision"], json!(6), "{ran}");
+    assert_eq!(ran["snapshot"]["tick_count"], json!(6), "{ran}");
+    assert_eq!(
+        ran["snapshot"]["held_input"],
+        json!({"left": false, "right": false, "jump": false}),
+        "empty object must release held: {ran}"
+    );
+
+    // Zero-tick bodies: a null input is the omitted input (keeps
+    // held, no change, no bump); an empty object still releases
+    // and versions that change exactly once (TASK-647 policy).
+    let stepped = service
+        .dispatch_method(
+            "runtime.step",
+            &params(json!({
+                "session_id": session_id, "ticks": 0, "input": {"left": true}
+            })),
+        )
+        .expect("zero-tick step holds left");
+    assert_eq!(stepped["revision"], json!(7), "{stepped}");
+    let stepped = service
+        .dispatch_method(
+            "runtime.step",
+            &params(json!({
+                "session_id": session_id, "ticks": 0, "input": null
+            })),
+        )
+        .expect("zero-tick step with null input");
+    assert_eq!(stepped["revision"], json!(7), "{stepped}");
+    assert_eq!(
+        stepped["snapshot"]["held_input"],
+        json!({"left": true, "right": false, "jump": false}),
+        "null input must keep held: {stepped}"
+    );
+    let stepped = service
+        .dispatch_method(
+            "runtime.step",
+            &params(json!({
+                "session_id": session_id, "ticks": 0, "input": {}
+            })),
+        )
+        .expect("zero-tick step with empty input");
+    assert_eq!(stepped["revision"], json!(8), "{stepped}");
+    assert_eq!(
+        stepped["snapshot"]["held_input"],
+        json!({"left": false, "right": false, "jump": false}),
+        "{stepped}"
+    );
+    let ran = service
+        .dispatch_method(
+            "runtime.run",
+            &params(json!({
+                "session_id": session_id, "ticks": 0, "input": {"right": true}
+            })),
+        )
+        .expect("zero-tick run holds right");
+    assert_eq!(ran["revision"], json!(9), "{ran}");
+    let ran = service
+        .dispatch_method(
+            "runtime.run",
+            &params(json!({ "session_id": session_id, "ticks": 0 })),
+        )
+        .expect("zero-tick run without input");
+    assert_eq!(ran["revision"], json!(9), "{ran}");
+    assert_eq!(
+        ran["snapshot"]["held_input"],
+        json!({"left": false, "right": true, "jump": false}),
+        "omitted input must keep held: {ran}"
+    );
+    let ran = service
+        .dispatch_method(
+            "runtime.run",
+            &params(json!({
+                "session_id": session_id, "ticks": 0, "input": {}
+            })),
+        )
+        .expect("zero-tick run with empty input");
+    assert_eq!(ran["revision"], json!(10), "{ran}");
+    assert_eq!(
+        ran["snapshot"]["held_input"],
+        json!({"left": false, "right": false, "jump": false}),
+        "{ran}"
+    );
+
+    // Absent vs empty stay distinct intentions: a keyed omitted
+    // input replays only itself; the same key with `{}` is
+    // another intention and conflicts without mutating.
+    let keyed = json!({
+        "session_id": session_id, "ticks": 1, "idempotency_key": "t652-absent"
+    });
+    let first = service
+        .dispatch_method("runtime.step", &params(keyed.clone()))
+        .expect("keyed step without input");
+    assert_eq!(first["revision"], json!(11), "{first}");
+    assert_eq!(first["snapshot"]["tick_count"], json!(7), "{first}");
+    let replay = service
+        .dispatch_method("runtime.step", &params(keyed))
+        .expect("keyed omitted input replays");
+    assert_eq!(
+        replay["receipt"]["idempotent_replay"],
+        json!(true),
+        "{replay}"
+    );
+    assert_eq!(replay["receipt"]["revision"], json!(11), "{replay}");
+    let err = expect_err(
+        service.dispatch_method(
+            "runtime.step",
+            &params(json!({
+                "session_id": session_id, "ticks": 1, "input": {},
+                "idempotency_key": "t652-absent"
+            })),
+        ),
+        "same key with empty input",
+    );
+    assert_eq!(err["code"], json!("idempotency_conflict"), "{err}");
+    let after = inspect(&mut service, &session_id);
+    assert_eq!(after["revision"], json!(11), "{after}");
+    assert_eq!(after["tick_count"], json!(7), "{after}");
+    assert_eq!(
+        after["held_input"],
+        json!({"left": false, "right": false, "jump": false}),
+        "{after}"
+    );
+}
+
+/// TASK-652, AC2: an invalid boolean or an excess of ticks in
+/// either method is `invalid_input` and conserves tick count,
+/// revision and held input. The TASK-647/648 precedence over a
+/// malformed input is preserved: a stale revision or a stored
+/// idempotency key still wins and mutates nothing.
+#[test]
+fn task652_invalid_bool_or_excess_ticks_conserve_state_and_revision() {
+    let project = TempDir::new("652b");
+    let dir = project.0.clone();
+    write_scene(&dir);
+    let mut service = RuntimeService::new(Some(dir));
+    let session_id = launch(&mut service);
+
+    service
+        .dispatch_method(
+            "runtime.step",
+            &params(json!({
+                "session_id": session_id, "ticks": 1, "input": {"right": true}
+            })),
+        )
+        .expect("step holds right");
+    let held_right = json!({"left": false, "right": true, "jump": false});
+
+    // AC2: invalid booleans (step and run alike) reject with
+    // `invalid_input` before any tick or confirmation.
+    for (method, body) in [
+        (
+            "runtime.step",
+            json!({"session_id": session_id, "ticks": 1, "input": {"right": "yes"}}),
+        ),
+        (
+            "runtime.run",
+            json!({"session_id": session_id, "ticks": 2, "input": {"jump": 1}}),
+        ),
+        (
+            "runtime.step",
+            json!({"session_id": session_id, "ticks": 1, "input": true}),
+        ),
+    ] {
+        let err = expect_err(service.dispatch_method(method, &params(body)), method);
+        assert_eq!(err["code"], json!("invalid_input"), "{method}: {err}");
+        let now = inspect(&mut service, &session_id);
+        assert_eq!(now["tick_count"], json!(1), "{method}: {now}");
+        assert_eq!(now["revision"], json!(1), "{method}: {now}");
+        assert_eq!(now["held_input"], held_right, "{method}: {now}");
+    }
+
+    // AC2: excess ticks per operation reject with
+    // `invalid_input`, as do a negative count and (for run) a
+    // missing one; nothing changes.
+    for (method, body, fragment) in [
+        (
+            "runtime.step",
+            json!({"session_id": session_id, "ticks": 100_001}),
+            "step cap",
+        ),
+        (
+            "runtime.run",
+            json!({"session_id": session_id, "ticks": 100_000_001}),
+            "run cap",
+        ),
+        (
+            "runtime.step",
+            json!({"session_id": session_id, "ticks": -1}),
+            "non-negative integer",
+        ),
+        (
+            "runtime.run",
+            json!({"session_id": session_id, "input": {"left": true}}),
+            "ticks` is required",
+        ),
+    ] {
+        let err = expect_err(service.dispatch_method(method, &params(body)), method);
+        assert_eq!(err["code"], json!("invalid_input"), "{method}: {err}");
+        assert!(
+            err["message"]
+                .as_str()
+                .expect("error message")
+                .contains(fragment),
+            "{method}: {err}"
+        );
+        let now = inspect(&mut service, &session_id);
+        assert_eq!(now["tick_count"], json!(1), "{method}: {now}");
+        assert_eq!(now["revision"], json!(1), "{method}: {now}");
+        assert_eq!(now["held_input"], held_right, "{method}: {now}");
+    }
+
+    // Precedence preserved (TASK-647): a stale revision still
+    // wins over a malformed input and touches nothing.
+    let err = expect_err(
+        service.dispatch_method(
+            "runtime.step",
+            &params(json!({
+                "session_id": session_id, "ticks": 1, "input": {"left": "no"},
+                "expected_revision": 999
+            })),
+        ),
+        "stale step with invalid boolean",
+    );
+    assert_eq!(err["code"], json!("revision_conflict"), "{err}");
+    assert_eq!(err["actual_revision"], json!(1), "{err}");
+    let now = inspect(&mut service, &session_id);
+    assert_eq!(now["revision"], json!(1), "{now}");
+    assert_eq!(now["held_input"], held_right, "{now}");
+
+    // Precedence preserved (TASK-648): an unparsable reuse of a
+    // stored key conflicts instead of executing or degrading to
+    // a plain validation error; the original intention still
+    // replays afterwards.
+    let keyed = json!({
+        "session_id": session_id, "ticks": 1, "input": {"left": true},
+        "idempotency_key": "t652-prec", "expected_revision": 1
+    });
+    let first = service
+        .dispatch_method("runtime.step", &params(keyed.clone()))
+        .expect("keyed step holds left");
+    assert_eq!(first["revision"], json!(2), "{first}");
+    let err = expect_err(
+        service.dispatch_method(
+            "runtime.step",
+            &params(json!({
+                "session_id": session_id, "ticks": 1, "input": {"left": "no"},
+                "idempotency_key": "t652-prec"
+            })),
+        ),
+        "stored key with invalid boolean",
+    );
+    assert_eq!(err["code"], json!("idempotency_conflict"), "{err}");
+    let now = inspect(&mut service, &session_id);
+    assert_eq!(now["tick_count"], json!(2), "{now}");
+    assert_eq!(now["revision"], json!(2), "{now}");
+    assert_eq!(
+        now["held_input"],
+        json!({"left": true, "right": false, "jump": false}),
+        "{now}"
+    );
+    let replay = service
+        .dispatch_method("runtime.step", &params(keyed))
+        .expect("original intention still replays");
+    assert_eq!(
+        replay["receipt"]["idempotent_replay"],
+        json!(true),
+        "{replay}"
+    );
+    assert_eq!(replay["receipt"]["revision"], json!(2), "{replay}");
 }
