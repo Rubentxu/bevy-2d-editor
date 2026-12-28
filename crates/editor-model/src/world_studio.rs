@@ -88,8 +88,14 @@
 //!
 //! - **Tiled JSON** (the format the repo's importer already accepts;
 //!   TMX/XML is rejected): single tileset, array-encoded tile data,
-//!   tile layers + object groups. Objects of type `portal` with
-//!   `target_region`/`target_x`/`target_y` properties become portals.
+//!   tile layers + object groups. The model carries one tile layer,
+//!   so stacked tile layers import only when they flatten without
+//!   loss (disjoint/identical cells); a layer painting a different
+//!   tile over an occupied cell is
+//!   [`WorldStudioError::UnsupportedFormat`], never a silent
+//!   order-dependent overwrite (TASK-696). Objects of type `portal`
+//!   with `target_region`/`target_x`/`target_y` properties become
+//!   portals.
 //! - **LDtk JSON**: single-level projects (one world, one level),
 //!   IntGrid layers (with value identifiers), Entities layers, and
 //!   AutoLayer *rule definitions* — preserved verbatim for roundtrip
@@ -2057,6 +2063,19 @@ fn empty_tile_layer(width: u32, height: u32, tileset_id: &str) -> TileLayer {
 /// properties. Anything else — TMX/XML bytes, infinite maps, encoded
 /// data, extra tilesets, image/group layers — is
 /// [`WorldStudioError::UnsupportedFormat`], never a silent drop.
+///
+/// The world model represents a **single** tile layer, so stacked
+/// `tilelayer`s are representable only when they flatten into that
+/// one grid without cell loss or change: disjoint non-empty cells,
+/// empty layers, and overlaps carrying the identical tile. A later
+/// layer painting a *different* tile over an already painted cell
+/// is outside the subset: it fails with
+/// [`WorldStudioError::UnsupportedFormat`] during validation of that
+/// layer, **before** any of its cells are painted — never as the
+/// silent, order-dependent overwrite (last layer wins) it produced
+/// before this rule existed. Full multi-layer support is a non-goal
+/// of this subset; disjoint/identical inputs merge losslessly
+/// because cell content is all the single [`TileLayer`] carries.
 pub fn import_tiled(json_text: &str) -> Result<GeneratedWorld, WorldStudioError> {
     let trimmed = json_text.trim_start();
     if trimmed.starts_with("<?xml") || trimmed.starts_with("<map") || trimmed.starts_with('<') {
@@ -2108,13 +2127,16 @@ pub fn import_tiled(json_text: &str) -> Result<GeneratedWorld, WorldStudioError>
     let mut tile_layer = empty_tile_layer(width, height, &tileset_id);
     let mut objects: Vec<PrefabPlacement> = Vec::new();
     let mut portals: Vec<Portal> = Vec::new();
-    let mut saw_tile_layer = false;
+    let mut tile_layers_seen: usize = 0;
 
     for layer in layers {
         let layer_type = json_str(layer, "type").unwrap_or_default();
         match layer_type.as_str() {
             "tilelayer" => {
-                saw_tile_layer = true;
+                tile_layers_seen += 1;
+                let layer_name = json_str(layer, "name")
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| format!("tilelayer #{tile_layers_seen}"));
                 let lw = json_u32(layer, "width", "tilelayer").unwrap_or(width);
                 let lh = json_u32(layer, "height", "tilelayer").unwrap_or(height);
                 if lw != width || lh != height {
@@ -2137,6 +2159,18 @@ pub fn import_tiled(json_text: &str) -> Result<GeneratedWorld, WorldStudioError>
                         width * height
                     )));
                 }
+                // Validate the whole layer against the content
+                // accumulated from earlier tile layers *before*
+                // painting any of it (TASK-696): a later layer that
+                // paints a different tile over an occupied cell is
+                // not representable in the single tile layer of the
+                // world model and must fail loudly instead of
+                // silently overwriting the earlier content — the
+                // old paint-as-you-go loop made the result depend
+                // on layer order. Disjoint cells, empty cells and
+                // overlaps with the identical tile flatten without
+                // loss, so they stay inside the subset.
+                let mut cells_to_paint: Vec<(TileCoord, TileRef)> = Vec::new();
                 for (i, cell) in data.iter().enumerate() {
                     let gid = cell.as_u64().ok_or_else(|| {
                         WorldStudioError::Parse(
@@ -2158,13 +2192,26 @@ pub fn import_tiled(json_text: &str) -> Result<GeneratedWorld, WorldStudioError>
                     })?;
                     let coord =
                         TileCoord::new((i as u32 % width) as i32, (i as u32 / width) as i32);
-                    tile_layer.paint_tile(
-                        coord,
-                        TileRef {
-                            tileset_id: tileset_id.clone(),
-                            local_index: local,
-                        },
-                    );
+                    let tile = TileRef {
+                        tileset_id: tileset_id.clone(),
+                        local_index: local,
+                    };
+                    if let Some(existing) = tile_layer.get_tile(&coord) {
+                        if *existing != tile {
+                            return Err(WorldStudioError::UnsupportedFormat(format!(
+                                "tile layer '{layer_name}' paints a different tile over \
+                                 cell ({}, {}) already painted by an earlier tile layer: \
+                                 the world model represents a single tile layer, so \
+                                 overlapping different tiles cannot be imported without \
+                                 loss; merge or remove one layer in Tiled",
+                                coord.x, coord.y
+                            )));
+                        }
+                    }
+                    cells_to_paint.push((coord, tile));
+                }
+                for (coord, tile) in cells_to_paint {
+                    tile_layer.paint_tile(coord, tile);
                 }
             }
             "objectgroup" => {
@@ -2266,7 +2313,6 @@ pub fn import_tiled(json_text: &str) -> Result<GeneratedWorld, WorldStudioError>
             }
         }
     }
-    let _ = saw_tile_layer;
     validate_portals(&portals)?;
     build_imported_world(
         width,

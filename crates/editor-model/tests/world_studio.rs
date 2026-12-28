@@ -495,6 +495,151 @@ fn roundtrip_tiled_subset() {
     assert_eq!(first.world_hash(), second.world_hash());
 }
 
+/// TASK-696 helpers: a 4x2 Tiled map whose layers are `tilelayer`s
+/// only (row-major gids, firstgid 1 ⇒ local index = gid - 1).
+fn tiled_map_with_tile_layers(layers: &[(&str, [u32; 8])]) -> String {
+    let layer_values: Vec<serde_json::Value> = layers
+        .iter()
+        .map(|(name, data)| {
+            serde_json::json!({
+                "type": "tilelayer", "name": name,
+                "width": 4, "height": 2, "data": data,
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "type": "map", "width": 4, "height": 2,
+        "tilewidth": 16, "tileheight": 16, "infinite": false,
+        "layers": layer_values,
+        "tilesets": [{"firstgid": 1, "name": "world_tileset"}],
+    })
+    .to_string()
+}
+
+fn tile_local(world: &editor_model::world_studio::GeneratedWorld, x: i32, y: i32) -> Option<u32> {
+    world
+        .tile_layer
+        .get_tile(&editor_model::tileset::TileCoord::new(x, y))
+        .map(|t| t.local_index)
+}
+
+/// TASK-696 AC1/AC2: a second tile layer painting a *different*
+/// tile over an occupied cell is not representable in the single
+/// tile layer of the model. Import must fail with an explicit
+/// `UnsupportedFormat` naming the offending layer and cell — in
+/// either order — instead of silently keeping whichever layer
+/// happened to be painted last.
+#[test]
+fn overlapping_tile_layers_rejected_in_both_orders() {
+    let ground = [1, 0, 0, 0, 0, 0, 0, 0];
+    let overlay = [2, 0, 0, 0, 0, 0, 0, 0];
+
+    let ab = import_tiled(&tiled_map_with_tile_layers(&[
+        ("Ground", ground),
+        ("Overlay", overlay),
+    ]));
+    match ab {
+        Err(WorldStudioError::UnsupportedFormat(msg)) => {
+            assert!(msg.contains("Overlay"), "msg must name the layer: {msg}");
+            assert!(msg.contains("(0, 0)"), "msg must name the cell: {msg}");
+        }
+        other => panic!("Ground→Overlay overlap must be UnsupportedFormat, got {other:?}"),
+    }
+
+    let ba = import_tiled(&tiled_map_with_tile_layers(&[
+        ("Overlay", overlay),
+        ("Ground", ground),
+    ]));
+    match ba {
+        Err(WorldStudioError::UnsupportedFormat(msg)) => {
+            assert!(msg.contains("Ground"), "msg must name the layer: {msg}");
+            assert!(msg.contains("(0, 0)"), "msg must name the cell: {msg}");
+        }
+        other => panic!("Overlay→Ground overlap must be UnsupportedFormat, got {other:?}"),
+    }
+
+    // A conflict with any earlier layer (not only the first) fails,
+    // even when the preceding pair is disjoint and representable.
+    let deco = [0, 2, 0, 0, 0, 0, 0, 0];
+    let top = [3, 0, 0, 0, 0, 0, 0, 0];
+    let abc = import_tiled(&tiled_map_with_tile_layers(&[
+        ("Ground", ground),
+        ("Deco", deco),
+        ("Top", top),
+    ]));
+    match abc {
+        Err(WorldStudioError::UnsupportedFormat(msg)) => {
+            assert!(msg.contains("Top"), "msg must name the layer: {msg}");
+        }
+        other => panic!("third-layer conflict must be UnsupportedFormat, got {other:?}"),
+    }
+}
+
+/// TASK-696 AC2: disjoint tile layers carry no competing cells, so
+/// they flatten into the single tile layer without loss — in
+/// either order, with every cell of both layers preserved.
+#[test]
+fn disjoint_tile_layers_merge_losslessly_in_both_orders() {
+    let ground = [1, 0, 0, 0, 0, 0, 3, 0];
+    let deco = [0, 2, 0, 0, 0, 0, 0, 4];
+
+    let ab = import_tiled(&tiled_map_with_tile_layers(&[
+        ("Ground", ground),
+        ("Deco", deco),
+    ]))
+    .unwrap();
+    assert_eq!(ab.tile_layer.tile_count(), 4);
+    assert_eq!(tile_local(&ab, 0, 0), Some(0));
+    assert_eq!(tile_local(&ab, 1, 0), Some(1));
+    assert_eq!(tile_local(&ab, 2, 1), Some(2));
+    assert_eq!(tile_local(&ab, 3, 1), Some(3));
+    assert_eq!(tile_local(&ab, 3, 0), None);
+    assert_eq!(tile_local(&ab, 0, 1), None);
+
+    let ba = import_tiled(&tiled_map_with_tile_layers(&[
+        ("Deco", deco),
+        ("Ground", ground),
+    ]))
+    .unwrap();
+    assert_eq!(ab, ba, "disjoint layers must not depend on order");
+    assert_eq!(ab.world_hash(), ba.world_hash());
+}
+
+/// TASK-696 AC2/AC3: the single-valid-layer map keeps importing
+/// with its cells untouched, and representable extra layers (an
+/// all-empty layer, or an overlap painting the identical tile)
+/// flatten without changing any cell. No multi-layer model is
+/// introduced for this.
+#[test]
+fn single_tile_layer_and_representable_overlaps_preserved() {
+    let ground = [1, 0, 0, 0, 0, 0, 3, 0];
+    let single = import_tiled(&tiled_map_with_tile_layers(&[("Ground", ground)])).unwrap();
+    assert_eq!(single.tile_layer.tile_count(), 2);
+    assert_eq!(tile_local(&single, 0, 0), Some(0));
+    assert_eq!(tile_local(&single, 2, 1), Some(2));
+
+    let empty = [0, 0, 0, 0, 0, 0, 0, 0];
+    let with_empty = import_tiled(&tiled_map_with_tile_layers(&[
+        ("Ground", ground),
+        ("Empty", empty),
+    ]))
+    .unwrap();
+    assert_eq!(
+        with_empty, single,
+        "an all-empty second layer must change nothing"
+    );
+
+    let same_tile = [1, 0, 0, 0, 0, 0, 3, 0];
+    let with_same = import_tiled(&tiled_map_with_tile_layers(&[
+        ("Ground", ground),
+        ("SameTiles", same_tile),
+    ]))
+    .unwrap();
+    assert_eq!(with_same.tile_layer.tile_count(), 2);
+    assert_eq!(tile_local(&with_same, 0, 0), Some(0));
+    assert_eq!(tile_local(&with_same, 2, 1), Some(2));
+}
+
 /// AC: LDtk subset roundtrip — import → export → import is equal,
 /// including the preserved AutoLayer rule definitions.
 #[test]
