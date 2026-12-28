@@ -1,9 +1,10 @@
 ---
 id: TASK-648
 title: Detectar claves reutilizadas para otra orden
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-28T09:35:48Z'
+updated_date: '2026-12-28T11:19:54Z'
 labels:
   - r24
   - r24-04
@@ -25,6 +26,12 @@ Entregar con revisión, prueba ejecutada y resultado por criterio. Indicar NOT_R
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Repetir la misma intención con campos JSON reordenados y la revisión original devuelve el recibo previo sin avanzar.
-- [ ] #2 Reutilizar clave con otra acción o dirección produce conflicto sin cambiar sesión. Dos sesiones pueden usar la misma clave.
+- [x] #1 Repetir la misma intención con campos JSON reordenados y la revisión original devuelve el recibo previo sin avanzar.
+- [x] #2 Reutilizar clave con otra acción o dirección produce conflicto sin cambiar sesión. Dos sesiones pueden usar la misma clave.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+La caché confirm por sesión guarda StoredIdempotentResult{action, fingerprint JSON canónico de la intención, result}; check_guard reproduce el recibo ante la misma intención (revisión excluida de la huella) y devuelve idempotency_conflict ante otra acción/argumentos sin mutar. Evidencia: runtime_inspect627 -> 10 passed (supervisor reverificado; incluye casos 644/645/647). NOT_RUN declarado por el worker: homónimo en editor-application/tests (analizado sin regresión esperada). Commit en esta oleada.
+<!-- SECTION:FINAL_SUMMARY:END -->
