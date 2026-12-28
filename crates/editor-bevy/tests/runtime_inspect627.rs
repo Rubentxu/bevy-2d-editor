@@ -31,6 +31,12 @@
 //! `runtime.step`/`runtime.run` advances — one revision per
 //! action with an input change or executed ticks, grouped by
 //! the `task647` name filter.
+//!
+//! TASK-645 (R24-01): `valid` attests only receipt vigencia
+//! (binding); the declared outcome is preserved verbatim and a
+//! demonstrated victory is accredited only by the separately
+//! derived validation from observed assertions — grouped by
+//! the `task645` name filter.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -839,5 +845,300 @@ fn task647_zero_tick_advance_versions_input_change_atomically() {
         after["held_input"],
         json!({"left": true, "right": false, "jump": false}),
         "{after}"
+    );
+}
+
+/// TASK-645: winning scene for the headless service — Player,
+/// Pickup and Goal spawned together at the origin (name-implied
+/// runtime markers, TASK-203), so one idle tick collects the
+/// pickup and reaches the goal: an observed victory.
+fn write_win_scene(dir: &Path) {
+    let scenes = dir.join("scenes");
+    std::fs::create_dir_all(&scenes).unwrap();
+    let entity = |id: &str, name: &str, extra: Value| {
+        json!({
+            "id": id, "name": name, "components": [
+                {"type_id": "editor.Name", "values": {"name": name}},
+                {"type_id": "editor.Transform2D", "values": {
+                    "translation": {"x": 0.0, "y": 0.0},
+                    "rotation": 0.0,
+                    "scale": {"x": 1.0, "y": 1.0}
+                }},
+                extra,
+            ]
+        })
+    };
+    let doc = json!({
+        "version": "0.1",
+        "scene_id": "a645win",
+        "name": "A645Win",
+        "entities": [
+            entity("player", "Player", json!({
+                "type_id": "game.PlayerController",
+                "values": {"speed": 200.0, "jump_force": 400.0}
+            })),
+            entity("pickup", "Pickup", json!({
+                "type_id": "editor.Name", "values": {"name": "Pickup"}
+            })),
+            entity("goal", "Goal", json!({
+                "type_id": "editor.Name", "values": {"name": "Goal"}
+            })),
+        ]
+    });
+    std::fs::write(scenes.join("a.scene.json"), format!("{doc}\n")).unwrap();
+}
+
+fn issue_receipt(service: &mut RuntimeService, session_id: &str, extra: Value) -> Value {
+    let mut body = json!({ "session_id": session_id });
+    body.as_object_mut()
+        .expect("receipt params")
+        .extend(extra.as_object().expect("extra object").clone());
+    service
+        .dispatch_method("runtime.receipt", &params(body))
+        .expect("receipt")
+}
+
+fn verify_receipt(service: &mut RuntimeService, session_id: &str, receipt: &Value) -> Value {
+    service
+        .dispatch_method(
+            "runtime.verify_receipt",
+            &params(json!({ "session_id": session_id, "receipt": receipt })),
+        )
+        .expect("verify receipt")
+}
+
+/// TASK-645, AC1: an observed victory with the victory assertion
+/// satisfied and a current receipt is accredited by the derived
+/// validation (separate from the declared outcome); a current
+/// failure keeps its detail and `valid=true` without ever being
+/// accredited as a victory.
+#[test]
+fn task645_accredited_victory_and_current_failure_preserve_declaration() {
+    // Observed victory: one idle tick on the win scene.
+    let win_project = TempDir::new("645win");
+    let win_dir = win_project.0.clone();
+    write_win_scene(&win_dir);
+    let mut win_service = RuntimeService::new(Some(win_dir));
+    let win_session = launch(&mut win_service);
+    win_service
+        .dispatch_method(
+            "runtime.step",
+            &params(json!({ "session_id": win_session, "ticks": 1 })),
+        )
+        .expect("winning step");
+    let win_inspect = inspect(&mut win_service, &win_session);
+    assert_eq!(win_inspect["match_outcome"], json!("win"), "{win_inspect}");
+
+    let receipt = issue_receipt(
+        &mut win_service,
+        &win_session,
+        json!({ "outcome": "passed" }),
+    );
+    assert_eq!(receipt["outcome"], json!("passed"), "{receipt}");
+    assert_eq!(receipt["declared_outcome"], json!("passed"), "{receipt}");
+    assert_eq!(
+        receipt["derived_validation"]["status"],
+        json!("accredited"),
+        "{receipt}"
+    );
+    assert_eq!(
+        receipt["derived_validation"]["observed_outcome"],
+        json!("win"),
+        "{receipt}"
+    );
+    assert_eq!(
+        receipt["derived_validation"]["ticks_executed"],
+        json!(1),
+        "{receipt}"
+    );
+
+    let verdict = verify_receipt(&mut win_service, &win_session, &receipt);
+    assert_eq!(verdict["valid"], json!(true), "{verdict}");
+    assert_eq!(verdict["stale"], json!(false), "{verdict}");
+    assert_eq!(verdict["declared_outcome"], json!("passed"), "{verdict}");
+    assert_eq!(
+        verdict["derived_validation"]["status"],
+        json!("accredited"),
+        "{verdict}"
+    );
+
+    // Current failure: declared detail preserved, binding valid,
+    // victory never accredited.
+    let plain_project = TempDir::new("645fail");
+    let plain_dir = plain_project.0.clone();
+    write_scene(&plain_dir);
+    let mut plain_service = RuntimeService::new(Some(plain_dir));
+    let plain_session = launch(&mut plain_service);
+    plain_service
+        .dispatch_method(
+            "runtime.step",
+            &params(json!({ "session_id": plain_session, "ticks": 1, "input": {"right": true} })),
+        )
+        .expect("plain step");
+    let failed = issue_receipt(
+        &mut plain_service,
+        &plain_session,
+        json!({ "outcome": "failed", "failure_detail": "stage impulse missing" }),
+    );
+    assert_eq!(
+        failed["declared_outcome"],
+        json!({ "failed": "stage impulse missing" }),
+        "{failed}"
+    );
+    assert_ne!(
+        failed["derived_validation"]["status"],
+        json!("accredited"),
+        "{failed}"
+    );
+    let verdict = verify_receipt(&mut plain_service, &plain_session, &failed);
+    assert_eq!(verdict["valid"], json!(true), "{verdict}");
+    assert_eq!(verdict["stale"], json!(false), "{verdict}");
+    assert_eq!(
+        verdict["declared_outcome"],
+        json!({ "failed": "stage impulse missing" }),
+        "{verdict}"
+    );
+    assert_ne!(
+        verdict["derived_validation"]["status"],
+        json!("accredited"),
+        "{verdict}"
+    );
+}
+
+/// TASK-645, AC2: a declared "passed" with zero ticks or without
+/// a satisfied victory assertion stays unverified in the derived
+/// validation (even while the binding is current); historical
+/// receipts without the new fields keep reading; changing the
+/// scene revision — presented or live — invalidates the binding
+/// and nothing is accredited.
+#[test]
+fn task645_declared_passed_without_observation_unverified_and_stale() {
+    let project = TempDir::new("645pass");
+    let dir = project.0.clone();
+    write_scene(&dir);
+    let mut service = RuntimeService::new(Some(dir));
+    let session_id = launch(&mut service);
+
+    // Zero ticks, outcome omitted (historical default = passed):
+    // declared passed, derived unverified.
+    let zero = issue_receipt(&mut service, &session_id, json!({}));
+    assert_eq!(zero["declared_outcome"], json!("passed"), "{zero}");
+    assert_eq!(
+        zero["derived_validation"]["status"],
+        json!("unverified"),
+        "{zero}"
+    );
+    assert_eq!(
+        zero["derived_validation"]["ticks_executed"],
+        json!(0),
+        "{zero}"
+    );
+    let verdict = verify_receipt(&mut service, &session_id, &zero);
+    assert_eq!(verdict["valid"], json!(true), "{verdict}");
+    assert_eq!(verdict["declared_outcome"], json!("passed"), "{verdict}");
+    assert_eq!(
+        verdict["derived_validation"]["status"],
+        json!("unverified"),
+        "{verdict}"
+    );
+
+    // Ticks executed but still playing: no victory assertion is
+    // satisfied, so the declared passed stays unverified.
+    service
+        .dispatch_method(
+            "runtime.step",
+            &params(json!({ "session_id": session_id, "ticks": 1, "input": {"right": true} })),
+        )
+        .expect("step");
+    let receipt = issue_receipt(&mut service, &session_id, json!({ "outcome": "passed" }));
+    assert_eq!(
+        receipt["derived_validation"]["status"],
+        json!("unverified"),
+        "{receipt}"
+    );
+    let victory = receipt["derived_validation"]["assertions"]
+        .as_array()
+        .expect("assertions")
+        .iter()
+        .find(|a| a["name"] == json!("observed_victory"))
+        .expect("victory assertion");
+    assert_eq!(victory["satisfied"], json!(false), "{receipt}");
+    let verdict = verify_receipt(&mut service, &session_id, &receipt);
+    assert_eq!(verdict["valid"], json!(true), "{verdict}");
+    assert_eq!(
+        verdict["derived_validation"]["status"],
+        json!("unverified"),
+        "{verdict}"
+    );
+
+    // Historical reading: a receipt without the TASK-645 fields
+    // (and even without `outcome`) still verifies its binding;
+    // the declaration is null only when absent.
+    let mut historical = receipt.clone();
+    historical
+        .as_object_mut()
+        .expect("historical receipt")
+        .remove("derived_validation");
+    historical
+        .as_object_mut()
+        .expect("historical receipt")
+        .remove("declared_outcome");
+    let verdict = verify_receipt(&mut service, &session_id, &historical);
+    assert_eq!(verdict["valid"], json!(true), "{verdict}");
+    assert_eq!(verdict["declared_outcome"], json!("passed"), "{verdict}");
+    assert_eq!(
+        verdict["derived_validation"]["status"],
+        json!("unverified"),
+        "{verdict}"
+    );
+    historical
+        .as_object_mut()
+        .expect("historical receipt")
+        .remove("outcome");
+    let verdict = verify_receipt(&mut service, &session_id, &historical);
+    assert_eq!(verdict["valid"], json!(true), "{verdict}");
+    assert_eq!(verdict["declared_outcome"], Value::Null, "{verdict}");
+    assert_eq!(
+        verdict["derived_validation"]["status"],
+        json!("unverified"),
+        "{verdict}"
+    );
+
+    // Changing the scene revision invalidates the binding: the
+    // declaration is still echoed, but nothing is accredited.
+    let mut tampered = receipt.clone();
+    tampered["scene_revision"] = json!("rev-other-scene");
+    let verdict = verify_receipt(&mut service, &session_id, &tampered);
+    assert_eq!(verdict["valid"], json!(false), "{verdict}");
+    assert_eq!(verdict["stale"], json!(true), "{verdict}");
+    assert!(
+        verdict["reason"]
+            .as_str()
+            .expect("stale reason")
+            .contains("scene revision"),
+        "{verdict}"
+    );
+    assert_eq!(verdict["declared_outcome"], json!("passed"), "{verdict}");
+    assert_eq!(
+        verdict["derived_validation"]["status"],
+        json!("unverified"),
+        "{verdict}"
+    );
+
+    // Moving the live session past the receipt (new inputs)
+    // likewise invalidates the binding.
+    service
+        .dispatch_method(
+            "runtime.step",
+            &params(json!({ "session_id": session_id, "ticks": 1, "input": {"left": true} })),
+        )
+        .expect("moving step");
+    let verdict = verify_receipt(&mut service, &session_id, &receipt);
+    assert_eq!(verdict["valid"], json!(false), "{verdict}");
+    assert_eq!(verdict["stale"], json!(true), "{verdict}");
+    assert_eq!(
+        verdict["derived_validation"]["status"],
+        json!("unverified"),
+        "{verdict}"
     );
 }

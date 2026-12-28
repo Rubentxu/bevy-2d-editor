@@ -965,6 +965,13 @@ impl RuntimeService {
     /// (stack/protocol versions, tick dt, tolerances) + hashed
     /// input sequence. `outcome`: `"passed"` (default) or
     /// `"failed"` with optional `failure_detail`.
+    ///
+    /// TASK-645 (R24-01): the caller-declared `outcome` is NOT a
+    /// demonstrated victory — it is published as-is (`outcome` /
+    /// `declared_outcome`) alongside a separate `derived_validation`
+    /// computed from observed runner state (see
+    /// [`Self::derived_validation`]). A declared `"passed"` with
+    /// zero ticks or no observed win stays `unverified` there.
     fn runtime_receipt(&mut self, params: &Map<String, Value>) -> Result<Value, Value> {
         let id = arg_string(params, "session_id")?;
         let outcome_name = arg_opt_string(params, "outcome").unwrap_or_else(|| "passed".into());
@@ -983,10 +990,91 @@ impl RuntimeService {
         };
         let session = self.session_mut(params)?;
         let receipt = session.runner.receipt(outcome);
-        Ok(Self::receipt_json(&id, &receipt))
+        Ok(Self::receipt_json(&id, &receipt, &session.runner))
     }
 
-    fn receipt_json(session_id: &str, receipt: &ValidationReceipt) -> Value {
+    /// TASK-645: parse the declared outcome exactly as presented
+    /// in a receipt (`"passed"` or `{"failed": detail}` — the
+    /// historical wire forms issued by [`Self::receipt_json`]).
+    /// Anything else (including a pre-TASK-645 receipt without
+    /// the field) yields `None`: the declaration is preserved
+    /// verbatim for publication, never reconstructed.
+    fn parse_declared_outcome(value: &Value) -> Option<ReceiptOutcome> {
+        match value {
+            Value::String(text) if text == "passed" => Some(ReceiptOutcome::Passed),
+            Value::Object(map) => map
+                .get("failed")
+                .and_then(Value::as_str)
+                .map(|detail| ReceiptOutcome::Failed(detail.to_string())),
+            _ => None,
+        }
+    }
+
+    /// TASK-645: validation derived from assertions observed on
+    /// the live runner — published separately from both the
+    /// binding verdict (`valid`) and the declared outcome.
+    /// `accredited` requires an observed victory (match outcome
+    /// `win`) with at least one executed tick under a current
+    /// binding; a terminal lose is `refuted`; anything else
+    /// (still playing, zero ticks, stale binding) is
+    /// `unverified`. Client-presented derivations are never
+    /// trusted: this is always recomputed from the session.
+    fn derived_validation(runner: &HeadlessRunner, binding_valid: bool) -> Value {
+        let outcome = runner.match_outcome();
+        let observed_outcome = outcome.as_str();
+        let ticks_executed = runner.tick_count();
+        let assertions = json!([
+            {
+                "name": "ticks_executed_positive",
+                "satisfied": ticks_executed > 0,
+                "observed": ticks_executed,
+            },
+            {
+                "name": "observed_victory",
+                "satisfied": observed_outcome == "win",
+                "observed": observed_outcome,
+            },
+        ]);
+        let (status, reason) = if !binding_valid {
+            (
+                "unverified",
+                "receipt binding is stale; a non-current receipt accredits nothing".to_string(),
+            )
+        } else if ticks_executed == 0 {
+            (
+                "unverified",
+                "zero ticks executed; nothing was observed".to_string(),
+            )
+        } else if observed_outcome == "win" {
+            (
+                "accredited",
+                "observed victory (match outcome win) with ticks executed".to_string(),
+            )
+        } else if outcome.is_terminal() {
+            (
+                "refuted",
+                format!("observed terminal outcome {observed_outcome} contradicts victory"),
+            )
+        } else {
+            (
+                "unverified",
+                "no observed victory assertion satisfied (match still playing)".to_string(),
+            )
+        };
+        json!({
+            "status": status,
+            "observed_outcome": observed_outcome,
+            "ticks_executed": ticks_executed,
+            "assertions": assertions,
+            "reason": reason,
+        })
+    }
+
+    fn receipt_json(
+        session_id: &str,
+        receipt: &ValidationReceipt,
+        runner: &HeadlessRunner,
+    ) -> Value {
         let outcome = match &receipt.outcome {
             ReceiptOutcome::Passed => json!("passed"),
             ReceiptOutcome::Failed(detail) => json!({ "failed": detail }),
@@ -1012,6 +1100,8 @@ impl RuntimeService {
             },
             "ticks_executed": receipt.ticks_executed,
             "outcome": outcome,
+            "declared_outcome": outcome.clone(),
+            "derived_validation": Self::derived_validation(runner, true),
             "metrics": {
                 "ticks_executed": receipt.metrics.ticks_executed,
                 "inputs_applied": receipt.metrics.inputs_applied,
@@ -1029,6 +1119,15 @@ impl RuntimeService {
     /// `valid:true` only when revision/inputs/tolerances/artefact/
     /// environment all match; otherwise `valid:false` with the
     /// explicit stale reason — never a PASS.
+    ///
+    /// TASK-645 (R24-01): `valid` attests ONLY that binding
+    /// (vigencia). The outcome declared in the presented receipt
+    /// is echoed as `declared_outcome` exactly as presented
+    /// (`null` when absent/unrecognised, as in pre-TASK-645
+    /// receipts), and any demonstrated victory is published
+    /// separately as `derived_validation`, recomputed from the
+    /// live session's observed assertions — never from the
+    /// presented receipt, and never while the binding is stale.
     fn runtime_verify_receipt(&mut self, params: &Map<String, Value>) -> Result<Value, Value> {
         let id = arg_string(params, "session_id")?;
         let presented = params
@@ -1047,6 +1146,15 @@ impl RuntimeService {
                 .map(str::to_string)
                 .ok_or_else(|| err("invalid_input", format!("receipt.{key} must be a string")))
         };
+        // TASK-645: preserve the outcome exactly as declared in
+        // the presented receipt; absent/unrecognised stays null
+        // (historical receipts without the field keep verifying).
+        let declared_value = presented
+            .get("outcome")
+            .cloned()
+            .filter(|value| Self::parse_declared_outcome(value).is_some())
+            .unwrap_or(Value::Null);
+        let declared = Self::parse_declared_outcome(&declared_value);
         let session = self.session_mut(params)?;
         let runner = &session.runner;
         let candidate = ValidationReceipt {
@@ -1104,7 +1212,13 @@ impl RuntimeService {
                 .and_then(Value::as_u64)
                 .unwrap_or(0),
             metrics: runner.metrics(),
-            outcome: ReceiptOutcome::Passed,
+            // TASK-645: the candidate's outcome is not part of
+            // `verify_bound` and must never surface as a verdict;
+            // carry the presented declaration (or an internal
+            // undeclared marker) instead of reconstructing Passed.
+            outcome: declared
+                .clone()
+                .unwrap_or_else(|| ReceiptOutcome::Failed("undeclared".to_string())),
         };
         let verdict = candidate.verify_bound(
             runner.scene_revision(),
@@ -1120,6 +1234,8 @@ impl RuntimeService {
                 "valid": true,
                 "stale": false,
                 "run_id": candidate.run_id,
+                "declared_outcome": declared_value,
+                "derived_validation": Self::derived_validation(runner, true),
             })),
             Err(reason) => Ok(json!({
                 "session_id": id,
@@ -1127,6 +1243,8 @@ impl RuntimeService {
                 "stale": true,
                 "reason": reason,
                 "run_id": candidate.run_id,
+                "declared_outcome": declared_value,
+                "derived_validation": Self::derived_validation(runner, false),
             })),
         }
     }
