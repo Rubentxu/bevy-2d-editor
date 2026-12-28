@@ -4,7 +4,8 @@
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import {
   computeStamp,
@@ -412,6 +413,34 @@ test("resolveOptimizerIdentity captures state, mode, version and flags (TASK-706
   assert.equal(toolchain.mode, "optimized");
   // Absent profile manifest: flags default to the recorded empty list.
   assert.deepEqual(parsePackagingProfileFlags(join(f.root, "absent")), []);
+});
+
+test("two canonical entries in a row package only once (TASK-716 spy)", (t) => {
+  const f = makeFixture(t);
+  ensurePackaged(f.root, f.deps); // just wasm-release
+  ensurePackaged(f.root, f.deps); // npm run build (via ensure)
+  assert.equal(f.npmRuns(), 1, "one wasm-pack packaging per release build");
+  const cargoBuilds = f.calls.filter((c) => c.argv.join(" ").includes("cargo build")).length;
+  assert.equal(cargoBuilds, 2, "cargo fingerprints are still checked on every entry");
+});
+
+test("just build and npm build share the single canonical entry (TASK-716)", () => {
+  const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
+  const justfile = readFileSync(join(repoRoot, "justfile"), "utf8");
+  const pkg = JSON.parse(readFileSync(join(repoRoot, "frontend", "package.json"), "utf8"));
+  // npm build delegates to the oracle once; it never re-runs build:wasm itself.
+  assert.match(pkg.scripts.build, /wasm-build\.mjs ensure/);
+  assert.ok(!pkg.scripts.build.includes("build:wasm"), `npm build must wrap ensure only: ${pkg.scripts.build}`);
+  // The isolated primitive keeps the equivalent release profile (pin + flags).
+  assert.match(pkg.scripts["build:wasm"], /ASDF_BINARYEN_VERSION=133 wasm-pack build --target web --release --out-dir \.\.\/\.\.\/frontend\/src\/wasm/);
+  // just build carries no wasm-release pre-pass...
+  assert.ok(!/^build:.*wasm-release/m.test(justfile), "just build must not depend on wasm-release");
+  // ...and wasm-release itself delegates to the same oracle, not raw wasm-pack.
+  const wasmRelease = justfile.slice(justfile.indexOf("\nwasm-release:"), justfile.indexOf("\ninstall:"));
+  assert.match(wasmRelease, /wasm-build\.mjs ensure/);
+  assert.ok(!wasmRelease.includes("wasm-pack build"), "wasm-release must not invoke wasm-pack directly");
+  // Dev access is preserved.
+  assert.match(justfile, /wasm-pack build --target web --dev/);
 });
 
 test("manifest hash is stable and tolerates a missing .cargo/config.toml", (t) => {

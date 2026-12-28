@@ -22,9 +22,11 @@ wasm:
     cd {{editor_crate}} && ASDF_BINARYEN_VERSION={{binaryen}} wasm-pack build --target web --dev --out-dir ../../{{wasm_out}}
     @echo "WASM built to {{wasm_out}}"
 
-# Build WASM in release mode (smaller binary; wasm-opt via binaryen {{binaryen}})
+# Build WASM in release mode via the canonical packaging oracle (TASK-716):
+# cargo --release + stamp-checked wasm-pack (wasm-opt -Oz from binaryen
+# {{binaryen}} toolchain metadata); a fresh package is skipped, never packed twice.
 wasm-release:
-    cd {{editor_crate}} && ASDF_BINARYEN_VERSION={{binaryen}} wasm-pack build --target web --release --out-dir ../../{{wasm_out}}
+    node tools/wasm-build/wasm-build.mjs ensure
     @echo "WASM (release) built to {{wasm_out}}"
 
 # Install frontend dependencies
@@ -43,8 +45,9 @@ dev:
 watch:
     cd {{editor_crate}} && cargo watch -s "ASDF_BINARYEN_VERSION={{binaryen}} wasm-pack build --target web --dev --out-dir ../../{{wasm_out}}"
 
-# Production build
-build: wasm-release
+# Production build: npm delegates WASM packaging to the canonical oracle
+# exactly once (TASK-716); no separate wasm-release pass before it.
+build:
     cd {{frontend}} && npm run build
 
 # Clean all build artifacts

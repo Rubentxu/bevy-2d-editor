@@ -4,9 +4,9 @@
   "version": "0.110.13",
   "type": "module",
   "scripts": {
-    "build:wasm": "cd ../crates/editor-wasm && wasm-pack build --target web --release --out-dir ../../frontend/src/wasm",
+    "build:wasm": "cd ../crates/editor-wasm && ASDF_BINARYEN_VERSION=133 wasm-pack build --target web --release --out-dir ../../frontend/src/wasm",
     "dev": "vite",
-    "build": "npm run build:wasm && tsc && vite build",
+    "build": "node ../tools/wasm-build/wasm-build.mjs ensure && tsc && vite build",
     "build:check": "npm run build && node scripts/check-bundle-size.mjs",
     "lint": "eslint src --max-warnings 0",
     "format": "prettier --write src/**/*.{ts,tsx}",

@@ -9,6 +9,9 @@
 //   cargo wasm hash, wasm-pack version, rustc version, frontend package.json
 //   hash, manifests hash, then packaged signatures (bg.wasm, js, d.ts,
 //   bg.wasm.d.ts, wasm package.json).
+// TASK-716: this oracle is the single canonical release-packaging entry:
+// `just wasm-release`, `just build` and `npm run build` all delegate here
+// (once), so a release build never packages twice.
 // TASK-706: a v2 stamp appends an 11th line with the packaging optimizer
 // identity (state, source, effective mode, wasm-opt version, profile flags),
 // resolved BEFORE any comparison. A legacy 10-line stamp cannot prove

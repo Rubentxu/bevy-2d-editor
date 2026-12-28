@@ -27,6 +27,19 @@ verify against the cargo artifact that was just built, and repackages with
   exit 1 naming every mismatching stamp field (stale artifact detection).
 - `node tools/wasm-build/wasm-build.mjs stamp` — print the expected stamp.
 
+TASK-716 (canonical entry for `just build`): both user-facing release
+entries delegate to this oracle exactly once — `just wasm-release` runs
+`ensure` directly, `just build` and `npm run build` reach it through
+`node ../tools/wasm-build/wasm-build.mjs ensure` in the npm `build`
+script, and neither invokes `wasm-pack` separately beforehand. A fresh
+stamp therefore packages zero times and a stale one exactly once per
+release build (cargo fingerprints are still checked every time). The
+isolated `npm run build:wasm` primitive remains available and keeps the
+equivalent release profile (`--release`, `ASDF_BINARYEN_VERSION=133`,
+wasm-opt flags from `crates/editor-wasm/Cargo.toml`); it does not write
+the stamp, so the next `ensure` verifies and repackages once if its
+bytes differ from the stamp.
+
 Root resolution: `--root=<path>`, else `$WASM_BUILD_ROOT`, else the current
 directory if it holds `Cargo.toml`, else its parent (pipelines run it from
 `frontend/`). Commands go through `bld rust` when `bld` is on PATH.
