@@ -764,8 +764,108 @@ pub fn discover(
 // everywhere else). `session.inspect` names no dispatched
 // operation anywhere, so it comes back unknown: the inventory
 // is never completed by invention.
+//
+// ## LEGO composition levels are not identity spaces (TASK-665)
+//
+// The LEGO words — primitive → operation → capability →
+// recipe → blueprint → kit → project → artifact → receipt —
+// name composition heights and roles. [`PieceKind`] below is
+// *not* that ladder: it enumerates the three identity spaces
+// a [`PieceQuery`] can name, each resolved in its own register
+// (`LogicNode` in the TASK-593 executor table, `Capability`
+// in the derived passports, `GalleryEntry` in the resolved
+// gallery manifests). Adding variants for the LEGO levels
+// would corrupt queries: the same spelling resolves
+// differently per register, and each axis (available /
+// prepared / tested) derives from a different source per
+// kind. The correspondence, with the real type behind each
+// word — or its declared absence:
+//
+// - **primitive** — no single `Primitive` type. In discovery
+//   it is the built-in logic node: a seeded sensor /
+//   controller / actuator evaluator row in
+//   `editor_model::logic_registry::builtin_node_support`
+//   (`NodeTypeSupport`, TASK-593), queried as
+//   `PieceKind::LogicNode`. Geometry/kernel "primitives"
+//   elsewhere are different namespaces, never merged here.
+// - **operation** — no operation enum in discovery: a
+//   dispatched operation is named by
+//   `editor_protocol::CapabilityEntry.operation` within its
+//   `api` (its `contract` is the real dispatch entry point),
+//   and a plan step references it through the capability id
+//   ([`PlanStep::capability`]). `editor_model::LogicOperation`
+//   is the logic-graph binding lifecycle, a different
+//   namespace that must not be conflated with dispatch.
+// - **capability** — `editor_protocol::CapabilityPassport`,
+//   derived from a `CapabilityEntry` (`passports()` /
+//   `passport_for`); queried as `PieceKind::Capability`. Not
+//   to be confused with a kit's declared
+//   `CapabilityDescriptor`s (`KitManifest::capabilities`),
+//   which are package declarations, not inventory passports.
+// - **recipe** — no `PieceKind`. Two real shapes: the typed
+//   pure function `editor_model::recipes::RecipeDefinition`
+//   (`RecipeId`, bound by `DerivativeBinding`, publishing a
+//   fingerprinted `PublishedDerivative`), and by-name string
+//   references: `KitContent::recipes` (e.g.
+//   `platformer_jump`, reused — not defined — by the kit)
+//   and `GalleryRecipeRef::ids` in a gallery manifest.
+// - **blueprint** — no generic blueprint type or kind. The
+//   real materialization is the procedural character
+//   blueprint: `editor_model::character_blueprint::CharacterBlueprintParams`
+//   → `generate_character_blueprint` →
+//   `CharacterBlueprintOutcome` (a `RigStudioState`), run as
+//   the C09 native generators `gen.character.biped` /
+//   `gen.character.creature` (`GeneratorManifest` /
+//   `NativeGenerator` in `crate::extension::generator`). A
+//   gallery generator entry may *present* one; the blueprint
+//   itself stays unqueryable as a piece.
+// - **kit** — `crate::extension::kit::KitManifest` (`kit.json`
+//   package, e.g. `kit.platformer`), installed through C09
+//   into the extension registry and persisted in the project
+//   store. The piece queried is never the kit id: it is the
+//   gallery entry presenting the kit (`PieceKind::GalleryEntry`;
+//   `gallery.platformer-kit` →
+//   `source.expected_id == "kit.platformer"`), because
+//   preparation (preview against a project) and evidence
+//   (the entry's committed test) attach to the presentation.
+// - **project** — no `Project` piece type: it is the query
+//   context, a `ProjectStore` root
+//   (`editor_model::ports::ProjectStore`) opened via
+//   `SceneService::open_project`. Gallery preparation is
+//   judged against that project (installed kits and
+//   dependencies), never in the abstract.
+// - **artifact** — a produced output, never a piece:
+//   `PublishedDerivative::content` (recipes),
+//   `GeneratedCandidate::bytes` (generators),
+//   `SandboxArtifact` (bytes plus receipt), referenced
+//   between composition steps by `TypedArtifactRef`
+//   (TASK-265). Gallery `preview.artifacts` are declared
+//   paths, not artifacts.
+// - **receipt** — execution evidence about a run, never the
+//   piece itself: `ArtifactReceipt` (sandbox generator
+//   provenance), `ApplyReceipt` (kernel transaction),
+//   `HistoryReceipt` (operation log) — and, outside the
+//   product types, pipeline receipts
+//   (`target/pipeline-receipts/*.json`). The `tested` axis
+//   cites such evidence (passport `verified`, the entry's
+//   committed test); a receipt accredits nothing about a
+//   different piece or revision.
+//
+// Worked example (executable in this module's tests): the
+// shipped `gallery.platformer-kit` entry resolves against
+// `kits/platformer/kit.json`, previews ready against
+// built-in availability, and answers available / prepared /
+// tested as three separately sourced verdicts; the same
+// entry with its test-file probe declared NOT_RUN — or a
+// passport with `verified=false` — stays available (and
+// prepared) yet untested. Query the kit through its gallery
+// entry; do not widen `PieceKind`.
 
 /// What kind of piece a [`PieceQuery`] names (TASK-594).
+/// An identity space, not a LEGO composition level: recipe,
+/// blueprint, kit, project, artifact and receipt heights are
+/// deliberately absent — see the module correspondence
+/// (TASK-665) and query a kit through its gallery entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PieceKind {
@@ -1991,7 +2091,8 @@ mod tests {
     use editor_model::ids::LocalId;
     use editor_model::semantic_selection::Selection;
     use editor_protocol::{
-        CapabilityEffect, CapabilityEntry, CapabilityStatus, CapabilitySurface, passport_for,
+        CapabilityEffect, CapabilityEntry, CapabilityStatus, CapabilitySurface, EvidenceStatus,
+        passport_for,
     };
     use serde_json::json;
     use std::collections::BTreeMap;
@@ -2779,5 +2880,193 @@ mod tests {
         );
         assert!(!unknown.available && !unknown.prepared && !unknown.tested);
         assert!(unknown.blockers[0].contains("not among the resolved entries"));
+    }
+
+    // ── TASK-665 LEGO levels vs identity spaces ────────────────────
+
+    /// The shipped platformer-kit entry, resolved for real:
+    /// parses `gallery/platformer-kit.gallery.json` and runs
+    /// `resolve_entry` against `kits/platformer/kit.json`
+    /// (identity/version, reused recipes, test-file probe).
+    #[cfg(not(target_arch = "wasm32"))]
+    fn shipped_platformer_kit_entry() -> GalleryEntry {
+        use crate::gallery::resolve_entry;
+        use std::path::Path;
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let manifest_bytes = std::fs::read(root.join("gallery/platformer-kit.gallery.json"))
+            .expect("shipped platformer-kit manifest");
+        let manifest: GalleryManifest =
+            serde_json::from_slice(&manifest_bytes).expect("manifest parses");
+        assert_eq!(manifest.id, "gallery.platformer-kit");
+        assert_eq!(manifest.source.expected_id, "kit.platformer");
+        resolve_entry(&root, &manifest)
+    }
+
+    /// Real preview of the shipped kit entry: candidate kit
+    /// parsed from `kits/platformer/kit.json`, availability from
+    /// the built-in extension registry (the same source
+    /// `available_versions` reads), nothing installed yet.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn shipped_platformer_kit_preview(entry: &GalleryEntry) -> GalleryPreview {
+        use crate::extension::ExtensionRegistry;
+        use crate::extension::kit::parse_kit_manifest;
+        use crate::gallery::{GalleryPreviewRequest, preview_gallery_entry};
+        use editor_model::ports::ExtensionRegistryPort;
+        use std::path::Path;
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let kit_bytes =
+            std::fs::read(root.join("kits/platformer/kit.json")).expect("shipped kit.json");
+        let candidate = parse_kit_manifest(&kit_bytes).expect("kit manifest parses");
+        assert_eq!(candidate.id, "kit.platformer");
+        let available: BTreeMap<String, String> = ExtensionRegistry::with_builtins()
+            .list()
+            .into_iter()
+            .map(|summary| (summary.id, summary.version))
+            .collect();
+        preview_gallery_entry(
+            entry,
+            &GalleryPreviewRequest::default(),
+            &[],
+            &[],
+            Some(&candidate),
+            &available,
+            false,
+        )
+    }
+
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn platformer_kit_example_separates_available_prepared_tested() {
+        // TASK-665 AC1: the example resolves the shipped kit
+        // entry and shows availability, preparation and
+        // evidence as three separately sourced verdicts —
+        // querying the kit through its gallery entry, without
+        // any new PieceKind for "kit" or "recipe".
+        let entry = shipped_platformer_kit_entry();
+        assert!(
+            entry.resolves,
+            "shipped entry must resolve: {:?}",
+            entry.notes
+        );
+        assert_eq!(entry.source_version.as_deref(), Some("1.0.0"));
+        assert_eq!(
+            entry.manifest.recipe.ids,
+            vec![
+                "platformer_jump".to_string(),
+                "proximity_trigger".to_string()
+            ],
+            "recipes stay by-name references on the entry, not pieces"
+        );
+        let preview = shipped_platformer_kit_preview(&entry);
+        assert!(preview.ready, "blockers: {:?}", preview.blockers);
+
+        let query = gallery_query("gallery.platformer-kit", None);
+        let ready = discover_piece(&query, &[], std::slice::from_ref(&entry), Some(&preview));
+        assert_eq!(ready.resolved_id, "gallery.platformer-kit");
+        assert_eq!(ready.operation_ok, Some(true));
+        assert!(ready.available, "{ready:?}");
+        assert!(ready.prepared, "{ready:?}");
+        assert!(ready.tested, "{ready:?}");
+        assert!(
+            ready
+                .available_source
+                .contains("gallery manifest 'gallery.platformer-kit'"),
+            "{}",
+            ready.available_source
+        );
+        assert!(
+            ready.prepared_source.contains("ready=true"),
+            "{}",
+            ready.prepared_source
+        );
+        assert!(
+            ready.tested_source.contains("committed test"),
+            "{}",
+            ready.tested_source
+        );
+        assert_ne!(ready.available_source, ready.prepared_source);
+        assert_ne!(ready.prepared_source, ready.tested_source);
+        assert!(ready.blockers.is_empty(), "{:?}", ready.blockers);
+        assert!(
+            ready.parameters_schema.is_some()
+                && ready.example.is_some()
+                && ready.short_test.is_some(),
+            "{ready:?}"
+        );
+
+        // Same resolved entry, no preview run against a project:
+        // availability survives, preparation is NOT_RUN here.
+        let unpreviewed = discover_piece(&query, &[], std::slice::from_ref(&entry), None);
+        assert!(
+            unpreviewed.available && !unpreviewed.prepared && !unpreviewed.tested,
+            "{unpreviewed:?}"
+        );
+        assert_eq!(unpreviewed.operation_ok, None);
+        assert!(
+            unpreviewed.blockers.iter().any(|b| b.contains("NOT_RUN")),
+            "{:?}",
+            unpreviewed.blockers
+        );
+    }
+
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn piece_without_evidence_stays_unaccredited_in_catalog() {
+        // TASK-665 AC2 (gallery half): the shipped entry still
+        // resolves and the same preview is ready, but with the
+        // test-file probe declared NOT_RUN the piece stays
+        // available and prepared — and is never tested.
+        let mut entry = shipped_platformer_kit_entry();
+        assert!(entry.resolves, "{:?}", entry.notes);
+        let preview = shipped_platformer_kit_preview(&entry);
+        assert!(preview.ready, "{:?}", preview.blockers);
+        entry.notes.push(
+            "test_ref existence was not probed on this lane (NOT_RUN): \
+             'gallery.platformer-kit'"
+                .to_string(),
+        );
+        let status = discover_piece(
+            &gallery_query("gallery.platformer-kit", None),
+            &[],
+            std::slice::from_ref(&entry),
+            Some(&preview),
+        );
+        assert!(status.available && status.prepared, "{status:?}");
+        assert!(
+            !status.tested,
+            "catalog + ready must not accredit without evidence: {status:?}"
+        );
+        assert!(
+            status.tested_source.contains("NOT_RUN"),
+            "{}",
+            status.tested_source
+        );
+
+        // TASK-665 AC2 (capability half): a passport present in
+        // the catalog, implemented and authorized for the
+        // surface, with verified flipped off the evidence axis
+        // — available and prepared, never tested.
+        let mut passport = passports()
+            .into_iter()
+            .find(|p| p.id == "gallery.preview")
+            .expect("gallery.preview passport in catalog");
+        passport.verified = false;
+        passport.evidence = EvidenceStatus::Available;
+        let status = discover_piece(
+            &capability_query("gallery.preview", Some(CapabilitySurface::Cli)),
+            std::slice::from_ref(&passport),
+            &[],
+            None,
+        );
+        assert!(status.available && status.prepared, "{status:?}");
+        assert!(
+            !status.tested,
+            "inventory presence is not execution evidence: {status:?}"
+        );
+        assert!(
+            status.tested_source.contains("verified=false"),
+            "{}",
+            status.tested_source
+        );
     }
 }
