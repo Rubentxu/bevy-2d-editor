@@ -86,6 +86,9 @@ export const PROFILES = {
     // --profile all, which no pipeline invokes, so it read as the
     // last node orphan in the contracts gate).
     "frontend/src/hooks/build-export-dialog-controller.test.ts",
+    // TASK-697: scenes discard bridge/service proof (degraded fixture:
+    // missing discard export rejects typed, commit never invoked).
+    "frontend/src/services/scenes-discard.test.ts",
   ],
   all: null,
 };

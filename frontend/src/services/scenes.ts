@@ -3,7 +3,10 @@
  * EditorGateway (Wave D1). Public signatures unchanged.
  */
 
+import { DiscardExportUnavailableError } from "../engine-bridge";
 import { getEditorGateway } from "./EditorGateway";
+
+export { DiscardExportUnavailableError };
 
 interface SceneInfo {
   id: string;
@@ -65,31 +68,39 @@ export async function sceneSwitchCommit(id: string): Promise<void> {
 
 /**
  * TASK-138: Discard-and-switch — revert the current scene to its
- * saved baseline in the backend session, then switch. Falls back to
- * a plain commit only when the WASM build lacks the binding.
+ * saved baseline in the backend session, then switch.
+ *
+ * TASK-697 (R26 b06): when the WASM build lacks the discard
+ * binding this throws the typed `DiscardExportUnavailableError`
+ * BEFORE any mutation — it must never fall back to
+ * `sceneSwitchCommit`, which persists the dirty focus (the exact
+ * opposite of Discard). Callers (the unsaved-changes guard) catch
+ * the error, surface it and keep the dialog and draft untouched.
  */
 export async function sceneDiscardAndSwitch(id: string): Promise<void> {
   await waitForEngine();
   const b = bridge();
-  if (b?.scene_discard_and_switch) {
-    await b.scene_discard_and_switch(id);
-    return;
-  }
-  await sceneSwitchCommit(id);
+  if (!b?.scene_discard_and_switch)
+    throw new DiscardExportUnavailableError("scene_discard_and_switch");
+  await b.scene_discard_and_switch(id);
 }
 
 /**
  * TASK-458: Discard-in-place — revert a scene to its saved baseline
  * without switching away (the single-scene case: there is no target
  * to switch to, and LAST_SCENE forbids deleting it). Backed by the
- * `discard_scene_changes` WASM binding (TASK-138); throws when the
- * binding is unavailable so the caller can surface the failure.
+ * `discard_scene_changes` WASM binding (TASK-138).
+ *
+ * TASK-697 (R26 b06): throws the typed
+ * `DiscardExportUnavailableError` when the binding is unavailable,
+ * before any mutation, so the caller can surface the failure and
+ * keep editing (no commit substitute, no lost draft).
  */
 export async function sceneDiscardChanges(id: string): Promise<void> {
   await waitForEngine();
   const b = bridge();
   if (!b?.discard_scene_changes)
-    throw new Error("discard_scene_changes export not available");
+    throw new DiscardExportUnavailableError("discard_scene_changes");
   await b.discard_scene_changes(id);
 }
 

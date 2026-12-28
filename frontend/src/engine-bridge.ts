@@ -102,6 +102,78 @@ export function getLogicCapability(): LogicCapability {
   };
 }
 
+// TASK-697 (R26 b06): discard capability of the loaded WASM module.
+// Discard has the opposite effect of commit — it reverts a scene to
+// its saved baseline instead of persisting the dirty focus — so a
+// missing discard export must NEVER degrade to `scene_switch_commit`
+// (the pre-697 fallback confirmed exactly the wrong effect). The
+// bindings below are registered only when the loaded module actually
+// exports them (TASK-459 pattern); an absent export stays absent in
+// the registry and `services/scenes.ts` surfaces the typed
+// `DiscardExportUnavailableError` before any mutation runs, leaving
+// the draft and the caller's guard dialog untouched.
+export const DISCARD_EXPORT_NAMES = [
+  "scene_discard_and_switch",
+  "discard_scene_changes",
+] as const;
+
+export type DiscardExportName = (typeof DISCARD_EXPORT_NAMES)[number];
+
+export interface DiscardCapability {
+  available: boolean;
+  missing: string[];
+}
+
+/** Pure detection: which discard exports does this module expose? */
+export function detectDiscardCapability(
+  mod: Record<string, unknown> | null | undefined,
+): DiscardCapability {
+  const missing = DISCARD_EXPORT_NAMES.filter(
+    (name) => typeof mod?.[name] !== "function",
+  );
+  return { available: missing.length === 0, missing };
+}
+
+/**
+ * Typed capability-unavailable error for a missing discard binding.
+ * `code` mirrors `EXPORT_NOT_AVAILABLE_CODE` in
+ * `services/EditorGateway.ts` (kept as a literal here to avoid an
+ * import cycle: the gateway imports this module); the human text
+ * keeps the historical `"<name> export not available"` wording so
+ * the existing capability-unavailable lanes keep matching.
+ */
+export class DiscardExportUnavailableError extends Error {
+  readonly code = "export_not_available";
+  readonly exportName: string;
+
+  constructor(exportName: string) {
+    super(`${exportName} export not available`);
+    this.name = "DiscardExportUnavailableError";
+    this.exportName = exportName;
+  }
+}
+
+/**
+ * Build the discard bridge bindings for a loaded module: one
+ * wrapper per export the module actually provides, each routed
+ * through `emitOnSuccess` like its sibling registry mutations.
+ * A module without a discard export yields no binding for it —
+ * never a commit fallback.
+ */
+export function createDiscardBridgeBindings(
+  mod: Record<string, unknown> | null | undefined,
+  emitOnSuccess: <T>(result: T) => T,
+): Record<string, (id: string) => unknown> {
+  const bindings: Record<string, (id: string) => unknown> = {};
+  const missing = new Set(detectDiscardCapability(mod).missing);
+  for (const name of DISCARD_EXPORT_NAMES) {
+    if (missing.has(name)) continue;
+    const fn = mod?.[name] as (id: string) => unknown;
+    bindings[name] = (id: string) => emitOnSuccess(fn(id));
+  }
+  return bindings;
+}
+
 // TASK-483: per-capability read health for the logic reading surface
 // (graph / log state / node descriptors). The three exports below are
 // members of the single TASK-459 catalog above — this mapping only
@@ -1592,20 +1664,15 @@ async function doInitEngine(
   bridgeApi.scene_switch_commit = (id: string) =>
     emitOnSuccess(wasm.scene_switch_commit(id));
   // TASK-138: real Discard (revert to saved baseline, then switch).
-  bridgeApi.scene_discard_and_switch = (
-    id: string,
-  ): Promise<unknown> | unknown =>
-    emitOnSuccess(
-      (wasm as any).scene_discard_and_switch
-        ? (wasm as any).scene_discard_and_switch(id)
-        : wasm.scene_switch_commit(id),
-    );
+  // TASK-458: discard-in-place (`discard_scene_changes`, no switch)
+  // for the single-scene dirty guard.
+  // TASK-697 (R26 b06): both bindings register ONLY when the loaded
+  // module exports them — no `scene_switch_commit` fallback, which
+  // would persist the dirty focus (the opposite of Discard). A
+  // missing binding stays absent and `services/scenes.ts` throws
+  // the typed `DiscardExportUnavailableError` before any mutation.
+  Object.assign(bridgeApi, createDiscardBridgeBindings(wasm, emitOnSuccess));
   bridgeApi.scene_delete = (id: string) => emitOnSuccess(wasm.scene_delete(id));
-  // TASK-458: discard-in-place (revert to saved baseline, no switch) —
-  // the single-scene dirty guard reuses this instead of
-  // scene_discard_and_switch, which requires a target scene.
-  bridgeApi.discard_scene_changes = (id: string) =>
-    emitOnSuccess((wasm as any).discard_scene_changes(id));
   bridgeApi.scene_rename = (id: string, newName: string) =>
     emitOnSuccess(wasm.scene_rename(id, newName));
   bridgeApi.list_scenes_extended = () => wasm.list_scenes_extended();
