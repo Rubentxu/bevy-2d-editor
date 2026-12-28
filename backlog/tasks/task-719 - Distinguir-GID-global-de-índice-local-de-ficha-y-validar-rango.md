@@ -1,9 +1,10 @@
 ---
 id: TASK-719
 title: Distinguir GID global de índice local de ficha y validar rango
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-28T21:44:47Z'
+updated_date: '2026-12-28T22:14:59Z'
 labels:
   - r26
   - r26-b05
@@ -36,7 +37,13 @@ Entregar revisión exacta, pruebas ejecutadas y resultado por AC, evidencia de e
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Validación de rango antes de flags/firstgid; GID 0 vacío, firstgid=1 índice local 0, valor fuera de u32 rechazado.
-- [ ] #2 Tipo o constructor mínimo distingue GID e índice, mantiene wire y errores existentes.
-- [ ] #3 Corpus representable e inválido pasa; no migrar todos los IDs por rutina.
+- [x] #1 Validación de rango antes de flags/firstgid; GID 0 vacío, firstgid=1 índice local 0, valor fuera de u32 rechazado.
+- [x] #2 Tipo o constructor mínimo distingue GID e índice, mantiene wire y errores existentes.
+- [x] #3 Corpus representable e inválido pasa; no migrar todos los IDs por rutina.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Cerrada con commit f50e825 (verificado por supervisor: TiledGid/LocalTileIndex presentes, 2 ficheros). gid fuera de rango u32 rechazado antes que flags/firstgid (antes entraba truncado en silencio); exportación con checked_add nombra la celda en vez de desbordar. Wire, derive_wang_tiles y comparación de TASK-708 intactos. Evidencia: RED reproducido pre-fix (Ok local 0; attempt to add with overflow); final world_studio 25 passed (21 previos incl. TASK-696/708 + 4 nuevos) vía bld. Gates Quick/Contracts NOT_RUN (focal acotada). Cadena de mapas R26 completa: TASK-696, TASK-708, TASK-719.
+<!-- SECTION:FINAL_SUMMARY:END -->
