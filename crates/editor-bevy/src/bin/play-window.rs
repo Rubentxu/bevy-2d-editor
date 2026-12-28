@@ -54,6 +54,21 @@
 //!   while paused and the focus-loss boundary (`pause` module)
 //!   own `PlayerWindowState`. Each seam changes for its own
 //!   reason; flags, exit codes and behaviour are unchanged.
+//! - **Campaign / attempt / presentation seams** (TASK-735):
+//!   the campaign case (`campaign` module: window state,
+//!   save, the terminal latch folding the outcome into the
+//!   runner, the in-engine level transition, and the
+//!   launch/headless chain) and the attempt cycle (`attempt`
+//!   module: `R` restart and its logic-binding restore,
+//!   including the campaign new-game request) are separated
+//!   from the wiring (`register_player_systems`, app
+//!   builders, `main`) and from presentation (`presentation`
+//!   module: audio observer, window title, camera follow,
+//!   sprite fixup, startup diagnostics). Save/advance/
+//!   result/exit semantics are unchanged; the fixed-step
+//!   executor stays single-threaded (see
+//!   `install_fixed_update_executor`: parallel scheduling
+//!   evaluated and not activated).
 //! - **Input**: a presentation-side adapter captures, every
 //!   `PreUpdate`, the union intention (arrows or `A`/`D`, plus
 //!   `Space`) from the untouched physical device state (TASK-676:
@@ -852,9 +867,9 @@ mod keyboard {
 
 /// Pause/focus seam (TASK-713): windowed-play pause state,
 /// the fixed-step gate, jump-edge capture while paused, and
-/// the focus-loss boundary. Restart stays at the crate root
-/// for now because it also drives the campaign-new-game
-/// transition (TASK-735's seam).
+/// the focus-loss boundary. Restart (the attempt cycle) lives
+/// in the `attempt` seam (TASK-735); it only shares this
+/// module's `restart_suppress`/`prev_r` state.
 mod pause {
     use super::*;
 
@@ -1046,15 +1061,15 @@ mod pause {
     }
 }
 
+#[cfg(test)]
+use self::keyboard::tick_input_from_keys;
 use self::keyboard::{
     GAMEPLAY_KEYS, WasdMirrorState, capture_keyboard_intention, key_edge,
     project_keyboard_intention, restore_physical_arrows,
 };
-#[cfg(test)]
-use self::keyboard::tick_input_from_keys;
 use self::pause::{
-    PlayerWindowState, capture_jump_edge_window, clear_keys_on_focus_loss,
-    clear_restart_suppress, consume_jump_edge_while_paused, fixed_step_allowed, pause_toggle,
+    PlayerWindowState, capture_jump_edge_window, clear_keys_on_focus_loss, clear_restart_suppress,
+    consume_jump_edge_while_paused, fixed_step_allowed, pause_toggle,
 };
 
 /// Final report mirrored out of the app (the windowed `App` is
@@ -1092,189 +1107,897 @@ struct FinalMirrorResource(Arc<Mutex<FinalReport>>);
 #[derive(Debug, Clone, Resource)]
 struct PendingScene(SceneAssetDocument);
 
-/// Re-attach the Bevy `LogicBinding` component from the plain
-/// [`LogicBindingData`] link the match snapshot restored
-/// (TASK-596): `restore_match_state` respawns captured actors
-/// without the editor-bevy component, so without this the same
-/// actor would come back unbound and its graph would never
-/// evaluate again. Actors already carrying a binding are left
-/// untouched (no duplication).
-fn restore_logic_bindings(world: &mut World) {
-    let links: Vec<(Entity, LogicBindingData)> = world
-        .iter_entities()
-        .map(|e| e.id())
-        .filter_map(|e| {
-            world
-                .get::<LogicBindingData>(e)
-                .filter(|_| world.get::<LogicBinding>(e).is_none())
-                .map(|data| (e, data.clone()))
-        })
-        .collect();
-    for (entity, data) in links {
-        world.entity_mut(entity).insert(LogicBinding {
-            asset_id: data.asset_id,
-            version: data.version,
-            dirty: false,
-            binding_version: 1,
-        });
+/// Attempt-cycle seam (TASK-735): `R` restart of the current
+/// match through the shared runtime restore, plus the
+/// logic-binding re-attachment the restore needs. The
+/// campaign-complete branch only queues the new-game request
+/// the `campaign` seam's transition consumes; save/advance
+/// decisions stay there. Wiring merely schedules
+/// `restart_if_requested`.
+mod attempt {
+    use super::*;
+
+    /// Re-attach the Bevy `LogicBinding` component from the plain
+    /// [`LogicBindingData`] link the match snapshot restored
+    /// (TASK-596): `restore_match_state` respawns captured actors
+    /// without the editor-bevy component, so without this the same
+    /// actor would come back unbound and its graph would never
+    /// evaluate again. Actors already carrying a binding are left
+    /// untouched (no duplication).
+    pub(super) fn restore_logic_bindings(world: &mut World) {
+        let links: Vec<(Entity, LogicBindingData)> = world
+            .iter_entities()
+            .map(|e| e.id())
+            .filter_map(|e| {
+                world
+                    .get::<LogicBindingData>(e)
+                    .filter(|_| world.get::<LogicBinding>(e).is_none())
+                    .map(|data| (e, data.clone()))
+            })
+            .collect();
+        for (entity, data) in links {
+            world.entity_mut(entity).insert(LogicBinding {
+                asset_id: data.asset_id,
+                version: data.version,
+                dirty: false,
+                binding_version: 1,
+            });
+        }
+    }
+
+    /// `R` restarts through the shared runtime restore (respawns the
+    /// captured initial match), unpauses and clears the jump edge.
+    /// Exclusive because `restore_match_state` needs `&mut World`.
+    /// Runs in `PreUpdate`, before the next fixed step.
+    pub(super) fn restart_if_requested(world: &mut World) {
+        let (now, just) = {
+            let Some(keys) = world.get_resource::<ButtonInput<KeyCode>>() else {
+                return;
+            };
+            (
+                keys.pressed(KeyCode::KeyR),
+                keys.just_pressed(KeyCode::KeyR),
+            )
+        };
+        let requested = {
+            let Some(mut state) = world.get_resource_mut::<PlayerWindowState>() else {
+                return;
+            };
+            let edge = (now && !state.prev_r) || just;
+            state.prev_r = now;
+            edge
+        };
+        if !requested {
+            return;
+        }
+        // TASK-583: on the campaign-complete screen, R means a new
+        // game (progress cleared, first level reopened) — handled
+        // by the exclusive transition system, not a match restore.
+        let finished = world
+            .get_resource::<CampaignWindowState>()
+            .map(|c| c.finished)
+            .unwrap_or(false);
+        if finished {
+            if let Some(mut jump) = world.get_resource_mut::<JumpState>() {
+                jump.space_was_pressed = false;
+                jump.pending_edge = false;
+            }
+            if let Some(mut campaign) = world.get_resource_mut::<CampaignWindowState>() {
+                campaign.pending_new_game = true;
+                campaign.pending_age = 0;
+            }
+            world.resource_mut::<Time<Virtual>>().unpause();
+            if let Some(mut state) = world.get_resource_mut::<PlayerWindowState>() {
+                state.paused = false;
+            }
+            println!("play-window: CAMPAIGN_NEW_GAME requested (R)");
+            return;
+        }
+        restore_match_state(world);
+        restore_logic_bindings(world);
+        // TASK-578/579: a logic-driven restart starts from the same
+        // empty sensor/bus state as a fresh run (TASK-579 reset API).
+        reset_headless_logic_state();
+        world.resource_mut::<Time<Virtual>>().unpause();
+        if let Some(mut state) = world.get_resource_mut::<PlayerWindowState>() {
+            state.paused = false;
+            state.terminal = false;
+            state.restart_suppress = true;
+        }
+        if let Some(mut jump) = world.get_resource_mut::<JumpState>() {
+            jump.space_was_pressed = false;
+            // TASK-600 (AC2): restart discards any latched jump edge —
+            // a tap pending at restart time never fires afterwards.
+            jump.pending_edge = false;
+        }
+        if let Some(mut clock) = world.get_resource_mut::<PlatformClock>() {
+            clock.space_was_pressed = false;
+            clock.pending_edge = false;
+        }
+        if let Some(mut keys) = world.get_resource_mut::<ButtonInput<KeyCode>>() {
+            for key in GAMEPLAY_KEYS {
+                keys.release(key);
+            }
+        }
+        // TASK-676: the derived intention/snapshot reset with the keys,
+        // so no alias held at restart time leaks into the new match.
+        if let Some(mut mirror) = world.get_resource_mut::<WasdMirrorState>() {
+            mirror.reset();
+        }
+        if let Some(mut observer) = world.get_resource_mut::<AudioObserverResource>() {
+            observer.reset_baseline();
+        }
+        println!("play-window: restart");
     }
 }
 
-/// `R` restarts through the shared runtime restore (respawns the
-/// captured initial match), unpauses and clears the jump edge.
-/// Exclusive because `restore_match_state` needs `&mut World`.
-/// Runs in `PreUpdate`, before the next fixed step.
-fn restart_if_requested(world: &mut World) {
-    let (now, just) = {
-        let Some(keys) = world.get_resource::<ButtonInput<KeyCode>>() else {
-            return;
-        };
-        (
-            keys.pressed(KeyCode::KeyR),
-            keys.just_pressed(KeyCode::KeyR),
-        )
-    };
-    let requested = {
-        let Some(mut state) = world.get_resource_mut::<PlayerWindowState>() else {
-            return;
-        };
-        let edge = (now && !state.prev_r) || just;
-        state.prev_r = now;
-        edge
-    };
-    if !requested {
-        return;
+use self::attempt::restart_if_requested;
+#[cfg(test)]
+use self::attempt::restore_logic_bindings;
+
+/// Campaign seam (TASK-735): the campaign case separated
+/// from wiring — window state and save store, the terminal
+/// latch that folds each outcome into the `CampaignRunner`
+/// exactly once, the in-engine level-to-level transition,
+/// and the launch/headless chain. It owns save persistence
+/// and advance/finish decisions; root wiring only builds a
+/// `CampaignWindowState` from a launch and schedules the
+/// systems.
+mod campaign {
+    use super::*;
+
+    /// TASK-583 campaign state for the window (absent in
+    /// single-scene runs). The `CampaignRunner` owns the
+    /// exactly-once win rule and progress; this resource adds the
+    /// live level and the pending transition the exclusive
+    /// transition system consumes.
+    #[derive(Debug, Resource)]
+    pub(super) struct CampaignWindowState {
+        pub(super) catalog_dir: PathBuf,
+        pub(super) runner: CampaignRunner,
+        pub(super) current_level: String,
+        /// Level a new game (`R` on the complete screen) returns
+        /// to: the explicitly chosen start when the launch carried
+        /// one (`--from`/`--scene`), else the catalog entry level.
+        pub(super) new_game_level: String,
+        pub(super) finished: bool,
+        pub(super) pending_transition: Option<String>,
+        pub(super) pending_new_game: bool,
+        /// Frames since the pending request was queued: the
+        /// transition only consumes it from its second frame on,
+        /// after every command queued against the finished level
+        /// (pickup despawn, burst/audio spawns) has been applied —
+        /// consuming it in the latch frame would despawn entities
+        /// those queued commands still target.
+        pub(super) pending_age: u32,
     }
-    // TASK-583: on the campaign-complete screen, R means a new
-    // game (progress cleared, first level reopened) — handled
-    // by the exclusive transition system, not a match restore.
-    let finished = world
-        .get_resource::<CampaignWindowState>()
-        .map(|c| c.finished)
-        .unwrap_or(false);
-    if finished {
+
+    /// The per-game save store as a resource (single-scene runs
+    /// never insert it; campaign latching tolerates its absence).
+    #[derive(Resource)]
+    pub(super) struct CampaignSaveStore(pub(super) SaveStore);
+
+    /// Persist campaign progress, announcing degradation once:
+    /// a skipped/failed save keeps the run on in-memory progress
+    /// (AC2 no-write mode) and never breaks the match.
+    pub(super) fn persist_campaign(
+        store: Option<&mut CampaignSaveStore>,
+        progress: &CampaignProgress,
+    ) {
+        let Some(store) = store else { return };
+        if let Err(error) = store.0.save(progress) {
+            eprintln!(
+                "play-window: CAMPAIGN_SAVE_WARN save failed ({error}); progress kept in memory only"
+            );
+        }
+        if let Some(warning) = store.0.take_warning() {
+            eprintln!("play-window: CAMPAIGN_SAVE_WARN {warning}");
+        }
+    }
+
+    /// TASK-617: winning the catalog's last level reaches the end
+    /// of the route; the campaign is complete only when every
+    /// level has a recorded win. The label derives from real
+    /// progress (`completed_count` over the catalog), never from
+    /// the route position alone — `--from nivel-8` on a fresh
+    /// profile reaches the route end at 1/8, not a completion.
+    pub(super) fn campaign_finish_label(completed: usize, total: usize) -> &'static str {
+        if total > 0 && completed == total {
+            "CAMPAIGN_COMPLETE"
+        } else {
+            "CAMPAIGN_ROUTE_END"
+        }
+    }
+
+    /// Window-title wording for the finished screen (TASK-617),
+    /// paired with `campaign_finish_label` for the console lines.
+    pub(super) fn campaign_finished_title_suffix(
+        current_level: &str,
+        completed: usize,
+        total: usize,
+    ) -> String {
+        let wording = if total > 0 && completed == total {
+            "CAMPAIGN COMPLETE"
+        } else {
+            "ROUTE END"
+        };
+        format!(" · {current_level} {wording} completed {completed}/{total} - R new game")
+    }
+
+    /// Latch a terminal outcome exactly once: freeze the simulation
+    /// (scripted drivers stop feeding ticks at the same point) and
+    /// announce the result. `R` restarts from here.
+    ///
+    /// Campaign runs (TASK-583) additionally fold the outcome into
+    /// the `CampaignRunner` here — the single terminal latch makes
+    /// the win application exactly-once by construction, and the
+    /// runner's own applied set guards re-observation: a win queues
+    /// the next level's transition, the last win raises the
+    /// campaign-complete screen, a defeat preserves all progress.
+    pub(super) fn latch_terminal(
+        match_state: Res<MatchState>,
+        mut vtime: ResMut<Time<Virtual>>,
+        mut state: ResMut<PlayerWindowState>,
+        q_player: Query<&Transform, With<PlayerController>>,
+        mut campaign: Option<ResMut<CampaignWindowState>>,
+        mut store: Option<ResMut<CampaignSaveStore>>,
+    ) {
+        if state.terminal || !match_state.outcome.is_terminal() {
+            return;
+        }
+        state.terminal = true;
+        state.paused = true;
+        vtime.pause();
+        let player = q_player
+            .single()
+            .map(|t| (t.translation.x, t.translation.y))
+            .ok();
+        println!(
+            "play-window: outcome={} score={}/{} ticks={} player={} (R restart, Esc/Q quit)",
+            match_state.outcome.as_str(),
+            match_state.score,
+            match_state.total_pickups,
+            match_state.outcome_tick.unwrap_or(match_state.tick),
+            fmt_position(player),
+        );
+        let Some(campaign) = campaign.as_deref_mut() else {
+            return;
+        };
+        let level_id = campaign.current_level.clone();
+        let ticks = match_state.outcome_tick.unwrap_or(match_state.tick);
+        let action = campaign.runner.on_outcome(
+            &level_id,
+            match_state.outcome.as_str(),
+            match_state.score,
+            match_state.total_pickups,
+            ticks,
+        );
+        let completed = campaign
+            .runner
+            .progress
+            .completed_count(&campaign.runner.catalog);
+        let total = campaign.runner.catalog.levels.len();
+        match action {
+            OutcomeAction::Advance { to } => {
+                campaign.pending_transition = Some(to.clone());
+                campaign.pending_age = 0;
+                persist_campaign(store.as_deref_mut(), &campaign.runner.progress);
+                println!("play-window: CAMPAIGN_ADVANCE from={level_id} to={to}");
+            }
+            OutcomeAction::Finished => {
+                campaign.finished = true;
+                persist_campaign(store.as_deref_mut(), &campaign.runner.progress);
+                println!(
+                    "play-window: {} campaign={} level={level_id} completed={completed}/{total} new-game=R",
+                    campaign_finish_label(completed, total),
+                    campaign.runner.catalog.game_id
+                );
+            }
+            OutcomeAction::RetrySameLevel => {
+                println!(
+                    "play-window: CAMPAIGN_DEFEAT level={level_id} outcome={} progress-preserved completed={completed}/{total} (R retry level)",
+                    match_state.outcome.as_str()
+                );
+            }
+            OutcomeAction::AlreadyApplied | OutcomeAction::StillPlaying => {}
+        }
+    }
+
+    /// TASK-583 in-engine level transition (exclusive, `Update`
+    /// after the terminal latch and the audio observer, before the
+    /// final-state mirror): despawn the finished level, spawn the
+    /// next catalog scene, and reset everything a fresh level
+    /// needs — entities (`reset_match_state` capture + spawn),
+    /// camera (snapped to the new spawn; the follow system keeps
+    /// it there), input (shared keys, WASD mirror and audio-observer
+    /// baseline cleared), score/tick/outcome (match reset) and
+    /// logic state. Also consumes the new-game request queued by
+    /// `R` on the campaign-complete screen. A scene that fails to
+    /// load leaves the finished level on screen (announced), never
+    /// a half-spawned world.
+    pub(super) fn campaign_transition_if_pending(world: &mut World) {
+        let (target, is_new_game) = {
+            let Some(mut campaign) = world.get_resource_mut::<CampaignWindowState>() else {
+                return;
+            };
+            if campaign.pending_new_game || campaign.pending_transition.is_some() {
+                if campaign.pending_age == 0 {
+                    campaign.pending_age = 1;
+                    return;
+                }
+                campaign.pending_age = 0;
+            }
+            if campaign.pending_new_game {
+                campaign.pending_new_game = false;
+                campaign.runner.new_game();
+                campaign.finished = false;
+                let first = campaign.new_game_level.clone();
+                campaign.pending_transition = Some(first.clone());
+                drop(campaign);
+                let progress = world
+                    .resource::<CampaignWindowState>()
+                    .runner
+                    .progress
+                    .clone();
+                if let Some(mut store) = world.get_resource_mut::<CampaignSaveStore>() {
+                    persist_campaign(Some(&mut store), &progress);
+                }
+                (first, true)
+            } else {
+                match campaign.pending_transition.take() {
+                    Some(target) => (target, false),
+                    None => return,
+                }
+            }
+        };
+        let (catalog, catalog_dir, from_level) = {
+            let campaign = world.resource::<CampaignWindowState>();
+            (
+                campaign.runner.catalog.clone(),
+                campaign.catalog_dir.clone(),
+                campaign.current_level.clone(),
+            )
+        };
+        let scene_path = catalog.scene_path(&catalog_dir, &target);
+        let (doc, scene_id, scene_name, scene_version) = match load_scene_document(&scene_path) {
+            Ok(loaded) => loaded,
+            Err(error) => {
+                eprintln!(
+                    "play-window: CAMPAIGN_TRANSITION failed to load {}: {error} (staying on {from_level})",
+                    scene_path.display()
+                );
+                return;
+            }
+        };
+        // TASK-633: a scene declaring a different rules version
+        // than its campaign never loads mid-chain.
+        if let Some(version) = scene_version
+            && version != catalog.simulation_rules_version
+        {
+            eprintln!(
+                "play-window: CAMPAIGN_TRANSITION failed to load {}: scene declares rules version '{}' but the campaign declares '{}' (staying on {from_level})",
+                scene_path.display(),
+                version.id(),
+                catalog.simulation_rules_version.id()
+            );
+            return;
+        }
+        diagnose_doc_presentation(&doc, &target);
+        // TASK-596 (AC3): a user graph that neither loads from the
+        // project nor resolves at the binding revision fails the
+        // transition explicitly instead of playing the next level
+        // with silently inert actors (staying, like a load failure).
+        let logic_problems = prepare_logic_graphs(&catalog_dir, &doc);
+        if !logic_problems.is_empty() {
+            for problem in &logic_problems {
+                eprintln!("play-window: CAMPAIGN_TRANSITION failed to load {target}: {problem}");
+            }
+            return;
+        }
+        // Apply commands queued against the finished level (the
+        // winning tick's pickup despawn/burst spawns) while its
+        // entities still exist, then queue the level despawns
+        // behind anything still pending and flush once: direct
+        // `World::despawn` flushes after each despawn, which can
+        // apply a queued command against an entity this loop just
+        // despawned. Level content = named or transformed
+        // entities (burst fragments included); window, camera and
+        // queued audio-cue players survive. Component-less bare
+        // entities (Bevy-internal artifacts of the app shell) are
+        // inert to every gameplay query and stay untouched.
+        world.flush();
+        let targets: Vec<Entity> = world
+            .iter_entities()
+            .map(|e| e.id())
+            .filter(|e| {
+                world.get::<Window>(*e).is_none()
+                    && world.get::<Camera2d>(*e).is_none()
+                    && world.get::<Camera>(*e).is_none()
+                    && world.get::<AudioPlayer<AudioSource>>(*e).is_none()
+                    && (world.get::<Name>(*e).is_some() || world.get::<Transform>(*e).is_some())
+            })
+            .collect();
+        {
+            let mut commands = world.commands();
+            for entity in targets {
+                commands.entity(entity).despawn();
+            }
+        }
+        world.flush();
+        spawn_scene_asset(world, &doc);
+        presentation_fixup(world, Some(&doc));
+        for problem in seed_platform_bodies_from_doc(world, &doc) {
+            eprintln!("play-window: {problem}");
+        }
+        reset_match_state(world);
+        reset_headless_logic_state();
+        if let Some((px, py)) = player_position_in_world(world) {
+            let cameras: Vec<Entity> = world
+                .iter_entities()
+                .map(|e| e.id())
+                .filter(|e| world.get::<Camera2d>(*e).is_some())
+                .collect();
+            for camera in cameras {
+                if let Some(mut transform) = world.get_mut::<Transform>(camera) {
+                    transform.translation.x = px;
+                    transform.translation.y = py;
+                    transform.translation.z = 0.0;
+                }
+            }
+        }
+        if let Some(mut mirror) = world.get_resource_mut::<WasdMirrorState>() {
+            mirror.reset();
+        }
+        if let Some(mut keys) = world.get_resource_mut::<ButtonInput<KeyCode>>() {
+            for key in GAMEPLAY_KEYS {
+                keys.release(key);
+            }
+        }
+        // TASK-600: the new level starts with no latched jump edge
+        // (`reset_match_state` already reset the platform clock).
         if let Some(mut jump) = world.get_resource_mut::<JumpState>() {
             jump.space_was_pressed = false;
             jump.pending_edge = false;
         }
-        if let Some(mut campaign) = world.get_resource_mut::<CampaignWindowState>() {
-            campaign.pending_new_game = true;
-            campaign.pending_age = 0;
+        if let Some(mut observer) = world.get_resource_mut::<AudioObserverResource>() {
+            observer.reset_baseline();
         }
         world.resource_mut::<Time<Virtual>>().unpause();
         if let Some(mut state) = world.get_resource_mut::<PlayerWindowState>() {
             state.paused = false;
+            state.terminal = false;
+            state.restart_suppress = true;
         }
-        println!("play-window: CAMPAIGN_NEW_GAME requested (R)");
-        return;
-    }
-    restore_match_state(world);
-    restore_logic_bindings(world);
-    // TASK-578/579: a logic-driven restart starts from the same
-    // empty sensor/bus state as a fresh run (TASK-579 reset API).
-    reset_headless_logic_state();
-    world.resource_mut::<Time<Virtual>>().unpause();
-    if let Some(mut state) = world.get_resource_mut::<PlayerWindowState>() {
-        state.paused = false;
-        state.terminal = false;
-        state.restart_suppress = true;
-    }
-    if let Some(mut jump) = world.get_resource_mut::<JumpState>() {
-        jump.space_was_pressed = false;
-        // TASK-600 (AC2): restart discards any latched jump edge —
-        // a tap pending at restart time never fires afterwards.
-        jump.pending_edge = false;
-    }
-    if let Some(mut clock) = world.get_resource_mut::<PlatformClock>() {
-        clock.space_was_pressed = false;
-        clock.pending_edge = false;
-    }
-    if let Some(mut keys) = world.get_resource_mut::<ButtonInput<KeyCode>>() {
-        for key in GAMEPLAY_KEYS {
-            keys.release(key);
+        if let Some(mut identity) = world.get_resource_mut::<PlayerIdentity>() {
+            identity.scene_path = scene_path.clone();
+            identity.scene_name = scene_name.clone();
+            identity.scene_id = scene_id.clone();
+            identity.profile = profile_label_for_doc(&doc).to_string();
         }
-    }
-    // TASK-676: the derived intention/snapshot reset with the keys,
-    // so no alias held at restart time leaks into the new match.
-    if let Some(mut mirror) = world.get_resource_mut::<WasdMirrorState>() {
-        mirror.reset();
-    }
-    if let Some(mut observer) = world.get_resource_mut::<AudioObserverResource>() {
-        observer.reset_baseline();
-    }
-    println!("play-window: restart");
-}
-
-/// TASK-583 campaign state for the window (absent in
-/// single-scene runs). The `CampaignRunner` owns the
-/// exactly-once win rule and progress; this resource adds the
-/// live level and the pending transition the exclusive
-/// transition system consumes.
-#[derive(Debug, Resource)]
-struct CampaignWindowState {
-    catalog_dir: PathBuf,
-    runner: CampaignRunner,
-    current_level: String,
-    /// Level a new game (`R` on the complete screen) returns
-    /// to: the explicitly chosen start when the launch carried
-    /// one (`--from`/`--scene`), else the catalog entry level.
-    new_game_level: String,
-    finished: bool,
-    pending_transition: Option<String>,
-    pending_new_game: bool,
-    /// Frames since the pending request was queued: the
-    /// transition only consumes it from its second frame on,
-    /// after every command queued against the finished level
-    /// (pickup despawn, burst/audio spawns) has been applied —
-    /// consuming it in the latch frame would despawn entities
-    /// those queued commands still target.
-    pending_age: u32,
-}
-
-/// The per-game save store as a resource (single-scene runs
-/// never insert it; campaign latching tolerates its absence).
-#[derive(Resource)]
-struct CampaignSaveStore(SaveStore);
-
-/// Persist campaign progress, announcing degradation once:
-/// a skipped/failed save keeps the run on in-memory progress
-/// (AC2 no-write mode) and never breaks the match.
-fn persist_campaign(store: Option<&mut CampaignSaveStore>, progress: &CampaignProgress) {
-    let Some(store) = store else { return };
-    if let Err(error) = store.0.save(progress) {
-        eprintln!(
-            "play-window: CAMPAIGN_SAVE_WARN save failed ({error}); progress kept in memory only"
+        let hud_line = {
+            let (score, total_pickups, outcome) = {
+                let state = world.resource::<MatchState>();
+                (state.score, state.total_pickups, state.outcome.as_str())
+            };
+            let mut campaign = world.resource_mut::<CampaignWindowState>();
+            campaign.current_level = target.clone();
+            HudSnapshot::from_match(
+                &campaign.runner.catalog,
+                &campaign.runner.progress,
+                &target,
+                score,
+                total_pickups,
+                outcome,
+            )
+            .line()
+        };
+        if is_new_game {
+            println!("play-window: CAMPAIGN_NEW_GAME level={target} progress cleared");
+        }
+        println!(
+            "play-window: CAMPAIGN_ADVANCE done from={from_level} to={target} scene={}",
+            scene_path.display()
         );
+        println!("play-window: {hud_line}");
     }
-    if let Some(warning) = store.0.take_warning() {
-        eprintln!("play-window: CAMPAIGN_SAVE_WARN {warning}");
+
+    // ─── Campaign launch (TASK-583) ──────────────────────────────────
+
+    /// Campaign options shared by the window and headless launches.
+    #[derive(Debug, Clone)]
+    pub(super) struct CampaignOptions {
+        pub(super) save_dir_base: Option<PathBuf>,
+        pub(super) game_id: Option<String>,
+        pub(super) no_save: bool,
+        pub(super) new_game: bool,
+        pub(super) from: Option<String>,
+        pub(super) trace: bool,
+    }
+
+    /// A resolved campaign launch: catalog, save store, runner and
+    /// the level this run starts at.
+    pub(super) struct CampaignLaunch {
+        pub(super) catalog: CampaignCatalog,
+        pub(super) catalog_dir: PathBuf,
+        pub(super) store: SaveStore,
+        pub(super) source: SaveSource,
+        pub(super) diagnostic: Option<String>,
+        pub(super) runner: CampaignRunner,
+        pub(super) start_level: String,
+        /// Level a new game returns to: the explicit start when
+        /// one was chosen, else the catalog entry level.
+        pub(super) new_game_level: String,
+        /// True when every level is already complete and no
+        /// explicit start (`--from`/`--scene`) was requested.
+        pub(super) complete_at_entry: bool,
+        pub(super) migrated: bool,
+    }
+
+    impl CampaignLaunch {
+        pub(super) fn scene_path_for(&self, level_id: &str) -> PathBuf {
+            self.catalog.scene_path(&self.catalog_dir, level_id)
+        }
+    }
+
+    /// Entry level of a catalog under its successor rule: the
+    /// single level no other level points to. A catalog without a
+    /// unique entry (cycle or several roots) falls back to the
+    /// first level; the distribution plan refuses such catalogs
+    /// without an explicit start choice (TASK-598).
+    pub(super) fn catalog_entry_level(catalog: &CampaignCatalog) -> String {
+        let targeted: std::collections::HashSet<String> = catalog
+            .levels
+            .iter()
+            .filter_map(|level| catalog.level_after(&level.id))
+            .collect();
+        let roots: Vec<&str> = catalog
+            .levels
+            .iter()
+            .map(|level| level.id.as_str())
+            .filter(|id| !targeted.contains(*id))
+            .collect();
+        if roots.len() == 1 {
+            roots[0].to_string()
+        } else {
+            catalog.first_level().to_string()
+        }
+    }
+
+    /// Resolve a campaign launch: parse the catalog, load progress
+    /// from the per-game save directory (primary → backup → fresh,
+    /// with v1 migration announced and persisted as v2), apply
+    /// `--new-game`, and pick the start level (`--from`, else an
+    /// explicit `--scene` catalog level, else the resume point).
+    pub(super) fn load_campaign_launch(
+        campaign_path: &Path,
+        opts: &CampaignOptions,
+        scene_override: Option<&Path>,
+    ) -> Result<CampaignLaunch, String> {
+        let text = std::fs::read_to_string(campaign_path)
+            .map_err(|e| format!("cannot read campaign {}: {e}", campaign_path.display()))?;
+        let catalog = CampaignCatalog::parse(&text, opts.game_id.as_deref())
+            .map_err(|e| format!("campaign {} invalid: {e}", campaign_path.display()))?;
+        let catalog_dir = campaign_path
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."));
+        let save_dir = default_save_dir(&catalog.game_id, opts.save_dir_base.as_deref());
+        let mut store = SaveStore::new(save_dir, opts.no_save);
+        let loaded = store.load(&catalog.game_id, &catalog.game_id);
+        let mut runner = CampaignRunner::new(catalog.clone(), loaded.progress);
+        let migrated = loaded.source == SaveSource::MigratedV1;
+        if opts.new_game {
+            runner.new_game();
+            persist_campaign_headless(&mut store, &runner.progress);
+        } else if migrated {
+            // Persist the migrated v2 document now (rotating the
+            // v1 file verbatim into the backup slot); the caller
+            // announces the migration via `announce_campaign_load`.
+            persist_campaign_headless(&mut store, &runner.progress);
+        }
+        let complete_at_entry = runner.is_complete();
+        let start_level = if let Some(from) = &opts.from {
+            if !catalog.contains(from) {
+                return Err(format!(
+                    "--from '{from}' is not a level of campaign '{}' ({})",
+                    catalog.game_id,
+                    catalog.level_ids().join(", ")
+                ));
+            }
+            from.clone()
+        } else if let Some(scene) = scene_override {
+            let scene_file = scene.file_name().map(|n| n.to_string_lossy().into_owned());
+            match catalog.levels.iter().find(|level| {
+                let level_path = catalog.scene_path(&catalog_dir, &level.id);
+                level_path == scene
+                    || (scene_file.is_some()
+                        && level_path
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            == scene_file)
+            }) {
+                Some(level) => level.id.clone(),
+                None => {
+                    return Err(format!(
+                        "--scene {} is not a level scene of campaign '{}'",
+                        scene.display(),
+                        catalog.game_id
+                    ));
+                }
+            }
+        } else if runner.progress.completed_count(&catalog) == 0 {
+            // No wins recorded yet (fresh or just-cleared new
+            // game): start at the catalog entry level, which is
+            // the declared initial scene even when the catalog
+            // lists its levels out of chain order.
+            catalog_entry_level(&catalog)
+        } else {
+            runner
+                .resume_level()
+                .unwrap_or_else(|| catalog.levels.last().expect("non-empty catalog").id.clone())
+        };
+        let new_game_level = if opts.from.is_some() || scene_override.is_some() {
+            start_level.clone()
+        } else {
+            catalog_entry_level(&catalog)
+        };
+        Ok(CampaignLaunch {
+            catalog,
+            catalog_dir,
+            store,
+            source: loaded.source,
+            diagnostic: loaded.diagnostic,
+            runner,
+            start_level,
+            new_game_level,
+            complete_at_entry: complete_at_entry && opts.from.is_none() && scene_override.is_none(),
+            migrated,
+        })
+    }
+
+    /// Announce where progress came from and any degradation
+    /// (prefix differs between window and headless surfaces).
+    pub(super) fn announce_campaign_load(launch: &CampaignLaunch, prefix: &str) {
+        let dir = launch
+            .store
+            .dir()
+            .map(|d| d.display().to_string())
+            .unwrap_or_else(|| "none".to_string());
+        println!(
+            "{prefix}CAMPAIGN_SAVE game_id={} dir={dir} source={}",
+            launch.catalog.game_id,
+            launch.source.as_str()
+        );
+        if launch.migrated {
+            println!(
+                "{prefix}CAMPAIGN_SAVE_MIGRATED game_id={} from=v1 to=v2",
+                launch.catalog.game_id
+            );
+        }
+        if let Some(diagnostic) = &launch.diagnostic {
+            eprintln!("{prefix}CAMPAIGN_SAVE_WARN {diagnostic}");
+        }
+        if launch.store.no_write() {
+            eprintln!(
+                "{prefix}CAMPAIGN_SAVE_WARN progress is in-memory only (this run still advances)"
+            );
+        }
+    }
+
+    /// Headless-flavoured persist: warnings go to stderr with the
+    /// campaign prefix; the run always continues in memory.
+    pub(super) fn persist_campaign_headless(store: &mut SaveStore, progress: &CampaignProgress) {
+        if let Err(error) = store.save(progress) {
+            eprintln!("CAMPAIGN_SAVE_WARN save failed ({error}); progress kept in memory only");
+        }
+        if let Some(warning) = store.take_warning() {
+            eprintln!("CAMPAIGN_SAVE_WARN {warning}");
+        }
+    }
+
+    /// Headless campaign chain (TASK-583): run each level from the
+    /// resume point through its `scripts/<id>.win.txt`, record wins
+    /// exactly once, persist after every win, and stop at the first
+    /// defeat with prior progress intact. Each level runs on a
+    /// fresh `HeadlessRunner` (entities/input/score reset by
+    /// construction — the same reset the window transition
+    /// performs in-engine). Exit codes follow `play-scene` for the
+    /// level that stopped the chain; a completed chain exits 0.
+    pub(super) fn run_campaign_headless(
+        campaign_path: &Path,
+        opts: &CampaignOptions,
+    ) -> Result<i32, String> {
+        let mut launch = load_campaign_launch(campaign_path, opts, None)?;
+        announce_campaign_load(&launch, "");
+        if launch.complete_at_entry {
+            let completed = launch.runner.progress.completed_count(&launch.catalog);
+            let total = launch.catalog.levels.len();
+            println!(
+                "{} campaign={} completed={completed}/{total} new-game=--new-game",
+                campaign_finish_label(completed, total),
+                launch.catalog.game_id
+            );
+            return Ok(0);
+        }
+        let mut idx = launch
+            .catalog
+            .index_of(&launch.start_level)
+            .expect("start level validated");
+        let start_idx = idx;
+        while idx < launch.catalog.levels.len() {
+            let level_id = launch.catalog.levels[idx].id.clone();
+            if launch.runner.progress.is_completed(&level_id) && idx != start_idx {
+                println!("CAMPAIGN_SKIP level={level_id} reason=already-completed");
+                idx += 1;
+                continue;
+            }
+            let scene_path = launch.scene_path_for(&level_id);
+            let (doc, _scene_id, scene_name, scene_version) = load_scene_document(&scene_path)?;
+            // TASK-633: the catalog's declared rules version
+            // governs the chain; a scene declaring another version
+            // stops the chain before the level plays.
+            let rules_version = launch.catalog.simulation_rules_version;
+            if let Some(version) = scene_version
+                && version != rules_version
+            {
+                return Err(format!(
+                    "level {level_id} scene {} declares rules version '{}' but the campaign declares '{}'",
+                    scene_path.display(),
+                    version.id(),
+                    rules_version.id()
+                ));
+            }
+            diagnose_doc_presentation(&doc, &level_id);
+            // TASK-596 (AC3): unresolved user graphs fail explicitly
+            // before this level plays.
+            let logic_problems = prepare_logic_graphs(&launch.catalog_dir, &doc);
+            if !logic_problems.is_empty() {
+                return Err(format!(
+                    "level {level_id} has unresolved logic bindings: {}",
+                    logic_problems.join("; ")
+                ));
+            }
+            let script_path = launch.catalog.script_path(&launch.catalog_dir, &level_id);
+            let script_text = std::fs::read_to_string(&script_path).map_err(|e| {
+                format!(
+                    "cannot read win script {} for level {level_id}: {e}",
+                    script_path.display()
+                )
+            })?;
+            let actions = parse_script(&script_text)
+                .map_err(|e| format!("script {}: {e}", script_path.display()))?;
+            if actions.is_empty() {
+                return Err(format!(
+                    "script {} contains no actions",
+                    script_path.display()
+                ));
+            }
+            let logical_path = scene_path.display().to_string();
+            let mut runner = HeadlessRunner::with_tick_dt(
+                &BTreeMap::from([(logical_path, doc)]),
+                rules_version.tick_dt_secs(),
+            );
+            // TASK-633: 100 ms tokens (see play-scene): ticks and
+            // trace lines count tokens; feeding stops at the first
+            // terminal step inside a token. TASK-684: the advance
+            // itself is `play_script::advance_action`.
+            let mut tokens_run: u64 = 0;
+            for action in &actions {
+                match advance_action(&mut runner, rules_version, *action, &mut tokens_run) {
+                    ActionAdvance::Restarted if opts.trace => {
+                        println!("restart score=0 outcome=playing");
+                    }
+                    ActionAdvance::Advanced { .. } if opts.trace => {
+                        let state = runner.match_state();
+                        println!(
+                            "tick={} player={} score={}/{} outcome={}",
+                            tokens_run,
+                            fmt_position(player_position_in_world(runner.world())),
+                            state.score,
+                            state.total_pickups,
+                            state.outcome.as_str()
+                        );
+                    }
+                    _ => {}
+                }
+            }
+            let state = runner.match_state().clone();
+            let ticks = tokens_run;
+            let player = fmt_position(player_position_in_world(runner.world()));
+            println!(
+                "RESULT outcome={} score={}/{} ticks={ticks} player={player} scene={}",
+                state.outcome.as_str(),
+                state.score,
+                state.total_pickups,
+                scene_path.display()
+            );
+            let _ = scene_name;
+            let action = launch.runner.on_outcome(
+                &level_id,
+                state.outcome.as_str(),
+                state.score,
+                state.total_pickups,
+                ticks,
+            );
+            let completed = launch.runner.progress.completed_count(&launch.catalog);
+            let total = launch.catalog.levels.len();
+            match action {
+                OutcomeAction::Advance { to } => {
+                    persist_campaign_headless(&mut launch.store, &launch.runner.progress.clone());
+                    println!(
+                        "CAMPAIGN level={level_id} outcome=win score={}/{} ticks={ticks} next={to} completed={completed}/{total}",
+                        state.score, state.total_pickups
+                    );
+                    println!("CAMPAIGN_ADVANCE from={level_id} to={to}");
+                    idx = launch.catalog.index_of(&to).expect("catalog validated");
+                }
+                OutcomeAction::Finished => {
+                    persist_campaign_headless(&mut launch.store, &launch.runner.progress.clone());
+                    println!(
+                        "CAMPAIGN level={level_id} outcome=win score={}/{} ticks={ticks} next=none completed={completed}/{total}",
+                        state.score, state.total_pickups
+                    );
+                    println!(
+                        "{} campaign={} completed={completed}/{total} new-game=--new-game",
+                        campaign_finish_label(completed, total),
+                        launch.catalog.game_id
+                    );
+                    return Ok(0);
+                }
+                OutcomeAction::AlreadyApplied => {
+                    // Replayed an already-completed start level:
+                    // the chain still moves on to its successor.
+                    println!(
+                        "CAMPAIGN level={level_id} outcome=win score={}/{} ticks={ticks} already-applied completed={completed}/{total}",
+                        state.score, state.total_pickups
+                    );
+                    match launch.catalog.level_after(&level_id) {
+                        Some(next) => {
+                            idx = launch.catalog.index_of(&next).expect("catalog validated");
+                        }
+                        None => {
+                            println!(
+                                "{} campaign={} completed={completed}/{total} new-game=--new-game",
+                                campaign_finish_label(completed, total),
+                                launch.catalog.game_id
+                            );
+                            return Ok(0);
+                        }
+                    }
+                }
+                OutcomeAction::RetrySameLevel => {
+                    println!(
+                        "CAMPAIGN_DEFEAT level={level_id} outcome={} progress-preserved completed={completed}/{total}",
+                        state.outcome.as_str()
+                    );
+                    return Ok(code_for_outcome(state.outcome));
+                }
+                OutcomeAction::StillPlaying => {
+                    println!(
+                        "CAMPAIGN_DEFEAT level={level_id} outcome=playing progress-preserved completed={completed}/{total}",
+                    );
+                    return Ok(code_for_outcome(state.outcome));
+                }
+            }
+        }
+        let completed = launch.runner.progress.completed_count(&launch.catalog);
+        let total = launch.catalog.levels.len();
+        println!(
+            "{} campaign={} completed={completed}/{total} new-game=--new-game",
+            campaign_finish_label(completed, total),
+            launch.catalog.game_id
+        );
+        Ok(0)
     }
 }
 
-/// TASK-617: winning the catalog's last level reaches the end
-/// of the route; the campaign is complete only when every
-/// level has a recorded win. The label derives from real
-/// progress (`completed_count` over the catalog), never from
-/// the route position alone — `--from nivel-8` on a fresh
-/// profile reaches the route end at 1/8, not a completion.
-fn campaign_finish_label(completed: usize, total: usize) -> &'static str {
-    if total > 0 && completed == total {
-        "CAMPAIGN_COMPLETE"
-    } else {
-        "CAMPAIGN_ROUTE_END"
-    }
-}
-
-/// Window-title wording for the finished screen (TASK-617),
-/// paired with `campaign_finish_label` for the console lines.
-fn campaign_finished_title_suffix(current_level: &str, completed: usize, total: usize) -> String {
-    let wording = if total > 0 && completed == total {
-        "CAMPAIGN COMPLETE"
-    } else {
-        "ROUTE END"
-    };
-    format!(" · {current_level} {wording} completed {completed}/{total} - R new game")
-}
+#[cfg(test)]
+use self::campaign::catalog_entry_level;
+use self::campaign::{
+    CampaignOptions, CampaignSaveStore, CampaignWindowState, announce_campaign_load,
+    campaign_finish_label, campaign_finished_title_suffix, campaign_transition_if_pending,
+    latch_terminal, load_campaign_launch, run_campaign_headless,
+};
 
 /// The close (`RESULT`) line for a windowed run (TASK-617):
 /// the mirrored live scene path wins over the launch path, and
@@ -1313,185 +2036,308 @@ fn format_result_line(report: &FinalReport, fallback_scene: &Path) -> String {
     line
 }
 
-/// Latch a terminal outcome exactly once: freeze the simulation
-/// (scripted drivers stop feeding ticks at the same point) and
-/// announce the result. `R` restarts from here.
-///
-/// Campaign runs (TASK-583) additionally fold the outcome into
-/// the `CampaignRunner` here — the single terminal latch makes
-/// the win application exactly-once by construction, and the
-/// runner's own applied set guards re-observation: a win queues
-/// the next level's transition, the last win raises the
-/// campaign-complete screen, a defeat preserves all progress.
-fn latch_terminal(
-    match_state: Res<MatchState>,
-    mut vtime: ResMut<Time<Virtual>>,
-    mut state: ResMut<PlayerWindowState>,
-    q_player: Query<&Transform, With<PlayerController>>,
-    mut campaign: Option<ResMut<CampaignWindowState>>,
-    mut store: Option<ResMut<CampaignSaveStore>>,
-) {
-    if state.terminal || !match_state.outcome.is_terminal() {
-        return;
-    }
-    state.terminal = true;
-    state.paused = true;
-    vtime.pause();
-    let player = q_player
-        .single()
-        .map(|t| (t.translation.x, t.translation.y))
-        .ok();
-    println!(
-        "play-window: outcome={} score={}/{} ticks={} player={} (R restart, Esc/Q quit)",
-        match_state.outcome.as_str(),
-        match_state.score,
-        match_state.total_pickups,
-        match_state.outcome_tick.unwrap_or(match_state.tick),
-        fmt_position(player),
-    );
-    let Some(campaign) = campaign.as_deref_mut() else {
-        return;
-    };
-    let level_id = campaign.current_level.clone();
-    let ticks = match_state.outcome_tick.unwrap_or(match_state.tick);
-    let action = campaign.runner.on_outcome(
-        &level_id,
-        match_state.outcome.as_str(),
-        match_state.score,
-        match_state.total_pickups,
-        ticks,
-    );
-    let completed = campaign
-        .runner
-        .progress
-        .completed_count(&campaign.runner.catalog);
-    let total = campaign.runner.catalog.levels.len();
-    match action {
-        OutcomeAction::Advance { to } => {
-            campaign.pending_transition = Some(to.clone());
-            campaign.pending_age = 0;
-            persist_campaign(store.as_deref_mut(), &campaign.runner.progress);
-            println!("play-window: CAMPAIGN_ADVANCE from={level_id} to={to}");
-        }
-        OutcomeAction::Finished => {
-            campaign.finished = true;
-            persist_campaign(store.as_deref_mut(), &campaign.runner.progress);
-            println!(
-                "play-window: {} campaign={} level={level_id} completed={completed}/{total} new-game=R",
-                campaign_finish_label(completed, total),
-                campaign.runner.catalog.game_id
-            );
-        }
-        OutcomeAction::RetrySameLevel => {
-            println!(
-                "play-window: CAMPAIGN_DEFEAT level={level_id} outcome={} progress-preserved completed={completed}/{total} (R retry level)",
-                match_state.outcome.as_str()
-            );
-        }
-        OutcomeAction::AlreadyApplied | OutcomeAction::StillPlaying => {}
-    }
-}
+/// Presentation seam (TASK-735): everything the window shows
+/// or plays back without feeding simulation — the audio cue
+/// observer over `player_presentation`'s bus, the window
+/// title, the camera follow, loader-sprite fixup and
+/// startup presentation diagnostics. Pure resolution stays
+/// in `editor_bevy::player_presentation`; this module is
+/// only its window-side application.
+mod presentation {
+    use super::*;
 
-/// TASK-584 audio observer: derives match cues (jump edge,
-/// score delta, win transition) through
-/// `player_presentation::cues_for_transition` and fires them
-/// exactly once per event on the shared `AudioCueBus`. Audible
-/// cues spawn an `AudioPlayer` from the cue bank's WAV entry;
-/// without a device (headless twin) cues record silent with a
-/// one-shot warning and gameplay is untouched — this system
-/// only reads match state, it never writes simulation state.
-#[derive(Resource)]
-struct AudioObserverResource {
-    bus: AudioCueBus,
-    prev_jump_pressed: bool,
-    prev_score: u32,
-    prev_is_win: bool,
-    seq: u64,
-    announced_warnings: usize,
-    handles: std::collections::HashMap<AudioCue, Handle<AudioSource>>,
-}
-
-impl AudioObserverResource {
-    fn new(device_available: bool) -> Self {
-        Self {
-            bus: AudioCueBus::new(default_cue_bank(), device_available),
-            prev_jump_pressed: false,
-            prev_score: 0,
-            prev_is_win: false,
-            seq: 0,
-            announced_warnings: 0,
-            handles: std::collections::HashMap::new(),
-        }
+    /// TASK-584 audio observer: derives match cues (jump edge,
+    /// score delta, win transition) through
+    /// `player_presentation::cues_for_transition` and fires them
+    /// exactly once per event on the shared `AudioCueBus`. Audible
+    /// cues spawn an `AudioPlayer` from the cue bank's WAV entry;
+    /// without a device (headless twin) cues record silent with a
+    /// one-shot warning and gameplay is untouched — this system
+    /// only reads match state, it never writes simulation state.
+    #[derive(Resource)]
+    pub(super) struct AudioObserverResource {
+        pub(super) bus: AudioCueBus,
+        prev_jump_pressed: bool,
+        prev_score: u32,
+        prev_is_win: bool,
+        seq: u64,
+        announced_warnings: usize,
+        handles: std::collections::HashMap<AudioCue, Handle<AudioSource>>,
     }
 
-    /// Restart/transition boundary: the next level starts from
-    /// a clean observation baseline (event ids stay unique via
-    /// the monotonic `seq`, which never resets).
-    fn reset_baseline(&mut self) {
-        self.prev_jump_pressed = false;
-        self.prev_score = 0;
-        self.prev_is_win = false;
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn observe_match_for_audio(
-    keys: Res<ButtonInput<KeyCode>>,
-    match_state: Res<MatchState>,
-    campaign: Option<Res<CampaignWindowState>>,
-    mut observer: Option<ResMut<AudioObserverResource>>,
-    mut audio_assets: Option<ResMut<Assets<AudioSource>>>,
-    mut commands: Commands,
-) {
-    let Some(observer) = observer.as_deref_mut() else {
-        return;
-    };
-    let jump_now = keys.pressed(KeyCode::Space);
-    let observation = MatchObservation {
-        jump_rising_edge: jump_now && !observer.prev_jump_pressed,
-        score_before: observer.prev_score,
-        score_after: match_state.score,
-        was_win: observer.prev_is_win,
-        is_win: match_state.outcome == MatchOutcome::Win,
-    };
-    observer.prev_jump_pressed = jump_now;
-    observer.prev_score = match_state.score;
-    observer.prev_is_win = observation.is_win;
-    let level = campaign
-        .as_deref()
-        .map(|c| c.current_level.as_str())
-        .unwrap_or("single");
-    for cue in cues_for_transition(observation) {
-        observer.seq += 1;
-        let event_id = format!(
-            "{cue:?}:level={level}:tick={}:seq={}",
-            match_state.tick, observer.seq
-        );
-        let fired = observer.bus.fire(cue, &event_id, match_state.tick);
-        if fired == CueFire::PlayedAudible
-            && let Some(assets) = audio_assets.as_deref_mut()
-        {
-            if !observer.handles.contains_key(&cue) {
-                let wav_bytes = observer.bus.entry(cue).wav_bytes.clone();
-                let handle = assets.add(AudioSource {
-                    bytes: wav_bytes.into(),
-                });
-                observer.handles.insert(cue, handle);
+    impl AudioObserverResource {
+        pub(super) fn new(device_available: bool) -> Self {
+            Self {
+                bus: AudioCueBus::new(default_cue_bank(), device_available),
+                prev_jump_pressed: false,
+                prev_score: 0,
+                prev_is_win: false,
+                seq: 0,
+                announced_warnings: 0,
+                handles: std::collections::HashMap::new(),
             }
-            let handle = observer
-                .handles
-                .get(&cue)
-                .expect("cue handle cached")
-                .clone();
-            commands.spawn((AudioPlayer::new(handle), PlaybackSettings::ONCE));
+        }
+
+        /// Restart/transition boundary: the next level starts from
+        /// a clean observation baseline (event ids stay unique via
+        /// the monotonic `seq`, which never resets).
+        pub(super) fn reset_baseline(&mut self) {
+            self.prev_jump_pressed = false;
+            self.prev_score = 0;
+            self.prev_is_win = false;
         }
     }
-    while observer.announced_warnings < observer.bus.warnings().len() {
-        let warning = observer.bus.warnings()[observer.announced_warnings].clone();
-        observer.announced_warnings += 1;
-        eprintln!("play-window: audio: {warning}");
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn observe_match_for_audio(
+        keys: Res<ButtonInput<KeyCode>>,
+        match_state: Res<MatchState>,
+        campaign: Option<Res<CampaignWindowState>>,
+        mut observer: Option<ResMut<AudioObserverResource>>,
+        mut audio_assets: Option<ResMut<Assets<AudioSource>>>,
+        mut commands: Commands,
+    ) {
+        let Some(observer) = observer.as_deref_mut() else {
+            return;
+        };
+        let jump_now = keys.pressed(KeyCode::Space);
+        let observation = MatchObservation {
+            jump_rising_edge: jump_now && !observer.prev_jump_pressed,
+            score_before: observer.prev_score,
+            score_after: match_state.score,
+            was_win: observer.prev_is_win,
+            is_win: match_state.outcome == MatchOutcome::Win,
+        };
+        observer.prev_jump_pressed = jump_now;
+        observer.prev_score = match_state.score;
+        observer.prev_is_win = observation.is_win;
+        let level = campaign
+            .as_deref()
+            .map(|c| c.current_level.as_str())
+            .unwrap_or("single");
+        for cue in cues_for_transition(observation) {
+            observer.seq += 1;
+            let event_id = format!(
+                "{cue:?}:level={level}:tick={}:seq={}",
+                match_state.tick, observer.seq
+            );
+            let fired = observer.bus.fire(cue, &event_id, match_state.tick);
+            if fired == CueFire::PlayedAudible
+                && let Some(assets) = audio_assets.as_deref_mut()
+            {
+                if !observer.handles.contains_key(&cue) {
+                    let wav_bytes = observer.bus.entry(cue).wav_bytes.clone();
+                    let handle = assets.add(AudioSource {
+                        bytes: wav_bytes.into(),
+                    });
+                    observer.handles.insert(cue, handle);
+                }
+                let handle = observer
+                    .handles
+                    .get(&cue)
+                    .expect("cue handle cached")
+                    .clone();
+                commands.spawn((AudioPlayer::new(handle), PlaybackSettings::ONCE));
+            }
+        }
+        while observer.announced_warnings < observer.bus.warnings().len() {
+            let warning = observer.bus.warnings()[observer.announced_warnings].clone();
+            observer.announced_warnings += 1;
+            eprintln!("play-window: audio: {warning}");
+        }
+    }
+
+    /// Keep the window title identifying the run and its live state
+    /// (presentation only; the console `RESULT` line is the record).
+    pub(super) fn sync_window_title(
+        identity: Option<Res<PlayerIdentity>>,
+        match_state: Res<MatchState>,
+        state: Res<PlayerWindowState>,
+        campaign: Option<Res<CampaignWindowState>>,
+        mut windows: Query<&mut Window, With<PrimaryWindow>>,
+    ) {
+        let Some(identity) = identity else { return };
+        let mut suffix = if state.terminal {
+            format!(
+                " · {} score {}/{}",
+                match_state.outcome.as_str().to_ascii_uppercase(),
+                match_state.score,
+                match_state.total_pickups,
+            )
+        } else if state.paused {
+            " · PAUSED".to_string()
+        } else {
+            String::new()
+        };
+        // TASK-583 HUD parity surface in the Player: level position
+        // and campaign progress beside the live score/outcome (the
+        // editor Play HUD publishes the same MatchState fields).
+        if let Some(campaign) = campaign.as_deref() {
+            if campaign.finished {
+                let total = campaign.runner.catalog.levels.len();
+                let completed = campaign
+                    .runner
+                    .progress
+                    .completed_count(&campaign.runner.catalog);
+                suffix = campaign_finished_title_suffix(&campaign.current_level, completed, total);
+            } else {
+                let index = campaign
+                    .runner
+                    .catalog
+                    .index_of(&campaign.current_level)
+                    .map(|i| i + 1)
+                    .unwrap_or(0);
+                let total = campaign.runner.catalog.levels.len();
+                let completed = campaign
+                    .runner
+                    .progress
+                    .completed_count(&campaign.runner.catalog);
+                suffix.push_str(&format!(
+                    " · {} ({index}/{total}) completed {completed}/{total}",
+                    campaign.current_level
+                ));
+            }
+        }
+        let title = format!("{}{}", identity.window_title(), suffix);
+        for mut window in &mut windows {
+            if window.title != title {
+                window.title = title.clone();
+            }
+        }
+    }
+
+    /// Camera follows the player (presentation; mirrors the preview's
+    /// Play camera so the avatar never leaves the frame).
+    pub(super) fn follow_player_camera(
+        // TASK-635: interpolated visual position when the layer is
+        // installed; verbatim physics copy otherwise (unchanged).
+        visual: Option<Res<editor_bevy::visual_interpolation::VisualInterpolationState>>,
+        mut cameras: Query<&mut Transform, (With<Camera2d>, Without<PlayerController>)>,
+        players: Query<(Entity, &Transform), (With<PlayerController>, Without<Camera2d>)>,
+    ) {
+        let Ok((entity, player)) = players.single() else {
+            return;
+        };
+        let target = visual
+            .and_then(|state| state.visual_position(entity))
+            .unwrap_or(player.translation);
+        let (x, y) = (target.x, target.y);
+        for mut camera in &mut cameras {
+            camera.translation.x = x;
+            camera.translation.y = y;
+            camera.translation.z = 0.0;
+        }
+    }
+
+    /// `game.plan`-vocabulary presentation diagnostics for one
+    /// loaded scene (TASK-584 wiring): every entity component is
+    /// turned into a [`PresentationDecl`] and diagnosed against
+    /// the support this Player explicitly declares
+    /// ([`PresentationSupport::default`] — Flash/Dissolve sprite
+    /// materials; rigs, plugins and fonts need an explicit
+    /// declaration on top). Printed once per scene load (startup
+    /// and each campaign transition); never affects simulation.
+    pub(super) fn presentation_diagnostic_lines(
+        doc: &SceneAssetDocument,
+        scene_label: &str,
+    ) -> Vec<String> {
+        let decls: Vec<_> = doc
+            .entities
+            .iter()
+            .flat_map(|entity| {
+                entity.components.iter().map(|component| {
+                    decl_from_values(&entity.name, component.type_id.as_str(), &component.values)
+                })
+            })
+            .collect();
+        let support = PresentationSupport::default();
+        diagnose_presentation(&decls, &support)
+            .iter()
+            .map(|d| {
+                format!(
+                    "play-window: presentation diagnostic scene={scene_label} code={} origin={:?} message={} hint={}",
+                    d.code,
+                    d.origin_ref,
+                    d.message,
+                    d.hint.as_deref().unwrap_or("")
+                )
+            })
+            .collect()
+    }
+
+    pub(super) fn diagnose_doc_presentation(doc: &SceneAssetDocument, scene_label: &str) {
+        for line in presentation_diagnostic_lines(doc, scene_label) {
+            eprintln!("{line}");
+        }
+    }
+
+    /// Presentation-only sizing for loader sprites: the harness loader
+    /// spawns colour-only sprites with no `custom_size` and the default
+    /// (texture-less) image handle. Editor scenes encode authored size
+    /// in the transform scale (ground/platforms) or rely on the
+    /// preview's 100×100 quad fallback (actors at scale 1). Folding the
+    /// authored scale into `custom_size` and resetting scale to 1 keeps
+    /// the authored on-screen size. Gameplay systems never read sprite
+    /// size or transform scale, and this runs before
+    /// `reset_match_state` captures the initial match, so simulation
+    /// and restart are unaffected.
+    ///
+    /// TASK-584 wiring: the scale-1 fallback branch resolves the
+    /// authored `editor.Sprite2D` values through
+    /// `player_presentation::resolve_sprite` and applies its
+    /// resolved quad size and tint (identical values to the
+    /// previous hard-coded fallback for colour quads; texture and
+    /// clip-frame blitting stays with the loader/preview lane and
+    /// is diagnosed at startup, not silently approximated here).
+    pub(super) fn presentation_fixup(world: &mut World, doc: Option<&SceneAssetDocument>) {
+        let mut sprite_values: BTreeMap<String, serde_json::Value> = BTreeMap::new();
+        if let Some(doc) = doc {
+            for entity in &doc.entities {
+                if let Some(component) = entity
+                    .components
+                    .iter()
+                    .find(|c| c.type_id.as_str() == "editor.Sprite2D")
+                {
+                    sprite_values
+                        .entry(entity.name.clone())
+                        .or_insert_with(|| component.values.clone());
+                }
+            }
+        }
+        let mut query = world.query::<(&Name, &mut Sprite, &mut Transform)>();
+        for (name, mut sprite, mut transform) in query.iter_mut(world) {
+            if sprite.custom_size.is_some() {
+                continue;
+            }
+            let authored = Vec2::new(transform.scale.x.abs(), transform.scale.y.abs());
+            if authored.x > 0.0 && authored.y > 0.0 && authored != Vec2::ONE {
+                sprite.custom_size = Some(authored);
+                transform.scale =
+                    Vec3::new(transform.scale.x.signum(), transform.scale.y.signum(), 1.0);
+            } else {
+                let resolved = sprite_values
+                    .get(name.as_str())
+                    .map(|values| resolve_sprite(values, &[], None, 0));
+                sprite.custom_size = resolved
+                    .as_ref()
+                    .and_then(|r| r.custom_size)
+                    .map(|[w, h]| Vec2::new(w, h))
+                    .or(Some(Vec2::splat(SPRITE_QUAD_SIZE)));
+                if let Some(resolved) = &resolved {
+                    let tint = resolved.tint;
+                    sprite.color = Color::Srgba(Srgba::new(tint[0], tint[1], tint[2], tint[3]));
+                }
+            }
+        }
     }
 }
+
+#[cfg(test)]
+use self::presentation::presentation_diagnostic_lines;
+use self::presentation::{
+    AudioObserverResource, diagnose_doc_presentation, follow_player_camera,
+    observe_match_for_audio, presentation_fixup, sync_window_title,
+};
 
 /// Mirror the live match state out of the app every frame so the
 /// process exit code survives `App::run()` replacing the app.
@@ -1535,286 +2381,6 @@ fn mirror_final_state(
     };
 }
 
-/// Keep the window title identifying the run and its live state
-/// (presentation only; the console `RESULT` line is the record).
-fn sync_window_title(
-    identity: Option<Res<PlayerIdentity>>,
-    match_state: Res<MatchState>,
-    state: Res<PlayerWindowState>,
-    campaign: Option<Res<CampaignWindowState>>,
-    mut windows: Query<&mut Window, With<PrimaryWindow>>,
-) {
-    let Some(identity) = identity else { return };
-    let mut suffix = if state.terminal {
-        format!(
-            " · {} score {}/{}",
-            match_state.outcome.as_str().to_ascii_uppercase(),
-            match_state.score,
-            match_state.total_pickups,
-        )
-    } else if state.paused {
-        " · PAUSED".to_string()
-    } else {
-        String::new()
-    };
-    // TASK-583 HUD parity surface in the Player: level position
-    // and campaign progress beside the live score/outcome (the
-    // editor Play HUD publishes the same MatchState fields).
-    if let Some(campaign) = campaign.as_deref() {
-        if campaign.finished {
-            let total = campaign.runner.catalog.levels.len();
-            let completed = campaign
-                .runner
-                .progress
-                .completed_count(&campaign.runner.catalog);
-            suffix = campaign_finished_title_suffix(&campaign.current_level, completed, total);
-        } else {
-            let index = campaign
-                .runner
-                .catalog
-                .index_of(&campaign.current_level)
-                .map(|i| i + 1)
-                .unwrap_or(0);
-            let total = campaign.runner.catalog.levels.len();
-            let completed = campaign
-                .runner
-                .progress
-                .completed_count(&campaign.runner.catalog);
-            suffix.push_str(&format!(
-                " · {} ({index}/{total}) completed {completed}/{total}",
-                campaign.current_level
-            ));
-        }
-    }
-    let title = format!("{}{}", identity.window_title(), suffix);
-    for mut window in &mut windows {
-        if window.title != title {
-            window.title = title.clone();
-        }
-    }
-}
-
-/// Camera follows the player (presentation; mirrors the preview's
-/// Play camera so the avatar never leaves the frame).
-fn follow_player_camera(
-    // TASK-635: interpolated visual position when the layer is
-    // installed; verbatim physics copy otherwise (unchanged).
-    visual: Option<Res<editor_bevy::visual_interpolation::VisualInterpolationState>>,
-    mut cameras: Query<&mut Transform, (With<Camera2d>, Without<PlayerController>)>,
-    players: Query<(Entity, &Transform), (With<PlayerController>, Without<Camera2d>)>,
-) {
-    let Ok((entity, player)) = players.single() else {
-        return;
-    };
-    let target = visual
-        .and_then(|state| state.visual_position(entity))
-        .unwrap_or(player.translation);
-    let (x, y) = (target.x, target.y);
-    for mut camera in &mut cameras {
-        camera.translation.x = x;
-        camera.translation.y = y;
-        camera.translation.z = 0.0;
-    }
-}
-
-/// TASK-583 in-engine level transition (exclusive, `Update`
-/// after the terminal latch and the audio observer, before the
-/// final-state mirror): despawn the finished level, spawn the
-/// next catalog scene, and reset everything a fresh level
-/// needs — entities (`reset_match_state` capture + spawn),
-/// camera (snapped to the new spawn; the follow system keeps
-/// it there), input (shared keys, WASD mirror and audio-observer
-/// baseline cleared), score/tick/outcome (match reset) and
-/// logic state. Also consumes the new-game request queued by
-/// `R` on the campaign-complete screen. A scene that fails to
-/// load leaves the finished level on screen (announced), never
-/// a half-spawned world.
-fn campaign_transition_if_pending(world: &mut World) {
-    let (target, is_new_game) = {
-        let Some(mut campaign) = world.get_resource_mut::<CampaignWindowState>() else {
-            return;
-        };
-        if campaign.pending_new_game || campaign.pending_transition.is_some() {
-            if campaign.pending_age == 0 {
-                campaign.pending_age = 1;
-                return;
-            }
-            campaign.pending_age = 0;
-        }
-        if campaign.pending_new_game {
-            campaign.pending_new_game = false;
-            campaign.runner.new_game();
-            campaign.finished = false;
-            let first = campaign.new_game_level.clone();
-            campaign.pending_transition = Some(first.clone());
-            drop(campaign);
-            let progress = world
-                .resource::<CampaignWindowState>()
-                .runner
-                .progress
-                .clone();
-            if let Some(mut store) = world.get_resource_mut::<CampaignSaveStore>() {
-                persist_campaign(Some(&mut store), &progress);
-            }
-            (first, true)
-        } else {
-            match campaign.pending_transition.take() {
-                Some(target) => (target, false),
-                None => return,
-            }
-        }
-    };
-    let (catalog, catalog_dir, from_level) = {
-        let campaign = world.resource::<CampaignWindowState>();
-        (
-            campaign.runner.catalog.clone(),
-            campaign.catalog_dir.clone(),
-            campaign.current_level.clone(),
-        )
-    };
-    let scene_path = catalog.scene_path(&catalog_dir, &target);
-    let (doc, scene_id, scene_name, scene_version) = match load_scene_document(&scene_path) {
-        Ok(loaded) => loaded,
-        Err(error) => {
-            eprintln!(
-                "play-window: CAMPAIGN_TRANSITION failed to load {}: {error} (staying on {from_level})",
-                scene_path.display()
-            );
-            return;
-        }
-    };
-    // TASK-633: a scene declaring a different rules version
-    // than its campaign never loads mid-chain.
-    if let Some(version) = scene_version
-        && version != catalog.simulation_rules_version
-    {
-        eprintln!(
-            "play-window: CAMPAIGN_TRANSITION failed to load {}: scene declares rules version '{}' but the campaign declares '{}' (staying on {from_level})",
-            scene_path.display(),
-            version.id(),
-            catalog.simulation_rules_version.id()
-        );
-        return;
-    }
-    diagnose_doc_presentation(&doc, &target);
-    // TASK-596 (AC3): a user graph that neither loads from the
-    // project nor resolves at the binding revision fails the
-    // transition explicitly instead of playing the next level
-    // with silently inert actors (staying, like a load failure).
-    let logic_problems = prepare_logic_graphs(&catalog_dir, &doc);
-    if !logic_problems.is_empty() {
-        for problem in &logic_problems {
-            eprintln!("play-window: CAMPAIGN_TRANSITION failed to load {target}: {problem}");
-        }
-        return;
-    }
-    // Apply commands queued against the finished level (the
-    // winning tick's pickup despawn/burst spawns) while its
-    // entities still exist, then queue the level despawns
-    // behind anything still pending and flush once: direct
-    // `World::despawn` flushes after each despawn, which can
-    // apply a queued command against an entity this loop just
-    // despawned. Level content = named or transformed
-    // entities (burst fragments included); window, camera and
-    // queued audio-cue players survive. Component-less bare
-    // entities (Bevy-internal artifacts of the app shell) are
-    // inert to every gameplay query and stay untouched.
-    world.flush();
-    let targets: Vec<Entity> = world
-        .iter_entities()
-        .map(|e| e.id())
-        .filter(|e| {
-            world.get::<Window>(*e).is_none()
-                && world.get::<Camera2d>(*e).is_none()
-                && world.get::<Camera>(*e).is_none()
-                && world.get::<AudioPlayer<AudioSource>>(*e).is_none()
-                && (world.get::<Name>(*e).is_some() || world.get::<Transform>(*e).is_some())
-        })
-        .collect();
-    {
-        let mut commands = world.commands();
-        for entity in targets {
-            commands.entity(entity).despawn();
-        }
-    }
-    world.flush();
-    spawn_scene_asset(world, &doc);
-    presentation_fixup(world, Some(&doc));
-    for problem in seed_platform_bodies_from_doc(world, &doc) {
-        eprintln!("play-window: {problem}");
-    }
-    reset_match_state(world);
-    reset_headless_logic_state();
-    if let Some((px, py)) = player_position_in_world(world) {
-        let cameras: Vec<Entity> = world
-            .iter_entities()
-            .map(|e| e.id())
-            .filter(|e| world.get::<Camera2d>(*e).is_some())
-            .collect();
-        for camera in cameras {
-            if let Some(mut transform) = world.get_mut::<Transform>(camera) {
-                transform.translation.x = px;
-                transform.translation.y = py;
-                transform.translation.z = 0.0;
-            }
-        }
-    }
-    if let Some(mut mirror) = world.get_resource_mut::<WasdMirrorState>() {
-        mirror.reset();
-    }
-    if let Some(mut keys) = world.get_resource_mut::<ButtonInput<KeyCode>>() {
-        for key in GAMEPLAY_KEYS {
-            keys.release(key);
-        }
-    }
-    // TASK-600: the new level starts with no latched jump edge
-    // (`reset_match_state` already reset the platform clock).
-    if let Some(mut jump) = world.get_resource_mut::<JumpState>() {
-        jump.space_was_pressed = false;
-        jump.pending_edge = false;
-    }
-    if let Some(mut observer) = world.get_resource_mut::<AudioObserverResource>() {
-        observer.reset_baseline();
-    }
-    world.resource_mut::<Time<Virtual>>().unpause();
-    if let Some(mut state) = world.get_resource_mut::<PlayerWindowState>() {
-        state.paused = false;
-        state.terminal = false;
-        state.restart_suppress = true;
-    }
-    if let Some(mut identity) = world.get_resource_mut::<PlayerIdentity>() {
-        identity.scene_path = scene_path.clone();
-        identity.scene_name = scene_name.clone();
-        identity.scene_id = scene_id.clone();
-        identity.profile = profile_label_for_doc(&doc).to_string();
-    }
-    let hud_line = {
-        let (score, total_pickups, outcome) = {
-            let state = world.resource::<MatchState>();
-            (state.score, state.total_pickups, state.outcome.as_str())
-        };
-        let mut campaign = world.resource_mut::<CampaignWindowState>();
-        campaign.current_level = target.clone();
-        HudSnapshot::from_match(
-            &campaign.runner.catalog,
-            &campaign.runner.progress,
-            &target,
-            score,
-            total_pickups,
-            outcome,
-        )
-        .line()
-    };
-    if is_new_game {
-        println!("play-window: CAMPAIGN_NEW_GAME level={target} progress cleared");
-    }
-    println!(
-        "play-window: CAMPAIGN_ADVANCE done from={from_level} to={target} scene={}",
-        scene_path.display()
-    );
-    println!("play-window: {hud_line}");
-}
-
 /// Esc/Q quits cleanly through the engine exit path: the runner
 /// returns, `main` prints the final RESULT and exits with the
 /// mapped code — no process is left behind.
@@ -1827,105 +2393,6 @@ fn exit_on_quit_key(
     let q = key_edge(&keys, KeyCode::KeyQ, &mut state.prev_q);
     if esc || q {
         exit.write(AppExit::Success);
-    }
-}
-
-/// `game.plan`-vocabulary presentation diagnostics for one
-/// loaded scene (TASK-584 wiring): every entity component is
-/// turned into a [`PresentationDecl`] and diagnosed against
-/// the support this Player explicitly declares
-/// ([`PresentationSupport::default`] — Flash/Dissolve sprite
-/// materials; rigs, plugins and fonts need an explicit
-/// declaration on top). Printed once per scene load (startup
-/// and each campaign transition); never affects simulation.
-fn presentation_diagnostic_lines(doc: &SceneAssetDocument, scene_label: &str) -> Vec<String> {
-    let decls: Vec<_> = doc
-        .entities
-        .iter()
-        .flat_map(|entity| {
-            entity.components.iter().map(|component| {
-                decl_from_values(&entity.name, component.type_id.as_str(), &component.values)
-            })
-        })
-        .collect();
-    let support = PresentationSupport::default();
-    diagnose_presentation(&decls, &support)
-        .iter()
-        .map(|d| {
-            format!(
-                "play-window: presentation diagnostic scene={scene_label} code={} origin={:?} message={} hint={}",
-                d.code,
-                d.origin_ref,
-                d.message,
-                d.hint.as_deref().unwrap_or("")
-            )
-        })
-        .collect()
-}
-
-fn diagnose_doc_presentation(doc: &SceneAssetDocument, scene_label: &str) {
-    for line in presentation_diagnostic_lines(doc, scene_label) {
-        eprintln!("{line}");
-    }
-}
-
-/// Presentation-only sizing for loader sprites: the harness loader
-/// spawns colour-only sprites with no `custom_size` and the default
-/// (texture-less) image handle. Editor scenes encode authored size
-/// in the transform scale (ground/platforms) or rely on the
-/// preview's 100×100 quad fallback (actors at scale 1). Folding the
-/// authored scale into `custom_size` and resetting scale to 1 keeps
-/// the authored on-screen size. Gameplay systems never read sprite
-/// size or transform scale, and this runs before
-/// `reset_match_state` captures the initial match, so simulation
-/// and restart are unaffected.
-///
-/// TASK-584 wiring: the scale-1 fallback branch resolves the
-/// authored `editor.Sprite2D` values through
-/// `player_presentation::resolve_sprite` and applies its
-/// resolved quad size and tint (identical values to the
-/// previous hard-coded fallback for colour quads; texture and
-/// clip-frame blitting stays with the loader/preview lane and
-/// is diagnosed at startup, not silently approximated here).
-fn presentation_fixup(world: &mut World, doc: Option<&SceneAssetDocument>) {
-    let mut sprite_values: BTreeMap<String, serde_json::Value> = BTreeMap::new();
-    if let Some(doc) = doc {
-        for entity in &doc.entities {
-            if let Some(component) = entity
-                .components
-                .iter()
-                .find(|c| c.type_id.as_str() == "editor.Sprite2D")
-            {
-                sprite_values
-                    .entry(entity.name.clone())
-                    .or_insert_with(|| component.values.clone());
-            }
-        }
-    }
-    let mut query = world.query::<(&Name, &mut Sprite, &mut Transform)>();
-    for (name, mut sprite, mut transform) in query.iter_mut(world) {
-        if sprite.custom_size.is_some() {
-            continue;
-        }
-        let authored = Vec2::new(transform.scale.x.abs(), transform.scale.y.abs());
-        if authored.x > 0.0 && authored.y > 0.0 && authored != Vec2::ONE {
-            sprite.custom_size = Some(authored);
-            transform.scale =
-                Vec3::new(transform.scale.x.signum(), transform.scale.y.signum(), 1.0);
-        } else {
-            let resolved = sprite_values
-                .get(name.as_str())
-                .map(|values| resolve_sprite(values, &[], None, 0));
-            sprite.custom_size = resolved
-                .as_ref()
-                .and_then(|r| r.custom_size)
-                .map(|[w, h]| Vec2::new(w, h))
-                .or(Some(Vec2::splat(SPRITE_QUAD_SIZE)));
-            if let Some(resolved) = &resolved {
-                let tint = resolved.tint;
-                sprite.color = Color::Srgba(Srgba::new(tint[0], tint[1], tint[2], tint[3]));
-            }
-        }
     }
 }
 
@@ -2277,6 +2744,32 @@ fn seed_platform_bodies_from_doc(world: &mut World, doc: &SceneAssetDocument) ->
     problems
 }
 
+/// FixedUpdate executor choice (TASK-735, AC3 evaluation):
+/// parallel scheduling was evaluated as an optional benchmark
+/// and is deliberately NOT activated. Its precondition —
+/// retiring ambient thread-local state — is not met: the
+/// logic evaluator still keeps thread-local graph/session
+/// state (see `editor_bevy::logic_evaluator`), so a pooled
+/// executor could run the adapter on a worker thread that
+/// never saw the installed session and silently drain zero
+/// outputs (TASK-578). No benchmark of this binary's fixed
+/// step shows a parallelism gain either (one small system
+/// chain per tick), and determinism tests pin identical
+/// fixed-step counts on the single-threaded schedule.
+/// Revisit only after the ambient state is retired and a
+/// benchmark with deterministic step counts proves a gain.
+fn install_fixed_update_executor(app: &mut App) {
+    // TASK-578: the fixed simulation runs single-threaded. The
+    // logic evaluator's session bus and graph registry are
+    // thread-local (the same seam the WASM preview uses on its one
+    // thread); a pooled executor could run the adapter on a worker
+    // thread that never saw the installed session and silently
+    // drain zero outputs. Fixed-step counts stay identical.
+    app.edit_schedule(FixedUpdate, |schedule| {
+        schedule.set_executor(bevy::ecs::schedule::SingleThreadedExecutor::new());
+    });
+}
+
 /// Register the shared simulation in `FixedUpdate` at the
 /// declared rules version's tick (TASK-633; production default
 /// the historical 0.1 s tick) plus the input/presentation
@@ -2287,15 +2780,7 @@ fn seed_platform_bodies_from_doc(world: &mut World, doc: &SceneAssetDocument) ->
 /// (`fixed_step_allowed`) and the window-local adapters around
 /// it differ, so one fixed step equals one headless tick.
 fn register_player_systems(app: &mut App, audio_device_available: bool, tick_dt: Duration) {
-    // TASK-578: the fixed simulation runs single-threaded. The
-    // logic evaluator's session bus and graph registry are
-    // thread-local (the same seam the WASM preview uses on its one
-    // thread); a pooled executor could run the adapter on a worker
-    // thread that never saw the installed session and silently
-    // drain zero outputs. Fixed-step counts stay identical.
-    app.edit_schedule(FixedUpdate, |schedule| {
-        schedule.set_executor(bevy::ecs::schedule::SingleThreadedExecutor::new());
-    });
+    install_fixed_update_executor(app);
     init_gameplay_resources(app);
     // TASK-635 (declared minimal wiring): visual interpolation
     // state for the camera follow; the recorder only reads
@@ -2534,392 +3019,6 @@ fn build_windowed_app(
     }
     app.add_systems(Startup, spawn_world_exclusive);
     (app, mirror)
-}
-
-// ─── Campaign launch (TASK-583) ──────────────────────────────────
-
-/// Campaign options shared by the window and headless launches.
-#[derive(Debug, Clone)]
-struct CampaignOptions {
-    save_dir_base: Option<PathBuf>,
-    game_id: Option<String>,
-    no_save: bool,
-    new_game: bool,
-    from: Option<String>,
-    trace: bool,
-}
-
-/// A resolved campaign launch: catalog, save store, runner and
-/// the level this run starts at.
-struct CampaignLaunch {
-    catalog: CampaignCatalog,
-    catalog_dir: PathBuf,
-    store: SaveStore,
-    source: SaveSource,
-    diagnostic: Option<String>,
-    runner: CampaignRunner,
-    start_level: String,
-    /// Level a new game returns to: the explicit start when
-    /// one was chosen, else the catalog entry level.
-    new_game_level: String,
-    /// True when every level is already complete and no
-    /// explicit start (`--from`/`--scene`) was requested.
-    complete_at_entry: bool,
-    migrated: bool,
-}
-
-impl CampaignLaunch {
-    fn scene_path_for(&self, level_id: &str) -> PathBuf {
-        self.catalog.scene_path(&self.catalog_dir, level_id)
-    }
-}
-
-/// Entry level of a catalog under its successor rule: the
-/// single level no other level points to. A catalog without a
-/// unique entry (cycle or several roots) falls back to the
-/// first level; the distribution plan refuses such catalogs
-/// without an explicit start choice (TASK-598).
-fn catalog_entry_level(catalog: &CampaignCatalog) -> String {
-    let targeted: std::collections::HashSet<String> = catalog
-        .levels
-        .iter()
-        .filter_map(|level| catalog.level_after(&level.id))
-        .collect();
-    let roots: Vec<&str> = catalog
-        .levels
-        .iter()
-        .map(|level| level.id.as_str())
-        .filter(|id| !targeted.contains(*id))
-        .collect();
-    if roots.len() == 1 {
-        roots[0].to_string()
-    } else {
-        catalog.first_level().to_string()
-    }
-}
-
-/// Resolve a campaign launch: parse the catalog, load progress
-/// from the per-game save directory (primary → backup → fresh,
-/// with v1 migration announced and persisted as v2), apply
-/// `--new-game`, and pick the start level (`--from`, else an
-/// explicit `--scene` catalog level, else the resume point).
-fn load_campaign_launch(
-    campaign_path: &Path,
-    opts: &CampaignOptions,
-    scene_override: Option<&Path>,
-) -> Result<CampaignLaunch, String> {
-    let text = std::fs::read_to_string(campaign_path)
-        .map_err(|e| format!("cannot read campaign {}: {e}", campaign_path.display()))?;
-    let catalog = CampaignCatalog::parse(&text, opts.game_id.as_deref())
-        .map_err(|e| format!("campaign {} invalid: {e}", campaign_path.display()))?;
-    let catalog_dir = campaign_path
-        .parent()
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| PathBuf::from("."));
-    let save_dir = default_save_dir(&catalog.game_id, opts.save_dir_base.as_deref());
-    let mut store = SaveStore::new(save_dir, opts.no_save);
-    let loaded = store.load(&catalog.game_id, &catalog.game_id);
-    let mut runner = CampaignRunner::new(catalog.clone(), loaded.progress);
-    let migrated = loaded.source == SaveSource::MigratedV1;
-    if opts.new_game {
-        runner.new_game();
-        persist_campaign_headless(&mut store, &runner.progress);
-    } else if migrated {
-        // Persist the migrated v2 document now (rotating the
-        // v1 file verbatim into the backup slot); the caller
-        // announces the migration via `announce_campaign_load`.
-        persist_campaign_headless(&mut store, &runner.progress);
-    }
-    let complete_at_entry = runner.is_complete();
-    let start_level = if let Some(from) = &opts.from {
-        if !catalog.contains(from) {
-            return Err(format!(
-                "--from '{from}' is not a level of campaign '{}' ({})",
-                catalog.game_id,
-                catalog.level_ids().join(", ")
-            ));
-        }
-        from.clone()
-    } else if let Some(scene) = scene_override {
-        let scene_file = scene.file_name().map(|n| n.to_string_lossy().into_owned());
-        match catalog.levels.iter().find(|level| {
-            let level_path = catalog.scene_path(&catalog_dir, &level.id);
-            level_path == scene
-                || (scene_file.is_some()
-                    && level_path
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        == scene_file)
-        }) {
-            Some(level) => level.id.clone(),
-            None => {
-                return Err(format!(
-                    "--scene {} is not a level scene of campaign '{}'",
-                    scene.display(),
-                    catalog.game_id
-                ));
-            }
-        }
-    } else if runner.progress.completed_count(&catalog) == 0 {
-        // No wins recorded yet (fresh or just-cleared new
-        // game): start at the catalog entry level, which is
-        // the declared initial scene even when the catalog
-        // lists its levels out of chain order.
-        catalog_entry_level(&catalog)
-    } else {
-        runner
-            .resume_level()
-            .unwrap_or_else(|| catalog.levels.last().expect("non-empty catalog").id.clone())
-    };
-    let new_game_level = if opts.from.is_some() || scene_override.is_some() {
-        start_level.clone()
-    } else {
-        catalog_entry_level(&catalog)
-    };
-    Ok(CampaignLaunch {
-        catalog,
-        catalog_dir,
-        store,
-        source: loaded.source,
-        diagnostic: loaded.diagnostic,
-        runner,
-        start_level,
-        new_game_level,
-        complete_at_entry: complete_at_entry && opts.from.is_none() && scene_override.is_none(),
-        migrated,
-    })
-}
-
-/// Announce where progress came from and any degradation
-/// (prefix differs between window and headless surfaces).
-fn announce_campaign_load(launch: &CampaignLaunch, prefix: &str) {
-    let dir = launch
-        .store
-        .dir()
-        .map(|d| d.display().to_string())
-        .unwrap_or_else(|| "none".to_string());
-    println!(
-        "{prefix}CAMPAIGN_SAVE game_id={} dir={dir} source={}",
-        launch.catalog.game_id,
-        launch.source.as_str()
-    );
-    if launch.migrated {
-        println!(
-            "{prefix}CAMPAIGN_SAVE_MIGRATED game_id={} from=v1 to=v2",
-            launch.catalog.game_id
-        );
-    }
-    if let Some(diagnostic) = &launch.diagnostic {
-        eprintln!("{prefix}CAMPAIGN_SAVE_WARN {diagnostic}");
-    }
-    if launch.store.no_write() {
-        eprintln!(
-            "{prefix}CAMPAIGN_SAVE_WARN progress is in-memory only (this run still advances)"
-        );
-    }
-}
-
-/// Headless-flavoured persist: warnings go to stderr with the
-/// campaign prefix; the run always continues in memory.
-fn persist_campaign_headless(store: &mut SaveStore, progress: &CampaignProgress) {
-    if let Err(error) = store.save(progress) {
-        eprintln!("CAMPAIGN_SAVE_WARN save failed ({error}); progress kept in memory only");
-    }
-    if let Some(warning) = store.take_warning() {
-        eprintln!("CAMPAIGN_SAVE_WARN {warning}");
-    }
-}
-
-/// Headless campaign chain (TASK-583): run each level from the
-/// resume point through its `scripts/<id>.win.txt`, record wins
-/// exactly once, persist after every win, and stop at the first
-/// defeat with prior progress intact. Each level runs on a
-/// fresh `HeadlessRunner` (entities/input/score reset by
-/// construction — the same reset the window transition
-/// performs in-engine). Exit codes follow `play-scene` for the
-/// level that stopped the chain; a completed chain exits 0.
-fn run_campaign_headless(campaign_path: &Path, opts: &CampaignOptions) -> Result<i32, String> {
-    let mut launch = load_campaign_launch(campaign_path, opts, None)?;
-    announce_campaign_load(&launch, "");
-    if launch.complete_at_entry {
-        let completed = launch.runner.progress.completed_count(&launch.catalog);
-        let total = launch.catalog.levels.len();
-        println!(
-            "{} campaign={} completed={completed}/{total} new-game=--new-game",
-            campaign_finish_label(completed, total),
-            launch.catalog.game_id
-        );
-        return Ok(0);
-    }
-    let mut idx = launch
-        .catalog
-        .index_of(&launch.start_level)
-        .expect("start level validated");
-    let start_idx = idx;
-    while idx < launch.catalog.levels.len() {
-        let level_id = launch.catalog.levels[idx].id.clone();
-        if launch.runner.progress.is_completed(&level_id) && idx != start_idx {
-            println!("CAMPAIGN_SKIP level={level_id} reason=already-completed");
-            idx += 1;
-            continue;
-        }
-        let scene_path = launch.scene_path_for(&level_id);
-        let (doc, _scene_id, scene_name, scene_version) = load_scene_document(&scene_path)?;
-        // TASK-633: the catalog's declared rules version
-        // governs the chain; a scene declaring another version
-        // stops the chain before the level plays.
-        let rules_version = launch.catalog.simulation_rules_version;
-        if let Some(version) = scene_version
-            && version != rules_version
-        {
-            return Err(format!(
-                "level {level_id} scene {} declares rules version '{}' but the campaign declares '{}'",
-                scene_path.display(),
-                version.id(),
-                rules_version.id()
-            ));
-        }
-        diagnose_doc_presentation(&doc, &level_id);
-        // TASK-596 (AC3): unresolved user graphs fail explicitly
-        // before this level plays.
-        let logic_problems = prepare_logic_graphs(&launch.catalog_dir, &doc);
-        if !logic_problems.is_empty() {
-            return Err(format!(
-                "level {level_id} has unresolved logic bindings: {}",
-                logic_problems.join("; ")
-            ));
-        }
-        let script_path = launch.catalog.script_path(&launch.catalog_dir, &level_id);
-        let script_text = std::fs::read_to_string(&script_path).map_err(|e| {
-            format!(
-                "cannot read win script {} for level {level_id}: {e}",
-                script_path.display()
-            )
-        })?;
-        let actions = parse_script(&script_text)
-            .map_err(|e| format!("script {}: {e}", script_path.display()))?;
-        if actions.is_empty() {
-            return Err(format!(
-                "script {} contains no actions",
-                script_path.display()
-            ));
-        }
-        let logical_path = scene_path.display().to_string();
-        let mut runner = HeadlessRunner::with_tick_dt(
-            &BTreeMap::from([(logical_path, doc)]),
-            rules_version.tick_dt_secs(),
-        );
-        // TASK-633: 100 ms tokens (see play-scene): ticks and
-        // trace lines count tokens; feeding stops at the first
-        // terminal step inside a token. TASK-684: the advance
-        // itself is `play_script::advance_action`.
-        let mut tokens_run: u64 = 0;
-        for action in &actions {
-            match advance_action(&mut runner, rules_version, *action, &mut tokens_run) {
-                ActionAdvance::Restarted if opts.trace => {
-                    println!("restart score=0 outcome=playing");
-                }
-                ActionAdvance::Advanced { .. } if opts.trace => {
-                    let state = runner.match_state();
-                    println!(
-                        "tick={} player={} score={}/{} outcome={}",
-                        tokens_run,
-                        fmt_position(player_position_in_world(runner.world())),
-                        state.score,
-                        state.total_pickups,
-                        state.outcome.as_str()
-                    );
-                }
-                _ => {}
-            }
-        }
-        let state = runner.match_state().clone();
-        let ticks = tokens_run;
-        let player = fmt_position(player_position_in_world(runner.world()));
-        println!(
-            "RESULT outcome={} score={}/{} ticks={ticks} player={player} scene={}",
-            state.outcome.as_str(),
-            state.score,
-            state.total_pickups,
-            scene_path.display()
-        );
-        let _ = scene_name;
-        let action = launch.runner.on_outcome(
-            &level_id,
-            state.outcome.as_str(),
-            state.score,
-            state.total_pickups,
-            ticks,
-        );
-        let completed = launch.runner.progress.completed_count(&launch.catalog);
-        let total = launch.catalog.levels.len();
-        match action {
-            OutcomeAction::Advance { to } => {
-                persist_campaign_headless(&mut launch.store, &launch.runner.progress.clone());
-                println!(
-                    "CAMPAIGN level={level_id} outcome=win score={}/{} ticks={ticks} next={to} completed={completed}/{total}",
-                    state.score, state.total_pickups
-                );
-                println!("CAMPAIGN_ADVANCE from={level_id} to={to}");
-                idx = launch.catalog.index_of(&to).expect("catalog validated");
-            }
-            OutcomeAction::Finished => {
-                persist_campaign_headless(&mut launch.store, &launch.runner.progress.clone());
-                println!(
-                    "CAMPAIGN level={level_id} outcome=win score={}/{} ticks={ticks} next=none completed={completed}/{total}",
-                    state.score, state.total_pickups
-                );
-                println!(
-                    "{} campaign={} completed={completed}/{total} new-game=--new-game",
-                    campaign_finish_label(completed, total),
-                    launch.catalog.game_id
-                );
-                return Ok(0);
-            }
-            OutcomeAction::AlreadyApplied => {
-                // Replayed an already-completed start level:
-                // the chain still moves on to its successor.
-                println!(
-                    "CAMPAIGN level={level_id} outcome=win score={}/{} ticks={ticks} already-applied completed={completed}/{total}",
-                    state.score, state.total_pickups
-                );
-                match launch.catalog.level_after(&level_id) {
-                    Some(next) => {
-                        idx = launch.catalog.index_of(&next).expect("catalog validated");
-                    }
-                    None => {
-                        println!(
-                            "{} campaign={} completed={completed}/{total} new-game=--new-game",
-                            campaign_finish_label(completed, total),
-                            launch.catalog.game_id
-                        );
-                        return Ok(0);
-                    }
-                }
-            }
-            OutcomeAction::RetrySameLevel => {
-                println!(
-                    "CAMPAIGN_DEFEAT level={level_id} outcome={} progress-preserved completed={completed}/{total}",
-                    state.outcome.as_str()
-                );
-                return Ok(code_for_outcome(state.outcome));
-            }
-            OutcomeAction::StillPlaying => {
-                println!(
-                    "CAMPAIGN_DEFEAT level={level_id} outcome=playing progress-preserved completed={completed}/{total}",
-                );
-                return Ok(code_for_outcome(state.outcome));
-            }
-        }
-    }
-    let completed = launch.runner.progress.completed_count(&launch.catalog);
-    let total = launch.catalog.levels.len();
-    println!(
-        "{} campaign={} completed={completed}/{total} new-game=--new-game",
-        campaign_finish_label(completed, total),
-        launch.catalog.game_id
-    );
-    Ok(0)
 }
 
 // ─── Runs ────────────────────────────────────────────────────────
