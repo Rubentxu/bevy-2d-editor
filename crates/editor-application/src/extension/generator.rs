@@ -323,6 +323,37 @@ pub struct GeneratorDescription {
     pub output_kind: String,
 }
 
+/// Single projection from an installed record to its full
+/// discovery description (TASK-707): the manifest-derived
+/// common fields come from [`GeneratorSummary::from`], so the
+/// summary and description routes can never drift on version,
+/// budget, permissions or the effective `output_kind`; the
+/// record adds only the install-time `grants` and the verbatim
+/// `parameters_schema`. Both describe routes (the native
+/// [`describe_generator`] and the graphic playground session)
+/// build their payload through this impl — their per-case
+/// transforms (registry hydration, error mapping) stay with
+/// the callers.
+impl From<&InstalledGenerator> for GeneratorDescription {
+    fn from(record: &InstalledGenerator) -> Self {
+        let summary = GeneratorSummary::from(&record.manifest);
+        Self {
+            id: summary.id,
+            version: summary.version,
+            algorithm_version: summary.algorithm_version,
+            class: summary.class,
+            entry: summary.entry,
+            seed_sensitive: summary.seed_sensitive,
+            budget: summary.budget,
+            permissions: summary.permissions,
+            grants: record.grants,
+            parameters_schema: record.manifest.parameters_schema.clone(),
+            input_kind: summary.input_kind,
+            output_kind: summary.output_kind,
+        }
+    }
+}
+
 /// Errors from generator install/discovery/execution/publication.
 #[derive(Debug, thiserror::Error)]
 pub enum GeneratorError {
@@ -1709,21 +1740,7 @@ pub fn describe_generator(
     let record = registry
         .get(id)
         .ok_or_else(|| GeneratorError::NotFound(id.to_string()))?;
-    let m = &record.manifest;
-    Ok(GeneratorDescription {
-        id: m.id.clone(),
-        version: m.version.clone(),
-        algorithm_version: m.algorithm_version,
-        class: m.class,
-        entry: m.entry.clone(),
-        seed_sensitive: m.seed_sensitive,
-        budget: m.budget,
-        permissions: m.permissions,
-        grants: record.grants,
-        parameters_schema: m.parameters_schema.clone(),
-        input_kind: m.input_kind.clone(),
-        output_kind: m.effective_output_kind().to_string(),
-    })
+    Ok(GeneratorDescription::from(record))
 }
 
 /// Uninstall a generator under the fixed policy (module docs):
@@ -2662,6 +2679,120 @@ mod schema_validation_tests {
         assert!(
             matches!(err, GeneratorError::InvalidParameter { ref field, .. } if field == "bogus"),
             "got {err:?}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod description_projection_tests {
+    use super::*;
+    use serde_json::json;
+
+    /// TASK-707: the single `GeneratorDescription` projection
+    /// carries every common field from the manifest (via the
+    /// summary projection, so the two discovery payloads
+    /// cannot drift), plus the record's install-time grants
+    /// and the verbatim `parameters_schema`. Distinctive
+    /// version/permissions/grants/output_kind values pin each
+    /// field; the default-output-kind branch stays the
+    /// manifest's effective kind.
+    #[test]
+    fn description_projection_matches_manifest_summary_and_grants() {
+        let schema = json!({
+            "type": "object",
+            "additionalProperties": false,
+            "properties": { "size": { "type": "integer", "default": 180 } },
+            "required": []
+        });
+        let manifest = parse_generator_manifest(
+            &json!({
+                "format_version": 1,
+                "id": "gen.test.projection",
+                "version": "3.2.1",
+                "algorithm_version": 7,
+                "required_domain_version": "0.1",
+                "class": "native",
+                "entry": "test_entry",
+                "dependencies": [],
+                "parameters_schema": schema,
+                "seed_sensitive": false,
+                "budget": { "timeout_ms": 1234, "max_output_bytes": 4096 },
+                "permissions": { "network": true, "write_assets": false },
+                "input_kind": "scene-fragment",
+                "output_kind": "rig-template"
+            })
+            .to_string()
+            .into_bytes(),
+        )
+        .expect("fixture manifest parses");
+        let grants = PermissionGrants {
+            network: true,
+            write_assets: true,
+        };
+        let record = InstalledGenerator {
+            manifest,
+            grants,
+            trust: "native".to_string(),
+        };
+
+        let description = GeneratorDescription::from(&record);
+        let summary = GeneratorSummary::from(&record.manifest);
+
+        // Common fields are the summary's, verbatim.
+        assert_eq!(description.id, summary.id);
+        assert_eq!(description.version, summary.version);
+        assert_eq!(description.algorithm_version, summary.algorithm_version);
+        assert_eq!(description.class, summary.class);
+        assert_eq!(description.entry, summary.entry);
+        assert_eq!(description.seed_sensitive, summary.seed_sensitive);
+        assert_eq!(description.budget, summary.budget);
+        assert_eq!(description.permissions, summary.permissions);
+        assert_eq!(description.input_kind, summary.input_kind);
+        assert_eq!(description.output_kind, summary.output_kind);
+
+        // Fixture values land field-for-field (declared
+        // permissions differ from grants on purpose).
+        assert_eq!(description.version, "3.2.1");
+        assert_eq!(description.algorithm_version, 7);
+        assert!(!description.seed_sensitive);
+        assert_eq!(description.budget.timeout_ms, 1234);
+        assert_eq!(description.budget.max_output_bytes, 4096);
+        assert!(description.permissions.network);
+        assert!(!description.permissions.write_assets);
+        assert_eq!(description.grants, grants);
+        assert_eq!(description.parameters_schema, schema);
+        assert_eq!(description.input_kind.as_deref(), Some("scene-fragment"));
+        assert_eq!(
+            description.output_kind,
+            record.manifest.effective_output_kind()
+        );
+        assert_eq!(description.output_kind, "rig-template");
+
+        // The wire shape is unchanged for SDK/MCP consumers.
+        let wire = serde_json::to_value(&description).expect("description serializes");
+        assert_eq!(wire["version"], "3.2.1");
+        assert_eq!(wire["output_kind"], "rig-template");
+        assert_eq!(wire["grants"]["network"], true);
+        assert_eq!(wire["grants"]["write_assets"], true);
+        assert_eq!(wire["permissions"]["network"], true);
+        assert_eq!(wire["permissions"]["write_assets"], false);
+        assert_eq!(
+            wire["parameters_schema"]["properties"]["size"]["default"],
+            180
+        );
+
+        // No declared output_kind: the effective default kind
+        // is preserved through the same projection.
+        let mut defaulted_record = record.clone();
+        defaulted_record.manifest.output_kind = None;
+        let defaulted = GeneratorDescription::from(&defaulted_record);
+        assert_eq!(
+            defaulted.output_kind,
+            defaulted_record.manifest.effective_output_kind()
+        );
+        assert_eq!(
+            defaulted.output_kind,
+            GeneratorSummary::from(&defaulted_record.manifest).output_kind
         );
     }
 }

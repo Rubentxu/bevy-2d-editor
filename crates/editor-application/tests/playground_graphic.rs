@@ -30,7 +30,7 @@ use editor_application::experiments::{
 };
 use editor_application::extension::ExtensionRegistry;
 use editor_application::extension::generator::{
-    GeneratorRegistry, PermissionGrants, install_generator_from_dir,
+    GeneratorRegistry, PermissionGrants, describe_generator, install_generator_from_dir,
 };
 use editor_application::extension::kit::install_kit;
 use editor_application::playground::{PlaygroundFlow, PlaygroundStep};
@@ -489,6 +489,78 @@ fn graphic_session_discovery_sees_generators_installed_after_first_list() {
         .describe_generator("gen.platformer.fragment")
         .expect("describe after install resolves");
     assert_eq!(described.id, "gen.platformer.fragment");
+}
+
+/// TASK-707: the graphic describe route and the native
+/// `describe_generator` route project the same installed
+/// record through the single `GeneratorDescription`
+/// projection, so their payloads are field-for-field equal
+/// (version, declared permissions, install-time grants,
+/// verbatim schema, effective `output_kind`) and cannot
+/// drift apart. The fixture grants differ from the declared
+/// permissions on purpose (`write_assets` granted, not
+/// declared) so a swapped permissions/grants source fails.
+#[test]
+fn graphic_describe_matches_native_description_field_for_field() {
+    let store = Arc::new(InMemoryProjectStore::new());
+    let mut extensions = ExtensionRegistry::with_builtins();
+    install_kit(
+        store.as_ref(),
+        &mut extensions,
+        &std::fs::read(repo_dir(&["kits", "platformer", "kit.json"])).unwrap(),
+    )
+    .expect("install platformer kit");
+    let grants = PermissionGrants {
+        network: false,
+        write_assets: true,
+    };
+    let mut registry = GeneratorRegistry::with_builtins();
+    install_generator_from_dir(
+        store.as_ref(),
+        &mut extensions,
+        &mut registry,
+        &repo_dir(&["kits", "generators", "platformer-native"]),
+        grants,
+    )
+    .expect("install platformer generator with fixture grants");
+
+    let native = describe_generator(
+        store.as_ref(),
+        &mut registry,
+        &mut extensions,
+        "gen.platformer.fragment",
+    )
+    .expect("native describe");
+    let mut session = GraphicPlaygroundSession::with_store(Some(store));
+    let graphic = session
+        .describe_generator("gen.platformer.fragment")
+        .expect("graphic describe");
+
+    assert_eq!(graphic, native);
+    assert_eq!(
+        serde_json::to_value(&graphic).expect("graphic description serializes"),
+        serde_json::to_value(&native).expect("native description serializes")
+    );
+    assert_eq!(graphic.version, "1.0.0");
+    assert_eq!(graphic.grants, grants);
+    assert!(!graphic.permissions.write_assets);
+    assert_eq!(graphic.output_kind, "scene-fragment");
+    assert_eq!(
+        graphic.parameters_schema["properties"]["platform_count"]["default"],
+        json!(2)
+    );
+
+    // The summary route over the same record shares the
+    // common fields with the description projection.
+    let listed = session.list_generators().expect("graphic list");
+    assert_eq!(listed.len(), 1);
+    let summary = &listed[0];
+    assert_eq!(summary.version, graphic.version);
+    assert_eq!(summary.algorithm_version, graphic.algorithm_version);
+    assert_eq!(summary.budget, graphic.budget);
+    assert_eq!(summary.permissions, graphic.permissions);
+    assert_eq!(summary.input_kind, graphic.input_kind);
+    assert_eq!(summary.output_kind, graphic.output_kind);
 }
 
 /// TASK-369: the graphic playtest step runs the shared replay

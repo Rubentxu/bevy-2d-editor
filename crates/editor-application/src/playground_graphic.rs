@@ -573,10 +573,12 @@ impl GraphicPlaygroundSession {
     /// summary plus grants and the verbatim serializable
     /// `parameters_schema` (JSON Schema for the parameters
     /// object — `properties` carry each parameter's
-    /// type/default, `required` its mandatory names), exactly
-    /// as the native `describe_generator` builds it from the
-    /// same installed record. Absent ids are the typed
-    /// `generator_not_found` error, never a phantom resolve.
+    /// type/default, `required` its mandatory names), built
+    /// through the same single `GeneratorDescription`
+    /// projection of the installed record the native
+    /// `describe_generator` uses (TASK-707). Absent ids are
+    /// the typed `generator_not_found` error, never a phantom
+    /// resolve.
     pub fn describe_generator(
         &mut self,
         id: &str,
@@ -587,21 +589,9 @@ impl GraphicPlaygroundSession {
                 crate::extension::generator::GeneratorError::NotFound(id.to_string()),
             )
         })?;
-        let m = &record.manifest;
-        Ok(crate::extension::generator::GeneratorDescription {
-            id: m.id.clone(),
-            version: m.version.clone(),
-            algorithm_version: m.algorithm_version,
-            class: m.class,
-            entry: m.entry.clone(),
-            seed_sensitive: m.seed_sensitive,
-            budget: m.budget,
-            permissions: m.permissions,
-            grants: record.grants,
-            parameters_schema: m.parameters_schema.clone(),
-            input_kind: m.input_kind.clone(),
-            output_kind: m.effective_output_kind().to_string(),
-        })
+        Ok(crate::extension::generator::GeneratorDescription::from(
+            &record,
+        ))
     }
 
     /// Workspace diagnosis over the open `doc` and this
