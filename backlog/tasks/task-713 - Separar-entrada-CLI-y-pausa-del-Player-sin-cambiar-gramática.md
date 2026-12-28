@@ -1,9 +1,10 @@
 ---
 id: TASK-713
 title: Separar entrada, CLI y pausa del Player sin cambiar gramática
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-28T21:43:40Z'
+updated_date: '2026-12-28T22:23:56Z'
 labels:
   - r26
   - r26-b33
@@ -37,7 +38,13 @@ Entregar revisión exacta, pruebas ejecutadas y resultado por AC, evidencia de e
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Parser/entrada/pausa se extraen a seams claros conservando flags y códigos de salida.
-- [ ] #2 A/D+flechas, flanco de salto, pérdida de foco, pausa/reinicio y cadencia se conservan.
-- [ ] #3 Consumir corpus de guion compartido, sin duplicar extractor TASK-684/693.
+- [x] #1 Parser/entrada/pausa se extraen a seams claros conservando flags y códigos de salida.
+- [x] #2 A/D+flechas, flanco de salto, pérdida de foco, pausa/reinicio y cadencia se conservan.
+- [x] #3 Consumir corpus de guion compartido, sin duplicar extractor TASK-684/693.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Cerrada con commit f7a31e3 (verificado por supervisor: play-window.rs + doc en play_script.rs; parse_cli_args presente). Tres módulos inline cli/keyboard/pause sin cambiar flags, errores ni comportamiento; precedencia de errores y wording históricos intactos. Evidencia en árbol aislado sobre HEAD (compartido roto por WIP ajeno): play-window bin 43 passed, play_script 12 passed; smoke --help exit 0, --bogus exit 3, headless win 3/3. NOT_RUN honesto: teclado real en ventana (no sustituye TASK-638) y gates PipelineK. Base lista para b34/b39.
+<!-- SECTION:FINAL_SUMMARY:END -->
