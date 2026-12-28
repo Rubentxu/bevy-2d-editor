@@ -39,10 +39,14 @@ pub async fn load_logic_graph_body(logical_path: &str) -> Result<LogicGraphAsset
     serde_json::from_str(&json).map_err(|e| e.to_string())
 }
 
-/// Placeholder for non-WASM targets.
+/// Non-WASM targets have no OPFS persistence: fail closed instead of
+/// reporting a successful save that persisted nothing (TASK-715). The
+/// WASM `create_logic_graph_asset` caller already treats an `Err` here
+/// as a logged, non-fatal OPFS failure.
 #[cfg(not(target_arch = "wasm32"))]
 pub async fn save_logic_graph_body(_asset: &LogicGraphAsset) -> Result<(), String> {
-    Ok(())
+    Err("save_logic_graph_body unsupported on non-WASM target: no OPFS persistence available"
+        .to_string())
 }
 
 /// Placeholder for non-WASM targets.
@@ -55,66 +59,32 @@ pub async fn load_logic_graph_body(_logical_path: &str) -> Result<LogicGraphAsse
 mod tests {
     use super::*;
 
+    // Pure serde roundtrips live in the owner module
+    // (`editor_model::logic_graph` tests); this shim keeps only tests
+    // that accredit the bevy re-export/adapter surface (TASK-715 AC4).
+
+    #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    fn round_trip_populated_asset_preserves_ids() {
-        let node_a = LogicNode {
-            node_id: NodeId::new("node_a"),
-            role: LogicNodeRole::Sensor,
-            node_type_id: NodeTypeId::new("sensor.key_down"),
-            field_values: serde_json::json!({"key": "Space"}),
-            controller_id: None,
-        };
-        let node_b = LogicNode {
-            node_id: NodeId::new("node_b"),
-            role: LogicNodeRole::Actuator,
-            node_type_id: NodeTypeId::new("actuator.jump"),
-            field_values: serde_json::json!({}),
-            controller_id: None,
-        };
-        let edge = LogicEdge {
-            from_node: NodeId::new("node_a"),
-            from_port: PortId::new("out"),
-            to_node: NodeId::new("node_b"),
-            to_port: PortId::new("in"),
-        };
+    fn native_save_does_not_report_false_success() {
+        // Regression (TASK-715): the non-WASM shim used to return Ok(())
+        // without persisting anything. It must fail closed, like load.
         let asset = LogicGraphAsset {
-            asset_id: "lga_jump".to_string(),
-            logical_path: "logic/jump".to_string(),
-            version: 1,
-            nodes: vec![node_a.clone(), node_b.clone()],
-            edges: vec![edge.clone()],
-            ..Default::default()
-        };
-
-        let json = serde_json::to_string(&asset).unwrap();
-        let parsed: LogicGraphAsset = serde_json::from_str(&json).unwrap();
-
-        assert_eq!(parsed.asset_id, "lga_jump");
-        assert_eq!(parsed.logical_path, "logic/jump");
-        assert_eq!(parsed.version, 1);
-        assert_eq!(parsed.nodes.len(), 2);
-        assert_eq!(parsed.nodes[0].node_id, node_a.node_id);
-        assert_eq!(parsed.nodes[0].role, node_a.role);
-        assert_eq!(parsed.nodes[0].node_type_id, node_a.node_type_id);
-        assert_eq!(parsed.edges[0].from_node, edge.from_node);
-        assert_eq!(parsed.edges[0].from_port, edge.from_port);
-    }
-
-    #[test]
-    fn empty_asset_serializes_with_empty_vectors() {
-        let asset = LogicGraphAsset {
-            asset_id: "lga_empty".to_string(),
-            logical_path: "logic/empty".to_string(),
+            asset_id: "lga_native".to_string(),
+            logical_path: "logic/native".to_string(),
             version: 1,
             ..Default::default()
         };
-        let json = serde_json::to_string(&asset).unwrap();
-        assert!(json.contains("\"nodes\":[]"));
-        assert!(json.contains("\"edges\":[]"));
-
-        let parsed: LogicGraphAsset = serde_json::from_str(&json).unwrap();
-        assert!(parsed.nodes.is_empty());
-        assert!(parsed.edges.is_empty());
+        // The native shim future is ready immediately; poll once with a
+        // no-op waker instead of pulling in an executor dependency.
+        use std::future::Future;
+        use std::task::{Context, Poll};
+        let mut fut = Box::pin(save_logic_graph_body(&asset));
+        let waker = std::task::Waker::noop().clone();
+        let result = match fut.as_mut().poll(&mut Context::from_waker(&waker)) {
+            Poll::Ready(r) => r,
+            Poll::Pending => panic!("native save shim must resolve immediately"),
+        };
+        assert!(result.is_err(), "native save must not report success");
     }
 
     #[test]
@@ -145,18 +115,6 @@ mod tests {
         let json = serde_json::to_string(&node).unwrap();
         let parsed: LogicNode = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed.controller_id.as_deref(), Some("if_controller"));
-    }
-
-    #[test]
-    fn logic_instance_round_trips_asset_id() {
-        let instance = LogicInstance {
-            asset_id: "lga_jump".to_string(),
-            version: 1,
-        };
-        let json = serde_json::to_string(&instance).unwrap();
-        let parsed: LogicInstance = serde_json::from_str(&json).unwrap();
-        assert_eq!(parsed.asset_id, "lga_jump");
-        assert_eq!(parsed.version, 1);
     }
 
     #[test]

@@ -210,19 +210,6 @@ impl ProcessorContext {
     }
 }
 
-/// Extract the asset_ref (if any) from a command. Used by `apply` to
-/// pre-resolve the ProcessorContext for commands that need asset body
-/// access (currently only ReplaceInstanceAsset). Returns an empty string
-/// for commands that don't need resolution.
-fn asset_ref_of<'a>(cmd: &'a Command) -> &'a str {
-    match cmd {
-        Command::Noop {} => "",
-        Command::ReplaceInstanceAsset { new_asset_ref, .. } => new_asset_ref.as_str(),
-        Command::PlaceInstance { asset_ref, .. } => asset_ref.as_str(),
-        _ => "",
-    }
-}
-
 /// Find an entity by id and return a mutable reference.
 fn find_entity_mut<'a>(
     doc: &'a mut SceneDocument,

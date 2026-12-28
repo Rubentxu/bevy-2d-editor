@@ -99,17 +99,23 @@ impl BsnExporter for EditorCoreBsnExporter {
 // BevyBsnExporter (impl 2 — placeholder for future Bevy-native writer)
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// Placeholder for the future Bevy-native `.bsn` writer. Will be implemented
-/// once Bevy PR #23639 (BSN scene writer) and PR #23648 (BSN asset catalog)
-/// land on Bevy main. Until then, this struct compiles and has the same
-/// type as `EditorCoreBsnExporter` (both implement `BsnExporter`).
+/// Swap point for the future Bevy-native `.bsn` writer (ADR-0010).
 ///
-/// Migration path (ADR-0010): when Bevy writer lands, this struct will hold a
-/// `bevy_scene2::bsn_writer::BsnWriter` (or equivalent) and forward the call.
+/// Until Bevy PR #23639 (BSN scene writer) and PR #23648 (BSN asset
+/// catalog) land on Bevy main, this exporter fails closed with a typed
+/// `UnsupportedShape` error instead of silently doing nothing
+/// (TASK-715). The public re-export in `lib.rs` is retained so the
+/// swap stays a one-line `impl` change when the Bevy writer lands.
 pub struct BevyBsnExporter;
 
-// TODO: implement once Bevy PR #23639 lands:
-// impl BsnExporter for BevyBsnExporter { ... }
+impl BsnExporter for BevyBsnExporter {
+    fn export_to_bsn_text(&self, _doc: &SceneAssetDocument) -> Result<String, BsnExportError> {
+        Err(BsnExportError::UnsupportedShape(
+            "Bevy-native BSN writer unavailable: waiting on Bevy PR #23639 (ADR-0010 swap point)"
+                .into(),
+        ))
+    }
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Public convenience API
@@ -591,5 +597,25 @@ mod tests {
         assert!(text.contains("bsn!{"));
         assert!(text.contains("#menu"));
         assert!(text.contains("Name(\"Menu\")"));
+    }
+
+    #[test]
+    fn bevy_exporter_fails_closed_with_typed_unsupported() {
+        // TASK-715: the ADR-0010 swap point must not be callable as a
+        // silent no-op; it returns the typed UnsupportedShape until the
+        // Bevy-native writer lands.
+        let entities = vec![SceneAssetEntity {
+            local_id: SceneAssetLocalId::new("root"),
+            local_path: "root".to_string(),
+            name: "Root".to_string(),
+            components: vec![],
+            extension_data: BTreeMap::new(),
+        }];
+        let doc = make_doc(entities);
+        let result = BevyBsnExporter.export_to_bsn_text(&doc);
+        assert!(matches!(
+            result,
+            Err(BsnExportError::UnsupportedShape(ref s)) if s.contains("PR #23639")
+        ));
     }
 }
