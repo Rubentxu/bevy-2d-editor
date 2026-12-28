@@ -37,6 +37,7 @@ import type {
 } from "../services/EditorGateway";
 import { workspaceCommands } from "../commands/catalog";
 import { setEditorMode as setEditorModeForBridge } from "../editorModeBridge";
+import type { ValidatedBackup } from "../services/project-backup";
 
 /**
  * TASK-27 spike, consolidated by TASK-28 — the single deferred
@@ -56,9 +57,23 @@ export type DocumentTarget =
   | { type: "scene-create"; name: string; copyContent?: boolean }
   | { type: "close"; mode: EditorMode }
   // TASK-523: a validated project-backup import deferred behind the
-  // asset/code dirty guard (the validated bytes ride in the handlers'
-  // pending-backup ref, never in this target).
-  | { type: "import-backup" };
+  // asset/code dirty guard. TASK-720: the validated bytes ride in
+  // the target itself — destination and payload are offered (and
+  // cancelled) atomically, never in a side ref a stale intent
+  // could resurrect.
+  | { type: "import-backup"; backup: ValidatedBackup };
+
+/**
+ * TASK-720: the single deferred document-guard slot. The guard
+ * channel (which dirty document's dialog is open) and its
+ * deferred target are one state, so the impossible combinations
+ * the old pair of booleans allowed (target without a dialog,
+ * dialog without a target) are unrepresentable.
+ */
+export interface PendingDocumentGuard {
+  channel: "asset" | "code";
+  target: DocumentTarget | null;
+}
 
 /** Modes that behave as documents (tabs); play/world are not documents. */
 const DOCUMENT_MODES: ReadonlySet<EditorMode> = new Set([
@@ -77,8 +92,9 @@ export interface WorkspaceController {
   // activating a tab is still `setEditorMode`, so every existing
   // caller (menus, palette, test bridge) registers its tab for free.
   documentTabs: EditorMode[];
-  pendingDocumentTarget: DocumentTarget | null;
-  setPendingDocumentTarget: (target: DocumentTarget | null) => void;
+  /** TASK-720: guard channel + deferred target as one slot. */
+  pendingDocumentGuard: PendingDocumentGuard | null;
+  setPendingDocumentGuard: (guard: PendingDocumentGuard | null) => void;
   /**
    * TASK-28: remove a document tab (close semantics). The scene tab
    * is the workspace root and never closable here — closing a scene
@@ -103,9 +119,6 @@ export interface WorkspaceController {
    * of bypassing it. Null restores the raw TASK-27 behaviour.
    */
   setExternalModeRequest: (fn: ((mode: EditorMode) => boolean) | null) => void;
-  /** TASK-28: code dirty-guard dialog flag (mirrors pendingBackToScene). */
-  pendingCodeBack: boolean;
-  setPendingCodeBack: (pending: boolean) => void;
   // Multi-select
   selectedIds: Set<string>;
   lastClickedId: string | null;
@@ -117,8 +130,6 @@ export interface WorkspaceController {
   // Dirty guards
   pendingNavigation: NavigationTarget | null;
   setPendingNavigation: (target: NavigationTarget | null) => void;
-  pendingBackToScene: boolean;
-  setPendingBackToScene: (pending: boolean) => void;
   // World Workspace state (read-only in v1; populated by useWorldWorkspace in Slice 4)
   worldDoc: WorldSummary | null;
   worldCatalog: WorldCatalogEntry[];
@@ -149,11 +160,10 @@ export function useEditorWorkspaceController(
 ): WorkspaceController {
   const [editorMode, setEditorModeState] = useState<EditorMode>("scene");
   const [documentTabs, setDocumentTabs] = useState<EditorMode[]>(["scene"]);
-  const [pendingDocumentTarget, setPendingDocumentTarget] =
-    useState<DocumentTarget | null>(null);
+  const [pendingDocumentGuard, setPendingDocumentGuard] =
+    useState<PendingDocumentGuard | null>(null);
   const [documentModeBeforePlay, setDocumentModeBeforePlay] =
     useState<EditorMode | null>(null);
-  const [pendingCodeBack, setPendingCodeBackState] = useState(false);
   const externalModeRequestRef = useRef<((mode: EditorMode) => boolean) | null>(
     null,
   );
@@ -163,9 +173,6 @@ export function useEditorWorkspaceController(
     },
     [],
   );
-  const setPendingCodeBack = useCallback((pending: boolean) => {
-    setPendingCodeBackState(pending);
-  }, []);
   const removeDocumentTab = useCallback((mode: EditorMode) => {
     if (mode === "scene") return;
     setDocumentTabs((prev) => prev.filter((m) => m !== mode));
@@ -201,10 +208,6 @@ export function useEditorWorkspaceController(
   const [lastClickedId, setLastClickedId] = useState<string | null>(null);
   const [pendingNavigation, setPendingNavigation] =
     useState<NavigationTarget | null>(null);
-  const [pendingBackToScene, setPendingBackToSceneState] = useState(false);
-  const setPendingBackToScene = useCallback((pending: boolean) => {
-    setPendingBackToSceneState(pending);
-  }, []);
 
   // World Workspace state (read-only in v1; populated by useWorldWorkspace in Slice 4)
   const [worldDoc, setWorldDoc] = useState<WorldSummary | null>(null);
@@ -327,13 +330,11 @@ export function useEditorWorkspaceController(
     editorMode,
     setEditorMode,
     documentTabs,
-    pendingDocumentTarget,
-    setPendingDocumentTarget,
+    pendingDocumentGuard,
+    setPendingDocumentGuard,
     removeDocumentTab,
     documentModeBeforePlay,
     setExternalModeRequest,
-    pendingCodeBack,
-    setPendingCodeBack,
     selectedIds,
     lastClickedId,
     selectedEntityId,
@@ -343,8 +344,6 @@ export function useEditorWorkspaceController(
     clearSelection,
     pendingNavigation,
     setPendingNavigation,
-    pendingBackToScene,
-    setPendingBackToScene,
     // World Workspace (read-only in v1)
     worldDoc,
     worldCatalog,

@@ -89,6 +89,10 @@ export const PROFILES = {
     // TASK-697: scenes discard bridge/service proof (degraded fixture:
     // missing discard export rejects typed, commit never invoked).
     "frontend/src/services/scenes-discard.test.ts",
+    // TASK-720: discriminated pending-navigation intents + gate
+    // flows (double-click, cancel-during-save, supersede/stale)
+    // for the scene/after-save/document guards.
+    "frontend/src/hooks/scene-navigation-intent.test.ts",
   ],
   all: null,
 };

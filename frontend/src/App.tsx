@@ -175,18 +175,15 @@ function AppInner() {
     clearSelection,
     pendingNavigation,
     setPendingNavigation,
-    pendingBackToScene,
-    setPendingBackToScene,
     // TASK-27 spike: document tabs over the global mode.
     documentTabs,
-    pendingDocumentTarget,
-    setPendingDocumentTarget,
-    // TASK-28: close/play-return/bridge-guard/code-guard surface.
+    // TASK-720: guard channel + deferred target as one slot.
+    pendingDocumentGuard,
+    setPendingDocumentGuard,
+    // TASK-28: close/play-return/bridge-guard surface.
     removeDocumentTab,
     documentModeBeforePlay,
     setExternalModeRequest,
-    pendingCodeBack,
-    setPendingCodeBack,
     bindTestHooks,
   } = workspace;
 
@@ -271,10 +268,10 @@ function AppInner() {
   const [aboutOpen, setAboutOpen] = useState(false);
   const [applyingIds, setApplyingIds] = useState<Set<string>>(new Set());
   const { scenes, currentId, refresh: refreshScenes } = useScenes();
-  const [pendingSwitchId, setPendingSwitchId] = useState<string | null>(null);
-  const [pendingSwitchSource, setPendingSwitchSource] = useState<string | null>(
-    null,
-  );
+  // TASK-720: the pending scene-switch intent lives in
+  // `useSceneHandlers`' gate (destination + payload + generation
+  // in one discriminated value); App no longer mirrors it as a
+  // pair of loosely-coupled strings.
 
   // TASK-28: code editor dirty surface lifted from CodeEditor (which
   // only mounts in code mode) so the document guard can defer mode
@@ -653,15 +650,11 @@ function AppInner() {
         clearSelection,
         setSelectedIds,
         setPendingNavigation,
-        setPendingBackToScene,
-        pendingDocumentTarget,
-        setPendingDocumentTarget,
+        pendingDocumentGuard,
+        setPendingDocumentGuard,
         documentTabs,
         removeDocumentTab,
         documentModeBeforePlay,
-        pendingBackToScene,
-        pendingCodeBack,
-        setPendingCodeBack,
       },
       assets: {
         open: openAsset,
@@ -705,8 +698,6 @@ function AppInner() {
         setRenameRequestTick,
         setCommandPaletteOpen,
         setCheatSheetOpen,
-        setPendingSwitchId,
-        setPendingSwitchSource,
         setLeftCollapsed,
         setFocusedFloatingPanel,
         setApplyingIds,
@@ -739,7 +730,6 @@ function AppInner() {
       entities: scene?.entities ?? [],
       sceneFeature,
     },
-    { id: pendingSwitchId, source: pendingSwitchSource },
   );
 
   // TASK-28: route the `__setEditorMode` bridge through the same
@@ -1005,10 +995,10 @@ function AppInner() {
       aboutOpen={aboutOpen}
       commandPaletteOpen={commandPaletteOpen}
       cheatSheetOpen={cheatSheetOpen}
-      pendingSwitchId={pendingSwitchId}
-      pendingSwitchSource={pendingSwitchSource}
-      pendingBackToScene={pendingBackToScene}
-      pendingCodeBack={pendingCodeBack}
+      pendingSceneGuardIntent={handlers.pendingSceneGuardIntent}
+      sceneGuardBusy={handlers.sceneGuardBusy}
+      pendingDocumentGuard={pendingDocumentGuard}
+      documentGuardBusy={handlers.documentGuardBusy}
       codeDirty={codeDirty}
       codeFileName={codeFileName}
       documentTabs={documentTabs}

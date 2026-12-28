@@ -113,7 +113,22 @@ import { resolveMultiEditDestinations } from "./multiSelectProjection";
 import { confirmSaveReceipt } from "./scene-list-reconciliation";
 import type { SceneListObservation } from "./useScenes";
 import type { NavigationTarget } from "../types/navigation";
-import type { DocumentTarget } from "./useEditorWorkspaceController";
+import type {
+  DocumentTarget,
+  PendingDocumentGuard,
+} from "./useEditorWorkspaceController";
+import {
+  afterSaveIntentFromSceneGuard,
+  afterSavePlayWindowIntent,
+  documentGuardIntent,
+  importBackupIntent,
+  openSampleIntent,
+  sceneSwitchIntent,
+  type AfterSaveIntent,
+  type DocumentGuardChannel,
+  type DocumentGuardIntent,
+  type SceneGuardIntent,
+} from "./scene-navigation-intent";
 import type { ToastSeverity } from "./useToasts";
 
 /** Toast shorthand used everywhere inside App.tsx. */
@@ -233,18 +248,14 @@ export interface WorkspaceApi {
   clearSelection: () => void;
   setSelectedIds: (ids: Set<string>) => void;
   setPendingNavigation: (target: NavigationTarget | null) => void;
-  setPendingBackToScene: (pending: boolean) => void;
-  // TASK-27 spike: deferred guarded navigation target.
-  pendingDocumentTarget: DocumentTarget | null;
-  setPendingDocumentTarget: (target: DocumentTarget | null) => void;
+  // TASK-720: guard channel + deferred target as one slot.
+  pendingDocumentGuard: PendingDocumentGuard | null;
+  setPendingDocumentGuard: (guard: PendingDocumentGuard | null) => void;
   // TASK-28: tab list (close fallback + play return), tab removal,
-  // play-return memory, and the code dirty-guard dialog flag.
+  // and play-return memory.
   documentTabs: EditorMode[];
   removeDocumentTab: (mode: EditorMode) => void;
   documentModeBeforePlay: EditorMode | null;
-  pendingBackToScene: boolean;
-  pendingCodeBack: boolean;
-  setPendingCodeBack: (pending: boolean) => void;
 }
 
 /**
@@ -310,8 +321,6 @@ export interface DialogFlagsApi {
   setRenameRequestTick: (updater: (prev: number) => number) => void;
   setCommandPaletteOpen: (open: boolean) => void;
   setCheatSheetOpen: (open: boolean) => void;
-  setPendingSwitchId: (id: string | null) => void;
-  setPendingSwitchSource: (source: string | null) => void;
   setLeftCollapsed: (collapsed: boolean | ((prev: boolean) => boolean)) => void;
   setFocusedFloatingPanel: (id: PanelId | null) => void;
   setApplyingIds: (updater: (prev: Set<string>) => Set<string>) => void;
@@ -398,53 +407,15 @@ export interface EntityWithComponents {
   }>;
 }
 
-export interface PendingSwitch {
-  id: string | null;
-  source: string | null;
-}
-
-// TASK-538: an Open Sample intent rides the SAME single dirty gate
-// as scene-tab switches — `PendingSwitch.id` holds
-// `sample:<SampleId>` instead of a scene id while the
-// UnsavedChangesDialog is open, and the Save/Discard continuations
-// branch to the sample opener. One dialog, one resolution
-// semantics (receipt-confirmed save, real discard, cancel keeps
-// editing); no second dialog or parallel guard state.
-const SAMPLE_SWITCH_PREFIX = "sample:";
-
-function sampleSwitchId(id: SampleId): string {
-  return `${SAMPLE_SWITCH_PREFIX}${id}`;
-}
-
-function sampleIdOfSwitch(switchId: string | null): SampleId | null {
-  if (!switchId?.startsWith(SAMPLE_SWITCH_PREFIX)) return null;
-  const id = switchId.slice(SAMPLE_SWITCH_PREFIX.length);
-  return id in SAMPLES ? (id as SampleId) : null;
-}
-
-// TASK-523: a validated project-backup import rides the SAME single
-// dirty gate as Open Sample (above) — PendingSwitch.id holds this
-// sentinel while UnsavedChangesDialog is open, and the Save/Discard
-// continuations branch to the import continuation once the dirty
-// work is resolved. The validated bytes live in a ref, never in
-// dialog state.
-const IMPORT_SWITCH_ID = "import-backup";
-
-function isImportSwitch(switchId: string | null): boolean {
-  return switchId === IMPORT_SWITCH_ID;
-}
-
-// TASK-581: a "save first" native-window package for a scene with
-// no registered identity rides the same naming-modal deferral —
-// PendingSwitchAfterSave holds this sentinel while the naming
-// modal is open, and the confirmed save builds the package from
-// the just-saved revision. The chosen mode lives in a ref, never
-// in dialog state that a re-render could lose.
-const PLAY_WINDOW_SWITCH_ID = "play-window-581";
-
-function isPlayWindowSwitch(switchId: string | null): boolean {
-  return switchId === PLAY_WINDOW_SWITCH_ID;
-}
+// TASK-720 (R26 b13): the scene dirty guard, the naming-modal
+// deferral and the document guards below resolve discriminated
+// `SceneGuardIntent` / `AfterSaveIntent` / `DocumentGuardIntent`
+// values (`./scene-navigation-intent.ts`) through
+// `PendingIntentGate` — destination, payload and generation travel
+// together. The pre-b13 magic-string slots (`sample:<id>`,
+// `import-backup`, `play-window-581`) and their side payload refs
+// are gone: one dialog, one resolution semantics, no stale reply
+// can navigate.
 
 /**
  * TASK-542/TASK-709: the Rust `load_project` binding signals the
@@ -610,8 +581,14 @@ export interface SceneHandlers {
   handleSaveSceneInPlace: (id: string) => Promise<void>;
   handleDiscardSceneInPlace: (id: string) => Promise<void>;
   handleCancelSwitch: () => void;
-  pendingSwitchId: string | null;
-  pendingSwitchSource: string | null;
+  /**
+   * TASK-720: the live scene-guard intent while
+   * `UnsavedChangesDialog` is open (destination + payload +
+   * generation in one discriminated value), null otherwise.
+   */
+  pendingSceneGuardIntent: SceneGuardIntent | null;
+  /** TASK-720: a scene-guard Save/Discard flight is resolving. */
+  sceneGuardBusy: boolean;
 
   // ── Asset authoring ───────────────────────────────────────────────────
   handleOpenAsset: (assetId: string) => Promise<void>;
@@ -637,11 +614,13 @@ export interface SceneHandlers {
   handleCodeDiscardAndLeave: () => Promise<void>;
   handleCodeCancelBack: () => void;
   /**
-   * TASK-510: a code-leave save/discard flight is in progress, so
-   * the AppShell dialog can render busy (Save/Discard disabled,
-   * Cancel live) — same single-resolution gate as TASK-492.
+   * TASK-510/TASK-720: a document-leave (asset or code)
+   * save/discard flight is in progress, so the AppShell dialogs
+   * can render busy (Save/Discard disabled, Cancel live) — the
+   * same single-resolution gate as TASK-492, now shared by both
+   * channels.
    */
-  codeLeaveBusy: boolean;
+  documentGuardBusy: boolean;
   // TASK-28: close a document tab (guarded when dirty).
   handleCloseDocumentTab: (mode: EditorMode) => void;
 
@@ -770,7 +749,6 @@ export interface SceneHandlers {
  */
 export function useSceneHandlers(
   ctx: SceneHandlersContext,
-  pendingSwitch: PendingSwitch,
 ): SceneHandlers {
   const {
     scene,
@@ -803,32 +781,124 @@ export function useSceneHandlers(
     [injectedSceneFeature, scenes.refresh],
   );
 
-  // TASK-493 (R11-D) AC3: deferred scene-switch intent for the
-  // guard's Save route when the current scene has no id-verified
-  // registered identity. The first-save naming modal runs first
-  // (same policy as Ctrl+S, with Cancel); only a confirmed save
-  // executes the switch. Cancel drops the intent and leaves the
-  // guard dialog open, still editing the unsaved scene.
-  const pendingSwitchAfterSaveRef = useRef<string | null>(null);
-
-  // TASK-523: validated backup bytes awaiting guard resolution +
-  // restore, and the continuation handle earlier-defined callbacks
-  // (the naming-modal confirm above the import block) invoke
-  // without a forward reference. Declared here, assigned in the
-  // TASK-523 block below on every render.
-  const pendingBackupRef = useRef<ValidatedBackup | null>(null);
-
-  // TASK-581: native-window handoff dialog state + the deferred
-  // save-first intent (mode chosen before the naming modal) and
-  // the flight token that lets Cancel invalidate a build in
-  // progress. The builder itself is defined in the TASK-581 block
-  // below and reached from handleSaveConfirm through this ref
-  // (same forward-reference pattern as the backup import).
-  const [playWindowDialogState, setPlayWindowDialogState] =
-    useState<PlayWindowDialogState>({ kind: "closed" });
-  const pendingPlayWindowRef = useRef<{ mode: PlayWindowHandoffMode } | null>(
+  // TASK-720 (R26 b13): three single-resolution gates own every
+  // deferred navigation. Destination, payload and generation are
+  // offered atomically; a resolution flight claims its
+  // continuation at most once by intent id; Cancel settles
+  // synchronously so a late completion navigates nowhere; a
+  // newer offer supersedes the previous intent outright. React
+  // state below only mirrors gate occupancy for dialog rendering.
+  const sceneGuardGateRef = useRef<PendingIntentGate<SceneGuardIntent> | null>(
     null,
   );
+  if (sceneGuardGateRef.current === null) {
+    sceneGuardGateRef.current = new PendingIntentGate<SceneGuardIntent>();
+  }
+  const sceneGuardSeqRef = useRef(0);
+  const [pendingSceneGuardIntent, setPendingSceneGuardIntent] =
+    useState<SceneGuardIntent | null>(null);
+  const [sceneGuardBusy, setSceneGuardBusy] = useState(false);
+  const syncSceneGuardBusy = useCallback(() => {
+    setSceneGuardBusy(sceneGuardGateRef.current?.busy ?? false);
+  }, []);
+  const offerSceneGuard = useCallback((intent: SceneGuardIntent) => {
+    sceneGuardGateRef.current?.open(intent);
+    setPendingSceneGuardIntent(intent);
+    setSceneGuardBusy(false);
+  }, []);
+  const clearSceneGuard = useCallback(() => {
+    sceneGuardGateRef.current?.cancel();
+    setPendingSceneGuardIntent(null);
+    setSceneGuardBusy(false);
+  }, []);
+
+  // TASK-493 (R11-D) AC3: the guard's Save route for a scene with
+  // no id-verified registered identity defers here while the
+  // first-save naming modal runs (Cancel there drops the intent
+  // and its payload, still editing the unsaved scene). The
+  // TASK-523 backup import and the TASK-581 save-first
+  // native-window package ride this same slot.
+  const afterSaveGateRef = useRef<PendingIntentGate<AfterSaveIntent> | null>(
+    null,
+  );
+  if (afterSaveGateRef.current === null) {
+    afterSaveGateRef.current = new PendingIntentGate<AfterSaveIntent>();
+  }
+  const afterSaveSeqRef = useRef(0);
+
+  // TASK-510/TASK-720: the document guards (asset + code) share
+  // one gate — channel, target and generation offered together.
+  const documentGuardGateRef =
+    useRef<PendingIntentGate<DocumentGuardIntent> | null>(null);
+  if (documentGuardGateRef.current === null) {
+    documentGuardGateRef.current = new PendingIntentGate<DocumentGuardIntent>();
+  }
+  const documentGuardSeqRef = useRef(0);
+  const [documentGuardBusy, setDocumentGuardBusy] = useState(false);
+  const syncDocumentGuardBusy = useCallback(() => {
+    setDocumentGuardBusy(documentGuardGateRef.current?.busy ?? false);
+  }, []);
+  const offerDocumentGuard = useCallback(
+    (channel: DocumentGuardChannel, target: DocumentTarget | null) => {
+      const intent = documentGuardIntent(
+        ++documentGuardSeqRef.current,
+        channel,
+        target,
+      );
+      documentGuardGateRef.current?.open(intent);
+      workspace.setPendingDocumentGuard({ channel, target });
+      syncDocumentGuardBusy();
+    },
+    [workspace, syncDocumentGuardBusy],
+  );
+  const clearDocumentGuard = useCallback(() => {
+    documentGuardGateRef.current?.cancel();
+    workspace.setPendingDocumentGuard(null);
+    syncDocumentGuardBusy();
+  }, [workspace, syncDocumentGuardBusy]);
+  // Defensive lazy offer (TASK-510 pattern): if a leave handler
+  // fires while the gate holds no intent but the workspace guard
+  // slot is set, re-offer from that slot so the resolution still
+  // claims by id instead of trusting render state.
+  const ensureDocumentGuardIntent = useCallback(
+    (channel: DocumentGuardChannel): void => {
+      const gate = documentGuardGateRef.current;
+      if (!gate || gate.intent !== null) return;
+      const guard = workspace.pendingDocumentGuard;
+      if (guard?.channel === channel) {
+        gate.open(
+          documentGuardIntent(
+            ++documentGuardSeqRef.current,
+            channel,
+            guard.target,
+          ),
+        );
+      }
+    },
+    [workspace],
+  );
+
+  // The continuation handle earlier-defined callbacks (the
+  // naming-modal confirm above the import block) invoke without a
+  // forward reference. Declared here, assigned in the TASK-523
+  // block below on every render.
+  const continueImportRef = useRef<
+    | ((opts: {
+        backup: ValidatedBackup;
+        skipSceneCheck?: boolean;
+        skipCodeCheck?: boolean;
+        skipAssetCheck?: boolean;
+      }) => void)
+    | null
+  >(null);
+
+  // TASK-581: native-window handoff dialog state and the flight
+  // token that lets Cancel invalidate a build in progress. The
+  // builder itself is defined in the TASK-581 block below and
+  // reached from handleSaveConfirm through this ref (same
+  // forward-reference pattern as the backup import).
+  const [playWindowDialogState, setPlayWindowDialogState] =
+    useState<PlayWindowDialogState>({ kind: "closed" });
   const playWindowTokenRef = useRef(0);
   // TASK-586/TASK-692: Build/Export dialog state machine lives in
   // BuildExportDialogController (mode-aware titles/toasts, flight
@@ -868,14 +938,7 @@ export function useSceneHandlers(
       }) => Promise<void>)
     | null
   >(null);
-  const continueImportRef = useRef<
-    | ((opts: {
-        skipSceneCheck?: boolean;
-        skipCodeCheck?: boolean;
-        skipAssetCheck?: boolean;
-      }) => void)
-    | null
-  >(null);
+
 
   // TASK-496: selection intent current at any instant, mirrored
   // into a ref so an async completion reads the intent as of
@@ -984,7 +1047,7 @@ export function useSceneHandlers(
   // request registration). It returns true only when the switch
   // happened immediately; false means a dirty guard dialog is now
   // open with the intended target deferred in
-  // `workspace.pendingDocumentTarget`.
+  // `workspace.pendingDocumentGuard`.
   //
   // Guard asymmetry, by mount ownership (measured in TASK-27):
   // - Asset dirty lives in App-level `useSceneAssets` + the single
@@ -997,18 +1060,15 @@ export function useSceneHandlers(
   // backend log/registry and survive (TASK-27 AC1); scene-document
   // switches are guarded separately at the scene-tab level.
   const guardDialogOpen =
-    pendingSwitch.id !== null ||
-    workspace.pendingDocumentTarget !== null ||
-    workspace.pendingBackToScene ||
-    workspace.pendingCodeBack;
+    pendingSceneGuardIntent !== null ||
+    workspace.pendingDocumentGuard !== null;
 
   const requestMode = useCallback(
     (mode: EditorMode): boolean => {
       if (mode === workspace.editorMode) return true;
       if (guardDialogOpen) return false;
       if (workspace.editorMode === "code" && code.dirty) {
-        workspace.setPendingDocumentTarget({ type: "mode", mode });
-        workspace.setPendingCodeBack(true);
+        offerDocumentGuard("code", { type: "mode", mode });
         return false;
       }
       if (
@@ -1016,14 +1076,13 @@ export function useSceneHandlers(
         assets.dirty &&
         DOCUMENT_TARGET_MODES.has(mode)
       ) {
-        workspace.setPendingDocumentTarget({ type: "mode", mode });
-        workspace.setPendingBackToScene(true);
+        offerDocumentGuard("asset", { type: "mode", mode });
         return false;
       }
       workspace.setEditorMode(mode);
       return true;
     },
-    [workspace, assets, code, guardDialogOpen],
+    [workspace, assets, code, guardDialogOpen, offerDocumentGuard],
   );
 
   // Defer a scene-document target (tab switch / create) behind the
@@ -1035,18 +1094,16 @@ export function useSceneHandlers(
     (target: DocumentTarget): boolean => {
       if (guardDialogOpen) return true;
       if (workspace.editorMode === "asset-authoring" && assets.dirty) {
-        workspace.setPendingDocumentTarget(target);
-        workspace.setPendingBackToScene(true);
+        offerDocumentGuard("asset", target);
         return true;
       }
       if (workspace.editorMode === "code" && code.dirty) {
-        workspace.setPendingDocumentTarget(target);
-        workspace.setPendingCodeBack(true);
+        offerDocumentGuard("code", target);
         return true;
       }
       return false;
     },
-    [guardDialogOpen, workspace, assets, code],
+    [guardDialogOpen, workspace, assets, code, offerDocumentGuard],
   );
 
   // Fallback activation after closing a tab: scene when present,
@@ -1197,58 +1254,67 @@ export function useSceneHandlers(
   const handleSaveConfirm = useCallback(
     async (name: string) => {
       dialogs.setSaveModalOpen(false);
+      // TASK-720: with a deferred intent offered, claim its
+      // flight once — a double confirm neither saves nor
+      // continues twice. A plain save (no intent offered) keeps
+      // its existing single-save shape.
+      const afterSaveGate = afterSaveGateRef.current;
+      let claimed: AfterSaveIntent | null = null;
+      if (afterSaveGate?.intent) {
+        claimed = afterSaveGate.beginSave();
+        if (!claimed) return;
+      }
       const saved = await saveSceneByName(name);
-      // TASK-493 AC3: a deferred guard Save-and-Switch intent runs
-      // only after the naming-modal save confirmed by registered
-      // identity. Failure keeps the guard dialog state untouched
-      // (saveSceneByName already surfaced the cause).
-      const switchTarget = pendingSwitchAfterSaveRef.current;
-      pendingSwitchAfterSaveRef.current = null;
-      if (saved && switchTarget) {
+      if (!claimed || !afterSaveGate) return;
+      if (!saved) {
+        // TASK-493 AC3: a failed naming save drops the deferred
+        // intent with its payload (saveSceneByName already
+        // surfaced the cause); nothing navigates.
+        afterSaveGate.cancel();
+        return;
+      }
+      const intent = afterSaveGate.claimSaveContinuation(claimed.intentId);
+      if (!intent) return;
+      switch (intent.kind) {
         // TASK-538: a deferred Open Sample intent (provisional /
         // name-anchored current scene routed through this naming
-        // modal) opens the sample instead of switching scenes; the
-        // pending switch was already cleared when the modal opened
-        // and openSampleNow surfaces failures by toast.
-        const sampleId = sampleIdOfSwitch(switchTarget);
-        if (sampleId) {
-          await openSampleNow(sampleId);
+        // modal) opens the sample instead of switching scenes;
+        // openSampleNow surfaces failures by toast.
+        case "open-sample":
+          await openSampleNow(intent.sampleId);
           return;
-        }
-        // TASK-523: deferred validated-backup import — the save just
-        // confirmed, so continue through any remaining guards
-        // (code/asset) to the replacement confirmation/restore.
-        // Via the ref: the continuation is defined below this
-        // callback (assigned every render before any click).
-        if (isImportSwitch(switchTarget)) {
-          continueImportRef.current?.({ skipSceneCheck: true });
+        // TASK-523: deferred validated-backup import — the save
+        // just confirmed, so continue through any remaining
+        // guards (code/asset) to the replacement
+        // confirmation/restore. Via the ref: the continuation is
+        // defined below this callback (assigned every render
+        // before any click).
+        case "import-backup":
+          continueImportRef.current?.({
+            backup: intent.backup,
+            skipSceneCheck: true,
+          });
           return;
-        }
         // TASK-581: the naming-modal save just confirmed — build
         // the native-window package from the saved revision (the
         // dialog reopens in its done state with the command).
-        if (isPlayWindowSwitch(switchTarget)) {
-          const pending = pendingPlayWindowRef.current;
-          pendingPlayWindowRef.current = null;
-          if (pending) {
-            await buildPlayWindowRef.current?.({
-              mode: pending.mode,
-              revision: "saved-after-save",
-              token: playWindowTokenRef.current,
-            });
+        case "play-window":
+          await buildPlayWindowRef.current?.({
+            mode: intent.mode,
+            revision: "saved-after-save",
+            token: playWindowTokenRef.current,
+          });
+          return;
+        case "scene-switch":
+          try {
+            await sceneSwitchCommit(intent.sceneId);
+          } catch (e) {
+            addToast(`Save succeeded but switching failed: ${e}`, "error");
+            return;
           }
+          await scene.refresh();
+          await scenes.refresh();
           return;
-        }
-        try {
-          await sceneSwitchCommit(switchTarget);
-        } catch (e) {
-          addToast(`Save succeeded but switching failed: ${e}`, "error");
-          return;
-        }
-        dialogs.setPendingSwitchId(null);
-        dialogs.setPendingSwitchSource(null);
-        await scene.refresh();
-        await scenes.refresh();
       }
     },
     [dialogs, saveSceneByName, scene, scenes, addToast, openSampleNow],
@@ -1259,20 +1325,16 @@ export function useSceneHandlers(
   // tab and its dirty state are preserved exactly as edited (the
   // user may re-trigger the switch from the tab).
   const handleSaveCancel = useCallback(() => {
-    // TASK-523: cancelling the naming modal also cancels a deferred
-    // backup import (its bytes must never restore behind a later,
-    // unrelated save).
-    if (isImportSwitch(pendingSwitchAfterSaveRef.current)) {
-      pendingBackupRef.current = null;
-    }
-    // TASK-581: cancelling the naming modal also cancels the
-    // deferred native-window package (the draft stays exactly as
-    // edited; reopen the dialog to retry).
-    if (isPlayWindowSwitch(pendingSwitchAfterSaveRef.current)) {
-      pendingPlayWindowRef.current = null;
+    // TASK-720: cancelling the naming modal drops the deferred
+    // intent with its payload in the same settle — a backup
+    // import's bytes can never restore behind a later, unrelated
+    // save, and a deferred native-window package dies with its
+    // mode (the draft stays exactly as edited; reopen to retry).
+    const gate = afterSaveGateRef.current;
+    if (gate?.intent?.kind === "play-window") {
       playWindowTokenRef.current += 1;
     }
-    pendingSwitchAfterSaveRef.current = null;
+    gate?.cancel();
     dialogs.setSaveModalOpen(false);
   }, [dialogs]);
 
@@ -1363,7 +1425,7 @@ export function useSceneHandlers(
   // the mount + load_project in openSampleNow would silently
   // replace the edited document (UX audit shots 51-52), so the
   // intent defers behind the SAME UnsavedChangesDialog gate as
-  // scene-tab switches (sampleSwitchId in PendingSwitch.id): Save
+  // scene-tab switches (one discriminated scene-guard intent): Save
   // persists then opens, Discard opens without saving, Cancel
   // keeps the document, its dirty state and focus untouched. A
   // clean document opens directly. While any guard dialog is
@@ -1373,15 +1435,18 @@ export function useSceneHandlers(
       if (guardDialogOpen) return;
       if (scenes.currentDirty) {
         const current = scenes.scenes.find((s) => s.id === scenes.currentId);
-        dialogs.setPendingSwitchId(sampleSwitchId(id));
-        dialogs.setPendingSwitchSource(
-          current?.name ?? scenes.currentId ?? "Current scene",
+        offerSceneGuard(
+          openSampleIntent(
+            ++sceneGuardSeqRef.current,
+            id,
+            current?.name ?? scenes.currentId ?? "Current scene",
+          ),
         );
         return;
       }
       await openSampleNow(id);
     },
-    [guardDialogOpen, scenes, dialogs, openSampleNow],
+    [guardDialogOpen, scenes, openSampleNow, offerSceneGuard],
   );
 
   // ── TASK-523: project backup export/import ─────────────────────
@@ -1400,10 +1465,18 @@ export function useSceneHandlers(
   // loop the dialog.
   const [projectBackupConfirmMessage, setProjectBackupConfirmMessage] =
     useState<string | null>(null);
+  // TASK-720: the replacement-confirmation payload, claimed — and
+  // cleared — synchronously by Confirm/Cancel, so a double-click
+  // cannot restore twice and a cancelled confirmation drops its
+  // bytes with the same settle.
+  const pendingRestoreRef = useRef<ValidatedBackup | null>(null);
+  const claimPendingRestore = useCallback((): ValidatedBackup | null => {
+    const backup = pendingRestoreRef.current;
+    pendingRestoreRef.current = null;
+    return backup;
+  }, []);
 
-  const doRestoreNow = useCallback(async () => {
-    const validated = pendingBackupRef.current;
-    if (!validated) return;
+  const doRestoreNow = useCallback(async (validated: ValidatedBackup) => {
     try {
       await ensureStorageQuota(backupPayloadBytes(validated));
       const { written, deleted } = await restoreBackupToOpfs(validated);
@@ -1419,7 +1492,6 @@ export function useSceneHandlers(
       if (!selectionSetMoved(intentBefore, intentAtDispatch())) {
         workspace.setSelectedEntityId(null);
       }
-      pendingBackupRef.current = null;
       // A code draft / asset document open over the replaced files
       // would keep showing the OLD project text: leave those modes
       // (their guards already resolved above) so the restored
@@ -1456,16 +1528,20 @@ export function useSceneHandlers(
 
   const continueImportAfterGuards = useCallback(
     async (opts: {
+      backup: ValidatedBackup;
       skipSceneCheck?: boolean;
       skipCodeCheck?: boolean;
       skipAssetCheck?: boolean;
     }) => {
-      if (!pendingBackupRef.current) return;
+      const backup = opts.backup;
       if (!opts.skipSceneCheck && scenes.currentDirty) {
         const current = scenes.scenes.find((s) => s.id === scenes.currentId);
-        dialogs.setPendingSwitchId(IMPORT_SWITCH_ID);
-        dialogs.setPendingSwitchSource(
-          current?.name ?? scenes.currentId ?? "Current scene",
+        offerSceneGuard(
+          importBackupIntent(
+            ++sceneGuardSeqRef.current,
+            backup,
+            current?.name ?? scenes.currentId ?? "Current scene",
+          ),
         );
         return;
       }
@@ -1474,8 +1550,7 @@ export function useSceneHandlers(
         workspace.editorMode === "code" &&
         code.dirty
       ) {
-        workspace.setPendingDocumentTarget({ type: "import-backup" });
-        workspace.setPendingCodeBack(true);
+        offerDocumentGuard("code", { type: "import-backup", backup });
         return;
       }
       if (
@@ -1483,8 +1558,7 @@ export function useSceneHandlers(
         workspace.editorMode === "asset-authoring" &&
         assets.dirty
       ) {
-        workspace.setPendingDocumentTarget({ type: "import-backup" });
-        workspace.setPendingBackToScene(true);
+        offerDocumentGuard("asset", { type: "import-backup", backup });
         return;
       }
       let destinationFiles: string[];
@@ -1496,13 +1570,13 @@ export function useSceneHandlers(
           (p) => !isEditorUiOpfsFile(p),
         );
       } catch (e) {
-        pendingBackupRef.current = null;
         addToast(`Import project backup failed: ${e}`, "error");
         return;
       }
       if (destinationFiles.length > 0) {
-        const count = pendingBackupRef.current.files.size;
-        const draft = pendingBackupRef.current.manifest.codeDraft;
+        const count = backup.files.size;
+        const draft = backup.manifest.codeDraft;
+        pendingRestoreRef.current = backup;
         setProjectBackupConfirmMessage(
           `Replace the project stored in this browser with the backup ` +
             `(${count} file(s)${draft ? `, including the code draft for ${draft.path}` : ""})? ` +
@@ -1510,9 +1584,18 @@ export function useSceneHandlers(
         );
         return;
       }
-      await doRestoreNow();
+      await doRestoreNow(backup);
     },
-    [scenes, code, assets, workspace, dialogs, addToast, doRestoreNow],
+    [
+      scenes,
+      code,
+      assets,
+      workspace,
+      addToast,
+      doRestoreNow,
+      offerSceneGuard,
+      offerDocumentGuard,
+    ],
   );
   continueImportRef.current = (opts) => {
     void continueImportAfterGuards(opts);
@@ -1569,7 +1652,7 @@ export function useSceneHandlers(
   // package only: OPFS, the dirty flag and undo history are never
   // touched. Save-first reuses the receipt-confirmed save above;
   // for an unregistered scene it defers through the naming modal
-  // (PLAY_WINDOW_SWITCH_ID), exactly like the backup import.
+  // (the after-save intent), exactly like the backup import.
   const doBuildPlayWindow = useCallback(
     async (args: {
       mode: PlayWindowHandoffMode;
@@ -1678,9 +1761,10 @@ export function useSceneHandlers(
         // No registered identity to save under: the existing
         // naming modal runs first (Cancel there cancels the
         // package too); its confirmed save continues below via
-        // PLAY_WINDOW_SWITCH_ID in handleSaveConfirm.
-        pendingPlayWindowRef.current = { mode: args.mode };
-        pendingSwitchAfterSaveRef.current = PLAY_WINDOW_SWITCH_ID;
+        // the after-save intent in handleSaveConfirm.
+        afterSaveGateRef.current?.open(
+          afterSavePlayWindowIntent(++afterSaveSeqRef.current, args.mode),
+        );
         setPlayWindowDialogState({ kind: "closed" });
         dialogs.setSaveModalOpen(true);
         return;
@@ -1697,7 +1781,8 @@ export function useSceneHandlers(
 
   const handlePlayWindowCancel = useCallback(() => {
     playWindowTokenRef.current += 1;
-    pendingPlayWindowRef.current = null;
+    const gate = afterSaveGateRef.current;
+    if (gate?.intent?.kind === "play-window") gate.cancel();
     setPlayWindowDialogState({ kind: "closed" });
   }, []);
 
@@ -1765,31 +1850,32 @@ export function useSceneHandlers(
         );
         return;
       }
+      let backup: ValidatedBackup;
       try {
         const bytes = new Uint8Array(await file.arrayBuffer());
-        pendingBackupRef.current = await validateBackup(bytes);
+        backup = await validateBackup(bytes);
       } catch (e) {
-        pendingBackupRef.current = null;
         addToast(
           `Import project backup failed: ${e} Nothing was imported.`,
           "error",
         );
         return;
       }
-      await continueImportAfterGuards({});
+      await continueImportAfterGuards({ backup });
     },
     [guardDialogOpen, addToast, continueImportAfterGuards],
   );
 
   const handleProjectBackupConfirm = useCallback(async () => {
     setProjectBackupConfirmMessage(null);
-    await doRestoreNow();
-  }, [doRestoreNow]);
+    const backup = claimPendingRestore();
+    if (backup) await doRestoreNow(backup);
+  }, [doRestoreNow, claimPendingRestore]);
 
   const handleProjectBackupCancel = useCallback(() => {
     setProjectBackupConfirmMessage(null);
-    pendingBackupRef.current = null;
-  }, []);
+    claimPendingRestore();
+  }, [claimPendingRestore]);
 
   // TASK-542: actions of the no-saved-project dialog `handleLoad`
   // opens on the expected first-run absence. Each action closes
@@ -2212,22 +2298,32 @@ export function useSceneHandlers(
       // backend flag below remains as a second line of defence.
       if (scenes.currentDirty && id !== scenes.currentId) {
         const current = scenes.scenes.find((s) => s.id === scenes.currentId);
-        dialogs.setPendingSwitchId(id);
-        dialogs.setPendingSwitchSource(current?.name ?? scenes.currentId);
+        offerSceneGuard(
+          sceneSwitchIntent(
+            ++sceneGuardSeqRef.current,
+            id,
+            current?.name ?? scenes.currentId ?? "Current scene",
+          ),
+        );
         await scene.refresh();
         return false;
       }
       const result = await sceneSwitch(id);
       if (result.dirtyPromptRequired) {
-        dialogs.setPendingSwitchId(id);
-        dialogs.setPendingSwitchSource(result.sourceName);
+        offerSceneGuard(
+          sceneSwitchIntent(
+            ++sceneGuardSeqRef.current,
+            id,
+            result.sourceName ?? "Current scene",
+          ),
+        );
         await scene.refresh();
         return false;
       }
       await scene.refresh();
       return true;
     },
-    [scene, dialogs, scenes],
+    [scene, scenes, offerSceneGuard],
   );
   // TASK-586: diagnostic locate (defined earlier in the file)
   // reaches the raw switch through this ref.
@@ -2406,7 +2502,15 @@ export function useSceneHandlers(
   );
 
   const handleSaveAndSwitch = useCallback(async () => {
-    if (!pendingSwitch.id) return;
+    // TASK-720: claim the guard flight once per intent — a
+    // double-click cannot save or navigate twice; Cancel during
+    // the flight (gate settle) makes the claim below fail, so a
+    // late save completion navigates nowhere.
+    const gate = sceneGuardGateRef.current;
+    if (!gate) return;
+    const claimed = gate.beginSave();
+    if (!claimed) return;
+    syncSceneGuardBusy();
     const currentScene = scenes.scenes.find((s) => s.id === scenes.currentId);
     // TASK-138 (D137-B): save under the scene's own name (registry
     // entry name, falling back to its id) — never a stale doc name.
@@ -2416,21 +2520,23 @@ export function useSceneHandlers(
     // destination for the raw save_scene path — its first save must
     // run the full reconcile (persist + register + reopen) and only
     // continue the switch when that succeeded (TASK-38 AC3: a failed
-    // save must not switch away as if it had succeeded). On failure
-    // stay behind the guard dialog; saveSceneByName already toasted.
+    // save must not switch away as if it had succeeded).
     // TASK-493 (R11-D) AC3: guardar-al-cambiar shares Ctrl+S's
     // first-name policy — provisional AND name-anchored currents
     // (neither id-verified) open the naming modal instead of saving
-    // silently under the working title; the switch intent is
-    // deferred into handleSaveConfirm (Cancel drops it). The guard
-    // dialog closes as the modal opens (same resolution shape as
-    // TASK-488's in-place route): the deferred intent in the ref is
-    // the sole continuation, and Cancel simply returns to editing
-    // the unsaved scene.
+    // silently under the working title; the intent is transferred
+    // whole (destination + payload) into handleSaveConfirm's gate
+    // (Cancel there drops it). The guard dialog closes as the
+    // modal opens; Cancel simply returns to editing the unsaved
+    // scene.
     if (currentScene?.provisional || currentScene?.nameAnchored) {
-      pendingSwitchAfterSaveRef.current = pendingSwitch.id;
-      dialogs.setPendingSwitchId(null);
-      dialogs.setPendingSwitchSource(null);
+      afterSaveGateRef.current?.open(
+        afterSaveIntentFromSceneGuard(
+          ++afterSaveSeqRef.current,
+          claimed,
+        ),
+      );
+      clearSceneGuard();
       dialogs.setSaveModalOpen(true);
       return;
     } else if (saveName) {
@@ -2438,41 +2544,44 @@ export function useSceneHandlers(
       // no divergent raw `save_scene` confirmation. A refused save
       // (failure, or draft advanced during the write) surfaces its
       // typed cause via saveSceneByName and must not switch away
-      // from the unsaved scene as if it had succeeded (TASK-38 AC3).
+      // from the unsaved scene as if it had succeeded (TASK-38 AC3):
+      // re-arm the same intent behind the still-open dialog.
       const saved = await saveSceneByName(saveName);
       if (!saved) {
+        gate.failSave(claimed.intentId);
+        syncSceneGuardBusy();
         return;
       }
     }
-    // TASK-538: Open Sample intent — the save just confirmed, so
-    // open the example instead of switching scenes (the
-    // provisional/name-anchored route returns above into the
-    // naming modal; its confirm continues in handleSaveConfirm).
-    // Clear the gate before opening: the mount is async and
-    // openSampleNow surfaces failures by toast, so the dialog
-    // must not linger over the example.
-    const sampleId = sampleIdOfSwitch(pendingSwitch.id);
-    if (sampleId) {
-      dialogs.setPendingSwitchId(null);
-      dialogs.setPendingSwitchSource(null);
-      await openSampleNow(sampleId);
-      return;
+    const intent = gate.claimSaveContinuation(claimed.intentId);
+    syncSceneGuardBusy();
+    if (!intent) return;
+    setPendingSceneGuardIntent(null);
+    switch (intent.kind) {
+      // TASK-538: Open Sample intent — the save just confirmed,
+      // so open the example instead of switching scenes (the
+      // provisional/name-anchored route returns above into the
+      // naming modal; its confirm continues in
+      // handleSaveConfirm).
+      case "open-sample":
+        await openSampleNow(intent.sampleId);
+        return;
+      // TASK-523: deferred validated-backup import — save
+      // confirmed, continue through remaining guards to
+      // confirmation/restore.
+      case "import-backup":
+        await continueImportAfterGuards({
+          backup: intent.backup,
+          skipSceneCheck: true,
+        });
+        return;
+      case "scene-switch":
+        await sceneSwitchCommit(intent.sceneId);
+        await scene.refresh();
+        await scenes.refresh();
+        return;
     }
-    // TASK-523: deferred validated-backup import — save confirmed,
-    // continue through remaining guards to confirmation/restore.
-    if (isImportSwitch(pendingSwitch.id)) {
-      dialogs.setPendingSwitchId(null);
-      dialogs.setPendingSwitchSource(null);
-      await continueImportAfterGuards({ skipSceneCheck: true });
-      return;
-    }
-    await sceneSwitchCommit(pendingSwitch.id);
-    dialogs.setPendingSwitchId(null);
-    dialogs.setPendingSwitchSource(null);
-    await scene.refresh();
-    await scenes.refresh();
   }, [
-    pendingSwitch,
     scenes,
     scene,
     dialogs,
@@ -2480,71 +2589,88 @@ export function useSceneHandlers(
     saveSceneByName,
     openSampleNow,
     continueImportAfterGuards,
+    syncSceneGuardBusy,
+    clearSceneGuard,
   ]);
 
   const handleDiscardAndSwitch = useCallback(async () => {
-    if (!pendingSwitch.id) return;
-    // TASK-538: Open Sample intent — Discard opens the example
-    // WITHOUT saving: revert a registered current scene to its
-    // saved baseline first (a provisional document has no baseline
-    // to revert to; load_project simply replaces it). A
-    // failed discard keeps the dialog open, like the switch path.
-    const sampleId = sampleIdOfSwitch(pendingSwitch.id);
-    if (sampleId) {
-      const current = scenes.scenes.find((s) => s.id === scenes.currentId);
-      if (scenes.currentId && !current?.provisional) {
-        try {
-          await sceneDiscardChanges(scenes.currentId);
-        } catch (e) {
-          addToast(`Discard failed: ${e}`, "error");
-          return;
-        }
-      }
-      dialogs.setPendingSwitchId(null);
-      dialogs.setPendingSwitchSource(null);
-      await openSampleNow(sampleId);
-      return;
-    }
-    // TASK-523: deferred validated-backup import — Discard reverts
-    // the current scene first (same as Open Sample above), then the
-    // import continues through any remaining guards.
-    if (isImportSwitch(pendingSwitch.id)) {
-      const current = scenes.scenes.find((s) => s.id === scenes.currentId);
-      if (scenes.currentId && !current?.provisional) {
-        try {
-          await sceneDiscardChanges(scenes.currentId);
-        } catch (e) {
-          addToast(`Discard failed: ${e}`, "error");
-          return;
-        }
-      }
-      dialogs.setPendingSwitchId(null);
-      dialogs.setPendingSwitchSource(null);
-      await continueImportAfterGuards({ skipSceneCheck: true });
-      return;
-    }
-    try {
-      // TASK-138 (D137-A): real Discard — the backend reverts the
-      // current scene to its saved baseline before switching. The
-      // old path (plain scene_switch_commit) stored the dirty focus
-      // back into the registry, so edits survived the "discard".
-      await sceneDiscardAndSwitch(pendingSwitch.id);
-    } catch (e) {
+    // TASK-720: discard shares the guard's single flight slot
+    // with save — a second click during the flight is refused,
+    // and Cancel during it blocks the continuation claim.
+    const gate = sceneGuardGateRef.current;
+    if (!gate) return;
+    const claimed = gate.beginSave();
+    if (!claimed) return;
+    syncSceneGuardBusy();
+    const failDiscard = (e: unknown) => {
+      gate.failSave(claimed.intentId);
+      syncSceneGuardBusy();
       addToast(`Discard failed: ${e}`, "error");
+    };
+    if (claimed.kind === "scene-switch") {
+      try {
+        // TASK-138 (D137-A): real Discard — the backend reverts
+        // the current scene to its saved baseline before
+        // switching. The old path (plain scene_switch_commit)
+        // stored the dirty focus back into the registry, so
+        // edits survived the "discard".
+        await sceneDiscardAndSwitch(claimed.sceneId);
+      } catch (e) {
+        failDiscard(e);
+        return;
+      }
+      // The revert+switch already landed in the backend; the
+      // refreshes below only observe it. The claim still gates
+      // clearing the dialog: a Cancel during the flight settled
+      // the gate, so no new navigation decision is taken here.
+      const intent = gate.claimSaveContinuation(claimed.intentId);
+      syncSceneGuardBusy();
+      if (intent) setPendingSceneGuardIntent(null);
+      await scene.refresh();
+      await scenes.refresh();
       return;
     }
-    dialogs.setPendingSwitchId(null);
-    dialogs.setPendingSwitchSource(null);
-    await scene.refresh();
-    await scenes.refresh();
+    // TASK-538/TASK-523: Open Sample and backup-import intents —
+    // Discard reverts a registered current scene to its saved
+    // baseline first (a provisional document has no baseline to
+    // revert to; the continuation simply replaces it). A failed
+    // discard re-arms the same intent behind the still-open
+    // dialog, like the switch path.
+    const current = scenes.scenes.find((s) => s.id === scenes.currentId);
+    if (scenes.currentId && !current?.provisional) {
+      try {
+        await sceneDiscardChanges(scenes.currentId);
+      } catch (e) {
+        failDiscard(e);
+        return;
+      }
+    }
+    const intent = gate.claimSaveContinuation(claimed.intentId);
+    syncSceneGuardBusy();
+    if (!intent) return;
+    setPendingSceneGuardIntent(null);
+    switch (intent.kind) {
+      case "open-sample":
+        await openSampleNow(intent.sampleId);
+        return;
+      case "import-backup":
+        await continueImportAfterGuards({
+          backup: intent.backup,
+          skipSceneCheck: true,
+        });
+        return;
+      case "scene-switch":
+        // Unreachable: the claimed intent above already took the
+        // scene-switch branch (the claim returns that same intent).
+        return;
+    }
   }, [
-    pendingSwitch,
     scenes,
     scene,
-    dialogs,
     addToast,
     openSampleNow,
     continueImportAfterGuards,
+    syncSceneGuardBusy,
   ]);
 
   // TASK-458 (E-006): single-scene dirty guard. With one scene open
@@ -2611,14 +2737,12 @@ export function useSceneHandlers(
   );
 
   const handleCancelSwitch = useCallback(() => {
-    // TASK-523: cancelling the scene guard cancels a deferred
-    // backup import too — nothing was written, nothing is queued.
-    if (isImportSwitch(pendingSwitch.id)) {
-      pendingBackupRef.current = null;
-    }
-    dialogs.setPendingSwitchId(null);
-    dialogs.setPendingSwitchSource(null);
-  }, [dialogs, pendingSwitch.id]);
+    // TASK-720: settling the gate drops the intent with any
+    // payload (a deferred backup import's bytes die here —
+    // nothing was written, nothing is queued) and blocks every
+    // continuation claim from a flight still in progress.
+    clearSceneGuard();
+  }, [clearSceneGuard]);
 
   // ── Asset authoring ────────────────────────────────────────────────────
   const handleOpenAsset = useCallback(
@@ -2640,15 +2764,13 @@ export function useSceneHandlers(
       // behind the unsaved dialog at slot level; Save/Discard
       // continue to the target, Cancel stays.
       if (assets.dirty) {
-        workspace.setPendingDocumentTarget({ type: "asset", assetId });
-        workspace.setPendingBackToScene(true);
+        offerDocumentGuard("asset", { type: "asset", assetId });
         return;
       }
       // Leaving a dirty code document to open an asset defers
       // behind the code guard (continuation opens the asset).
       if (workspace.editorMode === "code" && code.dirty) {
-        workspace.setPendingDocumentTarget({ type: "asset", assetId });
-        workspace.setPendingCodeBack(true);
+        offerDocumentGuard("code", { type: "asset", assetId });
         return;
       }
       await assets.open(assetId);
@@ -2663,6 +2785,7 @@ export function useSceneHandlers(
       guardDialogOpen,
       requestMode,
       code,
+      offerDocumentGuard,
     ],
   );
 
@@ -2696,13 +2819,13 @@ export function useSceneHandlers(
 
   const handleBackToScene = useCallback(() => {
     if (assets.dirty) {
-      workspace.setPendingBackToScene(true);
+      offerDocumentGuard("asset", null);
     } else {
       assets.close();
       dialogs.setActiveAssetLogicalPath(null);
       workspace.setEditorMode("scene");
     }
-  }, [assets, dialogs, workspace]);
+  }, [assets, dialogs, workspace, offerDocumentGuard]);
 
   // TASK-28: shared deferred-target continuation. After a dirty
   // guard resolves via Save/Discard, continue to the intended
@@ -2726,8 +2849,7 @@ export function useSceneHandlers(
         ) {
           // Never open over a dirty slot silently: re-defer behind
           // the asset guard with the same intended target.
-          workspace.setPendingDocumentTarget(target);
-          workspace.setPendingBackToScene(true);
+          offerDocumentGuard("asset", target);
           return;
         }
         if (target.assetId === assets.activeAssetId && from === "code") {
@@ -2789,9 +2911,12 @@ export function useSceneHandlers(
         // continue through any guard not yet visited (scene check
         // skipped only when the chain already resolved it — the
         // ref-assigned continuation carries the skip for `from`).
-        continueImportRef.current?.(
-          from === "code" ? { skipCodeCheck: true } : { skipAssetCheck: true },
-        );
+        continueImportRef.current?.({
+          backup: target.backup,
+          ...(from === "code"
+            ? { skipCodeCheck: true }
+            : { skipAssetCheck: true }),
+        });
         return;
       }
       if (target?.type === "mode") {
@@ -2815,28 +2940,15 @@ export function useSceneHandlers(
       scenes,
       fallbackAfterClose,
       addToast,
+      offerDocumentGuard,
     ],
   );
 
-  const continueAfterAssetLeave = useCallback(() => {
-    const target = workspace.pendingDocumentTarget;
-    workspace.setPendingDocumentTarget(null);
-    continueToTarget(target, "asset");
-  }, [workspace, continueToTarget]);
-
-  const continueAfterCodeLeave = useCallback(
-    (target: DocumentTarget | null) => {
-      workspace.setPendingDocumentTarget(null);
-      continueToTarget(target, "code");
-    },
-    [workspace, continueToTarget],
-  );
-
-  // TASK-510 (R12-G): the code-leave dialog resolves through the
-  // same PendingIntentGate TASK-492 built for the file-switch
-  // dialog — no parallel latch. The intent is offered lazily by
-  // the first resolution attempt, capturing the deferred target
-  // at click time; every continuation is claimed by intent id,
+  // TASK-510/TASK-720: both document-leave dialogs resolve
+  // through the one shared PendingIntentGate (declared with the
+  // other gates above) — no parallel latch per channel. The
+  // intent (channel + target + generation) is offered when the
+  // guard opens; every continuation is claimed by intent id,
   // never trusted from the render closure captured before an
   // `await`. Cancel/Escape settle the gate synchronously, so a
   // save (or discard) completing afterwards claims no navigation;
@@ -2845,59 +2957,88 @@ export function useSceneHandlers(
   // destination preserved) for retry. Save and discard share the
   // gate's single resolution flight slot, so cancelling during a
   // discard flight blocks its continuation too. React state only
-  // mirrors `gate.busy` for the dialog's busy rendering.
-  const codeLeaveGateRef = useRef<PendingIntentGate<{
-    intentId: number;
-    target: DocumentTarget | null;
-  }> | null>(null);
-  if (codeLeaveGateRef.current === null) {
-    codeLeaveGateRef.current = new PendingIntentGate<{
-      intentId: number;
-      target: DocumentTarget | null;
-    }>();
-  }
-  const codeLeaveSeqRef = useRef(0);
-  const [codeLeaveBusy, setCodeLeaveBusy] = useState(false);
-  const syncCodeLeaveBusy = useCallback(() => {
-    setCodeLeaveBusy(codeLeaveGateRef.current?.busy ?? false);
-  }, []);
+  // mirrors `gate.busy` for the dialogs' busy rendering.
+  const continueAfterGuardLeave = useCallback(
+    (intent: DocumentGuardIntent) => {
+      workspace.setPendingDocumentGuard(null);
+      continueToTarget(intent.target, intent.channel);
+    },
+    [workspace, continueToTarget],
+  );
 
   const handleAssetSaveAndLeave = useCallback(async () => {
+    const gate = documentGuardGateRef.current;
+    if (!gate) return;
+    ensureDocumentGuardIntent("asset");
+    const claimed = gate.beginSave();
+    if (!claimed || claimed.channel !== "asset") {
+      if (claimed) gate.failSave(claimed.intentId);
+      return;
+    }
+    syncDocumentGuardBusy();
     try {
       await assets.save();
     } catch (e) {
       // TASK-28: a failed save must not continue to the target as
-      // if it succeeded — stay on the dirty document, dialog open.
+      // if it succeeded — stay on the dirty document, dialog
+      // open, same intent re-armed for retry.
+      gate.failSave(claimed.intentId);
+      syncDocumentGuardBusy();
       addToast(`Save failed: ${e}`, "error");
       return;
     }
-    workspace.setPendingBackToScene(false);
+    const intent = gate.claimSaveContinuation(claimed.intentId);
+    syncDocumentGuardBusy();
+    // Cancelled (or superseded) during the flight: the write
+    // landed, but no leave/navigation follows it.
+    if (!intent) return;
     assets.close();
     dialogs.setActiveAssetLogicalPath(null);
-    continueAfterAssetLeave();
-  }, [assets, dialogs, workspace, continueAfterAssetLeave, addToast]);
+    continueAfterGuardLeave(intent);
+  }, [
+    assets,
+    dialogs,
+    addToast,
+    ensureDocumentGuardIntent,
+    syncDocumentGuardBusy,
+    continueAfterGuardLeave,
+  ]);
 
   const handleAssetDiscardAndLeave = useCallback(() => {
+    const gate = documentGuardGateRef.current;
+    if (!gate) return;
+    ensureDocumentGuardIntent("asset");
+    // Pending-only claim: while a save flight owns the slot the
+    // discard is refused and Cancel remains the way out.
+    const claimed = gate.claimDiscard();
+    if (!claimed || claimed.channel !== "asset") return;
+    syncDocumentGuardBusy();
     assets.close();
-    workspace.setPendingBackToScene(false);
     dialogs.setActiveAssetLogicalPath(null);
-    continueAfterAssetLeave();
-  }, [assets, dialogs, workspace, continueAfterAssetLeave]);
+    continueAfterGuardLeave(claimed);
+  }, [
+    assets,
+    dialogs,
+    ensureDocumentGuardIntent,
+    syncDocumentGuardBusy,
+    continueAfterGuardLeave,
+  ]);
 
   const handleAssetCancelBack = useCallback(() => {
-    const target = workspace.pendingDocumentTarget;
-    // TASK-523: cancelling the guard cancels a deferred import.
-    if (target?.type === "import-backup") {
-      pendingBackupRef.current = null;
-    }
-    workspace.setPendingBackToScene(false);
-    workspace.setPendingDocumentTarget(null);
+    const target =
+      documentGuardGateRef.current?.intent?.target ??
+      workspace.pendingDocumentGuard?.target ??
+      null;
+    // TASK-720: settling the gate drops the intent with any
+    // payload (a deferred import's bytes die here, TASK-523) and
+    // blocks continuations from flights still in progress.
+    clearDocumentGuard();
     // A cancelled jump-to-source aimed at code must not leave a
     // stale navigation target for the next time code opens.
     if (target?.type === "mode" && target.mode === "code") {
       workspace.setPendingNavigation(null);
     }
-  }, [workspace]);
+  }, [workspace, clearDocumentGuard]);
 
   // TASK-548: visible-Save code path — persist the active file in
   // place through the same strict save Save-and-Leave uses
@@ -2922,91 +3063,87 @@ export function useSceneHandlers(
   }, [code, addToast]);
 
   // TASK-28: code dirty-guard resolution trio (mirrors asset).
-  // TASK-510: resolution is claimed through the gate above; the
-  // continuation runs only for the intent id captured at begin.
+  // TASK-510/TASK-720: resolution is claimed through the shared
+  // document gate; the continuation runs only for the intent id
+  // captured at begin.
   const handleCodeSaveAndLeave = useCallback(async () => {
-    const gate = codeLeaveGateRef.current;
+    const gate = documentGuardGateRef.current;
     if (!gate) return;
-    if (gate.intent === null) {
-      gate.open({
-        intentId: ++codeLeaveSeqRef.current,
-        target: workspace.pendingDocumentTarget,
-      });
-    }
+    ensureDocumentGuardIntent("code");
     const claimed = gate.beginSave();
-    if (!claimed) return;
-    syncCodeLeaveBusy();
+    if (!claimed || claimed.channel !== "code") {
+      if (claimed) gate.failSave(claimed.intentId);
+      return;
+    }
+    syncDocumentGuardBusy();
     try {
       await code.save();
     } catch (e) {
       // Re-arm the same intention: dialog, draft and destination
       // stay untouched so the user can retry or cancel (TASK-469).
       gate.failSave(claimed.intentId);
-      syncCodeLeaveBusy();
+      syncDocumentGuardBusy();
       addToast(`Save failed: ${e}`, "error");
       return;
     }
     const intent = gate.claimSaveContinuation(claimed.intentId);
+    syncDocumentGuardBusy();
     if (!intent) return;
-    syncCodeLeaveBusy();
     // TASK-550: the save confirmed — say so briefly, naming the
     // file, instead of the audit's silent leave. The toast lives
     // at the root, so it survives the mode switch it precedes.
     addToast(codeSavedMessage(code.fileName ?? null), "success");
-    workspace.setPendingCodeBack(false);
-    continueAfterCodeLeave(intent.target);
+    continueAfterGuardLeave(intent);
   }, [
     code,
-    workspace,
-    continueAfterCodeLeave,
     addToast,
-    syncCodeLeaveBusy,
+    ensureDocumentGuardIntent,
+    syncDocumentGuardBusy,
+    continueAfterGuardLeave,
   ]);
 
   const handleCodeDiscardAndLeave = useCallback(async () => {
-    const gate = codeLeaveGateRef.current;
+    const gate = documentGuardGateRef.current;
     if (!gate) return;
-    if (gate.intent === null) {
-      gate.open({
-        intentId: ++codeLeaveSeqRef.current,
-        target: workspace.pendingDocumentTarget,
-      });
-    }
+    ensureDocumentGuardIntent("code");
     // Same single flight slot as save: a cancel during the
     // discard reload settles the gate and blocks the continuation.
     const claimed = gate.beginSave();
-    if (!claimed) return;
-    syncCodeLeaveBusy();
+    if (!claimed || claimed.channel !== "code") {
+      if (claimed) gate.failSave(claimed.intentId);
+      return;
+    }
+    syncDocumentGuardBusy();
     try {
       await code.discard();
     } catch (e) {
       gate.failSave(claimed.intentId);
-      syncCodeLeaveBusy();
+      syncDocumentGuardBusy();
       addToast(`Discard failed: ${e}`, "error");
       return;
     }
     const intent = gate.claimSaveContinuation(claimed.intentId);
+    syncDocumentGuardBusy();
     if (!intent) return;
-    syncCodeLeaveBusy();
     // TASK-550: the discard confirmed — brief named confirmation
     // instead of the audit's silent leave (same root toast).
     addToast(codeDiscardedMessage(code.fileName ?? null), "success");
-    workspace.setPendingCodeBack(false);
-    continueAfterCodeLeave(intent.target);
-  }, [code, workspace, continueAfterCodeLeave, addToast, syncCodeLeaveBusy]);
+    continueAfterGuardLeave(intent);
+  }, [
+    code,
+    addToast,
+    ensureDocumentGuardIntent,
+    syncDocumentGuardBusy,
+    continueAfterGuardLeave,
+  ]);
 
   const handleCodeCancelBack = useCallback(() => {
-    // TASK-523: cancelling the guard cancels a deferred import.
-    if (workspace.pendingDocumentTarget?.type === "import-backup") {
-      pendingBackupRef.current = null;
-    }
-    // Settle first: any save/discard flight still pending finds
-    // its continuation unclaimable when it completes (TASK-510).
-    codeLeaveGateRef.current?.cancel();
-    syncCodeLeaveBusy();
-    workspace.setPendingCodeBack(false);
-    workspace.setPendingDocumentTarget(null);
-  }, [workspace, syncCodeLeaveBusy]);
+    // TASK-720: settling the gate first drops the intent with any
+    // payload (a deferred import's bytes die here, TASK-523);
+    // any save/discard flight still pending then finds its
+    // continuation unclaimable when it completes (TASK-510).
+    clearDocumentGuard();
+  }, [clearDocumentGuard]);
 
   // TASK-27 spike: document-tab activation. TASK-28: this is the
   // single guarded request — tabs, Ctrl+1..4, menus, palette and
@@ -3025,13 +3162,11 @@ export function useSceneHandlers(
       if (mode === "scene") return;
       if (guardDialogOpen) return;
       if (mode === "asset-authoring" && assets.dirty) {
-        workspace.setPendingDocumentTarget({ type: "close", mode });
-        workspace.setPendingBackToScene(true);
+        offerDocumentGuard("asset", { type: "close", mode });
         return;
       }
       if (mode === "code" && workspace.editorMode === "code" && code.dirty) {
-        workspace.setPendingDocumentTarget({ type: "close", mode });
-        workspace.setPendingCodeBack(true);
+        offerDocumentGuard("code", { type: "close", mode });
         return;
       }
       if (mode === "asset-authoring") {
@@ -3044,7 +3179,15 @@ export function useSceneHandlers(
         workspace.setEditorMode(fallbackAfterClose(mode));
       }
     },
-    [guardDialogOpen, assets, workspace, code, dialogs, fallbackAfterClose],
+    [
+      guardDialogOpen,
+      assets,
+      workspace,
+      code,
+      dialogs,
+      fallbackAfterClose,
+      offerDocumentGuard,
+    ],
   );
 
   // ── Mode switches ─────────────────────────────────────────────────────
@@ -3666,8 +3809,8 @@ export function useSceneHandlers(
     handleSaveSceneInPlace,
     handleDiscardSceneInPlace,
     handleCancelSwitch,
-    pendingSwitchId: pendingSwitch.id,
-    pendingSwitchSource: pendingSwitch.source,
+    pendingSceneGuardIntent,
+    sceneGuardBusy,
     handleOpenAsset,
     handleAssetCreate,
     handleAssetRename,
@@ -3682,7 +3825,7 @@ export function useSceneHandlers(
     handleCodeSave,
     handleCodeDiscardAndLeave,
     handleCodeCancelBack,
-    codeLeaveBusy,
+    documentGuardBusy,
     handleCloseDocumentTab,
     handleAssetCommit,
     handleAssetAddComponent,

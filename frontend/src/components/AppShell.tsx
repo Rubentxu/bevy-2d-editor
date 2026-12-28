@@ -56,6 +56,8 @@ import WelcomeOverlay from "./WelcomeOverlay";
 import TutorialStepper from "./TutorialStepper";
 import Toasts from "./Toasts";
 import type { SceneHandlers } from "../hooks/useSceneHandlers";
+import type { SceneGuardIntent } from "../hooks/scene-navigation-intent";
+import type { PendingDocumentGuard } from "../hooks/useEditorWorkspaceController";
 import type { EditorCommandDescriptor } from "../commands/editorCommands";
 import type { SceneFeature } from "../features/scene/scene-feature";
 import type { SceneInfo } from "../hooks/useScenes";
@@ -169,12 +171,14 @@ export interface AppShellProps {
   commandPaletteOpen: boolean;
   cheatSheetOpen: boolean;
 
-  // Pending-scene-switch dialog state
-  pendingSwitchId: string | null;
-  pendingSwitchSource: string | null;
-  pendingBackToScene: boolean;
-  /** TASK-28: code dirty-guard dialog flag + dirty state for the code tab dot. */
-  pendingCodeBack: boolean;
+  // TASK-720: pending-guard dialog state — the discriminated
+  // scene-guard intent and the unified document guard, each with
+  // its resolution-flight busy mirror.
+  pendingSceneGuardIntent: SceneGuardIntent | null;
+  sceneGuardBusy: boolean;
+  pendingDocumentGuard: PendingDocumentGuard | null;
+  documentGuardBusy: boolean;
+  /** TASK-28: code dirty state for the code tab dot. */
   codeDirty: boolean;
   codeFileName: string | null;
   /** TASK-27 spike: open document tabs over the global mode. */
@@ -281,10 +285,10 @@ export function AppShell(props: AppShellProps) {
     aboutOpen,
     commandPaletteOpen,
     cheatSheetOpen,
-    pendingSwitchId,
-    pendingSwitchSource,
-    pendingBackToScene,
-    pendingCodeBack,
+    pendingSceneGuardIntent,
+    sceneGuardBusy,
+    pendingDocumentGuard,
+    documentGuardBusy,
     codeDirty,
     codeFileName,
     documentTabs,
@@ -825,9 +829,10 @@ export function AppShell(props: AppShellProps) {
           onCancel={() => setAboutOpen(false)}
         />
       )}
-      {pendingSwitchId !== null && pendingSwitchSource !== null && (
+      {pendingSceneGuardIntent !== null && (
         <UnsavedChangesDialog
-          sourceName={pendingSwitchSource}
+          sourceName={pendingSceneGuardIntent.sourceName}
+          busy={sceneGuardBusy}
           onSave={handlers.handleSaveAndSwitch}
           onDiscard={handlers.handleDiscardAndSwitch}
           onCancel={handlers.handleCancelSwitch}
@@ -840,22 +845,24 @@ export function AppShell(props: AppShellProps) {
           onCancel={handlers.handleNoSavedProjectCancel}
         />
       )}
-      {pendingBackToScene && activeAssetLogicalPath && (
-        <AssetUnsavedChangesDialog
-          logicalPath={activeAssetLogicalPath}
-          unsavedCount={assetLogState.size}
-          onSave={handlers.handleAssetSaveAndLeave}
-          onDiscard={handlers.handleAssetDiscardAndLeave}
-          onCancel={handlers.handleAssetCancelBack}
-        />
-      )}
-      {pendingCodeBack && (
+      {pendingDocumentGuard?.channel === "asset" &&
+        activeAssetLogicalPath && (
+          <AssetUnsavedChangesDialog
+            logicalPath={activeAssetLogicalPath}
+            unsavedCount={assetLogState.size}
+            busy={documentGuardBusy}
+            onSave={handlers.handleAssetSaveAndLeave}
+            onDiscard={handlers.handleAssetDiscardAndLeave}
+            onCancel={handlers.handleAssetCancelBack}
+          />
+        )}
+      {pendingDocumentGuard?.channel === "code" && (
         <CodeUnsavedChangesDialog
           logicalPath={codeFileName ?? "Code file"}
           onSave={handlers.handleCodeSaveAndLeave}
           onDiscard={handlers.handleCodeDiscardAndLeave}
           onCancel={handlers.handleCodeCancelBack}
-          busy={handlers.codeLeaveBusy}
+          busy={documentGuardBusy}
         />
       )}
       <input
