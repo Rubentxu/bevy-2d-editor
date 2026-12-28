@@ -16,8 +16,6 @@ pub use editor_model::ids::SceneAssetLocalId;
 pub use editor_model::scene_asset::AssetReference;
 
 use crate::document::StableId;
-#[allow(deprecated)]
-use crate::scene_asset::LocalId;
 use crate::schema::ComponentTypeId;
 
 /// Component override health (ADR-0005 §Overrides, §Versioning; ADR-0009).
