@@ -2728,13 +2728,52 @@ pub fn import_ldtk(json_text: &str) -> Result<GeneratedWorld, WorldStudioError> 
     )
 }
 
+/// First cell (in `(y, x)` order) where two tile layers disagree,
+/// with each side's tile (`None` when that layer has no tile there).
+/// Used by [`export_ldtk`] (TASK-708) to name the exact cell whose
+/// terrain the LDtk subset cannot represent.
+fn first_tile_divergence<'a>(
+    actual: &'a TileLayer,
+    derived: &'a TileLayer,
+) -> Option<(TileCoord, Option<&'a TileRef>, Option<&'a TileRef>)> {
+    // Fast path: identical grids need no allocation or ordering.
+    if actual.grid == derived.grid {
+        return None;
+    }
+    let mut coords: Vec<&TileCoord> = actual.grid.keys().collect();
+    coords.sort_by_key(|c| (c.y, c.x));
+    for coord in coords {
+        let held = actual.grid.get(coord);
+        let derived_tile = derived.grid.get(coord);
+        if held != derived_tile {
+            return Some((coord.clone(), held, derived_tile));
+        }
+    }
+    let mut extra: Vec<&TileCoord> = derived
+        .grid
+        .keys()
+        .filter(|c| !actual.grid.contains_key(*c))
+        .collect();
+    extra.sort_by_key(|c| (c.y, c.x));
+    extra
+        .first()
+        .map(|c| ((*c).clone(), None, derived.grid.get(*c)))
+}
+
 /// Export a world to LDtk JSON (the declared subset above).
 ///
 /// Requires authored placements only (`Poisson`/`LSystem` placements
 /// have no LDtk field-exact representation in this subset and fail
 /// typed instead of silently changing provenance). The tile layer is
 /// not exported — it is derived from the IntGrid on reimport by the
-/// same Mask16 rules. AutoLayer rules are written back verbatim.
+/// same Mask16 rules — so the world's tile layer must already be
+/// exactly that derivation: a tile layer carrying terrain the
+/// IntGrid does not derive (a Tiled import with painted tiles over
+/// an empty IntGrid, or a hand-painted/erased tile) fails with
+/// [`WorldStudioError::UnsupportedFormat`] naming the first
+/// divergent cell, before anything is written, instead of losing
+/// the terrain silently (TASK-708). AutoLayer rules are written
+/// back verbatim.
 pub fn export_ldtk(world: &GeneratedWorld) -> Result<String, WorldStudioError> {
     for o in &world.objects {
         if o.source != PlacementSource::Authored {
@@ -2743,6 +2782,35 @@ pub fn export_ldtk(world: &GeneratedWorld) -> Result<String, WorldStudioError> {
                 o.prefab_id, o.source
             )));
         }
+    }
+    // TASK-708: the subset writes the IntGrid only and the tile
+    // layer is re-derived from it on reimport, so a tile layer that
+    // is not exactly that derivation — a Tiled import (painted tiles
+    // over an empty IntGrid) or a hand-painted/erased tile — would
+    // lose (or invent) terrain across an export/import roundtrip.
+    // Fail closed before writing anything instead of emitting an
+    // empty or divergent IntGrid.
+    let derived = derive_wang_tiles(
+        &world.int_grid,
+        world.tile_layer.tileset_id.as_str(),
+        "world_tiles",
+    );
+    if let Some((coord, actual, expected)) = first_tile_divergence(&world.tile_layer, &derived) {
+        let describe = |t: Option<&TileRef>| match t {
+            Some(t) => format!("tile '{}' local {}", t.tileset_id, t.local_index),
+            None => "no tile".to_string(),
+        };
+        return Err(WorldStudioError::UnsupportedFormat(format!(
+            "tile layer is not representable in the LDtk subset: cell ({}, {}) holds {}, \
+             but deriving Wang tiles from the IntGrid yields {}; LDtk export writes the \
+             IntGrid only and re-derives terrain on import, so the painted terrain would \
+             not survive the roundtrip — export Tiled instead, or restore the tile layer \
+             to its IntGrid derivation",
+            coord.x,
+            coord.y,
+            describe(actual),
+            describe(expected)
+        )));
     }
     let (w, h) = (world.manifest.width, world.manifest.height);
     let gs = world.manifest.tile_width_px;

@@ -15,10 +15,14 @@ verify against the cargo artifact that was just built, and repackages with
   always `cargo build -p editor-wasm --release --locked`, then skip or
   repackage. The packaged artifact is the release profile: `build:wasm`
   runs `wasm-pack build --release` and the canonical `wasm-opt = ["-Oz"]`
-  lives in `crates/editor-wasm/Cargo.toml` (TASK-306). When no working
-  `wasm-opt` resolves (PATH, then the newest asdf binaryen toolchain
-  install prepended to the child PATH), `ensure` repackages with
-  `--no-opt` and warns; the skipped optimisation is reported, not hidden.
+  lives in `crates/editor-wasm/Cargo.toml` (TASK-306). The optimizer
+  identity (state, source, effective mode, `wasm-opt --version`, profile
+  flags) is resolved once, before the stamp comparison, and reused for
+  the packaging invocation (TASK-706). When no working `wasm-opt`
+  resolves (PATH, then the newest asdf binaryen toolchain install
+  prepended to the child PATH), `ensure` repackages with `--no-opt` and
+  warns; the skipped optimisation is reported, not hidden, and such a
+  package never certifies an optimal release.
 - `node tools/wasm-build/wasm-build.mjs verify` — read-only freshness check;
   exit 1 naming every mismatching stamp field (stale artifact detection).
 - `node tools/wasm-build/wasm-build.mjs stamp` — print the expected stamp.
@@ -36,7 +40,23 @@ hash (sha256 over sha256sum lines for `../Cargo.toml`,
 for `editor_application_bg.wasm`, `editor_application.js`, both `.d.ts`
 (whitespace-stripped, so prettier reformats stay fresh) and the packaged
 `package.json`. Verified byte-identical against the shell computation on
-2026-12-24, so existing warm stamps remain valid.
+2026-12-24.
+
+TASK-706 (v2): an 11th line carries the optimizer identity, a single
+canonical string `v1|state=…|source=…|mode=…|version=…|flags=…` where
+state is `available|missing`, source is `path|toolchain|missing`, mode is
+the effective `optimized|no-opt`, version is the first line of
+`wasm-opt --version` (empty when missing), and flags are the declared
+`[package.metadata.wasm-pack.profile.release] wasm-opt = [...]` list from
+`crates/editor-wasm/Cargo.toml`. Resolved before comparing, so
+missing→available, available→missing, any version/flags change and
+no-opt→optimized all invalidate with reason `optimizer-identity`. The
+10 v1 fields keep their exact order, so index-based readers are
+unaffected. A legacy 10-line stamp cannot prove optimizer state and
+conservatively never verifies: it forces exactly one repackage that
+writes the v2 stamp. A `--no-opt` package may be fresh (`verify` ok) but
+is reported with `optimal: false` and never certifies an optimal
+release.
 
 ## Tests
 
@@ -44,7 +64,11 @@ for `editor_application_bg.wasm`, `editor_application.js`, both `.d.ts`
 fake command runner (no cargo/npm/network). Covers: first package + verify,
 skip when fresh, invalidation by manifest and by `package.json` changes,
 stale packaged artifact, corrupted stamp, missing packaged file,
-whitespace-only `.d.ts` reformat, cargo rebuild forcing repackage.
+whitespace-only `.d.ts` reformat, cargo rebuild forcing repackage, and
+(TASK-706) optimizer identity hash sensitivity, v1/v2 stamp round-trip,
+valid warm hit, legacy-stamp conservative invalidation,
+missing↔available flips, version and profile-flag changes, and no-opt
+never certifying an optimal release.
 
 ## Quick gate measurement (method + baseline)
 

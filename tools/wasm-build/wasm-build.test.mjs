@@ -6,7 +6,18 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, existsSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { ensurePackaged, findWasmOptBinDir, hashManifests, resolveWasmOpt, verifyPackaged } from "./wasm-build.mjs";
+import {
+  computeStamp,
+  ensurePackaged,
+  findWasmOptBinDir,
+  hashManifests,
+  optimizerIdentityString,
+  parsePackagingProfileFlags,
+  parseStamp,
+  resolveOptimizerIdentity,
+  resolveWasmOpt,
+  verifyPackaged,
+} from "./wasm-build.mjs";
 
 const VERSIONS = { wasmPack: "wasm-pack 0.13.0", rustc: "rustc 1.85.0" };
 
@@ -214,6 +225,193 @@ test("resolveWasmOpt prefers PATH, then toolchain, then missing (TASK-306)", (t)
     resolveWasmOpt({ run: failRun, prefix: [], binaryenInstallsDir: join(root, "absent") }),
     { source: "missing", binDir: null },
   );
+});
+
+const PROFILE_TOML =
+  '[package]\nname = "editor-wasm"\n\n[package.metadata.wasm-pack.profile.release]\nwasm-opt = ["-Oz", "--enable-bulk-memory", "--enable-nontrapping-float-to-int"]\n';
+const PROFILE_FLAGS = ["-Oz", "--enable-bulk-memory", "--enable-nontrapping-float-to-int"];
+
+function stampLines(root) {
+  return readFileSync(join(root, "frontend", "src", "wasm", ".pipeline-stamp"), "utf8").replace(/\n+$/, "").split("\n");
+}
+
+test("optimizer identity string is deterministic and sensitive to every component (TASK-706)", () => {
+  const base = { state: "available", source: "path", mode: "optimized", version: "wasm-opt version 133", flags: PROFILE_FLAGS };
+  const identity = optimizerIdentityString(base);
+  assert.equal(optimizerIdentityString(base), identity);
+  assert.match(identity, /^v1\|state=available\|source=path\|mode=optimized\|version=wasm-opt version 133\|flags=-Oz,/);
+  for (const changed of [
+    { ...base, state: "missing" },
+    { ...base, source: "toolchain" },
+    { ...base, mode: "no-opt" },
+    { ...base, version: "wasm-opt version 134" },
+    { ...base, version: null },
+    { ...base, flags: ["-O2"] },
+    { ...base, flags: [] },
+  ]) {
+    assert.notEqual(optimizerIdentityString(changed), identity, `expected different identity for ${JSON.stringify(changed)}`);
+  }
+});
+
+test("computeStamp/parseStamp round-trip v1 (10 lines) and v2 (11 lines) (TASK-706)", () => {
+  const sigs = { wsign: "w", jsign: "j", dsign: "d", bsign: "b", psign: "p" };
+  const base = { artifactHash: "a", wasmPackVersion: "wp", rustcVersion: "rs", frontendPkgHash: "f", manifestHash: "m", sigs };
+  const v1 = computeStamp(base);
+  assert.equal(v1.trim().split("\n").length, 10);
+  assert.equal(parseStamp(v1).length, 10);
+  const identity = "v1|state=missing|source=missing|mode=no-opt|version=|flags=-Oz";
+  const v2 = computeStamp({ ...base, optimizerIdentity: identity });
+  assert.equal(v2.trim().split("\n").length, 11);
+  assert.equal(parseStamp(v2).length, 11);
+  assert.equal(parseStamp(v2)[10], identity);
+  assert.equal(parseStamp("only\ntwo\n"), null);
+});
+
+test("stamp v2 carries the optimizer identity; a valid hit needs no repackage (TASK-706)", (t) => {
+  const f = makeFixture(t);
+  f.write("crates/editor-wasm/Cargo.toml", PROFILE_TOML);
+  const first = ensurePackaged(f.root, f.deps);
+  assert.equal(first.repackaged, true);
+  assert.equal(first.optimizer.mode, "optimized");
+  assert.equal(first.optimizer.optimal, true);
+  assert.deepEqual(first.optimizer.flags, PROFILE_FLAGS);
+  const lines = stampLines(f.root);
+  assert.equal(lines.length, 11);
+  assert.equal(lines[10], first.optimizer.identity);
+  assert.match(lines[10], /state=available/);
+  assert.match(lines[10], /version=wasm-opt version 133/);
+  assert.match(lines[10], /flags=-Oz,--enable-bulk-memory,--enable-nontrapping-float-to-int/);
+  // Warm cache hit: identical optimizer resolution verifies and skips.
+  const v = verifyPackaged(f.root, f.deps);
+  assert.equal(v.ok, true, `reasons=${v.reasons}`);
+  assert.equal(v.optimal, true);
+  assert.deepEqual(v.warnings, []);
+  const second = ensurePackaged(f.root, f.deps);
+  assert.equal(second.repackaged, false);
+  assert.equal(second.optimizer.identity, first.optimizer.identity);
+  assert.equal(f.npmRuns(), 1);
+});
+
+test("legacy 10-line stamp conservatively never verifies and is upgraded once (TASK-706)", (t) => {
+  const f = makeFixture(t);
+  ensurePackaged(f.root, f.deps);
+  const stampPath = join(f.root, "frontend", "src", "wasm", ".pipeline-stamp");
+  const lines = stampLines(f.root);
+  assert.equal(lines.length, 11);
+  writeFileSync(stampPath, lines.slice(0, 10).join("\n") + "\n");
+  const v = verifyPackaged(f.root, f.deps);
+  assert.equal(v.ok, false);
+  assert.ok(v.reasons.includes("optimizer-identity"), `reasons=${v.reasons}`);
+  const result = ensurePackaged(f.root, f.deps);
+  assert.equal(result.repackaged, true);
+  assert.equal(stampLines(f.root).length, 11);
+  assert.equal(verifyPackaged(f.root, f.deps).ok, true);
+});
+
+test("missing -> available invalidates; no-opt never certifies an optimal release (TASK-706)", (t) => {
+  const f = makeFixture(t);
+  const missingDeps = { ...f.deps, wasmOpt: { source: "missing", binDir: null } };
+  const first = ensurePackaged(f.root, missingDeps);
+  assert.equal(first.repackaged, true);
+  assert.equal(first.optimizer.mode, "no-opt");
+  assert.equal(first.optimizer.state, "missing");
+  assert.equal(stampLines(f.root)[10], first.optimizer.identity);
+  // Fresh but not optimal: verify stays ok for freshness, optimal=false.
+  const vMissing = verifyPackaged(f.root, missingDeps);
+  assert.equal(vMissing.ok, true, `reasons=${vMissing.reasons}`);
+  assert.equal(vMissing.optimal, false);
+  assert.match(vMissing.warnings.join(" "), /does NOT certify an optimal release/);
+  // wasm-opt appears: the no-opt stamp must not hit.
+  const vNow = verifyPackaged(f.root, f.deps);
+  assert.equal(vNow.ok, false);
+  assert.ok(vNow.reasons.includes("optimizer-identity"), `reasons=${vNow.reasons}`);
+  const second = ensurePackaged(f.root, f.deps);
+  assert.equal(second.repackaged, true);
+  assert.equal(second.optimizer.mode, "optimized");
+  assert.equal(verifyPackaged(f.root, f.deps).ok, true);
+});
+
+test("available -> missing invalidates and repackages --no-opt (TASK-706)", (t) => {
+  const f = makeFixture(t);
+  ensurePackaged(f.root, f.deps);
+  const missingDeps = { ...f.deps, wasmOpt: { source: "missing", binDir: null } };
+  const v = verifyPackaged(f.root, missingDeps);
+  assert.equal(v.ok, false);
+  assert.ok(v.reasons.includes("optimizer-identity"), `reasons=${v.reasons}`);
+  const result = ensurePackaged(f.root, missingDeps);
+  assert.equal(result.repackaged, true);
+  const npmCalls = f.calls.filter((c) => c.argv.join(" ").includes("npm run build:wasm"));
+  assert.ok(npmCalls[npmCalls.length - 1].argv.includes("--no-opt"));
+  assert.equal(verifyPackaged(f.root, missingDeps).ok, true);
+});
+
+test("optimizer version change invalidates via optimizer-identity only (TASK-706)", (t) => {
+  const f = makeFixture(t);
+  ensurePackaged(f.root, f.deps);
+  const v134 = { state: "available", source: "path", mode: "optimized", version: "wasm-opt version 134", flags: [] };
+  const deps134 = { ...f.deps, optimizer: { ...v134, identity: optimizerIdentityString(v134) } };
+  const v = verifyPackaged(f.root, deps134);
+  assert.equal(v.ok, false);
+  assert.deepEqual(v.reasons, ["optimizer-identity"]);
+  assert.equal(ensurePackaged(f.root, deps134).repackaged, true);
+  assert.equal(verifyPackaged(f.root, deps134).ok, true);
+});
+
+test("profile flags change invalidates; equivalent reformat only trips manifests (TASK-706)", (t) => {
+  const f = makeFixture(t);
+  f.write("crates/editor-wasm/Cargo.toml", PROFILE_TOML);
+  ensurePackaged(f.root, f.deps);
+  assert.deepEqual(parsePackagingProfileFlags(f.root), PROFILE_FLAGS);
+  // Same flags, multi-line array + comment: optimizer identity unchanged,
+  // but the manifest bytes changed, so only `manifests` may reason.
+  f.write(
+    "crates/editor-wasm/Cargo.toml",
+    '[package]\nname = "editor-wasm"\n\n[package.metadata.wasm-pack.profile.release]\n# canonical flags\nwasm-opt = [\n  "-Oz",\n  "--enable-bulk-memory",\n  "--enable-nontrapping-float-to-int",\n]\n',
+  );
+  assert.deepEqual(parsePackagingProfileFlags(f.root), PROFILE_FLAGS);
+  const vFormat = verifyPackaged(f.root, f.deps);
+  assert.ok(vFormat.reasons.includes("manifests"), `reasons=${vFormat.reasons}`);
+  assert.ok(!vFormat.reasons.includes("optimizer-identity"), `reasons=${vFormat.reasons}`);
+  // Real flag change: identity must reason (manifests too — same file).
+  f.write(
+    "crates/editor-wasm/Cargo.toml",
+    '[package]\nname = "editor-wasm"\n\n[package.metadata.wasm-pack.profile.release]\nwasm-opt = ["-O2"]\n',
+  );
+  const vFlags = verifyPackaged(f.root, f.deps);
+  assert.ok(vFlags.reasons.includes("optimizer-identity"), `reasons=${vFlags.reasons}`);
+  assert.equal(ensurePackaged(f.root, f.deps).repackaged, true);
+  assert.equal(verifyPackaged(f.root, f.deps).ok, true);
+});
+
+test("resolveOptimizerIdentity captures state, mode, version and flags (TASK-706)", (t) => {
+  const f = makeFixture(t);
+  f.write("crates/editor-wasm/Cargo.toml", PROFILE_TOML);
+  const okRun = () => "wasm-opt version 133\n";
+  const byPath = resolveOptimizerIdentity({ root: f.root, run: okRun, prefix: [], wasmOpt: { source: "path", binDir: null } });
+  assert.equal(byPath.state, "available");
+  assert.equal(byPath.mode, "optimized");
+  assert.equal(byPath.optimal, true);
+  assert.equal(byPath.version, "wasm-opt version 133");
+  assert.deepEqual(byPath.flags, PROFILE_FLAGS);
+  const missing = resolveOptimizerIdentity({ root: f.root, run: okRun, prefix: [], wasmOpt: { source: "missing", binDir: null } });
+  assert.equal(missing.state, "missing");
+  assert.equal(missing.mode, "no-opt");
+  assert.equal(missing.optimal, false);
+  assert.equal(missing.version, null);
+  const toolchain = resolveOptimizerIdentity({
+    root: f.root,
+    run: (argv) => {
+      assert.ok(argv[0].endsWith(join("bin", "wasm-opt")), `argv=${argv}`);
+      return "wasm-opt version 133\n";
+    },
+    prefix: [],
+    wasmOpt: { source: "toolchain", binDir: join(f.root, "bin") },
+  });
+  assert.equal(toolchain.source, "toolchain");
+  assert.equal(toolchain.version, "wasm-opt version 133");
+  assert.equal(toolchain.mode, "optimized");
+  // Absent profile manifest: flags default to the recorded empty list.
+  assert.deepEqual(parsePackagingProfileFlags(join(f.root, "absent")), []);
 });
 
 test("manifest hash is stable and tolerates a missing .cargo/config.toml", (t) => {

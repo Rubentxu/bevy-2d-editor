@@ -8,7 +8,13 @@
 // Stamp format is byte-compatible with the former shell stamp (10 lines):
 //   cargo wasm hash, wasm-pack version, rustc version, frontend package.json
 //   hash, manifests hash, then packaged signatures (bg.wasm, js, d.ts,
-//   bg.wasm.d.ts, wasm package.json). Existing stamps stay valid.
+//   bg.wasm.d.ts, wasm package.json).
+// TASK-706: a v2 stamp appends an 11th line with the packaging optimizer
+// identity (state, source, effective mode, wasm-opt version, profile flags),
+// resolved BEFORE any comparison. A legacy 10-line stamp cannot prove
+// optimizer state, so it conservatively never verifies: it forces exactly
+// one repackage that writes the v2 stamp. A --no-opt package (wasm-opt
+// missing) is fresh but never certifies an optimal release.
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
@@ -28,6 +34,12 @@ export const STAMP_FIELDS = [
   "packaged-bg-wasm-d-ts",
   "packaged-pkg-json",
 ];
+
+// TASK-706: v2 stamps append the optimizer identity as line 11. The v1
+// fields keep their exact order/meaning, so index-based readers (e.g.
+// frontend/tests/helpers/servedWasm.ts) are unaffected.
+export const OPTIMIZER_STAMP_FIELD = "optimizer-identity";
+export const STAMP_FIELDS_V2 = [...STAMP_FIELDS, OPTIMIZER_STAMP_FIELD];
 
 export function sha256Bytes(bytes) {
   return createHash("sha256").update(bytes).digest("hex");
@@ -77,7 +89,7 @@ export function packagedSignatures(wasmDir) {
   };
 }
 
-export function computeStamp({ artifactHash, wasmPackVersion, rustcVersion, frontendPkgHash, manifestHash, sigs }) {
+export function computeStamp({ artifactHash, wasmPackVersion, rustcVersion, frontendPkgHash, manifestHash, sigs, optimizerIdentity }) {
   const fields = [
     artifactHash ?? "",
     wasmPackVersion ?? "",
@@ -90,13 +102,16 @@ export function computeStamp({ artifactHash, wasmPackVersion, rustcVersion, fron
     sigs.bsign ?? "",
     sigs.psign ?? "",
   ];
+  // v2 line (TASK-706): only present when the caller resolved an optimizer
+  // identity. Omitting it reproduces the legacy 10-line stamp byte-exactly.
+  if (optimizerIdentity !== undefined && optimizerIdentity !== null) fields.push(optimizerIdentity);
   return fields.join("\n") + "\n";
 }
 
 export function parseStamp(text) {
   if (text === null || text === undefined) return null;
   const lines = text.replace(/\n+$/, "").split("\n");
-  return lines.length === STAMP_FIELDS.length ? lines : null;
+  return lines.length === STAMP_FIELDS.length || lines.length === STAMP_FIELDS_V2.length ? lines : null;
 }
 
 // Compare a stored stamp against freshly computed values, field by field.
@@ -118,6 +133,15 @@ export function diffStamp(storedText, fresh) {
   const reasons = [];
   for (let i = 0; i < STAMP_FIELDS.length; i++) {
     if (stored[i] !== freshLines[i]) reasons.push(STAMP_FIELDS[i]);
+  }
+  // TASK-706 optimizer identity (line 11). Only compared when the caller
+  // resolved a fresh identity (all internal paths do). A legacy 10-line
+  // stamp predates optimizer identity and can never prove it, so it
+  // conservatively always mismatches: exactly one forced repackage.
+  if (fresh.optimizerIdentity !== undefined && fresh.optimizerIdentity !== null) {
+    if (stored.length === STAMP_FIELDS.length || stored[STAMP_FIELDS.length] !== fresh.optimizerIdentity) {
+      reasons.push(OPTIMIZER_STAMP_FIELD);
+    }
   }
   return reasons;
 }
@@ -181,6 +205,131 @@ export function resolveWasmOpt({ run, prefix, env = process.env, binaryenInstall
   return { source: "missing", binDir: null };
 }
 
+// PackagingProfile flags (TASK-706): the canonical wasm-opt flags live in
+// crates/editor-wasm/Cargo.toml under
+// [package.metadata.wasm-pack.profile.release] wasm-opt = [...].
+// Minimal TOML reader for that one array (single- or multi-line, single-
+// or double-quoted); an absent file/section/key yields [] (wasm-pack's
+// own release default then applies, and the empty declared list is what
+// the identity records — conservative, never invented).
+export function parsePackagingProfileFlags(root) {
+  if (!root) return [];
+  const manifest = join(root, "crates", "editor-wasm", "Cargo.toml");
+  if (!existsSync(manifest)) return [];
+  const extractFlags = (text) => {
+    const flags = [];
+    for (const m of text.matchAll(/"([^"\n]*)"|'([^'\n]*)'/g)) flags.push(m[1] ?? m[2] ?? "");
+    return flags.filter((f) => f.length > 0);
+  };
+  let inProfile = false;
+  let collecting = null;
+  for (const rawLine of readFileSync(manifest, "utf8").split("\n")) {
+    const line = rawLine.trim();
+    if (collecting !== null) {
+      collecting += ` ${line}`;
+      if (line.includes("]")) return extractFlags(collecting);
+      continue;
+    }
+    if (line.startsWith("[")) {
+      inProfile = line.includes("wasm-pack.profile.release");
+      continue;
+    }
+    if (!inProfile) continue;
+    const m = line.match(/^wasm-opt\s*=\s*\[(.*)$/);
+    if (!m) continue;
+    collecting = m[1];
+    if (collecting.includes("]")) return extractFlags(collecting);
+  }
+  return [];
+}
+
+// Canonical single-line optimizer identity for stamp line 11 (TASK-706).
+// Every component is part of the fingerprint: availability state, how the
+// binary resolved, the effective mode, the binaryen version string and
+// the declared profile flags. Any change to any component changes the
+// identity and therefore invalidates the cache.
+export function optimizerIdentityString({ state, source, mode, version, flags } = {}) {
+  const clean = (v) => String(v ?? "").replace(/[\n\r|]/g, " ").trim();
+  const flagList = (flags ?? []).map(clean).filter((f) => f.length > 0).join(",");
+  return [
+    "v1",
+    `state=${clean(state)}`,
+    `source=${clean(source)}`,
+    `mode=${clean(mode)}`,
+    `version=${clean(version)}`,
+    `flags=${flagList}`,
+  ].join("|");
+}
+
+export function probeWasmOptVersion(run, prefix, resolved) {
+  if (!resolved || resolved.source === "missing") return null;
+  try {
+    const argv =
+      resolved.source === "toolchain" && resolved.binDir
+        ? [join(resolved.binDir, "wasm-opt"), "--version"]
+        : [...prefix, "wasm-opt", "--version"];
+    const firstLine = String(run(argv, {})).split("\n")[0].trim();
+    return firstLine.length > 0 ? firstLine : null;
+  } catch {
+    return null;
+  }
+}
+
+// Resolve the full optimizer identity (TASK-706). This MUST happen before
+// stamp comparison: availability (missing -> available), binary version,
+// profile flags and effective mode (no-opt -> optimized) all feed the
+// fingerprint, so a state flip invalidates instead of silently hitting a
+// cache entry packaged under different optimizer conditions.
+// `wasmOpt` ({source, binDir}) may be injected by tests/callers; the
+// version is still probed through the runner (skipped when missing).
+export function resolveOptimizerIdentity({ root, run, prefix, env = process.env, binaryenInstallsDir, wasmOpt } = {}) {
+  const resolved = wasmOpt ?? resolveWasmOpt({ run, prefix, env, binaryenInstallsDir });
+  const runner = run ?? defaultRunner;
+  const pfx = prefix ?? bldPrefix();
+  const state = resolved.source === "missing" ? "missing" : "available";
+  const mode = state === "missing" ? "no-opt" : "optimized";
+  const version = probeWasmOptVersion(runner, pfx, resolved);
+  const flags = parsePackagingProfileFlags(root);
+  const identity = optimizerIdentityString({ state, source: resolved.source, mode, version, flags });
+  return {
+    state,
+    source: resolved.source,
+    binDir: resolved.binDir ?? null,
+    mode,
+    version,
+    flags,
+    identity,
+    optimal: mode === "optimized",
+  };
+}
+
+// deps.optimizer may carry a fully resolved identity (used verbatim, e.g.
+// tests proving a version flip) or a bare {source, binDir} resolution.
+function optimizerFor(root, deps, run, prefix) {
+  if (deps.optimizer && typeof deps.optimizer.identity === "string" && deps.optimizer.identity.length > 0) {
+    const o = deps.optimizer;
+    const mode = o.mode ?? "optimized";
+    return {
+      state: o.state ?? (mode === "no-opt" ? "missing" : "available"),
+      source: o.source ?? "override",
+      binDir: o.binDir ?? null,
+      mode,
+      version: o.version ?? null,
+      flags: o.flags ?? [],
+      identity: o.identity,
+      optimal: mode === "optimized",
+    };
+  }
+  return resolveOptimizerIdentity({
+    root,
+    run,
+    prefix,
+    env: deps.env,
+    binaryenInstallsDir: deps.binaryenInstallsDir,
+    wasmOpt: deps.optimizer ?? deps.wasmOpt,
+  });
+}
+
 export function resolveRoot(option, cwd = process.cwd()) {
   if (option) return resolve(option);
   if (process.env.WASM_BUILD_ROOT) return resolve(process.env.WASM_BUILD_ROOT);
@@ -196,7 +345,7 @@ export function locateRawArtifact(root, run, prefix) {
   return join(meta.target_directory, "wasm32-unknown-unknown", "release", "editor_application.wasm");
 }
 
-function collectInputs(root, rawArtifact, run, prefix, versions) {
+function collectInputs(root, rawArtifact, run, prefix, versions, optimizer) {
   return {
     artifactHash: sha256File(rawArtifact),
     wasmPackVersion: versions?.wasmPack ?? run([...prefix, "wasm-pack", "--version"], { cwd: root }).trim(),
@@ -204,6 +353,8 @@ function collectInputs(root, rawArtifact, run, prefix, versions) {
     frontendPkgHash: sha256File(join(root, "frontend", "package.json")),
     manifestHash: hashManifests(root),
     sigs: packagedSignatures(join(root, "frontend", "src", "wasm")),
+    optimizerIdentity: optimizer?.identity,
+    optimizer,
   };
 }
 
@@ -213,13 +364,24 @@ function collectInputs(root, rawArtifact, run, prefix, versions) {
 export function verifyPackaged(root, deps = {}) {
   const run = deps.run ?? defaultRunner;
   const prefix = deps.prefix ?? bldPrefix();
+  // TASK-706: resolve PackagingProfile/optimizer BEFORE comparing, so a
+  // missing -> available flip (or version/flags/mode change) shows up as a
+  // named `optimizer-identity` mismatch instead of a silent cache hit.
+  const optimizer = optimizerFor(root, deps, run, prefix);
   const rawArtifact = deps.rawArtifact ?? locateRawArtifact(root, run, prefix);
-  const fresh = collectInputs(root, rawArtifact, run, prefix, deps.versions);
+  const fresh = collectInputs(root, rawArtifact, run, prefix, deps.versions, optimizer);
   const stampPath = join(root, "frontend", "src", "wasm", ".pipeline-stamp");
   const stored = existsSync(stampPath) ? readFileSync(stampPath, "utf8") : null;
   const reasons = diffStamp(stored, fresh);
   if (fresh.artifactHash === null && !reasons.includes("cargo-artifact")) reasons.push("cargo-artifact-missing");
-  return { ok: reasons.length === 0, reasons, fresh };
+  // Freshness (`ok`) is orthogonal to optimality: a --no-opt package can be
+  // fresh, but it must never be reported as certifying an optimal release.
+  const warnings = optimizer.optimal
+    ? []
+    : [
+        `wasm-opt unavailable (state=missing, mode=no-opt): the packaged artifact was built WITHOUT optimisation and does NOT certify an optimal release (optimizer identity: ${optimizer.identity})`,
+      ];
+  return { ok: reasons.length === 0, reasons, warnings, fresh, optimizer, optimal: optimizer.optimal };
 }
 
 // Full stage behaviour of the former inline shell:
@@ -229,6 +391,10 @@ export function ensurePackaged(root, deps = {}) {
   const run = deps.run ?? defaultRunner;
   const prefix = deps.prefix ?? bldPrefix();
   const log = deps.log ?? console.log;
+  // TASK-706: resolve the optimizer identity once, up front, and reuse that
+  // exact resolution for both the stamp comparison and (when needed) the
+  // packaging invocation — no re-probe between compare and package.
+  const optimizer = optimizerFor(root, deps, run, prefix);
   const rawArtifact = deps.rawArtifact ?? locateRawArtifact(root, run, prefix);
   const before = sha256File(rawArtifact);
   run([...prefix, "cargo", "build", "-p", "editor-wasm", "--target", "wasm32-unknown-unknown", "--release", "--locked"], { cwd: root });
@@ -241,19 +407,19 @@ export function ensurePackaged(root, deps = {}) {
   const frontendDir = join(root, "frontend");
   const wasmDir = join(frontendDir, "src", "wasm");
   const stampPath = join(wasmDir, ".pipeline-stamp");
-  let fresh = collectInputs(root, rawArtifact, run, prefix, deps.versions);
+  let fresh = collectInputs(root, rawArtifact, run, prefix, deps.versions, optimizer);
   const stored = existsSync(stampPath) ? readFileSync(stampPath, "utf8") : null;
   if (diffStamp(stored, fresh).length === 0) {
     log("packaged wasm verified against the cargo artifact, skipping build:wasm");
-    return { rebuiltCargo, repackaged: false, wasmOpt: null };
+    return { rebuiltCargo, repackaged: false, wasmOpt: { source: optimizer.source, binDir: optimizer.binDir }, optimizer };
   }
   log("packaging inputs changed, rebuilding wasm package (release, wasm-opt -Oz when available)");
-  const wasmOpt = deps.wasmOpt ?? resolveWasmOpt({ run, prefix });
+  const wasmOpt = { source: optimizer.source, binDir: optimizer.binDir };
   const npmArgv = [...prefix, "npm", "run", "build:wasm"];
   let childEnv;
   if (wasmOpt.source === "missing") {
     log(
-      "WARNING: wasm-opt not found on PATH or in the asdf binaryen toolchain; packaging release WITHOUT optimisation (--no-opt). -Oz is NOT_RUN until a wasm-opt binary resolves.",
+      "WARNING: wasm-opt not found on PATH or in the asdf binaryen toolchain; packaging release WITHOUT optimisation (--no-opt). -Oz is NOT_RUN until a wasm-opt binary resolves, and this package does NOT certify an optimal release.",
     );
     npmArgv.push("--", "--no-opt");
   } else if (wasmOpt.binDir) {
@@ -263,10 +429,10 @@ export function ensurePackaged(root, deps = {}) {
     log("using wasm-opt from PATH");
   }
   run(npmArgv, { cwd: frontendDir, env: childEnv });
-  fresh = collectInputs(root, rawArtifact, run, prefix, deps.versions);
+  fresh = collectInputs(root, rawArtifact, run, prefix, deps.versions, optimizer);
   writeFileSync(stampPath, computeStamp(fresh));
   rmSync(join(wasmDir, ".pipeline-key"), { force: true });
-  return { rebuiltCargo, repackaged: true, wasmOpt };
+  return { rebuiltCargo, repackaged: true, wasmOpt, optimizer };
 }
 
 function main(argv) {
@@ -276,17 +442,22 @@ function main(argv) {
   if (command === "ensure") {
     ensurePackaged(root);
   } else if (command === "verify") {
-    const { ok, reasons } = verifyPackaged(root);
+    const { ok, reasons, warnings, optimizer, optimal } = verifyPackaged(root);
     if (!ok) {
       console.error(`packaged wasm is stale or unverifiable: ${reasons.join(", ")}`);
       process.exit(1);
     }
     console.log("packaged wasm verified against the cargo artifact");
+    console.log(`optimizer: ${optimizer.identity}`);
+    if (!optimal) {
+      for (const warning of warnings) console.error(`WARNING: ${warning}`);
+    }
   } else if (command === "stamp") {
     const run = defaultRunner;
     const prefix = bldPrefix();
+    const optimizer = resolveOptimizerIdentity({ root, run, prefix });
     const rawArtifact = locateRawArtifact(root, run, prefix);
-    process.stdout.write(computeStamp(collectInputs(root, rawArtifact, run, prefix)));
+    process.stdout.write(computeStamp(collectInputs(root, rawArtifact, run, prefix, undefined, optimizer)));
   } else {
     console.error(`unknown command: ${command} (expected ensure|verify|stamp)`);
     process.exit(2);

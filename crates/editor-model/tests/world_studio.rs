@@ -24,6 +24,7 @@ use editor_model::physics::{
 };
 use editor_model::principal::Principal;
 use editor_model::recipes::{DerivativeBinding, DerivativeId, RecipeRegistry};
+use editor_model::tileset::{TileCoord, TileRef};
 use editor_model::time::Timestamp;
 use editor_model::world_studio::{
     BIOME_EMPTY, BIOME_WATER, LSystemParams, PlacementSource, Portal, SplineCarve, WorldGenParams,
@@ -857,4 +858,201 @@ fn studio_state_document_roundtrip() {
     assert_eq!(doc.world_studio(), Some(state));
     doc.set_world_studio(None);
     assert_eq!(doc.world_studio(), None);
+}
+
+/// TASK-708 AC1/AC2: a single painted Tiled tile (`ficha única`)
+/// imports over an empty IntGrid. Exporting that world to LDtk
+/// used to write the empty IntGrid and silently drop the tile on
+/// reimport; it must now fail with `UnsupportedFormat` naming the
+/// painted cell, while the same world still exports to Tiled.
+#[test]
+fn tiled_painted_terrain_rejected_on_ldtk_export() {
+    let ground = [1, 0, 0, 0, 0, 0, 0, 0];
+    let world = import_tiled(&tiled_map_with_tile_layers(&[("Ground", ground)])).unwrap();
+    assert!(
+        world.int_grid.values.is_empty(),
+        "Tiled imports carry no IntGrid cells"
+    );
+    assert_eq!(world.tile_layer.tile_count(), 1);
+    assert_eq!(tile_local(&world, 0, 0), Some(0));
+
+    match export_ldtk(&world) {
+        Err(WorldStudioError::UnsupportedFormat(msg)) => {
+            assert!(
+                msg.contains("(0, 0)"),
+                "msg must name the painted cell: {msg}"
+            );
+        }
+        other => panic!("Tiled terrain to LDtk must be UnsupportedFormat, got {other:?}"),
+    }
+
+    // The failure is LDtk-subset-specific: Tiled export keeps working.
+    let exported = export_tiled(&world).unwrap();
+    assert_eq!(import_tiled(&exported).unwrap(), world);
+}
+
+fn expect_rejected(world: &editor_model::world_studio::GeneratedWorld, at: &TileCoord) {
+    match export_ldtk(world) {
+        Err(WorldStudioError::UnsupportedFormat(msg)) => {
+            assert!(
+                msg.contains(&format!("({}, {})", at.x, at.y)),
+                "msg must name divergent cell ({}, {}): {msg}",
+                at.x,
+                at.y
+            );
+        }
+        other => panic!("divergent tile layer must be UnsupportedFormat, got {other:?}"),
+    }
+}
+
+/// TASK-708 AC2: a hand edit painting over, erasing, or adding a
+/// tile on top of the Wang-derived layer is not representable
+/// either — LDtk reimport would restore the unedited derivation.
+/// Every divergence direction fails naming its cell; the unedited
+/// world exports fine.
+#[test]
+fn manual_tile_edit_over_derivation_rejected_on_ldtk_export() {
+    let mut p = params(42, 32, 24);
+    p.max_props = 0;
+    let world = generate(&p).unwrap();
+    assert!(world.objects.is_empty(), "fixture must be LDtk-exportable");
+    export_ldtk(&world).unwrap();
+
+    // First painted cell in (y, x) order.
+    let mut painted: Vec<&TileCoord> = world.tile_layer.grid.keys().collect();
+    painted.sort_by_key(|c| (c.y, c.x));
+    let cell = (*painted.first().expect("generated terrain paints tiles")).clone();
+    let original = world.tile_layer.get_tile(&cell).cloned().unwrap();
+
+    // (a) Repaint the cell with a different tile.
+    let mut repainted = world.clone();
+    repainted.tile_layer.paint_tile(
+        cell.clone(),
+        TileRef {
+            tileset_id: original.tileset_id.clone(),
+            local_index: original.local_index + 1000,
+        },
+    );
+    expect_rejected(&repainted, &cell);
+
+    // (b) Erase the derived tile: reimport would invent it back.
+    let mut erased = world.clone();
+    erased.tile_layer.erase_tile(&cell);
+    expect_rejected(&erased, &cell);
+
+    // (c) Paint a tile over an empty IntGrid cell.
+    let empty_cell = (0..world.manifest.height as i32)
+        .flat_map(|y| (0..world.manifest.width as i32).map(move |x| TileCoord::new(x, y)))
+        .find(|c| world.value_at(c.x, c.y) == BIOME_EMPTY && world.tile_layer.get_tile(c).is_none())
+        .expect("generated world has empty cells");
+    let mut painted_over = world.clone();
+    painted_over.tile_layer.paint_tile(
+        empty_cell.clone(),
+        TileRef {
+            tileset_id: original.tileset_id.clone(),
+            local_index: 0,
+        },
+    );
+    expect_rejected(&painted_over, &empty_cell);
+}
+
+/// TASK-708 AC2: a representable LDtk world (tile layer exactly
+/// the IntGrid derivation) exports with its cells intact — the
+/// written IntGrid carries the original cells and reimport is
+/// equal to the imported world.
+#[test]
+fn ldtk_representable_world_keeps_cells_on_export() {
+    let fixture = serde_json::json!({
+        "ldtkVersion": "1.5.0",
+        "worlds": [{
+            "identifier": "World",
+            "levels": [{
+                "identifier": "Level_1", "uid": 0,
+                "worldX": 0, "worldY": 0, "pxWid": 48, "pxHei": 32,
+                "__neighbours": [],
+                "layerInstances": [
+                    {"__type": "IntGrid", "identifier": "Biomes",
+                     "cx": 3, "cy": 2, "gridSize": 16,
+                     "intGrid": [
+                        {"coord": [0, 1], "v": 1},
+                        {"coord": [1, 1], "v": 1},
+                        {"coord": [2, 1], "v": 3}
+                     ],
+                     "intGridDef": {"identifier": "Biomes", "values": [
+                        {"value": 1, "identifier": "grass"},
+                        {"value": 3, "identifier": "stone"}
+                     ]}},
+                    {"__type": "Entities", "identifier": "Entities",
+                     "cx": 3, "cy": 2, "gridSize": 16,
+                     "entityInstances": []}
+                ]
+            }]
+        }]
+    })
+    .to_string();
+    let first = import_ldtk(&fixture).unwrap();
+    assert_eq!(first.tile_layer.tile_count(), 3);
+
+    let exported = export_ldtk(&first).unwrap();
+    // The written IntGrid carries exactly the original cells.
+    let root: serde_json::Value = serde_json::from_str(&exported).unwrap();
+    let layers = root["worlds"][0]["levels"][0]["layerInstances"]
+        .as_array()
+        .unwrap();
+    let int_grid_layer = layers
+        .iter()
+        .find(|l| l["__type"] == "IntGrid")
+        .expect("export writes an IntGrid layer");
+    let mut written: Vec<(i64, i64, i64)> = int_grid_layer["intGrid"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| {
+            (
+                c["coord"][0].as_i64().unwrap(),
+                c["coord"][1].as_i64().unwrap(),
+                c["v"].as_i64().unwrap(),
+            )
+        })
+        .collect();
+    written.sort();
+    assert_eq!(written, vec![(0, 1, 1), (1, 1, 1), (2, 1, 3)]);
+
+    let second = import_ldtk(&exported).unwrap();
+    assert_eq!(first, second, "representable LDtk world must roundtrip");
+}
+
+/// TASK-708 AC3: cost of the representability check on a large
+/// map. The check derives the Wang layer once (one sparse entry
+/// per non-empty IntGrid cell; the derivation sorts once,
+/// O(n log n)) and compares the two grids in O(n) — no quadratic
+/// scan. The elapsed bound is a generous regression guard around
+/// the measured cost (best of 3, reported with `--nocapture`).
+#[test]
+fn ldtk_export_representability_check_on_large_map() {
+    use std::time::Instant;
+
+    let mut p = params(7, 256, 256);
+    p.max_props = 0;
+    p.cave_steps = 0;
+    let world = generate(&p).unwrap();
+    assert!(world.objects.is_empty(), "fixture must be LDtk-exportable");
+    let painted = world.tile_layer.tile_count();
+    assert!(
+        painted > 10_000,
+        "large representative map expected, got {painted} tiles"
+    );
+
+    let mut best = std::time::Duration::MAX;
+    for _ in 0..3 {
+        let start = Instant::now();
+        let exported = export_ldtk(&world).unwrap();
+        best = best.min(start.elapsed());
+        assert!(!exported.is_empty());
+    }
+    eprintln!("TASK-708 export_ldtk 256x256 ({painted} tiles): best of 3 = {best:?}");
+    assert!(
+        best < std::time::Duration::from_secs(5),
+        "representability check too slow on 256x256: {best:?}"
+    );
 }
