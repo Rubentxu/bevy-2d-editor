@@ -1,9 +1,10 @@
 ---
 id: TASK-701
 title: Representar observación de Problems por fuente y revisión
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-28T21:41:21Z'
+updated_date: '2026-12-28T21:59:28Z'
 labels:
   - r26
   - r26-b10
@@ -38,7 +39,13 @@ Entregar revisión exacta, pruebas ejecutadas y resultado por AC, evidencia de e
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Primaria/override/dirty/sprite preservan estado available/invalid/absent, revisión/generación y última lectura válida separadas.
-- [ ] #2 Consulta tardía no pisa información nueva; [] válido borra solo su porción, fallo conserva stale marcado y no anuncia todo fresco.
-- [ ] #3 Mantener proofs validation-center/useProblems que ya están en Quick, añadir casos de error parcial y desorden.
+- [x] #1 Primaria/override/dirty/sprite preservan estado available/invalid/absent, revisión/generación y última lectura válida separadas.
+- [x] #2 Consulta tardía no pisa información nueva; [] válido borra solo su porción, fallo conserva stale marcado y no anuncia todo fresco.
+- [x] #3 Mantener proofs validation-center/useProblems que ya están en Quick, añadir casos de error parcial y desorden.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Cerrada; commit 3aaebf7 ya en origin/main (verificado por supervisor). Observaciones por fuente con estado/generación/observedAt propio; sin catch->[]; [] válido borra solo su slice; guarda de generación descarta tardías; lastObservedAt = mínimo entre fuentes. Evidencia: proofs nodales useProblems PASS (34) y validation-center PASS (48), tsc 0 errores, eslint/prettier limpios. INCIDENCIA índice compartido: el commit barrió además 9 ficheros pre-stageados del worker b01 (pipeline-receipts/gates) — contenido íntegro y ya publicado; no se reescribe historial publicado, el cierre de TASK-694 referenciará este commit y el resto de su wave. NOT_RUN honesto: Playwright validation-center-inbox (árbol en movimiento de otras oleadas) y PipelineK.
+<!-- SECTION:FINAL_SUMMARY:END -->
