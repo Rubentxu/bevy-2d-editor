@@ -161,6 +161,19 @@
 //!   actually stopped (`completed` when every requested op ran).
 //!   The documented soft per-operation limit is conserved: the
 //!   crossing operation always executes whole.
+//! - TASK-739 (residual seams after R24/R26): lifecycle and
+//!   dispatch stay in this composite module (`RuntimeService`,
+//!   sessions, guards, handlers, `dispatch_method`); the proven
+//!   residual seams move verbatim to submodules by change reason:
+//!   edge decode (`params`), intention identity for idempotent
+//!   replay (`fingerprint`), snapshot/event observation
+//!   (`observation`), receipt evidence (`receipts`), and launch
+//!   asset construction (`launch`). Playtest handlers stay in the
+//!   composite as thin delegations to the application playtest
+//!   core (TASK-280). No wire shape, budget, or snapshot
+//!   semantics change: `runtime.batch` budget/stop_reason
+//!   serialization stays exactly as TASK-686 left it, and
+//!   snapshots/sessions gain no extra full-tape walk.
 //!
 //! # Examples (TASK-669)
 //!
@@ -265,15 +278,34 @@ use editor_application::scene_service::{SceneService, SemanticError, parse_scene
 use editor_model::SceneDocument;
 use editor_model::ids::StableId;
 use editor_model::revision::revision_of_bytes;
-use editor_model::scene_asset::{SceneAssetDocument, SceneAssetEntity, SceneAssetRole};
+use editor_model::scene_asset::{SceneAssetDocument, SceneAssetEntity};
 use examples_bevy_harness::observability::ReceiptVerificationContext;
 use examples_bevy_harness::{
-    CausalEvent, EventKind, EventKindFilter, EventQuery, HeadlessOptions, HeadlessRunner,
-    RUNTIME_PROTOCOL_VERSION, RUNTIME_STACK_VERSION, ReceiptOutcome, ReceiptTolerances, TickInput,
-    ValidationReceipt, current_artefact_id, inputs_hash,
+    EventKindFilter, EventQuery, HeadlessOptions, HeadlessRunner, RUNTIME_PROTOCOL_VERSION,
+    RUNTIME_STACK_VERSION, ReceiptOutcome, ReceiptTolerances, TickInput, ValidationReceipt,
+    current_artefact_id,
 };
 use gameplay_runtime::SimulationRulesVersion;
 use serde_json::{Map, Value, json};
+
+// TASK-739 residual seams: lifecycle/dispatch stays in this
+// module (the composite service); edge decode, intention
+// identity, observation, receipt evidence and launch
+// construction live in submodules by change reason.
+mod fingerprint;
+mod launch;
+mod observation;
+mod params;
+mod receipts;
+
+use fingerprint::{canonicalize_value, operation_fingerprint, raw_intention_args};
+use launch::{flat_scene_asset, instance_diagnostic_json, layer_kind_name, projected_entity_name};
+use observation::{event_json, snapshot_for};
+use params::{
+    AdvanceKind, AdvanceRequest, arg_idempotency_key, arg_opt_string, arg_string, arg_summary,
+    arg_u64, declared_rules_version, parse_tick_input, tick_input_from,
+};
+use receipts::{derived_validation, parse_declared_outcome, receipt_json};
 
 /// TASK-330: canonical payload caps shared with the MCP
 /// server (`editor_model::limits`): 1 MiB documents, 8 MiB
@@ -534,468 +566,6 @@ fn semantic_err(error: SemanticError) -> Value {
     json!({ "code": error.code(), "message": error.message() })
 }
 
-/// TASK-670: the simulation rules version a scene document
-/// declares, read from the preserved extension data (the
-/// scene JSON top-level `simulation_rules_version` lands
-/// there, ADR-0046 rule 2) — the runtime-service mirror of
-/// play-scene's `declared_rules_version` over the raw JSON:
-/// absent reads as the historical version, a string parses
-/// through [`SimulationRulesVersion::parse`], an unknown id
-/// or a non-string value refuses the launch before any
-/// session exists.
-fn declared_rules_version(
-    doc: &SceneDocument,
-    path: &str,
-) -> Result<SimulationRulesVersion, Value> {
-    match doc.extension_data.get("simulation_rules_version") {
-        None => Ok(SimulationRulesVersion::Historical10Hz),
-        Some(Value::String(id)) => SimulationRulesVersion::parse(id)
-            .map_err(|diagnostic| err("invalid_input", format!("scene {path}: {diagnostic}"))),
-        Some(other) => Err(err(
-            "invalid_input",
-            format!("scene {path}: simulation_rules_version must be a string id, found {other}"),
-        )),
-    }
-}
-
-fn arg_string(params: &Map<String, Value>, key: &str) -> Result<String, Value> {
-    match params.get(key) {
-        Some(Value::String(text)) if !text.is_empty() => Ok(text.clone()),
-        _ => Err(err(
-            "invalid_input",
-            format!("argument `{key}` must be a non-empty string"),
-        )),
-    }
-}
-
-fn arg_opt_string(params: &Map<String, Value>, key: &str) -> Option<String> {
-    match params.get(key) {
-        Some(Value::String(text)) if !text.is_empty() => Some(text.clone()),
-        _ => None,
-    }
-}
-
-fn arg_u64(params: &Map<String, Value>, key: &str) -> Result<Option<u64>, Value> {
-    match params.get(key) {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::Number(n)) => match n.as_u64() {
-            Some(v) => Ok(Some(v)),
-            None => Err(err(
-                "invalid_input",
-                format!("argument `{key}` must be a non-negative integer"),
-            )),
-        },
-        _ => Err(err(
-            "invalid_input",
-            format!("argument `{key}` must be a non-negative integer"),
-        )),
-    }
-}
-
-/// TASK-654 (R24-05): opt-in summarized snapshot. Absent or
-/// null keeps the full response (the historical default);
-/// only an explicit boolean selects the mode, anything else
-/// is `invalid_input` before any mutation.
-fn arg_summary(params: &Map<String, Value>) -> Result<bool, Value> {
-    match params.get("summary") {
-        None | Some(Value::Null) => Ok(false),
-        Some(Value::Bool(summary)) => Ok(*summary),
-        _ => Err(err(
-            "invalid_input",
-            "argument `summary` must be a boolean".to_string(),
-        )),
-    }
-}
-
-fn arg_idempotency_key(params: &Map<String, Value>) -> Result<Option<String>, Value> {
-    match params.get("idempotency_key") {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(text)) if !text.is_empty() => Ok(Some(text.clone())),
-        _ => Err(err(
-            "invalid_input",
-            "argument `idempotency_key` must be a non-empty string".to_string(),
-        )),
-    }
-}
-
-/// One tick input from a JSON object (`{left, right, jump}` flags).
-fn tick_input_from(value: &Value) -> Result<TickInput, Value> {
-    let obj = value.as_object().ok_or_else(|| {
-        err(
-            "invalid_input",
-            "argument `input` must be an object".to_string(),
-        )
-    })?;
-    let flag = |key: &str| -> Result<bool, Value> {
-        match obj.get(key) {
-            None | Some(Value::Null) => Ok(false),
-            Some(Value::Bool(b)) => Ok(*b),
-            _ => Err(err(
-                "invalid_input",
-                format!("argument `input.{key}` must be a boolean"),
-            )),
-        }
-    };
-    Ok(TickInput {
-        left: flag("left")?,
-        right: flag("right")?,
-        jump: flag("jump")?,
-    })
-}
-
-fn parse_tick_input(params: &Map<String, Value>) -> Result<TickInput, Value> {
-    match params.get("input") {
-        None | Some(Value::Null) => Ok(TickInput::NONE),
-        Some(value) => tick_input_from(value),
-    }
-}
-
-/// TASK-648: semantic value of one tick input, always with all
-/// three flags explicit (absent/null flags read as `false` by
-/// [`tick_input_from`]).
-fn tick_input_value(input: &TickInput) -> Value {
-    json!({ "left": input.left, "right": input.right, "jump": input.jump })
-}
-
-/// The `input` argument as a typed candidate: `None` when
-/// absent/null ("keep the held input"), otherwise the
-/// replacement to hold (an empty object decodes to
-/// `Some(TickInput::NONE)`, releasing every key).
-fn decoded_optional_input(params: &Map<String, Value>) -> Result<Option<TickInput>, Value> {
-    match params.get("input") {
-        None | Some(Value::Null) => Ok(None),
-        Some(value) => tick_input_from(value).map(Some),
-    }
-}
-
-/// TASK-648: the input argument of an advance as presented:
-/// `None` when absent/null ("keep the held input"), otherwise
-/// the normalized replacement input.
-fn semantic_optional_input(params: &Map<String, Value>) -> Result<Option<Value>, Value> {
-    decoded_optional_input(params).map(|input| input.as_ref().map(tick_input_value))
-}
-
-/// TASK-652 (R24-16): the two bounded advances share one typed
-/// edge decode; only the tick default/requirement and the cap
-/// differ per operation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum AdvanceKind {
-    Step,
-    Run,
-}
-
-impl AdvanceKind {
-    fn action(self) -> &'static str {
-        match self {
-            Self::Step => "runtime.step",
-            Self::Run => "runtime.run",
-        }
-    }
-
-    fn tick_cap(self) -> u64 {
-        match self {
-            Self::Step => MAX_STEP_TICKS,
-            Self::Run => MAX_RUN_TICKS,
-        }
-    }
-
-    fn cap_noun(self) -> &'static str {
-        match self {
-            Self::Step => "step",
-            Self::Run => "run",
-        }
-    }
-}
-
-/// TASK-652: one `runtime.step`/`runtime.run` request decoded
-/// from JSON params at the handler edge. `ticks` is resolved
-/// per operation (step defaults to 1, run requires it); the
-/// input candidate keeps the absent-vs-neutral distinction
-/// (`Ok(None)` keeps the held control, `Ok(Some(_))` replaces
-/// it). An input rejection rides inside the request and is
-/// surfaced by [`AdvanceRequest::candidate_for`] only after
-/// the guard and the pause gate, preserving the TASK-647/648
-/// precedence; the cap is validated separately
-/// ([`AdvanceRequest::validate_cap`]) so the TASK-648
-/// fingerprint below stays cap-free, exactly as before.
-struct AdvanceRequest {
-    ticks: u64,
-    input: Result<Option<TickInput>, Value>,
-    /// TASK-654: opt-in summarized snapshot for the result.
-    summary: bool,
-}
-
-impl AdvanceRequest {
-    fn decode(kind: AdvanceKind, params: &Map<String, Value>) -> Result<Self, Value> {
-        let ticks = match kind {
-            AdvanceKind::Step => arg_u64(params, "ticks")?.unwrap_or(1),
-            AdvanceKind::Run => arg_u64(params, "ticks")?
-                .ok_or_else(|| err("invalid_input", "argument `ticks` is required".to_string()))?,
-        };
-        Ok(Self {
-            ticks,
-            input: decoded_optional_input(params),
-            summary: arg_summary(params)?,
-        })
-    }
-
-    fn validate_cap(&self, kind: AdvanceKind) -> Result<(), Value> {
-        if self.ticks > kind.tick_cap() {
-            return Err(err(
-                "invalid_input",
-                format!(
-                    "argument `ticks` exceeds the {} cap of {}",
-                    kind.cap_noun(),
-                    kind.tick_cap()
-                ),
-            ));
-        }
-        Ok(())
-    }
-
-    /// The candidate replacement for the held input, or the
-    /// deferred input rejection.
-    fn candidate(&self) -> Result<Option<TickInput>, Value> {
-        match &self.input {
-            Ok(candidate) => Ok(*candidate),
-            Err(error) => Err(error.clone()),
-        }
-    }
-
-    /// The shared keep-vs-replace decision: the candidate to
-    /// confirm afterwards and the effective input to tick with
-    /// (the candidate, or the held input when none was given).
-    fn candidate_for(&self, held: TickInput) -> Result<(Option<TickInput>, TickInput), Value> {
-        let candidate = self.candidate()?;
-        Ok((candidate, candidate.unwrap_or(held)))
-    }
-
-    /// TASK-648: the normalized intention arguments — the same
-    /// `{ticks, input}` the previous per-handler parsing fed
-    /// the fingerprint. TASK-654: `summary` rides along
-    /// because it shapes the confirmed result a key replays:
-    /// a summary result must never replay as a full response
-    /// (or the reverse) under the same key.
-    fn intention_args(&self) -> Result<Value, Value> {
-        let input = self.input.as_ref().map_err(|error| error.clone())?;
-        Ok(json!({
-            "ticks": self.ticks,
-            "input": input.as_ref().map(tick_input_value),
-            "summary": self.summary,
-        }))
-    }
-}
-
-/// TASK-648: canonical JSON with every object's keys sorted, so
-/// field reordering cannot change an operation's identity.
-fn canonicalize_value(value: &Value) -> Value {
-    match value {
-        Value::Object(map) => {
-            let mut entries: Vec<(&String, &Value)> = map.iter().collect();
-            entries.sort_by(|a, b| a.0.cmp(b.0));
-            let mut out = Map::new();
-            for (key, entry) in entries {
-                out.insert(key.clone(), canonicalize_value(entry));
-            }
-            Value::Object(out)
-        }
-        Value::Array(items) => Value::Array(items.iter().map(canonicalize_value).collect()),
-        other => other.clone(),
-    }
-}
-
-/// TASK-648: raw arguments minus the session and the guards,
-/// with null-valued keys dropped — the fallback identity for
-/// operations this service only reaches inside a batch.
-fn raw_intention_args(params: &Map<String, Value>) -> Value {
-    let mut out = Map::new();
-    for (key, value) in params {
-        if matches!(
-            key.as_str(),
-            "session_id" | "idempotency_key" | "expected_revision"
-        ) {
-            continue;
-        }
-        if value.is_null() {
-            continue;
-        }
-        out.insert(key.clone(), value.clone());
-    }
-    Value::Object(out)
-}
-
-/// TASK-648: the normalized intention arguments of one command:
-/// the semantic arguments its handler executes (defaults
-/// resolved, tick inputs expanded to all three flags) and
-/// nothing else — in particular not `session_id` (the cache is
-/// per-session) and not the revision precondition
-/// (`expected_revision`) or the key itself, which are guards,
-/// not intention.
-fn intention_args(action: &str, params: &Map<String, Value>) -> Result<Value, Value> {
-    match action {
-        // TASK-652: the fingerprint intention for both advances
-        // is the shared typed request's — same normalized
-        // `{ticks, input}` as the handlers execute.
-        "runtime.step" => AdvanceRequest::decode(AdvanceKind::Step, params)?.intention_args(),
-        "runtime.run" => AdvanceRequest::decode(AdvanceKind::Run, params)?.intention_args(),
-        "runtime.input" => Ok(json!({
-            "input": semantic_optional_input(params)?
-                .unwrap_or_else(|| tick_input_value(&TickInput::NONE)),
-        })),
-        "runtime.pause" => match params.get("paused") {
-            Some(Value::Bool(paused)) => Ok(json!({ "paused": paused })),
-            _ => Err(err(
-                "invalid_input",
-                "argument `paused` must be a boolean".to_string(),
-            )),
-        },
-        "runtime.step_once" => Ok(json!({})),
-        "runtime.tape" => {
-            let tape = params
-                .get("tape")
-                .and_then(Value::as_array)
-                .ok_or_else(|| {
-                    err(
-                        "invalid_input",
-                        "argument `tape` must be an array of input objects".to_string(),
-                    )
-                })?;
-            let inputs: Vec<Value> = tape
-                .iter()
-                .map(|entry| tick_input_from(entry).map(|input| tick_input_value(&input)))
-                .collect::<Result<Vec<_>, Value>>()?;
-            Ok(json!({
-                "tape": inputs,
-                "max_ticks": arg_u64(params, "max_ticks")?.unwrap_or(tape.len() as u64),
-                "wait_for_kind": arg_opt_string(params, "wait_for_kind"),
-            }))
-        }
-        "runtime.batch" => {
-            let raw_ops = params.get("ops").and_then(Value::as_array).ok_or_else(|| {
-                err(
-                    "invalid_input",
-                    "argument `ops` must be an array of {method, params} objects".to_string(),
-                )
-            })?;
-            let mut ops = Vec::with_capacity(raw_ops.len());
-            for raw in raw_ops {
-                let object = raw.as_object().ok_or_else(|| {
-                    err("invalid_input", "batch op must be an object".to_string())
-                })?;
-                let method = object
-                    .get("method")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| {
-                        err("invalid_input", "batch op must name a `method`".to_string())
-                    })?;
-                let sub = match object.get("params") {
-                    None | Some(Value::Null) => Map::new(),
-                    Some(Value::Object(map)) => map.clone(),
-                    Some(_) => {
-                        return Err(err(
-                            "invalid_input",
-                            "batch op `params` must be an object".to_string(),
-                        ));
-                    }
-                };
-                ops.push(json!({
-                    "method": method,
-                    "args": intention_args(method, &sub)?,
-                }));
-            }
-            Ok(json!({ "ops": ops }))
-        }
-        _ => Ok(raw_intention_args(params)),
-    }
-}
-
-/// TASK-648: stable identity of one intended command (action +
-/// normalized intention arguments, canonicalized), as stored
-/// beside its confirmed result in the per-session cache.
-fn operation_fingerprint(action: &str, params: &Map<String, Value>) -> Result<String, Value> {
-    let identity = json!({
-        "action": action,
-        "args": intention_args(action, params)?,
-    });
-    serde_json::to_string(&canonicalize_value(&identity)).map_err(|error| {
-        err(
-            "invalid_input",
-            format!("operation is not serializable: {error}"),
-        )
-    })
-}
-
-/// TASK-677: the flat `SceneDocument` → `SceneAssetDocument`
-/// conversion `runtime.launch` has always built (authored
-/// entities only; no layers, relationships or instances).
-/// Kept as one helper so the launched asset and the
-/// scene-path fallback of the instance resolver share the
-/// exact same shape.
-fn flat_scene_asset(doc: &SceneDocument, path: &str) -> SceneAssetDocument {
-    let entities: Vec<SceneAssetEntity> = doc
-        .entities
-        .iter()
-        .map(|e| SceneAssetEntity {
-            local_id: editor_model::ids::SceneAssetLocalId::new(e.id.to_string()),
-            local_path: e.id.to_string(),
-            name: e.name.clone(),
-            components: e.components.clone(),
-            extension_data: Default::default(),
-        })
-        .collect();
-    SceneAssetDocument {
-        asset_id: doc.scene_id.clone(),
-        logical_path: path.to_string(),
-        role: SceneAssetRole::Level,
-        version: 1,
-        entities,
-        relationships: Vec::new(),
-        exposed_properties: Vec::new(),
-        metadata: Default::default(),
-        layers: Vec::new(),
-        extension_data: Default::default(),
-    }
-}
-
-/// TASK-677: world name of one projected preview entity — its
-/// `editor.Name` component when authored, else its asset-local
-/// id (the same fallback the loaders use).
-fn projected_entity_name(preview: &crate::instance_projection::PreviewEntity) -> String {
-    preview
-        .component_values
-        .iter()
-        .find(|c| c.type_id.to_string() == "editor.Name")
-        .and_then(|c| c.values.get("name"))
-        .and_then(Value::as_str)
-        .map(str::to_string)
-        .unwrap_or_else(|| preview.local_id.as_str().to_string())
-}
-
-/// TASK-677: one incomplete-projection diagnostic in wire
-/// shape, reusing the preview diagnostic's own cause code,
-/// detail and warning message.
-fn instance_diagnostic_json(
-    diagnostic: &crate::instance_projection::InstanceProjectionDiagnostic,
-) -> Value {
-    json!({
-        "instance_id": diagnostic.instance_id.as_str(),
-        "asset_ref": diagnostic.asset_ref,
-        "local_id": diagnostic.local_id.as_ref().map(|l| l.as_str()),
-        "code": diagnostic.cause.code(),
-        "detail": diagnostic.cause.detail(),
-        "message": diagnostic.warning_message(),
-    })
-}
-
-fn layer_kind_name(layer: &editor_model::scene_asset::LevelLayer) -> &'static str {
-    match layer {
-        editor_model::scene_asset::LevelLayer::SceneInstance(_) => "scene_instance",
-        editor_model::scene_asset::LevelLayer::Tile(_) => "tile",
-        editor_model::scene_asset::LevelLayer::Auto(_) => "auto",
-        editor_model::scene_asset::LevelLayer::IntGrid(_) => "int_grid",
-    }
-}
-
 impl RuntimeService {
     /// A service rooted at `project_dir` (per-request `project_dir`
     /// params still win, as in the pre-extraction server).
@@ -1058,107 +628,6 @@ impl RuntimeService {
         self.sessions
             .get_mut(&id)
             .ok_or_else(|| err("not_found", format!("runtime session not found: {id}")))
-    }
-
-    fn snapshot_json(session: &RuntimeSession, summary: bool) -> Value {
-        let runner = &session.runner;
-        let snapshot = runner.snapshot();
-        let entities: Vec<Value> = snapshot
-            .entities
-            .iter()
-            .map(|(name, e)| {
-                json!({
-                    "name": name,
-                    "translation": e.translation,
-                    "enemy_direction": e.enemy_direction,
-                })
-            })
-            .collect();
-        let metrics = runner.metrics();
-        // TASK-677: `instances` keeps its historical declared
-        // meaning; `declared_instances` spells it out beside
-        // the materialized view.
-        let declared_instances = session.initial_instances.clone();
-        // TASK-203: product match state (score/outcome) from the
-        // shared runtime, additive fields — positions-only snapshot
-        // consumers are unaffected.
-        let match_state = runner.match_state();
-        let mut out = json!({
-            "session_id": "",
-            "session_kind": crate::runtime_inspect::SESSION_KIND_HEADLESS,
-            "level": session.scene_path,
-            "scene_path": session.scene_path,
-            "tick_count": runner.tick_count(),
-            "revision": session.revision,
-            "paused": session.paused,
-            "held_input": {
-                "left": session.held.left,
-                "right": session.held.right,
-                "jump": session.held.jump,
-            },
-            "focus_entity": session.focus_entity,
-            // TASK-628: saved revision (above) + call cost accrue
-            // per session; the user-visible agent operation can be
-            // priced after the fact from the snapshot alone.
-            "call_cost": {
-                "calls": session.confirmed_calls,
-                "ticks_executed": session.ticks_executed_total,
-            },
-            "valid_actions": crate::runtime_inspect::valid_actions(session.paused),
-            "initial_tick": {
-                "tick_count": 0,
-                "instances": declared_instances,
-                "declared_instances": session.initial_instances,
-                "materialized_instances": session.materialized_instances,
-                "materialized_entities": session.materialized_entities,
-                "instance_diagnostics": session.instance_diagnostics,
-                "layers": session.initial_layers,
-                "unmaterialized_layers": session.unmaterialized_layers,
-                "logic_bindings": session.initial_logic_bindings,
-            },
-            "score": match_state.score,
-            "total_pickups": match_state.total_pickups,
-            "match_outcome": match_state.outcome.as_str(),
-            "outcome_tick": match_state.outcome_tick,
-            "run_id": runner.run_id(),
-            "scene_revision": runner.scene_revision(),
-            // TASK-197: snapshot states are observed directly;
-            // the causal events derived from their diffs are
-            // inferred and labelled as such by runtime.events.
-            "snapshot_provenance": "observed",
-            "artefact_id": current_artefact_id(),
-            "runtime_version": RUNTIME_STACK_VERSION,
-            "protocol_version": RUNTIME_PROTOCOL_VERSION,
-            "tick_dt_secs": runner.tick_dt().as_secs_f32(),
-            // TASK-670: the rules the session actually runs
-            // under, declared by the scene at launch.
-            "simulation_rules_version": session.simulation_rules_version.id(),
-            "steps_per_token": session.simulation_rules_version.steps_per_100ms(),
-            "total_events": metrics.total_events,
-            "events_truncated": metrics.truncated,
-            "entities": entities,
-        });
-        if summary {
-            // TASK-654 (R24-05): the summary never computes the
-            // fingerprint — it reports no visited entries and
-            // never presents a hash (fresh, cached or otherwise)
-            // as verified. Tick/revision/held state above stay
-            // current; only the tape fingerprint is omitted.
-            out["inputs_hash"] = Value::Null;
-            out["inputs_hash_verified"] = json!(false);
-            out["inputs_hash_entries_visited"] = json!(0);
-        } else {
-            out["inputs_hash"] = json!(inputs_hash(runner.inputs()));
-            out["inputs_hash_verified"] = json!(true);
-            out["inputs_hash_entries_visited"] = json!(runner.inputs().len());
-        }
-        out
-    }
-
-    fn snapshot_for(id: &str, session: &RuntimeSession, summary: bool) -> Value {
-        let mut out = Self::snapshot_json(session, summary);
-        out["session_id"] = json!(id);
-        out
     }
 
     /// TASK-627 guard, checked before any mutation: an
@@ -1468,7 +937,7 @@ impl RuntimeService {
             simulation_rules_version,
         };
         // TASK-654: launch keeps the full snapshot (empty tape).
-        let snapshot = Self::snapshot_for(&session_id, &session, false);
+        let snapshot = snapshot_for(&session_id, &session, false);
         self.sessions.insert(session_id.clone(), session);
         Ok(json!({
             "session_id": session_id,
@@ -1536,13 +1005,13 @@ impl RuntimeService {
         session.confirm_advance(candidate, executed);
         let result = match kind {
             AdvanceKind::Step => json!({
-                "snapshot": Self::snapshot_for(&id, session, request.summary)
+                "snapshot": snapshot_for(&id, session, request.summary)
             }),
             AdvanceKind::Run => json!({
                 "ticks_requested": request.ticks,
                 "ticks_executed": executed,
                 "cancelled": executed < request.ticks,
-                "snapshot": Self::snapshot_for(&id, session, request.summary),
+                "snapshot": snapshot_for(&id, session, request.summary),
             }),
         };
         Self::confirm(session, params, action, result)
@@ -1607,7 +1076,7 @@ impl RuntimeService {
         let held = session.held;
         session.runner.tick(held);
         session.revision += 1;
-        let result = json!({ "snapshot": Self::snapshot_for(&id, session, false) });
+        let result = json!({ "snapshot": snapshot_for(&id, session, false) });
         Self::confirm(session, params, "runtime.step_once", result)
     }
 
@@ -1695,7 +1164,7 @@ impl RuntimeService {
                 let page = session.runner.query_events(&query);
                 if let Some(event) = page.events.first() {
                     // Clone the event JSON before the borrow ends.
-                    let found = Self::event_json(event);
+                    let found = event_json(event);
                     matched = Some(found);
                     break;
                 }
@@ -1713,7 +1182,7 @@ impl RuntimeService {
             "timed_out": wait_kind.is_some() && !event_found,
             // TASK-654: tape batches keep the full snapshot —
             // one recomputation per batch, not per tick.
-            "snapshot": Self::snapshot_for(&id, session, false),
+            "snapshot": snapshot_for(&id, session, false),
         });
         Self::confirm(session, params, "runtime.tape", result)
     }
@@ -1727,13 +1196,13 @@ impl RuntimeService {
     /// been taken — hence successive inspections report the
     /// same inputs/tick/revision with calls advancing by one.
     /// TASK-654 (R24-05): `summary: true` inspects without
-    /// walking the tape (see [`Self::snapshot_json`]); the
+    /// walking the tape (see [`observation::snapshot_json`]); the
     /// default keeps the freshly computed full fingerprint.
     fn runtime_inspect(&self, params: &Map<String, Value>) -> Result<Value, Value> {
         let id = arg_string(params, "session_id")?;
         let session = self.session_ref(params)?;
         let summary = arg_summary(params)?;
-        Ok(Self::snapshot_for(&id, session, summary))
+        Ok(snapshot_for(&id, session, summary))
     }
     /// TASK-197: bounded incremental query over the session's
     /// recorded causal log. Filters: `entity` (stable Name — the
@@ -1766,7 +1235,7 @@ impl RuntimeService {
         };
         let session = self.session_mut(params)?;
         let page = session.runner.query_events(&query);
-        let events: Vec<Value> = page.events.iter().map(Self::event_json).collect();
+        let events: Vec<Value> = page.events.iter().map(event_json).collect();
         let consumed = page.offset + events.len();
         Ok(json!({
             "session_id": id,
@@ -1786,44 +1255,6 @@ impl RuntimeService {
                 "inferred": "derived by diffing two observed snapshots of a tick; not a directly observed fact",
             },
         }))
-    }
-
-    fn event_json(event: &CausalEvent) -> Value {
-        let (kind_name, detail) = match &event.kind {
-            EventKind::InputApplied { left, right, jump } => (
-                "input_applied",
-                json!({ "left": left, "right": right, "jump": jump }),
-            ),
-            EventKind::Movement { delta_x } => ("movement", json!({ "delta_x": delta_x })),
-            EventKind::JumpImpulse {
-                delta_y,
-                resulting_y,
-            } => (
-                "jump_impulse",
-                json!({ "delta_y": delta_y, "resulting_y": resulting_y }),
-            ),
-            EventKind::PatrolStep { delta_x, direction } => (
-                "patrol_step",
-                json!({ "delta_x": delta_x, "direction": direction }),
-            ),
-            EventKind::PatrolReflected { new_direction } => (
-                "patrol_reflected",
-                json!({ "new_direction": new_direction }),
-            ),
-            EventKind::PickupCollected => ("pickup_collected", json!({})),
-            EventKind::Grounded { y } => ("grounded", json!({ "y": y })),
-            EventKind::Airborne { y } => ("airborne", json!({ "y": y })),
-        };
-        json!({
-            "seq": event.seq,
-            "tick": event.tick,
-            "run_id": event.run_id,
-            "scene_revision": event.scene_revision,
-            "entity": event.entity,
-            "kind": kind_name,
-            "provenance": event.provenance().name(),
-            "detail": detail,
-        })
     }
 
     /// TASK-197: stage diagnosis of a jump attempt. Observed facts
@@ -1875,7 +1306,7 @@ impl RuntimeService {
     /// demonstrated victory — it is published as-is (`outcome` /
     /// `declared_outcome`) alongside a separate `derived_validation`
     /// computed from observed runner state (see
-    /// [`Self::derived_validation`]). A declared `"passed"` with
+    /// [`receipts::derived_validation`]). A declared `"passed"` with
     /// zero ticks or no observed win stays `unverified` there.
     fn runtime_receipt(&mut self, params: &Map<String, Value>) -> Result<Value, Value> {
         let id = arg_string(params, "session_id")?;
@@ -1896,138 +1327,7 @@ impl RuntimeService {
         let session = self.session_mut(params)?;
         let rules_version = session.simulation_rules_version;
         let receipt = session.runner.receipt(outcome);
-        Ok(Self::receipt_json(
-            &id,
-            &receipt,
-            &session.runner,
-            rules_version,
-        ))
-    }
-
-    /// TASK-645: parse the declared outcome exactly as presented
-    /// in a receipt (`"passed"` or `{"failed": detail}` — the
-    /// historical wire forms issued by [`Self::receipt_json`]).
-    /// Anything else (including a pre-TASK-645 receipt without
-    /// the field) yields `None`: the declaration is preserved
-    /// verbatim for publication, never reconstructed.
-    fn parse_declared_outcome(value: &Value) -> Option<ReceiptOutcome> {
-        match value {
-            Value::String(text) if text == "passed" => Some(ReceiptOutcome::Passed),
-            Value::Object(map) => map
-                .get("failed")
-                .and_then(Value::as_str)
-                .map(|detail| ReceiptOutcome::Failed(detail.to_string())),
-            _ => None,
-        }
-    }
-
-    /// TASK-645: validation derived from assertions observed on
-    /// the live runner — published separately from both the
-    /// binding verdict (`valid`) and the declared outcome.
-    /// `accredited` requires an observed victory (match outcome
-    /// `win`) with at least one executed tick under a current
-    /// binding; a terminal lose is `refuted`; anything else
-    /// (still playing, zero ticks, stale binding) is
-    /// `unverified`. Client-presented derivations are never
-    /// trusted: this is always recomputed from the session.
-    fn derived_validation(runner: &HeadlessRunner, binding_valid: bool) -> Value {
-        let outcome = runner.match_outcome();
-        let observed_outcome = outcome.as_str();
-        let ticks_executed = runner.tick_count();
-        let assertions = json!([
-            {
-                "name": "ticks_executed_positive",
-                "satisfied": ticks_executed > 0,
-                "observed": ticks_executed,
-            },
-            {
-                "name": "observed_victory",
-                "satisfied": observed_outcome == "win",
-                "observed": observed_outcome,
-            },
-        ]);
-        let (status, reason) = if !binding_valid {
-            (
-                "unverified",
-                "receipt binding is stale; a non-current receipt accredits nothing".to_string(),
-            )
-        } else if ticks_executed == 0 {
-            (
-                "unverified",
-                "zero ticks executed; nothing was observed".to_string(),
-            )
-        } else if observed_outcome == "win" {
-            (
-                "accredited",
-                "observed victory (match outcome win) with ticks executed".to_string(),
-            )
-        } else if outcome.is_terminal() {
-            (
-                "refuted",
-                format!("observed terminal outcome {observed_outcome} contradicts victory"),
-            )
-        } else {
-            (
-                "unverified",
-                "no observed victory assertion satisfied (match still playing)".to_string(),
-            )
-        };
-        json!({
-            "status": status,
-            "observed_outcome": observed_outcome,
-            "ticks_executed": ticks_executed,
-            "assertions": assertions,
-            "reason": reason,
-        })
-    }
-
-    fn receipt_json(
-        session_id: &str,
-        receipt: &ValidationReceipt,
-        runner: &HeadlessRunner,
-        simulation_rules_version: SimulationRulesVersion,
-    ) -> Value {
-        let outcome = match &receipt.outcome {
-            ReceiptOutcome::Passed => json!("passed"),
-            ReceiptOutcome::Failed(detail) => json!({ "failed": detail }),
-        };
-        let by_kind: Map<String, Value> = receipt
-            .metrics
-            .events_by_kind
-            .iter()
-            .map(|(k, v)| (k.clone(), json!(v)))
-            .collect();
-        json!({
-            "session_id": session_id,
-            "run_id": receipt.run_id,
-            "scene_revision": receipt.scene_revision,
-            "inputs_hash": receipt.inputs_hash,
-            "artefact_id": receipt.artefact_id,
-            "runtime_version": receipt.runtime_version,
-            "protocol_version": receipt.protocol_version,
-            "tick_dt_secs": receipt.tick_dt_secs,
-            // TASK-674: the rules version whose canonical
-            // duration `tick_dt_secs` is, bound beside it so a
-            // receipt cannot drift to another cadence silently.
-            "simulation_rules_version": simulation_rules_version.id(),
-            "tolerances": {
-                "position": receipt.tolerances.position,
-                "analytic": receipt.tolerances.analytic,
-            },
-            "ticks_executed": receipt.ticks_executed,
-            "outcome": outcome,
-            "declared_outcome": outcome.clone(),
-            "derived_validation": Self::derived_validation(runner, true),
-            "metrics": {
-                "ticks_executed": receipt.metrics.ticks_executed,
-                "inputs_applied": receipt.metrics.inputs_applied,
-                "total_events": receipt.metrics.total_events,
-                "events_by_kind": by_kind,
-                "entities_despawned": receipt.metrics.entities_despawned,
-                "truncated": receipt.metrics.truncated,
-            },
-            "binding": "scene_revision + artefact_id + runtime_version + protocol_version + simulation_rules_version + tick_dt_secs + tolerances + inputs_hash + inputs_counter",
-        })
+        Ok(receipt_json(&id, &receipt, &session.runner, rules_version))
     }
 
     /// TASK-197: verify a client-presented receipt (as issued by
@@ -2083,9 +1383,9 @@ impl RuntimeService {
         let declared_value = presented
             .get("outcome")
             .cloned()
-            .filter(|value| Self::parse_declared_outcome(value).is_some())
+            .filter(|value| parse_declared_outcome(value).is_some())
             .unwrap_or(Value::Null);
-        let declared = Self::parse_declared_outcome(&declared_value);
+        let declared = parse_declared_outcome(&declared_value);
         // TASK-674: the presented rules version, when present
         // (pre-TASK-674 receipts omit it and read by tick dt
         // alone). A non-string is malformed input; an unknown
@@ -2269,7 +1569,7 @@ impl RuntimeService {
                 "stale": false,
                 "run_id": candidate.run_id,
                 "declared_outcome": declared_value,
-                "derived_validation": Self::derived_validation(runner, true),
+                "derived_validation": derived_validation(runner, true),
                 "verification_context": verification_context,
                 "inputs_counter": inputs_counter,
             })),
@@ -2280,7 +1580,7 @@ impl RuntimeService {
                 "reason": reason,
                 "run_id": candidate.run_id,
                 "declared_outcome": declared_value,
-                "derived_validation": Self::derived_validation(runner, false),
+                "derived_validation": derived_validation(runner, false),
                 "verification_context": verification_context,
                 "inputs_counter": inputs_counter,
             })),
