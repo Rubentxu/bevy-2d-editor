@@ -1,9 +1,10 @@
 ---
 id: TASK-664
 title: Separar interpretación y envío de actuadores
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-28T09:38:20Z'
+updated_date: '2026-12-28T10:41:14Z'
 labels:
   - logic-bricks
   - r24
@@ -25,6 +26,12 @@ Entregar con revisión, prueba ejecutada y resultado por criterio. Indicar NOT_R
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Una activación válida deja un solo impulso dirigido al actor original, también en headless.
-- [ ] #2 Una acción vacía o falsa deja el bus sin impulso al reevaluar.
+- [x] #1 Una activación válida deja un solo impulso dirigido al actor original, también en headless.
+- [x] #2 Una acción vacía o falsa deja el bus sin impulso al reevaluar.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+decide_apply_impulse pura (gate TASK-147d + traducción) con ActuatorOutput actual y sensor_explanation conservada; submit_impulse_decision único adaptador de envío. Evidencia: cargo test -p editor-bevy --lib logic_evaluator -> 70 passed (65 previos + 5 nuevos; supervisor reverificado en árbol compartido tras cerrar 657). Commit en esta oleada.
+<!-- SECTION:FINAL_SUMMARY:END -->

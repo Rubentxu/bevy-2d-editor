@@ -1,9 +1,10 @@
 ---
 id: TASK-646
 title: Hacer estable el contacto exacto en reposo
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-28T09:35:29Z'
+updated_date: '2026-12-28T10:35:38Z'
 labels:
   - fisica
   - r24
@@ -25,6 +26,12 @@ Entregar con revisión, prueba ejecutada y resultado por criterio. Indicar NOT_R
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A 60 Hz los dos primeros ticks inmóviles coinciden en el borde y a ±0,01 de cada semiextensión. Un cruce completo sigue detectándose.
-- [ ] #2 Un paso exterior y un respawn sin historial no producen contacto fantasma. Los replays históricos mantienen sus resultados.
+- [x] #1 A 60 Hz los dos primeros ticks inmóviles coinciden en el borde y a ±0,01 de cada semiextensión. Un cruce completo sigue detectándose.
+- [x] #2 Un paso exterior y un respawn sin historial no producen contacto fantasma. Los replays históricos mantienen sus resultados.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+ContactEdgePolicy versionada (Strict actual) compartida por punto y barrido en collision.rs y match_state.rs; versión histórica 10 Hz verbatim para replays. Evidencia: suite gameplay-runtime verde reverificada por supervisor (62 tests) + validador 590 nivel-3 win 4/4 y 8/8 niveles del worker (--skip-package; paquete y window_interaction NOT_RUN declarados). Commit en esta oleada.
+<!-- SECTION:FINAL_SUMMARY:END -->

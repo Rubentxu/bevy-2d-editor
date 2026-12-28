@@ -1,9 +1,10 @@
 ---
 id: TASK-657
 title: Separar resolución de texturas y proyección de entidades
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-28T09:37:13Z'
+updated_date: '2026-12-28T10:41:31Z'
 labels:
   - preview
   - r24
@@ -26,6 +27,12 @@ Entregar con revisión, prueba ejecutada y resultado por criterio. Indicar NOT_R
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Una imagen compartida usa un único handle y se vuelve a resolver al invalidarla.
-- [ ] #2 PNG inválido conserva el reemplazo magenta y el diagnóstico sin alterar la escena.
+- [x] #1 Una imagen compartida usa un único handle y se vuelve a resolver al invalidarla.
+- [x] #2 PNG inválido conserva el reemplazo magenta y el diagnóstico sin alterar la escena.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+SpriteImageCache, lectura de bytes/perfil, decode PNG y resolve_sprite_image extraídos a preview_texture_resolution.rs (privado, pub(super)); proyección y orden de sistemas intactos; registro de diagnósticos de 656 sin tocar. Evidencia: cargo test -p editor-bevy --lib preview -> 77 passed (supervisor reverificado). Commit en esta oleada.
+<!-- SECTION:FINAL_SUMMARY:END -->
