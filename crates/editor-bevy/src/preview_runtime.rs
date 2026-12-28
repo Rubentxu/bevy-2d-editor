@@ -2108,6 +2108,9 @@ pub fn start_engine(canvas_id: &str) {
         // attempt generation, pause/step). `setup` may overwrite the
         // phase on a failed default-scene load.
         .init_resource::<PlaySession>()
+        // TASK-711: per-world ambiguous-owner diagnosis dedup for
+        // `apply_actuator_outputs` (pruned on despawn/rebuild).
+        .init_resource::<crate::actuator_bus::AmbiguousOwnerDiagnostics>()
         // TASK-58: Flash/Dissolve sprite material presets (shaders + plugins).
         .add_plugins(SpriteMaterialPresetPlugin)
         // TASK-190: shared production gameplay systems (movement,

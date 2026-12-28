@@ -25,9 +25,60 @@ use gameplay_runtime::components::{Health, MovementOwner, PlatformBody, PlayerCo
 use gameplay_runtime::{effective_movement_owner, resolve_movement_owner};
 
 // Actors already diagnosed for an ambiguous movement owner are
-// tracked in a system `Local` inside `apply_actuator_outputs`
-// (TASK-702): per schedule/world state, so two worlds never share
-// the warned set. No thread-local cells remain in this module.
+// tracked by `AmbiguousOwnerDiagnostics` (TASK-711): a per-world
+// World resource keyed by contextual `Entity` identity, pruned on
+// despawn/rebuild. No thread-local cells remain in this module.
+
+/// Per-world dedup state for ambiguous-owner diagnostics (TASK-711):
+/// actors already diagnosed in this world, keyed by contextual
+/// `Entity` identity (index + generation), never by raw entity bits
+/// alone and never in thread-local or schedule-global state.
+/// Installed as a World resource by the owning app, so two worlds —
+/// even ones whose allocators hand out identical bits — diagnose
+/// independently, a fresh world/attempt starts empty, and
+/// [`prune`](Self::prune) drops entries for despawned/rebuilt
+/// actors so growth stays bounded by live ambiguous actors.
+#[derive(Debug, Default, Resource)]
+pub struct AmbiguousOwnerDiagnostics {
+    warned: HashSet<Entity>,
+}
+
+impl AmbiguousOwnerDiagnostics {
+    /// Record `entity` as diagnosed; returns `true` the first time
+    /// in this world/attempt (the caller warns), `false` on repeats
+    /// (dedup within the same attempt preserved).
+    pub fn mark_warned(&mut self, entity: Entity) -> bool {
+        self.warned.insert(entity)
+    }
+
+    /// Whether `entity` was already diagnosed in this store.
+    pub fn has_warned(&self, entity: Entity) -> bool {
+        self.warned.contains(&entity)
+    }
+
+    /// Number of actors currently remembered as diagnosed.
+    pub fn len(&self) -> usize {
+        self.warned.len()
+    }
+
+    /// Whether no actor is currently remembered.
+    pub fn is_empty(&self) -> bool {
+        self.warned.is_empty()
+    }
+
+    /// Forget every diagnosis (attempt restart on a retained world).
+    pub fn clear(&mut self) {
+        self.warned.clear();
+    }
+
+    /// Drop entries whose actor no longer satisfies `is_live`
+    /// (despawned, rebuilt under a new generation, or no longer
+    /// carrying the diagnosed route): keeps the store bounded by
+    /// the live ambiguous actors of this world.
+    pub fn prune(&mut self, is_live: impl Fn(Entity) -> bool) {
+        self.warned.retain(|entity| is_live(*entity));
+    }
+}
 
 /// Submit an actuator output through the narrow delivery port
 /// (TASK-681): the session-owned bus in production, the
@@ -139,8 +190,12 @@ pub fn apply_actuator_outputs(
     // `Option` keeps apps that never install `AnimationPlayback` alive
     // (intent then diagnoses instead of applying); production installs it.
     mut playback: Option<ResMut<crate::preview_runtime::AnimationPlayback>>,
-    // TASK-702: warned actors for this schedule/world only.
-    mut warned: Local<HashSet<u64>>,
+    // TASK-711: per-world ambiguous-owner diagnosis dedup. The
+    // installed World resource is authoritative when present; apps
+    // that never install it (bare harnesses/tests) keep the same
+    // dedup on schedule-local state with identical pruning.
+    mut diagnostics: Option<ResMut<AmbiguousOwnerDiagnostics>>,
+    mut fallback_diagnostics: Local<AmbiguousOwnerDiagnostics>,
 ) {
     // TASK-702: an explicit per-world delivery resource wins over
     // every ambient resolution below.
@@ -159,6 +214,18 @@ pub fn apply_actuator_outputs(
             })
             .unwrap_or_else(drain_actuator_outputs)
     };
+
+    // TASK-711: resolve this world's diagnosis store and prune
+    // actors that despawned, were rebuilt, or lost the player
+    // route since they were diagnosed — even on a quiet drain, so
+    // growth stays bounded by live ambiguous actors.
+    let diagnostics: &mut AmbiguousOwnerDiagnostics = match diagnostics.as_deref_mut() {
+        Some(d) => d,
+        None => &mut fallback_diagnostics,
+    };
+    if !diagnostics.is_empty() {
+        diagnostics.prune(|entity| controllers.get(entity).is_ok());
+    }
     if outputs.is_empty() {
         return;
     }
@@ -205,7 +272,7 @@ pub fn apply_actuator_outputs(
         let explicit_owner = owners.get(entity).ok().copied();
         let ambiguous = resolve_movement_owner(has_ctrl, true, explicit_owner).is_err();
         if ambiguous {
-            let first = warned.insert(entity.to_bits());
+            let first = diagnostics.mark_warned(entity);
             if first {
                 crate::preview_runtime::warn_animation_clip(&format!(
                     "[editor-bevy] logic movement intents on entity {} suppressed: \
@@ -942,5 +1009,139 @@ mod tests {
             0.0,
             "other world unaffected"
         );
+    }
+
+    // TASK-711 helper: app with the per-world delivery port and
+    // diagnosis resource installed, one ambiguous actor
+    // (PlayerController + implicit logic route, no explicit
+    // MovementOwner) spawned.
+    #[cfg(test)]
+    fn ambiguous_owner_app() -> (App, Entity) {
+        use crate::ports_bridge::ActuatorDelivery;
+        use gameplay_runtime::components::PlayerController;
+
+        let mut app = App::new();
+        app.insert_resource(ActuatorDelivery::in_memory());
+        app.init_resource::<AmbiguousOwnerDiagnostics>();
+        app.add_systems(Update, apply_actuator_outputs);
+        app.edit_schedule(Update, |schedule| {
+            schedule.set_executor(bevy::ecs::schedule::SingleThreadedExecutor::new());
+        });
+        let actor = app.world_mut().spawn(PlayerController::default()).id();
+        (app, actor)
+    }
+
+    // TASK-711 AC3: an ambiguous actor is diagnosed once per
+    // world/attempt; a repeat drain in the same attempt does not
+    // re-diagnose (dedup preserved).
+    #[test]
+    fn test_ambiguous_owner_diagnosed_once_per_attempt() {
+        let (mut app, actor) = ambiguous_owner_app();
+
+        submit_actuator_output_to(app.world(), actor, "impulse", PortValue::Vec2 { x: 0.0, y: 1.0 });
+        app.update();
+        let diag = app.world().resource::<AmbiguousOwnerDiagnostics>();
+        assert!(diag.has_warned(actor), "first ambiguous drain diagnoses the actor");
+        assert_eq!(diag.len(), 1);
+
+        submit_actuator_output_to(app.world(), actor, "impulse", PortValue::Vec2 { x: 0.0, y: 1.0 });
+        app.update();
+        let diag = app.world().resource::<AmbiguousOwnerDiagnostics>();
+        assert_eq!(diag.len(), 1, "same-attempt repeat stays deduplicated");
+        assert!(diag.has_warned(actor));
+    }
+
+    // TASK-711 AC2: two worlds whose allocators hand out the same
+    // entity bits diagnose independently — one's diagnosis never
+    // suppresses the other's, and a fresh world starts empty.
+    #[test]
+    fn test_two_worlds_same_bits_diagnose_independently() {
+        let (mut app_a, actor_a) = ambiguous_owner_app();
+        let (mut app_b, actor_b) = ambiguous_owner_app();
+        assert_eq!(
+            actor_a.to_bits(),
+            actor_b.to_bits(),
+            "test premise: both worlds allocate identical bits"
+        );
+
+        submit_actuator_output_to(app_a.world(), actor_a, "impulse", PortValue::Vec2 { x: 0.0, y: 1.0 });
+        app_a.update();
+        assert!(
+            app_a.world().resource::<AmbiguousOwnerDiagnostics>().has_warned(actor_a),
+            "world A diagnosed its actor"
+        );
+        assert!(
+            app_b.world().resource::<AmbiguousOwnerDiagnostics>().is_empty(),
+            "world B untouched by A's diagnosis despite identical bits"
+        );
+
+        submit_actuator_output_to(app_b.world(), actor_b, "impulse", PortValue::Vec2 { x: 0.0, y: 1.0 });
+        app_b.update();
+        assert!(
+            app_b.world().resource::<AmbiguousOwnerDiagnostics>().has_warned(actor_b),
+            "world B diagnoses its own actor independently"
+        );
+        assert_eq!(app_a.world().resource::<AmbiguousOwnerDiagnostics>().len(), 1);
+        assert_eq!(app_b.world().resource::<AmbiguousOwnerDiagnostics>().len(), 1);
+    }
+
+    // TASK-711 AC1: despawn/rebuild prunes the diagnosis store —
+    // the dead entry is dropped on the next drain and the rebuilt
+    // actor (new generation) is diagnosed afresh, keeping growth
+    // bounded.
+    #[test]
+    fn test_diagnostics_prune_on_despawn_and_rebuild() {
+        use gameplay_runtime::components::PlayerController;
+
+        let (mut app, actor) = ambiguous_owner_app();
+        submit_actuator_output_to(app.world(), actor, "impulse", PortValue::Vec2 { x: 0.0, y: 1.0 });
+        app.update();
+        assert_eq!(app.world().resource::<AmbiguousOwnerDiagnostics>().len(), 1);
+
+        // Despawn (preview rebuild does exactly this), then drain
+        // an unrelated live entity: the dead entry must be pruned.
+        app.world_mut().despawn(actor);
+        let bystander = app.world_mut().spawn(Transform::default()).id();
+        submit_actuator_output_to(app.world(), bystander, "impulse", PortValue::Vec2 { x: 0.0, y: 1.0 });
+        app.update();
+        assert!(
+            app.world().resource::<AmbiguousOwnerDiagnostics>().is_empty(),
+            "despawned actor pruned from the store"
+        );
+
+        // Rebuild: a fresh actor under a new generation is
+        // diagnosed again, and only it is remembered.
+        let rebuilt = app.world_mut().spawn(PlayerController::default()).id();
+        assert_ne!(rebuilt, actor, "rebuild allocates a new generation");
+        submit_actuator_output_to(app.world(), rebuilt, "impulse", PortValue::Vec2 { x: 0.0, y: 1.0 });
+        app.update();
+        let diag = app.world().resource::<AmbiguousOwnerDiagnostics>();
+        assert!(diag.has_warned(rebuilt), "rebuilt actor diagnosed afresh");
+        assert!(!diag.has_warned(actor), "stale pre-rebuild entry gone");
+        assert_eq!(diag.len(), 1, "store bounded by live ambiguous actors");
+    }
+
+    // TASK-711 AC1+AC2 (unit): dedup on repeat, prune keeps only
+    // live entries, clear restarts a retained store.
+    #[test]
+    fn test_diagnostics_store_dedup_prune_clear() {
+        let mut diag = AmbiguousOwnerDiagnostics::default();
+        assert!(diag.is_empty(), "fresh store starts empty (new world/attempt)");
+
+        let a = Entity::from_bits(711_001);
+        let b = Entity::from_bits(711_002);
+        assert!(diag.mark_warned(a), "first mark reports new");
+        assert!(!diag.mark_warned(a), "repeat mark reports already-warned");
+        assert!(diag.mark_warned(b));
+        assert_eq!(diag.len(), 2);
+
+        diag.prune(|entity| entity == a);
+        assert_eq!(diag.len(), 1, "prune drops non-live entries");
+        assert!(diag.has_warned(a));
+        assert!(!diag.has_warned(b));
+
+        diag.clear();
+        assert!(diag.is_empty(), "restart on a retained store forgets diagnoses");
+        assert!(diag.mark_warned(a), "after restart the actor diagnoses again");
     }
 }
