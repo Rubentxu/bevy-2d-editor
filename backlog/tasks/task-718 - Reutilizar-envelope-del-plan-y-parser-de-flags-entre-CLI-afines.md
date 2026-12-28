@@ -1,9 +1,10 @@
 ---
 id: TASK-718
 title: Reutilizar envelope del plan y parser de flags entre CLI afines
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-28T21:44:35Z'
+updated_date: '2026-12-28T22:28:42Z'
 labels:
   - r26
   - r26-b40
@@ -39,7 +40,13 @@ Entregar revisión exacta, pruebas ejecutadas y resultado por AC, evidencia de e
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Un serializer del plan compatible y parser común solo donde errores/opciones coinciden; reutilizar existente si hay.
-- [ ] #2 Golden éxito, bloqueo, flag inesperado y valor ausente; no fusionar Build/Plan.
-- [ ] #3 Probar consumidor CLI/SDK y mantener output exacto salvo defecto explícito.
+- [x] #1 Un serializer del plan compatible y parser común solo donde errores/opciones coinciden; reutilizar existente si hay.
+- [x] #2 Golden éxito, bloqueo, flag inesperado y valor ausente; no fusionar Build/Plan.
+- [x] #3 Probar consumidor CLI/SDK y mantener output exacto salvo defecto explícito.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Cerrada con commit 6bd83fc (verificado por supervisor: 7 ficheros, plan_payload único presente). Serializer de plan único y parser de flags compartido solo donde errores/opciones coinciden; Build/Plan separados con sus políticas intactas. Evidencia: golden nuevo 3 passed (stdout byte-idéntico entre superficies), doctor 30, game_build 10, playtest 17, game_plan_cli lib 17 passed; smoke real de binarios con códigos exactos. El unico fallo game_plan lumi_campana es el preexistente ajeno (no empeorado). NOT_RUN: SDK TS completo y check wasm32 declarados. Incluye 3 hunks rustfmt inertes preexistentes en doctor_cli.rs.
+<!-- SECTION:FINAL_SUMMARY:END -->
