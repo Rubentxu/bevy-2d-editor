@@ -148,8 +148,37 @@ pipeline {
         // from quick (which now runs only `--lib`, 1 binary): the
         // tests/ integration targets + doctests run here with the
         // exact command the quick gate used before the trim.
+        // TASK-717: when a valid quick receipt for this exact
+        // HEAD+tree already proves the editor-model:lib segment
+        // (dev/default, same revision — check-quick-receipt over the
+        // shared contract), only the DISJOINT remainder runs here:
+        // each tests/ integration target by name plus --doc (cargo
+        // `--tests` would re-include the lib binary, so it is never
+        // the remainder). The crate has no bin/bench targets, and
+        // examples are compile-covered by workspace-check below, so
+        // lib (quick receipt) + remainder executed here equals the
+        // full suite's executed tests. Any doubt (missing/stale/
+        // failed receipt, capture error) runs the full suite above.
+        // The check keeps its own identity in the contracts receipt.
         stage("editor-model-tests") {
-            sh("bld rust cargo test -p editor-model --locked")
+            sh(
+            """
+            set -e
+            set -o pipefail
+            head=${'$'}(git rev-parse HEAD) || head=''
+            tree=${'$'}(tools/pipeline-receipts/tree-key.sh) || tree=''
+            if [ -n "${'$'}head" ] && [ -n "${'$'}tree" ] && node tools/pipeline-receipts/check-quick-receipt.mjs target/pipeline-receipts/quick.json "${'$'}head" "${'$'}tree" editor-model-lib; then
+              echo "REUSE editor-model-tests(partial-lib): quick receipt proves editor-model:lib at head=${'$'}head tree=${'$'}tree (same revision, dev/default); running only the disjoint remainder (integration targets + doctests)"
+              for f in crates/editor-model/tests/*.rs; do n=${'$'}(basename "${'$'}f" .rs); echo "RUN editor-model-tests(remainder): cargo test -p editor-model --test ${'$'}n"; bld rust cargo test -p editor-model --test "${'$'}n" --locked || exit 1; done
+              for f in crates/editor-model/tests/*/main.rs; do [ -e "${'$'}f" ] || continue; n=${'$'}(basename "${'$'}(dirname "${'$'}f")"); echo "RUN editor-model-tests(remainder): cargo test -p editor-model --test ${'$'}n"; bld rust cargo test -p editor-model --test "${'$'}n" --locked || exit 1; done
+              echo "RUN editor-model-tests(remainder): cargo test -p editor-model --doc"
+              bld rust cargo test -p editor-model --doc --locked || exit 1
+            else
+              echo "RUN editor-model-tests: no valid quick receipt for editor-model-lib at head=${'$'}head tree=${'$'}tree (missing, stale, failed, or other revision); running the full editor-model suite"
+              bld rust cargo test -p editor-model --locked || exit 1
+            fi
+            """
+            )
         }
 
         // TASK-326 (audit 2026-12 R2): type-check EVERY workspace
@@ -189,7 +218,13 @@ pipeline {
             """
             . tools/alsa-prelude.sh
             bld rust cargo build -p editor-bevy --locked || exit 1
-            bld rust cargo test -p editor-application --locked
+            bld rust cargo test -p editor-application --locked || exit 1
+            mkdir -p target/pipeline-receipts
+            head=${'$'}(git rev-parse HEAD) || head=''
+            tree=${'$'}(tools/pipeline-receipts/tree-key.sh) || tree=''
+            run_id=${'$'}(grep -o 'run-[0-9]*-[0-9]*-[0-9a-f]*' target/pipeline-receipts/.contracts-start.tree 2>/dev/null | head -n 1)
+            printf 'PASS head=%s tree=%s runId=%s\n' "${'$'}head" "${'$'}tree" "${'$'}run_id" > target/pipeline-receipts/.editor-application-tests.status
+            echo "EVIDENCE editor-application-tests: PASS recorded head=${'$'}head tree=${'$'}tree runId=${'$'}run_id (this full run includes the editor-application:gallery_corpus segment, TASK-717)"
             """
             )
         }
@@ -213,8 +248,37 @@ pipeline {
         // instantiate on a temp project → state assert + roundtrip);
         // a drifted live package fails here naming the entry. The full
         // gate also covers this target via its workspace step.
+        // TASK-717: the editor-application-tests stage above is a
+        // superset (lib+tests+doc incl. the gallery_corpus target,
+        // dev/default — see CHECK_COVERAGE in receipt-contract.mjs)
+        // and records PASS evidence bound to this run's stamp runId +
+        // HEAD+tree. When that evidence matches the current revision
+        // exactly, the corpus segment already executed green in this
+        // run and is not repeated; the check keeps its own identity
+        // and result in the contracts receipt. Any doubt (missing/
+        // stale evidence, foreign runId, capture error) runs the
+        // focal corpus command below — the mandatory route, unchanged.
         stage("gallery-corpus") {
-            sh("bld rust cargo test -p editor-application --test gallery_corpus --locked")
+            sh(
+            """
+            set -o pipefail
+            head=${'$'}(git rev-parse HEAD) || head=''
+            tree=${'$'}(tools/pipeline-receipts/tree-key.sh) || tree=''
+            run_id=${'$'}(grep -o 'run-[0-9]*-[0-9]*-[0-9a-f]*' target/pipeline-receipts/.contracts-start.tree 2>/dev/null | head -n 1)
+            ev=target/pipeline-receipts/.editor-application-tests.status
+            ev_ok=0
+            if [ -f "${'$'}ev" ]; then
+              if [ -n "${'$'}run_id" ] && grep -qx "PASS head=${'$'}head tree=${'$'}tree runId=${'$'}run_id" "${'$'}ev"; then ev_ok=1; fi
+              if [ -z "${'$'}run_id" ] && grep -qx "PASS head=${'$'}head tree=${'$'}tree runId=" "${'$'}ev"; then ev_ok=1; fi
+            fi
+            if [ -n "${'$'}head" ] && [ -n "${'$'}tree" ] && [ "${'$'}ev_ok" = 1 ]; then
+              echo "REUSE gallery-corpus: editor-application-tests already executed editor-application:gallery_corpus PASS at head=${'$'}head tree=${'$'}tree runId=${'$'}run_id; focal corpus not repeated (TASK-717)"
+            else
+              echo "RUN gallery-corpus: no same-revision editor-application evidence (missing, stale, or foreign run); running focal corpus"
+              bld rust cargo test -p editor-application --test gallery_corpus --locked || exit 1
+            fi
+            """
+            )
         }
 
         // TASK-291 (audit 2026-12 H2): the OpenSandbox provider tests are

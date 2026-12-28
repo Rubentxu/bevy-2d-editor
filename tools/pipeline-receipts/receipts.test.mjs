@@ -635,3 +635,125 @@ test("TASK-694 mint guards: no stamp, legacy bare-treeKey stamp, tampered claim,
   assert.equal(r.status, 0, r.stderr);
   assert.ok(existsSync(destAbs));
 });
+
+// TASK-717: superset accreditation over the shared contract.
+const SUPERSET_CHECK = join(TOOLS, "check-superset-receipt.mjs");
+const CONTRACTS_SOURCE = "pipelines/gates/contracts.pipeline.kts";
+
+test("TASK-717 superset accredits subset only same revision/target/profile/features; subset, failure and NOT_RUN never reused", async (t) => {
+  const { coverageProblems, CHECK_COVERAGE } = await import(join(TOOLS, "receipt-contract.mjs"));
+  const contractsChecks = ["editor-model-tests", "editor-application-tests", "gallery-corpus"];
+  const receipt = (over = {}) => ({
+    head: "h1", treeKey: "t1", source: CONTRACTS_SOURCE, checks: contractsChecks,
+    run: validRun("h1", "t1", CONTRACTS_SOURCE), ...over,
+  });
+  const exp = { head: "h1", treeKey: "t1", source: CONTRACTS_SOURCE };
+  const msgs = (ps) => ps.map((p) => p.message).join("; ");
+  // A superset check accredits its subsets at the same revision.
+  assert.deepEqual(coverageProblems(receipt(), exp, { requiredCheck: "editor-model-lib", viaChecks: ["editor-model-tests"] }), []);
+  assert.deepEqual(coverageProblems(receipt(), exp, { requiredCheck: "gallery-corpus", viaChecks: ["editor-application-tests"] }), []);
+  assert.deepEqual(
+    coverageProblems(receipt(), exp, { requiredCheck: "editor-model-lib", viaChecks: ["editor-model-tests"], targetDir: "/tmp/receipts-target" }),
+    [],
+    "matching targetDir accredits",
+  );
+  // A subset never accredits its superset: the test list is not satisfied.
+  const quick = { head: "h1", treeKey: "t1", source: QUICK_SOURCE, checks: QUICK_CHECKS, run: validRun("h1", "t1") };
+  let probs = coverageProblems(quick, { head: "h1", treeKey: "t1", source: QUICK_SOURCE }, { requiredCheck: "editor-model-tests", viaChecks: ["editor-model-lib"] });
+  assert.ok(probs.some((p) => p.code === "coverage" && p.message.includes("editor-model:tests")), msgs(probs));
+  assert.ok(probs.some((p) => p.code === "coverage" && p.message.includes("editor-model:doc")), msgs(probs));
+  // Different revision or source never accredits.
+  assert.ok(coverageProblems(receipt(), { ...exp, head: "OTHER" }, { requiredCheck: "editor-model-lib", viaChecks: ["editor-model-tests"] }).some((p) => p.code === "head"));
+  assert.ok(coverageProblems(receipt(), { ...exp, treeKey: "OTHER" }, { requiredCheck: "editor-model-lib", viaChecks: ["editor-model-tests"] }).some((p) => p.code === "treeKey"));
+  assert.ok(coverageProblems(receipt(), { ...exp, source: QUICK_SOURCE }, { requiredCheck: "editor-model-lib", viaChecks: ["editor-model-tests"] }).some((p) => p.code === "source"));
+  // Failure is never reused: absent accrediting check, or tampered into
+  // checks[] while also recorded NOT_RUN.
+  probs = coverageProblems(receipt({ checks: ["gallery-corpus"] }), exp, { requiredCheck: "editor-model-lib", viaChecks: ["editor-model-tests"] });
+  assert.ok(probs.some((p) => p.code === "checks" && p.message.includes('"editor-model-tests"')), msgs(probs));
+  probs = coverageProblems(
+    receipt({ notRun: [{ check: "editor-model-tests", status: "NOT_RUN", testsExecuted: 0, testsNotRun: 16 }] }),
+    exp,
+    { requiredCheck: "editor-model-lib", viaChecks: ["editor-model-tests"] },
+  );
+  assert.ok(probs.some((p) => p.code === "coverage" && /never reused/.test(p.message)), msgs(probs));
+  // Wrong target dir never accredits.
+  probs = coverageProblems(receipt(), exp, { requiredCheck: "editor-model-lib", viaChecks: ["editor-model-tests"], targetDir: "/tmp/other-target" });
+  assert.ok(probs.some((p) => p.code === "coverage" && p.message.includes("targetDir mismatch")), msgs(probs));
+  // The union of two checks can satisfy the segment list (synthetic registry).
+  const seg = (segments, extra = {}) => ({ segments, cargoProfile: "dev", features: "default", ...extra });
+  const unionReg = { req: seg(["a", "b"]), v1: seg(["a"]), v2: seg(["b"]) };
+  assert.deepEqual(
+    coverageProblems(receipt({ checks: ["v1", "v2"] }), exp, { requiredCheck: "req", viaChecks: ["v1", "v2"], registry: unionReg }),
+    [],
+  );
+  // Profile/features mismatch never accredits: release evidence is not
+  // interchangeable with dev evidence (full gate mints no receipt).
+  probs = coverageProblems(
+    receipt({ checks: ["v1"] }), exp,
+    { requiredCheck: "req", viaChecks: ["v1"], registry: { req: seg(["a"]), v1: seg(["a"], { cargoProfile: "release" }) } },
+  );
+  assert.ok(probs.some((p) => p.code === "coverage" && /cargo profile mismatch.*release/.test(p.message)), msgs(probs));
+  probs = coverageProblems(
+    receipt({ checks: ["v1"] }), exp,
+    { requiredCheck: "req", viaChecks: ["v1"], registry: { req: seg(["a"]), v1: seg(["a"], { features: "all" }) } },
+  );
+  assert.ok(probs.some((p) => p.code === "coverage" && /features mismatch/.test(p.message)), msgs(probs));
+  // Unknown checks refuse instead of defaulting to a PASS.
+  probs = coverageProblems(receipt(), exp, { requiredCheck: "nope", viaChecks: ["editor-model-tests"] });
+  assert.ok(probs.some((p) => p.code === "coverage" && /no coverage registry entry/.test(p.message)), msgs(probs));
+  // Registry pins: every accreditable check is dev/default, the gallery
+  // segment lives inside editor-application-tests, and the full gate's
+  // release workspace step is not an accreditation source at all.
+  for (const [name, cov] of Object.entries(CHECK_COVERAGE)) {
+    assert.equal(cov.cargoProfile, "dev", `${name} must be dev profile`);
+    assert.equal(cov.features, "default", `${name} must be default features`);
+  }
+  assert.deepEqual(CHECK_COVERAGE["editor-model-lib"].segments, ["editor-model:lib"]);
+  assert.ok(CHECK_COVERAGE["editor-application-tests"].segments.includes("editor-application:gallery_corpus"));
+  assert.ok(!("rust-workspace" in CHECK_COVERAGE), "full gate publishes no receipt and accredits nothing");
+});
+
+test("TASK-717 superset CLI (silent PASS, named FAIL) and pipeline wiring pins keep focal routes and check identities", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "receipts-superset-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const receiptPath = join(dir, "contracts.json");
+  const writeContracts = (checks, extra = {}) => writeFileSync(
+    receiptPath,
+    JSON.stringify({ head: "h1", treeKey: "t1", source: CONTRACTS_SOURCE, checks, run: validRun("h1", "t1", CONTRACTS_SOURCE), ...extra }) + "\n",
+  );
+  writeContracts(["editor-model-tests", "editor-application-tests", "gallery-corpus"]);
+  let r = run("node", [SUPERSET_CHECK, receiptPath, "h1", "t1", CONTRACTS_SOURCE, "editor-model-lib", "editor-model-tests", "/tmp/receipts-target"], { cwd: REPO });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout, "", "valid superset accreditation stays silent");
+  r = run("node", [SUPERSET_CHECK, receiptPath, "h1", "t1", CONTRACTS_SOURCE, "editor-model-lib", "editor-model-tests", "/tmp/other-target"], { cwd: REPO });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /targetDir mismatch/);
+  // Subset receipt cannot accredit the superset check.
+  writeContracts(["editor-model-lib"]);
+  r = run("node", [SUPERSET_CHECK, receiptPath, "h1", "t1", CONTRACTS_SOURCE, "editor-model-tests", "editor-model-lib"], { cwd: REPO });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /editor-model:tests/);
+  assert.match(r.stderr, /editor-model:doc/);
+  r = run("node", [SUPERSET_CHECK, join(dir, "missing.json"), "h1", "t1", CONTRACTS_SOURCE, "editor-model-lib", "editor-model-tests"], { cwd: REPO });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /cannot read/);
+  r = run("node", [SUPERSET_CHECK], { cwd: REPO });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /usage:/);
+  // Wiring pins: registry and pipeline text cannot drift silently, the
+  // focal/mandatory routes survive, and every check identity stays in
+  // its gate's receipt checks[] (metrics/receipts per check preserved).
+  const quickText = readFileSync(join(REPO, "pipelines/ci/quick.pipeline.kts"), "utf8");
+  const contractsText = readFileSync(join(REPO, "pipelines/gates/contracts.pipeline.kts"), "utf8");
+  assert.match(quickText, /check-superset-receipt\.mjs/);
+  assert.match(quickText, /cargo test -p editor-model --lib --locked/, "quick focal lib route preserved");
+  assert.match(quickText, /"editor-model-lib"/, "quick receipt keeps the editor-model-lib check identity");
+  assert.match(contractsText, /check-quick-receipt\.mjs target\/pipeline-receipts\/quick\.json[^\n]*editor-model-lib/, "contracts partial route keys on the quick lib check");
+  assert.match(contractsText, /cargo test -p editor-model --locked/, "contracts full editor-model fallback preserved");
+  assert.match(contractsText, /cargo test -p editor-model --doc --locked/, "contracts disjoint remainder includes doctests");
+  assert.match(contractsText, /\.editor-application-tests\.status/, "gallery evidence status file wired");
+  assert.match(contractsText, /cargo test -p editor-application --test gallery_corpus --locked/, "gallery focal route preserved (inventory wiring)");
+  assert.match(contractsText, /"editor-model-tests"/, "contracts receipt keeps editor-model-tests identity");
+  assert.match(contractsText, /"gallery-corpus"/, "contracts receipt keeps gallery-corpus identity");
+  assert.match(contractsText, /"editor-application-tests"/, "contracts receipt keeps editor-application-tests identity");
+});

@@ -26,8 +26,29 @@ pipeline {
         }
 
         // Lib tests only; the full editor-model suite runs in contracts.
+        // TASK-717: a valid contracts receipt for this exact HEAD+tree
+        // whose editor-model-tests check (lib+tests+doc, dev/default,
+        // same target dir) is a superset of editor-model-lib accredits
+        // this stage (check-superset-receipt over the shared contract;
+        // a failed/NOT_RUN or subset check never accredits). Any doubt
+        // runs the lib tests below — the mandatory route, unchanged.
+        // The check keeps its own identity in the quick receipt.
         stage("editor-model-lib") {
-            sh("bld rust cargo test -p editor-model --lib --locked")
+            sh(
+            """
+            set -o pipefail
+            head=${'$'}(git rev-parse HEAD) || head=''
+            tree=${'$'}(tools/pipeline-receipts/tree-key.sh) || tree=''
+            td=${'$'}{CARGO_TARGET_DIR:-${'$'}PWD/target}
+            case "${'$'}td" in /*) ;; *) td="${'$'}PWD/${'$'}td" ;; esac
+            if [ -n "${'$'}head" ] && [ -n "${'$'}tree" ] && node tools/pipeline-receipts/check-superset-receipt.mjs target/pipeline-receipts/contracts.json "${'$'}head" "${'$'}tree" pipelines/gates/contracts.pipeline.kts editor-model-lib editor-model-tests "${'$'}td"; then
+              echo "REUSE editor-model-lib: contracts receipt editor-model-tests superset (lib+tests+doc, dev/default) already green at head=${'$'}head tree=${'$'}tree target=${'$'}td; lib segment not repeated (TASK-717)"
+            else
+              echo "RUN editor-model-lib: no valid contracts superset receipt at head=${'$'}head tree=${'$'}tree (missing, stale, failed, subset, or other revision/target); running lib tests"
+              bld rust cargo test -p editor-model --lib --locked || exit 1
+            fi
+            """
+            )
         }
 
         // Minted only on green through the shared receipt contract (TASK-402).

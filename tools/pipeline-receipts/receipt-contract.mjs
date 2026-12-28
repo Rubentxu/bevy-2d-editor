@@ -144,3 +144,100 @@ export function receiptFileProblems(receiptPath, expected) {
   if (problem) return { receipt: null, problems: [problem] };
   return { receipt, problems: receiptProblems(receipt, expected) };
 }
+
+// TASK-717: superset accreditation. A receipt check may accredit a
+// required check only when ALL of these hold:
+//   - the receipt is valid under the shared contract above (same
+//     HEAD + treeKey, expected source, complete TASK-694 run identity,
+//     and every accrediting check present in checks[] — receipts are
+//     minted only on green, so an absent check means failed or never
+//     run; a check also listed in notRun[] is refused explicitly:
+//     a failure/NOT_RUN is never reused),
+//   - the union of the accrediting checks' test segments (registry
+//     below) covers every segment the required check needs (the test
+//     list is satisfied — a subset never accredits its superset),
+//   - target/profile/features match: every registry entry pins the
+//     cargo profile and feature set its pipeline stage actually runs
+//     (dev + default features for the checks below; the full gate's
+//     --release workspace run mints no receipt and is therefore never
+//     interchangeable with dev evidence), and when a targetDir is
+//     supplied the receipt run's targetDir must equal it.
+// The registry mirrors the versioned pipeline definitions (the
+// pipelines are part of the treeKey, so a command change invalidates
+// old receipts); receipts.test.mjs pins registry and pipeline text
+// together so the two cannot drift apart silently.
+export const CHECK_COVERAGE = {
+  "editor-model-lib": {
+    segments: ["editor-model:lib"],
+    cargoProfile: "dev",
+    features: "default",
+  },
+  "editor-model-tests": {
+    segments: ["editor-model:lib", "editor-model:tests", "editor-model:doc"],
+    cargoProfile: "dev",
+    features: "default",
+  },
+  "editor-application-tests": {
+    segments: [
+      "editor-application:lib",
+      "editor-application:tests",
+      "editor-application:doc",
+      "editor-application:gallery_corpus",
+    ],
+    cargoProfile: "dev",
+    features: "default",
+  },
+  "gallery-corpus": {
+    segments: ["editor-application:gallery_corpus"],
+    cargoProfile: "dev",
+    features: "default",
+  },
+};
+
+export function coverageProblems(
+  receipt,
+  expected,
+  { requiredCheck, viaChecks = [], registry = CHECK_COVERAGE, targetDir = null } = {},
+) {
+  const problems = [];
+  const bad = (message) => problems.push({ code: "coverage", message });
+  const required = registry[requiredCheck];
+  if (!required) {
+    bad(`no coverage registry entry for required check "${requiredCheck}"; superset accreditation refuses unknown checks`);
+  }
+  problems.push(...receiptProblems(receipt, { ...expected, requiredChecks: viaChecks }));
+  const notRun = receipt && typeof receipt === "object" && Array.isArray(receipt.notRun) ? receipt.notRun : [];
+  for (const via of viaChecks) {
+    if (notRun.some((e) => e && typeof e === "object" && e.check === via)) {
+      bad(`check "${via}" is recorded in notRun[] (status ${String(notRun.find((e) => e && e.check === via).status)}); a failed or NOT_RUN check is never reused as accreditation`);
+    }
+  }
+  if (targetDir !== null && targetDir !== undefined) {
+    const runTargetDir = receipt && typeof receipt === "object" ? receipt.run?.targetDir : undefined;
+    if (runTargetDir !== targetDir) {
+      bad(`targetDir mismatch (receipt ${String(runTargetDir)} != expected ${targetDir}); evidence from another target dir never accredits`);
+    }
+  }
+  if (!required) return problems;
+  const covered = new Set();
+  for (const via of viaChecks) {
+    const cov = registry[via];
+    if (!cov) {
+      bad(`no coverage registry entry for accrediting check "${via}"; superset accreditation refuses unknown checks`);
+      continue;
+    }
+    if (cov.cargoProfile !== required.cargoProfile) {
+      bad(`cargo profile mismatch: "${via}" ran cargo profile ${cov.cargoProfile} but "${requiredCheck}" requires ${required.cargoProfile}; dev/release evidence is never interchangeable`);
+    }
+    if (cov.features !== required.features) {
+      bad(`features mismatch: "${via}" ran features ${cov.features} but "${requiredCheck}" requires ${required.features}`);
+    }
+    for (const segment of cov.segments) covered.add(segment);
+  }
+  for (const segment of required.segments) {
+    if (!covered.has(segment)) {
+      bad(`accrediting checks [${viaChecks.join(", ")}] do not cover segment "${segment}" required by "${requiredCheck}"; the required test list is not satisfied (a subset never accredits its superset)`);
+    }
+  }
+  return problems;
+}
