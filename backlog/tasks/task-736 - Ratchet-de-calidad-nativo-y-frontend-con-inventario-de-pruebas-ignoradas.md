@@ -1,9 +1,11 @@
 ---
 id: TASK-736
 title: Ratchet de calidad nativo y frontend, con inventario de pruebas ignoradas
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - mcode-goal
 created_date: '2026-12-28T21:47:59Z'
+updated_date: '2026-12-28T23:28:31Z'
 labels:
   - r26
   - r26-b49
@@ -45,3 +47,15 @@ Entregar revisión exacta, pruebas ejecutadas y resultado por AC, evidencia de e
 - [ ] #2 Inventario ignore con owner/razón/nivel/vía ejecutable/provider; no contabilizar NOT_RUN como PASS.
 - [ ] #3 Contratos afectados incorporan fitness Cargo/globals/frontend bridge cuando proceda, full conserva checks obligatorios.
 <!-- AC:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+created: 2026-12-28T23:28:31Z
+
+---
+
+Reserva mcode-goal (sesión MiniMax Code): implementación en worktree aislado /tmp/mcode-736; no duplicar. Coordinación acordada con el operador.
+
+---
+<!-- COMMENTS:END -->
