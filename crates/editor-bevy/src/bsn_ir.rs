@@ -39,12 +39,16 @@
 //! `f32` in `Transform`/`Sprite` (precision loss beyond `f32`).
 //! The Rust-source emitter (`bsn_codegen`) is a *separate*, more
 //! lossy path: it drops unknown types and nested fields with
-//! warnings and ignores `NodeKind`/`extension_data`.
+//! warnings and ignores `NodeKind`/`extension_data`. Both emitters
+//! share the typed interpretation of the mapped `editor.*` types
+//! (`project_bsn_component`, TASK-705) but keep their own formatting,
+//! supported subset and warnings.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-use crate::scene_asset::{LocalId, RelationshipKind, SceneAssetDocument};
+use crate::dynamic_scene::anchor_str_to_normalized_offset;
+use crate::scene_asset::{RelationshipKind, SceneAssetDocument, SceneAssetLocalId};
 
 /// A relationship edge in the BSN IR graph: identifies a target node
 /// and the kind of edge (e.g., "child", "reference").
@@ -136,6 +140,111 @@ pub struct BsnIr {
     pub extension_data: BTreeMap<String, serde_json::Value>,
 }
 
+/// Typed reading of a `editor.Transform2D` component's values, with the
+/// historical defaults (translation/rotation `0.0`, scale `1.0`) applied
+/// when a field is missing or not a number. Shared by both BSN emitters
+/// (TASK-705); each emitter keeps its own text formatting.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Transform2DProjection {
+    pub translation_x: f32,
+    pub translation_y: f32,
+    pub rotation: f32,
+    pub scale_x: f32,
+    pub scale_y: f32,
+}
+
+/// Typed reading of an `editor.Sprite2D` component's values, with the
+/// historical defaults (empty asset, opaque white, `Center` anchor)
+/// applied when a field is missing or mistyped. `anchor_offset` is the
+/// normalized offset for `anchor` (`(0.0, 0.0)` = center).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Sprite2DProjection<'a> {
+    pub asset: &'a str,
+    pub color_r: f32,
+    pub color_g: f32,
+    pub color_b: f32,
+    pub color_a: f32,
+    pub anchor: &'a str,
+    pub anchor_offset: (f32, f32),
+}
+
+/// Shared typed interpretation of one component (TASK-705): classifies
+/// the `type_id` and, for the mapped `editor.*` types, reads their
+/// fields once. Emitters keep their own formatting and loss policy:
+/// the `.bsn` text emitter passes `Other` through opaquely, while the
+/// Rust-source emitter restricts `Other` to its `game.*` subset and
+/// warns on the rest.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum BsnComponentProjection<'a> {
+    /// `editor.Visible` / `editor.Locked`: editor-only UI state,
+    /// silently skipped by every emitter.
+    EditorOnly,
+    /// `editor.Name`: the `name` field (empty when absent/non-string).
+    Name(&'a str),
+    /// `editor.Transform2D` with defaults applied.
+    Transform2D(Transform2DProjection),
+    /// `editor.Sprite2D` with defaults applied.
+    Sprite2D(Sprite2DProjection<'a>),
+    /// Any other type, including `game.*`: the emitter decides.
+    Other(&'a str),
+}
+
+fn component_field_f32(values: &serde_json::Value, field: &str, default: f32) -> f32 {
+    values
+        .get(field)
+        .and_then(|v| v.as_f64())
+        .map(|v| v as f32)
+        .unwrap_or(default)
+}
+
+fn nested_field_f32(values: &serde_json::Value, parent: &str, field: &str, default: f32) -> f32 {
+    values
+        .get(parent)
+        .and_then(|p| p.get(field))
+        .and_then(|v| v.as_f64())
+        .map(|v| v as f32)
+        .unwrap_or(default)
+}
+
+/// Interpret one component's `values` under its `type_id` (TASK-705).
+/// This is the single reading of the mapped `editor.*` fields shared
+/// by `bsn_export` (`.bsn` text) and `bsn_codegen` (Rust source);
+/// neither emitter re-reads the JSON fields itself.
+pub fn project_bsn_component<'a>(
+    type_id: &'a str,
+    values: &'a serde_json::Value,
+) -> BsnComponentProjection<'a> {
+    match type_id {
+        "editor.Visible" | "editor.Locked" => BsnComponentProjection::EditorOnly,
+        "editor.Name" => {
+            BsnComponentProjection::Name(values.get("name").and_then(|v| v.as_str()).unwrap_or(""))
+        }
+        "editor.Transform2D" => BsnComponentProjection::Transform2D(Transform2DProjection {
+            translation_x: nested_field_f32(values, "translation", "x", 0.0),
+            translation_y: nested_field_f32(values, "translation", "y", 0.0),
+            rotation: component_field_f32(values, "rotation", 0.0),
+            scale_x: nested_field_f32(values, "scale", "x", 1.0),
+            scale_y: nested_field_f32(values, "scale", "y", 1.0),
+        }),
+        "editor.Sprite2D" => {
+            let anchor = values
+                .get("anchor")
+                .and_then(|v| v.as_str())
+                .unwrap_or("Center");
+            BsnComponentProjection::Sprite2D(Sprite2DProjection {
+                asset: values.get("asset").and_then(|v| v.as_str()).unwrap_or(""),
+                color_r: nested_field_f32(values, "color", "r", 1.0),
+                color_g: nested_field_f32(values, "color", "g", 1.0),
+                color_b: nested_field_f32(values, "color", "b", 1.0),
+                color_a: nested_field_f32(values, "color", "a", 1.0),
+                anchor,
+                anchor_offset: anchor_str_to_normalized_offset(anchor),
+            })
+        }
+        other => BsnComponentProjection::Other(other),
+    }
+}
+
 /// Editor source-of-truth → BSN semantic projection (lossy; see the
 /// module-level conversion map for the exact preserved/dropped fields).
 /// Root = first entity; the tree is built recursively (any depth) from
@@ -149,14 +258,14 @@ pub fn bsn_ir_from_scene_asset(doc: &SceneAssetDocument) -> BsnIr {
 
     use crate::scene_asset::SceneAssetEntity;
 
-    let by_id: HashMap<&LocalId, &SceneAssetEntity> =
+    let by_id: HashMap<&SceneAssetLocalId, &SceneAssetEntity> =
         doc.entities.iter().map(|e| (&e.local_id, e)).collect();
 
     fn build_node(
         entity: &SceneAssetEntity,
         doc: &SceneAssetDocument,
-        by_id: &HashMap<&LocalId, &SceneAssetEntity>,
-        visited: &mut HashSet<LocalId>,
+        by_id: &HashMap<&SceneAssetLocalId, &SceneAssetEntity>,
+        visited: &mut HashSet<SceneAssetLocalId>,
     ) -> BsnIrNode {
         visited.insert(entity.local_id.clone());
 
@@ -215,5 +324,112 @@ pub fn bsn_ir_from_scene_asset(doc: &SceneAssetDocument) -> BsnIr {
         asset_refs,
         patches: Vec::new(),
         extension_data: doc.extension_data.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn projection_classifies_editor_only_and_other() {
+        let v = serde_json::json!({});
+        assert_eq!(
+            project_bsn_component("editor.Visible", &v),
+            BsnComponentProjection::EditorOnly
+        );
+        assert_eq!(
+            project_bsn_component("editor.Locked", &v),
+            BsnComponentProjection::EditorOnly
+        );
+        assert_eq!(
+            project_bsn_component("game.Enemy", &v),
+            BsnComponentProjection::Other("game.Enemy")
+        );
+        assert_eq!(
+            project_bsn_component("editor.Unknown", &v),
+            BsnComponentProjection::Other("editor.Unknown")
+        );
+    }
+
+    #[test]
+    fn projection_name_defaults_to_empty() {
+        assert_eq!(
+            project_bsn_component("editor.Name", &serde_json::json!({"name": "Hero"})),
+            BsnComponentProjection::Name("Hero")
+        );
+        assert_eq!(
+            project_bsn_component("editor.Name", &serde_json::json!({})),
+            BsnComponentProjection::Name("")
+        );
+        assert_eq!(
+            project_bsn_component("editor.Name", &serde_json::json!({"name": 3})),
+            BsnComponentProjection::Name("")
+        );
+    }
+
+    #[test]
+    fn projection_transform_defaults_and_values() {
+        // Missing fields keep the historical defaults (0 translation /
+        // rotation, 1 scale) both emitters relied on before TASK-705.
+        assert_eq!(
+            project_bsn_component("editor.Transform2D", &serde_json::json!({})),
+            BsnComponentProjection::Transform2D(Transform2DProjection {
+                translation_x: 0.0,
+                translation_y: 0.0,
+                rotation: 0.0,
+                scale_x: 1.0,
+                scale_y: 1.0,
+            })
+        );
+        assert_eq!(
+            project_bsn_component(
+                "editor.Transform2D",
+                &serde_json::json!({
+                    "translation": {"x": 2.5, "y": -1},
+                    "rotation": 0.5,
+                    "scale": {"x": 2}
+                })
+            ),
+            BsnComponentProjection::Transform2D(Transform2DProjection {
+                translation_x: 2.5,
+                translation_y: -1.0,
+                rotation: 0.5,
+                scale_x: 2.0,
+                scale_y: 1.0,
+            })
+        );
+    }
+
+    #[test]
+    fn projection_sprite_defaults_and_anchor() {
+        assert_eq!(
+            project_bsn_component("editor.Sprite2D", &serde_json::json!({})),
+            BsnComponentProjection::Sprite2D(Sprite2DProjection {
+                asset: "",
+                color_r: 1.0,
+                color_g: 1.0,
+                color_b: 1.0,
+                color_a: 1.0,
+                anchor: "Center",
+                anchor_offset: (0.0, 0.0),
+            })
+        );
+        let sprite_values = serde_json::json!({
+            "asset": "hero.png",
+            "color": {"r": 0.25, "g": 0.5},
+            "anchor": "BottomLeft"
+        });
+        let BsnComponentProjection::Sprite2D(s) =
+            project_bsn_component("editor.Sprite2D", &sprite_values)
+        else {
+            panic!("expected Sprite2D projection");
+        };
+        assert_eq!(s.asset, "hero.png");
+        assert_eq!(
+            (s.color_r, s.color_g, s.color_b, s.color_a),
+            (0.25, 0.5, 1.0, 1.0)
+        );
+        assert_eq!(s.anchor_offset, (-0.5, -0.5));
     }
 }

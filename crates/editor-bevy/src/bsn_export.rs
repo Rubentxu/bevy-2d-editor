@@ -22,9 +22,12 @@
 
 use std::fmt::Write as FmtWrite;
 
-use crate::bsn_ir::{BsnIr, BsnIrNode, NodeKind, bsn_ir_from_scene_asset};
+use crate::bsn_ir::{
+    BsnComponentProjection, BsnIr, BsnIrNode, NodeKind, bsn_ir_from_scene_asset,
+    project_bsn_component,
+};
 use crate::code_export::CodeGenResult;
-use crate::dynamic_scene::{ExportWarning, anchor_str_to_normalized_offset};
+use crate::dynamic_scene::ExportWarning;
 use crate::scene_asset::SceneAssetDocument;
 
 /// Errors that can occur when exporting a `SceneAssetDocument` to `.bsn` text.
@@ -211,86 +214,38 @@ fn emit_component(
 ) {
     let indent_str = "    ".repeat(indent);
 
-    match type_id {
-        t if is_editor_only_type(t) => {
+    // Field reading is shared with the Rust-source emitter
+    // (`project_bsn_component`, TASK-705); this emitter only owns the
+    // `.bsn` text formatting and the opaque passthrough policy.
+    match project_bsn_component(type_id, values) {
+        BsnComponentProjection::EditorOnly => {
             // Silently skip editor-only types: editor.Visible, editor.Locked
         }
-        "editor.Name" => {
-            let name = values.get("name").and_then(|v| v.as_str()).unwrap_or("");
+        BsnComponentProjection::Name(name) => {
             let _ = writeln!(out, "{}Name(\"{}\")", indent_str, escape_string(name));
         }
-        "editor.Transform2D" => {
-            let tx = values
-                .get("translation")
-                .and_then(|v| v.get("x"))
-                .and_then(|v| v.as_f64())
-                .unwrap_or(0.0) as f32;
-            let ty = values
-                .get("translation")
-                .and_then(|v| v.get("y"))
-                .and_then(|v| v.as_f64())
-                .unwrap_or(0.0) as f32;
-            let rot = values
-                .get("rotation")
-                .and_then(|v| v.as_f64())
-                .unwrap_or(0.0) as f32;
-            let sx = values
-                .get("scale")
-                .and_then(|v| v.get("x"))
-                .and_then(|v| v.as_f64())
-                .unwrap_or(1.0) as f32;
-            let sy = values
-                .get("scale")
-                .and_then(|v| v.get("y"))
-                .and_then(|v| v.as_f64())
-                .unwrap_or(1.0) as f32;
+        BsnComponentProjection::Transform2D(t) => {
             writeln!(
                 out,
                 "{}Transform {{ translation: Vec2::new({}, {}), rotation: {}, scale: Vec2::new({}, {}) }}",
-                indent_str, tx, ty, rot, sx, sy
+                indent_str, t.translation_x, t.translation_y, t.rotation, t.scale_x, t.scale_y
             )
             .unwrap();
         }
-        "editor.Sprite2D" => {
-            let asset = values.get("asset").and_then(|v| v.as_str()).unwrap_or("");
-            let r = values
-                .get("color")
-                .and_then(|v| v.get("r"))
-                .and_then(|v| v.as_f64())
-                .unwrap_or(1.0) as f32;
-            let g = values
-                .get("color")
-                .and_then(|v| v.get("g"))
-                .and_then(|v| v.as_f64())
-                .unwrap_or(1.0) as f32;
-            let b = values
-                .get("color")
-                .and_then(|v| v.get("b"))
-                .and_then(|v| v.as_f64())
-                .unwrap_or(1.0) as f32;
-            let a = values
-                .get("color")
-                .and_then(|v| v.get("a"))
-                .and_then(|v| v.as_f64())
-                .unwrap_or(1.0) as f32;
-            let anchor_str = values
-                .get("anchor")
-                .and_then(|v| v.as_str())
-                .unwrap_or("Center");
-
+        BsnComponentProjection::Sprite2D(s) => {
             writeln!(
                 out,
                 "{}Sprite {{ image: \"{}\", color: Color::srgba({}, {}, {}, {}) }}",
                 indent_str,
-                escape_string(asset),
-                r,
-                g,
-                b,
-                a
+                escape_string(s.asset),
+                s.color_r,
+                s.color_g,
+                s.color_b,
+                s.color_a
             )
             .unwrap();
 
-            let (ax, ay) = anchor_str_to_normalized_offset(anchor_str);
+            let (ax, ay) = s.anchor_offset;
             if ax != 0.0 || ay != 0.0 {
                 let _ = writeln!(out, "{}Anchor(Vec2::new({}, {}))", indent_str, ax, ay).unwrap();
             }
@@ -300,14 +255,10 @@ fn emit_component(
         // identifier characters `[A-Za-z0-9_.:]` to re-parse; anything
         // else is emitted verbatim and will fail import (documented
         // limitation in bsn_ir module docs).
-        other => {
+        BsnComponentProjection::Other(other) => {
             emit_passthrough_component(out, other, values, indent);
         }
     }
-}
-
-fn is_editor_only_type(type_id: &str) -> bool {
-    matches!(type_id, "editor.Visible" | "editor.Locked")
 }
 
 /// Emit an opaque passthrough component: object values become a
@@ -406,7 +357,8 @@ pub fn export_to_bsn_text_with_warnings(
 mod tests {
     use super::*;
     use crate::scene_asset::{
-        LocalId, RelationshipKind, SceneAssetDocument, SceneAssetEntity, SceneAssetMetadata,
+        RelationshipKind, SceneAssetDocument, SceneAssetEntity, SceneAssetLocalId,
+        SceneAssetMetadata,
     };
     use editor_model::ComponentInstance;
     use std::collections::BTreeMap;
@@ -436,7 +388,7 @@ mod tests {
     #[test]
     fn non_empty_doc_emits_bsn_block() {
         let entities = vec![SceneAssetEntity {
-            local_id: LocalId::new("root"),
+            local_id: SceneAssetLocalId::new("root"),
             local_path: "root".to_string(),
             name: "Root".to_string(),
             components: vec![ComponentInstance {
@@ -456,7 +408,7 @@ mod tests {
     fn no_legacy_commands_wrapper() {
         // Defense: .bsn files must not contain Rust wrapper syntax
         let entities = vec![SceneAssetEntity {
-            local_id: LocalId::new("root"),
+            local_id: SceneAssetLocalId::new("root"),
             local_path: "root".to_string(),
             name: "Root".to_string(),
             components: vec![],
@@ -473,14 +425,14 @@ mod tests {
     fn children_blocks_use_bsn_native_commas() {
         // Children blocks should NOT have a trailing comma after each entry
         let root = SceneAssetEntity {
-            local_id: LocalId::new("root"),
+            local_id: SceneAssetLocalId::new("root"),
             local_path: "root".to_string(),
             name: "Root".to_string(),
             components: vec![],
             extension_data: BTreeMap::new(),
         };
         let child = SceneAssetEntity {
-            local_id: LocalId::new("child"),
+            local_id: SceneAssetLocalId::new("child"),
             local_path: "root/child".to_string(),
             name: "Child".to_string(),
             components: vec![],
@@ -489,8 +441,8 @@ mod tests {
         let mut doc = make_doc(vec![root.clone(), child.clone()]);
         doc.relationships
             .push(crate::scene_asset::SceneAssetRelationship {
-                from_local_id: LocalId::new("root"),
-                to_local_id: LocalId::new("child"),
+                from_local_id: SceneAssetLocalId::new("root"),
+                to_local_id: SceneAssetLocalId::new("child"),
                 kind: RelationshipKind::Child,
                 field_path: None,
             });
@@ -515,7 +467,7 @@ mod tests {
     fn logic_role_doc_rejected_with_unsupported_shape() {
         // Logic role documents must be rejected before IR build
         let entities = vec![SceneAssetEntity {
-            local_id: LocalId::new("root"),
+            local_id: SceneAssetLocalId::new("root"),
             local_path: "root".to_string(),
             name: "Root".to_string(),
             components: vec![ComponentInstance {
@@ -537,7 +489,7 @@ mod tests {
     fn actor_role_still_exports_successfully() {
         // Regression: Actor role must still work (non_empty_doc_emits_bsn_block)
         let entities = vec![SceneAssetEntity {
-            local_id: LocalId::new("root"),
+            local_id: SceneAssetLocalId::new("root"),
             local_path: "root".to_string(),
             name: "Root".to_string(),
             components: vec![ComponentInstance {
@@ -561,7 +513,7 @@ mod tests {
     fn bsn_exporter_rejects_logic_role_scene_assets() {
         // Logic role assets must be rejected at export time (ADR-0011 §D5)
         let entities = vec![SceneAssetEntity {
-            local_id: LocalId::new("root"),
+            local_id: SceneAssetLocalId::new("root"),
             local_path: "root".to_string(),
             name: "Root".to_string(),
             components: vec![ComponentInstance {
@@ -583,7 +535,7 @@ mod tests {
     fn bsn_exporter_accepts_actor_role() {
         // Actor role assets export successfully
         let entities = vec![SceneAssetEntity {
-            local_id: LocalId::new("player"),
+            local_id: SceneAssetLocalId::new("player"),
             local_path: "player".to_string(),
             name: "Player".to_string(),
             components: vec![ComponentInstance {
@@ -603,7 +555,7 @@ mod tests {
     fn bsn_exporter_accepts_fragment_role() {
         // Fragment role assets export successfully
         let entities = vec![SceneAssetEntity {
-            local_id: LocalId::new("wall"),
+            local_id: SceneAssetLocalId::new("wall"),
             local_path: "wall".to_string(),
             name: "Wall".to_string(),
             components: vec![ComponentInstance {
@@ -624,7 +576,7 @@ mod tests {
     fn bsn_exporter_accepts_ui_role() {
         // UI role assets export successfully
         let entities = vec![SceneAssetEntity {
-            local_id: LocalId::new("menu"),
+            local_id: SceneAssetLocalId::new("menu"),
             local_path: "menu".to_string(),
             name: "Menu".to_string(),
             components: vec![ComponentInstance {

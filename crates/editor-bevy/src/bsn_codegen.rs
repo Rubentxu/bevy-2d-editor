@@ -23,9 +23,12 @@
 
 use std::fmt::Write as FmtWrite;
 
-use crate::bsn_ir::{BsnIr, BsnIrNode, NodeKind, bsn_ir_from_scene_asset};
+use crate::bsn_ir::{
+    BsnComponentProjection, BsnIr, BsnIrNode, NodeKind, bsn_ir_from_scene_asset,
+    project_bsn_component,
+};
 use crate::code_export::CodeGenResult;
-use crate::dynamic_scene::{ExportWarning, anchor_str_to_normalized_offset};
+use crate::dynamic_scene::ExportWarning;
 use crate::scene_asset::SceneAssetDocument;
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -91,12 +94,10 @@ fn ir_needs_anchor(node: &BsnIrNode) -> bool {
         .components
         .get("editor.Sprite2D")
         .is_some_and(|values| {
-            let anchor_str = values
-                .get("anchor")
-                .and_then(|v| v.as_str())
-                .unwrap_or("Center");
-            let (ax, ay) = anchor_str_to_normalized_offset(anchor_str);
-            ax != 0.0 || ay != 0.0
+            matches!(
+                project_bsn_component("editor.Sprite2D", values),
+                BsnComponentProjection::Sprite2D(s) if s.anchor_offset != (0.0, 0.0)
+            )
         });
     own || node.children.iter().any(ir_needs_anchor)
 }
@@ -282,41 +283,19 @@ fn emit_component(
 ) {
     let indent_str = "    ".repeat(indent);
 
-    match type_id {
-        t if is_editor_only_type(t) => {
+    // Field reading is shared with the `.bsn` text emitter
+    // (`project_bsn_component`, TASK-705); this emitter only owns the
+    // Rust-source formatting, its `game.*` subset and its warnings.
+    match project_bsn_component(type_id, values) {
+        BsnComponentProjection::EditorOnly => {
             // Silently skip: editor.Visible, editor.Locked
         }
-        "editor.Name" => {
-            let name = values.get("name").and_then(|v| v.as_str()).unwrap_or("");
+        BsnComponentProjection::Name(name) => {
             // Bevy 0.20: bare component value, no `template_value(...)`
             // wrapper and no trailing comma between components.
             let _ = writeln!(out, "{}Name(\"{}\")", indent_str, escape_string(name));
         }
-        "editor.Transform2D" => {
-            let tx = values
-                .get("translation")
-                .and_then(|v| v.get("x"))
-                .and_then(|v| v.as_f64())
-                .unwrap_or(0.0) as f32;
-            let ty = values
-                .get("translation")
-                .and_then(|v| v.get("y"))
-                .and_then(|v| v.as_f64())
-                .unwrap_or(0.0) as f32;
-            let rot = values
-                .get("rotation")
-                .and_then(|v| v.as_f64())
-                .unwrap_or(0.0) as f32;
-            let sx = values
-                .get("scale")
-                .and_then(|v| v.get("x"))
-                .and_then(|v| v.as_f64())
-                .unwrap_or(1.0) as f32;
-            let sy = values
-                .get("scale")
-                .and_then(|v| v.get("y"))
-                .and_then(|v| v.as_f64())
-                .unwrap_or(1.0) as f32;
+        BsnComponentProjection::Transform2D(t) => {
             // `Transform` fields are Vec3/Quat/Vec3 in Bevy (0.19 and
             // 0.20 alike); the 2D authoring values map to z = 0/1.
             // Floats go through `fmt_f32`: BSN template literals are
@@ -325,72 +304,46 @@ fn emit_component(
                 out,
                 "{}Transform {{ translation: Vec3::new({}, {}, 0.0), rotation: Quat::from_rotation_z({}), scale: Vec3::new({}, {}, 1.0) }}",
                 indent_str,
-                fmt_f32(tx),
-                fmt_f32(ty),
-                fmt_f32(rot),
-                fmt_f32(sx),
-                fmt_f32(sy)
+                fmt_f32(t.translation_x),
+                fmt_f32(t.translation_y),
+                fmt_f32(t.rotation),
+                fmt_f32(t.scale_x),
+                fmt_f32(t.scale_y)
             );
         }
-        "editor.Sprite2D" => {
-            let asset = values.get("asset").and_then(|v| v.as_str()).unwrap_or("");
-            let r = values
-                .get("color")
-                .and_then(|v| v.get("r"))
-                .and_then(|v| v.as_f64())
-                .unwrap_or(1.0) as f32;
-            let g = values
-                .get("color")
-                .and_then(|v| v.get("g"))
-                .and_then(|v| v.as_f64())
-                .unwrap_or(1.0) as f32;
-            let b = values
-                .get("color")
-                .and_then(|v| v.get("b"))
-                .and_then(|v| v.as_f64())
-                .unwrap_or(1.0) as f32;
-            let a = values
-                .get("color")
-                .and_then(|v| v.get("a"))
-                .and_then(|v| v.as_f64())
-                .unwrap_or(1.0) as f32;
-            let anchor_str = values
-                .get("anchor")
-                .and_then(|v| v.as_str())
-                .unwrap_or("Center");
-
+        BsnComponentProjection::Sprite2D(s) => {
             // An empty asset path means a color-only sprite: omit the
             // `image` field so BSN keeps the default (dependency-free)
             // handle instead of resolving `""` as an asset path, which
             // would block scene resolution/Ready (TASK-64). A non-empty
             // path is emitted as a string literal, which Bevy 0.20 BSN
             // turns into a `HandleTemplate` asset dependency.
-            if asset.is_empty() {
+            if s.asset.is_empty() {
                 let _ = writeln!(
                     out,
                     "{}Sprite {{ color: Color::srgba({}, {}, {}, {}) }}",
                     indent_str,
-                    fmt_f32(r),
-                    fmt_f32(g),
-                    fmt_f32(b),
-                    fmt_f32(a)
+                    fmt_f32(s.color_r),
+                    fmt_f32(s.color_g),
+                    fmt_f32(s.color_b),
+                    fmt_f32(s.color_a)
                 );
             } else {
                 writeln!(
                     out,
                     "{}Sprite {{ image: \"{}\", color: Color::srgba({}, {}, {}, {}) }}",
                     indent_str,
-                    escape_string(asset),
-                    fmt_f32(r),
-                    fmt_f32(g),
-                    fmt_f32(b),
-                    fmt_f32(a)
+                    escape_string(s.asset),
+                    fmt_f32(s.color_r),
+                    fmt_f32(s.color_g),
+                    fmt_f32(s.color_b),
+                    fmt_f32(s.color_a)
                 )
                 .unwrap();
             }
 
             // Emit Anchor as a sibling component if non-default
-            let (ax, ay) = anchor_str_to_normalized_offset(anchor_str);
+            let (ax, ay) = s.anchor_offset;
             // Only emit anchor if it's not Center (0.0, 0.0)
             if ax != 0.0 || ay != 0.0 {
                 let _ = writeln!(
@@ -403,13 +356,13 @@ fn emit_component(
                 .unwrap();
             }
         }
-        t if is_user_type(t) => {
+        BsnComponentProjection::Other(t) if is_user_type(t) => {
             // game.* — emit as PascalCase struct literal
             let struct_name = pascal_case_struct_name(t);
             let fields = emit_struct_fields(values, warnings, entity_id);
             let _ = writeln!(out, "{}{} {{ {} }}", indent_str, struct_name, fields);
         }
-        unknown => {
+        BsnComponentProjection::Other(unknown) => {
             warnings.push(ExportWarning {
                 entity_stable_id: entity_id.map(str::to_string),
                 component_type_id: Some(crate::schema::ComponentTypeId::new(unknown)),
@@ -449,13 +402,6 @@ fn emit_struct_fields(
     }
 
     parts.join(", ")
-}
-
-/// Returns true for editor-only type_ids that are silently skipped.
-/// Only `editor.Visible` and `editor.Locked` are truly editor-only.
-/// `editor.Name`, `editor.Transform2D`, `editor.Sprite2D` have Bevy equivalents and are emitted.
-fn is_editor_only_type(type_id: &str) -> bool {
-    matches!(type_id, "editor.Visible" | "editor.Locked")
 }
 
 /// Returns true if `type_id` is a user-defined `game.*` type.
