@@ -126,23 +126,6 @@ export interface ExternalSource {
   schema_version: number;
 }
 
-/** Call a WASM export that takes no arguments. */
-async function callNoArg<T>(
-  fn: (() => Promise<string>) | undefined,
-): Promise<ImporterResult<T>> {
-  if (!fn) return { ok: false, error: "wasm export not available" };
-  try {
-    const result = await fn();
-    try {
-      return { ok: true, value: JSON.parse(result) as T };
-    } catch {
-      return { ok: true, value: result as unknown as T };
-    }
-  } catch (e) {
-    return importerFailure(e);
-  }
-}
-
 /**
  * TASK-336: map a thrown WASM value onto the failure variant.
  * Typed importer throws are the shared `{code, message}` JSON

@@ -2259,75 +2259,14 @@ export async function getSceneSnapshot(): Promise<any | null> {
   return snap;
 }
 
-/**
- * A non-fatal issue surfaced during the DynamicScene export.
- */
-export interface ExportWarning {
-  entity_stable_id: string | null;
-  component_type_id: string | null;
-  message: string;
-}
-
-/**
- * The DynamicScene export artifact (Hito 0 §9.5).
- * Shape: `{ version, source_scene_id, entities: [...], warnings: [...] }`.
- */
-export interface DynamicSceneExportResult {
-  version: string;
-  source_scene_id: string;
-  entities: Array<{
-    stable_id: string;
-    name: string;
-    parent_stable_id: string | null;
-    components: Record<string, unknown>;
-  }>;
-  warnings: ExportWarning[];
-}
-
-/**
- * Export a SceneDocument (as JSON string) to a Bevy-compatible runtime scene
- * representation. Returns the parsed result object.
- *
- * Throws if the input is not a valid SceneDocument JSON.
- */
-export async function exportDynamicScene(
-  sceneJson: string,
-): Promise<DynamicSceneExportResult> {
-  const raw = await callBridgeLocal<string>(
-    "export_dynamic_scene_wasm",
-    sceneJson,
-  );
-  if (typeof raw !== "string") {
-    throw new Error("export_dynamic_scene_wasm returned a non-string value");
-  }
-  const response = JSON.parse(raw);
-  // Response shape: `{ json: "<inner export JSON>", warnings: [...] }`.
-  // The inner JSON is a string (so we can preserve nested serde_json::Value
-  // that would otherwise be mangled by serde_wasm_bindgen::to_value).
-  const inner: DynamicSceneExportResult =
-    typeof response.json === "string"
-      ? JSON.parse(response.json)
-      : response.json;
-  inner.warnings = response.warnings ?? [];
-  return inner;
-}
-
+// TASK-732: the unused typed wrappers over the DynamicScene export and
+// hot-reload WASM exports were retired after proving zero consumers. The
+// backend bindings (`export_dynamic_scene_wasm`, `hot_reload_source_wasm`,
+// `hot_reload_asset_wasm`) stay registered in bridgeApi and remain the
+// compatibility contract: the hot-reload subscription invokes them directly
+// and Playwright reaches them through the DEV `__editorTest__` mirror.
 export function isEngineReady(): boolean {
   return (window as any).__bevyEngineStarted === true;
-}
-
-/**
- * Trigger a source file hot-reload for a given fileId.
- */
-export function hotReloadSource(id: string): void {
-  callBridgeLocal("hot_reload_source_wasm", id);
-}
-
-/**
- * Trigger an asset file hot-reload for a given assetId.
- */
-export function hotReloadAsset(id: string): void {
-  callBridgeLocal("hot_reload_asset_wasm", id);
 }
 
 /**

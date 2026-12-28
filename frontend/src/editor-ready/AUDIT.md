@@ -4,7 +4,7 @@
  * This file documents the audit of readiness polling patterns in the codebase.
  * Per spec §6.1 and implementation-plan B1.2, this audit confirms that
  * all readiness polling has been consolidated to use the single waitForEditorReady
- * helper from utils/waitForEditorReady.ts.
+ * helper from editor-ready/wait.ts.
  *
  * Audit results (2026-09-06):
  * - Total call sites using waitForEditorReady: 7

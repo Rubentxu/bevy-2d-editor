@@ -712,8 +712,6 @@ export function createMenuConfig(
   };
 }
 
-export const menuConfig: Record<string, MenuItem[]> = {};
-
 /**
  * TASK-443: how a menu came to be open. The opening cause arbitrates
  * focus: click/keyboard opens move focus into the menu; a hover switch
