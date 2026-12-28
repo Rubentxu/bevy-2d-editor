@@ -152,6 +152,15 @@
 //!   built from a `SceneDocument` spawns no level layers, so
 //!   `initial_tick.layers` (observed only) is honestly empty
 //!   for this host.
+//! - TASK-686 (R25-16): in a `runtime.batch` result, budget
+//!   consumed and stop reason are reported separately.
+//!   `budget_exceeded` follows consumption alone
+//!   (`budget_consumed` > `budget_limit`), even when the
+//!   operation that crosses the limit is the last one;
+//!   `stop_reason` / `stopped_due_to_budget` name why the loop
+//!   actually stopped (`completed` when every requested op ran).
+//!   The documented soft per-operation limit is conserved: the
+//!   crossing operation always executes whole.
 //!
 //! # Examples (TASK-669)
 //!
@@ -289,6 +298,15 @@ pub const MAX_BATCH_OPS: usize = 100;
 /// per-operation caps. Ordinary batches are control/data ops;
 /// long advances belong to single `runtime.tape`/`runtime.run`
 /// calls with their own caps.
+///
+/// TASK-686: this is a soft limit per operation — the crossing
+/// operation executes whole and only then does the loop stop,
+/// and only when operations remain. Consumption and stop are
+/// reported separately in the batch result: `budget_consumed`
+/// (against this limit) and `budget_exceeded` (consumed over
+/// the limit, whether or not any operation remained to stop)
+/// versus `stop_reason` / `stopped_due_to_budget` (the actual
+/// early stop).
 pub const MAX_BATCH_TICKS: u64 = 10_000;
 /// Retained idempotency keys per session (FIFO eviction).
 const MAX_APPLIED_KEYS: usize = 256;
@@ -2278,6 +2296,12 @@ impl RuntimeService {
     /// loop then stops at the first op error (prior ops stay
     /// confirmed in `results`), when the shared cancel flag
     /// rises, or when the cumulative tick budget is crossed.
+    /// TASK-686: the result separates budget consumed
+    /// (`budget_consumed` vs `budget_limit`, and `budget_exceeded`
+    /// when consumption alone crossed the limit — including on
+    /// the last operation) from the stop reason (`stop_reason` /
+    /// `stopped_due_to_budget`); the soft per-operation limit is
+    /// conserved, so a crossing operation executes whole.
     /// `runtime.run` is deliberately not batchable (its own
     /// cancellable call owns the flag lifecycle); `launch` /
     /// `close` / `export` are session-lifecycle ops, not batch
@@ -2399,12 +2423,21 @@ impl RuntimeService {
         let mut executed: u64 = 0;
         let mut ticks_spent: u64 = 0;
         let mut cancelled = false;
-        let mut budget_exceeded = false;
+        // TASK-686: consumed budget and stop reason are kept
+        // apart. `budget_exceeded` (derived after the loop) only
+        // reports consumption over `MAX_BATCH_TICKS`;
+        // `stop_reason` / `stopped_due_to_budget` report why the
+        // loop actually stopped. Crossing the limit on the last
+        // operation therefore no longer leaves `budget_exceeded`
+        // false — there was simply nothing left to stop.
+        let mut stopped_due_to_budget = false;
+        let mut stop_reason: Option<&'static str> = None;
         let mut stopped_error: Option<Value> = None;
         for (index, (method, sub)) in ops.iter().enumerate() {
             let flag = self.sessions.get(&id).map(|s| Arc::clone(&s.cancelled));
             if flag.is_some_and(|f| f.load(Ordering::SeqCst)) {
                 cancelled = true;
+                stop_reason = Some("cancelled");
                 break;
             }
             let before = tick_of(self);
@@ -2417,8 +2450,17 @@ impl RuntimeService {
                         "method": method, "ok": true, "result": result,
                         "ticks_executed": spent,
                     }));
+                    // Soft limit per operation (documented on
+                    // `MAX_BATCH_TICKS`): the crossing operation
+                    // already completed whole above; the loop
+                    // stops here only when operations remain.
+                    // Crossing on the last operation sets no stop
+                    // reason — the batch completed — while the
+                    // derived `budget_exceeded` still reports the
+                    // consumption.
                     if ticks_spent > MAX_BATCH_TICKS && index + 1 < ops.len() {
-                        budget_exceeded = true;
+                        stopped_due_to_budget = true;
+                        stop_reason = Some("budget_exceeded");
                         break;
                     }
                 }
@@ -2429,11 +2471,15 @@ impl RuntimeService {
                     results.push(json!({
                         "method": method, "ok": false, "error": error.clone(),
                     }));
+                    stop_reason = Some("error");
                     stopped_error = Some(error);
                     break;
                 }
             }
         }
+        // Pure consumption (TASK-686): over the limit even when
+        // no posterior operation remained to be stopped.
+        let budget_exceeded = ticks_spent > MAX_BATCH_TICKS;
         let result = json!({
             "session_id": id,
             "ops_requested": ops.len(),
@@ -2441,6 +2487,10 @@ impl RuntimeService {
             "results": results,
             "cancelled": cancelled,
             "budget_exceeded": budget_exceeded,
+            "budget_consumed": ticks_spent,
+            "budget_limit": MAX_BATCH_TICKS,
+            "stop_reason": stop_reason.unwrap_or("completed"),
+            "stopped_due_to_budget": stopped_due_to_budget,
             "error": stopped_error,
             "cost": {
                 "calls": executed,

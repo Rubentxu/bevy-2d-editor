@@ -84,6 +84,14 @@
 //! 6 steps/token through this service and reaches the
 //! TASK-667 pattern outcome — grouped by the `task670` name
 //! filter.
+//!
+//! TASK-686 (R25-16): in `runtime.batch`, budget consumed and
+//! stop reason are reported separately — `budget_exceeded`
+//! follows `budget_consumed` > `budget_limit` even when the
+//! crossing operation is the last one, while `stop_reason` /
+//! `stopped_due_to_budget` name the actual early stop (the
+//! documented soft per-operation limit is conserved) —
+//! grouped by the `task686` name filter.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -3441,4 +3449,151 @@ fn task674_inputs_counter_contrasted_with_history() {
         reason.contains("counter mismatch"),
         "counter reason: {reason}"
     );
+}
+
+/// TASK-686 (R25-16): one batch on a fresh session — a single
+/// `runtime.step` of `ticks` ticks, optionally followed by a
+/// zero-tick `runtime.inspect` — returning the batch result.
+fn task686_batch(service: &mut RuntimeService, ticks: u64, with_posterior_op: bool) -> Value {
+    let session_id = launch(service);
+    let mut ops = vec![json!({
+        "method": "runtime.step",
+        "params": { "ticks": ticks }
+    })];
+    if with_posterior_op {
+        ops.push(json!({ "method": "runtime.inspect" }));
+    }
+    service
+        .dispatch_method(
+            "runtime.batch",
+            &params(json!({ "session_id": session_id, "ops": ops })),
+        )
+        .expect("task686 batch")
+}
+
+/// TASK-686: without a posterior operation there is nothing to
+/// stop, so the stop reason is `completed` at every boundary
+/// tick count — while `budget_exceeded` reports consumption
+/// alone (10001 > 10000 even when the crossing operation is
+/// the last one; 10000 exactly is not over). The crossing
+/// operation executes whole (soft per-operation limit).
+#[test]
+fn task686_boundary_without_posterior_op_reports_consumption() {
+    let project = TempDir::new("task686-sin");
+    let dir = project.0.clone();
+    write_scene(&dir);
+    let mut service = RuntimeService::new(Some(dir));
+
+    for (ticks, expected_exceeded) in [(9_999_u64, false), (10_000, false), (10_001, true)] {
+        let result = task686_batch(&mut service, ticks, false);
+        assert_eq!(result["ops_requested"], json!(1), "ticks={ticks}: {result}");
+        assert_eq!(result["ops_executed"], json!(1), "ticks={ticks}: {result}");
+        assert_eq!(
+            result["budget_consumed"],
+            json!(ticks),
+            "ticks={ticks}: {result}"
+        );
+        assert_eq!(
+            result["budget_limit"],
+            json!(10_000),
+            "ticks={ticks}: {result}"
+        );
+        assert_eq!(
+            result["cost"]["ticks_executed"],
+            json!(ticks),
+            "ticks={ticks}: {result}"
+        );
+        assert_eq!(
+            result["budget_exceeded"],
+            json!(expected_exceeded),
+            "ticks={ticks}: {result}"
+        );
+        assert_eq!(
+            result["stopped_due_to_budget"],
+            json!(false),
+            "ticks={ticks}: {result}"
+        );
+        assert_eq!(
+            result["stop_reason"],
+            json!("completed"),
+            "ticks={ticks}: {result}"
+        );
+        assert_eq!(result["cancelled"], json!(false), "ticks={ticks}: {result}");
+        assert_eq!(result["error"], Value::Null, "ticks={ticks}: {result}");
+        // Soft limit per operation: the crossing op runs whole.
+        assert_eq!(
+            result["results"][0]["ticks_executed"],
+            json!(ticks),
+            "ticks={ticks}: {result}"
+        );
+    }
+}
+
+/// TASK-686: with a posterior operation, crossing the budget
+/// (10001 > 10000) stops the loop before it — `stop_reason` is
+/// `budget_exceeded` and the posterior op never runs — while
+/// 9999 and exactly 10000 let it run and complete. Consumption
+/// (`budget_consumed` / `budget_exceeded`) and stop reason
+/// coincide only here; the no-posterior case above separates
+/// them (exceeded yet `completed`).
+#[test]
+fn task686_boundary_with_posterior_op_separates_stop_reason() {
+    let project = TempDir::new("task686-con");
+    let dir = project.0.clone();
+    write_scene(&dir);
+    let mut service = RuntimeService::new(Some(dir));
+
+    let cases = [
+        (9_999_u64, false, 2_usize, "completed"),
+        (10_000, false, 2, "completed"),
+        (10_001, true, 1, "budget_exceeded"),
+    ];
+    for (ticks, expected_exceeded, expected_executed, expected_stop) in cases {
+        let result = task686_batch(&mut service, ticks, true);
+        assert_eq!(result["ops_requested"], json!(2), "ticks={ticks}: {result}");
+        assert_eq!(
+            result["ops_executed"],
+            json!(expected_executed),
+            "ticks={ticks}: {result}"
+        );
+        assert_eq!(
+            result["results"].as_array().expect("results").len(),
+            expected_executed,
+            "ticks={ticks}: {result}"
+        );
+        assert_eq!(
+            result["budget_consumed"],
+            json!(ticks),
+            "ticks={ticks}: {result}"
+        );
+        assert_eq!(
+            result["budget_limit"],
+            json!(10_000),
+            "ticks={ticks}: {result}"
+        );
+        assert_eq!(
+            result["budget_exceeded"],
+            json!(expected_exceeded),
+            "ticks={ticks}: {result}"
+        );
+        assert_eq!(
+            result["stopped_due_to_budget"],
+            json!(expected_stop == "budget_exceeded"),
+            "ticks={ticks}: {result}"
+        );
+        assert_eq!(
+            result["stop_reason"],
+            json!(expected_stop),
+            "ticks={ticks}: {result}"
+        );
+        assert_eq!(result["cancelled"], json!(false), "ticks={ticks}: {result}");
+        assert_eq!(result["error"], Value::Null, "ticks={ticks}: {result}");
+        // Soft limit per operation: the crossing op runs whole
+        // before the loop stops.
+        assert_eq!(
+            result["results"][0]["ticks_executed"],
+            json!(ticks),
+            "ticks={ticks}: {result}"
+        );
+    }
 }
