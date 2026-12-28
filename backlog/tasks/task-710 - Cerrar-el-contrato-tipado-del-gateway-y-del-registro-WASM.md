@@ -1,9 +1,10 @@
 ---
 id: TASK-710
 title: Cerrar el contrato tipado del gateway y del registro WASM
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-28T21:43:07Z'
+updated_date: '2026-12-28T22:33:13Z'
 labels:
   - r26
   - r26-b12
@@ -40,7 +41,13 @@ Entregar revisión exacta, pruebas ejecutadas y resultado por AC, evidencia de e
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Mapa tipado de exports basado en contratos existentes; argumentos/retornos inferidos, sin getBridgeFn libre en nuevos casos.
-- [ ] #2 Export ausente no se registra como presente y resultado distingue error/indisponibilidad; conservar handshake y contratos agénticos.
-- [ ] #3 Segregar registro, arranque, almacenamiento, bus y seam tests donde sean propietarios distintos, manteniendo API pública.
+- [x] #1 Mapa tipado de exports basado en contratos existentes; argumentos/retornos inferidos, sin getBridgeFn libre en nuevos casos.
+- [x] #2 Export ausente no se registra como presente y resultado distingue error/indisponibilidad; conservar handshake y contratos agénticos.
+- [x] #3 Segregar registro, arranque, almacenamiento, bus y seam tests donde sean propietarios distintos, manteniendo API pública.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Cerrada con commit 3765a00 (verificado por supervisor: 4 ficheros, getBridgeFnTyped presente). Mapa tipado canónico junto a WindowWithBridge, error tipado export_not_available distinguible en ambas lanes, registro que rechaza no-callables; getBridgeFn deprecado (26 usos en componentes quedan para b13-b16). Evidencia: tsc --noEmit exit 0, quick exit 0 (bridge-call 124 + scenes-discard 23 assertions), eslint limpio. NOT_RUN declarado: handshake WASM real en navegador (carga ~26; el rerun de TASK-697 en curso lo cubrirá parcialmente).
+<!-- SECTION:FINAL_SUMMARY:END -->
