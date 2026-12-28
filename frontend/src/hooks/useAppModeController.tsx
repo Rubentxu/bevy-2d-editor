@@ -13,7 +13,7 @@
  * panel-routing composition moves out. Handler routing lives in
  * `useSceneHandlers` and the JSX shell lives in `AppShell`.
  */
-import { Suspense, lazy, useMemo, useState } from "react";
+import { Suspense, lazy, useCallback, useMemo, useState } from "react";
 import type { ReactNode } from "react";
 import type { EditorMode } from "../components/MenuBar";
 import type { LogicGraphCatalogEntry } from "../services/logic-graphs";
@@ -21,6 +21,10 @@ import type { SceneHandlers } from "./useSceneHandlers";
 import type { SceneDocument } from "./useSceneState";
 import type { Proposal } from "./useAIAssistant";
 import { openLogicGraphAsset } from "../services/logic-graphs";
+import {
+  undoBoundRevert,
+  type RevertHistoryBinding,
+} from "../services/override-revert-undo";
 import type { NavigationTarget } from "../types/navigation";
 import type {
   SceneAssetCatalogEntry,
@@ -407,6 +411,17 @@ export function useAppModeController(
     ],
   );
 
+  // TASK-699 (R26 b08): the Inspector's revert-Undo callback,
+  // finally connected. The panel captures the revert's history
+  // binding and this handler runs the attributed gateway undo only
+  // while that binding is still the operation-log top — an absent
+  // binding or an interleaved operation refuses explicitly instead
+  // of falling back to the raw scene undo.
+  const handleUndoOverrideRevert = useCallback(
+    (binding: RevertHistoryBinding | null) => undoBoundRevert(binding),
+    [],
+  );
+
   const propertiesContent = useMemo(
     () => (
       <div className="dock-content dock-content-properties">
@@ -432,6 +447,7 @@ export function useAppModeController(
             onCreateFromRecipe={handlers.handleCreateFromRecipe}
             onInspectRuntimeLogic={handlers.handleInspectRuntimeLogic}
             onSwitchToLogicMode={handlers.handleSwitchToLogicMode}
+            onUndoOverrideRevert={handleUndoOverrideRevert}
           />
         )}
         {editorMode === "asset-authoring" && assetDoc && (
@@ -517,6 +533,7 @@ export function useAppModeController(
       handlers.handleAssetSave,
       handlers.handleBackToScene,
       refresh,
+      handleUndoOverrideRevert,
     ],
   );
 

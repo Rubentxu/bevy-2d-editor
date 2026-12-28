@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { getBridgeFn } from "../services/EditorGateway";
+import {
+  captureRevertBinding,
+  undoBoundRevert,
+  type RevertHistoryBinding,
+  type UndoRevertOutcome,
+} from "../services/override-revert-undo";
 import { SceneDocument } from "../hooks/useSceneState";
 import { useMultiSelectProjection } from "../hooks/useMultiSelectSummary";
 import {
@@ -112,11 +117,19 @@ interface Props {
   onCreateFromRecipe?: () => void;
   onInspectRuntimeLogic?: () => void;
   onSwitchToLogicMode?: () => void;
-  // TASK-31 AC1: undo support for the "Revert override" quick fix. When
-  // omitted, the inspector falls back to the scene-level WASM `undo`
-  // binding (the same one the app Undo handler uses) because override
-  // commands share the scene OperationLog.
-  onUndoOverrideRevert?: () => Promise<void>;
+  // TASK-699 (R26 b08): undo support for the "Revert override" quick
+  // fix, bound to the revert's own history entry. The panel captures
+  // the binding (scene revision + operation-log position) right
+  // after the revert lands and hands it to this callback; the
+  // callback runs the attributed gateway undo only while that
+  // binding is still the log top. When omitted, the panel runs the
+  // same bound lane itself. There is deliberately no raw scene-`undo`
+  // fallback: without a binding (or with another operation
+  // interleaved) the Undo refuses instead of consuming whatever
+  // operation happens to sit on top of the log.
+  onUndoOverrideRevert?: (
+    binding: RevertHistoryBinding | null,
+  ) => Promise<UndoRevertOutcome>;
 }
 
 /**
@@ -857,9 +870,13 @@ export default function InspectorPanel({
   const [sourceEntity, setSourceEntity] = useState<SceneAssetEntity | null>(
     null,
   );
-  const [lastReverted, setLastReverted] = useState<{ label: string } | null>(
-    null,
-  );
+  // TASK-699: the banner also carries the history binding captured
+  // right after the revert landed (null when capture was
+  // unavailable — its Undo then refuses explicitly).
+  const [lastReverted, setLastReverted] = useState<{
+    label: string;
+    binding: RevertHistoryBinding | null;
+  } | null>(null);
   // TASK-31 AC3: pending validation-navigation target. Kept until the
   // target entity/field row exists in this mounted panel.
   const [pendingFieldFocus, setPendingFieldFocus] =
@@ -1161,8 +1178,13 @@ export default function InspectorPanel({
           path,
         );
       }
+      // TASK-699: bind this revert to its history entry before
+      // offering Undo; capture failure leaves the banner in place
+      // with an Undo that refuses instead of guessing.
+      const binding = await captureRevertBinding();
       setLastReverted({
         label: fullPaths.map((p) => `${typeId}.${p.join(".")}`).join(", "),
+        binding,
       });
       // Re-use the same 4-step pipeline as the initial-load useEffect (W-N3 dup fix).
       await refreshInstanceState(selectedInstance, localId);
@@ -1183,8 +1205,10 @@ export default function InspectorPanel({
         issue.patch.component_type_id,
         issue.patch.field_path,
       );
+      const binding = await captureRevertBinding();
       setLastReverted({
         label: `${issue.patch.component_type_id}.${issue.patch.field_path.join(".")}`,
+        binding,
       });
       await refreshInstanceState(selectedInstance, localId);
     } catch (e) {
@@ -1238,18 +1262,26 @@ export default function InspectorPanel({
     }
   };
 
-  // TASK-31 AC1: undo the last revert through the scene OperationLog.
+  // TASK-31 AC1 + TASK-699: undo the last revert through the scene
+  // OperationLog, bound to that revert's history entry. A missing
+  // binding or an interleaved operation refuses with an explicit
+  // conflict/unavailable outcome: the banner (and the other
+  // operation) stay untouched and no success is confirmed.
   const handleUndoRevert = async () => {
+    const banner = lastReverted;
+    if (!banner) return;
     try {
-      if (onUndoOverrideRevert) {
-        await onUndoOverrideRevert();
-      } else {
-        // Same scene-level binding the app Undo handler uses; override
-        // commands share the scene log, so this restores the patch.
-        await getBridgeFn("undo")?.();
+      const outcome = onUndoOverrideRevert
+        ? await onUndoOverrideRevert(banner.binding)
+        : await undoBoundRevert(banner.binding);
+      if (!outcome.ok) {
+        // Keep lastReverted so the Undo affordance stays available;
+        // the stale binding makes any retry refuse on conflict
+        // instead of undoing the next operation.
+        addToast(`Undo revert failed: ${outcome.error}`, "error");
+        return;
       }
     } catch (e) {
-      // Keep lastReverted so the Undo affordance stays available for a retry.
       addToast(`Undo revert failed: ${operationErrorText(e)}`, "error");
       return;
     }

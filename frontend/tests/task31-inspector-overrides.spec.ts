@@ -342,6 +342,63 @@ test.describe("TASK-31 Inspector overrides + multi-edit", { tag: ["@domain"] }, 
       const afterUndo = await getInstances(page);
       expect((afterUndo[instanceId].component_overrides ?? []).length).toBe(1);
     }).toPass({ timeout: 15_000 });
+
+    // TASK-699 (R26 b08): re-revert, then interleave another scene
+    // operation before clicking Undo. The bound Undo must refuse
+    // with an explicit conflict (raw log-top undo would consume the
+    // interleaved CreateEntity instead of the revert): the banner
+    // stays, the override stays reverted, and the interleaved
+    // entity survives untouched.
+    await page.locator('[data-testid="revert-override-asset"]').click();
+    await expect(
+      page.locator('[data-testid="override-reverted-banner"]'),
+    ).toBeVisible({ timeout: 10_000 });
+    await expect(async () => {
+      const afterReRevert = await getInstances(page);
+      expect(
+        afterReRevert[instanceId].component_overrides ?? [],
+      ).toHaveLength(0);
+    }).toPass({ timeout: 15_000 });
+
+    await page.evaluate(() => {
+      (window as any).__editorTest__.dispatch_command(
+        JSON.stringify({
+          command: {
+            type: "CreateEntity",
+            id: "task699-interleaved",
+            name: "Interleaved",
+            components: [
+              { type_id: "editor.Name", values: { name: "Interleaved" } },
+            ],
+          },
+          metadata: { authorship: "test", timestamp: 0 },
+        }),
+      );
+    });
+
+    await page.locator('[data-testid="override-revert-undo"]').click();
+    await expect(page.locator('[data-testid="toast-error"]')).toContainText(
+      "Undo revert failed",
+      { timeout: 10_000 },
+    );
+    await expect(page.locator('[data-testid="toast-error"]')).toContainText(
+      "interleaved",
+    );
+    // Banner not cleared: no success was confirmed for the refused undo.
+    await expect(
+      page.locator('[data-testid="override-reverted-banner"]'),
+    ).toBeVisible();
+    // The revert is still in effect and the interleaved op was NOT undone.
+    const afterRefusal = await getInstances(page);
+    expect(afterRefusal[instanceId].component_overrides ?? []).toHaveLength(
+      0,
+    );
+    const entityIds = await page.evaluate(() => {
+      const raw = (window as any).__editorTest__.get_scene_snapshot();
+      const snap = typeof raw === "string" ? JSON.parse(raw) : raw;
+      return (snap?.entities ?? []).map((e: any) => e.id);
+    });
+    expect(entityIds).toContain("task699-interleaved");
   });
 
   test("AC3: validation navigation focuses affected field without rebuilding inspector", async ({
