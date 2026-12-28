@@ -1,9 +1,10 @@
 ---
 id: TASK-707
 title: Compartir proyección de metadata de generator sin duplicar catálogo
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-28T21:42:29Z'
+updated_date: '2026-12-28T22:04:15Z'
 labels:
   - r26
   - r26-b41
@@ -36,7 +37,13 @@ Entregar revisión exacta, pruebas ejecutadas y resultado por AC, evidencia de e
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Constructor/proyección única para campos comunes, transformaciones propias por caso.
-- [ ] #2 Fixtures con versiones, permisos y grants acreditan igualdad de campos; mantener schemas y outputKind.
-- [ ] #3 No crear Registry alternativo ni abstracción por cada struct.
+- [x] #1 Constructor/proyección única para campos comunes, transformaciones propias por caso.
+- [x] #2 Fixtures con versiones, permisos y grants acreditan igualdad de campos; mantener schemas y outputKind.
+- [x] #3 No crear Registry alternativo ni abstracción por cada struct.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Cerrada con commit 394d9c9 (verificado en disco por supervisor: impl From en generator.rs:337, 3 ficheros). Proyección única a GeneratorDescription compartida por ruta nativa y gráfica; transformaciones propias quedan en callers. Evidencia del worker en worktree aislado sobre 480f619 (el árbol principal no compila por WIP ajeno de TASK-703 en scene_cli): description_projection 1 passed, generators 14 passed/5 ignored (OpenSandbox preexistente), playground_graphic 8 passed con igualdad campo a campo nativo<->gráfico. Suite completa editor-application NOT_RUN (focal P2 proporcional).
+<!-- SECTION:FINAL_SUMMARY:END -->
