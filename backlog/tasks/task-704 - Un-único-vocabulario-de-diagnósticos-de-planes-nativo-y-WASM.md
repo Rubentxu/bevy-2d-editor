@@ -1,9 +1,10 @@
 ---
 id: TASK-704
 title: Un único vocabulario de diagnósticos de planes nativo y WASM
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-28T21:41:55Z'
+updated_date: '2026-12-28T22:13:28Z'
 labels:
   - r26
   - r26-b37
@@ -36,7 +37,13 @@ Entregar revisión exacta, pruebas ejecutadas y resultado por AC, evidencia de e
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Mover vocabulario puro a módulo target-neutral existente; no importar doctor FS en wasm.
-- [ ] #2 Constructores conservan code/severity/blocking y wire de todos variants; sin divergencia entre targets.
-- [ ] #3 Golden de plan bloqueado y diagnóstico nativo/WASM; consumidor MCP/Code Mode conserva semántica.
+- [x] #1 Mover vocabulario puro a módulo target-neutral existente; no importar doctor FS en wasm.
+- [x] #2 Constructores conservan code/severity/blocking y wire de todos variants; sin divergencia entre targets.
+- [x] #3 Golden de plan bloqueado y diagnóstico nativo/WASM; consumidor MCP/Code Mode conserva semántica.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Cerrada con commit 0619e8f (verificado por supervisor: definición única de PlanDiagnosticKind en todo crates/, en editor-model::plan_diagnostic). Vocabulario target-neutral compartido nativo/WASM; espejo wasm32 de player_presentation eliminado; re-exports conservan rutas y wire. Evidencia: editor-model plan_diagnostic 3 passed, editor-protocol --lib 3 passed, player_presentation 15 passed/1 ignored, cargo check wasm32 editor-bevy PASS. Fallo game_plan lumi_campana reproducido idéntico sin el cambio (preexistente, no regresión). NOT_RUN: consumidor MCP/Code Mode en vivo y check wasm32 de editor-model/protocol (feature js de uuid, preexistente).
+<!-- SECTION:FINAL_SUMMARY:END -->
