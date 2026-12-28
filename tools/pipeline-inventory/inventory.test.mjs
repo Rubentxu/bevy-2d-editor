@@ -2290,16 +2290,90 @@ test("TASK-607 AC3: every plan carries the queue/compile/test timing contract (e
   }
 });
 
-test("TASK-607 AC1/AC4: wrapper resolves --template before Cargo and prints separated timings; comparar.sh exists", () => {
+test("TASK-607 AC1/AC4: wrapper resolves --template before Cargo and prints separated timings; comparar.sh exists", (t) => {
   const wrapper = readFileSync(join(REPO, "scripts/build-game.sh"), "utf8");
   const parseIdx = wrapper.indexOf("EXPLICIT_TEMPLATE=");
   const compileIdx = wrapper.indexOf("cargo build --release");
   assert.ok(parseIdx > -1 && compileIdx > parseIdx, "explicit --template is parsed before any release compile");
-  assert.match(wrapper, /probe_template\(\)/, "template probe (identity before packaging)");
+  // TASK-649 (R24-07): the single capability probe moved from Bash
+  // into Rust (`probe_template_with_timeout`, 10 s deadline); the
+  // wrapper only locates/compiles the template and delegates.
+  const gameBuild = readFileSync(join(REPO, "crates/editor-application/src/doctor/game_build.rs"), "utf8");
+  assert.match(gameBuild, /pub fn probe_template_with_timeout\(/, "single Rust template probe (TASK-649)");
+  assert.match(gameBuild, /TEMPLATE_PROBE_TIMEOUT: Duration = Duration::from_secs\(10\)/, "template probe deadline stays 10 s");
+  assert.doesNotMatch(wrapper, /probe_template\(\)/, "wrapper no longer probes the template in Bash");
+  assert.match(wrapper, /sondeo único en editor-build-cli/, "wrapper delegates the single probe to editor-build-cli");
   assert.match(wrapper, /build-game: timings queue=/, "separate queue/compile/build timings line");
   assert.match(wrapper, /TEMPLATE_SOURCE="explicit"/, "explicit template source recorded");
   const comparar = readFileSync(join(REPO, "tools/pipeline-inventory/comparar.sh"), "utf8");
   assert.match(comparar, /--skip-build/, "comparar supports probe-only mode");
   assert.match(comparar, /sin defaults/, "clean-build-without-defaults contract documented");
   assert.match(comparar, /comparar: timings queue=/, "comparar records queue/compile/probe separately");
+
+  // TASK-671 AC2 (TASK-649 counting template, same shape as the
+  // Rust fixture): traverses scripts/build-game.sh itself —
+  // rejected arguments probe zero times; one valid explicit build
+  // probes exactly once and ships the template byte-identical.
+  const root = mkdtempSync(join(tmpdir(), "task607-wrapper-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const write = (rel, content) => {
+    const path = join(root, rel);
+    mkdirSync(join(path, ".."), { recursive: true });
+    writeFileSync(path, content);
+  };
+  write("project/project.json", '{"version":"0.1","name":"Test Game","scenes":["main"],"active_scene":"main"}');
+  write(
+    "project/scenes/main.scene.json",
+    '{"version":"0.1","scene_id":"main","name":"Main","entities":[{"id":"p","local_id":"p","name":"Player","components":[{"type_id":"editor.Transform2D","values":{"x":0,"y":0}},{"type_id":"editor.Sprite2D","values":{"asset":"hero.png"}}]}]}\n',
+  );
+  write("project/resources/hero.png", "png-bytes");
+  const count = join(root, "help-count");
+  const template = join(root, "play-window");
+  writeFileSync(
+    template,
+    `#!/bin/sh\necho help >> "${count}"\nif [ "$1" = "--help" ]; then echo "play-window counting"; exit 0; fi\necho "fake player $@"\n`,
+  );
+  chmodSync(template, 0o755);
+  const project = join(root, "project");
+  const repoTarget = join(REPO, "target");
+  const runWrapper = (args, env = {}) =>
+    spawnSync("bash", [join(REPO, "scripts/build-game.sh"), ...args], {
+      encoding: "utf8",
+      timeout: 300_000,
+      env: { ...process.env, CARGO_TARGET_DIR: repoTarget, ...env },
+    });
+  const helpCount = () =>
+    existsSync(count) ? readFileSync(count, "utf8").split("\n").filter((l) => l.trim() !== "").length : 0;
+
+  for (const [label, args] of [
+    ["missing build subcommand", ["--project-dir", project, "--out", join(root, "o1"), "--template", template]],
+    ["--template without path", ["build", "--project-dir", project, "--out", join(root, "o2"), "--template"]],
+    ["empty --template=", ["build", "--project-dir", project, "--out", join(root, "o3"), "--template="]],
+  ]) {
+    const res = runWrapper(args, { BEVY2D_PLAYER_TEMPLATE: template });
+    assert.equal(res.status, 2, `${label}: wrapper rejects with exit 2 (stderr: ${res.stderr})`);
+  }
+  assert.equal(helpCount(), 0, "rejected arguments never reach the template probe");
+
+  const cli = join(repoTarget, "debug/editor-build-cli");
+  if (!existsSync(cli)) {
+    const built = spawnSync("bash", ["-c", ". tools/alsa-prelude.sh >/dev/null; cargo build -p editor-application --bin editor-build-cli"], {
+      cwd: REPO,
+      encoding: "utf8",
+      timeout: 1_800_000,
+      env: { ...process.env, CARGO_TARGET_DIR: repoTarget },
+    });
+    assert.equal(built.status, 0, `editor-build-cli build for wrapper traversal: ${built.stderr?.slice(-2000)}`);
+  }
+  const out = join(root, "dist/game");
+  const valid = runWrapper(["build", "--project-dir", project, "--out", out, "--template", template]);
+  assert.equal(valid.status, 0, `valid wrapper build succeeds (stderr: ${valid.stderr})`);
+  assert.equal(helpCount(), 1, "valid build probes the template exactly once, through the wrapper");
+  assert.equal(
+    readFileSync(join(out, "player"), "utf8"),
+    readFileSync(template, "utf8"),
+    "probed template ships byte-identical as player",
+  );
+  assert.match(valid.stderr, /build-game: timings queue=\d+ms compile=0ms build=\d+ms/, "wrapper timings stay separated on the real path");
+  assert.match(valid.stderr, /source=explicit/, "explicit template precedence on the real path");
 });
