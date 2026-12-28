@@ -96,9 +96,13 @@
 //! release baseline (AC2). Wall-clock measurement stays behind
 //! `#[ignore]` so the fast suite (quick) never pays for it; the
 //! un-timed twin below pins the same scenario without any clock.
-//! TASK-654 reuses this exact case: its summarized mode must
-//! report the same final receipt with
-//! `fingerprint_entries_per_call == 0`.
+//! TASK-654 (R24-05) reuses this exact case in summary mode:
+//! after the full phase above (constants and protocol
+//! unchanged), the same unitary build runs again per measured
+//! rep with `summary: true` on every step/inspect, reported as
+//! `TASK654_SUMMARY_COST` with zero fingerprint entries
+//! visited; the final full receipt must still equal
+//! `final_hash` and tick/revision above.
 //!
 //! Run (exact command):
 //! `bld rust cargo test --release -p editor-bevy --test task651_inspect_cost_measurement -- --ignored --exact --nocapture --test-threads=1 measure_inspect_latency_growing_history`
@@ -423,6 +427,100 @@ fn run_rep(dir: &Path, tape: &[TickInput], n: usize, measure: bool) -> RepRun {
     }
 }
 
+/// TASK-654 (R24-05) summary phase: the same unitary build as
+/// [`run_rep`] but with `summary: true` on every step and
+/// inspect — no snapshot recomputes the fingerprint. Asserts
+/// the summary contract per call (null hash, unverified, zero
+/// entries visited) and that the closing full inspection over
+/// the same tape still yields the constant receipt. Returns
+/// the timed build, the summary-inspect samples and the final
+/// full hash (`tick_count`/`revision` asserted == `n` inside).
+fn run_rep_summarized(
+    dir: &Path,
+    tape: &[TickInput],
+    n: usize,
+) -> (Duration, Vec<Duration>, String) {
+    let script = &tape[..n];
+    let expected_hash = inputs_hash(script);
+    let mut service = RuntimeService::new(Some(dir.to_path_buf()));
+    let launched = service
+        .dispatch_method(
+            "runtime.launch",
+            &params(json!({ "path": "scenes/a.scene.json" })),
+        )
+        .expect("launch");
+    let session_id = launched["session_id"]
+        .as_str()
+        .expect("session id")
+        .to_string();
+    let step_maps: Vec<Map<String, Value>> = script
+        .iter()
+        .map(|input| {
+            params(json!({
+                "session_id": session_id,
+                "ticks": 1,
+                "input": input_value(input),
+                "summary": true,
+            }))
+        })
+        .collect();
+    let build_start = Instant::now();
+    for step in &step_maps {
+        let result = service
+            .dispatch_method("runtime.step", step)
+            .expect("summarized unitary step");
+        let snapshot = &result["snapshot"];
+        assert_eq!(snapshot["inputs_hash"], Value::Null, "{snapshot}");
+        assert_eq!(snapshot["inputs_hash_verified"], json!(false), "{snapshot}");
+        assert_eq!(
+            snapshot["inputs_hash_entries_visited"],
+            json!(0),
+            "{snapshot}"
+        );
+    }
+    let unitary_build = build_start.elapsed();
+
+    let full = service
+        .dispatch_method(
+            "runtime.inspect",
+            &params(json!({ "session_id": session_id })),
+        )
+        .expect("closing full inspect");
+    assert_eq!(
+        full["inputs_hash"].as_str(),
+        Some(expected_hash.as_str()),
+        "summary build must land on the same tape (n={n})"
+    );
+    assert_eq!(full["tick_count"].as_u64(), Some(n as u64));
+    assert_eq!(full["revision"].as_u64(), Some(n as u64));
+
+    for _ in 0..WARMUP_INSPECTS_PER_REP {
+        let warm = service
+            .dispatch_method(
+                "runtime.inspect",
+                &params(json!({ "session_id": session_id, "summary": true })),
+            )
+            .expect("warm-up summary inspect");
+        black_box(&warm);
+    }
+    let mut inspect_samples: Vec<Duration> = Vec::new();
+    for _ in 0..INSPECT_SAMPLES_PER_REP {
+        let inspect_params = params(json!({
+            "session_id": session_id,
+            "summary": true,
+        }));
+        let t0 = Instant::now();
+        let value = service
+            .dispatch_method("runtime.inspect", &inspect_params)
+            .expect("summary inspect");
+        inspect_samples.push(t0.elapsed());
+        black_box(&value);
+        assert_eq!(value["inputs_hash"], Value::Null, "{value}");
+        assert_eq!(value["inputs_hash_entries_visited"], json!(0), "{value}");
+    }
+    (unitary_build, inspect_samples, expected_hash)
+}
+
 // ── Nearest-rank percentiles (TASK-650 rule) ──────────────────────
 
 fn nearest_rank_index(len: usize, pct: usize) -> usize {
@@ -612,6 +710,44 @@ fn measure_inspect_latency_growing_history() {
             us(percentile_duration(&serial, 50)),
             us(percentile_duration(&serial, 95)),
             reference.serial_bytes,
+            reference.final_hash,
+            reference.tick_count,
+            reference.revision,
+        );
+
+        // TASK-654 (R24-05) summary phase (additive; the full
+        // protocol above is unchanged): one discarded warm-up
+        // summarized build, then the same measured-rep count
+        // with the frequent unitary consumer in summary mode.
+        // Zero fingerprint entries are visited per call; the
+        // closing full receipt must equal the full-route
+        // `final_hash` for the same tape.
+        let _ = run_rep_summarized(&dir, &tape, n);
+        let mut summary_builds: Vec<Duration> = Vec::new();
+        let mut summary_inspects: Vec<Duration> = Vec::new();
+        for _ in 0..reps {
+            let (build, samples, final_hash) =
+                run_rep_summarized(&dir, &tape, n);
+            assert_eq!(
+                final_hash, reference.final_hash,
+                "summarized receipt drifted from the full route at n={n}"
+            );
+            summary_builds.push(build);
+            summary_inspects.extend(samples);
+        }
+        eprintln!(
+            "TASK654_SUMMARY_COST n={n} \
+             unitary_build_samples={} unitary_build_p50_us={:.1} unitary_build_p95_us={:.1} \
+             unitary_build_entries=0 \
+             inspect_samples={} inspect_summary_p50_us={:.1} inspect_summary_p95_us={:.1} \
+             inspect_entries_per_call=0 \
+             final_hash={} tick_count={} revision={}",
+            summary_builds.len(),
+            us(percentile_duration(&summary_builds, 50)),
+            us(percentile_duration(&summary_builds, 95)),
+            summary_inspects.len(),
+            us(percentile_duration(&summary_inspects, 50)),
+            us(percentile_duration(&summary_inspects, 95)),
             reference.final_hash,
             reference.tick_count,
             reference.revision,

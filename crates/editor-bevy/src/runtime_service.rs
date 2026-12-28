@@ -49,6 +49,20 @@
 //!   successful `runtime.*` dispatch — inspections included —
 //!   so two back-to-back inspections observe the same inputs,
 //!   tick and revision while the call accounting advances.
+//! - TASK-654 (R24-05): `runtime.step`/`runtime.run` and
+//!   `runtime.inspect` accept an opt-in `summary: true` that
+//!   omits the full-tape `inputs_hash` recomputation from the
+//!   snapshot — the frequent unitary-step consumer otherwise
+//!   walks the whole tape per call (TASK-651 baseline). The
+//!   default response is unchanged (a freshly computed full
+//!   fingerprint); a summary snapshot carries
+//!   `inputs_hash: null`, `inputs_hash_verified: false` and
+//!   `inputs_hash_entries_visited: 0` — never a cached or
+//!   verified fingerprint — while a full snapshot reports its
+//!   own visited count. `runtime.tape` batches keep the full
+//!   snapshot (one recomputation per batch). For advances the
+//!   flag is part of the TASK-648 intention fingerprint, so a
+//!   stored summary result replays only under `summary: true`.
 //! - TASK-647 (R24-03): one `runtime.step`/`runtime.run`
 //!   advance confirms atomically — the candidate held input
 //!   and the revision bump land together (+1 exactly when the
@@ -464,6 +478,21 @@ fn arg_u64(params: &Map<String, Value>, key: &str) -> Result<Option<u64>, Value>
     }
 }
 
+/// TASK-654 (R24-05): opt-in summarized snapshot. Absent or
+/// null keeps the full response (the historical default);
+/// only an explicit boolean selects the mode, anything else
+/// is `invalid_input` before any mutation.
+fn arg_summary(params: &Map<String, Value>) -> Result<bool, Value> {
+    match params.get("summary") {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::Bool(summary)) => Ok(*summary),
+        _ => Err(err(
+            "invalid_input",
+            "argument `summary` must be a boolean".to_string(),
+        )),
+    }
+}
+
 fn arg_idempotency_key(params: &Map<String, Value>) -> Result<Option<String>, Value> {
     match params.get("idempotency_key") {
         None | Some(Value::Null) => Ok(None),
@@ -578,6 +607,8 @@ impl AdvanceKind {
 struct AdvanceRequest {
     ticks: u64,
     input: Result<Option<TickInput>, Value>,
+    /// TASK-654: opt-in summarized snapshot for the result.
+    summary: bool,
 }
 
 impl AdvanceRequest {
@@ -590,6 +621,7 @@ impl AdvanceRequest {
         Ok(Self {
             ticks,
             input: decoded_optional_input(params),
+            summary: arg_summary(params)?,
         })
     }
 
@@ -626,12 +658,16 @@ impl AdvanceRequest {
 
     /// TASK-648: the normalized intention arguments — the same
     /// `{ticks, input}` the previous per-handler parsing fed
-    /// the fingerprint.
+    /// the fingerprint. TASK-654: `summary` rides along
+    /// because it shapes the confirmed result a key replays:
+    /// a summary result must never replay as a full response
+    /// (or the reverse) under the same key.
     fn intention_args(&self) -> Result<Value, Value> {
         let input = self.input.as_ref().map_err(|error| error.clone())?;
         Ok(json!({
             "ticks": self.ticks,
             "input": input.as_ref().map(tick_input_value),
+            "summary": self.summary,
         }))
     }
 }
@@ -848,7 +884,7 @@ impl RuntimeService {
             .ok_or_else(|| err("not_found", format!("runtime session not found: {id}")))
     }
 
-    fn snapshot_json(session: &RuntimeSession) -> Value {
+    fn snapshot_json(session: &RuntimeSession, summary: bool) -> Value {
         let runner = &session.runner;
         let snapshot = runner.snapshot();
         let entities: Vec<Value> = snapshot
@@ -867,7 +903,7 @@ impl RuntimeService {
         // shared runtime, additive fields — positions-only snapshot
         // consumers are unaffected.
         let match_state = runner.match_state();
-        json!({
+        let mut out = json!({
             "session_id": "",
             "session_kind": crate::runtime_inspect::SESSION_KIND_HEADLESS,
             "level": session.scene_path,
@@ -908,16 +944,30 @@ impl RuntimeService {
             "artefact_id": current_artefact_id(),
             "runtime_version": RUNTIME_STACK_VERSION,
             "protocol_version": RUNTIME_PROTOCOL_VERSION,
-            "inputs_hash": inputs_hash(runner.inputs()),
             "tick_dt_secs": runner.tick_dt().as_secs_f32(),
             "total_events": metrics.total_events,
             "events_truncated": metrics.truncated,
             "entities": entities,
-        })
+        });
+        if summary {
+            // TASK-654 (R24-05): the summary never computes the
+            // fingerprint — it reports no visited entries and
+            // never presents a hash (fresh, cached or otherwise)
+            // as verified. Tick/revision/held state above stay
+            // current; only the tape fingerprint is omitted.
+            out["inputs_hash"] = Value::Null;
+            out["inputs_hash_verified"] = json!(false);
+            out["inputs_hash_entries_visited"] = json!(0);
+        } else {
+            out["inputs_hash"] = json!(inputs_hash(runner.inputs()));
+            out["inputs_hash_verified"] = json!(true);
+            out["inputs_hash_entries_visited"] = json!(runner.inputs().len());
+        }
+        out
     }
 
-    fn snapshot_for(id: &str, session: &RuntimeSession) -> Value {
-        let mut out = Self::snapshot_json(session);
+    fn snapshot_for(id: &str, session: &RuntimeSession, summary: bool) -> Value {
+        let mut out = Self::snapshot_json(session, summary);
         out["session_id"] = json!(id);
         out
     }
@@ -1140,7 +1190,8 @@ impl RuntimeService {
             confirmed_calls: 0,
             ticks_executed_total: 0,
         };
-        let snapshot = Self::snapshot_for(&session_id, &session);
+        // TASK-654: launch keeps the full snapshot (empty tape).
+        let snapshot = Self::snapshot_for(&session_id, &session, false);
         self.sessions.insert(session_id.clone(), session);
         Ok(json!({
             "session_id": session_id,
@@ -1207,12 +1258,14 @@ impl RuntimeService {
         };
         session.confirm_advance(candidate, executed);
         let result = match kind {
-            AdvanceKind::Step => json!({ "snapshot": Self::snapshot_for(&id, session) }),
+            AdvanceKind::Step => json!({
+                "snapshot": Self::snapshot_for(&id, session, request.summary)
+            }),
             AdvanceKind::Run => json!({
                 "ticks_requested": request.ticks,
                 "ticks_executed": executed,
                 "cancelled": executed < request.ticks,
-                "snapshot": Self::snapshot_for(&id, session),
+                "snapshot": Self::snapshot_for(&id, session, request.summary),
             }),
         };
         Self::confirm(session, params, action, result)
@@ -1277,7 +1330,7 @@ impl RuntimeService {
         let held = session.held;
         session.runner.tick(held);
         session.revision += 1;
-        let result = json!({ "snapshot": Self::snapshot_for(&id, session) });
+        let result = json!({ "snapshot": Self::snapshot_for(&id, session, false) });
         Self::confirm(session, params, "runtime.step_once", result)
     }
 
@@ -1381,7 +1434,9 @@ impl RuntimeService {
             "event_found": event_found,
             "matched_event": matched,
             "timed_out": wait_kind.is_some() && !event_found,
-            "snapshot": Self::snapshot_for(&id, session),
+            // TASK-654: tape batches keep the full snapshot —
+            // one recomputation per batch, not per tick.
+            "snapshot": Self::snapshot_for(&id, session, false),
         });
         Self::confirm(session, params, "runtime.tape", result)
     }
@@ -1394,10 +1449,14 @@ impl RuntimeService {
     /// counts this successful dispatch after the snapshot has
     /// been taken — hence successive inspections report the
     /// same inputs/tick/revision with calls advancing by one.
+    /// TASK-654 (R24-05): `summary: true` inspects without
+    /// walking the tape (see [`Self::snapshot_json`]); the
+    /// default keeps the freshly computed full fingerprint.
     fn runtime_inspect(&self, params: &Map<String, Value>) -> Result<Value, Value> {
         let id = arg_string(params, "session_id")?;
         let session = self.session_ref(params)?;
-        Ok(Self::snapshot_for(&id, session))
+        let summary = arg_summary(params)?;
+        Ok(Self::snapshot_for(&id, session, summary))
     }
     /// TASK-197: bounded incremental query over the session's
     /// recorded causal log. Filters: `entity` (stable Name — the

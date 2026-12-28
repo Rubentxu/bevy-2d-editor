@@ -59,6 +59,16 @@
 //! accounting, and an unknown id keeps the `not_found`
 //! diagnosis without creating a session — grouped by the
 //! `task653` name filter.
+//!
+//! TASK-654 (R24-05): `runtime.step`/`runtime.run` and
+//! `runtime.inspect` accept opt-in `summary: true`, which omits
+//! the full-tape `inputs_hash` recomputation (default response
+//! unchanged): 3600 summarized unitary advances visit zero
+//! fingerprint entries and the final full receipt still matches
+//! the complete route for the same tape (TASK-651 constant
+//! case), and a summary never returns a stale or verified
+//! fingerprint after the last input changes — grouped by the
+//! `task654` name filter.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -72,6 +82,7 @@ use editor_bevy::{add_preview_gameplay_systems, PlayMode, PlayPhase, PlaySession
 use gameplay_runtime::{
     parse_player_controller, set_manual_clock, snapshot_scene, MatchState, DEFAULT_TICK_DT_SECS,
 };
+use examples_bevy_harness::{TickInput, inputs_hash};
 use serde_json::{json, Map, Value};
 
 struct TempDir(PathBuf);
@@ -131,6 +142,37 @@ fn params_in_order(entries: Vec<(&str, Value)>) -> Map<String, Value> {
         map.insert(key.to_string(), value);
     }
     map
+}
+
+/// TASK-654: one tick input as its wire object (all flags).
+fn tick_json(input: &TickInput) -> Value {
+    json!({ "left": input.left, "right": input.right, "jump": input.jump })
+}
+
+/// TASK-654: xorshift64* — the TASK-651 script generator,
+/// copied so the 3600 case below is the same constant tape
+/// (seed `0x651017B500000001`) the release baseline measured.
+fn next_u64_651(state: &mut u64) -> u64 {
+    let mut x = *state;
+    x ^= x >> 12;
+    x ^= x << 25;
+    x ^= x >> 27;
+    *state = x;
+    x.wrapping_mul(0x2545_F491_4F6C_DD1D)
+}
+
+fn script_651(n: usize) -> Vec<TickInput> {
+    let mut state: u64 = 0x6510_17B5_0000_0001;
+    (0..n)
+        .map(|_| {
+            let bits = next_u64_651(&mut state);
+            TickInput {
+                left: bits & 1 == 1,
+                right: bits & 2 == 2,
+                jump: bits & 4 == 4,
+            }
+        })
+        .collect()
 }
 
 fn launch(service: &mut RuntimeService) -> String {
@@ -2165,4 +2207,387 @@ fn task653_unknown_id_keeps_diagnosis_and_creates_no_session() {
     // Only the two successful inspections of runtime-1 counted.
     assert_eq!(after["call_cost"]["calls"], json!(1), "{after}");
     assert_eq!(launch(&mut service), "runtime-2");
+}
+
+/// TASK-654, AC1: 3600 summarized unitary advances visit zero
+/// fingerprint entries in total (the full route walks
+/// 1 + 2 + … + 3600 = 6481800, TASK-651 baseline), and the final
+/// full receipt over the same tape coincides with the complete
+/// route — `inputs_hash` of the constant TASK-651 script.
+#[test]
+fn task654_summarized_unitary_advances_visit_zero_entries_and_final_receipt_matches_full() {
+    let project = TempDir::new("654a");
+    let dir = project.0.clone();
+    write_scene(&dir);
+    let mut service = RuntimeService::new(Some(dir));
+    let session_id = launch(&mut service);
+
+    let tape = script_651(3600);
+    let mut visited_total: u64 = 0;
+    for (index, input) in tape.iter().enumerate() {
+        let stepped = service
+            .dispatch_method(
+                "runtime.step",
+                &params(json!({
+                    "session_id": session_id, "ticks": 1,
+                    "input": tick_json(input), "summary": true
+                })),
+            )
+            .expect("summarized unitary step");
+        let snapshot = &stepped["snapshot"];
+        assert_eq!(snapshot["inputs_hash"], Value::Null, "step {index}: {snapshot}");
+        assert_eq!(
+            snapshot["inputs_hash_verified"],
+            json!(false),
+            "step {index}: {snapshot}"
+        );
+        let visited = snapshot["inputs_hash_entries_visited"]
+            .as_u64()
+            .expect("entries visited counter");
+        assert_eq!(visited, 0, "step {index}: {snapshot}");
+        visited_total += visited;
+        assert_eq!(
+            snapshot["tick_count"].as_u64(),
+            Some(index as u64 + 1),
+            "step {index}: {snapshot}"
+        );
+    }
+    assert_eq!(visited_total, 0, "summarized advances visit no entries");
+
+    // The complete route over the same tape: fresh full
+    // fingerprint, visited count and receipt all agree with the
+    // TASK-651 closure tuple for this exact script.
+    let full = inspect(&mut service, &session_id);
+    let expected = inputs_hash(&tape);
+    assert_eq!(
+        expected, "f360395028c6a1e9b05dd3309af9c021f08826771b77732892cc73aad876cfc8",
+        "constant script drifted from the TASK-651 case"
+    );
+    assert_eq!(full["inputs_hash"].as_str(), Some(expected.as_str()), "{full}");
+    assert_eq!(full["inputs_hash_verified"], json!(true), "{full}");
+    assert_eq!(full["inputs_hash_entries_visited"], json!(3600), "{full}");
+    assert_eq!(full["tick_count"], json!(3600), "{full}");
+    assert_eq!(full["revision"], json!(3600), "{full}");
+    let receipt = service
+        .dispatch_method(
+            "runtime.receipt",
+            &params(json!({ "session_id": session_id, "outcome": "passed" })),
+        )
+        .expect("receipt");
+    assert_eq!(receipt["inputs_hash"].as_str(), Some(expected.as_str()), "{receipt}");
+    assert_eq!(receipt["ticks_executed"], json!(3600), "{receipt}");
+}
+
+/// TASK-654, AC2: after the last input changes, the full
+/// evidence changes with it — and no summary along the way
+/// (before or after a full computation) ever returns the old
+/// fingerprint or presents one as verified.
+#[test]
+fn task654_summary_never_returns_stale_or_verified_fingerprint_after_last_input_change() {
+    let project = TempDir::new("654b");
+    let dir = project.0.clone();
+    write_scene(&dir);
+    let mut service = RuntimeService::new(Some(dir));
+
+    let none = TickInput { left: false, right: false, jump: false };
+    let right = TickInput { left: false, right: true, jump: false };
+    let jump = TickInput { left: false, right: false, jump: true };
+    let left = TickInput { left: true, right: false, jump: false };
+    let base = vec![right, none, jump, right];
+    let mut mutated = base.clone();
+    *mutated.last_mut().expect("non-empty tape") = left;
+    let hash_base = inputs_hash(&base);
+    let hash_mutated = inputs_hash(&mutated);
+    assert_ne!(hash_base, hash_mutated);
+
+    let drive_summary = |service: &mut RuntimeService, tape: &[TickInput]| {
+        let session_id = launch(service);
+        let mut last_summary = Value::Null;
+        for input in tape {
+            let stepped = service
+                .dispatch_method(
+                    "runtime.step",
+                    &params(json!({
+                        "session_id": session_id, "ticks": 1,
+                        "input": tick_json(input), "summary": true
+                    })),
+                )
+                .expect("summarized step");
+            last_summary = stepped["snapshot"].clone();
+            assert_eq!(last_summary["inputs_hash"], Value::Null, "{last_summary}");
+            assert_eq!(last_summary["inputs_hash_verified"], json!(false), "{last_summary}");
+            assert_eq!(last_summary["inputs_hash_entries_visited"], json!(0), "{last_summary}");
+        }
+        (session_id, last_summary)
+    };
+
+    // Session A over the base tape.
+    let (session_a, summary_a) = drive_summary(&mut service, &base);
+    let wire_a = serde_json::to_string(&summary_a).expect("summary serializes");
+    assert!(!wire_a.contains(&hash_base), "summary leaked a fingerprint: {wire_a}");
+    let full_a = inspect(&mut service, &session_a);
+    assert_eq!(full_a["inputs_hash"].as_str(), Some(hash_base.as_str()), "{full_a}");
+
+    // A summary taken AFTER the full computation must not echo
+    // the hash that was just computed (no cached fingerprint).
+    let summary_after_full = service
+        .dispatch_method(
+            "runtime.inspect",
+            &params(json!({ "session_id": session_a, "summary": true })),
+        )
+        .expect("summary inspect after full");
+    assert_eq!(summary_after_full["inputs_hash"], Value::Null, "{summary_after_full}");
+    assert_eq!(summary_after_full["inputs_hash_verified"], json!(false), "{summary_after_full}");
+    assert_eq!(summary_after_full["inputs_hash_entries_visited"], json!(0), "{summary_after_full}");
+    let wire_after = serde_json::to_string(&summary_after_full).expect("summary serializes");
+    assert!(!wire_after.contains(&hash_base), "stale fingerprint leaked: {wire_after}");
+    // State other than the fingerprint stays current.
+    assert_eq!(summary_after_full["tick_count"], full_a["tick_count"], "{summary_after_full}");
+    assert_eq!(summary_after_full["revision"], full_a["revision"], "{summary_after_full}");
+
+    // Session B: same tape with the last input changed. Its
+    // summaries carry neither hash; its full evidence differs.
+    let (session_b, summary_b) = drive_summary(&mut service, &mutated);
+    let wire_b = serde_json::to_string(&summary_b).expect("summary serializes");
+    assert!(!wire_b.contains(&hash_base), "old fingerprint leaked: {wire_b}");
+    assert!(!wire_b.contains(&hash_mutated), "summary presented a fingerprint: {wire_b}");
+    let full_b = inspect(&mut service, &session_b);
+    assert_eq!(full_b["inputs_hash"].as_str(), Some(hash_mutated.as_str()), "{full_b}");
+    assert_ne!(full_b["inputs_hash"], full_a["inputs_hash"], "{full_b} vs {full_a}");
+    let receipt_b = service
+        .dispatch_method(
+            "runtime.receipt",
+            &params(json!({ "session_id": session_b, "outcome": "passed" })),
+        )
+        .expect("receipt B");
+    assert_eq!(receipt_b["inputs_hash"].as_str(), Some(hash_mutated.as_str()), "{receipt_b}");
+
+    // Appending the changed input on session A (summary mode)
+    // changes its full evidence too — summaries never mask it.
+    let flipped = TickInput { left: true, right: false, jump: false };
+    let appended = service
+        .dispatch_method(
+            "runtime.step",
+            &params(json!({
+                "session_id": session_a, "ticks": 1,
+                "input": tick_json(&flipped), "summary": true
+            })),
+        )
+        .expect("append summary step");
+    assert_eq!(appended["snapshot"]["inputs_hash"], Value::Null, "{appended}");
+    let mut extended = base.clone();
+    extended.push(flipped);
+    let full_a2 = inspect(&mut service, &session_a);
+    assert_eq!(full_a2["inputs_hash"].as_str(), Some(inputs_hash(&extended).as_str()), "{full_a2}");
+    assert_ne!(full_a2["inputs_hash"], full_a["inputs_hash"], "{full_a2} vs {full_a}");
+}
+
+/// TASK-654: the default response keeps the freshly computed
+/// full fingerprint (absent flag and explicit `false` alike),
+/// only `summary: true` omits it — on step, run, inspect and
+/// batch step sub-operations — while `runtime.tape` batches
+/// keep the full snapshot. A non-boolean flag is
+/// `invalid_input` and mutates nothing.
+#[test]
+fn task654_default_response_keeps_full_fingerprint_and_summary_flag_is_validated() {
+    let project = TempDir::new("654c");
+    let dir = project.0.clone();
+    write_scene(&dir);
+    let mut service = RuntimeService::new(Some(dir));
+    let session_id = launch(&mut service);
+
+    let right = TickInput { left: false, right: true, jump: false };
+    let jump = TickInput { left: false, right: false, jump: true };
+    let mut tape: Vec<TickInput> = Vec::new();
+
+    // Default (flag absent): full fingerprint, visited = ticks.
+    tape.push(right);
+    let stepped = service
+        .dispatch_method(
+            "runtime.step",
+            &params(json!({
+                "session_id": session_id, "ticks": 1, "input": tick_json(&right)
+            })),
+        )
+        .expect("default step");
+    assert_eq!(
+        stepped["snapshot"]["inputs_hash"].as_str(),
+        Some(inputs_hash(&tape).as_str()),
+        "{stepped}"
+    );
+    assert_eq!(stepped["snapshot"]["inputs_hash_verified"], json!(true), "{stepped}");
+    assert_eq!(stepped["snapshot"]["inputs_hash_entries_visited"], json!(1), "{stepped}");
+
+    // Explicit `summary: false` is the same full response.
+    tape.push(right);
+    let stepped = service
+        .dispatch_method(
+            "runtime.step",
+            &params(json!({
+                "session_id": session_id, "ticks": 1,
+                "input": tick_json(&right), "summary": false
+            })),
+        )
+        .expect("explicit-full step");
+    assert_eq!(
+        stepped["snapshot"]["inputs_hash"].as_str(),
+        Some(inputs_hash(&tape).as_str()),
+        "{stepped}"
+    );
+    assert_eq!(stepped["snapshot"]["inputs_hash_entries_visited"], json!(2), "{stepped}");
+
+    // `summary: true` on step: fingerprint omitted, state current.
+    tape.push(jump);
+    let stepped = service
+        .dispatch_method(
+            "runtime.step",
+            &params(json!({
+                "session_id": session_id, "ticks": 1,
+                "input": tick_json(&jump), "summary": true
+            })),
+        )
+        .expect("summary step");
+    assert_eq!(stepped["snapshot"]["inputs_hash"], Value::Null, "{stepped}");
+    assert_eq!(stepped["snapshot"]["inputs_hash_verified"], json!(false), "{stepped}");
+    assert_eq!(stepped["snapshot"]["inputs_hash_entries_visited"], json!(0), "{stepped}");
+    assert_eq!(stepped["snapshot"]["tick_count"], json!(3), "{stepped}");
+    assert_eq!(stepped["snapshot"]["revision"], json!(3), "{stepped}");
+
+    // `summary: true` on run shares the advance snapshot.
+    tape.push(jump);
+    let ran = service
+        .dispatch_method(
+            "runtime.run",
+            &params(json!({
+                "session_id": session_id, "ticks": 1, "summary": true
+            })),
+        )
+        .expect("summary run");
+    assert_eq!(ran["ticks_executed"], json!(1), "{ran}");
+    assert_eq!(ran["snapshot"]["inputs_hash"], Value::Null, "{ran}");
+    assert_eq!(ran["snapshot"]["inputs_hash_entries_visited"], json!(0), "{ran}");
+
+    // Inspect: summary omits, default computes — same tick/revision.
+    let summary_inspect = service
+        .dispatch_method(
+            "runtime.inspect",
+            &params(json!({ "session_id": session_id, "summary": true })),
+        )
+        .expect("summary inspect");
+    assert_eq!(summary_inspect["inputs_hash"], Value::Null, "{summary_inspect}");
+    let full_inspect = inspect(&mut service, &session_id);
+    assert_eq!(
+        full_inspect["inputs_hash"].as_str(),
+        Some(inputs_hash(&tape).as_str()),
+        "{full_inspect}"
+    );
+    assert_eq!(full_inspect["inputs_hash_entries_visited"], json!(4), "{full_inspect}");
+    assert_eq!(summary_inspect["tick_count"], full_inspect["tick_count"]);
+    assert_eq!(summary_inspect["revision"], full_inspect["revision"]);
+
+    // A batch step sub-operation can opt into the summary too.
+    tape.push(right);
+    let batched = service
+        .dispatch_method(
+            "runtime.batch",
+            &params(json!({
+                "session_id": session_id,
+                "ops": [{
+                    "method": "runtime.step",
+                    "params": {"ticks": 1, "input": tick_json(&right), "summary": true}
+                }]
+            })),
+        )
+        .expect("batch with summary step");
+    let sub = &batched["results"][0]["result"]["snapshot"];
+    assert_eq!(sub["inputs_hash"], Value::Null, "{batched}");
+    assert_eq!(sub["inputs_hash_entries_visited"], json!(0), "{batched}");
+
+    // `runtime.tape` keeps the full snapshot (batch route).
+    tape.push(right);
+    let taped = service
+        .dispatch_method(
+            "runtime.tape",
+            &params(json!({
+                "session_id": session_id, "tape": [tick_json(&right)]
+            })),
+        )
+        .expect("tape");
+    assert_eq!(
+        taped["snapshot"]["inputs_hash"].as_str(),
+        Some(inputs_hash(&tape).as_str()),
+        "{taped}"
+    );
+    assert_eq!(taped["snapshot"]["inputs_hash_verified"], json!(true), "{taped}");
+    assert_eq!(taped["snapshot"]["inputs_hash_entries_visited"], json!(6), "{taped}");
+
+    // A non-boolean flag is rejected before mutating anything.
+    let before = inspect(&mut service, &session_id);
+    for (method, body) in [
+        (
+            "runtime.step",
+            json!({"session_id": session_id, "ticks": 1, "summary": "yes"}),
+        ),
+        (
+            "runtime.inspect",
+            json!({"session_id": session_id, "summary": 1}),
+        ),
+    ] {
+        let err = expect_err(service.dispatch_method(method, &params(body)), method);
+        assert_eq!(err["code"], json!("invalid_input"), "{method}: {err}");
+    }
+    let after = inspect(&mut service, &session_id);
+    assert_eq!(after["tick_count"], before["tick_count"], "{after}");
+    assert_eq!(after["revision"], before["revision"], "{after}");
+    assert_eq!(after["inputs_hash"], before["inputs_hash"], "{after}");
+}
+
+/// TASK-654: the summary flag shapes the confirmed result, so
+/// it is part of the TASK-648 intention: the same key replays
+/// only under the same flag, and reusing it with the other
+/// mode is an `idempotency_conflict` that advances nothing —
+/// a full response is never silently replaced by a summary
+/// (or the reverse) through replay.
+#[test]
+fn task654_summary_is_part_of_idempotent_intention() {
+    let project = TempDir::new("654d");
+    let dir = project.0.clone();
+    write_scene(&dir);
+    let mut service = RuntimeService::new(Some(dir));
+    let session_id = launch(&mut service);
+
+    let summary_step = json!({
+        "session_id": session_id, "ticks": 1, "input": {"right": true},
+        "summary": true, "idempotency_key": "t654-key"
+    });
+    let first = service
+        .dispatch_method("runtime.step", &params(summary_step.clone()))
+        .expect("keyed summary step");
+    assert_eq!(first["snapshot"]["inputs_hash"], Value::Null, "{first}");
+    assert_eq!(first["snapshot"]["tick_count"], json!(1), "{first}");
+
+    // Same intention incl. flag: replay keeps the summary shape.
+    let replay = service
+        .dispatch_method("runtime.step", &params(summary_step))
+        .expect("summary replay");
+    assert_eq!(replay["receipt"]["idempotent_replay"], json!(true), "{replay}");
+    assert_eq!(replay["snapshot"]["inputs_hash"], Value::Null, "{replay}");
+    assert_eq!(replay["snapshot"]["tick_count"], json!(1), "{replay}");
+
+    // Same key, flag dropped: a different confirmed result
+    // would be replayed — refused, nothing advances.
+    let err = expect_err(
+        service.dispatch_method(
+            "runtime.step",
+            &params(json!({
+                "session_id": session_id, "ticks": 1, "input": {"right": true},
+                "idempotency_key": "t654-key"
+            })),
+        ),
+        "same key without summary",
+    );
+    assert_eq!(err["code"], json!("idempotency_conflict"), "{err}");
+    let after = inspect(&mut service, &session_id);
+    assert_eq!(after["tick_count"], json!(1), "{after}");
+    assert_eq!(after["revision"], json!(1), "{after}");
 }
