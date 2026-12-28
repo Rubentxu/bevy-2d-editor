@@ -157,7 +157,14 @@ function runSync(cmd, cmdArgs, opts = {}) {
 }
 const delay = (ms) => new Promise((res) => setTimeout(res, ms));
 
-/* ---------- shared grammar (mirror of play_script.rs, TASK-659) ---------- */
+/* ---------- shared grammar (mirror of play_script.rs, TASK-659;
+ * comment semantics TASK-685: per line, the first '#' starts a
+ * comment running to end-of-line — trailing comments after
+ * tokens and '#' glued to a token both cut there; no valid
+ * token contains '#', so no quoting/escaping is needed. The
+ * single expansion corpus shared with Rust is
+ * crates/editor-bevy/play_script_corpus.json; --self-test pins
+ * this mirror to it.) ---------- */
 const TOKEN_INPUT = {
   L: { left: true }, LEFT: { left: true },
   R: { right: true }, RIGHT: { right: true },
@@ -167,9 +174,13 @@ const TOKEN_INPUT = {
 };
 function parseEntrada(scriptText) {
   const tokens = [];
-  for (const raw of scriptText.split(/[\s,]+/)) {
-    if (!raw || raw.startsWith("#")) continue;
-    tokens.push(raw.toUpperCase());
+  for (const line of scriptText.split(/\r\n|\r|\n/)) {
+    const hash = line.indexOf("#");
+    const code = hash >= 0 ? line.slice(0, hash) : line;
+    for (const raw of code.split(/[\s,]+/)) {
+      if (!raw) continue;
+      tokens.push(raw.toUpperCase());
+    }
   }
   return tokens;
 }
@@ -376,9 +387,41 @@ function selfTest() {
     && planOpsT[0].params.summary === true && planOpsT[1].params.summary === true
     && planOpsT[2].params.summary === true
     && !("summary" in planOpsT[3].params) && !("summary" in planOpsT[4].params);
+  /* TASK-685 (R25-15): single expansion corpus shared with Rust
+   * (crates/editor-bevy/play_script_corpus.json; source of truth
+   * play_script.rs + SimulationRulesVersion::expand_token, pinned
+   * by the Rust unit tests). This mirror must reproduce every
+   * token/alias, every expansion vector, every script case
+   * (comments to end-of-line, commas, RESTART, CRLF) and both
+   * negatives (unknown token, unknown rules version). */
+  let corpus = null;
+  let corpusLoaded = false;
+  try {
+    corpus = JSON.parse(readFileSync(join(repoRoot, "crates/editor-bevy/play_script_corpus.json"), "utf8"));
+    corpusLoaded = true;
+  } catch { corpusLoaded = false; }
+  const normInput = (i) => ({ left: !!i?.left, right: !!i?.right, jump: !!i?.jump });
+  const eqJson = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const avanceInicialOk = eqJson(parseEntrada("# avance inicial\nL R\n"), ["L", "R"])
+    && eqJson(parseEntrada("L R # avance inicial RJ\nJ\n"), ["L", "R", "J"]);
+  const corpusTokensOk = corpusLoaded && corpus.tokens.every((e) => {
+    if (e.kind === "restart") return e.token === "RESTART" && !("RESTART" in TOKEN_INPUT);
+    return eqJson(normInput(TOKEN_INPUT[e.token]), e.input);
+  });
+  const corpusExpansionsOk = corpusLoaded && corpus.expansions.every((e) => {
+    const rules = declaredRules({ simulation_rules_version: e.version });
+    return !rules.error && rules.steps_per_token === e.steps_per_token
+      && eqJson(expandTokenInputs(e.token, e.steps_per_token).map(normInput), e.steps);
+  });
+  const corpusScriptsOk = corpusLoaded && corpus.scripts.every((s) => eqJson(parseEntrada(s.text), s.expected));
+  const neg = corpus?.negatives ?? {};
+  const corpusNegativesOk = corpusLoaded
+    && eqJson(parseEntrada(neg.unknown_token.script).filter((t) => !(t in TOKEN_INPUT) && t !== "RESTART"), [neg.unknown_token.token])
+    && String(declaredRules({ simulation_rules_version: neg.unknown_version.version }).error ?? "").includes(neg.unknown_version.version);
   const ok = eqOk && divOk && truncOk && noWinOk && unexpOk && expOk
     && missingPlayerOk && nonFiniteOk && tokenOk && tokenMissingOk && tickMissingOk && withinOk && outsideOk
-    && rowEqOk && counterOk && planSummaryOk;
+    && rowEqOk && counterOk && planSummaryOk
+    && corpusLoaded && avanceInicialOk && corpusTokensOk && corpusExpansionsOk && corpusScriptsOk && corpusNegativesOk;
   return {
     status: ok ? "PASS" : "FAIL",
     detail: {
@@ -398,6 +441,12 @@ function selfTest() {
       summary_snapshot_row_matches_full: rowEqOk,
       hash_counter_avoids_nplus1_and_excludes_closing: counterOk,
       intermediate_ops_summary_terminal_ops_full: planSummaryOk,
+      corpus_685_loaded: corpusLoaded,
+      comentario_avance_inicial_sin_ordenes: avanceInicialOk,
+      corpus_685_tokens_y_alias: corpusTokensOk,
+      corpus_685_expansiones_rust: corpusExpansionsOk,
+      corpus_685_guiones_comentarios_comas_restart: corpusScriptsOk,
+      corpus_685_negativos_token_version_desconocida: corpusNegativesOk,
       divergence_found: div,
     },
   };

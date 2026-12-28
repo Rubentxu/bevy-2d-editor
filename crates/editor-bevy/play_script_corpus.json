@@ -1,0 +1,54 @@
+{
+  "description": "TASK-685 (R25-15) single corpus for the play-script grammar. Source of truth is Rust: editor-bevy play_script::parse_token/parse_script and gameplay-runtime SimulationRulesVersion::expand_token (the Rust unit tests fail if this file diverges from them). scripts/comparar-nivel3-agentico.mjs reads this same file in --self-test, so no SDK or generator is added. Comment semantics: per line, the first '#' starts a comment that runs to end-of-line (trailing comments after tokens count as comments; '#' glued to a token cuts there too); the remaining prefix splits on whitespace/commas. Aliases are historical spellings of the same input and are preserved.",
+  "tokens": [
+    { "token": "L", "kind": "tick", "input": { "left": true, "right": false, "jump": false } },
+    { "token": "LEFT", "kind": "tick", "input": { "left": true, "right": false, "jump": false } },
+    { "token": "R", "kind": "tick", "input": { "left": false, "right": true, "jump": false } },
+    { "token": "RIGHT", "kind": "tick", "input": { "left": false, "right": true, "jump": false } },
+    { "token": "J", "kind": "tick", "input": { "left": false, "right": false, "jump": true } },
+    { "token": "JUMP", "kind": "tick", "input": { "left": false, "right": false, "jump": true } },
+    { "token": "RJ", "kind": "tick", "input": { "left": false, "right": true, "jump": true } },
+    { "token": "LJ", "kind": "tick", "input": { "left": true, "right": false, "jump": true } },
+    { "token": ".", "kind": "tick", "input": { "left": false, "right": false, "jump": false } },
+    { "token": "-", "kind": "tick", "input": { "left": false, "right": false, "jump": false } },
+    { "token": "NONE", "kind": "tick", "input": { "left": false, "right": false, "jump": false } },
+    { "token": "RESTART", "kind": "restart" }
+  ],
+  "expansions": [
+    { "version": "sim-rules-v1-10hz", "steps_per_token": 1, "token": "L", "steps": [{ "left": true, "right": false, "jump": false }] },
+    { "version": "sim-rules-v1-10hz", "steps_per_token": 1, "token": "LEFT", "steps": [{ "left": true, "right": false, "jump": false }] },
+    { "version": "sim-rules-v1-10hz", "steps_per_token": 1, "token": "R", "steps": [{ "left": false, "right": true, "jump": false }] },
+    { "version": "sim-rules-v1-10hz", "steps_per_token": 1, "token": "RIGHT", "steps": [{ "left": false, "right": true, "jump": false }] },
+    { "version": "sim-rules-v1-10hz", "steps_per_token": 1, "token": "J", "steps": [{ "left": false, "right": false, "jump": true }] },
+    { "version": "sim-rules-v1-10hz", "steps_per_token": 1, "token": "JUMP", "steps": [{ "left": false, "right": false, "jump": true }] },
+    { "version": "sim-rules-v1-10hz", "steps_per_token": 1, "token": "RJ", "steps": [{ "left": false, "right": true, "jump": true }] },
+    { "version": "sim-rules-v1-10hz", "steps_per_token": 1, "token": "LJ", "steps": [{ "left": true, "right": false, "jump": true }] },
+    { "version": "sim-rules-v1-10hz", "steps_per_token": 1, "token": ".", "steps": [{ "left": false, "right": false, "jump": false }] },
+    { "version": "sim-rules-v1-10hz", "steps_per_token": 1, "token": "-", "steps": [{ "left": false, "right": false, "jump": false }] },
+    { "version": "sim-rules-v1-10hz", "steps_per_token": 1, "token": "NONE", "steps": [{ "left": false, "right": false, "jump": false }] },
+    { "version": "sim-rules-v2-60hz", "steps_per_token": 6, "token": "L", "steps": [{ "left": true, "right": false, "jump": false }, { "left": true, "right": false, "jump": false }, { "left": true, "right": false, "jump": false }, { "left": true, "right": false, "jump": false }, { "left": true, "right": false, "jump": false }, { "left": true, "right": false, "jump": false }] },
+    { "version": "sim-rules-v2-60hz", "steps_per_token": 6, "token": "LEFT", "steps": [{ "left": true, "right": false, "jump": false }, { "left": true, "right": false, "jump": false }, { "left": true, "right": false, "jump": false }, { "left": true, "right": false, "jump": false }, { "left": true, "right": false, "jump": false }, { "left": true, "right": false, "jump": false }] },
+    { "version": "sim-rules-v2-60hz", "steps_per_token": 6, "token": "R", "steps": [{ "left": false, "right": true, "jump": false }, { "left": false, "right": true, "jump": false }, { "left": false, "right": true, "jump": false }, { "left": false, "right": true, "jump": false }, { "left": false, "right": true, "jump": false }, { "left": false, "right": true, "jump": false }] },
+    { "version": "sim-rules-v2-60hz", "steps_per_token": 6, "token": "RIGHT", "steps": [{ "left": false, "right": true, "jump": false }, { "left": false, "right": true, "jump": false }, { "left": false, "right": true, "jump": false }, { "left": false, "right": true, "jump": false }, { "left": false, "right": true, "jump": false }, { "left": false, "right": true, "jump": false }] },
+    { "version": "sim-rules-v2-60hz", "steps_per_token": 6, "token": "J", "steps": [{ "left": false, "right": false, "jump": true }, { "left": false, "right": false, "jump": false }, { "left": false, "right": false, "jump": false }, { "left": false, "right": false, "jump": false }, { "left": false, "right": false, "jump": false }, { "left": false, "right": false, "jump": false }] },
+    { "version": "sim-rules-v2-60hz", "steps_per_token": 6, "token": "JUMP", "steps": [{ "left": false, "right": false, "jump": true }, { "left": false, "right": false, "jump": false }, { "left": false, "right": false, "jump": false }, { "left": false, "right": false, "jump": false }, { "left": false, "right": false, "jump": false }, { "left": false, "right": false, "jump": false }] },
+    { "version": "sim-rules-v2-60hz", "steps_per_token": 6, "token": "RJ", "steps": [{ "left": false, "right": true, "jump": true }, { "left": false, "right": true, "jump": false }, { "left": false, "right": true, "jump": false }, { "left": false, "right": true, "jump": false }, { "left": false, "right": true, "jump": false }, { "left": false, "right": true, "jump": false }] },
+    { "version": "sim-rules-v2-60hz", "steps_per_token": 6, "token": "LJ", "steps": [{ "left": true, "right": false, "jump": true }, { "left": true, "right": false, "jump": false }, { "left": true, "right": false, "jump": false }, { "left": true, "right": false, "jump": false }, { "left": true, "right": false, "jump": false }, { "left": true, "right": false, "jump": false }] },
+    { "version": "sim-rules-v2-60hz", "steps_per_token": 6, "token": ".", "steps": [{ "left": false, "right": false, "jump": false }, { "left": false, "right": false, "jump": false }, { "left": false, "right": false, "jump": false }, { "left": false, "right": false, "jump": false }, { "left": false, "right": false, "jump": false }, { "left": false, "right": false, "jump": false }] },
+    { "version": "sim-rules-v2-60hz", "steps_per_token": 6, "token": "-", "steps": [{ "left": false, "right": false, "jump": false }, { "left": false, "right": false, "jump": false }, { "left": false, "right": false, "jump": false }, { "left": false, "right": false, "jump": false }, { "left": false, "right": false, "jump": false }, { "left": false, "right": false, "jump": false }] },
+    { "version": "sim-rules-v2-60hz", "steps_per_token": 6, "token": "NONE", "steps": [{ "left": false, "right": false, "jump": false }, { "left": false, "right": false, "jump": false }, { "left": false, "right": false, "jump": false }, { "left": false, "right": false, "jump": false }, { "left": false, "right": false, "jump": false }, { "left": false, "right": false, "jump": false }] }
+  ],
+  "scripts": [
+    { "name": "avance-inicial-comment", "text": "# avance inicial\nL R\n", "expected": ["L", "R"] },
+    { "name": "trailing-comment", "text": "L R # avance inicial RJ\nJ\n", "expected": ["L", "R", "J"] },
+    { "name": "glued-comment", "text": "L#note\nR,# otro comentario aqui\n", "expected": ["L", "R"] },
+    { "name": "commas-and-aliases", "text": "left,RIGHT,,jump\nrj , lj . - none\n", "expected": ["LEFT", "RIGHT", "JUMP", "RJ", "LJ", ".", "-", "NONE"] },
+    { "name": "restart-mixed", "text": "L RESTART restart , . # reiniciar y seguir\nR\n", "expected": ["L", "RESTART", "RESTART", ".", "R"] },
+    { "name": "comment-only-and-blank", "text": "# solo comentario\n\n , \n#otro\n", "expected": [] },
+    { "name": "crlf-lines", "text": "L,R\r\n# en CRLF tambien\r\nJ\r\n", "expected": ["L", "R", "J"] }
+  ],
+  "negatives": {
+    "unknown_token": { "script": "L BOGUS_TOKEN", "token": "BOGUS_TOKEN" },
+    "unknown_version": { "version": "sim-rules-v9-999hz" }
+  }
+}

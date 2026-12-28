@@ -8,6 +8,18 @@
 //! token with the same detail. That grammar lives here exactly
 //! once; each binary keeps only its own argument reading (and the
 //! file reading behind `--script`).
+//!
+//! Comment semantics (TASK-685): a script is read line by line
+//! and the first `#` in a line starts a comment that runs to the
+//! end of that line, so `# avance inicial` contributes no tokens
+//! at all. `#` may follow tokens on the same line (a trailing
+//! comment) and may be glued to a token (`L#note` reads as `L`
+//! plus comment); tokens before the `#` still count. No valid
+//! token contains `#`, so the cut is unambiguous and needs no
+//! quoting or escaping. The single expansion corpus shared with
+//! the JS comparator lives in `play_script_corpus.json` at the
+//! crate root; the tests below pin it to this parser and to
+//! `SimulationRulesVersion::expand_token`.
 
 use gameplay_runtime::TickInput;
 
@@ -47,14 +59,23 @@ pub fn parse_token(token: &str) -> Result<ScriptAction, String> {
 }
 
 /// Parse a whole script text: whitespace- or comma-separated
-/// tokens, empty fragments and `#` comment lines skipped.
+/// tokens, empty fragments skipped, and comments skipped per
+/// line — the first `#` in a line discards everything after it
+/// on that line (see the module docs). Tokens before a trailing
+/// `#` on the same line still count.
 pub fn parse_script(text: &str) -> Result<Vec<ScriptAction>, String> {
     let mut actions = Vec::new();
-    for raw in text.split(|c: char| c.is_whitespace() || c == ',') {
-        if raw.is_empty() || raw.starts_with('#') {
-            continue;
+    for line in text.lines() {
+        let code = match line.find('#') {
+            Some(hash) => &line[..hash],
+            None => line,
+        };
+        for raw in code.split(|c: char| c.is_whitespace() || c == ',') {
+            if raw.is_empty() {
+                continue;
+            }
+            actions.push(parse_token(raw)?);
         }
-        actions.push(parse_token(raw)?);
     }
     Ok(actions)
 }
@@ -149,6 +170,153 @@ mod tests {
         assert_eq!(
             parse_script("L BOGUS").unwrap_err(),
             "unknown script token `BOGUS`"
+        );
+    }
+
+    #[test]
+    fn comment_runs_to_end_of_line() {
+        let tick = |input: TickInput| ScriptAction::Tick(input);
+        // The R25 probe case: words after `#` are comment text,
+        // never orders (previously AVANCE/INICIAL leaked through).
+        assert_eq!(
+            parse_script("# avance inicial\nL R\n").unwrap(),
+            [tick(TickInput::LEFT), tick(TickInput::RIGHT)]
+        );
+        // Trailing comment: tokens before `#` count, after do not.
+        assert_eq!(
+            parse_script("L R # avance inicial RJ\nJ\n").unwrap(),
+            [
+                tick(TickInput::LEFT),
+                tick(TickInput::RIGHT),
+                tick(TickInput::JUMP)
+            ]
+        );
+        // `#` glued to a token cuts at the `#`.
+        assert_eq!(
+            parse_script("L#note\nR\n").unwrap(),
+            [tick(TickInput::LEFT), tick(TickInput::RIGHT)]
+        );
+        assert_eq!(parse_script("# solo un comentario\n").unwrap(), []);
+    }
+
+    /* TASK-685: the single corpus shared with the JS comparator.
+     * These tests are its provenance: they fail if the file
+     * diverges from parse_token/parse_script or from
+     * SimulationRulesVersion::expand_token. */
+    const CORPUS: &str = include_str!("../play_script_corpus.json");
+
+    fn corpus() -> serde_json::Value {
+        serde_json::from_str(CORPUS).expect("corpus is valid JSON")
+    }
+
+    fn input_of(value: &serde_json::Value) -> TickInput {
+        TickInput {
+            left: value["left"].as_bool().expect("left bool"),
+            right: value["right"].as_bool().expect("right bool"),
+            jump: value["jump"].as_bool().expect("jump bool"),
+        }
+    }
+
+    #[test]
+    fn corpus_tokens_match_parse_token_including_aliases() {
+        let corpus = corpus();
+        for entry in corpus["tokens"].as_array().expect("tokens array") {
+            let token = entry["token"].as_str().expect("token string");
+            let action = parse_token(token).unwrap_or_else(|e| panic!("{token}: {e}"));
+            // Case-insensitive spellings parse identically.
+            assert_eq!(
+                parse_token(&token.to_lowercase()).unwrap(),
+                action,
+                "lowercase `{token}`"
+            );
+            if entry["kind"] == "restart" {
+                assert_eq!(action, ScriptAction::Restart, "token `{token}`");
+            } else {
+                assert_eq!(
+                    action,
+                    ScriptAction::Tick(input_of(&entry["input"])),
+                    "token `{token}`"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn corpus_expansions_match_expand_token() {
+        use gameplay_runtime::SimulationRulesVersion;
+
+        let corpus = corpus();
+        for entry in corpus["expansions"].as_array().expect("expansions array") {
+            let version_id = entry["version"].as_str().expect("version string");
+            let version = SimulationRulesVersion::parse(version_id)
+                .unwrap_or_else(|e| panic!("{version_id}: {e}"));
+            assert_eq!(version.id(), version_id);
+            let steps_per_token = entry["steps_per_token"].as_u64().expect("steps count");
+            assert_eq!(
+                u64::from(version.steps_per_100ms()),
+                steps_per_token,
+                "steps_per_token for {version_id}"
+            );
+            let token = entry["token"].as_str().expect("token string");
+            let base = match parse_token(token).unwrap() {
+                ScriptAction::Tick(input) => input,
+                ScriptAction::Restart => panic!("RESTART has no expansion vector (`{token}`)"),
+            };
+            let expected: Vec<TickInput> = entry["steps"]
+                .as_array()
+                .expect("steps array")
+                .iter()
+                .map(input_of)
+                .collect();
+            assert_eq!(
+                version.expand_token(base),
+                expected,
+                "expansion of `{token}` under {version_id}"
+            );
+        }
+    }
+
+    #[test]
+    fn corpus_scripts_match_parse_script() {
+        let corpus = corpus();
+        for entry in corpus["scripts"].as_array().expect("scripts array") {
+            let name = entry["name"].as_str().expect("script name");
+            let text = entry["text"].as_str().expect("script text");
+            let expected: Vec<ScriptAction> = entry["expected"]
+                .as_array()
+                .expect("expected array")
+                .iter()
+                .map(|token| {
+                    parse_token(token.as_str().expect("expected token")).expect("expected parses")
+                })
+                .collect();
+            assert_eq!(
+                parse_script(text).unwrap_or_else(|e| panic!("{name}: {e}")),
+                expected,
+                "script `{name}`"
+            );
+        }
+    }
+
+    #[test]
+    fn corpus_negatives_unknown_token_and_unknown_version() {
+        use gameplay_runtime::SimulationRulesVersion;
+
+        let corpus = corpus();
+        let unknown_token = &corpus["negatives"]["unknown_token"];
+        let script = unknown_token["script"].as_str().expect("negative script");
+        let token = unknown_token["token"].as_str().expect("negative token");
+        assert_eq!(
+            parse_script(script).unwrap_err(),
+            format!("unknown script token `{token}`")
+        );
+        let version = corpus["negatives"]["unknown_version"]["version"]
+            .as_str()
+            .expect("negative version");
+        let error = SimulationRulesVersion::parse(version).unwrap_err();
+        assert!(
+            error.contains(version) && error.contains("unknown simulation rules version"),
+            "unknown version diagnostic must name the id, got: {error}"
         );
     }
 }
