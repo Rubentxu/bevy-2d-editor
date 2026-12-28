@@ -157,6 +157,36 @@ pub(crate) fn with_envelope(
     payload
 }
 
+/// The success payload of a resolved game plan (TASK-718):
+/// the single serializer behind `editor-build-cli plan` and
+/// the standalone `editor-game-plan-cli plan`, so both
+/// surfaces emit byte-identical envelopes for the same plan.
+/// Command policies stay separate: `--expected-revision`
+/// conflicts and error envelopes belong to `execute_plan`,
+/// the unknown-option check to `game_plan_cli`.
+pub(crate) fn plan_payload(
+    plan: &crate::doctor::game_plan::GamePlan,
+    project_dir: &str,
+) -> serde_json::Value {
+    let blocked = plan.is_blocked();
+    with_envelope(
+        json!({
+            "ok": true,
+            "command": "plan",
+            "fingerprint": plan.fingerprint.clone(),
+            "blocked": blocked,
+            "summary": serde_json::to_value(&plan.summary).expect("summary serializes"),
+            "plan": serde_json::to_value(&plan).expect("plan serializes"),
+        }),
+        "plan",
+        if blocked { "blocked" } else { "planned" },
+        json!({"project_dir": project_dir, "revision": plan.fingerprint.clone(),
+               "fingerprint": plan.fingerprint.clone()}),
+        if blocked { "fix_plan" } else { "build" },
+        progress_json(Some(100), None, None),
+    )
+}
+
 /// One typed operation failure: exit class, stable `code`, phase,
 /// identity known so far and the next action the caller should take.
 fn error_result(
@@ -975,22 +1005,7 @@ fn execute_plan(args: &[String]) -> GameBuildExecResult {
                 }
             }
             let blocked = plan.is_blocked();
-            let payload = with_envelope(
-                json!({
-                    "ok": true,
-                    "command": "plan",
-                    "fingerprint": plan.fingerprint.clone(),
-                    "blocked": blocked,
-                    "summary": serde_json::to_value(&plan.summary).expect("summary serializes"),
-                    "plan": serde_json::to_value(&plan).expect("plan serializes"),
-                }),
-                "plan",
-                if blocked { "blocked" } else { "planned" },
-                json!({"project_dir": project_dir.clone(), "revision": plan.fingerprint.clone(),
-                       "fingerprint": plan.fingerprint.clone()}),
-                if blocked { "fix_plan" } else { "build" },
-                progress_json(Some(100), None, None),
-            );
+            let payload = plan_payload(&plan, &project_dir);
             GameBuildExecResult {
                 exit_code: if blocked { 1 } else { 0 },
                 stdout: format!("{payload}\n"),

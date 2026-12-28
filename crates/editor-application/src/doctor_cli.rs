@@ -30,15 +30,15 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use editor_model::atlas::AtlasPlan;
-use editor_model::error_code::ErrorCode;
 use editor_model::document::SceneDocument;
+use editor_model::error_code::ErrorCode;
 use editor_model::recipes::RecipeRegistry;
 use serde_json::{Value, json};
 
 use crate::doctor::{
-    ArtifactKind, ArtifactRef, CorrectionAuthorization, DoctorCategory, DoctorConfig,
-    DoctorMethod, DoctorQuery, DoctorSnapshot, FindingClass, FindingSeverity, apply_corrections,
-    diagnose, impact_of,
+    ArtifactKind, ArtifactRef, CorrectionAuthorization, DoctorCategory, DoctorConfig, DoctorMethod,
+    DoctorQuery, DoctorSnapshot, FindingClass, FindingSeverity, apply_corrections, diagnose,
+    impact_of,
 };
 use crate::extension::asset_factory::CandidateRecord;
 
@@ -114,35 +114,13 @@ fn load_snapshot(opts: &HashMap<String, String>) -> Result<DoctorSnapshot, Strin
     })
 }
 
-fn parse_opts(args: &[String]) -> Result<(String, HashMap<String, String>), String> {
-    let Some(command) = args.first() else {
-        return Err(
-            "usage: editor-doctor-cli <check|correct|impact> --document <scene.json> [...]"
-                .to_string(),
-        );
-    };
-    let mut opts: HashMap<String, String> = HashMap::new();
-    let mut i = 1;
-    while i < args.len() {
-        let flag = &args[i];
-        if !flag.starts_with("--") {
-            return Err(format!(
-                "unexpected argument '{flag}' (expected --flag value)"
-            ));
-        }
-        let value = args
-            .get(i + 1)
-            .ok_or_else(|| format!("missing value for {flag}"))?;
-        opts.insert(flag.trim_start_matches("--").to_string(), value.clone());
-        i += 2;
-    }
-    Ok((command.clone(), opts))
-}
-
 /// Execute one `editor-doctor-cli` invocation in-process. `args`
 /// excludes the program name.
 pub fn execute(args: Vec<String>) -> DoctorExecResult {
-    let (command, opts) = match parse_opts(&args) {
+    let (command, opts) = match crate::cli_flags::parse_command_opts(
+        &args,
+        "usage: editor-doctor-cli <check|correct|impact> --document <scene.json> [...]",
+    ) {
         Ok(parsed) => parsed,
         Err(message) => return err(2, message),
     };
@@ -165,9 +143,7 @@ fn parse_query(opts: &HashMap<String, String>) -> Result<DoctorQuery, String> {
     if let Some(list) = opts.get("category") {
         let mut categories = std::collections::BTreeSet::new();
         for part in list.split(',').map(str::trim).filter(|p| !p.is_empty()) {
-            categories.insert(
-                DoctorCategory::from_name(part).map_err(|e| e.to_string())?,
-            );
+            categories.insert(DoctorCategory::from_name(part).map_err(|e| e.to_string())?);
         }
         query.categories = Some(categories);
     }
@@ -208,8 +184,7 @@ fn parse_query(opts: &HashMap<String, String>) -> Result<DoctorQuery, String> {
             query.artifact = Some(ArtifactRef::new(kind, id.clone()));
         }
         (Some(kind), None) => {
-            query.artifact_kind =
-                Some(ArtifactKind::from_name(kind).map_err(|e| e.to_string())?);
+            query.artifact_kind = Some(ArtifactKind::from_name(kind).map_err(|e| e.to_string())?);
         }
         (None, Some(_)) => {
             return Err("--id requires --kind <artifact-kind> (typed artifact ref)".to_string());

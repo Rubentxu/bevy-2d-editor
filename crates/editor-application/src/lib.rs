@@ -10,6 +10,8 @@ pub mod atlas_cli;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod authoring;
 pub mod changeset_service;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod cli_flags;
 pub mod design_lens;
 pub mod discovery;
 pub mod doctor;

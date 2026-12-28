@@ -102,31 +102,8 @@ fn read_text(path: &Path, what: &str) -> Result<String, String> {
     std::fs::read_to_string(path).map_err(|e| format!("cannot read {what} {}: {e}", path.display()))
 }
 
-fn parse_opts(args: &[String]) -> Result<(String, HashMap<String, String>), String> {
-    let Some(command) = args.first() else {
-        return Err(
-            "usage: editor-playtest-cli <verify|inspect|render-window|propose-correction> \
-             --replay <replay.json> [--document <scene.json>] [...]"
-                .to_string(),
-        );
-    };
-    let mut opts: HashMap<String, String> = HashMap::new();
-    let mut i = 1;
-    while i < args.len() {
-        let flag = &args[i];
-        if !flag.starts_with("--") {
-            return Err(format!(
-                "unexpected argument '{flag}' (expected --flag value)"
-            ));
-        }
-        let value = args
-            .get(i + 1)
-            .ok_or_else(|| format!("missing value for {flag}"))?;
-        opts.insert(flag.trim_start_matches("--").to_string(), value.clone());
-        i += 2;
-    }
-    Ok((command.clone(), opts))
-}
+const USAGE: &str = "usage: editor-playtest-cli <verify|inspect|render-window|propose-correction> \
+     --replay <replay.json> [--document <scene.json>] [...]";
 
 /// Parse `--radius`/`--tick` as u64 (absent = `None`/default).
 fn opt_u64(opts: &HashMap<String, String>, key: &str) -> Result<Option<u64>, String> {
@@ -159,7 +136,7 @@ fn replay_path(opts: &HashMap<String, String>) -> Result<&String, String> {
 /// port the calling borde supplies (TASK-283; the Bevy adapter
 /// implements it — this crate never builds the `App`).
 pub fn execute(args: Vec<String>, playback: &dyn DocumentPlayback) -> PlaytestExecResult {
-    let (command, opts) = match parse_opts(&args) {
+    let (command, opts) = match crate::cli_flags::parse_command_opts(&args, USAGE) {
         Ok(parsed) => parsed,
         Err(message) => return err(2, message),
     };

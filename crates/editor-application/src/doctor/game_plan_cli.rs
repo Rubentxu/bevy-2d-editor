@@ -28,7 +28,8 @@ use editor_model::error_code::ErrorCode;
 use serde_json::json;
 
 use crate::adapters::filesystem::FilesystemProjectStore;
-use crate::doctor::game_build_cli::{progress_json, with_envelope};
+use crate::cli_flags::parse_command_opts;
+use crate::doctor::game_build_cli::plan_payload;
 use crate::doctor::game_plan::{GamePlanRequest, TemplateRequest, build_game_plan};
 
 /// Outcome of one `game_plan_cli::execute` call.
@@ -52,35 +53,13 @@ fn err(code: i32, message: String) -> GamePlanExecResult {
     }
 }
 
-fn parse_opts(args: &[String]) -> Result<(String, HashMap<String, String>), String> {
-    let Some(command) = args.first() else {
-        return Err(
-            "usage: editor-game-plan-cli plan --project-dir <dir> [--profile <name>] [--target <t>] [--template <host-path>] [--start-scene <id-or-path>]"
-                .to_string(),
-        );
-    };
-    let mut opts: HashMap<String, String> = HashMap::new();
-    let mut i = 1;
-    while i < args.len() {
-        let flag = &args[i];
-        if !flag.starts_with("--") {
-            return Err(format!(
-                "unexpected argument '{flag}' (expected --flag value)"
-            ));
-        }
-        let value = args
-            .get(i + 1)
-            .ok_or_else(|| format!("missing value for {flag}"))?;
-        opts.insert(flag.trim_start_matches("--").to_string(), value.clone());
-        i += 2;
-    }
-    Ok((command.clone(), opts))
-}
-
 /// Execute one `editor-game-plan-cli` invocation in-process.
 /// `args` excludes the program name.
 pub fn execute(args: Vec<String>) -> GamePlanExecResult {
-    let (command, opts) = match parse_opts(&args) {
+    let (command, opts) = match parse_command_opts(
+        &args,
+        "usage: editor-game-plan-cli plan --project-dir <dir> [--profile <name>] [--target <t>] [--template <host-path>] [--start-scene <id-or-path>]",
+    ) {
         Ok(parsed) => parsed,
         Err(message) => return err(2, message),
     };
@@ -135,26 +114,11 @@ fn run_plan(opts: &HashMap<String, String>) -> GamePlanExecResult {
             let blocked = plan.is_blocked();
             let code = if blocked { 1 } else { 0 };
             // TASK-605: same TASK-587 envelope `editor-build-cli
-            // plan` emits (shared helpers in `game_build_cli`),
-            // additive over the legacy fields below: a blocked
-            // plan keeps its diagnostics and fingerprint identity
-            // identical on every CLI surface.
-            let payload = with_envelope(
-                json!({
-                    "ok": true,
-                    "command": "plan",
-                    "fingerprint": plan.fingerprint.clone(),
-                    "blocked": blocked,
-                    "summary": serde_json::to_value(&plan.summary).expect("summary serializes"),
-                    "plan": serde_json::to_value(&plan).expect("plan serializes"),
-                }),
-                "plan",
-                if blocked { "blocked" } else { "planned" },
-                json!({"project_dir": project_dir.clone(), "revision": plan.fingerprint.clone(),
-                       "fingerprint": plan.fingerprint.clone()}),
-                if blocked { "fix_plan" } else { "build" },
-                progress_json(Some(100), None, None),
-            );
+            // plan` emits (shared `plan_payload` serializer in
+            // `game_build_cli`, TASK-718): a blocked plan keeps
+            // its diagnostics and fingerprint identity identical
+            // on every CLI surface.
+            let payload = plan_payload(&plan, project_dir);
             GamePlanExecResult {
                 exit_code: code,
                 stdout: format!("{payload}\n"),
