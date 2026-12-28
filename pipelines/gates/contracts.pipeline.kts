@@ -52,8 +52,24 @@ pipeline {
         // TASK-244: superset suite inventory + its own tests (additive).
         // TASK-402: the receipt-tooling proof suite rides along here
         // (same stage/checks[] entry; quick budget untouched).
+        // TASK-680: both suites always run with separate exit capture
+        // (the former `&&` chain silenced the second suite when the
+        // first failed); the stage fails at the end if either suite
+        // failed. Each suite runs exactly once per gate run; neither
+        // has a receipt-reuse path (no quick/contracts checks[] entry
+        // covers them), so no evidence-bearing suite is re-executed.
         stage("suite-inventory-tool-tests") {
-            sh("node --test tools/pipeline-inventory/inventory.test.mjs && node --test tools/pipeline-receipts/receipts.test.mjs")
+            sh(
+            """
+            inv=0; node --test tools/pipeline-inventory/inventory.test.mjs || inv=${'$'}?
+            rec=0; node --test tools/pipeline-receipts/receipts.test.mjs || rec=${'$'}?
+            if [ "${'$'}inv" -ne 0 ] || [ "${'$'}rec" -ne 0 ]; then
+              echo "FAIL suite-inventory-tool-tests: inventory.test.mjs exit=${'$'}inv receipts.test.mjs exit=${'$'}rec (both suites collected; global failure)"
+              exit 1
+            fi
+            echo "PASS suite-inventory-tool-tests: inventory.test.mjs exit=0 receipts.test.mjs exit=0 (both suites collected)"
+            """
+            )
         }
 
         // TASK-296/390/396: same receipt gate as spec-inventory above.
