@@ -47,7 +47,9 @@
  *   entrada   script tokens under the shared grammar of
  *             crates/editor-bevy/src/play_script.rs (TASK-659):
  *             whitespace/comma separated, case-insensitive,
- *             `#` fragments skipped, RESTART is an action.
+ *             per line the first `#` opens a comment to
+ *             end-of-line (TASK-685 semantics, mirrored in
+ *             TASK-693), RESTART is an action.
  *   tick      TWO distinct counters, never conflated:
  *             tick_token (the trace `tick=` / RESULT `ticks`:
  *             counts executed TOKENS of the current segment)
@@ -135,13 +137,24 @@ const scorePair = (s) => {
   return m ? [Number(m[1]), Number(m[2])] : null;
 };
 
-/* ---------- shared grammar (mirror of play_script.rs, TASK-659) ---------- */
+/* ---------- shared grammar (mirror of play_script.rs, TASK-659;
+ * comment semantics TASK-685 mirrored in TASK-693: per line, the
+ * first '#' starts a comment running to end-of-line — trailing
+ * comments after tokens and '#' glued to a token both cut there;
+ * no valid token contains '#', so no quoting/escaping is needed.
+ * The single corpus shared with Rust and the agentic comparator
+ * is crates/editor-bevy/play_script_corpus.json; --self-test pins
+ * this mirror to it.) ---------- */
 const GRAMMAR = new Set(["L", "LEFT", "R", "RIGHT", "J", "JUMP", "RJ", "LJ", ".", "-", "NONE", "RESTART"]);
 function parseEntrada(scriptText) {
   const tokens = [];
-  for (const raw of scriptText.split(/[\s,]+/)) {
-    if (!raw || raw.startsWith("#")) continue;
-    tokens.push(raw.toUpperCase());
+  for (const line of scriptText.split(/\r\n|\r|\n/)) {
+    const hash = line.indexOf("#");
+    const code = hash >= 0 ? line.slice(0, hash) : line;
+    for (const raw of code.split(/[\s,]+/)) {
+      if (!raw) continue;
+      tokens.push(raw.toUpperCase());
+    }
   }
   return tokens;
 }
@@ -268,10 +281,40 @@ function selfTest() {
   const executed = routes.filter((r) => r.status !== "NOT_RUN");
   const notRunOk = executed.length === 2 && routes[2].status === "NOT_RUN" && routes[2].rows === null &&
     firstDivergenceRows(executed[0].rows, executed[1].rows) === null;
-  const ok = eqOk && divOk && resOk && notRunOk;
+  /* TASK-693 (successor of TASK-685): single corpus shared with
+   * Rust (crates/editor-bevy/play_script_corpus.json) and with
+   * scripts/comparar-nivel3-agentico.mjs. This mirror must
+   * reproduce every script case (multi-word comments, trailing
+   * comments, '#' glued to a token, commas, RESTART, CRLF), every
+   * grammar token/alias and both negatives (unknown token,
+   * unknown rules version). The avance-inicial probe is pinned
+   * explicitly, exactly as in the agentic comparator. */
+  let corpus = null;
+  let corpusLoaded = false;
+  try {
+    corpus = JSON.parse(readFileSync(join(repoRoot, "crates/editor-bevy/play_script_corpus.json"), "utf8"));
+    corpusLoaded = true;
+  } catch { corpusLoaded = false; }
+  const eqJson = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const avanceInicialOk = eqJson(parseEntrada("# avance inicial\nL R\n"), ["L", "R"])
+    && eqJson(parseEntrada("L R # avance inicial RJ\nJ\n"), ["L", "R", "J"]);
+  const corpusTokensOk = corpusLoaded && corpus.tokens.every((e) =>
+    GRAMMAR.has(e.token) && eqJson(parseEntrada(e.token.toLowerCase()), [e.token])
+    && (e.kind !== "restart" || e.token === "RESTART"));
+  const corpusExpansionsOk = corpusLoaded && corpus.expansions.every((e) => {
+    const rules = declaredRules({ simulation_rules_version: e.version });
+    return !rules.error && rules.steps_per_token === e.steps_per_token;
+  });
+  const corpusScriptsOk = corpusLoaded && corpus.scripts.every((s) => eqJson(parseEntrada(s.text), s.expected));
+  const neg = corpus?.negatives ?? {};
+  const corpusNegativesOk = corpusLoaded
+    && eqJson(parseEntrada(neg.unknown_token.script).filter((t) => !GRAMMAR.has(t)), [neg.unknown_token.token])
+    && String(declaredRules({ simulation_rules_version: neg.unknown_version.version }).error ?? "").includes(neg.unknown_version.version);
+  const ok = eqOk && divOk && resOk && notRunOk
+    && corpusLoaded && avanceInicialOk && corpusTokensOk && corpusExpansionsOk && corpusScriptsOk && corpusNegativesOk;
   return {
     status: ok ? "PASS" : "FAIL",
-    detail: { identical_traces_no_divergence: eqOk, first_divergence_player_at_token2: divOk, result_divergence_field: resOk, not_run_route_excluded_without_inheriting: notRunOk, divergence_found: div },
+    detail: { identical_traces_no_divergence: eqOk, first_divergence_player_at_token2: divOk, result_divergence_field: resOk, not_run_route_excluded_without_inheriting: notRunOk, corpus_693_loaded: corpusLoaded, comentario_avance_inicial_sin_ordenes: avanceInicialOk, corpus_693_tokens_y_alias: corpusTokensOk, corpus_693_pasos_por_version: corpusExpansionsOk, corpus_693_guiones_comentarios_comas_restart: corpusScriptsOk, corpus_693_negativos_token_version_desconocida: corpusNegativesOk, divergence_found: div },
   };
 }
 
