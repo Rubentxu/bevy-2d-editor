@@ -1,11 +1,11 @@
 ---
 id: TASK-721
 title: Un flujo de diagnósticos compartido por sesión
-status: In Progress
+status: Done
 assignee:
   - mcode-goal
 created_date: '2026-12-28T21:45:08Z'
-updated_date: '2026-12-28T22:53:51Z'
+updated_date: '2026-12-28T23:12:12Z'
 labels:
   - r26
   - r26-b17
@@ -41,10 +41,16 @@ Entregar revisión exacta, pruebas ejecutadas y resultado por AC, evidencia de e
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Compartir lecturas/in-flight por capability e invalidar por evento/revisión; fallback lento para cambios no observados.
-- [ ] #2 Montaje/desmontaje limpia listeners, fallo conserva stale correctamente y nueva revisión invalida caché.
-- [ ] #3 Medir llamadas WASM por minuto, p95 y pérdida de eventos en escenario fijo antes/después, sin prometer speedup previo.
+- [x] #1 Compartir lecturas/in-flight por capability e invalidar por evento/revisión; fallback lento para cambios no observados.
+- [x] #2 Montaje/desmontaje limpia listeners, fallo conserva stale correctamente y nueva revisión invalida caché.
+- [x] #3 Medir llamadas WASM por minuto, p95 y pérdida de eventos en escenario fijo antes/después, sin prometer speedup previo.
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Integrada en main como 75d3f25 (worker 5baaaf9, rebase sobre dce336b). Nuevo store framework-free diagnostics-observation.ts + hook useDiagnostics.ts; ComponentCard, SpriteAssetField, TextureProfileControl y useProblems consumen la observación compartida (single-flight por capability con generaciones, invalidación por bevy-scene-changed/revisión/epoch de sesión, fallback lento 5s, stale-on-error, limpieza al desmontar). Evidencia: node tools/pipeline-inventory/node-proofs.mjs --profile quick RC=0 (DIAGNOSTICS-OBSERVATION 69 aserciones PASS; useProblems 34, validation-center 48, scenes-discard 23, scene-navigation-intent 32 PASS); eslint y prettier focalizados RC=0; tsc frontend solo falla por artefacto wasm generado ausente (preexistente). AC3 escenario fijo determinista (reloj/bridge fake, 60s): antes 252 llamadas WASM/min, p95 4000ms, 8 entregas perdidas; después 67 llamadas/min, p95 3000ms, 0 pérdidas, p95 evento observado 0ms. NOT_RUN: E2E/Playwright con runtime WASM real y Full gate.
+<!-- SECTION:NOTES:END -->
 
 ## Comments
 
@@ -57,3 +63,9 @@ Reserva mcode-goal (sesión MiniMax Code): implementación en worktree aislado; 
 
 ---
 <!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Cerrada; integrada en main como 75d3f25. Observación compartida de diagnósticos por sesión y revisión con single-flight, invalidación por evento/revisión/epoch, fallback 5s y stale-on-error; 4 consumidores migrados. Proof Node TASK-721 69 aserciones PASS, quick proofs RC=0, eslint/prettier RC=0. NOT_RUN: E2E/Playwright (requiere WASM/browser) y tsc completo (artefacto wasm ausente).
+<!-- SECTION:FINAL_SUMMARY:END -->
