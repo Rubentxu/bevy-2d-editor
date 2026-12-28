@@ -1,9 +1,10 @@
 ---
 id: TASK-708
 title: Comprobar representabilidad del terreno al exportar a LDtk
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-28T21:42:44Z'
+updated_date: '2026-12-28T22:06:49Z'
 labels:
   - r26
   - r26-b04
@@ -38,7 +39,13 @@ Entregar revisión exacta, pruebas ejecutadas y resultado por AC, evidencia de e
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Validar celdas frente a terreno derivado con derive_wang_tiles antes de escribir; UnsupportedFormat si se perdería terreno.
-- [ ] #2 Probar ficha Tiled única, edición manual sobre derivado y caso LDtk representable que conserva celdas.
-- [ ] #3 Medir memoria/tiempo para mapa grande representativo por la comprobación añadida.
+- [x] #1 Validar celdas frente a terreno derivado con derive_wang_tiles antes de escribir; UnsupportedFormat si se perdería terreno.
+- [x] #2 Probar ficha Tiled única, edición manual sobre derivado y caso LDtk representable que conserva celdas.
+- [x] #3 Medir memoria/tiempo para mapa grande representativo por la comprobación añadida.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Cerrada; contenido en commit c0fbd31 ya en origin/main (índice compartido con TASK-706; verificado por supervisor: first_tile_divergence presente). export_ldtk valida el terreno derivado contra tile_layer y rechaza con UnsupportedFormat nombrando la primera celda divergente en ambos sentidos; import_tiled de TASK-696 intacto. Evidencia: world_studio 21 passed (17+4) reproducido sobre 739b8bd, rustfmt limpio, sin callers fuera de editor-model. Gates Quick/Contracts NOT_RUN (focal acotado). Siguiente eslabón: b05 TASK-719 (gid) sobre los mismos ficheros.
+<!-- SECTION:FINAL_SUMMARY:END -->
