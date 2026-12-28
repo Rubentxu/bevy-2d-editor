@@ -144,18 +144,25 @@ use bevy::input::{InputPlugin, InputSystems};
 use bevy::prelude::*;
 use bevy::time::TimeUpdateStrategy;
 use bevy::window::{PrimaryWindow, WindowFocused};
+use editor_bevy::actor_reading::{
+    SPRITE_QUAD_SIZE, authored_name_and_pos, find_spawned_entity,
+    format_player_position as fmt_position, player_position_in_world, seed_sprite_half,
+};
 use editor_bevy::bevy_logic_binding::LogicBinding;
 use editor_bevy::logic_evaluator::{
     HeadlessLogicDiagnostics, evaluate_logic_bindings_system, get_logic_graph_asset,
     register_logic_graph, reset_headless_logic_state,
 };
-use editor_bevy::play_script::{ActionAdvance, advance_action, parse_script};
+use editor_bevy::play_script::{
+    ActionAdvance, RESTART_TRACE_LINE, advance_action, format_headless_result_line,
+    format_trace_line, parse_script,
+};
 use editor_bevy::player_presentation::{
     AudioCue, AudioCueBus, CueFire, MatchObservation, PresentationSupport, cues_for_transition,
     decl_from_values, default_cue_bank, diagnose_presentation, resolve_sprite,
 };
 use editor_bevy::preview_runtime::SceneStableId;
-use editor_model::scene_asset::{SceneAssetDocument, SceneAssetEntity};
+use editor_model::scene_asset::SceneAssetDocument;
 use examples_bevy_harness::{
     HeadlessRunner, MatchOutcome, PlayerController, TickInput, loader::spawn_scene_asset,
     scene_asset_from_editor_scene_json,
@@ -184,9 +191,10 @@ use gameplay_runtime::{
     pickup_burst_system, pickup_collision_system,
 };
 
-/// Texture-less loader sprites whose transform scale is 1 fall back
-/// to the preview/offscreen colour quad size.
-const SPRITE_QUAD_SIZE: f32 = 100.0;
+// TASK-741: `SPRITE_QUAD_SIZE` and the actor reads below are
+// the shared `editor_bevy::actor_reading` items (imported at
+// the root so the `presentation` seam keeps using them through
+// `super::*` unchanged).
 
 /// CLI seam (TASK-713): argument parsing and script-source
 /// resolution. Pure `parse_cli_args` over an explicit argument
@@ -713,24 +721,10 @@ fn code_for_outcome(outcome: MatchOutcome) -> i32 {
     }
 }
 
-fn fmt_position(position: Option<(f32, f32)>) -> String {
-    match position {
-        Some((x, y)) => format!("({x},{y})"),
-        None => "none".to_string(),
-    }
-}
-
-fn player_position_in_world(world: &World) -> Option<(f32, f32)> {
-    for entity in world.iter_entities() {
-        let entity = entity.id();
-        if world.get::<PlayerController>(entity).is_some() {
-            return world
-                .get::<Transform>(entity)
-                .map(|t| (t.translation.x, t.translation.y));
-        }
-    }
-    None
-}
+// TASK-741: `fmt_position` (the shared
+// `actor_reading::format_player_position`) and
+// `player_position_in_world` are imported at the root; their
+// former local copies lived here.
 
 // ─── Input adapter + window state (presentation side only) ───────
 
@@ -1885,17 +1879,20 @@ mod campaign {
             for action in &actions {
                 match advance_action(&mut runner, rules_version, *action, &mut tokens_run) {
                     ActionAdvance::Restarted if opts.trace => {
-                        println!("restart score=0 outcome=playing");
+                        println!("{RESTART_TRACE_LINE}");
                     }
                     ActionAdvance::Advanced { .. } if opts.trace => {
                         let state = runner.match_state();
+                        let player = fmt_position(player_position_in_world(runner.world()));
                         println!(
-                            "tick={} player={} score={}/{} outcome={}",
-                            tokens_run,
-                            fmt_position(player_position_in_world(runner.world())),
-                            state.score,
-                            state.total_pickups,
-                            state.outcome.as_str()
+                            "{}",
+                            format_trace_line(
+                                tokens_run,
+                                &player,
+                                state.score,
+                                state.total_pickups,
+                                state.outcome.as_str()
+                            )
                         );
                     }
                     _ => {}
@@ -1905,11 +1902,15 @@ mod campaign {
             let ticks = tokens_run;
             let player = fmt_position(player_position_in_world(runner.world()));
             println!(
-                "RESULT outcome={} score={}/{} ticks={ticks} player={player} scene={}",
-                state.outcome.as_str(),
-                state.score,
-                state.total_pickups,
-                scene_path.display()
+                "{}",
+                format_headless_result_line(
+                    state.outcome.as_str(),
+                    state.score,
+                    state.total_pickups,
+                    ticks,
+                    &player,
+                    &scene_path.display().to_string()
+                )
             );
             let _ = scene_name;
             let action = launch.runner.on_outcome(
@@ -2460,59 +2461,11 @@ fn ensure_logic_session() {
 /// and the single platform integrator moves it. Movement-owner
 /// guarding (AC2) lives in that shared system.
 
-/// Seed platform bodies/colliders the harness loader cannot:
-/// `editor.LogicBinding` actors gain a binding + default platform
-/// profile/body (grounded at authored placement, preview
-/// precedent) unless the scene already authored a profile, and
-/// `Ground`/`Platform*` scenery gains a solid explicit collider
-/// sized from its presentation quad (world units from
-/// `custom_size`/authored scale — never from a loaded texture).
-/// Runs after [`presentation_fixup`], before match capture, in
-/// both the windowed and headless-twin spawns.
-fn seed_sprite_half(world: &World, entity: Entity) -> [f32; 2] {
-    let scale = world
-        .get::<Transform>(entity)
-        .map(|t| t.scale.to_array())
-        .unwrap_or([1.0, 1.0, 1.0]);
-    let custom = world.get::<Sprite>(entity).and_then(|s| s.custom_size);
-    let (w, h) = match custom {
-        Some(size) => (size.x.abs(), size.y.abs()),
-        None => (
-            scale[0].abs() * SPRITE_QUAD_SIZE,
-            scale[1].abs() * SPRITE_QUAD_SIZE,
-        ),
-    };
-    [(w / 2.0).max(1.0), (h / 2.0).max(1.0)]
-}
-
-/// The name and authored translation the harness loader spawns
-/// for one document entity: the `editor.Name` value when authored
-/// (else the document name, which is also the loader fallback),
-/// and the `editor.Transform2D` translation (else origin, the
-/// loader default). Both sides parse the same JSON numbers the
-/// same way, so the pair matches the spawned entity exactly.
-fn authored_name_and_pos(doc_entity: &SceneAssetEntity) -> (String, [f32; 2]) {
-    let name = doc_entity
-        .components
-        .iter()
-        .find(|c| c.type_id.as_str() == "editor.Name")
-        .and_then(|c| c.values.get("name").and_then(|v| v.as_str()))
-        .unwrap_or(doc_entity.name.as_str())
-        .to_string();
-    let mut pos = [0.0f32; 2];
-    if let Some(values) = doc_entity
-        .components
-        .iter()
-        .find(|c| c.type_id.as_str() == "editor.Transform2D")
-        .map(|c| &c.values)
-    {
-        if let Some(translation) = values.get("translation") {
-            pos[0] = translation.get("x").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
-            pos[1] = translation.get("y").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
-        }
-    }
-    (name, pos)
-}
+// TASK-741: `seed_sprite_half` and `authored_name_and_pos`
+// are the shared `editor_bevy::actor_reading` projections
+// (imported at the root); their former local copies lived
+// here, under the seeding family's doc comment — now attached
+// to `seed_platform_bodies_from_doc` below, where it belongs.
 
 /// Pre-play validation of every `editor.LogicBinding` in `doc`
 /// against the evaluator registry (TASK-596, AC3): a user graph
@@ -2611,6 +2564,15 @@ fn prepare_logic_graphs(project_dir: &Path, doc: &SceneAssetDocument) -> Vec<Str
     problems
 }
 
+/// Seed platform bodies/colliders the harness loader cannot:
+/// `editor.LogicBinding` actors gain a binding + default platform
+/// profile/body (grounded at authored placement, preview
+/// precedent) unless the scene already authored a profile, and
+/// `Ground`/`Platform*` scenery gains a solid explicit collider
+/// sized from its presentation quad (world units from
+/// `custom_size`/authored scale — never from a loaded texture).
+/// Runs after [`presentation_fixup`], before match capture, in
+/// both the windowed and headless-twin spawns.
 fn seed_platform_bodies_from_doc(world: &mut World, doc: &SceneAssetDocument) -> Vec<String> {
     // Legacy scenes (no LogicBinding, no authored profile) are
     // untouched: inserting components would move entities between
@@ -2638,18 +2600,7 @@ fn seed_platform_bodies_from_doc(world: &mut World, doc: &SceneAssetDocument) ->
     let mut used: std::collections::HashSet<Entity> = std::collections::HashSet::new();
     for doc_entity in &doc.entities {
         let (name, pos) = authored_name_and_pos(doc_entity);
-        let entity = world.iter_entities().find_map(|e| {
-            let e = e.id();
-            if used.contains(&e) {
-                return None;
-            }
-            let named = world.get::<Name>(e).map(|n| n.as_str()) == Some(name.as_str());
-            let placed = world
-                .get::<Transform>(e)
-                .map(|t| t.translation.x == pos[0] && t.translation.y == pos[1])
-                .unwrap_or(false);
-            (named && placed).then_some(e)
-        });
+        let entity = find_spawned_entity(world, &name, pos, &used);
         let Some(entity) = entity else {
             if doc_entity
                 .components
@@ -3049,27 +3000,31 @@ fn run_headless(
         &BTreeMap::from([(logical_path, doc.clone())]),
         rules_version.tick_dt_secs(),
     );
-    let fmt_player =
-        |runner: &HeadlessRunner| fmt_position(player_position_in_world(runner.world()));
     // TASK-633: 100 ms tokens (see play-scene): ticks and
     // trace lines count tokens; feeding stops at the first
     // terminal step inside a token. TASK-684: the advance
-    // itself is `play_script::advance_action`.
+    // itself is `play_script::advance_action`; TASK-741: the
+    // trace/RESULT observation shapes are the shared
+    // `play_script` formatters (this loop and play-scene's were
+    // contrasted equivalent).
     let mut tokens_run: u64 = 0;
     for action in &actions {
         match advance_action(&mut runner, rules_version, *action, &mut tokens_run) {
             ActionAdvance::Restarted if cli.trace => {
-                println!("restart score=0 outcome=playing");
+                println!("{RESTART_TRACE_LINE}");
             }
             ActionAdvance::Advanced { .. } if cli.trace => {
                 let state = runner.match_state();
+                let player = fmt_position(player_position_in_world(runner.world()));
                 println!(
-                    "tick={} player={} score={}/{} outcome={}",
-                    tokens_run,
-                    fmt_player(&runner),
-                    state.score,
-                    state.total_pickups,
-                    state.outcome.as_str()
+                    "{}",
+                    format_trace_line(
+                        tokens_run,
+                        &player,
+                        state.score,
+                        state.total_pickups,
+                        state.outcome.as_str()
+                    )
                 );
             }
             _ => {}
@@ -3077,14 +3032,17 @@ fn run_headless(
     }
     let state = runner.match_state();
     let ticks = tokens_run;
+    let player = fmt_position(player_position_in_world(runner.world()));
     println!(
-        "RESULT outcome={} score={}/{} ticks={} player={} scene={}",
-        state.outcome.as_str(),
-        state.score,
-        state.total_pickups,
-        ticks,
-        fmt_player(&runner),
-        scene_display
+        "{}",
+        format_headless_result_line(
+            state.outcome.as_str(),
+            state.score,
+            state.total_pickups,
+            ticks,
+            &player,
+            &scene_display
+        )
     );
     Ok(code_for_outcome(state.outcome))
 }

@@ -58,11 +58,13 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use bevy::prelude::*;
-use editor_bevy::play_script::{ActionAdvance, advance_action, parse_script};
-use editor_bevy::scene_asset::SceneAssetDocument;
-use examples_bevy_harness::{
-    HeadlessRunner, MatchOutcome, PlayerController, scene_asset_from_editor_scene_json,
+use editor_bevy::actor_reading::{format_player_position, player_position_in_world};
+use editor_bevy::play_script::{
+    ActionAdvance, RESTART_TRACE_LINE, advance_action, format_headless_result_line,
+    format_trace_line, parse_script,
 };
+use editor_bevy::scene_asset::SceneAssetDocument;
+use examples_bevy_harness::{HeadlessRunner, MatchOutcome, scene_asset_from_editor_scene_json};
 use gameplay_runtime::SimulationRulesVersion;
 
 const HELP: &str = "\
@@ -105,25 +107,10 @@ fn declared_rules_version(
     }
 }
 
-fn player_position(runner: &HeadlessRunner) -> Option<(f32, f32)> {
-    let world = runner.world();
-    for entity in world.iter_entities() {
-        let entity = entity.id();
-        if world.get::<PlayerController>(entity).is_some() {
-            return world
-                .get::<Transform>(entity)
-                .map(|t| (t.translation.x, t.translation.y));
-        }
-    }
-    None
-}
-
-fn fmt_player(runner: &HeadlessRunner) -> String {
-    match player_position(runner) {
-        Some((x, y)) => format!("({x},{y})"),
-        None => "none".to_string(),
-    }
-}
+// TASK-741: the player read/projection (`player_position` /
+// `fmt_player`) is the shared `editor_bevy::actor_reading`
+// pair, and the trace/RESULT lines below are the shared
+// `play_script` observation shapes.
 
 /// Extract every `bsn_list!{ ... }` block from Rust spawn source
 /// (the shape `bsn_codegen::emit_bsn_source_from_document` emits:
@@ -396,17 +383,20 @@ fn run(cli: &Cli) -> Result<i32, String> {
     for action in &actions {
         match advance_action(&mut runner, rules_version, *action, &mut tokens_run) {
             ActionAdvance::Restarted if cli.trace => {
-                println!("restart score=0 outcome=playing");
+                println!("{RESTART_TRACE_LINE}");
             }
             ActionAdvance::Advanced { .. } if cli.trace => {
                 let state = runner.match_state();
+                let player = format_player_position(player_position_in_world(runner.world()));
                 println!(
-                    "tick={} player={} score={}/{} outcome={}",
-                    tokens_run,
-                    fmt_player(&runner),
-                    state.score,
-                    state.total_pickups,
-                    state.outcome.as_str()
+                    "{}",
+                    format_trace_line(
+                        tokens_run,
+                        &player,
+                        state.score,
+                        state.total_pickups,
+                        state.outcome.as_str()
+                    )
                 );
             }
             _ => {}
@@ -415,14 +405,17 @@ fn run(cli: &Cli) -> Result<i32, String> {
 
     let state = runner.match_state();
     let ticks = tokens_run;
+    let player = format_player_position(player_position_in_world(runner.world()));
     println!(
-        "RESULT outcome={} score={}/{} ticks={} player={} scene={}",
-        state.outcome.as_str(),
-        state.score,
-        state.total_pickups,
-        ticks,
-        fmt_player(&runner),
-        path.display()
+        "{}",
+        format_headless_result_line(
+            state.outcome.as_str(),
+            state.score,
+            state.total_pickups,
+            ticks,
+            &player,
+            &path.display().to_string()
+        )
     );
     Ok(match state.outcome {
         MatchOutcome::Win => 0,

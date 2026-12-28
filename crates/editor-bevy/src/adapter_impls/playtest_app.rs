@@ -13,13 +13,14 @@
 //! exactly as they did when it lived in `editor-application`
 //! (TASK-267).
 
+use crate::actor_reading::{authored_name_and_pos, find_spawned_entity, seed_sprite_half};
 use crate::bevy_logic_binding::LogicBinding;
 use crate::logic_evaluator::{HeadlessLogicDiagnostics, evaluate_logic_bindings_system};
 use bevy::ecs::schedule::IntoScheduleConfigs;
-use bevy::prelude::{App, Entity, Name, Sprite, Transform, Update, World};
+use bevy::prelude::{App, Entity, Update, World};
 use editor_application::playtest::{DocumentPlayback, PlaytestError, document_world_fingerprint};
 use editor_model::SceneDocument;
-use editor_model::scene_asset::{SceneAssetDocument, SceneAssetEntity};
+use editor_model::scene_asset::SceneAssetDocument;
 use gameplay_runtime::components::{
     LogicBindingData, MovementOwner, PlatformBody, PlatformCollider, PlatformProfile,
     PlayerController,
@@ -30,51 +31,11 @@ use gameplay_runtime::{
     inspect_replay_with_window, reference_tick_dt, reset_match_state,
 };
 
-/// Presentation quad edge (world units) behind the loader's
-/// scale-only sprites — the same fallback the Player route's
-/// seeding derives collider halves from.
-const SPRITE_QUAD_SIZE: f32 = 100.0;
-
-fn seeded_sprite_half(world: &World, entity: Entity) -> [f32; 2] {
-    let scale = world
-        .get::<Transform>(entity)
-        .map(|t| t.scale.to_array())
-        .unwrap_or([1.0, 1.0, 1.0]);
-    let custom = world.get::<Sprite>(entity).and_then(|s| s.custom_size);
-    let (w, h) = match custom {
-        Some(size) => (size.x.abs(), size.y.abs()),
-        None => (
-            scale[0].abs() * SPRITE_QUAD_SIZE,
-            scale[1].abs() * SPRITE_QUAD_SIZE,
-        ),
-    };
-    [(w / 2.0).max(1.0), (h / 2.0).max(1.0)]
-}
-
-/// The name and authored translation the harness loader spawns
-/// for one asset entity (mirrors the Player route's pairing).
-fn asset_name_and_pos(doc_entity: &SceneAssetEntity) -> (String, [f32; 2]) {
-    let name = doc_entity
-        .components
-        .iter()
-        .find(|c| c.type_id.as_str() == "editor.Name")
-        .and_then(|c| c.values.get("name").and_then(|v| v.as_str()))
-        .unwrap_or(doc_entity.name.as_str())
-        .to_string();
-    let mut pos = [0.0f32; 2];
-    if let Some(values) = doc_entity
-        .components
-        .iter()
-        .find(|c| c.type_id.as_str() == "editor.Transform2D")
-        .map(|c| &c.values)
-    {
-        if let Some(translation) = values.get("translation") {
-            pos[0] = translation.get("x").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
-            pos[1] = translation.get("y").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
-        }
-    }
-    (name, pos)
-}
+// TASK-741: the actor reads this adapter used to copy from the
+// Player route (`asset_name_and_pos`, `seeded_sprite_half`, the
+// inline spawned-entity match) are the shared
+// `crate::actor_reading` projections; only the seeding writes
+// below stay adapter-local.
 
 /// TASK-612 harness seeding (mirrors the Player route's
 /// `seed_platform_bodies_from_doc`): the shared loader spawns no
@@ -101,19 +62,8 @@ fn seed_logic_actors_from_asset(world: &mut World, doc: &SceneAssetDocument) {
     }
     let mut used: std::collections::HashSet<Entity> = std::collections::HashSet::new();
     for doc_entity in &doc.entities {
-        let (name, pos) = asset_name_and_pos(doc_entity);
-        let entity = world.iter_entities().find_map(|e| {
-            let e = e.id();
-            if used.contains(&e) {
-                return None;
-            }
-            let named = world.get::<Name>(e).map(|n| n.as_str()) == Some(name.as_str());
-            let placed = world
-                .get::<Transform>(e)
-                .map(|t| t.translation.x == pos[0] && t.translation.y == pos[1])
-                .unwrap_or(false);
-            (named && placed).then_some(e)
-        });
+        let (name, pos) = authored_name_and_pos(doc_entity);
+        let entity = find_spawned_entity(world, &name, pos, &used);
         let Some(entity) = entity else {
             continue;
         };
@@ -143,7 +93,7 @@ fn seed_logic_actors_from_asset(world: &mut World, doc: &SceneAssetDocument) {
                 && world.get::<PlatformCollider>(entity).is_none()
                 && world.get::<PlatformBody>(entity).is_none()
             {
-                let half = seeded_sprite_half(world, entity);
+                let half = seed_sprite_half(world, entity);
                 world
                     .entity_mut(entity)
                     .insert(PlatformCollider::new(half, [0.0, 0.0], false).unwrap_or_default());
@@ -165,7 +115,7 @@ fn seed_logic_actors_from_asset(world: &mut World, doc: &SceneAssetDocument) {
             });
         }
         if world.get::<PlatformBody>(entity).is_none() {
-            let half = seeded_sprite_half(world, entity);
+            let half = seed_sprite_half(world, entity);
             let mut e = world.entity_mut(entity);
             e.insert(PlatformProfile::default());
             e.insert(PlatformBody {
