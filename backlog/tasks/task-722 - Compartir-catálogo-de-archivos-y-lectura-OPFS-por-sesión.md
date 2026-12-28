@@ -1,11 +1,11 @@
 ---
 id: TASK-722
 title: Compartir catálogo de archivos y lectura OPFS por sesión
-status: In Progress
+status: Done
 assignee:
   - mcode-goal
 created_date: '2026-12-28T21:45:19Z'
-updated_date: '2026-12-28T22:54:17Z'
+updated_date: '2026-12-28T23:27:50Z'
 labels:
   - r26
   - r26-b18
@@ -38,10 +38,16 @@ Entregar revisión exacta, pruebas ejecutadas y resultado por AC, evidencia de e
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Una lectura por capability y vuelo; invalidación en import/delete/rename y recuperación de evento perdido.
-- [ ] #2 Preservar catálogo al cambiar sesión y liberar listeners; ninguna vista queda obsoleta sin indicación.
-- [ ] #3 Comparar llamadas OPFS y latencia de actualización con varios consumidores.
+- [x] #1 Una lectura por capability y vuelo; invalidación en import/delete/rename y recuperación de evento perdido.
+- [x] #2 Preservar catálogo al cambiar sesión y liberar listeners; ninguna vista queda obsoleta sin indicación.
+- [x] #3 Comparar llamadas OPFS y latencia de actualización con varios consumidores.
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Revisión: 65a3921 (fix(frontend): share per-session asset catalog and OPFS reads). Nuevo store framework-free frontend/src/services/asset-files-store.ts + useAssetFiles sobre useSyncExternalStore; Share bytes OPFS con caché LRU 32; invalidación por bus hot-reload-asset y epoch de conexión; stale-on-error; fallback 5s compartido solo con suscriptores; listeners/timer liberados al último unsubscribe. Evidencia: node-proofs --profile quick RC=0 con ASSET-FILES-STORE NODE PROOF (TASK-722): PASS (104 assertions); archcheck-frontend npm test && npm run check ratchet OK (0 nuevas violaciones; importa getLogicConnectionEpoch vía ./bridge-call); eslint --max-warnings 0 y prettier --check RC=0 en 9 ficheros; tsc --noEmit solo error preexistente wasm/editor_application.js ausente. AC3 escenario determinista 60s: catálogo+bytes OPFS 73→17 llamadas/min (-77%), refreshLatencyP95 4000→2000ms, observedEventLatencyP95 4000→0ms, lostEventDeliveries 12→0, eventsWithMissedSurface 3→0. Límites: rename_asset_file no existe (invalidateAssetFiles cubre la ruta); evidencia UI estructural; E2E/Playwright NOT_RUN; --profile all NOT_RUN (política V2).
+<!-- SECTION:NOTES:END -->
 
 ## Comments
 
@@ -54,3 +60,9 @@ Reserva mcode-goal (sesión MiniMax Code): implementación en worktree aislado; 
 
 ---
 <!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Catálogo de archivos y lectura OPFS compartidos por sesión en store framework-free con single-flight, invalidación por eventos/epoch, stale-on-error, fallback 5s compartido y liberación de listeners; useAssetFiles y superficies consumidoras adaptadas; proof TASK-722 PASS (104 aserciones) y escenario de comparación con -77% llamadas OPFS.
+<!-- SECTION:FINAL_SUMMARY:END -->
