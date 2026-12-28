@@ -4,6 +4,29 @@ All notable changes to Bevy 2D Editor are documented here. The project follows s
 
 ## Unreleased
 
+### TASK-629 (RS-05) — TypeScript SDK retired from product and release
+
+- The `@bevy2d/editor-sdk` npm package (`frontend/src/sdk`) is
+  **removed**: no new npm release, no compatibility alias. Historical
+  npm versions and historical release candidates are **not deleted**
+  and remain readable/installable.
+- Release manifests for new candidates no longer declare
+  `versions_checked.sdk` (`scripts/package-release.sh` records
+  `typescript_sdk.status = "retired"` instead). `verify`/`promote`
+  accept the new shape and still read historical candidates carrying
+  the key (it must agree with the candidate version when present).
+- Consumers migrate to: Rust services (`editor-application`, see
+  `examples/rust-consumer`), `editor-scene-cli`, MCP stdio, or the
+  retained `editor-sdk-server` NDJSON protocol (Rust server kept,
+  protocol and session lifecycle unchanged). The GUI, the platformer
+  kit lifecycle (CLI envelopes), and installed CLI operation were
+  verified from a clean install without the package.
+- Evidence labels corrected: CLI/server/Rust-API results are reported
+  under their own names (gallery `sdk_example` → `example` with a
+  historical-key alias; campaign route `sdk` → `play_scene`; parity
+  column `SDK TS` → `SDK server`). No CLI evidence is labelled as
+  Rust API proof.
+
 ### docs — Architecture & UX Hardening convergence (Slice-0 landing)
 
 Documentation-only landing of `docs/bevy-2d-editor-hardening-pack/`. No

@@ -23,6 +23,13 @@
 #     OpenSandbox provider -> SKIP, declared NOT_RUN)
 #   - web bundle: static server + HTTP 200 for /, the JS entry and the WASM
 #
+# TASK-629 (RS-05): manifests without versions_checked.sdk (new shape)
+# verify identically; historical manifests carrying it are still read
+# (the key must agree with the candidate version when present). The
+# editor-sdk-server smoke below is the retained Rust NDJSON protocol,
+# never TypeScript SDK evidence (AC#3: CLI/server/Rust-API evidence is
+# reported under its own product name, never relabelled).
+#
 # Prints one `SMOKE <product> PASS|FAIL|SKIP <detail>` line per check and
 # exits non-zero iff any FAIL. Scene/script fixtures for play-scene are
 # copied from the repo examples/ (a consumer brings their own project
@@ -81,10 +88,18 @@ missing = [k for k in required if k not in manifest]
 check("manifest-fields", not missing, f"candidate={manifest.get('candidate_id')} missing={missing or 'none'}")
 
 checked = manifest.get("versions_checked", {})
+# TASK-629 (RS-05): new candidates declare NO versions_checked.sdk (the
+# TypeScript SDK package is retired). Historical candidates that do
+# declare it stay readable: when present it must still agree, but its
+# absence is never a failure for new candidates.
+sdk_checked = checked.get("sdk")
 agree = all(v == manifest.get("version") for v in
-            [checked.get("workspace"), checked.get("frontend"), checked.get("sdk")])
+            [checked.get("workspace"), checked.get("frontend")]) \
+        and (sdk_checked is None or sdk_checked == manifest.get("version"))
 check("version-sources-agree", agree,
-      f"workspace={checked.get('workspace')} frontend={checked.get('frontend')} sdk={checked.get('sdk')} version={manifest.get('version')}")
+      f"workspace={checked.get('workspace')} frontend={checked.get('frontend')} "
+      f"sdk={sdk_checked if sdk_checked is not None else '<absent: new-shape TASK-629>'} "
+      f"version={manifest.get('version')}")
 
 artifacts = manifest.get("artifacts", [])
 hash_ok, hash_detail = True, []

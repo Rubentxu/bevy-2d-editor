@@ -35,8 +35,11 @@
 //! - a **recipe**: [`GalleryManifest::recipe`] names the
 //!   recipes / generator / Lab scenario the composition is
 //!   built from, cross-checked against the source package;
-//! - an **SDK example**: [`GalleryManifest::sdk_example`] is a
-//!   runnable invocation of the same core surfaces;
+//! - an **example command**: [`GalleryManifest::example`] is a
+//!   runnable CLI/Rust invocation of the same core surfaces
+//!   (TASK-629: renamed from the historical `sdk_example` key — the
+//!   values were always CLI commands, never TypeScript SDK evidence;
+//!   the old key still parses via serde alias for stored projects);
 //! - a **test scenario**: [`GalleryManifest::test_ref`] names
 //!   the committed test file and command that exercise the
 //!   entry; resolution fails when that file is gone.
@@ -283,9 +286,11 @@ pub struct GalleryManifest {
     pub preview: GalleryPreviewSpec,
     /// Committed test exercising the entry.
     pub test_ref: GalleryTestRef,
-    /// Runnable SDK/CLI example using the same core.
-    #[serde(default)]
-    pub sdk_example: String,
+    /// Runnable example command (CLI or Rust consumer) using the
+    /// same core. Historical key `sdk_example` still parses
+    /// (TASK-629 rename; values were never TypeScript SDK calls).
+    #[serde(default, alias = "sdk_example")]
+    pub example: String,
     /// Store path a scene entry instantiates to by default
     /// (`scenes/composition-lab.scene.json`); required for
     /// scene entries unless the caller passes a target.
@@ -1804,7 +1809,7 @@ mod tests {
             "recipe": { "kind": "kit_recipes", "ids": ["platformer_jump"] },
             "preview": { "summary": "test", "artifacts": [] },
             "test_ref": { "file": "crates/editor-application/tests/design_lens.rs", "name": "t", "command": "cargo test" },
-            "sdk_example": "example",
+            "example": "example",
             "tags": ["test"]
         });
         for (key, value) in overrides {
@@ -1883,7 +1888,7 @@ mod tests {
                 name: "t".to_string(),
                 command: "cargo test".to_string(),
             },
-            sdk_example: String::new(),
+            example: String::new(),
             default_target_path: None,
             tags: Vec::new(),
         };

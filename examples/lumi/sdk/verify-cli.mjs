@@ -1,8 +1,11 @@
 #!/usr/bin/env node
 /**
- * TASK-558 [LUMI-04] — CLI verification of the SDK-built level.
+ * TASK-558 [LUMI-04] — CLI verification of the built level.
  *
- * Runs AFTER build.mjs has closed the editor-sdk-server. Reads the
+ * TASK-629: the TS producer (build.mjs) is retired; the level is
+ * now produced from Rust (`examples/rust-consumer` lumi-despertar).
+ * This verifier never used the TS SDK (pure CLI spawn) and stays.
+ * Reads the
  * exact stored scene through the public `editor-scene-cli` binary
  * (get/open/entity-list/list), checks IDs/roles/positions/
  * references/rules data against the spec below, reopens twice to
@@ -68,7 +71,7 @@ function runJson(label, bin, argv) {
   return parsed;
 }
 
-// Spec (mirrors build.mjs): id -> [Name, x, y, clip, extraCheck]
+// Spec (mirrors the retired build.mjs / rust-consumer lumi.rs): id -> [Name, x, y, clip, extraCheck]
 const SPEC = {
   lumi: ["Player", -320, 0, "reposo"],
   suelo: ["Ground", 0, -40, "tierra"],

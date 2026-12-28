@@ -53,9 +53,9 @@ PNG; 4202 difiere en 440 píxeles, todos dentro de la celda 5.
   (`sprite-asset-import-input`). El protagonista se encuadra sin
   dividir el fichero: clip de animación regular (celda 32 × 32,
   8 columnas) cuyo primer fotograma es la celda `reposo`.
-- **SDK**: `EditorSdk.importAssetFile({ fromPath, name: "lumi.png",
-  mimeType: "image/png" })` (CLI `asset-import`); ver
-  `check-sdk-import.mjs` en esta carpeta.
+- **CLI/Rust** (TASK-629): `editor-scene-cli asset-import`; the
+  retired TS SDK import check (`check-sdk-import.mjs`) is ported in
+  `examples/rust-consumer/tests/lumi_rs03.rs`.
 - **Reemplazo**: reimportar otro fichero con el mismo nombre
   (`lumi.png`, p. ej. la variante 4202) conserva las referencias de la
   escena; solo cambian los píxeles de la celda sustituida. Dividir el

@@ -8,7 +8,9 @@
  * external campaign runner (the TASK-569 run-campana.mjs stays for
  * the historical campaign only):
  *
- *   sdk      play-scene --scene --script (shared loader bundle)
+ *   play_scene play-scene --scene --script (shared loader bundle;
+ *            CLI binary route — historical name "play_scene" retired TASK-629,
+ *            this route never used the TypeScript SDK package)
  *   replay   play-window --headless --scene --script (dev binary)
  *   paquete  packaged player (from the exported tar) per-level
  *            --headless replay + in-engine --campaign chain
@@ -19,7 +21,7 @@
  *
  * Play/preview GUI by a human is NOT_RUN here; declared automated
  * equivalent per TASK-590 delegation: tick inputs through the
- * shared systems (sdk/replay/paquete routes) + window probe, plus
+ * shared systems (play_scene/replay/paquete routes) + window probe, plus
  * the prebuilt shared_gameplay_preview test binary when present
  * (the preview Play chain parity pinned by TASK-576/578).
  *
@@ -356,41 +358,41 @@ const notRunRoute = (level, routeName, cause, meta = {}) => {
   return rec;
 };
 
-/* ---------- routes over repo content: sdk + replay ---------- */
+/* ---------- routes over repo content: play_scene (CLI) + replay ---------- */
 const observedControls = new Set();
 console.log(`validar-590: ${levelIds.length} niveles · work=${WORK}`);
 for (const id of levelIds) {
   for (const t of scriptTokens(readFileSync(levelScript(id), "utf8"))) observedControls.add(t);
   const src = { scene_sha256: evidence.levels[id].scene_sha256, script_sha256: evidence.levels[id].script_sha256 };
-  const sdk = runRoute(id, "sdk", PLAY_SCENE,
+  const playRun = runRoute(id, "play_scene", PLAY_SCENE,
     ["--scene", levelScene(id), "--script", levelScript(id), "--trace"],
     { playerSha256: evidence.binaries.play_scene.sha256, playerPath: PLAY_SCENE, source: src });
-  expectWin(id, "sdk", sdk.rec);
+  expectWin(id, "play_scene", playRun.rec);
   const replay = runRoute(id, "replay", PLAY_WINDOW,
     ["--headless", "--scene", levelScene(id), "--script", levelScript(id), "--trace"],
     { playerSha256: evidence.binaries.play_window_dev.sha256, playerPath: PLAY_WINDOW, source: src });
   expectWin(id, "replay", replay.rec);
   // AC2: non-empty traces compared line by line; first divergent
   // step published. Empty traces never compare equal-to-pass.
-  if (sdk.traces.length === 0 || replay.traces.length === 0) {
-    fail(id, "sdk_vs_replay", `traza vacía: sdk_lines=${sdk.traces.length} replay_lines=${replay.traces.length}`);
+  if (playRun.traces.length === 0 || replay.traces.length === 0) {
+    fail(id, "play_vs_replay", `traza vacía: play_lines=${playRun.traces.length} replay_lines=${replay.traces.length}`);
   }
-  const div = firstDivergence(sdk.traces, replay.traces);
-  evidence.levels[id].sdk_vs_replay_trace_divergence = div;
-  if (div) fail(id, "sdk_vs_replay", `trace divergence at line ${div.index}: sdk=${div.a} replay=${div.b}`);
-  if (normResult(sdk.result) !== normResult(replay.result)) {
-    fail(id, "sdk_vs_replay_result", `sdk=${normResult(sdk.result)} replay=${normResult(replay.result)}`);
+  const div = firstDivergence(playRun.traces, replay.traces);
+  evidence.levels[id].play_vs_replay_trace_divergence = div;
+  if (div) fail(id, "play_vs_replay", `trace divergence at line ${div.index}: play_scene=${div.a} replay=${div.b}`);
+  if (normResult(playRun.result) !== normResult(replay.result)) {
+    fail(id, "play_vs_replay_result", `play_scene=${normResult(playRun.result)} replay=${normResult(replay.result)}`);
   }
-  for (const [routeName, runObj] of [["sdk", sdk], ["replay", replay]]) {
+  for (const [routeName, runObj] of [["play_scene", playRun], ["replay", replay]]) {
     const ev = runObj.rec.primary_evidence;
     const jumpOk = ev.apex_y !== null && ev.apex_y > -160; // spawn -244; apex ~-93..-100
     evidence.levels[id].routes[routeName].jump_observed = jumpOk;
     if (!jumpOk) fail(id, `${routeName}-jump`, `sin salto observado en la traza (${routeName} apex_y=${ev.apex_y})`);
   }
-  evidence.levels[id].jump_apex_y = sdk.rec.primary_evidence.apex_y;
-  evidence.levels[id].jump_observed = evidence.levels[id].routes.sdk.jump_observed;
-  evidence.levels[id].pickup_contact_events = sdk.rec.primary_evidence.pickup_contact_events;
-  console.log(`validar-590 ${id}: sdk=${sdk.rec.status} replay=${replay.rec.status} ${normResult(sdk.result)} div=${div ? div.index : "none"}`);
+  evidence.levels[id].jump_apex_y = playRun.rec.primary_evidence.apex_y;
+  evidence.levels[id].jump_observed = evidence.levels[id].routes.play_scene.jump_observed;
+  evidence.levels[id].pickup_contact_events = playRun.rec.primary_evidence.pickup_contact_events;
+  console.log(`validar-590 ${id}: play_scene=${playRun.rec.status} replay=${replay.rec.status} ${normResult(playRun.result)} div=${div ? div.index : "none"}`);
 }
 
 /* ---------- AC3: resource change invalidates only its level ---------- */
@@ -406,13 +408,13 @@ for (const id of levelIds) {
     }
   }
   writeFileSync(mutScene, JSON.stringify(doc, null, 2) + "\n");
-  const base3 = evidence.levels["nivel-3"].routes.sdk.result;
+  const base3 = evidence.levels["nivel-3"].routes.play_scene.result;
   const mut = run(PLAY_SCENE, ["--scene", mutScene, "--script", levelScript("nivel-3")]);
   const mutResult = parseResult(mut.stdout);
   const again1 = run(PLAY_SCENE, ["--scene", levelScene("nivel-1"), "--script", levelScript("nivel-1")]);
   const again1Result = normResult(parseResult(again1.stdout));
   const okMut = normResult(mutResult) !== base3 && mutResult?.outcome === "playing" && mutResult?.score === "3/4";
-  const okOther = again1Result === evidence.levels["nivel-1"].routes.sdk.result;
+  const okOther = again1Result === evidence.levels["nivel-1"].routes.play_scene.result;
   // AC4: the load-snapshot diff must name exactly the mutated
   // entity (pickup_1), not merely change some outcome somewhere.
   const mutSnap = loadSnapshot(mutScene);
@@ -452,11 +454,11 @@ for (const id of levelIds) {
   const snapDiff = diffSnapshotIds(loadSnapshots["nivel-1"], loadSnapshot(mutColliderScene));
   const attributed = snapDiff.length === 1 && snapDiff[0] === "player" && from === 16;
   // Consume real: the mutated scene actually runs to a RESULT.
-  const mutRun = runRoute("nivel-1", "sdk_collider_mutation", PLAY_SCENE,
+  const mutRun = runRoute("nivel-1", "play_collider_mutation", PLAY_SCENE,
     ["--scene", mutColliderScene, "--script", levelScript("nivel-1"), "--trace"],
     { playerSha256: evidence.binaries.play_scene.sha256, playerPath: PLAY_SCENE,
       source: { scene_sha256: sha256File(mutColliderScene), script_sha256: evidence.levels["nivel-1"].script_sha256, mutated: true } });
-  delete evidence.levels["nivel-1"].routes.sdk_collider_mutation;
+  delete evidence.levels["nivel-1"].routes.play_collider_mutation;
   const executed = intTicks(mutRun.result) !== null && intTicks(mutRun.result) > 0;
   evidence.collider_mutation_check = {
     mutated: "nivel-1 player game.PlatformCollider.half_width 16 -> 24",
@@ -553,11 +555,11 @@ if (!has("--skip-package")) {
             parsed.results.every((r) => r.outcome === "win" && (intTicks(r) ?? 0) > 0 &&
               (() => { const p = scorePair(r.score); return Boolean(p && p[0] === p[1]); })()) &&
             parsed.advances === levelIds.length - 1 && parsed.complete !== null;
-          const chainMatchesSdk = (parsed) =>
+          const chainMatchesPlay = (parsed) =>
             parsed.results.length === levelIds.length &&
             parsed.results.every((r, i) =>
               `outcome=${r.outcome} score=${r.score} ticks=${r.ticks} player=${r.player}` ===
-                evidence.levels[levelIds[i]].routes.sdk.result);
+                evidence.levels[levelIds[i]].routes.play_scene.result);
           /* AC3 intact package FIRST: campaign chain as exported,
              before ANY external script/input is copied in. No
              declared victory at zero steps: every RESULT must be
@@ -565,7 +567,7 @@ if (!has("--skip-package")) {
           const intact = run(player, ["--campaign", join(dataDir, "campana.json"),
             "--headless", "--new-game", "--save-dir", join(WORK, "save-intact")], { timeoutMs: 300_000 });
           const intactParsed = parseChain(intact.stdout);
-          const intactPass = chainOk(intact.exit, intactParsed) && chainMatchesSdk(intactParsed);
+          const intactPass = chainOk(intact.exit, intactParsed) && chainMatchesPlay(intactParsed);
           evidence.package.intact_chain = {
             status: intactPass ? "PASS" : "NOT_RUN",
             cause: intactPass ? null :
@@ -604,16 +606,16 @@ if (!has("--skip-package")) {
               pkgRun.rec.status_reason = "script del paquete no coincide con el script del repo (hash)";
             }
             expectWin(id, "paquete", pkgRun.rec);
-            const base = evidence.levels[id].routes.sdk;
+            const base = evidence.levels[id].routes.play_scene;
             if (pkgRun.rec.result !== base.result) {
-              fail(id, "paquete_vs_sdk", `paquete=${pkgRun.rec.result} sdk=${base.result}`);
+              fail(id, "paquete_vs_play", `paquete=${pkgRun.rec.result} play_scene=${base.result}`);
             }
-            // AC2: packaged trace hash must equal the sdk trace.
-            if (pkgRun.traces.length === 0) fail(id, "paquete_vs_sdk", "traza de paquete vacía");
-            evidence.levels[id].paquete_vs_sdk_trace_sha_equal =
+            // AC2: packaged trace hash must equal the play_scene trace.
+            if (pkgRun.traces.length === 0) fail(id, "paquete_vs_play", "traza de paquete vacía");
+            evidence.levels[id].paquete_vs_play_trace_sha_equal =
               pkgRun.rec.trace_sha256 === base.trace_sha256;
-            if (!evidence.levels[id].paquete_vs_sdk_trace_sha_equal) {
-              fail(id, "paquete_vs_sdk_trace", `trace_sha paquete=${pkgRun.rec.trace_sha256} sdk=${base.trace_sha256}`);
+            if (!evidence.levels[id].paquete_vs_play_trace_sha_equal) {
+              fail(id, "paquete_vs_play_trace", `trace_sha paquete=${pkgRun.rec.trace_sha256} play_scene=${base.trace_sha256}`);
             }
             evidence.levels[id].routes.paquete.jump_observed =
               pkgRun.rec.primary_evidence.apex_y !== null && pkgRun.rec.primary_evidence.apex_y > -160;
@@ -627,20 +629,20 @@ if (!has("--skip-package")) {
             "--headless", "--new-game", "--save-dir", saveDir], { timeoutMs: 300_000 });
           const parsed = parseChain(chain.stdout);
           const saveFile = join(saveDir, "lumi-gravedad", "progreso.json");
-          const copiedPass = chainOk(chain.exit, parsed) && chainMatchesSdk(parsed);
+          const copiedPass = chainOk(chain.exit, parsed) && chainMatchesPlay(parsed);
           evidence.package.chain = {
             status: copiedPass ? "PASS" : "FAIL",
             exit: chain.exit, ms: chain.ms,
             results: parsed.results.map((r) => normResult(r)),
             advances: parsed.advances,
             complete: parsed.complete,
-            matches_sdk_per_level: chainMatchesSdk(parsed),
+            matches_play_per_level: chainMatchesPlay(parsed),
             save_file: saveFile,
             save_sha256: existsSync(saveFile) ? sha256File(saveFile) : null,
             stderr_tail: chain.stderr.trim().slice(-300) || null,
           };
           if (!copiedPass) {
-            fail(null, "package-chain", `exit=${chain.exit} results=${parsed.results.length} advances=${parsed.advances} complete=${parsed.complete} matches_sdk=${chainMatchesSdk(parsed)}`);
+            fail(null, "package-chain", `exit=${chain.exit} results=${parsed.results.length} advances=${parsed.advances} complete=${parsed.complete} matches_play=${chainMatchesPlay(parsed)}`);
           }
           console.log(`validar-590 package: chain(${evidence.package.chain.status}) exit=${chain.exit} results=${parsed.results.length} advances=${parsed.advances}`);
         }
@@ -713,14 +715,14 @@ if (!has("--skip-package")) {
   if (!((intTicks(doorResult) ?? 0) > 0)) {
     fail("nivel-1", "probe-puerta", `sin ticks ejecutados: ${normResult(doorResult)}`);
   }
-  const jumpRoutes = ["sdk", "replay", ...(evidence.levels["nivel-1"].routes.paquete ? ["paquete"] : [])];
+  const jumpRoutes = ["play_scene", "replay", ...(evidence.levels["nivel-1"].routes.paquete ? ["paquete"] : [])];
   evidence.probes.jump = {
     nivel_1_apex_y: evidence.levels["nivel-1"].jump_apex_y,
     observed_by_route: Object.fromEntries(jumpRoutes.map((r) => [r, evidence.levels["nivel-1"].routes[r]?.jump_observed ?? null])),
     observed: evidence.levels["nivel-1"].jump_observed,
     expect: "apex origin > -160 in every executed route trace (spawn lane -244; gravity jump rises ~151)",
   };
-  if (!evidence.levels["nivel-1"].jump_observed) fail("nivel-1", "probe-salto", "no jump apex observed in sdk trace");
+  if (!evidence.levels["nivel-1"].jump_observed) fail("nivel-1", "probe-salto", "no jump apex observed in play_scene trace");
   console.log(`validar-590 probes: enemy=${evidence.probes.enemy_death.result} door=${evidence.probes.locked_door.result} restart_seen=${restartSeen} post_x=${postX}`);
 }
 
@@ -850,7 +852,7 @@ evidence.duration_ms = Date.now() - startedMs;
 // Routes never attempted are NOT_RUN records, never absent keys
 // that could be miscounted as passes (AC1).
 for (const id of levelIds) {
-  for (const routeName of ["sdk", "replay", "paquete"]) {
+  for (const routeName of ["play_scene", "replay", "paquete"]) {
     if (!evidence.levels[id].routes[routeName]) {
       notRunRoute(id, routeName,
         routeName === "paquete"
@@ -865,7 +867,7 @@ if (!evidence.first_failure && !jumpsOk) fail(null, "jump", "algun nivel sin sal
 // cell (level x route) and per surface; NOT_RUN is never PASS.
 const routeCounts = { PASS: 0, FAIL: 0, NOT_RUN: 0 };
 const byRoute = {};
-for (const routeName of ["sdk", "replay", "paquete"]) {
+for (const routeName of ["play_scene", "replay", "paquete"]) {
   byRoute[routeName] = { PASS: 0, FAIL: 0, NOT_RUN: 0 };
   for (const id of levelIds) {
     const s = evidence.levels[id].routes[routeName].status;
@@ -876,7 +878,7 @@ for (const routeName of ["sdk", "replay", "paquete"]) {
 const rollup = (statuses) =>
   statuses.includes("FAIL") ? "FAIL" : statuses.includes("NOT_RUN") ? "NOT_RUN" : "PASS";
 const surfaces = {
-  sdk: rollup(levelIds.map((id) => evidence.levels[id].routes.sdk.status)),
+  play_scene: rollup(levelIds.map((id) => evidence.levels[id].routes.play_scene.status)),
   replay: rollup(levelIds.map((id) => evidence.levels[id].routes.replay.status)),
   paquete: rollup(levelIds.map((id) => evidence.levels[id].routes.paquete.status)),
   probes: (() => {
@@ -916,7 +918,7 @@ evidence.summary = {
   route_cells: routeCounts, by_route: byRoute,
   surfaces, not_run_surfaces: notRunSurfaces, fail_surfaces: failSurfaces,
   victory_observed_cells: levelIds.reduce((n, id) =>
-    n + ["sdk", "replay", "paquete"].filter((r) => evidence.levels[id].routes[r].victory_observed).length, 0),
+    n + ["play_scene", "replay", "paquete"].filter((r) => evidence.levels[id].routes[r].victory_observed).length, 0),
 };
 // Aggregate: PASS only when every surface executed PASS; a
 // missing mandatory surface is PARTIAL, never silent PASS (R17).
@@ -931,7 +933,7 @@ for (const id of levelIds) {
   const cell = (r) => r.player_sha256
     ? `${r.status} player=${short(r.player_sha256)} t=${r.primary_evidence?.declared_ticks ?? "—"}`
     : `${r.status}`;
-  console.log(`${id} scene=${short(L.scene_sha256)} sdk=[${cell(L.routes.sdk)}] replay=[${cell(L.routes.replay)}] paquete=[${cell(L.routes.paquete)}] apex=${L.jump_apex_y} snap=${short(L.load_snapshot.sha256)}`);
+  console.log(`${id} scene=${short(L.scene_sha256)} play_scene=[${cell(L.routes.play_scene)}] replay=[${cell(L.routes.replay)}] paquete=[${cell(L.routes.paquete)}] apex=${L.jump_apex_y} snap=${short(L.load_snapshot.sha256)}`);
 }
 console.log(`validar-590 COUNTS ${JSON.stringify(routeCounts)} surfaces=${JSON.stringify(surfaces)} not_run_surfaces=${notRunSurfaces.join(",") || "none"}`);
 console.log(`validar-590 verdict=${evidence.verdict} duration_ms=${evidence.duration_ms} evidence=${OUT}`);

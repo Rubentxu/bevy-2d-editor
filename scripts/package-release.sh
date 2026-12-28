@@ -12,8 +12,8 @@
 #
 # Candidate identity (TASK-520 / DIST-01):
 #   * SemVer source of truth is [workspace.package].version in Cargo.toml.
-#     frontend/package.json and frontend/src/sdk/package.json must match
-#     it exactly; RELEASE_VERSION, when set, must equal it too. There is
+#     frontend/package.json must match it exactly; RELEASE_VERSION, when
+#     set, must equal it too. There is
 #     NO derivation from the newest git tag any more: bumping the release
 #     version is a committed workspace change, never a packaging-time
 #     invention. The planned tag is v<workspace version>; RELEASE_TAG,
@@ -51,6 +51,11 @@
 # Native binaries keep reporting their crate version via clap; crates
 # inherit workspace version, so --version must equal the candidate
 # version where the binary defines it (checked by the consumer smoke).
+# TypeScript SDK retired (TASK-629 / RS-05): new manifests carry NO
+# versions_checked.sdk and package no npm tarball. Historical candidates
+# that do declare it stay readable: verify/promote require it to agree
+# with the candidate version whenever it is present, and never require
+# it for new candidates. Historical releases are never deleted.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -74,6 +79,8 @@ if [ -z "${DIST_TOOLS+x}" ]; then
               editor-build-cli)
   DIST_TEMPLATE_BINS=(play-window)
   DIST_PAYLOAD_BINARIES=("${DIST_TOOLS[@]}" "${DIST_TEMPLATE_BINS[@]}")
+  DIST_BUILD_CLI="editor-build-cli"
+  DIST_TEMPLATE_NAME="play-window"
 fi
 
 command -v python3 >/dev/null || fail "python3 is required (manifest generation)"
@@ -87,7 +94,6 @@ json_version() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))
 WORKSPACE_VERSION="$(sed -n '/^\[workspace.package\]/,/^\[/p' Cargo.toml | sed -n 's/^version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
 [ -n "$WORKSPACE_VERSION" ] || fail "cannot read [workspace.package].version from Cargo.toml"
 FRONTEND_VERSION="$(json_version frontend/package.json)"
-SDK_VERSION="$(json_version frontend/src/sdk/package.json)"
 VERSION="$WORKSPACE_VERSION"
 if [ -n "${RELEASE_VERSION:-}" ] && [ "${RELEASE_VERSION#v}" != "$VERSION" ]; then
   fail "RELEASE_VERSION=${RELEASE_VERSION} != workspace version $VERSION (Cargo.toml [workspace.package] is the SemVer source; bump it in a commit, not at packaging time)"
@@ -95,9 +101,6 @@ fi
 MISMATCH=0
 if [ "$FRONTEND_VERSION" != "$VERSION" ]; then
   echo "package: ERROR frontend/package.json version=${FRONTEND_VERSION:-<missing>} != workspace $VERSION" >&2; MISMATCH=1
-fi
-if [ "$SDK_VERSION" != "$VERSION" ]; then
-  echo "package: ERROR frontend/src/sdk/package.json version=${SDK_VERSION:-<missing>} != workspace $VERSION" >&2; MISMATCH=1
 fi
 [ "$MISMATCH" -eq 0 ] || fail "version sources disagree; refusing to package a candidate with ambiguous identity"
 PLANNED_TAG="v$VERSION"
@@ -294,7 +297,7 @@ Verify integrity first: `sha256sum -c SHA256SUMS` next to the tarball
 | --- | --- |
 | `editor-scene-cli` | Create/save/query editor scenes in a project dir (JSON envelopes, exit codes 0/2/3/4/5/6) |
 | `editor-mcp-server` | MCP server over stdio for one `--project-dir` (agents: Claude/Codex/etc.) |
-| `editor-sdk-server` | Persistent stdio server for the TypeScript SDK (NDJSON; runtime sessions) |
+| `editor-sdk-server` | Persistent stdio NDJSON server (runtime sessions; protocol kept after the TypeScript SDK retirement, TASK-629) |
 | `editor-code-mode` | Run one JS program against the MCP tools inside OpenSandbox (requires a provider URL) |
 | `editor-playtest-cli` | Batch-verify/inspect replay recordings headlessly (`verify`/`inspect`/`render-window`/`propose-correction`) |
 | `editor-doctor-cli` | Batch Asset/Motion Doctor over scene JSON (`check`/`correct`/`impact`) |
@@ -337,9 +340,12 @@ Notes:
 - `editor-code-mode` is fail-closed: without a reachable OpenSandbox
   provider (`--opensandbox-url` / `EDITOR_CODEMODE_OPENSANDBOX_URL`) nothing
   executes on the host.
-- The TypeScript SDK (`frontend/src/sdk`, in the source repo) spawns
-  `editor-scene-cli` / `editor-sdk-server` / `editor-mcp-server` from your
-  PATH — no extra install needed.
+- The TypeScript SDK package (`@bevy2d/editor-sdk`) was retired
+  (TASK-629): there is no npm release and no compatibility alias.
+  Author from Rust (`editor-application` services, see the source
+  repo's `examples/rust-consumer`), `editor-scene-cli`, the MCP
+  server, or the `editor-sdk-server` NDJSON protocol directly.
+  Historical npm versions stay published; they are not deleted.
 
 ## License
 
@@ -421,7 +427,7 @@ if [ "$TREE_STATE" = "dirty-declared" ]; then
   DIRTY_UNTRACKED_SHA="$(sha256sum "$STAGE/final/dirty-untracked.txt" | awk '{print $1}')"
   DIRTY_UNTRACKED_BYTES="$(stat -c %s "$STAGE/final/dirty-untracked.txt")"
 fi
-export CANDIDATE_ID WEB_CANDIDATE_ID VERSION WORKSPACE_VERSION FRONTEND_VERSION SDK_VERSION
+export CANDIDATE_ID WEB_CANDIDATE_ID VERSION WORKSPACE_VERSION FRONTEND_VERSION
 export PLANNED_TAG TAG_EXISTS TAG_COMMIT TAG_POINTS_AT_HEAD COMMIT TREE_HASH TREE_STATE
 export BUILT_AT_UTC RUSTC_VERSION CARGO_VERSION HOST_TRIPLE NODE_VERSION WASM_PACK_VERSION
 export CARGO_LOCK_SHA CARGO_LOCK_BYTES FE_LOCK_SHA FE_LOCK_BYTES MCP_PROTOCOL_VERSION
@@ -477,8 +483,12 @@ manifest = {
     "versions_checked": {
         "workspace": env("WORKSPACE_VERSION"),
         "frontend": env("FRONTEND_VERSION"),
-        "sdk": env("SDK_VERSION"),
         "release_version_env": env("RELEASE_VERSION") or None,
+    },
+    "typescript_sdk": {
+        "status": "retired",
+        "task": "TASK-629 (RS-05)",
+        "note": "no versions_checked.sdk and no npm package for new candidates; historical candidates carrying versions_checked.sdk remain readable (verify/promote require agreement only when present); historical releases are never deleted",
     },
     "planned_tag": env("PLANNED_TAG"),
     "tag_exists": env("TAG_EXISTS") == "true",

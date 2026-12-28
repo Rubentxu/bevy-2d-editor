@@ -10,7 +10,10 @@ vocabulary (available / ui-only / not-implemented).
 Surfaces and their verifiable entry points:
 - GUI: frontend session (editor.dispatchCommand and friends).
 - CLI: editor-scene-cli subcommands (TASK-172).
-- SDK TS: EditorSdk methods mirroring the CLI (TASK-174).
+- SDK server: persistent NDJSON dispatch of editor-sdk-server
+  over the same core (passport surface `sdk`; the retired
+  TypeScript SDK package never had typed methods over it —
+  TASK-629 relabelled this column, counts unchanged).
 - MCP: editor-mcp-server stdio tools (TASK-176 + lenses TASK-181).
 - WebMCP: the catalog-derived registered browser tools (TASK-196,
   `derived_webmcp_tools` over the TASK-187 passports).
@@ -53,14 +56,14 @@ ROOT = Path(__file__).resolve().parent.parent
 INVENTORY = ROOT / "crates" / "editor-protocol" / "capabilities.json"
 OUTPUT = ROOT / "docs" / "agentic-parity-matrix.md"
 
-SURFACES = ["GUI", "CLI", "SDK TS", "MCP", "WebMCP", "Code Mode"]
+SURFACES = ["GUI", "CLI", "SDK server", "MCP", "WebMCP", "Code Mode"]
 
 # TASK-187 passport surface names (capabilities.json `passports[].surfaces`)
 # mapped onto the matrix surface names above.
 PASSPORT_SURFACE_NAMES = {
     "gui": "GUI",
     "cli": "CLI",
-    "sdk": "SDK TS",
+    "sdk": "SDK server",
     "mcp": "MCP",
     "web-mcp": "WebMCP",
     "code-mode": "Code Mode",
@@ -219,7 +222,7 @@ PG_EVIDENCE = {
         "prefixes": ("selection.",),
         "gui": "NOT_RUN — no browser bridge handler (declared gap)",
         "cli": "PASS — tests/selection_service.rs (selection-resolve/annotate dispatch)",
-        "sdk": "PASS via persistent-transport args dispatch (= CLI core); typed TS SDK methods NOT_RUN (none exist)",
+        "sdk": "PASS via persistent-transport args dispatch (= CLI core); typed client methods NOT_RUN (none exist; NDJSON dispatch only)",
         "mcp": "NOT_RUN — no handler wired in editor-mcp-server (TASK-271 declared gap; passport corrected to Cli/Sdk)",
         "webmcp": "NOT_RUN — not a graphic-session dispatcher op (declared exception)",
         "codemode": "NOT_RUN — no MCP tool to forward to (TASK-271 declared gap)",
@@ -228,7 +231,7 @@ PG_EVIDENCE = {
         "prefixes": ("change_set.",),
         "gui": "NOT_RUN — GUI approval rides the existing ChangeWorkbench lane; no browser bridge for the native ops (declared gap)",
         "cli": "PASS — tests/changeset_service.rs (change-set-preview/apply/reject dispatch)",
-        "sdk": "PASS via persistent-transport args dispatch (= CLI core); typed TS SDK methods NOT_RUN (none exist)",
+        "sdk": "PASS via persistent-transport args dispatch (= CLI core); typed client methods NOT_RUN (none exist; NDJSON dispatch only)",
         "mcp": "NOT_RUN — no handler wired in editor-mcp-server (TASK-271 declared gap; passport corrected to Cli/Sdk)",
         "webmcp": "NOT_RUN — not a graphic-session dispatcher op (declared exception)",
         "codemode": "NOT_RUN — no MCP tool to forward to (TASK-271 declared gap)",
@@ -237,7 +240,7 @@ PG_EVIDENCE = {
         "prefixes": ("discovery.",),
         "gui": "NOT_RUN — no GUI discovery panel/bridge handler wired (declared gap)",
         "cli": "PASS — tests/discovery.rs (discovery-query/plan dispatch)",
-        "sdk": "PASS — tests/discovery.rs sdk_and_cli_discovery_agree (discover_at/plan_at + persistent transport); typed TS SDK methods NOT_RUN (none exist)",
+        "sdk": "PASS — tests/discovery.rs sdk_and_cli_discovery_agree (discover_at/plan_at + persistent transport); typed client methods NOT_RUN (none exist; NDJSON dispatch only)",
         "mcp": "PASS — tests/discovery.rs mcp_discovery_query_and_plan_match_cli_envelopes (real stdio binary)",
         "webmcp": "NOT_RUN — not a graphic-session dispatcher op (declared exception)",
         "codemode": "allowlist PASS (derived_codemode_tools); execution NOT_RUN — OpenSandbox provider unreachable, runner fails closed",
@@ -246,7 +249,7 @@ PG_EVIDENCE = {
         "prefixes": ("gallery.",),
         "gui": "NOT_RUN — no GUI gallery panel/bridge handler wired (declared gap, tests/gallery.rs passport gate)",
         "cli": "PASS — tests/gallery.rs (gallery-list/describe/preview/instantiate/remix dispatch)",
-        "sdk": "PASS via persistent-transport args dispatch (= CLI core, tests/gallery.rs SDK route); typed TS SDK methods NOT_RUN (none exist)",
+        "sdk": "PASS via persistent-transport args dispatch (= CLI core, tests/gallery.rs SDK route); typed client methods NOT_RUN (none exist; NDJSON dispatch only)",
         "mcp": "wired — GENERIC_OPS gallery-* ops forward to the shared scene-CLI dispatch; dedicated stdio execution NOT_RUN",
         "webmcp": "NOT_RUN — not a graphic-session dispatcher op (declared exception)",
         "codemode": "allowlist PASS (derived_codemode_tools); execution NOT_RUN — OpenSandbox provider unreachable, runner fails closed",
@@ -255,7 +258,7 @@ PG_EVIDENCE = {
         "prefixes": ("playground.",),
         "gui": "PASS — PlaygroundPanel + WASM playground_bridge over the open document (TASK-269 browser run, Playwright/CDP)",
         "cli": "PASS — tests/playground.rs (playground-run/snapshot dispatch)",
-        "sdk": "PASS via persistent-transport args dispatch (= CLI core); typed TS SDK methods NOT_RUN (none exist)",
+        "sdk": "PASS via persistent-transport args dispatch (= CLI core); typed client methods NOT_RUN (none exist; NDJSON dispatch only)",
         "mcp": "wired — GENERIC_OPS playground-run/snapshot forward to the shared dispatch; dedicated stdio execution NOT_RUN",
         "webmcp": "PASS — webmcp-adapter playground.run/snapshot over the graphic gateway (frontend tests + TASK-269 browser run)",
         "codemode": "allowlist PASS (derived_codemode_tools); execution NOT_RUN — OpenSandbox provider unreachable, runner fails closed",
@@ -265,14 +268,14 @@ PG_EVIDENCE = {
         "gui": "PASS — WASM playground_playtest_verify/inspect/diagnose bridge + PlaygroundPanel visor (TASK-369 browser spec); Lab-world verify only, DocumentPlayback stays native, replay paste is the advanced escape (no selector)",
         "gui_gap": "NOT_RUN — no GUI bridge staging op for this op (diagnose stages nothing; correction staging rides the playground flow playtest step)",
         "cli": "PASS — tests/playtest.rs (editor-playtest-cli verify/inspect/propose-correction)",
-        "sdk": "PASS — editor-sdk-server playtest.* methods over the shared replay core (tests/playtest.rs); typed TS SDK methods NOT_RUN (none exist)",
+        "sdk": "PASS — editor-sdk-server playtest.* methods over the shared replay core (tests/playtest.rs); typed client methods NOT_RUN (none exist; NDJSON dispatch only)",
         "mcp": "PASS — tests/mcp_stdio.rs mcp_stdio_playtest_tools (real stdio binary)",
         "webmcp": "NOT_RUN — native Bevy playback, not a browser session op (declared exception)",
         "codemode": "allowlist PASS (derived_codemode_tools); execution NOT_RUN — OpenSandbox provider unreachable, runner fails closed",
     },
 }
 PG_SURFACE_KEYS = {
-    "GUI": "gui", "CLI": "cli", "SDK TS": "sdk",
+    "GUI": "gui", "CLI": "cli", "SDK server": "sdk",
     "MCP": "mcp", "WebMCP": "webmcp", "Code Mode": "codemode",
 }
 
@@ -282,7 +285,7 @@ PG_SURFACE_KEYS = {
 # later must add its inventory entry (literal effect/surfaces) + evidence row.
 PG_UNINVENTORIED_AUDIT = [
     ("Experiments (TASK-250)", "ExperimentService core (editor-application::experiments): variants via execute_candidate, publish staged as PendingChangeSet",
-     "reachable only inside playground flows (native playground.run steps; graphic-lane run_experiment steps are typed not_run on wasm32); no direct CLI subcommand, MCP tool, typed TS SDK method, GUI or WebMCP surface — NOT_RUN (declared in the module doc)"),
+     "reachable only inside playground flows (native playground.run steps; graphic-lane run_experiment steps are typed not_run on wasm32); no direct CLI subcommand, MCP tool, typed SDK-server method, GUI or WebMCP surface — NOT_RUN (declared in the module doc)"),
     ("Remix core (TASK-251)", "pure editor-model core (remix.rs): linked-variant/independent-copy derivation with provenance",
      "no surface wired (GUI/SDK/DSL/CLI/MCP/WebMCP/CodeMode NOT_RUN, declared in the module doc); only gallery.remix (a different, inventoried op) is surfaced"),
     ("Semantic Canvas (TASK-252)", "pure editor-model core (semantic_canvas.rs) + mirroring TS pure helpers in CanvasEntityDrag.tsx",
@@ -361,7 +364,7 @@ def main() -> int:
         "Do not edit by hand; fix the inventory and re-run.",
         "",
         "Surfaces: GUI (frontend session) / CLI (`editor-scene-cli`, TASK-172) /",
-        "SDK TS (`EditorSdk`, TASK-174) / MCP (`editor-mcp-server` stdio, TASK-176+181) /",
+        "SDK server (`editor-sdk-server` NDJSON; TS SDK retired TASK-629) / MCP (`editor-mcp-server` stdio, TASK-176+181) /",
         "WebMCP (browser tools derived from the passports, TASK-196) / Code Mode (`editor-code-mode` bridge, TASK-177).",
         "Cell vocabulary is the inventory's: `available`, `ui-only`, `not-implemented`.",
         "Every non-available cell carries its declared reason in Notes.",
@@ -433,7 +436,7 @@ def main() -> int:
         # No evidence cell may claim PASS on a surface the passport
         # does not grant (except the declared NOT_RUN cells).
         granted = {
-            ("SDK" if PASSPORT_SURFACE_NAMES[s] == "SDK TS" else PASSPORT_SURFACE_NAMES[s])
+            ("SDK" if PASSPORT_SURFACE_NAMES[s] == "SDK server" else PASSPORT_SURFACE_NAMES[s])
             for s in passport["surfaces"]
         }
         for surface, text in cells.items():
@@ -528,7 +531,7 @@ def main() -> int:
         lines.append(
             f"| `{cid}` | {','.join(passport['surfaces'])} | {str(passport['implemented']).lower()} "
             f"| {str(passport['authorized']).lower()} | {str(passport['verified']).lower()} "
-            f"| {cells['GUI']} | {cells['CLI']} | {cells['SDK TS']} | {cells['MCP']} "
+            f"| {cells['GUI']} | {cells['CLI']} | {cells['SDK server']} | {cells['MCP']} "
             f"| {cells['WebMCP']} | {cells['Code Mode']} |"
         )
     if undeclared:

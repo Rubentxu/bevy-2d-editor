@@ -684,7 +684,8 @@ export interface GalleryManifest {
   recipe: { kind: string; ids: string[] };
   preview: { summary: string; artifacts: string[] };
   test_ref: { file: string; name: string; command: string };
-  sdk_example: string;
+  /** Runnable example command (CLI/Rust); TASK-629 renamed the historical `sdk_example` key. */
+  example: string;
   default_target_path?: string;
   tags: string[];
 }

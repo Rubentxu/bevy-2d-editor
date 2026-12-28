@@ -182,8 +182,11 @@ completos (más allá del arranque) se certifican con DIST-05.
 
 - **Fuente única de SemVer (TASK-520):** `[workspace.package].version`
   de `Cargo.toml` raíz. `scripts/package-release.sh` exige que
-  `frontend/package.json`, `frontend/src/sdk/package.json` y
-  `RELEASE_VERSION` (si se pasa) coincidan exactamente con ella, y
+  `frontend/package.json` y `RELEASE_VERSION` (si se pasa)
+  coincidan exactamente con ella (TASK-629: el antiguo paquete
+  `@bevy2d/editor-sdk` está retirado; los manifiestos nuevos ya no
+  declaran `versions_checked.sdk` y los históricos se siguen
+  leyendo), y
   rechaza cualquier discrepancia antes de staginar. Ya **no** se deriva
   la versión del último tag (el comportamiento anterior —siguiente
   patch tras el tag más nuevo— podía inventar una versión distinta de
@@ -362,12 +365,13 @@ marca. Consecuencias y límites:
 3. §5 sigue **Blocked** por las correcciones 1–4 de arriba; esta
    decisión cierra únicamente el punto de nombres.
 
-Ruta futura del SDK npm (sin ejecutar): `frontend/src/sdk/package.json`
-propio (nombre a decidir por el operador, p. ej. `@bevy2d/editor-sdk`),
-build `tsc` a `dist/` con `exports`/`types`, `files` mínimo, y nota de que
-los transportes Node spawnean binarios nativos de esta cartera (o se
-empaquetan con el paquete). Hasta entonces, el consumidor del SDK es quien
-compila desde el repo (README en `frontend/src/sdk/README.md`).
+SDK npm: **retirado (TASK-629, RS-05)**. El paquete
+`@bevy2d/editor-sdk` (`frontend/src/sdk`) ya no existe en el repo:
+sin release npm nueva ni alias de compatibilidad, y los manifiestos
+de candidato nuevos no llevan `versions_checked.sdk` (los históricos
+se siguen leyendo). Los consumidores migran a Rust
+(`examples/rust-consumer`), CLI, MCP o el protocolo NDJSON de
+`editor-sdk-server`.
 
 ## 6. Pipeline (PipelineK, sin publicación)
 

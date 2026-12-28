@@ -30,6 +30,6 @@
     "name": "blueprints + derivatives adapter: gen.character.creature executed with seed 42 and published as lab-creature-42",
     "command": "PKG_CONFIG_PATH=/tmp/alsa-shim.TD0FKx CARGO_TARGET_DIR=$PWD/target bld rust cargo test -p editor-application --test composition_lab"
   },
-  "sdk_example": "editor-scene-cli gallery-instantiate --project-dir <proj> --id gallery.character-creature --seed 42",
+  "example": "editor-scene-cli gallery-instantiate --project-dir <proj> --id gallery.character-creature --seed 42",
   "tags": ["character", "generator", "rig", "seeded"]
 }

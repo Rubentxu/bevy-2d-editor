@@ -162,15 +162,22 @@ else:
     gate("identity-manifest-fields", "PASS", f"candidate={CID}")
 
 checked = manifest.get("versions_checked", {})
+# TASK-629 (RS-05): new candidates declare NO versions_checked.sdk (the
+# TypeScript SDK package is retired). Historical candidates that do
+# declare it stay promotable: when present it must still agree, but its
+# absence is never a failure for new candidates.
+sdk_checked = checked.get("sdk")
 agree = all(v == manifest.get("version") for v in
-            [checked.get("workspace"), checked.get("frontend"), checked.get("sdk")])
+            [checked.get("workspace"), checked.get("frontend")]) \
+        and (sdk_checked is None or sdk_checked == manifest.get("version"))
+sdk_detail = sdk_checked if sdk_checked is not None else "<absent: new-shape TASK-629>"
 if agree:
     gate("identity-version-sources", "PASS",
-         f"workspace={checked.get('workspace')} frontend={checked.get('frontend')} sdk={checked.get('sdk')}")
+         f"workspace={checked.get('workspace')} frontend={checked.get('frontend')} sdk={sdk_detail}")
 else:
     gate("identity-version-sources", "FAIL",
-         f"workspace={checked.get('workspace')} frontend={checked.get('frontend')} sdk={checked.get('sdk')} version={manifest.get('version')}")
-    hard.append("identity-version-sources: workspace/frontend/sdk versions disagree")
+         f"workspace={checked.get('workspace')} frontend={checked.get('frontend')} sdk={sdk_detail} version={manifest.get('version')}")
+    hard.append("identity-version-sources: workspace/frontend versions disagree (sdk only checked when present, historical shape)")
 
 artifacts = manifest.get("artifacts", [])
 native_art = next((a for a in artifacts if a.get("role") == "native-package"), {})

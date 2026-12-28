@@ -457,9 +457,12 @@ fn same_revision_parameters_example_and_test_across_agent_and_gui_lanes() {
     ]);
     assert_eq!(cli["ok"], json!(true));
     assert_eq!(
-        cli["entry"]["manifest"]["sdk_example"],
-        json!(native.manifest.sdk_example)
+        cli["entry"]["manifest"]["example"],
+        json!(native.manifest.example)
     );
+    // TASK-629: the historical key must NOT be emitted any more (it
+    // still parses on input via serde alias; output uses `example`).
+    assert!(cli["entry"]["manifest"].get("sdk_example").is_none());
     assert_eq!(
         cli["entry"]["manifest"]["test_ref"]["command"],
         json!(native.manifest.test_ref.command)

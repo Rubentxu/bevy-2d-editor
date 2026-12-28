@@ -858,7 +858,7 @@ pub struct PieceStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parameters_schema: Option<serde_json::Value>,
     /// Runnable example for the piece, verbatim (gallery
-    /// entries' `sdk_example`).
+    /// entries' `example`; historical key `sdk_example`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub example: Option<String>,
     /// Short committed test citing the piece's evidence.
@@ -1378,7 +1378,7 @@ fn piece_status_gallery(
         tested_source,
         required_permission: None,
         parameters_schema: Some(parameters_schema),
-        example: (!manifest.sdk_example.trim().is_empty()).then(|| manifest.sdk_example.clone()),
+        example: (!manifest.example.trim().is_empty()).then(|| manifest.example.clone()),
         short_test: Some(PieceTestRef {
             file: manifest.test_ref.file.clone(),
             name: manifest.test_ref.name.clone(),
@@ -2418,7 +2418,7 @@ mod tests {
                     name: "fabricated gallery entry".to_string(),
                     command: "bld rust cargo test -p editor-application --test gallery".to_string(),
                 },
-                sdk_example: "editor-scene-cli gallery-preview --id gallery.fabricated".to_string(),
+                example: "editor-scene-cli gallery-preview --id gallery.fabricated".to_string(),
                 default_target_path: None,
                 tags: Vec::new(),
             },

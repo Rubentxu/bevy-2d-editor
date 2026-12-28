@@ -123,8 +123,10 @@ artifacts = [
 manifest = {
     "candidate_id": cid, "candidate_id_web": cid_web, "version": version,
     "version_source": "Cargo.toml [workspace.package].version",
-    "versions_checked": {"workspace": version, "frontend": version, "sdk": version,
+    # TASK-629 (RS-05) new shape: NO versions_checked.sdk.
+    "versions_checked": {"workspace": version, "frontend": version,
                          "release_version_env": None},
+    "typescript_sdk": {"status": "retired", "task": "TASK-629 (RS-05)"},
     "planned_tag": f"v{version}", "tag_exists": True, "tag_commit": tag_commit,
     "tag_points_at_head": tag_points == "true",
     "commit": commit, "tree": tree, "tree_state": tree_state, "dirty_patch": dirty_patch,
@@ -295,6 +297,31 @@ else ok "no-publish-invocation"; fi
 if grep -Eq 'subprocess|os\.system|Popen' "$PROMOTE"; then
   bad "no-subprocess" "promote script spawns subprocesses"
 else ok "no-subprocess"; fi
+
+# --- case 12 (TASK-629): historical shape WITH versions_checked.sdk reads ---
+inject_sdk() { # $1=case $2=sdk value
+  python3 - "$WORK/$1/candidate/CANDIDATE-MANIFEST.json" "$2" <<'PY'
+import json, sys
+p, val = sys.argv[1], sys.argv[2]
+m = json.load(open(p, encoding="utf-8"))
+m["versions_checked"]["sdk"] = val
+m.pop("typescript_sdk", None)
+json.dump(m, open(p, "w", encoding="utf-8"), indent=2, sort_keys=True)
+PY
+}
+make_case hist-ok clean true pass
+inject_sdk hist-ok "$VERSION"
+promote hist-ok beta beta; ec=$?
+assert_exit "hist-sdk-agrees-beta-exit0" 0 "$ec"
+assert_contains "hist-sdk-agrees-gate" "$WORK/hist-ok/beta.log" "identity-version-sources PASS"
+assert_contains "hist-sdk-agrees-named" "$WORK/hist-ok/beta.log" "sdk=$VERSION"
+
+make_case hist-bad clean true pass
+inject_sdk hist-bad "0.0.0"
+promote hist-bad beta beta; ec=$?
+if [ "$ec" -ne 0 ]; then ok "hist-sdk-mismatch-rejected"; else bad "hist-sdk-mismatch-rejected" "exit 0 on mismatched historical sdk"; fi
+assert_contains "hist-sdk-mismatch-gate" "$WORK/hist-bad/beta.log" "identity-version-sources FAIL"
+assert_absent "hist-sdk-mismatch-no-dest" "$WORK/hist-bad/out/beta/$CID"
 
 echo "test-promote-release: PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" -eq 0 ]

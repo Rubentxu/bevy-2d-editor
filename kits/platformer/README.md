@@ -1,21 +1,23 @@
 # Platformer kit (TASK-182)
 
-Installable, local-only kit that ships a specialized platformer DSL
-on top of the TASK-174 TypeScript SDK builders. There is no remote
-registry and no network surface.
+Installable, local-only kit that ships the platformer component
+schemas/assets and declares the platformer primitives. There is no
+remote registry and no network surface.
+
+TASK-629 (RS-05): the TypeScript DSL (`platformer.ts`/`demo.ts` over
+the retired `@bevy2d/editor-sdk` package) was removed. The same
+primitives are provided by the Rust generator `gen.platformer.fragment`
+(`crates/editor-application/src/extension/generator/platformer.rs`),
+the kit lifecycle runs over `editor-scene-cli` envelopes, and the
+demo proof is CLI-driven (see "Demo proof" below).
 
 ## Package layout
 
 - `kit.json` — the versioned kit manifest (format below).
-- `platformer.ts` — the specialized DSL: `playerController`,
-  `enemyPatrol`, `player`, `platform`, `patrolEnemy`, `pickup`,
-  `platformerDemoScene`, `platformerDemoDocument`,
-  `requireKitPermission`.
 - `assets/` — scene assets and component schemas copied from
   `examples/platformer-minimal/` (`characters/player`,
   `characters/enemy`, `environment/ground`, `effects/pickup`,
   `schemas/game.PlayerController`, `schemas/game.EnemyPatrol`).
-- `demo.ts` — executable proof (see below).
 
 ## Manifest (`kit.json`)
 
@@ -31,7 +33,7 @@ for capabilities/permissions instead of defining parallel ones.
 | `dependencies` | Other kits or built-in extensions, with optional `min_version`. Unsatisfied ⇒ rejected. |
 | `capabilities` | Extension capabilities (`commands`, `recipes`, …). |
 | `permissions` | Declared permissions (`area`/`scope`): what the kit may touch. |
-| `content.functions` | Names of the kit's DSL functions (`platformer.ts`). |
+| `content.functions` | Historical DSL function names (Rust generator `gen.platformer.fragment` provides the primitives since TASK-629). |
 | `content.recipes` | Existing recipes the kit reuses (`platformer_jump`, `proximity_trigger` from `builtin.logic-recipes`). |
 | `content.assets` | `{logical_path, path}` entries; `path` must stay inside the package. |
 
@@ -54,37 +56,36 @@ editor-scene-cli kit-uninstall --project-dir <dir> --id kit.platformer
 - Uninstall removes the registry entry and the persisted manifest.
   Scenes/assets created with the kit are ordinary documents and
   remain valid and untouched.
-- The TypeScript SDK mirrors these as `EditorSdk.installKit`,
-  `listKits`, `uninstallKit`, with error kinds `incompatible_kit`
-  and `permission_denied`.
+- CLI envelopes carry the same decisions as structured
+  `error.code` values (`incompatible_kit`, `permission_denied`,
+  `not_found`); there is no TypeScript mirror any more (TASK-629).
 
-## DSL
+## Primitives (Rust)
 
 Component types/defaults come from the `platformer-minimal` schemas
 and assets, not invented shapes: `game.PlayerController`
 (200/400), `game.EnemyPatrol` (60/150; the demo applies the example
 scene's speed override 80), `editor.Transform2D/Sprite2D/Visible`.
-`platformerDemoDocument(manifest)` refuses to build unless the
-manifest declares `commands/write`.
+The Rust generator `gen.platformer.fragment` builds player/platform/
+patrol-enemy/pickup fragments from these; scenes composed with the
+kit are ordinary documents editable through CLI/Rust/GUI alike.
 
 ## Demo proof
 
-```sh
-bld rust cargo build -p editor-application --bin editor-scene-cli
-OUT=$(mktemp -d)
-frontend/node_modules/.bin/tsc -p kits/platformer/tsconfig.json \
-  --noEmit false --outDir "$OUT" --rootDir .
-printf '{"type":"module"}\n' > "$OUT/package.json"
-node "$OUT/kits/platformer/demo.js"
-```
+CLI-driven since TASK-629: `scripts/agent-journey.sh` step 3
+(`create-kit`) stages this package inside a temp project and runs
+install/list/reject/deny/save/reopen/uninstall over
+`editor-scene-cli` envelopes, then verifies the demo scene
+(4 entities, same values the retired TS DSL built) still opens
+byte-identical after uninstall. No TypeScript compiler involved.
 
 ## Limits
 
 - No GUI, no marketplace, no remote registry.
 - Permissions are enforced at the install surface (source confined
-  to `--project-dir`, compatibility/dependency rejection) and by
-  the DSL guard for kit code that honours it; TypeScript kit
-  functions run in-process with the host program, so the guard is
-  not a sandbox against arbitrary code.
+  to `--project-dir`, compatibility/dependency rejection). The
+  retired TypeScript DSL guard (`requireKitPermission`) died with
+  the TS kit; nothing in-process guards honest kit code, and no
+  sandbox is claimed.
 - The reserved store prefix `kits/` holds installed manifests
   (`<id>.kit.json`); do not stage kit sources under it.

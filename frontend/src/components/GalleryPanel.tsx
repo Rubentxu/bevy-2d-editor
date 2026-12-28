@@ -626,9 +626,9 @@ export default function GalleryPanel({ onEntriesLoaded }: Props) {
                   <pre>{manifest.test_ref.command}</pre>
                 </section>
 
-                <section data-testid="gallery-sdk-example">
-                  <h4>SDK example</h4>
-                  <code>{manifest.sdk_example}</code>
+                <section data-testid="gallery-example">
+                  <h4>Example command</h4>
+                  <code>{manifest.example}</code>
                 </section>
 
                 <section data-testid="gallery-schema">

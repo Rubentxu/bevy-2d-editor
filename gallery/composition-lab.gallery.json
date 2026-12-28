@@ -26,7 +26,7 @@
     "name": "headless-loader adapter (WIN/LOSES/gate/restart exact, both creatures patrol), persistent-authored adapter, BSN export adapter, blueprint/derivative adapter",
     "command": "PKG_CONFIG_PATH=/tmp/alsa-shim.TD0FKx CARGO_TARGET_DIR=$PWD/target bld rust cargo test -p editor-application --test composition_lab"
   },
-  "sdk_example": "editor-scene-cli gallery-instantiate --project-dir <proj> --id gallery.composition-lab",
+  "example": "editor-scene-cli gallery-instantiate --project-dir <proj> --id gallery.composition-lab",
   "default_target_path": "scenes/composition-lab.scene.json",
   "tags": ["lab", "playable", "rig", "enemy-patrol"]
 }

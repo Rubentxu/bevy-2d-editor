@@ -1,5 +1,14 @@
 # El despertar — variante SDK (TASK-558 / LUMI-04)
 
+> **TASK-629 (RS-05): el productor TypeScript está retirado.**
+> `build.mjs` (y el paquete `@bevy2d/editor-sdk`) ya no existen:
+> el nivel lo produce hoy el consumidor Rust
+> (`examples/rust-consumer`, binario `lumi-despertar`, TASK-624) y
+> lo verifica esta misma carpeta por CLI (`verify-cli.mjs`, sin
+> cambios de fondo). El resto de este documento queda como
+> registro histórico de la ruta TS (operaciones, huecos H1–H10 y
+> hash de escena), contrastado por `tests/lumi_rs03.rs`.
+
 Nivel "El despertar" construido **desde un proyecto vacío por la
 superficie pública del SDK** (transporte persistente
 `editor-sdk-server`, TASK-194; compatibilidad SDK↔binario TASK-527)
@@ -50,11 +59,16 @@ Prerrequisitos (pasos manuales obligatorios: solo estos dos; la
 construcción en sí no exige ningún paso manual):
 
 ```sh
+# Productor Rust (TASK-624):
 bld rust cargo build -p editor-bevy \
   --bin editor-scene-cli --bin editor-sdk-server --bin play-scene
-node examples/lumi/sdk/build.mjs            # proyecto versionado
+cargo run --manifest-path examples/rust-consumer/Cargo.toml \
+  --bin lumi-despertar -- --project-dir <proj>
 node examples/lumi/sdk/verify-cli.mjs       # CLI, servidor ya cerrado
 ```
+
+(Histórico: `node examples/lumi/sdk/build.mjs` construía vía el SDK
+TypeScript persistente; retirado en TASK-629.)
 
 - `build.mjs` rehúsa un directorio no vacío; para repetir sobre el
   proyecto versionado: `--limpiar-propio` (borra solo las rutas que
@@ -63,11 +77,10 @@ node examples/lumi/sdk/verify-cli.mjs       # CLI, servidor ya cerrado
   distintos, capa de tiles, campo sin esquema): solo para proyectos
   temporales, porque no hay operación pública de borrado de
   escenas/assets que las limpie después.
-- SDK empaquetado (TASK-527): `LUMI_SDK_PREFIX=<node_modules/@bevy2d/editor-sdk>`
-  carga el tarball npm en vez del `dist` del repo. Verificado así:
-  `npm pack` del paquete en una copia temporal, `npm install` del
-  `.tgz` en un consumidor aislado y construcción completa contra
-  ese paquete (mismo hash de escena, ver abajo).
+- SDK empaquetado (TASK-527, histórico): `LUMI_SDK_PREFIX=...`
+  cargaba el tarball npm `@bevy2d/editor-sdk`. Ese paquete está
+  retirado (TASK-629): no hay release npm ni alias; los consumidores
+  nuevos usan Rust/CLI/MCP/NDJSON (ver `examples/rust-consumer`).
 
 ## Construcción paso a paso (operaciones y duración)
 

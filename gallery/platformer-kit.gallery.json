@@ -24,6 +24,6 @@
     "name": "shipped platformer kit installed through C09 and combined with a character blueprint on a generated world; install_kit_checked conflict coverage",
     "command": "CARGO_TARGET_DIR=$PWD/target bld rust cargo test -p editor-application --test design_lens"
   },
-  "sdk_example": "editor-scene-cli gallery-instantiate --project-dir <proj> --id gallery.platformer-kit",
+  "example": "editor-scene-cli gallery-instantiate --project-dir <proj> --id gallery.platformer-kit",
   "tags": ["platformer", "kit", "enemy-patrol"]
 }

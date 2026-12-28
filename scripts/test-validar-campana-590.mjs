@@ -5,7 +5,7 @@
  *
  * Runs the validator twice over an isolated COPY of the gravity
  * campaign project (--skip-package; binaries must already exist):
- *   baseline  untouched copy -> routes sdk/replay PASS with
+ *   baseline  untouched copy -> routes play_scene/replay PASS with
  *             primary evidence, paquete NOT_RUN (never credited),
  *             aggregate PARTIAL (not a silent PASS).
  *   mutated   nivel-3 pickup_1 moved off its platform in the copy
@@ -69,7 +69,7 @@ try {
     check("baseline paquete NOT_RUN x8", ev.summary?.by_route?.paquete?.NOT_RUN === 8);
     check("baseline paquete en superficies NOT_RUN", ev.summary?.not_run_surfaces?.includes("paquete") === true);
     for (const [id, L] of Object.entries(ev.levels)) {
-      for (const route of ["sdk", "replay"]) {
+      for (const route of ["play_scene", "replay"]) {
         const rec = L.routes[route];
         check(`${id}/${route} PASS con victoria observada`,
           rec.status === "PASS" && rec.victory_observed === true &&
@@ -116,9 +116,9 @@ try {
     check("mutado veredicto FAIL", ev.verdict === "FAIL", `verdict=${ev.verdict}`);
     check("mutado primer fallo en nivel-3", ev.first_failure?.level === "nivel-3",
       JSON.stringify(ev.first_failure));
-    check("mutado nivel-3 sdk FAIL", ev.levels["nivel-3"]?.routes?.sdk?.status === "FAIL",
-      ev.levels["nivel-3"]?.routes?.sdk?.status_reason ?? "");
-    check("mutado nivel-1 sdk sigue PASS", ev.levels["nivel-1"]?.routes?.sdk?.status === "PASS");
+    check("mutado nivel-3 play_scene FAIL", ev.levels["nivel-3"]?.routes?.play_scene?.status === "FAIL",
+      ev.levels["nivel-3"]?.routes?.play_scene?.status_reason ?? "");
+    check("mutado nivel-1 play_scene sigue PASS", ev.levels["nivel-1"]?.routes?.play_scene?.status === "PASS");
     check("mutado conteos con FAIL>=1", (ev.summary?.route_cells?.FAIL ?? 0) >= 1,
       JSON.stringify(ev.summary?.route_cells));
   }

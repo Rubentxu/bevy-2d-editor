@@ -3,7 +3,8 @@
 #
 # An external agent with only this checkout's binaries:
 #   discover (CLI inventory + MCP) -> create the Platformer kit demo
-#   (TASK-182 via SDK/CLI) -> modify through Code Mode (TASK-177 over
+#   (TASK-182 via CLI; TASK-629 retired the TypeScript SDK demo) ->
+#   modify through Code Mode (TASK-177 over
 #   MCP TASK-176) -> simulate with ticks and assert behaviour
 #   (TASK-173/175) -> diagnose causal events (TASK-178) -> render
 #   offscreen PNG (TASK-179) -> export compiled Rust scene (TASK-61).
@@ -28,10 +29,9 @@
 #                         the ones in EDITOR_JOURNEY_ROOT.
 #   EDITOR_SCENE_CLI / EDITOR_MCP_SERVER / EDITOR_CODE_MODE
 #                         Binary overrides (default: $CARGO_TARGET_DIR/debug/).
-#   TSC                   TypeScript compiler (default:
-#                         $ROOT/frontend/node_modules/.bin/tsc, else
-#                         `tsc` on PATH). A clean checkout needs
-#                         `npm --prefix frontend ci` first (network).
+#                         (TASK-629: no TypeScript compiler is needed
+#                         for the kit step any more; frontend deps are
+#                         only for the opt-in GUI smoke, step 9.)
 #   EDITOR_JOURNEY_ONLINE=1  Drop --offline from cargo invocations.
 #   INCLUDE_GUI_SMOKE=0   Skip the GUI smoke step entirely (NOT_RUN).
 #   KEEP_WORK=1           Keep the mktemp work dir (default: removed).
@@ -113,25 +113,105 @@ else
   step discover-mcp FAIL "MCP probe failed: $(cat "$WORK/logs/mcp.err")"
 fi
 
-# --- 3. Create the Platformer kit demo (TASK-182 via SDK + CLI) -----
-TSC_BIN=${TSC:-}
-if [ -z "$TSC_BIN" ] && [ -x "$ROOT/frontend/node_modules/.bin/tsc" ]; then TSC_BIN="$ROOT/frontend/node_modules/.bin/tsc"; fi
-if [ -z "$TSC_BIN" ]; then TSC_BIN=$(command -v tsc || true); fi
-if [ -z "$TSC_BIN" ]; then
-  step create-kit NOT_RUN "no TypeScript compiler: set TSC= or run 'npm --prefix frontend ci' in $ROOT/frontend (needs network)"
-elif [ ! -x "$CLI" ]; then
+# --- 3. Create the Platformer kit demo (TASK-182 via CLI) -----------
+# TASK-629: the TypeScript demo (kits/platformer/demo.ts over the
+# retired SDK) is replaced by this CLI-driven python proof: same
+# install/reject/deny/save/reopen/uninstall asserts over the public
+# editor-scene-cli envelopes, same demo document the TS DSL built
+# (player/enemy/ground/pickup values from kits/platformer/README).
+# The one retired assert is the TS-side DSL permission guard, which
+# died with the TS kit; permission enforcement lives at kit-install.
+if [ ! -x "$CLI" ]; then
   step create-kit NOT_RUN "editor-scene-cli missing (build step failed)"
 else
-  OUT="$WORK/ts-out"; mkdir -p "$OUT"
-  if "$TSC_BIN" -p kits/platformer/tsconfig.json --noEmit false --outDir "$OUT" --rootDir . \
-       >"$WORK/logs/tsc.log" 2>&1 \
-     && printf '{"type":"module"}\n' >"$OUT/package.json" \
-     && EDITOR_SCENE_CLI="$CLI" KIT_PLATFORMER_DIR="$ROOT/kits/platformer" \
-        node "$OUT/kits/platformer/demo.js" >"$WORK/logs/kit-demo.log" 2>&1 \
+  cat >"$WORK/kit-demo.py" <<'PYEOF'
+import json, os, shutil, subprocess, sys
+CLI = os.environ["CLI"]; ROOT = os.environ["ROOT"]; PROJ = os.environ["PROJ"]
+def run(*args):
+    p = subprocess.run([CLI, *args], capture_output=True, text=True, timeout=60)
+    try: env = json.loads(p.stdout or p.stderr)
+    except Exception: env = {"ok": False, "raw": (p.stdout + p.stderr)[:400]}
+    return p.returncode, env
+def check(cond, label):
+    if not cond: raise SystemExit(f"ASSERT FAILED: {label}")
+    print(f"PASS {label}")
+def err_code(env): return (env.get("error") or {}).get("code")
+kit_src = os.path.join(ROOT, "kits", "platformer")
+staged = os.path.join(PROJ, "kit-src", "platformer")
+shutil.copytree(kit_src, staged)
+_, inst = run("kit-install", "--project-dir", PROJ, "--from", staged)
+check(inst.get("ok") is True and inst.get("id") == "kit.platformer" and inst.get("version") == "1.0.0",
+      "kit-install registers kit.platformer v1.0.0")
+_, listed = run("kit-list", "--project-dir", PROJ)
+check(listed.get("count") == 1 and listed["kits"][0]["id"] == "kit.platformer", "kit-list shows the installed kit")
+manifest = json.load(open(os.path.join(staged, "kit.json"), encoding="utf-8"))
+def bad_kit(name, mutate):
+    d = os.path.join(PROJ, "kit-src", name); os.makedirs(d, exist_ok=True)
+    m = json.loads(json.dumps(manifest)); mutate(m)
+    json.dump(m, open(os.path.join(d, "kit.json"), "w", encoding="utf-8"))
+    return d
+bad1 = bad_kit("bad-format", lambda m: m.update(id="kit.bad-format", format_version=999))
+_, e1 = run("kit-install", "--project-dir", PROJ, "--from", bad1)
+check(err_code(e1) == "incompatible_kit", "format_version 999 rejected as incompatible_kit")
+bad2 = bad_kit("bad-dep", lambda m: m.update(id="kit.broken", dependencies=[{"id": "kit.nonexistent", "min_version": "1.0.0"}]))
+_, e2 = run("kit-install", "--project-dir", PROJ, "--from", bad2)
+check(err_code(e2) == "incompatible_kit", "missing dependency rejected as incompatible_kit")
+_, after = run("kit-list", "--project-dir", PROJ)
+check(after.get("count") == 1, "rejected installs left no partial state (still 1 kit)")
+_, e3 = run("kit-install", "--project-dir", PROJ, "--from", kit_src)
+check(err_code(e3) == "permission_denied", "kit source outside --project-dir denied as permission_denied")
+_, created = run("create", "--project-dir", PROJ, "--path", "scenes/main.scene.json", "--scene-id", "main", "--name", "Main")
+check(created.get("ok") is True and created.get("revision"), "scene created")
+def comp(tid, values): return {"type_id": tid, "values": values}
+def xform(x, y, sx=1.0, sy=1.0): return comp("editor.Transform2D", {"translation": {"x": x, "y": y}, "rotation": 0.0, "scale": {"x": sx, "y": sy}})
+def sprite(color, anchor): return comp("editor.Sprite2D", {"color": color, "anchor": anchor})
+def ent(eid, name, comps): return {"id": eid, "local_id": eid, "name": name, "components": comps, "extension_data": {}}
+vis = comp("editor.Visible", {"visible": True})
+doc = {"version": "0.1", "scene_id": "main", "name": "Main", "entities": [
+    ent("player", "Player", [xform(0.0, -200.0), sprite({"r": 0.2, "g": 0.4, "b": 0.9, "a": 1.0}, "Center"), vis,
+                             comp("game.PlayerController", {"speed": 200.0, "jump_force": 400.0})]),
+    ent("ground", "Ground", [xform(0.0, -280.0, 800.0, 40.0), sprite({"r": 0.3, "g": 0.6, "b": 0.3, "a": 1.0}, "BottomCenter"), vis]),
+    ent("enemy", "Enemy", [xform(150.0, -150.0), sprite({"r": 0.9, "g": 0.2, "b": 0.2, "a": 1.0}, "Center"),
+                            comp("game.EnemyPatrol", {"speed": 80.0, "patrol_range": 150.0})]),
+    ent("pickup", "Pickup", [xform(-200.0, -150.0), sprite({"r": 0.95, "g": 0.85, "b": 0.2, "a": 1.0}, "Center"), vis]),
+], "instances": {}}
+doc_path = os.path.join(PROJ, "..", "demo-doc.json")
+json.dump(doc, open(doc_path, "w", encoding="utf-8"))
+_, saved = run("save", "--project-dir", PROJ, "--path", "scenes/main.scene.json", "--from", doc_path,
+               "--expected-revision", created["revision"])
+check(saved.get("ok") is True and saved.get("entity_count") == 4, "demo scene stored 4 entities")
+def values_of(opened, eid, tid):
+    for e in opened["scene"]["entities"]:
+        if e["id"] == eid:
+            for c in e["components"]:
+                if c["type_id"] == tid: return c["values"]
+    return None
+_, opened = run("open", "--project-dir", PROJ, "--path", "scenes/main.scene.json")
+pc = values_of(opened, "player", "game.PlayerController") or {}
+check(pc.get("speed") == 200 and pc.get("jump_force") == 400, "player carries game.PlayerController speed/jump_force")
+ep = values_of(opened, "enemy", "game.EnemyPatrol") or {}
+check(ep.get("speed") == 80 and ep.get("patrol_range") == 150, "enemy carries game.EnemyPatrol with demo speed override 80")
+gs = (values_of(opened, "ground", "editor.Transform2D") or {}).get("scale") or {}
+check(gs.get("x") == 800 and gs.get("y") == 40, "ground platform scaled 800x40 like main.scene.json")
+check(values_of(opened, "pickup", "editor.Sprite2D") is not None, "pickup entity present with Sprite2D")
+_, un = run("kit-uninstall", "--project-dir", PROJ, "--id", "kit.platformer")
+check(un.get("ok") is True and un.get("id") == "kit.platformer", "kit-uninstall succeeds")
+_, after_un = run("kit-list", "--project-dir", PROJ)
+check(after_un.get("count") == 0, "kit-list empty after uninstall")
+_, reopened = run("open", "--project-dir", PROJ, "--path", "scenes/main.scene.json")
+pc2 = values_of(reopened, "player", "game.PlayerController") or {}
+check(reopened.get("revision") == saved.get("revision") and pc2.get("speed") == 200,
+      "scene still opens identically after uninstall")
+_, e4 = run("kit-uninstall", "--project-dir", PROJ, "--id", "kit.platformer")
+check(err_code(e4) == "not_found", "second uninstall raises code=not_found")
+print("KIT-DEMO PASS")
+PYEOF
+  if CLI="$CLI" ROOT="$ROOT" PROJ="$WORK/project" python3 "$WORK/kit-demo.py" \
+       >"$WORK/logs/kit-demo.log" 2>&1 \
      && grep -q "KIT-DEMO PASS" "$WORK/logs/kit-demo.log"; then
-    step create-kit PASS "kit demo: $(grep -c '^PASS ' "$WORK/logs/kit-demo.log") asserts, KIT-DEMO PASS (install/list/edit/uninstall via SDK+CLI, scene round-trip)"
+    step create-kit PASS "kit demo: $(grep -c '^PASS ' "$WORK/logs/kit-demo.log") asserts, KIT-DEMO PASS (install/list/edit/uninstall via CLI envelopes, scene round-trip; TASK-629)"
   else
-    step create-kit FAIL "kit demo failed; log tail: $(tail -n 3 "$WORK/logs/tsc.log" "$WORK/logs/kit-demo.log" 2>/dev/null | tr '\n' ' ')"
+    step create-kit FAIL "kit demo failed; log tail: $(tail -n 3 "$WORK/logs/kit-demo.log" 2>/dev/null | tr '\n' ' ')"
   fi
 fi
 

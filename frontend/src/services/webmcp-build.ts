@@ -62,7 +62,8 @@
  * shape exactly like dispatcher failures.
  *
  * The module never touches the network, the filesystem outside
- * the injected source seam, or `src/sdk/**`: the OPFS-backed
+ * the injected source seam, or the retired TS SDK package
+ * (`frontend/src/sdk`, removed TASK-629): the OPFS-backed
  * defaults come from the TASK-586 handoff service, and the host
  * executor is an injected seam a future Studio link implements.
  */

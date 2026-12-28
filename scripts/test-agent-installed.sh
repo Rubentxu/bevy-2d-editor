@@ -8,9 +8,10 @@
 # only), (b) a minimal stdio MCP client driving the fragment's
 # exact command/args (initialize names version+protocol, scene read
 # matches the installed CLI, read-only write is permission_denied
-# and writes nothing), (c) a packaged-SDK consumer outside the
-# checkout resolving binaries via `discoverInstalledEditor()` and
-# completing real MCP+CLI reads, (d) Code Mode fail-closed without
+# and writes nothing), (c) receipt-driven binary discovery (every
+# receipt-linked binary exists and reports the receipt version — the
+# TASK-629 replacement for the retired TS `discoverInstalledEditor`
+# consumer), (d) Code Mode fail-closed without
 # an explicit OpenSandbox provider, and (e) named diagnostics for
 # no-install / wrong-project / version-mismatch — each distinguished,
 # never an opaque spawn/protocol failure.
@@ -44,10 +45,14 @@ cleanup() {
 trap cleanup EXIT
 
 [ -f "$CANDIDATE/CANDIDATE-MANIFEST.json" ] || { echo "TEST setup FAIL candidate not found: $CANDIDATE" >&2; exit 2; }
+# TASK-629: no TypeScript/tsc prerequisite any more (the minimal MCP
+# host below is python3 stdlib). Host node itself stays on the
+# run_env PATH when present: `bevy2d doctor` checks it for
+# `bevy2d open` (serve-bundle), an installed-app prerequisite that
+# predates the cut and is not a TS SDK dependency.
+command -v python3 >/dev/null || { echo "TEST setup FAIL python3 required" >&2; exit 2; }
 NODE_BIN="$(command -v node || true)"
-[ -n "$NODE_BIN" ] || { echo "TEST setup FAIL node required" >&2; exit 2; }
-NODE_DIR="$(dirname "$NODE_BIN")"
-[ -x "$REPO_ROOT/frontend/node_modules/.bin/tsc" ] || { echo "TEST setup FAIL frontend typescript missing" >&2; exit 2; }
+NODE_DIR=""; [ -n "$NODE_BIN" ] && NODE_DIR="$(dirname "$NODE_BIN")"
 WORK="$(mktemp -d /tmp/bevy528-agent.XXXXXX)"
 HOME_T="$WORK/home"
 DATA_HOME_T="$HOME_T/.local/share"
@@ -62,25 +67,12 @@ echo "TEST setup candidate=$CANDIDATE work=$WORK"
 
 run_env() { env -i HOME="$HOME_T" USER="$(id -un)" PATH="$BIN_HOME_T:/usr/bin:/bin:$NODE_DIR" XDG_DATA_HOME="$DATA_HOME_T" XDG_BIN_HOME="$BIN_HOME_T" "$@"; }
 
-# --- 0. pack the SDK once (installed entrypoint included?) ---
-mkdir -p "$WORK/pack"
-if (cd "$REPO_ROOT/frontend/src/sdk" && PATH="$REPO_ROOT/frontend/node_modules/.bin:$PATH" \
-      npm pack --pack-destination "$WORK/pack" --cache "$WORK/npm-cache" >"$WORK/pack.log" 2>&1); then
-  TGZ="$(echo "$WORK"/pack/*.tgz)"
-  report PASS sdk-pack "$(basename "$TGZ")"
-else
-  report FAIL sdk-pack "$(tail -n 5 "$WORK/pack.log")"
-  echo "TEST-AGENT-INSTALLED result=FAIL pass=$PASS fail=$FAIL (cannot continue without tarball)"
-  exit 1
-fi
-for entry in package/dist/installed.js package/dist/installed.d.ts package/dist/mcp-transport.js; do
-  if tar -tzf "$TGZ" | grep -qx "$entry"; then report PASS "tgz-entry-$entry" "$entry"; else report FAIL "tgz-entry-$entry" "missing"; fi
-done
-mkdir -p "$WORK/consumer"
-(cd "$WORK/consumer" && npm init -y >/dev/null 2>&1 \
-  && npm install --no-audit --no-fund --ignore-scripts --cache "$WORK/npm-cache" "$TGZ" >"$WORK/install-sdk.log" 2>&1) \
-  && report PASS sdk-consumer-install "from tarball outside checkout" \
-  || report FAIL sdk-consumer-install "$(tail -n 5 "$WORK/install-sdk.log")"
+# TASK-629 (RS-05): the packaged TypeScript SDK consumer sections
+# (npm pack + discoverInstalledEditor) are retired. Installed
+# discovery is now proven from the receipt + `bevy2d agent-config`
+# fragment (section 3), the minimal MCP host driving that exact
+# fragment (section 4), and direct receipt-path binary checks
+# (section 5). No Node/TypeScript is required any more.
 
 # --- 1. no installation anywhere: named diagnostics, nothing spawned ---
 NOINST_GEN_OUT="$(BEVY2D_APP_DIR="$APP_DIR_T" bash "$REPO_ROOT/scripts/bevy2d-launcher.sh" agent-config --project-dir "$PROJ" 2>&1)"; NOINST_GEN_RC=$?
@@ -88,87 +80,6 @@ echo "$NOINST_GEN_OUT"
 if [ "$NOINST_GEN_RC" -eq 2 ]; then report PASS no-install-fragment-exit "exit=2"; else report FAIL no-install-fragment-exit "exit=$NOINST_GEN_RC"; fi
 check no-install-fragment-names-receipt "$APP_DIR_T (falta receipt.json)" "$NOINST_GEN_OUT"
 check no-install-fragment-names-cause "no hay instalacion" "$NOINST_GEN_OUT"
-
-cat > "$WORK/consumer/agent-consumer.mjs" <<'CONSUMER_EOF'
-import { EditorSdk, SDK_VERSION } from "@bevy2d/editor-sdk";
-import { createNodeCliTransport } from "@bevy2d/editor-sdk/cli-transport.js";
-import { createNodeMcpTransport } from "@bevy2d/editor-sdk/mcp-transport.js";
-import { discoverInstalledEditor, installedMcpFragment } from "@bevy2d/editor-sdk/installed.js";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
-
-const mode = process.argv[2];
-const TMP = process.env.AGENT_TMP;
-const PROJ = process.env.AGENT_PROJ;
-function ok(cond, label) {
-  if (!cond) throw new Error(`ASSERT FAILED: ${label}`);
-  console.log(`PASS ${label}`);
-}
-
-if (mode === "no-install") {
-  let error;
-  try {
-    await discoverInstalledEditor({
-      env: { ...process.env, XDG_DATA_HOME: join(TMP, "absent-xdg") },
-    });
-  } catch (e) { error = e; }
-  ok(error, "no-install discovery rejects");
-  ok(error?.info?.kind === "not_installed", `no-install kind=not_installed (got ${error?.info?.kind})`);
-  ok(error?.info?.reason === "missing_receipt", `no-install reason=missing_receipt (got ${error?.info?.reason})`);
-  ok(error?.info?.receiptPath?.includes("absent-xdg/bevy2d-editor/receipt.json"), "no-install message names expected receipt path");
-  ok(error?.message?.includes("install-user.sh"), "no-install message names remedy (install-user.sh)");
-  console.log(`INFO no-install message: ${error.message}`);
-} else if (mode === "connected") {
-  const installed = await discoverInstalledEditor();
-  console.log(`INFO discovered version=${installed.version} candidate=${installed.candidateId} receipt=${installed.receiptPath}`);
-  ok(installed.version === SDK_VERSION, `discovered receipt version == SDK_VERSION (${SDK_VERSION})`);
-  ok(installed.binaries["editor-mcp-server"].endsWith("/editor-mcp-server"), "discovered editor-mcp-server absolute path");
-
-  // SDK fragment builder == launcher fragment (same project, read-only).
-  const launcherFragment = JSON.parse(readFileSync(join(TMP, "fragment.json"), "utf8"));
-  const sdkFragment = installedMcpFragment(installed, { projectDir: PROJ });
-  ok(
-    JSON.stringify(sdkFragment) === JSON.stringify(launcherFragment),
-    "SDK installedMcpFragment == bevy2d agent-config fragment",
-  );
-
-  // Version gate reused (TASK-527): a wrong expectation is named, pre-spawn.
-  let mismatch;
-  try { await discoverInstalledEditor({ expectedVersion: "9.9.9" }); } catch (e) { mismatch = e; }
-  ok(mismatch?.info?.kind === "incompatible_version", "receipt mismatch rejects as incompatible_version");
-  ok(mismatch?.info?.expectedVersion === "9.9.9" && mismatch?.info?.actualVersion === SDK_VERSION, "mismatch names both versions");
-
-  // Real reads over both discovered transports; scene read must agree.
-  const cliTransport = createNodeCliTransport({ cliPath: installed.binaries["editor-scene-cli"] });
-  try {
-    const cli = new EditorSdk({ projectDir: PROJ, transport: cliTransport });
-    const viaCli = await cli.getScene("scenes/main.scene.json");
-    console.log(`INFO cli getScene revision=${viaCli.revision} name=${viaCli.name}`);
-    const mcpTransport = createNodeMcpTransport({
-      serverPath: installed.binaries["editor-mcp-server"],
-      projectDir: PROJ,
-    });
-    try {
-      const mcp = new EditorSdk({ projectDir: PROJ, transport: mcpTransport });
-      await mcp.validateCompatibility();
-      const inventory = await mcp.capabilities();
-      ok(inventory.capabilities.length > 0, `mcp capabilities non-empty (${inventory.capabilities.length})`);
-      const viaMcp = await mcp.getScene("scenes/main.scene.json");
-      ok(viaMcp.revision === viaCli.revision, "MCP scene read revision == CLI scene read revision");
-      ok(viaMcp.name === viaCli.name, "MCP scene read name == CLI scene read name");
-    } finally { await mcpTransport.dispose(); }
-  } finally { await cliTransport.dispose(); }
-} else {
-  throw new Error(`unknown mode ${mode}`);
-}
-console.log("AGENT CONSUMER PASS");
-CONSUMER_EOF
-
-NOINST_SDK_OUT="$(cd "$WORK/consumer" && AGENT_TMP="$WORK" AGENT_PROJ="$PROJ" XDG_DATA_HOME="$WORK/absent-xdg" timeout 60 node agent-consumer.mjs no-install 2>&1)"; NOINST_SDK_RC=$?
-echo "$NOINST_SDK_OUT"
-if [ "$NOINST_SDK_RC" -eq 0 ]; then report PASS no-install-sdk-exit "exit=0"; else report FAIL no-install-sdk-exit "exit=$NOINST_SDK_RC"; fi
-check no-install-sdk-kind "kind=not_installed" "$NOINST_SDK_OUT"
-check no-install-sdk-reason "reason=missing_receipt" "$NOINST_SDK_OUT"
 
 # --- 2. install the application (TASK-526 journey, temp HOME/XDG) ---
 INSTALL_OUT="$(run_env bash "$REPO_ROOT/scripts/install-user.sh" "$CANDIDATE" --no-desktop 2>&1)"; INSTALL_RC=$?
@@ -265,14 +176,17 @@ check fragment-mcp-scene-matches-cli "PASS scene.get revision == CLI revision" "
 check fragment-mcp-readonly-denied "PASS read-only write code=permission_denied" "$MCP_CLIENT_OUT"
 if [ ! -e "$PROJ/scenes/evil.scene.json" ]; then report PASS fragment-readonly-wrote-nothing "no evil.scene.json"; else report FAIL fragment-readonly-wrote-nothing "evil.scene.json exists"; fi
 
-# --- 5. packaged-SDK consumer discovers the install and reads scenes ---
-CONSUMER_OUT="$(cd "$WORK/consumer" && AGENT_TMP="$WORK" AGENT_PROJ="$PROJ" HOME="$HOME_T" XDG_DATA_HOME="$DATA_HOME_T" XDG_BIN_HOME="$BIN_HOME_T" timeout 120 node agent-consumer.mjs connected 2>&1)"; CONSUMER_RC=$?
-echo "$CONSUMER_OUT"
-if [ "$CONSUMER_RC" -eq 0 ]; then report PASS sdk-consumer-connected-exit "exit=0"; else report FAIL sdk-consumer-connected-exit "exit=$CONSUMER_RC"; fi
-check sdk-consumer-discovered "INFO discovered version=$RECEIPT_VERSION" "$CONSUMER_OUT"
-check sdk-fragment-equals-launcher "PASS SDK installedMcpFragment == bevy2d agent-config fragment" "$CONSUMER_OUT"
-check sdk-mismatch-named "PASS mismatch names both versions" "$CONSUMER_OUT"
-check sdk-mcp-cli-scene-agree "PASS MCP scene read revision == CLI scene read revision" "$CONSUMER_OUT"
+# --- 5. receipt-driven binary discovery (replaces TS discoverInstalledEditor) ---
+# The receipt is the single discovery source: every linked binary it
+# names must exist under the temp profile and report the receipt
+# version. This is CLI-binary evidence (--version), labelled as such;
+# protocol evidence lives in section 4 (MCP host over the fragment).
+for b in editor-mcp-server editor-scene-cli editor-code-mode; do
+  BP="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["paths"]["links"][sys.argv[2]])' "$RECEIPT_T" "$b")"
+  if [ -x "$BP" ]; then report PASS "receipt-binary-$b-exists" "$BP"; else report FAIL "receipt-binary-$b-exists" "missing: $BP"; fi
+  BV="$("$BP" --version 2>/dev/null | head -n 1)"
+  check "receipt-binary-$b-version" "$b $RECEIPT_VERSION" "$BV"
+done
 
 # --- 6. Code Mode stays fail-closed without an explicit provider ---
 printf 'await mcp.inspect({path:"scenes/main.scene.json"});\n' > "$WORK/program.mjs"
@@ -303,7 +217,7 @@ check doctor-mismatch-names-versions "9.9.9" "$DOCTOR_BAD_OUT"
 DOCTOR_OK_AGAIN="$(run_env bevy2d doctor 2>&1)"
 check doctor-restored-pass "DOCTOR result=PASS" "$DOCTOR_OK_AGAIN"
 
-# --- 8. no leaked MCP/SDK server children under the temp profile ---
+# --- 8. no leaked MCP server children under the temp profile ---
 leaked=0
 for _ in $(seq 1 20); do
   if pgrep -f "$WORK/home/.local/share/bevy2d-editor" >/dev/null 2>&1; then leaked=1; sleep 0.25; else leaked=0; break; fi

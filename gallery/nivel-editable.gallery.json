@@ -26,7 +26,7 @@
     "name": "manual adjustments survive seeded regeneration, references after save/reopen, win/defeat pure replays, gallery instantiate + replay, binary smoke",
     "command": "CARGO_TARGET_DIR=$PWD/target bld rust cargo test --manifest-path examples/rust-consumer/Cargo.toml --test nivel622"
   },
-  "sdk_example": "cargo run --manifest-path examples/rust-consumer/Cargo.toml --bin nivel-editable -- --project-dir <proj> --seed 42; editor-scene-cli gallery-instantiate --project-dir <proj> --id gallery.nivel-editable",
+  "example": "cargo run --manifest-path examples/rust-consumer/Cargo.toml --bin nivel-editable -- --project-dir <proj> --seed 42; editor-scene-cli gallery-instantiate --project-dir <proj> --id gallery.nivel-editable",
   "default_target_path": "scenes/nivel622.scene.json",
   "tags": ["kit-03", "blueprint", "character-blueprint", "world-studio", "gameplay-lab", "playable"]
 }

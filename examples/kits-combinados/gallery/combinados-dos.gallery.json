@@ -19,6 +19,6 @@
     "name": "combinacion_completa_task597",
     "command": "cargo test --manifest-path examples/kits-combinados/Cargo.toml"
   },
-  "sdk_example": "SceneService::gallery_preview(root, \"gallery.combinados-dos\", request)",
+  "example": "SceneService::gallery_preview(root, \"gallery.combinados-dos\", request)",
   "tags": ["kits-combinados", "task-597"]
 }

@@ -33,6 +33,6 @@
     "name": "native and sandbox platformer fragment determinism, budgets, permissions and uninstall policy",
     "command": "CARGO_TARGET_DIR=$PWD/target bld rust cargo test -p editor-application --test generators"
   },
-  "sdk_example": "editor-scene-cli gallery-instantiate --project-dir <proj> --id gallery.platformer-fragment --seed 42",
+  "example": "editor-scene-cli gallery-instantiate --project-dir <proj> --id gallery.platformer-fragment --seed 42",
   "tags": ["platformer", "generator", "level", "seeded"]
 }
