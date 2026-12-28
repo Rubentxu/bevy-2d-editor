@@ -94,7 +94,7 @@ d = json.load(open('$WORK/caps.json'))
 from collections import Counter
 c = Counter(x['status'] for x in d['capabilities'])
 print(f\"inventory={len(d['capabilities'])} available={c['available']} ui-only={c['ui-only']} not-implemented={c['not-implemented']}\")
-assert len(d['capabilities']) == 75
+assert len(d['capabilities']) == 130
 ")"
 else
   step discover-cli FAIL "editor-scene-cli capabilities failed: $(cat "$WORK/logs/caps.err" 2>/dev/null)"
@@ -227,7 +227,7 @@ elif [ ! -x "$CODE_MODE" ]; then
 else
   cat >"$WORK/program.mjs" <<'EOF'
 const found = await mcp.discover({ limit: 100 });
-if (found.total !== 75) throw new Error(`discover total ${found.total}`);
+if (found.total !== 130) throw new Error(`discover total ${found.total}`);
 const created = await mcp.sceneCreate({
   path: "scenes/journey.scene.json", scene_id: "journey", name: "Journey",
 });
@@ -279,8 +279,8 @@ fi
 # --- 6. Diagnose by causal events (TASK-178) ------------------------
 if run_logged diagnose.log $CARGO test $OFFLINE -p examples-bevy-harness \
      --test causal_observability -- --ignored \
-   && grep -q "test result: ok. 5 passed" "$WORK/logs/diagnose.log"; then
-  step diagnose PASS "causal_observability (5 tests: real pickup/movement/jump/patrol events, metrics=queries, failed-jump diagnosed by stage, receipt binds artefact identity and rejects stale)"
+   && grep -q "test result: ok. 8 passed" "$WORK/logs/diagnose.log"; then
+  step diagnose PASS "causal_observability (8 tests: real pickup/movement/jump/patrol events, metrics=queries, failed-jump diagnosed by stage, provenance observed-vs-inferred, receipt binds artefact identity+environment and rejects stale, incremental query far smaller than full dump)"
 else
   step diagnose FAIL "causal observability tests failed; tail: $(grep -E 'FAILED|failures:|test result' "$WORK/logs/diagnose.log" | tail -n 3 | tr '\n' ' ')"
 fi

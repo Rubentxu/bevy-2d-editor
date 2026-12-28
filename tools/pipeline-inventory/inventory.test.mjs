@@ -437,6 +437,12 @@ test("TASK-403 profiles are explicit: quick pins the gate proofs, all discovers"
   // measuring quick(14) wall 1.092 s before vs quick(16) 1.311 s
   // after on this machine (+~0.22 s, inside the 30 s budget top);
   // both PASS headless (29 and 47 assertions).
+  // TASK-642 pin refresh: 16 -> 18. webmcp-host-build (TASK-641) and
+  // webmcp-runtime-host (TASK-628) were already pinned in
+  // node-proofs.mjs quick without refreshing this pin; the full
+  // quick(18) profile re-measured 5.083 s warm on this machine in
+  // TASK-642 (inside the 30 s budget top), both proofs PASS
+  // headless over real loopback sockets.
   assert.deepEqual(profileProofs("quick", REPO), [
     "frontend/src/services/webmcp-adapter.test.ts",
     "frontend/src/hooks/useDockPrefs.migration.test.ts",
@@ -454,6 +460,8 @@ test("TASK-403 profiles are explicit: quick pins the gate proofs, all discovers"
     "frontend/src/components/addComponentCatalog.test.ts",
     "frontend/src/services/play-window-handoff.test.ts",
     "frontend/src/services/build-export-handoff.test.ts",
+    "frontend/src/services/webmcp-host-build.test.ts",
+    "frontend/src/services/webmcp-runtime-host.test.ts",
   ]);
   assert.deepEqual(PROFILES.quick, profileProofs("quick", REPO));
   assert.equal(profileProofs("nope", REPO), null);

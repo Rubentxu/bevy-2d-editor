@@ -236,6 +236,14 @@ pipeline {
                 // configs (own ports; :5173 untouched).
                 sh("bld e2e npx playwright test --config=playwright.task581.config.ts tests/task581-play-window.spec.ts")
                 sh("bld e2e npx playwright test --config=playwright.task586.config.ts tests/task586-build-export.spec.ts")
+                // TASK-642: R22 orphan specs wired titular-only under
+                // their focal configs (own vite ports 53595/53619 +
+                // mock-ai-proxy webServer, never the shared :5173
+                // cohort server; TASK-592 pattern). task595 declares
+                // its titular file via testMatch; task619 names it
+                // explicitly (its focal config has no testMatch).
+                sh("bld e2e npx playwright test --config=playwright.task595.config.ts tests/task595-logic-degraded-recovery.spec.ts")
+                sh("bld e2e npx playwright test --config=playwright.task619.config.ts tests/task619-ux-loop.spec.ts")
                 sh("bld e2e npx playwright test --config=playwright.full.config.ts")
             }
         }

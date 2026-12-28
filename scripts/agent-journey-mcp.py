@@ -88,8 +88,8 @@ def main() -> int:
         found = call("discover", {"limit": 100})
         total = found.get("total")
         items = found.get("items") or found.get("capabilities") or []
-        assert total == 75, f"discover total must be 75, got {total}"
-        assert len(items) == 75, f"discover limit=100 must return 75 items, got {len(items)}"
+        assert total == 130, f"discover total must be 130, got {total}"
+        assert len(items) == 100, f"discover limit=100 must return one 100-item page, got {len(items)}"
         checks.append(f"discover total={total} items={len(items)}")
 
         described = call("describe", {"id": "scene.create"})
