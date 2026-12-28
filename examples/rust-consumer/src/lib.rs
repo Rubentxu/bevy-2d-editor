@@ -42,6 +42,11 @@ pub mod campana;
 /// recipes — see the module docs.
 pub mod nivel;
 
+/// TASK-631 (KIT-04): segundo juego sobre el mismo kit —
+/// entrenamiento con cronómetro/checkpoint/menú y copia derivada
+/// migrada, sin depender del nombre del primer juego.
+pub mod segundo_juego;
+
 use std::path::{Path, PathBuf};
 
 use editor_application::scene_service::{SceneService, SemanticError};

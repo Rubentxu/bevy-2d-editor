@@ -32,6 +32,25 @@ path = "src/bin/lumi-campana.rs"
 name = "nivel-editable"
 path = "src/bin/nivel-editable.rs"
 
+# TASK-631 (KIT-04): segundo juego — entrenamiento (cronometro,
+# checkpoint, retorno a menu sin campana) y proyecto derivado
+# migrado sobre una copia, ambos sobre el mismo kit.
+[[bin]]
+name = "entrenamiento"
+path = "src/bin/entrenamiento.rs"
+
+[[bin]]
+name = "lumi-derivado"
+path = "src/bin/lumi-derivado.rs"
+
+# TASK-631: pantalla de pausa compartida (TASK-630). Opt-in para
+# no romper el contrato «sin Bevy en el grafo» del resto del
+# consumidor (TASK-620/621/622): sin el feature, el binario y los
+# tests base no enlazan Bevy; la pila declarativa se consume con
+# `--features pantalla-bevy`.
+[features]
+pantalla-bevy = ["dep:editor-bevy"]
+
 [lib]
 name = "rust_consumer"
 path = "src/lib.rs"
@@ -60,3 +79,4 @@ serde_json = "1"
 # Already present transitively in the locked graph; declared
 # direct so the port does not rely on a transitive edge.
 flate2 = "1"
+editor-bevy = { path = "../../crates/editor-bevy", optional = true }

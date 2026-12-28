@@ -1,0 +1,95 @@
+{
+  "campaign": "lumi",
+  "title": "Lumi — campaña de ocho niveles (TASK-569 / LUMI-15)",
+  "version": "1.0.0",
+  "generator": {
+    "id": "gen.platformer.fragment",
+    "version": "1.0.0",
+    "route": "installed kit + native generator via execute_candidate (TASK-566 surface)"
+  },
+  "authorship": {
+    "player": { "name": "Player", "speed": 200, "jump_force": 400, "inset_x_from_left_edge": 40 },
+    "goal": { "name": "Goal", "inset_x_from_right_edge": 40, "y_rule": "one jump above the collecting lane of the highest pickup (spawn_y + 40*(k+1), k nearest to its y); the headless runtime has no downward move, so the door lane must stay reachable after the last pickup lane" },
+    "editor_name_component": "every entity carries editor.Name matching its name (fragment-normalization, harmless to all loaders)"
+  },
+  "audio": {
+    "generator": "gen.audio.synth (native, TASK-226)",
+    "entry": "render_audio_sound(seed, {preset}) — same parse+render as the registry",
+    "sounds": {
+      "salto": { "file": "audio/salto.wav", "params": { "preset": "jump" }, "seed": 5691, "event": "jump impulse (rising edge)" },
+      "recogida": { "file": "audio/recogida.wav", "params": { "preset": "coin" }, "seed": 5692, "event": "pickup collected (score increments)" },
+      "victoria": { "file": "audio/victoria.wav", "params": { "preset": "coin", "base_frequency_hz": 523.25, "end_frequency_hz": 1046.5, "duration_ms": 600 }, "seed": 5693, "event": "match outcome becomes win" }
+    },
+    "playback_hole": "no shipped profile consumes these WAVs on events yet: gameplay-runtime emits no audio events, the preview WASM build carries no bevy audio feature (TASK-226 Cargo decision), and play-scene's stack has no AudioPlugin. The campaign test wires AudioPlayer spawns on the observed events in a manual-clock App with AudioPlugin (audible playback NOT_RUN headless, same declaration as TASK-226)."
+  },
+  "effects": {
+    "pickup_burst": "gameplay-runtime pickup_burst_system (TASK-569): 6 unnamed gold sprite fragments per collected pickup, radial 120 px/s, 0.4 s life, shrink+fade; registered in the headless bundle and the preview Play chain after pickup_collision_system. No particle system existed in the repo; this reuses Sprite/Transform rendering only."
+  },
+  "transition_hole": "no in-engine door->next-scene transition exists (TASK-568 documented the same gap for zones/portals; Door/LabRule do not run this bundle). Chaining is the campaign runner run-campana.mjs: a win in level N unlocks level N+1 (separate scene, player respawned at its authored spawn via play-scene), and progress is persisted in progreso.json after every level.",
+  "levels": [
+    {
+      "id": "nivel-1",
+      "name": "El despertar (receta encaje)",
+      "hypothesis": "baseline: la receta del encaje (seed 17, TASK-566) derivada al generador produce un nivel completable sin autoría salvo héroe/meta",
+      "seed": 17,
+      "parameters": { "platform_count": 3, "pickup_count": 3, "level_width": 800, "enemy_speed": 60 },
+      "next": "nivel-2"
+    },
+    {
+      "id": "nivel-2",
+      "name": "Cinco plataformas",
+      "hypothesis": "coste de control: más plataformas flotantes (5) con la misma anchura; ¿sigue siendo completable con el mismo salto?",
+      "seed": 23,
+      "parameters": { "platform_count": 5, "pickup_count": 3, "level_width": 800, "enemy_speed": 60 },
+      "next": "nivel-3"
+    },
+    {
+      "id": "nivel-3",
+      "name": "Travesía ancha",
+      "hypothesis": "coste de recorrido: anchura 1200; ¿cuántos ticks más exige cruzar y recoger 4 semillas?",
+      "seed": 31,
+      "parameters": { "platform_count": 4, "pickup_count": 4, "level_width": 1200, "enemy_speed": 60 },
+      "next": "nivel-4"
+    },
+    {
+      "id": "nivel-4",
+      "name": "Guardián veloz",
+      "hypothesis": "coste de efectos/control: enemigo al doble de velocidad (120); el timing de la patrulla manda en la ruta",
+      "seed": 41,
+      "parameters": { "platform_count": 3, "pickup_count": 3, "level_width": 800, "enemy_speed": 120 },
+      "next": "nivel-5"
+    },
+    {
+      "id": "nivel-5",
+      "name": "Cosecha",
+      "hypothesis": "coste de render/efectos: 5 semillas; cada recogida dispara el burst procedural, se mide en ticks y en fragmentos",
+      "seed": 53,
+      "parameters": { "platform_count": 3, "pickup_count": 5, "level_width": 800, "enemy_speed": 60 },
+      "next": "nivel-6"
+    },
+    {
+      "id": "nivel-6",
+      "name": "Paso estrecho",
+      "hypothesis": "límite del generador (TASK-566): anchura 640 con la patrulla sobresaliendo del suelo (enemy_x 199 + rango 150 > borde 320 en esta semilla) — ¿sigue completable pese al defecto ya caracterizado?",
+      "seed": 62,
+      "parameters": { "platform_count": 2, "pickup_count": 2, "level_width": 640, "enemy_speed": 60 },
+      "next": "nivel-7"
+    },
+    {
+      "id": "nivel-7",
+      "name": "Solo suelo",
+      "hypothesis": "mínimo procedural: 0 plataformas flotantes; toda la altura la da el salto desde el suelo",
+      "seed": 71,
+      "parameters": { "platform_count": 0, "pickup_count": 2, "level_width": 800, "enemy_speed": 60 },
+      "next": "nivel-8"
+    },
+    {
+      "id": "nivel-8",
+      "name": "El molino final",
+      "hypothesis": "integración: anchura 1000, 6 plataformas, 4 semillas y guardián a 90 — la campaña completa encadenada",
+      "seed": 83,
+      "parameters": { "platform_count": 6, "pickup_count": 4, "level_width": 1000, "enemy_speed": 90 },
+      "next": null
+    }
+  ]
+}

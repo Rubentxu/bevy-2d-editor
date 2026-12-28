@@ -1,0 +1,212 @@
+{
+  "destino": "examples/lumi-derivado",
+  "filas": [
+    {
+      "archivo": "nivel-1.scene.json",
+      "componentes_anadidos": [
+        "player/translation.y+16",
+        "player/game.PlatformProfile",
+        "player/game.PlatformCollider",
+        "ground/game.PlatformCollider",
+        "platform_0/game.PlatformCollider",
+        "platform_1/game.PlatformCollider",
+        "platform_2/game.PlatformCollider"
+      ],
+      "entidades_derivadas": 10,
+      "entidades_migradas": [
+        "player",
+        "ground",
+        "platform_0",
+        "platform_1",
+        "platform_2"
+      ],
+      "entidades_origen": 10,
+      "entidades_sin_cambio": 5,
+      "escena": "nivel-1",
+      "hash_derivado": "46efbd73ad9b0dfb29fb63fe52990362a3c1c1d506863cde68562e3f3834b46c",
+      "hash_origen": "7136e66ce441843a2daf78b3bf2051d3ae7ecc500666361b1e7e50bf5c8646f0"
+    },
+    {
+      "archivo": "nivel-2.scene.json",
+      "componentes_anadidos": [
+        "player/translation.y+16",
+        "player/game.PlatformProfile",
+        "player/game.PlatformCollider",
+        "ground/game.PlatformCollider",
+        "platform_0/game.PlatformCollider",
+        "platform_1/game.PlatformCollider",
+        "platform_2/game.PlatformCollider",
+        "platform_3/game.PlatformCollider",
+        "platform_4/game.PlatformCollider"
+      ],
+      "entidades_derivadas": 12,
+      "entidades_migradas": [
+        "player",
+        "ground",
+        "platform_0",
+        "platform_1",
+        "platform_2",
+        "platform_3",
+        "platform_4"
+      ],
+      "entidades_origen": 12,
+      "entidades_sin_cambio": 5,
+      "escena": "nivel-2",
+      "hash_derivado": "34e50b17704cbf87a0d89754e21a63220a648a5e1697b1a00b25ab68ae07b52e",
+      "hash_origen": "91d417bccb41628c95937faa7bd2ff1be74611fa59dc6e3605f6fb3433ae7793"
+    },
+    {
+      "archivo": "nivel-3.scene.json",
+      "componentes_anadidos": [
+        "player/translation.y+16",
+        "player/game.PlatformProfile",
+        "player/game.PlatformCollider",
+        "ground/game.PlatformCollider",
+        "platform_0/game.PlatformCollider",
+        "platform_1/game.PlatformCollider",
+        "platform_2/game.PlatformCollider",
+        "platform_3/game.PlatformCollider"
+      ],
+      "entidades_derivadas": 12,
+      "entidades_migradas": [
+        "player",
+        "ground",
+        "platform_0",
+        "platform_1",
+        "platform_2",
+        "platform_3"
+      ],
+      "entidades_origen": 12,
+      "entidades_sin_cambio": 6,
+      "escena": "nivel-3",
+      "hash_derivado": "40eba3ba326d34402c202a74f4c68706ddc01b10626636b3b03a3f965eaeaa53",
+      "hash_origen": "9f54021789b6a4a8fc1cdd71b78bc53fc545d8fc1a344a31d55d1e7b5475d586"
+    },
+    {
+      "archivo": "nivel-4.scene.json",
+      "componentes_anadidos": [
+        "player/translation.y+16",
+        "player/game.PlatformProfile",
+        "player/game.PlatformCollider",
+        "ground/game.PlatformCollider",
+        "platform_0/game.PlatformCollider",
+        "platform_1/game.PlatformCollider",
+        "platform_2/game.PlatformCollider"
+      ],
+      "entidades_derivadas": 10,
+      "entidades_migradas": [
+        "player",
+        "ground",
+        "platform_0",
+        "platform_1",
+        "platform_2"
+      ],
+      "entidades_origen": 10,
+      "entidades_sin_cambio": 5,
+      "escena": "nivel-4",
+      "hash_derivado": "e40ec2aa20307bc883126f1554602b51513874a48ef28790adc815c7f98ca0cd",
+      "hash_origen": "4ba75955d72e7cd68d7579e08b55134919873830f70749a229b9f7f9ebd6493b"
+    },
+    {
+      "archivo": "nivel-5.scene.json",
+      "componentes_anadidos": [
+        "player/translation.y+16",
+        "player/game.PlatformProfile",
+        "player/game.PlatformCollider",
+        "ground/game.PlatformCollider",
+        "platform_0/game.PlatformCollider",
+        "platform_1/game.PlatformCollider",
+        "platform_2/game.PlatformCollider"
+      ],
+      "entidades_derivadas": 12,
+      "entidades_migradas": [
+        "player",
+        "ground",
+        "platform_0",
+        "platform_1",
+        "platform_2"
+      ],
+      "entidades_origen": 12,
+      "entidades_sin_cambio": 7,
+      "escena": "nivel-5",
+      "hash_derivado": "b0d91774614b360eff147b730dd3d2f8e1a02b38c23b3146d285f204ae67c9d5",
+      "hash_origen": "11b9f0c71709dc7bc3f4ea8d5982828189f5651547aac1407916a1d62e011d1c"
+    },
+    {
+      "archivo": "nivel-6.scene.json",
+      "componentes_anadidos": [
+        "player/translation.y+16",
+        "player/game.PlatformProfile",
+        "player/game.PlatformCollider",
+        "ground/game.PlatformCollider",
+        "platform_0/game.PlatformCollider",
+        "platform_1/game.PlatformCollider"
+      ],
+      "entidades_derivadas": 8,
+      "entidades_migradas": [
+        "player",
+        "ground",
+        "platform_0",
+        "platform_1"
+      ],
+      "entidades_origen": 8,
+      "entidades_sin_cambio": 4,
+      "escena": "nivel-6",
+      "hash_derivado": "d16d7fb295df0c559d9472b1542d3c50d6275449ecca53329769c16976085861",
+      "hash_origen": "330e5c484adc3ae20b494e7917aa3f5b92ab048ac0496d7e50f1299ff43514e7"
+    },
+    {
+      "archivo": "nivel-7.scene.json",
+      "componentes_anadidos": [
+        "player/translation.y+16",
+        "player/game.PlatformProfile",
+        "player/game.PlatformCollider",
+        "ground/game.PlatformCollider"
+      ],
+      "entidades_derivadas": 6,
+      "entidades_migradas": [
+        "player",
+        "ground"
+      ],
+      "entidades_origen": 6,
+      "entidades_sin_cambio": 4,
+      "escena": "nivel-7",
+      "hash_derivado": "599907939ec0a23a922bac2d757701a73a5306ac3106845f50c8a2689348009a",
+      "hash_origen": "f868d67efb46933a3604b1b691ca441742316f19cf593bda1a791bad1e533542"
+    },
+    {
+      "archivo": "nivel-8.scene.json",
+      "componentes_anadidos": [
+        "player/translation.y+16",
+        "player/game.PlatformProfile",
+        "player/game.PlatformCollider",
+        "ground/game.PlatformCollider",
+        "platform_0/game.PlatformCollider",
+        "platform_1/game.PlatformCollider",
+        "platform_2/game.PlatformCollider",
+        "platform_3/game.PlatformCollider",
+        "platform_4/game.PlatformCollider",
+        "platform_5/game.PlatformCollider"
+      ],
+      "entidades_derivadas": 14,
+      "entidades_migradas": [
+        "player",
+        "ground",
+        "platform_0",
+        "platform_1",
+        "platform_2",
+        "platform_3",
+        "platform_4",
+        "platform_5"
+      ],
+      "entidades_origen": 14,
+      "entidades_sin_cambio": 6,
+      "escena": "nivel-8",
+      "hash_derivado": "b36ffd9d423bc1dd50acd39e07e255b2a99e18906554538d2960075b8e35d25d",
+      "hash_origen": "384c06350efb2e296fa7d32a5addd0a9936c9b86cc0f262357f385a5945334cc"
+    }
+  ],
+  "kit": "kit-plataforma-631",
+  "nota_origen": "escenas = HEAD al derivar (pre-TASK-633: TASK-633 no modifico scenes/; su trabajo en curso toca gameplay-runtime y gravedad/resultados-590.json, no las escenas de campana)",
+  "origen": "examples/lumi/campana"
+}

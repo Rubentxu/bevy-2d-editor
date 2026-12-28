@@ -340,6 +340,150 @@ play-scene --scene examples/rust-consumer/fixtures/nivel622.scene.json \
   valida; el muestreo raster de attachments sigue siendo el
   placeholder declarado por Character Blueprint (C14).
 
+## TASK-631 (KIT-04): las piezas de LUMI sirven en un segundo juego
+
+Quinto escenario: el módulo `rust_consumer::segundo_juego` crea un
+**entrenamiento** (cronómetro, checkpoint y retorno al menú sin
+campaña) y **migra la campaña sobre una copia** cotejada escena a
+escena, ambos sobre el mismo kit que TASK-622/630. Sin sistemas
+copiados y sin que ningún identificador del kit dependa del nombre
+del primer juego.
+
+### Reproducción previa (qué impedía reusar el kit tal cual)
+
+1. **Pantalla no consumible**: `editor-bevy` no estaba en el grafo
+   de este consumidor («sin Bevy», TASK-620/621/622); importar
+   `editor_bevy::ScreenStack` fallaba con E0433 (sonda roja antes
+   de la entrega). Resuelto con dependencia **opcional** tras el
+   feature `pantalla-bevy`: sin el feature, el consumidor sigue
+   sin Bevy y compila igual.
+2. **Movimiento no aplicable a las escenas originales**: el héroe
+   original solo trae `game.PlayerController` legado y
+   suelo/plataformas no traen `game.PlatformCollider` →
+   `jump_control_report` = `Legacy` y `platform_rects_from_doc`
+   = `[]` (fijado por el test `original_lumi_aun_no_usa_el_kit_*`).
+   La migración añade exactamente al kit; el original no se toca.
+3. **Sin cronómetro/checkpoint/menú**: no existían slots así en el
+   blueprint de TASK-622; son estado de consumo sobre el gate
+   compartido (`Entrenamiento`), sin tocar el core.
+
+### El kit compartido (una implementación, dos proyectos)
+
+| Pieza | Implementación única | Entrenamiento | Copia derivada |
+|---|---|---|---|
+| Movimiento | `kit` (`jump_control_report`, `platform_rects_from_doc`, `simulate_actor` sobre `platform_step`) | héroe con perfil 650/1400/900 autorado por el blueprint | perfil + colliders añadidos por la migración (mismos valores) |
+| Lógica | `nivel::GateSemillas` vía `Entrenamiento` | `semilla_0..2` | `pickup_*` descubiertos del documento |
+| Pausa | `editor_bevy::screen_flow::ScreenStack` (TASK-630) + `configuracion_pantallas()` de este módulo | misma pila, `host:quit_to_menu` → menú | misma pila (misma función) |
+| Autoría | `SceneService` (misma superficie que la GUI) | crear/guardar/reabrir + registro en `extension_data[segundo_juego631]` | lectura del original + escritura solo en la copia |
+
+### Entrenamiento (`entrenamiento`)
+
+```sh
+cargo run --manifest-path examples/rust-consumer/Cargo.toml \
+  --features pantalla-bevy --bin entrenamiento -- --project-dir /ruta/entrenamiento
+```
+
+Crea el nivel del blueprint TASK-622 (semilla 631) y registra
+`cronometro_hz=60`, `checkpoint_inicial` (spawn del héroe) y la
+configuración de pantallas. La sesión (`Entrenamiento`) es
+cronómetro por ticks de 1/60 s (se congela con la pausa; el
+checkpoint es un split: restaura posición y conjunto confirmado
+del gate, **no** rebobina el tiempo; sin checkpoint, el peligro
+reinicia el intento), gate de semillas compartido (la salida
+responde una vez) y retorno al menú que descarta el intento sin
+registrar avance alguno (no hay `CampaignRunner` en este
+consumidor). Ruta medida por el binario: 600 ticks → semilla →
+checkpoint → semilla → peligro (restaura, total 1) → 300 ticks
+(`00:15.00`) → salida bloqueada → 3/3 → `AbiertaUnaVez` →
+`YaAbierta` → menú (`00:00.00`, total 0).
+
+### Copia derivada (`lumi-derivado`, `examples/lumi-derivado/`)
+
+```sh
+cargo run --manifest-path examples/rust-consumer/Cargo.toml \
+  --bin lumi-derivado -- --origen examples/lumi/campana --destino examples/lumi-derivado
+```
+
+Copia `campana.json` y `scripts/*.win.txt` byte a byte y migra
+cada `scenes/nivel-*.scene.json` añadiendo **solo** esto por
+escena (ver `derivacion-631.json` en la copia, con hashes
+canónicos origen/derivado por escena): `game.PlatformProfile`
+(650/1400/900) y `game.PlatformCollider` (16×16) al héroe,
+`translation.y+16` del héroe (las cajas del kit tienen origen en
+el centro; la translación legada apoya el origen sobre el suelo
+y hundiría al actor medio cuerpo), `game.PlatformCollider` a
+suelo/plataformas con la regla de semiejes del kit, y el registro
+`segundo_juego631` en la raíz del documento. El resto de
+entidades compara **idéntico por valor** (p. ej. nivel-1:
+10 entidades, 5 sin cambio, 5 migradas). **Procedencia**: la
+copia refleja las escenas **pre-TASK-633** (= HEAD al derivar;
+TASK-633 no había modificado `scenes/` — su trabajo en curso
+toca `gameplay-runtime` y `gravedad/resultados-590.json`).
+
+### Evidencia por AC
+
+```sh
+CARGO_TARGET_DIR=$PWD/target bld rust cargo test \
+  --manifest-path examples/rust-consumer/Cargo.toml \
+  --test segundo_juego631 --features pantalla-bevy   # 6 passed
+```
+
+- **AC1**: entrenamiento y derivado miden `Profile 650` con las
+  mismas funciones de `kit`, aterrizan en el suelo simulado
+  (`salto_simulado_apoya`), acreditan por el mismo
+  `GateSemillas` (duplicado no cuenta, salida una vez, id
+  desconocido falla) y recorren la **misma traza de pausa**
+  `Playing → Paused → Settings → Paused → EnMenu` conduciendo
+  el `ScreenStack` real (Escape, settings vuelve a pausa, quit
+  consumido por el host; cronómetro congelado en pausa).
+- **AC2**: ambos proyectos se crean/abren en instalaciones
+  limpias (directorios temporales inexistentes, que se limpian
+  solos); las 8 escenas derivadas abren con servicio nuevo;
+  editar el entrenamiento no mueve un byte del derivado ni del
+  original, y viceversa; derivar dos veces produce hashes
+  idénticos; el original conserva bytes exactos y apertura por
+  `SceneService` (solo lectura: derivar nunca escribe en él).
+- **AC3**: `crear_entrenamiento` registra los pasos manuales
+  con tiempos (`crear-nivel-blueprint-622`,
+  `registrar-entrenamiento-y-guardar`,
+  `sonda-primer-error-de-autoria`, `reabrir-y-medir-con-kit`),
+  el primer error de autoría (`speed="abc"` →
+  `invalid_input`, sin escribir: la revisión queda estable; una
+  segunda sonda por revisión obsoleta también se rechaza) y los
+  tiempos del intento (`00:10.00`/`00:15.00`, checkpoint como
+  split). Superficie GUI: las mismas operaciones tipadas que
+  emite la GUI, ejercidas in-process (ver NOT_RUN).
+
+### NOT_RUN (declarado)
+
+- **Ventana/`play-window` y navegador**: la pila se consume
+  in-process. El Player `play-window` aún no consume la pila de
+  TASK-630 (conserva P/Escape/Q propios; cablearlo era contrato
+  fuera de reserva y no se fuerza). Sin panel web de galería:
+  añadir entrada a la galería exigiría tocar el pin del corpus
+  en `editor-application` (zona ajena con trabajo en curso), así
+  que la superficie GUI es la API tipada compartida, no el
+  navegador.
+- **Scripts `*.win.txt` legados sobre la copia derivada**: se
+  copiaron byte a byte como referencia, pero la física de perfil
+  no reproduce la trayectoria escalonada legada (+40 por pulso):
+  `play-scene` sobre el derivado nivel-1 da
+  `RESULT outcome=lose_enemy score=2/3 ticks=33` frente a
+  `win 3/3 ticks=35` del original. El derivado sí se mueve,
+  salta y recoge con el kit en el runner real (2/3 antes de
+  tocar el enemigo); una ruta ganadora con inputs re-autorados
+  para el arco de perfil queda **NOT_RUN**.
+- **`lumi_rs03::gravity_levels_*` en rojo por WIP ajeno**: la
+  sesión de TASK-633 está añadiendo `simulation_rules_version`
+  (`sim-rules-v2-60hz`) a las escenas generadas desde
+  `gameplay-runtime`, lo que rompe esa igualdad canónica
+  preexistente. No procede de esta entrega (ninguna ruta 631
+  toca `campana.rs`); verificado en el momento del cierre.
+- **Arranque del original en ventana**: la apertura/edición del
+  proyecto original se conserva por construcción (solo lectura
+  en la derivación, bytes idénticos antes/después en tests); el
+  arranque interactivo con display no se ejercita.
+
 ## Fuera del árbol
 
 El crate declara `[workspace]` propio y depende por path relativo
