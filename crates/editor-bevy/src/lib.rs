@@ -356,11 +356,11 @@ pub struct TransformSnapshot {
 // callers in lib.rs continue to work without modification.
 use crate::state::{
     HOT_RELOAD_BUS_FALLBACK, HotReloadRequest, PLAY_MODE_REQUEST_FALLBACK, PlayModeRequest,
-    SCENE_REGISTRY, get_asset_catalog_warnings, with_asset_body_cache,
-    with_asset_body_cache_mut, with_asset_catalog, with_asset_catalog_mut, with_asset_doc,
-    with_asset_doc_and_log_mut, with_asset_doc_mut, with_asset_log, with_asset_log_mut,
-    with_logic_graph, with_logic_graph_catalog, with_logic_graph_catalog_mut, with_logic_graph_mut,
-    with_logic_log, with_logic_log_mut,
+    SCENE_REGISTRY, clear_asset_catalog_warnings, get_asset_catalog_warnings, mark_dirty,
+    with_asset_body_cache, with_asset_body_cache_mut, with_asset_catalog, with_asset_catalog_mut,
+    with_asset_doc, with_asset_doc_and_log_mut, with_asset_doc_mut, with_asset_log,
+    with_asset_log_mut, with_logic_graph, with_logic_graph_catalog, with_logic_graph_catalog_mut,
+    with_logic_graph_mut, with_logic_log, with_logic_log_mut, with_registry, with_registry_mut,
 };
 // Also import binding registry helpers for tests
 use crate::state::{with_binding_registry, with_binding_registry_mut};
@@ -1647,19 +1647,32 @@ pub(crate) async fn js_load_binary(path: &str) -> Result<Vec<u8>, String> {
 }
 
 /// List all scene names from `project.json`.
-/// TASK-712: workflow owned by `scene_session::list_scenes`.
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen]
 pub async fn list_scenes() -> Result<JsValue, JsValue> {
-    scene_session::list_scenes().await
+    if !js_exists(PROJECT_FILE).await {
+        return serde_wasm_bindgen::to_value(&Vec::<String>::new())
+            .map_err(|e| JsValue::from_str(&e.to_string()));
+    }
+    let json_str = js_load_file(PROJECT_FILE)
+        .await
+        .map_err(|e| JsValue::from_str(&e))?;
+    let mut project: ProjectMetadata = serde_json::from_str(&json_str)
+        .map_err(|e| JsValue::from_str(&format!("Parse error: {}", e)))?;
+    // SEM-5 (SDD-0046 S3): migrate old project formats; future versions
+    // surface a typed error (never a silent empty project).
+    let v = editor_model::migration::parse_version_string("ProjectMetadata", &project.version)
+        .map_err(|e| JsValue::from_str(&e.to_string()))?;
+    editor_model::migration::migrate::project_metadata(v, &mut project)
+        .map_err(|e| JsValue::from_str(&e.to_string()))?;
+    serde_wasm_bindgen::to_value(&project.scenes).map_err(|e| JsValue::from_str(&e.to_string()))
 }
 
 /// Check if `project.json` exists in OPFS.
-/// TASK-712: delegated to `scene_session::project_exists`.
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen]
 pub async fn project_exists() -> bool {
-    scene_session::project_exists().await
+    js_exists(PROJECT_FILE).await
 }
 
 /// Internal helper: await a JS Promise and return its resolved JsValue.
@@ -1689,8 +1702,43 @@ extern "C" {
     fn opfs_delete_file_raw(path: &str) -> js_sys::Promise;
 }
 
-// `update_project_metadata` moved to `scene_session` in TASK-712
-// (its only caller, the save-scene workflow, moved with it).
+#[cfg(target_arch = "wasm32")]
+async fn update_project_metadata(scene_name: &str) -> Result<(), String> {
+    // Direct OPFS calls during transition — this function will also migrate
+    // to PROJECT_STORE in a future PR.
+    let project = if js_exists(PROJECT_FILE).await {
+        match js_load_file(PROJECT_FILE).await {
+            Ok(json_str) => {
+                match serde_json::from_str::<ProjectMetadata>(&json_str) {
+                    Ok(mut pm) => {
+                        // SEM-5 (SDD-0046 S3): upgrade old formats; reject
+                        // future versions instead of silently defaulting —
+                        // a silent default here would WRITE BACK an empty
+                        // project and destroy a v99 file.
+                        let v = editor_model::migration::parse_version_string(
+                            "ProjectMetadata",
+                            &pm.version,
+                        )
+                        .map_err(|e| e.to_string())?;
+                        editor_model::migration::migrate::project_metadata(v, &mut pm)
+                            .map_err(|e| e.to_string())?;
+                        pm
+                    }
+                    Err(_) => ProjectMetadata::default(),
+                }
+            }
+            Err(_) => ProjectMetadata::default(),
+        }
+    } else {
+        ProjectMetadata::default()
+    };
+    let mut project = project;
+    if !project.scenes.contains(&scene_name.to_string()) {
+        project.scenes.push(scene_name.to_string());
+    }
+    let json = serde_json::to_string(&project).map_err(|e| e.to_string())?;
+    js_save_file(PROJECT_FILE, &json).await
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Source Files WASM surface — CRUD for Rust source files in OPFS `sources/`
@@ -2540,133 +2588,613 @@ pub fn get_combined_schemas_json() -> String {
 // Scene Registry — multi-scene WASM surface
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// Encode a scene-lifecycle error with its historical JS shape:
-/// registry refusals as the typed `{code,message}` JSON string,
-/// everything else as its Display text (TASK-712).
-fn scene_lifecycle_error_to_js(e: scene_session::SceneLifecycleError) -> JsValue {
-    match e {
-        scene_session::SceneLifecycleError::Registry(r) => r.to_js_value(),
-        other => JsValue::from_str(&other.to_string()),
-    }
-}
-
 /// Create a new scene with the given name.
 /// Returns the actual name used (may differ if name was duplicate).
-/// TASK-712: workflow owned by `scene_session::create_scene`.
+///
+/// TASK-537: creating a scene must not steal the registry current
+/// pointer when an unregistered (provisional) document is focused —
+/// the fresh-editor boot state, where current is `None` precisely
+/// because the open document has no registry entry yet. `create`
+/// claims current whenever it is `None`, which pointed the UI's
+/// active tab at the new scene while the focus still held the
+/// provisional document: the first scene's tab vanished (reconcile
+/// case 1) and became unreachable, and edits landed in the wrong
+/// document. The prior current (None) is restored in that case;
+/// with nothing focused, `create`'s claim stands unchanged.
 #[wasm_bindgen]
 pub fn scene_create(name: &str) -> Result<String, JsValue> {
-    scene_session::create_scene(name).map_err(scene_lifecycle_error_to_js)
+    let prior_current = with_registry(|r| r.current_id());
+    let created = with_registry_mut(|r| r.create(name)).map_err(|e| e.to_js_value())?;
+    if prior_current.is_none()
+        && scene_session::active_scene_observation().doc.is_some()
+    {
+        with_registry_mut(|r| r.set_current(None));
+    }
+    Ok(created)
 }
 
 /// TASK-539: create a new scene seeded with a copy of the
-/// currently open scene's contents. TASK-712: workflow owned by
-/// `scene_session::create_scene_copy`.
+/// currently open scene's contents. This is the ONLY copy path —
+/// plain `scene_create` always starts empty; the copy source is
+/// the focused document (unsaved edits included), falling back to
+/// the registry current entry when nothing is focused. The
+/// TASK-537 focus rule applies unchanged: creating never steals
+/// the current pointer from a provisional focused document.
+/// Returns the actual name used (may differ if name was duplicate).
 #[wasm_bindgen]
 pub fn scene_create_copy(name: &str) -> Result<String, JsValue> {
-    scene_session::create_scene_copy(name).map_err(scene_lifecycle_error_to_js)
+    let source = scene_session::snapshot_active_doc().or_else(|| {
+        let current = with_registry(|r| r.current_id())?;
+        with_registry(|r| r.get(&current)).map(|entry| entry.scene)
+    });
+    let source = source
+        .ok_or_else(|| JsValue::from_str("scene_create_copy: no current scene to copy from"))?;
+    let prior_current = with_registry(|r| r.current_id());
+    let created =
+        with_registry_mut(|r| r.create_with_document(name, source)).map_err(|e| e.to_js_value())?;
+    if prior_current.is_none() && scene_session::active_scene_observation().doc.is_some() {
+        with_registry_mut(|r| r.set_current(None));
+    }
+    Ok(created)
 }
 
 /// Probe a scene switch. Returns `SwitchResult` indicating whether
-/// the switch happened directly or requires a dirty-prompt
-/// round-trip. TASK-712: workflow owned by `scene_session::switch_scene`.
+/// the switch happened directly or requires a dirty-prompt round-trip.
+///
+/// - If `switched: true`: the scene was switched immediately (source was clean).
+/// - If `dirty_prompt_required: true`: frontend must show dialog, then call
+///   `scene_switch_commit(target_id)` after user resolves Save/Discard.
 #[wasm_bindgen]
 pub fn scene_switch(id: &str) -> Result<JsValue, JsValue> {
-    let result = scene_session::switch_scene(id).map_err(scene_lifecycle_error_to_js)?;
+    // TASK-138 note: the UI guard is frontend-side (`logState.dirty`,
+    // TASK-28 design); this probe remains the second line of defence
+    // via the registry entry flag. A stricter backend pre-check here
+    // was tried and reverted: bridge callers use scene_switch as a
+    // setup primitive and must keep the historical semantics.
+    let result = with_registry(|r| r.switch(id)).map_err(|e| e.to_js_value())?;
+
+    if result.switched {
+        // Perform the value-swap: store current to registry, load target into thread_locals
+        perform_scene_swap(&result.source_name, id)
+            .map_err(|e| JsValue::from_str(&e.to_string()))?;
+    }
+
     serde_wasm_bindgen::to_value(&result).map_err(|e| JsValue::from_str(&e.to_string()))
 }
 
 /// Commit a scene switch after the user resolves the dirty prompt.
-/// TASK-712: workflow owned by `scene_session::switch_scene_commit`.
+/// Call this ONLY after Save or Discard has cleared the source's dirty flag.
 #[wasm_bindgen]
 pub fn scene_switch_commit(id: &str) -> Result<(), JsValue> {
-    scene_session::switch_scene_commit(id).map_err(scene_lifecycle_error_to_js)
+    // Get the current id before we overwrite it (clone for use after lock release)
+    let old_id =
+        with_registry(|r| r.current_id()).ok_or_else(|| JsValue::from_str("No current scene"))?;
+
+    with_registry_mut(|r| r.commit_switch(id)).map_err(|e| e.to_js_value())?;
+
+    // Perform value-swap (old_id is owned, so safe to use after lock release)
+    perform_scene_swap(&old_id, id).map_err(|e| JsValue::from_str(&e.to_string()))?;
+    Ok(())
 }
 
-/// TASK-138: Discard-and-switch in one step. TASK-712: workflow
-/// owned by `scene_session::discard_and_switch`.
+/// TASK-138: Discard-and-switch in one step. Reverts the current
+/// scene to its saved baseline BEFORE the swap stores the focus, so
+/// unsaved edits do not survive in the registry (the old Discard
+/// path called `scene_switch_commit`, whose swap stored the dirty
+/// focus doc+log back into the source entry).
 #[wasm_bindgen]
 pub fn scene_discard_and_switch(id: &str) -> Result<(), JsValue> {
-    scene_session::discard_and_switch(id).map_err(scene_lifecycle_error_to_js)
+    let old_id =
+        with_registry(|r| r.current_id()).ok_or_else(|| JsValue::from_str("No current scene"))?;
+
+    // Real discard: registry entry + focus return to the baseline
+    // (created doc if never saved, last-saved doc otherwise).
+    scene_session::discard_active_scene()
+        .map_err(|e| JsValue::from_str(&format!("Failed to discard scene: {}", e)))?;
+
+    with_registry_mut(|r| r.commit_switch(id)).map_err(|e| e.to_js_value())?;
+
+    perform_scene_swap(&old_id, id).map_err(|e| JsValue::from_str(&e.to_string()))?;
+    Ok(())
+}
+
+/// Perform the actual value-swap between scenes.
+/// Stores current focus to registry[old_id], then loads registry[new_id]
+/// into the focus.
+fn perform_scene_swap(
+    old_id: &str,
+    new_id: &str,
+) -> Result<(), scene_session::SceneSessionError> {
+    scene_session::swap_scene(old_id, new_id)?;
+
+    // restore the registry key as current after the swap (replace_active_doc
+    // sets the registry current to the DOC's internal scene_id, which is NOT
+    // the registry key — that breaks the name-keyed registry).
+    with_registry_mut(|r| r.set_current(Some(new_id.to_string())));
+
+    mark_dirty();
+    Ok(())
 }
 
 /// Delete a scene. Fails if it's the last remaining scene.
-/// TASK-712: workflow owned by `scene_session::delete_scene`.
 #[wasm_bindgen]
 pub fn scene_delete(id: &str) -> Result<(), JsValue> {
-    scene_session::delete_scene(id).map_err(|e| e.to_js_value())
+    with_registry_mut(|r| r.delete(id)).map_err(|e| e.to_js_value())
 }
 
 /// Rename a scene. Returns the actual new name (may differ if duplicate).
-/// TASK-712: workflow owned by `scene_session::rename_scene`.
 #[wasm_bindgen]
 pub fn scene_rename(id: &str, new_name: &str) -> Result<String, JsValue> {
     // TASK-15 route (b): throw a typed JS object `{ code, message }` so the
     // TS boundary can discriminate failures (e.g. `NOT_FOUND`) without
     // parsing a JSON string. Success path unchanged: `String -> string`.
-    scene_session::rename_scene(id, new_name).map_err(|e| e.to_js_object())
+    with_registry_mut(|r| r.rename(id, new_name)).map_err(|e| e.to_js_object())
 }
 
 /// List all scenes with extended metadata (id, name, isCurrent, isDirty).
-/// TASK-712: workflow owned by `scene_session::list_scenes_extended`.
 #[wasm_bindgen]
 pub fn list_scenes_extended() -> JsValue {
-    let scenes = scene_session::list_scenes_extended();
+    let mut scenes = with_registry(|r| r.list());
+    // TASK-138: the current entry's stored scene is stale while focused
+    // (edits live in the focus), so overlay the single unsaved truth.
+    // Non-current entries report their baseline-derived flag, which
+    // `store_to` recomputes at swap time.
+    let current = with_registry(|r| r.current_id());
+    if let Some(cur) = current.as_deref() {
+        let dirty = scene_session::active_scene_dirty();
+        for s in scenes.iter_mut() {
+            if s.id == cur {
+                s.is_dirty = dirty;
+            }
+        }
+    }
     serde_wasm_bindgen::to_value(&scenes).unwrap_or_else(|_| JsValue::NULL)
 }
 
 /// Get the current scene ID.
-/// TASK-712: delegated to `scene_session::registry_current_scene_id`.
 #[wasm_bindgen]
 pub fn get_current_scene_id() -> Option<String> {
-    scene_session::registry_current_scene_id()
+    with_registry(|r| r.current_id())
 }
 
 /// List entities in a specific scene by scene ID.
 /// Returns a vector of { stable_id, local_id, name } for each entity.
-/// TASK-712: workflow owned by `scene_session::list_scene_entities`.
 #[wasm_bindgen]
 pub fn list_scene_entities(scene_id: &str) -> JsValue {
-    let result = scene_session::list_scene_entities(scene_id);
+    let result: Vec<serde_json::Value> = with_registry(|r| {
+        let entry = match r.get(scene_id) {
+            Some(e) => e,
+            None => return Vec::new(),
+        };
+        entry
+            .scene
+            .entities
+            .iter()
+            .map(|e| {
+                serde_json::json!({
+                    "stable_id": e.id.as_str(),
+                    "local_id": e.local_id.as_str(),
+                    "name": e.name,
+                })
+            })
+            .collect()
+    });
     serde_wasm_bindgen::to_value(&result).unwrap_or_else(|_| JsValue::NULL)
 }
 
 /// Discard unsaved changes in a scene by reverting it to its saved
-/// baseline (TASK-138). TASK-712: workflow owned by
-/// `scene_session::discard_scene_changes`.
+/// baseline (TASK-138). The baseline is the created doc if the scene
+/// was never saved, else the last-saved/loaded doc — the previous
+/// OPFS-reload implementation errored for never-saved scenes and
+/// left the registry dirty flag wrong.
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen]
 pub async fn discard_scene_changes(id: &str) -> Result<(), JsValue> {
-    scene_session::discard_scene_changes(id)
-        .map_err(|e| JsValue::from_str(&e.to_string()))
+    let current_id = with_registry(|r| r.current_id());
+    if current_id.as_deref() == Some(id) {
+        scene_session::discard_active_scene()
+            .map_err(|e| JsValue::from_str(&format!("Failed to discard scene: {}", e)))?;
+    } else {
+        with_registry_mut(|r| {
+            let _ = r.discard_to_baseline(id);
+        });
+    }
+    mark_dirty();
+    Ok(())
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
 // load_project integration — populates SceneRegistry from OPFS
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// Load complete project: project.json + schemas + all scenes
-/// (atomic). TASK-712: workflow owned by `scene_session::load_project`;
-/// this root binding is unchanged.
+/// Warm the asset body cache by loading all scene asset bodies from OPFS.
+///
+/// Called after `load_project` clears the cache. This ensures that subsequent
+/// `place_scene_instance` calls find assets in cache without needing to load
+/// them individually.
+///
+/// For each catalog entry, loads the body file and stores it keyed by
+/// `logical_path` in the cache.
+#[cfg(target_arch = "wasm32")]
+async fn warm_asset_body_cache() {
+    use crate::scene_asset::SceneAssetDocument;
+
+    // Access the catalog that was just loaded
+    let entries: Vec<editor_model::scene_asset_catalog::SceneAssetCatalogEntry> =
+        crate::asset_state::with_asset_catalog(|cat| cat.list_all().into_iter().cloned().collect());
+
+    for entry in entries {
+        let path = &entry.logical_path;
+        let body_exists = js_exists(&persistence::asset_path(path)).await;
+        if !body_exists {
+            continue; // Skip missing bodies (catalog warnings already emitted)
+        }
+
+        match js_load_file(&persistence::asset_path(path)).await {
+            Ok(body_json) => {
+                match serde_json::from_str::<SceneAssetDocument>(&body_json) {
+                    Ok(doc) => {
+                        with_asset_body_cache_mut(|cache| {
+                            cache.insert(path.clone(), doc);
+                        });
+                    }
+                    Err(_) => {
+                        // Skip invalid JSON - catalog warnings already handle this
+                    }
+                }
+            }
+            Err(_) => {
+                // Skip load failures
+            }
+        }
+    }
+}
+
+/// Load complete project: project.json + schemas + all scenes (atomic).
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen]
 pub async fn load_project() -> Result<(), JsValue> {
-    scene_session::load_project().await
+    if !js_exists(PROJECT_FILE).await {
+        return Err(JsValue::from_str("project.json not found"));
+    }
+    let project_json = js_load_file(PROJECT_FILE)
+        .await
+        .map_err(|e| JsValue::from_str(&e))?;
+    let mut project: ProjectMetadata = serde_json::from_str(&project_json)
+        .map_err(|e| JsValue::from_str(&format!("Parse error: {}", e)))?;
+    // SEM-5 (SDD-0046 S3): migrate old project formats; future versions
+    // surface a typed error (never a silent empty project).
+    let v = editor_model::migration::parse_version_string("ProjectMetadata", &project.version)
+        .map_err(|e| JsValue::from_str(&e.to_string()))?;
+    editor_model::migration::migrate::project_metadata(v, &mut project)
+        .map_err(|e| JsValue::from_str(&e.to_string()))?;
+
+    // Step A: Clear the active-path asset body cache (H2.4; formerly `ASSET_BODY_CACHE` thread_local).
+    with_asset_body_cache_mut(|cache| {
+        cache.clear();
+    });
+
+    // Register all schemas first (so AddComponent validates against them)
+    for schema_id in &project.schemas {
+        load_schema(schema_id).await.map_err(|e| {
+            JsValue::from_str(&format!(
+                "Failed to load schema {}: {:?}",
+                schema_id,
+                e.as_string().unwrap_or_default()
+            ))
+        })?;
+    }
+
+    // Load all scenes into the registry
+    let active = project.active_scene.clone();
+    for scene_name in &project.scenes {
+        let path = persistence::scene_path(scene_name);
+        if js_exists(&path).await {
+            match js_load_file(&path).await {
+                Ok(json_str) => {
+                    let doc: SceneDocument = serde_json::from_str(&json_str).unwrap_or_else(|_| {
+                        crate::document::SceneDocument {
+                            version: "0.1".to_string(),
+                            scene_id: format!("loaded-{}", crate::time::now_nanos()),
+                            name: scene_name.clone(),
+                            entities: Vec::new(),
+                            instances: BTreeMap::new(),
+                            extension_data: BTreeMap::new(),
+                        }
+                    });
+                    let log = OperationLog::new_const();
+                    with_registry_mut(|r| r.load_scene(scene_name.clone(), doc, log));
+                }
+                Err(_) => {
+                    // Skip scenes that fail to load; they'll be absent from registry
+                }
+            }
+        }
+    }
+
+    // Set active scene (defaults to first if not specified)
+    let active_id = active.or_else(|| project.scenes.first().cloned());
+    with_registry_mut(|r| r.set_current(active_id.clone()));
+
+    // Load the active scene into SCENE_DOC thread_local for preview
+    if let Some(ref active_name) = active_id {
+        let path = persistence::scene_path(active_name);
+        if js_exists(&path).await {
+            if let Ok(json_str) = js_load_file(&path).await {
+                if let Ok(doc) = serde_json::from_str::<SceneDocument>(&json_str) {
+                    scene_session::replace_active_doc(doc)
+                        .map_err(|e| JsValue::from_str(&format!("Failed to load scene: {}", e)))?;
+                }
+            }
+        }
+    }
+
+    // Rebuild Scene Asset catalog from project.scene_assets (ADR-0008 §Decision).
+    // For each catalog entry, check if the body file exists. If missing, emit a
+    // typed CatalogWarning (S16) and KEEP the entry — never silent delete.
+    clear_asset_catalog_warnings();
+    let mut catalog = SceneAssetCatalog::new();
+    for entry in &project.scene_assets {
+        let lp = &entry.logical_path;
+        let body_exists = js_exists(&persistence::asset_path(lp)).await;
+        if !body_exists {
+            // Orphan: body file is missing. Emit typed warning and keep entry.
+            let warning = CatalogWarning {
+                code: "orphaned_index".to_string(),
+                message: format!(
+                    "asset '{}' (id={}) is listed in project.json but the body file is missing",
+                    lp, entry.asset_id
+                ),
+                asset_id: Some(entry.asset_id.clone()),
+                logical_path: Some(lp.clone()),
+            };
+            // Push warning to the session (v0.91 PR2).
+            let warning_clone = warning.clone();
+            let _ = crate::ports_bridge::with_session_mut(|sess| {
+                sess.asset_state_mut(&editor_model::ids::DocumentPath::new(
+                    crate::asset_state::ACTIVE_ASSET_PATH,
+                ))
+                .catalog_warnings
+                .push(warning_clone);
+            });
+        }
+        // Register the entry (keep it regardless of orphan status)
+        if let Err(e) = catalog.register(entry.clone()) {
+            // If registration fails (e.g., duplicate), still keep the entry in warnings
+            let warning = CatalogWarning {
+                code: "catalog_error".to_string(),
+                message: format!("failed to register asset '{}': {}", lp, e),
+                asset_id: Some(entry.asset_id.clone()),
+                logical_path: Some(lp.clone()),
+            };
+            // Push warning to the session (v0.91 PR2).
+            let warning_clone = warning.clone();
+            let _ = crate::ports_bridge::with_session_mut(|sess| {
+                sess.asset_state_mut(&editor_model::ids::DocumentPath::new(
+                    crate::asset_state::ACTIVE_ASSET_PATH,
+                ))
+                .catalog_warnings
+                .push(warning_clone);
+            });
+        }
+    }
+    // Store the rebuilt catalog in the session (v0.91 PR2).
+    // TASK-337: a lost store must fail the load, not report Ok
+    // over a session that never received the catalog.
+    let catalog_clone = catalog.clone();
+    crate::ports_bridge::with_session_mut(|sess| {
+        sess.asset_state_mut(&editor_model::ids::DocumentPath::new(
+            crate::asset_state::ACTIVE_ASSET_PATH,
+        ))
+        .catalog = Some(catalog_clone);
+    })
+    .ok_or_else(|| JsValue::from_str("editor session unavailable"))?;
+
+    // Rebuild the World catalog from project.worlds (ADR-0037).
+    // Without this, WORLD_CATALOG stays unset and every world_*_wasm
+    // call panics ("WORLD_CATALOG is not set; call set_world_catalog()
+    // first"). World entries are SceneAssetCatalogEntry with role Level,
+    // mirroring what create_world_wasm registers.
+    let mut world_catalog = SceneAssetCatalog::new();
+    for entry in &project.worlds {
+        let catalog_entry = SceneAssetCatalogEntry {
+            asset_id: entry.world_id.as_str().to_string(),
+            logical_path: entry.logical_path.clone(),
+            role: SceneAssetRole::Level,
+            current_version: entry.current_version,
+            tags: Vec::new(),
+            created_at: entry.created_at,
+            updated_at: entry.updated_at,
+            preview_resource: None,
+        };
+        let _ = world_catalog.register(catalog_entry);
+    }
+    crate::world_state::set_world_catalog(world_catalog);
+
+    // Step D4: Warm the active-path asset body cache with all scene asset bodies
+    warm_asset_body_cache().await;
+
+    Ok(())
 }
 
-/// Save the current SceneDocument to OPFS (TASK-712: workflow owned
-/// by `scene_session::save_scene`; receipt shape and signature
-/// unchanged — see `SaveSceneReceipt` there).
+/// TASK-504 (R12-A) receipt for `save_scene`: the PERSISTED snapshot's
+/// identity as returned by the write itself — destination name, the
+/// document's stable `sceneId`, and the focus revision captured with
+/// the snapshot — plus how the focus relates to that snapshot AFTER
+/// the deferred OPFS awaits (`current` / `advanced` / `otherScene` /
+/// `none`). Serialized camelCase over the existing `String` return, so
+/// the JS signature is unchanged.
+#[cfg(target_arch = "wasm32")]
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SaveSceneReceipt {
+    path: String,
+    name: String,
+    scene_id: String,
+    persisted_revision: u64,
+    current_revision: u64,
+    current_scene_id: Option<String>,
+    focus_state: &'static str,
+}
+
+/// Save the current SceneDocument to OPFS at `scenes/<name>.scene.json`.
+///
+/// TASK-504 (R12-A): confirmation is scoped to the snapshot actually
+/// written. The coherent pre-write observation captures
+/// `(scene_id, revision)`; after the awaits, only the destination
+/// entry's baseline moves to the persisted doc, and the focus is
+/// stamped/cleaned only when it still IS that revision
+/// (`confirm_focus_saved`). Edits made during the write stay dirty,
+/// a scene switch during the write is never renamed or cleaned, and
+/// no other registry entry is touched — the frontend confirms from
+/// the returned receipt instead of reloading the whole project.
+/// Returns the JSON receipt ([`SaveSceneReceipt`]).
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen]
 pub async fn save_scene(name: &str) -> Result<String, JsValue> {
-    scene_session::save_scene(name).await
+    let observation = scene_session::active_scene_observation();
+    let mut doc = observation
+        .doc
+        .clone()
+        .ok_or_else(|| JsValue::from_str("No scene loaded — call load_scene_json first"))?;
+    let persisted_scene_id = doc.scene_id.clone();
+    // Revision half of the coherent observation token ("{revision}:{scene_id}").
+    let persisted_revision: u64 = observation
+        .revision_token
+        .split(':')
+        .next()
+        .and_then(|r| r.parse().ok())
+        .unwrap_or(0);
+    // TASK-138 (D137-B): stamp the save name into the document itself.
+    // Previously only the OPFS filename/project list got `name`; the
+    // focused doc kept its stale internal name (e.g. "Default Scene"
+    // for a scene created as Audit137A), and the value-swap at switch
+    // stored that doc back into the registry entry — renaming the tab.
+    doc.name = name.to_string();
+    let doc_json =
+        serde_json::to_string(&doc).map_err(|e| JsValue::from_str(&format!("serialize: {e}")))?;
+
+    let path = persistence::scene_path(name);
+    js_save_file(&path, &doc_json)
+        .await
+        .map_err(|e| JsValue::from_str(&e))?;
+
+    update_project_metadata(name)
+        .await
+        .map_err(|e| JsValue::from_str(&e))?;
+
+    // The write persisted exactly `doc` at `persisted_revision`.
+    // Confirm against the focus as it is NOW: the user may have kept
+    // editing this scene, or switched to another, while OPFS awaited.
+    let confirmation = scene_session::confirm_focus_saved(
+        &persisted_scene_id,
+        persisted_revision,
+        name,
+    )
+    .map_err(|e| JsValue::from_str(&format!("Failed to confirm scene saved: {e}")))?;
+
+    // Baseline := persisted snapshot for the destination ONLY. The
+    // registry working scene syncs solely when the persisted revision
+    // is still focused; otherwise post-snapshot edits (in the focus,
+    // or swapped into this entry when the user moved away) survive
+    // untouched and the entry recomputes dirty against the baseline.
+    let outcome = with_registry_mut(|r| {
+        r.mark_saved_baseline_for(name, doc.clone(), confirmation.is_current())
+    });
+    // First save: bind the registry current pointer to the new entry
+    // only when its document is still the focused one — registering
+    // the destination, never steering the user's focus by itself.
+    let focus_is_saved_scene = confirmation.is_current()
+        || matches!(
+            confirmation,
+            scene_session::FocusSaveConfirmation::Advanced { .. }
+        );
+    if outcome.created && focus_is_saved_scene {
+        with_registry_mut(|r| r.set_current(Some(name.to_string())));
+    }
+    mark_dirty();
+    let receipt = SaveSceneReceipt {
+        path,
+        name: name.to_string(),
+        scene_id: persisted_scene_id,
+        persisted_revision,
+        current_revision: confirmation.current_revision(),
+        current_scene_id: confirmation.current_scene_id().map(str::to_string),
+        focus_state: confirmation.state_str(),
+    };
+    serde_json::to_string(&receipt)
+        .map_err(|e| JsValue::from_str(&format!("serialize receipt: {e}")))
 }
 
-/// Load a scene by name (TASK-712: workflow owned by
-/// `scene_session::load_scene`; this root binding is unchanged).
+/// Resync Scene Instances on scene load.
+///
+/// Checks each instance's `asset_version_seen` against the current asset version.
+/// If the asset has been bumped, calls `resync` to reclassify overrides.
+///
+/// Design S8/S9: Never silently delete overrides — orphaned patches are moved
+/// to `orphaned_overrides` and a `ResyncReport` is returned for UI surfacing.
+///
+/// Returns a Vec of (instance_id, ResyncReport) for each instance that was
+/// resynced. Empty Vec if no instances or no version mismatches.
+fn resync_instances_on_load(
+    doc: &mut SceneDocument,
+) -> Vec<(crate::document::StableId, ResyncReport)> {
+    use crate::scene_instance_overrides::resync;
+
+    let mut reports = Vec::new();
+
+    for (instance_id, instance) in doc.instances.iter_mut() {
+        // Look up asset in catalog to get current version
+        // First resolve the logical path to an asset_id, then look up the entry
+        let asset_id = match with_asset_catalog(|cat| {
+            cat.resolve_path(instance.asset_ref.as_str())
+                .map(|s| s.to_string())
+        }) {
+            Some(id) => id,
+            None => continue, // Unresolved path — skip
+        };
+        let entry = match with_asset_catalog(|cat| cat.get(&asset_id).cloned()) {
+            Some(e) => e,
+            None => continue, // Missing catalog entry — skip
+        };
+
+        // Check if version has changed
+        if instance.asset_version_seen >= entry.current_version {
+            continue; // No version bump
+        }
+
+        // Look up asset body in cache
+        let asset = match with_asset_body_cache(|cache| cache.get(&entry.logical_path).cloned()) {
+            Some(a) => a,
+            None => continue, // Not in cache — skip (cache should be warm)
+        };
+
+        // Run resync
+        let report = resync(&asset, instance, entry.current_version);
+        reports.push((instance_id.clone(), report));
+    }
+
+    reports
+}
+
 #[cfg(target_arch = "wasm32")]
 pub async fn load_scene(name: &str) -> Result<(), JsValue> {
-    scene_session::load_scene(name).await
+    let path = persistence::scene_path(name);
+    let json_str = js_load_file(&path)
+        .await
+        .map_err(|e| JsValue::from_str(&e))?;
+
+    let mut doc: SceneDocument = serde_json::from_str(&json_str)
+        .map_err(|e| JsValue::from_str(&format!("Parse error: {}", e)))?;
+
+    // Run resync to catch any asset version bumps since last save
+    let reports = resync_instances_on_load(&mut doc);
+    // Store in session for UI to drain via get_resync_reports() (H2.4)
+    crate::asset_state::set_resync_reports(reports);
+
+    scene_session::replace_active_doc(doc)
+        .map_err(|e| JsValue::from_str(&format!("Failed to load scene: {}", e)))?;
+    Ok(())
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
