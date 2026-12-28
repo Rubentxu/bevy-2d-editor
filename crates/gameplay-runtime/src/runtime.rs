@@ -61,7 +61,7 @@ use bevy::prelude::*;
 use bevy::time::TimeUpdateStrategy;
 
 #[cfg(feature = "bevy2d")]
-use crate::collision::{pickup_burst_system, pickup_collision_system};
+use crate::collision::{pickup_burst_spawn_system, pickup_burst_system, pickup_collision_system};
 #[cfg(feature = "bevy2d")]
 use crate::components::EnemyDirection;
 #[cfg(feature = "bevy2d")]
@@ -599,6 +599,10 @@ pub fn init_gameplay_resources(app: &mut App) {
     // Lab observable state (TASK-229): inert until Lab behaviours
     // are spawned, so pre-existing profiles are unaffected.
     app.init_resource::<LabState>();
+    // TASK-655: pickup-collection facts for the optional burst
+    // presentation, registered here so every profile consuming
+    // the shared resources shares one message buffer.
+    app.add_message::<crate::collision::PickupCollected>();
 }
 
 /// Anchor type for a missing profile-local predecessor or
@@ -674,11 +678,16 @@ pub fn add_gameplay_systems_in<S, M, C, PM, PM2, QM, P, P2, Q>(
         platform_profile_system,
         enemy_patrol_system.run_if(world_step_tick_active),
         pickup_collision_system.run_if(world_step_tick_active),
-        // TASK-569: pickup burst fragments (spawned by the
-        // collision system above, advanced here; unnamed, so
+        // TASK-569/655: pickup burst fragments, spawned by the
+        // presentation system from the collision system's
+        // PickupCollected fact (chained, so the spawns flush
+        // before the aging system below; unnamed, so
         // snapshots/replay hashes never see them).
-        pickup_burst_system
+        pickup_burst_spawn_system
             .after(pickup_collision_system)
+            .run_if(world_step_tick_active),
+        pickup_burst_system
+            .after(pickup_burst_spawn_system)
             .run_if(world_step_tick_active),
         match_outcome_system.run_if(world_step_tick_active),
     )

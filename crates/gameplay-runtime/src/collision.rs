@@ -12,6 +12,20 @@
 //! Bursts carry no `Name`, so name-keyed snapshots, replay hashes
 //! and the match score are unaffected; they live for
 //! [`BURST_LIFE_SECS`] and then despawn.
+//!
+//! TASK-655 separates the two halves: the collision system
+//! only decides contact, despawns and emits one
+//! [`PickupCollected`] fact per collected pickup;
+//! `pickup_burst_spawn_system` turns that fact into the
+//! burst fragments (optionally: omit the presentation
+//! systems, or disable them via [`PickupBurstEnabled`]), so
+//! collection tick, score and outcome are identical with
+//! effects on or off. The previous-position history is kept
+//! in one pass over the pickups, reusing its `Local` storage:
+//! survivors overwrite their entry in place, collected
+//! pickups are removed as they are collected, and stale
+//! entries are pruned by run generation — no per-tick set,
+//! no second traversal after ordering a withdrawal.
 
 // TASK-392: the hitbox constant stays pure; plugin/system are
 // `bevy2d` execution.
@@ -29,12 +43,15 @@ pub struct PickupCollisionPlugin;
 #[cfg(feature = "bevy2d")]
 impl Plugin for PickupCollisionPlugin {
     fn build(&self, app: &mut App) {
+        app.add_message::<PickupCollected>();
         app.add_systems(
             Update,
             (
                 pickup_collision_system,
-                pickup_burst_system.after(pickup_collision_system),
-            ),
+                pickup_burst_spawn_system.after(pickup_collision_system),
+                pickup_burst_system.after(pickup_burst_spawn_system),
+            )
+                .chain(),
         );
     }
 }
@@ -58,6 +75,37 @@ pub const BURST_FRAGMENT_SIZE: f32 = 8.0;
 pub struct PickupBurst {
     pub velocity: Vec2,
     pub age_secs: f32,
+}
+
+/// Fact emitted once per collected pickup (TASK-655): the
+/// gameplay decision (despawn) is already queued by
+/// [`pickup_collision_system`]; presentation consumes this
+/// fact optionally (see [`pickup_burst_spawn_system`]). It
+/// carries the pickup's position and sprite so the
+/// presentation layer never needs the despawned entity.
+#[cfg(feature = "bevy2d")]
+#[derive(Debug, Clone, Message)]
+pub struct PickupCollected {
+    pub entity: Entity,
+    pub position: Vec3,
+    pub sprite: Option<Sprite>,
+}
+
+/// Presentation switch for pickup bursts (TASK-655): insert
+/// with `enabled: false` to suppress burst fragments without
+/// unregistering any system. Absent means enabled, so bare
+/// registrations keep the TASK-569 behaviour.
+#[cfg(feature = "bevy2d")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Resource)]
+pub struct PickupBurstEnabled {
+    pub enabled: bool,
+}
+
+#[cfg(feature = "bevy2d")]
+impl Default for PickupBurstEnabled {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
 }
 
 /// Deterministic radial velocities for the burst fragments: evenly
@@ -254,12 +302,34 @@ fn segment_crosses_open_box(from: (f32, f32), to: (f32, f32), half: (f32, f32)) 
 /// (strict), so exact-edge rest reads identically with and
 /// without sweep history; the historical version already
 /// evaluated that same point rule alone.
+///
+/// TASK-655: presentation is separated from gameplay. This
+/// system decides contact, queues the despawn (flushed before
+/// the match recount, unchanged) and writes one
+/// [`PickupCollected`] fact per collected pickup; it spawns
+/// no sprites. [`pickup_burst_spawn_system`] creates the
+/// burst fragments from that fact, and profiles may omit the
+/// presentation systems (or disable them via
+/// [`PickupBurstEnabled`]) without changing the collection
+/// tick, the score or the outcome. The previous-position
+/// history is maintained in this same single pass: survivors
+/// overwrite their `Local` entry in place (reusing its
+/// allocation — no per-tick set, no second traversal after
+/// ordering a withdrawal), collected pickups are removed as
+/// they are collected, and each entry carries the run
+/// generation that wrote it, so only the immediately
+/// previous run's entry can feed the sweep and stale entries
+/// (externally despawned or restored-away entities) are
+/// pruned whenever the map outgrows the survivor count.
 #[cfg(feature = "bevy2d")]
+#[allow(clippy::too_many_arguments)]
 pub fn pickup_collision_system(
     mut commands: Commands,
+    mut collected: MessageWriter<PickupCollected>,
     clock: Option<Res<crate::runtime::WorldStepClock>>,
     mut prev_player: Local<Option<(Entity, Vec2)>>,
-    mut prev_pickups: Local<std::collections::HashMap<Entity, Vec2>>,
+    mut prev_pickups: Local<std::collections::HashMap<Entity, (Vec2, u64)>>,
+    mut history_generation: Local<u64>,
     q_player: Query<(Entity, &Transform), With<PlayerController>>,
     q_pickups: Query<(Entity, &Transform, Option<&Sprite>), With<Pickup>>,
 ) {
@@ -275,15 +345,16 @@ pub fn pickup_collision_system(
         prev_pickups.clear();
         return;
     };
+    *history_generation += 1;
+    let generation = *history_generation;
     let px = player_t.translation.x;
     let py = player_t.translation.y;
     let player_prev = match prev_player.as_ref() {
         Some((e, p)) if *e == player_e => Some(*p),
         _ => None,
     };
-    let mut live: std::collections::HashSet<Entity> = std::collections::HashSet::new();
+    let mut survivors = 0usize;
     for (pickup_e, pickup_t, pickup_sprite) in &q_pickups {
-        live.insert(pickup_e);
         let dx = (px - pickup_t.translation.x).abs();
         let dy = (py - pickup_t.translation.y).abs();
         let endpoint =
@@ -291,26 +362,40 @@ pub fn pickup_collision_system(
         let crossed = !endpoint
             && sweep
             && player_prev.is_some_and(|pp| {
-                prev_pickups.get(&pickup_e).is_some_and(|pickup_prev| {
-                    let from = (pickup_prev.x - pp.x, pickup_prev.y - pp.y);
-                    let to = (pickup_t.translation.x - px, pickup_t.translation.y - py);
-                    CONTACT_EDGE_POLICY.segment_crosses(
-                        from,
-                        to,
-                        (PICKUP_HITBOX_HALF, PICKUP_HITBOX_HALF),
-                    )
-                })
+                prev_pickups
+                    .get(&pickup_e)
+                    .is_some_and(|(pickup_prev, stamped)| {
+                        *stamped + 1 == generation && {
+                            let from = (pickup_prev.x - pp.x, pickup_prev.y - pp.y);
+                            let to = (pickup_t.translation.x - px, pickup_t.translation.y - py);
+                            CONTACT_EDGE_POLICY.segment_crosses(
+                                from,
+                                to,
+                                (PICKUP_HITBOX_HALF, PICKUP_HITBOX_HALF),
+                            )
+                        }
+                    })
             });
         if endpoint || crossed {
             commands.entity(pickup_e).despawn();
-            spawn_pickup_burst(&mut commands, pickup_t.translation, pickup_sprite);
+            collected.write(PickupCollected {
+                entity: pickup_e,
+                position: pickup_t.translation,
+                sprite: pickup_sprite.cloned(),
+            });
+            prev_pickups.remove(&pickup_e);
+        } else {
+            survivors += 1;
+            prev_pickups.insert(pickup_e, (pickup_t.translation.truncate(), generation));
         }
     }
-    // Previous-step positions for the next sweep, pruned to
-    // live entities so despawned pickups cannot leak entries.
-    prev_pickups.retain(|e, _| live.contains(e));
-    for (pickup_e, pickup_t, _) in &q_pickups {
-        prev_pickups.insert(pickup_e, pickup_t.translation.truncate());
+    // Prune entries the pass did not refresh (externally
+    // despawned or restored-away entities) so no retired
+    // pickup remains in the next run's history. In steady
+    // state the map holds exactly the survivors and this is
+    // skipped.
+    if prev_pickups.len() > survivors {
+        prev_pickups.retain(|_, (_, stamped)| *stamped == generation);
     }
     *prev_player = Some((player_e, Vec2::new(px, py)));
 }
@@ -337,9 +422,34 @@ fn spawn_pickup_burst(commands: &mut Commands, origin: Vec3, pickup_sprite: Opti
     }
 }
 
+/// Spawn the burst fragments for every [`PickupCollected`]
+/// fact emitted since the last run (TASK-655): the
+/// presentation half of pickup collection, ordered after
+/// [`pickup_collision_system`] and before
+/// [`pickup_burst_system`] in every registration (the chain
+/// flushes the spawns so fragments age on their spawn tick,
+/// exactly as when the collision system spawned them
+/// directly). Profiles that register no burst systems get
+/// no fragments and identical gameplay;
+/// [`PickupBurstEnabled`] with `enabled: false` drains the
+/// facts without spawning.
+#[cfg(feature = "bevy2d")]
+pub fn pickup_burst_spawn_system(
+    mut commands: Commands,
+    enabled: Option<Res<PickupBurstEnabled>>,
+    mut collected: MessageReader<PickupCollected>,
+) {
+    let enabled = enabled.as_deref().is_none_or(|e| e.enabled);
+    for fact in collected.read() {
+        if enabled {
+            spawn_pickup_burst(&mut commands, fact.position, fact.sprite.as_ref());
+        }
+    }
+}
+
 /// Advance pickup-burst fragments: straight-line flight, linear
 /// shrink + fade, despawn at [`BURST_LIFE_SECS`]. Ordered after
-/// [`pickup_collision_system`] in every registration (headless
+/// [`pickup_burst_spawn_system`] in every registration (headless
 /// bundle, plugin, preview Play chain); a fragment spawned this
 /// tick ages by this tick's delta like any other.
 ///
@@ -686,6 +796,201 @@ mod tests {
         assert_eq!(burst_count(&app), 0, "bursts despawn at end of life");
     }
 
+    /// TASK-655 (AC1): with effects enabled or disabled via
+    /// [`PickupBurstEnabled`] the collection tick, score and
+    /// win tick coincide; only the fragments differ (exactly
+    /// one burst per collected pickup when enabled).
+    #[test]
+    fn effects_toggle_keeps_collection_tick_score_and_win() {
+        let tick_dt = Duration::from_secs_f32(1.0 / 60.0);
+        let run = |enabled: bool| {
+            let mut app = app_at(tick_dt);
+            app.world_mut()
+                .insert_resource(PickupBurstEnabled { enabled });
+            let world = app.world_mut();
+            world.spawn((
+                Name::new("Player"),
+                Transform::from_translation(Vec3::ZERO),
+                PlayerController::default(),
+            ));
+            world.spawn((
+                Name::new("Pickup"),
+                Transform::from_translation(Vec3::ZERO),
+                Sprite::default(),
+                crate::components::Pickup,
+            ));
+            world.spawn((
+                Name::new("Goal"),
+                Transform::from_translation(Vec3::ZERO),
+                crate::components::Goal,
+            ));
+            crate::match_state::reset_match_state(world);
+            assert_eq!(pickup_count(&app), 1, "pickup present before the tick");
+            tick_at(&mut app, tick_dt);
+            let state = app
+                .world()
+                .resource::<crate::match_state::MatchState>()
+                .clone();
+            (
+                pickup_count(&app),
+                state.score,
+                state.outcome,
+                state.outcome_tick,
+                burst_count(&app),
+            )
+        };
+        let on = run(true);
+        let off = run(false);
+        assert_eq!(on.0, 0, "collection tick: despawned with effects on");
+        assert_eq!(off.0, 0, "same collection tick with effects off");
+        assert_eq!(on.1, 1, "score with effects on");
+        assert_eq!(off.1, 1, "same score with effects off");
+        assert_eq!(on.2, crate::match_state::MatchOutcome::Win);
+        assert_eq!(off.2, on.2, "same outcome");
+        assert_eq!(on.3, Some(1), "win lands on the first tick after reset");
+        assert_eq!(off.3, on.3, "same win tick with effects off");
+        assert_eq!(on.4, BURST_FRAGMENTS, "exactly one burst with effects on");
+        assert_eq!(off.4, 0, "no fragments with effects off");
+    }
+
+    /// TASK-655: the fact is emitted even when no presentation
+    /// system is registered (gameplay without effects): the
+    /// bare collision registration despawns on the same tick
+    /// and emits exactly one [`PickupCollected`] per pickup.
+    #[test]
+    fn pickup_fact_emitted_without_any_presentation_system() {
+        #[derive(Resource, Default)]
+        struct CollectedLog(Vec<Entity>);
+
+        fn log_collected(mut log: ResMut<CollectedLog>, mut facts: MessageReader<PickupCollected>) {
+            log.0.extend(facts.read().map(|fact| fact.entity));
+        }
+
+        let mut app = App::new();
+        app.init_resource::<CollectedLog>();
+        app.add_message::<PickupCollected>();
+        app.add_systems(
+            Update,
+            (
+                pickup_collision_system,
+                log_collected.after(pickup_collision_system),
+            )
+                .chain(),
+        );
+        let world = app.world_mut();
+        world.spawn((
+            Name::new("Player"),
+            Transform::from_translation(Vec3::new(10.0, 0.0, 0.0)),
+            PlayerController::default(),
+        ));
+        let pickup = world
+            .spawn((
+                Name::new("Pickup"),
+                Transform::from_translation(Vec3::new(10.0, 0.0, 0.0)),
+                Sprite::default(),
+                crate::components::Pickup,
+            ))
+            .id();
+        app.update();
+        assert_eq!(
+            pickup_count(&app),
+            0,
+            "despawned with no burst systems registered"
+        );
+        assert_eq!(
+            app.world().resource::<CollectedLog>().0,
+            [pickup],
+            "exactly one fact, for the collected entity"
+        );
+        app.update();
+        assert_eq!(
+            app.world().resource::<CollectedLog>().0.len(),
+            1,
+            "no double emission on later ticks"
+        );
+    }
+
+    /// TASK-655 (AC2): after a match restore the respawned
+    /// (new) entities inherit no previous position — the first
+    /// tick after the restore cannot sweep-collect across the
+    /// playfield — the retired pickup is gone from the next
+    /// history, and recollecting scores exactly once.
+    #[test]
+    fn restored_entities_inherit_no_history_and_score_once() {
+        let tick_dt = Duration::from_secs_f32(1.0 / 60.0);
+        let mut app = app_at(tick_dt);
+        let world = app.world_mut();
+        world.spawn((
+            Name::new("Player"),
+            Transform::from_translation(Vec3::new(-100.0, 0.0, 0.0)),
+            PlayerController::default(),
+        ));
+        world.spawn((
+            Name::new("Pickup"),
+            Transform::from_translation(Vec3::ZERO),
+            Sprite::default(),
+            crate::components::Pickup,
+        ));
+        crate::match_state::reset_match_state(world);
+
+        tick_at(&mut app, tick_dt);
+        assert_eq!(pickup_count(&app), 1, "outside the hitbox: no collection");
+        teleport_player(&mut app, 0.0, 0.0);
+        tick_at(&mut app, tick_dt);
+        assert_eq!(pickup_count(&app), 0, "collected on the endpoint tick");
+        assert_eq!(
+            app.world()
+                .resource::<crate::match_state::MatchState>()
+                .score,
+            1
+        );
+        // Let the burst expire (0.4 s = 24 ticks at 60 Hz) so the
+        // post-restore burst count is attributable to one burst.
+        for _ in 0..30 {
+            if burst_count(&app) == 0 {
+                break;
+            }
+            tick_at(&mut app, tick_dt);
+        }
+        assert_eq!(burst_count(&app), 0, "burst expired before the restore");
+
+        teleport_player(&mut app, -100.0, 0.0);
+        crate::match_state::restore_match_state(app.world_mut());
+        // The new player stands east of the new pickup before
+        // any tick runs: only inherited history could
+        // sweep-collect across the pickup on this tick.
+        teleport_player(&mut app, 100.0, 0.0);
+        tick_at(&mut app, tick_dt);
+        assert_eq!(
+            pickup_count(&app),
+            1,
+            "new entities inherit no previous position"
+        );
+        assert_eq!(
+            app.world()
+                .resource::<crate::match_state::MatchState>()
+                .score,
+            0,
+            "nothing scored after the restore"
+        );
+
+        teleport_player(&mut app, 0.0, 0.0);
+        tick_at(&mut app, tick_dt);
+        assert_eq!(pickup_count(&app), 0, "recollected once");
+        assert_eq!(
+            app.world()
+                .resource::<crate::match_state::MatchState>()
+                .score,
+            1,
+            "never scored twice"
+        );
+        assert_eq!(
+            burst_count(&app),
+            BURST_FRAGMENTS,
+            "exactly one burst after the restore"
+        );
+    }
+
     /// TASK-636 (AC3 cost): 200k relative-sweep slab tests stay
     /// far inside any frame budget; the sweep adds one O(1) test
     /// per endpoint-missed pair on top of the queries the
@@ -729,7 +1034,7 @@ mod tests {
 /// sensors that consume it.
 #[cfg(test)]
 mod edge_policy_tests {
-    use super::{segment_crosses_box, ContactEdgePolicy};
+    use super::{ContactEdgePolicy, segment_crosses_box};
 
     const HALF: (f32, f32) = (16.0, 16.0);
 
