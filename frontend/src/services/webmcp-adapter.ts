@@ -20,9 +20,11 @@
  *     concurrent mutation could split across revisions
  *     (TASK-498) — / the bridge schema list: the document the
  *     GUI shows.
- *   - Writes (entity/component authoring) go through
- *     `EditorGateway.dispatchCommand()`, the same dispatcher and
- *     Rust operation log the GUI uses, so a tool edit is visible
+ *   - Writes (entity/component authoring) go through the shared
+ *     `applyEntityMutation` lane (TASK-729) over
+ *     `EditorGateway.dispatchCommand()` — the same intention
+ *     construction, dispatcher, effect verification and Rust
+ *     operation log the GUI uses, so a tool edit is visible
  *     immediately and undoable through the same history
  *     (`scene.undo` goes through the gateway's attributed
  *     `undoScene` — the operation's own snapshot/revision/log or
@@ -120,24 +122,15 @@ import {
   HISTORY_SESSION_UNAVAILABLE_CODE,
   MALFORMED_DISPATCH_RESULT_CODE,
   MALFORMED_UNDO_RESULT_CODE,
-  validateDispatchResultShape,
+  type CustodyStatus,
   type DispatchResult,
   type ReadResult,
   type SceneObservation,
   type UndoRedoResult,
 } from "./EditorGateway";
 import {
-  verifyAddEffectOutcome,
-  verifyCreateEffectOutcome,
-  verifyDeleteEffectOutcome,
-  verifyRemoveComponentEffectOutcome,
-  verifyRenameEffectOutcome,
-  verifyReparentEffectOutcome,
-  verifySetComponentFieldEffectOutcome,
-  verifySetComponentFieldMultipleEffectOutcome,
-  type DispatchBeforeObservation,
-  type DispatchEffectOutcome,
-  type DispatchResult as ControllerDispatchResult,
+  applyEntityMutation,
+  type EntityMutationIntent,
 } from "../hooks/scene-state-controller";
 import { WEBMCP_CATALOG } from "./webmcp-catalog";
 import {
@@ -201,6 +194,12 @@ export interface WebMcpGatewayLike {
    */
   observeSceneSnapshot(maxAttempts?: number): Promise<SceneObservation>;
   dispatchCommand(envelope: unknown): Promise<DispatchResult>;
+  /**
+   * TASK-729: optional TASK-505 custody probe forwarded to the
+   * shared application lane, which blocks known-pending edits
+   * before dispatch exactly like the GUI controller lane.
+   */
+  getPendingCustodyStatus?: () => Promise<ReadResult<CustodyStatus>>;
   /**
    * TASK-509: ONE attributed undo — the gateway returns the
    * operation's own snapshot/revision/log (or its typed failure
@@ -674,26 +673,15 @@ export function createWebMcpAdapter(deps: WebMcpAdapterDeps): WebMcpAdapter {
   }
   let currentGeneration: RegistrationGeneration | null = null;
 
-  async function openDocument(): Promise<{
-    doc: SessionDocument;
-    revision: string | null;
-  }> {
-    // TASK-498: ONE coherent observation — the snapshot and its
-    // revision are the pair the gateway captured together; never
-    // recompose them from separate reads a mutation could split.
-    const observation = await deps.gateway.observeSceneSnapshot();
+  /**
+   * TASK-729: map a non-usable observation onto this surface's
+   * typed errors (TASK-498 wordings preserved verbatim) — shared
+   * by the read lane (`openDocument`) and the mutation lane's
+   * `observation_failed` applications, which dispatch nothing.
+   */
+  function throwForObservation(observation: SceneObservation): never {
     if (observation.status === "ok") {
-      if (observation.snapshot === null || observation.snapshot === undefined) {
-        throw notFound("no scene document is open in the graphic session");
-      }
-      const doc = asDocument(observation.snapshot);
-      if (!doc) {
-        throw storeError(
-          "scene snapshot is not a valid scene document",
-          "malformed_document",
-        );
-      }
-      return { doc, revision: observation.revision };
+      throw notFound("no scene document is open in the graphic session");
     }
     if (observation.status === "unstable") {
       // Nothing is attributed: publishing any snapshot here would
@@ -714,6 +702,31 @@ export function createWebMcpAdapter(deps: WebMcpAdapterDeps): WebMcpAdapter {
       : storeError(observation.error);
   }
 
+  async function openDocument(): Promise<{
+    doc: SessionDocument;
+    revision: string | null;
+  }> {
+    // TASK-498: ONE coherent observation — the snapshot and its
+    // revision are the pair the gateway captured together; never
+    // recompose them from separate reads a mutation could split.
+    const observation = await deps.gateway.observeSceneSnapshot();
+    if (
+      observation.status === "ok" &&
+      observation.snapshot !== null &&
+      observation.snapshot !== undefined
+    ) {
+      const doc = asDocument(observation.snapshot);
+      if (!doc) {
+        throw storeError(
+          "scene snapshot is not a valid scene document",
+          "malformed_document",
+        );
+      }
+      return { doc, revision: observation.revision };
+    }
+    return throwForObservation(observation);
+  }
+
   /** Scene summary fields shared by the success envelopes (TASK-176 parity). */
   function sceneSummary(doc: SessionDocument, revision: string | null) {
     return {
@@ -726,80 +739,56 @@ export function createWebMcpAdapter(deps: WebMcpAdapterDeps): WebMcpAdapter {
   }
 
   /**
-   * TASK-508 dispatch gate: observe the coherent pre-state, run
-   * the command, validate the result FORM, then confirm the
-   * requested EFFECT in the result's own snapshot (shared-port
-   * `verify*EffectOutcome`, never duplicated here) before
-   * accrediting anything. A malformed, unconfirmed,
-   * indeterminate or no-op outcome throws its typed cause —
-   * never `ok: true`.
+   * TASK-508 dispatch gate, TASK-729 shared application: ONE
+   * `applyEntityMutation` call observes the coherent pre-state,
+   * builds the shared envelope (authorship `agent:webmcp`), runs
+   * exactly one dispatch and confirms the requested EFFECT in
+   * the result's own snapshot before accrediting anything.
+   * Construction and confirmation rules live only in the shared
+   * service; this function is presentation only — it maps the
+   * verified application onto the preserved tool envelope and
+   * error codes. A malformed, unconfirmed, indeterminate or
+   * no-op outcome throws its typed cause — never `ok: true`.
    */
   async function dispatch(
     tool: string,
-    command: Record<string, unknown>,
-    verifyEffect: (
-      result: ControllerDispatchResult,
-      before: DispatchBeforeObservation,
-    ) => DispatchEffectOutcome,
+    intent: EntityMutationIntent,
   ): Promise<Record<string, unknown>> {
-    const beforeDoc = await openDocument();
-    const before: DispatchBeforeObservation = {
-      snapshot: beforeDoc.doc,
-      revision: beforeDoc.revision,
-    };
-    const envelope = {
-      command,
-      metadata: { authorship: "agent:webmcp", timestamp: now() },
-    };
-    const result = await deps.gateway.dispatchCommand(envelope);
-    // TASK-508: form first (an unreadable result cannot confirm
-    // anything; a stub gateway may hand back anything at runtime).
-    const shape = validateDispatchResultShape(result);
-    if (!shape.ok) {
-      throw typedToolError(
-        shape.code,
-        `dispatch result for ${tool} is malformed: ${shape.cause}`,
-      );
+    const application = await applyEntityMutation(deps.gateway, intent, {
+      authorship: "agent:webmcp",
+      timestamp: now(),
+    });
+    if (application.status === "observation_failed") {
+      // Nothing was dispatched (TASK-729): the observation lane
+      // keeps its TASK-498 typed errors verbatim.
+      throwForObservation(application.observation);
     }
-    if (result.error) {
+    if (application.status === "custody_pending") {
+      throw typedToolError(application.code, application.cause);
+    }
+    const { outcome, result } = application;
+    if (outcome.kind === "malformed") {
+      throw typedToolError(MALFORMED_DISPATCH_RESULT_CODE, outcome.cause);
+    }
+    if (outcome.kind === "error") {
+      if (outcome.unavailable) {
+        throw storeError(outcome.cause, EXPORT_NOT_AVAILABLE_CODE);
+      }
       // TASK-498: an explicit typed code is authoritative — keep
       // it verbatim as `error.cause` and derive the compatible
       // public code from it, never from the message text. Text
       // mapping survives only for legacy code-less rejections.
-      const typedCause =
-        typeof result.code === "string" && result.code.length > 0
-          ? result.code
-          : undefined;
-      throw typedCause
-        ? typedToolError(typedCause, result.error)
-        : new ToolError(dispatchErrorCode(result.error), result.error);
+      throw outcome.code
+        ? typedToolError(outcome.code, outcome.cause)
+        : new ToolError(dispatchErrorCode(outcome.cause), outcome.cause);
     }
-    // The gateway and controller spell `DispatchResult` with
-    // different snapshot types (`unknown` vs `SceneDocument`);
-    // the form is already validated above, so this single cast
-    // is the seam between the two spellings.
-    const outcome = verifyEffect(
-      result as unknown as ControllerDispatchResult,
-      before,
-    );
-    if (outcome.kind !== "confirmed") {
-      if (outcome.kind === "error") {
-        if (outcome.unavailable) {
-          throw storeError(outcome.cause, EXPORT_NOT_AVAILABLE_CODE);
-        }
-        throw outcome.code
-          ? typedToolError(outcome.code, outcome.cause)
-          : typedToolError(EFFECT_UNCONFIRMED_CODE, outcome.cause);
-      }
-      if (outcome.kind === "malformed") {
-        throw typedToolError(MALFORMED_DISPATCH_RESULT_CODE, outcome.cause);
-      }
-      if (outcome.kind === "unconfirmed") {
-        throw typedToolError(EFFECT_UNCONFIRMED_CODE, outcome.cause);
-      }
-      if (outcome.kind === "indeterminate") {
-        throw typedToolError(EFFECT_INDETERMINATE_CODE, outcome.cause);
-      }
+    if (outcome.kind === "unconfirmed") {
+      throw typedToolError(EFFECT_UNCONFIRMED_CODE, outcome.cause);
+    }
+    if (outcome.kind === "indeterminate") {
+      throw typedToolError(EFFECT_INDETERMINATE_CODE, outcome.cause);
+    }
+    if (outcome.kind === "no_op") {
       throw typedToolError(EFFECT_NO_OP_CODE, outcome.cause);
     }
     // TASK-498: the revision is the one captured with THIS result
@@ -962,16 +951,12 @@ export function createWebMcpAdapter(deps: WebMcpAdapterDeps): WebMcpAdapter {
       components = args.components;
     }
     const entityId = generateEntityId();
-    const payload = await dispatch(
-      "entity.create",
-      {
-        type: "CreateEntity",
-        id: entityId,
-        name,
-        components,
-      },
-      (result, before) => verifyCreateEffectOutcome(result, entityId, before),
-    );
+    const payload = await dispatch("entity.create", {
+      kind: "create",
+      entityId,
+      name,
+      components,
+    });
     return { ...payload, entity_id: entityId, name };
   }
 
@@ -980,16 +965,11 @@ export function createWebMcpAdapter(deps: WebMcpAdapterDeps): WebMcpAdapter {
   ): Promise<Record<string, unknown>> {
     const entityId = argString(args, "entity_id");
     const newName = argString(args, "new_name");
-    const payload = await dispatch(
-      "entity.rename",
-      {
-        type: "RenameEntity",
-        entity_id: entityId,
-        new_name: newName,
-      },
-      (result, before) =>
-        verifyRenameEffectOutcome(result, entityId, newName, before),
-    );
+    const payload = await dispatch("entity.rename", {
+      kind: "rename",
+      entityId,
+      newName,
+    });
     return { ...payload, entity_id: entityId };
   }
 
@@ -997,14 +977,10 @@ export function createWebMcpAdapter(deps: WebMcpAdapterDeps): WebMcpAdapter {
     args: Record<string, unknown>,
   ): Promise<Record<string, unknown>> {
     const entityId = argString(args, "entity_id");
-    const payload = await dispatch(
-      "entity.delete",
-      {
-        type: "DeleteEntity",
-        id: entityId,
-      },
-      (result, before) => verifyDeleteEffectOutcome(result, [entityId], before),
-    );
+    const payload = await dispatch("entity.delete", {
+      kind: "delete",
+      entityIds: [entityId],
+    });
     return { ...payload, entity_id: entityId };
   }
 
@@ -1054,24 +1030,11 @@ export function createWebMcpAdapter(deps: WebMcpAdapterDeps): WebMcpAdapter {
   ): Promise<Record<string, unknown>> {
     const entityId = argString(args, "entity_id");
     const newParent = argOptString(args, "new_parent");
-    const command: Record<string, unknown> = {
-      type: "ReparentEntity",
-      entity_id: entityId,
-    };
-    if (newParent !== undefined && newParent !== "") {
-      command.new_parent = newParent;
-    }
-    const payload = await dispatch(
-      "entity.reparent",
-      command,
-      (result, before) =>
-        verifyReparentEffectOutcome(
-          result,
-          entityId,
-          newParent ? newParent : null,
-          before,
-        ),
-    );
+    const payload = await dispatch("entity.reparent", {
+      kind: "reparent",
+      entityId,
+      newParentId: newParent ? newParent : null,
+    });
     return { ...payload, entity_id: entityId, new_parent: newParent ?? null };
   }
 
@@ -1087,23 +1050,12 @@ export function createWebMcpAdapter(deps: WebMcpAdapterDeps): WebMcpAdapter {
       }
       values = args.values;
     }
-    const payload = await dispatch(
-      "component.add",
-      {
-        type: "AddComponent",
-        entity_id: entityId,
-        type_id: typeId,
-        values,
-      },
-      (result, before) =>
-        verifyAddEffectOutcome(
-          result,
-          entityId,
-          typeId,
-          values as Record<string, unknown>,
-          before,
-        ),
-    );
+    const payload = await dispatch("component.add", {
+      kind: "addComponent",
+      entityId,
+      typeId,
+      values: values as Record<string, unknown>,
+    });
     return { ...payload, entity_id: entityId, type_id: typeId };
   }
 
@@ -1112,16 +1064,11 @@ export function createWebMcpAdapter(deps: WebMcpAdapterDeps): WebMcpAdapter {
   ): Promise<Record<string, unknown>> {
     const entityId = argString(args, "entity_id");
     const typeId = argString(args, "type_id");
-    const payload = await dispatch(
-      "component.remove",
-      {
-        type: "RemoveComponent",
-        entity_id: entityId,
-        type_id: typeId,
-      },
-      (result, before) =>
-        verifyRemoveComponentEffectOutcome(result, entityId, typeId, before),
-    );
+    const payload = await dispatch("component.remove", {
+      kind: "removeComponent",
+      entityId,
+      typeId,
+    });
     return { ...payload, entity_id: entityId, type_id: typeId };
   }
 
@@ -1134,25 +1081,13 @@ export function createWebMcpAdapter(deps: WebMcpAdapterDeps): WebMcpAdapter {
     if (!("value" in args) || args.value === undefined) {
       throw invalidInput("argument `value` is required");
     }
-    const payload = await dispatch(
-      "component.set_field",
-      {
-        type: "SetComponentField",
-        entity_id: entityId,
-        type_id: typeId,
-        field_path: fieldPath,
-        value: args.value,
-      },
-      (result, before) =>
-        verifySetComponentFieldEffectOutcome(
-          result,
-          entityId,
-          typeId,
-          fieldPath,
-          args.value,
-          before,
-        ),
-    );
+    const payload = await dispatch("component.set_field", {
+      kind: "setField",
+      entityId,
+      typeId,
+      fieldPath,
+      value: args.value,
+    });
     return {
       ...payload,
       entity_id: entityId,
@@ -1179,25 +1114,13 @@ export function createWebMcpAdapter(deps: WebMcpAdapterDeps): WebMcpAdapter {
     if (!("value" in args) || args.value === undefined) {
       throw invalidInput("argument `value` is required");
     }
-    const payload = await dispatch(
-      "component.set_field_multiple",
-      {
-        type: "SetComponentFieldOnMultiple",
-        entity_ids: entityIds,
-        type_id: typeId,
-        field_path: fieldPath,
-        value: args.value,
-      },
-      (result, before) =>
-        verifySetComponentFieldMultipleEffectOutcome(
-          result,
-          entityIds as string[],
-          typeId,
-          fieldPath,
-          args.value,
-          before,
-        ),
-    );
+    const payload = await dispatch("component.set_field_multiple", {
+      kind: "setFieldMultiple",
+      entityIds: entityIds as string[],
+      typeId,
+      fieldPath,
+      value: args.value,
+    });
     return {
       ...payload,
       entity_ids: [...entityIds],

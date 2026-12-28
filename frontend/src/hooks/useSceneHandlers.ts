@@ -43,7 +43,6 @@ import {
   sceneSave,
 } from "../services/scenes";
 import { findSourceLocation } from "../services/code-files";
-import { createSceneApi } from "../services/scene-api";
 import { parseTypedWasmError } from "../services/typed-wasm-error";
 import {
   codeDiscardedMessage,
@@ -60,10 +59,10 @@ import {
   selectionAfterHistory,
   selectionAfterVerifiedDelete,
   selectionSetMoved,
-  verifyAddComponentOutcome,
   verifyComponentInDocument,
-  verifyCreateEntityOutcome,
-  verifyDeleteEntitiesOutcome,
+  type EntityMutationApplication,
+  type EntityMutationAuthorship,
+  type EntityMutationIntent,
   type SelectionIntentSnapshot,
 } from "./scene-state-controller";
 import {
@@ -179,6 +178,71 @@ function focusCreatedEntityRow(newId: string): void {
 export interface SceneStateApi {
   refresh: () => Promise<void>;
   dispatch: (envelope: object) => Promise<DispatchResult>;
+  /**
+   * TASK-729: shared entity-mutation lane — the same construction
+   * and effect verification the WebMCP adapter consumes. Returns
+   * the verified application; handlers present it (toast +
+   * selection/focus side effects) and never claim success on
+   * anything but a confirmed (or observed no-op) outcome.
+   */
+  dispatchEntityMutation: (
+    intent: EntityMutationIntent,
+    authorship: EntityMutationAuthorship,
+  ) => Promise<EntityMutationApplication>;
+}
+
+/**
+ * TASK-729 GUI presentation of one shared entity-mutation
+ * application. Returns true when the caller may proceed with its
+ * post-verification side effects (selection/focus writes);
+ * otherwise surfaces the verified cause once as an error toast
+ * and returns false, so no caller can claim success — or move
+ * selection/focus — without an observed postcondition.
+ *
+ * `confirmed` and `no_op` both proceed: a no-op means the
+ * requested state already held before dispatch and the revision
+ * did not advance, i.e. the dispatch snapshot just published by
+ * the controller lane shows exactly the requested state and no
+ * mutation is being claimed (the WebMCP lane, which must accredit
+ * mutations to a remote caller, still refuses it as
+ * `effect_no_op`). Custody-blocked and observation-failed
+ * applications dispatched nothing; their toasts say so.
+ */
+function entityMutationProceeded(
+  application: EntityMutationApplication,
+  label: string,
+  addToast: AddToastFn,
+): boolean {
+  if (application.status === "custody_pending") {
+    addToast(`${label} failed: ${application.cause}`, "error");
+    return false;
+  }
+  if (application.status === "observation_failed") {
+    const observation = application.observation;
+    const detail =
+      observation.status === "ok"
+        ? "no scene document is open"
+        : observation.status === "unstable"
+          ? "scene kept moving during observation"
+          : observation.status === "contended"
+            ? `editor session ${observation.access}`
+            : observation.error;
+    addToast(
+      `${label} failed: could not observe the scene before dispatch (${detail}); command did not run`,
+      "error",
+    );
+    return false;
+  }
+  const outcome = application.outcome;
+  if (outcome.kind === "confirmed" || outcome.kind === "no_op") {
+    return true;
+  }
+  const unavailable = outcome.kind === "error" && outcome.unavailable;
+  addToast(
+    `${label} ${unavailable ? "unavailable" : "failed"}: ${outcome.cause}`,
+    "error",
+  );
+  return false;
 }
 
 /**
@@ -396,7 +460,10 @@ export interface AiApi {
 export interface EntityWithComponents {
   id: string;
   name: string;
-  /** Parent entity id; absent at the scene root. Used by SceneApi reparent. */
+  /**
+   * Parent entity id; absent at the scene root. Used by the
+   * shared reparent lane (TASK-729).
+   */
   parent?: string | null;
   // TASK-156: `values` is present at runtime (useSceneState types it
   // as `any`); keep it optional here so handleOpenBoundLogic can read
@@ -1912,31 +1979,37 @@ export function useSceneHandlers(
         addToast("Rename failed: entity name must not be empty", "error");
         return;
       }
-      const result = await scene.dispatch({
-        command: {
-          type: "RenameEntity",
-          entity_id: entityId,
-          new_name: newName,
-        },
-        metadata: { authorship: "user", timestamp: Date.now() },
-      });
-      if (result.error) addToast(`Rename failed: ${result.error}`, "error");
+      // TASK-729: shared lane — the rename is verified against
+      // the returned document (new name present) before this
+      // handler stays silent; a no-effect reply now surfaces
+      // instead of looking like success.
+      const application = await scene.dispatchEntityMutation(
+        { kind: "rename", entityId, newName },
+        { authorship: "user", timestamp: Date.now() },
+      );
+      entityMutationProceeded(application, "Rename", addToast);
     },
     [scene, addToast],
   );
 
-  // TASK-16: HierarchyPanel drag intent → SceneApi → gateway dispatch.
+  // TASK-16: HierarchyPanel drag intent → shared entity lane
+  // (TASK-729; the SceneApi envelope builder it replaces is the
+  // same wire, now built by `buildEntityMutationCommand`).
   // Rust rejects cycles / unknown ids; surface that via toast (same
   // channel as handleRename) instead of swallowing it.
   const handleReparent = useCallback(
     async (entityId: string, newParent: string | null) => {
-      const sceneApi = createSceneApi({
-        dispatch: scene.dispatch,
-        getCurrentParent: (id) =>
-          entities.find((e) => e.id === id)?.parent ?? null,
-      });
-      const result = await sceneApi.reparent(entityId, newParent);
-      if (result.error) addToast(`Reparent failed: ${result.error}`, "error");
+      const application = await scene.dispatchEntityMutation(
+        {
+          kind: "reparent",
+          entityId,
+          newParentId: newParent,
+          oldParentId:
+            entities.find((e) => e.id === entityId)?.parent ?? null,
+        },
+        { authorship: "user", timestamp: Date.now() },
+      );
+      entityMutationProceeded(application, "Reparent", addToast);
     },
     [entities, scene, addToast],
   );
@@ -1965,33 +2038,22 @@ export function useSceneHandlers(
         }
         return;
       }
-      const result = await scene.dispatch({
-        command: {
-          type: "SetComponentField",
-          entity_id: entityId,
-          type_id: typeId,
-          field_path: fieldPath,
-          value,
-        },
-        metadata: { authorship: "user", timestamp: Date.now() },
-      });
-      if (result.error) addToast(`Set field failed: ${result.error}`, "error");
+      const application = await scene.dispatchEntityMutation(
+        { kind: "setField", entityId, typeId, fieldPath, value },
+        { authorship: "user", timestamp: Date.now() },
+      );
+      entityMutationProceeded(application, "Set field", addToast);
     },
     [scene, addToast],
   );
 
   const handleRemoveComponent = useCallback(
     async (entityId: string, typeId: string) => {
-      const result = await scene.dispatch({
-        command: {
-          type: "RemoveComponent",
-          entity_id: entityId,
-          type_id: typeId,
-        },
-        metadata: { authorship: "user", timestamp: Date.now() },
-      });
-      if (result.error)
-        addToast(`Remove component failed: ${result.error}`, "error");
+      const application = await scene.dispatchEntityMutation(
+        { kind: "removeComponent", entityId, typeId },
+        { authorship: "user", timestamp: Date.now() },
+      );
+      entityMutationProceeded(application, "Remove component", addToast);
     },
     [scene, addToast],
   );
@@ -2020,22 +2082,21 @@ export function useSceneHandlers(
         addToast("No selected entities own that component.", "error");
         return;
       }
-      const result = await scene.dispatch({
-        command: {
-          type: "SetComponentFieldOnMultiple",
-          entity_ids: owningIds,
-          type_id: typeId,
-          field_path: fieldPath,
+      const application = await scene.dispatchEntityMutation(
+        {
+          kind: "setFieldMultiple",
+          entityIds: owningIds,
+          typeId,
+          fieldPath,
           value,
         },
-        metadata: {
+        {
           authorship: "user",
           timestamp: Date.now(),
           rationale: `Multi-edit ${typeId}.${fieldPath} on ${owningIds.length} entities`,
         },
-      });
-      if (result.error)
-        addToast(`Set field on multiple failed: ${result.error}`, "error");
+      );
+      entityMutationProceeded(application, "Set field on multiple", addToast);
     },
     [entities, scene, addToast],
   );
@@ -2046,35 +2107,18 @@ export function useSceneHandlers(
       typeId: string,
       values: Record<string, unknown> = {},
     ) => {
-      const result = await scene.dispatch({
-        command: {
-          type: "AddComponent",
-          entity_id: entityId,
-          type_id: typeId,
-          values,
-        },
-        metadata: { authorship: "user", timestamp: Date.now() },
-      });
-      // TASK-442: "no error" is not success. The add is verified
-      // against the returned document (entity + component +
-      // materialized/requested fields); anything else surfaces
-      // the cause and never communicates success. A missing
-      // dispatch binding is reported as unavailable, not as a
-      // failed mutation (capability lane, TASK-442 AC1).
-      const outcome = verifyAddComponentOutcome(
-        result,
-        entityId,
-        typeId,
-        values,
+      // TASK-442 + TASK-729: "no error" is not success. The shared
+      // lane verifies the add against the returned document
+      // (entity + component + materialized/requested fields,
+      // with the no-op/indeterminate split); anything but a
+      // confirmed (or observed no-op) add surfaces the cause and
+      // never communicates success. A missing dispatch binding
+      // stays the unavailable lane (TASK-442 AC1).
+      const application = await scene.dispatchEntityMutation(
+        { kind: "addComponent", entityId, typeId, values },
+        { authorship: "user", timestamp: Date.now() },
       );
-      if (!outcome.ok) {
-        addToast(
-          outcome.unavailable
-            ? `Add component unavailable: ${outcome.cause}`
-            : `Add component failed: ${outcome.cause}`,
-          "error",
-        );
-      }
+      entityMutationProceeded(application, "Add component", addToast);
     },
     [scene, addToast],
   );
@@ -2153,18 +2197,14 @@ export function useSceneHandlers(
     async (id: string) => {
       if (!id) return;
       const intentBefore = intentAtDispatch();
-      const result = await scene.dispatch({
-        command: { type: "DeleteEntity", id },
-        metadata: { authorship: "keyboard", timestamp: Date.now() },
-      });
-      const outcome = verifyDeleteEntitiesOutcome(result, [id]);
-      if (!outcome.ok) {
-        addToast(
-          outcome.unavailable
-            ? `Delete entity unavailable: ${outcome.cause}`
-            : `Delete entity failed: ${outcome.cause}`,
-          "error",
-        );
+      // TASK-729: shared lane (single id keeps the `DeleteEntity`
+      // wire). Only a confirmed — or observed no-op, where the id
+      // was already absent — deletion may clean the selection.
+      const application = await scene.dispatchEntityMutation(
+        { kind: "delete", entityIds: [id] },
+        { authorship: "keyboard", timestamp: Date.now() },
+      );
+      if (!entityMutationProceeded(application, "Delete entity", addToast)) {
         return;
       }
       const nextSelection = selectionAfterVerifiedDelete(
@@ -2185,25 +2225,14 @@ export function useSceneHandlers(
       const arr = Array.from(ids);
       if (arr.length === 0) return;
       const intentBefore = intentAtDispatch();
-      const result = await scene.dispatch({
-        command: {
-          type: "Batch",
-          label: `Delete ${arr.length} entities`,
-          commands: arr.map((id) => ({
-            type: "DeleteEntity",
-            id,
-          })),
-        },
-        metadata: { authorship: "keyboard", timestamp: Date.now() },
-      });
-      const outcome = verifyDeleteEntitiesOutcome(result, arr);
-      if (!outcome.ok) {
-        addToast(
-          outcome.unavailable
-            ? `Delete entities unavailable: ${outcome.cause}`
-            : `Delete entities failed: ${outcome.cause}`,
-          "error",
-        );
+      // TASK-729: shared lane (many ids keep the atomic `Batch`
+      // wire). Only a confirmed — or observed no-op — deletion
+      // may clean the selection.
+      const application = await scene.dispatchEntityMutation(
+        { kind: "delete", entityIds: arr },
+        { authorship: "keyboard", timestamp: Date.now() },
+      );
+      if (!entityMutationProceeded(application, "Delete entities", addToast)) {
         return;
       }
       // TASK-496: semantic removal (see handleDeleteEntity) —
@@ -2243,30 +2272,25 @@ export function useSceneHandlers(
     // on the CreateEntity arm just like on AddComponent, so no
     // sprite shape is invented here. One atomic CreateEntity keeps
     // undo a single step (inverse: DeleteEntity).
-    const result = await scene.dispatch({
-      command: {
-        type: "CreateEntity",
-        id: newId,
+    // TASK-729: shared lane. The visible-starter template above
+    // stays GUI policy, passed as the intention's components.
+    const application = await scene.dispatchEntityMutation(
+      {
+        kind: "create",
+        entityId: newId,
         name: newName,
         components: [
           { type_id: "editor.Transform2D", values: {} },
           { type_id: "editor.Sprite2D", values: {} },
         ],
       },
-      metadata: { authorship: "user", timestamp: Date.now() },
-    });
+      { authorship: "user", timestamp: Date.now() },
+    );
     // TASK-472: only a document-verified creation may move the
     // selection or request focus for the new row. A rejected (or
     // no-effect) create leaves both untouched with one error
     // toast — never select/focus an id the document does not hold.
-    const outcome = verifyCreateEntityOutcome(result, newId);
-    if (!outcome.ok) {
-      addToast(
-        outcome.unavailable
-          ? `Create entity unavailable: ${outcome.cause}`
-          : `Create entity failed: ${outcome.cause}`,
-        "error",
-      );
+    if (!entityMutationProceeded(application, "Create entity", addToast)) {
       return;
     }
     // TASK-496: selection + focus move to the new row only when

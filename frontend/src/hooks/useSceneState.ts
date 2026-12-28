@@ -5,6 +5,9 @@ import {
 } from "../services/EditorGateway";
 import {
   SceneStateController,
+  type EntityMutationApplication,
+  type EntityMutationAuthorship,
+  type EntityMutationIntent,
   type SceneDocument,
 } from "./scene-state-controller";
 
@@ -78,6 +81,19 @@ export function useSceneState() {
     [controller],
   );
 
+  // TASK-729: the shared entity-mutation lane (same construction +
+  // effect verification the WebMCP adapter consumes). GUI handlers
+  // present the returned application; the controller lane still
+  // publishes the dispatch snapshot exactly like `dispatch`.
+  const dispatchEntityMutation = useCallback(
+    (
+      intent: EntityMutationIntent,
+      authorship: EntityMutationAuthorship,
+    ): Promise<EntityMutationApplication> =>
+      controller.dispatchEntityMutation(intent, authorship),
+    [controller],
+  );
+
   useEffect(() => {
     controller.mount();
     void controller.fetchSnapshot();
@@ -111,5 +127,5 @@ export function useSceneState() {
     };
   }, [controller]);
 
-  return { scene, refresh, dispatch, loadError };
+  return { scene, refresh, dispatch, dispatchEntityMutation, loadError };
 }

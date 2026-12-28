@@ -56,6 +56,13 @@
  *   document-instance generations over the TASK-496 snapshot;
  *   Undo/Redo reconcile semantically against the CURRENT
  *   selection, never the dispatch-time one
+ * - TASK-729 shared entity mutation: builder parity with both
+ *   legacy wires (GUI + WebMCP), intent-dispatched effect matrix
+ *   (confirmed/no_op/indeterminate/unconfirmed/malformed/error),
+ *   `applyEntityMutation` lane discipline (observation failure
+ *   and known custody dispatch NOTHING; exactly one dispatch on
+ *   the completed lane) and the controller GUI lane (publishes
+ *   + confirms with coherent before attribution)
  * - TASK-482 same-token recovery: a `contended` gap that heals
  *   with NO mutation (scalar token unchanged) still refetches
  *   once via `checkRevision`, clears the warning and republishes
@@ -73,10 +80,14 @@ import {
   isExportUnavailableError,
   type CustodyStatus,
   type EditorGateway,
+  type SceneObservation,
   type WindowWithBridge,
 } from "../services/EditorGateway";
 import {
   SceneStateController,
+  applyEntityMutation,
+  buildEntityMutationCommand,
+  buildEntityMutationEnvelope,
   captureSelectionIntent,
   compareRevisionTokens,
   createdEntityTakesSelection,
@@ -94,9 +105,12 @@ import {
   verifyRemoveComponentEffectOutcome,
   verifyRenameEffectOutcome,
   verifyReparentEffectOutcome,
+  verifyEntityMutationEffect,
   verifySetComponentFieldEffectOutcome,
   verifySetComponentFieldMultipleEffectOutcome,
   type DispatchResult as ControllerDispatchResult,
+  type EntityMutationGatewayLike,
+  type EntityMutationIntent,
   type SceneDocument,
   type SelectionIntentSnapshot,
 } from "./scene-state-controller";
@@ -1945,6 +1959,661 @@ async function proofDispatchEffect508(): Promise<void> {
   );
 }
 
+// ── TASK-729: shared entity-mutation application (GUI + WebMCP) ─────
+
+async function proofSharedEntityMutation729(): Promise<void> {
+  const doc = (entities: unknown[]): SceneDocument =>
+    ({
+      version: "1",
+      scene_id: "proof729",
+      name: "Proof729",
+      entities,
+    }) as SceneDocument;
+  const ent = (id: string, name: string, extra: object = {}) => ({
+    id,
+    name,
+    components: [] as unknown[],
+    ...extra,
+  });
+  const eqJson = (a: unknown, b: unknown): boolean =>
+    JSON.stringify(a) === JSON.stringify(b);
+  const okResult = (
+    snapshot: SceneDocument,
+    revision: string | null,
+  ): ControllerDispatchResult => ({
+    inverse: { type: "RenameEntity" },
+    snapshot,
+    revision,
+  });
+
+  // Builder parity: the shared builder reproduces BOTH legacy
+  // wires byte-for-byte (GUI envelope and WebMCP envelope), with
+  // authorship as the only surface parameter.
+  check(
+    eqJson(
+      buildEntityMutationEnvelope(
+        { kind: "create", entityId: "e1", name: "N", components: [] },
+        { authorship: "agent:webmcp", timestamp: 42 },
+      ),
+      {
+        command: { type: "CreateEntity", id: "e1", name: "N", components: [] },
+        metadata: { authorship: "agent:webmcp", timestamp: 42 },
+      },
+    ),
+    "729-build-create: shared envelope equals the legacy WebMCP wire",
+  );
+  check(
+    eqJson(buildEntityMutationCommand({ kind: "delete", entityIds: ["a"] }), {
+      type: "DeleteEntity",
+      id: "a",
+    }),
+    "729-build-delete-single: one id keeps the DeleteEntity wire",
+  );
+  check(
+    eqJson(
+      buildEntityMutationCommand({ kind: "delete", entityIds: ["a", "b"] }),
+      {
+        type: "Batch",
+        label: "Delete 2 entities",
+        commands: [
+          { type: "DeleteEntity", id: "a" },
+          { type: "DeleteEntity", id: "b" },
+        ],
+      },
+    ),
+    "729-build-delete-batch: many ids keep the atomic Batch wire + label",
+  );
+  check(
+    eqJson(
+      buildEntityMutationCommand({
+        kind: "reparent",
+        entityId: "e",
+        newParentId: "p1",
+        oldParentId: "p0",
+      }),
+      {
+        type: "ReparentEntity",
+        entity_id: "e",
+        old_parent: "p0",
+        new_parent: "p1",
+      },
+    ),
+    "729-build-reparent-gui: GUI wire keeps old_parent pre-state",
+  );
+  check(
+    eqJson(
+      buildEntityMutationCommand({
+        kind: "reparent",
+        entityId: "e",
+        newParentId: null,
+      }),
+      { type: "ReparentEntity", entity_id: "e" },
+    ),
+    "729-build-reparent-root: root omits new_parent (WebMCP wire, Rust None)",
+  );
+  check(
+    eqJson(
+      buildEntityMutationEnvelope(
+        {
+          kind: "setFieldMultiple",
+          entityIds: ["a", "b"],
+          typeId: "Transform2D",
+          fieldPath: "translation.x",
+          value: 9,
+        },
+        {
+          authorship: "user",
+          timestamp: 7,
+          rationale: "Multi-edit Transform2D.translation.x on 2 entities",
+        },
+      ),
+      {
+        command: {
+          type: "SetComponentFieldOnMultiple",
+          entity_ids: ["a", "b"],
+          type_id: "Transform2D",
+          field_path: "translation.x",
+          value: 9,
+        },
+        metadata: {
+          authorship: "user",
+          timestamp: 7,
+          rationale: "Multi-edit Transform2D.translation.x on 2 entities",
+        },
+      },
+    ),
+    "729-build-set-multiple: GUI rationale rides the shared envelope",
+  );
+
+  // Effect verification through the intent dispatch: every kind
+  // confirms on its postcondition; the AC2 failure kinds keep
+  // their distinct verdicts (unconfirmed / no_op / indeterminate
+  // / malformed / error-unavailable / code-less error verbatim).
+  const withSprite = (id: string) =>
+    ent(id, id, {
+      components: [{ type_id: "Sprite2D", values: { tint: "red" } }],
+    });
+  const withTransform = (id: string, x: number) =>
+    ent(id, id, {
+      components: [
+        { type_id: "Transform2D", values: { translation: { x, y: 0 } } },
+      ],
+    });
+  const confirmedCases: Array<{
+    label: string;
+    intent: EntityMutationIntent;
+    result: ControllerDispatchResult;
+  }> = [
+    {
+      label: "create",
+      intent: { kind: "create", entityId: "n", name: "N", components: [] },
+      result: okResult(doc([ent("n", "N")]), "2:proof729"),
+    },
+    {
+      label: "rename",
+      intent: { kind: "rename", entityId: "e", newName: "After" },
+      result: okResult(doc([ent("e", "After")]), "2:proof729"),
+    },
+    {
+      label: "delete-single",
+      intent: { kind: "delete", entityIds: ["a"] },
+      result: okResult(doc([ent("b", "B")]), "2:proof729"),
+    },
+    {
+      label: "delete-batch",
+      intent: { kind: "delete", entityIds: ["a", "b"] },
+      result: okResult(doc([ent("c", "C")]), "2:proof729"),
+    },
+    {
+      label: "reparent",
+      intent: { kind: "reparent", entityId: "e", newParentId: "p1" },
+      result: okResult(doc([ent("e", "E", { parent: "p1" })]), "2:proof729"),
+    },
+    {
+      label: "addComponent",
+      intent: {
+        kind: "addComponent",
+        entityId: "e",
+        typeId: "Sprite2D",
+        values: { tint: "red" },
+      },
+      result: okResult(doc([withSprite("e")]), "2:proof729"),
+    },
+    {
+      label: "removeComponent",
+      intent: { kind: "removeComponent", entityId: "e", typeId: "Sprite2D" },
+      result: okResult(doc([ent("e", "E")]), "2:proof729"),
+    },
+    {
+      label: "setField",
+      intent: {
+        kind: "setField",
+        entityId: "e",
+        typeId: "Transform2D",
+        fieldPath: "translation.x",
+        value: 9,
+      },
+      result: okResult(doc([withTransform("e", 9)]), "2:proof729"),
+    },
+    {
+      label: "setFieldMultiple",
+      intent: {
+        kind: "setFieldMultiple",
+        entityIds: ["a", "b"],
+        typeId: "Transform2D",
+        fieldPath: "translation.x",
+        value: 9,
+      },
+      result: okResult(
+        doc([withTransform("a", 9), withTransform("b", 9)]),
+        "2:proof729",
+      ),
+    },
+  ];
+  for (const testCase of confirmedCases) {
+    check(
+      verifyEntityMutationEffect(testCase.intent, testCase.result).kind ===
+        "confirmed",
+      `729-verify-${testCase.label}: postcondition in snapshot confirms`,
+    );
+  }
+  const renameIntent: EntityMutationIntent = {
+    kind: "rename",
+    entityId: "e",
+    newName: "After",
+  };
+  check(
+    verifyEntityMutationEffect(
+      renameIntent,
+      okResult(doc([ent("e", "Before")]), "2:proof729"),
+    ).kind === "unconfirmed",
+    "729-verify-rename-unconfirmed: old name is sin efecto, never success",
+  );
+  const namedBefore = {
+    snapshot: doc([ent("e", "After")]),
+    revision: "1:proof729",
+  };
+  check(
+    verifyEntityMutationEffect(
+      renameIntent,
+      okResult(doc([ent("e", "After")]), "1:proof729"),
+      namedBefore,
+    ).kind === "no_op",
+    "729-verify-rename-no-op: already named + revision unchanged is no_op",
+  );
+  check(
+    verifyEntityMutationEffect(
+      renameIntent,
+      okResult(doc([ent("e", "After")]), null),
+      namedBefore,
+    ).kind === "indeterminate",
+    "729-verify-rename-indeterminate: already named + unknown revision",
+  );
+  check(
+    verifyEntityMutationEffect(
+      { kind: "delete", entityIds: ["a"] },
+      okResult(doc([ent("b", "B")]), "1:proof729"),
+      { snapshot: doc([ent("b", "B")]), revision: "1:proof729" },
+    ).kind === "no_op",
+    "729-verify-delete-no-op: already absent + unchanged revision is no_op",
+  );
+  check(
+    verifyEntityMutationEffect(
+      { kind: "create", entityId: "n", name: "N", components: [] },
+      okResult(doc([ent("n", "N")]), "2:proof729"),
+      { snapshot: doc([ent("n", "N")]), revision: "1:proof729" },
+    ).kind === "indeterminate",
+    "729-verify-create-indeterminate: id present before dispatch",
+  );
+  check(
+    verifyEntityMutationEffect(renameIntent, {} as ControllerDispatchResult)
+      .kind === "malformed",
+    "729-verify-malformed: {} cannot confirm anything",
+  );
+  const unavailable = verifyEntityMutationEffect(renameIntent, {
+    error: "wasm export not available",
+    code: EXPORT_NOT_AVAILABLE_CODE,
+  });
+  check(
+    unavailable.kind === "error" && unavailable.unavailable,
+    "729-verify-unavailable: missing binding stays the capability lane",
+  );
+  const codeless = verifyEntityMutationEffect(renameIntent, {
+    error: "Entity not found: e",
+  });
+  check(
+    codeless.kind === "error" &&
+      codeless.cause === "Entity not found: e" &&
+      codeless.code === undefined,
+    "729-verify-codeless: legacy rejection keeps verbatim cause, no code",
+  );
+}
+
+async function proofApplyEntityMutation729(): Promise<void> {
+  const doc = (entities: unknown[]): SceneDocument =>
+    ({
+      version: "1",
+      scene_id: "proof729",
+      name: "Proof729",
+      entities,
+    }) as SceneDocument;
+  const beforeDoc = doc([{ id: "e", name: "Before", components: [] }]);
+  const afterDoc = doc([{ id: "e", name: "After", components: [] }]);
+  const renameIntent: EntityMutationIntent = {
+    kind: "rename",
+    entityId: "e",
+    newName: "After",
+  };
+  const agentAuthorship = { authorship: "agent:webmcp", timestamp: 42 };
+
+  function stubGateway(options: {
+    observation: SceneObservation;
+    dispatchResult: unknown;
+    custody?: "pending" | "clear" | "error";
+  }): {
+    gateway: EntityMutationGatewayLike;
+    observeCalls: () => number;
+    dispatchCalls: () => number;
+    envelopes: unknown[];
+  } {
+    let observes = 0;
+    let dispatches = 0;
+    const envelopes: unknown[] = [];
+    const gateway: EntityMutationGatewayLike = {
+      observeSceneSnapshot: async () => {
+        observes += 1;
+        return options.observation;
+      },
+      dispatchCommand: async (envelope: unknown) => {
+        dispatches += 1;
+        envelopes.push(envelope);
+        return options.dispatchResult as never;
+      },
+    };
+    if (options.custody !== undefined) {
+      const custodyKind = options.custody;
+      gateway.getPendingCustodyStatus = async () =>
+        custodyKind === "pending"
+          ? {
+              ok: true as const,
+              value: {
+                status: "pending" as const,
+                originPath: "/origin.scn",
+                sceneId: "proof729",
+                revision: 1,
+              },
+            }
+          : custodyKind === "clear"
+            ? { ok: true as const, value: { status: "clear" as const } }
+            : {
+                ok: false as const,
+                error: "wasm export not available",
+                code: EXPORT_NOT_AVAILABLE_CODE,
+              };
+    }
+    return {
+      gateway,
+      observeCalls: () => observes,
+      dispatchCalls: () => dispatches,
+      envelopes,
+    };
+  }
+
+  // Success: exactly one observation + one dispatch, confirmed
+  // against the returned snapshot, agent authorship on the wire.
+  const success = stubGateway({
+    observation: { status: "ok", snapshot: beforeDoc, revision: "1:proof729" },
+    dispatchResult: {
+      inverse: { type: "RenameEntity" },
+      snapshot: afterDoc,
+      revision: "2:proof729",
+    },
+    custody: "clear",
+  });
+  const successApp = await applyEntityMutation(
+    success.gateway,
+    renameIntent,
+    agentAuthorship,
+  );
+  check(
+    successApp.status === "completed" &&
+      successApp.outcome.kind === "confirmed" &&
+      successApp.before.revision === "1:proof729" &&
+      success.observeCalls() === 1 &&
+      success.dispatchCalls() === 1,
+    "729-apply-success: one observe + one dispatch, confirmed with attribution",
+  );
+  check(
+    JSON.stringify(success.envelopes[0]) ===
+      JSON.stringify({
+        command: { type: "RenameEntity", entity_id: "e", new_name: "After" },
+        metadata: { authorship: "agent:webmcp", timestamp: 42 },
+      }),
+    "729-apply-success: dispatched envelope is the shared wire + agent authorship",
+  );
+
+  // Observation failures dispatch NOTHING (one mutation per
+  // intention includes zero on an unattributable pre-state).
+  for (const [label, observation] of [
+    ["unstable", { status: "unstable", attempts: 3 } as SceneObservation],
+    [
+      "null-snapshot",
+      { status: "ok", snapshot: null, revision: "0:" } as SceneObservation,
+    ],
+    [
+      "contended",
+      { status: "contended", access: "contended" } as SceneObservation,
+    ],
+  ] as const) {
+    const failing = stubGateway({
+      observation,
+      dispatchResult: {
+        inverse: { type: "RenameEntity" },
+        snapshot: afterDoc,
+        revision: "2:proof729",
+      },
+    });
+    const failedApp = await applyEntityMutation(
+      failing.gateway,
+      renameIntent,
+      agentAuthorship,
+    );
+    check(
+      failedApp.status === "observation_failed" &&
+        failing.dispatchCalls() === 0,
+      `729-apply-observation-${label}: nothing dispatched without a coherent before`,
+    );
+  }
+
+  // Known pending custody blocks BEFORE dispatch; an unreadable
+  // probe keeps the legacy unguarded lane and proceeds.
+  const blocked = stubGateway({
+    observation: { status: "ok", snapshot: beforeDoc, revision: "1:proof729" },
+    dispatchResult: {
+      inverse: { type: "RenameEntity" },
+      snapshot: afterDoc,
+      revision: "2:proof729",
+    },
+    custody: "pending",
+  });
+  const blockedApp = await applyEntityMutation(
+    blocked.gateway,
+    renameIntent,
+    agentAuthorship,
+  );
+  check(
+    blockedApp.status === "custody_pending" &&
+      blockedApp.code === "custody_pending" &&
+      blocked.dispatchCalls() === 0 &&
+      blocked.observeCalls() === 0,
+    "729-apply-custody: known pending custody blocks before observe/dispatch",
+  );
+  const unguarded = stubGateway({
+    observation: { status: "ok", snapshot: beforeDoc, revision: "1:proof729" },
+    dispatchResult: {
+      inverse: { type: "RenameEntity" },
+      snapshot: afterDoc,
+      revision: "2:proof729",
+    },
+    custody: "error",
+  });
+  const unguardedApp = await applyEntityMutation(
+    unguarded.gateway,
+    renameIntent,
+    agentAuthorship,
+  );
+  check(
+    unguardedApp.status === "completed" &&
+      unguardedApp.outcome.kind === "confirmed" &&
+      unguarded.dispatchCalls() === 1,
+    "729-apply-custody-error: unreadable probe keeps the legacy lane",
+  );
+
+  // Malformed and code-less rejection verdicts ride the completed
+  // lane verbatim (adapter maps them to its typed codes).
+  const malformed = stubGateway({
+    observation: { status: "ok", snapshot: beforeDoc, revision: "1:proof729" },
+    dispatchResult: {},
+  });
+  const malformedApp = await applyEntityMutation(
+    malformed.gateway,
+    renameIntent,
+    agentAuthorship,
+  );
+  check(
+    malformedApp.status === "completed" &&
+      malformedApp.outcome.kind === "malformed" &&
+      malformed.dispatchCalls() === 1,
+    "729-apply-malformed: {} result is malformed, dispatched exactly once",
+  );
+  const rejected = stubGateway({
+    observation: { status: "ok", snapshot: beforeDoc, revision: "1:proof729" },
+    dispatchResult: { error: "Entity not found: e" },
+  });
+  const rejectedApp = await applyEntityMutation(
+    rejected.gateway,
+    renameIntent,
+    agentAuthorship,
+  );
+  check(
+    rejectedApp.status === "completed" &&
+      rejectedApp.outcome.kind === "error" &&
+      rejectedApp.outcome.cause === "Entity not found: e" &&
+      rejectedApp.outcome.code === undefined,
+    "729-apply-rejected: code-less rejection keeps verbatim cause for legacy mapping",
+  );
+}
+
+async function proofControllerEntityMutation729(): Promise<void> {
+  const beforeDoc: SceneDocument = {
+    version: "1",
+    scene_id: "proof729",
+    name: "Proof729",
+    entities: [{ id: "e", name: "Before", components: [] }],
+  } as SceneDocument;
+  const afterDoc: SceneDocument = {
+    version: "1",
+    scene_id: "proof729",
+    name: "Proof729",
+    entities: [{ id: "e", name: "After", components: [] }],
+  } as SceneDocument;
+  const renameIntent: EntityMutationIntent = {
+    kind: "rename",
+    entityId: "e",
+    newName: "After",
+  };
+
+  // GUI lane: the controller lane publishes the dispatch snapshot
+  // (as `dispatch()` always has) AND returns the shared verified
+  // application with the coherent before evidence attached.
+  const laneEnvelopes: unknown[] = [];
+  const laneGateway = {
+    observeSceneSnapshot: async () => ({
+      status: "ok" as const,
+      snapshot: beforeDoc,
+      revision: "1:proof729",
+    }),
+    getPendingCustodyStatus: async () => ({
+      ok: true as const,
+      value: { status: "clear" as const },
+    }),
+    getSceneRevision: async () => "2:proof729",
+    dispatchCommand: async (envelope: unknown) => {
+      laneEnvelopes.push(envelope);
+      return {
+        inverse: { type: "RenameEntity" },
+        snapshot: afterDoc,
+        revision: "2:proof729",
+      };
+    },
+  } as unknown as EditorGateway;
+  const laneHarness = harness(laneGateway);
+  await laneHarness.controller.fetchSnapshot();
+  const laneApp = await laneHarness.controller.dispatchEntityMutation(
+    renameIntent,
+    { authorship: "user", timestamp: 99 },
+  );
+  check(
+    laneApp.status === "completed" &&
+      laneApp.outcome.kind === "confirmed" &&
+      laneApp.before.revision === "1:proof729",
+    "729-controller-success: confirmed with coherent before attribution",
+  );
+  check(
+    laneHarness.published.length === 2 &&
+      laneHarness.published[1].entities[0]?.name === "After" &&
+      laneHarness.controller.getLastRevision() === "2:proof729",
+    "729-controller-success: dispatch snapshot published at its own revision",
+  );
+  check(
+    JSON.stringify(laneEnvelopes[0]) ===
+      JSON.stringify({
+        command: { type: "RenameEntity", entity_id: "e", new_name: "After" },
+        metadata: { authorship: "user", timestamp: 99 },
+      }) && laneEnvelopes.length === 1,
+    "729-controller-success: exactly one dispatch, user authorship on the wire",
+  );
+
+  // GUI lane, unstable observation: nothing dispatched, nothing
+  // published beyond the initial fetch.
+  let unstableDispatches = 0;
+  const unstableGateway = {
+    observeSceneSnapshot: async () => ({
+      status: "unstable" as const,
+      attempts: 3,
+    }),
+    getPendingCustodyStatus: async () => ({
+      ok: true as const,
+      value: { status: "clear" as const },
+    }),
+    getSceneRevision: async () => "1:proof729",
+    dispatchCommand: async () => {
+      unstableDispatches += 1;
+      return {
+        inverse: { type: "RenameEntity" },
+        snapshot: afterDoc,
+        revision: "2:proof729",
+      };
+    },
+  } as unknown as EditorGateway;
+  const unstableHarness = harness(unstableGateway);
+  const unstableApp = await unstableHarness.controller.dispatchEntityMutation(
+    renameIntent,
+    {
+      authorship: "user",
+      timestamp: 100,
+    },
+  );
+  check(
+    unstableApp.status === "observation_failed" &&
+      unstableDispatches === 0 &&
+      unstableHarness.published.length === 0,
+    "729-controller-unstable: observation failure dispatches and publishes nothing",
+  );
+
+  // GUI lane, known pending custody: the dispatch core blocks
+  // before the bridge; the application verdict is the typed
+  // custody error and the gateway dispatch never runs.
+  let custodyDispatches = 0;
+  const custodyGateway = {
+    observeSceneSnapshot: async () => ({
+      status: "ok" as const,
+      snapshot: beforeDoc,
+      revision: "1:proof729",
+    }),
+    getPendingCustodyStatus: async () => ({
+      ok: true as const,
+      value: {
+        status: "pending" as const,
+        originPath: "/origin.scn",
+        sceneId: "proof729",
+        revision: 1,
+      },
+    }),
+    getSceneRevision: async () => "1:proof729",
+    dispatchCommand: async () => {
+      custodyDispatches += 1;
+      return {
+        inverse: { type: "RenameEntity" },
+        snapshot: afterDoc,
+        revision: "2:proof729",
+      };
+    },
+  } as unknown as EditorGateway;
+  const custodyHarness = harness(custodyGateway);
+  const custodyApp = await custodyHarness.controller.dispatchEntityMutation(
+    renameIntent,
+    { authorship: "user", timestamp: 101 },
+  );
+  check(
+    custodyApp.status === "completed" &&
+      custodyApp.outcome.kind === "error" &&
+      custodyApp.outcome.code === "custody_pending" &&
+      custodyDispatches === 0,
+    "729-controller-custody: pending custody blocks before the bridge dispatch",
+  );
+}
+
 // ── TASK-482: session recovery with the SAME token ───────────────────
 
 async function proofSessionRecoverySameToken482(): Promise<void> {
@@ -2376,11 +3045,18 @@ async function proofSelectionIntent512(): Promise<void> {
     "512-focus-only: no selection event and same set is not a move",
   );
   check(
-    !createdEntityTakesSelection(gen("doc", ["a"], 0, 0), gen("doc", ["a"], 0, 2)),
+    !createdEntityTakesSelection(
+      gen("doc", ["a"], 0, 0),
+      gen("doc", ["a"], 0, 2),
+    ),
     "512-create-aba: ABA flight does not lose selection/focus to the new entity",
   );
   check(
-    selectionAfterVerifiedDelete(gen("doc1", ["a"], 0, 0), gen("doc1", ["a"], 1, 0), ["a"]) === null,
+    selectionAfterVerifiedDelete(
+      gen("doc1", ["a"], 0, 0),
+      gen("doc1", ["a"], 1, 0),
+      ["a"],
+    ) === null,
     "512-delete-reinstantiated: same id, new document generation writes nothing",
   );
 
@@ -2413,7 +3089,11 @@ async function proofSelectionIntent512(): Promise<void> {
     "512-history-untouched: undoing the selected creation clears (TASK-363 path)",
   );
   check(
-    selectionAfterHistory(gen("doc", ["x"], 0, 0), gen("doc", ["b"], 0, 1), ["a", "b", "c"]) === null,
+    selectionAfterHistory(gen("doc", ["x"], 0, 0), gen("doc", ["b"], 0, 1), [
+      "a",
+      "b",
+      "c",
+    ]) === null,
     "512-history-moved: B selected during the undo flight survives untouched",
   );
   const movedToRemoved = selectionAfterHistory(
@@ -2431,35 +3111,59 @@ async function proofSelectionIntent512(): Promise<void> {
     ["b", "c"],
   );
   check(
-    partial !== null && partial.length === 2 && partial.includes("b") && partial.includes("c"),
+    partial !== null &&
+      partial.length === 2 &&
+      partial.includes("b") &&
+      partial.includes("c"),
     "512-history-partial: multi-selection loses only the removed id",
   );
   check(
-    selectionAfterHistory(gen("doc", ["x"], 0, 0), gen("doc", ["c"], 0, 1), ["a", "b", "c", "x"]) === null,
+    selectionAfterHistory(gen("doc", ["x"], 0, 0), gen("doc", ["c"], 0, 1), [
+      "a",
+      "b",
+      "c",
+      "x",
+    ]) === null,
     "512-history-redo-restored: redo never auto-selects the restored entity over C",
   );
   check(
-    selectionAfterHistory(gen("doc1", ["x"], 0, 0), gen("doc2", ["x"], 0, 0), ["a"]) === null,
+    selectionAfterHistory(gen("doc1", ["x"], 0, 0), gen("doc2", ["x"], 0, 0), [
+      "a",
+    ]) === null,
     "512-history-document: a document switch during the flight writes nothing",
   );
   check(
-    selectionAfterHistory(gen("doc", ["x"], 0, 0), gen("doc", ["x"], 1, 0), ["a"]) === null,
+    selectionAfterHistory(gen("doc", ["x"], 0, 0), gen("doc", ["x"], 1, 0), [
+      "a",
+    ]) === null,
     "512-history-return: tab round-trip A->B->A during the flight writes nothing",
   );
   check(
-    selectionAfterHistory(gen("doc", ["x"], 0, 0), gen("doc", ["b"], 0, 1), null) === null,
+    selectionAfterHistory(
+      gen("doc", ["x"], 0, 0),
+      gen("doc", ["b"], 0, 1),
+      null,
+    ) === null,
     "512-history-unverified: unparseable snapshot writes no selection",
   );
   check(
-    selectionAfterHistory(gen("doc", [], 0, 0), gen("doc", [], 0, 0), ["a", "b"]) === null,
+    selectionAfterHistory(gen("doc", [], 0, 0), gen("doc", [], 0, 0), [
+      "a",
+      "b",
+    ]) === null,
     "512-history-empty: empty current selection needs no write",
   );
 
   // Deferred flight with generations, the exact handler ordering:
   // capture at dispatch, parked gate, user moves (ABA), release.
   async function gFlight<T>(
-    mutate: (setCurrent: (docGen: number, selGen: number, ids: string[]) => void) => void,
-    decide: (before: SelectionIntentSnapshot, after: SelectionIntentSnapshot) => T,
+    mutate: (
+      setCurrent: (docGen: number, selGen: number, ids: string[]) => void,
+    ) => void,
+    decide: (
+      before: SelectionIntentSnapshot,
+      after: SelectionIntentSnapshot,
+    ) => T,
   ): Promise<T> {
     let current = gen("doc", ["a"], 0, 0);
     const before = gen("doc", current.selectedIds, 0, 0);
@@ -2731,6 +3435,9 @@ async function main(): Promise<void> {
   await proofAddComponentVerification();
   await proofEntityMutationVerification472();
   await proofDispatchEffect508();
+  await proofSharedEntityMutation729();
+  await proofApplyEntityMutation729();
+  await proofControllerEntityMutation729();
   await proofSelectionIntent496();
   await proofSelectionIntent512();
   await proofCustodyPending505();

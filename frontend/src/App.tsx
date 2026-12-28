@@ -153,7 +153,7 @@ function AppInner() {
 
   const { addToast } = useToasts();
 
-  const { scene, refresh, dispatch } = useSceneState();
+  const { scene, refresh, dispatch, dispatchEntityMutation } = useSceneState();
 
   // Workspace-level composition state (mode, multi-select, dirty
   // guards, test bridge) lives in the controller hook so App.tsx can
@@ -639,7 +639,7 @@ function AppInner() {
 
   const handlers = useSceneHandlers(
     {
-      scene: { refresh, dispatch },
+      scene: { refresh, dispatch, dispatchEntityMutation },
       workspace: {
         editorMode,
         setEditorMode,

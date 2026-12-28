@@ -1,5 +1,6 @@
 import type {
   CustodyStatus,
+  DispatchResult as GatewayDispatchResult,
   EditorGateway,
   RestoreCustodyResult,
   SceneObservation,
@@ -424,7 +425,86 @@ export class SceneStateController {
     return run;
   }
 
+  /**
+   * TASK-729: the ONE entity-mutation lane shared by the GUI
+   * handlers and the WebMCP adapter. The intention is enqueued as
+   * a single unit behind every other dispatch (observe → build →
+   * dispatch → verify cannot interleave with a sibling dispatch),
+   * then applied through `applyEntityMutation` over a lane whose
+   * dispatch step is this controller's own custody-probed,
+   * snapshot-publishing core — so a GUI mutation publishes exactly
+   * as `dispatch()` always has, while construction and effect
+   * confirmation come from the one shared service. Authorship and
+   * presentation (toast vs tool envelope, selection writes) stay
+   * with the caller.
+   */
+  dispatchEntityMutation(
+    intent: EntityMutationIntent,
+    authorship: EntityMutationAuthorship,
+  ): Promise<EntityMutationApplication> {
+    const run = this.dispatchQueue.then(() =>
+      this.dispatchEntityMutationNow(intent, authorship),
+    );
+    this.dispatchQueue = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
+  private async dispatchEntityMutationNow(
+    intent: EntityMutationIntent,
+    authorship: EntityMutationAuthorship,
+  ): Promise<EntityMutationApplication> {
+    // Flag up BEFORE the pre-dispatch observation: a bridge
+    // scene-changed emit during the flight coalesces exactly as
+    // it does during a plain dispatch. `dispatchCore` re-asserts
+    // the flag and clears it (with the coalesced re-check) in its
+    // own finally; the outer finally only mops up the early-bail
+    // paths (observation failure) that never reached the core.
+    this.dispatchInFlight = true;
+    try {
+      return await applyEntityMutation(
+        {
+          observeSceneSnapshot: (maxAttempts) =>
+            this.gateway.observeSceneSnapshot(maxAttempts),
+          // The shared builder only ever emits object envelopes;
+          // the cast is the lane's only seam to `object`.
+          dispatchCommand: (envelope) => this.dispatchCore(envelope as object),
+        },
+        intent,
+        authorship,
+      );
+    } catch (e) {
+      // `dispatchCore` never throws (typed error results) and the
+      // verifiers are pure; the only throwing step left is the
+      // observation read. Report it on the observation lane — the
+      // command did not run — never as a swallowed success.
+      return {
+        status: "observation_failed",
+        observation: {
+          status: "error",
+          error: e instanceof Error ? e.message : String(e),
+        },
+      };
+    } finally {
+      if (this.dispatchInFlight) {
+        this.dispatchInFlight = false;
+        if (this.sceneChangedDuringDispatch) {
+          this.sceneChangedDuringDispatch = false;
+          if (this.mounted) {
+            void this.checkRevision();
+          }
+        }
+      }
+    }
+  }
+
   private async dispatchNow(envelope: object): Promise<DispatchResult> {
+    return this.dispatchCore(envelope);
+  }
+
+  private async dispatchCore(envelope: object): Promise<DispatchResult> {
     // Set synchronously BEFORE the bridge call: the engine-bridge
     // wrappers emit SCENE_CHANGED_EVENT synchronously inside
     // `dispatch_command`, and the handler must see the flag up.
@@ -437,11 +517,8 @@ export class SceneStateController {
       // the export) keeps the pre-existing unguarded lane.
       await this.syncCustodyStatus();
       if (this.custody.status === "pending") {
-        const pending = this.custody;
         return {
-          error:
-            `edit blocked: detached custody pending for origin '${pending.originPath ?? "<unknown>"}' ` +
-            "— restore pending custody first; command did not run",
+          error: custodyPendingCause(this.custody),
           code: CUSTODY_PENDING_CODE,
         };
       }
@@ -1361,6 +1438,352 @@ export function verifySetComponentFieldMultipleEffectOutcome(
     before,
     resultRevision: result.revision,
   });
+}
+
+// ── TASK-729: shared entity-mutation application (GUI + WebMCP) ──────
+
+/**
+ * Blocked-edit cause for a known pending detached custody
+ * (TASK-505 wording, shared by the controller dispatch core and
+ * the gateway-lane application below): the command did not run,
+ * so retrying it after a restore is no repeat.
+ */
+function custodyPendingCause(
+  pending: Extract<CustodyStatus, { status: "pending" }>,
+): string {
+  return (
+    `edit blocked: detached custody pending for origin '${pending.originPath ?? "<unknown>"}' ` +
+    "— restore pending custody first; command did not run"
+  );
+}
+
+/**
+ * One entity-mutation intention, surface-independent (TASK-729):
+ * the GUI handlers and the WebMCP executors both express WHAT
+ * must change here and nothing else — the wire command is built
+ * once by `buildEntityMutationCommand`, the envelope once by
+ * `buildEntityMutationEnvelope`, and the returned snapshot is
+ * confirmed once by `verifyEntityMutationEffect`. Surface policy
+ * that predates the sharing stays at the edges, as parameters:
+ * the GUI create template (visible starter components vs the
+ * agent's caller-supplied list), GUI multi-edit destination
+ * resolution, and authorship (`user`/`keyboard` vs
+ * `agent:webmcp`). `DeleteEntity` vs `Batch` keeps its distinct
+ * wire: one id dispatches a single delete, many dispatch one
+ * atomic batch — both surfaces already spoke exactly that.
+ */
+export type EntityMutationIntent =
+  | { kind: "create"; entityId: string; name: string; components: unknown }
+  | { kind: "rename"; entityId: string; newName: string }
+  | { kind: "delete"; entityIds: string[] }
+  | {
+      kind: "reparent";
+      entityId: string;
+      newParentId: string | null;
+      /**
+       * Pre-state parent for inverse generation. `undefined`
+       * omits the informational wire key (the WebMCP lane today);
+       * `null` sends it explicitly (the GUI lane today). The Rust
+       * processor populates it during apply when absent.
+       */
+      oldParentId?: string | null;
+    }
+  | {
+      kind: "addComponent";
+      entityId: string;
+      typeId: string;
+      values: Record<string, unknown>;
+    }
+  | { kind: "removeComponent"; entityId: string; typeId: string }
+  | {
+      kind: "setField";
+      entityId: string;
+      typeId: string;
+      fieldPath: string;
+      value: unknown;
+    }
+  | {
+      kind: "setFieldMultiple";
+      entityIds: string[];
+      typeId: string;
+      fieldPath: string;
+      value: unknown;
+    };
+
+/**
+ * Envelope authorship for one application (TASK-729): the one
+ * axis on which the surfaces legitimately differ. The timestamp
+ * is the caller's clock reading (tests pin it on the WebMCP
+ * lane); `rationale` rides only when the caller supplies it
+ * (the GUI multi-edit lane today).
+ */
+export interface EntityMutationAuthorship {
+  authorship: string;
+  timestamp: number;
+  rationale?: string;
+}
+
+/** Build the wire command for an intention (single source). */
+export function buildEntityMutationCommand(
+  intent: EntityMutationIntent,
+): Record<string, unknown> {
+  switch (intent.kind) {
+    case "create":
+      return {
+        type: "CreateEntity",
+        id: intent.entityId,
+        name: intent.name,
+        components: intent.components,
+      };
+    case "rename":
+      return {
+        type: "RenameEntity",
+        entity_id: intent.entityId,
+        new_name: intent.newName,
+      };
+    case "delete":
+      if (intent.entityIds.length === 1) {
+        return { type: "DeleteEntity", id: intent.entityIds[0] };
+      }
+      return {
+        type: "Batch",
+        label: `Delete ${intent.entityIds.length} entities`,
+        commands: intent.entityIds.map((id) => ({ type: "DeleteEntity", id })),
+      };
+    case "reparent": {
+      const command: Record<string, unknown> = {
+        type: "ReparentEntity",
+        entity_id: intent.entityId,
+      };
+      if (intent.oldParentId !== undefined) {
+        command.old_parent = intent.oldParentId;
+      }
+      // Root is the ABSENT key on the wire (Rust `Option` with
+      // serde default — the WebMCP lane's proven shape); the GUI
+      // lane's explicit null means the same `None` there.
+      if (intent.newParentId !== null) {
+        command.new_parent = intent.newParentId;
+      }
+      return command;
+    }
+    case "addComponent":
+      return {
+        type: "AddComponent",
+        entity_id: intent.entityId,
+        type_id: intent.typeId,
+        values: intent.values,
+      };
+    case "removeComponent":
+      return {
+        type: "RemoveComponent",
+        entity_id: intent.entityId,
+        type_id: intent.typeId,
+      };
+    case "setField":
+      return {
+        type: "SetComponentField",
+        entity_id: intent.entityId,
+        type_id: intent.typeId,
+        field_path: intent.fieldPath,
+        value: intent.value,
+      };
+    case "setFieldMultiple":
+      return {
+        type: "SetComponentFieldOnMultiple",
+        entity_ids: intent.entityIds,
+        type_id: intent.typeId,
+        field_path: intent.fieldPath,
+        value: intent.value,
+      };
+  }
+}
+
+/** Build the dispatch envelope: shared command + caller authorship. */
+export function buildEntityMutationEnvelope(
+  intent: EntityMutationIntent,
+  authorship: EntityMutationAuthorship,
+): { command: Record<string, unknown>; metadata: Record<string, unknown> } {
+  return {
+    command: buildEntityMutationCommand(intent),
+    metadata: {
+      authorship: authorship.authorship,
+      timestamp: authorship.timestamp,
+      ...(authorship.rationale !== undefined
+        ? { rationale: authorship.rationale }
+        : {}),
+    },
+  };
+}
+
+/** Confirm an intention's EFFECT in a dispatch result (single source). */
+export function verifyEntityMutationEffect(
+  intent: EntityMutationIntent,
+  result: DispatchResult,
+  before?: DispatchBeforeObservation,
+): DispatchEffectOutcome {
+  switch (intent.kind) {
+    case "create":
+      return verifyCreateEffectOutcome(result, intent.entityId, before);
+    case "rename":
+      return verifyRenameEffectOutcome(
+        result,
+        intent.entityId,
+        intent.newName,
+        before,
+      );
+    case "delete":
+      return verifyDeleteEffectOutcome(result, intent.entityIds, before);
+    case "reparent":
+      return verifyReparentEffectOutcome(
+        result,
+        intent.entityId,
+        intent.newParentId,
+        before,
+      );
+    case "addComponent":
+      return verifyAddEffectOutcome(
+        result,
+        intent.entityId,
+        intent.typeId,
+        intent.values,
+        before,
+      );
+    case "removeComponent":
+      return verifyRemoveComponentEffectOutcome(
+        result,
+        intent.entityId,
+        intent.typeId,
+        before,
+      );
+    case "setField":
+      return verifySetComponentFieldEffectOutcome(
+        result,
+        intent.entityId,
+        intent.typeId,
+        intent.fieldPath,
+        intent.value,
+        before,
+      );
+    case "setFieldMultiple":
+      return verifySetComponentFieldMultipleEffectOutcome(
+        result,
+        intent.entityIds,
+        intent.typeId,
+        intent.fieldPath,
+        intent.value,
+        before,
+      );
+  }
+}
+
+/**
+ * Minimal gateway seam `applyEntityMutation` needs (TASK-729).
+ * The real `EditorGateway` satisfies it; the WebMCP adapter's
+ * structural gateway-like satisfies it once it forwards the
+ * optional custody probe; tests stub exactly these three calls.
+ */
+export interface EntityMutationGatewayLike {
+  observeSceneSnapshot(maxAttempts?: number): Promise<SceneObservation>;
+  dispatchCommand(envelope: unknown): Promise<GatewayDispatchResult>;
+  /**
+   * Optional TASK-505 probe. When present and known-pending, the
+   * application blocks BEFORE dispatching (the command did not
+   * run); an unreadable probe keeps the legacy unguarded lane,
+   * mirroring the controller. The controller lane omits it here
+   * because its dispatch core probes custody itself.
+   */
+  getPendingCustodyStatus?: EditorGateway["getPendingCustodyStatus"];
+}
+
+/**
+ * Outcome of ONE shared entity-mutation application (TASK-729):
+ * - `observation_failed`: no coherent pre-dispatch pair could be
+ *   observed (unstable/contended/error, or no document open) —
+ *   NOTHING was dispatched; the raw observation rides along so
+ *   each surface maps it in its own presentation vocabulary.
+ * - `custody_pending`: known pending detached custody blocked the
+ *   edit before dispatch — the command did not run.
+ * - `completed`: exactly one dispatch ran; `outcome` is the
+ *   verified effect verdict over its own returned snapshot.
+ *   Only `confirmed` may be presented as a successful mutation.
+ */
+export type EntityMutationApplication =
+  | { status: "observation_failed"; observation: SceneObservation }
+  | {
+      status: "custody_pending";
+      cause: string;
+      code: typeof CUSTODY_PENDING_CODE;
+    }
+  | {
+      status: "completed";
+      before: DispatchBeforeObservation;
+      result: DispatchResult;
+      outcome: DispatchEffectOutcome;
+    };
+
+/**
+ * Apply one entity-mutation intention through a gateway-like
+ * lane: custody probe (when offered) → ONE coherent
+ * pre-dispatch observation → shared envelope → exactly ONE
+ * dispatch → shared effect verification against the returned
+ * snapshot. This is the single application path the GUI
+ * (through `SceneStateController.dispatchEntityMutation`, whose
+ * dispatch step publishes) and WebMCP (directly over the
+ * gateway) both consume — construction and confirmation rules
+ * exist only here and in the `verify*EffectOutcome` ports.
+ */
+export async function applyEntityMutation(
+  gateway: EntityMutationGatewayLike,
+  intent: EntityMutationIntent,
+  authorship: EntityMutationAuthorship,
+): Promise<EntityMutationApplication> {
+  if (gateway.getPendingCustodyStatus) {
+    try {
+      const custody = await gateway.getPendingCustodyStatus();
+      if (custody.ok && custody.value.status === "pending") {
+        return {
+          status: "custody_pending",
+          code: CUSTODY_PENDING_CODE,
+          cause: custodyPendingCause(custody.value),
+        };
+      }
+    } catch {
+      // A throwing probe keeps the last-known lane (unguarded),
+      // exactly as the controller's `syncCustodyStatus` behaves.
+    }
+  }
+  let observation: SceneObservation;
+  try {
+    observation = await gateway.observeSceneSnapshot(OBSERVE_ATTEMPTS);
+  } catch (e) {
+    return {
+      status: "observation_failed",
+      observation: {
+        status: "error",
+        error: e instanceof Error ? e.message : String(e),
+      },
+    };
+  }
+  if (
+    observation.status !== "ok" ||
+    observation.snapshot === null ||
+    observation.snapshot === undefined
+  ) {
+    return { status: "observation_failed", observation };
+  }
+  const before: DispatchBeforeObservation = {
+    snapshot: observation.snapshot,
+    revision: observation.revision,
+  };
+  const envelope = buildEntityMutationEnvelope(intent, authorship);
+  const raw = await gateway.dispatchCommand(envelope);
+  // Single seam between the gateway spelling (`snapshot: unknown`)
+  // and the controller spelling (`snapshot: SceneDocument`): the
+  // result FORM is validated by the verifier precheck (and, on
+  // the real gateway, at its frontier) before anything reads it.
+  const result = raw as unknown as DispatchResult;
+  const outcome = verifyEntityMutationEffect(intent, result, before);
+  return { status: "completed", before, result, outcome };
 }
 
 // ── TASK-496: selection intent across an async mutation flight ────────

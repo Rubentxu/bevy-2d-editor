@@ -119,6 +119,13 @@ const EXPECTED_TOOL_NAMES_SORTED = [
   "inspect",
   "playground.run",
   "playground.snapshot",
+  "runtime.batch",
+  "runtime.cancel",
+  "runtime.close",
+  "runtime.inspect",
+  "runtime.launch",
+  "runtime.step",
+  "runtime.tape",
   "scene.get",
   "scene.undo",
 ];
