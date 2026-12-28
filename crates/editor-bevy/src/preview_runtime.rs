@@ -805,6 +805,15 @@ pub struct AnimationPlayback {
     requests: Vec<AnimRequest>,
     /// Live playback states by stable entity key.
     states: HashMap<String, AnimPlaybackState>,
+    /// TASK-730: unconsumed marker crossings of this world, in
+    /// queue order. Canonical owner of the crossings (previously a
+    /// thread-global name list): each entry is identified by actor,
+    /// clip, marker and per-world sequence, and only the owning
+    /// actor's dispatch takes its entries.
+    pending_markers: Vec<crate::logic_evaluator::PendingAnimationMarker>,
+    /// Next crossing sequence for `pending_markers` (FIFO/tick
+    /// identity within this world; restarts with the resource).
+    next_marker_sequence: u64,
 }
 
 impl AnimationPlayback {
@@ -826,10 +835,84 @@ impl AnimationPlayback {
 
     /// Drop the live states of the named entities (clip deletion /
     /// binding change invalidation; see `AnimRequest::ForgetStates`).
+    /// Their unconsumed marker crossings are dropped with them:
+    /// a crossing of a forgotten playback must not fire later
+    /// against a fresh state.
     pub(crate) fn forget_states(&mut self, entities: &[String]) {
         for entity in entities {
             self.states.remove(entity);
         }
+        self.pending_markers
+            .retain(|crossing| !entities.contains(&crossing.entity_key));
+    }
+
+    /// TASK-730: queue one natural marker crossing of `entity_key`
+    /// (called by `advance_animation_clips` per crossing, beside
+    /// the `SensorEvent` that re-dirties the owning binding).
+    pub(crate) fn queue_marker_crossing(
+        &mut self,
+        entity_key: &str,
+        clip_name: &str,
+        marker_name: &str,
+    ) {
+        let sequence = self.next_marker_sequence;
+        self.next_marker_sequence += 1;
+        self.pending_markers
+            .push(crate::logic_evaluator::PendingAnimationMarker {
+                entity_key: entity_key.to_string(),
+                clip_name: clip_name.to_string(),
+                marker_name: marker_name.to_string(),
+                sequence,
+            });
+    }
+
+    /// TASK-730: take this actor's unconsumed crossings (in queue
+    /// order) for one evaluation; other actors' crossings stay.
+    pub(crate) fn take_pending_markers_for(
+        &mut self,
+        entity_key: &str,
+    ) -> Vec<crate::logic_evaluator::PendingAnimationMarker> {
+        let mut taken = Vec::new();
+        let mut remaining = Vec::with_capacity(self.pending_markers.len());
+        for crossing in std::mem::take(&mut self.pending_markers) {
+            if crossing.entity_key == entity_key {
+                taken.push(crossing);
+            } else {
+                remaining.push(crossing);
+            }
+        }
+        self.pending_markers = remaining;
+        taken
+    }
+
+    /// TASK-730: return the crossings an evaluation did not consume
+    /// to this world's queue, restoring sequence (FIFO) order.
+    pub(crate) fn return_pending_markers(
+        &mut self,
+        markers: Vec<crate::logic_evaluator::PendingAnimationMarker>,
+    ) {
+        self.pending_markers.extend(markers);
+        self.pending_markers
+            .sort_by_key(|crossing| crossing.sequence);
+    }
+
+    /// TASK-730: drop every unconsumed crossing of this world (Play
+    /// exit beside `clear_states`): a restart must not deliver the
+    /// ending attempt's pending events.
+    pub(crate) fn clear_pending_markers(&mut self) {
+        self.pending_markers.clear();
+    }
+
+    /// TASK-730: unconsumed crossings of one actor (probe/tests).
+    pub(crate) fn pending_markers_for(
+        &self,
+        entity_key: &str,
+    ) -> Vec<crate::logic_evaluator::PendingAnimationMarker> {
+        self.pending_markers
+            .iter()
+            .filter(|crossing| crossing.entity_key == entity_key)
+            .cloned()
+            .collect()
     }
 
     /// Rename the clip of the named entities' live states, preserving
@@ -1369,7 +1452,10 @@ fn advance_animation_clips(
         // TASK-169: Play-exit drops every live state; the no-state path
         // below posters auto-play bindings (frame 0) and restores the
         // authored sprite only for `clip_auto_play=false` bindings.
+        // TASK-730: unconsumed crossings of the ending attempt are
+        // dropped with the states — a restart starts empty.
         playback.clear_states();
+        playback.clear_pending_markers();
     }
 
     // TASK-423: fold in anything the JS bridge staged since the last
@@ -1593,7 +1679,10 @@ fn advance_animation_clips(
             for marker_name in clip.marker_crossings(prev_ms, new_ms) {
                 state.marker_fires += 1;
                 state.last_marker = Some(marker_name.clone());
-                crate::logic_evaluator::push_pending_animation_marker(&marker_name);
+                // TASK-730: queue the crossing in this world's
+                // playback resource, identified by actor/clip/
+                // marker/sequence — never in thread-global state.
+                playback.queue_marker_crossing(&entity_key, &state.clip_name, &marker_name);
                 commands.trigger(crate::sensor_event::SensorEvent {
                     entity_bits: entity.to_bits(),
                     node_id: editor_model::logic_graph::NodeId::new(format!(
@@ -3985,13 +4074,26 @@ pub fn apply_actuator_outputs_in_preview(
 
         // Evaluate the logic graph — this populates the ACTUATOR_OUTPUT_BUS
         // with actuator outputs. We drain it and apply to Velocity.
+        // TASK-730: `sensor.animation_marker` consumes only this
+        // actor's crossings, taken from this world's playback
+        // resource for the evaluation and returned unconsumed.
         let entity_bits = entity.to_bits();
-        if let Err(_) = crate::logic_evaluator::evaluate_logic_binding_with_sensors(
+        let mut markers: Vec<crate::logic_evaluator::PendingAnimationMarker> =
+            match (stable_id, playback.as_deref_mut()) {
+                (Some(stable), Some(playback)) => playback.take_pending_markers_for(&stable.0),
+                _ => Vec::new(),
+            };
+        let evaluated = crate::logic_evaluator::evaluate_logic_binding_with_marker_source(
             &binding.asset_id,
             binding.version,
             entity_bits,
             snapshot.as_deref(),
-        ) {
+            &mut markers,
+        );
+        if let Some(playback) = playback.as_deref_mut() {
+            playback.return_pending_markers(markers);
+        }
+        if evaluated.is_err() {
             // AssetNotFound or other error — continue silently
             continue;
         }
@@ -5438,6 +5540,131 @@ mod sprite_image_tests {
         app.world().get::<Sprite>(entity).unwrap().rect
     }
 
+    // TASK-730 AC1/AC2 (Edit preview end-to-end): hero and enemy
+    // share the marker name `step`. Only hero's playback crosses
+    // it; only hero's binding fires (translate), the enemy stays
+    // put, and hero's crossing is consumed exactly once.
+    #[test]
+    fn edit_preview_marker_crossing_fires_only_for_owning_actor() {
+        use crate::bevy_logic_binding::LogicBinding;
+        use crate::logic_evaluator::register_logic_graph;
+        use crate::logic_graph::{
+            LogicEdge, LogicGraphAsset, LogicNode, LogicNodeRole, NodeId, NodeTypeId, PortId,
+        };
+
+        install_test_session();
+        let _ = crate::actuator_bus::drain_actuator_outputs();
+        register_logic_graph(LogicGraphAsset {
+            asset_id: "test/task730/edit-marker".to_string(),
+            logical_path: "test/task730/edit-marker".to_string(),
+            version: 1,
+            nodes: vec![
+                LogicNode {
+                    node_id: NodeId::new("sensor"),
+                    role: LogicNodeRole::Sensor,
+                    node_type_id: NodeTypeId::new("sensor.animation_marker"),
+                    field_values: serde_json::json!({ "marker": "step" }),
+                    controller_id: None,
+                },
+                LogicNode {
+                    node_id: NodeId::new("actuator"),
+                    role: LogicNodeRole::Actuator,
+                    node_type_id: NodeTypeId::new("actuator.translate"),
+                    field_values: serde_json::json!({ "x": 50.0, "y": 60.0 }),
+                    controller_id: None,
+                },
+            ],
+            edges: vec![LogicEdge {
+                from_node: NodeId::new("sensor"),
+                from_port: PortId::new("fired"),
+                to_node: NodeId::new("actuator"),
+                to_port: PortId::new("trigger"),
+            }],
+            ..Default::default()
+        });
+
+        let mut app = App::new();
+        app.init_resource::<Assets<Image>>();
+        app.init_resource::<SpriteImageCache>();
+        app.init_resource::<SpriteDiagnostics>();
+        app.init_resource::<AnimationPlayback>();
+        app.init_resource::<PlayMode>();
+        app.world_mut().insert_resource(Time::<Virtual>::default());
+        app.world_mut().insert_resource(Time::<()>::default());
+        app.edit_schedule(AnimChain, |schedule| {
+            schedule.set_executor(bevy::ecs::schedule::SingleThreadedExecutor::new());
+        });
+        app.add_systems(
+            AnimChain,
+            (advance_animation_clips, apply_actuator_outputs_in_preview).chain(),
+        );
+        app.add_observer(crate::logic_dispatch::mark_bindings_dirty);
+
+        let animated = |key: &str| {
+            let mut clip = AnimationClip::regular_grid("walk", "", 16, 16, 1, 0, 2, 100, true);
+            clip.markers
+                .push(editor_model::animation_clip::AnimationMarker {
+                    name: "step".to_string(),
+                    elapsed_ms: 120,
+                });
+            (
+                SceneStableId(key.to_string()),
+                AnimationBinding {
+                    clip_name: "walk".to_string(),
+                    auto_play: true,
+                    authored_asset: String::new(),
+                    authored_image: Handle::default(),
+                    authored_color: Color::WHITE,
+                    authored_custom_size: None,
+                    clips: vec![clip],
+                },
+                Sprite::default(),
+                Transform::default(),
+                Velocity::default(),
+                LogicBinding {
+                    asset_id: "test/task730/edit-marker".to_string(),
+                    version: 1,
+                    dirty: true,
+                    binding_version: 1,
+                },
+            )
+        };
+        let hero = app.world_mut().spawn(animated("hero")).id();
+        let enemy = app.world_mut().spawn(animated("enemy")).id();
+        // Only hero plays; enemy never enters playback, so its
+        // `step` sensor must never fire.
+        app.world_mut()
+            .resource_mut::<AnimationPlayback>()
+            .queue(AnimRequest::Start {
+                entity: "hero".to_string(),
+            });
+
+        for _ in 0..6 {
+            anim_frame(&mut app, 100);
+        }
+        let hero_state = anim_state(&app, "hero").expect("hero playing");
+        assert!(
+            hero_state.marker_fires >= 1,
+            "precondition: hero crossed step, got {hero_state:?}"
+        );
+        assert_eq!(
+            app.world().get::<Transform>(hero).unwrap().translation,
+            Vec3::new(50.0, 60.0, 0.0),
+            "hero translate fired from its own crossing"
+        );
+        assert_eq!(
+            app.world().get::<Transform>(enemy).unwrap().translation,
+            Vec3::ZERO,
+            "enemy must not consume hero's same-named crossing"
+        );
+        assert!(
+            app.world()
+                .resource::<AnimationPlayback>()
+                .pending_markers_for("enemy")
+                .is_empty()
+        );
+    }
+
     #[test]
     fn two_worlds_same_thread_keep_animation_requests_and_playback_independent() {
         // AC1: two apps/worlds live on this one test thread. Requests
@@ -5625,6 +5852,63 @@ mod sprite_image_tests {
 #[cfg(test)]
 mod animation_clip_tests {
     use super::*;
+
+    // TASK-730 AC2: crossings are identified by actor/clip/marker/
+    // sequence inside one world's resource; taking one actor's
+    // crossings never touches another actor's, returning restores
+    // FIFO order, and clear/forget drop only their scope.
+    #[test]
+    fn pending_markers_are_owner_scoped_and_ordered() {
+        let mut playback = AnimationPlayback::default();
+        playback.queue_marker_crossing("actor-a", "walk", "step");
+        playback.queue_marker_crossing("actor-b", "walk", "step");
+        playback.queue_marker_crossing("actor-a", "run", "land");
+
+        let mine = playback.take_pending_markers_for("actor-a");
+        assert_eq!(mine.len(), 2);
+        assert_eq!(mine[0].clip_name, "walk");
+        assert_eq!(mine[0].marker_name, "step");
+        assert_eq!(mine[0].sequence, 0);
+        assert_eq!(mine[1].clip_name, "run");
+        assert_eq!(mine[1].marker_name, "land");
+        assert_eq!(mine[1].sequence, 2);
+        // actor-b's same-named crossing was not taken.
+        let theirs = playback.pending_markers_for("actor-b");
+        assert_eq!(theirs.len(), 1);
+        assert_eq!(theirs[0].sequence, 1);
+        assert!(playback.pending_markers_for("actor-a").is_empty());
+
+        // Returning unconsumed crossings restores sequence order;
+        // a consumed one (simulated by dropping it) stays gone.
+        playback.return_pending_markers(mine[1..].to_vec());
+        let queued = playback.pending_markers_for("actor-a");
+        assert_eq!(queued.len(), 1);
+        assert_eq!(queued[0].marker_name, "land");
+
+        // forget_states drops only the forgotten actor's crossings.
+        playback.forget_states(&["actor-b".to_string()]);
+        assert!(playback.pending_markers_for("actor-b").is_empty());
+        assert_eq!(playback.pending_markers_for("actor-a").len(), 1);
+
+        // clear drops the whole world's queue (restart).
+        playback.clear_pending_markers();
+        assert!(playback.pending_markers_for("actor-a").is_empty());
+    }
+
+    // TASK-730 AC2: two worlds on one thread with similar stable
+    // ids never share crossings — each resource is its own queue.
+    #[test]
+    fn pending_markers_do_not_cross_worlds() {
+        let mut world_a = AnimationPlayback::default();
+        let mut world_b = AnimationPlayback::default();
+        world_a.queue_marker_crossing("hero", "walk", "step");
+        assert_eq!(world_b.pending_markers_for("hero").len(), 0);
+        assert!(world_b.take_pending_markers_for("hero").is_empty());
+        let taken = world_a.take_pending_markers_for("hero");
+        assert_eq!(taken.len(), 1);
+        assert_eq!(taken[0].entity_key, "hero");
+        assert_eq!(taken[0].sequence, 0);
+    }
 
     #[test]
     fn parse_binding_defaults_auto_play_true() {

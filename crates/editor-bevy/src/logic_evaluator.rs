@@ -213,7 +213,33 @@ pub fn evaluate_logic_binding_with_sensors(
     entity_bits: u64,
     snapshot: Option<&crate::positional_sensors::PositionalSensorSnapshot>,
 ) -> Result<(), LogicError> {
-    evaluate_logic_binding_inner(asset_id, version, entity_bits, snapshot, None)
+    evaluate_logic_binding_inner(asset_id, version, entity_bits, snapshot, None, None)
+}
+
+/// TASK-730: like [`evaluate_logic_binding_with_sensors`], but
+/// `sensor.animation_marker` nodes consume from `marker_source` —
+/// the owning actor's pending crossings, already filtered to that
+/// actor by the caller from its world's `AnimationPlayback`
+/// resource. Consumed crossings are removed from the slice in
+/// place; crossings the graph does not consume (other marker/clip,
+/// or a failed pre-flight) stay queued for the caller to return to
+/// the resource. Callers without a playback world pass an empty
+/// slice, which keeps the historical inert behaviour.
+pub(crate) fn evaluate_logic_binding_with_marker_source(
+    asset_id: &str,
+    version: u32,
+    entity_bits: u64,
+    snapshot: Option<&crate::positional_sensors::PositionalSensorSnapshot>,
+    marker_source: &mut Vec<PendingAnimationMarker>,
+) -> Result<(), LogicError> {
+    evaluate_logic_binding_inner(
+        asset_id,
+        version,
+        entity_bits,
+        snapshot,
+        None,
+        Some(marker_source),
+    )
 }
 
 /// TASK-579: execute a binding outside the browser/preview with the
@@ -258,7 +284,14 @@ pub fn evaluate_logic_binding_headless_with_sensors(
     held_keys: &HashSet<String>,
     snapshot: Option<&crate::positional_sensors::PositionalSensorSnapshot>,
 ) -> Result<Vec<crate::actuator_bus::ActuatorOutput>, LogicError> {
-    evaluate_logic_binding_inner(asset_id, version, entity_bits, snapshot, Some(held_keys))?;
+    evaluate_logic_binding_inner(
+        asset_id,
+        version,
+        entity_bits,
+        snapshot,
+        Some(held_keys),
+        None,
+    )?;
     Ok(crate::actuator_bus::drain_actuator_outputs()
         .into_iter()
         .filter(|o| o.entity_bits == entity_bits)
@@ -402,6 +435,10 @@ pub fn evaluate_logic_bindings_system(
     snapshot: Option<Res<crate::positional_sensors::PositionalSensorSnapshot>>,
     // TASK-614: match tick for the damage phase (immunity windows).
     match_state: Option<Res<gameplay_runtime::MatchState>>,
+    // TASK-730: this world's pending animation-marker crossings.
+    // `Option` keeps Player/headless apps that never install
+    // playback alive (no producer ⇒ no crossings, inert sensor).
+    mut playback: Option<ResMut<crate::preview_runtime::AnimationPlayback>>,
     mut q: Query<(
         Entity,
         Option<&crate::bevy_logic_binding::LogicBinding>,
@@ -410,6 +447,7 @@ pub fn evaluate_logic_bindings_system(
         Option<&gameplay_runtime::components::PlayerController>,
         Option<&gameplay_runtime::components::MovementOwner>,
         Option<&mut gameplay_runtime::components::Health>,
+        Option<&crate::preview_runtime::SceneStableId>,
     )>,
 ) {
     use gameplay_runtime::components::MovementOwner;
@@ -417,7 +455,7 @@ pub fn evaluate_logic_bindings_system(
         return;
     }
     let held_keys = logic_sensor_held_keys(&keys);
-    for (entity, binding, data, body, player, owner, mut health) in &mut q {
+    for (entity, binding, data, body, player, owner, mut health, stable_id) in &mut q {
         // Binding identity: the Bevy component when present, else
         // the plain-data link a match restore respawns (TASK-612:
         // restore recreates actors with `LogicBindingData` only).
@@ -451,14 +489,30 @@ pub fn evaluate_logic_bindings_system(
         {
             continue;
         }
-        let mut outputs = match evaluate_logic_binding_headless_with_sensors(
+        // TASK-730 (Player/headless twin): take only this actor's
+        // pending crossings from the world's playback resource,
+        // evaluate against them, and return the unconsumed
+        // remainder — another actor's crossings are never touched.
+        let mut markers: Vec<PendingAnimationMarker> = match (stable_id, playback.as_deref_mut()) {
+            (Some(stable), Some(playback)) => playback.take_pending_markers_for(&stable.0),
+            _ => Vec::new(),
+        };
+        let evaluated = evaluate_logic_binding_inner(
             &asset_id,
             version,
             entity.to_bits(),
-            &held_keys,
             snapshot.as_deref(),
-        ) {
-            Ok(outputs) => outputs,
+            Some(&held_keys),
+            Some(&mut markers),
+        );
+        if let Some(playback) = playback.as_deref_mut() {
+            playback.return_pending_markers(markers);
+        }
+        let mut outputs: Vec<crate::actuator_bus::ActuatorOutput> = match evaluated {
+            Ok(()) => crate::actuator_bus::drain_actuator_outputs()
+                .into_iter()
+                .filter(|o| o.entity_bits == entity.to_bits())
+                .collect(),
             Err(error) => {
                 let diagnosed = diagnostics
                     .as_deref_mut()
@@ -534,12 +588,17 @@ pub fn evaluate_logic_bindings_system(
 
 /// TASK-579 (AC2 restart): clear every piece of sensor/bus state a
 /// previous session may have left behind — held keys in the legacy
-/// fallback, pending animation-marker crossings and queued actuator
-/// outputs. Headless evaluation itself installs no listeners; this
-/// makes a restart start from the same empty state as a fresh run.
+/// fallback and queued actuator outputs. Headless evaluation itself
+/// installs no listeners; this makes a restart start from the same
+/// empty state as a fresh run.
+///
+/// TASK-730: pending animation-marker crossings no longer live in
+/// thread state — they are queued in the owning world's
+/// `AnimationPlayback` resource (see `PendingAnimationMarker`), so a
+/// restart clears them with that world's playback state (Play exit
+/// in `advance_animation_clips`), never by sweeping other worlds.
 pub fn reset_headless_logic_state() {
     crate::keyboard_state::KEYBOARD_STATE_FALLBACK.with(|state| state.borrow_mut().clear());
-    PENDING_ANIMATION_MARKERS.with(|pending| pending.borrow_mut().clear());
     let _ = crate::actuator_bus::drain_actuator_outputs();
 }
 
@@ -549,6 +608,7 @@ fn evaluate_logic_binding_inner(
     entity_bits: u64,
     snapshot: Option<&crate::positional_sensors::PositionalSensorSnapshot>,
     held_keys: Option<&HashSet<String>>,
+    marker_source: Option<&mut Vec<PendingAnimationMarker>>,
 ) -> Result<(), LogicError> {
     // Step 1: Find the LogicGraphAsset by asset_id
     let asset = get_logic_graph_asset(asset_id)
@@ -575,7 +635,14 @@ fn evaluate_logic_binding_inner(
     // Step 4: Run sensors first, collect their output values
     // Step 5: Run controllers, propagating values through the graph
     // Step 6: Run actuators, calling submit_actuator_output for each
-    evaluate_nodes_in_order(&asset, &execution_order, entity_bits, snapshot, held_keys)?;
+    evaluate_nodes_in_order(
+        &asset,
+        &execution_order,
+        entity_bits,
+        snapshot,
+        held_keys,
+        marker_source,
+    )?;
 
     Ok(())
 }
@@ -634,6 +701,7 @@ fn evaluate_nodes_in_order(
     entity_bits: u64,
     snapshot: Option<&crate::positional_sensors::PositionalSensorSnapshot>,
     held_keys: Option<&HashSet<String>>,
+    mut marker_source: Option<&mut Vec<PendingAnimationMarker>>,
 ) -> Result<(), LogicError> {
     let registry = global_node_registry();
 
@@ -691,10 +759,45 @@ fn evaluate_nodes_in_order(
             }),
             _ => None,
         };
-        let outputs = match (snapshot_value, key_sensor_value) {
-            (Some(value), _) => vec![PortValue::Float(value)],
-            (None, Some(value)) => vec![value],
-            (None, None) => evaluator.evaluate(node, &input_values),
+        // TASK-730: animation-marker sensors are thin readers of
+        // the owning actor's pending crossings (the caller's
+        // `marker_source`, filtered from its world's playback
+        // resource), exactly like the positional snapshot and the
+        // headless held-key set above. The registry evaluator stays
+        // inert; consumption removes one matching crossing here.
+        let marker_value = match node.node_type_id.as_str() {
+            "sensor.animation_marker" => marker_source.as_deref_mut().map(|pending| {
+                let marker = node
+                    .field_values
+                    .get("marker")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim();
+                let clip = node
+                    .field_values
+                    .get("clip")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim();
+                if !marker.is_empty()
+                    && take_matching_pending_animation_marker(
+                        pending,
+                        marker,
+                        (!clip.is_empty()).then_some(clip),
+                    )
+                {
+                    PortValue::Action("fired".to_string())
+                } else {
+                    PortValue::Action(String::new())
+                }
+            }),
+            _ => None,
+        };
+        let outputs = match (snapshot_value, key_sensor_value, marker_value) {
+            (Some(value), _, _) => vec![PortValue::Float(value)],
+            (None, Some(value), _) => vec![value],
+            (None, None, Some(value)) => vec![value],
+            (None, None, None) => evaluator.evaluate(node, &input_values),
         };
 
         // Store output values for downstream nodes
@@ -1372,12 +1475,17 @@ fn seed_builtin_evaluators(registry: &mut LogicNodeRegistry) {
         },
     );
 
-    // sensor.animation_marker (TASK-60)
-    // Reads field_values["marker"] (String). Emits Action("fired") exactly
-    // once per pending playback crossing of that marker name (consuming the
-    // pending event), Action("") otherwise. Crossings are queued by the
-    // preview playback system (`advance_animation_clips`), which also fires
-    // SensorEvent so this binding re-evaluates when a crossing happens.
+    // sensor.animation_marker (TASK-60, TASK-730)
+    // Reads field_values["marker"] (String, optional "clip").
+    // Emits Action("fired") exactly once per pending playback
+    // crossing of the owning actor matching marker (and clip, when
+    // named), consuming that crossing; Action("") otherwise. The
+    // value is supplied by the dispatch overlay in
+    // `evaluate_nodes_in_order` from the world's `AnimationPlayback`
+    // queue; this evaluator is the inert registry presence.
+    // Crossings are queued by the preview playback system
+    // (`advance_animation_clips`), which also fires SensorEvent so
+    // this binding re-evaluates when a crossing happens.
     registry.register_builtin(
         Box::new(AnimationMarkerEvaluator),
         NodeDescriptor {
@@ -1689,25 +1797,19 @@ impl NodeEvaluator for EmitSignalEvaluator {
     }
 }
 
-/// sensor.animation_marker — emits Action("fired") when a playback crossing
-/// of the configured marker is pending, consuming one pending event (the
-/// same shared-state pattern as KeyPressedEvaluator reading the keyboard
-/// fallback). Otherwise emits Action("") so downstream gated actuators
-/// stay idle.
+/// sensor.animation_marker — TASK-730: thin reader replaced by the
+/// dispatch overlay in `evaluate_nodes_in_order` (same pattern as
+/// the inert positional evaluators, TASK-161). This registry
+/// evaluator is presence-only (validation/execution gating) and
+/// always emits Action(""); the real value comes from consuming
+/// one [`PendingAnimationMarker`] of the owning actor from the
+/// caller-provided marker source. Without a marker source (plain
+/// `evaluate_logic_binding` callers, JS bridge) the sensor stays
+/// idle, exactly as with no pending crossing.
 struct AnimationMarkerEvaluator;
 impl NodeEvaluator for AnimationMarkerEvaluator {
-    fn evaluate(&self, node: &LogicNode, _inputs: &[PortValue]) -> Vec<PortValue> {
-        let marker = node
-            .field_values
-            .get("marker")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .trim();
-        if !marker.is_empty() && take_pending_animation_marker(marker) {
-            vec![PortValue::Action("fired".to_string())]
-        } else {
-            vec![PortValue::Action(String::new())]
-        }
+    fn evaluate(&self, _node: &LogicNode, _inputs: &[PortValue]) -> Vec<PortValue> {
+        vec![PortValue::Action(String::new())]
     }
 }
 
@@ -1730,35 +1832,47 @@ impl NodeEvaluator for SetAnimationEvaluator {
 // Animation marker crossings (TASK-60)
 // ─────────────────────────────────────────────────────────────────────────────
 
-thread_local! {
-    /// Marker names crossed by preview playback and not yet consumed by a
-    /// `sensor.animation_marker` evaluation. The playback system pushes on
-    /// each natural crossing (and fires SensorEvent to re-dirty the owning
-    /// binding); the sensor evaluator takes one occurrence per fire, the
-    /// same shared-state consumption pattern as the keyboard fallback read
-    /// by KeyPressedEvaluator. Keyed by marker name only (evaluators carry
-    /// no entity context — documented TASK-60 residual for same-named
-    /// markers on several entities).
-    static PENDING_ANIMATION_MARKERS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+/// One animation-marker crossing queued by preview playback and not
+/// yet consumed by a `sensor.animation_marker` evaluation
+/// (TASK-730). Identified by owning actor (`entity_key`, the
+/// `SceneStableId` string playback keys its states by), the clip
+/// that crossed (`clip_name`), the marker (`marker_name`) and a
+/// per-world monotonic `sequence` assigned at queue time (the
+/// crossing's tick identity / FIFO order within its world).
+///
+/// Before TASK-730 crossings were marker names in a thread-global
+/// vec: two actors with the same marker name — or two worlds on
+/// the thread — consumed each other's events. Now the canonical
+/// queue lives in the owning world's `AnimationPlayback`
+/// resource; dispatch systems take only the evaluating actor's
+/// crossings into the marker source passed to evaluation, and
+/// return the unconsumed remainder afterwards.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingAnimationMarker {
+    pub entity_key: String,
+    pub clip_name: String,
+    pub marker_name: String,
+    pub sequence: u64,
 }
 
-/// Queue one consumed-once marker crossing (called by the playback system).
-pub(crate) fn push_pending_animation_marker(marker_name: &str) {
-    PENDING_ANIMATION_MARKERS.with(|pending| pending.borrow_mut().push(marker_name.to_string()));
-}
-
-/// Consume one pending crossing of `marker_name`; true if one was queued.
-pub(crate) fn take_pending_animation_marker(marker_name: &str) -> bool {
-    PENDING_ANIMATION_MARKERS.with(|pending| {
-        let mut pending = pending.borrow_mut();
-        match pending.iter().position(|name| name == marker_name) {
-            Some(index) => {
-                pending.remove(index);
-                true
-            }
-            None => false,
+/// Consume the earliest pending crossing matching `marker_name`
+/// (and `clip_name` when the sensor node names one); true if one
+/// was consumed. Non-matching crossings stay queued, in order.
+pub(crate) fn take_matching_pending_animation_marker(
+    pending: &mut Vec<PendingAnimationMarker>,
+    marker_name: &str,
+    clip_name: Option<&str>,
+) -> bool {
+    match pending.iter().position(|crossing| {
+        crossing.marker_name == marker_name
+            && clip_name.is_none_or(|clip| crossing.clip_name == clip)
+    }) {
+        Some(index) => {
+            pending.remove(index);
+            true
         }
-    })
+        None => false,
+    }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -3121,10 +3235,10 @@ mod integration_tests {
         );
     }
 
-    // TASK-60: sensor.animation_marker consumes exactly one pending crossing.
+    // TASK-730: the registry evaluator is inert presence only; the
+    // dispatch overlay consumes from the owner's marker source.
     #[test]
-    fn test_animation_marker_sensor_consumes_pending_once() {
-        PENDING_ANIMATION_MARKERS.with(|pending| pending.borrow_mut().clear());
+    fn test_animation_marker_evaluator_is_inert_presence() {
         let node = LogicNode {
             node_id: NodeId::new("marker_sensor"),
             role: LogicNodeRole::Sensor,
@@ -3132,25 +3246,55 @@ mod integration_tests {
             field_values: serde_json::json!({ "marker": "step" }),
             controller_id: None,
         };
-        let evaluator = AnimationMarkerEvaluator;
-
-        // Nothing pending: no fire.
-        let out = evaluator.evaluate(&node, &[]);
+        let out = AnimationMarkerEvaluator.evaluate(&node, &[]);
         assert!(matches!(&out[0], PortValue::Action(s) if s.is_empty()));
+    }
 
-        // A different marker pending: still no fire, and not consumed.
-        push_pending_animation_marker("other");
-        let out = evaluator.evaluate(&node, &[]);
-        assert!(matches!(&out[0], PortValue::Action(s) if s.is_empty()));
-        assert!(take_pending_animation_marker("other"));
-
-        // One crossing: fires once, second evaluation stays silent.
-        push_pending_animation_marker("step");
-        let out = evaluator.evaluate(&node, &[]);
-        assert!(matches!(&out[0], PortValue::Action(s) if s == "fired"));
-        let out = evaluator.evaluate(&node, &[]);
-        assert!(matches!(&out[0], PortValue::Action(s) if s.is_empty()));
-        PENDING_ANIMATION_MARKERS.with(|pending| pending.borrow_mut().clear());
+    // TASK-730: take_matching consumes the earliest crossing matching
+    // marker (and clip when named), once; others stay queued.
+    #[test]
+    fn test_take_matching_marker_consumes_once_and_keeps_others() {
+        fn crossing(clip: &str, marker: &str, sequence: u64) -> PendingAnimationMarker {
+            PendingAnimationMarker {
+                entity_key: "actor-a".to_string(),
+                clip_name: clip.to_string(),
+                marker_name: marker.to_string(),
+                sequence,
+            }
+        }
+        let mut pending = vec![
+            crossing("walk", "other", 0),
+            crossing("walk", "step", 1),
+            crossing("run", "step", 2),
+        ];
+        // Wrong clip filter: no consumption.
+        assert!(!take_matching_pending_animation_marker(
+            &mut pending,
+            "step",
+            Some("jump")
+        ));
+        assert_eq!(pending.len(), 3);
+        // Clip-named take consumes the run/step crossing only.
+        assert!(take_matching_pending_animation_marker(
+            &mut pending,
+            "step",
+            Some("run")
+        ));
+        assert_eq!(pending.len(), 2);
+        assert_eq!(pending[1].clip_name, "walk");
+        // Unfiltered take consumes the remaining step once.
+        assert!(take_matching_pending_animation_marker(
+            &mut pending,
+            "step",
+            None
+        ));
+        assert!(!take_matching_pending_animation_marker(
+            &mut pending,
+            "step",
+            None
+        ));
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].marker_name, "other");
     }
 
     // TASK-60: sensor.always -> actuator.set_animation submits field="animation".
@@ -3199,15 +3343,15 @@ mod integration_tests {
         assert!(matches!(&outputs[0].value, PortValue::Action(s) if s == "jump"));
     }
 
-    // TASK-60: marker sensor gates set_animation — silent until a crossing
-    // is pending, then exactly one animation output per crossing.
+    // TASK-60/TASK-730: marker sensor gates set_animation — silent
+    // until a crossing of THIS actor is in the marker source, then
+    // exactly one animation output per crossing.
     #[test]
     fn test_marker_gated_set_animation_fires_once_per_crossing() {
         use crate::actuator_bus::drain_actuator_outputs;
 
         crate::actuator_bus::test_helpers::install_fresh_session();
         let _ = drain_actuator_outputs();
-        PENDING_ANIMATION_MARKERS.with(|pending| pending.borrow_mut().clear());
 
         let graph = LogicGraphAsset {
             asset_id: "test/marker-gated".to_string(),
@@ -3239,25 +3383,127 @@ mod integration_tests {
         };
         register_logic_graph(graph);
 
+        let mut markers: Vec<PendingAnimationMarker> = Vec::new();
+        let evaluate = |markers: &mut Vec<PendingAnimationMarker>| {
+            evaluate_logic_binding_with_marker_source("test/marker-gated", 1, 777, None, markers)
+                .unwrap()
+        };
+
         // No crossing yet: the actuator stays silent (no clip switch).
-        evaluate_logic_binding("test/marker-gated", 1, 777).unwrap();
+        evaluate(&mut markers);
         assert!(
             drain_actuator_outputs().is_empty(),
             "no pending marker must not emit an animation output"
         );
 
-        // One crossing: exactly one animation output.
-        push_pending_animation_marker("step");
+        // Plain evaluation (no marker source) also stays silent and
+        // cannot consume: the legacy JS-bridge/headless shape.
+        markers.push(PendingAnimationMarker {
+            entity_key: "actor-a".to_string(),
+            clip_name: "walk".to_string(),
+            marker_name: "step".to_string(),
+            sequence: 0,
+        });
         evaluate_logic_binding("test/marker-gated", 1, 777).unwrap();
+        assert!(drain_actuator_outputs().is_empty());
+        assert_eq!(markers.len(), 1, "source-less evaluation must not consume");
+
+        // One crossing of this actor: exactly one animation output,
+        // and the crossing leaves the source.
+        evaluate(&mut markers);
         let outputs = drain_actuator_outputs();
         assert_eq!(outputs.len(), 1, "got: {outputs:?}");
         assert_eq!(outputs[0].field, "animation");
         assert!(matches!(&outputs[0].value, PortValue::Action(s) if s == "idle"));
+        assert!(
+            markers.is_empty(),
+            "consumed crossing must leave the source"
+        );
 
         // Consumed: a further evaluation without a new crossing is silent.
-        evaluate_logic_binding("test/marker-gated", 1, 777).unwrap();
+        evaluate(&mut markers);
         assert!(drain_actuator_outputs().is_empty());
-        PENDING_ANIMATION_MARKERS.with(|pending| pending.borrow_mut().clear());
+    }
+
+    // TASK-730 AC2: two actors sharing the marker name do not cross.
+    // Each dispatch takes only its own actor's crossings from the
+    // world queue (preview_runtime filtering); here the sources are
+    // already owner-filtered, and a crossing queued for actor-b
+    // sitting in actor-a's source under a different clip must not
+    // fire actor-a's clip-named sensor. The world-level filtering
+    // itself is covered in preview_runtime tests.
+    #[test]
+    fn test_marker_gated_clip_named_sensor_ignores_other_clip() {
+        use crate::actuator_bus::drain_actuator_outputs;
+
+        crate::actuator_bus::test_helpers::install_fresh_session();
+        let _ = drain_actuator_outputs();
+        register_logic_graph(LogicGraphAsset {
+            asset_id: "test/marker-gated-clip".to_string(),
+            logical_path: "test/marker-gated-clip".to_string(),
+            version: 1,
+            nodes: vec![
+                LogicNode {
+                    node_id: NodeId::new("sensor"),
+                    role: LogicNodeRole::Sensor,
+                    node_type_id: NodeTypeId::new("sensor.animation_marker"),
+                    field_values: serde_json::json!({ "marker": "step", "clip": "run" }),
+                    controller_id: None,
+                },
+                LogicNode {
+                    node_id: NodeId::new("actuator"),
+                    role: LogicNodeRole::Actuator,
+                    node_type_id: NodeTypeId::new("actuator.set_animation"),
+                    field_values: serde_json::json!({ "clip": "idle" }),
+                    controller_id: None,
+                },
+            ],
+            edges: vec![LogicEdge {
+                from_node: NodeId::new("sensor"),
+                from_port: PortId::new("fired"),
+                to_node: NodeId::new("actuator"),
+                to_port: PortId::new("trigger"),
+            }],
+            ..Default::default()
+        });
+
+        // Same marker name, wrong clip: silent, crossing retained.
+        let mut markers = vec![PendingAnimationMarker {
+            entity_key: "actor-a".to_string(),
+            clip_name: "walk".to_string(),
+            marker_name: "step".to_string(),
+            sequence: 3,
+        }];
+        evaluate_logic_binding_with_marker_source(
+            "test/marker-gated-clip",
+            1,
+            778,
+            None,
+            &mut markers,
+        )
+        .unwrap();
+        assert!(drain_actuator_outputs().is_empty());
+        assert_eq!(markers.len(), 1);
+
+        // The run/step crossing fires exactly once.
+        markers.push(PendingAnimationMarker {
+            entity_key: "actor-a".to_string(),
+            clip_name: "run".to_string(),
+            marker_name: "step".to_string(),
+            sequence: 4,
+        });
+        evaluate_logic_binding_with_marker_source(
+            "test/marker-gated-clip",
+            1,
+            778,
+            None,
+            &mut markers,
+        )
+        .unwrap();
+        let outputs = drain_actuator_outputs();
+        assert_eq!(outputs.len(), 1, "got: {outputs:?}");
+        assert_eq!(markers.len(), 1, "walk/step stays queued");
+        assert_eq!(markers[0].clip_name, "walk");
     }
 
     // §T10: CompareEvaluator — greater_than threshold

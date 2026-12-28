@@ -154,26 +154,46 @@ pub fn emit_keyboard_sensor_events(
 /// R5: skips bindings with `dirty == false` (0 evaluator invocations).
 /// Clears `dirty` after each dispatch.
 pub fn dispatch_dirty_bindings(
-    mut bindings: Query<(Entity, &mut LogicBinding)>,
+    mut bindings: Query<(
+        Entity,
+        &mut LogicBinding,
+        Option<&crate::preview_runtime::SceneStableId>,
+    )>,
     snapshot: Option<Res<crate::positional_sensors::PositionalSensorSnapshot>>,
+    // TASK-730: this world's pending animation-marker crossings.
+    // `Option` keeps apps that never install playback alive (the
+    // marker sensor then stays inert, as with no crossings).
+    mut playback: Option<ResMut<crate::preview_runtime::AnimationPlayback>>,
 ) {
     // Collect dirty bindings first to avoid borrowing issues when clearing dirty
     let dirty: Vec<Entity> = bindings
         .iter_mut()
-        .filter(|(_, b)| b.dirty && b.binding_version > 0)
-        .map(|(e, _)| e)
+        .filter(|(_, b, _)| b.dirty && b.binding_version > 0)
+        .map(|(e, _, _)| e)
         .collect();
 
     for entity in dirty {
         // We need to get the binding and dispatch it
-        // Use a separate query to avoid borrowing conflicts
-        if let Ok((entity, binding)) = bindings.get(entity) {
-            dispatch_logic_binding(entity, &binding, snapshot.as_deref());
+        // Use a separate query to avoid borrowing conflicts.
+        // TASK-730: take only this actor's pending crossings from
+        // the world's playback resource, dispatch against them,
+        // and return the unconsumed remainder.
+        if let Ok((entity, binding, stable_id)) = bindings.get(entity) {
+            let stable_key = stable_id.map(|stable| stable.0.clone());
+            let mut markers: Vec<crate::logic_evaluator::PendingAnimationMarker> =
+                match (stable_key.as_deref(), playback.as_deref_mut()) {
+                    (Some(key), Some(playback)) => playback.take_pending_markers_for(key),
+                    _ => Vec::new(),
+                };
+            dispatch_logic_binding(entity, &binding, snapshot.as_deref(), &mut markers);
+            if let Some(playback) = playback.as_deref_mut() {
+                playback.return_pending_markers(markers);
+            }
         }
     }
 
     // Clear dirty flags after dispatch
-    for (_entity, mut binding) in bindings.iter_mut() {
+    for (_entity, mut binding, _) in bindings.iter_mut() {
         if binding.dirty {
             binding.dirty = false;
         }
@@ -187,8 +207,11 @@ pub fn dispatch_dirty_bindings(
 pub fn logic_evaluation_system(bindings: Query<(Entity, &LogicBinding)>) {
     // WASM bridge dispatch: for each LogicBinding entity, call the bridge.
     // The bridge (JS side) holds the graph data and node evaluators.
+    // TASK-730: no playback resource is consulted on this legacy
+    // path, so marker sensors evaluate with an empty source.
+    let mut markers: Vec<crate::logic_evaluator::PendingAnimationMarker> = Vec::new();
     for (entity, binding) in &bindings {
-        dispatch_logic_binding(entity, binding, None);
+        dispatch_logic_binding(entity, binding, None, &mut markers);
     }
 }
 
@@ -201,6 +224,7 @@ fn dispatch_logic_binding(
     entity: Entity,
     binding: &LogicBinding,
     snapshot: Option<&crate::positional_sensors::PositionalSensorSnapshot>,
+    markers: &mut Vec<crate::logic_evaluator::PendingAnimationMarker>,
 ) {
     let entity_bits = entity.to_bits();
     let asset_id = binding.asset_id.clone();
@@ -213,11 +237,12 @@ fn dispatch_logic_binding(
         // sensors read real snapshot values. Without one, keep the
         // historical JS bridge path unchanged.
         if let Some(snapshot) = snapshot {
-            if let Err(e) = crate::logic_evaluator::evaluate_logic_binding_with_sensors(
+            if let Err(e) = crate::logic_evaluator::evaluate_logic_binding_with_marker_source(
                 &asset_id,
                 version,
                 entity_bits,
                 Some(snapshot),
+                markers,
             ) {
                 bevy::log::warn!(
                     "dispatch_logic_binding: evaluation error for asset '{}': {:?}",
@@ -243,10 +268,13 @@ fn dispatch_logic_binding(
 
     #[cfg(not(target_arch = "wasm32"))]
     {
-        use crate::logic_evaluator::evaluate_logic_binding_with_sensors;
-        if let Err(e) =
-            evaluate_logic_binding_with_sensors(&asset_id, version, entity_bits, snapshot)
-        {
+        if let Err(e) = crate::logic_evaluator::evaluate_logic_binding_with_marker_source(
+            &asset_id,
+            version,
+            entity_bits,
+            snapshot,
+            markers,
+        ) {
             bevy::log::warn!(
                 "dispatch_logic_binding: evaluation error for asset '{}': {:?}",
                 asset_id,
@@ -263,6 +291,87 @@ fn dispatch_logic_binding(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // TASK-730 AC2 (Play dispatch): two dirty actors sharing the
+    // marker name `step`; only the actor whose crossing is queued
+    // in this world's playback resource fires. The other actor's
+    // dispatch leaves the crossing queued for its owner.
+    #[test]
+    fn dispatch_consumes_only_owning_actors_marker_crossing() {
+        use crate::logic_evaluator::register_logic_graph;
+        use crate::logic_graph::{
+            LogicEdge, LogicGraphAsset, LogicNode, LogicNodeRole, NodeId, NodeTypeId, PortId,
+        };
+        use crate::preview_runtime::{AnimationPlayback, SceneStableId};
+        use bevy::ecs::schedule::{Schedule, SingleThreadedExecutor};
+
+        crate::actuator_bus::test_helpers::install_fresh_session();
+        let _ = crate::actuator_bus::drain_actuator_outputs();
+        register_logic_graph(LogicGraphAsset {
+            asset_id: "test/task730/dispatch-marker".to_string(),
+            logical_path: "test/task730/dispatch-marker".to_string(),
+            version: 1,
+            nodes: vec![
+                LogicNode {
+                    node_id: NodeId::new("sensor"),
+                    role: LogicNodeRole::Sensor,
+                    node_type_id: NodeTypeId::new("sensor.animation_marker"),
+                    field_values: serde_json::json!({ "marker": "step" }),
+                    controller_id: None,
+                },
+                LogicNode {
+                    node_id: NodeId::new("actuator"),
+                    role: LogicNodeRole::Actuator,
+                    node_type_id: NodeTypeId::new("actuator.translate"),
+                    field_values: serde_json::json!({ "x": 50.0, "y": 60.0 }),
+                    controller_id: None,
+                },
+            ],
+            edges: vec![LogicEdge {
+                from_node: NodeId::new("sensor"),
+                from_port: PortId::new("fired"),
+                to_node: NodeId::new("actuator"),
+                to_port: PortId::new("trigger"),
+            }],
+            ..Default::default()
+        });
+
+        let mut world = World::new();
+        world.init_resource::<AnimationPlayback>();
+        let binding = || LogicBinding {
+            asset_id: "test/task730/dispatch-marker".to_string(),
+            version: 1,
+            dirty: true,
+            binding_version: 1,
+        };
+        let actor_a = world
+            .spawn((SceneStableId("actor-a".to_string()), binding()))
+            .id();
+        let actor_b = world
+            .spawn((SceneStableId("actor-b".to_string()), binding()))
+            .id();
+        // Only actor-b crossed `step` (same marker name as actor-a's sensor).
+        world
+            .resource_mut::<AnimationPlayback>()
+            .queue_marker_crossing("actor-b", "walk", "step");
+
+        let mut schedule = Schedule::default();
+        schedule.set_executor(SingleThreadedExecutor::default());
+        schedule.add_systems(dispatch_dirty_bindings);
+        schedule.run(&mut world);
+
+        let outputs = crate::actuator_bus::drain_actuator_outputs();
+        assert_eq!(outputs.len(), 1, "only actor-b fires: {outputs:?}");
+        assert_eq!(outputs[0].entity_bits, actor_b.to_bits());
+        let _ = actor_a;
+        // Consumed by its owner: nothing remains queued.
+        assert!(
+            world
+                .resource::<AnimationPlayback>()
+                .pending_markers_for("actor-b")
+                .is_empty()
+        );
+    }
 
     #[test]
     fn dispatch_skips_clean_binding() {

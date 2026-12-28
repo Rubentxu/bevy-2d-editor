@@ -34,13 +34,18 @@ desde UI.
   cableado mínimo la intención no tenía emisor posible sobre esas
   entidades.
 - **Evento marcador → lógica**: al cruzar un marcador, el sistema de
-  reproducción (1) encola el nombre en `PENDING_ANIMATION_MARKERS`,
-  (2) dispara el `SensorEvent` existente, cuyo observador
-  `mark_bindings_dirty` marca sucia la binding de esa entidad, y
-  (3) la siguiente evaluación (Play o preview de edición, ordenada tras
-  el sistema de reproducción) corre `sensor.animation_marker`, que
-  consume **una** ocurrencia pendiente de su `field_values["marker"]` y
-  emite `Action("fired")` (o `Action("")` si no hay nada pendiente).
+  reproducción (1) encola el cruce en el recurso `AnimationPlayback`
+  del mundo dueño, identificado por actor, clip, marcador y
+  secuencia monótona por mundo (TASK-730; antes era una lista
+  thread-global solo por nombre), (2) dispara el `SensorEvent`
+  existente, cuyo observador `mark_bindings_dirty` marca sucia la
+  binding de esa entidad, y (3) la siguiente evaluación (Play o
+  preview de edición, ordenada tras el sistema de reproducción)
+  corre `sensor.animation_marker` contra la fuente ya filtrada al
+  actor dueño: consume **una** ocurrencia que casa con su
+  `field_values["marker"]` (y `field_values["clip"]` si lo nombra)
+  y emite `Action("fired")` (o `Action("")` si no hay nada
+  pendiente suyo); el resto vuelve a la cola del mundo.
 
 ## Modelo de marcador
 
@@ -92,11 +97,12 @@ existente (`warn_animation_clip` → `console.warn`):
 
 ## Residuales honestos
 
-- Los eventos pendientes se consumen **por nombre de marcador**, no por
-  entidad: los evaluadores de nodo no reciben `entity_bits` (contrato
-  actual) y cambiarlo sería un cambio de trait mayor. Con varias
-  entidades usando el mismo nombre de marcador, la primera evaluación
-  consume el evento; el `SensorEvent` sí va dirigido a la entidad dueña.
+- TASK-730 cerró el residual por nombre: los cruces viven en el
+  `AnimationPlayback` de cada mundo y solo se consumen desde la
+  fuente filtrada al actor dueño (sin tocar el trait
+  `NodeEvaluator`, como el overlay de sensores posicionales de
+  TASK-161). La salida de Play y el olvido de estados descartan los
+  cruces no consumidos de su ámbito.
 - `PreviewActuatorOutput::SetAnimation` queda como forma histórica de la
   intención; la vía realizada es el campo de bus `"animation"`, igual
   que `translation`/`color`/`impulse` de sus vecinos.
