@@ -1,4 +1,4 @@
-import { defineConfig, devices } from "@playwright/test";
+import { definePlaywrightConfig } from "./playwright.factory.ts";
 
 /**
  * TASK-476 focal config: own vite port (53176) so the shared dev
@@ -6,34 +6,22 @@ import { defineConfig, devices } from "@playwright/test";
  * panel harness surface the specs need (task36-harness.html has no
  * WASM/app dependency); the Node-level cutoff spec ignores `page`.
  */
-export default defineConfig({
-  testDir: "./tests",
+
+export default definePlaywrightConfig({
   testMatch: [
     "task476-hierarchy-search-cutoff.spec.ts",
     "task476-hierarchy-virtualized-search.spec.ts",
   ],
   timeout: 300_000,
-  expect: { timeout: 60_000 },
-  fullyParallel: false,
-  retries: 0,
   workers: 1,
   snapshotDir: "tests/baselines",
-  use: {
-    baseURL: "http://localhost:53176",
-    headless: true,
-  },
+  use: { baseURL: "http://localhost:53176" },
   webServer: [
-    {
-      command: "npx vite --port 53176 --strictPort",
-      url: "http://localhost:53176",
-      reuseExistingServer: false,
-      timeout: 120_000,
-    },
+    { vitePort: 53176 },
   ],
   projects: [
     {
       name: "task476",
-      use: { ...devices["Desktop Chrome"] },
     },
   ],
 });

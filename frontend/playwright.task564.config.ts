@@ -1,4 +1,4 @@
-import { defineConfig, devices } from "@playwright/test";
+import { definePlaywrightConfig } from "./playwright.factory.ts";
 
 /**
  * TASK-564 focal config: own vite port (53164) so the shared dev
@@ -7,31 +7,17 @@ import { defineConfig, devices } from "@playwright/test";
  * tile layer, paint/erase, save, reopen) as the GUI-surface evidence
  * for LUMI-10 alongside the new native create op.
  */
-export default defineConfig({
-  testDir: "./tests",
+
+export default definePlaywrightConfig({
   timeout: 900_000,
-  expect: { timeout: 60_000 },
-  fullyParallel: false,
-  retries: 0,
   workers: 1,
-  use: {
-    baseURL: "http://localhost:53164",
-    headless: true,
-    snapshotDir: "tests/baselines",
-    video: "off",
-  },
+  use: { baseURL: "http://localhost:53164", snapshotDir: "tests/baselines", video: "off" },
   webServer: [
-    {
-      command: "npx vite --port 53164 --strictPort",
-      url: "http://localhost:53164",
-      reuseExistingServer: false,
-      timeout: 120_000,
-    },
+    { vitePort: 53164 },
   ],
   projects: [
     {
       name: "task564",
-      use: { ...devices["Desktop Chrome"] },
     },
   ],
 });

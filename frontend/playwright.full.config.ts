@@ -1,4 +1,4 @@
-import { defineConfig, devices } from "@playwright/test";
+import { definePlaywrightConfig } from "./playwright.factory.ts";
 
 /**
  * Full cohort — the complete browser suite in ONE Playwright process
@@ -60,42 +60,17 @@ import { defineConfig, devices } from "@playwright/test";
  * contrast (playwright-discovery.mjs, Full gate) verifies that
  * Playwright discovers every declared pair.
  */
-export default defineConfig({
-  testDir: "./tests",
 
+export default definePlaywrightConfig({
   // TASK-297: raised from 120_000 so tagged specs migrated from
   // per-task configs with longer timeouts keep their budget.
   timeout: 600_000,
-  expect: { timeout: 60_000 },
-  fullyParallel: false,
-  retries: 0,
-  use: {
-    baseURL: "http://localhost:5173",
-    headless: true,
-    snapshotDir: "tests/baselines",
-  },
+  use: { baseURL: "http://localhost:5173", snapshotDir: "tests/baselines" },
   webServer: [
-    {
-      command: "node tests/fixtures/mock-ai-proxy.mjs",
-      url: "http://localhost:11436/health",
-      reuseExistingServer: true,
-      timeout: 10_000,
-      stdout: "ignore",
-      stderr: "pipe",
-    },
-    {
-      command: "npx vite",
-      url: "http://localhost:5173",
-      reuseExistingServer: true,
-      timeout: 60_000,
-    },
-    {
-      // TASK-42 production profile: serve the built bundle, never dev.
-      command: "npx vite preview --port 5221 --strictPort",
-      url: "http://localhost:5221",
-      reuseExistingServer: false,
-      timeout: 60_000,
-    },
+    "proxy",
+    "shared",
+    // TASK-42 production profile: serve the built bundle, never dev.
+    { previewPort: 5221 },
   ],
   projects: [
     {
@@ -163,11 +138,9 @@ export default defineConfig({
         "ux-welcome.spec.ts",
         "ux-workspaces.spec.ts",
       ],
-      use: { ...devices["Desktop Chrome"] },
     },
     {
       name: "serial",
-      workers: 1,
       testMatch: [
         "webmcp-real-session.spec.ts",
         "rig-studio.spec.ts",
@@ -176,7 +149,7 @@ export default defineConfig({
         "sprite-studio.spec.ts",
         "rig-instances.spec.ts",
       ],
-      use: { ...devices["Desktop Chrome"] },
+      workers: 1,
     },
     {
       name: "tasks",
@@ -255,11 +228,9 @@ export default defineConfig({
         "task571-play-match-surface.spec.ts",
         "task573-create-activates.spec.ts",
       ],
-      use: { ...devices["Desktop Chrome"] },
     },
     {
       name: "dedicated",
-      workers: 1,
       testMatch: [
         "task269-playground.spec.ts",
         "task343-problems-validation-link.spec.ts",
@@ -279,7 +250,7 @@ export default defineConfig({
         "task428-snapshot-observation.spec.ts",
         "task438-coherent-observation.spec.ts",
       ],
-      use: { ...devices["Desktop Chrome"] },
+      workers: 1,
     },
     {
       name: "wide",
@@ -315,11 +286,7 @@ export default defineConfig({
         "task94-clip-rename.spec.ts",
         "task419-clip-delete-assign.spec.ts",
       ],
-      use: {
-        ...devices["Desktop Chrome"],
-        deviceScaleFactor: 1,
-        viewport: { width: 1600, height: 1000 },
-      },
+      use: { viewport: { width: 1600, height: 1000 } },
     },
     {
       name: "w800",
@@ -335,17 +302,15 @@ export default defineConfig({
         "task97-focus-after-create.spec.ts",
         "task98-layers-tile-row.spec.ts",
       ],
-      use: {
-        ...devices["Desktop Chrome"],
-        deviceScaleFactor: 1,
-        viewport: { width: 1280, height: 800 },
-      },
+      use: { viewport: { width: 1280, height: 800 } },
     },
     {
       name: "task42",
+      testMatch: [
+        "task42-first-contact-a11y.spec.ts",
+      ],
       timeout: 180_000,
-      testMatch: ["task42-first-contact-a11y.spec.ts"],
-      use: { ...devices["Desktop Chrome"], baseURL: "http://localhost:5221" },
+      use: { baseURL: "http://localhost:5221" },
     },
   ],
 });

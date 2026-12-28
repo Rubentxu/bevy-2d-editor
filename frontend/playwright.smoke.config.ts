@@ -1,4 +1,4 @@
-import { defineConfig, devices } from "@playwright/test";
+import { definePlaywrightConfig } from "./playwright.factory.ts";
 
 /**
  * Smoke cohort — fastest path to "the editor opens and reacts to a
@@ -25,8 +25,8 @@ import { defineConfig, devices } from "@playwright/test";
  * The v0.108.9 fix moves to tag-driven selection so the budget is
  * enforced structurally.
  */
-export default defineConfig({
-  testDir: "./tests",
+
+export default definePlaywrightConfig({
   testMatch: [
     "smoke.spec.ts",
     "app-characterization.spec.ts",
@@ -44,35 +44,16 @@ export default defineConfig({
     "**/baselines/**",
   ],
   timeout: 120_000,
-  expect: { timeout: 60_000 },
   fullyParallel: true,
   workers: 2,
-  retries: 0,
-  use: {
-    baseURL: "http://localhost:5173",
-    headless: true,
-    snapshotDir: "tests/baselines",
-  },
+  use: { baseURL: "http://localhost:5173", snapshotDir: "tests/baselines" },
   webServer: [
-    {
-      command: "node tests/fixtures/mock-ai-proxy.mjs",
-      url: "http://localhost:11436/health",
-      reuseExistingServer: true,
-      timeout: 10_000,
-      stdout: "ignore",
-      stderr: "pipe",
-    },
-    {
-      command: "npx vite",
-      url: "http://localhost:5173",
-      reuseExistingServer: true,
-      timeout: 60_000,
-    },
+    "proxy",
+    "shared",
   ],
   projects: [
     {
       name: "chromium",
-      use: { ...devices["Desktop Chrome"] },
     },
   ],
 });

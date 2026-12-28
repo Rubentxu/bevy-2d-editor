@@ -1,4 +1,4 @@
-import { defineConfig, devices } from "@playwright/test";
+import { definePlaywrightConfig } from "./playwright.factory.ts";
 
 /**
  * TASK-445 focal probe config: own vite port (53145) so the shared
@@ -6,39 +6,18 @@ import { defineConfig, devices } from "@playwright/test";
  * off — the probe verifies semantic results in the document
  * snapshot and live-region/toast text, never a recording (AC1).
  */
-export default defineConfig({
-  testDir: "./tests",
+
+export default definePlaywrightConfig({
   timeout: 300_000,
-  expect: { timeout: 60_000 },
-  fullyParallel: false,
-  retries: 0,
   workers: 1,
-  use: {
-    baseURL: "http://localhost:53145",
-    headless: true,
-    video: "off",
-    snapshotDir: "tests/baselines",
-  },
+  use: { baseURL: "http://localhost:53145", snapshotDir: "tests/baselines", video: "off" },
   webServer: [
-    {
-      command: "node tests/fixtures/mock-ai-proxy.mjs",
-      url: "http://localhost:11436/health",
-      reuseExistingServer: true,
-      timeout: 10_000,
-      stdout: "ignore",
-      stderr: "pipe",
-    },
-    {
-      command: "npx vite --port 53145 --strictPort",
-      url: "http://localhost:53145",
-      reuseExistingServer: false,
-      timeout: 120_000,
-    },
+    "proxy",
+    { vitePort: 53145 },
   ],
   projects: [
     {
       name: "task445",
-      use: { ...devices["Desktop Chrome"] },
     },
   ],
 });

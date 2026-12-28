@@ -11,7 +11,7 @@ import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import { inventory } from "./inventory.mjs";
 import { configProjects, projectDeclarations, specCoverage, specTags } from "./spec-coverage.mjs";
-import { createCachedLister, createEnumerationCache, enumerationStats, listErrorCause, localPlaywrightBin, parseListJson, realLister, runContrast } from "./playwright-discovery.mjs";
+import { compareCases, createCachedLister, createEnumerationCache, enumerationStats, gateExecutedConfigs, listErrorCause, localPlaywrightBin, parseListJson, realLister, runContrast } from "./playwright-discovery.mjs";
 import { planSelection, focalPairProblem, focalPairIdentity, focalDiscoveryFreshness, resolveFocalConfig, specsForConfig, executePlan, validatePlanCommands, parsePlanCommand } from "./selection.mjs";
 import * as selectionModule from "./selection.mjs";
 import { compareCounts, BASELINE_PATH, GALLERY_CORPUS_WARM_BUDGET_S } from "./budget.mjs";
@@ -1309,6 +1309,133 @@ test("TASK-500 Full prepares from the lock before discovery; Quick carries no di
   assert.ok(lister > prep, "lock install runs before the lister (cold), and its key-match skip is the warm path");
   const quick = readFileSync(join(REPO, "pipelines/ci/quick.pipeline.kts"), "utf8");
   assert.ok(!quick.includes("playwright-discovery"), "Quick intact: no Playwright discovery stage added there");
+});
+
+// TASK-726 (R26 b47): the default discovery set is every config a
+// pipeline executes — smoke/persistence/a11y/performance cohorts and
+// the dedicated titular focals included — derived from the pipeline
+// steps themselves, never a second hardcoded list. The pin below is
+// the current gate-executed set (14 full.pipeline.kts invocations +
+// performance); adding a titular step updates it deliberately.
+test("TASK-726 gateExecutedConfigs is the pipeline-executed set (cohorts + dedicated titulars)", () => {
+  assert.deepEqual(gateExecutedConfigs(REPO), [
+    "playwright.a11y.config.ts",
+    "playwright.domain.config.ts",
+    "playwright.full.config.ts",
+    "playwright.performance.config.ts",
+    "playwright.persistence.config.ts",
+    "playwright.smoke.config.ts",
+    "playwright.task522.config.ts",
+    "playwright.task523.config.ts",
+    "playwright.task529.config.ts",
+    "playwright.task565.config.ts",
+    "playwright.task567.config.ts",
+    "playwright.task581.config.ts",
+    "playwright.task586.config.ts",
+    "playwright.task595.config.ts",
+    "playwright.task619.config.ts",
+  ]);
+  // The unreferenced dev-default config is not gate-executed.
+  assert.ok(!gateExecutedConfigs(REPO).includes("playwright.config.ts"));
+});
+
+// TASK-726: semantic case identity for before/after comparison —
+// same cases through the same projects compares identical; an
+// absent or added case (and a duplicated-title count change) is
+// named. Discovery identity only: nothing here claims execution.
+test("TASK-726 semantic cases compare by identity (absent/added/duplicate detected)", () => {
+  const listing = (specs) =>
+    JSON.stringify({
+      suites: [
+        {
+          title: "a.spec.ts",
+          file: "a.spec.ts",
+          specs,
+          suites: [],
+        },
+      ],
+      errors: [],
+    });
+  const before = parseListJson(
+    listing([
+      { title: "one", file: "a.spec.ts", tests: [{ projectName: "chromium", title: "one" }, { projectName: "chromium", title: "one" }] },
+      { title: "two", file: "a.spec.ts", tests: [{ projectName: "tasks", title: "two" }] },
+    ]),
+  ).cases;
+  assert.deepEqual(compareCases(before, [...before]), { identical: true, added: [], removed: [] });
+  const shrunk = parseListJson(
+    listing([{ title: "one", file: "a.spec.ts", tests: [{ projectName: "chromium", title: "one" }] }]),
+  ).cases;
+  const diff = compareCases(before, shrunk);
+  assert.equal(diff.identical, false);
+  assert.deepEqual(diff.added, []);
+  assert.equal(diff.removed.length, 2, "the lost duplicate listing and the lost tasks case are both named");
+  assert.ok(diff.removed[0].startsWith("chromium::a.spec.ts::"), diff.removed[0]);
+  const grown = compareCases(shrunk, before);
+  assert.equal(grown.added.length, 2);
+  assert.deepEqual(grown.removed, []);
+});
+
+// TASK-726: grep-only projects (persistence shape: grep set, no
+// testMatch) declare the @tag-tagged specs; a tagged spec
+// discovering nothing is zero-tests, and an empty declaration is
+// vacuous mismatch — never a PASS over empty sets.
+test("TASK-726 grep-only declaration filters by tag; empty declaration is vacuous", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "discovery-grep-only-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const write = (rel, content) => {
+    const path = join(root, rel);
+    mkdirSync(join(path, ".."), { recursive: true });
+    writeFileSync(path, content);
+  };
+  write(
+    "frontend/playwright.persistence.config.ts",
+    'export default { grep: /@persistence/, projects: [{ name: "chromium" }] };\n',
+  );
+  write("frontend/tests/tagged.spec.ts", 'test.describe("p", { tag: ["@persistence"] }, () => {});\n');
+  write("frontend/tests/untagged.spec.ts", 'test.describe("u", () => {});\n');
+  write("pipelines/ci/full.pipeline.kts", 'sh("npx playwright test --config=playwright.persistence.config.ts")\n');
+  write("pipelines/ci/quick.pipeline.kts", 'sh("true")\n');
+  write("pipelines/gates/contracts.pipeline.kts", 'sh("true")\n');
+  write("pipelines/maintenance/performance.pipeline.kts", 'sh("true")\n');
+  const okRun = runContrast(root, ["playwright.persistence.config.ts"], () => ({
+    status: 0,
+    stdout: listJson([["chromium", "tagged.spec.ts"]]),
+    stderr: "",
+  }));
+  assert.equal(okRun.results[0].state, "discovered", "untagged spec is not declared by the grep-only project");
+  assert.equal(okRun.results[0].declaredPairs, 1);
+  const emptyRun = runContrast(root, ["playwright.persistence.config.ts"], () => ({ status: 0, stdout: listJson([]), stderr: "" }));
+  assert.equal(emptyRun.ok, false);
+  assert.deepEqual(emptyRun.results[0].zeroTests, ["chromium::tagged.spec.ts"]);
+
+  const vacuousRoot = makeDiscoveryFixture(t, { declared: [], specText: TASK443_TAGGED });
+  const vacuousRun = runContrast(vacuousRoot, ["playwright.domain.config.ts"], () => ({ status: 0, stdout: listJson([]), stderr: "" }));
+  assert.equal(vacuousRun.results[0].vacuous, true, "zero declared pairs is vacuous, never PASS");
+  assert.equal(vacuousRun.results[0].state, "mismatch");
+});
+
+// TASK-726: every on-disk Playwright config is a thin declaration
+// over the shared factory — scenario identity (project names,
+// testMatch/grep literals, ports) stays in the config file for the
+// static inventory, boilerplate lives in playwright.factory.ts.
+test("TASK-726 every playwright config delegates to the declarative factory", () => {
+  assert.ok(existsSync(join(REPO, "frontend/playwright.factory.ts")), "factory exists");
+  // Tracked configs only: an untracked work-in-progress config in a
+  // shared tree (playwright.task697.config.ts at TASK-726 time) is
+  // its owner's to convert when it lands, not this pin's to fail on.
+  const tracked = new Set(
+    spawnSync("git", ["ls-files", "frontend/playwright*.config.ts"], { cwd: REPO, encoding: "utf8" })
+      .stdout.trim()
+      .split("\n")
+      .map((f) => f.replace("frontend/", "")),
+  );
+  for (const config of specCoverage(REPO).diskConfigs.filter((c) => tracked.has(c))) {
+    const text = readFileSync(join(REPO, "frontend", config), "utf8");
+    assert.match(text, /from "\.\/playwright\.factory\.ts"/, `${config} imports the factory`);
+    assert.match(text, /definePlaywrightConfig\(\{/, `${config} declares via the factory`);
+    assert.ok(!/defineConfig\(/.test(text), `${config} carries no direct defineConfig boilerplate`);
+  }
 });
 
 // TASK-516 (R12-M): a warm key must not bless a half-installed tree.

@@ -58,14 +58,39 @@
 // Cargo toolchain are different failures of different tools —
 // `--list` never spawns Cargo, so neither is ever reported as the
 // other (see listErrorCause).
+//
+// TASK-726 (R26 b47): the default contrast set is no longer the
+// hardcoded domain+full pair — it is every config a pipeline
+// actually executes (`gateExecutedConfigs`: disk configs intersected
+// with configs named by a pipeline `playwright test` step), so the
+// smoke/persistence/a11y/performance cohorts and the dedicated
+// titular focal configs (own ports, hardcode origins) are discovery-
+// checked by the same gate that executes them, with no second list
+// to drift. Two honesty rules ride along: a grep-only project (no
+// testMatch anywhere, e.g. persistence) declares the statically
+// @tag-tagged specs — declaring every spec would report a permanent
+// false mismatch; and a config declaring zero (project, file) pairs
+// is `vacuous`, a mismatch, never a vacuous PASS. Case identity is
+// semantic (`parseListJson().cases`: project::file::title path,
+// multiset-compared by `compareCases`) so a before/after refactor
+// proves the same cases run through the same projects — discovery
+// identity, still never execution evidence.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { KNOWN_EXCLUDED, listFiles, projectDeclarations, specCoverage } from "./spec-coverage.mjs";
+import { KNOWN_EXCLUDED, configProjects, listFiles, projectDeclarations, specCoverage } from "./spec-coverage.mjs";
 
-export const DEFAULT_CONFIGS = ["playwright.domain.config.ts", "playwright.full.config.ts"];
+// TASK-726: configs a pipeline executes (on disk AND named by a
+// `playwright test --config=...` step in some pipeline). This is the
+// default discovery set: the pipelines are the single source of
+// truth for what runs, so a new titular/cohort config joins the
+// contrast when its step lands, with no list to keep in sync here.
+export function gateExecutedConfigs(root, cov = null) {
+  const coverage = cov ?? specCoverage(root);
+  return coverage.diskConfigs.filter((c) => coverage.referencedConfigs.has(c)).sort();
+}
 const pairKey = (project, file) => `${project}::${file}`;
 
 // Pure JSON reduction: (projectName, file) -> listed test count.
@@ -126,19 +151,52 @@ export function parseListJson(text) {
   }
   if (report === null) throw schemaProblem ? new Error(schemaProblem) : parseError;
   const pairs = new Map();
-  const walk = (suites) => {
+  // TASK-726: semantic case identity alongside the pair counts —
+  // `project::file::suite path > spec title > test title` for every
+  // listed test (multiset: duplicate titles keep their count). This
+  // is what a before/after comparison (`compareCases`) differences,
+  // so a config refactor must prove the same cases through the same
+  // projects, not merely the same pair totals.
+  const cases = [];
+  const walk = (suites, path) => {
     for (const suite of suites ?? []) {
+      const suitePath = [...path, suite.title ?? ""];
       for (const spec of suite.specs ?? []) {
         for (const t of spec.tests ?? []) {
-          const key = pairKey(t.projectName ?? "", spec.file ?? suite.file ?? "");
+          const file = spec.file ?? suite.file ?? "";
+          const key = pairKey(t.projectName ?? "", file);
           pairs.set(key, (pairs.get(key) ?? 0) + 1);
+          cases.push(`${key}::${[...suitePath, spec.title ?? "", t.title ?? ""].join(" > ")}`);
         }
       }
-      walk(suite.suites);
+      walk(suite.suites, suitePath);
     }
   };
-  walk(report.suites);
-  return { pairs, errors: report.errors ?? [] };
+  walk(report.suites, []);
+  cases.sort();
+  return { pairs, cases, errors: report.errors ?? [] };
+}
+
+// Multiset difference of two semantic case lists (TASK-726): a case
+// present before and absent after (or the reverse) is named, however
+// many times it was listed. `identical` is the before/after claim a
+// refactor must earn; discovery identity still never implies the
+// cases were executed.
+export function compareCases(beforeCases, afterCases) {
+  const count = (list) => {
+    const m = new Map();
+    for (const c of list) m.set(c, (m.get(c) ?? 0) + 1);
+    return m;
+  };
+  const before = count(beforeCases ?? []);
+  const after = count(afterCases ?? []);
+  const added = [];
+  const removed = [];
+  for (const [c, n] of after) for (let i = before.get(c) ?? 0; i < n; i++) added.push(c);
+  for (const [c, n] of before) for (let i = after.get(c) ?? 0; i < n; i++) removed.push(c);
+  added.sort();
+  removed.sort();
+  return { identical: added.length === 0 && removed.length === 0, added, removed };
 }
 
 // The only Playwright this gate may run: the binary the lockfile
@@ -269,10 +327,29 @@ export function cachedRealLister(root, config, cache = sharedEnumerationCache) {
 
 function contrastOne(root, config, lister, cov) {
   const declarations = projectDeclarations(root, config);
+  // TASK-726: a grep-only project (grep set, testMatch null in every
+  // project of the config — persistence, the playwright.config.ts
+  // lanes) declares the statically @tag-tagged specs, not every spec
+  // on disk: Playwright discovers only tagged cases there by
+  // construction, so the unfiltered declaration could only ever
+  // report a false mismatch. Projects WITH a testMatch keep the
+  // TASK-478 rule untouched (declared pair discovering zero cases
+  // surfaces as zeroTests). The tag side is the same static tag
+  // model specCoverage already trusts for coverage; a tagged spec
+  // Playwright discovers nothing for still lands in zeroTests.
+  const metas = new Map();
+  for (const m of configProjects(root, config).projects) {
+    if (!metas.has(m.name)) metas.set(m.name, m);
+  }
   const expected = new Set();
   const declaredFiles = new Set();
   for (const p of declarations) {
-    for (const f of p.files) {
+    const meta = metas.get(p.name ?? null);
+    const files =
+      cov && p.grep && meta && meta.testMatch === null
+        ? p.files.filter((f) => cov.tagsBySpec.get(f)?.has(p.grep))
+        : p.files;
+    for (const f of files) {
       expected.add(pairKey(p.name ?? "", f));
       declaredFiles.add(f);
     }
@@ -286,18 +363,18 @@ function contrastOne(root, config, lister, cov) {
   if (listed.status !== 0) {
     const tail = (listed.stderr || listed.stdout || "").trim().split("\n").slice(-3).join(" | ");
     const cause = listErrorCause(`${listed.stderr ?? ""}\n${listed.stdout ?? ""}`);
-    return { config, state: "list-error", cause, detail: `exit ${listed.status} (cause=${cause}): ${tail}`, zeroTests: [], unexpected: [], intentMissing: [], declaredPairs, discoveredPairs: 0, tests: 0 };
+    return { config, state: "list-error", cause, detail: `exit ${listed.status} (cause=${cause}): ${tail}`, zeroTests: [], unexpected: [], intentMissing: [], declaredPairs, discoveredPairs: 0, tests: 0, vacuous: false };
   }
   let parsed;
   try {
     parsed = parseListJson(listed.stdout);
   } catch (err) {
-    return { config, state: "list-error", cause: listErrorCause(err.message), detail: `unparseable --list JSON: ${err.message}`, zeroTests: [], unexpected: [], intentMissing: [], declaredPairs, discoveredPairs: 0, tests: 0 };
+    return { config, state: "list-error", cause: listErrorCause(err.message), detail: `unparseable --list JSON: ${err.message}`, zeroTests: [], unexpected: [], intentMissing: [], declaredPairs, discoveredPairs: 0, tests: 0, vacuous: false };
   }
   if (parsed.errors.length > 0) {
     const first = parsed.errors[0];
     const cause = listErrorCause(first.message ?? JSON.stringify(first));
-    return { config, state: "list-error", cause, detail: `playwright errors (cause=${cause}): ${first.message ?? JSON.stringify(first)}`, zeroTests: [], unexpected: [], intentMissing: [], declaredPairs, discoveredPairs: 0, tests: 0 };
+    return { config, state: "list-error", cause, detail: `playwright errors (cause=${cause}): ${first.message ?? JSON.stringify(first)}`, zeroTests: [], unexpected: [], intentMissing: [], declaredPairs, discoveredPairs: 0, tests: 0, vacuous: false };
   }
   const discovered = new Set(parsed.pairs.keys());
   const zeroTests = [...expected].filter((k) => !discovered.has(k)).sort();
@@ -317,8 +394,25 @@ function contrastOne(root, config, lister, cov) {
     }
   }
   const tests = [...parsed.pairs.values()].reduce((a, b) => a + b, 0);
-  const ok = zeroTests.length === 0 && unexpected.length === 0 && intentMissing.length === 0;
-  return { config, state: ok ? "discovered" : "mismatch", cause: null, detail: "", zeroTests, unexpected, intentMissing: intentMissing.sort(), declaredPairs, discoveredPairs: discovered.size, tests };
+  // TASK-726: an empty declaration (zero pairs) discovering zero
+  // cases is vacuous, not a PASS — pair equality over empty sets
+  // must never read as coverage. (A tagged spec removed from every
+  // project still surfaces via intentMissing above.)
+  const vacuous = declaredPairs === 0;
+  const ok = !vacuous && zeroTests.length === 0 && unexpected.length === 0 && intentMissing.length === 0;
+  return {
+    config,
+    state: ok ? "discovered" : "mismatch",
+    cause: null,
+    detail: vacuous ? "declares 0 (project, file) pairs: vacuous/empty declaration discovers nothing by construction (discovery is not execution)" : "",
+    zeroTests,
+    unexpected,
+    intentMissing: intentMissing.sort(),
+    declaredPairs,
+    discoveredPairs: discovered.size,
+    tests,
+    vacuous,
+  };
 }
 
 // TASK-609: the default (real) route is the grouped fingerprinted
@@ -327,8 +421,10 @@ function contrastOne(root, config, lister, cov) {
 // the historical direct contract (test doubles are not cached).
 // `invocations` counts real spawns spent by this call so old/new
 // routes compare by identifier lists (results) and spawn counts.
-export function runContrast(root, configs = DEFAULT_CONFIGS, lister = null, cov = null, cache = sharedEnumerationCache) {
+export function runContrast(root, configs = null, lister = null, cov = null, cache = sharedEnumerationCache) {
   const coverage = cov ?? specCoverage(root);
+  // TASK-726: no explicit list = every gate-executed config.
+  const targets = configs ?? gateExecutedConfigs(root, coverage);
   const before = enumerationStats(cache).invocations;
   let calls = 0;
   const effective =
@@ -338,7 +434,7 @@ export function runContrast(root, configs = DEFAULT_CONFIGS, lister = null, cov 
           calls++;
           return lister(config);
         };
-  const results = configs.map((config) => contrastOne(root, config, effective, coverage));
+  const results = targets.map((config) => contrastOne(root, config, effective, coverage));
   const invocations = lister === null ? enumerationStats(cache).invocations - before : calls;
   return { results, ok: results.every((r) => r.state === "discovered"), invocations };
 }
@@ -349,8 +445,8 @@ if (isMain) {
   const rootArg = args.find((a) => !a.startsWith("--"));
   const root = rootArg ?? join(fileURLToPath(import.meta.url), "..", "..", "..");
   const configs = args.filter((a) => a.startsWith("--config=")).map((a) => a.slice("--config=".length));
-  console.log("playwright discovery contrast (TASK-478): --list discovery only, NOT execution (listed tests are reported skipped; PASS = declared pairs == discovered pairs)");
-  const { results, ok, invocations } = runContrast(root, configs.length > 0 ? configs : DEFAULT_CONFIGS);
+  console.log("playwright discovery contrast (TASK-478; default set TASK-726: every gate-executed config): --list discovery only, NOT execution (listed tests are reported skipped; PASS = declared pairs == discovered pairs)");
+  const { results, ok, invocations } = runContrast(root, configs.length > 0 ? configs : null);
   let failed = false;
   for (const r of results) {
     if (r.state === "list-error") {
@@ -358,7 +454,7 @@ if (isMain) {
       console.log(`LIST-ERROR ${r.config}: ${r.detail}`);
     } else if (r.state === "mismatch") {
       failed = true;
-      console.log(`MISMATCH ${r.config}: declared ${r.declaredPairs} pairs, discovered ${r.discoveredPairs} pairs / ${r.tests} tests (discovery only, not execution)`);
+      console.log(`MISMATCH ${r.config}: declared ${r.declaredPairs} pairs, discovered ${r.discoveredPairs} pairs / ${r.tests} tests (discovery only, not execution)${r.vacuous ? ` — VACUOUS: ${r.detail}` : ""}`);
       for (const k of r.zeroTests) console.log(`  ZERO-TESTS ${k} (declared, Playwright discovers nothing)`);
       for (const k of r.unexpected) console.log(`  UNEXPECTED ${k} (discovered, not declared by any project)`);
       for (const s of r.intentMissing) console.log(`  INTENT-MISSING ${s}`);

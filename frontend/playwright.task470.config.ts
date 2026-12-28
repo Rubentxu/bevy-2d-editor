@@ -1,4 +1,4 @@
-import { defineConfig, devices } from "@playwright/test";
+import { definePlaywrightConfig } from "./playwright.factory.ts";
 
 /**
  * TASK-470 focal config: own vite port (53170) so the shared dev
@@ -6,39 +6,18 @@ import { defineConfig, devices } from "@playwright/test";
  * this spec runs through the domain cohort config (the spec is
  * tagged @domain); this config is the focal lane.
  */
-export default defineConfig({
-  testDir: "./tests",
+
+export default definePlaywrightConfig({
   timeout: 300_000,
-  expect: { timeout: 60_000 },
-  fullyParallel: false,
-  retries: 0,
   workers: 1,
-  use: {
-    baseURL: "http://localhost:53170",
-    headless: true,
-    video: "off",
-    snapshotDir: "tests/baselines",
-  },
+  use: { baseURL: "http://localhost:53170", snapshotDir: "tests/baselines", video: "off" },
   webServer: [
-    {
-      command: "node tests/fixtures/mock-ai-proxy.mjs",
-      url: "http://localhost:11436/health",
-      reuseExistingServer: true,
-      timeout: 10_000,
-      stdout: "ignore",
-      stderr: "pipe",
-    },
-    {
-      command: "npx vite --port 53170 --strictPort",
-      url: "http://localhost:53170",
-      reuseExistingServer: false,
-      timeout: 120_000,
-    },
+    "proxy",
+    { vitePort: 53170 },
   ],
   projects: [
     {
       name: "task470",
-      use: { ...devices["Desktop Chrome"] },
     },
   ],
 });

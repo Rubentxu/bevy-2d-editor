@@ -1,41 +1,21 @@
-import { defineConfig, devices } from "@playwright/test";
+import { definePlaywrightConfig } from "./playwright.factory.ts";
 
 /**
  * TASK-443 focal config: own vite port (53143) so the shared dev
  * server on :5173 is never reused or disturbed.
  */
-export default defineConfig({
-  testDir: "./tests",
+
+export default definePlaywrightConfig({
   timeout: 300_000,
-  expect: { timeout: 60_000 },
-  fullyParallel: false,
-  retries: 0,
   workers: 1,
-  use: {
-    baseURL: "http://localhost:53143",
-    headless: true,
-    snapshotDir: "tests/baselines",
-  },
+  use: { baseURL: "http://localhost:53143", snapshotDir: "tests/baselines" },
   webServer: [
-    {
-      command: "node tests/fixtures/mock-ai-proxy.mjs",
-      url: "http://localhost:11436/health",
-      reuseExistingServer: true,
-      timeout: 10_000,
-      stdout: "ignore",
-      stderr: "pipe",
-    },
-    {
-      command: "npx vite --port 53143 --strictPort",
-      url: "http://localhost:53143",
-      reuseExistingServer: false,
-      timeout: 120_000,
-    },
+    "proxy",
+    { vitePort: 53143 },
   ],
   projects: [
     {
       name: "task443",
-      use: { ...devices["Desktop Chrome"] },
     },
   ],
 });

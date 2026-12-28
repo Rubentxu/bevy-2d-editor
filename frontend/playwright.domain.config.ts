@@ -1,4 +1,4 @@
-import { defineConfig, devices } from "@playwright/test";
+import { definePlaywrightConfig } from "./playwright.factory.ts";
 
 /**
  * Domain cohort — domain-specific tests (scene/asset/logic/code modules).
@@ -34,47 +34,20 @@ import { defineConfig, devices } from "@playwright/test";
  * UX wave) absorbed the same way; their playwright.taskXXX.config.ts
  * remain focal launchers on own ports.
  */
-export default defineConfig({
-  testDir: "./tests",
 
+export default definePlaywrightConfig({
   // TASK-297: raised from 120_000 so tagged specs migrated from
   // per-task configs with longer timeouts (task27) keep their budget;
   // expect timeout below is unchanged.
   timeout: 600_000,
-  expect: { timeout: 60_000 },
-  fullyParallel: false,
-  retries: 0,
-  use: {
-    baseURL: "http://localhost:5173",
-    headless: true,
-    snapshotDir: "tests/baselines",
-  },
+  use: { baseURL: "http://localhost:5173", snapshotDir: "tests/baselines" },
   webServer: [
-    {
-      command: "node tests/fixtures/mock-ai-proxy.mjs",
-      url: "http://localhost:11436/health",
-      reuseExistingServer: true,
-      timeout: 10_000,
-      stdout: "ignore",
-      stderr: "pipe",
-    },
-    {
-      command: "npx vite",
-      url: "http://localhost:5173",
-      reuseExistingServer: true,
-      timeout: 60_000,
-    },
+    "proxy",
+    "shared",
   ],
   projects: [
     {
       name: "chromium",
-      // TASK-388: cap workers. Uncapped inherits the global default
-      // (50% of CPUs = 32 here); the merged baseline ran 213p/24f with
-      // toBeVisible timeouts under self-generated load ~24-27. The
-      // specs absorbed by TASK-335 ran green at concurrency 1 in their
-      // former per-task processes.
-      workers: 4,
-      grep: /@domain/,
       testMatch: [
         "anchor-sync.spec.ts",
         "app-container-double-init.spec.ts",
@@ -141,7 +114,13 @@ export default defineConfig({
         "window-surface-fitness.spec.ts",
         "world-workspace.spec.ts",
       ],
-      use: { ...devices["Desktop Chrome"] },
+      grep: /@domain/,
+      // TASK-388: cap workers. Uncapped inherits the global default
+      // (50% of CPUs = 32 here); the merged baseline ran 213p/24f with
+      // toBeVisible timeouts under self-generated load ~24-27. The
+      // specs absorbed by TASK-335 ran green at concurrency 1 in their
+      // former per-task processes.
+      workers: 4,
     },
     {
       // Former tests/task30 + tests/task36 isolated-port harness specs:
@@ -149,12 +128,11 @@ export default defineConfig({
       // single-file lines. Shared 5173 server per the TASK-297
       // sequential-gate rationale for retired dedicated ports.
       name: "dedicated",
-      workers: 1,
       testMatch: [
         "task30-hierarchy-a11y.spec.ts",
         "task36-hierarchy-virtualization.spec.ts",
       ],
-      use: { ...devices["Desktop Chrome"] },
+      workers: 1,
     },
   ],
 });

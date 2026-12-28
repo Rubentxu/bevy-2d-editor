@@ -1,4 +1,4 @@
-import { defineConfig, devices } from "@playwright/test";
+import { definePlaywrightConfig } from "./playwright.factory.ts";
 
 /**
  * TASK-529 focal config: NO webServer block — the spec spawns its
@@ -8,22 +8,15 @@ import { defineConfig, devices } from "@playwright/test";
  * served bytes (N → N+1 update) without touching the repo `dist/`
  * and never disturb the shared :5173 dev server.
  */
-export default defineConfig({
-  testDir: "./tests",
+
+export default definePlaywrightConfig({
   testMatch: "pwa-install-update.spec.ts",
   timeout: 300_000,
-  expect: { timeout: 60_000 },
-  fullyParallel: false,
-  retries: 0,
   workers: 1,
-  use: {
-    headless: true,
-    video: "off",
-  },
+  use: { video: "off" },
   projects: [
     {
       name: "task529",
-      use: { ...devices["Desktop Chrome"] },
     },
   ],
 });

@@ -1,5 +1,5 @@
-import { defineConfig, devices } from "@playwright/test";
 import { resolve } from "node:path";
+import { definePlaywrightConfig } from "./playwright.factory.ts";
 
 /**
  * TASK-522 focal config: serves ONLY the built bundle bytes with the
@@ -8,23 +8,19 @@ import { resolve } from "node:path";
  * Point `TASK522_BUNDLE_ROOT` at an extracted copy (e.g. the unpacked
  * web tarball) to prove the bundle works without a checkout; it
  * defaults to this repo's `dist/`.
+ *
+ * Hand-written over the factory (TASK-726): the webServer entry is
+ * computed (bundle root/port templates), so it passes through as a
+ * raw entry instead of a vitePort preset.
  */
 const bundleRoot = process.env.TASK522_BUNDLE_ROOT ?? resolve("dist");
 const port = 53122;
 
-export default defineConfig({
-  testDir: "./tests",
+export default definePlaywrightConfig({
   testMatch: "bundle-autonomous.spec.ts",
   timeout: 300_000,
-  expect: { timeout: 60_000 },
-  fullyParallel: false,
-  retries: 0,
   workers: 1,
-  use: {
-    baseURL: `http://127.0.0.1:${port}`,
-    headless: true,
-    video: "off",
-  },
+  use: { baseURL: `http://127.0.0.1:${port}`, video: "off" },
   webServer: [
     {
       command: `node scripts/serve-bundle.mjs "${bundleRoot}" --port ${port} --host 127.0.0.1`,
@@ -38,7 +34,6 @@ export default defineConfig({
   projects: [
     {
       name: "task522",
-      use: { ...devices["Desktop Chrome"] },
     },
   ],
 });
