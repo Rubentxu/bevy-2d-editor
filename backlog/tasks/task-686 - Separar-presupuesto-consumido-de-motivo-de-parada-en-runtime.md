@@ -1,9 +1,10 @@
 ---
 id: TASK-686
 title: Separar presupuesto consumido de motivo de parada en runtime
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-28T12:42:15Z'
+updated_date: '2026-12-28T13:58:06Z'
 labels:
   - r25
   - r25-16
@@ -23,6 +24,12 @@ Entregar con revisión, prueba ejecutada y resultado por criterio. Indicar NOT_R
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Presupuesto consumido y motivo de parada quedan separados conservando el límite blando por operación documentado.
-- [ ] #2 Probados 9999, 10000 y 10001 ticks con y sin operación posterior (budget_exceeded no queda en false al superar el objetivo en la última orden).
+- [x] #1 Presupuesto consumido y motivo de parada quedan separados conservando el límite blando por operación documentado.
+- [x] #2 Probados 9999, 10000 y 10001 ticks con y sin operación posterior (budget_exceeded no queda en false al superar el objetivo en la última orden).
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+budget_exceeded se deriva solo del consumo (ticks_spent > MAX_BATCH_TICKS) con campos aditivos budget_consumed/budget_limit/stop_reason/stopped_due_to_budget; el límite blando por operación se conserva (la orden que cruza ejecuta entera). Evidencia: runtime_inspect627 -> 30 passed reverificado (9999/10000/10001 con y sin operación posterior) y runtime_batch628 3 passed del worker. Commit en esta oleada.
+<!-- SECTION:FINAL_SUMMARY:END -->

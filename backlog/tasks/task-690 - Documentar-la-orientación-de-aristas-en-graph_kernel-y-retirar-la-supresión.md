@@ -1,9 +1,10 @@
 ---
 id: TASK-690
 title: Documentar la orientación de aristas en graph_kernel y retirar la supresión
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-28T12:42:56Z'
+updated_date: '2026-12-28T13:46:50Z'
 labels:
   - editor-model
   - r25
@@ -23,6 +24,12 @@ Entregar con revisión, prueba ejecutada y resultado por criterio. Indicar NOT_R
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Se conserva el algoritmo activo de graph_kernel documentando la orientación de la arista con un ejemplo (A→B→C: rechazar C→A, admitir A→C).
-- [ ] #2 La supresión de código muerto se elimina solo en las configuraciones que usan el algoritmo.
+- [x] #1 Se conserva el algoritmo activo de graph_kernel documentando la orientación de la arista con un ejemplo (A→B→C: rechazar C→A, admitir A→C).
+- [x] #2 La supresión de código muerto se elimina solo en las configuraciones que usan el algoritmo.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Orientación de arista documentada con el ejemplo A→B→C (rechazar C→A, admitir A→C) sobre el algoritmo activo intacto, eliminados los comentarios contradictorios y el #[allow(dead_code)] (sin configuración que deje el helper muerto). Evidencia: test would_create_cycle_chain_orientation... verde reverificado (4 passed en el filtro) y cargo check sin avisos del helper. Commit en esta oleada.
+<!-- SECTION:FINAL_SUMMARY:END -->
