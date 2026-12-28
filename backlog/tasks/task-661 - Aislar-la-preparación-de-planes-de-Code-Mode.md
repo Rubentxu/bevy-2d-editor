@@ -1,9 +1,10 @@
 ---
 id: TASK-661
 title: Aislar la preparación de planes de Code Mode
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-28T09:37:50Z'
+updated_date: '2026-12-28T11:26:26Z'
 labels:
   - adaptadores
   - r24
@@ -25,6 +26,12 @@ Entregar con revisión, prueba ejecutada y resultado por criterio. Indicar NOT_R
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Validar un plan de dos pasos y resolver la referencia al primero sin levantar el servidor.
-- [ ] #2 Una referencia adelantada se diagnostica antes de invocar el transporte.
+- [x] #1 Validar un plan de dos pasos y resolver la referencia al primero sin levantar el servidor.
+- [x] #2 Una referencia adelantada se diagnostica antes de invocar el transporte.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+parse_data_plan y resolución de referencias extraídos a code_mode_plan.rs puro (#[path] sin bin extra); ejecución/permisos/transporte quedan en el binario y el parse precede al spawn. Evidencia: cargo test -p editor-application --bin editor-code-mode -> 10 passed (supervisor reverificado). Commit en esta oleada.
+<!-- SECTION:FINAL_SUMMARY:END -->
