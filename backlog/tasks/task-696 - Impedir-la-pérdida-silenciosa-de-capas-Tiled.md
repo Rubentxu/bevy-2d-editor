@@ -1,9 +1,10 @@
 ---
 id: TASK-696
 title: Impedir la pérdida silenciosa de capas Tiled
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-28T21:40:23Z'
+updated_date: '2026-12-28T21:58:28Z'
 labels:
   - r26
   - r26-b03
@@ -37,7 +38,13 @@ Entregar revisión exacta, pruebas ejecutadas y resultado por AC, evidencia de e
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Segunda capa no representable produce UnsupportedFormat explícito antes de mutar; jamás importa con pérdida silenciosa.
-- [ ] #2 Pruebas con dos órdenes, capas disjuntas y una válida; preservar mapa de capa única y sus celdas.
-- [ ] #3 Todos los casos existentes de world_studio siguen verdes; no añadir multicapa por este incidente.
+- [x] #1 Segunda capa no representable produce UnsupportedFormat explícito antes de mutar; jamás importa con pérdida silenciosa.
+- [x] #2 Pruebas con dos órdenes, capas disjuntas y una válida; preservar mapa de capa única y sus celdas.
+- [x] #3 Todos los casos existentes de world_studio siguen verdes; no añadir multicapa por este incidente.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Cerrada con commit 2c481e5 (verificado en disco por supervisor: solo world_studio.rs + tests). import_tiled valida cada capa completa antes de pintar; solape con ficha distinta -> UnsupportedFormat nombrando capa y celda, sin pérdida silenciosa; capas disjuntas/vacías/misma ficha se aplanan sin pérdida (semántica documentada). Evidencia: cargo test -p editor-model --test world_studio 17 passed vía bld; rustfmt limpio. Cadena: b04 (TASK-708) export_ldtk y b05 (TASK-719) gid quedan para delegaciones siguientes sobre los mismos archivos.
+<!-- SECTION:FINAL_SUMMARY:END -->
