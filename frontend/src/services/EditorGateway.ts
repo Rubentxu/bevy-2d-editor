@@ -1837,10 +1837,16 @@ export function createEditorGateway(bridge?: WindowWithBridge): EditorGateway {
     // Injected bridges (tests) are considered ready immediately.
     if (bridge) return Promise.resolve();
     if (sharedReadyPromise) return sharedReadyPromise;
-    sharedReadyPromise = (async () => {
-      await waitForEditorReady();
-    })();
-    return sharedReadyPromise;
+    const flight = waitForEditorReady();
+    sharedReadyPromise = flight;
+    // TASK-700: a rejected flight (e.g. readiness timeout) must not be
+    // retained forever — the next attempt has to reach the engine again.
+    // Invalidate only this flight: a late old rejection must not clear a
+    // newer flight that has already replaced it.
+    flight.then(undefined, () => {
+      if (sharedReadyPromise === flight) sharedReadyPromise = null;
+    });
+    return flight;
   };
 
   const bridgeRef = (): WindowWithBridge | null => resolvedBridge;
