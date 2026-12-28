@@ -1,9 +1,10 @@
 ---
 id: TASK-731
 title: Aislar capacidades World y Tileset de la fachada editor-bevy
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-28T21:47:02Z'
+updated_date: '2026-12-28T22:57:04Z'
 labels:
   - r26
   - r26-b32
@@ -39,7 +40,13 @@ Entregar revisión exacta, pruebas ejecutadas y resultado por AC, evidencia de e
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 API pública y autoridad World/TileSet conservadas; fachada delega, no orquesta reglas de dominio.
-- [ ] #2 Crear/editar/conectar/cargar y pintar/reabrir terrain representable sin regresión, incluidos rechazos de B03-B05.
-- [ ] #3 Inventario y paridad por rutas existentes, sin otro servicio universal.
+- [x] #1 API pública y autoridad World/TileSet conservadas; fachada delega, no orquesta reglas de dominio.
+- [x] #2 Crear/editar/conectar/cargar y pintar/reabrir terrain representable sin regresión, incluidos rechazos de B03-B05.
+- [x] #3 Inventario y paridad por rutas existentes, sin otro servicio universal.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Cerrada; integrada en main como 8da2ddc (commit del worker 4360827 en worktree aislado, integrado por supervisor vía índice temporal; árbol resultante 8652218 idéntico al merge-tree verificado). Reconciliada la fachada con los cores de scene_session (recuperada la delegación de TASK-712 perdida en ceedd41, errores tipados TASK-709 preservados) y segregados World/Tileset en world_state.rs/tileset.rs con wrappers finos; conteo wasm_bindgen 110 idéntico. Evidencia: check nativo+wasm32 Finished, task731/task712/task725 ok, --lib 600 passed/1 ignored, re-verificado sobre el árbol fusionado. Convergencia deliberada declarada: validate_world_topology_wasm pasa de panic a error con el mismo texto. NOT_RUN: runtime OPFS en navegador. El lib.rs del árbol compartido sigue con WIP ajeno sin commitear (no tocado).
+<!-- SECTION:FINAL_SUMMARY:END -->
