@@ -118,9 +118,35 @@
 // tools/pipeline-receipts/receipt-contract.mjs (also behind
 // check-quick-receipt.mjs and record-receipt.sh). The status is
 // informational: it never removes a step, so mandatory gates stay intact.
+// TASK-728 (R26 b46): opt-in LOCAL execution of a focal plan, with no
+// new scheduler. Plain CLI invocation still only prints the plan (a
+// recommendation, never a PASS: every plan carries
+// execution.verdict "NOT_RUN" until actually run). With --execute the
+// plan is first validated — every command must parse to a known
+// argv shape (validatePlanCommands: cargo/node/npx-playwright/static
+// forms only, no shell metacharacters beyond the known env prefix and
+// `&&` segment joins) and the plan's revision stamp (head+treeKey from
+// planSelection) must equal the current revision
+// (captureCurrentRevision: git HEAD + tools/pipeline-receipts/
+// tree-key.sh, the single fingerprint implementation). A stale,
+// unstamped or unvalidatable plan is refused explicitly (verdict
+// NOT_RUN, exit 2, zero steps run) instead of executing a command
+// invented for another revision. A full-mode plan additionally
+// refuses without --allow-full (AC3): uncertainty never launches the
+// full battery unattended, and Quick/Contracts/Full stay mandatory
+// and untouched — focal execution is a development accelerator,
+// never certification. Each executed step reports its own result
+// (PASS/FAIL, exit code, duration, output tail) and what it covers
+// (coverageForStep: cargo crate/target, Playwright config/specs with
+// the discovered case count from focal.discovered or an explicit
+// unverified marking, inventory/node-proof/static lanes); the
+// top-level verdict is PASS only when every step ran and exited 0.
+// A saved plan can be re-validated without running it via
+// --plan-file <json> (validation + freshness report, verdict NOT_RUN).
 // Usage: node selection.mjs --files <path>[,<path>...] [--full] [--root <dir>]
 //        [--receipt-head <sha> --receipt-tree <key>]
-import { execFileSync } from "node:child_process";
+//        [--execute [--allow-full] | --plan-file <plan.json> [--execute]]
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync, readdirSync, existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -858,9 +884,20 @@ export function planSelection(root, files, { full = false, head = null, treeKey 
     testMs: null,
     note: "TASK-607 AC3: plan only — executor records queue/compile/test separately; full gates stay mandatory on publish",
   };
+  // TASK-728: revision stamp of this plan (caller-supplied head+
+  // treeKey, never recomputed inside planSelection) plus the honest
+  // plan-only execution record: a recommendation is never a PASS.
+  const revision728 = { head: head ?? null, treeKey: treeKey ?? null };
+  const planOnlyExecution = {
+    verdict: "NOT_RUN",
+    executed: 0,
+    note: "TASK-728: plan only — recommendation, never a PASS; use --execute (opt-in) to run the focal steps",
+  };
   const fallback = (reason) => ({
     mode: "full",
     reason,
+    revision: revision728,
+    execution: planOnlyExecution,
     receipt,
     timings: timings607,
     impact: null,
@@ -1448,11 +1485,337 @@ export function planSelection(root, files, { full = false, head = null, treeKey 
   return {
     mode: "focal",
     reason: `${norm.length} changed path(s), ${cratesTouched.size} crate(s)`,
+    revision: revision728,
+    execution: planOnlyExecution,
     receipt,
     timings: timings607,
     impact,
     focal: focalSnapshot(focalDiscovered),
     steps,
+  };
+}
+
+// TASK-728 (R26 b46): opt-in execution of a focal plan (see header).
+// parsePlanCommand turns a plan command string into validated argv
+// segments; anything outside the known shapes below is a problem and
+// executePlan refuses the WHOLE plan (never a partial run of a
+// tampered or stale plan). No shell is involved: argv segments run
+// via spawnSync arrays and `cd` only changes the segment cwd.
+const PLAN_ENV_PREFIX = "CARGO_TARGET_DIR=$PWD/target ";
+const PLAN_NAME_RE = /^[A-Za-z0-9_][\w.-]*$/;
+const PLAN_FEATURE_RE = /^[\w-]+(\/[\w-]+)?(,[\w-]+(\/[\w-]+)?)*$/;
+
+function classifyCargoArgv(tokens) {
+  let rest = null;
+  if (tokens[0] === "bld" && tokens[1] === "rust" && tokens[2] === "cargo" && tokens[3] === "test") rest = tokens.slice(4);
+  else if (tokens[0] === "cargo" && tokens[1] === "test") rest = tokens.slice(2);
+  if (!rest) return null;
+  const info = { crate: null, target: null, features: [], workspace: false, lib: false, doc: false, filter: null };
+  let afterDashDash = false;
+  for (let i = 0; i < rest.length; i++) {
+    const tok = rest[i];
+    if (afterDashDash) {
+      if (!/^-{0,2}[\w][\w:.-]*$/.test(tok)) return { problem: `invalid test filter token "${tok}" after --` };
+      info.filter = tok;
+      continue;
+    }
+    if (tok === "--") { afterDashDash = true; continue; }
+    if (tok === "-p") {
+      const v = rest[++i];
+      if (!v || !PLAN_NAME_RE.test(v)) return { problem: `-p requires a crate name, got "${v ?? ""}"` };
+      info.crate = v;
+      continue;
+    }
+    if (tok === "--test") {
+      const v = rest[++i];
+      if (!v || !PLAN_NAME_RE.test(v)) return { problem: `--test requires a target name, got "${v ?? ""}"` };
+      info.target = v;
+      continue;
+    }
+    if (tok === "--features") {
+      const v = rest[++i];
+      if (!v || !PLAN_FEATURE_RE.test(v)) return { problem: `--features requires a feature list, got "${v ?? ""}"` };
+      info.features = v.split(",");
+      continue;
+    }
+    if (tok === "--lib") { info.lib = true; continue; }
+    if (tok === "--doc") { info.doc = true; continue; }
+    if (tok === "--workspace") { info.workspace = true; continue; }
+    if (tok === "--all-targets" || tok === "--locked" || tok === "--offline") continue;
+    return { problem: `unknown cargo test flag "${tok}"` };
+  }
+  return {
+    type: "cargo",
+    crate: info.crate,
+    target: info.target ?? (info.lib ? "lib" : info.doc ? "doc" : info.workspace ? "workspace" : "default"),
+    features: info.features,
+    filter: info.filter,
+  };
+}
+
+function classifyPlanArgv(tokens, cwdRel) {
+  const cargo = classifyCargoArgv(tokens);
+  if (cargo?.problem) return cargo;
+  if (cargo) return cargo;
+  if (tokens[0] === "node" && tokens.length === 2 && tokens[1] === "tools/pipeline-inventory/inventory.mjs")
+    return { type: "inventory" };
+  if (
+    tokens[0] === "node" && tokens[1] === "--test" && tokens.length === 3 &&
+    /^tools\/[\w\-./]+\.test\.mjs$/.test(tokens[2]) && !tokens[2].split("/").includes("..")
+  )
+    return { type: "node-test", file: tokens[2] };
+  if (
+    tokens[0] === "node" && tokens[1] === "tools/pipeline-inventory/node-proofs.mjs" &&
+    tokens.length === 4 && tokens[2] === "--profile" && PLAN_NAME_RE.test(tokens[3])
+  )
+    return { type: "node-proofs", profile: tokens[3] };
+  if (tokens[0] === "npx" && tokens[1] === "playwright" && tokens[2] === "test") {
+    if (cwdRel !== "frontend") return { problem: "playwright lane must run from frontend (cd frontend && ...)" };
+    let config = null;
+    const specs = [];
+    for (const t of tokens.slice(3)) {
+      if (t.startsWith("--config=")) {
+        if (config) return { problem: "duplicate --config in playwright lane" };
+        config = t.slice("--config=".length);
+        if (!/^playwright[\w.-]*\.config\.ts$/.test(config)) return { problem: `invalid playwright config "${config}"` };
+      } else if (/^tests\/[\w\-./]+\.spec\.ts$/.test(t) && !t.split("/").includes("..")) {
+        specs.push(t.slice("tests/".length));
+      } else return { problem: `unknown playwright argument "${t}"` };
+    }
+    if (specs.length === 0) return { problem: "playwright lane names no spec" };
+    return { type: "playwright", config, specs };
+  }
+  if (tokens[0] === "npx" && tokens[1] === "tsc" && tokens[2] === "--noEmit" && tokens.length === 3)
+    return { type: "static", argv: tokens.join(" ") };
+  if (tokens[0] === "npm" && tokens[1] === "run" && tokens[2] === "lint" && tokens.length === 3)
+    return { type: "static", argv: tokens.join(" ") };
+  if (tokens[0] === "npm" && tokens[1] === "test" && tokens.length === 2)
+    return { type: "static", argv: tokens.join(" ") };
+  return { problem: `unknown command type/argv: ${tokens.join(" ")}` };
+}
+
+export function parsePlanCommand(command) {
+  if (typeof command !== "string" || command.trim() === "")
+    return { problems: ["empty or non-string plan command"], segments: [] };
+  const problems = [];
+  let rest = command.trim();
+  let pendingEnv = false;
+  if (rest.startsWith(PLAN_ENV_PREFIX)) {
+    pendingEnv = true;
+    rest = rest.slice(PLAN_ENV_PREFIX.length).trim();
+  }
+  if (/[;|><\n\r`$"'\\*?~#(){}[\]!]/.test(rest))
+    problems.push("shell metacharacter outside the known CARGO_TARGET_DIR env prefix");
+  if (rest.replaceAll("&&", "").includes("&"))
+    problems.push("single & is not a known segment join (&& only)");
+  if (problems.length > 0) return { problems, segments: [] };
+  const segments = [];
+  let cwdRel = null;
+  for (const raw of rest.split("&&").map((s) => s.trim())) {
+    if (raw === "") { problems.push("empty segment around &&"); continue; }
+    const tokens = raw.split(/\s+/);
+    if (tokens[0] === "cd") {
+      if (tokens.length !== 2 || !/^(frontend|tools\/[\w-]+)$/.test(tokens[1])) {
+        problems.push(`unknown cd target in segment: ${raw}`);
+        continue;
+      }
+      cwdRel = tokens[1];
+      segments.push({ kind: "cd", cwdRel });
+      continue;
+    }
+    const classified = classifyPlanArgv(tokens, cwdRel);
+    if (classified.problem) { problems.push(classified.problem); continue; }
+    segments.push({
+      kind: "argv",
+      argv: tokens,
+      cwdRel,
+      env: pendingEnv ? { CARGO_TARGET_DIR: "$PWD/target" } : null,
+      ...classified,
+    });
+    pendingEnv = false;
+  }
+  if (segments.length === 0 || segments[segments.length - 1].kind === "cd")
+    problems.push("plan command has no argv segment after cd");
+  if (!segments.some((s) => s.kind === "argv")) problems.push("plan command contains no executable segment");
+  return { problems, segments };
+}
+
+export function validatePlanCommands(plan) {
+  if (!plan || !Array.isArray(plan.steps) || plan.steps.length === 0)
+    return { ok: false, problems: ["plan carries no steps to validate"], parsed: [] };
+  const problems = [];
+  const parsed = [];
+  plan.steps.forEach((step, i) => {
+    const p = parsePlanCommand(step?.command);
+    parsed.push(p.segments);
+    for (const problem of p.problems)
+      problems.push(`step ${i} (${step?.level ?? "?"}): ${problem} — command: ${JSON.stringify(step?.command)}`);
+  });
+  return { ok: problems.length === 0, problems, parsed };
+}
+
+function coverageForStep(plan, segments) {
+  const coverage = { types: [] };
+  for (const seg of segments ?? []) {
+    if (seg.kind !== "argv") continue;
+    coverage.types.push(seg.type);
+    if (seg.type === "cargo") {
+      coverage.cargo = {
+        crate: seg.crate ?? "workspace",
+        target: seg.target,
+        features: seg.features,
+        ...(seg.filter ? { filter: seg.filter } : {}),
+      };
+    } else if (seg.type === "playwright") {
+      const discovered = plan?.focal?.discovered ?? [];
+      let total = 0;
+      let allKnown = seg.config !== null;
+      const unverifiedSpecs = [];
+      for (const spec of seg.specs) {
+        const hit = seg.config
+          ? discovered.find((d) => canonicalConfigRel(d.config ?? "") === seg.config && canonicalSpecRel(d.spec ?? "") === spec)
+          : null;
+        if (hit) total += hit.tests ?? 0;
+        else { allKnown = false; unverifiedSpecs.push(spec); }
+      }
+      coverage.playwright = {
+        config: seg.config,
+        specs: seg.specs,
+        discoveredTests: allKnown ? total : null,
+        ...(unverifiedSpecs.length > 0 ? { unverifiedSpecs } : {}),
+      };
+    } else if (seg.type === "inventory") coverage.inventory = { suite: "suite-inventory" };
+    else if (seg.type === "node-test") coverage.nodeTest = { file: seg.file };
+    else if (seg.type === "node-proofs") coverage.nodeProofs = { profile: seg.profile };
+    else if (seg.type === "static") (coverage.static ??= []).push(seg.argv);
+  }
+  return coverage;
+}
+// Current revision identity for plan freshness: git HEAD plus the
+// tree fingerprint from tools/pipeline-receipts/tree-key.sh (the ONLY
+// fingerprint implementation; never recomputed here). Any capture
+// failure returns head/treeKey null with the cause named.
+export function captureCurrentRevision(root) {
+  try {
+    const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim();
+    const treeKey = execFileSync("bash", [join(root, "tools", "pipeline-receipts", "tree-key.sh")], {
+      cwd: root,
+      encoding: "utf8",
+    }).trim();
+    if (!head || !treeKey) return { head: null, treeKey: null, problem: "empty HEAD/treeKey capture" };
+    return { head, treeKey };
+  } catch (e) {
+    return {
+      head: null,
+      treeKey: null,
+      problem: `current revision unavailable (${String(e?.stderr ?? e?.message ?? e).trim().split("\n")[0]})`,
+    };
+  }
+}
+
+// Default runner: execute the validated argv segments in order (no
+// shell), stop the step at the first failing segment, and report
+// that segment's exit status. Spawn errors surface as status null.
+function runPlanStep(root, segments) {
+  let cwdRel = null;
+  let stdout = "";
+  let stderr = "";
+  for (const seg of segments) {
+    if (seg.kind === "cd") { cwdRel = seg.cwdRel; continue; }
+    const cwd = cwdRel ? join(root, cwdRel) : root;
+    const env = { ...process.env, ...(seg.env ? { CARGO_TARGET_DIR: join(root, "target") } : {}) };
+    const r = spawnSync(seg.argv[0], seg.argv.slice(1), { cwd, env, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+    stdout += r.stdout ?? "";
+    stderr += r.stderr ?? "";
+    if (r.error) return { status: null, stdout, stderr, error: String(r.error.message) };
+    if (r.status !== 0) return { status: r.status ?? 1, stdout, stderr };
+  }
+  return { status: 0, stdout, stderr };
+}
+
+// Execute a previously produced plan (TASK-728). Refuses — verdict
+// NOT_RUN, zero steps run, named refusals — when the plan is stale
+// or unstamped against the current revision, when any command is
+// outside the known argv shapes, or when a full-mode plan lacks the
+// explicit allowFull opt-in. Otherwise every step runs through
+// `runner(step, segments)` (injectable for tests; default is the
+// argv runner above) and reports PASS/FAIL with exit code, duration
+// and coverage; execution continues after a failing step so the
+// report is complete. Verdict PASS requires >=1 step and all PASS.
+// `currentRevision` defaults to captureCurrentRevision(root).
+export function executePlan(root, plan, { allowFull = false, runner = null, currentRevision = undefined } = {}) {
+  const refuse = (refusals) => ({
+    ...plan,
+    execution: {
+      verdict: "NOT_RUN",
+      executed: 0,
+      total: Array.isArray(plan?.steps) ? plan.steps.length : 0,
+      results: [],
+      refusals,
+      note: "TASK-728: nothing executed; a plan recommendation is never a PASS",
+    },
+  });
+  if (!plan || typeof plan !== "object") return refuse(["plan is missing or not an object"]);
+  const refusals = [];
+  if (plan.mode !== "focal" && plan.mode !== "full")
+    refusals.push(`unknown plan mode ${JSON.stringify(plan.mode)}; cannot execute`);
+  if (plan.mode === "full" && !allowFull)
+    refusals.push(
+      "plan mode is full: executing the full workspace battery merely because impact is uncertain is refused (TASK-728 AC3); pass --allow-full explicitly or regenerate a focal plan. Mandatory Quick/Contracts/Full gates are unaffected",
+    );
+  const now = currentRevision === undefined ? captureCurrentRevision(root) : currentRevision;
+  const rev = plan.revision;
+  if (!rev?.head || !rev?.treeKey)
+    refusals.push(
+      "plan carries no complete revision stamp (head+treeKey); cannot validate it against the current revision — regenerate the plan at the current revision",
+    );
+  else if (!now?.head || !now?.treeKey)
+    refusals.push(`current revision unavailable (${now?.problem ?? "no current revision supplied"}); cannot validate plan freshness`);
+  else if (rev.head !== now.head || rev.treeKey !== now.treeKey)
+    refusals.push(
+      `stale plan: stamped head=${rev.head} treeKey=${rev.treeKey} differs from current head=${now.head} treeKey=${now.treeKey}; the plan predates the current revision — regenerate it (nothing executed)`,
+    );
+  const validation = validatePlanCommands(plan);
+  if (!validation.ok) refusals.push(...validation.problems.map((p) => `invalid plan command: ${p}`));
+  if (refusals.length > 0) return refuse(refusals);
+
+  const run = runner ?? ((step, segments) => runPlanStep(root, segments));
+  const results = [];
+  plan.steps.forEach((step, i) => {
+    const started = Date.now();
+    let out;
+    try {
+      out = run(step, validation.parsed[i]);
+    } catch (e) {
+      out = { status: null, error: String(e?.message ?? e) };
+    }
+    const exitCode = typeof out?.status === "number" ? out.status : null;
+    const tail = `${out?.stderr ?? ""}\n${out?.stdout ?? ""}`.trim().split("\n").filter(Boolean).slice(-3).join(" | ");
+    results.push({
+      level: step.level ?? null,
+      command: step.command,
+      status: exitCode === 0 ? "PASS" : "FAIL",
+      exitCode,
+      durationMs: Math.max(0, Date.now() - started),
+      coverage: coverageForStep(plan, validation.parsed[i]),
+      ...(out?.error ? { error: String(out.error) } : {}),
+      ...(tail ? { outputTail: tail.slice(0, 500) } : {}),
+    });
+  });
+  const verdict = results.length > 0 && results.every((r) => r.status === "PASS") ? "PASS" : "FAIL";
+  return {
+    ...plan,
+    execution: {
+      verdict,
+      executed: results.length,
+      total: results.length,
+      results,
+      refusals: [],
+      note:
+        verdict === "PASS"
+          ? "TASK-728: every planned step executed and exited 0 (focal execution; mandatory Quick/Contracts/Full gates still required for certification)"
+          : "TASK-728: at least one executed step failed; see results[].exitCode",
+    },
   };
 }
 
@@ -1465,13 +1828,64 @@ if (isMain) {
   };
   const root = resolve(pick("--root") ?? join(fileURLToPath(import.meta.url), "..", "..", ".."));
   const filesFlag = pick("--files");
-  const valueFlags = ["--files", "--root", "--receipt-head", "--receipt-tree"];
+  const valueFlags = ["--files", "--root", "--receipt-head", "--receipt-tree", "--plan-file"];
   const positional = args.filter((a, i) => !a.startsWith("--") && !valueFlags.includes(args[i - 1] ?? ""));
   const files = filesFlag ? filesFlag.split(",") : positional;
+  const execute = args.includes("--execute");
+  const planFile = pick("--plan-file");
+  if (planFile) {
+    let plan;
+    try {
+      plan = JSON.parse(readFileSync(resolve(root, planFile), "utf8"));
+    } catch (e) {
+      console.error(`TASK-728: cannot read plan file ${planFile} (${String(e?.message ?? e).split("\n")[0]}); nothing executed`);
+      process.exit(2);
+    }
+    if (execute) {
+      const report = executePlan(root, plan, { allowFull: args.includes("--allow-full") });
+      console.log(JSON.stringify(report, null, 2));
+      process.exit(report.execution.verdict === "PASS" ? 0 : report.execution.verdict === "FAIL" ? 1 : 2);
+    }
+    // Validation only: known argv shapes + revision freshness, no execution.
+    const validation = validatePlanCommands(plan);
+    const now = captureCurrentRevision(root);
+    const fresh = Boolean(plan?.revision?.head && plan?.revision?.treeKey && now.head === plan.revision.head && now.treeKey === plan.revision.treeKey);
+    console.log(
+      JSON.stringify(
+        {
+          ...plan,
+          execution: {
+            verdict: "NOT_RUN",
+            executed: 0,
+            total: Array.isArray(plan?.steps) ? plan.steps.length : 0,
+            results: [],
+            commandValidation: { ok: validation.ok, problems: validation.problems },
+            revisionFresh: fresh,
+            note: "TASK-728: validation only (--plan-file without --execute); nothing executed, a recommendation is never a PASS",
+          },
+        },
+        null,
+        2,
+      ),
+    );
+    process.exit(validation.ok && fresh ? 0 : 1);
+  }
+  // Fresh plan: when executing, capture the current revision once and
+  // stamp the plan with it, so freshness validation compares the same
+  // identity the execution runs against.
+  const captured = execute ? captureCurrentRevision(root) : null;
   const plan = planSelection(root, files, {
     full: args.includes("--full"),
-    head: pick("--receipt-head"),
-    treeKey: pick("--receipt-tree"),
+    head: captured?.head ?? pick("--receipt-head"),
+    treeKey: captured?.treeKey ?? pick("--receipt-tree"),
   });
+  if (execute) {
+    const report = executePlan(root, plan, {
+      allowFull: args.includes("--allow-full"),
+      currentRevision: captured ?? undefined,
+    });
+    console.log(JSON.stringify(report, null, 2));
+    process.exit(report.execution.verdict === "PASS" ? 0 : report.execution.verdict === "FAIL" ? 1 : 2);
+  }
   console.log(JSON.stringify(plan, null, 2));
 }
