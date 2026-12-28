@@ -1,9 +1,10 @@
 ---
 id: TASK-663
 title: Planificar Logic Bricks sin copiar el grafo completo
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-28T09:38:10Z'
+updated_date: '2026-12-28T10:26:35Z'
 labels:
   - logic-bricks
   - r24
@@ -25,6 +26,12 @@ Entregar con revisión, prueba ejecutada y resultado por criterio. Indicar NOT_R
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Mismo orden y salidas para un grafo ramificado sin clonar los vectores del activo al ordenar.
-- [ ] #2 Un ciclo o nodo sin ejecutor aborta antes del primer efecto con el diagnóstico anterior.
+- [x] #1 Mismo orden y salidas para un grafo ramificado sin clonar los vectores del activo al ordenar.
+- [x] #2 Un ciclo o nodo sin ejecutor aborta antes del primer efecto con el diagnóstico anterior.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+topological_sort recibe &LogicGraphAsset y usa LogicGraphDialect prestado con el Kahn de graph_kernel; sin activo temporal ni segunda caché; validate_executors/plan_execution_order antes de evaluar. Evidencia: CARGO_TARGET_DIR=$PWD/target bld rust cargo test -p editor-bevy --lib logic_evaluator -> 65 passed (supervisor reverificado). Commit en esta oleada.
+<!-- SECTION:FINAL_SUMMARY:END -->
