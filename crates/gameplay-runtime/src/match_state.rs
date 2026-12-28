@@ -32,6 +32,13 @@
 //!   valid jump arc or a landing on a low platform never crosses
 //!   the limit, which sits well below every surface the player
 //!   can stand on.
+//! - **Swept contact** (TASK-636): under every tick version
+//!   except the historical 0.1 s one, hazard/enemy/goal contact
+//!   also registers when the pair's relative motion crossed the
+//!   contact box completely between steps; near passes outside
+//!   the box activate nothing. Swept arrivals keep the same
+//!   precedence chain, and the historical version keeps the
+//!   endpoint-only rule (see [`match_outcome_system`]).
 //! - **Win** — player overlap with a [`Goal`] entity once every
 //!   pickup is collected (`total_pickups > 0` and none remain).
 //! - **Restart** — [`restore_match_state`] respawns the captured
@@ -214,6 +221,29 @@ fn overlaps(a: &Vec3, b: &Vec3) -> bool {
     (a.x - b.x).abs() < ACTOR_OVERLAP_HALF && (a.y - b.y).abs() < ACTOR_OVERLAP_HALF
 }
 
+/// TASK-636 relative sweep for one contact pair: the segment of
+/// the target's motion relative to the player this step
+/// (`prev_target - prev_player → target - player`) against the
+/// [`ACTOR_OVERLAP_HALF`] box. Both actors move between steps
+/// (patrolling enemy, fast player), so only the relative
+/// segment decides whether they met mid-step; a near pass
+/// outside the box never crosses it.
+fn swept_contact(
+    prev_target: Option<Vec3>,
+    prev_player: Option<Vec3>,
+    target: Vec3,
+    player: Vec3,
+) -> bool {
+    let (Some(prev_target), Some(prev_player)) = (prev_target, prev_player) else {
+        return false;
+    };
+    crate::collision::segment_crosses_box(
+        (prev_target.x - prev_player.x, prev_target.y - prev_player.y),
+        (target.x - player.x, target.y - player.y),
+        (ACTOR_OVERLAP_HALF, ACTOR_OVERLAP_HALF),
+    )
+}
+
 /// Bevy plugin that wires `match_outcome_system` (with its ordering
 /// constraints) into the `Update` schedule.
 pub struct MatchStatePlugin;
@@ -254,11 +284,15 @@ impl Plugin for MatchStatePlugin {
 pub fn match_outcome_system(
     mut state: ResMut<MatchState>,
     clock: Option<Res<crate::runtime::WorldStepClock>>,
-    q_player: Query<(&Transform, Option<&Health>), With<PlayerController>>,
+    mut prev_player: Local<Option<(Entity, Vec3)>>,
+    mut prev_hazards: Local<std::collections::HashMap<Entity, Vec3>>,
+    mut prev_goals: Local<std::collections::HashMap<Entity, Vec3>>,
+    mut prev_enemies: Local<std::collections::HashMap<Entity, Vec3>>,
+    q_player: Query<(Entity, &Transform, Option<&Health>), With<PlayerController>>,
     q_pickups: Query<(), With<Pickup>>,
-    q_hazards: Query<&Transform, With<Hazard>>,
-    q_goals: Query<&Transform, With<Goal>>,
-    q_enemies: Query<&Transform, With<EnemyPatrol>>,
+    q_hazards: Query<(Entity, &Transform), With<Hazard>>,
+    q_goals: Query<(Entity, &Transform), With<Goal>>,
+    q_enemies: Query<(Entity, &Transform), With<EnemyPatrol>>,
 ) {
     let ticks = match clock.as_deref() {
         Some(clock) if clock.ticks_this_run() > 0 => clock.ticks_this_run() as u64,
@@ -268,7 +302,8 @@ pub fn match_outcome_system(
     if state.outcome.is_terminal() {
         return;
     }
-    let Ok((player_t, player_health)) = q_player.single() else {
+    let Ok((player_e, player_t, player_health)) = q_player.single() else {
+        *prev_player = None;
         return;
     };
     let player = player_t.translation;
@@ -277,19 +312,83 @@ pub fn match_outcome_system(
     state.score = state.total_pickups.saturating_sub(remaining);
     let fall_limit_y = state.fall_limit_y;
 
+    // TASK-636: under every tick version except the historical
+    // 0.1 s one, hazard/enemy/goal contact also registers when
+    // the relative motion crossed the contact box completely
+    // between steps (outside at both endpoints). Previous
+    // positions are keyed by entity, so a respawned actor (new
+    // ids after a match restore) has no sweep on its first
+    // step. The precedence chain below is unchanged: swept
+    // arrivals take exactly the place endpoint arrivals took.
+    let sweep = match clock.as_deref() {
+        Some(clock) => !crate::collision::is_historical_tick_dt(clock.tick_dt()),
+        None => true,
+    };
+    let player_prev = match prev_player.as_ref() {
+        Some((e, p)) if *e == player_e => Some(*p),
+        _ => None,
+    };
+    let hazard_contact = q_hazards.iter().any(|(e, t)| {
+        overlaps(&player, &t.translation)
+            || (sweep
+                && swept_contact(
+                    prev_hazards.get(&e).copied(),
+                    player_prev,
+                    t.translation,
+                    player,
+                ))
+    });
+    let enemy_contact = q_enemies.iter().any(|(e, t)| {
+        overlaps(&player, &t.translation)
+            || (sweep
+                && swept_contact(
+                    prev_enemies.get(&e).copied(),
+                    player_prev,
+                    t.translation,
+                    player,
+                ))
+    });
+    let goal_contact = state.total_pickups > 0
+        && remaining == 0
+        && q_goals.iter().any(|(e, t)| {
+            overlaps(&player, &t.translation)
+                || (sweep
+                    && swept_contact(
+                        prev_goals.get(&e).copied(),
+                        player_prev,
+                        t.translation,
+                        player,
+                    ))
+        });
+
+    // Previous-step positions for the next sweep, rebuilt from
+    // the live queries so despawned/restored entities (new ids)
+    // never carry a stale entry into a segment.
+    prev_hazards.clear();
+    for (e, t) in &q_hazards {
+        prev_hazards.insert(e, t.translation);
+    }
+    prev_enemies.clear();
+    for (e, t) in &q_enemies {
+        prev_enemies.insert(e, t.translation);
+    }
+    prev_goals.clear();
+    for (e, t) in &q_goals {
+        prev_goals.insert(e, t.translation);
+    }
+    *prev_player = Some((player_e, player));
+
     let mut outcome = MatchOutcome::Playing;
-    if q_hazards.iter().any(|t| overlaps(&player, &t.translation)) {
+    if hazard_contact {
         outcome = MatchOutcome::LoseHazard;
-    } else if q_enemies.iter().any(|t| overlaps(&player, &t.translation)) {
+    } else if enemy_contact {
         outcome = MatchOutcome::LoseEnemy;
     } else if fall_limit_y.is_some_and(|limit| player.y < limit) {
         outcome = MatchOutcome::LoseFall;
     } else if health_depleted {
         outcome = MatchOutcome::LoseHealth;
-    } else if state.total_pickups > 0 && remaining == 0 {
-        if q_goals.iter().any(|t| overlaps(&player, &t.translation)) {
-            outcome = MatchOutcome::Win;
-        }
+    } else if goal_contact {
+        outcome = MatchOutcome::Win;
     }
     if outcome.is_terminal() {
         state.outcome = outcome;
@@ -503,6 +602,205 @@ mod tests {
             Duration::from_secs_f32(DEFAULT_TICK_DT_SECS),
         );
         app.update();
+    }
+
+    fn test_app_at(tick_dt: Duration) -> App {
+        let mut app = App::new();
+        add_manual_update_stack(&mut app, tick_dt, true);
+        app.update(); // warm-up on the empty world
+        app
+    }
+
+    fn tick60(app: &mut App, input: TickInput) {
+        apply_tick_input(app.world_mut(), &input);
+        set_manual_clock(app.world_mut(), Duration::from_secs_f32(1.0 / 60.0));
+        app.update();
+    }
+
+    fn spawn_fast_player(world: &mut World, x: f32, y: f32, speed: f32) -> Entity {
+        world
+            .spawn((
+                Name::new("Player"),
+                Transform::from_translation(Vec3::new(x, y, 0.0)),
+                PlayerController {
+                    speed,
+                    jump_force: 400.0,
+                },
+            ))
+            .id()
+    }
+
+    fn spawn_fast_enemy(world: &mut World, x: f32, y: f32, speed: f32) -> Entity {
+        world
+            .spawn((
+                Name::new("Enemy"),
+                Transform::from_translation(Vec3::new(x, y, 0.0)),
+                EnemyPatrol {
+                    speed,
+                    patrol_range: 10_000.0,
+                },
+                EnemyDirection(1.0),
+                crate::components::EnemyOrigin(x),
+            ))
+            .id()
+    }
+
+    fn outcome_of(app: &App) -> MatchOutcome {
+        app.world().resource::<MatchState>().outcome
+    }
+
+    /// TASK-636 (AC2, red before the fix): at 60 Hz an enemy
+    /// whose step crosses the idle player completely (200 u/step
+    /// against a 64 u contact window, outside at both endpoints)
+    /// loses by the relative sweep.
+    #[test]
+    fn enemy_crossing_idle_player_between_60hz_steps_loses() {
+        let mut app = test_app_at(Duration::from_secs_f32(1.0 / 60.0));
+        let world = app.world_mut();
+        spawn_player(world, 0.0, 0.0);
+        spawn_fast_enemy(world, -300.0, 0.0, 12_000.0);
+        reset_match_state(world);
+        tick60(&mut app, TickInput::NONE); // enemy -300 -> -100, previous boxes recorded
+        assert_eq!(outcome_of(&app), MatchOutcome::Playing);
+        tick60(&mut app, TickInput::NONE); // enemy -100 -> +100, crossing the player
+        assert_eq!(
+            outcome_of(&app),
+            MatchOutcome::LoseEnemy,
+            "relative sweep: the enemy step crossed the player end to end"
+        );
+    }
+
+    /// TASK-636 (AC2, red before the fix): a fast player step
+    /// crossing pickup and door completely in one tick collects
+    /// through the sweep and wins on the swept door.
+    #[test]
+    fn fast_step_crossing_pickup_and_door_between_60hz_steps_wins() {
+        let mut app = test_app_at(Duration::from_secs_f32(1.0 / 60.0));
+        let world = app.world_mut();
+        spawn_fast_player(world, 0.0, 0.0, 12_000.0);
+        world.spawn((
+            Name::new("Pickup"),
+            Transform::from_translation(Vec3::new(100.0, 0.0, 0.0)),
+            Pickup,
+        ));
+        world.spawn((
+            Name::new("Goal"),
+            Transform::from_translation(Vec3::new(100.0, 0.0, 0.0)),
+            Goal,
+        ));
+        reset_match_state(world);
+        tick60(&mut app, TickInput::NONE); // previous positions recorded
+        assert_eq!(outcome_of(&app), MatchOutcome::Playing);
+        tick60(&mut app, TickInput::RIGHT); // player 0 -> 200, crossing both
+        let state = app.world().resource::<MatchState>().clone();
+        assert_eq!(state.outcome, MatchOutcome::Win);
+        assert_eq!(
+            state.score, 1,
+            "the crossed pickup was collected by the sweep"
+        );
+    }
+
+    /// TASK-636 (AC2 negative): near trajectories that never
+    /// enter the 32 px contact box activate nothing — an enemy
+    /// crossing 33 px above the player and a fast pass 40 px
+    /// beside the door.
+    #[test]
+    fn near_miss_trajectories_between_60hz_steps_activate_nothing() {
+        let mut app = test_app_at(Duration::from_secs_f32(1.0 / 60.0));
+        let world = app.world_mut();
+        spawn_player(world, 0.0, 0.0);
+        spawn_fast_enemy(world, -300.0, 33.0, 12_000.0);
+        reset_match_state(world);
+        tick60(&mut app, TickInput::NONE);
+        tick60(&mut app, TickInput::NONE);
+        assert_eq!(
+            outcome_of(&app),
+            MatchOutcome::Playing,
+            "enemy crossed 1px outside the contact box: no activation"
+        );
+
+        let mut app = test_app_at(Duration::from_secs_f32(1.0 / 60.0));
+        let world = app.world_mut();
+        spawn_fast_player(world, 0.0, 40.0, 12_000.0);
+        world.spawn((
+            Name::new("Pickup"),
+            Transform::from_translation(Vec3::new(0.0, 40.0, 0.0)),
+            Pickup,
+        ));
+        world.spawn((
+            Name::new("Goal"),
+            Transform::from_translation(Vec3::new(100.0, 0.0, 0.0)),
+            Goal,
+        ));
+        reset_match_state(world);
+        tick60(&mut app, TickInput::NONE); // collects the start pickup
+        tick60(&mut app, TickInput::RIGHT); // fast pass beside the door
+        assert_eq!(
+            outcome_of(&app),
+            MatchOutcome::Playing,
+            "door passed 40px away: no win"
+        );
+    }
+
+    /// TASK-636 (AC2/AC3 order): when one swept step crosses
+    /// both a hazard and an enemy, or an enemy and the (already
+    /// unlocked) door, the TASK-614/616 precedence
+    /// hazard → enemy → fall → health → goal still decides.
+    #[test]
+    fn swept_crossings_keep_outcome_precedence() {
+        // Hazard + enemy crossed in the same step -> LoseHazard.
+        let mut app = test_app_at(Duration::from_secs_f32(1.0 / 60.0));
+        let world = app.world_mut();
+        spawn_fast_player(world, 0.0, 0.0, 12_000.0);
+        world.spawn((
+            Name::new("Hazard"),
+            Transform::from_translation(Vec3::new(100.0, 0.0, 0.0)),
+            Hazard,
+        ));
+        spawn_fast_enemy(world, -500.0, 0.0, 24_000.0);
+        reset_match_state(world);
+        tick60(&mut app, TickInput::NONE);
+        tick60(&mut app, TickInput::RIGHT);
+        assert_eq!(outcome_of(&app), MatchOutcome::LoseHazard);
+
+        // Enemy + unlocked door crossed in the same step -> LoseEnemy.
+        let mut app = test_app_at(Duration::from_secs_f32(1.0 / 60.0));
+        let world = app.world_mut();
+        spawn_fast_player(world, 0.0, 0.0, 12_000.0);
+        world.spawn((
+            Name::new("Pickup"),
+            Transform::from_translation(Vec3::ZERO),
+            Pickup,
+        ));
+        world.spawn((
+            Name::new("Goal"),
+            Transform::from_translation(Vec3::new(100.0, 0.0, 0.0)),
+            Goal,
+        ));
+        spawn_fast_enemy(world, -500.0, 0.0, 24_000.0);
+        reset_match_state(world);
+        tick60(&mut app, TickInput::NONE); // collects pickup, records previous boxes
+        tick60(&mut app, TickInput::RIGHT);
+        assert_eq!(outcome_of(&app), MatchOutcome::LoseEnemy);
+    }
+
+    /// TASK-636 (AC3 guard): at the historical 10 Hz tick the
+    /// endpoint rule is unchanged — the crossing that loses at
+    /// 60 Hz falls between samples here, exactly as the
+    /// TASK-611 characterization recorded.
+    #[test]
+    fn enemy_crossing_at_historical_10hz_keeps_endpoint_rule() {
+        let mut app = test_app();
+        let world = app.world_mut();
+        spawn_player(world, 0.0, 0.0);
+        spawn_fast_enemy(world, -300.0, 0.0, 12_000.0);
+        reset_match_state(world);
+        tick(&mut app); // enemy -300 -> -300+1200 = 900 in one 0.1 s tick
+        assert_eq!(
+            outcome_of(&app),
+            MatchOutcome::Playing,
+            "historical version: endpoint sampling only, unchanged"
+        );
     }
 
     #[test]

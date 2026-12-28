@@ -53,12 +53,21 @@
 //!
 //! Fast crossings: endpoint positions are the snapshot value,
 //! except that a target which started and ended the step outside
-//! but whose swept path intersected the owner during the step
-//! (previous→current AABBs) counts as intersecting for that step
-//! (value 1.0 / gap 0.0). A target leaving the volume still reads
-//! its endpoint value on the exit step. Every rising edge appends
+//! but whose relative swept path intersected the owner during
+//! the step counts as intersecting for that step (value 1.0 /
+//! gap 0.0). A target leaving the volume still reads its
+//! endpoint value on the exit step. Every rising edge appends
 //! to [`SensorActivationLog`] with tick, actor (sensor owner),
 //! emitter (matched target), node, signal and value.
+//!
+//! TASK-636: the swept test is the exact relative segment
+//! (target centre relative to the owner centre, previous →
+//! current step) against the owner box expanded by the
+//! candidate's half-extents, sharing
+//! `gameplay_runtime::collision::segment_crosses_box` with the
+//! runtime contact sweeps. The TASK-613 union-of-boxes test
+//! could fire on a diagonal near pass whose union overlapped
+//! the owner although the travelled path never entered it.
 
 use std::collections::{HashMap, HashSet};
 
@@ -218,44 +227,37 @@ fn aabb_center(a: &Aabb) -> (f32, f32) {
     ((a.min_x + a.max_x) / 2.0, (a.min_y + a.max_y) / 2.0)
 }
 
-fn translate_aabb(a: &Aabb, dx: f32, dy: f32) -> Aabb {
-    Aabb {
-        min_x: a.min_x + dx,
-        min_y: a.min_y + dy,
-        max_x: a.max_x + dx,
-        max_y: a.max_y + dy,
-    }
+fn aabb_half_extents(a: &Aabb) -> (f32, f32) {
+    ((a.max_x - a.min_x) / 2.0, (a.max_y - a.min_y) / 2.0)
 }
 
-fn union_aabb(a: &Aabb, b: &Aabb) -> Aabb {
-    Aabb {
-        min_x: a.min_x.min(b.min_x),
-        min_y: a.min_y.min(b.min_y),
-        max_x: a.max_x.max(b.max_x),
-        max_y: a.max_y.max(b.max_y),
-    }
-}
-
-/// Swept box of a candidate relative to the owner: the union of
-/// its previous box (re-expressed in the owner's current frame)
-/// and its current box — the AABB of the volume the candidate
-/// swept through during the step (TASK-613 fast crossings).
-fn swept_relative_aabb(
+/// Exact swept test (TASK-636): the candidate centre's path
+/// relative to the owner centre (previous → current step)
+/// against the owner box expanded by the candidate's
+/// half-extents (largest of previous/current, so a size change
+/// mid-step stays conservative on size but exact on path).
+/// Replaces the TASK-613 union of swept boxes, which reported
+/// crossings for diagonal near passes whose path never entered
+/// the owner. Without a previous owner box the owner is taken
+/// as stationary this step.
+fn relative_segment_crosses(
     owner_prev: Option<Aabb>,
     owner: &Aabb,
-    cand_prev: Option<Aabb>,
+    cand_prev: Aabb,
     cand: &Aabb,
-) -> Aabb {
-    let start = match (owner_prev, cand_prev) {
-        (Some(op), Some(cp)) => {
-            let (ocx, ocy) = aabb_center(owner);
-            let (opx, opy) = aabb_center(&op);
-            translate_aabb(&cp, ocx - opx, ocy - opy)
-        }
-        (None, Some(cp)) => cp,
-        _ => return *cand,
-    };
-    union_aabb(&start, cand)
+) -> bool {
+    let (ocx, ocy) = aabb_center(owner);
+    let (opx, opy) = owner_prev.map(|op| aabb_center(&op)).unwrap_or((ocx, ocy));
+    let (ccx, ccy) = aabb_center(cand);
+    let (pcx, pcy) = aabb_center(&cand_prev);
+    let (ohx, ohy) = aabb_half_extents(owner);
+    let (chx_now, chy_now) = aabb_half_extents(cand);
+    let (chx_prev, chy_prev) = aabb_half_extents(&cand_prev);
+    gameplay_runtime::collision::segment_crosses_box(
+        (pcx - opx, pcy - opy),
+        (ccx - ocx, ccy - ocy),
+        (ohx + chx_now.max(chx_prev), ohy + chy_now.max(chy_prev)),
+    )
 }
 
 /// Evaluate one sensor over already-matched candidates, with the
@@ -321,12 +323,7 @@ pub fn evaluate_sensor_among(
             if prev_hit {
                 continue;
             }
-            let swept = swept_relative_aabb(owner_prev, owner, Some(cand_prev), &cand.aabb);
-            let crossed = if is_collision {
-                aabb_overlap(owner, &swept)
-            } else {
-                aabb_gap(owner, &swept) == 0.0
-            };
+            let crossed = relative_segment_crosses(owner_prev, owner, cand_prev, &cand.aabb);
             if crossed {
                 cross_bits = Some(cand.entity_bits);
                 break;
@@ -1377,6 +1374,34 @@ mod tests {
         assert_eq!(eval2.chosen_bits, None);
     }
 
+    /// TASK-636 (AC2 negative, red before the fix): a diagonal
+    /// near pass whose swept boxes' union overlaps the owner
+    /// must not activate — only the exact relative segment-box
+    /// crossing counts. The union AABB reported a crossing here:
+    /// previous centre (-100, 100) → current (100, 30) stays
+    /// outside the owner expanded by the candidate half-extents
+    /// (40) for the whole step.
+    #[test]
+    fn diagonal_near_pass_outside_endpoint_and_path_activates_nothing() {
+        let owner = box_at(0.0, 0.0, 40.0);
+        let prev = HashMap::from([(7u64, box_at(-100.0, 100.0, 40.0))]);
+        let near = vec![cand(7, "Player", box_at(100.0, 30.0, 40.0))];
+        let eval = evaluate_sensor_among(true, 1, &owner, Some(owner), &near, &prev);
+        assert_eq!(eval.value, 0.0, "collision near pass must not fire");
+        assert_eq!(eval.chosen_bits, None);
+        let evalp = evaluate_sensor_among(false, 1, &owner, Some(owner), &near, &prev);
+        assert_eq!(evalp.value, 60.0, "proximity reads the endpoint gap");
+        // A diagonal pass through the owner still crosses exactly.
+        let prev2 = HashMap::from([(7u64, box_at(-100.0, -100.0, 40.0))]);
+        let through = vec![cand(7, "Player", box_at(100.0, 100.0, 40.0))];
+        let eval2 = evaluate_sensor_among(true, 1, &owner, Some(owner), &through, &prev2);
+        assert_eq!(
+            eval2.value, 1.0,
+            "diagonal crossing through the owner fires"
+        );
+        assert_eq!(eval2.chosen_bits, Some(7));
+    }
+
     #[test]
     fn exit_step_reads_endpoint_not_swept_path() {
         // Inside at previous step, outside now: the exit step value
@@ -1397,7 +1422,7 @@ mod tests {
         let candidates = vec![
             cand(9, "Player", box_at(30.0, 0.0, 10.0)), // gap 20
             cand(3, "Player", box_at(-30.0, 0.0, 10.0)), // gap 20 (tie)
-            cand(5, "Player", box_at(18.0, 0.0, 10.0)), // gap 8 (nearest)
+            cand(5, "Player", box_at(18.0, 0.0, 10.0)),  // gap 8 (nearest)
         ];
         let eval = evaluate_sensor_among(false, 1, &owner, None, &candidates, &HashMap::new());
         assert_eq!(eval.value, 8.0);
