@@ -1,9 +1,10 @@
 ---
 id: TASK-714
 title: Separar ensamblado de inventario y discovery de las capacidades
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-28T21:43:51Z'
+updated_date: '2026-12-28T22:32:21Z'
 labels:
   - r26
   - r26-b36
@@ -37,7 +38,13 @@ Entregar revisión exacta, pruebas ejecutadas y resultado por AC, evidencia de e
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Proyección/ensamblado puro por familia sin duplicar nombres o schemas; conservar orden relevante.
-- [ ] #2 Inventario CLI/MCP/SDK/Code Mode/WASM equivalente y casos de capacidad ausente claros.
-- [ ] #3 Golden de discovery y paridad por superficie, sin nuevo registro.
+- [x] #1 Proyección/ensamblado puro por familia sin duplicar nombres o schemas; conservar orden relevante.
+- [x] #2 Inventario CLI/MCP/SDK/Code Mode/WASM equivalente y casos de capacidad ausente claros.
+- [x] #3 Golden de discovery y paridad por superficie, sin nuevo registro.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Cerrada con commit 64310bb (verificado por supervisor: discovery.rs + inventory.rs, capability_absence presente). Discovery proyecta pasaportes verbatim con familia y ausencia tipada por causa, sin registro nuevo; paridad por superficies fijada desde datos. Evidencia: editor-protocol completo verde, editor-application --lib 208 passed/1 ignored, discovery 19/19 + test discovery 5/5 con bld. NOT_RUN: binario WASM (sin entradas editor-wasm en inventario; proyección consumible por la lane). Campos JSON aditivos declarados.
+<!-- SECTION:FINAL_SUMMARY:END -->
