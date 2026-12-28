@@ -783,6 +783,84 @@ fn store_output_values(
     Ok(())
 }
 
+/// Pure interpretation of one `actuator.apply_impulse` evaluation
+/// (TASK-664): the trigger gate (TASK-147 (d)) and the
+/// direction/force translation into the impulse bus output, with
+/// no bus access — the decision is testable headlessly and the
+/// sending stays in the single adapter [`submit_impulse_decision`]
+/// called from [`submit_actuator_outputs_from_node`]. The fired
+/// trigger text is kept as `sensor_explanation` (the payload the
+/// originating sensor emitted, e.g. "pressed"; "always" for the
+/// Bool(true) a `sensor.always` chain delivers), so the impulse
+/// keeps the explanation of the sensor that originated it instead
+/// of collapsing to a bare gate.
+struct ApplyImpulseDecision {
+    output: crate::actuator_bus::ActuatorOutput,
+    sensor_explanation: String,
+}
+
+fn decide_apply_impulse(
+    node: &LogicNode,
+    outputs: &[PortValue],
+    entity_bits: u64,
+) -> Option<ApplyImpulseDecision> {
+    // TASK-147 (d): only a fired trigger (a non-empty Action, or
+    // Bool(true) from sensor.always), mirroring
+    // set_animation/emit_signal, decides an impulse. Without this
+    // check the impulse fired once at spawn evaluation and on
+    // every re-dirty, with no key pressed. An empty Action,
+    // Bool(false), any other value or a missing output decides
+    // nothing, so re-evaluation leaves the bus without an impulse.
+    let sensor_explanation = match outputs.first() {
+        Some(PortValue::Action(s)) if !s.is_empty() => s.clone(),
+        Some(PortValue::Bool(true)) => "always".to_string(),
+        _ => return None,
+    };
+    let direction = node
+        .field_values
+        .get("direction")
+        .and_then(|v| v.as_str())
+        .unwrap_or("up");
+    let force: f32 = node
+        .field_values
+        .get("force")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(1.0) as f32;
+    let vector = match direction {
+        "up" => PortValue::Vec2 { x: 0.0, y: force },
+        "down" => PortValue::Vec2 { x: 0.0, y: -force },
+        "left" => PortValue::Vec2 { x: -force, y: 0.0 },
+        "right" => PortValue::Vec2 { x: force, y: 0.0 },
+        _ => PortValue::Vec2 { x: 0.0, y: force },
+    };
+    Some(ApplyImpulseDecision {
+        output: crate::actuator_bus::ActuatorOutput {
+            entity_bits,
+            field: "impulse".to_string(),
+            value: vector,
+        },
+        sensor_explanation,
+    })
+}
+
+/// Single bus adapter for a decided impulse (TASK-664): the only
+/// place a pure [`ApplyImpulseDecision`] becomes a bus submission.
+fn submit_impulse_decision(decision: ApplyImpulseDecision) {
+    let ApplyImpulseDecision {
+        output,
+        sensor_explanation,
+    } = decision;
+    debug_assert!(
+        !sensor_explanation.is_empty(),
+        "a decided impulse always carries its originating sensor explanation"
+    );
+    crate::actuator_bus::submit_actuator_output(
+        bevy::prelude::Entity::from_bits(output.entity_bits),
+        &output.field,
+        output.value,
+    );
+}
+
 /// Submit actuator outputs to the ACTUATOR_OUTPUT_BUS.
 /// Field name is derived from `node.node_type_id` (e.g., `"actuator.translate"`):
 /// - "actuator.translate" → "translation"
@@ -808,36 +886,15 @@ fn submit_actuator_outputs_from_node(node: &LogicNode, outputs: &[PortValue], en
     // The evaluator returned an Action passthrough; the real data is in field_values.
     match node.node_type_id.as_str() {
         "actuator.apply_impulse" => {
-            // TASK-147 (d): only submit when the trigger actually fired
-            // (a non-empty Action, or Bool(true) from sensor.always),
-            // mirroring set_animation/emit_signal. Without this check
-            // the impulse fired once at spawn evaluation and on every
-            // re-dirty, with no key pressed.
-            let triggered = matches!(
-                outputs.first(),
-                Some(PortValue::Action(s)) if !s.is_empty()
-            ) || matches!(outputs.first(), Some(PortValue::Bool(true)));
-            if !triggered {
-                return;
+            // TASK-664: pure interpretation first
+            // (`decide_apply_impulse`: trigger gate + direction/
+            // force → the impulse `ActuatorOutput`, sensor
+            // explanation kept); the bus write happens only in
+            // the single adapter (`submit_impulse_decision`). A
+            // non-decision submits nothing.
+            if let Some(decision) = decide_apply_impulse(node, outputs, entity_bits) {
+                submit_impulse_decision(decision);
             }
-            let direction = node
-                .field_values
-                .get("direction")
-                .and_then(|v| v.as_str())
-                .unwrap_or("up");
-            let force: f32 = node
-                .field_values
-                .get("force")
-                .and_then(|v| v.as_f64())
-                .unwrap_or(1.0) as f32;
-            let vector = match direction {
-                "up" => PortValue::Vec2 { x: 0.0, y: force },
-                "down" => PortValue::Vec2 { x: 0.0, y: -force },
-                "left" => PortValue::Vec2 { x: -force, y: 0.0 },
-                "right" => PortValue::Vec2 { x: force, y: 0.0 },
-                _ => PortValue::Vec2 { x: 0.0, y: force },
-            };
-            submit_actuator_output(entity, "impulse", vector);
             return;
         }
         "actuator.set_velocity" => {
@@ -1494,8 +1551,9 @@ impl NodeEvaluator for GateEvaluator {
 /// actuator.apply_impulse — submits Vec2 impulse vector to ACTUATOR_OUTPUT_BUS.
 /// Reads field_values["direction"] ("up"/"down"/"left"/"right") and ["force"] (f32).
 /// Passes through Action trigger to "done".
-/// The actual impulse vector is computed by `submit_actuator_outputs_from_node`
-/// from the same field_values, so the evaluator only forwards the trigger.
+/// The actual impulse vector is decided purely by `decide_apply_impulse`
+/// (TASK-664) from the same field_values, so the evaluator only forwards
+/// the trigger.
 struct ApplyImpulseEvaluator;
 impl NodeEvaluator for ApplyImpulseEvaluator {
     fn evaluate(&self, _node: &LogicNode, inputs: &[PortValue]) -> Vec<PortValue> {
@@ -3488,6 +3546,200 @@ mod integration_tests {
         assert!(matches!(&outputs[0].value, PortValue::Vec2 { x, y } if *x == 0.0 && *y == 1.0));
 
         KEYBOARD_STATE_FALLBACK.with(|s| s.borrow_mut().clear());
+    }
+
+    // TASK-664 helpers: an apply_impulse actuator node and the
+    // jump-chain graph (sensor.key_pressed -> gate -> apply_impulse).
+    fn impulse_actuator_node_664(field_values: serde_json::Value) -> LogicNode {
+        LogicNode {
+            node_id: NodeId::new("actuator"),
+            role: LogicNodeRole::Actuator,
+            node_type_id: NodeTypeId::new("actuator.apply_impulse"),
+            field_values,
+            controller_id: None,
+        }
+    }
+
+    fn jump_chain_graph_664(asset_id: &str) -> LogicGraphAsset {
+        LogicGraphAsset {
+            asset_id: asset_id.to_string(),
+            logical_path: asset_id.to_string(),
+            version: 1,
+            nodes: vec![
+                LogicNode {
+                    node_id: NodeId::new("sensor"),
+                    role: LogicNodeRole::Sensor,
+                    node_type_id: NodeTypeId::new("sensor.key_pressed"),
+                    field_values: serde_json::json!({ "key": "Space" }),
+                    controller_id: None,
+                },
+                LogicNode {
+                    node_id: NodeId::new("gate"),
+                    role: LogicNodeRole::Controller,
+                    node_type_id: NodeTypeId::new("controller.gate"),
+                    field_values: serde_json::json!({ "enabled": true }),
+                    controller_id: None,
+                },
+                LogicNode {
+                    node_id: NodeId::new("actuator"),
+                    role: LogicNodeRole::Actuator,
+                    node_type_id: NodeTypeId::new("actuator.apply_impulse"),
+                    field_values: serde_json::json!({ "direction": "up", "force": 1.0 }),
+                    controller_id: None,
+                },
+            ],
+            edges: vec![
+                LogicEdge {
+                    from_node: NodeId::new("sensor"),
+                    from_port: PortId::new("pressed"),
+                    to_node: NodeId::new("gate"),
+                    to_port: PortId::new("trigger"),
+                },
+                LogicEdge {
+                    from_node: NodeId::new("gate"),
+                    from_port: PortId::new("out"),
+                    to_node: NodeId::new("actuator"),
+                    to_port: PortId::new("activate"),
+                },
+            ],
+            ..Default::default()
+        }
+    }
+
+    // TASK-664 (AC1, pure decision): a fired Action decides exactly
+    // one impulse output directed at the original actor and keeps
+    // the originating sensor's explanation.
+    #[test]
+    fn test_decide_apply_impulse_fired_action_keeps_sensor_explanation() {
+        let node =
+            impulse_actuator_node_664(serde_json::json!({ "direction": "up", "force": 2.0 }));
+        let decision =
+            decide_apply_impulse(&node, &[PortValue::Action("pressed".to_string())], 4242)
+                .expect("a fired Action must decide an impulse");
+        assert_eq!(decision.output.entity_bits, 4242);
+        assert_eq!(decision.output.field, "impulse");
+        assert!(
+            matches!(&decision.output.value, PortValue::Vec2 { x, y } if *x == 0.0 && *y == 2.0)
+        );
+        assert_eq!(decision.sensor_explanation, "pressed");
+    }
+
+    // TASK-664: every direction translates as before; an unknown
+    // direction falls back to up and missing fields default to
+    // up/1.0 (historical); Bool(true) (sensor.always) decides with
+    // the "always" explanation.
+    #[test]
+    fn test_decide_apply_impulse_directions_and_defaults() {
+        let cases: [(&str, f32, f32); 4] = [
+            ("up", 0.0, 3.0),
+            ("down", 0.0, -3.0),
+            ("left", -3.0, 0.0),
+            ("right", 3.0, 0.0),
+        ];
+        for (direction, expected_x, expected_y) in cases {
+            let node = impulse_actuator_node_664(
+                serde_json::json!({ "direction": direction, "force": 3.0 }),
+            );
+            let decision =
+                decide_apply_impulse(&node, &[PortValue::Action("go".to_string())], 7).unwrap();
+            assert!(
+                matches!(&decision.output.value, PortValue::Vec2 { x, y } if *x == expected_x && *y == expected_y),
+                "{direction}: got {:?}",
+                decision.output.value
+            );
+            assert_eq!(decision.output.entity_bits, 7);
+        }
+        let node = impulse_actuator_node_664(serde_json::json!({ "direction": "sideways" }));
+        let decision = decide_apply_impulse(&node, &[PortValue::Bool(true)], 7).unwrap();
+        assert!(
+            matches!(&decision.output.value, PortValue::Vec2 { x, y } if *x == 0.0 && *y == 1.0)
+        );
+        assert_eq!(decision.sensor_explanation, "always");
+        let node = impulse_actuator_node_664(serde_json::json!({}));
+        let decision =
+            decide_apply_impulse(&node, &[PortValue::Action("go".to_string())], 7).unwrap();
+        assert!(
+            matches!(&decision.output.value, PortValue::Vec2 { x, y } if *x == 0.0 && *y == 1.0)
+        );
+    }
+
+    // TASK-664 (AC2, pure decision): an empty Action, Bool(false),
+    // any other value or no output at all decides no impulse.
+    #[test]
+    fn test_decide_apply_impulse_untriggered_decides_nothing() {
+        let node =
+            impulse_actuator_node_664(serde_json::json!({ "direction": "up", "force": 1.0 }));
+        for outputs in [
+            vec![PortValue::Action(String::new())],
+            vec![PortValue::Bool(false)],
+            vec![PortValue::Float(1.0)],
+            vec![],
+        ] {
+            assert!(
+                decide_apply_impulse(&node, &outputs, 7).is_none(),
+                "expected no decision for {outputs:?}"
+            );
+        }
+    }
+
+    // TASK-664 (AC1, headless): a valid activation leaves exactly
+    // one impulse directed at the original actor.
+    #[test]
+    fn test_headless_jump_decides_single_impulse_to_original_actor() {
+        use crate::actuator_bus::drain_actuator_outputs;
+        use std::collections::HashSet;
+
+        crate::actuator_bus::test_helpers::install_fresh_session();
+        let _ = drain_actuator_outputs();
+        register_logic_graph(jump_chain_graph_664("test/jump-headless-664"));
+
+        let held: HashSet<String> = ["Space".to_string()].into_iter().collect();
+        let outputs =
+            evaluate_logic_binding_headless("test/jump-headless-664", 1, 6641, &held).unwrap();
+        assert_eq!(outputs.len(), 1, "got: {outputs:?}");
+        assert_eq!(outputs[0].entity_bits, 6641);
+        assert_eq!(outputs[0].field, "impulse");
+        assert!(
+            matches!(&outputs[0].value, PortValue::Vec2 { x, y } if *x == 0.0 && *y == 1.0)
+        );
+        assert!(
+            drain_actuator_outputs().is_empty(),
+            "the headless drain must leave the bus empty"
+        );
+    }
+
+    // TASK-664 (AC2, headless): an empty (unfired) action leaves
+    // the bus without an impulse, also when re-evaluating after a
+    // fired tick.
+    #[test]
+    fn test_headless_unfired_reevaluation_leaves_bus_without_impulse() {
+        use crate::actuator_bus::drain_actuator_outputs;
+        use std::collections::HashSet;
+
+        crate::actuator_bus::test_helpers::install_fresh_session();
+        let _ = drain_actuator_outputs();
+        register_logic_graph(jump_chain_graph_664("test/jump-headless-empty-664"));
+
+        let none_held: HashSet<String> = HashSet::new();
+        let outputs =
+            evaluate_logic_binding_headless("test/jump-headless-empty-664", 1, 6642, &none_held)
+                .unwrap();
+        assert!(outputs.is_empty(), "got: {outputs:?}");
+
+        let held: HashSet<String> = ["Space".to_string()].into_iter().collect();
+        let fired =
+            evaluate_logic_binding_headless("test/jump-headless-empty-664", 1, 6642, &held)
+                .unwrap();
+        assert_eq!(fired.len(), 1, "got: {fired:?}");
+
+        let after =
+            evaluate_logic_binding_headless("test/jump-headless-empty-664", 1, 6642, &none_held)
+                .unwrap();
+        assert!(
+            after.is_empty(),
+            "empty re-evaluation must decide no impulse, got: {after:?}"
+        );
+        assert!(drain_actuator_outputs().is_empty());
     }
 
     // TASK-147 (c)+(e): set_velocity submits its signed axis while its
