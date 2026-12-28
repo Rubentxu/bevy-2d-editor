@@ -51,6 +51,14 @@
 //! that conserves tick, revision and held input (and the
 //! TASK-647/648 guard precedence over a malformed input) —
 //! grouped by the `task652` name filter.
+//!
+//! TASK-653 (R24-12): `runtime.inspect` is a read-only query
+//! (no mutable session access); the `call_cost` transport
+//! metrics stay in the dispatcher. Two inspections observe the
+//! same inputs, tick and revision with the expected call
+//! accounting, and an unknown id keeps the `not_found`
+//! diagnosis without creating a session — grouped by the
+//! `task653` name filter.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -2042,4 +2050,119 @@ fn task652_invalid_bool_or_excess_ticks_conserve_state_and_revision() {
         "{replay}"
     );
     assert_eq!(replay["receipt"]["revision"], json!(2), "{replay}");
+}
+
+/// TASK-653, AC1: reading is separated from execution. Two
+/// back-to-back inspections observe the same inputs (hash and
+/// held control), tick count and revision, while the
+/// dispatcher-owned `call_cost` advances by exactly the one
+/// successful dispatch each inspection represents (reported
+/// before its own increment, TASK-628 semantics).
+#[test]
+fn task653_two_inspections_observe_same_state_with_expected_call_accounting() {
+    let project = TempDir::new("653a");
+    let dir = project.0.clone();
+    write_scene(&dir);
+    let mut service = RuntimeService::new(Some(dir));
+    let session_id = launch(&mut service);
+
+    // One confirmed advance: 2 ticks holding `right` (revision 1;
+    // launch itself is not counted — it names no session).
+    service
+        .dispatch_method(
+            "runtime.step",
+            &params(json!({
+                "session_id": session_id, "ticks": 2, "input": {"right": true}
+            })),
+        )
+        .expect("step");
+
+    let first = inspect(&mut service, &session_id);
+    let second = inspect(&mut service, &session_id);
+    for field in [
+        "inputs_hash",
+        "tick_count",
+        "revision",
+        "held_input",
+        "entities",
+    ] {
+        assert_eq!(
+            first[field], second[field],
+            "inspections must agree on `{field}`: {first} vs {second}"
+        );
+    }
+    assert_eq!(first["tick_count"], json!(2), "{first}");
+    assert_eq!(first["revision"], json!(1), "{first}");
+    assert_eq!(
+        first["held_input"],
+        json!({"left": false, "right": true, "jump": false}),
+        "{first}"
+    );
+    // Transport accounting lives in the dispatcher: the step
+    // counted once (2 ticks); each inspection is counted after
+    // its snapshot, so successive snapshots see calls 1, 2, ...
+    // with ticks_executed unchanged (reading executes no tick).
+    assert_eq!(first["call_cost"]["calls"], json!(1), "{first}");
+    assert_eq!(first["call_cost"]["ticks_executed"], json!(2), "{first}");
+    assert_eq!(second["call_cost"]["calls"], json!(2), "{second}");
+    assert_eq!(second["call_cost"]["ticks_executed"], json!(2), "{second}");
+    let third = inspect(&mut service, &session_id);
+    assert_eq!(third["call_cost"]["calls"], json!(3), "{third}");
+    assert_eq!(third["inputs_hash"], first["inputs_hash"], "{third}");
+    assert_eq!(third["tick_count"], json!(2), "{third}");
+    assert_eq!(third["revision"], json!(1), "{third}");
+}
+
+/// TASK-653, AC2: an unknown session id on the read-only path
+/// keeps the existing `not_found` diagnosis and creates no
+/// session — a repeat misses identically, the next launch
+/// still gets the first id, and a failed inspection counts
+/// nothing against a live session.
+#[test]
+fn task653_unknown_id_keeps_diagnosis_and_creates_no_session() {
+    let project = TempDir::new("653b");
+    let dir = project.0.clone();
+    write_scene(&dir);
+    let mut service = RuntimeService::new(Some(dir));
+
+    for _ in 0..2 {
+        let err = expect_err(
+            service.dispatch_method(
+                "runtime.inspect",
+                &params(json!({ "session_id": "runtime-999" })),
+            ),
+            "inspect unknown session",
+        );
+        assert_eq!(err["code"], json!("not_found"), "{err}");
+        assert_eq!(
+            err["message"],
+            json!("runtime session not found: runtime-999"),
+            "{err}"
+        );
+    }
+    // No session was created and no id was consumed: the first
+    // launch is still `runtime-1`, at tick/revision zero.
+    let session_id = launch(&mut service);
+    assert_eq!(session_id, "runtime-1");
+    let fresh = inspect(&mut service, &session_id);
+    assert_eq!(fresh["tick_count"], json!(0), "{fresh}");
+    assert_eq!(fresh["revision"], json!(0), "{fresh}");
+    assert_eq!(fresh["call_cost"]["calls"], json!(0), "{fresh}");
+
+    // A failed inspection of an unknown id neither creates that
+    // session nor counts against the live one.
+    let err = expect_err(
+        service.dispatch_method(
+            "runtime.inspect",
+            &params(json!({ "session_id": "runtime-999" })),
+        ),
+        "inspect unknown session beside a live one",
+    );
+    assert_eq!(err["code"], json!("not_found"), "{err}");
+    let after = inspect(&mut service, &session_id);
+    assert_eq!(after["tick_count"], json!(0), "{after}");
+    assert_eq!(after["revision"], json!(0), "{after}");
+    // Only the two successful inspections of runtime-1 counted.
+    assert_eq!(after["call_cost"]["calls"], json!(1), "{after}");
+    assert_eq!(launch(&mut service), "runtime-2");
 }

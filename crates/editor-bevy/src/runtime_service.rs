@@ -40,6 +40,15 @@
 //!   `AdvanceRequest` (per-operation tick cap; absent input
 //!   keeps the held control, an empty object releases it); the
 //!   TASK-648 fingerprint derives from that same decode.
+//! - TASK-653 (R24-12): reading and executing are separate.
+//!   `runtime.inspect` is a read-only query (`&self` over
+//!   `session_ref`) that never takes mutable session access;
+//!   mutations keep flowing through the typed mutable path
+//!   (`session_mut`). The transport metrics (`call_cost`) stay
+//!   in the dispatcher (`dispatch_method`), which counts every
+//!   successful `runtime.*` dispatch — inspections included —
+//!   so two back-to-back inspections observe the same inputs,
+//!   tick and revision while the call accounting advances.
 //! - `runtime.pause {paused}` / `runtime.step_once` mirror the
 //!   preview `PlaySession` gate: while paused, multi-tick
 //!   advances are rejected and one `step_once` advances exactly
@@ -610,6 +619,20 @@ impl RuntimeService {
         Ok((doc, project_dir))
     }
 
+    /// TASK-653 (R24-12): read-only session lookup for queries
+    /// that produce a snapshot without mutating anything
+    /// (`runtime.inspect`). A miss keeps the existing
+    /// `not_found` diagnosis and creates no session (`get`,
+    /// never `entry`).
+    fn session_ref(&self, params: &Map<String, Value>) -> Result<&RuntimeSession, Value> {
+        let id = arg_string(params, "session_id")?;
+        self.sessions
+            .get(&id)
+            .ok_or_else(|| err("not_found", format!("runtime session not found: {id}")))
+    }
+
+    /// Mutable session lookup: the only path mutations take
+    /// (execution, guards, receipts).
     fn session_mut(&mut self, params: &Map<String, Value>) -> Result<&mut RuntimeSession, Value> {
         let id = arg_string(params, "session_id")?;
         self.sessions
@@ -1155,9 +1178,17 @@ impl RuntimeService {
         Self::confirm(session, params, "runtime.tape", result)
     }
 
-    fn runtime_inspect(&mut self, params: &Map<String, Value>) -> Result<Value, Value> {
+    /// TASK-653 (R24-12): read-only inspection. Takes `&self`
+    /// and the shared `session_ref` lookup, so producing the
+    /// snapshot never requires mutable access to the session.
+    /// The `call_cost` transport metrics are not updated here:
+    /// they belong to the dispatcher (`dispatch_method`), which
+    /// counts this successful dispatch after the snapshot has
+    /// been taken — hence successive inspections report the
+    /// same inputs/tick/revision with calls advancing by one.
+    fn runtime_inspect(&self, params: &Map<String, Value>) -> Result<Value, Value> {
         let id = arg_string(params, "session_id")?;
-        let session = self.session_mut(params)?;
+        let session = self.session_ref(params)?;
         Ok(Self::snapshot_for(&id, session))
     }
     /// TASK-197: bounded incremental query over the session's
@@ -1977,6 +2008,11 @@ impl RuntimeService {
     /// and reported by `runtime.inspect` (`call_cost`). Batch
     /// sub-operations run through `dispatch_inner` and are
     /// priced by the batch result itself, counted once here.
+    /// TASK-653: these transport metrics live in the dispatcher,
+    /// not in the handlers, so the read-only `runtime.inspect`
+    /// (`&self`) is still accounted without taking mutable
+    /// session access; a failed dispatch (e.g. `not_found` for
+    /// an unknown session) counts nothing and creates nothing.
     pub fn dispatch_method(
         &mut self,
         method: &str,
