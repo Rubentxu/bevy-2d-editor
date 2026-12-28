@@ -121,6 +121,7 @@ use editor_bevy::logic_evaluator::{
     HeadlessLogicDiagnostics, evaluate_logic_bindings_system, get_logic_graph_asset,
     register_logic_graph, reset_headless_logic_state,
 };
+use editor_bevy::play_script::{ScriptAction, parse_script};
 use editor_bevy::player_presentation::{
     AudioCue, AudioCueBus, CueFire, MatchObservation, PresentationSupport, cues_for_transition,
     decl_from_values, default_cue_bank, diagnose_presentation, resolve_sprite,
@@ -146,6 +147,8 @@ use gameplay_runtime::{
 // TASK-611: the step systems themselves are registered by the
 // shared `add_gameplay_systems_in`; the in-binary tests still
 // reference the individual systems to build variant schedules.
+#[cfg(test)]
+use editor_bevy::play_script::parse_token;
 #[cfg(test)]
 use gameplay_runtime::{
     enemy_patrol_system, jump_system, lab_carry_system, lab_mover_system, lab_platform_system,
@@ -493,48 +496,6 @@ fn tick_input_from_keys(pressed: impl Fn(KeyCode) -> bool) -> TickInput {
         right: pressed(KeyCode::ArrowRight) || pressed(KeyCode::KeyD),
         jump: pressed(KeyCode::Space),
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum Action {
-    Tick(TickInput),
-    Restart,
-}
-
-/// Historical script tokens — same table and semantics as
-/// `play-scene` (the parser itself lives in that binary; the token
-/// contract is duplicated here because binaries cannot import each
-/// other, and the headless mode must reproduce it exactly).
-fn parse_token(token: &str) -> Result<Action, String> {
-    match token.to_ascii_uppercase().as_str() {
-        "L" | "LEFT" => Ok(Action::Tick(TickInput::LEFT)),
-        "R" | "RIGHT" => Ok(Action::Tick(TickInput::RIGHT)),
-        "J" | "JUMP" => Ok(Action::Tick(TickInput::JUMP)),
-        "RJ" => Ok(Action::Tick(TickInput {
-            left: false,
-            right: true,
-            jump: true,
-        })),
-        "LJ" => Ok(Action::Tick(TickInput {
-            left: true,
-            right: false,
-            jump: true,
-        })),
-        "." | "-" | "NONE" => Ok(Action::Tick(TickInput::NONE)),
-        "RESTART" => Ok(Action::Restart),
-        other => Err(format!("unknown script token `{other}`")),
-    }
-}
-
-fn parse_script(text: &str) -> Result<Vec<Action>, String> {
-    let mut actions = Vec::new();
-    for raw in text.split(|c: char| c.is_whitespace() || c == ',') {
-        if raw.is_empty() || raw.starts_with('#') {
-            continue;
-        }
-        actions.push(parse_token(raw)?);
-    }
-    Ok(actions)
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -2810,14 +2771,14 @@ fn run_campaign_headless(campaign_path: &Path, opts: &CampaignOptions) -> Result
         let mut tokens_run: u64 = 0;
         for action in &actions {
             match action {
-                Action::Restart => {
+                ScriptAction::Restart => {
                     runner.restart();
                     tokens_run = 0;
                     if opts.trace {
                         println!("restart score=0 outcome=playing");
                     }
                 }
-                Action::Tick(input) => {
+                ScriptAction::Tick(input) => {
                     if runner.match_state().outcome.is_terminal() {
                         continue;
                     }
@@ -2967,14 +2928,14 @@ fn run_headless(
     let mut tokens_run: u64 = 0;
     for action in &actions {
         match action {
-            Action::Restart => {
+            ScriptAction::Restart => {
                 runner.restart();
                 tokens_run = 0;
                 if cli.trace {
                     println!("restart score=0 outcome=playing");
                 }
             }
-            Action::Tick(input) => {
+            ScriptAction::Tick(input) => {
                 if runner.match_state().outcome.is_terminal() {
                     continue;
                 }
@@ -3296,16 +3257,19 @@ mod tests {
         }
         assert!(tick_input_from_keys(|k| k == KeyCode::Space).jump);
         // Script token table (play-scene contract) agrees.
-        assert_eq!(parse_token("L").unwrap(), Action::Tick(TickInput::LEFT));
+        assert_eq!(
+            parse_token("L").unwrap(),
+            ScriptAction::Tick(TickInput::LEFT)
+        );
         assert_eq!(
             parse_token("RJ").unwrap(),
-            Action::Tick(TickInput {
+            ScriptAction::Tick(TickInput {
                 left: false,
                 right: true,
                 jump: true
             })
         );
-        assert_eq!(parse_token("RESTART").unwrap(), Action::Restart);
+        assert_eq!(parse_token("RESTART").unwrap(), ScriptAction::Restart);
         assert!(parse_token("TELEPORT").is_err());
     }
 
@@ -3428,8 +3392,8 @@ mod tests {
         let mut app = build_headless_player_app(doc, None);
         for action in parse_script(script).expect("script parses") {
             match action {
-                Action::Restart => restart_fixed_app(&mut app),
-                Action::Tick(input) => {
+                ScriptAction::Restart => restart_fixed_app(&mut app),
+                ScriptAction::Tick(input) => {
                     if app.world().resource::<MatchState>().outcome.is_terminal() {
                         continue;
                     }
@@ -3453,8 +3417,8 @@ mod tests {
         let mut runner = HeadlessRunner::new(&BTreeMap::from([("scene".to_string(), doc.clone())]));
         for action in parse_script(script).expect("script parses") {
             match action {
-                Action::Restart => runner.restart(),
-                Action::Tick(input) => {
+                ScriptAction::Restart => runner.restart(),
+                ScriptAction::Tick(input) => {
                     if runner.match_state().outcome.is_terminal() {
                         continue;
                     }

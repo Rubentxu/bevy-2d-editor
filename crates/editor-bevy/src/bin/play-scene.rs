@@ -58,9 +58,10 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use bevy::prelude::*;
+use editor_bevy::play_script::{ScriptAction, parse_script};
 use editor_bevy::scene_asset::SceneAssetDocument;
 use examples_bevy_harness::{
-    HeadlessRunner, MatchOutcome, PlayerController, TickInput, scene_asset_from_editor_scene_json,
+    HeadlessRunner, MatchOutcome, PlayerController, scene_asset_from_editor_scene_json,
 };
 use gameplay_runtime::SimulationRulesVersion;
 
@@ -86,33 +87,6 @@ Exit codes: 0 = WIN, 1 = LOSE, 2 = still playing at script end,
             3 = usage / IO / parse error.
 ";
 
-#[derive(Debug, Clone, Copy)]
-enum Action {
-    Tick(TickInput),
-    Restart,
-}
-
-fn parse_token(token: &str) -> Result<Action, String> {
-    match token.to_ascii_uppercase().as_str() {
-        "L" | "LEFT" => Ok(Action::Tick(TickInput::LEFT)),
-        "R" | "RIGHT" => Ok(Action::Tick(TickInput::RIGHT)),
-        "J" | "JUMP" => Ok(Action::Tick(TickInput::JUMP)),
-        "RJ" => Ok(Action::Tick(TickInput {
-            left: false,
-            right: true,
-            jump: true,
-        })),
-        "LJ" => Ok(Action::Tick(TickInput {
-            left: true,
-            right: false,
-            jump: true,
-        })),
-        "." | "-" | "NONE" => Ok(Action::Tick(TickInput::NONE)),
-        "RESTART" => Ok(Action::Restart),
-        other => Err(format!("unknown script token `{other}`")),
-    }
-}
-
 /// The simulation rules version a scene document declares
 /// (TASK-633): absent reads as the historical version (the
 /// declared absence rule), an unknown id is a load diagnostic.
@@ -129,17 +103,6 @@ fn declared_rules_version(
             path.display()
         )),
     }
-}
-
-fn parse_script(text: &str) -> Result<Vec<Action>, String> {
-    let mut actions = Vec::new();
-    for raw in text.split(|c: char| c.is_whitespace() || c == ',') {
-        if raw.is_empty() || raw.starts_with('#') {
-            continue;
-        }
-        actions.push(parse_token(raw)?);
-    }
-    Ok(actions)
 }
 
 fn player_position(runner: &HeadlessRunner) -> Option<(f32, f32)> {
@@ -429,14 +392,14 @@ fn run(cli: &Cli) -> Result<i32, String> {
     let mut tokens_run: u64 = 0;
     for action in &actions {
         match action {
-            Action::Restart => {
+            ScriptAction::Restart => {
                 runner.restart();
                 tokens_run = 0;
                 if cli.trace {
                     println!("restart score=0 outcome=playing");
                 }
             }
-            Action::Tick(input) => {
+            ScriptAction::Tick(input) => {
                 // Once the match is terminal, tick tokens are
                 // skipped (the outcome no longer changes) but
                 // the scan continues so a later RESTART is
