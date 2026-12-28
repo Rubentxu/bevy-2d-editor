@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 /**
- * comparar-nivel3-agentico.mjs — TASK-668 (R24-15b) agentic contrast.
+ * comparar-nivel3-agentico.mjs — TASK-668 (R24-15b) agentic contrast,
+ * adjusted for TASK-670 AC2 (declared 60 Hz expansion + physical tick_count).
  *
  * A transport proof does not accredit a match result (TASK-668):
  * this script consumes the SAME nivel-3 winning script (TASK-643,
@@ -34,25 +35,38 @@
  *                 `$launch.session_id` refs, tools named
  *                 explicitly via --allow-tool.
  *
- * Feeding (one intention, batches): each 100 ms script token is
- * one held TickInput (play_script.rs grammar, TASK-659). Per
- * token the route runs ONE runtime.batch chunk containing, per
- * token, {runtime.step ticks:1 input} + {runtime.inspect}, so
- * every token leaves an observed snapshot row (tick_count,
- * Player translation, score/total_pickups, match_outcome).
- * Batch caps respected: <=100 ops per batch (50 tokens),
- * <=10000 cumulative ticks; validated in Rust before execution.
+ * Feeding (one intention, batches): each 100 ms script token
+ * is expanded by the caller exactly like play-scene
+ * (SimulationRulesVersion::expand_token, TASK-633/670): the
+ * first physics step carries the token (single jump edge),
+ * the remaining steps carry the held directions with jump
+ * released. Every physics step is a runtime.step subop with
+ * ticks:1 inside a validated runtime.batch, and every token
+ * ends with a runtime.inspect snapshot row (tick_count is
+ * the PHYSICAL count: 6, 12, ... at 60 Hz). Batch caps
+ * respected: <=100 ops per batch, <=10000 cumulative ticks;
+ * validated in Rust before execution. Feeding stops at the
+ * first terminal physics step (play-scene semantics): the
+ * interactive routes (MCP stdio, WebMCP sidecar) observe the
+ * outcome after each 1-tick batch and stop online; the
+ * service itself ticks unconditionally (runtime_step and the
+ * batch loop never break on a terminal outcome, and the
+ * outcome never freezes movement), so a chunk fed blind
+ * would overshoot the win step and move the player past the
+ * pattern position. Code Mode plans are static (no
+ * conditional steps), so that route runs a discarded probe
+ * plan over the full expansion, reads the first terminal
+ * tick_count from the probe's own step snapshots, and runs
+ * the accredited plan truncated at exactly that step
+ * (disclosed in the evidence; the probe never accredits).
  *
- * Declared-rules deviation (recorded per route, never hidden):
- * nivel-3 declares sim-rules-v2-60hz (tick 1/60 s, token =
- * 6 steps, SimulationRulesVersion::expand_token), but the
- * agentic host launches its HeadlessRunner at the default
- * 0.1 s tick (runtime_service.rs launch: HeadlessOptions
- * default; its snapshot reports tick_dt_secs). No launch
- * parameter changes it. The route therefore feeds one 100 ms
- * tick per token — the same physical intention — under
- * sim-rules-v1-10hz physics, and the contrast reports the
- * first token where progress departs from the pattern.
+ * Declared rules (TASK-670 AC1, commit 1cdfa08): nivel-3
+ * declares sim-rules-v2-60hz (tick 1/60 s, token = 6 steps)
+ * and runtime.launch now honours the declaration: the
+ * launch snapshot reports tick_dt_secs ~= 1/60,
+ * simulation_rules_version and steps_per_token, recorded
+ * per route as reglas_host. Token expansion stays with
+ * this caller, as in play-scene.
  *
  * Verdicts per route: PASS only with primary executed evidence
  * (complete per-token trace, final outcome win, full score)
@@ -96,6 +110,7 @@ const opt = (name, dflt) => {
 };
 const OUT = resolve(opt("--out", join(repoRoot, "target/comparar-agentico-668.json")));
 const PLAN_PATH = join(repoRoot, "target/code-mode-plan-668.json");
+const PROBE_PLAN_PATH = join(repoRoot, "target/code-mode-plan-668.probe.json");
 const PATTERN_667 = resolve(opt("--pattern", join(repoRoot, "target/comparar-rutas-667.json")));
 const startedAt = new Date().toISOString();
 const sha256 = (buf) => createHash("sha256").update(buf).digest("hex");
@@ -149,24 +164,51 @@ const parsePlayerStr = (s) => {
 };
 
 /* ---------- rows, victory, first divergence (vs 667 pattern) ---------- */
-function snapshotRow(token, idx, snap) {
+const isTerminalOutcome = (o) => o != null && o !== "playing";
+function snapshotRow(token, idx, snap, stepsPerToken) {
   const focus = snap?.focus_entity ?? "Player";
   const ent = (snap?.entities ?? []).find((e) => e.name === focus);
   const tr = ent?.translation;
+  const tickToken = idx + 1;
+  const outcome = snap?.match_outcome ?? null;
+  const tickCount = snap?.tick_count ?? null;
   return {
-    tick_token: idx + 1, token,
+    tick_token: tickToken, token,
     player: Array.isArray(tr) ? [tr[0], tr[1]] : null,
     score: `${snap?.score ?? "?"}/${snap?.total_pickups ?? "?"}`,
-    outcome: snap?.match_outcome ?? null,
-    tick_count: snap?.tick_count ?? null,
+    outcome,
+    tick_count: tickCount,
+    paso_fisico: isTerminalOutcome(outcome)
+      ? { exacto: false, min: (tickToken - 1) * stepsPerToken + 1, max: tickToken * stepsPerToken }
+      : { exacto: true, valor: tickCount },
   };
 }
 /* Primary evidence only: a final summary without a complete
- * per-token trace never accredits victory. */
-function victoryCheck(rows, tokenCount, pickupCount) {
-  const sequential = rows.every((r, i) => r.tick_token === i + 1 && r.tick_count === i + 1);
-  const complete = rows.length === tokenCount && sequential;
+ * per-token trace never accredits victory. tick_count is the
+ * PHYSICAL physics-step count (TASK-670): a non-terminal row
+ * must sit exactly at tick_token * steps_per_token; the
+ * terminal row (last only) may land inside its token's
+ * interval [(tick_token-1)*steps+1 .. tick_token*steps],
+ * because feeding stops at the first terminal step. A
+ * trace is complete when it covers every token, or stops
+ * at a terminal row (later tokens are never fed, mirroring
+ * play-scene). Unexpanded feeding (1 tick/token) can never
+ * be complete under a 6-steps-per-token declaration. */
+function victoryCheck(rows, tokenCount, pickupCount, stepsPerToken) {
+  let sequential = rows.length > 0;
+  let physicalOk = true;
+  rows.forEach((r, i) => {
+    const tk = i + 1;
+    if (r.tick_token !== tk) sequential = false;
+    const terminal = isTerminalOutcome(r.outcome);
+    if (terminal && i !== rows.length - 1) sequential = false;
+    if (terminal) {
+      if (!(r.tick_count >= (tk - 1) * stepsPerToken + 1 && r.tick_count <= tk * stepsPerToken)) physicalOk = false;
+    } else if (r.tick_count !== tk * stepsPerToken) physicalOk = false;
+  });
   const last = rows.at(-1);
+  const covered = rows.length === tokenCount || isTerminalOutcome(last?.outcome);
+  const complete = sequential && physicalOk && covered;
   const full = last?.score === `${pickupCount}/${pickupCount}`;
   return {
     trace_complete: complete,
@@ -177,7 +219,8 @@ function victoryCheck(rows, tokenCount, pickupCount) {
   };
 }
 /* First divergence vs the 667 pattern rows (play route). Field
- * order per token: score, outcome, player (beyond PLAYER_TOL). */
+ * order per token: score, outcome, tick_count vs paso_fisico,
+ * player (beyond PLAYER_TOL). */
 function firstDivergence(patternRows, routeRows) {
   const n = Math.max(patternRows.length, routeRows.length);
   for (let i = 0; i < n; i++) {
@@ -185,6 +228,11 @@ function firstDivergence(patternRows, routeRows) {
     if (!p || !r) return { tick_token: (p ?? r).tick_token, campo: "filas", patron: p ?? null, ruta: r ?? null };
     if (r.score !== p.score) return { tick_token: r.tick_token, campo: "score", patron: p.score, ruta: r.score };
     if (r.outcome !== p.outcome) return { tick_token: r.tick_token, campo: "outcome", patron: p.outcome, ruta: r.outcome };
+    const pf = p.paso_fisico;
+    if (pf && r.tick_count != null) {
+      const tickOk = pf.exacto ? r.tick_count === pf.valor : (r.tick_count >= pf.min && r.tick_count <= pf.max);
+      if (!tickOk) return { tick_token: r.tick_token, campo: "tick_count", patron: pf, ruta: r.tick_count };
+    }
     const pp = parsePlayerStr(p.player);
     if (pp && r.player && (Math.abs(r.player[0] - pp[0]) > PLAYER_TOL || Math.abs(r.player[1] - pp[1]) > PLAYER_TOL)) {
       return { tick_token: r.tick_token, campo: "player", patron: p.player, ruta: r.player };
@@ -195,24 +243,33 @@ function firstDivergence(patternRows, routeRows) {
 
 /* ---------- self-test of AC1/AC2 logic (same functions as runs) ---------- */
 function selfTest() {
+  const S = 6;
   const P = [
-    { tick_token: 1, token: ".", player: "(0,0)", score: "0/4", outcome: "playing" },
-    { tick_token: 2, token: "R", player: "(20,0)", score: "1/4", outcome: "playing" },
-    { tick_token: 3, token: "RJ", player: "(30,50)", score: "4/4", outcome: "win" },
+    { tick_token: 1, token: ".", player: "(0,0)", score: "0/4", outcome: "playing", paso_fisico: { exacto: true, valor: 6 } },
+    { tick_token: 2, token: "R", player: "(20,0)", score: "1/4", outcome: "playing", paso_fisico: { exacto: true, valor: 12 } },
+    { tick_token: 3, token: "RJ", player: "(30,50)", score: "4/4", outcome: "win", paso_fisico: { exacto: false, min: 13, max: 18 } },
   ];
-  const eqRows = P.map((p) => ({ tick_token: p.tick_token, token: p.token, player: parsePlayerStr(p.player), score: p.score, outcome: p.outcome, tick_count: p.tick_token }));
-  const eqOk = firstDivergence(P, eqRows) === null && victoryCheck(eqRows, 3, 4).victory_observed;
+  /* Physical tick_count: 6, 12, and 17 (terminal step inside token 3). */
+  const eqRows = P.map((p) => ({ tick_token: p.tick_token, token: p.token, player: parsePlayerStr(p.player), score: p.score, outcome: p.outcome, tick_count: [6, 12, 17][p.tick_token - 1] }));
+  const eqOk = firstDivergence(P, eqRows) === null && victoryCheck(eqRows, 3, 4, S).victory_observed;
   const divRows = structuredClone(eqRows); divRows[1].score = "0/4";
   const div = firstDivergence(P, divRows);
   const divOk = div?.campo === "score" && div?.tick_token === 2;
   /* Summary without trace: final row claims win but the trace
    * is truncated — victory must NOT be accredited. */
   const truncated = eqRows.slice(0, 2);
-  const truncOk = !victoryCheck(truncated, 3, 4).victory_observed && victoryCheck(truncated, 3, 4).trace_complete === false;
-  /* Executed without victory: complete trace, outcome playing. */
-  const noWin = structuredClone(eqRows); noWin[2].outcome = "playing"; noWin[2].score = "3/4";
-  const noWinOk = !victoryCheck(noWin, 3, 4).victory_observed && victoryCheck(noWin, 3, 4).trace_complete;
-  const ok = eqOk && divOk && truncOk && noWinOk;
+  const truncOk = !victoryCheck(truncated, 3, 4, S).victory_observed && victoryCheck(truncated, 3, 4, S).trace_complete === false;
+  /* Executed without victory: complete trace, outcome playing.
+   * Playing at token 3 must sit exactly at tick 18. */
+  const noWin = structuredClone(eqRows); noWin[2].outcome = "playing"; noWin[2].score = "3/4"; noWin[2].tick_count = 18;
+  const noWinOk = !victoryCheck(noWin, 3, 4, S).victory_observed && victoryCheck(noWin, 3, 4, S).trace_complete;
+  /* TASK-668 feeding (1 tick/token) under a 6-step declaration
+   * is never a complete physical trace. */
+  const unexpanded = eqRows.map((r) => ({ ...r, tick_count: r.tick_token }));
+  const unexpOk = victoryCheck(unexpanded, 3, 4, S).trace_complete === false && !victoryCheck(unexpanded, 3, 4, S).victory_observed;
+  const expanded = expandTokenInputs("RJ", S);
+  const expOk = expanded.length === S && expanded[0].jump === true && expanded.slice(1).every((i) => i.jump === false && i.right === true);
+  const ok = eqOk && divOk && truncOk && noWinOk && unexpOk && expOk;
   return {
     status: ok ? "PASS" : "FAIL",
     detail: {
@@ -220,33 +277,77 @@ function selfTest() {
       first_divergence_score_at_token2: divOk,
       summary_without_trace_never_accredits_victory: truncOk,
       complete_trace_without_win_not_victory: noWinOk,
+      unexpanded_1tick_per_token_never_complete: unexpOk,
+      expand_token_single_jump_edge_first_step_only: expOk,
       divergence_found: div,
     },
   };
 }
 
 /* ---------- batch feeding shared by the three routes ---------- */
-const TOKENS_PER_BATCH = 50; // 2 ops/token (step+inspect) <= MAX_BATCH_OPS=100
-function batchOpsFor(tokensChunk, offset) {
-  const ops = [];
-  tokensChunk.forEach((t, i) => {
-    ops.push({ method: "runtime.step", params: { ticks: 1, input: TOKEN_INPUT[t] } });
-    ops.push({ method: "runtime.inspect", params: {} });
-  });
+const MAX_BATCH_OPS = 100; // runtime_service.rs MAX_BATCH_OPS (TASK-628)
+/* Mirror of SimulationRulesVersion::expand_token: first step
+ * carries the token (single jump edge), later steps hold the
+ * directions with jump released. */
+function expandTokenInputs(token, stepsPerToken) {
+  const base = TOKEN_INPUT[token];
+  const inputs = [];
+  for (let i = 0; i < stepsPerToken; i++) {
+    inputs.push(i === 0
+      ? { left: !!base.left, right: !!base.right, jump: !!base.jump }
+      : { left: !!base.left, right: !!base.right, jump: false });
+  }
+  return inputs;
+}
+function tokenBatchOps(inputs) {
+  const ops = inputs.map((input) => ({ method: "runtime.step", params: { ticks: 1, input } }));
+  ops.push({ method: "runtime.inspect", params: {} });
   return ops;
 }
-function rowsFromBatchResults(batchResults, tokens, offset) {
+/* Rows from Code Mode batch results: inspect records in
+ * feeding order, one per fed token. */
+function rowsFromBatchResults(batchResults, tokens, stepsPerToken) {
   const rows = [];
-  batchResults.forEach((b, bi) => {
-    const results = b?.results ?? [];
-    results.forEach((rec, ri) => {
-      if (rec.method === "runtime.inspect" && rec.ok) {
-        const idx = offset + bi * TOKENS_PER_BATCH + Math.floor(ri / 2);
-        rows.push(snapshotRow(tokens[idx], idx, rec.result));
+  for (const b of batchResults) {
+    for (const rec of b?.results ?? []) {
+      if (rec.method === "runtime.inspect" && rec.ok && rows.length < tokens.length) {
+        const idx = rows.length;
+        rows.push(snapshotRow(tokens[idx], idx, rec.result, stepsPerToken));
       }
-    });
-  });
+    }
+  }
   return rows;
+}
+function batchRecord(b) {
+  return { ops_requested: b?.ops_requested ?? null, ops_executed: b?.ops_executed ?? null, cost: b?.cost ?? null, error: b?.error ?? null, cancelled: b?.cancelled ?? null };
+}
+/* Interactive feeding (MCP stdio, WebMCP sidecar): one
+ * validated runtime.batch per physics step ([step, inspect]),
+ * observing the outcome after every step so feeding stops
+ * at the first terminal step and never overshoots it. */
+async function feedExpandedInteractive(dispatchBatch, tokens, stepsPerToken) {
+  const rows = [];
+  const batches = [];
+  let stoppedAtTerminal = false;
+  let feedError = null;
+  outer:
+  for (let idx = 0; idx < tokens.length; idx++) {
+    let lastSnap = null;
+    for (const input of expandTokenInputs(tokens[idx], stepsPerToken)) {
+      const b = await dispatchBatch([tokenStepOp(input), { method: "runtime.inspect", params: {} }]);
+      batches.push(batchRecord(b));
+      const insp = (b?.results ?? []).find((r) => r.method === "runtime.inspect" && r.ok);
+      if (!insp) { feedError = `sin inspect ok en token ${idx + 1}`; break outer; }
+      lastSnap = insp.result;
+      if (isTerminalOutcome(lastSnap?.match_outcome)) { stoppedAtTerminal = true; break; }
+    }
+    rows.push(snapshotRow(tokens[idx], idx, lastSnap, stepsPerToken));
+    if (stoppedAtTerminal) break;
+  }
+  return { rows, batches, stoppedAtTerminal, feedError };
+}
+function tokenStepOp(input) {
+  return { method: "runtime.step", params: { ticks: 1, input } };
 }
 function killChild(child) {
   try { child.kill("SIGTERM"); } catch { /* already gone */ }
@@ -254,7 +355,7 @@ function killChild(child) {
 }
 
 /* ---------- route 1: MCP stdio (tools/call) ---------- */
-async function executeMcpStdio({ mcpBin, projectDir, sceneRel, tokens, routeTimeoutMs }) {
+async function executeMcpStdio({ mcpBin, projectDir, sceneRel, tokens, stepsPerToken, routeTimeoutMs }) {
   const cmd = [mcpBin, "--project-dir", projectDir];
   const child = spawn(mcpBin, ["--project-dir", projectDir], { stdio: ["pipe", "pipe", "pipe"] });
   child.stderr.on("data", () => { /* drain: stdio transport stays responsive */ });
@@ -295,17 +396,17 @@ async function executeMcpStdio({ mcpBin, projectDir, sceneRel, tokens, routeTime
     rec.launch_snapshot = launched.snapshot ?? null;
     const sid = launched.session_id;
     if (!sid) throw new Error(`runtime.launch sin session_id: ${JSON.stringify(launched).slice(0, 300)}`);
-    const batchResults = [];
-    for (let off = 0; off < tokens.length; off += TOKENS_PER_BATCH) {
-      const chunk = tokens.slice(off, off + TOKENS_PER_BATCH);
-      const b = await call("runtime.batch", { session_id: sid, ops: batchOpsFor(chunk, off) });
-      batchResults.push(b);
-      rec.batches.push({ ops_requested: b.ops_requested, ops_executed: b.ops_executed, cost: b.cost, error: b.error ?? null, cancelled: b.cancelled ?? null });
-    }
+    const fed = await feedExpandedInteractive(
+      (ops) => call("runtime.batch", { session_id: sid, ops }),
+      tokens, stepsPerToken,
+    );
+    rec.batches = fed.batches;
+    rec.rows = fed.rows;
+    rec.feed_error = fed.feedError;
+    rec.expansion = { steps_per_token: stepsPerToken, parada_terminal: fed.stoppedAtTerminal ? "primer paso terminal (online, por subpaso)" : "sin parada (sin outcome terminal)" };
     const snap = await call("runtime.inspect", { session_id: sid });
     rec.final_snapshot = snap;
     try { await call("runtime.close", { session_id: sid }); } catch { /* close best-effort */ }
-    rec.rows = rowsFromBatchResults(batchResults, tokens, 0);
     return rec;
   } finally {
     killChild(child);
@@ -343,7 +444,7 @@ function httpJson(port, method, path, token, body) {
     req.end(payload);
   });
 }
-async function executeWebmcp({ mcpBin, projectDir, outDir, sceneRel, tokens, routeTimeoutMs }) {
+async function executeWebmcp({ mcpBin, projectDir, outDir, sceneRel, tokens, stepsPerToken, routeTimeoutMs }) {
   const port = await freePort();
   mkdirSync(outDir, { recursive: true });
   const cmd = [mcpBin, "--project-dir", projectDir, "--allow-game-build", "--http-port", String(port), "--http-out-dir", outDir];
@@ -375,16 +476,16 @@ async function executeWebmcp({ mcpBin, projectDir, outDir, sceneRel, tokens, rou
     rec.launch_snapshot = launched.snapshot ?? null;
     const sid = launched.session_id;
     if (!sid) throw new Error(`runtime.launch sin session_id: ${JSON.stringify(launched).slice(0, 300)}`);
-    const batchResults = [];
-    for (let off = 0; off < tokens.length; off += TOKENS_PER_BATCH) {
-      const chunk = tokens.slice(off, off + TOKENS_PER_BATCH);
-      const b = await dispatch("runtime.batch", { session_id: sid, ops: batchOpsFor(chunk, off) });
-      batchResults.push(b);
-      rec.batches.push({ ops_requested: b.ops_requested, ops_executed: b.ops_executed, cost: b.cost, error: b.error ?? null, cancelled: b.cancelled ?? null });
-    }
+    const fed = await feedExpandedInteractive(
+      (ops) => dispatch("runtime.batch", { session_id: sid, ops }),
+      tokens, stepsPerToken,
+    );
+    rec.batches = fed.batches;
+    rec.rows = fed.rows;
+    rec.feed_error = fed.feedError;
+    rec.expansion = { steps_per_token: stepsPerToken, parada_terminal: fed.stoppedAtTerminal ? "primer paso terminal (online, por subpaso)" : "sin parada (sin outcome terminal)" };
     rec.final_snapshot = await dispatch("runtime.inspect", { session_id: sid });
     try { await dispatch("runtime.close", { session_id: sid }); } catch { /* close best-effort */ }
-    rec.rows = rowsFromBatchResults(batchResults, tokens, 0);
     rec.stderr_tail = stderrTail.trim().slice(-500) || null;
     return rec;
   } finally {
@@ -393,22 +494,38 @@ async function executeWebmcp({ mcpBin, projectDir, outDir, sceneRel, tokens, rou
 }
 
 /* ---------- route 3: Code Mode data plan (--plan) ---------- */
-function executeCodeMode({ codeModeBin, mcpBin, projectDir, sceneRel, tokens, routeTimeoutMs }) {
+/* Code Mode plans are static (no conditional steps), so the
+ * first-terminal-step stop cannot be online: a probe plan
+ * feeds the full expansion in chunked batches and is
+ * DISCARDED; the accredited plan is truncated at the first
+ * terminal tick_count observed in the probe's own step
+ * snapshots. Both plans execute entirely through this route;
+ * only the stopping step is learned from the probe. */
+function codeModePlanSteps(sceneRel, tokenInputsList) {
   const steps = [{ id: "launch", tool: "runtime.launch", args: { path: sceneRel } }];
-  for (let off = 0; off < tokens.length; off += TOKENS_PER_BATCH) {
-    const chunk = tokens.slice(off, off + TOKENS_PER_BATCH);
-    steps.push({
-      id: `batch${off}`,
-      tool: "runtime.batch",
-      args: { session_id: "$launch.session_id", ops: batchOpsFor(chunk, off) },
-    });
+  let pending = [];
+  let batchIdx = 0;
+  const flush = () => {
+    if (!pending.length) return;
+    steps.push({ id: `batch${batchIdx++}`, tool: "runtime.batch", args: { session_id: "$launch.session_id", ops: pending } });
+    pending = [];
+  };
+  for (const inputs of tokenInputsList) {
+    const ops = tokenBatchOps(inputs);
+    if (pending.length + ops.length > MAX_BATCH_OPS) flush();
+    pending.push(...ops);
   }
+  flush();
   steps.push({ id: "close", tool: "runtime.close", args: { session_id: "$launch.session_id" } });
-  mkdirSync(dirname(PLAN_PATH), { recursive: true });
-  writeFileSync(PLAN_PATH, JSON.stringify({ version: 1, steps }, null, 2) + "\n");
+  return steps;
+}
+function runCodeModePlan({ codeModeBin, mcpBin, projectDir, sceneRel, tokenInputsList, planPath, routeTimeoutMs }) {
+  const steps = codeModePlanSteps(sceneRel, tokenInputsList);
+  mkdirSync(dirname(planPath), { recursive: true });
+  writeFileSync(planPath, JSON.stringify({ version: 1, steps }, null, 2) + "\n");
   const cmdArgs = [
     "--project-dir", projectDir,
-    "--plan", PLAN_PATH,
+    "--plan", planPath,
     "--mcp-server", mcpBin,
     "--allow-tool", "runtime.launch",
     "--allow-tool", "runtime.batch",
@@ -418,33 +535,75 @@ function executeCodeMode({ codeModeBin, mcpBin, projectDir, sceneRel, tokens, ro
     "--max-calls", "32",
   ];
   const r = runSync(codeModeBin, cmdArgs, { timeoutMs: routeTimeoutMs + 120000 });
-  const rec = {
-    comandos: [[codeModeBin, ...cmdArgs].join(" ")],
-    exit: r.exit, ms: r.ms, batches: [],
-    launch_snapshot: null, plan_path: PLAN_PATH, plan_sha256: sha256File(PLAN_PATH),
-    stderr_tail: r.stderr.trim().slice(-500) || null,
-  };
   let envelope = null;
   try { envelope = JSON.parse(r.stdout.trim()); } catch { /* diagnosed below */ }
-  rec.envelope_outcome = envelope?.outcome ?? null;
-  rec.mcp_calls = envelope?.mcp_calls ?? null;
   if (r.exit !== 0 || !envelope || envelope.ok !== true) {
-    throw new Error(`editor-code-mode exit=${r.exit} outcome=${rec.envelope_outcome} stdout=${r.stdout.trim().slice(0, 400)}`);
+    throw new Error(`editor-code-mode exit=${r.exit} outcome=${envelope?.outcome ?? null} stdout=${r.stdout.trim().slice(0, 400)}`);
   }
   const byId = Object.fromEntries((envelope.steps ?? []).map((s) => [s.id, s]));
   for (const s of envelope.steps ?? []) {
     if (!s.ok) throw new Error(`plan step ${s.id} (${s.tool}) no ok: ${JSON.stringify(s.error).slice(0, 300)}`);
   }
-  rec.launch_snapshot = byId.launch?.result?.snapshot ?? null;
   const batchResults = [];
-  for (let off = 0; off < tokens.length; off += TOKENS_PER_BATCH) {
-    const b = byId[`batch${off}`]?.result;
-    if (!b) throw new Error(`plan sin resultado batch${off}`);
-    batchResults.push(b);
-    rec.batches.push({ ops_requested: b.ops_requested, ops_executed: b.ops_executed, cost: b.cost, error: b.error ?? null, cancelled: b.cancelled ?? null });
+  for (const s of envelope.steps ?? []) {
+    if (!s.id.startsWith("batch")) continue;
+    if (!s.result) throw new Error(`plan sin resultado ${s.id}`);
+    batchResults.push(s.result);
   }
-  rec.rows = rowsFromBatchResults(batchResults, tokens, 0);
-  rec.final_snapshot = rec.rows.length ? { tick_count: rec.rows.at(-1).tick_count } : null;
+  return {
+    command: [codeModeBin, ...cmdArgs].join(" "),
+    exit: r.exit, ms: r.ms, envelope,
+    launchSnapshot: byId.launch?.result?.snapshot ?? null,
+    batchResults,
+    stderrTail: r.stderr.trim().slice(-500) || null,
+    planSha256: sha256File(planPath),
+    batchIds: (envelope.steps ?? []).filter((s) => s.id.startsWith("batch")).map((s) => s.id),
+  };
+}
+function executeCodeMode({ codeModeBin, mcpBin, projectDir, sceneRel, tokens, stepsPerToken, routeTimeoutMs }) {
+  const fullInputs = tokens.map((t) => expandTokenInputs(t, stepsPerToken));
+  const probe = runCodeModePlan({ codeModeBin, mcpBin, projectDir, sceneRel, tokenInputsList: fullInputs, planPath: PROBE_PLAN_PATH, routeTimeoutMs });
+  let terminalTick = null;
+  probeScan:
+  for (const b of probe.batchResults) {
+    for (const r of b?.results ?? []) {
+      if (r.method === "runtime.step" && r.ok && isTerminalOutcome(r.result?.snapshot?.match_outcome)) {
+        terminalTick = r.result.snapshot.tick_count ?? null;
+        break probeScan;
+      }
+    }
+  }
+  let accredited = probe;
+  let tokensFed = tokens;
+  let truncated = false;
+  if (terminalTick != null) {
+    const termTokenIdx = Math.floor((terminalTick - 1) / stepsPerToken);
+    const termSubstep = terminalTick - termTokenIdx * stepsPerToken;
+    tokensFed = tokens.slice(0, termTokenIdx + 1);
+    const fedInputs = fullInputs.slice(0, termTokenIdx + 1);
+    fedInputs[termTokenIdx] = fedInputs[termTokenIdx].slice(0, termSubstep);
+    accredited = runCodeModePlan({ codeModeBin, mcpBin, projectDir, sceneRel, tokenInputsList: fedInputs, planPath: PLAN_PATH, routeTimeoutMs });
+    truncated = true;
+  }
+  const rec = {
+    comandos: truncated ? [probe.command, accredited.command] : [accredited.command],
+    exit: accredited.exit, ms: probe.ms + accredited.ms, batches: accredited.batchResults.map(batchRecord),
+    launch_snapshot: accredited.launchSnapshot,
+    plan_path: truncated ? PLAN_PATH : PROBE_PLAN_PATH,
+    plan_sha256: accredited.planSha256,
+    probe_plan_path: PROBE_PLAN_PATH,
+    probe_plan_sha256: probe.planSha256,
+    stderr_tail: accredited.stderrTail,
+    envelope_outcome: accredited.envelope?.outcome ?? null,
+    mcp_calls: accredited.envelope?.mcp_calls ?? null,
+    discovery: truncated
+      ? { probe: "descartado, nunca acredita", terminal_tick_count: terminalTick, terminal_token: Math.floor((terminalTick - 1) / stepsPerToken) + 1, terminal_substep: terminalTick - Math.floor((terminalTick - 1) / stepsPerToken) * stepsPerToken, plan_acreditado_truncado: true }
+      : { probe: "descartado, nunca acredita", terminal_tick_count: null, plan_acreditado_truncado: false },
+    expansion: { steps_per_token: stepsPerToken, parada_terminal: truncated ? "primer paso terminal (plan sonda + plan acreditado truncado, misma ruta)" : "sin parada (sin outcome terminal en la sonda)" },
+    feed_error: null,
+  };
+  rec.rows = rowsFromBatchResults(accredited.batchResults, tokensFed, stepsPerToken);
+  rec.final_snapshot = rec.rows.length ? { tick_count: rec.rows.at(-1).tick_count, match_outcome: rec.rows.at(-1).outcome, score: rec.rows.at(-1).score } : null;
   return rec;
 }
 
@@ -463,7 +622,7 @@ const tokens = tokensRaw.filter((t) => t !== "RESTART");
 const MCP_BIN = process.env.MCP_SERVER_BIN ?? join(repoRoot, "target/debug/editor-mcp-server");
 const CODEMODE_BIN = process.env.CODEMODE_BIN ?? join(repoRoot, "target/debug/editor-code-mode");
 const ev = {
-  tool: "scripts/comparar-nivel3-agentico.mjs", task: "TASK-668 (R24-15b)",
+  tool: "scripts/comparar-nivel3-agentico.mjs", task: "TASK-670 (R24-15b successor; origin TASK-668)",
   started_at: startedAt, git_head: null, dirty_lines: null, project: GRAVEDAD,
   nivel: "nivel-3",
   reglas_declaradas: rules,
@@ -587,11 +746,11 @@ async function runRoute(ruta, transporte, binPath, execute) {
     return r;
   }
   const rows = rec.rows ?? [];
-  const vc = victoryCheck(rows, tokens.length, pickupCount);
+  const vc = victoryCheck(rows, tokens.length, pickupCount, rules.steps_per_token);
   const batchError = (rec.batches ?? []).some((b) => b.error || b.cancelled || b.ops_executed !== b.ops_requested);
   const div = patternRows ? firstDivergence(patternRows, rows) : null;
   const snap = rec.launch_snapshot ?? {};
-  const complete = vc.trace_complete && !batchError;
+  const complete = vc.trace_complete && !batchError && !rec.feed_error;
   const status = complete && vc.victory_observed && div === null ? "PASS" : "FAIL";
   const out = {
     ruta, transporte, status,
@@ -611,12 +770,20 @@ async function runRoute(ruta, transporte, binPath, execute) {
     }),
     reglas_host: {
       tick_dt_secs: snap.tick_dt_secs ?? null,
+      simulation_rules_version: snap.simulation_rules_version ?? null,
+      steps_per_token: snap.steps_per_token ?? null,
       declaradas: rules.id,
       declaradas_tick_dt_secs: rules.tick_dt_secs,
-      desviacion: snap.tick_dt_secs != null && Math.abs(snap.tick_dt_secs - rules.tick_dt_secs) > 1e-9
-        ? `host ${snap.tick_dt_secs}s != declarado ${rules.tick_dt_secs}s (${rules.id}): runtime.launch no acepta tick_dt y usa el default 0.1s`
+      declaradas_steps_per_token: rules.steps_per_token,
+      honra_declaradas: snap.tick_dt_secs != null && Math.abs(snap.tick_dt_secs - rules.tick_dt_secs) <= 1e-6
+        && snap.simulation_rules_version === rules.id && snap.steps_per_token === rules.steps_per_token,
+      desviacion: snap.tick_dt_secs != null && Math.abs(snap.tick_dt_secs - rules.tick_dt_secs) > 1e-6
+        ? `host ${snap.tick_dt_secs}s != declarado ${rules.tick_dt_secs}s (${rules.id})`
         : null,
     },
+    expansion: rec.expansion ?? null,
+    discovery: rec.discovery ?? null,
+    feed_error: rec.feed_error ?? null,
     batches: rec.batches ?? [],
     stderr_tail: rec.stderr_tail ?? null,
     progreso: {
@@ -627,7 +794,7 @@ async function runRoute(ruta, transporte, binPath, execute) {
     primer_tick_distinto: div,
     primary: { ...vc, batch_error: batchError, patron_disponible: Boolean(patternRows) },
     cause: status === "PASS" ? null
-      : !complete ? `traza incompleta o lote con error (filas=${vc.trace_rows}/${tokens.length} batch_error=${batchError})`
+      : !complete ? `traza incompleta o lote con error (filas=${vc.trace_rows}/${tokens.length} batch_error=${batchError} feed_error=${rec.feed_error ?? "ninguno"})`
       : !vc.victory_observed ? `sin victoria observada: outcome=${vc.final_outcome} score=${vc.final_score} (catálogo pickup_count=${pickupCount})`
       : `victoria sin igualdad de traza: primer tick distinto=${JSON.stringify(div)}`,
   };
@@ -638,15 +805,15 @@ async function runRoute(ruta, transporte, binPath, execute) {
 const routeDefs = [
   {
     ruta: "mcp_stdio", transporte: "editor-mcp-server stdio tools/call (runtime.launch/batch/inspect/close)", bin: MCP_BIN,
-    execute: () => executeMcpStdio({ mcpBin: MCP_BIN, projectDir: GRAVEDAD, sceneRel: SCENE_REL, tokens, routeTimeoutMs: ROUTE_TIMEOUT_MS }),
+    execute: () => executeMcpStdio({ mcpBin: MCP_BIN, projectDir: GRAVEDAD, sceneRel: SCENE_REL, tokens, stepsPerToken: rules.steps_per_token, routeTimeoutMs: ROUTE_TIMEOUT_MS }),
   },
   {
     ruta: "webmcp_sidecar", transporte: "WebMCP host executor wire: sidecar HTTP POST /v1/runtime/dispatch con token de sesión (sin navegador; host Chrome/WebMCP real NOT_RUN heredado de TASK-628)", bin: MCP_BIN,
-    execute: () => executeWebmcp({ mcpBin: MCP_BIN, projectDir: GRAVEDAD, outDir: join(repoRoot, "target/webmcp-out-668"), sceneRel: SCENE_REL, tokens, routeTimeoutMs: ROUTE_TIMEOUT_MS }),
+    execute: () => executeWebmcp({ mcpBin: MCP_BIN, projectDir: GRAVEDAD, outDir: join(repoRoot, "target/webmcp-out-668"), sceneRel: SCENE_REL, tokens, stepsPerToken: rules.steps_per_token, routeTimeoutMs: ROUTE_TIMEOUT_MS }),
   },
   {
     ruta: "code_mode_plan", transporte: "editor-code-mode --plan (data-plan lane TASK-625, sin proveedor/sandbox/Node)", bin: CODEMODE_BIN,
-    execute: () => executeCodeMode({ codeModeBin: CODEMODE_BIN, mcpBin: MCP_BIN, projectDir: GRAVEDAD, sceneRel: SCENE_REL, tokens, routeTimeoutMs: ROUTE_TIMEOUT_MS }),
+    execute: () => executeCodeMode({ codeModeBin: CODEMODE_BIN, mcpBin: MCP_BIN, projectDir: GRAVEDAD, sceneRel: SCENE_REL, tokens, stepsPerToken: rules.steps_per_token, routeTimeoutMs: ROUTE_TIMEOUT_MS }),
   },
 ];
 for (const def of routeDefs) {
@@ -657,22 +824,26 @@ for (const def of routeDefs) {
 const routes = Object.values(ev.rutas_agenticas);
 const patternOk = Boolean(patternRows) && ev.rutas_667?.veredicto === "PASS"
   && ev.rutas_667?.play === "PASS" && ev.rutas_667?.player === "PASS" && ev.rutas_667?.ejecutor_rust_cli === "PASS";
-const ac1RouteOk = (r) => r.status === "NOT_RUN"
-  ? Boolean(r.cause && r.condition)
-  : Boolean(r.progreso?.traza_completa && r.progreso?.filas === tokens.length && !r.primary?.batch_error && "primer_tick_distinto" in r);
-const ac1 = !patternOk ? "FAIL"
-  : (routes.length === 3 && routes.every(ac1RouteOk) && routes.some((r) => r.status !== "NOT_RUN")) ? "PASS" : "FAIL";
+/* TASK-670 AC1: runtime.launch honours the declared
+ * tick_dt (launch snapshot per route). AC2: this contrast
+ * accredits the same trace as 667 on nivel-3, or names the
+ * first remaining divergence without inherited victory. */
+const executedRoutes = routes.filter((r) => r.status !== "NOT_RUN");
+const ac1 = (!rules.error && executedRoutes.length > 0 && executedRoutes.every((r) => r.reglas_host?.honra_declaradas === true)) ? "PASS" : "FAIL";
+const ac2RouteOk = (r) => r.status === "PASS"
+  ? Boolean(r.victory_accredited && r.primary?.victory_observed && r.progreso?.traza_completa)
+  : r.status === "FAIL"
+    ? Boolean(r.primer_tick_distinto && r.victory_accredited === false)
+    : Boolean(r.cause && r.condition && r.victory_accredited === false);
 const ac2 = ev.self_test.status === "FAIL" ? "FAIL"
-  : (!patternOk ? "FAIL"
-    : (routes.every((r) => (r.victory_accredited === false || (r.status === "PASS" && r.primary?.victory_observed && r.progreso?.traza_completa))
-      && (r.status !== "NOT_RUN" || (r.cause && r.condition && r.victory_accredited === false)))) ? "PASS" : "FAIL");
+  : (!patternOk ? "FAIL" : (routes.length === 3 && routes.every(ac2RouteOk)) ? "PASS" : "FAIL");
 ev.acceptance = {
   AC1: ac1,
-  AC1_detail: patternOk
-    ? routes.map((r) => `${r.ruta}=${r.status} progreso=${r.progreso ? `${r.progreso.filas}/${tokens.length} final=${r.primary.final_score}/${r.primary.final_outcome}` : "NOT_RUN"} primer_tick=${r.primer_tick_distinto ? `${r.primer_tick_distinto.campo}@${r.primer_tick_distinto.tick_token}` : (r.status === "NOT_RUN" ? "n/a" : "sin-divergencia")}`).join(" · ")
-    : `patrón 667 no PASS en esta revisión (veredicto=${ev.rutas_667?.veredicto ?? "sin-evidencia"} play=${ev.rutas_667?.play ?? "?"} player=${ev.rutas_667?.player ?? "?"} ejecutor=${ev.rutas_667?.ejecutor_rust_cli ?? "?"})`,
+  AC1_detail: executedRoutes.length
+    ? routes.map((r) => `${r.ruta}=${r.status} host_tick_dt=${r.reglas_host?.tick_dt_secs ?? "n/a"} version=${r.reglas_host?.simulation_rules_version ?? "n/a"} steps=${r.reglas_host?.steps_per_token ?? "n/a"} honra=${r.reglas_host?.honra_declaradas ?? "n/a"}`).join(" · ")
+    : "ninguna ruta ejecutada: sin evidencia de snapshot para AC1",
   AC2: ac2,
-  AC2_detail: `self-test=${ev.self_test.status} · victoria solo acreditada con traza completa+win+score pleno (ningún resumen sin traza acredita) · NOT_RUN sin victoria: ${routes.filter((r) => r.status === "NOT_RUN").map((r) => r.ruta).join(",") || "ninguna"} · rutas sin victoria con victory_accredited=false: ${routes.filter((r) => !r.victory_accredited).map((r) => r.ruta).join(",") || "ninguna"}`,
+  AC2_detail: `self-test=${ev.self_test.status} · patrón667=${patternOk ? "PASS" : "no-PASS"} · victoria solo acreditada con traza física completa (tick_count 6,12,...; terminal en intervalo) + win + score pleno, sin divergencia (ningún resumen sin traza acredita) · NOT_RUN sin victoria: ${routes.filter((r) => r.status === "NOT_RUN").map((r) => r.ruta).join(",") || "ninguna"} · rutas sin victoria acreditada: ${routes.filter((r) => !r.victory_accredited).map((r) => `${r.ruta}${r.primer_tick_distinto ? ` primera-divergencia=${r.primer_tick_distinto.campo}@${r.primer_tick_distinto.tick_token}` : ""}`).join(",") || "ninguna"}`,
   por_ruta: Object.fromEntries(routes.map((r) => [r.ruta, r.status])),
   rutas_667_nivel3: ev.rutas_667 ? { veredicto: ev.rutas_667.veredicto, play: ev.rutas_667.play, player: ev.rutas_667.player, ejecutor_rust_cli: ev.rutas_667.ejecutor_rust_cli } : null,
 };
