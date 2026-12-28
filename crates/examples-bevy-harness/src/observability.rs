@@ -43,10 +43,20 @@
 //!   another artefact or under another environment is stale and
 //!   [`ValidationReceipt::verify_bound`] rejects it explicitly —
 //!   never as PASS.
+//! - **Verification happens in a clock context** (TASK-674):
+//!   [`ValidationReceipt::verify_bound_with_context`] additionally
+//!   contrasts the receipt's tick dt against the canonical
+//!   duration of the [`ReceiptVerificationContext`]'s simulation
+//!   rules version, and its tick/input counters against the
+//!   presented input history. Receipts issued at another
+//!   cadence — identical inputs, different tick — are stale
+//!   under a foreign clock, never interchangeable.
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use editor_model::scene_asset::SceneAssetDocument;
+use gameplay_runtime::SimulationRulesVersion;
 use sha2::{Digest, Sha256};
 
 use crate::headless::{ANALYTIC_TOLERANCE, POSITION_TOLERANCE, TickInput};
@@ -568,6 +578,38 @@ pub struct ValidationReceipt {
     pub outcome: ReceiptOutcome,
 }
 
+/// TASK-674: the clock a receipt is verified under — a
+/// simulation rules version plus its canonical tick duration.
+/// The duration is always derived from the version
+/// ([`SimulationRulesVersion::tick_dt`]), never supplied
+/// separately, so a context cannot pair a version with a
+/// foreign cadence. Callers contrast `tick_dt` against the
+/// live runner's tick before trusting a verdict under it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReceiptVerificationContext {
+    pub simulation_rules_version: SimulationRulesVersion,
+    pub tick_dt: Duration,
+}
+
+impl ReceiptVerificationContext {
+    /// Context for `simulation_rules_version` at its canonical
+    /// tick duration.
+    pub fn new(simulation_rules_version: SimulationRulesVersion) -> Self {
+        Self {
+            tick_dt: simulation_rules_version.tick_dt(),
+            simulation_rules_version,
+        }
+    }
+
+    /// Context for an exact tick duration, when it is the
+    /// canonical duration of a supported version. Non-canonical
+    /// durations have no context: they cannot accredit receipts
+    /// issued under a declared rules version.
+    pub fn from_tick_dt(tick_dt: Duration) -> Option<Self> {
+        SimulationRulesVersion::from_tick_dt(tick_dt).map(Self::new)
+    }
+}
+
 impl ValidationReceipt {
     /// Verify this receipt still describes `scene_revision` fed
     /// with `inputs` under `tolerances`. Any mismatch is an
@@ -648,6 +690,71 @@ impl ValidationReceipt {
             ));
         }
         Ok(())
+    }
+
+    /// TASK-674: [`Self::verify_bound`] under a verification
+    /// clock context. Before the bound-identity checks, the
+    /// receipt's tick dt is contrasted against the context's
+    /// canonical duration — a receipt issued at another
+    /// cadence is stale even over an identical input sequence
+    /// — and its tick/input counters are contrasted against
+    /// the presented input history (`inputs.len()`, one input
+    /// per executed tick). Any mismatch is an explicit stale
+    /// rejection naming the diverged component, never a PASS.
+    #[allow(clippy::too_many_arguments)]
+    pub fn verify_bound_with_context(
+        &self,
+        scene_revision: &str,
+        inputs: &[TickInput],
+        tolerances: ReceiptTolerances,
+        artefact_id: &str,
+        runtime_version: &str,
+        protocol_version: u32,
+        context: &ReceiptVerificationContext,
+    ) -> Result<(), String> {
+        let canonical_secs = context.tick_dt.as_secs_f32();
+        if self.tick_dt_secs != canonical_secs {
+            return Err(format!(
+                "stale receipt: tick dt mismatch \
+                 (receipt {}s, current {canonical_secs}s canonical for {}); \
+                 evidence issued at another cadence must not be reused",
+                self.tick_dt_secs,
+                context.simulation_rules_version.id()
+            ));
+        }
+        let history_inputs = inputs.len() as u64;
+        if self.ticks_executed != history_inputs {
+            return Err(format!(
+                "stale receipt: ticks counter mismatch \
+                 (receipt ticks_executed {}, history {history_inputs}); \
+                 evidence whose counters do not match its input history must not be reused",
+                self.ticks_executed
+            ));
+        }
+        if self.metrics.ticks_executed != history_inputs {
+            return Err(format!(
+                "stale receipt: ticks counter mismatch \
+                 (receipt metrics.ticks_executed {}, history {history_inputs}); \
+                 evidence whose counters do not match its input history must not be reused",
+                self.metrics.ticks_executed
+            ));
+        }
+        if self.metrics.inputs_applied != history_inputs {
+            return Err(format!(
+                "stale receipt: inputs counter mismatch \
+                 (receipt inputs_applied {}, history {history_inputs}); \
+                 evidence whose counters do not match its input history must not be reused",
+                self.metrics.inputs_applied
+            ));
+        }
+        self.verify_bound(
+            scene_revision,
+            inputs,
+            tolerances,
+            artefact_id,
+            runtime_version,
+            protocol_version,
+        )
     }
 }
 
@@ -1015,6 +1122,76 @@ mod tests {
         assert!(
             err.contains("stale") && err.contains("protocol version"),
             "{err}"
+        );
+    }
+
+    #[test]
+    fn receipt_verify_bound_with_context_binds_clock_and_counters() {
+        let inputs = [TickInput::RIGHT, TickInput::NONE];
+        let mut receipt = ValidationReceipt {
+            run_id: "run-test".to_string(),
+            scene_revision: "rev-a".to_string(),
+            inputs_hash: inputs_hash(&inputs),
+            artefact_id: "artefact-a".to_string(),
+            runtime_version: "0.1.0".to_string(),
+            protocol_version: 1,
+            tick_dt_secs: SimulationRulesVersion::Historical10Hz.tick_dt_secs(),
+            tolerances: ReceiptTolerances::default(),
+            ticks_executed: 2,
+            metrics: metrics_for(&[], "run-test", "rev-a", 2, 2, false),
+            outcome: ReceiptOutcome::Passed,
+        };
+        let historical = ReceiptVerificationContext::new(SimulationRulesVersion::Historical10Hz);
+        receipt
+            .verify_bound_with_context(
+                "rev-a",
+                &inputs,
+                ReceiptTolerances::default(),
+                "artefact-a",
+                "0.1.0",
+                1,
+                &historical,
+            )
+            .expect("own cadence verifies under its context");
+        // Same inputs, foreign cadence: stale on the tick dt.
+        let current = ReceiptVerificationContext::new(SimulationRulesVersion::Current60Hz);
+        let err = receipt
+            .verify_bound_with_context(
+                "rev-a",
+                &inputs,
+                ReceiptTolerances::default(),
+                "artefact-a",
+                "0.1.0",
+                1,
+                &current,
+            )
+            .unwrap_err();
+        assert!(err.contains("stale") && err.contains("tick dt"), "{err}");
+        // Counter diverging from the input history: stale.
+        receipt.metrics.inputs_applied = 99;
+        let err = receipt
+            .verify_bound_with_context(
+                "rev-a",
+                &inputs,
+                ReceiptTolerances::default(),
+                "artefact-a",
+                "0.1.0",
+                1,
+                &historical,
+            )
+            .unwrap_err();
+        assert!(
+            err.contains("stale") && err.contains("counter mismatch"),
+            "{err}"
+        );
+        // The context carries only canonical durations.
+        assert_eq!(
+            ReceiptVerificationContext::from_tick_dt(Duration::from_secs_f32(0.05)),
+            None
+        );
+        assert_eq!(
+            ReceiptVerificationContext::from_tick_dt(SimulationRulesVersion::Current60Hz.tick_dt()),
+            Some(current)
         );
     }
 }

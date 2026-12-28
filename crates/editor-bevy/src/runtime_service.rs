@@ -75,6 +75,18 @@
 //!   (`SimulationRulesVersion::expand_token`), exactly as
 //!   play-scene drives it: one 100 ms token is six physics
 //!   steps at 60 Hz with a single jump edge.
+//! - TASK-674 (R25-04): receipt verification runs under a
+//!   verification context (the session's rules version at its
+//!   canonical tick duration), contrasted against the live
+//!   runner clock, and the presented tick/input counters are
+//!   contrasted against the runner's input history. Receipts
+//!   now publish `simulation_rules_version` beside
+//!   `tick_dt_secs`, and the verify verdict reports the
+//!   context and the contrasted counter; two receipts over
+//!   identical inputs at different cadences are stale under
+//!   each other's clock, never interchangeable. Receipts
+//!   issued before this task (no rules-version field, maybe
+//!   no metrics block) still read by their tick dt alone.
 //! - TASK-647 (R24-03): one `runtime.step`/`runtime.run`
 //!   advance confirms atomically — the candidate held input
 //!   and the revision bump land together (+1 exactly when the
@@ -245,6 +257,7 @@ use editor_model::SceneDocument;
 use editor_model::ids::StableId;
 use editor_model::revision::revision_of_bytes;
 use editor_model::scene_asset::{SceneAssetDocument, SceneAssetEntity, SceneAssetRole};
+use examples_bevy_harness::observability::ReceiptVerificationContext;
 use examples_bevy_harness::{
     CausalEvent, EventKind, EventKindFilter, EventQuery, HeadlessOptions, HeadlessRunner,
     RUNTIME_PROTOCOL_VERSION, RUNTIME_STACK_VERSION, ReceiptOutcome, ReceiptTolerances, TickInput,
@@ -1863,8 +1876,14 @@ impl RuntimeService {
             }
         };
         let session = self.session_mut(params)?;
+        let rules_version = session.simulation_rules_version;
         let receipt = session.runner.receipt(outcome);
-        Ok(Self::receipt_json(&id, &receipt, &session.runner))
+        Ok(Self::receipt_json(
+            &id,
+            &receipt,
+            &session.runner,
+            rules_version,
+        ))
     }
 
     /// TASK-645: parse the declared outcome exactly as presented
@@ -1948,6 +1967,7 @@ impl RuntimeService {
         session_id: &str,
         receipt: &ValidationReceipt,
         runner: &HeadlessRunner,
+        simulation_rules_version: SimulationRulesVersion,
     ) -> Value {
         let outcome = match &receipt.outcome {
             ReceiptOutcome::Passed => json!("passed"),
@@ -1968,6 +1988,10 @@ impl RuntimeService {
             "runtime_version": receipt.runtime_version,
             "protocol_version": receipt.protocol_version,
             "tick_dt_secs": receipt.tick_dt_secs,
+            // TASK-674: the rules version whose canonical
+            // duration `tick_dt_secs` is, bound beside it so a
+            // receipt cannot drift to another cadence silently.
+            "simulation_rules_version": simulation_rules_version.id(),
             "tolerances": {
                 "position": receipt.tolerances.position,
                 "analytic": receipt.tolerances.analytic,
@@ -1984,7 +2008,7 @@ impl RuntimeService {
                 "entities_despawned": receipt.metrics.entities_despawned,
                 "truncated": receipt.metrics.truncated,
             },
-            "binding": "scene_revision + artefact_id + runtime_version + protocol_version + tick_dt_secs + tolerances + inputs_hash",
+            "binding": "scene_revision + artefact_id + runtime_version + protocol_version + simulation_rules_version + tick_dt_secs + tolerances + inputs_hash + inputs_counter",
         })
     }
 
@@ -2004,6 +2028,19 @@ impl RuntimeService {
     /// presented receipt, and never while the binding is stale.
     /// See the runnable receipt example on
     /// [`RuntimeService::dispatch_method`].
+    ///
+    /// TASK-674 (R25-04): verification runs under a
+    /// [`ReceiptVerificationContext`] built from this session's
+    /// declared rules version and contrasted against the live
+    /// runner tick; the presented `simulation_rules_version`
+    /// (when present) and tick dt must match that canonical
+    /// clock, and the presented tick/input counters must match
+    /// the runner's input history. A receipt from another
+    /// cadence — identical inputs, different tick — is stale
+    /// (`valid:false`, `derived_validation` unverified), and
+    /// the verdict reports the context and counters it
+    /// contrasted. Historical receipts without the rules
+    /// version or counters still read by their tick dt.
     fn runtime_verify_receipt(&mut self, params: &Map<String, Value>) -> Result<Value, Value> {
         let id = arg_string(params, "session_id")?;
         let presented = params
@@ -2031,8 +2068,86 @@ impl RuntimeService {
             .filter(|value| Self::parse_declared_outcome(value).is_some())
             .unwrap_or(Value::Null);
         let declared = Self::parse_declared_outcome(&declared_value);
+        // TASK-674: the presented rules version, when present
+        // (pre-TASK-674 receipts omit it and read by tick dt
+        // alone). A non-string is malformed input; an unknown
+        // or foreign id is a stale binding, decided below.
+        let presented_rules_version: Option<String> =
+            match presented.get("simulation_rules_version") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(id)) => Some(id.clone()),
+                Some(_) => {
+                    return Err(err(
+                        "invalid_input",
+                        "receipt.simulation_rules_version must be a string".to_string(),
+                    ));
+                }
+            };
         let session = self.session_mut(params)?;
         let runner = &session.runner;
+        // TASK-674: the verification context of this session,
+        // contrasted against the live runner clock before any
+        // verdict is trusted under it.
+        let context = ReceiptVerificationContext::new(session.simulation_rules_version);
+        let context_reason: Option<String> = if context.tick_dt != runner.tick_dt() {
+            Some(format!(
+                "stale receipt: verification context tick dt {}s \
+                 (canonical for {}) does not match runner tick dt {}s; \
+                 refusing to accredit under a non-canonical clock",
+                context.tick_dt.as_secs_f32(),
+                context.simulation_rules_version.id(),
+                runner.tick_dt().as_secs_f32()
+            ))
+        } else {
+            None
+        };
+        let presented_reason: Option<String> = presented_rules_version.as_deref().and_then(|id| {
+            match SimulationRulesVersion::parse(id) {
+                Err(diagnostic) => Some(format!("stale receipt: {diagnostic}")),
+                Ok(version) if version != session.simulation_rules_version => Some(format!(
+                    "stale receipt: simulation rules version mismatch \
+                             (receipt {}, current {}); \
+                             evidence issued under other simulation rules must not be reused",
+                    version.id(),
+                    session.simulation_rules_version.id()
+                )),
+                Ok(_) => None,
+            }
+        });
+        // TASK-674: presented counters are carried into the
+        // candidate so the verdict contrasts them against the
+        // input history; absent counters keep the live
+        // runner's values, so historical receipts without
+        // them still read.
+        let presented_ticks_executed = match presented.get("ticks_executed") {
+            None | Some(Value::Null) => runner.tick_count(),
+            Some(value) => value.as_u64().ok_or_else(|| {
+                err(
+                    "invalid_input",
+                    "receipt.ticks_executed must be a non-negative integer".to_string(),
+                )
+            })?,
+        };
+        let mut candidate_metrics = runner.metrics();
+        if let Some(metrics) = presented.get("metrics") {
+            let counter = |key: &str| -> Result<Option<u64>, Value> {
+                match metrics.get(key) {
+                    None | Some(Value::Null) => Ok(None),
+                    Some(value) => value.as_u64().map(Some).ok_or_else(|| {
+                        err(
+                            "invalid_input",
+                            format!("receipt.metrics.{key} must be a non-negative integer"),
+                        )
+                    }),
+                }
+            };
+            if let Some(value) = counter("inputs_applied")? {
+                candidate_metrics.inputs_applied = value;
+            }
+            if let Some(value) = counter("ticks_executed")? {
+                candidate_metrics.ticks_executed = value;
+            }
+        }
         let candidate = ValidationReceipt {
             run_id: text("run_id")?,
             scene_revision: text("scene_revision")?,
@@ -2083,11 +2198,8 @@ impl RuntimeService {
                     analytic: num("analytic")?,
                 }
             },
-            ticks_executed: presented
-                .get("ticks_executed")
-                .and_then(Value::as_u64)
-                .unwrap_or(0),
-            metrics: runner.metrics(),
+            ticks_executed: presented_ticks_executed,
+            metrics: candidate_metrics,
             // TASK-645: the candidate's outcome is not part of
             // `verify_bound` and must never surface as a verdict;
             // carry the presented declaration (or an internal
@@ -2096,14 +2208,42 @@ impl RuntimeService {
                 .clone()
                 .unwrap_or_else(|| ReceiptOutcome::Failed("undeclared".to_string())),
         };
-        let verdict = candidate.verify_bound(
-            runner.scene_revision(),
-            runner.inputs(),
-            ReceiptTolerances::default(),
-            &current_artefact_id(),
-            RUNTIME_STACK_VERSION,
-            RUNTIME_PROTOCOL_VERSION,
-        );
+        // TASK-674: a context that does not match the runner
+        // clock is stale before anything is trusted; then the
+        // context-bound verification contrasts the receipt's
+        // tick dt (canonical for the context) and counters
+        // against this session; a presented rules version that
+        // is unknown or foreign corroborates last, so an
+        // inconsistent receipt (tick edited to this cadence,
+        // version left behind) is still stale.
+        let verdict = match context_reason {
+            Some(reason) => Err(reason),
+            None => candidate
+                .verify_bound_with_context(
+                    runner.scene_revision(),
+                    runner.inputs(),
+                    ReceiptTolerances::default(),
+                    &current_artefact_id(),
+                    RUNTIME_STACK_VERSION,
+                    RUNTIME_PROTOCOL_VERSION,
+                    &context,
+                )
+                .and_then(|()| match presented_reason {
+                    Some(reason) => Err(reason),
+                    None => Ok(()),
+                }),
+        };
+        let verification_context = json!({
+            "simulation_rules_version": context.simulation_rules_version.id(),
+            "tick_dt_secs": context.tick_dt.as_secs_f32(),
+            "runner_tick_dt_secs": runner.tick_dt().as_secs_f32(),
+            "tick_dt_matches_runner": context.tick_dt == runner.tick_dt(),
+        });
+        let inputs_counter = json!({
+            "receipt_ticks_executed": candidate.ticks_executed,
+            "receipt_inputs_applied": candidate.metrics.inputs_applied,
+            "history_inputs": runner.inputs().len(),
+        });
         match verdict {
             Ok(()) => Ok(json!({
                 "session_id": id,
@@ -2112,6 +2252,8 @@ impl RuntimeService {
                 "run_id": candidate.run_id,
                 "declared_outcome": declared_value,
                 "derived_validation": Self::derived_validation(runner, true),
+                "verification_context": verification_context,
+                "inputs_counter": inputs_counter,
             })),
             Err(reason) => Ok(json!({
                 "session_id": id,
@@ -2121,6 +2263,8 @@ impl RuntimeService {
                 "run_id": candidate.run_id,
                 "declared_outcome": declared_value,
                 "derived_validation": Self::derived_validation(runner, false),
+                "verification_context": verification_context,
+                "inputs_counter": inputs_counter,
             })),
         }
     }

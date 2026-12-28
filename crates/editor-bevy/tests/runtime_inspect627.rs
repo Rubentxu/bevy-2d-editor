@@ -3185,3 +3185,260 @@ fn task677_unadmitted_constructions_surface_explicit_diagnostics() {
     assert!(entity_named(&snap, "Gem").is_none(), "{snap}");
     assert!(entity_named(&snap, "Ghost").is_none(), "{snap}");
 }
+
+/// TASK-674 helper: launch the plain scene under `declaration`
+/// (`None` keeps the historical undeclared route), step the
+/// given inputs one tick each, and issue a declared-passed
+/// receipt. Returns the service so cross-session presentation
+/// keeps both hosts alive.
+fn task674_session_with_receipt(
+    tag: &str,
+    declaration: Option<Value>,
+    ticks: usize,
+) -> (TempDir, RuntimeService, String, Value) {
+    let project = TempDir::new(tag);
+    let dir = project.0.clone();
+    write_scene_declaring(&dir, declaration);
+    let mut service = RuntimeService::new(Some(dir));
+    let session_id = launch(&mut service);
+    service
+        .dispatch_method(
+            "runtime.step",
+            &params(json!({
+                "session_id": session_id, "ticks": ticks,
+                "input": {"right": true}
+            })),
+        )
+        .expect("task674 stepped ticks");
+    let receipt = issue_receipt(&mut service, &session_id, json!({ "outcome": "passed" }));
+    (project, service, session_id, receipt)
+}
+
+/// TASK-674, AC2: two receipts over identical inputs at
+/// different cadences (historical 10 Hz vs declared 60 Hz) are
+/// not interchangeable — each verifies only on its own clock,
+/// and the cross presentation is stale naming the tick dt,
+/// with nothing accredited.
+#[test]
+fn task674_cross_cadence_receipts_not_interchangeable() {
+    let (_dir10, mut service10, session10, receipt10) =
+        task674_session_with_receipt("674hz10", Some(json!("sim-rules-v1-10hz")), 3);
+    let (_dir60, mut service60, session60, receipt60) =
+        task674_session_with_receipt("674hz60", Some(json!("sim-rules-v2-60hz")), 3);
+
+    // Identical inputs, identical scene: only the clock differs.
+    assert_eq!(
+        receipt10["inputs_hash"], receipt60["inputs_hash"],
+        "{receipt10} vs {receipt60}"
+    );
+    assert_eq!(receipt10["scene_revision"], receipt60["scene_revision"]);
+    assert_eq!(receipt10["metrics"]["inputs_applied"], json!(3));
+    assert_eq!(receipt60["metrics"]["inputs_applied"], json!(3));
+    assert_eq!(
+        receipt10["simulation_rules_version"],
+        json!("sim-rules-v1-10hz"),
+        "{receipt10}"
+    );
+    assert_eq!(
+        receipt60["simulation_rules_version"],
+        json!("sim-rules-v2-60hz"),
+        "{receipt60}"
+    );
+    assert!(
+        (receipt10["tick_dt_secs"].as_f64().expect("10hz tick") - 0.1).abs() < 1e-6,
+        "{receipt10}"
+    );
+    assert!(
+        (receipt60["tick_dt_secs"].as_f64().expect("60hz tick") - 1.0 / 60.0).abs() < 1e-6,
+        "{receipt60}"
+    );
+
+    // Each receipt verifies on its own session, under a
+    // verification context contrasted against that runner.
+    let own10 = verify_receipt(&mut service10, &session10, &receipt10);
+    assert_eq!(own10["valid"], json!(true), "{own10}");
+    assert_eq!(
+        own10["verification_context"]["simulation_rules_version"],
+        json!("sim-rules-v1-10hz"),
+        "{own10}"
+    );
+    assert_eq!(
+        own10["verification_context"]["tick_dt_matches_runner"],
+        json!(true),
+        "{own10}"
+    );
+    let own60 = verify_receipt(&mut service60, &session60, &receipt60);
+    assert_eq!(own60["valid"], json!(true), "{own60}");
+    assert_eq!(
+        own60["verification_context"]["simulation_rules_version"],
+        json!("sim-rules-v2-60hz"),
+        "{own60}"
+    );
+    assert_eq!(
+        own60["verification_context"]["tick_dt_matches_runner"],
+        json!(true),
+        "{own60}"
+    );
+
+    // Cross presentation: stale on the tick dt, never accredited.
+    let cross = verify_receipt(&mut service60, &session60, &receipt10);
+    assert_eq!(cross["valid"], json!(false), "{cross}");
+    assert_eq!(cross["stale"], json!(true), "{cross}");
+    let reason = cross["reason"].as_str().expect("stale reason");
+    assert!(
+        reason.contains("tick dt"),
+        "cross-cadence reason names the clock: {reason}"
+    );
+    assert_eq!(
+        cross["derived_validation"]["status"],
+        json!("unverified"),
+        "{cross}"
+    );
+    assert_eq!(
+        cross["verification_context"]["simulation_rules_version"],
+        json!("sim-rules-v2-60hz"),
+        "{cross}"
+    );
+
+    let cross = verify_receipt(&mut service10, &session10, &receipt60);
+    assert_eq!(cross["valid"], json!(false), "{cross}");
+    assert_eq!(cross["stale"], json!(true), "{cross}");
+    let reason = cross["reason"].as_str().expect("stale reason");
+    assert!(
+        reason.contains("tick dt"),
+        "cross-cadence reason names the clock: {reason}"
+    );
+    assert_eq!(
+        cross["derived_validation"]["status"],
+        json!("unverified"),
+        "{cross}"
+    );
+
+    // Inconsistent presentation: tick dt edited to this
+    // cadence but the rules version left behind — still stale.
+    let mut inconsistent = receipt10.clone();
+    inconsistent["tick_dt_secs"] = json!(1.0 / 60.0);
+    let verdict = verify_receipt(&mut service60, &session60, &inconsistent);
+    assert_eq!(verdict["valid"], json!(false), "{verdict}");
+    assert_eq!(verdict["stale"], json!(true), "{verdict}");
+    let reason = verdict["reason"].as_str().expect("stale reason");
+    assert!(
+        reason.contains("simulation rules version"),
+        "inconsistent version named: {reason}"
+    );
+}
+
+/// TASK-674, AC1+AC2 historical side: a pre-TASK-674 receipt
+/// from the historical 10 Hz route (no
+/// `simulation_rules_version`, no metrics block) still reads
+/// on a historical session — declared outcome preserved — but
+/// its 0.1 s cadence does not accredit under a 60 Hz session.
+#[test]
+fn task674_historical_10hz_receipt_reads_and_binds_cadence() {
+    let (_dir10, mut service10, session10, receipt) =
+        task674_session_with_receipt("674hist", None, 2);
+    assert_eq!(
+        receipt["simulation_rules_version"],
+        json!("sim-rules-v1-10hz"),
+        "{receipt}"
+    );
+
+    let mut historical = receipt.clone();
+    historical
+        .as_object_mut()
+        .expect("historical receipt")
+        .remove("simulation_rules_version");
+    historical
+        .as_object_mut()
+        .expect("historical receipt")
+        .remove("metrics");
+
+    let verdict = verify_receipt(&mut service10, &session10, &historical);
+    assert_eq!(verdict["valid"], json!(true), "{verdict}");
+    assert_eq!(verdict["declared_outcome"], json!("passed"), "{verdict}");
+    assert_eq!(
+        verdict["verification_context"]["simulation_rules_version"],
+        json!("sim-rules-v1-10hz"),
+        "{verdict}"
+    );
+    assert!(
+        (verdict["verification_context"]["tick_dt_secs"]
+            .as_f64()
+            .expect("context tick")
+            - 0.1)
+            .abs()
+            < 1e-6,
+        "{verdict}"
+    );
+
+    let (_dir60, mut service60, session60, _) =
+        task674_session_with_receipt("674hist60", Some(json!("sim-rules-v2-60hz")), 2);
+    let verdict = verify_receipt(&mut service60, &session60, &historical);
+    assert_eq!(verdict["valid"], json!(false), "{verdict}");
+    assert_eq!(verdict["stale"], json!(true), "{verdict}");
+    let reason = verdict["reason"].as_str().expect("stale reason");
+    assert!(
+        reason.contains("tick dt"),
+        "historical cadence bound: {reason}"
+    );
+}
+
+/// TASK-674, AC1 counter side: the receipt's input/tick
+/// counters are contrasted against the runner's input
+/// history — tampering any presented counter is stale even
+/// though the inputs hash still matches; the untampered
+/// receipt verifies and reports the contrasted counter.
+#[test]
+fn task674_inputs_counter_contrasted_with_history() {
+    let (_dir, mut service, session_id, receipt) =
+        task674_session_with_receipt("674counter", None, 3);
+
+    let verdict = verify_receipt(&mut service, &session_id, &receipt);
+    assert_eq!(verdict["valid"], json!(true), "{verdict}");
+    assert_eq!(
+        verdict["inputs_counter"]["history_inputs"],
+        json!(3),
+        "{verdict}"
+    );
+    assert_eq!(
+        verdict["inputs_counter"]["receipt_inputs_applied"],
+        json!(3),
+        "{verdict}"
+    );
+
+    let mut tampered = receipt.clone();
+    tampered["metrics"]["inputs_applied"] = json!(99);
+    let verdict = verify_receipt(&mut service, &session_id, &tampered);
+    assert_eq!(verdict["valid"], json!(false), "{verdict}");
+    assert_eq!(verdict["stale"], json!(true), "{verdict}");
+    let reason = verdict["reason"].as_str().expect("stale reason");
+    assert!(
+        reason.contains("counter mismatch"),
+        "counter reason: {reason}"
+    );
+    assert_eq!(
+        verdict["derived_validation"]["status"],
+        json!("unverified"),
+        "{verdict}"
+    );
+
+    let mut tampered = receipt.clone();
+    tampered["ticks_executed"] = json!(99);
+    let verdict = verify_receipt(&mut service, &session_id, &tampered);
+    assert_eq!(verdict["valid"], json!(false), "{verdict}");
+    let reason = verdict["reason"].as_str().expect("stale reason");
+    assert!(
+        reason.contains("counter mismatch"),
+        "counter reason: {reason}"
+    );
+
+    let mut tampered = receipt.clone();
+    tampered["metrics"]["ticks_executed"] = json!(0);
+    let verdict = verify_receipt(&mut service, &session_id, &tampered);
+    assert_eq!(verdict["valid"], json!(false), "{verdict}");
+    let reason = verdict["reason"].as_str().expect("stale reason");
+    assert!(
+        reason.contains("counter mismatch"),
+        "counter reason: {reason}"
+    );
+}
