@@ -69,6 +69,20 @@
 //! case), and a summary never returns a stale or verified
 //! fingerprint after the last input changes — grouped by the
 //! `task654` name filter.
+//!
+//! TASK-670 (R24-15b successor): `runtime.launch` honours the
+//! `simulation_rules_version` declared by the scene (the
+//! play-scene/play-window route): a `sim-rules-v2-60hz` scene
+//! launches its runner at the declared 1/60 s tick (visible in
+//! the snapshot and the receipt), a scene with no declaration
+//! keeps the historical 0.1 s default, and an unknown or
+//! non-string declaration is rejected without a session.
+//! Token expansion stays with the caller exactly as in
+//! play-scene (`SimulationRulesVersion::expand_token`): the
+//! nivel-3 case feeds the committed win script expanded
+//! 6 steps/token through this service and reaches the
+//! TASK-667 pattern outcome — grouped by the `task670` name
+//! filter.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -80,7 +94,8 @@ use editor_bevy::runtime_inspect::play_session_snapshot;
 use editor_bevy::runtime_service::RuntimeService;
 use editor_bevy::{add_preview_gameplay_systems, PlayMode, PlayPhase, PlaySession};
 use gameplay_runtime::{
-    parse_player_controller, set_manual_clock, snapshot_scene, MatchState, DEFAULT_TICK_DT_SECS,
+    parse_player_controller, set_manual_clock, snapshot_scene, MatchState,
+    SimulationRulesVersion, DEFAULT_TICK_DT_SECS,
 };
 use examples_bevy_harness::{TickInput, inputs_hash};
 use serde_json::{json, Map, Value};
@@ -2590,4 +2605,316 @@ fn task654_summary_is_part_of_idempotent_intention() {
     let after = inspect(&mut service, &session_id);
     assert_eq!(after["tick_count"], json!(1), "{after}");
     assert_eq!(after["revision"], json!(1), "{after}");
+}
+
+/// TASK-670: a scene declaring `simulation_rules_version` —
+/// the same fixture `write_scene` writes, plus that top-level
+/// field (it reaches the service in the document's preserved
+/// extension data, as unknown fields do, ADR-0046 rule 2).
+fn write_scene_declaring(dir: &Path, declaration: Option<Value>) {
+    let scenes = dir.join("scenes");
+    std::fs::create_dir_all(&scenes).unwrap();
+    let mut doc = json!({
+        "version": "0.1",
+        "scene_id": "a627",
+        "name": "A627",
+        "entities": [
+            {"id": "player", "name": "Player", "components": [
+                {"type_id": "editor.Name", "values": {"name": "Player"}},
+                {"type_id": "editor.Transform2D", "values": {
+                    "translation": {"x": 0.0, "y": 0.0},
+                    "rotation": 0.0,
+                    "scale": {"x": 1.0, "y": 1.0}
+                }},
+                {"type_id": "game.PlayerController", "values": {"speed": 200.0, "jump_force": 400.0}}
+            ]}
+        ]
+    });
+    if let Some(declaration) = declaration {
+        doc.as_object_mut()
+            .unwrap()
+            .insert("simulation_rules_version".to_string(), declaration);
+    }
+    std::fs::write(scenes.join("a.scene.json"), format!("{doc}\n")).unwrap();
+}
+
+fn tick_dt_of(snapshot: &Value) -> f64 {
+    snapshot["tick_dt_secs"]
+        .as_f64()
+        .expect("snapshot tick_dt_secs")
+}
+
+fn player_x(snapshot: &Value) -> f64 {
+    player_translation(snapshot)[0]
+        .as_f64()
+        .expect("player x")
+}
+
+/// TASK-670 (AC1): a scene declaring `sim-rules-v2-60hz`
+/// launches at the declared 1/60 s tick — observable in the
+/// launch snapshot, after a step, and in the receipt — and
+/// one physics tick advances the player by `speed * tick_dt`,
+/// not by the historical 0.1 s step.
+#[test]
+fn task670_declared_60hz_scene_launches_at_declared_tick_dt() {
+    let project = TempDir::new("670a");
+    let dir = project.0.clone();
+    write_scene_declaring(&dir, Some(json!("sim-rules-v2-60hz")));
+    let mut service = RuntimeService::new(Some(dir));
+    let launched = service
+        .dispatch_method(
+            "runtime.launch",
+            &params(json!({ "path": "scenes/a.scene.json" })),
+        )
+        .expect("launch declared 60hz scene");
+    let snapshot = &launched["snapshot"];
+    assert_eq!(
+        snapshot["simulation_rules_version"],
+        json!("sim-rules-v2-60hz"),
+        "{launched}"
+    );
+    assert_eq!(snapshot["steps_per_token"], json!(6), "{launched}");
+    assert!(
+        (tick_dt_of(snapshot) - 1.0 / 60.0).abs() < 1e-6,
+        "snapshot honours the declared 1/60s tick: {snapshot}"
+    );
+    let session_id = launched["session_id"].as_str().expect("session id");
+    let stepped = service
+        .dispatch_method(
+            "runtime.step",
+            &params(json!({
+                "session_id": session_id, "ticks": 1, "input": {"right": true}
+            })),
+        )
+        .expect("one physics tick");
+    let after = &stepped["snapshot"];
+    assert!(
+        (tick_dt_of(after) - 1.0 / 60.0).abs() < 1e-6,
+        "stepped snapshot still at the declared tick: {after}"
+    );
+    let dx = player_x(after);
+    assert!(
+        (dx - 200.0 / 60.0).abs() < 0.5,
+        "one 60hz tick at speed 200 moves 10/3, got x={dx}: {after}"
+    );
+    let receipt = service
+        .dispatch_method(
+            "runtime.receipt",
+            &params(json!({ "session_id": session_id })),
+        )
+        .expect("receipt");
+    assert!(
+        (receipt["tick_dt_secs"].as_f64().expect("receipt tick dt") - 1.0 / 60.0).abs() < 1e-6,
+        "receipt bound to the declared tick: {receipt}"
+    );
+}
+
+/// TASK-670 (AC1): a scene with no declared rules keeps the
+/// historical default exactly — 0.1 s tick, one step per
+/// 100 ms token, `speed * 0.1` per tick.
+#[test]
+fn task670_undeclared_scene_keeps_historical_default() {
+    let project = TempDir::new("670b");
+    let dir = project.0.clone();
+    write_scene(&dir);
+    let mut service = RuntimeService::new(Some(dir));
+    let launched = service
+        .dispatch_method(
+            "runtime.launch",
+            &params(json!({ "path": "scenes/a.scene.json" })),
+        )
+        .expect("launch undeclared scene");
+    let snapshot = &launched["snapshot"];
+    assert_eq!(
+        snapshot["simulation_rules_version"],
+        json!("sim-rules-v1-10hz"),
+        "{launched}"
+    );
+    assert_eq!(snapshot["steps_per_token"], json!(1), "{launched}");
+    assert!(
+        (tick_dt_of(snapshot) - 0.1).abs() < 1e-6,
+        "undeclared scene keeps the historical 0.1s tick: {snapshot}"
+    );
+    let session_id = launched["session_id"].as_str().expect("session id");
+    let stepped = service
+        .dispatch_method(
+            "runtime.step",
+            &params(json!({
+                "session_id": session_id, "ticks": 1, "input": {"right": true}
+            })),
+        )
+        .expect("one historical tick");
+    let dx = player_x(&stepped["snapshot"]);
+    assert!(
+        (dx - 20.0).abs() < 0.5,
+        "one 10hz tick at speed 200 moves 20, got x={dx}"
+    );
+}
+
+/// TASK-670 (AC1, rejection side): an unknown declared id
+/// and a non-string declaration stop the launch with the
+/// play-scene diagnostic — no session is created (the next
+/// good launch still takes `runtime-1`).
+#[test]
+fn task670_unknown_or_nonstring_declared_rules_rejected_without_session() {
+    let project = TempDir::new("670c");
+    let dir = project.0.clone();
+    let mut service = RuntimeService::new(Some(dir.clone()));
+
+    write_scene_declaring(&dir, Some(json!("sim-rules-v9-999hz")));
+    let err = expect_err(
+        service.dispatch_method(
+            "runtime.launch",
+            &params(json!({ "path": "scenes/a.scene.json" })),
+        ),
+        "unknown declared rules version",
+    );
+    assert_eq!(err["code"], json!("invalid_input"), "{err}");
+    let message = err["message"].as_str().expect("error message");
+    assert!(
+        message.contains("unknown simulation rules version 'sim-rules-v9-999hz'"),
+        "diagnostic names the found id: {message}"
+    );
+    assert!(
+        message.contains("scenes/a.scene.json"),
+        "diagnostic names the scene: {message}"
+    );
+
+    write_scene_declaring(&dir, Some(json!(60)));
+    let err = expect_err(
+        service.dispatch_method(
+            "runtime.launch",
+            &params(json!({ "path": "scenes/a.scene.json" })),
+        ),
+        "non-string declared rules version",
+    );
+    assert_eq!(err["code"], json!("invalid_input"), "{err}");
+    assert!(
+        err["message"]
+            .as_str()
+            .expect("error message")
+            .contains("must be a string id"),
+        "{err}"
+    );
+
+    // Neither rejection consumed a session id.
+    write_scene_declaring(&dir, Some(json!("sim-rules-v2-60hz")));
+    assert_eq!(launch(&mut service), "runtime-1");
+}
+
+fn nivel3_token(text: &str) -> TickInput {
+    match text {
+        "L" | "LEFT" => TickInput::LEFT,
+        "R" | "RIGHT" => TickInput::RIGHT,
+        "J" | "JUMP" => TickInput::JUMP,
+        "RJ" => TickInput {
+            left: false,
+            right: true,
+            jump: true,
+        },
+        "LJ" => TickInput {
+            left: true,
+            right: false,
+            jump: true,
+        },
+        "." | "-" | "NONE" => TickInput::NONE,
+        other => panic!("unsupported nivel-3 script token {other}"),
+    }
+}
+
+/// TASK-670 (AC2 enabler): the committed nivel-3 scene
+/// declares `sim-rules-v2-60hz`; fed through this service
+/// with the play-scene token expansion (one 100 ms token =
+/// six 1/60 s steps, a single jump edge, stopping at the
+/// terminal step inside the token), it reaches the TASK-667
+/// pattern end state: win, 4/4, player at (530.00085,-244)
+/// within the comparator's 1.0-unit tolerance, after
+/// 451..=456 physics ticks over the 76 tokens. Feeding the
+/// tokens unexpanded (one tick per token) is the 668
+/// divergence this task removes at the host.
+#[test]
+fn task670_declared_60hz_nivel3_expanded_tokens_reach_pattern_win() {
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let project = repo_root.join("examples/lumi/campana/gravedad/project");
+    let mut service = RuntimeService::new(Some(project.clone()));
+    let launched = service
+        .dispatch_method(
+            "runtime.launch",
+            &params(json!({ "path": "scenes/nivel-3.scene.json" })),
+        )
+        .expect("launch nivel-3");
+    let snapshot = &launched["snapshot"];
+    assert_eq!(
+        snapshot["simulation_rules_version"],
+        json!("sim-rules-v2-60hz"),
+        "{launched}"
+    );
+    assert!(
+        (tick_dt_of(snapshot) - 1.0 / 60.0).abs() < 1e-6,
+        "nivel-3 launches at its declared tick: {snapshot}"
+    );
+    let session_id = launched["session_id"]
+        .as_str()
+        .expect("session id")
+        .to_string();
+
+    let script =
+        std::fs::read_to_string(project.join("scripts/nivel-3.win.txt")).expect("win script");
+    let tokens: Vec<TickInput> = script
+        .split(|c: char| c.is_whitespace() || c == ',')
+        .filter(|raw| !raw.is_empty() && !raw.starts_with('#'))
+        .map(|raw| nivel3_token(&raw.to_uppercase()))
+        .collect();
+    assert_eq!(tokens.len(), 76, "committed nivel-3 script token count");
+
+    let rules = SimulationRulesVersion::Current60Hz;
+    let mut rows = 0usize;
+    let mut final_snapshot = launched["snapshot"].clone();
+    for token in &tokens {
+        for step in rules.expand_token(*token) {
+            let stepped = service
+                .dispatch_method(
+                    "runtime.step",
+                    &params(json!({
+                        "session_id": session_id, "ticks": 1,
+                        "input": tick_json(&step)
+                    })),
+                )
+                .expect("expanded step");
+            final_snapshot = stepped["snapshot"].clone();
+            if final_snapshot["match_outcome"] == json!("win")
+                || final_snapshot["match_outcome"] == json!("lose_enemy")
+                || final_snapshot["match_outcome"] == json!("lose_hazard")
+                || final_snapshot["match_outcome"] == json!("lose_fall")
+                || final_snapshot["match_outcome"] == json!("lose_health")
+            {
+                break;
+            }
+        }
+        rows += 1;
+        let outcome = final_snapshot["match_outcome"].as_str().expect("outcome");
+        if outcome != "playing" {
+            break;
+        }
+    }
+    assert_eq!(rows, 76, "all 76 tokens consumed: {final_snapshot}");
+    assert_eq!(final_snapshot["match_outcome"], json!("win"), "{final_snapshot}");
+    assert_eq!(final_snapshot["score"], json!(4), "{final_snapshot}");
+    assert_eq!(final_snapshot["total_pickups"], json!(4), "{final_snapshot}");
+    let ticks = final_snapshot["tick_count"]
+        .as_u64()
+        .expect("final tick count");
+    assert!(
+        (451..=456).contains(&ticks),
+        "win lands inside token 76 at physics tick 451..=456, got {ticks}"
+    );
+    let translation = player_translation(&final_snapshot);
+    let (x, y) = (
+        translation[0].as_f64().expect("player x"),
+        translation[1].as_f64().expect("player y"),
+    );
+    assert!(
+        (x - 530.00085).abs() <= 1.0 && (y + 244.0).abs() <= 1.0,
+        "pattern final player (530.00085,-244) within tolerance, got ({x},{y})"
+    );
 }

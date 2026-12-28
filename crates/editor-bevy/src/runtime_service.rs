@@ -63,6 +63,18 @@
 //!   snapshot (one recomputation per batch). For advances the
 //!   flag is part of the TASK-648 intention fingerprint, so a
 //!   stored summary result replays only under `summary: true`.
+//! - TASK-670 (R24-15b successor): `runtime.launch` honours
+//!   the `simulation_rules_version` the scene declares
+//!   (the play-scene/play-window route, TASK-633): the
+//!   runner is built at that version's tick (visible as
+//!   `tick_dt_secs`/`simulation_rules_version`/
+//!   `steps_per_token` in every snapshot and bound into
+//!   receipts), an undeclared scene keeps the historical
+//!   0.1 s default, and an unknown or non-string id refuses
+//!   the launch. Token expansion stays with the caller
+//!   (`SimulationRulesVersion::expand_token`), exactly as
+//!   play-scene drives it: one 100 ms token is six physics
+//!   steps at 60 Hz with a single jump edge.
 //! - TASK-647 (R24-03): one `runtime.step`/`runtime.run`
 //!   advance confirms atomically — the candidate held input
 //!   and the revision bump land together (+1 exactly when the
@@ -217,6 +229,7 @@ use examples_bevy_harness::{
     RUNTIME_PROTOCOL_VERSION, RUNTIME_STACK_VERSION, ReceiptOutcome, ReceiptTolerances, TickInput,
     ValidationReceipt, current_artefact_id, inputs_hash,
 };
+use gameplay_runtime::SimulationRulesVersion;
 use serde_json::{Map, Value, json};
 
 /// TASK-330: canonical payload caps shared with the MCP
@@ -287,6 +300,10 @@ struct RuntimeSession {
     confirmed_calls: u64,
     /// TASK-628 call cost: ticks actually executed by those calls.
     ticks_executed_total: u64,
+    /// TASK-670: simulation rules version declared by the
+    /// launched scene (historical when undeclared); the
+    /// runner ticks at its `tick_dt`.
+    simulation_rules_version: SimulationRulesVersion,
 }
 
 impl RuntimeSession {
@@ -442,6 +459,30 @@ fn err(code: &str, message: String) -> Value {
 
 fn semantic_err(error: SemanticError) -> Value {
     json!({ "code": error.code(), "message": error.message() })
+}
+
+/// TASK-670: the simulation rules version a scene document
+/// declares, read from the preserved extension data (the
+/// scene JSON top-level `simulation_rules_version` lands
+/// there, ADR-0046 rule 2) — the runtime-service mirror of
+/// play-scene's `declared_rules_version` over the raw JSON:
+/// absent reads as the historical version, a string parses
+/// through [`SimulationRulesVersion::parse`], an unknown id
+/// or a non-string value refuses the launch before any
+/// session exists.
+fn declared_rules_version(
+    doc: &SceneDocument,
+    path: &str,
+) -> Result<SimulationRulesVersion, Value> {
+    match doc.extension_data.get("simulation_rules_version") {
+        None => Ok(SimulationRulesVersion::Historical10Hz),
+        Some(Value::String(id)) => SimulationRulesVersion::parse(id)
+            .map_err(|diagnostic| err("invalid_input", format!("scene {path}: {diagnostic}"))),
+        Some(other) => Err(err(
+            "invalid_input",
+            format!("scene {path}: simulation_rules_version must be a string id, found {other}"),
+        )),
+    }
 }
 
 fn arg_string(params: &Map<String, Value>, key: &str) -> Result<String, Value> {
@@ -945,6 +986,10 @@ impl RuntimeService {
             "runtime_version": RUNTIME_STACK_VERSION,
             "protocol_version": RUNTIME_PROTOCOL_VERSION,
             "tick_dt_secs": runner.tick_dt().as_secs_f32(),
+            // TASK-670: the rules the session actually runs
+            // under, declared by the scene at launch.
+            "simulation_rules_version": session.simulation_rules_version.id(),
+            "steps_per_token": session.simulation_rules_version.steps_per_100ms(),
             "total_events": metrics.total_events,
             "events_truncated": metrics.truncated,
             "entities": entities,
@@ -1097,6 +1142,11 @@ impl RuntimeService {
     fn runtime_launch(&mut self, params: &Map<String, Value>) -> Result<Value, Value> {
         let (doc, _dir) = self.open_scene(params)?;
         let path = arg_string(params, "path")?;
+        // TASK-670: the scene's declared sim-rules set the
+        // runner tick (play-scene's `with_tick_dt` route);
+        // an unknown declaration refuses the launch here,
+        // before any session or runner exists.
+        let simulation_rules_version = declared_rules_version(&doc, &path)?;
         let entities: Vec<SceneAssetEntity> = doc
             .entities
             .iter()
@@ -1168,6 +1218,7 @@ impl RuntimeService {
         let runner = HeadlessRunner::with_options(
             &assets,
             HeadlessOptions {
+                tick_dt_secs: simulation_rules_version.tick_dt_secs(),
                 jump_enabled,
                 ..HeadlessOptions::default()
             },
@@ -1189,6 +1240,7 @@ impl RuntimeService {
             initial_logic_bindings,
             confirmed_calls: 0,
             ticks_executed_total: 0,
+            simulation_rules_version,
         };
         // TASK-654: launch keeps the full snapshot (empty tape).
         let snapshot = Self::snapshot_for(&session_id, &session, false);
