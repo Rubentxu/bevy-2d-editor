@@ -806,15 +806,16 @@ fn decide_apply_impulse(
 ) -> Option<ApplyImpulseDecision> {
     // TASK-147 (d): only a fired trigger (a non-empty Action, or
     // Bool(true) from sensor.always), mirroring
-    // set_animation/emit_signal, decides an impulse. Without this
+    // set_animation/modify_health, decides an impulse. Without this
     // check the impulse fired once at spawn evaluation and on
     // every re-dirty, with no key pressed. An empty Action,
     // Bool(false), any other value or a missing output decides
     // nothing, so re-evaluation leaves the bus without an impulse.
-    let sensor_explanation = match outputs.first() {
-        Some(PortValue::Action(s)) if !s.is_empty() => s.clone(),
-        Some(PortValue::Bool(true)) => "always".to_string(),
-        _ => return None,
+    // TASK-724: the gate is the typed `Trigger::from_first` (its
+    // explanation is the sensor text, or "always" for Bool(true)).
+    let sensor_explanation = match crate::actuator_bus::Trigger::from_first(outputs).explanation() {
+        Some(text) => text.to_string(),
+        None => return None,
     };
     let direction = node
         .field_values
@@ -834,11 +835,8 @@ fn decide_apply_impulse(
         _ => PortValue::Vec2 { x: 0.0, y: force },
     };
     Some(ApplyImpulseDecision {
-        output: crate::actuator_bus::ActuatorOutput {
-            entity_bits,
-            field: "impulse".to_string(),
-            value: vector,
-        },
+        output: crate::actuator_bus::ActuatorIntent::Impulse { value: vector }
+            .to_output(entity_bits),
         sensor_explanation,
     })
 }
@@ -854,10 +852,14 @@ fn submit_impulse_decision(decision: ApplyImpulseDecision) {
         !sensor_explanation.is_empty(),
         "a decided impulse always carries its originating sensor explanation"
     );
-    crate::actuator_bus::submit_actuator_output(
+    // TASK-724: submit through the single typed adapter. The
+    // decision's wire output was built from this same Impulse intent
+    // in `decide_apply_impulse`, so the submitted wire is unchanged.
+    crate::actuator_bus::submit_actuator_intent(
         bevy::prelude::Entity::from_bits(output.entity_bits),
-        &output.field,
-        output.value,
+        crate::actuator_bus::ActuatorIntent::Impulse {
+            value: output.value,
+        },
     );
 }
 
@@ -877,7 +879,10 @@ fn submit_impulse_decision(decision: ApplyImpulseDecision) {
 /// - "actuator.translate" → "translation" (absolute Vec2 from field_values
 ///   "x"/"y", only when the trigger input fired, TASK-163)
 fn submit_actuator_outputs_from_node(node: &LogicNode, outputs: &[PortValue], entity_bits: u64) {
-    use crate::actuator_bus::submit_actuator_output;
+    // TASK-724: every branch decides a typed `ActuatorIntent` and
+    // submits it through the single `submit_actuator_intent`
+    // adapter; trigger gates come from the typed `Trigger`.
+    use crate::actuator_bus::{ActuatorIntent, SignalId, Trigger, submit_actuator_intent};
     use bevy::prelude::Entity;
 
     let entity = Entity::from_bits(entity_bits);
@@ -917,34 +922,29 @@ fn submit_actuator_outputs_from_node(node: &LogicNode, outputs: &[PortValue], en
                 .get("speed")
                 .and_then(|v| v.as_f64())
                 .unwrap_or(200.0) as f32;
-            let triggered = matches!(
-                outputs.first(),
-                Some(PortValue::Action(s)) if !s.is_empty()
-            ) || matches!(outputs.first(), Some(PortValue::Bool(true)));
+            let triggered = Trigger::from_first(outputs).is_fired();
             let signed = if triggered { speed } else { 0.0 };
-            match direction {
-                "up" => submit_actuator_output(entity, "velocity_y", PortValue::Float(signed)),
-                "down" => submit_actuator_output(entity, "velocity_y", PortValue::Float(-signed)),
-                "left" => submit_actuator_output(entity, "velocity_x", PortValue::Float(-signed)),
-                _ => submit_actuator_output(entity, "velocity_x", PortValue::Float(signed)),
-            }
+            let intent = match direction {
+                "up" => ActuatorIntent::VelocityY(signed),
+                "down" => ActuatorIntent::VelocityY(-signed),
+                "left" => ActuatorIntent::VelocityX(-signed),
+                _ => ActuatorIntent::VelocityX(signed),
+            };
+            submit_actuator_intent(entity, intent);
             return;
         }
         "actuator.modify_health" => {
-            // Same trigger gate as emit_signal/set_animation: only a fired
+            // Same standard trigger gate as set_animation: only a fired
             // Action or Bool(true) (sensor.always) submits the delta; an
             // unfired Action("") must not emit health_delta.
-            let triggered = matches!(
-                outputs.first(),
-                Some(PortValue::Action(s)) if !s.is_empty()
-            ) || matches!(outputs.first(), Some(PortValue::Bool(true)));
+            let triggered = Trigger::from_first(outputs).is_fired();
             let delta: f32 = node
                 .field_values
                 .get("delta")
                 .and_then(|v| v.as_f64())
                 .unwrap_or(0.0) as f32;
             if triggered {
-                submit_actuator_output(entity, "health_delta", PortValue::Float(delta));
+                submit_actuator_intent(entity, ActuatorIntent::HealthDelta(delta));
             }
             return;
         }
@@ -954,16 +954,19 @@ fn submit_actuator_outputs_from_node(node: &LogicNode, outputs: &[PortValue], en
                 .get("signal_id")
                 .and_then(|v| v.as_str())
                 .unwrap_or("unknown");
-            // Check if the trigger input was received (passthrough Action)
-            let triggered = outputs
-                .first()
-                .and_then(|v| match v {
-                    PortValue::Action(s) => Some(!s.is_empty()),
-                    _ => Some(false),
-                })
-                .unwrap_or(false);
-            if triggered {
-                submit_actuator_output(entity, signal_id, PortValue::Action(signal_id.to_string()));
+            // TASK-724 AC2: emit_signal's gate is historically
+            // distinct — only a fired Action emits; Bool(true) from
+            // sensor.always does NOT (see the Trigger matrix in
+            // editor-model). Characterized as-is, not silently
+            // unified with the standard gate.
+            if !Trigger::from_first_signal(outputs).is_fired() {
+                return;
+            }
+            // TASK-724 AC1: signal ids are validated typed values; an
+            // empty/whitespace id submits nothing (the legacy
+            // producer submitted it verbatim as an empty wire field).
+            if let Ok(signal) = SignalId::new(signal_id) {
+                submit_actuator_intent(entity, ActuatorIntent::EmitSignal { signal });
             }
             return;
         }
@@ -972,10 +975,7 @@ fn submit_actuator_outputs_from_node(node: &LogicNode, outputs: &[PortValue], en
             // controller.compare) or Bool(true) (sensor.always, the
             // evaluate-once-at-spawn chain). An unfired marker sensor
             // emits Action("") and must NOT switch clips.
-            let triggered = matches!(
-                outputs.first(),
-                Some(PortValue::Action(s)) if !s.is_empty()
-            ) || matches!(outputs.first(), Some(PortValue::Bool(true)));
+            let triggered = Trigger::from_first(outputs).is_fired();
             if triggered {
                 let clip = node
                     .field_values
@@ -989,12 +989,8 @@ fn submit_actuator_outputs_from_node(node: &LogicNode, outputs: &[PortValue], en
                     crate::preview_runtime::warn_animation_clip(
                         "[editor-bevy] actuator.set_animation emitted an empty clip name; ignored",
                     );
-                } else {
-                    submit_actuator_output(
-                        entity,
-                        "animation",
-                        PortValue::Action(clip.to_string()),
-                    );
+                } else if let Ok(intent) = ActuatorIntent::set_animation(clip.to_string()) {
+                    submit_actuator_intent(entity, intent);
                 }
             }
             return;
@@ -1007,10 +1003,7 @@ fn submit_actuator_outputs_from_node(node: &LogicNode, outputs: &[PortValue], en
             // (Action(""), Bool(false), or a disconnected node)
             // submits nothing, so the entity is never snapped to
             // the (0, 0) fallback.
-            let triggered = matches!(
-                outputs.first(),
-                Some(PortValue::Action(s)) if !s.is_empty()
-            ) || matches!(outputs.first(), Some(PortValue::Bool(true)));
+            let triggered = Trigger::from_first(outputs).is_fired();
             if triggered {
                 let x = node
                     .field_values
@@ -1022,7 +1015,12 @@ fn submit_actuator_outputs_from_node(node: &LogicNode, outputs: &[PortValue], en
                     .get("y")
                     .and_then(|v| v.as_f64())
                     .unwrap_or(0.0) as f32;
-                submit_actuator_output(entity, "translation", PortValue::Vec2 { x, y });
+                submit_actuator_intent(
+                    entity,
+                    ActuatorIntent::Translation {
+                        value: PortValue::Vec2 { x, y },
+                    },
+                );
             }
             return;
         }
@@ -1039,7 +1037,20 @@ fn submit_actuator_outputs_from_node(node: &LogicNode, outputs: &[PortValue], en
     };
 
     for output in outputs.iter() {
-        submit_actuator_output(entity, field, output.clone());
+        // Passthrough extensions: classify onto the wire once and
+        // submit through the same typed adapter; shapes the intent
+        // layer rejects are conserved verbatim as Extension.
+        let wire = crate::actuator_bus::ActuatorOutput {
+            entity_bits,
+            field: field.to_string(),
+            value: output.clone(),
+        };
+        let intent =
+            ActuatorIntent::from_output(&wire).unwrap_or_else(|_| ActuatorIntent::Extension {
+                field: field.to_string(),
+                value: output.clone(),
+            });
+        submit_actuator_intent(entity, intent);
     }
 }
 
@@ -3471,6 +3482,69 @@ mod integration_tests {
             "expected no output when not triggered, got {:?}",
             outputs
         );
+    }
+
+    // TASK-724 AC2: emit_signal's distinct trigger semantics,
+    // characterized before consolidation (module matrix in
+    // editor-model) — only a fired Action emits; Bool(true) from
+    // sensor.always does NOT, unlike the standard gate
+    // modify_health/set_animation use.
+    #[test]
+    fn test_emit_signal_trigger_matrix() {
+        use crate::actuator_bus::drain_actuator_outputs;
+
+        crate::actuator_bus::test_helpers::install_fresh_session();
+        let _ = drain_actuator_outputs();
+
+        let node = LogicNode {
+            node_id: NodeId::new("es"),
+            role: LogicNodeRole::Actuator,
+            node_type_id: NodeTypeId::new("actuator.emit_signal"),
+            field_values: serde_json::json!({ "signal_id": "player_nearby" }),
+            controller_id: None,
+        };
+
+        // Fired Action emits: field = signal_id, value = Action(signal_id).
+        submit_actuator_outputs_from_node(
+            &node,
+            &[PortValue::Action("triggered".to_string())],
+            4242,
+        );
+        let outputs = drain_actuator_outputs();
+        assert_eq!(outputs.len(), 1, "got: {outputs:?}");
+        assert_eq!(outputs[0].entity_bits, 4242);
+        assert_eq!(outputs[0].field, "player_nearby");
+        assert_eq!(
+            outputs[0].value,
+            PortValue::Action("player_nearby".to_string())
+        );
+
+        // Distinct legacy semantics: Bool(true) does not emit.
+        submit_actuator_outputs_from_node(&node, &[PortValue::Bool(true)], 4242);
+        assert!(
+            drain_actuator_outputs().is_empty(),
+            "Bool(true) must not emit a signal (distinct emit_signal gate)"
+        );
+
+        // Unfired shapes emit nothing.
+        for outputs_in in [
+            vec![PortValue::Action(String::new())],
+            vec![PortValue::Bool(false)],
+            vec![],
+        ] {
+            submit_actuator_outputs_from_node(&node, &outputs_in, 4242);
+            assert!(drain_actuator_outputs().is_empty(), "{outputs_in:?}");
+        }
+
+        // TASK-724 AC1: validated SignalId — a blank id submits nothing.
+        let mut blank = node.clone();
+        blank.field_values = serde_json::json!({ "signal_id": "  " });
+        submit_actuator_outputs_from_node(
+            &blank,
+            &[PortValue::Action("triggered".to_string())],
+            4242,
+        );
+        assert!(drain_actuator_outputs().is_empty());
     }
 
     // TASK-147 (b)+(d): the jump chain (key sensor -> gate with a

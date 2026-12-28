@@ -3917,6 +3917,14 @@ pub fn integrate_preview_velocity(
 }
 
 /// Actuator output enum for preview-mode logic evaluation.
+///
+/// Historical shape (TASK-60): both variants are realized on the
+/// actuator bus as typed `ActuatorIntent`s (TASK-724) —
+/// `ApplyImpulse` as `ActuatorIntent::Impulse`, `SetAnimation` as
+/// `ActuatorIntent::SetAnimation` — consumed by
+/// `apply_actuator_outputs` (play) and
+/// `apply_actuator_outputs_in_preview` (edit). Kept as the
+/// documented preview-mode vocabulary; no producer emits it.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PreviewActuatorOutput {
     /// Apply an impulse vector to velocity.
@@ -3999,18 +4007,21 @@ pub fn apply_actuator_outputs_in_preview(
             // intent is a diagnosed no-op, never a silent change; an
             // undefined clip name is diagnosed at drain time in
             // `advance_animation_clips`.
-            if output.field == "animation" {
-                if output.entity_bits == entity_bits {
-                    let clip_name = match &output.value {
-                        PortValue::Action(name) => name.clone(),
-                        _ => String::new(),
-                    };
-                    if clip_name.trim().is_empty() {
-                        warn_animation_clip(&format!(
-                            "[editor-bevy] SetAnimation from logic on entity {} has an empty clip name; ignored",
-                            entity_bits
-                        ));
-                    } else {
+            // TASK-724: single typed routing — classify once and
+            // match the intent, mirroring `apply_single_output` in
+            // actuator_bus.rs. TASK-164 parity: translation assigns
+            // the absolute `Transform.translation` destination
+            // (Vec2 sets x/y, Float sets only x), never Velocity.
+            // TASK-147: continuous-drive axes are absolute
+            // velocities, not deltas — never fold them into the
+            // generic accumulate below. All three intents route
+            // strictly by entity_bits; the generic value accumulate
+            // remains the legacy fallthrough for impulse and
+            // extension fields in edit mode.
+            let intent = crate::actuator_bus::ActuatorIntent::from_output(&output);
+            match intent {
+                Ok(crate::actuator_bus::ActuatorIntent::SetAnimation { clip: clip_name }) => {
+                    if output.entity_bits == entity_bits {
                         match (stable_id, anim_binding, playback.as_deref_mut()) {
                             (Some(stable), Some(_), Some(playback)) => {
                                 queue_logic_set_clip(playback, &stable.0, &clip_name)
@@ -4029,46 +4040,48 @@ pub fn apply_actuator_outputs_in_preview(
                             )),
                         }
                     }
+                    continue;
                 }
-                continue;
-            }
-            // TASK-164: `actuator.translate` intent (bus field
-            // "translation"). Play assigns it as an absolute
-            // `Transform.translation` destination (`apply_single_output`
-            // in `actuator_bus.rs`: Vec2 sets x/y, Float sets only x);
-            // edit mode must match instead of adding it to Velocity.
-            // Routed strictly by entity_bits, like "animation" above.
-            if output.field == "translation" {
-                if output.entity_bits == entity_bits {
-                    if let Some(t) = transform.as_mut() {
-                        match &output.value {
-                            PortValue::Vec2 { x, y } => {
-                                t.translation.x = *x;
-                                t.translation.y = *y;
+                Ok(crate::actuator_bus::ActuatorIntent::Translation { value }) => {
+                    if output.entity_bits == entity_bits {
+                        if let Some(t) = transform.as_mut() {
+                            match value {
+                                PortValue::Vec2 { x, y } => {
+                                    t.translation.x = x;
+                                    t.translation.y = y;
+                                }
+                                PortValue::Float(v) => {
+                                    t.translation.x = v;
+                                }
+                                _ => {}
                             }
-                            PortValue::Float(v) => {
-                                t.translation.x = *v;
-                            }
-                            _ => {}
                         }
                     }
+                    continue;
                 }
-                continue;
-            }
-            // TASK-147: continuous-drive axes are absolute velocities,
-            // not deltas — never fold them into the generic accumulate
-            // below (a Float would otherwise land on vy).
-            if output.field == "velocity_x" || output.field == "velocity_y" {
-                if output.entity_bits == entity_bits {
-                    if let PortValue::Float(v) = output.value {
-                        if output.field == "velocity_x" {
-                            velocity.linvel.x = v;
-                        } else {
-                            velocity.linvel.y = v;
-                        }
+                Ok(crate::actuator_bus::ActuatorIntent::VelocityX(v)) => {
+                    if output.entity_bits == entity_bits {
+                        velocity.linvel.x = v;
                     }
+                    continue;
                 }
-                continue;
+                Ok(crate::actuator_bus::ActuatorIntent::VelocityY(v)) => {
+                    if output.entity_bits == entity_bits {
+                        velocity.linvel.y = v;
+                    }
+                    continue;
+                }
+                Err(crate::actuator_bus::ActuatorIntentError::EmptyClipName) => {
+                    // Unusable clip name: diagnosed no-op (play parity).
+                    if output.entity_bits == entity_bits {
+                        warn_animation_clip(&format!(
+                            "[editor-bevy] SetAnimation from logic on entity {} has an empty clip name; ignored",
+                            entity_bits
+                        ));
+                    }
+                    continue;
+                }
+                _ => {}
             }
             match output.value {
                 PortValue::Vec2 { x, y } => {

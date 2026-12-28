@@ -412,5 +412,6 @@ pub use world_studio::{
 
 // H2.5 Block A — runtime coordination types
 pub use runtime::{
-    ActuatorBus, ActuatorOutput, HotReloadRequest, LinearBus, PlayModeRequest, PortValue,
+    ActuatorBus, ActuatorIntent, ActuatorIntentError, ActuatorOutput, HotReloadRequest, LinearBus,
+    PlayModeRequest, PortValue, SignalId, Trigger,
 };

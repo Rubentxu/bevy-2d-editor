@@ -9,13 +9,20 @@
 //! - `ActuatorOutput` / `ActuatorBus`: typed payload + FIFO queue (in editor_model::runtime)
 //! - `submit_actuator_output()`: called by actuator evaluators; pushes to session bus
 //! - `apply_actuator_outputs`: Bevy system that drains the session bus and writes to components
+//!
+//! TASK-724: interpretation is typed above the wire — producers submit
+//! `ActuatorIntent`s through `submit_actuator_intent` (the single
+//! adapter onto the wire/delivery port) and consumers route through
+//! `ActuatorIntent::from_output`, so the same intent produces the
+//! same effect in Preview, Player and headless profiles.
 
 use bevy::prelude::*;
-use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
 use crate::logic_evaluator::PortValue;
-pub use editor_model::runtime::{ActuatorBus, ActuatorOutput};
+pub use editor_model::runtime::{
+    ActuatorBus, ActuatorIntent, ActuatorIntentError, ActuatorOutput, SignalId, Trigger,
+};
 
 // TASK-612: movement-intent routing needs the shared platform body
 // and movement-owner resolution from `gameplay-runtime` (the crate
@@ -109,18 +116,33 @@ pub fn drain_actuator_outputs() -> Vec<ActuatorOutput> {
 /// Submit one actuator output to `world`'s explicit delivery
 /// resource (TASK-702): the narrow port the world itself carries,
 /// with no session consulted. A no-op when the world has none.
-pub fn submit_actuator_output_to(
-    world: &World,
-    entity: Entity,
-    field: &str,
-    value: PortValue,
-) {
+pub fn submit_actuator_output_to(world: &World, entity: Entity, field: &str, value: PortValue) {
     let output = ActuatorOutput {
         entity_bits: entity.to_bits(),
         field: field.to_string(),
         value,
     };
     crate::ports_bridge::deliver_actuator_output_to_world(world, output);
+}
+
+/// Submit one typed [`ActuatorIntent`] through the narrow delivery
+/// port (TASK-724): the single adapter from typed intent to wire
+/// output (`ActuatorIntent::to_output`) and delivery, shared by
+/// every producer in Preview, Player and headless profiles.
+/// `submit_actuator_output` remains the raw wire-level twin for
+/// literal field/value submissions.
+pub fn submit_actuator_intent(entity: Entity, intent: ActuatorIntent) {
+    crate::ports_bridge::deliver_actuator_output(intent.to_output(entity.to_bits()));
+}
+
+/// Submit one typed [`ActuatorIntent`] to `world`'s explicit
+/// delivery resource (TASK-702 + TASK-724): the per-world twin of
+/// [`submit_actuator_intent`], with no session consulted.
+pub fn submit_actuator_intent_to(world: &World, entity: Entity, intent: ActuatorIntent) {
+    crate::ports_bridge::deliver_actuator_output_to_world(
+        world,
+        intent.to_output(entity.to_bits()),
+    );
 }
 
 /// Drain `world`'s explicit delivery resource (TASK-702); empty
@@ -133,7 +155,8 @@ pub fn drain_actuator_outputs_from(world: &World) -> Vec<ActuatorOutput> {
 ///
 /// For each `ActuatorOutput`:
 /// 1. Reconstruct the Bevy `Entity` from `entity_bits`
-/// 2. Match on `field` name to write the typed `PortValue`
+/// 2. Interpret it as a typed `ActuatorIntent` (TASK-724 single
+///    routing) and write the typed `PortValue` it carries
 ///
 /// Impulse force → velocity-delta scale (TASK-147): the recipe's
 /// `force: 1.0` becomes a 650 px/s velocity change. A jump impulse of
@@ -244,23 +267,30 @@ pub fn apply_actuator_outputs(
         // ArrowRight arrives alongside the released ArrowLeft's 0.0 —
         // applying them in order would let evaluation order kill the
         // drive. Rule: last non-zero value wins; all-zero => axis 0.
-        let resolved_axis = |field: &str| -> Option<f32> {
-            let mut any = false;
-            let mut last_nonzero: Option<f32> = None;
-            for output in &entity_outputs {
-                if output.field == field {
-                    if let PortValue::Float(v) = output.value {
-                        any = true;
-                        if v != 0.0 {
-                            last_nonzero = Some(v);
-                        }
+        // TASK-724: arbitration reads the typed intent, not the wire
+        // field string (VelocityX/VelocityY only arise from a Float
+        // payload, exactly the shapes arbitrated before).
+        let (mut vx_any, mut vx_last, mut vy_any, mut vy_last) =
+            (false, None::<f32>, false, None::<f32>);
+        for output in &entity_outputs {
+            match ActuatorIntent::from_output(output) {
+                Ok(ActuatorIntent::VelocityX(v)) => {
+                    vx_any = true;
+                    if v != 0.0 {
+                        vx_last = Some(v);
                     }
                 }
+                Ok(ActuatorIntent::VelocityY(v)) => {
+                    vy_any = true;
+                    if v != 0.0 {
+                        vy_last = Some(v);
+                    }
+                }
+                _ => {}
             }
-            any.then(|| last_nonzero.unwrap_or(0.0))
-        };
-        let resolved_vx = resolved_axis("velocity_x");
-        let resolved_vy = resolved_axis("velocity_y");
+        }
+        let resolved_vx = vx_any.then(|| vx_last.unwrap_or(0.0));
+        let resolved_vy = vy_any.then(|| vy_last.unwrap_or(0.0));
 
         // TASK-612 single movement owner: movement intents
         // (impulse/velocity_*) apply only when the logic route owns
@@ -294,23 +324,28 @@ pub fn apply_actuator_outputs(
         // activation, not extra hits.
         let mut health_applied = false;
         for output in entity_outputs {
-            if output.field == "health_delta" {
-                if health_applied {
+            // TASK-724: the per-drain gates read the typed intent.
+            // Shapes the intent rejects (non-Float health/velocity,
+            // non-vec/float impulse) fall through to
+            // `apply_single_output`, which no-ops them exactly as the
+            // legacy field checks did.
+            match ActuatorIntent::from_output(output) {
+                Ok(ActuatorIntent::HealthDelta(delta)) => {
+                    if !health_applied {
+                        if let Ok(mut health) = healths.get_mut(entity) {
+                            let tick = match_state.as_deref().map(|s| s.tick).unwrap_or(0);
+                            health_applied = health.apply_delta(delta, tick);
+                        }
+                    }
                     continue;
                 }
-                if let PortValue::Float(delta) = output.value {
-                    if let Ok(mut health) = healths.get_mut(entity) {
-                        let tick = match_state.as_deref().map(|s| s.tick).unwrap_or(0);
-                        health_applied = health.apply_delta(delta, tick);
-                    }
+                Ok(ActuatorIntent::VelocityX(_)) | Ok(ActuatorIntent::VelocityY(_)) => {
+                    continue; // applied once, arbitrated above
                 }
-                continue;
-            }
-            if output.field == "velocity_x" || output.field == "velocity_y" {
-                continue; // applied once, arbitrated above
-            }
-            if output.field == "impulse" && !logic_moves {
-                continue;
+                Ok(ActuatorIntent::Impulse { .. }) if !logic_moves => {
+                    continue;
+                }
+                _ => {}
             }
             apply_single_output(
                 entity,
@@ -356,32 +391,55 @@ fn apply_single_output(
     anim_bindings: &Query<&crate::preview_runtime::AnimationBinding>,
     playback: Option<&mut crate::preview_runtime::AnimationPlayback>,
 ) {
-    match output.field.as_str() {
+    // TASK-724: single typed routing — classify the wire output once
+    // and match on the intent. Rejected shapes no-op here exactly as
+    // the legacy field match did, except an unusable animation clip
+    // name, which keeps its diagnosed warning.
+    let intent = match ActuatorIntent::from_output(output) {
+        Ok(intent) => intent,
+        Err(ActuatorIntentError::EmptyClipName) => {
+            crate::preview_runtime::warn_animation_clip(&format!(
+                "[editor-bevy] SetAnimation from logic on entity {} has an empty clip name; ignored",
+                output.entity_bits
+            ));
+            return;
+        }
+        Err(_) => return,
+    };
+    match intent {
         // ── Transform fields ────────────────────────────────────────────────
-        "translation" => {
+        ActuatorIntent::Translation { value } => {
             if let Ok(mut t) = transforms.get_mut(entity) {
-                if let PortValue::Vec2 { x, y } = &output.value {
-                    t.translation.x = *x;
-                    t.translation.y = *y;
-                } else if let PortValue::Float(v) = &output.value {
-                    t.translation.x = *v;
+                match value {
+                    PortValue::Vec2 { x, y } => {
+                        t.translation.x = x;
+                        t.translation.y = y;
+                    }
+                    PortValue::Float(v) => {
+                        t.translation.x = v;
+                    }
+                    _ => {}
                 }
             }
         }
-        "rotation" => {
+        ActuatorIntent::Rotation { value } => {
             if let Ok(mut t) = transforms.get_mut(entity) {
-                if let PortValue::Float(r) = &output.value {
-                    t.rotation = Quat::from_rotation_z(*r);
+                if let PortValue::Float(r) = value {
+                    t.rotation = Quat::from_rotation_z(r);
                 }
             }
         }
-        "scale" => {
+        ActuatorIntent::Scale { value } => {
             if let Ok(mut t) = transforms.get_mut(entity) {
-                if let PortValue::Vec2 { x, y } = &output.value {
-                    t.scale.x = *x;
-                    t.scale.y = *y;
-                } else if let PortValue::Float(s) = &output.value {
-                    t.scale = Vec3::splat(*s);
+                match value {
+                    PortValue::Vec2 { x, y } => {
+                        t.scale.x = x;
+                        t.scale.y = y;
+                    }
+                    PortValue::Float(s) => {
+                        t.scale = Vec3::splat(s);
+                    }
+                    _ => {}
                 }
             }
         }
@@ -389,14 +447,18 @@ fn apply_single_output(
         // ── Sprite fields ─────────────────────────────────────────────────
         // Note: Color mutation via PortValue is simplified. Full rgba support
         // would require extending PortValue or a richer type.
-        "color" => {
+        ActuatorIntent::Color { value } => {
             if let Ok(mut s) = sprites.get_mut(entity) {
-                if let PortValue::Vec2 { x: r, y: g } = &output.value {
-                    // Vec2 interpreted as {r, g}; full support would need b and a
-                    s.color = Color::srgba(r.clamp(0.0, 1.0), g.clamp(0.0, 1.0), 1.0, 1.0);
-                } else if let PortValue::Float(v) = &output.value {
-                    let intensity = v.clamp(0.0, 1.0);
-                    s.color = Color::srgba(intensity, intensity, intensity, 1.0);
+                match value {
+                    PortValue::Vec2 { x: r, y: g } => {
+                        // Vec2 interpreted as {r, g}; full support would need b and a
+                        s.color = Color::srgba(r.clamp(0.0, 1.0), g.clamp(0.0, 1.0), 1.0, 1.0);
+                    }
+                    PortValue::Float(v) => {
+                        let intensity = v.clamp(0.0, 1.0);
+                        s.color = Color::srgba(intensity, intensity, intensity, 1.0);
+                    }
+                    _ => {}
                 }
             }
         }
@@ -407,40 +469,23 @@ fn apply_single_output(
         // No stable id / no AnimationBinding means no registered
         // animation consumer: diagnosed no-op. An undefined clip name on
         // a bound entity is diagnosed when the queue drains.
-        "animation" => {
-            let clip_name = match &output.value {
-                PortValue::Action(name) => name.clone(),
-                _ => String::new(),
-            };
-            if clip_name.trim().is_empty() {
-                crate::preview_runtime::warn_animation_clip(&format!(
-                    "[editor-bevy] SetAnimation from logic on entity {} has an empty clip name; ignored",
-                    output.entity_bits
-                ));
-            } else {
-                match (stable_ids.get(entity), anim_bindings.get(entity), playback) {
-                    (Ok(stable), Ok(_), Some(playback)) => {
-                        crate::preview_runtime::queue_logic_set_clip(
-                            playback, &stable.0, &clip_name,
-                        )
-                    }
-                    (Ok(stable), Ok(_), None) => {
-                        crate::preview_runtime::warn_animation_clip(&format!(
-                            "[editor-bevy] SetAnimation clip '{}' from logic on entity {} but this app has no animation playback resource (no animation consumer); ignored",
-                            clip_name, stable.0
-                        ))
-                    }
-                    (Ok(stable), Err(_), _) => {
-                        crate::preview_runtime::warn_animation_clip(&format!(
-                            "[editor-bevy] SetAnimation clip '{}' from logic on entity {} which has no clip binding (no animation consumer); ignored",
-                            clip_name, stable.0
-                        ))
-                    }
-                    _ => crate::preview_runtime::warn_animation_clip(&format!(
-                        "[editor-bevy] SetAnimation clip '{}' from logic on entity {} with no stable id (no animation consumer); ignored",
-                        clip_name, output.entity_bits
-                    )),
+        ActuatorIntent::SetAnimation { clip: clip_name } => {
+            match (stable_ids.get(entity), anim_bindings.get(entity), playback) {
+                (Ok(stable), Ok(_), Some(playback)) => {
+                    crate::preview_runtime::queue_logic_set_clip(playback, &stable.0, &clip_name)
                 }
+                (Ok(stable), Ok(_), None) => crate::preview_runtime::warn_animation_clip(&format!(
+                    "[editor-bevy] SetAnimation clip '{}' from logic on entity {} but this app has no animation playback resource (no animation consumer); ignored",
+                    clip_name, stable.0
+                )),
+                (Ok(stable), Err(_), _) => crate::preview_runtime::warn_animation_clip(&format!(
+                    "[editor-bevy] SetAnimation clip '{}' from logic on entity {} which has no clip binding (no animation consumer); ignored",
+                    clip_name, stable.0
+                )),
+                _ => crate::preview_runtime::warn_animation_clip(&format!(
+                    "[editor-bevy] SetAnimation clip '{}' from logic on entity {} with no stable id (no animation consumer); ignored",
+                    clip_name, output.entity_bits
+                )),
             }
         }
 
@@ -451,48 +496,48 @@ fn apply_single_output(
         // Space mid-air never adds velocity. Down/left/right impulses
         // apply unconditionally. No Velocity component => no-op:
         // preview spawns attach one to every LogicBinding entity.
-        "impulse" => {
+        ActuatorIntent::Impulse { value } => {
             // TASK-612: body carriers route the impulse to the
             // shared platform body (its single integrator consumes
             // it this tick); Velocity-only actors keep the preview
             // route. Same grounded gate and scale either way.
             if let Ok(mut body) = bodies.get_mut(entity) {
-                match &output.value {
+                match value {
                     PortValue::Vec2 { x, y } => {
-                        if *y > 0.0 && body.grounded {
+                        if y > 0.0 && body.grounded {
                             body.velocity[1] += y * IMPULSE_VELOCITY_SCALE;
-                        } else if *y < 0.0 {
+                        } else if y < 0.0 {
                             body.velocity[1] += y * IMPULSE_VELOCITY_SCALE;
                         }
-                        if *x != 0.0 {
+                        if x != 0.0 {
                             body.velocity[0] += x * IMPULSE_VELOCITY_SCALE;
                         }
                     }
                     PortValue::Float(v) => {
-                        if *v > 0.0 && body.grounded {
+                        if v > 0.0 && body.grounded {
                             body.velocity[1] += v * IMPULSE_VELOCITY_SCALE;
-                        } else if *v < 0.0 {
+                        } else if v < 0.0 {
                             body.velocity[1] += v * IMPULSE_VELOCITY_SCALE;
                         }
                     }
                     _ => {}
                 }
             } else if let Ok(mut velocity) = velocities.get_mut(entity) {
-                match &output.value {
+                match value {
                     PortValue::Vec2 { x, y } => {
-                        if *y > 0.0 && velocity.grounded {
+                        if y > 0.0 && velocity.grounded {
                             velocity.linvel.y += y * IMPULSE_VELOCITY_SCALE;
-                        } else if *y < 0.0 {
+                        } else if y < 0.0 {
                             velocity.linvel.y += y * IMPULSE_VELOCITY_SCALE;
                         }
-                        if *x != 0.0 {
+                        if x != 0.0 {
                             velocity.linvel.x += x * IMPULSE_VELOCITY_SCALE;
                         }
                     }
                     PortValue::Float(v) => {
-                        if *v > 0.0 && velocity.grounded {
+                        if v > 0.0 && velocity.grounded {
                             velocity.linvel.y += v * IMPULSE_VELOCITY_SCALE;
-                        } else if *v < 0.0 {
+                        } else if v < 0.0 {
                             velocity.linvel.y += v * IMPULSE_VELOCITY_SCALE;
                         }
                     }
@@ -501,8 +546,15 @@ fn apply_single_output(
             }
         }
 
-        // Unknown field — no-op (extensible without breaking)
-        _ => {}
+        // Velocity/health are arbitrated once per drain above;
+        // EmitSignal has no component writer (its consumers gate on
+        // the wire field downstream); Extension fields are conserved
+        // on the bus and no-op here (extensible without breaking).
+        ActuatorIntent::VelocityX(_)
+        | ActuatorIntent::VelocityY(_)
+        | ActuatorIntent::HealthDelta(_)
+        | ActuatorIntent::EmitSignal { .. }
+        | ActuatorIntent::Extension { .. } => {}
     }
 }
 
@@ -855,14 +907,31 @@ mod tests {
         world.insert_resource(ActuatorDelivery::in_memory());
         let entity = Entity::from_bits(702_001);
 
-        submit_actuator_output_to(&world, entity, "impulse", PortValue::Vec2 { x: 0.0, y: 1.0 });
-        submit_actuator_output_to(&world, entity, "translation", PortValue::Vec2 { x: 3.0, y: 4.0 });
+        submit_actuator_output_to(
+            &world,
+            entity,
+            "impulse",
+            PortValue::Vec2 { x: 0.0, y: 1.0 },
+        );
+        submit_actuator_output_to(
+            &world,
+            entity,
+            "translation",
+            PortValue::Vec2 { x: 3.0, y: 4.0 },
+        );
 
         let outputs = drain_actuator_outputs_from(&world);
-        assert_eq!(outputs.len(), 2, "both outputs queued on the world's own port");
+        assert_eq!(
+            outputs.len(),
+            2,
+            "both outputs queued on the world's own port"
+        );
         assert_eq!(outputs[0].field, "impulse", "FIFO order preserved");
         assert_eq!(outputs[1].field, "translation");
-        assert!(drain_actuator_outputs_from(&world).is_empty(), "drained world is empty");
+        assert!(
+            drain_actuator_outputs_from(&world).is_empty(),
+            "drained world is empty"
+        );
     }
 
     // TASK-702 AC3: two worlds do not share delivery state.
@@ -876,16 +945,84 @@ mod tests {
         world_b.insert_resource(ActuatorDelivery::in_memory());
         let entity = Entity::from_bits(702_002);
 
-        submit_actuator_output_to(&world_a, entity, "impulse", PortValue::Vec2 { x: 0.0, y: 1.0 });
-        submit_actuator_output_to(&world_b, entity, "translation", PortValue::Vec2 { x: 9.0, y: 9.0 });
+        submit_actuator_output_to(
+            &world_a,
+            entity,
+            "impulse",
+            PortValue::Vec2 { x: 0.0, y: 1.0 },
+        );
+        submit_actuator_output_to(
+            &world_b,
+            entity,
+            "translation",
+            PortValue::Vec2 { x: 9.0, y: 9.0 },
+        );
 
         let b_outputs = drain_actuator_outputs_from(&world_b);
         assert_eq!(b_outputs.len(), 1);
-        assert_eq!(b_outputs[0].field, "translation", "world B sees only its own output");
+        assert_eq!(
+            b_outputs[0].field, "translation",
+            "world B sees only its own output"
+        );
 
         let a_outputs = drain_actuator_outputs_from(&world_a);
         assert_eq!(a_outputs.len(), 1);
-        assert_eq!(a_outputs[0].field, "impulse", "world A output untouched by B's drain");
+        assert_eq!(
+            a_outputs[0].field, "impulse",
+            "world A output untouched by B's drain"
+        );
+    }
+
+    // TASK-724 AC3: the same typed intent produces the same wire
+    // output through the session/ambient route (Preview), the
+    // explicit per-world resource (Player/headless apps) and the
+    // in-memory fake port, and reads back as the same intent.
+    #[test]
+    fn test_same_intent_same_wire_across_delivery_routes() {
+        use crate::ports_bridge::{
+            ActuatorDelivery, ActuatorDeliveryPort, InMemoryActuatorDelivery,
+        };
+
+        let entity = Entity::from_bits(724_001);
+        let intent = ActuatorIntent::Impulse {
+            value: PortValue::Vec2 { x: 0.0, y: 1.0 },
+        };
+
+        // Ambient/session route (Preview).
+        install_fresh_session();
+        let _ = drain_actuator_outputs();
+        submit_actuator_intent(entity, intent.clone());
+        let ambient = drain_actuator_outputs();
+
+        // Explicit per-world resource (Player/headless).
+        let mut world = World::new();
+        world.insert_resource(ActuatorDelivery::in_memory());
+        submit_actuator_intent_to(&world, entity, intent.clone());
+        let per_world = drain_actuator_outputs_from(&world);
+
+        // In-memory fake port.
+        let mut fake = InMemoryActuatorDelivery::new();
+        fake.submit_actuator_output(intent.to_output(entity.to_bits()));
+        let faked = fake.drain_actuator_outputs();
+
+        assert_eq!(ambient.len(), 1);
+        assert_eq!(ambient[0].entity_bits, entity.to_bits());
+        assert_eq!(ambient[0].field, "impulse");
+        assert!(matches!(
+            ambient[0].value,
+            PortValue::Vec2 { x: 0.0, y: 1.0 }
+        ));
+        assert_eq!(per_world.len(), 1);
+        assert_eq!(per_world[0].entity_bits, ambient[0].entity_bits);
+        assert_eq!(per_world[0].field, ambient[0].field);
+        assert_eq!(per_world[0].value, ambient[0].value);
+        assert_eq!(faked.len(), 1);
+        assert_eq!(faked[0].entity_bits, ambient[0].entity_bits);
+        assert_eq!(faked[0].field, ambient[0].field);
+        assert_eq!(faked[0].value, ambient[0].value);
+        for outputs in [&ambient, &per_world, &faked] {
+            assert_eq!(ActuatorIntent::from_output(&outputs[0]), Ok(intent.clone()));
+        }
     }
 
     // TASK-702 AC2: the minimal in-memory fake carries the same

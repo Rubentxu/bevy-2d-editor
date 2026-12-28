@@ -11,7 +11,9 @@ pub mod hot_reload;
 pub mod linear_bus;
 pub mod port_value;
 
-pub use actuator_bus::{ActuatorBus, ActuatorOutput};
+pub use actuator_bus::{
+    ActuatorBus, ActuatorIntent, ActuatorIntentError, ActuatorOutput, SignalId, Trigger,
+};
 pub use hot_reload::{HotReloadRequest, PlayModeRequest};
 pub use linear_bus::LinearBus;
 pub use port_value::PortValue;
