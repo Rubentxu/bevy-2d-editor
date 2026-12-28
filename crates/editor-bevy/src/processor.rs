@@ -82,6 +82,7 @@ use editor_model::command::{
     Command, CommandError, ensure_singleton_for_add, ensure_singleton_for_new_entity,
     unique_component_index,
 };
+use editor_model::hierarchy::{ReparentError, check_reparent};
 
 /// Context passed to commands that need to resolve external resources
 /// (HD-1 cleanup).
@@ -301,28 +302,6 @@ fn field_type_rejection(
     editor_model::schema::validate_field_value(&schema, field_path, value)
         .err()
         .map(CommandError::InvalidArgument)
-}
-
-/// Check if reparenting `entity_id` under `proposed_parent` would create a cycle.
-fn would_create_cycle(
-    doc: &SceneDocument,
-    entity_id: &StableId,
-    proposed_parent: &StableId,
-) -> bool {
-    if entity_id == proposed_parent {
-        return true;
-    }
-    let mut current = Some(proposed_parent.clone());
-    while let Some(id) = current {
-        if &id == entity_id {
-            return true;
-        }
-        match find_entity(doc, &id) {
-            Ok(e) => current = e.parent.clone(),
-            Err(_) => return false,
-        }
-    }
-    false
 }
 
 /// Validate a command against the document and schema registry, without mutating.
@@ -594,9 +573,28 @@ pub fn validate(doc: &SceneDocument, cmd: &Command) -> Result<(), CommandError> 
         } => {
             find_entity(doc, entity_id)?;
             if let Some(new_p) = new_parent {
-                find_entity(doc, new_p)?;
-                if would_create_cycle(doc, entity_id, new_p) {
-                    return Err(CommandError::WouldCreateCycle(entity_id.clone()));
+                // TASK-683: shared hierarchy verdict (`editor_model::hierarchy`),
+                // replacing the former local linear walk. Diagnostic mapping:
+                // a cycle this move itself closes keeps `WouldCreateCycle`
+                // unchanged; a missing parent id (the proposed parent, or a
+                // dangling ancestor the former walk conflated with a valid
+                // tree) keeps `EntityNotFound` naming the missing id; a cycle
+                // already present in the stored document (the former walk
+                // looped forever) rejects as `InvalidArgument` with its own
+                // message instead of creating or hiding a cycle.
+                match check_reparent(doc, entity_id, new_p) {
+                    Ok(()) => {}
+                    Err(ReparentError::IntroducedCycle) => {
+                        return Err(CommandError::WouldCreateCycle(entity_id.clone()));
+                    }
+                    Err(ReparentError::MissingParent(missing)) => {
+                        return Err(CommandError::EntityNotFound(missing));
+                    }
+                    Err(ReparentError::PreExistingCycle(repeated)) => {
+                        return Err(CommandError::InvalidArgument(format!(
+                            "Reparent blocked: scene hierarchy already contains a cycle at {repeated}"
+                        )));
+                    }
                 }
             }
         }
@@ -2551,6 +2549,87 @@ mod tests {
         };
         let result = apply(&mut doc, &cmd_cycle);
         assert!(matches!(result, Err(CommandError::WouldCreateCycle(_))));
+    }
+
+    #[test]
+    fn test_reparent_long_chain_valid_and_introduced_cycle() {
+        // TASK-683: 200-deep chain judged through the shared
+        // indexed walk — leaf back under the root is valid, root
+        // under the leaf is an introduced cycle.
+        let mut doc = empty_doc();
+        for i in 0..200 {
+            let id = format!("n{i}");
+            doc.entities.push(entity_with_components(&id, &id, vec![]));
+        }
+        for i in 1..200 {
+            doc.entities[i].parent = Some(StableId::new(format!("n{}", i - 1)));
+        }
+        let leaf_to_root = Command::ReparentEntity {
+            entity_id: StableId::new("n199"),
+            old_parent: Some(StableId::new("n198")),
+            new_parent: Some(StableId::new("n0")),
+        };
+        apply(&mut doc, &leaf_to_root).unwrap();
+        assert_eq!(doc.entities[199].parent, Some(StableId::new("n0")));
+
+        let root_under_leaf = Command::ReparentEntity {
+            entity_id: StableId::new("n0"),
+            old_parent: None,
+            new_parent: Some(StableId::new("n198")),
+        };
+        let result = apply(&mut doc, &root_under_leaf);
+        assert!(matches!(result, Err(CommandError::WouldCreateCycle(_))));
+        assert_eq!(doc.entities[0].parent, None);
+    }
+
+    #[test]
+    fn test_reparent_dangling_ancestor_rejected_as_entity_not_found() {
+        // TASK-683: B's parent id is absent from the document. The
+        // former walk read that as "no cycle" and accepted; the
+        // shared verdict names the missing ancestor instead.
+        let mut doc = empty_doc();
+        doc.entities.push(entity_with_components("A", "A", vec![]));
+        let mut b = entity_with_components("B", "B", vec![]);
+        b.parent = Some(StableId::new("ghost"));
+        doc.entities.push(b);
+        let cmd = Command::ReparentEntity {
+            entity_id: StableId::new("A"),
+            old_parent: None,
+            new_parent: Some(StableId::new("B")),
+        };
+        let result = apply(&mut doc, &cmd);
+        assert!(matches!(
+            &result,
+            Err(CommandError::EntityNotFound(id)) if id.as_str() == "ghost"
+        ));
+        assert_eq!(doc.entities[0].parent, None);
+    }
+
+    #[test]
+    fn test_reparent_preexisting_cycle_rejected_typed() {
+        // TASK-683: X <-> Y already cycles in the stored document,
+        // unrelated to the moved entity. The former walk looped
+        // forever on this shape; the shared visited-set walk
+        // rejects typed and leaves the document unchanged.
+        let mut doc = empty_doc();
+        doc.entities.push(entity_with_components("E", "E", vec![]));
+        let mut x = entity_with_components("X", "X", vec![]);
+        x.parent = Some(StableId::new("Y"));
+        let mut y = entity_with_components("Y", "Y", vec![]);
+        y.parent = Some(StableId::new("X"));
+        doc.entities.push(x);
+        doc.entities.push(y);
+        let cmd = Command::ReparentEntity {
+            entity_id: StableId::new("E"),
+            old_parent: None,
+            new_parent: Some(StableId::new("X")),
+        };
+        let result = apply(&mut doc, &cmd);
+        assert!(
+            matches!(&result, Err(CommandError::InvalidArgument(msg)) if msg.contains("already contains a cycle")),
+            "expected distinct pre-existing-cycle rejection, got {result:?}"
+        );
+        assert_eq!(doc.entities[0].parent, None);
     }
 
     // ===== RenameEntity =====

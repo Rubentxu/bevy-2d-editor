@@ -24,6 +24,7 @@ pub mod gameplay_lab;
 pub mod gallery_journal;
 pub mod geometry;
 pub mod graph_kernel;
+pub mod hierarchy;
 pub mod ids;
 pub mod importer;
 pub mod int_grid;
@@ -383,6 +384,8 @@ pub use graph_kernel::{
     ancestors, descendants, has_cycle, leaves, reachable_from, roots, topological_sort,
     topological_sort_subset,
 };
+// Shared scene-hierarchy reparent walk (TASK-683).
+pub use hierarchy::{HierarchyIndex, ReparentError, check_reparent};
 // Query builder (GRAPH-010).
 pub use graph_kernel::query::{PredicateId, PredicateTable, Query, QueryState, SetOpKind};
 pub use importer::{

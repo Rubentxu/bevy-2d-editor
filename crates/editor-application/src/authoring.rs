@@ -48,6 +48,7 @@ use editor_model::asset_operation_log::{AssetCommand, AssetCommandError};
 use editor_model::component::ComponentInstance;
 use editor_model::document::{Entity, SceneDocument};
 use editor_model::graph_kernel::{Graph, SceneAssetDialect, roots};
+use editor_model::hierarchy::{ReparentError, check_reparent};
 use editor_model::ids::{LayerId, LocalId, StableId};
 use editor_model::ports::{ProjectStore as _, ReconcileBase};
 use editor_model::project_metadata::ProjectMetadata;
@@ -240,25 +241,6 @@ fn field_value_at<'a>(value: &'a Value, path: &str) -> Option<&'a Value> {
         current = current.as_object()?.get(part)?;
     }
     Some(current)
-}
-
-/// Whether reparenting `entity_id` under `proposed_parent` would cycle.
-/// Mirrors `editor-bevy` `processor::would_create_cycle`.
-fn would_create_cycle(doc: &SceneDocument, entity_id: &StableId, proposed: &StableId) -> bool {
-    if entity_id == proposed {
-        return true;
-    }
-    let mut current = Some(proposed.clone());
-    while let Some(id) = current {
-        if &id == entity_id {
-            return true;
-        }
-        match doc.entities.iter().find(|e| &e.id == &id) {
-            Some(e) => current = e.parent.clone(),
-            None => return false,
-        }
-    }
-    false
 }
 
 impl SceneService {
@@ -464,11 +446,28 @@ impl SceneService {
                 return Err(not_found(id));
             }
             if let Some(parent) = &new_parent_id {
-                if !doc.entities.iter().any(|e| &e.id == parent) {
-                    return Err(not_found(parent.as_str()));
-                }
-                if would_create_cycle(doc, &stable, parent) {
-                    return Err(invalid(format!("Reparent would create cycle through {id}")));
+                // TASK-683: shared hierarchy verdict (`editor_model::hierarchy`),
+                // replacing the former local linear walk. Diagnostic mapping:
+                // a missing parent id (the proposed parent, or a dangling
+                // ancestor the former walk conflated with a valid tree) stays
+                // `not_found` naming the missing id; a cycle this move itself
+                // closes keeps the historical `invalid_input` message; a cycle
+                // already present in the stored document (the former walk
+                // looped forever) rejects as `invalid_input` with its own
+                // message instead of creating or hiding a cycle.
+                match check_reparent(doc, &stable, parent) {
+                    Ok(()) => {}
+                    Err(ReparentError::IntroducedCycle) => {
+                        return Err(invalid(format!("Reparent would create cycle through {id}")));
+                    }
+                    Err(ReparentError::MissingParent(missing)) => {
+                        return Err(not_found(missing.as_str()));
+                    }
+                    Err(ReparentError::PreExistingCycle(repeated)) => {
+                        return Err(invalid(format!(
+                            "Reparent blocked: existing hierarchy cycle at {repeated}"
+                        )));
+                    }
                 }
             }
             let entity = Self::entity_mut(doc, id)?;
