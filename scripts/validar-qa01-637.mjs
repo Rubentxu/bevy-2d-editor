@@ -46,6 +46,13 @@
  *                GUI/WebMCP, not the packaged game)
  *   humano       NOT_RUN (TASK-638, pending the person)
  *
+ * Cross-route contrast (TASK-667, R24-15a): this validator
+ * accredits each route on its own. scripts/comparar-nivel3-rutas.mjs
+ * compares the same intention across play/player/Rust-executor
+ * routes over one revision with a common trace (revision, rules,
+ * entrada, token tick vs physical steps, progreso) and reports
+ * the first divergence; unexecuted routes stay NOT_RUN there.
+ *
  * Usage:
  *   node scripts/validar-qa01-637.mjs [--rust-legs] [--audio640]
  *        [--out <evidence.json>] [--keep]
