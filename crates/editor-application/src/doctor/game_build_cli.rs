@@ -75,6 +75,12 @@
 //! through it instead of branching on the exit code: a blocked
 //! plan is a successful envelope (`phase: "blocked"`, exit 1),
 //! while an infrastructure failure stays a failure envelope.
+//!
+//! TASK-662: `build` argv parsing is the pure, typed
+//! [`parse_build_request`] — no filesystem, template or
+//! destination access and no processes — and `execute_build`
+//! only executes the parsed [`BuildCliRequest`], keeping the
+//! former usage diagnostics (`usage_err`, exit 2).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -89,6 +95,7 @@ use crate::doctor::game_build::{GameBuildError, GameBuildRequest, build_game, re
 use crate::doctor::game_plan::{GamePlanRequest, TemplateRequest, build_game_plan};
 
 /// Outcome of one `game_build_cli::execute` call.
+#[derive(Debug)]
 pub struct GameBuildExecResult {
     /// Process exit code.
     pub exit_code: i32,
@@ -299,7 +306,7 @@ pub fn execute(args: Vec<String>) -> GameBuildExecResult {
         "plan" => execute_plan(&args[1..]),
         "play" => execute_play(&args[1..]),
         "stop" => execute_terminate("stop", &args[1..]),
-        "build" => execute_build(args),
+        "build" => execute_build(&args[1..]),
         "status" => execute_status(&args[1..]),
         "cancel" => execute_terminate("cancel", &args[1..]),
         "export" => execute_export(&args[1..]),
@@ -310,10 +317,47 @@ pub fn execute(args: Vec<String>) -> GameBuildExecResult {
     }
 }
 
-fn execute_build(args: Vec<String>) -> GameBuildExecResult {
+/// Typed `build` request parsed from argv (TASK-662,
+/// R24-09d): the options `execute_build` used to read inline,
+/// now built by the pure [`parse_build_request`] — no
+/// filesystem access, no template resolution, no destination,
+/// no processes — so usage validation is testable without
+/// packaging anything. `execute_build` only executes one.
+#[derive(Debug, Clone)]
+pub struct BuildCliRequest {
+    /// Raw `--project-dir` value as passed; reused verbatim in
+    /// identity payloads and messages. `request.project_root`
+    /// starts as this path and is canonicalized by
+    /// `execute_build` after its existence check.
+    pub project_dir: String,
+    /// The build itself: `--out`, `--template`, `--profile`,
+    /// `--target`, `--start-scene`, `--expected-template-digest`.
+    pub request: GameBuildRequest,
+    /// `--run`: the separate, explicit permission to launch
+    /// the built game after assembling it.
+    pub run: bool,
+    /// `--expected-revision`: optimistic-concurrency pin
+    /// checked against the freshly resolved plan fingerprint.
+    pub expected_revision: Option<String>,
+    /// `--progress-file`: progress JSON sink path.
+    pub progress_file: Option<PathBuf>,
+    /// `--ops-dir`: override for the per-project ops/lock dir.
+    pub ops_dir: Option<String>,
+}
+
+/// Parse `build` argv (without the `build` subcommand itself)
+/// into a [`BuildCliRequest`]. Pure: no filesystem, template
+/// or destination access. Usage failures return the exact
+/// pre-extraction `usage_err` diagnostics (exit 2): the loop
+/// shape is the former inline one — `--run` first-class,
+/// `--flag value` pairs collected, unknown-option check after
+/// the loop (first unknown in argv order), then the required
+/// `--project-dir`/`--out` check.
+pub fn parse_build_request(args: &[String]) -> Result<BuildCliRequest, GameBuildExecResult> {
     let mut opts: HashMap<String, String> = HashMap::new();
+    let mut seen: Vec<String> = Vec::new();
     let mut run = false;
-    let mut i = 1;
+    let mut i = 0;
     while i < args.len() {
         let flag = &args[i];
         if flag == "--run" {
@@ -322,17 +366,18 @@ fn execute_build(args: Vec<String>) -> GameBuildExecResult {
             continue;
         }
         if !flag.starts_with("--") {
-            return usage_err(format!(
+            return Err(usage_err(format!(
                 "unexpected argument '{flag}' (expected --flag value)\n{USAGE}"
-            ));
+            )));
         }
         let Some(value) = args.get(i + 1) else {
-            return usage_err(format!("missing value for {flag}\n{USAGE}"));
+            return Err(usage_err(format!("missing value for {flag}\n{USAGE}")));
         };
+        seen.push(flag.trim_start_matches("--").to_string());
         opts.insert(flag.trim_start_matches("--").to_string(), value.clone());
         i += 2;
     }
-    for flag in opts.keys() {
+    for flag in &seen {
         if !matches!(
             flag.as_str(),
             "project-dir"
@@ -346,15 +391,48 @@ fn execute_build(args: Vec<String>) -> GameBuildExecResult {
                 | "progress-file"
                 | "ops-dir"
         ) {
-            return usage_err(format!("unknown option --{flag}\n{USAGE}"));
+            return Err(usage_err(format!("unknown option --{flag}\n{USAGE}")));
         }
     }
     let (Some(project_dir), Some(out)) = (opts.get("project-dir"), opts.get("out")) else {
-        return usage_err(format!(
+        return Err(usage_err(format!(
             "missing required --project-dir <dir> and --out <dir>\n{USAGE}"
-        ));
+        )));
     };
-    let root = Path::new(project_dir);
+    Ok(BuildCliRequest {
+        project_dir: project_dir.clone(),
+        request: GameBuildRequest {
+            // Raw path as passed; `execute_build` canonicalizes
+            // it once the directory is known to exist.
+            project_root: PathBuf::from(project_dir),
+            out_dir: PathBuf::from(out),
+            template: opts.get("template").map(PathBuf::from),
+            profile: opts.get("profile").cloned(),
+            target: opts.get("target").cloned(),
+            start_scene: opts.get("start-scene").cloned(),
+            expected_template_digest: opts.get("expected-template-digest").cloned(),
+        },
+        run,
+        expected_revision: opts.get("expected-revision").cloned(),
+        progress_file: opts.get("progress-file").map(PathBuf::from),
+        ops_dir: opts.get("ops-dir").cloned(),
+    })
+}
+
+fn execute_build(args: &[String]) -> GameBuildExecResult {
+    let parsed = match parse_build_request(args) {
+        Ok(parsed) => parsed,
+        Err(error) => return error,
+    };
+    let BuildCliRequest {
+        project_dir,
+        mut request,
+        run,
+        expected_revision,
+        progress_file: progress_path,
+        ops_dir,
+    } = parsed;
+    let root = Path::new(&project_dir);
     if !root.is_dir() {
         return usage_err(format!(
             "project directory {} does not exist (build creates nothing inside the project; nothing changed)",
@@ -366,16 +444,7 @@ fn execute_build(args: Vec<String>) -> GameBuildExecResult {
         Ok(store) => Arc::new(store),
         Err(error) => return usage_err(format!("cannot open project store: {error}")),
     };
-    let request = GameBuildRequest {
-        project_root: project_root.clone(),
-        out_dir: PathBuf::from(out),
-        template: opts.get("template").map(PathBuf::from),
-        profile: opts.get("profile").cloned(),
-        target: opts.get("target").cloned(),
-        start_scene: opts.get("start-scene").cloned(),
-        expected_template_digest: opts.get("expected-template-digest").cloned(),
-    };
-    let progress_path = opts.get("progress-file").map(PathBuf::from);
+    request.project_root = project_root.clone();
     let write_progress = |value: serde_json::Value| {
         if let Some(path) = &progress_path {
             write_progress_file(path, &value);
@@ -385,7 +454,7 @@ fn execute_build(args: Vec<String>) -> GameBuildExecResult {
     // must equal the freshly resolved plan fingerprint, else the
     // build conflicts before anything is assembled (the previous
     // build stays byte-identical).
-    if let Some(expected) = opts.get("expected-revision") {
+    if let Some(expected) = &expected_revision {
         let template_path = match resolve_template(request.template.as_deref()) {
             Ok(path) => path,
             Err(error) => return build_err(error),
@@ -426,7 +495,7 @@ fn execute_build(args: Vec<String>) -> GameBuildExecResult {
     // a lock left by a dead pid is stale and stolen. Other
     // projects lock independently, so builds stay parallel
     // across projects.
-    let ops_root = ops_root_dir(opts.get("ops-dir").map(String::as_str));
+    let ops_root = ops_root_dir(ops_dir.as_deref());
     let lock = match acquire_build_lock(&ops_root, &project_root) {
         Ok(lock) => lock,
         Err(holder_pid) => {
@@ -449,7 +518,7 @@ fn execute_build(args: Vec<String>) -> GameBuildExecResult {
     };
     write_progress(json!({
         "operation": "build", "phase": "building", "percent": 0,
-        "revision": opts.get("expected-revision").cloned().unwrap_or_default(),
+        "revision": expected_revision.clone().unwrap_or_default(),
     }));
     let build_outcome = build_game(store.as_ref(), &request);
     drop(lock);
@@ -2975,6 +3044,223 @@ mod export_verify_tests {
         assert_eq!(vv["identity"]["build_id"], ev["identity"]["build_id"]);
         assert_eq!(vv["identity"]["revision"], ev["identity"]["revision"]);
         assert_eq!(vv["next_action"], "play");
+        std::fs::remove_dir_all(&root).ok();
+    }
+}
+
+#[cfg(test)]
+mod build_cli_parse_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    fn argv(parts: &[&str]) -> Vec<String> {
+        parts.iter().map(|p| p.to_string()).collect()
+    }
+
+    fn parse_err(parts: &[&str]) -> GameBuildExecResult {
+        match parse_build_request(&argv(parts)) {
+            Ok(parsed) => panic!("expected usage error, parsed {parsed:?}"),
+            Err(error) => error,
+        }
+    }
+
+    const FULL: &[&str] = &[
+        "--project-dir",
+        "/proj",
+        "--out",
+        "/out",
+        "--template",
+        "/tpl/play-window",
+        "--profile",
+        "linux",
+        "--target",
+        "linux-x86_64",
+        "--start-scene",
+        "main",
+        "--expected-template-digest",
+        "abc123",
+        "--expected-revision",
+        "rev1",
+        "--progress-file",
+        "/prog.json",
+        "--ops-dir",
+        "/ops",
+    ];
+
+    /// TASK-662 AC#1: the same project with and without `--run`
+    /// parses to the same previous options, differing only in
+    /// `run` — in a test without processes (pure parse of argv
+    /// strings that point nowhere: no filesystem, template or
+    /// destination access).
+    #[test]
+    fn game_build_parse_same_project_with_and_without_run() {
+        let without = parse_build_request(&argv(FULL)).expect("parses without --run");
+        let mut with_run_args = argv(FULL);
+        with_run_args.push("--run".to_string());
+        let with_run = parse_build_request(&with_run_args).expect("parses with --run");
+        assert!(!without.run);
+        assert!(with_run.run);
+        assert_eq!(without.project_dir, with_run.project_dir);
+        assert_eq!(without.request.project_root, with_run.request.project_root);
+        assert_eq!(without.request.out_dir, with_run.request.out_dir);
+        assert_eq!(without.request.template, with_run.request.template);
+        assert_eq!(without.request.profile, with_run.request.profile);
+        assert_eq!(without.request.target, with_run.request.target);
+        assert_eq!(without.request.start_scene, with_run.request.start_scene);
+        assert_eq!(
+            without.request.expected_template_digest,
+            with_run.request.expected_template_digest
+        );
+        assert_eq!(without.expected_revision, with_run.expected_revision);
+        assert_eq!(without.progress_file, with_run.progress_file);
+        assert_eq!(without.ops_dir, with_run.ops_dir);
+        // The concrete options the pre-extraction parser built.
+        assert_eq!(without.project_dir, "/proj");
+        assert_eq!(without.request.project_root, PathBuf::from("/proj"));
+        assert_eq!(without.request.out_dir, PathBuf::from("/out"));
+        assert_eq!(
+            without.request.template.as_deref(),
+            Some(Path::new("/tpl/play-window"))
+        );
+        assert_eq!(without.request.profile.as_deref(), Some("linux"));
+        assert_eq!(without.request.target.as_deref(), Some("linux-x86_64"));
+        assert_eq!(without.request.start_scene.as_deref(), Some("main"));
+        assert_eq!(
+            without.request.expected_template_digest.as_deref(),
+            Some("abc123")
+        );
+        assert_eq!(without.expected_revision.as_deref(), Some("rev1"));
+        assert_eq!(
+            without.progress_file.as_deref(),
+            Some(Path::new("/prog.json"))
+        );
+        assert_eq!(without.ops_dir.as_deref(), Some("/ops"));
+        // `--run` works in any position, like the former parser.
+        let mut run_first = argv(&["--run"]);
+        run_first.extend(argv(FULL));
+        assert!(parse_build_request(&run_first).expect("parses").run);
+    }
+
+    #[test]
+    fn game_build_parse_minimal_argv_defaults_to_none() {
+        let parsed = parse_build_request(&argv(&["--project-dir", "/p", "--out", "/o"]))
+            .expect("minimal argv parses");
+        assert!(!parsed.run);
+        assert_eq!(parsed.request.template, None);
+        assert_eq!(parsed.request.profile, None);
+        assert_eq!(parsed.request.target, None);
+        assert_eq!(parsed.request.start_scene, None);
+        assert_eq!(parsed.request.expected_template_digest, None);
+        assert_eq!(parsed.expected_revision, None);
+        assert_eq!(parsed.progress_file, None);
+        assert_eq!(parsed.ops_dir, None);
+    }
+
+    /// TASK-662 AC#2: a missing value and an unknown flag keep
+    /// the former usage diagnostics (exit 2, message + USAGE).
+    #[test]
+    fn game_build_parse_missing_value_and_unknown_flag_keep_usage() {
+        let missing = parse_err(&["--project-dir", "/p", "--out"]);
+        assert_eq!(missing.exit_code, 2);
+        assert!(missing.stdout.is_empty());
+        assert!(
+            missing.stderr.contains("missing value for --out"),
+            "{}",
+            missing.stderr
+        );
+        assert!(missing.stderr.contains(USAGE), "{}", missing.stderr);
+
+        let unknown = parse_err(&["--project-dir", "/p", "--out", "/o", "--bogus", "x"]);
+        assert_eq!(unknown.exit_code, 2);
+        assert!(
+            unknown.stderr.contains("unknown option --bogus"),
+            "{}",
+            unknown.stderr
+        );
+        assert!(unknown.stderr.contains(USAGE), "{}", unknown.stderr);
+
+        // Precedence preserved from the inline parser: a flag
+        // without a value reports the missing value even when
+        // the flag itself is unknown.
+        let unknown_no_value = parse_err(&["--bogus"]);
+        assert!(
+            unknown_no_value
+                .stderr
+                .contains("missing value for --bogus"),
+            "{}",
+            unknown_no_value.stderr
+        );
+
+        let positional = parse_err(&["extra"]);
+        assert_eq!(positional.exit_code, 2);
+        assert!(
+            positional
+                .stderr
+                .contains("unexpected argument 'extra' (expected --flag value)"),
+            "{}",
+            positional.stderr
+        );
+
+        let missing_required = parse_err(&["--project-dir", "/p"]);
+        assert_eq!(missing_required.exit_code, 2);
+        assert!(
+            missing_required
+                .stderr
+                .contains("missing required --project-dir <dir> and --out <dir>"),
+            "{}",
+            missing_required.stderr
+        );
+    }
+
+    /// TASK-662 AC#2 through `execute`: usage failures return
+    /// before any template resolution or destination creation
+    /// (the template path does not exist, so opening it would
+    /// have produced `missing_template` instead).
+    #[test]
+    fn game_build_usage_errors_open_neither_template_nor_destination() {
+        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let root =
+            std::env::temp_dir().join(format!("game-build-parse-test-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("temp root");
+        let out = root.join("dist/game");
+        let template = root.join("nope/play-window");
+        let base = |extra: &[&str]| {
+            let mut args = vec![
+                "build".to_string(),
+                "--project-dir".to_string(),
+                "/proj".to_string(),
+                "--out".to_string(),
+                out.display().to_string(),
+                "--template".to_string(),
+                template.display().to_string(),
+            ];
+            args.extend(argv(extra));
+            args
+        };
+        let missing = execute(base(&["--profile"]));
+        assert_eq!(missing.exit_code, 2, "{}", missing.stdout);
+        assert!(
+            missing.stderr.contains("missing value for --profile"),
+            "{}",
+            missing.stderr
+        );
+        assert!(
+            !missing.stderr.contains("missing_template"),
+            "usage error wins over template resolution: {}",
+            missing.stderr
+        );
+        assert!(!out.exists(), "destination not created");
+        let unknown = execute(base(&["--bogus", "x"]));
+        assert_eq!(unknown.exit_code, 2, "{}", unknown.stdout);
+        assert!(
+            unknown.stderr.contains("unknown option --bogus"),
+            "{}",
+            unknown.stderr
+        );
+        assert!(!out.exists(), "destination not created");
         std::fs::remove_dir_all(&root).ok();
     }
 }
