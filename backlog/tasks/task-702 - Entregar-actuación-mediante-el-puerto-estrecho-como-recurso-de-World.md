@@ -1,9 +1,10 @@
 ---
 id: TASK-702
 title: Entregar actuación mediante el puerto estrecho como recurso de World
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-28T21:41:32Z'
+updated_date: '2026-12-28T22:06:12Z'
 labels:
   - r26
   - r26-b21
@@ -36,7 +37,13 @@ Entregar revisión exacta, pruebas ejecutadas y resultado por AC, evidencia de e
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 World recibe puerto existente explícitamente; ninguna actuación necesita EditorSession universal.
-- [ ] #2 Fake mínimo, mismo impulso/evento y manejo de contención en Preview/Player/headless.
-- [ ] #3 Dos mundos no comparten estado ni registro; no repetir extracción decide_apply_impulse.
+- [x] #1 World recibe puerto existente explícitamente; ninguna actuación necesita EditorSession universal.
+- [x] #2 Fake mínimo, mismo impulso/evento y manejo de contención en Preview/Player/headless.
+- [x] #3 Dos mundos no comparten estado ni registro; no repetir extracción decide_apply_impulse.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Cerrada con commit 6a5f76b (verificado en disco por supervisor: actuator_bus.rs + ports_bridge.rs). Puerto de actuación como Resource del World con instalación/entrega/drenaje explícitos por mundo y fake InMemoryActuatorDelivery; registro de avisos aislado por mundo (Local del sistema). Evidencia en worktree limpio (árbol compartido roto por WIP ajeno): actuator_bus 9 passed, actuator_parity 5 + apply_actuator_outputs_in_preview 5 passed, play-window bin 40 passed. Límite: llamadores ambientales legacy intactos fuera de alcance; la ruta explícita ya está priorizada.
+<!-- SECTION:FINAL_SUMMARY:END -->
