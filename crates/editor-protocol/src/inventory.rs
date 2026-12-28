@@ -1998,6 +1998,136 @@ pub fn passports() -> Vec<CapabilityPassport> {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// Pure projections over the derived passports (TASK-714)
+//
+// The inventory above is the single contract source; consumers
+// (discovery, servers, the WASM lane) *project* it instead of
+// re-deriving capability names, schemas or surface sets. These
+// helpers are pure functions of the inventory spelling and of a
+// derived passport slice: they register nothing and mutate
+// nothing, and every projection preserves the input order
+// (inventory order for [`passports`] output).
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// Family of a capability id: the segment before the first `.`
+/// (`scene.create` → `scene`, `editor-playtest.verify` →
+/// `editor-playtest`); an id without a dot is its own family.
+/// Derived from the id spelling alone — no family table exists
+/// anywhere to keep in sync.
+pub fn capability_family(id: &str) -> &str {
+    id.split('.').next().unwrap_or(id)
+}
+
+/// Look one passport up by inventory id in a derived set.
+pub fn passport_by_id<'a>(
+    passports: &'a [CapabilityPassport],
+    id: &str,
+) -> Option<&'a CapabilityPassport> {
+    passports.iter().find(|passport| passport.id == id)
+}
+
+/// Project a derived passport set onto one surface, in input
+/// (inventory) order. Pure surface-membership projection: it
+/// does not filter by availability — [`capability_absence`]
+/// names why a passport is absent from a surface, and callers
+/// apply their own implemented/authorized/verified selectors.
+pub fn passports_on_surface<'a>(
+    passports: &'a [CapabilityPassport],
+    surface: CapabilitySurface,
+) -> Vec<&'a CapabilityPassport> {
+    passports
+        .iter()
+        .filter(|passport| passport.surfaces.contains(&surface))
+        .collect()
+}
+
+/// Why a capability is absent — from the inventory, or from one
+/// named surface of it. The typed counterpart of an empty
+/// projection result: discovery and plan validation cite the
+/// absence variant instead of dropping the capability silently.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CapabilityAbsence {
+    /// No passport with that id exists in the derived set.
+    NotInInventory,
+    /// Declared in the inventory; no working adapter exists yet.
+    NotImplemented,
+    /// Frontend widget layer only; no protocol operation backs it.
+    UiOnly,
+    /// The passport declares itself not applicable to MCP/Code
+    /// Mode (see [`passport_mcp_not_applicable`]) even though it
+    /// lists other applicable surfaces.
+    McpNotApplicable,
+    /// Implemented nowhere the surface permission model can
+    /// authorize (no applicable surface exposes it).
+    NotAuthorized,
+    /// Implemented and authorized, but not on the named surface.
+    NotOnSurface,
+}
+
+impl CapabilityAbsence {
+    /// Every variant, in the priority order [`capability_absence`]
+    /// reports them (most specific cause first).
+    pub const ALL: [CapabilityAbsence; 6] = [
+        CapabilityAbsence::NotInInventory,
+        CapabilityAbsence::NotImplemented,
+        CapabilityAbsence::UiOnly,
+        CapabilityAbsence::McpNotApplicable,
+        CapabilityAbsence::NotAuthorized,
+        CapabilityAbsence::NotOnSurface,
+    ];
+
+    /// Kebab-case wire name — the spelling absence notes cite.
+    pub const fn wire_name(self) -> &'static str {
+        match self {
+            CapabilityAbsence::NotInInventory => "not-in-inventory",
+            CapabilityAbsence::NotImplemented => "not-implemented",
+            CapabilityAbsence::UiOnly => "ui-only",
+            CapabilityAbsence::McpNotApplicable => "mcp-not-applicable",
+            CapabilityAbsence::NotAuthorized => "not-authorized",
+            CapabilityAbsence::NotOnSurface => "not-on-surface",
+        }
+    }
+}
+
+/// The absence reason for one capability on one surface, or
+/// `None` when the capability is present there. `passport` is
+/// the derived-set lookup result (`None` → [`CapabilityAbsence::NotInInventory`]);
+/// `surface: None` asks only whether the capability is usable
+/// on any surface. Causes are reported most-specific first:
+/// not implemented and ui-only outrank surface membership, and
+/// the MCP/CodeMode not-applicable exception outranks
+/// not-on-surface (the passport *does* declare other surfaces —
+/// the exception is the reason this one is absent).
+pub fn capability_absence(
+    passport: Option<&CapabilityPassport>,
+    surface: Option<CapabilitySurface>,
+) -> Option<CapabilityAbsence> {
+    let Some(passport) = passport else {
+        return Some(CapabilityAbsence::NotInInventory);
+    };
+    if !passport.implemented {
+        return Some(CapabilityAbsence::NotImplemented);
+    }
+    if passport.evidence == EvidenceStatus::UiOnly {
+        return Some(CapabilityAbsence::UiOnly);
+    }
+    if matches!(
+        surface,
+        Some(CapabilitySurface::Mcp | CapabilitySurface::CodeMode)
+    ) && passport_mcp_not_applicable(passport)
+    {
+        return Some(CapabilityAbsence::McpNotApplicable);
+    }
+    if !passport.authorized {
+        return Some(CapabilityAbsence::NotAuthorized);
+    }
+    if surface.is_some_and(|surface| !passport.surfaces.contains(&surface)) {
+        return Some(CapabilityAbsence::NotOnSurface);
+    }
+    None
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // MCP / Code Mode derivation (TASK-195)
 // ─────────────────────────────────────────────────────────────────────────────
 //
@@ -2231,5 +2361,195 @@ pub fn validate_passports(passports: &[CapabilityPassport]) -> Result<(), Vec<St
         Ok(())
     } else {
         Err(errors)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn synthetic_entry(
+        id: &'static str,
+        api: &'static str,
+        status: EvidenceStatus,
+        surfaces: &'static [CapabilitySurface],
+    ) -> CapabilityEntry {
+        CapabilityEntry {
+            id,
+            api,
+            operation: id,
+            status,
+            adapter: "editor-application",
+            contract: "synthetic-cli op",
+            effect: CapabilityEffect::Read,
+            surfaces,
+            ui_only_surfaces: &[],
+        }
+    }
+
+    #[test]
+    fn family_derives_from_id_spelling() {
+        assert_eq!(capability_family("scene.create"), "scene");
+        assert_eq!(
+            capability_family("editor-playtest.verify"),
+            "editor-playtest"
+        );
+        assert_eq!(capability_family("change_set.apply"), "change_set");
+        assert_eq!(capability_family("nodot"), "nodot");
+        assert_eq!(capability_family(""), "");
+        // Every inventoried id has a non-empty family and the
+        // family is a prefix of the id (no table to drift).
+        for entry in CAPABILITIES {
+            let family = capability_family(entry.id);
+            assert!(!family.is_empty(), "{} family must be non-empty", entry.id);
+            assert!(
+                entry.id.starts_with(family),
+                "{} must start with its family {family}",
+                entry.id
+            );
+        }
+    }
+
+    #[test]
+    fn surface_projection_preserves_inventory_order() {
+        let derived = passports();
+        for surface in [
+            CapabilitySurface::Gui,
+            CapabilitySurface::Cli,
+            CapabilitySurface::Sdk,
+            CapabilitySurface::Mcp,
+            CapabilitySurface::WebMcp,
+            CapabilitySurface::CodeMode,
+        ] {
+            let projected = passports_on_surface(&derived, surface);
+            let expected: Vec<&str> = CAPABILITIES
+                .iter()
+                .filter(|entry| entry.surfaces.contains(&surface))
+                .map(|entry| entry.id)
+                .collect();
+            let actual: Vec<&str> = projected.iter().map(|passport| passport.id).collect();
+            assert_eq!(
+                actual, expected,
+                "{surface:?} projection must follow inventory order"
+            );
+            for passport in &projected {
+                assert!(
+                    passport.surfaces.contains(&surface),
+                    "{} projected without its surface",
+                    passport.id
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn surface_sets_keep_cli_sdk_and_mcp_codemode_parity() {
+        // TASK-714 AC2: the surfaces sharing one dispatch (CLI/SDK)
+        // and the MCP/CodeMode pair (bridge forwards to MCP) project
+        // equivalently — this pins the relations the current
+        // inventory declares, derived from the data itself.
+        let derived = passports();
+        let ids_on = |surface: CapabilitySurface| -> Vec<&'static str> {
+            passports_on_surface(&derived, surface)
+                .iter()
+                .map(|passport| passport.id)
+                .collect()
+        };
+        let cli = ids_on(CapabilitySurface::Cli);
+        let sdk = ids_on(CapabilitySurface::Sdk);
+        for id in &cli {
+            assert!(
+                sdk.contains(id),
+                "CLI capability {id} must also project on SDK"
+            );
+        }
+        let mcp = ids_on(CapabilitySurface::Mcp);
+        let codemode = ids_on(CapabilitySurface::CodeMode);
+        for id in &mcp {
+            assert!(
+                codemode.contains(id),
+                "MCP capability {id} must also project on CodeMode"
+            );
+        }
+        // The derived tool lists obey the same relation: every
+        // CodeMode tool is an MCP tool (CodeMode adds no surface
+        // of its own beyond the bridge to MCP).
+        let mcp_derived = derived_mcp_tools();
+        let mcp_tools: Vec<&str> = mcp_derived.iter().map(|(name, _)| name.as_str()).collect();
+        for (name, _) in derived_codemode_tools() {
+            assert!(
+                mcp_tools.contains(&name.as_str()),
+                "CodeMode tool {name} must also derive as an MCP tool"
+            );
+        }
+    }
+
+    #[test]
+    fn absence_reason_names_each_cause() {
+        use CapabilitySurface::{Cli, Gui, Mcp, Sdk};
+        // Not in the derived set at all.
+        assert_eq!(
+            capability_absence(None, Some(Mcp)),
+            Some(CapabilityAbsence::NotInInventory)
+        );
+        assert_eq!(
+            capability_absence(None, None),
+            Some(CapabilityAbsence::NotInInventory)
+        );
+        // Declared, not implemented (synthetic in-memory entry).
+        let declared = passport_for(&synthetic_entry(
+            "future.thing",
+            "editor-cli",
+            EvidenceStatus::NotImplemented,
+            &[Cli, Sdk],
+        ));
+        assert_eq!(
+            capability_absence(Some(&declared), Some(Cli)),
+            Some(CapabilityAbsence::NotImplemented)
+        );
+        // UI-only outranks surface membership.
+        let ui_only = passport_for(&synthetic_entry(
+            "edit.synthetic",
+            "frontend-workspace",
+            EvidenceStatus::UiOnly,
+            &[Gui],
+        ));
+        assert_eq!(
+            capability_absence(Some(&ui_only), Some(Mcp)),
+            Some(CapabilityAbsence::UiOnly)
+        );
+        // The MCP/CodeMode exception outranks not-on-surface:
+        // selection.resolve declares Cli/Sdk and is explicitly
+        // not applicable to MCP (TASK-271).
+        let derived = passports();
+        let selection = passport_by_id(&derived, "selection.resolve").expect("inventoried");
+        assert_eq!(
+            capability_absence(Some(selection), Some(Mcp)),
+            Some(CapabilityAbsence::McpNotApplicable)
+        );
+        assert_eq!(capability_absence(Some(selection), Some(Cli)), None);
+        // Implemented elsewhere, absent on the named surface.
+        let edit_delete = passport_by_id(&derived, "edit.delete").expect("inventoried");
+        assert_eq!(
+            capability_absence(Some(edit_delete), Some(Mcp)),
+            Some(CapabilityAbsence::NotOnSurface)
+        );
+        assert_eq!(capability_absence(Some(edit_delete), None), None);
+        // Wire names are the spellings absence notes cite.
+        let names: Vec<&str> = CapabilityAbsence::ALL
+            .iter()
+            .map(|a| a.wire_name())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "not-in-inventory",
+                "not-implemented",
+                "ui-only",
+                "mcp-not-applicable",
+                "not-authorized",
+                "not-on-surface"
+            ]
+        );
     }
 }

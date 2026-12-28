@@ -91,6 +91,9 @@ use editor_protocol::CapabilityEffect;
 use editor_protocol::CapabilityPassport;
 use editor_protocol::CapabilitySurface;
 use editor_protocol::EvidenceStatus;
+use editor_protocol::inventory::{
+    CapabilityAbsence, capability_absence, capability_family, passport_by_id, passports_on_surface,
+};
 use editor_protocol::lenses::{
     DEFAULT_LENS_LIMIT, LensKind, LensQuery, MAX_LENS_LIMIT, query_lens, resolve_item,
 };
@@ -217,11 +220,19 @@ pub struct DiscoveredRef {
 
 /// One available capability for the queried context: the
 /// derived passport fields verbatim (TASK-187) — discovery
-/// reads the inventory, it never re-declares it.
+/// reads the inventory, it never re-declares it. TASK-714
+/// completes the projection: `family`, `evidence` and
+/// `exception` are carried too, so the hit is the whole
+/// passport plus its derived family, never a second schema
+/// that can drift from the inventory's.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CapabilityHit {
     /// Inventory/passport id (`selection.resolve`, ...).
     pub id: String,
+    /// Capability family derived from the id spelling
+    /// (`editor_protocol::inventory::capability_family`):
+    /// the segment before the first `.`.
+    pub family: String,
     /// Contract source from the passport.
     pub contract: String,
     /// Side-effect class.
@@ -230,6 +241,12 @@ pub struct CapabilityHit {
     pub required_permission: String,
     /// Applicable surfaces.
     pub surfaces: Vec<CapabilitySurface>,
+    /// Unified status from the passport (TASK-290).
+    pub evidence: EvidenceStatus,
+    /// Declared context exception from the passport, when the
+    /// operation has no applicable adapter on some surface.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exception: Option<String>,
     /// A working adapter backs the operation somewhere.
     pub implemented: bool,
     /// Implemented AND exposed on at least one surface.
@@ -241,16 +258,33 @@ pub struct CapabilityHit {
 impl From<&CapabilityPassport> for CapabilityHit {
     fn from(passport: &CapabilityPassport) -> Self {
         Self {
+            family: capability_family(passport.id).to_string(),
             id: passport.id.to_string(),
             contract: passport.contract.to_string(),
             effect: passport.effect,
             required_permission: passport.required_permission.to_string(),
             surfaces: passport.surfaces.to_vec(),
+            evidence: passport.evidence,
+            exception: passport.exception.map(str::to_string),
             implemented: passport.implemented,
             authorized: passport.authorized,
             verified: passport.verified,
         }
     }
+}
+
+/// The matching capability hits assembled by family
+/// (TASK-714): families in first-appearance (inventory)
+/// order, hits in inventory order within each family. Pure
+/// assembly over the flat hit list — the same hits, grouped;
+/// pagination still applies to the flat list.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CapabilityFamily {
+    /// Family name (`scene`, `selection`, ...), derived from
+    /// the hit ids by `capability_family`.
+    pub family: String,
+    /// Hits of this family, in inventory order.
+    pub hits: Vec<CapabilityHit>,
 }
 
 /// Result of one [`discover`] call: a bounded page of
@@ -280,6 +314,11 @@ pub struct DiscoveryResult {
     /// remain.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capabilities_next_offset: Option<usize>,
+    /// The same matching hits assembled by family over the
+    /// full (pre-pagination) match set, in inventory order
+    /// (TASK-714). Empty when no capability matches.
+    #[serde(default)]
+    pub capability_families: Vec<CapabilityFamily>,
     /// Limits and exclusions declared instead of hidden:
     /// sources without data (`NOT_RUN`), count of refs
     /// excluded because they no longer resolve.
@@ -616,23 +655,98 @@ fn discover_design_refs(
 }
 
 /// Phase 4 of [`discover`]: capability hits for the query
-/// context, from the derived passports only.
+/// context, from the derived passports only. The surface
+/// step is the inventory's own pure projection
+/// (`passports_on_surface`, TASK-714); this phase adds only
+/// the query's verified/availability selectors, preserving
+/// inventory order throughout.
 fn discover_capability_hits(
     query: &DiscoveryQuery,
     passports: &[CapabilityPassport],
 ) -> Vec<CapabilityHit> {
-    let hits: Vec<CapabilityHit> = passports
-        .iter()
+    let projected: Vec<&CapabilityPassport> = match query.surface {
+        Some(surface) => passports_on_surface(passports, surface),
+        None => passports.iter().collect(),
+    };
+    projected
+        .into_iter()
         .filter(|p| {
-            query
-                .surface
-                .is_none_or(|surface| p.surfaces.contains(&surface))
-                && (!query.only_verified || p.verified)
+            (!query.only_verified || p.verified)
                 && (query.include_unavailable || (p.implemented && p.authorized))
         })
         .map(CapabilityHit::from)
+        .collect()
+}
+
+/// Assemble flat hits into families (TASK-714): first
+/// appearance of the family in the hit list fixes the family
+/// order; hits keep their relative (inventory) order inside
+/// each family. Pure grouping — no hit is added, dropped or
+/// reordered relative to its family siblings.
+fn assemble_capability_families(hits: &[CapabilityHit]) -> Vec<CapabilityFamily> {
+    let mut families: Vec<CapabilityFamily> = Vec::new();
+    for hit in hits {
+        match families
+            .iter_mut()
+            .find(|family| family.family == hit.family)
+        {
+            Some(family) => family.hits.push(hit.clone()),
+            None => families.push(CapabilityFamily {
+                family: hit.family.clone(),
+                hits: vec![hit.clone()],
+            }),
+        }
+    }
+    families
+}
+
+/// Absence note for the capability projection (TASK-714 AC2):
+/// counts, per typed absence cause
+/// (`editor_protocol::inventory::capability_absence`), the
+/// passports the query's surface/availability selectors left
+/// out — so an absent capability is explained, never silently
+/// dropped. Only emitted when something was actually excluded
+/// and unavailable capabilities were not requested (when they
+/// are, every absence is listed as a hit with its flags).
+fn capability_absence_note(
+    query: &DiscoveryQuery,
+    passports: &[CapabilityPassport],
+    offered: usize,
+) -> Option<String> {
+    if query.include_unavailable {
+        return None;
+    }
+    let mut counts: Vec<(CapabilityAbsence, usize)> = Vec::new();
+    for passport in passports {
+        if let Some(absence) = capability_absence(Some(passport), query.surface) {
+            match counts.iter_mut().find(|(cause, _)| *cause == absence) {
+                Some((_, count)) => *count += 1,
+                None => counts.push((absence, 1)),
+            }
+        }
+    }
+    if counts.is_empty() {
+        return None;
+    }
+    counts.sort_by_key(|(cause, _)| {
+        CapabilityAbsence::ALL
+            .iter()
+            .position(|candidate| candidate == cause)
+            .unwrap_or(usize::MAX)
+    });
+    let causes: Vec<String> = counts
+        .iter()
+        .map(|(cause, count)| format!("{}={count}", cause.wire_name()))
         .collect();
-    hits
+    let scope = match query.surface {
+        Some(surface) => format!("for surface {surface:?}"),
+        None => "in this projection".to_string(),
+    };
+    Some(format!(
+        "capability projection {scope}: {offered} offered; absent: {} \
+         (request include_unavailable to list them with their flags)",
+        causes.join(", ")
+    ))
 }
 
 /// Run one discovery query: resolve the selection/intent
@@ -696,7 +810,14 @@ pub fn discover(
     // Capabilities for the context: derived passports only,
     // filtered by the query's surface/verification/availability
     // selectors — no parallel catalog, no invented relevance.
+    // The exclusions are declared by typed absence cause
+    // (TASK-714), and the match set is assembled by family
+    // over the full pre-pagination hits.
     let hits = discover_capability_hits(query, passports);
+    if let Some(note) = capability_absence_note(query, passports, hits.len()) {
+        notes.push(note);
+    }
+    let capability_families = assemble_capability_families(&hits);
 
     let limit = query.effective_limit();
     let (refs_page, next_offset) = paginate(&refs, query.offset, limit);
@@ -711,6 +832,7 @@ pub fn discover(
         total_capabilities: hits.len(),
         capabilities: caps_page,
         capabilities_next_offset: caps_next,
+        capability_families,
         notes,
     })
 }
@@ -1178,7 +1300,7 @@ fn piece_status_capability(query: &PieceQuery, passports: &[CapabilityPassport])
     } else {
         (query.piece.as_str(), None)
     };
-    let Some(passport) = passports.iter().find(|p| p.id == canonical) else {
+    let Some(passport) = passport_by_id(passports, canonical) else {
         return unknown_piece(
             query,
             "editor_protocol::passports (derived inventory): no entry".to_string(),
@@ -2122,6 +2244,348 @@ mod tests {
 
     fn passports() -> Vec<CapabilityPassport> {
         editor_protocol::passports()
+    }
+
+    /// Five-entry synthetic derived set for the TASK-714
+    /// golden (AC3): two hits on Mcp in one family, one
+    /// MCP-not-applicable absence, one not-on-surface absence
+    /// and one declared-not-implemented absence.
+    /// Built through `passport_for` over literal entries — the
+    /// same derivation the real inventory uses, never a second
+    /// passport schema.
+    fn synthetic_passports() -> Vec<CapabilityPassport> {
+        use CapabilitySurface::{Cli, CodeMode, Gui, Mcp, Sdk, WebMcp};
+        let entry = |id: &'static str,
+                     api: &'static str,
+                     contract: &'static str,
+                     effect: CapabilityEffect,
+                     surfaces: &'static [CapabilitySurface]| CapabilityEntry {
+            id,
+            api,
+            operation: id,
+            status: CapabilityStatus::Available,
+            adapter: "editor-application",
+            contract,
+            effect,
+            surfaces,
+            ui_only_surfaces: &[],
+        };
+        let declared =
+            |id: &'static str,
+             api: &'static str,
+             contract: &'static str,
+             effect: CapabilityEffect,
+             surfaces: &'static [CapabilitySurface]| CapabilityEntry {
+                id,
+                api,
+                operation: id,
+                status: CapabilityStatus::NotImplemented,
+                adapter: "none",
+                contract,
+                effect,
+                surfaces,
+                ui_only_surfaces: &[],
+            };
+        vec![
+            passport_for(&entry(
+                "scene.create",
+                "editor-cli",
+                "editor-scene-cli create",
+                CapabilityEffect::ExternalWrite,
+                &[Cli, Sdk, Mcp, CodeMode],
+            )),
+            passport_for(&entry(
+                "scene.get",
+                "editor-cli",
+                "editor-scene-cli get",
+                CapabilityEffect::Read,
+                &[Gui, Cli, Sdk, Mcp, WebMcp, CodeMode],
+            )),
+            passport_for(&entry(
+                "selection.resolve",
+                "editor-cli",
+                "editor-scene-cli selection-resolve",
+                CapabilityEffect::Read,
+                &[Cli, Sdk],
+            )),
+            passport_for(&entry(
+                "edit.delete",
+                "frontend-workspace",
+                "frontend delete",
+                CapabilityEffect::Write,
+                &[Gui],
+            )),
+            passport_for(&declared(
+                "future.thing",
+                "editor-cli",
+                "editor-scene-cli future-thing",
+                CapabilityEffect::Read,
+                &[Cli, Mcp],
+            )),
+        ]
+    }
+
+    /// TASK-714 AC3 golden: the exact discovery output for
+    /// the synthetic five-passport set on Mcp — flat hits,
+    /// family assembly, and the typed absence note. Any
+    /// schema or ordering drift fails here.
+    #[test]
+    fn discovery_golden_on_synthetic_passports() {
+        let query = DiscoveryQuery {
+            surface: Some(CapabilitySurface::Mcp),
+            ..DiscoveryQuery::default()
+        };
+        let result = discover(
+            &doc(),
+            None,
+            &empty_design_ctx(),
+            &query,
+            &synthetic_passports(),
+        )
+        .expect("synthetic discovery");
+        let rendered = serde_json::to_string_pretty(&result).expect("result serializes");
+        let golden = r##"{
+  "scene_id": "main",
+  "scene_name": "main",
+  "context_target_kinds": [],
+  "total_refs": 0,
+  "refs": [],
+  "total_capabilities": 2,
+  "capabilities": [
+    {
+      "id": "scene.create",
+      "family": "scene",
+      "contract": "editor-scene-cli create",
+      "effect": "external-write",
+      "required_permission": "project.external-write",
+      "surfaces": [
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "evidence": "pass",
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "scene.get",
+      "family": "scene",
+      "contract": "editor-scene-cli get",
+      "effect": "read",
+      "required_permission": "project.read",
+      "surfaces": [
+        "gui",
+        "cli",
+        "sdk",
+        "mcp",
+        "web-mcp",
+        "code-mode"
+      ],
+      "evidence": "pass",
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    }
+  ],
+  "capability_families": [
+    {
+      "family": "scene",
+      "hits": [
+        {
+          "id": "scene.create",
+          "family": "scene",
+          "contract": "editor-scene-cli create",
+          "effect": "external-write",
+          "required_permission": "project.external-write",
+          "surfaces": [
+            "cli",
+            "sdk",
+            "mcp",
+            "code-mode"
+          ],
+          "evidence": "pass",
+          "implemented": true,
+          "authorized": true,
+          "verified": true
+        },
+        {
+          "id": "scene.get",
+          "family": "scene",
+          "contract": "editor-scene-cli get",
+          "effect": "read",
+          "required_permission": "project.read",
+          "surfaces": [
+            "gui",
+            "cli",
+            "sdk",
+            "mcp",
+            "web-mcp",
+            "code-mode"
+          ],
+          "evidence": "pass",
+          "implemented": true,
+          "authorized": true,
+          "verified": true
+        }
+      ]
+    }
+  ],
+  "notes": [
+    "capability projection for surface Mcp: 2 offered; absent: not-implemented=1, mcp-not-applicable=1, not-on-surface=1 (request include_unavailable to list them with their flags)"
+  ]
+}"##;
+        assert_eq!(rendered, golden, "discovery golden drifted");
+    }
+
+    /// TASK-714 AC1/AC2 over the real inventory: family
+    /// assembly preserves inventory order, hits carry the
+    /// passport verbatim (evidence/exception included), and
+    /// the absence note explains every exclusion by cause.
+    #[test]
+    fn capability_families_assemble_real_inventory_in_order() {
+        let derived = passports();
+        let query = DiscoveryQuery {
+            surface: Some(CapabilitySurface::Cli),
+            limit: 100,
+            ..DiscoveryQuery::default()
+        };
+        let first =
+            discover(&doc(), None, &empty_design_ctx(), &query, &derived).expect("CLI discovery");
+        assert_eq!(
+            first
+                .capability_families
+                .iter()
+                .map(|f| f.hits.len())
+                .sum::<usize>(),
+            first.total_capabilities,
+            "families must assemble the full match set"
+        );
+        // Family order = first appearance in the flat page walk.
+        let mut flat_ids: Vec<String> = Vec::new();
+        let mut offset = 0usize;
+        loop {
+            let mut page_query = query.clone();
+            page_query.offset = offset;
+            let page = discover(&doc(), None, &empty_design_ctx(), &page_query, &derived)
+                .expect("CLI discovery page");
+            flat_ids.extend(page.capabilities.iter().map(|hit| hit.id.clone()));
+            match page.capabilities_next_offset {
+                Some(next) => offset = next,
+                None => break,
+            }
+        }
+        let mut expected_families: Vec<String> = Vec::new();
+        for id in &flat_ids {
+            let family = capability_family(id).to_string();
+            if !expected_families.contains(&family) {
+                expected_families.push(family);
+            }
+        }
+        let actual_families: Vec<&str> = first
+            .capability_families
+            .iter()
+            .map(|family| family.family.as_str())
+            .collect();
+        assert_eq!(
+            actual_families, expected_families,
+            "family order must follow first appearance"
+        );
+        // Within each family, hits follow inventory order and
+        // carry family/evidence/exception verbatim.
+        let inventory_position: HashMap<&str, usize> = derived
+            .iter()
+            .enumerate()
+            .map(|(index, passport)| (passport.id, index))
+            .collect();
+        for family in &first.capability_families {
+            let mut last = None;
+            for hit in &family.hits {
+                assert_eq!(hit.family, family.family, "{} family field", hit.id);
+                assert_eq!(
+                    hit.family,
+                    capability_family(&hit.id),
+                    "{} family derivation",
+                    hit.id
+                );
+                let passport = passport_by_id(&derived, &hit.id).expect("hit in inventory");
+                assert_eq!(
+                    hit.evidence, passport.evidence,
+                    "{} evidence verbatim",
+                    hit.id
+                );
+                assert_eq!(
+                    hit.exception.as_deref(),
+                    passport.exception,
+                    "{} exception verbatim",
+                    hit.id
+                );
+                let position = inventory_position[hit.id.as_str()];
+                assert!(
+                    last.is_none_or(|previous| previous < position),
+                    "{} hits must keep inventory order inside {}",
+                    hit.id,
+                    family.family
+                );
+                last = Some(position);
+            }
+        }
+        // The Cli absence note explains the ui-only/frontend
+        // exclusions instead of dropping them silently.
+        assert!(
+            first.notes.iter().any(
+                |note| note.contains("capability projection for surface Cli")
+                    && note.contains("absent:")
+            ),
+            "absence note must declare exclusions by cause: {:?}",
+            first.notes
+        );
+        // With include_unavailable the absences are listed as
+        // hits instead, and no absence note is emitted.
+        let mut all_query = query.clone();
+        all_query.include_unavailable = true;
+        let all = discover(&doc(), None, &empty_design_ctx(), &all_query, &derived)
+            .expect("include-unavailable discovery");
+        assert_eq!(all.total_capabilities, first.total_capabilities);
+        assert!(
+            !all.notes
+                .iter()
+                .any(|note| note.contains("capability projection")),
+            "listed absences need no absence note: {:?}",
+            all.notes
+        );
+        // Synthetic contrast (AC2): a declared-but-not-implemented
+        // passport on the queried surface is absent by default
+        // and listed, flagged implemented=false, only when
+        // unavailable capabilities are requested.
+        let synthetic_all = discover(
+            &doc(),
+            None,
+            &empty_design_ctx(),
+            &DiscoveryQuery {
+                surface: Some(CapabilitySurface::Mcp),
+                include_unavailable: true,
+                ..DiscoveryQuery::default()
+            },
+            &synthetic_passports(),
+        )
+        .expect("synthetic include-unavailable discovery");
+        let declared_hit = synthetic_all
+            .capabilities
+            .iter()
+            .find(|hit| hit.id == "future.thing")
+            .expect("not-implemented capability listed on request");
+        assert!(!declared_hit.implemented && !declared_hit.authorized);
+        assert_eq!(declared_hit.evidence, EvidenceStatus::NotImplemented);
+        assert!(
+            !synthetic_all
+                .notes
+                .iter()
+                .any(|note| note.contains("capability projection")),
+            "no absence note when absences are listed: {:?}",
+            synthetic_all.notes
+        );
     }
 
     fn empty_design_ctx() -> DesignLensContext<'static> {
