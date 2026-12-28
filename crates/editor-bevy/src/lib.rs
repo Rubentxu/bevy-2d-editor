@@ -45,6 +45,7 @@ pub mod positional_sensors;
 pub mod ports_bridge;
 pub mod preview_inspector;
 pub mod player_presentation;
+pub mod play_script;
 pub mod runtime_inspect;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod runtime_service;

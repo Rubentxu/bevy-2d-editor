@@ -45,9 +45,13 @@
 //!   100 ms currency (TASK-633): at 60 Hz each token expands
 //!   to six steps with a single jump edge, and RESULT `ticks`
 //!   count tokens, exactly as `play-scene`.
-//! - **Input**: a presentation-side adapter in `PreUpdate` mirrors
-//!   physical `A`/`D` onto the `ArrowLeft`/`ArrowRight` keys the
-//!   simulation reads (arrows and `Space` pass through untouched),
+//! - **Input**: a presentation-side adapter captures, every
+//!   `PreUpdate`, the union intention (arrows or `A`/`D`, plus
+//!   `Space`) from the untouched physical device state (TASK-676:
+//!   no edge mirroring onto the arrows, so releasing one alias
+//!   never releases the other); the fixed steps project that
+//!   union onto `ArrowLeft`/`ArrowRight` for the legacy movement
+//!   reader and `PostUpdate` restores the physical arrow bits,
 //!   handles focus loss (every gameplay key released, jump edge
 //!   memory reset — the engine also releases on `KeyboardFocusLost`;
 //!   this layer additionally covers `WindowFocused(false)`), pause
@@ -141,8 +145,8 @@ use gameplay_runtime::jump::{
 use gameplay_runtime::{
     CampaignCatalog, CampaignProgress, CampaignRunner, DEFAULT_TICK_DT_SECS, HudSnapshot,
     JumpState, MatchState, NoStepAnchor, OutcomeAction, SaveSource, SaveStore,
-    SimulationRulesVersion, default_save_dir, init_gameplay_resources, reset_match_state,
-    restore_match_state,
+    SimulationRulesVersion, default_save_dir, init_gameplay_resources, player_movement_system,
+    reset_match_state, restore_match_state,
 };
 // TASK-611: the step systems themselves are registered by the
 // shared `add_gameplay_systems_in`; the in-binary tests still
@@ -153,7 +157,7 @@ use editor_bevy::play_script::parse_token;
 use gameplay_runtime::{
     enemy_patrol_system, jump_system, lab_carry_system, lab_mover_system, lab_platform_system,
     lab_projectile_system, lab_sensing_system, lab_tick_system, match_outcome_system,
-    pickup_burst_system, pickup_collision_system, player_movement_system,
+    pickup_burst_system, pickup_collision_system,
 };
 
 /// Gate for every fixed-step simulation system: while paused — or
@@ -486,10 +490,15 @@ fn code_for_outcome(outcome: MatchOutcome) -> i32 {
 
 /// Pure keyboard→simulation mapping (the input adapter's contract):
 /// physical arrows and `A`/`D` are the same simulation input, and
-/// `Space` is jump. The windowed app mirrors `A`/`D` onto the arrow
-/// keys the shared systems read; this function states the equivalence
-/// the headless tests pin token by token.
-#[allow(dead_code)]
+/// `Space` is jump. The intention is the union of the alias keys:
+/// releasing one alias while the other stays held keeps the
+/// direction (TASK-676). Production captures this union every
+/// `PreUpdate` from the untouched physical device state
+/// (`capture_keyboard_intention`), projects it onto the arrow
+/// keys only inside the fixed steps the legacy movement reader
+/// consumes (`project_keyboard_intention`), and restores the
+/// physical arrow bits afterwards (`restore_physical_arrows`) —
+/// the device state is never rewritten from the `A`/`D` aliases.
 fn tick_input_from_keys(pressed: impl Fn(KeyCode) -> bool) -> TickInput {
     TickInput {
         left: pressed(KeyCode::ArrowLeft) || pressed(KeyCode::KeyA),
@@ -694,12 +703,26 @@ fn key_edge(keys: &ButtonInput<KeyCode>, key: KeyCode, previous: &mut bool) -> b
     edge
 }
 
-/// Edge memory for the WASD→arrows mirror, so a physical arrow key
-/// held at the same time is never released by the mirror.
+/// Derived keyboard intention (TASK-676): the pure union of the
+/// physical arrows and `A`/`D` captured from the untouched device
+/// state, plus the physical arrow snapshot written back by the
+/// `PostUpdate` restore after the fixed steps consumed the
+/// projected arrows. `a_held`/`d_held` keep the last physical
+/// `A`/`D` state; the pause/focus/restart/transition boundaries
+/// reset the whole memory so no stale alias leaks across them.
 #[derive(Debug, Default, Resource)]
 struct WasdMirrorState {
     a_held: bool,
     d_held: bool,
+    intention: TickInput,
+    physical_left: bool,
+    physical_right: bool,
+}
+
+impl WasdMirrorState {
+    fn reset(&mut self) {
+        *self = Self::default();
+    }
 }
 
 /// Final report mirrored out of the app (the windowed `App` is
@@ -745,27 +768,59 @@ const GAMEPLAY_KEYS: [KeyCode; 5] = [
     KeyCode::KeyD,
 ];
 
-/// Mirror physical A/D onto ArrowLeft/ArrowRight (the keys the
-/// shared movement system reads). Runs in `PreUpdate` after the
-/// engine keyboard system and before `FixedUpdate` reads input.
-fn mirror_wasd(mut keys: ResMut<ButtonInput<KeyCode>>, mut mirror: ResMut<WasdMirrorState>) {
-    let a = keys.pressed(KeyCode::KeyA);
-    if a != mirror.a_held {
-        if a {
-            keys.press(KeyCode::ArrowLeft);
-        } else {
-            keys.release(KeyCode::ArrowLeft);
-        }
-        mirror.a_held = a;
+/// Capture the keyboard intention as the union of the alias keys
+/// (TASK-676): a pure read of the physical device state through
+/// `tick_input_from_keys` — the same logic the token-mapping test
+/// pins. Nothing is written to the device here, so releasing `A`
+/// while the physical `ArrowLeft` stays held (or vice versa) can
+/// never release the other alias: the union simply stays true
+/// until both aliases are up. Runs in `PreUpdate` after the
+/// engine keyboard system; the arrow bits it reads are physical
+/// because `restore_physical_arrows` wrote the previous frame's
+/// snapshot back in `PostUpdate`.
+fn capture_keyboard_intention(keys: Res<ButtonInput<KeyCode>>, mut state: ResMut<WasdMirrorState>) {
+    state.intention = tick_input_from_keys(|key| keys.pressed(key));
+    state.physical_left = keys.pressed(KeyCode::ArrowLeft);
+    state.physical_right = keys.pressed(KeyCode::ArrowRight);
+    state.a_held = keys.pressed(KeyCode::KeyA);
+    state.d_held = keys.pressed(KeyCode::KeyD);
+}
+
+/// Project the captured union onto `ArrowLeft`/`ArrowRight` for
+/// the fixed steps that read only the arrows (the legacy movement
+/// system; the platform integrator reads the union itself, so
+/// the projection is a no-op for it). Runs in `FixedUpdate`
+/// before those readers, gated like every simulation system.
+/// `Space` is never projected: its physical bit already is the
+/// jump input the edge capture latches.
+fn project_keyboard_intention(mut keys: ResMut<ButtonInput<KeyCode>>, state: Res<WasdMirrorState>) {
+    if state.intention.left {
+        keys.press(KeyCode::ArrowLeft);
+    } else {
+        keys.release(KeyCode::ArrowLeft);
     }
-    let d = keys.pressed(KeyCode::KeyD);
-    if d != mirror.d_held {
-        if d {
-            keys.press(KeyCode::ArrowRight);
-        } else {
-            keys.release(KeyCode::ArrowRight);
-        }
-        mirror.d_held = d;
+    if state.intention.right {
+        keys.press(KeyCode::ArrowRight);
+    } else {
+        keys.release(KeyCode::ArrowRight);
+    }
+}
+
+/// Write the physical arrow snapshot back after the fixed steps
+/// consumed the projection (TASK-676): the device bits again say
+/// exactly what the player's fingers do, so the next frame's
+/// union reads untainted physical state — no alias can stick,
+/// and no physical arrow is ever lost to a projected release.
+fn restore_physical_arrows(mut keys: ResMut<ButtonInput<KeyCode>>, state: Res<WasdMirrorState>) {
+    if state.physical_left {
+        keys.press(KeyCode::ArrowLeft);
+    } else {
+        keys.release(KeyCode::ArrowLeft);
+    }
+    if state.physical_right {
+        keys.press(KeyCode::ArrowRight);
+    } else {
+        keys.release(KeyCode::ArrowRight);
     }
 }
 
@@ -822,7 +877,8 @@ fn capture_jump_edge_window(
 }
 
 /// Focus loss must never leave stuck keys: release every gameplay
-/// key (A/D included, plus the WASD mirror memory) and reset the
+/// key (A/D included, plus the derived intention and physical
+/// snapshot memory) and reset the
 /// jump edge memory (otherwise a Space held when focus was lost
 /// would look like a fresh press on refocus). TASK-600: the
 /// latched pending edge is discarded with the same boundary.
@@ -838,8 +894,7 @@ fn clear_keys_on_focus_loss(
             for key in GAMEPLAY_KEYS {
                 keys.release(key);
             }
-            mirror.a_held = false;
-            mirror.d_held = false;
+            mirror.reset();
             jump.space_was_pressed = false;
             jump.pending_edge = false;
             // TASK-578: same boundary for the platform edge memory —
@@ -856,8 +911,8 @@ fn clear_keys_on_focus_loss(
 /// the way out of a finished match). Pausing `Time<Virtual>` stops
 /// the fixed schedule, which freezes the whole simulation.
 /// TASK-600 (AC4/AC2): entering pause releases every gameplay key
-/// (A/D and the mirrored arrows included, WASD mirror memory
-/// reset) and discards any latched jump edge, so nothing held or
+/// (A/D and the arrows included, derived intention and physical
+/// snapshot memory reset) and discards any latched jump edge, so nothing held or
 /// tapped before/during the pause leaks movement or a jump into
 /// the resumed run; keys take effect again on a fresh press.
 fn pause_toggle(
@@ -882,8 +937,7 @@ fn pause_toggle(
         for key in GAMEPLAY_KEYS {
             keys.release(key);
         }
-        mirror.a_held = false;
-        mirror.d_held = false;
+        mirror.reset();
         jump.space_was_pressed = false;
         jump.pending_edge = false;
         if let Some(clock) = platform.as_deref_mut() {
@@ -1016,6 +1070,11 @@ fn restart_if_requested(world: &mut World) {
         for key in GAMEPLAY_KEYS {
             keys.release(key);
         }
+    }
+    // TASK-676: the derived intention/snapshot reset with the keys,
+    // so no alias held at restart time leaks into the new match.
+    if let Some(mut mirror) = world.get_resource_mut::<WasdMirrorState>() {
+        mirror.reset();
     }
     if let Some(mut observer) = world.get_resource_mut::<AudioObserverResource>() {
         observer.reset_baseline();
@@ -1578,8 +1637,7 @@ fn campaign_transition_if_pending(world: &mut World) {
         }
     }
     if let Some(mut mirror) = world.get_resource_mut::<WasdMirrorState>() {
-        mirror.a_held = false;
-        mirror.d_held = false;
+        mirror.reset();
     }
     if let Some(mut keys) = world.get_resource_mut::<ButtonInput<KeyCode>>() {
         for key in GAMEPLAY_KEYS {
@@ -2316,10 +2374,22 @@ fn register_player_systems(app: &mut App, audio_device_available: bool, tick_dt:
             .before(platform_profile_system)
             .run_if(fixed_step_allowed),
     );
+    // TASK-676: project the PreUpdate-captured union onto the
+    // arrows inside the fixed steps (before the movement reader
+    // and the logic evaluation consume input), then restore the
+    // physical arrow bits in PostUpdate.
+    app.add_systems(
+        FixedUpdate,
+        project_keyboard_intention
+            .before(player_movement_system)
+            .before(evaluate_logic_bindings_system)
+            .run_if(fixed_step_allowed),
+    );
+    app.add_systems(PostUpdate, restore_physical_arrows);
     app.add_systems(
         PreUpdate,
         (
-            mirror_wasd,
+            capture_keyboard_intention,
             // TASK-600: capture runs every render frame (after the
             // engine keyboard system, before the fixed schedule
             // reads input); focus-loss/pause handlers after it
@@ -3188,6 +3258,12 @@ mod tests {
         app.world().resource::<ButtonInput<KeyCode>>().pressed(key)
     }
 
+    /// The derived union intention captured from the physical
+    /// device (TASK-676): what the simulation actually consumes.
+    fn intention(app: &App) -> TickInput {
+        app.world().resource::<WasdMirrorState>().intention
+    }
+
     fn player_x(app: &App) -> f32 {
         player_position_in_world(app.world())
             .expect("player exists")
@@ -3256,6 +3332,19 @@ mod tests {
             );
         }
         assert!(tick_input_from_keys(|k| k == KeyCode::Space).jump);
+        // TASK-676 union: both aliases held, then either one
+        // released — the direction survives until both are up,
+        // in either release order (the old edge mirror released
+        // the arrow when A/D went up, physical arrow or not).
+        let both: [KeyCode; 2] = [KeyCode::ArrowRight, KeyCode::KeyD];
+        assert!(tick_input_from_keys(|k| both.contains(&k)).right);
+        assert!(tick_input_from_keys(|k| k == KeyCode::ArrowRight).right);
+        assert!(tick_input_from_keys(|k| k == KeyCode::KeyD).right);
+        assert_eq!(tick_input_from_keys(|_| false), TickInput::NONE);
+        let both_left: [KeyCode; 2] = [KeyCode::ArrowLeft, KeyCode::KeyA];
+        assert!(tick_input_from_keys(|k| both_left.contains(&k)).left);
+        assert!(tick_input_from_keys(|k| k == KeyCode::ArrowLeft).left);
+        assert!(tick_input_from_keys(|k| k == KeyCode::KeyA).left);
         // Script token table (play-scene contract) agrees.
         assert_eq!(
             parse_token("L").unwrap(),
@@ -3283,19 +3372,171 @@ mod tests {
 
     #[test]
     fn wasd_mirror_presses_and_releases_arrows() {
+        // TASK-676: D contributes to the union intention without
+        // rewriting the physical ArrowRight bit; the fixed step
+        // projects the intention for movement, then the physical
+        // bits are restored. Releasing D ends the intention.
         let doc = load_doc("examples/lumi/campana/scenes/nivel-1.scene.json");
         let mut app = build_headless_player_app(&doc, None);
+        let x0 = player_x(&app);
         press(&mut app, KeyCode::KeyD);
         app.update();
+        assert!(intention(&app).right, "D alone intends right");
         assert!(
-            held(&app, KeyCode::ArrowRight),
-            "D must mirror to ArrowRight"
+            !held(&app, KeyCode::ArrowRight),
+            "the alias must not rewrite the physical arrow bit"
         );
+        assert!(player_x(&app) > x0, "projected intention moves the player");
+        release(&mut app, KeyCode::KeyD);
+        app.update();
+        assert_eq!(intention(&app), TickInput::NONE, "releasing D ends it");
+        let x1 = player_x(&app);
+        app.update();
+        assert_eq!(player_x(&app), x1, "no stuck movement after release");
+    }
+
+    #[test]
+    fn simultaneous_aliases_release_in_both_orders() {
+        // TASK-676 AC2: arrow + A/D held together; releasing
+        // either one first keeps the direction (intention and
+        // real displacement), releasing the second stops it.
+        // The physical arrow bit always mirrors the finger, never
+        // the alias.
+        let doc = load_doc("examples/lumi/campana/scenes/nivel-1.scene.json");
+        // Order 1: arrow first, alias second; alias released first.
+        let mut app = build_headless_player_app(&doc, None);
+        press(&mut app, KeyCode::ArrowRight);
+        press(&mut app, KeyCode::KeyD);
+        app.update();
+        assert!(intention(&app).right && held(&app, KeyCode::ArrowRight));
         release(&mut app, KeyCode::KeyD);
         app.update();
         assert!(
+            intention(&app).right && held(&app, KeyCode::ArrowRight),
+            "physical arrow survives the alias release"
+        );
+        let x = player_x(&app);
+        app.update();
+        assert!(player_x(&app) > x, "still moves right on the arrow alone");
+        release(&mut app, KeyCode::ArrowRight);
+        app.update();
+        assert_eq!(intention(&app), TickInput::NONE);
+        let x = player_x(&app);
+        app.update();
+        assert_eq!(player_x(&app), x, "both released: stopped, nothing stuck");
+        // Order 2: alias first, arrow second; arrow released first.
+        let mut app = build_headless_player_app(&doc, None);
+        press(&mut app, KeyCode::KeyD);
+        press(&mut app, KeyCode::ArrowRight);
+        app.update();
+        assert!(intention(&app).right && held(&app, KeyCode::ArrowRight));
+        release(&mut app, KeyCode::ArrowRight);
+        app.update();
+        assert!(intention(&app).right, "alias alone still intends right");
+        assert!(
             !held(&app, KeyCode::ArrowRight),
-            "releasing D must release ArrowRight"
+            "physical bit follows the finger, not the alias"
+        );
+        let x = player_x(&app);
+        app.update();
+        assert!(player_x(&app) > x, "still moves right on D alone");
+        release(&mut app, KeyCode::KeyD);
+        app.update();
+        assert_eq!(intention(&app), TickInput::NONE, "no stuck right from D");
+        let x = player_x(&app);
+        app.update();
+        assert_eq!(player_x(&app), x);
+        // Left pair, one order (intention level): A + ArrowLeft,
+        // release A first — left survives on the arrow alone.
+        let mut app = build_headless_player_app(&doc, None);
+        press(&mut app, KeyCode::KeyA);
+        press(&mut app, KeyCode::ArrowLeft);
+        app.update();
+        assert!(intention(&app).left);
+        release(&mut app, KeyCode::KeyA);
+        app.update();
+        assert!(
+            intention(&app).left && held(&app, KeyCode::ArrowLeft),
+            "physical left arrow survives the A release"
+        );
+        release(&mut app, KeyCode::ArrowLeft);
+        app.update();
+        assert_eq!(intention(&app), TickInput::NONE);
+    }
+
+    #[test]
+    fn pause_and_focus_loss_clear_alias_intention_until_fresh_press() {
+        // TASK-676 AC2: pause and focus loss drop the whole
+        // derived intention (both aliases), and only a fresh
+        // press after resume/refocus revives movement.
+        let doc = load_doc("examples/lumi/campana/scenes/nivel-1.scene.json");
+        let mut app = build_headless_player_app(&doc, None);
+        press(&mut app, KeyCode::ArrowRight);
+        press(&mut app, KeyCode::KeyD);
+        app.update();
+        assert!(intention(&app).right);
+        press(&mut app, KeyCode::KeyP);
+        app.update();
+        assert!(app.world().resource::<Time<Virtual>>().is_paused());
+        assert_eq!(intention(&app), TickInput::NONE, "pause clears intention");
+        assert!(!held(&app, KeyCode::ArrowRight) && !held(&app, KeyCode::KeyD));
+        let state = app.world().resource::<WasdMirrorState>();
+        assert!(
+            !state.physical_left && !state.physical_right,
+            "pause clears snapshot"
+        );
+        drop(state);
+        release(&mut app, KeyCode::KeyP);
+        app.update();
+        press(&mut app, KeyCode::KeyP);
+        app.update();
+        assert!(!app.world().resource::<Time<Virtual>>().is_paused());
+        assert_eq!(
+            intention(&app),
+            TickInput::NONE,
+            "resume alone revives nothing: fresh press required"
+        );
+        let x = player_x(&app);
+        press(&mut app, KeyCode::KeyD);
+        app.update();
+        assert!(
+            intention(&app).right && player_x(&app) > x,
+            "fresh D press moves"
+        );
+        release(&mut app, KeyCode::KeyD);
+        app.update();
+        // Focus loss with both aliases held clears them too.
+        press(&mut app, KeyCode::ArrowRight);
+        press(&mut app, KeyCode::KeyD);
+        app.update();
+        assert!(intention(&app).right);
+        app.world_mut().write_message(WindowFocused {
+            window: Entity::PLACEHOLDER,
+            focused: false,
+        });
+        app.update();
+        assert_eq!(
+            intention(&app),
+            TickInput::NONE,
+            "focus loss clears intention"
+        );
+        assert!(!held(&app, KeyCode::ArrowRight) && !held(&app, KeyCode::KeyD));
+        app.world_mut().write_message(WindowFocused {
+            window: Entity::PLACEHOLDER,
+            focused: true,
+        });
+        app.update();
+        assert_eq!(
+            intention(&app),
+            TickInput::NONE,
+            "refocus alone revives nothing"
+        );
+        let x = player_x(&app);
+        press(&mut app, KeyCode::ArrowRight);
+        app.update();
+        assert!(
+            intention(&app).right && player_x(&app) > x,
+            "fresh arrow press moves"
         );
     }
 
@@ -3862,20 +4103,24 @@ mod tests {
 
     #[test]
     fn pause_releases_movement_keys() {
-        // TASK-600 AC4: pausing releases A/D (and the mirrored
-        // arrows) so no movement key stays stuck across the pause.
+        // TASK-600 AC4: pausing releases A/D (and the arrows) so
+        // no movement key stays stuck across the pause. TASK-676:
+        // D alone never touches the ArrowRight bit — the pause
+        // clears the derived intention instead.
         let doc = load_doc("examples/lumi/campana/scenes/nivel-1.scene.json");
         let mut app = build_headless_player_app(&doc, None);
         press(&mut app, KeyCode::KeyD);
         app.update();
-        assert!(held(&app, KeyCode::ArrowRight), "D mirrors to ArrowRight");
+        assert!(intention(&app).right, "D intends right before pause");
         press(&mut app, KeyCode::KeyP);
         app.update();
         assert!(app.world().resource::<Time<Virtual>>().is_paused());
         assert!(!held(&app, KeyCode::KeyD), "A/D released on pause");
-        assert!(
-            !held(&app, KeyCode::ArrowRight),
-            "mirrored arrow released on pause"
+        assert!(!held(&app, KeyCode::ArrowRight), "arrow released on pause");
+        assert_eq!(
+            intention(&app),
+            TickInput::NONE,
+            "intention cleared on pause"
         );
     }
 
@@ -3966,16 +4211,18 @@ mod tests {
 
     #[test]
     fn focus_loss_discards_latched_tap_and_releases_ad() {
-        // AC2+AC4: focus loss releases A/D + mirrored arrows and
-        // discards the pending jump edge.
+        // AC2+AC4: focus loss releases A/D + arrows and discards
+        // the pending jump edge (TASK-676: D contributes only to
+        // the derived intention, never to the ArrowRight bit).
         let doc = load_doc("examples/lumi/campana/scenes/nivel-1.scene.json");
         let mut app = build_render_rate_app(&doc, Duration::from_secs_f32(1.0 / 120.0));
         let y0 = player_pos(&app).1;
         key_event(&mut app, KeyCode::KeyD, true);
         app.update();
+        assert!(intention(&app).right, "D intends right before focus loss");
         assert!(
-            held(&app, KeyCode::ArrowRight),
-            "D mirrors before focus loss"
+            !held(&app, KeyCode::ArrowRight),
+            "D never rewrites the physical arrow bit"
         );
         latch_tap_without_step(&mut app);
         app.world_mut().write_message(WindowFocused {
@@ -3984,9 +4231,21 @@ mod tests {
         });
         app.update();
         assert!(!held(&app, KeyCode::KeyD), "A/D released on focus loss");
-        assert!(!held(&app, KeyCode::ArrowRight), "mirrored arrow released");
+        assert!(
+            !held(&app, KeyCode::ArrowRight),
+            "arrow released on focus loss"
+        );
         let mirror = app.world().resource::<WasdMirrorState>();
         assert!(!mirror.a_held && !mirror.d_held, "mirror memory reset");
+        assert_eq!(
+            mirror.intention,
+            TickInput::NONE,
+            "intention cleared on focus loss"
+        );
+        assert!(
+            !mirror.physical_left && !mirror.physical_right,
+            "snapshot cleared"
+        );
         assert!(
             !app.world().resource::<JumpState>().pending_edge,
             "latched tap discarded on focus loss"
@@ -4968,13 +5227,15 @@ mod tests {
             Camera2d,
             Transform::from_translation(Vec3::new(999.0, 999.0, 0.0)),
         ));
-        // Winning tick with a held key: step right, then step
-        // back onto the pickup+goal (hitbox is 16 px, one step
-        // is 20 px) — the transition must release the held keys
-        // and the WASD mirror (fresh input on the new level).
+        // Winning tick with a held key: step right (with D held,
+        // which under TASK-676 only feeds the union intention),
+        // lift D, then step back onto the pickup+goal (hitbox is
+        // 16 px, one step is 20 px) — the transition must release
+        // the held keys and the intention memory (fresh input).
         gameplay_runtime::apply_tick_input(app.world_mut(), &TickInput::RIGHT);
         press(&mut app, KeyCode::KeyD);
         app.update();
+        release(&mut app, KeyCode::KeyD);
         gameplay_runtime::apply_tick_input(app.world_mut(), &TickInput::LEFT);
         app.update();
         app.update(); // settle frame: queued commands apply, then the transition consumes
@@ -5222,10 +5483,13 @@ mod tests {
             Some(save_base.join("mini")),
             false,
         )));
-        // Win nivel-1 exactly as the transition test drives it.
+        // Win nivel-1 exactly as the transition test drives it
+        // (D held for the right step, lifted before stepping back:
+        // under TASK-676 a held D would keep the union right).
         gameplay_runtime::apply_tick_input(app.world_mut(), &TickInput::RIGHT);
         press(&mut app, KeyCode::KeyD);
         app.update();
+        release(&mut app, KeyCode::KeyD);
         gameplay_runtime::apply_tick_input(app.world_mut(), &TickInput::LEFT);
         app.update();
         app.update();
