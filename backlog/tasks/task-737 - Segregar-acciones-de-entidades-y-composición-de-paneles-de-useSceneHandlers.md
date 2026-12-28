@@ -1,9 +1,10 @@
 ---
 id: TASK-737
 title: Segregar acciones de entidades y composición de paneles de useSceneHandlers
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-28T21:48:10Z'
+updated_date: '2026-12-28T23:50:14Z'
 labels:
   - r26
   - r26-b16
@@ -38,7 +39,13 @@ Entregar revisión exacta, pruebas ejecutadas y resultado por AC, evidencia de e
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Casos de uso de entidades y composición visual no dependen de mega-contexto; conservar callbacks públicos y selección.
-- [ ] #2 Mover tests al dueño de la regla; navegación y Delete/Batch no cambian de comportamiento.
-- [ ] #3 Sin duplicar scene-state-controller ni dividir por contador de líneas.
+- [x] #1 Casos de uso de entidades y composición visual no dependen de mega-contexto; conservar callbacks públicos y selección.
+- [x] #2 Mover tests al dueño de la regla; navegación y Delete/Batch no cambian de comportamiento.
+- [x] #3 Sin duplicar scene-state-controller ni dividir por contador de líneas.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Cerrada; integrada en main como 56cbd0d (10 ficheros). Tres controladores por razón de cambio (scene-entity-actions, asset-entity-actions, panel-composition) reutilizando los puertos puros de scene-state-controller sin duplicar la lane TASK-729; useSceneHandlers 3452->~2760 líneas solo composición; interfaz SceneHandlers intacta. Evidencia: tsc limpio, eslint focal 0, proofs headless 75+32+32 aserciones PASS, node-proofs quick 31 PASS, pin de inventario PASS, Playwright 27/27 (task472, floating, task456, task484, inspector-multiselect, entity-drag-drop) en puerto propio 53737. NOT_RUN: PipelineK quick/contracts completos y lint completo de src. Preexistente fuera de alcance: huérfano override-revert-undo.test.ts sin pinchar (deriva TASK-699, lo recoge la sucesora de cierre).
+<!-- SECTION:FINAL_SUMMARY:END -->
