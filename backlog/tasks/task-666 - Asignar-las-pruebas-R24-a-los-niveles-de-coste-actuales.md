@@ -1,9 +1,10 @@
 ---
 id: TASK-666
 title: Asignar las pruebas R24 a los niveles de coste actuales
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-28T09:38:40Z'
+updated_date: '2026-12-28T11:36:54Z'
 labels:
   - ci
   - r24
@@ -26,6 +27,12 @@ Entregar con revisión, prueba ejecutada y resultado por criterio. Indicar NOT_R
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Comparar tres ejecuciones calientes y una fría por cohorte afectada y mostrar cada prueba con una etapa responsable.
-- [ ] #2 Una prueba huérfana falla el inventario y los recorridos con GPU quedan fuera de quick.
+- [x] #1 Comparar tres ejecuciones calientes y una fría por cohorte afectada y mostrar cada prueba con una etapa responsable.
+- [x] #2 Una prueba huérfana falla el inventario y los recorridos con GPU quedan fuera de quick.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+COST_LEVELS L0-L4 mapeados a cohortes/etapas existentes en budget.mjs + pyramid.md, sin presupuestos nuevos; umbral quick 30 s verificado en config y conservado. Baseline regenerada con conteos reales (rust 238, specs 282/282). Evidencia: trío inventory/orphans/budget --check verde reverificado por el supervisor; sonda huérfana del worker hizo fallar el inventario; GPU fuera de quick confirmado. NOT_RUN: cumplimiento del tope 30 s en estado estacionario (mediana bajo carga concurrente 251 s, warmWithinBudget=false registrado sin tocar el tope). Commit en esta oleada.
+<!-- SECTION:FINAL_SUMMARY:END -->

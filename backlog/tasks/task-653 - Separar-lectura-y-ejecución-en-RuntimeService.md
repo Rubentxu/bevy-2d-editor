@@ -1,9 +1,10 @@
 ---
 id: TASK-653
 title: Separar lectura y ejecución en RuntimeService
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-28T09:36:35Z'
+updated_date: '2026-12-28T11:36:55Z'
 labels:
   - r24
   - r24-12
@@ -26,6 +27,12 @@ Entregar con revisión, prueba ejecutada y resultado por criterio. Indicar NOT_R
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Dos inspecciones observan los mismos inputs, tick y revisión con la contabilidad de llamadas prevista.
-- [ ] #2 Un identificador desconocido mantiene el diagnóstico existente y no crea sesión.
+- [x] #1 Dos inspecciones observan los mismos inputs, tick y revisión con la contabilidad de llamadas prevista.
+- [x] #2 Un identificador desconocido mantiene el diagnóstico existente y no crea sesión.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+runtime.inspect usa session_ref de solo lectura (get, sin crear sesión); session_mut queda como vía exclusiva de mutaciones y call_cost lo contabiliza el despachador. Evidencia: runtime_inspect627 -> 14 passed (supervisor reverificado). Commit en esta oleada.
+<!-- SECTION:FINAL_SUMMARY:END -->

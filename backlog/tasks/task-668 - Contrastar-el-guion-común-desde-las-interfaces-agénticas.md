@@ -1,9 +1,10 @@
 ---
 id: TASK-668
 title: Contrastar el guion común desde las interfaces agénticas
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-28T09:38:59Z'
+updated_date: '2026-12-28T11:36:56Z'
 labels:
   - paridad
   - r24
@@ -26,6 +27,12 @@ Entregar con revisión, prueba ejecutada y resultado por criterio. Indicar NOT_R
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Cada ruta compatible informa del progreso y primer tick distinto frente al mismo patrón. Conservar los resultados por separado.
-- [ ] #2 Una ruta sin capacidad o sin ejecutar queda identificada y sin victoria acreditada. Un resumen sin traza no demuestra igualdad de ticks.
+- [x] #1 Cada ruta compatible informa del progreso y primer tick distinto frente al mismo patrón. Conservar los resultados por separado.
+- [x] #2 Una ruta sin capacidad o sin ejecutar queda identificada y sin victoria acreditada. Un resumen sin traza no demuestra igualdad de ticks.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+CIERRE CONDICIONADO: el contraste por lotes se ejecutó en MCP/WebMCP/Code Mode con resultados separados y la primera divergencia nombrada (score@tick_token 14; final playing 3/4), sin victoria acreditada en ninguna ruta (AC1/AC2 del contraste: PASS). FAIL de las rutas agénticas atribuido con causa raíz: runtime.launch no honra el tick_dt 1/60 de sim-rules-v2-60hz (host a 0,1 s). Sucesora nominal creada: TASK-670. Evidencia: scripts/comparar-nivel3-agentico.mjs + target/comparar-agentico-668.json. Commit en esta oleada.
+<!-- SECTION:FINAL_SUMMARY:END -->
