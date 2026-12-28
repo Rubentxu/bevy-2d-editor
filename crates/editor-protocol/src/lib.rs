@@ -28,6 +28,15 @@ pub use dispatch_error::DispatchError;
 /// root; this crate depends on it) and is re-exported here so
 /// every surface names it `editor_protocol::ErrorCode`.
 pub use editor_model::error_code::ErrorCode;
+/// TASK-704: the single `game.plan` diagnostic vocabulary lives
+/// in `editor-model` (target-neutral, so the wasm32 lane uses the
+/// same types as native) and is re-exported here so wire
+/// consumers (MCP / Code Mode plan calls) name it
+/// `editor_protocol::PlanDiagnostic*` without importing the
+/// native-only `doctor::game_plan` surface.
+pub use editor_model::plan_diagnostic::{
+    PlanDiagnostic, PlanDiagnosticKind, PlanDiagnosticSeverity,
+};
 pub use inventory::{
     CAPABILITIES, CapabilityEffect, CapabilityEntry, CapabilityInventoryFile, CapabilityPassport,
     CapabilityStatus, CapabilitySurface, EvidenceStatus, INVENTORY_VERSION,
