@@ -38,7 +38,7 @@ import {
   getEditorGateway,
   SCENE_CHANGED_EVENT,
 } from "./EditorGateway";
-import { getLogicConnectionEpoch } from "../engine-bridge";
+import { getLogicConnectionEpoch } from "./bridge-call";
 import {
   decodeDiagnosticList,
   mapSpriteDiagnostics,

@@ -49,6 +49,7 @@ export type {
 export {
   abandonLogicActivation,
   beginLogicActivation,
+  getLogicConnectionEpoch,
   getLogicReadHealth,
   getLogicReadObservation,
   getPendingLogicActivation,
