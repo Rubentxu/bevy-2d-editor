@@ -1,9 +1,10 @@
 ---
 id: TASK-720
 title: Unificar intención pendiente de navegación y su payload
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-28T21:44:58Z'
+updated_date: '2026-12-28T23:07:20Z'
 labels:
   - r26
   - r26-b13
@@ -40,7 +41,13 @@ Entregar revisión exacta, pruebas ejecutadas y resultado por AC, evidencia de e
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 PendingIntent discriminado contiene destino, payload y generación atómicos; sin centinelas mágicos nuevos.
-- [ ] #2 Doble clic, cancelar durante save, nuevo destino y respuesta vieja no duplican ni navegan indebidamente.
-- [ ] #3 Save/Discard/Cancel, sample, backup y native launch mantienen contratos; no reimplementar BuildExportDialogController.
+- [x] #1 PendingIntent discriminado contiene destino, payload y generación atómicos; sin centinelas mágicos nuevos.
+- [x] #2 Doble clic, cancelar durante save, nuevo destino y respuesta vieja no duplican ni navegan indebidamente.
+- [x] #3 Save/Discard/Cancel, sample, backup y native launch mantienen contratos; no reimplementar BuildExportDialogController.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Cerrada; integrada en main como a3e36de (9 ficheros frontend + pin en node-proofs). Intents discriminados atómicos (destino+payload+generación) vía PendingIntentGate; eliminados centinelas sample:/import-backup/play-window-581 y refs separadas de payload. Evidencia: tsc OK, eslint focal OK, node-proofs quick verde (proof nuevo 32 aserciones), Playwright task538 4/4 y task510 4/4 en puertos propios (un timeout de arranque en frío clasificado flake con pase en caliente en rama y baseline). NOT_RUN honesto: task138 @full por timeout sin fallo de aserción en máquina compartida.
+<!-- SECTION:FINAL_SUMMARY:END -->
