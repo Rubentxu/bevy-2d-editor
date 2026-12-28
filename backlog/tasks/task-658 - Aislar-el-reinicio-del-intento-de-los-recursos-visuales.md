@@ -1,9 +1,10 @@
 ---
 id: TASK-658
 title: Aislar el reinicio del intento de los recursos visuales
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-28T09:37:23Z'
+updated_date: '2026-12-28T11:12:12Z'
 labels:
   - preview
   - r24
@@ -25,6 +26,12 @@ Entregar con revisión, prueba ejecutada y resultado por criterio. Indicar NOT_R
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Tras soltar y reiniciar, reloj y resto vuelven a cero y el jugador responde al siguiente salto real.
-- [ ] #2 Un salto pendiente no atraviesa el reinicio y salir de Play conserva el documento editado.
+- [x] #1 Tras soltar y reiniciar, reloj y resto vuelven a cero y el jugador responde al siguiente salto real.
+- [x] #2 Un salto pendiente no atraviesa el reinicio y salir de Play conserva el documento editado.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Ciclo de intento extraído a preview_attempt_session.rs (clear_attempt_inputs, gates, MatchResetRequested) sin cambio de comportamiento; orden de sistemas y contratos WASM intactos (build WASM NOT_RUN declarado). Evidencia: cargo test -p editor-bevy --lib preview -> 79 passed (supervisor reverificado). Commit 3dacf72.
+<!-- SECTION:FINAL_SUMMARY:END -->
