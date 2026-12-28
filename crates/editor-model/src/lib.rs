@@ -79,6 +79,7 @@ pub mod tile_layer;
 pub mod tileset;
 pub mod time;
 pub mod transaction;
+pub mod transition_hooks;
 pub mod validation;
 pub mod world;
 pub mod world_command;
@@ -324,6 +325,12 @@ pub use transaction::{
     ResourceRef, TransactionKernel, UnknownResourceKindError, ValidationReport,
 };
 pub use transaction::{ApplyReceipt, KernelError};
+pub use transition_hooks::{
+    ActorBehaviorState, CampaignRule, CompareOp, EvalContext, FiredHook, HookBinding,
+    HookRuntime, HookRuntimeError, LifecyclePoint, ParamValue, ScreenNode, ScreenTopology,
+    TransitionDocument, TransitionEdge, TransitionEditor, TransitionError, TransitionPoint,
+    TypedCondition,
+};
 // §6 new types
 pub use causality::{CausalityEdge, CausalityEdgeKind};
 pub use logic_activation::{

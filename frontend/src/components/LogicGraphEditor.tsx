@@ -44,6 +44,13 @@ import RecipePicker from "./RecipePicker";
 import { getNodeFieldSpecs, type NodeFieldSpec } from "./logicNodeFields";
 import { useLogicActivation } from "../hooks/useLogicActivation";
 import { explainActivation, type LogicExplanation } from "./logicExplanation";
+import {
+  createHookRuntime,
+  demoTransitionDocument,
+  pointLabel,
+  validateDocument,
+  type EvalContext,
+} from "./transitionHooks";
 
 interface LogicGraphEditorProps {
   editorMode: "scene" | "asset-authoring" | "logic";
@@ -1188,6 +1195,74 @@ export default function LogicGraphEditor({
       >
         {graphErrorBanner}
         {logicReadHealthBanner}
+        {/* TASK-632 (SES-03): transitions/hooks inspector over the
+            demo document — lifecycle spine with typed conditions,
+            campaign rules separate from topology/behavior graphs,
+            and the stale-hook refusal after exit/release. Pure
+            projection of transitionHooks.ts (mirrors the Rust
+            editor-model document); records nothing. */}
+        <section
+          data-testid="transition-hooks-inspector"
+          aria-label="Transitions and hooks inspector"
+          style={{
+            padding: "6px 10px",
+            borderBottom: "1px solid #ddd",
+            background: "#fcfcfc",
+            fontSize: 12,
+            color: "#333",
+          }}
+        >
+          <strong>Transitions &amp; hooks (SES-03)</strong>{" "}
+          <span data-testid="transition-hooks-validation">
+            {(() => {
+              const doc = demoTransitionDocument();
+              const err = validateDocument(doc);
+              return err === null
+                ? `flow valid: ${doc.transitions.map((t) => `${pointLabel(t.from)} -> ${pointLabel(t.to)}`).join(" · ")}`
+                : err;
+            })()}
+          </span>
+          <ul style={{ margin: "4px 0 0", paddingLeft: 18 }}>
+            {demoTransitionDocument().hooks.map((hook) => (
+              <li key={hook.id}>
+                hook <code>{hook.id}</code> @ lifecycle:{hook.at} →{" "}
+                <code>{hook.behavior_node_id}</code> (graph{" "}
+                <code>{hook.graph_asset_id}</code>)
+              </li>
+            ))}
+            <li data-testid="transition-hooks-stale-demo">
+              {(() => {
+                const doc = demoTransitionDocument();
+                const runtime = createHookRuntime();
+                const ctx = (attempt: number): EvalContext => ({
+                  lifecycle: "ready",
+                  screenId: "playing",
+                  attempt,
+                  params: {
+                    progress: { kind: "float", value: 2 },
+                    grounded: { kind: "bool", value: true },
+                  },
+                });
+                runtime.enterAttempt(7);
+                runtime.setLifecycle("ready");
+                runtime.fireHook(doc, "patrol-hook", ctx(7));
+                runtime.setActorState(
+                  "enemy",
+                  "patrol-node",
+                  "patrolling:right",
+                );
+                runtime.setActorState("player", "jump-node", "airborne");
+                const states = `${runtime.actorState("enemy", "patrol-node")} / ${runtime.actorState("player", "jump-node")}`;
+                runtime.exitAttempt();
+                runtime.release();
+                runtime.enterAttempt(8);
+                runtime.setLifecycle("ready");
+                const stale = runtime.fireHook(doc, "patrol-hook", ctx(7));
+                return `attempt 7 states: ${states}; after release + attempt 8, stale fire refused: ${stale.ok ? "FIRED (bug)" : stale.error}; reactivated state: ${runtime.actorState("enemy", "patrol-node") ?? "none"}`;
+              })()}
+            </li>
+          </ul>
+        </section>
         <div
           style={{
             display: "flex",
