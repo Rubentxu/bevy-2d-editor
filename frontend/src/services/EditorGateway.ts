@@ -32,7 +32,14 @@
 
 import { waitForEditorReady } from "../editor-ready/wait";
 import { parseTypedWasmError } from "./typed-wasm-error";
-import { getEngineBridge } from "../engine-bridge";
+import {
+  DiscardExportUnavailableError,
+  getEngineBridge,
+} from "../engine-bridge";
+
+// TASK-723: re-export the typed discard error from the sanctioned boundary
+// so services/consumers do not import engine-bridge directly.
+export { DiscardExportUnavailableError };
 
 /**
  * Read result for scene snapshots and asset bodies. We model the

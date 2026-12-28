@@ -27,6 +27,15 @@
  * violations with their migration owner (so the file shrinks as the team
  * migrates consumers through `services/`).
  *
+ * TASK-723: dependency edges are extracted from the TypeScript AST (not a
+ * line-by-line regex), so multiline imports, re-exports, dynamic imports,
+ * type-level import queries, tsconfig path aliases and real module
+ * resolution are all covered. Every edge carries an explicit scope:
+ * test/proof files (*.test.ts, *.spec.ts, __tests__/) are classified as
+ * `test` and reported separately — they are not production bundle code and
+ * are excluded from the production boundary ratchet; production files are
+ * the only ones that can violate the allowlist/baseline.
+ *
  * Usage:
  *   npm run check      # scan + diff against baseline (exit 0/1)
  *   npm test           # fixture-based tests
@@ -37,16 +46,30 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import ts from "typescript";
 
 // ─── Types ────────────────────────────────────────────────────────────────
 
-interface BridgeImport {
+export type ImportScope = "production" | "test";
+export type ImportKind =
+  | "static-import"
+  | "reexport"
+  | "dynamic-import"
+  | "import-type";
+
+export interface BridgeImport {
   /** Repo-relative path of the importer file. */
   file: string;
   /** Line number (1-based) where the import was found. */
   line: number;
-  /** The exact text of the import statement. */
+  /** Collapsed text of the import/export node (200 char cap). */
   text: string;
+  /** Module specifier exactly as written in source. */
+  specifier: string;
+  /** Syntactic form of the dependency edge. */
+  kind: ImportKind;
+  /** Explicit classification: production app code vs test/proof code. */
+  scope: ImportScope;
 }
 
 interface BaselineEntry {
@@ -144,38 +167,188 @@ function findRepoRoot(start: string): string {
   throw new Error("could not locate repo root (Cargo.toml + .git not found)");
 }
 
-// ─── Scanner ──────────────────────────────────────────────────────────────
+// ─── Scanner (TypeScript AST) ─────────────────────────────────────────────
 
-const IMPORT_BRIDGE_RE =
-  /^[ \t]*import\s+(?:type\s+)?[\s\S]*?from\s+['"]([^'"]*engine-bridge)['"]/;
+/** Explicit test/proof file classification (TASK-723). */
+const TEST_FILE_RE =
+  /(?:^|\/)(?:__tests__|__mocks__)(?:\/|$)|\.(?:test|spec)\.[cm]?[jt]sx?$/;
+
+export function classifyScope(file: string): ImportScope {
+  return TEST_FILE_RE.test(file.split(sep).join("/")) ? "test" : "production";
+}
+
+interface ResolutionContext {
+  options: ts.CompilerOptions;
+  bridgePath: string;
+}
+
+const DEFAULT_COMPILER_OPTIONS: ts.CompilerOptions = {
+  target: ts.ScriptTarget.ES2022,
+  module: ts.ModuleKind.ESNext,
+  moduleResolution: ts.ModuleResolutionKind.Bundler,
+};
 
 /**
- * Scan a single file for imports of `engine-bridge`. Returns BridgeImport[]
- * (may be empty). Lines that are inside block comments are filtered out by
- * scanning only top-of-line `import` matches and the path containing
- * `engine-bridge` as a path segment.
+ * Load the frontend tsconfig so path aliases (baseUrl/paths) and module
+ * resolution mode match the real build. Falls back to ESNext/Bundler when
+ * a fixture workspace has no tsconfig.
  */
-export function scanFile(file: string, repoRoot: string): BridgeImport[] {
+function loadResolutionContext(repoRoot: string): ResolutionContext {
+  const configPath = join(repoRoot, "frontend", "tsconfig.json");
+  let options: ts.CompilerOptions = DEFAULT_COMPILER_OPTIONS;
+  if (existsSync(configPath)) {
+    const read = ts.readConfigFile(configPath, ts.sys.readFile);
+    if (!read.error && read.config) {
+      const parsed = ts.parseJsonConfigFileContent(
+        read.config,
+        ts.sys,
+        dirname(configPath),
+        undefined,
+        configPath,
+      );
+      options = { ...DEFAULT_COMPILER_OPTIONS, ...parsed.options };
+    }
+  }
+  return {
+    options,
+    bridgePath: resolve(join(repoRoot, BRIDGE_REL)),
+  };
+}
+
+/**
+ * True when `specifier` (relative path, tsconfig alias or package name)
+ * actually resolves to `frontend/src/engine-bridge.ts`. A similarly-named
+ * file such as `engine-bridge-utils.ts` does not resolve to the bridge.
+ */
+function resolvesToBridge(
+  specifier: string,
+  containingFile: string,
+  context: ResolutionContext,
+): boolean {
+  const { resolvedModule } = ts.resolveModuleName(
+    specifier,
+    containingFile,
+    context.options,
+    ts.sys,
+  );
+  if (!resolvedModule) return false;
+  return resolve(resolvedModule.resolvedFileName) === context.bridgePath;
+}
+
+interface ExtractedSpecifier {
+  specifier: string;
+  line: number;
+  text: string;
+  kind: ImportKind;
+}
+
+function collapseText(raw: string): string {
+  const collapsed = raw.replace(/\s+/g, " ").trim();
+  return collapsed.length > 200 ? `${collapsed.slice(0, 197)}...` : collapsed;
+}
+
+/**
+ * Walk the AST and collect every static import, re-export, import-equals,
+ * dynamic `import(...)` and type-level `import("...").T` query. Comments
+ * and plain string/template literals are not syntax nodes for these forms,
+ * so they cannot produce matches.
+ */
+function extractSpecifiers(sourceFile: ts.SourceFile): ExtractedSpecifier[] {
+  const found: ExtractedSpecifier[] = [];
+  const record = (
+    node: ts.Node,
+    literal: ts.StringLiteralLike,
+    kind: ImportKind,
+  ): void => {
+    const pos = sourceFile.getLineAndCharacterOfPosition(
+      node.getStart(sourceFile),
+    );
+    found.push({
+      specifier: literal.text,
+      line: pos.line + 1,
+      text: collapseText(node.getText(sourceFile)),
+      kind,
+    });
+  };
+  const visit = (node: ts.Node): void => {
+    if (
+      ts.isImportDeclaration(node) &&
+      ts.isStringLiteralLike(node.moduleSpecifier)
+    ) {
+      record(node, node.moduleSpecifier, "static-import");
+    } else if (
+      ts.isExportDeclaration(node) &&
+      node.moduleSpecifier &&
+      ts.isStringLiteralLike(node.moduleSpecifier)
+    ) {
+      record(node, node.moduleSpecifier, "reexport");
+    } else if (
+      ts.isImportEqualsDeclaration(node) &&
+      ts.isExternalModuleReference(node.moduleReference) &&
+      node.moduleReference.expression &&
+      ts.isStringLiteralLike(node.moduleReference.expression)
+    ) {
+      record(node, node.moduleReference.expression, "static-import");
+    } else if (
+      ts.isCallExpression(node) &&
+      node.expression.kind === ts.SyntaxKind.ImportKeyword &&
+      node.arguments.length > 0 &&
+      ts.isStringLiteralLike(node.arguments[0])
+    ) {
+      record(node, node.arguments[0], "dynamic-import");
+    } else if (
+      ts.isImportTypeNode(node) &&
+      ts.isLiteralTypeNode(node.argument) &&
+      ts.isStringLiteralLike(node.argument.literal)
+    ) {
+      record(node, node.argument.literal, "import-type");
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sourceFile);
+  return found;
+}
+
+function scriptKindFor(file: string): ts.ScriptKind {
+  return file.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
+}
+
+function scanSourceFile(
+  file: string,
+  relFile: string,
+  context: ResolutionContext,
+): BridgeImport[] {
   const text = readFileSync(file, "utf8");
-  const lines = text.split(/\r?\n/);
+  const sourceFile = ts.createSourceFile(
+    file,
+    text,
+    ts.ScriptTarget.Latest,
+    true,
+    scriptKindFor(file),
+  );
+  const scope = classifyScope(relFile);
   const imports: BridgeImport[] = [];
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    const m = IMPORT_BRIDGE_RE.exec(line);
-    if (!m) continue;
-    // Only flag when the imported specifier resolves (path-segment match)
-    // to `engine-bridge` — guards against e.g. `./engine-bridge-utils`
-    // accidentally matching.
-    const spec = m[1];
-    const segs = spec.split("/");
-    if (!segs.includes("engine-bridge")) continue;
+  for (const extracted of extractSpecifiers(sourceFile)) {
+    if (!resolvesToBridge(extracted.specifier, file, context)) continue;
     imports.push({
-      file: relative(repoRoot, file).split(sep).join("/"),
-      line: i + 1,
-      text: line.trim(),
+      file: relFile,
+      line: extracted.line,
+      text: extracted.text,
+      specifier: extracted.specifier,
+      kind: extracted.kind,
+      scope,
     });
   }
   return imports;
+}
+
+/**
+ * Scan a single file for dependencies that resolve to `engine-bridge.ts`.
+ * Returns BridgeImport[] (may be empty).
+ */
+export function scanFile(file: string, repoRoot: string): BridgeImport[] {
+  const relFile = relative(repoRoot, file).split(sep).join("/");
+  return scanSourceFile(file, relFile, loadResolutionContext(repoRoot));
 }
 
 /**
@@ -183,9 +356,11 @@ export function scanFile(file: string, repoRoot: string): BridgeImport[] {
  */
 export function scanWorkspace(workspaceRoot: string): ScanResult {
   const frontendSrc = join(workspaceRoot, FRONTEND_SRC_REL);
+  const context = loadResolutionContext(workspaceRoot);
   const imports: BridgeImport[] = [];
   for (const file of walk(frontendSrc)) {
-    imports.push(...scanFile(file, workspaceRoot));
+    const relFile = relative(workspaceRoot, file).split(sep).join("/");
+    imports.push(...scanSourceFile(file, relFile, context));
   }
   return {
     imports: imports.sort((a, b) =>
@@ -207,11 +382,17 @@ export function isAllowed(file: string): boolean {
 }
 
 /**
- * Filter scanned imports to only the violations (i.e. those whose file is
- * NOT on the allowlist).
+ * Filter scanned imports to production-boundary violations: production
+ * files only (test/proof files are explicitly classified and governed
+ * separately) that are NOT on the allowlist.
  */
 export function findViolations(imports: BridgeImport[]): BridgeImport[] {
-  return imports.filter((i) => !isAllowed(i.file));
+  return imports.filter((i) => i.scope === "production" && !isAllowed(i.file));
+}
+
+/** All dependency edges found in files classified as test/proof code. */
+export function findTestImports(imports: BridgeImport[]): BridgeImport[] {
+  return imports.filter((i) => i.scope === "test");
 }
 
 // ─── Baseline (ratchet) ───────────────────────────────────────────────────
@@ -356,12 +537,19 @@ function printList(result: ScanResult): void {
     return;
   }
   for (const i of result.imports) {
-    const status = isAllowed(i.file) ? "ALLOW" : "VIOL ";
-    console.log(`  [${status}] ${i.file}:${i.line}  ${i.text}`);
+    const status =
+      i.scope === "test" ? "TEST " : isAllowed(i.file) ? "ALLOW" : "VIOL ";
+    console.log(
+      `  [${status}] ${i.file}:${i.line} (${i.kind}, ${i.scope})  ${i.text}`,
+    );
   }
 }
 
 function printResult(result: ScanResult, baseline: Baseline): number {
+  const productionImports = result.imports.filter(
+    (i) => i.scope === "production",
+  );
+  const testImports = findTestImports(result.imports);
   const violations = findViolations(result.imports);
   const r = ratchet(violations, baseline);
   if (result.imports.length === 0) {
@@ -371,10 +559,19 @@ function printResult(result: ScanResult, baseline: Baseline): number {
     return 0;
   }
   console.log(
-    `archcheck-frontend: ${result.imports.length} engine-bridge imports, ` +
-      `${violations.length} outside allowlist`,
+    `archcheck-frontend: ${result.imports.length} engine-bridge imports ` +
+      `(${productionImports.length} production, ${testImports.length} test), ` +
+      `${violations.length} production imports outside allowlist`,
   );
   console.log(`  baseline entries: ${baseline.entries.length}`);
+  if (testImports.length > 0) {
+    console.log(
+      `  TEST IMPORTS (classified test, outside production boundary): ${testImports.length}`,
+    );
+    for (const t of testImports) {
+      console.log(`    - ${t.file}:${t.line} (${t.kind})`);
+    }
+  }
   if (r.newViolations.length > 0) {
     console.log(`  NEW VIOLATIONS (${r.newViolations.length}):`);
     for (const v of r.newViolations) {

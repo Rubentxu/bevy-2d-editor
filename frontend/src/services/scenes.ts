@@ -3,8 +3,10 @@
  * EditorGateway (Wave D1). Public signatures unchanged.
  */
 
-import { DiscardExportUnavailableError } from "../engine-bridge";
-import { getEditorGateway } from "./EditorGateway";
+import {
+  DiscardExportUnavailableError,
+  getEditorGateway,
+} from "./EditorGateway";
 
 export { DiscardExportUnavailableError };
 

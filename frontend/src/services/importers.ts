@@ -15,7 +15,7 @@
 
 import { waitForEditorReady } from "../editor-ready/wait";
 import { parseTypedWasmError } from "./typed-wasm-error";
-import { getEngineBridge } from "../engine-bridge";
+import { getEditorGateway } from "./EditorGateway";
 
 /** Window augmented with the WASM bridge. */
 interface WindowWithBridge {
@@ -45,8 +45,8 @@ interface WindowWithBridge {
 }
 
 /**
- * Read the WASM bridge. TASK-329: importer bindings live in the
- * engine-bridge registry (import seam); only the Rust-contract
+ * Read the WASM bridge. TASK-329/TASK-723: importer bindings live
+ * behind the EditorGateway bridge registry; only the Rust-contract
  * `opfs_save_file`, the readiness flag and the DEV `__editorTest__`
  * namespace are still read from `window`.
  */
@@ -54,7 +54,7 @@ function readBridge(): WindowWithBridge | null {
   if (typeof window === "undefined") return null;
   const w = window as unknown as WindowWithBridge;
   return {
-    ...(getEngineBridge() as unknown as WindowWithBridge),
+    ...(getEditorGateway().bridge as unknown as WindowWithBridge),
     __bevyEngineStarted: w.__bevyEngineStarted,
     opfs_save_file: w.opfs_save_file,
     __editorTest__: w.__editorTest__,

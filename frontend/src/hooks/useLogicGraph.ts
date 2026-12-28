@@ -8,9 +8,9 @@ import {
   emitLogicGraphCatalogChanged,
 } from "../services/logic-graphs";
 import { waitForEditorReady } from "../editor-ready/wait";
-import { callBridge, callBridgeSync } from "../services/bridge-call";
-import { opfsLoadFile, opfsSaveFile } from "../opfs-bridge";
 import {
+  callBridge,
+  callBridgeSync,
   abandonLogicActivation,
   beginLogicActivation,
   getLogicReadHealth,
@@ -23,10 +23,11 @@ import {
   type LogicReadDataAction,
   type LogicReadHealth,
   type LogicReadOutcome,
-} from "../engine-bridge";
+} from "../services/bridge-call";
+import { opfsLoadFile, opfsSaveFile } from "../opfs-bridge";
 import { isExportUnavailableError } from "../services/EditorGateway";
 
-export type { LogicReadHealth } from "../engine-bridge";
+export type { LogicReadHealth } from "../services/bridge-call";
 
 /**
  * TASK-511: named outcome of an activation (open) intent. `applied`

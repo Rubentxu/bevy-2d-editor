@@ -43,6 +43,25 @@ export type {
   BridgeCallableName,
   BridgeSyncReturn,
 } from "./EditorGateway";
+// TASK-723: logic-read observation helpers are bridge-owned state
+// primitives exported by engine-bridge; expose them through this
+// sanctioned services facade so hooks do not import engine-bridge.
+export {
+  abandonLogicActivation,
+  beginLogicActivation,
+  getLogicReadHealth,
+  getLogicReadObservation,
+  getPendingLogicActivation,
+  joinLogicRead,
+  publishLogicActivation,
+  publishLogicRead,
+  subscribeLogicReadObservation,
+} from "../engine-bridge";
+export type {
+  LogicReadDataAction,
+  LogicReadHealth,
+  LogicReadOutcome,
+} from "../engine-bridge";
 import type {
   BridgeArgs as BridgeArgsT,
   BridgeAwaitedReturn as BridgeAwaitedReturnT,
