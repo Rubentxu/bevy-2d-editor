@@ -26,6 +26,11 @@
 //!   CARGO_TARGET_DIR=$PWD/target bld rust cargo test -p editor-bevy --test runtime_inspect627 -- task644
 //! The whole file (the TASK-627 case included) runs with the same
 //! command and no trailing `task644` filter.
+//!
+//! TASK-647 (R24-03): atomic input+revision confirmation for
+//! `runtime.step`/`runtime.run` advances — one revision per
+//! action with an input change or executed ticks, grouped by
+//! the `task647` name filter.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -600,4 +605,239 @@ fn task644_second_session_keeps_revision_inputs_and_tick_when_first_closes() {
         "step closed first session",
     );
     assert_eq!(err["code"], json!("not_found"), "{err}");
+}
+
+/// TASK-647 (R24-03): `runtime.step`/`runtime.run` confirm the
+/// held input and the revision atomically — exactly one revision
+/// per action that changes the input or executes ticks, even
+/// with zero ticks executed (or cancelled before the first
+/// tick, the same zero-execution branch); no change and no
+/// advance keeps the revision; a stale `expected_revision`
+/// never touches `held`. `runtime.input` keeps its semantics:
+/// it always confirms (+1), even for an unchanged value.
+#[test]
+fn task647_zero_tick_advance_versions_input_change_atomically() {
+    let project = TempDir::new("647a");
+    let dir = project.0.clone();
+    write_scene(&dir);
+    let mut service = RuntimeService::new(Some(dir));
+    let session_id = launch(&mut service);
+    let initial = inspect(&mut service, &session_id);
+    assert_eq!(initial["revision"], json!(0), "{initial}");
+    assert_eq!(initial["tick_count"], json!(0), "{initial}");
+    assert_eq!(
+        initial["held_input"],
+        json!({"left": false, "right": false, "jump": false}),
+        "{initial}"
+    );
+
+    // AC1: step with zero ticks and a new direction leaves the
+    // tick intact and bumps exactly one revision (receipt and
+    // snapshot agree on it); an idempotent repeat replays that
+    // confirmed version without bumping again.
+    let zero_step = json!({
+        "session_id": session_id, "ticks": 0, "input": {"right": true},
+        "idempotency_key": "t647-step0", "expected_revision": 0
+    });
+    let stepped = service
+        .dispatch_method("runtime.step", &params(zero_step.clone()))
+        .expect("zero-tick step");
+    assert_eq!(stepped["revision"], json!(1), "{stepped}");
+    assert_eq!(stepped["receipt"]["revision"], json!(1), "{stepped}");
+    assert_eq!(stepped["receipt"]["tick_count"], json!(0), "{stepped}");
+    assert_eq!(stepped["snapshot"]["revision"], json!(1), "{stepped}");
+    assert_eq!(stepped["snapshot"]["tick_count"], json!(0), "{stepped}");
+    assert_eq!(
+        stepped["snapshot"]["held_input"],
+        json!({"left": false, "right": true, "jump": false}),
+        "{stepped}"
+    );
+    let replay = service
+        .dispatch_method("runtime.step", &params(zero_step))
+        .expect("zero-tick step replay");
+    assert_eq!(replay["receipt"]["idempotent_replay"], json!(true), "{replay}");
+    assert_eq!(replay["receipt"]["revision"], json!(1), "{replay}");
+    let after = inspect(&mut service, &session_id);
+    assert_eq!(after["revision"], json!(1), "{after}");
+    assert_eq!(after["tick_count"], json!(0), "{after}");
+
+    // AC2: no input change and no advance conserves the
+    // revision — same input again, and no input at all.
+    for body in [
+        json!({"session_id": session_id, "ticks": 0, "input": {"right": true}}),
+        json!({"session_id": session_id, "ticks": 0}),
+    ] {
+        let result = service
+            .dispatch_method("runtime.step", &params(body))
+            .expect("zero-tick no-change step");
+        assert_eq!(result["revision"], json!(1), "{result}");
+        assert_eq!(result["snapshot"]["tick_count"], json!(0), "{result}");
+        assert_eq!(
+            result["snapshot"]["held_input"],
+            json!({"left": false, "right": true, "jump": false}),
+            "{result}"
+        );
+    }
+
+    // AC1: a step with a new input AND a tick bumps only one
+    // revision (input change + executed tick confirm together).
+    let stepped = service
+        .dispatch_method(
+            "runtime.step",
+            &params(json!({
+                "session_id": session_id, "ticks": 1, "input": {"left": true}
+            })),
+        )
+        .expect("one-tick step with new input");
+    assert_eq!(stepped["revision"], json!(2), "{stepped}");
+    assert_eq!(stepped["receipt"]["revision"], json!(2), "{stepped}");
+    assert_eq!(stepped["snapshot"]["tick_count"], json!(1), "{stepped}");
+    assert_eq!(
+        stepped["snapshot"]["held_input"],
+        json!({"left": true, "right": false, "jump": false}),
+        "{stepped}"
+    );
+
+    // AC1: run with zero ticks and a new input also leaves the
+    // tick intact and bumps exactly one revision.
+    let ran = service
+        .dispatch_method(
+            "runtime.run",
+            &params(json!({
+                "session_id": session_id, "ticks": 0, "input": {"jump": true}
+            })),
+        )
+        .expect("zero-tick run");
+    assert_eq!(ran["ticks_executed"], json!(0), "{ran}");
+    assert_eq!(ran["cancelled"], json!(false), "{ran}");
+    assert_eq!(ran["revision"], json!(3), "{ran}");
+    assert_eq!(ran["receipt"]["revision"], json!(3), "{ran}");
+    assert_eq!(ran["snapshot"]["tick_count"], json!(1), "{ran}");
+    assert_eq!(
+        ran["snapshot"]["held_input"],
+        json!({"left": false, "right": false, "jump": true}),
+        "{ran}"
+    );
+
+    // AC2: run with zero ticks and the same input conserves it.
+    let ran = service
+        .dispatch_method(
+            "runtime.run",
+            &params(json!({
+                "session_id": session_id, "ticks": 0, "input": {"jump": true}
+            })),
+        )
+        .expect("zero-tick run same input");
+    assert_eq!(ran["revision"], json!(3), "{ran}");
+    assert_eq!(ran["snapshot"]["tick_count"], json!(1), "{ran}");
+
+    // AC1: run with ticks and a new input bumps only one.
+    let ran = service
+        .dispatch_method(
+            "runtime.run",
+            &params(json!({
+                "session_id": session_id, "ticks": 2, "input": {"right": true}
+            })),
+        )
+        .expect("run with new input");
+    assert_eq!(ran["ticks_executed"], json!(2), "{ran}");
+    assert_eq!(ran["revision"], json!(4), "{ran}");
+    assert_eq!(ran["snapshot"]["tick_count"], json!(3), "{ran}");
+    assert_eq!(
+        ran["snapshot"]["held_input"],
+        json!({"left": false, "right": true, "jump": false}),
+        "{ran}"
+    );
+
+    // AC2: a stale revision never touches held — for step and
+    // run alike, with or without ticks — and mutates nothing.
+    for (method, body) in [
+        (
+            "runtime.step",
+            json!({"session_id": session_id, "ticks": 1, "input": {"left": true},
+                   "expected_revision": 999}),
+        ),
+        (
+            "runtime.run",
+            json!({"session_id": session_id, "ticks": 0, "input": {"left": true},
+                   "expected_revision": 0}),
+        ),
+    ] {
+        let err = expect_err(service.dispatch_method(method, &params(body)), method);
+        assert_eq!(err["code"], json!("revision_conflict"), "{method}: {err}");
+        assert_eq!(err["actual_revision"], json!(4), "{method}: {err}");
+    }
+    let after = inspect(&mut service, &session_id);
+    assert_eq!(after["revision"], json!(4), "{after}");
+    assert_eq!(after["tick_count"], json!(3), "{after}");
+    assert_eq!(
+        after["held_input"],
+        json!({"left": false, "right": true, "jump": false}),
+        "stale advances must not replace held input: {after}"
+    );
+
+    // AC2: cancellation raised before the first tick does not
+    // let a stale run touch held either; the next confirmed
+    // zero-execution advance versions its input change (+1) on
+    // current revision, tick intact.
+    service
+        .dispatch_method(
+            "runtime.cancel",
+            &params(json!({ "session_id": session_id })),
+        )
+        .expect("cancel");
+    let err = expect_err(
+        service.dispatch_method(
+            "runtime.run",
+            &params(json!({
+                "session_id": session_id, "ticks": 5, "input": {"left": true},
+                "expected_revision": 0
+            })),
+        ),
+        "stale run after cancel",
+    );
+    assert_eq!(err["code"], json!("revision_conflict"), "{err}");
+    let after = inspect(&mut service, &session_id);
+    assert_eq!(after["revision"], json!(4), "{after}");
+    assert_eq!(after["tick_count"], json!(3), "{after}");
+    assert_eq!(
+        after["held_input"],
+        json!({"left": false, "right": true, "jump": false}),
+        "{after}"
+    );
+    let ran = service
+        .dispatch_method(
+            "runtime.run",
+            &params(json!({
+                "session_id": session_id, "ticks": 0, "input": {"left": true},
+                "expected_revision": 4
+            })),
+        )
+        .expect("zero-execution run after cancel");
+    assert_eq!(ran["ticks_executed"], json!(0), "{ran}");
+    assert_eq!(ran["revision"], json!(5), "{ran}");
+    assert_eq!(ran["snapshot"]["tick_count"], json!(3), "{ran}");
+    assert_eq!(
+        ran["snapshot"]["held_input"],
+        json!({"left": true, "right": false, "jump": false}),
+        "{ran}"
+    );
+
+    // Conserved `runtime.input` semantics: always confirms
+    // (+1), even when setting the value already held.
+    let input = service
+        .dispatch_method(
+            "runtime.input",
+            &params(json!({ "session_id": session_id, "input": {"left": true} })),
+        )
+        .expect("runtime.input same value");
+    assert_eq!(input["revision"], json!(6), "{input}");
+    let after = inspect(&mut service, &session_id);
+    assert_eq!(after["revision"], json!(6), "{after}");
+    assert_eq!(after["tick_count"], json!(3), "{after}");
+    assert_eq!(
+        after["held_input"],
+        json!({"left": true, "right": false, "jump": false}),
+        "{after}"
+    );
 }
