@@ -15,8 +15,40 @@
  * (`AssetBridgeCall`/`LogicBridgeCall` in asset-api/logic-api), whose
  * `(name: string, ...args: unknown[])` contract cannot carry per-method
  * tuples — they cast at the adapter boundary only.
+ *
+ * TASK-710 (R26 b12): the typed export map (`BridgeCallableName`,
+ * `BridgeArgs`, `BridgeAwaitedReturn`, `BridgeSyncReturn`) is owned by
+ * `EditorGateway.ts` next to `WindowWithBridge` and re-exported here
+ * for existing importers. A missing binding now throws the typed
+ * `BridgeExportUnavailableError` (`code: export_not_available`,
+ * `exportName`) instead of a plain `Error` — same historical message
+ * text, but consumers can branch on the discriminant (see
+ * `isBridgeExportUnavailableError`) rather than matching strings.
+ * `hasBridgeExport` answers presence without calling.
  */
-import { getEditorGateway, type WindowWithBridge } from "./EditorGateway";
+import {
+  BridgeExportUnavailableError,
+  getBridgeFnTyped,
+  getEditorGateway,
+  type WindowWithBridge,
+} from "./EditorGateway";
+
+export {
+  BridgeExportUnavailableError,
+  isBridgeExportUnavailableError,
+} from "./EditorGateway";
+export type {
+  BridgeArgs,
+  BridgeAwaitedReturn,
+  BridgeCallableName,
+  BridgeSyncReturn,
+} from "./EditorGateway";
+import type {
+  BridgeArgs as BridgeArgsT,
+  BridgeAwaitedReturn as BridgeAwaitedReturnT,
+  BridgeCallableName as BridgeCallableNameT,
+  BridgeSyncReturn as BridgeSyncReturnT,
+} from "./EditorGateway";
 
 export function bridge(): WindowWithBridge | null {
   return getEditorGateway().bridge;
@@ -26,69 +58,51 @@ export async function bridgeReady(): Promise<void> {
   await getEditorGateway().whenReady();
 }
 
-/** Bridge keys that hold callables (excludes the `__bevyEngineStarted` flag). */
-export type BridgeCallableName = Extract<
-  {
-    [K in keyof WindowWithBridge]: NonNullable<WindowWithBridge[K]> extends (
-      ...a: never[]
-    ) => unknown
-      ? K
-      : never;
-  }[keyof WindowWithBridge],
-  keyof WindowWithBridge
->;
-
-type BridgeFn<K extends BridgeCallableName> = NonNullable<WindowWithBridge[K]>;
-
-/** Argument tuple inferred from the bridge binding's own signature. */
-export type BridgeArgs<K extends BridgeCallableName> =
-  BridgeFn<K> extends (...args: infer A) => unknown ? A : never;
-
-/** Awaited return inferred from the bridge binding's own signature. */
-export type BridgeAwaitedReturn<K extends BridgeCallableName> =
-  BridgeFn<K> extends (...args: never[]) => infer R ? Awaited<R> : never;
-
 /**
- * Synchronous return: the non-Promise arm of the binding's return union.
- * A binding typed as only returning a Promise yields `never` here, so
- * reading it synchronously is a compile error instead of a Promise
- * object silently treated as a value.
+ * Presence check without calling: true only when the live registry
+ * holds a callable under `name`. An absent WASM export is never
+ * registered as present (TASK-459/697 conditional registration,
+ * generalized by TASK-710's `registerBridgeBinding` in
+ * engine-bridge), so this distinguishes indisponibilidad from a
+ * binding that exists and may fail at call time.
  */
-export type BridgeSyncReturn<K extends BridgeCallableName> =
-  BridgeFn<K> extends (...args: never[]) => infer R
-    ? Exclude<R, Promise<unknown>>
-    : never;
-
-/**
- * Call a bridge binding by name with the given args. Throws if the binding
- * is missing (fail-fast contract, same as the old window.* access).
- */
-export async function callBridge<K extends BridgeCallableName>(
+export function hasBridgeExport<K extends BridgeCallableNameT>(
   name: K,
-  ...args: BridgeArgs<K>
-): Promise<BridgeAwaitedReturn<K>> {
-  const b = bridge();
-  const fn = b?.[name];
-  if (typeof fn !== "function") {
-    throw new Error(`${String(name)} export not available`);
+): boolean {
+  return getBridgeFnTyped(name) !== undefined;
+}
+
+/**
+ * Call a bridge binding by name with the given args. Throws
+ * `BridgeExportUnavailableError` when the binding is missing
+ * (fail-fast contract, same message as the old window.* access, now
+ * with the `export_not_available` code discriminant).
+ */
+export async function callBridge<K extends BridgeCallableNameT>(
+  name: K,
+  ...args: BridgeArgsT<K>
+): Promise<BridgeAwaitedReturnT<K>> {
+  const fn = getBridgeFnTyped(name);
+  if (fn === undefined) {
+    throw new BridgeExportUnavailableError(String(name));
   }
   const result = await (fn as (...a: unknown[]) => unknown)(...args);
-  return result as BridgeAwaitedReturn<K>;
+  return result as BridgeAwaitedReturnT<K>;
 }
 
 /**
  * Synchronous bridge call for components that read values without await
  * (e.g. useMemo/useEffect bodies). Mirrors the legacy `window.*` sync
- * access; throws if the binding is missing.
+ * access; throws `BridgeExportUnavailableError` if the binding is
+ * missing.
  */
-export function callBridgeSync<K extends BridgeCallableName>(
+export function callBridgeSync<K extends BridgeCallableNameT>(
   name: K,
-  ...args: BridgeArgs<K>
-): BridgeSyncReturn<K> {
-  const b = bridge();
-  const fn = b?.[name];
-  if (typeof fn !== "function") {
-    throw new Error(`${String(name)} export not available`);
+  ...args: BridgeArgsT<K>
+): BridgeSyncReturnT<K> {
+  const fn = getBridgeFnTyped(name);
+  if (fn === undefined) {
+    throw new BridgeExportUnavailableError(String(name));
   }
-  return (fn as (...a: unknown[]) => unknown)(...args) as BridgeSyncReturn<K>;
+  return (fn as (...a: unknown[]) => unknown)(...args) as BridgeSyncReturnT<K>;
 }

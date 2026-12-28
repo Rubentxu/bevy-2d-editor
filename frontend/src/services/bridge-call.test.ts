@@ -24,11 +24,14 @@
  *   (`{error: "non-JSON dispatch result: ..."}`).
  */
 
-import { callBridge, callBridgeSync } from "./bridge-call";
+import { callBridge, callBridgeSync, hasBridgeExport } from "./bridge-call";
 import {
   __resetEditorGatewayForTests,
+  BridgeExportUnavailableError,
   createEditorGateway,
   EXPORT_NOT_AVAILABLE_CODE,
+  getBridgeFnTyped,
+  isBridgeExportUnavailableError,
   isExportUnavailableError,
   type WindowWithBridge,
 } from "./EditorGateway";
@@ -36,7 +39,12 @@ import {
   abandonLogicActivation,
   beginLogicActivation,
   beginLogicRead,
+  detectModuleCapability,
   detectLogicCapability,
+  DiscardExportUnavailableError,
+  getEngineBridgeExportNames,
+  hasEngineBridgeExport,
+  registerBridgeBinding,
   getEngineBridge,
   getLogicConnectionEpoch,
   getLogicReadHealth,
@@ -101,6 +109,15 @@ export async function bridgeCallCompileProofs(): Promise<void> {
   void builtinText;
   // @ts-expect-error __bevyEngineStarted is a boolean flag, not a binding
   await callBridge("__bevyEngineStarted");
+  // TASK-710: the typed free-function resolver carries the binding's
+  // own signature (string in, string/Promise<string> out).
+  const typedLoadSchema = getBridgeFnTyped("load_schema");
+  if (typedLoadSchema) {
+    const schemaPromise: string | Promise<string> = typedLoadSchema("editor.X");
+    void schemaPromise;
+    // @ts-expect-error typed resolver: load_schema takes a string, not a number
+    typedLoadSchema(123);
+  }
 }
 
 // ── gateway decoding proofs ────────────────────────────────────────────────
@@ -1280,6 +1297,133 @@ async function proofTypedWasmErrorBridge623(): Promise<void> {
   );
 }
 
+// ── TASK-710: typed map, typed indisponibilidad, registry presence ─────────
+
+async function proofTypedGatewayContract710(): Promise<void> {
+  const registry = getEngineBridge() as Record<string, unknown>;
+  registry["load_schema"] = (typeId: string) =>
+    JSON.stringify({ type_id: typeId });
+  const globals = globalThis as unknown as Record<string, unknown>;
+  let stubbedWindow = false;
+  if (typeof globals["window"] === "undefined") {
+    globals["window"] = globals;
+    stubbedWindow = true;
+  }
+  __resetEditorGatewayForTests();
+  try {
+    check(
+      hasBridgeExport("load_schema"),
+      "TASK-710 presence: registered binding reports present",
+    );
+    check(
+      !hasBridgeExport("get_validation_issues_wasm"),
+      "TASK-710 presence: absent binding reports absent (not present-looking)",
+    );
+    const typed = getBridgeFnTyped("load_schema");
+    check(
+      typeof typed === "function",
+      "TASK-710 typed resolver: present binding resolves to its callable",
+    );
+    eq(
+      await typed!("editor.X"),
+      JSON.stringify({ type_id: "editor.X" }),
+      "TASK-710 typed resolver: declared string arg/return carried",
+    );
+    check(
+      getBridgeFnTyped("get_validation_issues_wasm") === undefined,
+      "TASK-710 typed resolver: absent binding resolves undefined",
+    );
+
+    // Throw lanes: typed indisponibilidad, historical message kept.
+    let asyncError: unknown = null;
+    try {
+      await callBridge("get_validation_issues_wasm");
+    } catch (e) {
+      asyncError = e;
+    }
+    check(
+      asyncError instanceof BridgeExportUnavailableError &&
+        asyncError.code === EXPORT_NOT_AVAILABLE_CODE &&
+        asyncError.exportName === "get_validation_issues_wasm" &&
+        asyncError.message ===
+          "get_validation_issues_wasm export not available" &&
+        isBridgeExportUnavailableError(asyncError) &&
+        isExportUnavailableError(asyncError.message),
+      "TASK-710 callBridge: missing binding throws typed export_not_available (text lane preserved)",
+    );
+    let syncError: unknown = null;
+    try {
+      callBridgeSync("list_schemas");
+    } catch (e) {
+      syncError = e;
+    }
+    check(
+      isBridgeExportUnavailableError(syncError) &&
+        syncError.exportName === "list_schemas",
+      "TASK-710 callBridgeSync: missing binding throws the same typed error",
+    );
+    check(
+      isBridgeExportUnavailableError(
+        new DiscardExportUnavailableError("discard_scene_changes"),
+      ) && !isBridgeExportUnavailableError(new Error("boom")),
+      "TASK-710 guard: discard twin passes, plain errors do not",
+    );
+  } finally {
+    delete registry["load_schema"];
+    __resetEditorGatewayForTests();
+    if (stubbedWindow) delete globals["window"];
+  }
+
+  // Registry ownership: non-callables are refused, never present.
+  check(
+    registerBridgeBinding("task710_probe", () => 1) &&
+      hasEngineBridgeExport("task710_probe") &&
+      getEngineBridgeExportNames().includes("task710_probe"),
+    "TASK-710 registry: callable registration is present in the snapshot",
+  );
+  const probe = getEngineBridge()["task710_probe"] as () => number;
+  eq(probe(), 1, "TASK-710 registry: registered callable runs");
+  delete getEngineBridge()["task710_probe"];
+  check(
+    !registerBridgeBinding("task710_refused", 42) &&
+      !hasEngineBridgeExport("task710_refused"),
+    "TASK-710 registry: non-function refused (absent export never present)",
+  );
+
+  // Generic capability detection behind logic/discard catalogs.
+  const cap = detectModuleCapability({ a: () => 1 }, ["a", "b"]);
+  check(
+    !cap.available && cap.missing.length === 1 && cap.missing[0] === "b",
+    "TASK-710 detect: generic detection names only the absent export",
+  );
+
+  // Result lanes distinguish indisponibilidad from a real rejection:
+  // explicit absence code classifies unavailable; an explicit core
+  // code wins even when its text quotes the legacy wording.
+  const missingLane = await createEditorGateway({}).runPlaygroundFlow({});
+  check(
+    !missingLane.ok &&
+      missingLane.code === EXPORT_NOT_AVAILABLE_CODE &&
+      isExportUnavailableError(missingLane.error, missingLane.code),
+    "TASK-710 gateway lane: missing export is coded export_not_available",
+  );
+  const rejectedLane = await createEditorGateway({
+    playground_run_graphic: () => {
+      throw JSON.stringify({
+        code: "invalid_input",
+        message:
+          "playground_run_graphic export not available: core rejected the input",
+      });
+    },
+  }).runPlaygroundFlow({});
+  check(
+    !rejectedLane.ok &&
+      rejectedLane.code === "invalid_input" &&
+      !isExportUnavailableError(rejectedLane.error, rejectedLane.code),
+    "TASK-710 gateway lane: explicit core rejection stays a rejection, not indisponibilidad",
+  );
+}
+
 // ── run ────────────────────────────────────────────────────────────────────
 
 async function main(): Promise<void> {
@@ -1296,6 +1440,7 @@ async function main(): Promise<void> {
   await proofLogicObservation495();
   await proofLogicActivation511();
   proofLogicDegradedRecovery595();
+  await proofTypedGatewayContract710();
   console.log(`BRIDGE-CALL NODE PROOF: PASS (${assertions} assertions)`);
 }
 

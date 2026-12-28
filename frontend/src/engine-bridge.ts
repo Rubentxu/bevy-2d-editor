@@ -27,18 +27,51 @@ let frameCallback: ((type: number, payload: DataView) => void) | null = null;
 let unsubSource: (() => void) | null = null;
 let unsubAsset: (() => void) | null = null;
 
-// TASK-329: internal bridge registry. WASM wrappers live here and are
-// consumed by import (EditorGateway / services) -- they are NOT copied onto
-// `window`. In production the only window globals left are the Rust
-// contract (`window.opfs_*`, `window.onFrameEnd`) plus the readiness flag
-// `window.__bevyEngineStarted`. In dev/test builds the same registry is
-// mirrored onto the DEV-gated `window.__editorTest__` namespace (tail of
-// doInitEngine) so specs keep one explicit test seam.
+// ── Registry (TASK-710 segregation) ─────────────────────────────────────
+// This module keeps four distinct owners, explicitly separated:
+// - registry (this section): `bridgeApi` + typed presence/registration;
+//   consumed by import (EditorGateway/services), never via `window`.
+// - boot: `initEngine`/`doInitEngine` + readiness state (further below).
+// - storage: OPFS delegates to `./opfs-bridge` (installed on `window`
+//   only because Rust externs consume them there).
+// - bus/test seam: hot-reload subscribes via `./services/hot-reload`;
+//   `window.__editorTest__` is built by `editorTestNamespace()` (DEV only).
+// In production the only window globals are the Rust contract
+// (`window.opfs_*`, `window.onFrameEnd`) plus the readiness flag
+// `window.__bevyEngineStarted`; the handshake (`engineReady` /
+// `waitForEditorReady`) is unchanged by TASK-710.
 const bridgeApi: Record<string, unknown> = {};
 
 /** Internal bridge registry -- the import seam for EditorGateway/services. */
 export function getEngineBridge(): Record<string, unknown> {
   return bridgeApi;
+}
+
+/**
+ * Register one callable binding. Refuses non-functions: an absent
+ * WASM export is never registered as present (TASK-459/697 pattern,
+ * generalized TASK-710), so presence in the registry always means
+ * "callable". Returns whether the binding was registered. The
+ * boolean readiness flag (`__bevyEngineStarted`) is the one
+ * deliberate non-callable registry entry, assigned directly at the
+ * handshake site in `doInitEngine`.
+ */
+export function registerBridgeBinding(name: string, fn: unknown): boolean {
+  if (typeof fn !== "function") return false;
+  bridgeApi[name] = fn;
+  return true;
+}
+
+/** True when the registry holds a callable under `name`. */
+export function hasEngineBridgeExport(name: string): boolean {
+  return typeof bridgeApi[name] === "function";
+}
+
+/** Snapshot of the callable binding names currently registered. */
+export function getEngineBridgeExportNames(): string[] {
+  return Object.keys(bridgeApi).filter(
+    (name) => typeof bridgeApi[name] === "function",
+  );
 }
 
 /** Call a registered binding by name (engine-bridge internal seam). */
@@ -84,14 +117,25 @@ let logicCapability: LogicCapability = {
 };
 let logicUnavailableNotified = false;
 
+/**
+ * TASK-710: generic module-capability detection shared by the
+ * logic (TASK-459) and discard (TASK-697) catalogs: which of
+ * `names` does this module expose as functions? Absent exports
+ * stay absent downstream — never registered as present.
+ */
+export function detectModuleCapability(
+  mod: Record<string, unknown> | null | undefined,
+  names: readonly string[],
+): { available: boolean; missing: string[] } {
+  const missing = names.filter((name) => typeof mod?.[name] !== "function");
+  return { available: missing.length === 0, missing };
+}
+
 /** Pure detection: which interior logic exports does this module expose? */
 export function detectLogicCapability(
   mod: Record<string, unknown> | null | undefined,
 ): LogicCapability {
-  const missing = LOGIC_EXPORT_NAMES.filter(
-    (name) => typeof mod?.[name] !== "function",
-  );
-  return { available: missing.length === 0, missing };
+  return detectModuleCapability(mod, LOGIC_EXPORT_NAMES);
 }
 
 /** Capability detected for the currently connected module. */
@@ -128,10 +172,7 @@ export interface DiscardCapability {
 export function detectDiscardCapability(
   mod: Record<string, unknown> | null | undefined,
 ): DiscardCapability {
-  const missing = DISCARD_EXPORT_NAMES.filter(
-    (name) => typeof mod?.[name] !== "function",
-  );
-  return { available: missing.length === 0, missing };
+  return detectModuleCapability(mod, DISCARD_EXPORT_NAMES);
 }
 
 /**
@@ -164,12 +205,27 @@ export function createDiscardBridgeBindings(
   mod: Record<string, unknown> | null | undefined,
   emitOnSuccess: <T>(result: T) => T,
 ): Record<string, (id: string) => unknown> {
+  return createConditionalBindings(mod, DISCARD_EXPORT_NAMES, (fn, id) =>
+    emitOnSuccess(fn(id)),
+  );
+}
+
+/**
+ * TASK-710: generic conditional-binding factory — one wrapper per
+ * export the module actually provides, none for absent exports.
+ * `wrap` receives the verified module function and the call args.
+ */
+export function createConditionalBindings(
+  mod: Record<string, unknown> | null | undefined,
+  names: readonly string[],
+  wrap: (fn: (id: string) => unknown, id: string) => unknown,
+): Record<string, (id: string) => unknown> {
   const bindings: Record<string, (id: string) => unknown> = {};
-  const missing = new Set(detectDiscardCapability(mod).missing);
-  for (const name of DISCARD_EXPORT_NAMES) {
+  const missing = new Set(detectModuleCapability(mod, names).missing);
+  for (const name of names) {
     if (missing.has(name)) continue;
     const fn = mod?.[name] as (id: string) => unknown;
-    bindings[name] = (id: string) => emitOnSuccess(fn(id));
+    bindings[name] = (id: string) => wrap(fn, id);
   }
   return bindings;
 }
@@ -867,7 +923,7 @@ async function doInitEngine(
   // init_project_store because hydrate may invoke it if a pre-existing
   // path happens to be touched (currently hydrate only deletes .tmp
   // shadows, but the symmetry keeps the contract uniform).
-  bridgeApi.opfs_save_atomic = opfsSaveAtomic;
+  registerBridgeBinding("opfs_save_atomic", opfsSaveAtomic);
 
   // Initialize the Rust-side project store: eagerly hydrates the OPFS mirror
   // through the window.opfs_* bridge installed above (ADR-0031 composition
@@ -1671,7 +1727,11 @@ async function doInitEngine(
   // would persist the dirty focus (the opposite of Discard). A
   // missing binding stays absent and `services/scenes.ts` throws
   // the typed `DiscardExportUnavailableError` before any mutation.
-  Object.assign(bridgeApi, createDiscardBridgeBindings(wasm, emitOnSuccess));
+  for (const [name, binding] of Object.entries(
+    createDiscardBridgeBindings(wasm, emitOnSuccess),
+  )) {
+    registerBridgeBinding(name, binding);
+  }
   bridgeApi.scene_delete = (id: string) => emitOnSuccess(wasm.scene_delete(id));
   bridgeApi.scene_rename = (id: string, newName: string) =>
     emitOnSuccess(wasm.scene_rename(id, newName));

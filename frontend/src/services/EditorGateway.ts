@@ -1448,10 +1448,75 @@ function readBridge(): WindowWithBridge | null {
 }
 
 /**
+ * TASK-710 (R26 b12): the typed bridge-export map, derived from
+ * `WindowWithBridge` above — the single source of argument/return
+ * shapes for every registered binding. `BridgeArgs<K>` /
+ * `BridgeAwaitedReturn<K>` / `BridgeSyncReturn<K>` infer a binding's
+ * own tuple and returns; a wrong name, arity, argument type or
+ * assigned return type is a compile error (proofs in
+ * `bridge-call.test.ts`). `services/bridge-call.ts` re-exports these
+ * so existing importers keep one path.
+ */
+export type BridgeCallableName = Extract<
+  {
+    [K in keyof WindowWithBridge]: NonNullable<WindowWithBridge[K]> extends (
+      ...a: never[]
+    ) => unknown
+      ? K
+      : never;
+  }[keyof WindowWithBridge],
+  keyof WindowWithBridge
+>;
+
+type BridgeFn<K extends BridgeCallableName> = NonNullable<WindowWithBridge[K]>;
+
+/** Argument tuple inferred from the bridge binding's own signature. */
+export type BridgeArgs<K extends BridgeCallableName> =
+  BridgeFn<K> extends (...args: infer A) => unknown ? A : never;
+
+/** Awaited return inferred from the bridge binding's own signature. */
+export type BridgeAwaitedReturn<K extends BridgeCallableName> =
+  BridgeFn<K> extends (...args: never[]) => infer R ? Awaited<R> : never;
+
+/**
+ * Synchronous return: the non-Promise arm of the binding's return
+ * union. A binding typed as only returning a Promise yields `never`
+ * here, so reading it synchronously is a compile error instead of a
+ * Promise object silently treated as a value.
+ */
+export type BridgeSyncReturn<K extends BridgeCallableName> =
+  BridgeFn<K> extends (...args: never[]) => infer R
+    ? Exclude<R, Promise<unknown>>
+    : never;
+
+/**
+ * TASK-710: typed resolution of a bridge binding by name from the
+ * live gateway bridge. Returns the binding with its declared
+ * signature, or `undefined` when the registry holds no callable
+ * under that name (absent export — never a present-looking stub).
+ * New call sites must use this (or `callBridge`/`callBridgeSync` in
+ * `bridge-call.ts`), not the free-string `getBridgeFn` below.
+ */
+export function getBridgeFnTyped<K extends BridgeCallableName>(
+  name: K,
+): BridgeFn<K> | undefined {
+  const fn = (getEditorGateway().bridge as Record<string, unknown> | null)?.[
+    name
+  ];
+  return typeof fn === "function" ? (fn as BridgeFn<K>) : undefined;
+}
+
+/**
  * Resolve a bridge binding by name from the live gateway bridge.
  * Returns undefined when the binding is unavailable (callers keep their
  * existing typeof-guard/degraded behaviour). TASK-329 migration seam for
  * the components that used to index `(window as any)[name]`.
+ *
+ * @deprecated TASK-710: free-string access loses argument/return
+ * inference. Use `getBridgeFnTyped(name)` (typed by
+ * `WindowWithBridge`) or `callBridge`/`callBridgeSync` from
+ * `bridge-call.ts`. Kept for the existing component callers, which
+ * migrate in the following R26 slices; do not use in new code.
  */
 export function getBridgeFn(
   name: string,
@@ -1516,6 +1581,47 @@ export function isExportUnavailableError(
   return (
     error.includes("export not available") ||
     /bridge binding .* unavailable/.test(error)
+  );
+}
+
+/**
+ * TASK-710 (R26 b12): typed unavailable-export error for the throw
+ * lanes (`callBridge`/`callBridgeSync` in `bridge-call.ts`). The
+ * gateway's result lanes already distinguish indisponibilidad as
+ * `{ok: false, code: EXPORT_NOT_AVAILABLE_CODE}`; this class gives
+ * the throwing lanes the same machine-readable distinction, so
+ * consumers branch on `code`/`isBridgeExportUnavailableError`
+ * instead of matching message text. The human text keeps the
+ * historical `"<name> export not available"` wording, so the text
+ * lane of `isExportUnavailableError` keeps matching unchanged.
+ * Thrown before any binding runs: no mutation was attempted.
+ */
+export class BridgeExportUnavailableError extends Error {
+  readonly code: string = EXPORT_NOT_AVAILABLE_CODE;
+  readonly exportName: string;
+
+  constructor(exportName: string) {
+    super(`${exportName} export not available`);
+    this.name = "BridgeExportUnavailableError";
+    this.exportName = exportName;
+  }
+}
+
+/**
+ * True when a thrown value is a typed unavailable-export error —
+ * `BridgeExportUnavailableError` here, or the engine-bridge discard
+ * twin (`DiscardExportUnavailableError`, same `code` + `exportName`
+ * shape, kept separate to avoid an import cycle). Duck-typed on the
+ * discriminant so both classes pass without coupling the modules.
+ */
+export function isBridgeExportUnavailableError(
+  e: unknown,
+): e is BridgeExportUnavailableError {
+  if (e === null || typeof e !== "object") return false;
+  const candidate = e as { code?: unknown; exportName?: unknown };
+  return (
+    candidate.code === EXPORT_NOT_AVAILABLE_CODE &&
+    typeof candidate.exportName === "string"
   );
 }
 
