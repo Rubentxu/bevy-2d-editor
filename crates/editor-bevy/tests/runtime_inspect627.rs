@@ -70,6 +70,7 @@
 //! fingerprint after the last input changes — grouped by the
 //! `task654` name filter.
 //!
+//! TASK-677 (R25-07): declaration and materialization of\n//! placed instances are distinguished in `initial_tick` —\n//! `declared_instances` lists what the document declares,\n//! `materialized_instances`/`materialized_entities` only\n//! what the shared playable projection resolved and the\n//! runner world observed at launch (a nested instance case\n//! materializes into the headless world, a flat control\n//! scene declares/materializes nothing, and a construction\n//! that cannot be admitted — missing source asset, missing\n//! stable identity — surfaces an explicit\n//! `instance_diagnostics` entry instead of vanishing;\n//! `layers` never announces kinds resolved from the\n//! document without observing the world) — grouped by the\n//! `task677` name filter.\n//!
 //! TASK-670 (R24-15b successor): `runtime.launch` honours the
 //! `simulation_rules_version` declared by the scene (the
 //! play-scene/play-window route): a `sim-rules-v2-60hz` scene
@@ -2917,4 +2918,270 @@ fn task670_declared_60hz_nivel3_expanded_tokens_reach_pattern_win() {
         (x - 530.00085).abs() <= 1.0 && (y + 244.0).abs() <= 1.0,
         "pattern final player (530.00085,-244) within tolerance, got ({x},{y})"
     );
+}
+
+// ── TASK-677 (R25-07): declaration vs materialization ──────
+
+/// Write a Scene Asset body at `assets/<logical>.asset.json`
+/// (the store path `SceneService::open_scene_asset` reads).
+fn write_scene_asset(dir: &Path, logical: &str, doc: Value) {
+    let path = dir.join("assets").join(format!("{logical}.asset.json"));
+    std::fs::create_dir_all(path.parent().expect("asset parent")).unwrap();
+    std::fs::write(&path, format!("{doc}\n")).unwrap();
+}
+
+/// Source asset for the nested-instance case: one `Gem` entity
+/// plus one declared (but not spawnable by the flat loader)
+/// scene-instance layer.
+fn gem_asset() -> Value {
+    json!({
+        "asset_id": "gem-asset",
+        "logical_path": "actors/gem",
+        "role": "actor",
+        "version": 1,
+        "metadata": {},
+        "entities": [{
+            "local_id": "gem-root",
+            "local_path": "gem-root",
+            "name": "Gem",
+            "components": [
+                {"type_id": "editor.Name", "values": {"name": "Gem"}},
+                {"type_id": "editor.Transform2D", "values": {
+                    "translation": {"x": 5.0, "y": 2.0},
+                    "rotation": 0.0,
+                    "scale": {"x": 1.0, "y": 1.0}
+                }},
+                {"type_id": "editor.Sprite2D", "values": {
+                    "asset": "",
+                    "color": {"r": 0.0, "g": 1.0, "b": 0.0, "a": 1.0}
+                }}
+            ],
+            "extension_data": {}
+        }],
+        "relationships": [],
+        "exposed_properties": [],
+        "layers": [{
+            "kind": "scene_instance",
+            "id": "layer-gem",
+            "name": "Gems",
+            "layer_kind": "props",
+            "order": 0,
+            "instances": []
+        }],
+        "extension_data": {}
+    })
+}
+
+/// Scene A677: the usual Player plus the given placed
+/// instances (wire-shaped `instances` object).
+fn write_scene_with_instances(dir: &Path, instances: Value) {
+    let scenes = dir.join("scenes");
+    std::fs::create_dir_all(&scenes).unwrap();
+    let doc = json!({
+        "version": "0.1",
+        "scene_id": "a677",
+        "name": "A677",
+        "entities": [
+            {"id": "player", "name": "Player", "components": [
+                {"type_id": "editor.Name", "values": {"name": "Player"}},
+                {"type_id": "editor.Transform2D", "values": {
+                    "translation": {"x": 0.0, "y": 0.0},
+                    "rotation": 0.0,
+                    "scale": {"x": 1.0, "y": 1.0}
+                }},
+                {"type_id": "game.PlayerController", "values": {"speed": 200.0, "jump_force": 400.0}}
+            ]}
+        ],
+        "instances": instances
+    });
+    std::fs::write(scenes.join("a.scene.json"), format!("{doc}\n")).unwrap();
+}
+
+fn entity_named<'a>(snapshot: &'a Value, name: &str) -> Option<&'a Value> {
+    snapshot["entities"]
+        .as_array()
+        .expect("entities")
+        .iter()
+        .find(|e| e["name"] == json!(name))
+}
+
+/// TASK-677, AC1+AC2 (nested instance): a declared instance
+/// whose source asset resolves materializes through the
+/// shared playable projection into the headless world, while
+/// declaration and materialization stay told apart in
+/// `initial_tick` and no layer is announced as resolved.
+#[test]
+fn task677_nested_instance_materializes_through_shared_projection() {
+    let project = TempDir::new("677nested");
+    let dir = project.0.clone();
+    write_scene_with_instances(
+        &dir,
+        json!({
+            "inst-nested": {
+                "instance_id": "inst-nested",
+                "asset_ref": "actors/gem",
+                "asset_version_seen": 1,
+                "id_map": {"gem-root": "gem-stable-1"}
+            }
+        }),
+    );
+    write_scene_asset(&dir, "actors/gem", gem_asset());
+    let mut service = RuntimeService::new(Some(dir));
+
+    let session_id = launch(&mut service);
+    let snap = inspect(&mut service, &session_id);
+    let initial = &snap["initial_tick"];
+    assert_eq!(initial["instances"], json!(["inst-nested"]), "{snap}");
+    assert_eq!(
+        initial["declared_instances"],
+        json!(["inst-nested"]),
+        "declaration: {snap}"
+    );
+    assert_eq!(
+        initial["materialized_instances"],
+        json!(["inst-nested"]),
+        "materialization: {snap}"
+    );
+    assert_eq!(initial["materialized_entities"], json!(1), "{snap}");
+    assert_eq!(initial["instance_diagnostics"], json!([]), "{snap}");
+    // The source asset declares a scene-instance layer, but
+    // the flat loader spawns no layers: never announced as
+    // resolved, only named as unmaterialized.
+    assert_eq!(initial["layers"], json!([]), "{snap}");
+    assert_eq!(
+        initial["unmaterialized_layers"],
+        json!(["scene_instance"]),
+        "{snap}"
+    );
+    // Observed in the world at tick 0, at its authored place.
+    let gem = entity_named(&snap, "Gem").expect("Gem materialized in world");
+    assert_eq!(gem["translation"], json!([5.0, 2.0, 0.0]), "{snap}");
+    assert!(entity_named(&snap, "Player").is_some(), "{snap}");
+
+    // And it stays in the world after a tick.
+    service
+        .dispatch_method(
+            "runtime.step",
+            &params(json!({ "session_id": session_id, "ticks": 1 })),
+        )
+        .expect("step");
+    let after = inspect(&mut service, &session_id);
+    assert!(
+        entity_named(&after, "Gem").is_some(),
+        "Gem still materialized after one tick: {after}"
+    );
+}
+
+/// TASK-677, AC2 (flat control): a scene with no instances
+/// declares nothing, materializes nothing and diagnoses
+/// nothing — the control case beside the nested one.
+#[test]
+fn task677_flat_scene_declares_and_materializes_nothing() {
+    let project = TempDir::new("677flat");
+    let dir = project.0.clone();
+    write_scene(&dir);
+    let mut service = RuntimeService::new(Some(dir));
+
+    let session_id = launch(&mut service);
+    let snap = inspect(&mut service, &session_id);
+    let initial = &snap["initial_tick"];
+    assert_eq!(initial["instances"], json!([]), "{snap}");
+    assert_eq!(initial["declared_instances"], json!([]), "{snap}");
+    assert_eq!(initial["materialized_instances"], json!([]), "{snap}");
+    assert_eq!(initial["materialized_entities"], json!(0), "{snap}");
+    assert_eq!(initial["instance_diagnostics"], json!([]), "{snap}");
+    assert_eq!(initial["layers"], json!([]), "{snap}");
+    assert_eq!(initial["unmaterialized_layers"], json!([]), "{snap}");
+    assert!(entity_named(&snap, "Player").is_some(), "{snap}");
+}
+
+/// TASK-677, AC2 (not admitted): a declared instance whose
+/// source asset is missing, and one whose asset entity has
+/// no stable identity in `id_map`, are not admitted to the
+/// world — and each refusal is an explicit diagnostic, never
+/// a silent skip or a claimed resolution.
+#[test]
+fn task677_unadmitted_constructions_surface_explicit_diagnostics() {
+    let project = TempDir::new("677unadmitted");
+    let dir = project.0.clone();
+    write_scene_with_instances(
+        &dir,
+        json!({
+            "inst-ghost": {
+                "instance_id": "inst-ghost",
+                "asset_ref": "actors/ghost",
+                "asset_version_seen": 1,
+                "id_map": {"ghost-root": "ghost-stable-1"}
+            },
+            "inst-noident": {
+                "instance_id": "inst-noident",
+                "asset_ref": "actors/gem",
+                "asset_version_seen": 1,
+                "id_map": {}
+            }
+        }),
+    );
+    // The gem asset exists; only its stable identity is absent.
+    write_scene_asset(&dir, "actors/gem", gem_asset());
+    let mut service = RuntimeService::new(Some(dir));
+
+    // Launch still succeeds: refusal to materialize is
+    // diagnosed, not hidden behind a failed launch.
+    let session_id = launch(&mut service);
+    let snap = inspect(&mut service, &session_id);
+    let initial = &snap["initial_tick"];
+    assert_eq!(
+        initial["declared_instances"],
+        json!(["inst-ghost", "inst-noident"]),
+        "both constructions declared: {snap}"
+    );
+    assert_eq!(
+        initial["materialized_instances"],
+        json!([]),
+        "neither admitted: {snap}"
+    );
+    assert_eq!(initial["materialized_entities"], json!(0), "{snap}");
+    let diagnostics = initial["instance_diagnostics"]
+        .as_array()
+        .expect("instance_diagnostics");
+    assert_eq!(diagnostics.len(), 2, "one diagnosis per refusal: {snap}");
+    let ghost = diagnostics
+        .iter()
+        .find(|d| d["instance_id"] == json!("inst-ghost"))
+        .expect("ghost diagnosis");
+    assert_eq!(ghost["code"], json!("missing_reference"), "{ghost}");
+    assert_eq!(ghost["asset_ref"], json!("actors/ghost"), "{ghost}");
+    assert!(
+        ghost["message"]
+            .as_str()
+            .expect("ghost message")
+            .contains("missing_reference"),
+        "{ghost}"
+    );
+    let noident = diagnostics
+        .iter()
+        .find(|d| d["instance_id"] == json!("inst-noident"))
+        .expect("no-identity diagnosis");
+    assert_eq!(noident["code"], json!("missing_identity"), "{noident}");
+    assert_eq!(noident["local_id"], json!("gem-root"), "{noident}");
+    assert!(
+        noident["message"]
+            .as_str()
+            .expect("noident message")
+            .contains("missing_identity"),
+        "{noident}"
+    );
+    // Layers are never announced as resolved without
+    // observation; the resolved gem asset's layer is named
+    // unmaterialized instead.
+    assert_eq!(initial["layers"], json!([]), "{snap}");
+    assert_eq!(
+        initial["unmaterialized_layers"],
+        json!(["scene_instance"]),
+        "{snap}"
+    );
+    // Nothing of the refused constructions reached the world.
+    assert!(entity_named(&snap, "Player").is_some(), "{snap}");
+    assert!(entity_named(&snap, "Gem").is_none(), "{snap}");
+    assert!(entity_named(&snap, "Ghost").is_none(), "{snap}");
 }

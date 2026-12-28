@@ -108,17 +108,38 @@
 //! - `runtime.inspect` (the shared snapshot) now also reports
 //!   `session_kind` (`"headless"`), `level`, `revision`,
 //!   `paused`, `held_input`, `focus_entity`, `valid_actions` and
-//!   `initial_tick` (placed instances, launched layers and
-//!   LogicBinding-carrying entities as observed at launch).
+//!   `initial_tick` (declared and materialized placed
+//!   instances, observed layers and LogicBinding-carrying
+//!   entities as observed at launch — TASK-677).
+//! - TASK-677 (R25-07): declaration and materialization of
+//!   placed instances are kept apart in `initial_tick`.
+//!   `declared_instances` (also published as `instances`)
+//!   list what the document declares; `materialized_instances`
+//!   and `materialized_entities` count only what the shared
+//!   playable projection
+//!   (`instance_projection::project_instances_with_diagnostics`,
+//!   the preview route) resolved and the runner world
+//!   observed at launch — the projected entities are folded
+//!   into the launched asset, so a materialized instance is
+//!   really present in the headless world. Incomplete
+//!   projections surface as `instance_diagnostics` (missing
+//!   reference, invalid resolution, missing identity) instead
+//!   of vanishing, and `layers` only ever lists layer kinds
+//!   observed in the world: layer kinds declared by source
+//!   assets that the flat headless loader does not spawn are
+//!   named under `unmaterialized_layers`, never announced as
+//!   resolved from the document.
 //! - TASK-628 (AF-03): `runtime.batch` validated data batch
 //!   (≤100 ops, ≤10k cumulative ticks, stop-on-error/cancel,
 //!   per-op cost + batch receipt, batch-level guards) and the
 //!   per-session `call_cost` (calls + ticks executed) saved on
 //!   the session and reported by `runtime.inspect`.
 //!   Declared limits carry over from the launcher: placed scene
-//!   instances are listed, not expanded, and the synthetic asset
-//!   built from a `SceneDocument` carries no level layers, so
-//!   `initial_tick.layers` is honestly empty for this host.
+//!   instances are listed as declared and materialized through
+//!   the shared projection (TASK-677), and the synthetic asset
+//!   built from a `SceneDocument` spawns no level layers, so
+//!   `initial_tick.layers` (observed only) is honestly empty
+//!   for this host.
 //!
 //! # Examples (TASK-669)
 //!
@@ -208,7 +229,7 @@
 //! std::fs::remove_dir_all(&dir).unwrap();
 //! ```
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -287,11 +308,32 @@ struct RuntimeSession {
     /// Entity the session is "about": PlayerController carrier,
     /// else an entity named Player, else the first entity.
     focus_entity: Option<String>,
-    /// Placed instance ids observed in the document at launch.
+    /// TASK-677: placed instance ids DECLARED by the document
+    /// at launch (`doc.instances` keys) — declaration only,
+    /// never presented as materialization.
     initial_instances: Vec<String>,
-    /// Level-layer kinds of the launched asset (empty: see module
-    /// docs — the synthetic asset carries none).
+    /// TASK-677: declared instances the shared projection
+    /// resolved AND whose entities were observed in the runner
+    /// world at launch (materialization).
+    materialized_instances: Vec<String>,
+    /// TASK-677: projected entities observed in the runner
+    /// world at launch.
+    materialized_entities: usize,
+    /// TASK-677: explicit diagnostics for declared instances
+    /// that could not be fully materialized (missing reference,
+    /// invalid resolution, missing identity), JSON-shaped at
+    /// launch from `InstanceProjectionDiagnostic`.
+    instance_diagnostics: Vec<Value>,
+    /// TASK-677: level-layer kinds OBSERVED in the launched
+    /// world. The flat headless loader spawns entities only,
+    /// so this stays honestly empty; it is never derived from
+    /// the synthetic asset's (empty) layer vector.
     initial_layers: Vec<String>,
+    /// TASK-677: layer kinds declared by resolved source
+    /// assets that the flat loader did not spawn. Named as
+    /// unmaterialized diagnostics info, never as resolved
+    /// layers.
+    unmaterialized_layers: Vec<String>,
     /// Entities carrying an `editor.LogicBinding` at launch.
     initial_logic_bindings: Vec<String>,
     /// TASK-628 call cost: successful host dispatches against
@@ -852,6 +894,68 @@ fn operation_fingerprint(action: &str, params: &Map<String, Value>) -> Result<St
     })
 }
 
+/// TASK-677: the flat `SceneDocument` → `SceneAssetDocument`
+/// conversion `runtime.launch` has always built (authored
+/// entities only; no layers, relationships or instances).
+/// Kept as one helper so the launched asset and the
+/// scene-path fallback of the instance resolver share the
+/// exact same shape.
+fn flat_scene_asset(doc: &SceneDocument, path: &str) -> SceneAssetDocument {
+    let entities: Vec<SceneAssetEntity> = doc
+        .entities
+        .iter()
+        .map(|e| SceneAssetEntity {
+            local_id: editor_model::ids::SceneAssetLocalId::new(e.id.to_string()),
+            local_path: e.id.to_string(),
+            name: e.name.clone(),
+            components: e.components.clone(),
+            extension_data: Default::default(),
+        })
+        .collect();
+    SceneAssetDocument {
+        asset_id: doc.scene_id.clone(),
+        logical_path: path.to_string(),
+        role: SceneAssetRole::Level,
+        version: 1,
+        entities,
+        relationships: Vec::new(),
+        exposed_properties: Vec::new(),
+        metadata: Default::default(),
+        layers: Vec::new(),
+        extension_data: Default::default(),
+    }
+}
+
+/// TASK-677: world name of one projected preview entity — its
+/// `editor.Name` component when authored, else its asset-local
+/// id (the same fallback the loaders use).
+fn projected_entity_name(preview: &crate::instance_projection::PreviewEntity) -> String {
+    preview
+        .component_values
+        .iter()
+        .find(|c| c.type_id.to_string() == "editor.Name")
+        .and_then(|c| c.values.get("name"))
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .unwrap_or_else(|| preview.local_id.as_str().to_string())
+}
+
+/// TASK-677: one incomplete-projection diagnostic in wire
+/// shape, reusing the preview diagnostic's own cause code,
+/// detail and warning message.
+fn instance_diagnostic_json(
+    diagnostic: &crate::instance_projection::InstanceProjectionDiagnostic,
+) -> Value {
+    json!({
+        "instance_id": diagnostic.instance_id.as_str(),
+        "asset_ref": diagnostic.asset_ref,
+        "local_id": diagnostic.local_id.as_ref().map(|l| l.as_str()),
+        "code": diagnostic.cause.code(),
+        "detail": diagnostic.cause.detail(),
+        "message": diagnostic.warning_message(),
+    })
+}
+
 fn layer_kind_name(layer: &editor_model::scene_asset::LevelLayer) -> &'static str {
     match layer {
         editor_model::scene_asset::LevelLayer::SceneInstance(_) => "scene_instance",
@@ -940,6 +1044,10 @@ impl RuntimeService {
             })
             .collect();
         let metrics = runner.metrics();
+        // TASK-677: `instances` keeps its historical declared
+        // meaning; `declared_instances` spells it out beside
+        // the materialized view.
+        let declared_instances = session.initial_instances.clone();
         // TASK-203: product match state (score/outcome) from the
         // shared runtime, additive fields — positions-only snapshot
         // consumers are unaffected.
@@ -968,8 +1076,13 @@ impl RuntimeService {
             "valid_actions": crate::runtime_inspect::valid_actions(session.paused),
             "initial_tick": {
                 "tick_count": 0,
-                "instances": session.initial_instances,
+                "instances": declared_instances,
+                "declared_instances": session.initial_instances,
+                "materialized_instances": session.materialized_instances,
+                "materialized_entities": session.materialized_entities,
+                "instance_diagnostics": session.instance_diagnostics,
                 "layers": session.initial_layers,
+                "unmaterialized_layers": session.unmaterialized_layers,
                 "logic_bindings": session.initial_logic_bindings,
             },
             "score": match_state.score,
@@ -1140,25 +1253,21 @@ impl RuntimeService {
     }
 
     fn runtime_launch(&mut self, params: &Map<String, Value>) -> Result<Value, Value> {
-        let (doc, _dir) = self.open_scene(params)?;
+        let (doc, dir) = self.open_scene(params)?;
         let path = arg_string(params, "path")?;
         // TASK-670: the scene's declared sim-rules set the
         // runner tick (play-scene's `with_tick_dt` route);
         // an unknown declaration refuses the launch here,
         // before any session or runner exists.
         let simulation_rules_version = declared_rules_version(&doc, &path)?;
-        let entities: Vec<SceneAssetEntity> = doc
-            .entities
-            .iter()
-            .map(|e| SceneAssetEntity {
-                local_id: editor_model::ids::SceneAssetLocalId::new(e.id.to_string()),
-                local_path: e.id.to_string(),
-                name: e.name.clone(),
-                components: e.components.clone(),
-                extension_data: Default::default(),
-            })
-            .collect();
-        let entity_count = entities.len();
+        // TASK-677: authored entities go through the one flat
+        // conversion; declared instances are materialized
+        // below through the shared playable projection and
+        // folded into this same asset, so the runner world
+        // really contains what the snapshot later calls
+        // materialized.
+        let mut asset = flat_scene_asset(&doc, &path);
+        let entity_count = doc.entities.len();
         // TASK-627 initial-tick metadata, observed from the
         // document at launch (before any tick runs).
         let has_component = |e: &editor_model::document::Entity, type_id: &str| {
@@ -1179,26 +1288,75 @@ impl RuntimeService {
             .filter(|e| has_component(e, "editor.LogicBinding"))
             .map(|e| e.name.clone())
             .collect();
+        // TASK-677 (declaration): the instance ids the
+        // document declares. Declaration alone never implies
+        // materialization — see `materialized_instances`.
         let initial_instances: Vec<String> =
             doc.instances.keys().map(|id| id.to_string()).collect();
-        let asset = SceneAssetDocument {
-            asset_id: doc.scene_id.clone(),
-            logical_path: path.clone(),
-            role: SceneAssetRole::Level,
-            version: 1,
-            entities,
-            relationships: Vec::new(),
-            exposed_properties: Vec::new(),
-            metadata: Default::default(),
-            layers: Vec::new(),
-            extension_data: Default::default(),
+        // TASK-677 (materialization): resolve each declared
+        // instance's source asset from the project store (the
+        // asset-body route first, then a scene-path reference
+        // through the same flat conversion as the launched
+        // asset) and run the preview's own playable projection
+        // with diagnostics — the exact route `rebuild_preview_world`
+        // spawns from. Unresolvable constructions stay absent
+        // from the map, so the projection itself reports them
+        // as `missing_reference` diagnostics.
+        let asset_service = SceneService::open_project(&dir).map_err(|e| semantic_err(e))?;
+        let mut resolved_assets: BTreeMap<String, SceneAssetDocument> = BTreeMap::new();
+        for instance in doc.instances.values() {
+            let asset_ref = instance.asset_ref.as_str().to_string();
+            if resolved_assets.contains_key(&asset_ref) {
+                continue;
+            }
+            if let Ok((_info, source)) = asset_service.open_scene_asset(&asset_ref) {
+                resolved_assets.insert(asset_ref, source);
+            } else if let Ok((_info, scene_doc)) = asset_service.open(&asset_ref) {
+                resolved_assets.insert(asset_ref.clone(), flat_scene_asset(&scene_doc, &asset_ref));
+            }
+        }
+        let resolver = |asset_ref: &crate::scene_asset::AssetReference| {
+            resolved_assets.get(asset_ref.as_str()).cloned()
         };
-        let initial_layers: Vec<String> = asset
-            .layers
+        let (projected, projection_diagnostics) =
+            crate::instance_projection::project_instances_with_diagnostics(&doc, &resolver);
+        let instance_diagnostics: Vec<Value> = projection_diagnostics
             .iter()
-            .map(layer_kind_name)
-            .map(str::to_string)
+            .map(instance_diagnostic_json)
             .collect();
+        // Fold every projected entity into the launched asset:
+        // the headless loader spawns from `entities`, so this is
+        // what puts materialized instances into the runner
+        // world (and into its scene revision).
+        let mut projected_names: Vec<(String, String)> = Vec::new();
+        for preview in &projected {
+            let name = projected_entity_name(preview);
+            projected_names.push((preview.stable_id.as_str().to_string(), name.clone()));
+            asset.entities.push(SceneAssetEntity {
+                local_id: editor_model::ids::SceneAssetLocalId::new(
+                    preview.stable_id.as_str().to_string(),
+                ),
+                local_path: preview.local_id.as_str().to_string(),
+                name,
+                components: preview.component_values.clone(),
+                extension_data: Default::default(),
+            });
+        }
+        // Layer kinds declared by resolved source assets. The
+        // flat loader spawns entities only, so these layers are
+        // NOT in the world: they are reported as
+        // `unmaterialized_layers`, never as resolved layers.
+        let mut unmaterialized_layers: Vec<String> = Vec::new();
+        for instance in doc.instances.values() {
+            if let Some(source) = resolved_assets.get(instance.asset_ref.as_str()) {
+                for layer in &source.layers {
+                    let kind = layer_kind_name(layer).to_string();
+                    if !unmaterialized_layers.contains(&kind) {
+                        unmaterialized_layers.push(kind);
+                    }
+                }
+            }
+        }
         let mut assets = BTreeMap::new();
         assets.insert(path.clone(), asset);
         // TASK-197: `jump_enabled=false` launches the shared stack
@@ -1223,6 +1381,38 @@ impl RuntimeService {
                 ..HeadlessOptions::default()
             },
         );
+        // TASK-677 (observation): materialization is only
+        // claimed for what the launched world actually shows.
+        // The runner snapshot is entity-keyed, so an instance
+        // counts as materialized when at least one of its
+        // projected entities is present by name in the world
+        // at tick 0.
+        let observed_names: BTreeSet<String> = runner.snapshot().entities.keys().cloned().collect();
+        let materialized_instances: Vec<String> = doc
+            .instances
+            .values()
+            .filter(|instance| {
+                projected_names.iter().any(|(stable_id, name)| {
+                    instance
+                        .id_map
+                        .values()
+                        .any(|sid| sid.as_str() == stable_id.as_str())
+                        && observed_names.contains(name)
+                })
+            })
+            .map(|instance| instance.instance_id.as_str().to_string())
+            .collect();
+        let materialized_entities = projected_names
+            .iter()
+            .filter(|(_stable_id, name)| observed_names.contains(name))
+            .count();
+        // TASK-677: layers are announced only when observed in
+        // the world. The flat loader spawns no layers and the
+        // world snapshot carries no layer channel, so the
+        // observed list is empty by observation — deliberately
+        // NOT derived from the synthetic asset's layer vector
+        // (always empty), which said nothing about the world.
+        let initial_layers: Vec<String> = Vec::new();
         let session_id = format!("runtime-{}", self.next_session);
         self.next_session += 1;
         let session = RuntimeSession {
@@ -1236,7 +1426,11 @@ impl RuntimeService {
             applied_order: VecDeque::new(),
             focus_entity,
             initial_instances,
+            materialized_instances,
+            materialized_entities,
+            instance_diagnostics,
             initial_layers,
+            unmaterialized_layers,
             initial_logic_bindings,
             confirmed_calls: 0,
             ticks_executed_total: 0,
