@@ -400,14 +400,6 @@ impl EditorSession {
     pub fn user_schemas(&self) -> Arc<Mutex<dyn UserSchemaRegistryPort>> {
         Arc::clone(&self.user_schemas)
     }
-
-    /// Returns a mutable reference to the user-schema registry.
-    ///
-    /// Used by the WASM composition root and tests.
-    #[allow(dead_code)]
-    pub(crate) fn user_schemas_mut(&mut self) -> &mut Arc<Mutex<dyn UserSchemaRegistryPort>> {
-        &mut self.user_schemas
-    }
 }
 
 // ─── Domain delegations (TASK-339 compatibility surface) ────────────────────
