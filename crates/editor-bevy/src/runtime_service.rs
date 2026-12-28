@@ -49,6 +49,28 @@
 //!   successful `runtime.*` dispatch — inspections included —
 //!   so two back-to-back inspections observe the same inputs,
 //!   tick and revision while the call accounting advances.
+//! - TASK-647 (R24-03): one `runtime.step`/`runtime.run`
+//!   advance confirms atomically — the candidate held input
+//!   and the revision bump land together (+1 exactly when the
+//!   input changed or at least one tick executed; a stale
+//!   `expected_revision` or a pause rejection touches
+//!   neither). This is the revision policy the guards
+//!   enforce: `expected_revision` (optimistic concurrency,
+//!   `revision_conflict` carrying `expected_revision` /
+//!   `actual_revision`) is checked after an idempotency
+//!   replay and before any mutation — see
+//!   [`RuntimeService::dispatch_method`].
+//! - TASK-645 (R24-01): receipts keep declaration and proof
+//!   apart. `runtime.receipt` publishes the caller-declared
+//!   `outcome` verbatim as `declared_outcome` beside a
+//!   `derived_validation` recomputed from observed runner
+//!   state; `runtime.verify_receipt`'s `valid` attests only
+//!   the binding (scene revision + artefact + environment +
+//!   inputs hash). A linked (`valid: true`) execution whose
+//!   victory assertion failed stays `unverified`; only an
+//!   observed win with ticks executed under a current
+//!   binding is `accredited`. Steps and tapes never declare
+//!   a victory either (see the `runtime.tape` bullet above).
 //! - `runtime.pause {paused}` / `runtime.step_once` mirror the
 //!   preview `PlaySession` gate: while paused, multi-tick
 //!   advances are rejected and one `step_once` advances exactly
@@ -71,6 +93,94 @@
 //!   instances are listed, not expanded, and the synthetic asset
 //!   built from a `SceneDocument` carries no level layers, so
 //!   `initial_tick.layers` is honestly empty for this host.
+//!
+//! # Examples (TASK-669)
+//!
+//! The runnable examples exercise only demonstrated
+//! behaviour: launch/inspect here, an idempotent retry on
+//! [`RuntimeService`], and receipt reading on
+//! [`RuntimeService::dispatch_method`], where `valid`
+//! (linkage) is kept apart from an accredited
+//! `derived_validation`. Guarantees go no further than
+//! these executions show: the idempotency cache is
+//! per-session with a 256-key FIFO window, and
+//! `runtime.inspect` mutates no session state (the
+//! dispatcher's `call_cost` accounting aside).
+//!
+//! Launch a session and inspect it twice (TASK-653):
+//! both inspections observe the same revision, tick and
+//! held input; only the call accounting advances.
+//!
+//! ```rust
+//! use editor_bevy::runtime_service::RuntimeService;
+//! use serde_json::json;
+//!
+//! let dir = std::env::temp_dir().join(format!(
+//!     "bevy2d-doc669-inspect-{}-{}",
+//!     std::process::id(),
+//!     std::time::SystemTime::now()
+//!         .duration_since(std::time::UNIX_EPOCH)
+//!         .map(|d| d.as_nanos())
+//!         .unwrap_or(0)
+//! ));
+//! let scenes = dir.join("scenes");
+//! std::fs::create_dir_all(&scenes).unwrap();
+//! let doc = json!({
+//!     "version": "0.1",
+//!     "scene_id": "doc669",
+//!     "name": "Doc669",
+//!     "entities": [{
+//!         "id": "player", "name": "Player", "components": [
+//!             {"type_id": "editor.Name",
+//!              "values": {"name": "Player"}},
+//!             {"type_id": "editor.Transform2D", "values": {
+//!                 "translation": {"x": 0.0, "y": 0.0},
+//!                 "rotation": 0.0,
+//!                 "scale": {"x": 1.0, "y": 1.0}}},
+//!             {"type_id": "game.PlayerController",
+//!              "values": {"speed": 200.0, "jump_force": 400.0}}
+//!         ]
+//!     }]
+//! });
+//! std::fs::write(scenes.join("a.scene.json"), format!("{doc}\n"))
+//!     .unwrap();
+//! let params = |value: serde_json::Value| {
+//!     value.as_object().expect("params object").clone()
+//! };
+//! let mut service = RuntimeService::new(Some(dir.clone()));
+//! let launched = service
+//!     .dispatch_method(
+//!         "runtime.launch",
+//!         &params(json!({ "path": "scenes/a.scene.json" })),
+//!     )
+//!     .expect("launch");
+//! let session_id = launched["session_id"]
+//!     .as_str()
+//!     .expect("session id")
+//!     .to_string();
+//! let first = service
+//!     .dispatch_method(
+//!         "runtime.inspect",
+//!         &params(json!({ "session_id": session_id })),
+//!     )
+//!     .expect("first inspect");
+//! let second = service
+//!     .dispatch_method(
+//!         "runtime.inspect",
+//!         &params(json!({ "session_id": session_id })),
+//!     )
+//!     .expect("second inspect");
+//! // Read-only (TASK-653): same inputs, tick and revision;
+//! // only the dispatcher's call accounting advances.
+//! assert_eq!(first["revision"], second["revision"]);
+//! assert_eq!(first["tick_count"], second["tick_count"]);
+//! assert_eq!(first["held_input"], second["held_input"]);
+//! assert_eq!(
+//!     second["call_cost"]["calls"].as_u64().unwrap(),
+//!     first["call_cost"]["calls"].as_u64().unwrap() + 1
+//! );
+//! std::fs::remove_dir_all(&dir).unwrap();
+//! ```
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -199,6 +309,104 @@ impl RuntimeSession {
 /// is each session's cancel flag, exposed via
 /// [`RuntimeService::cancel_flags`] for reader threads that spot
 /// an early `runtime.cancel`.
+///
+/// # Example: idempotent retry (TASK-648)
+///
+/// Repeating the same intention under the same
+/// `idempotency_key` replays the stored receipt without
+/// mutating again — the replay wins even under the original
+/// `expected_revision`, which is not part of the intention
+/// identity. Reusing the key for a different intention is
+/// refused with `idempotency_conflict` and mutates nothing.
+///
+/// ```rust
+/// use editor_bevy::runtime_service::RuntimeService;
+/// use serde_json::json;
+///
+/// let dir = std::env::temp_dir().join(format!(
+///     "bevy2d-doc669-retry-{}-{}",
+///     std::process::id(),
+///     std::time::SystemTime::now()
+///         .duration_since(std::time::UNIX_EPOCH)
+///         .map(|d| d.as_nanos())
+///         .unwrap_or(0)
+/// ));
+/// let scenes = dir.join("scenes");
+/// std::fs::create_dir_all(&scenes).unwrap();
+/// let doc = json!({
+///     "version": "0.1",
+///     "scene_id": "doc669",
+///     "name": "Doc669",
+///     "entities": [{
+///         "id": "player", "name": "Player", "components": [
+///             {"type_id": "editor.Name",
+///              "values": {"name": "Player"}},
+///             {"type_id": "editor.Transform2D", "values": {
+///                 "translation": {"x": 0.0, "y": 0.0},
+///                 "rotation": 0.0,
+///                 "scale": {"x": 1.0, "y": 1.0}}},
+///             {"type_id": "game.PlayerController",
+///              "values": {"speed": 200.0, "jump_force": 400.0}}
+///         ]
+///     }]
+/// });
+/// std::fs::write(scenes.join("a.scene.json"), format!("{doc}\n"))
+///     .unwrap();
+/// let params = |value: serde_json::Value| {
+///     value.as_object().expect("params object").clone()
+/// };
+/// let mut service = RuntimeService::new(Some(dir.clone()));
+/// let launched = service
+///     .dispatch_method(
+///         "runtime.launch",
+///         &params(json!({ "path": "scenes/a.scene.json" })),
+///     )
+///     .expect("launch");
+/// let session_id = launched["session_id"]
+///     .as_str()
+///     .expect("session id")
+///     .to_string();
+/// let step = json!({
+///     "session_id": session_id, "ticks": 2,
+///     "input": {"right": true},
+///     "idempotency_key": "doc669-retry",
+///     "expected_revision": 0
+/// });
+/// let first = service
+///     .dispatch_method("runtime.step", &params(step.clone()))
+///     .expect("first step");
+/// assert_eq!(first["receipt"]["revision"], json!(1));
+/// assert_eq!(first["snapshot"]["tick_count"], json!(2));
+/// // Same intention, same key, original revision: a replay,
+/// // not a second advance (TASK-648).
+/// let repeat = service
+///     .dispatch_method("runtime.step", &params(step))
+///     .expect("idempotent repeat");
+/// assert_eq!(repeat["receipt"]["idempotent_replay"], json!(true));
+/// assert_eq!(repeat["revision"], json!(1));
+/// assert_eq!(repeat["snapshot"]["tick_count"], json!(2));
+/// // Same key, different intention: refused, nothing changes.
+/// let conflict = service
+///     .dispatch_method(
+///         "runtime.step",
+///         &params(json!({
+///             "session_id": session_id, "ticks": 3,
+///             "input": {"right": true},
+///             "idempotency_key": "doc669-retry"
+///         })),
+///     )
+///     .expect_err("conflicting reuse");
+/// assert_eq!(conflict["code"], json!("idempotency_conflict"));
+/// let after = service
+///     .dispatch_method(
+///         "runtime.inspect",
+///         &params(json!({ "session_id": session_id })),
+///     )
+///     .expect("inspect after conflict");
+/// assert_eq!(after["revision"], json!(1));
+/// assert_eq!(after["tick_count"], json!(2));
+/// std::fs::remove_dir_all(&dir).unwrap();
+/// ```
 pub struct RuntimeService {
     project_dir: Option<PathBuf>,
     sessions: BTreeMap<String, RuntimeSession>,
@@ -1489,6 +1697,8 @@ impl RuntimeService {
     /// separately as `derived_validation`, recomputed from the
     /// live session's observed assertions — never from the
     /// presented receipt, and never while the binding is stale.
+    /// See the runnable receipt example on
+    /// [`RuntimeService::dispatch_method`].
     fn runtime_verify_receipt(&mut self, params: &Map<String, Value>) -> Result<Value, Value> {
         let id = arg_string(params, "session_id")?;
         let presented = params
@@ -2013,6 +2223,201 @@ impl RuntimeService {
     /// (`&self`) is still accounted without taking mutable
     /// session access; a failed dispatch (e.g. `not_found` for
     /// an unknown session) counts nothing and creates nothing.
+    ///
+    /// # Example: reading evidence (TASK-645)
+    ///
+    /// `valid` attests only that the presented receipt is
+    /// still bound to this session; a demonstrated victory
+    /// additionally needs
+    /// `derived_validation.status == "accredited"`. The
+    /// first session declares `"passed"` after one ordinary
+    /// tick: the receipt still verifies (`valid: true`)
+    /// while the victory assertion stays unsatisfied and
+    /// the derived validation stays `unverified`. The
+    /// second observes a real win and is accredited.
+    ///
+    /// ```rust
+    /// use editor_bevy::runtime_service::RuntimeService;
+    /// use serde_json::json;
+    ///
+    /// let stamp = std::time::SystemTime::now()
+    ///     .duration_since(std::time::UNIX_EPOCH)
+    ///     .map(|d| d.as_nanos())
+    ///     .unwrap_or(0);
+    /// let root = std::env::temp_dir().join(format!(
+    ///     "bevy2d-doc669-evidence-{}-{stamp}",
+    ///     std::process::id()
+    /// ));
+    /// let entity = |id: &str, name: &str, extra: serde_json::Value| {
+    ///     json!({
+    ///         "id": id, "name": name, "components": [
+    ///             {"type_id": "editor.Name",
+    ///              "values": {"name": name}},
+    ///             {"type_id": "editor.Transform2D", "values": {
+    ///                 "translation": {"x": 0.0, "y": 0.0},
+    ///                 "rotation": 0.0,
+    ///                 "scale": {"x": 1.0, "y": 1.0}}},
+    ///             extra,
+    ///         ]
+    ///     })
+    /// };
+    /// let controller = json!({
+    ///     "type_id": "game.PlayerController",
+    ///     "values": {"speed": 200.0, "jump_force": 400.0}
+    /// });
+    /// let write_scene = |dir: &std::path::Path, doc: serde_json::Value| {
+    ///     let scenes = dir.join("scenes");
+    ///     std::fs::create_dir_all(&scenes).unwrap();
+    ///     std::fs::write(
+    ///         scenes.join("a.scene.json"),
+    ///         format!("{doc}\n"),
+    ///     )
+    ///     .unwrap();
+    /// };
+    /// let params = |value: serde_json::Value| {
+    ///     value.as_object().expect("params object").clone()
+    /// };
+    /// // Linked execution, failed victory assertion: one
+    /// // ordinary tick on an unwinnable scene.
+    /// let plain_dir = root.join("plain");
+    /// write_scene(
+    ///     &plain_dir,
+    ///     json!({
+    ///         "version": "0.1", "scene_id": "doc669plain",
+    ///         "name": "Doc669Plain",
+    ///         "entities": [entity("player", "Player", controller.clone())]
+    ///     }),
+    /// );
+    /// let mut plain = RuntimeService::new(Some(plain_dir.clone()));
+    /// let plain_session = plain
+    ///     .dispatch_method(
+    ///         "runtime.launch",
+    ///         &params(json!({ "path": "scenes/a.scene.json" })),
+    ///     )
+    ///     .expect("launch plain")["session_id"]
+    ///     .as_str()
+    ///     .expect("plain session id")
+    ///     .to_string();
+    /// plain
+    ///     .dispatch_method(
+    ///         "runtime.step",
+    ///         &params(json!({
+    ///             "session_id": plain_session, "ticks": 1,
+    ///             "input": {"right": true}
+    ///         })),
+    ///     )
+    ///     .expect("plain step");
+    /// let receipt = plain
+    ///     .dispatch_method(
+    ///         "runtime.receipt",
+    ///         &params(json!({
+    ///             "session_id": plain_session,
+    ///             "outcome": "passed"
+    ///         })),
+    ///     )
+    ///     .expect("plain receipt");
+    /// assert_eq!(receipt["declared_outcome"], json!("passed"));
+    /// assert_eq!(
+    ///     receipt["derived_validation"]["status"],
+    ///     json!("unverified")
+    /// );
+    /// let victory = receipt["derived_validation"]["assertions"]
+    ///     .as_array()
+    ///     .expect("assertions")
+    ///     .iter()
+    ///     .find(|a| a["name"] == json!("observed_victory"))
+    ///     .expect("victory assertion");
+    /// assert_eq!(victory["satisfied"], json!(false));
+    /// let verdict = plain
+    ///     .dispatch_method(
+    ///         "runtime.verify_receipt",
+    ///         &params(json!({
+    ///             "session_id": plain_session,
+    ///             "receipt": receipt
+    ///         })),
+    ///     )
+    ///     .expect("verify plain");
+    /// // Bound to the session (`valid`), yet no demonstrated
+    /// // victory: linkage is not accreditation.
+    /// assert_eq!(verdict["valid"], json!(true));
+    /// assert_eq!(verdict["declared_outcome"], json!("passed"));
+    /// assert_eq!(
+    ///     verdict["derived_validation"]["status"],
+    ///     json!("unverified")
+    /// );
+    /// // Verified victory: Player, Pickup and Goal share the
+    /// // origin, so one idle tick reaches the goal.
+    /// let win_dir = root.join("win");
+    /// write_scene(
+    ///     &win_dir,
+    ///     json!({
+    ///         "version": "0.1", "scene_id": "doc669win",
+    ///         "name": "Doc669Win",
+    ///         "entities": [
+    ///             entity("player", "Player", controller),
+    ///             entity(
+    ///                 "pickup", "Pickup",
+    ///                 json!({"type_id": "editor.Name",
+    ///                        "values": {"name": "Pickup"}}),
+    ///             ),
+    ///             entity(
+    ///                 "goal", "Goal",
+    ///                 json!({"type_id": "editor.Name",
+    ///                        "values": {"name": "Goal"}}),
+    ///             ),
+    ///         ]
+    ///     }),
+    /// );
+    /// let mut win = RuntimeService::new(Some(win_dir.clone()));
+    /// let win_session = win
+    ///     .dispatch_method(
+    ///         "runtime.launch",
+    ///         &params(json!({ "path": "scenes/a.scene.json" })),
+    ///     )
+    ///     .expect("launch win")["session_id"]
+    ///     .as_str()
+    ///     .expect("win session id")
+    ///     .to_string();
+    /// win.dispatch_method(
+    ///     "runtime.step",
+    ///     &params(json!({
+    ///         "session_id": win_session, "ticks": 1
+    ///     })),
+    /// )
+    /// .expect("winning step");
+    /// let receipt = win
+    ///     .dispatch_method(
+    ///         "runtime.receipt",
+    ///         &params(json!({
+    ///             "session_id": win_session,
+    ///             "outcome": "passed"
+    ///         })),
+    ///     )
+    ///     .expect("win receipt");
+    /// assert_eq!(
+    ///     receipt["derived_validation"]["status"],
+    ///     json!("accredited")
+    /// );
+    /// assert_eq!(
+    ///     receipt["derived_validation"]["observed_outcome"],
+    ///     json!("win")
+    /// );
+    /// let verdict = win
+    ///     .dispatch_method(
+    ///         "runtime.verify_receipt",
+    ///         &params(json!({
+    ///             "session_id": win_session,
+    ///             "receipt": receipt
+    ///         })),
+    ///     )
+    ///     .expect("verify win");
+    /// assert_eq!(verdict["valid"], json!(true));
+    /// assert_eq!(
+    ///     verdict["derived_validation"]["status"],
+    ///     json!("accredited")
+    /// );
+    /// std::fs::remove_dir_all(&root).unwrap();
+    /// ```
     pub fn dispatch_method(
         &mut self,
         method: &str,
