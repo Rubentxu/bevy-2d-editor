@@ -86,7 +86,12 @@ impl Applier for SceneCommandApplier {
         // public order. Kernel rollback replays inverses through
         // `apply` directly and never consults this hook — captured
         // inverses keep working exactly as before.
-        op.ensure_admissible_as_public()
+        // TASK-698: a `ReplaceInstanceAsset` carrying `captured_old`
+        // is such a memento too (exact instance restore), so forward
+        // entries reject it typed; rollback inverses bypass this hook
+        // and keep restoring byte-exactly through `apply`.
+        op.ensure_admissible_as_public()?;
+        processor::ensure_no_replace_memento_as_public(op)
     }
 
     fn preflight(&self, doc: &Self::Document, op: &Self::Operation) -> Result<(), Self::Error> {

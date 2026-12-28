@@ -25,10 +25,12 @@
 //!   as a single operation instead (single processor apply, a
 //!   single-op kernel `ChangeSet`, or the changeset-service journal
 //!   lane that materializes after its guarded save).
-//! - `ReplaceInstanceAsset` is valid inside a batch. The resolved
-//!   asset body (read-only input) propagates from `apply_with_context`
-//!   to batch children, so a batched replace resyncs exactly like the
-//!   single apply; without a body it keeps the legacy no-resync path.
+//! - `ReplaceInstanceAsset` is valid inside a batch. Resolved asset
+//!   bodies (read-only input) propagate from `apply_with_context` to
+//!   batch children keyed by `(asset_ref, version)` (TASK-698), so
+//!   each batched replace resyncs against its own target body exactly
+//!   like the single apply; without a matching body it keeps the
+//!   legacy no-resync path.
 //! - The project store **never propagates** into batch children
 //!   (see `apply_batch_commands`), so no batch application can write
 //!   externally even if a future caller constructs one.
@@ -39,7 +41,8 @@
 //! ## History authority boundary (TASK-507)
 //!
 //! The exact-restore variants (`RestoreEntity`, `RestoreComponent`,
-//! `RemoveComponentAt`, TASK-491) are history-internal mementos: this
+//! `RemoveComponentAt`, TASK-491) are history-internal mementos, as
+//! is a `ReplaceInstanceAsset` carrying `captured_old` (TASK-698): this
 //! processor generates them as inverses and the history machinery
 //! (operation-log undo/redo via `ProcessorApply`, kernel rollback)
 //! consumes them. They are not public editing orders — a client that
@@ -75,7 +78,7 @@
 //! [`ProcessorContext`]).
 
 use crate::document::{ComponentInstance, Entity, LocalId, SceneDocument, StableId};
-use crate::scene_asset::SceneAssetDocument;
+use crate::scene_asset::{AssetReference, SceneAssetDocument};
 use crate::scene_instance::SceneInstance;
 use crate::scene_instance_overrides::{remove_override, resync, upsert_override};
 use editor_model::command::{
@@ -103,8 +106,17 @@ use editor_model::hierarchy::{ReparentError, check_reparent};
 #[derive(Default, Clone)]
 pub struct ProcessorContext {
     /// Resolved asset body for the current ReplaceInstanceAsset target,
-    /// or None if not applicable / not pre-fetched.
+    /// or None if not applicable / not pre-fetched. Legacy single-body
+    /// slot: it is only used when its `logical_path`/`version` match the
+    /// replace intent (TASK-698) — a mismatched body is never resynced
+    /// against.
     pub asset_body: Option<SceneAssetDocument>,
+    /// Resolved asset bodies keyed by `(asset_ref, version)`
+    /// (`logical_path` string + `version`): the resolution table for
+    /// `ReplaceInstanceAsset` (TASK-698). Batch children inherit the
+    /// whole table, so a batch replacing instances onto different
+    /// refs/revisions resyncs each against its own body.
+    pub asset_bodies: std::collections::BTreeMap<(String, u32), SceneAssetDocument>,
     /// Project store for ops whose effect is a store file rather than
     /// a current-document mutation (TASK-375 gallery scene-file ops).
     /// `None` fails those ops typed at apply — never a silent no-op.
@@ -118,6 +130,7 @@ impl std::fmt::Debug for ProcessorContext {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ProcessorContext")
             .field("asset_body", &self.asset_body)
+            .field("asset_bodies", &self.asset_bodies.keys().collect::<Vec<_>>())
             .field(
                 "project_store",
                 &self.project_store.as_ref().map(|_| "<project store>"),
@@ -137,10 +150,53 @@ impl ProcessorContext {
     /// Use this when the asset body is already available from EditorSession
     /// state (e.g., when routing through the kernel at the WASM boundary).
     pub fn with_asset_body(asset_body: Option<SceneAssetDocument>) -> Self {
+        let mut asset_bodies = std::collections::BTreeMap::new();
+        if let Some(body) = &asset_body {
+            asset_bodies.insert((body.logical_path.clone(), body.version), body.clone());
+        }
         ProcessorContext {
             asset_body,
+            asset_bodies,
             project_store: None,
         }
+    }
+
+    /// Register resolved asset bodies for `ReplaceInstanceAsset`
+    /// resync (TASK-698), keyed by `(logical_path, version)` — the
+    /// same identity a replace intent carries as
+    /// `(new_asset_ref, new_asset_version)`.
+    pub fn with_asset_bodies(
+        mut self,
+        bodies: impl IntoIterator<Item = SceneAssetDocument>,
+    ) -> Self {
+        for body in bodies {
+            self.asset_bodies
+                .insert((body.logical_path.clone(), body.version), body);
+        }
+        self
+    }
+
+    /// Resolve the body a `ReplaceInstanceAsset` intent must resync
+    /// against (TASK-698): the registered body for exactly
+    /// `(new_asset_ref, new_asset_version)`, else the legacy single
+    /// body when it matches that identity exactly. A body for any
+    /// other ref/revision never resolves — the caller keeps the
+    /// legacy no-resync path instead of corrupting overrides against
+    /// the wrong asset.
+    pub(crate) fn resolve_asset_body(
+        &self,
+        new_asset_ref: &AssetReference,
+        new_asset_version: u32,
+    ) -> Option<&SceneAssetDocument> {
+        if let Some(body) = self
+            .asset_bodies
+            .get(&(new_asset_ref.as_str().to_string(), new_asset_version))
+        {
+            return Some(body);
+        }
+        self.asset_body.as_ref().filter(|body| {
+            body.logical_path == new_asset_ref.as_str() && body.version == new_asset_version
+        })
     }
 
     /// Attach the project store (TASK-375): gallery scene-file ops
@@ -757,7 +813,43 @@ pub fn validate(doc: &SceneDocument, cmd: &Command) -> Result<(), CommandError> 
 /// internal history lane uses plain [`validate`].
 pub fn validate_public(doc: &SceneDocument, cmd: &Command) -> Result<(), CommandError> {
     cmd.ensure_admissible_as_public()?;
+    ensure_no_replace_memento_as_public(cmd)?;
     validate(doc, cmd)
+}
+
+/// TASK-698 public authority gate for the `ReplaceInstanceAsset`
+/// exact-restore memento: a replace carrying `captured_old` is a
+/// history-internal restore (the processor generates it as an
+/// inverse; undo/redo/rollback consume it), never a public editing
+/// order — honoring it publicly would let any client fabricate
+/// arbitrary instance state (id_map, overrides) in one command.
+/// Walks batches recursively with `BatchFailed` indices, mirroring
+/// [`Command::ensure_admissible_as_public`]. The internal history
+/// lane (`apply`/`apply_with_context`, operation-log inverses,
+/// kernel rollback) never consults this gate.
+pub(crate) fn ensure_no_replace_memento_as_public(
+    cmd: &Command,
+) -> Result<(), CommandError> {
+    match cmd {
+        Command::ReplaceInstanceAsset {
+            captured_old: Some(_),
+            ..
+        } => Err(CommandError::HistoryInternalCommand {
+            kind: "ReplaceInstanceAsset",
+        }),
+        Command::Batch { commands, .. } => {
+            for (index, child) in commands.iter().enumerate() {
+                ensure_no_replace_memento_as_public(child).map_err(|e| {
+                    CommandError::BatchFailed {
+                        index,
+                        source: Box::new(e),
+                    }
+                })?;
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Structural validation shared by the gallery scene-file pair
@@ -918,6 +1010,7 @@ pub fn apply_public_with_context(
     ctx: &ProcessorContext,
 ) -> Result<Command, CommandError> {
     cmd.ensure_admissible_as_public()?;
+    ensure_no_replace_memento_as_public(cmd)?;
     apply_with_context(doc, cmd, ctx)
 }
 
@@ -983,7 +1076,14 @@ fn apply_batch_commands(
     {
         return apply_remove_component_batch_indexed(doc, commands);
     }
-    let child_ctx = ProcessorContext::with_asset_body(ctx.asset_body.clone());
+    // TASK-698: children inherit every resolved body (single + table)
+    // so each batched replace resolves its own ref/revision; the
+    // project store stays stripped (TASK-479).
+    let child_ctx = ProcessorContext {
+        asset_body: ctx.asset_body.clone(),
+        asset_bodies: ctx.asset_bodies.clone(),
+        project_store: None,
+    };
     let snapshot = doc.clone();
     let mut inverses: Vec<Command> = Vec::new();
     for (i, c) in commands.iter().enumerate() {
@@ -1680,39 +1780,60 @@ pub fn apply_with_context(
             instance_id,
             new_asset_ref,
             new_asset_version,
-            captured_old: _,
+            captured_old,
         } => {
-            // S17: ReplaceInstanceAsset applies and inverts
-            // Capture current state for inverse BEFORE mutating
-            let old_instance = doc
+            // S17/TASK-698: ReplaceInstanceAsset applies and inverts.
+            // Capture current state for the inverse BEFORE mutating:
+            // the inverse carries it as `captured_old`, and applying
+            // an inverse whose memento matches its intent restores
+            // that exact instance (byte-equivalent undo/redo of
+            // ref, version, id_map and both override lists) instead
+            // of recomputing state via resync, which is lossy
+            // (status flips, list moves, id_map minting) and would
+            // also need the *old* asset body — which no context
+            // carries on the history lane. A mismatched memento
+            // never restores: the forward path below runs unchanged.
+            let pre = doc
                 .instances
                 .get(instance_id)
                 .cloned()
                 .ok_or_else(|| CommandError::InstanceNotFound(instance_id.clone()))?;
-            // Update the instance
-            let instance = doc
-                .instances
-                .get_mut(instance_id)
-                .ok_or_else(|| CommandError::InstanceNotFound(instance_id.clone()))?;
-            instance.asset_ref = new_asset_ref.clone();
-            instance.asset_version_seen = *new_asset_version;
-
-            // S17: Run resync to reclassify overrides according to new asset schema
-            // HD-1: read asset body from ProcessorContext instead of the global
-            // catalog/cache. Callers resolve and pass the body explicitly
-            // (`with_asset_body`); batch children inherit it via
-            // `apply_batch_commands` (TASK-479). No body, no resync (legacy).
-            if let Some(asset) = ctx.asset_body.as_ref() {
-                let _report = resync(asset, instance, *new_asset_version);
+            let exact_memento = captured_old.as_ref().filter(|memento| {
+                memento.instance_id == *instance_id
+                    && memento.asset_ref == *new_asset_ref
+                    && memento.asset_version_seen == *new_asset_version
+            });
+            if let Some(memento) = exact_memento {
+                let restored = memento.clone();
+                let instance = doc
+                    .instances
+                    .get_mut(instance_id)
+                    .ok_or_else(|| CommandError::InstanceNotFound(instance_id.clone()))?;
+                *instance = restored;
+            } else {
+                // Update the instance, then resync against the body
+                // resolved for exactly this intent (TASK-698):
+                // registered `(ref, version)` table first, legacy
+                // single body only on exact identity match. No
+                // matching body, no resync (legacy).
+                let instance = doc
+                    .instances
+                    .get_mut(instance_id)
+                    .ok_or_else(|| CommandError::InstanceNotFound(instance_id.clone()))?;
+                instance.asset_ref = new_asset_ref.clone();
+                instance.asset_version_seen = *new_asset_version;
+                if let Some(asset) = ctx.resolve_asset_body(new_asset_ref, *new_asset_version) {
+                    let _report = resync(asset, instance, *new_asset_version);
+                }
             }
 
-            // Inverse is ReplaceInstanceAsset restoring captured old state
-            // Clone individually to avoid partial move
+            // Inverse is ReplaceInstanceAsset restoring the captured
+            // pre-state above (exact memento, TASK-698).
             Ok(Command::ReplaceInstanceAsset {
                 instance_id: instance_id.clone(),
-                new_asset_ref: old_instance.asset_ref.clone(),
-                new_asset_version: old_instance.asset_version_seen,
-                captured_old: Some(old_instance),
+                new_asset_ref: pre.asset_ref.clone(),
+                new_asset_version: pre.asset_version_seen,
+                captured_old: Some(pre),
             })
         }
         Command::UpsertOverride {
@@ -3405,5 +3526,298 @@ mod tests {
             document: gallery_document(),
         };
         assert!(validate(&doc, &absolute).is_err());
+    }
+
+    // ===== TASK-698: ReplaceInstanceAsset exact restore + body resolution =====
+
+    fn replace_body(
+        path: &str,
+        version: u32,
+        entities: &[(&str, serde_json::Value)],
+    ) -> SceneAssetDocument {
+        SceneAssetDocument {
+            layers: vec![],
+            asset_id: format!("asset-{path}"),
+            logical_path: path.to_string(),
+            role: crate::scene_asset::SceneAssetRole::Actor,
+            version,
+            entities: entities
+                .iter()
+                .map(|(local_id, values)| crate::scene_asset::SceneAssetEntity {
+                    local_id: crate::scene_asset::SceneAssetLocalId::new(*local_id),
+                    local_path: (*local_id).to_string(),
+                    name: (*local_id).to_string(),
+                    components: vec![ComponentInstance {
+                        type_id: crate::schema::ComponentTypeId::new("editor.Sprite2D"),
+                        values: values.clone(),
+                    }],
+                    extension_data: BTreeMap::new(),
+                })
+                .collect(),
+            relationships: vec![],
+            exposed_properties: vec![],
+            metadata: Default::default(),
+            extension_data: BTreeMap::new(),
+        }
+    }
+
+    fn replace_override(
+        target: &str,
+        field: &str,
+        value: serde_json::Value,
+        status: crate::scene_instance::ComponentOverrideStatus,
+    ) -> crate::scene_instance::ComponentOverride {
+        crate::scene_instance::ComponentOverride {
+            target_local_id: crate::scene_asset::SceneAssetLocalId::new(target),
+            component_type_id: crate::schema::ComponentTypeId::new("editor.Sprite2D"),
+            field_path: vec![field.to_string()],
+            value,
+            status,
+        }
+    }
+
+    /// Instance on assets/a v1: two active overrides (both valid vs body
+    /// A) plus one orphaned override whose target is absent everywhere.
+    fn replace_fixture_instance() -> SceneInstance {
+        use crate::scene_instance::ComponentOverrideStatus as S;
+        SceneInstance {
+            instance_components: vec![sprite2d("mine.png")],
+            instance_id: StableId::new("inst_1"),
+            asset_ref: crate::scene_asset::AssetReference::new("assets/a"),
+            asset_version_seen: 1,
+            id_map: vec![(
+                crate::scene_asset::SceneAssetLocalId::new("abc"),
+                StableId::new("sid_abc"),
+            )]
+            .into_iter()
+            .collect(),
+            component_overrides: vec![
+                replace_override("abc", "asset", json!("cannon.png"), S::Active),
+                replace_override("abc", "hp", json!(42), S::Active),
+            ],
+            orphaned_component_overrides: vec![replace_override(
+                "ghost",
+                "asset",
+                json!("g.png"),
+                S::Orphaned,
+            )],
+        }
+    }
+
+    fn doc_json(doc: &SceneDocument) -> serde_json::Value {
+        serde_json::to_value(doc).unwrap()
+    }
+
+    #[test]
+    fn task698_replace_undo_redo_byte_exact() {
+        use crate::scene_instance::ComponentOverrideStatus as S;
+        // Body B: `hp` field gone (override o2 must go Stale) and a new
+        // entity `xyz` appears (resync mints it into id_map).
+        let body_b = replace_body(
+            "assets/b",
+            2,
+            &[
+                ("abc", json!({"asset": "b.png"})),
+                ("xyz", json!({"asset": "x.png", "hp": 1})),
+            ],
+        );
+        let mut doc = empty_doc();
+        doc.instances
+            .insert(StableId::new("inst_1"), replace_fixture_instance());
+        let original = doc_json(&doc);
+
+        let cmd = Command::ReplaceInstanceAsset {
+            instance_id: StableId::new("inst_1"),
+            new_asset_ref: crate::scene_asset::AssetReference::new("assets/b"),
+            new_asset_version: 2,
+            captured_old: None,
+        };
+        let ctx_b = ProcessorContext::with_asset_body(Some(body_b));
+        let inverse = apply_with_context(&mut doc, &cmd, &ctx_b)
+            .expect("forward replace applies");
+        let post_forward = doc_json(&doc);
+        {
+            let inst = doc.instances.get(&StableId::new("inst_1")).unwrap();
+            assert_eq!(inst.asset_ref.as_str(), "assets/b");
+            assert_eq!(inst.asset_version_seen, 2);
+            assert_eq!(inst.component_overrides[0].status, S::Active);
+            assert_eq!(inst.component_overrides[1].status, S::Stale);
+            assert!(inst.id_map.contains_key(
+                &crate::scene_asset::SceneAssetLocalId::new("xyz")
+            ));
+        }
+
+        // Undo through the history lane (empty context, like
+        // ProcessorApply): must restore the pre-forward document
+        // byte-exactly, not merely flip ref/version back.
+        let redo = apply_with_context(&mut doc, &inverse, &ProcessorContext::empty())
+            .expect("undo applies");
+        assert_eq!(doc_json(&doc), original, "undo must be byte-exact");
+
+        // Redo must reproduce the post-forward document byte-exactly.
+        apply_with_context(&mut doc, &redo, &ProcessorContext::empty())
+            .expect("redo applies");
+        assert_eq!(doc_json(&doc), post_forward, "redo must be byte-exact");
+    }
+
+    #[test]
+    fn task698_wrong_body_context_does_not_resync() {
+        // Context carries body C (assets/c v9) but the intent is B v2:
+        // resyncing against C would corrupt statuses/id_map, so the
+        // forward apply must resolve NO body and only flip ref/version.
+        let body_c = replace_body("assets/c", 9, &[("abc", json!({"asset": "c.png"}))]);
+        let mut doc = empty_doc();
+        let fixture = replace_fixture_instance();
+        doc.instances.insert(StableId::new("inst_1"), fixture.clone());
+        let cmd = Command::ReplaceInstanceAsset {
+            instance_id: StableId::new("inst_1"),
+            new_asset_ref: crate::scene_asset::AssetReference::new("assets/b"),
+            new_asset_version: 2,
+            captured_old: None,
+        };
+        let ctx_c = ProcessorContext::with_asset_body(Some(body_c));
+        apply_with_context(&mut doc, &cmd, &ctx_c).expect("forward applies");
+        let inst = doc.instances.get(&StableId::new("inst_1")).unwrap();
+        assert_eq!(inst.asset_ref.as_str(), "assets/b");
+        assert_eq!(inst.asset_version_seen, 2);
+        assert_eq!(inst.component_overrides, fixture.component_overrides);
+        assert_eq!(
+            inst.orphaned_component_overrides,
+            fixture.orphaned_component_overrides
+        );
+        assert_eq!(inst.id_map, fixture.id_map);
+    }
+
+    #[test]
+    fn task698_captured_old_memento_rejected_as_public() {
+        let mut doc = empty_doc();
+        let fixture = replace_fixture_instance();
+        doc.instances
+            .insert(StableId::new("inst_1"), fixture.clone());
+        let memento_cmd = Command::ReplaceInstanceAsset {
+            instance_id: StableId::new("inst_1"),
+            new_asset_ref: fixture.asset_ref.clone(),
+            new_asset_version: fixture.asset_version_seen,
+            captured_old: Some(fixture),
+        };
+        // The exact-restore memento is history-internal (TASK-507):
+        // public frontiers must reject it typed, never apply it.
+        let err = apply_public(&mut doc, &memento_cmd)
+            .expect_err("public apply must reject a captured_old memento");
+        assert!(
+            matches!(
+                err,
+                CommandError::HistoryInternalCommand {
+                    kind: "ReplaceInstanceAsset"
+                }
+            ),
+            "{err}"
+        );
+        assert!(matches!(
+            validate_public(&doc, &memento_cmd),
+            Err(CommandError::HistoryInternalCommand {
+                kind: "ReplaceInstanceAsset"
+            })
+        ));
+        // Grouping in a batch cannot launder it either.
+        let grouped = Command::Batch {
+            label: "g".to_string(),
+            commands: vec![memento_cmd],
+        };
+        assert!(matches!(
+            apply_public(&mut doc, &grouped),
+            Err(CommandError::BatchFailed { index: 0, .. })
+        ));
+    }
+
+    #[test]
+    fn task698_batch_two_refs_resolve_own_bodies_and_undo_exact() {
+        use crate::scene_instance::ComponentOverrideStatus as S;
+        // Body B (v2): `hp` gone -> Stale. Body C (v3): `hp` kept as a
+        // number -> stays Active. One shared body would misclassify
+        // exactly one of the two batched replaces.
+        let body_b = replace_body("assets/b", 2, &[("abc", json!({"asset": "b.png"}))]);
+        let body_c = replace_body(
+            "assets/c",
+            3,
+            &[("abc", json!({"asset": "c.png", "hp": 7}))],
+        );
+        let mut doc = empty_doc();
+        for id in ["inst_1", "inst_2"] {
+            let mut inst = replace_fixture_instance();
+            inst.instance_id = StableId::new(id);
+            doc.instances.insert(StableId::new(id), inst);
+        }
+        let original = doc_json(&doc);
+        let batch = Command::Batch {
+            label: "two replaces".to_string(),
+            commands: vec![
+                Command::ReplaceInstanceAsset {
+                    instance_id: StableId::new("inst_1"),
+                    new_asset_ref: crate::scene_asset::AssetReference::new("assets/b"),
+                    new_asset_version: 2,
+                    captured_old: None,
+                },
+                Command::ReplaceInstanceAsset {
+                    instance_id: StableId::new("inst_2"),
+                    new_asset_ref: crate::scene_asset::AssetReference::new("assets/c"),
+                    new_asset_version: 3,
+                    captured_old: None,
+                },
+            ],
+        };
+        let ctx = ProcessorContext::empty().with_asset_bodies([body_b, body_c]);
+        let inverse = apply_with_context(&mut doc, &batch, &ctx).expect("batch applies");
+        let post_forward = doc_json(&doc);
+        {
+            let i1 = doc.instances.get(&StableId::new("inst_1")).unwrap();
+            let i2 = doc.instances.get(&StableId::new("inst_2")).unwrap();
+            assert_eq!(i1.asset_ref.as_str(), "assets/b");
+            assert_eq!(i2.asset_ref.as_str(), "assets/c");
+            assert_eq!(i1.component_overrides[1].status, S::Stale, "vs B: hp gone");
+            assert_eq!(
+                i2.component_overrides[1].status,
+                S::Active,
+                "vs C: hp kept"
+            );
+        }
+        // Batch undo/redo through the body-less history lane: both
+        // instances must come back byte-exactly, each from its own
+        // memento (no resync recompute is possible there).
+        let redo = apply_with_context(&mut doc, &inverse, &ProcessorContext::empty())
+            .expect("batch undo applies");
+        assert_eq!(doc_json(&doc), original, "batch undo must be byte-exact");
+        apply_with_context(&mut doc, &redo, &ProcessorContext::empty())
+            .expect("batch redo applies");
+        assert_eq!(doc_json(&doc), post_forward, "batch redo must be byte-exact");
+    }
+
+    #[test]
+    fn task698_mismatched_memento_never_restores() {
+        // A captured_old whose ref/version do not match the intent is
+        // not an exact restore: forward semantics run (ref flips,
+        // body-matched resync), the fabricated state is ignored.
+        let mut doc = empty_doc();
+        let fixture = replace_fixture_instance();
+        doc.instances
+            .insert(StableId::new("inst_1"), fixture.clone());
+        let mut fabricated = fixture.clone();
+        fabricated.component_overrides.clear();
+        let cmd = Command::ReplaceInstanceAsset {
+            instance_id: StableId::new("inst_1"),
+            new_asset_ref: crate::scene_asset::AssetReference::new("assets/b"),
+            new_asset_version: 2,
+            captured_old: Some(fabricated),
+        };
+        let body_b = replace_body("assets/b", 2, &[("abc", json!({"asset": "b.png"}))]);
+        let ctx_b = ProcessorContext::with_asset_body(Some(body_b));
+        apply_with_context(&mut doc, &cmd, &ctx_b).expect("forward applies");
+        let inst = doc.instances.get(&StableId::new("inst_1")).unwrap();
+        assert_eq!(inst.asset_ref.as_str(), "assets/b");
+        assert_eq!(
+            inst.component_overrides.len(),
+            2,
+            "mismatched memento must not clear overrides"
+        );
     }
 }
