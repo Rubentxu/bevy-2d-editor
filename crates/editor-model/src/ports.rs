@@ -36,8 +36,7 @@
 //! | Adapter | CAS atomicity scope | Durable on `Ok` |
 //! |---|---|---|
 //! | `FilesystemProjectStore` | Inter-process and inter-thread: exclusive `flock` held across check + shadow→rename commit | Yes — shadow synced before rename, parent directory after (new intermediate directories excepted) |
-//! | `InMemoryProjectStore` (`editor-application`) | Threads sharing one instance: `RwLock` held across check + insert | No — process memory only |
-//! | `InMemoryProjectStore` (`editor-storage-web::memory_bridge`) | Threads sharing one instance: `RwLock` held across check + insert (override added in TASK-422; it previously used the port default) | No — process memory only |
+//! | `InMemoryProjectStore` (common impl in [`in_memory`], re-exported by `editor-application` and by `editor-storage-web::memory_bridge` since TASK-682) | Threads sharing one instance: `RwLock` held across check + insert | No — process memory only |
 //! | `OpfsProjectStore` (`editor-storage-web`) | One instance / browser context: core `Mutex` held across check + enqueue (override added in TASK-422). NOT cross-tab / cross-worker: each context has its own mirror, the last `flush` wins | Mirror + queued op only; durable after [`flush`](ProjectStore::flush) returns `Ok`. Native threaded contention may surface `LockPoisoned` instead of a typed conflict — never a double win. Real-browser run: NOT_RUN (no wasm/JS CAS surface) |
 //! | Port default (no override) | Sequential calls only, where `exists`/`read` + `write` cannot interleave | Whatever the underlying `write` promises |
 //!
@@ -125,6 +124,9 @@ use crate::session_port::{
 use serde::{Deserialize, Serialize};
 
 pub mod conformance;
+pub mod in_memory;
+
+pub use in_memory::InMemoryProjectStore;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, TryLockError};
 
