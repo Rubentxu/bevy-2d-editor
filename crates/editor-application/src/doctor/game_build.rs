@@ -61,7 +61,10 @@
 //! `$CARGO_TARGET_DIR/release/play-window`, else
 //! `./target/release/play-window`. The candidate must be an
 //! executable file that answers `--help` as `play-window`
-//! (capability probe), its SHA-256 must match
+//! (capability probe: ONE centralized run per build under a
+//! 10 s deadline with process-group cleanup — TASK-649;
+//! `scripts/build-game.sh` only locates/compiles the template
+//! and never re-probes), its SHA-256 must match
 //! `expected_template_digest` when given, the plan target must be
 //! a Linux target compatible with this host, and the plan itself
 //! (which already refuses unsupported capabilities with blocking
@@ -69,8 +72,10 @@
 
 use std::collections::BTreeSet;
 use std::fs;
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
@@ -261,9 +266,160 @@ pub fn resolve_template(explicit: Option<&Path>) -> Result<PathBuf, GameBuildErr
     )))
 }
 
+/// Deadline for the single template capability probe
+/// (TASK-649): a template whose `--help` does not answer within
+/// this budget is incompatible, and its process group is
+/// terminated so no probe process is left pending.
+pub const TEMPLATE_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Cap on captured `--help` output per stream: the identity
+/// check only needs a substring, so a template spewing output
+/// cannot grow the probe's memory without bound.
+const HELP_OUTPUT_CAP: u64 = 1 << 20;
+
+/// Outcome of one bounded `--help` run.
+struct HelpRun {
+    status: std::process::ExitStatus,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+}
+
+/// Read a piped stream to EOF on its own thread (bounded by
+/// `HELP_OUTPUT_CAP`) so polling `try_wait` never deadlocks
+/// against a full pipe buffer.
+fn spawn_reader<R: Read + Send + 'static>(stream: R) -> std::thread::JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = stream.take(HELP_OUTPUT_CAP).read_to_end(&mut bytes);
+        bytes
+    })
+}
+
+/// SIGTERM/SIGKILL the probe child's whole process group: the
+/// child was put in its own session at spawn (see
+/// `run_template_help`), so `-pid` names its group — template
+/// helpers included — and nothing else.
+#[cfg(unix)]
+fn terminate_probe(child: &mut std::process::Child) {
+    let pid = child.id() as libc::pid_t;
+    // SAFETY: signalling our own just-spawned probe child's group.
+    unsafe {
+        libc::kill(-pid, libc::SIGTERM);
+    }
+    let grace_deadline = Instant::now() + Duration::from_millis(500);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return,
+            Ok(None) if Instant::now() < grace_deadline => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            _ => break,
+        }
+    }
+    // SAFETY: same group, still our probe tree.
+    unsafe {
+        libc::kill(-pid, libc::SIGKILL);
+    }
+    let _ = child.kill();
+}
+
+#[cfg(not(unix))]
+fn terminate_probe(child: &mut std::process::Child) {
+    let _ = child.kill();
+}
+
+/// Run `<template> --help` exactly once under a hard deadline.
+/// The child starts in its own session/process group (unix) so
+/// a timeout terminates the whole tree, grandchildren included.
+/// Reader threads are joined only on the normal path: on the
+/// timeout path the group kill closes their pipes, and a stray
+/// pipe holder must never hang the probe.
+fn run_template_help(path: &Path, timeout: Duration) -> Result<HelpRun, GameBuildError> {
+    let mut command = Command::new(path);
+    command
+        .arg("--help")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // SAFETY: `setsid` only touches the child's own session
+        // state before exec; a failure just leaves the probe in
+        // our group, where the timeout fallback (`child.kill`)
+        // still applies.
+        unsafe {
+            command.pre_exec(|| {
+                let _ = libc::setsid();
+                Ok(())
+            });
+        }
+    }
+    let mut child = command.spawn().map_err(|e| {
+        GameBuildError::IncompatibleTemplate(format!(
+            "player template '{}' cannot be executed: {e}",
+            path.display()
+        ))
+    })?;
+    let stdout_reader = child.stdout.take().map(spawn_reader);
+    let stderr_reader = child.stderr.take().map(spawn_reader);
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    terminate_probe(&mut child);
+                    let _ = child.wait();
+                    return Err(GameBuildError::IncompatibleTemplate(format!(
+                        "player template '{}' did not answer --help within {timeout:?} (probe timed out; process terminated, nothing built); refusing an unverified binary as game template",
+                        path.display()
+                    )));
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(e) => {
+                return Err(GameBuildError::IncompatibleTemplate(format!(
+                    "player template '{}' cannot be executed: {e}",
+                    path.display()
+                )));
+            }
+        }
+    };
+    let join_reader = |handle: Option<std::thread::JoinHandle<Vec<u8>>>| {
+        handle
+            .map(|handle| handle.join().unwrap_or_default())
+            .unwrap_or_default()
+    };
+    Ok(HelpRun {
+        status,
+        stdout: join_reader(stdout_reader),
+        stderr: join_reader(stderr_reader),
+    })
+}
+
 /// Probe a template candidate: executable file answering `--help`
 /// as `play-window`, with recorded digest/size/capabilities.
+///
+/// TASK-649: this is the single capability probe for every entry
+/// point (editor-build-cli, the GUI build operation, and
+/// `scripts/build-game.sh`, which only locates/compiles the
+/// template). `--help` runs exactly once per call under a hard
+/// deadline (`TEMPLATE_PROBE_TIMEOUT`) with process-group
+/// cleanup on timeout — probe is step 1 of `build_game`, before
+/// any staging, so a slow or incompatible template fails with
+/// `incompatible_template`, leaves no pending process, and
+/// builds no partial package, identically on CLI and GUI.
 pub fn probe_template(path: &Path) -> Result<TemplateInfo, GameBuildError> {
+    probe_template_with_timeout(path, TEMPLATE_PROBE_TIMEOUT)
+}
+
+/// `probe_template` under an explicit deadline (production
+/// callers use `TEMPLATE_PROBE_TIMEOUT`; tests pass a short one).
+pub fn probe_template_with_timeout(
+    path: &Path,
+    timeout: Duration,
+) -> Result<TemplateInfo, GameBuildError> {
     if !path.is_file() {
         return Err(GameBuildError::MissingTemplate(format!(
             "player template '{}' does not exist or is not a file; build it once with `cargo build --release -p editor-bevy --bin play-window`",
@@ -284,22 +440,17 @@ pub fn probe_template(path: &Path) -> Result<TemplateInfo, GameBuildError> {
             )));
         }
     }
-    let output = Command::new(path).arg("--help").output().map_err(|e| {
-        GameBuildError::IncompatibleTemplate(format!(
-            "player template '{}' cannot be executed: {e}",
-            path.display()
-        ))
-    })?;
+    let help = run_template_help(path, timeout)?;
     let text = format!(
         "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
+        String::from_utf8_lossy(&help.stdout),
+        String::from_utf8_lossy(&help.stderr)
     );
-    if !output.status.success() || !text.contains("play-window") {
+    if !help.status.success() || !text.contains("play-window") {
         return Err(GameBuildError::IncompatibleTemplate(format!(
             "player template '{}' does not identify as play-window on --help (exit {}); refusing an unverified binary as game template",
             path.display(),
-            output.status
+            help.status
         )));
     }
     let bytes =
@@ -1744,5 +1895,123 @@ mod tests {
             .expect("resource");
         let c = build_game_plan(&other, &req).unwrap();
         assert_eq!(ensure_fresh(&a, &c).unwrap_err().code(), "stale_revision");
+    }
+
+    fn chmod_exec(path: &Path) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("chmod");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn pid_alive(pid: u32) -> bool {
+        let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) else {
+            return false;
+        };
+        let Some(close) = stat.rfind(')') else {
+            return true;
+        };
+        stat[close + 2..].split_whitespace().next() != Some("Z")
+    }
+
+    /// TASK-649 AC1: a counting template records exactly one
+    /// `--help` per valid build (no hidden re-probe), and the
+    /// player is reused byte-identical — copied from the probed
+    /// template, which is never recompiled or modified.
+    #[test]
+    fn valid_build_probes_template_once_and_reuses_player() {
+        assert_eq!(TEMPLATE_PROBE_TIMEOUT, Duration::from_secs(10));
+        let root = temp_root("probe-once");
+        let count = root.join("help-count");
+        let template = root.join("play-window");
+        fs::write(
+            &template,
+            format!(
+                "#!/bin/sh\necho help >> \"{}\"\nif [ \"$1\" = \"--help\" ]; then echo \"play-window counting\"; exit 0; fi\necho \"fake player $@\"\n",
+                count.display()
+            ),
+        )
+        .expect("counting template");
+        chmod_exec(&template);
+        let template_bytes_before = fs::read(&template).unwrap();
+        let project = root.join("project");
+        let out = root.join("dist").join("game");
+        let store = store_with("hero.png");
+
+        build_game(&store, &request(&project, &out, &template)).expect("build 1");
+        assert_eq!(
+            fs::read_to_string(&count).unwrap().lines().count(),
+            1,
+            "exactly one --help per valid build"
+        );
+        assert_eq!(
+            fs::read(out.join(PLAYER_NAME)).unwrap(),
+            template_bytes_before,
+            "player is the probed template, reused as-is"
+        );
+
+        build_game(&store, &request(&project, &out, &template)).expect("build 2");
+        assert_eq!(
+            fs::read_to_string(&count).unwrap().lines().count(),
+            2,
+            "second build probes exactly once more"
+        );
+        assert_eq!(
+            fs::read(&template).unwrap(),
+            template_bytes_before,
+            "template file untouched: reused, never recompiled"
+        );
+        fs::remove_dir_all(&root).ok();
+    }
+
+    /// TASK-649 AC2: a template that never answers `--help` is
+    /// cut at the probe deadline (a short one here; production
+    /// uses 10 s) with a typed `incompatible_template`, and the
+    /// whole probe tree — shell plus its `sleep` helper — is
+    /// terminated, leaving no pending process.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn slow_template_probe_times_out_without_pending_process() {
+        let root = temp_root("probe-slow");
+        let pidfile = root.join("pids");
+        let template = root.join("play-window");
+        fs::write(
+            &template,
+            format!(
+                "#!/bin/sh\necho $$ >> \"{}\"\nif [ \"$1\" = \"--help\" ]; then sleep 30 & echo $! >> \"{}\"; wait; fi\necho \"play-window\"\n",
+                pidfile.display(),
+                pidfile.display()
+            ),
+        )
+        .expect("slow template");
+        chmod_exec(&template);
+
+        let started = Instant::now();
+        let error = probe_template_with_timeout(&template, Duration::from_millis(300))
+            .expect_err("slow template must time out");
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < Duration::from_secs(10),
+            "probe cut near its deadline, not at sleep 30: {elapsed:?}"
+        );
+        assert_eq!(error.code(), "incompatible_template");
+        assert!(error.to_string().contains("within 300ms"), "{error}");
+
+        let pids: Vec<u32> = fs::read_to_string(&pidfile)
+            .expect("probe tree recorded its pids")
+            .lines()
+            .filter_map(|line| line.trim().parse().ok())
+            .collect();
+        assert_eq!(pids.len(), 2, "shell + sleep helper recorded: {pids:?}");
+        for pid in pids {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while pid_alive(pid) && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert!(!pid_alive(pid), "probe process {pid} still pending");
+        }
+        fs::remove_dir_all(&root).ok();
     }
 }

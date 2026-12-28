@@ -490,3 +490,88 @@ fn game_build_failed_operation_preserves_code_and_identity() {
     }
     std::fs::remove_dir_all(&root).ok();
 }
+
+/// TASK-649 AC1 (CLI/GUI entry): a counting template records
+/// exactly one `--help` for a valid build through
+/// `execute` → `build_game`, and the probed template ships as
+/// the folder's `player`, reused byte-identical.
+#[test]
+fn game_build_valid_build_probes_template_once_via_cli_entry() {
+    let root = temp_root("probe-once-cli");
+    let project = write_real_project(&root, "Test Game", "main");
+    let count = root.join("help-count");
+    let template = root.join("play-window");
+    std::fs::write(
+        &template,
+        format!(
+            "#!/bin/sh\necho help >> \"{}\"\nif [ \"$1\" = \"--help\" ]; then echo \"play-window counting\"; exit 0; fi\necho \"fake player $@\"\n",
+            count.display()
+        ),
+    )
+    .unwrap();
+    set_exec(&template);
+    let template_bytes = std::fs::read(&template).unwrap();
+    let out = root.join("dist/game");
+
+    let raw = execute(args(&[
+        "build",
+        "--project-dir",
+        &project.display().to_string(),
+        "--out",
+        &out.display().to_string(),
+        "--template",
+        &template.display().to_string(),
+    ]));
+    assert_eq!(raw.exit_code, 0, "{}", raw.stdout);
+    assert_eq!(
+        std::fs::read_to_string(&count).unwrap().lines().count(),
+        1,
+        "exactly one --help per valid build"
+    );
+    assert_eq!(
+        std::fs::read(out.join("player")).unwrap(),
+        template_bytes,
+        "player reused as-is, never recompiled"
+    );
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// TASK-649 AC2: an incompatible template yields the same typed
+/// diagnostic (`incompatible_template` code + message) through
+/// the in-process CLI/GUI entry as through the direct probe —
+/// the single probe `scripts/build-game.sh` delegates to — and
+/// builds no folder (no partial package).
+#[test]
+fn game_build_incompatible_template_diagnostic_is_entry_independent() {
+    let root = temp_root("incompatible649");
+    let project = write_real_project(&root, "Test Game", "main");
+    let impostor = root.join("play-window");
+    std::fs::write(
+        &impostor,
+        "#!/bin/sh\nif [ \"$1\" = \"--help\" ]; then echo \"something else entirely\"; exit 0; fi\necho \"fake player $@\"\n",
+    )
+    .unwrap();
+    set_exec(&impostor);
+
+    let direct = editor_application::doctor::game_build::probe_template(&impostor)
+        .expect_err("impostor probe must fail");
+    assert_eq!(direct.code(), "incompatible_template");
+
+    let out = root.join("dist/game");
+    let raw = execute(args(&[
+        "build",
+        "--project-dir",
+        &project.display().to_string(),
+        "--out",
+        &out.display().to_string(),
+        "--template",
+        &impostor.display().to_string(),
+    ]));
+    assert_eq!(raw.exit_code, 2, "{}", raw.stderr);
+    // Failure envelopes ride stderr (build_err); stdout stays empty.
+    let payload: Value = serde_json::from_str(raw.stderr.trim()).expect("error envelope json");
+    assert_eq!(payload["error"]["code"], direct.code());
+    assert_eq!(payload["error"]["message"], direct.to_string());
+    assert!(!out.exists(), "incompatible template builds no folder");
+    std::fs::remove_dir_all(&root).ok();
+}

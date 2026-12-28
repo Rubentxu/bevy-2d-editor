@@ -10,14 +10,19 @@
 # invocation. Precedence: explicit --template <path> (authoritative,
 # never compiled), then $BEVY2D_PLAYER_TEMPLATE (also explicit, never
 # compiled), then the default $CARGO_TARGET_DIR/release/play-window
-# (compiled once only when missing). The resolved template is probed
-# (executable file answering --help as play-window, the same identity
-# rule as editor-build-cli's probe_template) BEFORE packaging: an
-# incompatible template fails here, before cargo and before the CLI.
+# (compiled once only when missing).
+# TASK-649 (R24-07): this script only LOCATES or COMPILES the
+# template; it never probes it. The single capability probe lives
+# in editor-build-cli (`probe_template`: executable file answering
+# --help as play-window, ONE run under a 10 s deadline with
+# process-group cleanup) as step 1 of the build, before any
+# packaging — so CLI, GUI and this script share one --help per
+# build and one early `incompatible_template` diagnostic, and a
+# slow template leaves no pending process nor partial package.
 # Three timings are recorded separately and printed as one line:
-#   queue=<ms>    template resolution + probe (pre-cargo wait/probe)
+#   queue=<ms>    template resolution (pre-cargo wait; the probe runs inside build=)
 #   compile=<ms>  release template build (0 when the template was explicit)
-#   build=<ms>    editor-build-cli assembly run
+#   build=<ms>    editor-build-cli assembly run (includes its single probe)
 #
 # Usage: scripts/build-game.sh build --project-dir <dir> --out <dir> [más flags de editor-build-cli]
 # Template override: BEVY2D_PLAYER_TEMPLATE=<host path> (or --template <path>)
@@ -53,25 +58,10 @@ elif [ -n "${BEVY2D_PLAYER_TEMPLATE:-}" ]; then
   TEMPLATE="$BEVY2D_PLAYER_TEMPLATE"; TEMPLATE_SOURCE="env"
 fi
 
-# Probe: same identity rule as doctor::game_build::probe_template
-# (executable file, --help exits 0 and names play-window). An
-# incompatible template is detected here, before packaging.
-probe_template() {
-  local path="$1"
-  [ -f "$path" ] || fail "plantilla '$path' no existe o no es un fichero ($TEMPLATE_SOURCE); compílala con: cargo build --release -p editor-bevy --bin play-window"
-  [ -x "$path" ] || fail "plantilla '$path' no es ejecutable ($TEMPLATE_SOURCE); chmod +x o recompílala"
-  local help_out rc=0
-  if command -v timeout >/dev/null 2>&1; then
-    help_out="$(timeout 10 "$path" --help 2>&1)" || rc=$?
-  else
-    help_out="$("$path" --help 2>&1)" || rc=$?
-  fi
-  [ "$rc" -eq 0 ] || fail "plantilla '$path' no responde a --help como play-window (salida $rc); incompatible, detectada antes de empaquetar ($TEMPLATE_SOURCE)"
-  case "$help_out" in
-    *play-window*) : ;;
-    *) fail "plantilla '$path' no se identifica como play-window con --help; incompatible, detectada antes de empaquetar ($TEMPLATE_SOURCE)" ;;
-  esac
-}
+# TASK-649: NO probe here. editor-build-cli probes the template
+# exactly once (10 s deadline + process-group cleanup) as step 1
+# of the build; probing here too would run `--help` twice per
+# build and split the diagnostic between two implementations.
 
 COMPILE_MS=0
 if [ -z "$TEMPLATE" ]; then
@@ -85,10 +75,9 @@ if [ -z "$TEMPLATE" ]; then
     TEMPLATE_SOURCE="compiled"
   fi
 fi
-probe_template "$TEMPLATE"
 QUEUE_MS=$(( $(now_ms) - T_START - COMPILE_MS ))
 [ "$QUEUE_MS" -ge 0 ] || QUEUE_MS=0
-echo "build-game: plantilla $TEMPLATE (source=$TEMPLATE_SOURCE, verificada antes de empaquetar)" >&2
+echo "build-game: plantilla $TEMPLATE (source=$TEMPLATE_SOURCE; sondeo único en editor-build-cli)" >&2
 
 CLI="$TARGET_DIR/debug/editor-build-cli"
 EXTRA=()
