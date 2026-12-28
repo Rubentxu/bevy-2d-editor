@@ -1,9 +1,10 @@
 ---
 id: TASK-715
 title: Eliminar falsos éxitos y código Rust inactivo acreditado
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-28T21:44:02Z'
+updated_date: '2026-12-28T22:22:11Z'
 labels:
   - r26
   - r26-b42
@@ -39,8 +40,14 @@ Entregar revisión exacta, pruebas ejecutadas y resultado por AC, evidencia de e
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Native shim devuelve Unsupported typed o se retira tras consumidor auditado; prueba de no falso éxito.
-- [ ] #2 Inventariar features, macros, tests, exports y consumidores externos antes de eliminar candidatos; justificar conservados.
-- [ ] #3 Mantener LocalId/LayerId compatibilidad TASK-687 y tipos TASK-691; delegaciones operation_log solo se extraen si semántica equivalente/inconsistencia demostrada.
-- [ ] #4 Mover únicamente los roundtrips puros duplicados de logic_graph al modelo propietario; conservar un contrato del shim y mantener pruebas de integración que sí acreditan el adaptador.
+- [x] #1 Native shim devuelve Unsupported typed o se retira tras consumidor auditado; prueba de no falso éxito.
+- [x] #2 Inventariar features, macros, tests, exports y consumidores externos antes de eliminar candidatos; justificar conservados.
+- [x] #3 Mantener LocalId/LayerId compatibilidad TASK-687 y tipos TASK-691; delegaciones operation_log solo se extraen si semántica equivalente/inconsistencia demostrada.
+- [x] #4 Mover únicamente los roundtrips puros duplicados de logic_graph al modelo propietario; conservar un contrato del shim y mantener pruebas de integración que sí acreditan el adaptador.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Cerrada con commit af986ee (verificado por supervisor: 3 ficheros, asset_ref_of eliminado con 0 referencias). Guardado native de logic graph ya no reporta falso éxito (Err simétrico a load, con test); BevyBsnExporter implementa BsnExporter fallando cerrado con UnsupportedShape tipado; tests puros duplicados retirados del shim conservando el contrato re-export. Evidencia en worktree aislado: logic_graph 13, bsn_export 11, processor 56, editor-model logic_graph 8 passed; cargo check wasm32 OK; clippy sin avisos en sus líneas. NOT_RUN: bins play-scene/play-window (fallo preexistente E0432 ajeno) y suite completa.
+<!-- SECTION:FINAL_SUMMARY:END -->
