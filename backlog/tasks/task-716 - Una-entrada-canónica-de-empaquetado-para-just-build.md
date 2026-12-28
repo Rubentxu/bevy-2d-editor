@@ -1,9 +1,10 @@
 ---
 id: TASK-716
 title: Una entrada canónica de empaquetado para just build
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-28T21:44:13Z'
+updated_date: '2026-12-28T22:19:39Z'
 labels:
   - r26
   - r26-b44
@@ -37,7 +38,13 @@ Entregar revisión exacta, pruebas ejecutadas y resultado por AC, evidencia de e
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Una sola invocación por build release manteniendo acceso dev/releases vigentes.
-- [ ] #2 Hashes, límites de bundle y salida comparable en iguales flags/toolchain; medir número de procesos y wasm-opt.
-- [ ] #3 Comando de paquete aislado y `just build` real; no reutilizar perfiles no equivalentes.
+- [x] #1 Una sola invocación por build release manteniendo acceso dev/releases vigentes.
+- [x] #2 Hashes, límites de bundle y salida comparable en iguales flags/toolchain; medir número de procesos y wasm-opt.
+- [x] #3 Comando de paquete aislado y `just build` real; no reutilizar perfiles no equivalentes.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Cerrada con commit d8feb92 (verificado por supervisor: 5 ficheros del alcance; wasm-build.test.mjs re-ejecutado 0 fail). Entrada canónica única wasm-build ensure para just wasm-release/build y npm run build; doble empaquetado eliminado y perfiles equivalentes (pin binaryen 133 + stamp v2). Evidencia del worker: spy PATH real en just build 1x wasm-pack y 1x wasm-opt, hashes idénticos canónica vs aislada, bundle dentro de presupuesto. NOT_RUN declarados: build dev real (solo dry-run) y gates PipelineK (cierre de oleada).
+<!-- SECTION:FINAL_SUMMARY:END -->
