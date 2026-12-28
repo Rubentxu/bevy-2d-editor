@@ -2,11 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { useAssetFiles } from "../hooks/useAssetFiles";
 import { useDiagnosticList } from "../hooks/useDiagnostics";
 import { DIAGNOSTICS_CAPABILITY } from "../services/diagnostics-observation";
-import {
-  importAssetFile,
-  readAssetFileBytes,
-  type AssetFile,
-} from "../services/asset-files";
+import { importAssetFile, type AssetFile } from "../services/asset-files";
+import { readAssetFileBytesShared } from "../services/asset-files-store";
 import { focusEntityRow, useEscapeFocusRestore } from "./entityFocus";
 
 /**
@@ -23,8 +20,8 @@ import { focusEntityRow, useEscapeFocusRestore } from "./entityFocus";
  *   keeps the previous commit-on-blur behaviour and `aria-label`
  *   (`asset`) of `StringEditor`.
  * - A thumbnail of the selected image is shown when the asset
- *   exists (bytes via `readAssetFileBytes`, blob URL revoked on
- *   change/unmount).
+ *   exists (bytes via the shared session OPFS read, TASK-722; blob URL
+ *   revoked on change/unmount).
  * - An id that does not resolve gets a visible diagnostic line in
  *   the card: the Rust preview records the failure and exposes it
  *   through `get_sprite_image_diagnostics` (engine bridge), read
@@ -46,7 +43,14 @@ export default function SpriteAssetField({
   onCommit: (newValue: string) => void;
   entityId?: string;
 }) {
-  const { files, loading, refresh } = useAssetFiles();
+  const {
+    files,
+    loading,
+    stale,
+    error: assetFilesError,
+    refresh,
+    revision,
+  } = useAssetFiles();
   const [local, setLocal] = useState(value);
   const [importing, setImporting] = useState(false);
   const [importStatus, setImportStatus] = useState<string | null>(null);
@@ -78,7 +82,7 @@ export default function SpriteAssetField({
     if (!value) return;
     const file = files.find((f) => f.id === value);
     if (!file) return;
-    readAssetFileBytes(value)
+    readAssetFileBytesShared(value)
       .then((bytes) => {
         if (!alive) return;
         const blob = new Blob([new Uint8Array(bytes)], {
@@ -95,7 +99,7 @@ export default function SpriteAssetField({
       alive = false;
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [value, files]);
+  }, [value, files, revision]);
 
   // TASK-721: derive this asset's bridge diagnostic from the shared
   // sprite-image observation instead of polling per component. On a failed
@@ -109,7 +113,9 @@ export default function SpriteAssetField({
   const bridgeDiagnostic =
     value && bridgeHit ? String(bridgeHit.error ?? "asset not found") : null;
 
-  const missingFromList = value !== "" && !loading && !valueInList;
+  // TASK-722: a stale/failed catalog is not proof the id is missing from
+  // resources/; the catalog status line below carries that indication.
+  const missingFromList = value !== "" && !loading && !stale && !valueInList;
   // TASK-366: readable main line (no storage path as headline); the
   // exact diagnostic sentence is preserved in the collapsed details
   // below so support/diagnostics keep the precise wording.
@@ -241,6 +247,24 @@ export default function SpriteAssetField({
       {importError && (
         <div role="alert" data-testid="sprite-asset-import-error">
           {importError}
+        </div>
+      )}
+      {assetFilesError && (
+        <div role="alert" data-testid="sprite-asset-files-error">
+          Asset file list failed to refresh: {assetFilesError}
+          {stale ? " (showing previous list)" : ""}{" "}
+          <button
+            type="button"
+            data-testid="sprite-asset-files-retry"
+            onClick={() => void refresh()}
+          >
+            Retry
+          </button>
+        </div>
+      )}
+      {!assetFilesError && stale && (
+        <div role="status" data-testid="sprite-asset-files-stale">
+          Asset file list is refreshing…
         </div>
       )}
       {showWarning && (

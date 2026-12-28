@@ -61,7 +61,11 @@ export function useGlobalSearch() {
   const { scenes } = useScenes();
   const { entries: sceneAssets } = useSceneAssets();
   const { files: sourceFiles } = useCodeFiles();
-  const { files: assetFiles } = useAssetFiles();
+  const {
+    files: assetFiles,
+    stale: assetFilesStale,
+    error: assetFilesError,
+  } = useAssetFiles();
 
   const [results, setResults] = useState<GlobalSearchResult[]>([]);
   const [loading, setLoading] = useState(false);
@@ -207,7 +211,17 @@ export function useGlobalSearch() {
     setLoading(false);
   }, [scenes, sceneAssets, sourceFiles, assetFiles]);
 
-  return { results, loading, search, setCommandResults };
+  // TASK-722: the asset-file slice is shared per session with the rest
+  // of the asset surfaces; stale/error let search views flag an
+  // outdated asset-file index instead of presenting it as current.
+  return {
+    results,
+    loading,
+    search,
+    setCommandResults,
+    assetFilesStale,
+    assetFilesError,
+  };
 }
 
 // ── Entity search helper ──────────────────────────────────────────────────────

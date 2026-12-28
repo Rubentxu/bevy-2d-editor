@@ -10,7 +10,8 @@
  * Lifecycle:
  * 1. Mount → render placeholder synchronously.
  * 2. `IntersectionObserver` fires when the row scrolls into view →
- *    `readAssetFileBytes` → `assetThumbnails.getOrInsert` → set Blob URL.
+ *    shared OPFS read (TASK-722) → `assetThumbnails.getOrInsert` → set
+ *    Blob URL.
  * 3. Re-render swaps placeholder for `<img>`.
  * 4. Unmount: `IntersectionObserver` disconnects. The Blob URL stays
  *    in the LRU cache; revocation happens on eviction (cache owns the
@@ -18,7 +19,7 @@
  */
 
 import { useEffect, useRef, useState } from "react";
-import { readAssetFileBytes } from "../services/asset-files";
+import { readAssetFileBytesShared } from "../services/asset-files-store";
 import * as assetThumbnails from "../services/asset-thumbnails";
 
 interface ThumbnailCellProps {
@@ -67,7 +68,9 @@ export default function ThumbnailCell({ resourcePath }: ThumbnailCellProps) {
 
     const loadAndSet = async () => {
       try {
-        const bytes = await readAssetFileBytes(resourcePath);
+        // TASK-722: shared per-session OPFS read (single-flight with
+        // SpriteAssetField and other thumbnail cells for the same id).
+        const bytes = await readAssetFileBytesShared(resourcePath);
         // Cast: TypeScript 5.7 narrows Uint8Array's buffer to
         // ArrayBufferLike (SharedArrayBuffer | ArrayBuffer), but
         // `new Blob` only accepts ArrayBuffer-backed views. The

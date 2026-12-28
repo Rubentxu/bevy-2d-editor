@@ -97,6 +97,10 @@ export const PROFILES = {
     // flows (double-click, cancel-during-save, supersede/stale)
     // for the scene/after-save/document guards.
     "frontend/src/hooks/scene-navigation-intent.test.ts",
+    // TASK-722: shared session-scoped asset-file catalog + OPFS byte
+    // reads (single-flight, event/session invalidation, stale-on-error,
+    // listener release, fixed-scenario before/after measurement).
+    "frontend/src/services/asset-files-store.test.ts",
   ],
   all: null,
 };

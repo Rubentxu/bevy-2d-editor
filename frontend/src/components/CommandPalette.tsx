@@ -149,7 +149,13 @@ export default function CommandPalette({
   // same query, debounced like SearchTab. Command results stay
   // local (the ranked command list below), so hook command results
   // are filtered out defensively.
-  const { results: globalResults, loading, search } = useGlobalSearch();
+  const {
+    results: globalResults,
+    loading,
+    search,
+    assetFilesStale,
+    assetFilesError,
+  } = useGlobalSearch();
   useEffect(() => {
     const handle = setTimeout(() => {
       void search(query);
@@ -305,6 +311,19 @@ export default function CommandPalette({
           autoComplete="off"
           spellCheck={false}
         />
+        {(assetFilesError || assetFilesStale) && (
+          <div
+            className="command-palette-empty"
+            role="status"
+            data-testid="command-palette-asset-files-stale"
+          >
+            {assetFilesError
+              ? `Asset file index may be out of date: ${assetFilesError}${
+                  assetFilesStale ? " (showing previous list)" : ""
+                }`
+              : "Asset file index is refreshing…"}
+          </div>
+        )}
         <div
           className="command-palette-list"
           data-testid="command-palette-list"

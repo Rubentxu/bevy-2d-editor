@@ -290,7 +290,12 @@ export default function AssetNavigator() {
     refreshInstances,
   } = useSceneAssets();
   const { files } = useCodeFiles();
-  const { files: assetFiles, refresh } = useAssetFiles();
+  const {
+    files: assetFiles,
+    stale: assetFilesStale,
+    error: assetFilesError,
+    refresh,
+  } = useAssetFiles();
 
   // Tileset count/names from the same service the TilesetPanel uses, so
   // the badge can never disagree with the panel. null until the first
@@ -518,6 +523,35 @@ export default function AssetNavigator() {
           >
             Retry
           </button>
+        </span>
+      )}
+      {/* TASK-722: shared asset-file catalog failure/staleness is
+          visible with cause + retry; the kept previous list is labelled
+          as such instead of passing for current. */}
+      {assetFilesError && (
+        <span
+          className="import-image-error"
+          data-testid="asset-files-refresh-error"
+          role="alert"
+        >
+          Asset file list failed to refresh: {assetFilesError}
+          {assetFilesStale ? " (showing previous list)" : ""}{" "}
+          <button
+            type="button"
+            data-testid="asset-files-refresh-retry"
+            onClick={() => void refresh()}
+          >
+            Retry
+          </button>
+        </span>
+      )}
+      {!assetFilesError && assetFilesStale && (
+        <span
+          className="import-image-status"
+          data-testid="asset-files-stale"
+          role="status"
+        >
+          Asset file list is refreshing…
         </span>
       )}
       {/* TASK-473: one labelled diagnostic per failed resource; each

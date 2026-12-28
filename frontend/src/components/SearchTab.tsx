@@ -34,7 +34,14 @@ export default function SearchTab({ onSourceNavigate }: SearchTabProps) {
   const { addToast } = useToastsOptional();
   const [query, setQuery] = useState("");
   const [focusedIdx, setFocusedIdx] = useState(-1);
-  const { results, loading, search, setCommandResults } = useGlobalSearch();
+  const {
+    results,
+    loading,
+    search,
+    setCommandResults,
+    assetFilesStale,
+    assetFilesError,
+  } = useGlobalSearch();
 
   // CRITICAL ISSUE 2: Initialize command results from the command palette.
   // This effect runs once on mount to populate command search results.
@@ -109,6 +116,19 @@ export default function SearchTab({ onSourceNavigate }: SearchTabProps) {
         data-testid="global-search-input"
         autoFocus
       />
+      {(assetFilesError || assetFilesStale) && (
+        <p
+          className="bottom-dock-empty"
+          role="status"
+          data-testid="global-search-asset-files-stale"
+        >
+          {assetFilesError
+            ? `Asset file index may be out of date: ${assetFilesError}${
+                assetFilesStale ? " (showing previous list)" : ""
+              }`
+            : "Asset file index is refreshing…"}
+        </p>
+      )}
       {loading ? (
         <p className="bottom-dock-empty" data-testid="global-search-loading">
           Searching…
