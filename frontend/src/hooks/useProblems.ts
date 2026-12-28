@@ -15,9 +15,12 @@
  *   (`getAllValidationIssuesResult`), whose single pass also carries
  *   the initial sprite observation — there is no separate initial
  *   sprite query;
- * - sprite diagnostics are re-polled every 5s through the same
- *   shared decoder/mapper in validation-center and merged by id
- *   (last wins);
+ * - sprite diagnostics ride the shared session/revision-scoped
+ *   diagnostics observation (TASK-721): one single-flight read per
+ *   getter shared with ComponentCard/SpriteAssetField/
+ *   TextureProfileControl, invalidated by scene event or revision
+ *   with a 5s slow fallback, and mapped with the same shared decoder/
+ *   mapper in validation-center (merged by id, last wins);
  * - every source (primary / override / dirty / sprite) keeps its own
  *   discriminated status, generation and last valid read: on
  *   `invalid`/`absent` only that source's last known issues are kept
@@ -37,13 +40,20 @@
  *
  * The slice transitions live in the pure `applyBaseObservation` /
  * `applySpriteObservation` functions below (proven headlessly in
- * `useProblems.test.ts`); this module only owns the subscription,
- * the in-flight dedupe, and the 5s poll cadence.
+ * `useProblems.test.ts`); this module only owns the subscription and
+ * the in-flight base dedupe — the sprite fallback cadence and event/
+ * revision invalidation belong to the shared diagnostics observation.
  */
 import { useSyncExternalStore } from "react";
 import {
-  fetchSpriteIssues,
+  DIAGNOSTICS_CAPABILITIES,
+  settledSpriteObservations,
+  spriteIssuesResultFromObservations,
+  subscribeDiagnostics,
+} from "../services/diagnostics-observation";
+import {
   getAllValidationIssuesResult,
+  nextSpriteDiagnosticsGeneration,
   type SpriteIssuesResult,
   type ValidationIssue,
   type ValidationIssuesResult,
@@ -454,7 +464,7 @@ export function observationAgeMs(
 let storeState: ProblemsStoreState = createInitialProblemsState();
 let snapshot: ProblemsSnapshot = problemsSnapshotFromState(storeState);
 let baseInFlight: Promise<void> | null = null;
-let spriteInFlight: Promise<void> | null = null;
+let diagnosticsSubscriptions: Array<() => void> = [];
 let started = false;
 const listeners = new Set<() => void>();
 
@@ -509,56 +519,75 @@ function fetchBase(): Promise<void> {
   return baseInFlight;
 }
 
-function pollSprite(): Promise<void> {
-  if (spriteInFlight) return spriteInFlight;
-  spriteInFlight = (async () => {
-    try {
-      const result = await fetchSpriteIssues();
-      storeState = applySpriteObservation(storeState, result, Date.now());
-      if (result.status !== "available") {
-        console.warn(
-          "[useProblems] sprite diagnostics unavailable:",
-          result.error,
-        );
-      }
-    } catch (error) {
-      console.warn("[useProblems] sprite diagnostics unavailable:", error);
-      storeState = applySpriteObservation(
-        storeState,
-        { status: "absent", error: errorText(error) },
-        Date.now(),
-      );
-    } finally {
-      spriteInFlight = null;
-      recompute();
-    }
-  })();
-  return spriteInFlight;
+/**
+ * Fold the three settled shared diagnostics observations into the sprite
+ * slice (TASK-721). The shared store owns the single-flight reads, event/
+ * revision invalidation and the slow fallback; this callback only maps a
+ * completed shared observation through the same `useProblems` transition
+ * as the base aggregator, with the shared sprite generation counter so a
+ * late base pass cannot overwrite a newer shared observation.
+ */
+function syncSpriteFromShared(): void {
+  const observations = settledSpriteObservations();
+  if (!observations) return;
+  const result = spriteIssuesResultFromObservations(
+    observations,
+    nextSpriteDiagnosticsGeneration(),
+  );
+  storeState = applySpriteObservation(storeState, result, Date.now());
+  if (result.status !== "available") {
+    console.warn("[useProblems] sprite diagnostics unavailable:", result.error);
+  }
+  recompute();
+}
+
+function startSharedDiagnostics(): void {
+  if (diagnosticsSubscriptions.length > 0) return;
+  diagnosticsSubscriptions = DIAGNOSTICS_CAPABILITIES.map((capability) =>
+    subscribeDiagnostics(capability, syncSpriteFromShared),
+  );
+}
+
+function stopSharedDiagnostics(): void {
+  const subscriptions = diagnosticsSubscriptions;
+  diagnosticsSubscriptions = [];
+  for (const unsubscribe of subscriptions) unsubscribe();
 }
 
 function ensureStarted(): void {
   if (started) return;
   started = true;
+  // TASK-721: subscribe all three sprite capabilities to the shared
+  // observation. Mount attaches its scene listener + 5s slow fallback;
+  // the last unsubscribe removes them (BottomDock keeps the store alive
+  // while mounted so the badge stays fresh when the Problems tab is not
+  // open).
+  startSharedDiagnostics();
+  // Cache from a previous mount in the same session/revision may already
+  // be settled; otherwise the subscription callback applies on settle.
+  syncSpriteFromShared();
   void fetchBase();
-  // TASK-68 cadence, now at store lifetime so the dock badge stays
-  // fresh while the Problems tab is not open. The first sprite
-  // observation already rode the aggregator pass above (TASK-675:
-  // one initial query), so polling starts here, not at startup.
-  if (typeof window !== "undefined") {
-    window.setInterval(() => void pollSprite(), 5000);
-  }
+}
+
+function stopStarted(): void {
+  if (!started) return;
+  started = false;
+  stopSharedDiagnostics();
 }
 
 /** Re-run the base validation fetch (panel mount / manual refresh). */
 export function refreshProblems(): Promise<void> {
-  ensureStarted();
+  if (listeners.size > 0) ensureStarted();
   return fetchBase();
 }
 
 function subscribe(listener: () => void): () => void {
   ensureStarted();
   listeners.add(listener);
-  return () => listeners.delete(listener);
+  return () => {
+    listeners.delete(listener);
+    if (listeners.size === 0) stopStarted();
+  };
 }
 
 function getSnapshot(): ProblemsSnapshot {

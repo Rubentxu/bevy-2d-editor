@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { getBridgeFn } from "../services/EditorGateway";
 import { useAssetFiles } from "../hooks/useAssetFiles";
+import { useDiagnosticList } from "../hooks/useDiagnostics";
+import { DIAGNOSTICS_CAPABILITY } from "../services/diagnostics-observation";
 import {
   importAssetFile,
   readAssetFileBytes,
@@ -26,11 +27,11 @@ import { focusEntityRow, useEscapeFocusRestore } from "./entityFocus";
  *   change/unmount).
  * - An id that does not resolve gets a visible diagnostic line in
  *   the card: the Rust preview records the failure and exposes it
- *   through `get_sprite_image_diagnostics` (engine bridge), which
- *   this control polls; while that entry has not landed yet, the
- *   loaded file list already proves the id is missing from
- *   `resources/`. The full diagnostics surface is TASK-68; this is
- *   only the card-local consumption.
+ *   through `get_sprite_image_diagnostics` (engine bridge), read
+ *   through the shared diagnostics observation (TASK-721); while that
+ *   entry has not landed yet, the loaded file list already proves the
+ *   id is missing from `resources/`. The full diagnostics surface is
+ *   TASK-68; this is only the card-local consumption.
  * - "Import image" writes a PNG into `resources/` through the
  *   existing `importAssetFile` service and selects it in one
  *   gesture; success/error are announced inline (`role=status` /
@@ -52,7 +53,7 @@ export default function SpriteAssetField({
   const [importError, setImportError] = useState<string | null>(null);
   const restoreFocus = useEscapeFocusRestore(entityId);
   const [thumbnailUrl, setThumbnailUrl] = useState<string | null>(null);
-  const [bridgeDiagnostic, setBridgeDiagnostic] = useState<string | null>(null);
+  const imageDiagnostics = useDiagnosticList(DIAGNOSTICS_CAPABILITY.images);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Keep the free-text mirror in sync when the value changes
@@ -96,45 +97,17 @@ export default function SpriteAssetField({
     };
   }, [value, files]);
 
-  // Poll the preview's sprite-image diagnostics for this asset.
-  useEffect(() => {
-    if (!value) {
-      setBridgeDiagnostic(null);
-      return;
-    }
-    let alive = true;
-    const poll = async () => {
-      const bridgeFn = getBridgeFn("get_sprite_image_diagnostics");
-      if (typeof bridgeFn !== "function") return;
-      try {
-        const raw = await (bridgeFn as () => Promise<unknown>)();
-        const parsed: unknown = typeof raw === "string" ? JSON.parse(raw) : raw;
-        const list = Array.isArray(parsed) ? parsed : [];
-        const hit = list.find(
-          (d) =>
-            typeof d === "object" &&
-            d !== null &&
-            (d as { asset?: unknown }).asset === value,
-        );
-        if (alive) {
-          setBridgeDiagnostic(
-            hit
-              ? String((hit as { error?: unknown }).error ?? "asset not found")
-              : null,
-          );
-        }
-      } catch {
-        // Keep the last known state; the file-list check below
-        // still covers the missing-id case.
-      }
-    };
-    void poll();
-    const id = window.setInterval(() => void poll(), 1500);
-    return () => {
-      alive = false;
-      window.clearInterval(id);
-    };
-  }, [value]);
+  // TASK-721: derive this asset's bridge diagnostic from the shared
+  // sprite-image observation instead of polling per component. On a failed
+  // read the shared store keeps its last valid items stale, preserving the
+  // previous message; the file-list check below still covers a fresh id.
+  const bridgeHit = value
+    ? imageDiagnostics.items.find(
+        (d) => typeof d === "object" && d !== null && d.asset === value,
+      )
+    : undefined;
+  const bridgeDiagnostic =
+    value && bridgeHit ? String(bridgeHit.error ?? "asset not found") : null;
 
   const missingFromList = value !== "" && !loading && !valueInList;
   // TASK-366: readable main line (no storage path as headline); the

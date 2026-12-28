@@ -417,6 +417,17 @@ function nextSourceGeneration(source: ValidationSourceId): number {
   return _sourceGenerations[source];
 }
 
+/**
+ * TASK-721: allocate the next sprite-diagnostics generation. Shared by the
+ * TASK-675 sprite poll and the session-scoped diagnostics observation store
+ * so the two producers feed the same monotonic guard in `useProblems`
+ * (a late older sprite observation is still dropped, whichever lane read
+ * it).
+ */
+export function nextSpriteDiagnosticsGeneration(): number {
+  return nextSourceGeneration("sprite");
+}
+
 type SpriteDiagnosticGetter =
   | "get_sprite_image_diagnostics"
   | "get_sprite_material_diagnostics"
@@ -538,8 +549,9 @@ export function mapSpriteDiagnostics(
 export async function fetchSpriteIssues(): Promise<SpriteIssuesResult> {
   // Generation allocated at fetch start (TASK-701): if this poll
   // finishes after a newer one already applied, its smaller
-  // generation tells the holder to drop it.
-  const generation = nextSourceGeneration("sprite");
+  // generation tells the holder to drop it. TASK-721 shares the
+  // allocator with the diagnostics observation store.
+  const generation = nextSpriteDiagnosticsGeneration();
   try {
     await waitForEngine();
   } catch (error) {

@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from "react";
-import { getBridgeFn } from "../services/EditorGateway";
+import { useRef, useState } from "react";
+import { useSpriteDiagnostics } from "../hooks/useDiagnostics";
 import ComponentEditor, { commitOnEnterBlur } from "./ComponentEditor";
 import TextureProfileControl from "./TextureProfileControl";
 import SpriteAssetField from "./SpriteAssetField";
@@ -210,36 +210,6 @@ export default function ComponentCard({
   );
 }
 
-/** Parse a diagnostics bridge payload (JSON string or already-parsed). */
-function parseDiagnosticList(raw: unknown): Record<string, unknown>[] {
-  try {
-    const parsed: unknown = typeof raw === "string" ? JSON.parse(raw) : raw;
-    return Array.isArray(parsed)
-      ? (parsed.filter((d) => typeof d === "object" && d !== null) as Record<
-          string,
-          unknown
-        >[])
-      : [];
-  } catch {
-    return [];
-  }
-}
-
-/** Fetch one diagnostics getter by bridge name. Returns null when the
- * bridge is unavailable or the call fails, so callers keep last state. */
-async function fetchDiagnostics(
-  name: string,
-): Promise<Record<string, unknown>[] | null> {
-  const bridgeFn = getBridgeFn(name);
-  if (typeof bridgeFn !== "function") return null;
-  try {
-    const raw = await (bridgeFn as () => Promise<unknown> | unknown)();
-    return parseDiagnosticList(raw);
-  } catch {
-    return null;
-  }
-}
-
 interface TextureDiagnosticText {
   profile: string;
   applied: boolean;
@@ -266,8 +236,11 @@ function textureDiagnosticLine(d: TextureDiagnosticText): string {
  * TASK-68: one visible status line with the vigente Sprite2D diagnostics
  * for the selected entity/asset, straight from the WASM getters:
  * image-not-found (magenta fallback), material preset not applied, and
- * texture profile applied or its fallback reason. Polls plus scene-change
- * events keep it reactive: correcting the asset clears the line in place.
+ * texture profile applied or its fallback reason. TASK-721 consumes the
+ * shared session/revision-scoped observation (single-flight per getter,
+ * invalidated by scene event/revision with a slow fallback) instead of
+ * per-component polling; correcting the asset still clears the line in
+ * place, and a failed read keeps the last valid diagnostics stale.
  */
 function SpriteDiagnosticStatus({
   entityId,
@@ -276,68 +249,38 @@ function SpriteDiagnosticStatus({
   entityId: string;
   asset: string;
 }) {
-  const [imageError, setImageError] = useState<string | null>(null);
-  const [material, setMaterial] = useState<{
-    preset: string;
-    error: string;
-  } | null>(null);
-  const [texture, setTexture] = useState<TextureDiagnosticText | null>(null);
-
-  useEffect(() => {
-    let alive = true;
-    const poll = async () => {
-      const [images, materials, textures] = await Promise.all([
-        fetchDiagnostics("get_sprite_image_diagnostics"),
-        fetchDiagnostics("get_sprite_material_diagnostics"),
-        fetchDiagnostics("get_texture_profile_diagnostics"),
-      ]);
-      if (!alive) return;
-      if (images !== null) {
-        const hit = asset ? images.find((d) => d.asset === asset) : undefined;
-        setImageError(hit ? String(hit.error ?? "asset not found") : null);
+  const { images, materials, textures } = useSpriteDiagnostics();
+  const imageHit = asset
+    ? images.items.find((d) => d.asset === asset)
+    : undefined;
+  const imageError = imageHit
+    ? String(imageHit.error ?? "asset not found")
+    : null;
+  const materialHit = materials.items.find((d) => {
+    const entity = typeof d.entity === "string" ? d.entity : "";
+    return (
+      entity === `entity ${entityId}` ||
+      entity === entityId ||
+      (entityId !== "" && entity.endsWith(entityId))
+    );
+  });
+  const material = materialHit
+    ? {
+        preset: String(materialHit.preset ?? ""),
+        error: String(materialHit.error ?? ""),
       }
-      if (materials !== null) {
-        const hit = materials.find((d) => {
-          const entity = typeof d.entity === "string" ? d.entity : "";
-          return (
-            entity === `entity ${entityId}` ||
-            entity === entityId ||
-            (entityId !== "" && entity.endsWith(entityId))
-          );
-        });
-        setMaterial(
-          hit
-            ? {
-                preset: String(hit.preset ?? ""),
-                error: String(hit.error ?? ""),
-              }
-            : null,
-        );
+    : null;
+  const textureHit = asset
+    ? textures.items.find((d) => d.asset === asset)
+    : undefined;
+  const texture: TextureDiagnosticText | null = textureHit
+    ? {
+        profile: String(textureHit.profile ?? ""),
+        applied: textureHit.applied === true,
+        filter: String(textureHit.filter ?? ""),
+        reason: String(textureHit.reason ?? ""),
       }
-      if (textures !== null) {
-        const hit = asset ? textures.find((d) => d.asset === asset) : undefined;
-        setTexture(
-          hit
-            ? {
-                profile: String(hit.profile ?? ""),
-                applied: hit.applied === true,
-                filter: String(hit.filter ?? ""),
-                reason: String(hit.reason ?? ""),
-              }
-            : null,
-        );
-      }
-    };
-    void poll();
-    const id = window.setInterval(() => void poll(), 1500);
-    const onSceneChanged = () => void poll();
-    window.addEventListener("bevy-scene-changed", onSceneChanged);
-    return () => {
-      alive = false;
-      window.clearInterval(id);
-      window.removeEventListener("bevy-scene-changed", onSceneChanged);
-    };
-  }, [entityId, asset]);
+    : null;
 
   if (!imageError && !material && !texture) return null;
 
