@@ -42,15 +42,37 @@
 // --check never gates on their magnitude — only on their internal
 // consistency (executed + notRun == total) when all three are given.
 //
+// TASK-727 (R26-24): gate-leg measurements are per-check metric
+// samples in the shared receipt-contract shape ({check, status,
+// durationS, memoryMaxRssKb, profile, coldWarm, environment}):
+// memory comes from /usr/bin/time -v when that binary exists and is
+// null (never fabricated) otherwise; environment records
+// platform/arch/node/git and the 1-minute load average at sample
+// start, so interference is visible in the record instead of
+// silently inflating walls. Gate variants are measured as
+// alternating, isolated samples (counterbalanced cold/warm order;
+// every cold sample gets its own fresh mktemp CARGO_TARGET_DIR,
+// removed afterwards; samples run strictly sequentially — the
+// concurrency default stays the runner's, unchanged, until runner
+// evidence says otherwise). All aggregation (median/p95 over PASS
+// samples, FAIL/NOT_RUN counted but excluded from distributions)
+// goes through the single aggregator in receipt-contract.mjs
+// (aggregateCheckMetrics); this module only measures and adapts.
+// The Quick objectives are unchanged: the 30 s warm budget top here
+// and the <=15 s warm / <=60 s cold objectives in
+// quick.pipeline.kts are not revised by this task.
+//
 // Usage:
 //   node tools/pipeline-inventory/budget.mjs [--check]
-//   node tools/pipeline-inventory/budget.mjs --write-baseline [--gate]
+//   node tools/pipeline-inventory/budget.mjs --write-baseline [--gate] [--samples <1..10>]
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { loadavg, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { inventory } from "./inventory.mjs";
+import { isEntrypointMain } from "./node-proofs.mjs";
+import { aggregateCheckMetrics } from "../pipeline-receipts/receipt-contract.mjs";
 
 export const BASELINE_PATH = join(fileURLToPath(import.meta.url), "..", "budget-baseline.json");
 export const QUICK_WARM_BUDGET_S = 30;
@@ -170,60 +192,205 @@ export function compareCounts(current, baselineCounts) {
   return failures;
 }
 
-function timedNode(args, root) {
+// TASK-727: one timed-spawn path for every measured leg. When
+// /usr/bin/time exists the child runs under `time -v` and its
+// maximum resident set size is parsed from stderr; otherwise
+// memoryMaxRssKb stays null (declared not-observable here — Node's
+// spawnSync exposes no rusage). Exit status is the child's in both
+// paths (/usr/bin/time propagates it).
+const TIME_BIN = existsSync("/usr/bin/time") ? "/usr/bin/time" : null;
+
+export function spawnTimed(cmd, args, { cwd, env, maxBuffer } = {}) {
+  const useTime = TIME_BIN !== null;
   const start = performance.now();
-  const res = spawnSync(process.execPath, args, { cwd: root, encoding: "utf8" });
-  const wallS = (performance.now() - start) / 1000;
-  return { wallS: Math.round(wallS * 1000) / 1000, exit: res.status };
+  const res = spawnSync(useTime ? TIME_BIN : cmd, useTime ? ["-v", cmd, ...args] : args, {
+    cwd,
+    encoding: "utf8",
+    ...(env ? { env } : {}),
+    ...(maxBuffer ? { maxBuffer } : {}),
+  });
+  const wallS = Math.round(((performance.now() - start) / 1000) * 1000) / 1000;
+  let memoryMaxRssKb = null;
+  if (useTime && typeof res.stderr === "string") {
+    const m = res.stderr.match(/Maximum resident set size \([^)]*\):\s*(\d+)/);
+    if (m) memoryMaxRssKb = Number(m[1]);
+  }
+  return {
+    wallS,
+    exit: res.status,
+    memoryMaxRssKb,
+    memoryObservable: memoryMaxRssKb !== null,
+    stdout: res.stdout ?? "",
+    stderr: res.stderr ?? "",
+  };
+}
+
+function timedNode(args, root) {
+  const r = spawnTimed(process.execPath, args, { cwd: root });
+  return {
+    wallS: r.wallS,
+    exit: r.exit,
+    status: r.exit === 0 ? "PASS" : "FAIL",
+    memoryMaxRssKb: r.memoryMaxRssKb,
+    memoryObservable: r.memoryObservable,
+  };
 }
 
 function timedQuickGate(root, targetDir) {
-  const start = performance.now();
-  const res = spawnSync("bld", ["rust", "pipelinek", "run", "pipelines/ci/quick.pipeline.kts"], {
+  const r = spawnTimed("bld", ["rust", "pipelinek", "run", "pipelines/ci/quick.pipeline.kts"], {
     cwd: root,
-    encoding: "utf8",
     env: { ...process.env, CARGO_TARGET_DIR: targetDir },
     maxBuffer: 64 * 1024 * 1024,
   });
-  const wallS = (performance.now() - start) / 1000;
-  const ok = res.status === 0 && /Pipeline finished with SUCCESS/.test(res.stdout + res.stderr);
-  return { wallS: Math.round(wallS * 1000) / 1000, success: ok };
+  const ok = r.exit === 0 && /Pipeline finished with SUCCESS/.test(r.stdout + r.stderr);
+  return {
+    wallS: r.wallS,
+    exit: r.exit,
+    success: ok,
+    status: ok ? "PASS" : "FAIL",
+    memoryMaxRssKb: r.memoryMaxRssKb,
+    memoryObservable: r.memoryObservable,
+  };
 }
 
 function timedGalleryCorpus(root) {
-  const start = performance.now();
-  const res = spawnSync(
+  const r = spawnTimed(
     "bld",
     ["rust", "cargo", "test", "-p", "editor-application", "--test", "gallery_corpus", "--locked"],
     {
       cwd: root,
-      encoding: "utf8",
       env: { ...process.env, CARGO_TARGET_DIR: join(root, "target") },
       maxBuffer: 64 * 1024 * 1024,
     },
   );
-  const wallS = (performance.now() - start) / 1000;
-  return { wallS: Math.round(wallS * 1000) / 1000, exit: res.status };
+  return {
+    wallS: r.wallS,
+    exit: r.exit,
+    status: r.exit === 0 ? "PASS" : "FAIL",
+    memoryMaxRssKb: r.memoryMaxRssKb,
+    memoryObservable: r.memoryObservable,
+  };
 }
 
-export function measureGateLegs(root) {
-  const coldDir = mkdtempSync(join(tmpdir(), "task262-quick-cold-"));
-  try {
-    const cold = timedQuickGate(root, coldDir);
-    const warm = timedQuickGate(root, join(root, "target"));
-    return { cold, warm };
-  } finally {
-    rmSync(coldDir, { recursive: true, force: true });
+let cachedGitVersion = null;
+export function sampleEnvironment() {
+  if (cachedGitVersion === null) {
+    const r = spawnSync("git", ["--version"], { encoding: "utf8" });
+    cachedGitVersion = (r.stdout ?? "").trim() || "unavailable";
   }
+  return {
+    platform: process.platform,
+    arch: process.arch,
+    node: process.version,
+    git: cachedGitVersion,
+    load1: Math.round(loadavg()[0] * 100) / 100,
+  };
 }
 
-const isMain = process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1];
+// TASK-727: counterbalanced alternating plan — round order flips so
+// a monotonic drift (warming caches, rising load) cannot systematically
+// favour one variant. Pure; rounds bounded so a manual baseline run
+// cannot accidentally launch an unbounded measurement campaign.
+export function alternatingVariants(rounds) {
+  if (!Number.isInteger(rounds) || rounds < 1 || rounds > 10) {
+    throw new RangeError(`rounds must be an integer in 1..10, got ${rounds}`);
+  }
+  return Array.from({ length: rounds }, (_, i) => (i % 2 === 0 ? ["cold", "warm"] : ["warm", "cold"]));
+}
+
+// Adapter only: aggregation itself lives in the single aggregator
+// (aggregateCheckMetrics in receipt-contract.mjs).
+export function summarizeGateSamples(samples) {
+  return aggregateCheckMetrics(
+    (samples ?? []).map((s) => ({
+      run: { profile: typeof s?.profile === "string" && s.profile.length > 0 ? s.profile : "quick" },
+      checkMetrics: [s],
+    })),
+  );
+}
+
+// Measure the quick gate as alternating isolated samples: strictly
+// sequential (never concurrent — measurement samples must not
+// interfere with each other), each cold sample in its own fresh
+// temp target dir removed right after, warm in the prebuilt
+// $PWD/target. `runner(variant, targetDir)` is injectable for
+// tests; the default runs the real gate through timedQuickGate.
+// Returns { samples, cold, warm } where cold/warm are single-
+// aggregator summaries (wallS kept as the median alias for the
+// historical baseline field; success = every sample PASS).
+export function measureGateLegs(root, { rounds = 3, runner } = {}) {
+  const runSample = runner ?? ((variant, targetDir) => timedQuickGate(root, targetDir));
+  const samples = [];
+  for (const pair of alternatingVariants(rounds)) {
+    for (const variant of pair) {
+      const isCold = variant === "cold";
+      const targetDir = isCold ? mkdtempSync(join(tmpdir(), "task727-quick-cold-")) : join(root, "target");
+      try {
+        const environment = sampleEnvironment();
+        const raw = runSample(variant, targetDir);
+        const durationRaw = typeof raw?.durationS === "number" ? raw.durationS : raw?.wallS;
+        const success = typeof raw?.success === "boolean" ? raw.success : raw?.status === "PASS";
+        samples.push({
+          check: "quick-gate",
+          status: success ? "PASS" : "FAIL",
+          durationS:
+            typeof durationRaw === "number" && Number.isFinite(durationRaw) && durationRaw >= 0
+              ? Math.round(durationRaw * 1000) / 1000
+              : null,
+          memoryMaxRssKb:
+            typeof raw?.memoryMaxRssKb === "number" && Number.isFinite(raw.memoryMaxRssKb) && raw.memoryMaxRssKb > 0
+              ? Math.round(raw.memoryMaxRssKb)
+              : null,
+          profile: "quick",
+          coldWarm: variant,
+          environment,
+          concurrency: null,
+          exit: typeof raw?.exit === "number" ? raw.exit : null,
+        });
+      } finally {
+        if (isCold) rmSync(targetDir, { recursive: true, force: true });
+      }
+    }
+  }
+  const groups = summarizeGateSamples(samples);
+  const summarizeVariant = (variant) => {
+    const g = groups.find((x) => x.coldWarm === variant) ?? null;
+    const medianS = g?.duration?.medianS ?? null;
+    return {
+      wallS: medianS,
+      success: g !== null && g.samples > 0 && g.statuses.FAIL === 0 && g.statuses.NOT_RUN === 0,
+      medianS,
+      p95S: g?.duration?.p95S ?? null,
+      duration: g?.duration ?? null,
+      memory: g?.memory ?? null,
+      samples: g?.samples ?? 0,
+      statuses: g?.statuses ?? { PASS: 0, FAIL: 0, NOT_RUN: 0 },
+    };
+  };
+  return { cold: summarizeVariant("cold"), warm: summarizeVariant("warm"), samples };
+}
+
+// TASK-727: follow symlinks like the TASK-695 node-proofs launcher —
+// Node resolves import.meta.url to the real path but keeps argv[1] as
+// invoked, so the old string compare silently exited 0 (no output, no
+// check) when budget.mjs was launched through a symlink.
+const isMain = isEntrypointMain(process.argv[1], import.meta.url);
 if (isMain) {
   const args = process.argv.slice(2);
   const root = join(fileURLToPath(import.meta.url), "..", "..", "..");
   const gitCommit = spawnSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).stdout.trim();
 
   if (args.includes("--write-baseline")) {
+    let gateRounds = 3;
+    if (args.includes("--samples")) {
+      const rawSamples = args[args.indexOf("--samples") + 1];
+      const n = Number(rawSamples);
+      if (!Number.isInteger(n) || n < 1 || n > 10) {
+        console.error(`budget: --samples must be an integer in 1..10, got '${rawSamples ?? ""}' (baseline NOT written)`);
+        process.exit(1);
+      }
+      gateRounds = n;
+    }
     const counts = currentCounts(root);
     const legs = {
       "orphans.mjs": timedNode(["tools/pipeline-inventory/orphans.mjs"], root),
@@ -242,19 +409,35 @@ if (isMain) {
         "bash TIMEFORMAT cross-check recorded in docs/testing/pyramid.md (TASK-262); " +
         "gallery corpus leg (TASK-272): CARGO_TARGET_DIR=$PWD/target bld rust cargo test -p " +
         "editor-application --test gallery_corpus --locked (warm wall; caller env incl. any " +
-        "PKG_CONFIG_PATH shim passes through), recorded in docs/testing/pyramid.md (TASK-272)",
+        "PKG_CONFIG_PATH shim passes through), recorded in docs/testing/pyramid.md (TASK-272); " +
+        "TASK-727: legs also record status + memoryMaxRssKb (/usr/bin/time -v when present, " +
+        "else null = not observable); --gate measures alternating isolated cold/warm samples " +
+        "(--samples rounds, default 3; counterbalanced order, fresh cold dir per sample, " +
+        "sequential) with per-sample environment (platform/arch/node/git/load1) and profile; " +
+        "quickGate medians/p95 come from the single aggregator aggregateCheckMetrics " +
+        "(tools/pipeline-receipts/receipt-contract.mjs) over PASS samples, FAIL counted, " +
+        "concurrency default unchanged",
       budgets: { quickWarmMaxS: QUICK_WARM_BUDGET_S, galleryCorpusWarmMaxS: GALLERY_CORPUS_WARM_BUDGET_S },
       counts,
       legs,
     };
     if (args.includes("--gate")) {
-      const gate = measureGateLegs(root);
+      const gate = measureGateLegs(root, { rounds: gateRounds });
       baseline.quickGate = {
-        coldS: gate.cold.wallS,
+        coldS: gate.cold.medianS,
         coldSuccess: gate.cold.success,
-        warmS: gate.warm.wallS,
+        coldMedianS: gate.cold.medianS,
+        coldP95S: gate.cold.p95S,
+        coldSamples: gate.cold.samples,
+        warmS: gate.warm.medianS,
         warmSuccess: gate.warm.success,
-        warmWithinBudget: gate.warm.success && gate.warm.wallS <= QUICK_WARM_BUDGET_S,
+        warmMedianS: gate.warm.medianS,
+        warmP95S: gate.warm.p95S,
+        warmSamples: gate.warm.samples,
+        warmWithinBudget:
+          gate.warm.success && gate.warm.medianS !== null && gate.warm.medianS <= QUICK_WARM_BUDGET_S,
+        rounds: gateRounds,
+        samples: gate.samples,
       };
     }
     writeFileSync(BASELINE_PATH, JSON.stringify(baseline, null, 2) + "\n");

@@ -19,6 +19,15 @@
 //     never a PASS for any consumer (backlog-close included), and an
 //     expected runId, when supplied, must match too.
 //   - receipt.checks[] contains every required check.
+//   - TASK-727: when receipt.checkMetrics[] is present, every entry is
+//     a well-formed per-check measurement (see checkMetricsProblems):
+//     status PASS/FAIL/NOT_RUN coherent with checks[]/notRun[], a
+//     duration for checks that ran (null only for NOT_RUN), memory
+//     only when observable (null = not observed, never fabricated),
+//     profile/coldWarm/environment when applicable. Metrics are
+//     optional for validity (older receipts carry none); when present
+//     they must be coherent, so a receipt cannot claim a PASS time
+//     for a check it does not list as passed.
 // Validation never throws and never passes on capture errors: missing,
 // unreadable or unparseable files yield problems, not a PASS.
 import { readFileSync } from "node:fs";
@@ -77,6 +86,83 @@ export function runIdentityProblems(receipt, { runId = null } = {}) {
   return problems;
 }
 
+// TASK-727: per-check measurement entries (the single metric shape
+// shared by receipt producers, the budget measurement path and the
+// aggregator below):
+//   { check, status: "PASS"|"FAIL"|"NOT_RUN",
+//     durationS: number>=0 (required for PASS/FAIL; null for NOT_RUN),
+//     memoryMaxRssKb: number>0 | null (null = not observable here),
+//     profile?: string (falls back to run.profile when aggregating),
+//     coldWarm?: "cold"|"warm"|null (null = not applicable),
+//     environment?: { platform?, arch?, node?, load1?, ... } }
+export const CHECK_METRIC_STATUSES = ["PASS", "FAIL", "NOT_RUN"];
+
+export function checkMetricsProblems(receipt) {
+  const problems = [];
+  if (!receipt || typeof receipt !== "object" || Array.isArray(receipt)) return problems;
+  const metrics = receipt.checkMetrics;
+  if (metrics === undefined) return problems;
+  const bad = (message) => problems.push({ code: "checkMetrics", message });
+  if (!Array.isArray(metrics)) {
+    bad("checkMetrics is present but not an array");
+    return problems;
+  }
+  const checks = Array.isArray(receipt.checks) ? receipt.checks : [];
+  const notRun = Array.isArray(receipt.notRun) ? receipt.notRun : [];
+  const nonEmpty = (v) => typeof v === "string" && v.length > 0;
+  const seen = new Set();
+  metrics.forEach((entry, i) => {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+      bad(`checkMetrics[${i}] is not an object`);
+      return;
+    }
+    const label = nonEmpty(entry.check) ? entry.check : `checkMetrics[${i}]`;
+    if (!nonEmpty(entry.check)) {
+      bad(`checkMetrics[${i}]: check name is missing`);
+    } else if (seen.has(entry.check)) {
+      bad(`checkMetrics[${i}]: duplicate metric for check "${entry.check}" in one receipt`);
+    } else {
+      seen.add(entry.check);
+    }
+    if (!CHECK_METRIC_STATUSES.includes(entry.status)) {
+      bad(`${label}: status ${String(entry.status)} is not one of ${CHECK_METRIC_STATUSES.join("/")}`);
+    }
+    if (entry.durationS === undefined) {
+      bad(`${label}: durationS is required (number when the check ran, null only for NOT_RUN)`);
+    } else if (entry.durationS !== null && !(typeof entry.durationS === "number" && Number.isFinite(entry.durationS) && entry.durationS >= 0)) {
+      bad(`${label}: durationS ${String(entry.durationS)} is not a finite number >= 0`);
+    } else if (entry.status === "NOT_RUN" && entry.durationS !== null) {
+      bad(`${label}: NOT_RUN entries carry durationS null (the check did not run; a measured time would fabricate execution)`);
+    } else if ((entry.status === "PASS" || entry.status === "FAIL") && entry.durationS === null) {
+      bad(`${label}: ${entry.status} entries carry a measured durationS number (null is reserved for NOT_RUN)`);
+    }
+    if (entry.memoryMaxRssKb === undefined) {
+      bad(`${label}: memoryMaxRssKb is required (number when observable, null when not)`);
+    } else if (entry.memoryMaxRssKb !== null && !(typeof entry.memoryMaxRssKb === "number" && Number.isFinite(entry.memoryMaxRssKb) && entry.memoryMaxRssKb > 0)) {
+      bad(`${label}: memoryMaxRssKb ${String(entry.memoryMaxRssKb)} is not a finite number > 0 (use null when memory is not observable)`);
+    }
+    if (entry.coldWarm !== undefined && entry.coldWarm !== null && entry.coldWarm !== "cold" && entry.coldWarm !== "warm") {
+      bad(`${label}: coldWarm ${String(entry.coldWarm)} is not "cold", "warm" or null`);
+    }
+    if (entry.profile !== undefined && !nonEmpty(entry.profile)) {
+      bad(`${label}: profile, when present, must be a non-empty string`);
+    }
+    if (entry.environment !== undefined && (!entry.environment || typeof entry.environment !== "object" || Array.isArray(entry.environment))) {
+      bad(`${label}: environment, when present, must be an object`);
+    }
+    if (entry.status === "PASS" && Array.isArray(receipt.checks) && !checks.includes(entry.check)) {
+      bad(`${label}: PASS metric but the check is absent from checks[] (a failed or never-run check never accredits, timed or not)`);
+    }
+    if (entry.status === "FAIL" && checks.includes(entry.check)) {
+      bad(`${label}: FAIL metric but the check is listed in checks[] (passed checks only)`);
+    }
+    if (entry.status === "NOT_RUN" && !notRun.some((e) => e && typeof e === "object" && e.check === entry.check)) {
+      bad(`${label}: NOT_RUN metric without a matching notRun[] entry`);
+    }
+  });
+  return problems;
+}
+
 export function receiptProblems(receipt, { head = null, treeKey = null, source = null, requiredChecks = [], runId = null } = {}) {
   if (!receipt || typeof receipt !== "object" || Array.isArray(receipt)) {
     return [{ code: "not-object", message: "receipt is not a JSON object" }];
@@ -101,6 +187,7 @@ export function receiptProblems(receipt, { head = null, treeKey = null, source =
     });
   }
   problems.push(...runIdentityProblems(receipt, { runId }));
+  problems.push(...checkMetricsProblems(receipt));
   if (requiredChecks.length > 0) {
     const checks = Array.isArray(receipt.checks) ? receipt.checks : [];
     for (const required of requiredChecks) {
@@ -240,4 +327,113 @@ export function coverageProblems(
     }
   }
   return problems;
+}
+
+// TASK-727: the single aggregator for per-check measurements. Every
+// consumer (budget baseline samples, receipt analysis, pyramid
+// records) aggregates through here so median/p95/memory semantics
+// cannot drift between tools. Grouping is the equivalence boundary
+// for statistics: same check, same profile (entry profile, else the
+// receipt run profile), same coldWarm variant, same platform/arch.
+// The semantic test-list equivalence of a check stays CHECK_COVERAGE
+// (segments/cargoProfile/features are carried onto each group when
+// the registry knows the check); samples from other profiles or
+// variants never pool. Duration/memory statistics cover PASS samples
+// only — FAIL and NOT_RUN samples are counted in `statuses` (never
+// hidden) but never pollute a steady-state distribution. A group
+// with no PASS duration reports duration null (count 0 shown via
+// statuses), never a fabricated zero. p95 is nearest-rank
+// (sorted index ceil(0.95*n)-1); median is the middle value, or the
+// mean of the two middles for even counts. Invalid entries (the
+// validator's job to reject a receipt) are skipped here so the
+// aggregator itself stays total and never throws.
+const round3 = (v) => Math.round(v * 1000) / 1000;
+
+export function summarizeDurations(values) {
+  const xs = (Array.isArray(values) ? values : [])
+    .filter((v) => typeof v === "number" && Number.isFinite(v) && v >= 0)
+    .sort((a, b) => a - b);
+  if (xs.length === 0) return null;
+  const mid = Math.floor(xs.length / 2);
+  const medianS = xs.length % 2 === 1 ? xs[mid] : (xs[mid - 1] + xs[mid]) / 2;
+  const p95S = xs[Math.max(0, Math.ceil(0.95 * xs.length) - 1)];
+  return {
+    count: xs.length,
+    minS: round3(xs[0]),
+    medianS: round3(medianS),
+    p95S: round3(p95S),
+    maxS: round3(xs[xs.length - 1]),
+  };
+}
+
+export function aggregateCheckMetrics(receipts = []) {
+  const groups = new Map();
+  for (const receipt of Array.isArray(receipts) ? receipts : []) {
+    if (!receipt || typeof receipt !== "object" || Array.isArray(receipt)) continue;
+    const metrics = Array.isArray(receipt.checkMetrics) ? receipt.checkMetrics : [];
+    const runProfile = receipt.run && typeof receipt.run === "object" && typeof receipt.run.profile === "string" && receipt.run.profile.length > 0
+      ? receipt.run.profile
+      : null;
+    const seen = new Set();
+    for (const entry of metrics) {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+      if (typeof entry.check !== "string" || entry.check.length === 0) continue;
+      if (seen.has(entry.check)) continue;
+      seen.add(entry.check);
+      if (!CHECK_METRIC_STATUSES.includes(entry.status)) continue;
+      const profile = typeof entry.profile === "string" && entry.profile.length > 0 ? entry.profile : runProfile;
+      const coldWarm = entry.coldWarm === "cold" || entry.coldWarm === "warm" ? entry.coldWarm : null;
+      const env = entry.environment && typeof entry.environment === "object" && !Array.isArray(entry.environment) ? entry.environment : {};
+      const platform = typeof env.platform === "string" ? env.platform : null;
+      const arch = typeof env.arch === "string" ? env.arch : null;
+      const key = [entry.check, profile ?? "", coldWarm ?? "", platform ?? "", arch ?? ""].join("|");
+      let group = groups.get(key);
+      if (!group) {
+        const cov = CHECK_COVERAGE[entry.check] ?? null;
+        group = {
+          check: entry.check,
+          profile,
+          coldWarm,
+          environment: { platform, arch },
+          segments: cov ? [...cov.segments] : null,
+          cargoProfile: cov ? cov.cargoProfile : null,
+          features: cov ? cov.features : null,
+          samples: 0,
+          statuses: { PASS: 0, FAIL: 0, NOT_RUN: 0 },
+          passDurationsS: [],
+          passMemoryKb: [],
+        };
+        groups.set(key, group);
+      }
+      group.samples += 1;
+      group.statuses[entry.status] += 1;
+      if (entry.status === "PASS") {
+        if (typeof entry.durationS === "number" && Number.isFinite(entry.durationS) && entry.durationS >= 0) {
+          group.passDurationsS.push(entry.durationS);
+        }
+        if (typeof entry.memoryMaxRssKb === "number" && Number.isFinite(entry.memoryMaxRssKb) && entry.memoryMaxRssKb > 0) {
+          group.passMemoryKb.push(entry.memoryMaxRssKb);
+        }
+      }
+    }
+  }
+  return [...groups.values()]
+    .map(({ passDurationsS, passMemoryKb, ...group }) => ({
+      ...group,
+      duration: summarizeDurations(passDurationsS),
+      memory: passMemoryKb.length > 0
+        ? {
+            count: passMemoryKb.length,
+            maxRssKb: Math.max(...passMemoryKb),
+            medianRssKb: Math.round(summarizeDurations(passMemoryKb).medianS),
+          }
+        : null,
+    }))
+    .sort((a, b) =>
+      [a.check, a.profile ?? "", a.coldWarm ?? "", a.environment.platform ?? "", a.environment.arch ?? ""]
+        .join("|")
+        .localeCompare(
+          [b.check, b.profile ?? "", b.coldWarm ?? "", b.environment.platform ?? "", b.environment.arch ?? ""].join("|"),
+        ),
+    );
 }

@@ -7,7 +7,12 @@
 #
 # Usage: record-receipt.sh <dest> <source> <checks-json-array>
 #                          <notrun-json-fragment-or-empty> <start-stamp>
-#                          [profile]
+#                          [profile] [check-metrics-json-fragment-or-empty]
+# TASK-727: the optional metrics fragment mirrors the notRun fragment
+# shape (leading comma, e.g. ',"checkMetrics":[{...}]'); the assembled
+# receipt is self-validated against receipt-contract.mjs including
+# checkMetricsProblems before publish, so an incoherent metric refuses
+# the mint exactly like a malformed checks array.
 #
 # Guarantees (any failure exits 1, publishes nothing, and leaves a
 # pre-existing dest receipt byte-identical):
@@ -38,8 +43,9 @@ checks_json=${3:-}
 notrun_frag=${4:-}
 stamp=${5:-}
 profile=${6:-}
+metrics_frag=${7:-}
 if [ -z "$dest" ] || [ -z "$source" ] || [ -z "$checks_json" ] || [ -z "$stamp" ]; then
-  echo "record-receipt: usage: record-receipt.sh <dest> <source> <checks-json-array> <notrun-fragment-or-empty> <start-stamp> [profile]" >&2
+  echo "record-receipt: usage: record-receipt.sh <dest> <source> <checks-json-array> <notrun-fragment-or-empty> <start-stamp> [profile] [check-metrics-fragment-or-empty]" >&2
   exit 1
 fi
 here=$(cd -- "$(dirname -- "$0")" && pwd) || {
@@ -73,6 +79,7 @@ mint_out=$(
 RECEIPT_TMP="$tmp" RECEIPT_HEAD="$head" RECEIPT_TREE="$tree" RECEIPT_SOURCE="$source" \
 RECEIPT_CHECKS_JSON="$checks_json" RECEIPT_NOTRUN_FRAG="$notrun_frag" \
 RECEIPT_STAMP="$stamp" RECEIPT_PROFILE="$profile" \
+RECEIPT_METRICS_FRAG="$metrics_frag" \
 RECEIPT_CONTRACT="$here/receipt-contract.mjs" node --input-type=module -e '
     import { openSync, fsyncSync, closeSync, readFileSync, writeFileSync } from "node:fs";
     import { pathToFileURL } from "node:url";
@@ -145,7 +152,20 @@ RECEIPT_CONTRACT="$here/receipt-contract.mjs" node --input-type=module -e '
       } catch (e) {
         fail(`notRun fragment is not valid JSON: ${e.message}`);
       }
-      receipt.notRun = extra._notrun_fragment;
+      // TASK-727: read the own key of the fragment (the sentinel key holds
+      // the literal 1; assigning it minted notRun:1 and silently lost
+      // the NOT_RUN evidence on every freshly minted contracts receipt).
+      receipt.notRun = extra.notRun;
+    }
+    const metricsFrag = process.env.RECEIPT_METRICS_FRAG;
+    if (metricsFrag) {
+      let extra;
+      try {
+        extra = JSON.parse(`{"_metrics_fragment":1${metricsFrag}}`);
+      } catch (e) {
+        fail(`check-metrics fragment is not valid JSON: ${e.message}`);
+      }
+      receipt.checkMetrics = extra.checkMetrics;
     }
     writeFileSync(tmp, JSON.stringify(receipt) + "\n");
     const { problems } = receiptFileProblems(tmp, {

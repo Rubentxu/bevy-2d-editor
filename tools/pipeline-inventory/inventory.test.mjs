@@ -14,7 +14,7 @@ import { configProjects, projectDeclarations, specCoverage, specTags } from "./s
 import { compareCases, createCachedLister, createEnumerationCache, enumerationStats, gateExecutedConfigs, listErrorCause, localPlaywrightBin, parseListJson, realLister, runContrast } from "./playwright-discovery.mjs";
 import { planSelection, focalPairProblem, focalPairIdentity, focalDiscoveryFreshness, resolveFocalConfig, specsForConfig, executePlan, validatePlanCommands, parsePlanCommand } from "./selection.mjs";
 import * as selectionModule from "./selection.mjs";
-import { compareCounts, BASELINE_PATH, GALLERY_CORPUS_WARM_BUDGET_S } from "./budget.mjs";
+import { compareCounts, BASELINE_PATH, GALLERY_CORPUS_WARM_BUDGET_S, alternatingVariants, measureGateLegs, summarizeGateSamples, sampleEnvironment, spawnTimed } from "./budget.mjs";
 import { analyzeCoverage, deriveCell, loadCatalog } from "./capability-coverage.mjs";
 import { RUST_COHORT_PILOT, cohortCommand } from "./rust-cohorts.mjs";
 import { BUILD_CACHE_CASES, cacheKeyFor } from "./build-cache-probe.mjs";
@@ -2746,6 +2746,113 @@ test("TASK-728 a failing step yields FAIL with exit code and coverage; later ste
   assert.equal(pw.coverage.playwright.config, "playwright.smoke.config.ts");
   assert.equal(pw.coverage.playwright.discoveredTests, 4, "discovered case count carried into execution coverage");
   assert.equal(pw.coverage.playwright.unverifiedSpecs, undefined);
+});
+
+test("TASK-727 alternating plan is counterbalanced and bounded; sample environment is recorded, not assumed", () => {
+  assert.deepEqual(alternatingVariants(1), [["cold", "warm"]]);
+  assert.deepEqual(alternatingVariants(3), [["cold", "warm"], ["warm", "cold"], ["cold", "warm"]]);
+  assert.deepEqual(alternatingVariants(3).flat(), ["cold", "warm", "warm", "cold", "cold", "warm"]);
+  for (const bad of [0, -1, 11, 1.5, "3", NaN]) assert.throws(() => alternatingVariants(bad), RangeError, String(bad));
+  const env = sampleEnvironment();
+  assert.equal(env.platform, process.platform);
+  assert.equal(env.arch, process.arch);
+  assert.equal(env.node, process.version);
+  assert.match(env.git, /^git version /);
+  assert.equal(typeof env.load1, "number");
+  assert.ok(env.load1 >= 0);
+});
+
+test("TASK-727 gate samples alternate isolated, aggregate via the single aggregator, and keep FAIL out of PASS stats", (t) => {
+  const root = makeFixture(t);
+  const seenDirs = [];
+  const script = [
+    { wallS: 40, success: true, memoryMaxRssKb: 1000, exit: 0 },
+    { wallS: 10, success: true, memoryMaxRssKb: 2000, exit: 0 },
+    { wallS: 999, success: false, memoryMaxRssKb: 9000, exit: 1 },
+    { wallS: 50, success: true, memoryMaxRssKb: null, exit: 0 },
+    { wallS: 60, success: true, memoryMaxRssKb: 4000, exit: 0 },
+    { wallS: 30, success: true, memoryMaxRssKb: 3000, exit: 0 },
+  ];
+  let call = 0;
+  const measured = measureGateLegs(root, {
+    rounds: 3,
+    runner: (variant, targetDir) => {
+      seenDirs.push({ variant, targetDir, existed: existsSync(targetDir) });
+      return script[call++];
+    },
+  });
+  assert.equal(call, 6);
+  assert.deepEqual(
+    seenDirs.map((d) => d.variant),
+    ["cold", "warm", "warm", "cold", "cold", "warm"],
+    "counterbalanced alternating order (never concurrent: sequential calls)",
+  );
+  const coldDirs = seenDirs.filter((d) => d.variant === "cold").map((d) => d.targetDir);
+  assert.equal(new Set(coldDirs).size, 3, "each cold sample gets its own fresh target dir");
+  for (const d of seenDirs.filter((x) => x.variant === "cold")) assert.equal(d.existed, true, `fresh cold dir exists during its sample: ${d.targetDir}`);
+  for (const dir of coldDirs) assert.equal(existsSync(dir), false, `cold dir removed after its sample: ${dir}`);
+  for (const d of seenDirs.filter((x) => x.variant === "warm")) assert.equal(d.targetDir, join(root, "target"));
+  assert.equal(measured.samples.length, 6);
+  for (const s of measured.samples) {
+    assert.equal(s.check, "quick-gate");
+    assert.equal(s.profile, "quick");
+    assert.equal(s.concurrency, null, "gate-internal concurrency is not fabricated");
+    assert.equal(typeof s.durationS, "number");
+    assert.equal(s.environment.platform, process.platform);
+    assert.equal(typeof s.environment.load1, "number");
+  }
+  assert.deepEqual(measured.cold.duration, { count: 3, minS: 40, medianS: 50, p95S: 60, maxS: 60 });
+  assert.equal(measured.cold.success, true);
+  assert.equal(measured.cold.wallS, 50, "wallS stays as the median alias for the historical baseline field");
+  assert.deepEqual(measured.warm.statuses, { PASS: 2, FAIL: 1, NOT_RUN: 0 });
+  assert.equal(measured.warm.success, false, "any FAIL sample makes the variant not-successful");
+  assert.deepEqual(
+    measured.warm.duration,
+    { count: 2, minS: 10, medianS: 20, p95S: 30, maxS: 30 },
+    "FAIL 999s sample is counted in statuses but excluded from PASS distribution",
+  );
+  assert.deepEqual(measured.warm.memory, { count: 2, maxRssKb: 3000, medianRssKb: 2500 });
+  assert.throws(() => measureGateLegs(root, { rounds: 0, runner: () => ({}) }), RangeError);
+});
+
+test("TASK-727 spawnTimed propagates child exit and reports memory only when observable", () => {
+  const failed = spawnTimed(process.execPath, ["-e", "process.exit(3)"], { cwd: REPO });
+  assert.equal(failed.exit, 3, "child exit propagates through the time wrapper");
+  assert.ok(failed.wallS >= 0);
+  if (existsSync("/usr/bin/time")) {
+    assert.equal(failed.memoryObservable, true);
+    assert.ok(Number.isInteger(failed.memoryMaxRssKb) && failed.memoryMaxRssKb > 0, `max RSS parsed: ${failed.memoryMaxRssKb}`);
+  } else {
+    assert.equal(failed.memoryMaxRssKb, null, "no /usr/bin/time: memory honestly null, never fabricated");
+    assert.equal(failed.memoryObservable, false);
+  }
+  const okRun = spawnTimed(process.execPath, ["-e", "console.log('hi')"], { cwd: REPO });
+  assert.equal(okRun.exit, 0);
+  assert.match(okRun.stdout, /hi/);
+});
+
+test("TASK-727 summarizeGateSamples delegates to the single aggregator (unknown check carries no registry segments)", () => {
+  const env = { platform: "linux", arch: "x64" };
+  const groups = summarizeGateSamples([
+    { check: "quick-gate", status: "PASS", durationS: 2, memoryMaxRssKb: null, profile: "quick", coldWarm: "warm", environment: env },
+    { check: "quick-gate", status: "PASS", durationS: 4, memoryMaxRssKb: null, profile: "quick", coldWarm: "warm", environment: env },
+    { check: "quick-gate", status: "NOT_RUN", durationS: null, memoryMaxRssKb: null, profile: "quick", coldWarm: "warm", environment: env },
+  ]);
+  assert.equal(groups.length, 1);
+  assert.deepEqual(groups[0].statuses, { PASS: 2, FAIL: 0, NOT_RUN: 1 });
+  assert.deepEqual(groups[0].duration, { count: 2, minS: 2, medianS: 3, p95S: 4, maxS: 4 });
+  assert.equal(groups[0].segments, null, "quick-gate is a measurement leg, not a CHECK_COVERAGE suite");
+});
+
+test("TASK-727 budget launcher executes through a symlink instead of silently exiting 0 (TASK-695 pattern)", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "budget-symlink-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const link = join(dir, "budget.mjs");
+  symlinkSync(join(REPO, "tools/pipeline-inventory/budget.mjs"), link);
+  const res = spawnSync(process.execPath, [link, "--check"], { cwd: REPO, encoding: "utf8" });
+  assert.match(res.stdout, /test budget:/, "symlinked launch must actually run the check");
+  assert.match(res.stdout, /baseline:/);
+  assert.equal(res.status, res.stdout.includes("BUDGET FAIL") ? 1 : 0, "exit code follows the check verdict");
 });
 
 test("TASK-728 unverified playwright lane reports discoveredTests null instead of claiming coverage (AC2)", () => {

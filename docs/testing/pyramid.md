@@ -955,6 +955,103 @@ unwired `zz-task666-probe.spec.ts` makes `inventory.mjs`,
 `orphans.mjs` and `budget.mjs --check` all exit 1 naming it; probe
 removed, trio green again.
 
+## Per-check gate metrics, alternating samples, single aggregator (TASK-727)
+
+TASK-727 (R26-24) adds the measurement record the earlier sections
+lacked: until now budget legs and gate runs recorded one wall time
+per leg (plus a whole-gate duration derivable from receipt
+start/end), with no per-check status/duration/memory, no cold/warm
+distribution, and no load/interference evidence — TASK-666's
+failure-path walls (94–384 s under load 21–35, receipt refused
+because concurrent sessions edited `backlog/` mid-run) are the
+cautionary record. Historical single walls above are NOT
+re-measured or rewritten by this change.
+
+Contract (`tools/pipeline-receipts/receipt-contract.mjs`):
+`checkMetrics[]` entries are `{check, status PASS|FAIL|NOT_RUN,
+durationS, memoryMaxRssKb, profile?, coldWarm cold|warm|null,
+environment?}`. PASS/FAIL require a measured `durationS` (number
+≥ 0); NOT_RUN requires `durationS: null` plus a matching `notRun[]`
+entry; a PASS metric must appear in `checks[]` and a FAIL metric
+must not; duplicates in one receipt are problems. `memoryMaxRssKb`
+is a number only when actually observed and `null` when not (never
+fabricated). Metrics are optional for receipt validity (older
+receipts carry none) but, when present, `receiptProblems` — hence
+every consumer, `backlog-close` included — rejects incoherent
+entries by name. `record-receipt.sh` accepts the metrics as an
+optional 7th fragment argument, validated before publish like
+`checks[]`.
+
+Single aggregator: `aggregateCheckMetrics` in the same contract
+module is the only place median/p95/memory semantics live;
+`budget.mjs` measures and adapts, it does not re-implement
+statistics. Groups are the equivalence boundary — same check,
+profile (entry, else run), cold/warm variant, platform/arch never
+pool across. Duration/memory statistics cover PASS samples only;
+FAIL/NOT_RUN are counted in `statuses`, never hidden and never
+pooled into a steady-state distribution. p95 is nearest-rank;
+median is the middle value (mean of the two middles when even);
+a group with no PASS duration reports `duration: null`. Each
+group also carries the TASK-717 semantic-cohort equivalence
+(`segments`/`cargoProfile`/`features` from `CHECK_COVERAGE`) when
+the registry knows the check — the pure-test cohorts are reused,
+not redefined: node proofs stay the TASK-403 quick profile under
+the TASK-679 runner, Rust checks stay the TASK-717 registry.
+
+Alternating isolated samples (`budget.mjs`): `--write-baseline
+--gate` now measures counterbalanced cold/warm rounds
+(`--samples <1..10>`, default 3): order flips each round so drift
+cannot favour one variant, every cold sample gets its own fresh
+`mktemp` CARGO_TARGET_DIR (removed after), warm uses the prebuilt
+`$PWD/target`, and samples run strictly sequentially — measurement
+samples never run concurrently with each other. Each sample
+records environment (platform/arch/node/git + 1-minute load at
+sample start), profile `quick`, variant and exit. Memory comes
+from `/usr/bin/time -v` when present (child max RSS), else the
+explicit `null`s. The historical baseline fields are kept
+(`coldS`/`warmS` = median, `warmWithinBudget` over the median);
+`coldP95S`/`warmP95S`, per-variant sample counts and the raw
+samples are added alongside. Concurrency is deliberately
+unchanged: `DEFAULT_CONCURRENCY` stays 1 (TASK-679) and gate
+samples record `concurrency: null` (PipelineK/bld-internal
+concurrency is not observable from here) until real runner
+evidence justifies revisiting it. The Quick objectives are
+unchanged: 30 s warm budget top in `budget.mjs` and the ≤15 s
+warm / ≤60 s cold objectives in `quick.pipeline.kts` are not
+revised, and nothing here limits verification.
+
+Two adjacent defects fixed in passing, same files/patterns:
+`budget.mjs` launched through a symlink silently exited 0 without
+checking (the TASK-695 launcher bug; it now compares realpaths via
+the shared `isEntrypointMain`), and `record-receipt.sh` minted
+`notRun: 1` instead of the fragment array (it assigned the
+sentinel key's literal `1`), silently losing NOT_RUN evidence on
+freshly minted contracts receipts — both now covered by tests.
+
+Honest bounds for TASK-727: the unit/contract/record suites prove
+the orchestration, isolation, aggregation and mint/refusal paths
+(injected runner for sample orchestration; a real child process
+for the `/usr/bin/time` memory path). A real alternating-sample
+distribution of the quick gate was NOT_RUN in this session: the
+shared machine ran at load ~20–26 under concurrent workers and
+the tree carries foreign WIP, so gate samples would measure
+interference (the TASK-666 failure mode), and `--write-baseline`
+would bake that dirty tree's counts into the versioned baseline.
+`budget-baseline.json` is therefore intentionally untouched;
+re-measuring (`--write-baseline --gate --samples N`) belongs to a
+clean, isolated supervisor step. PipelineK stage emission of
+`checkMetrics` into gate receipts is likewise not wired here
+(pipelines are outside this task's candidate scope): the producer
+accepts and validates the fragment today, gate stages do not yet
+send per-stage durations. Pending inventory item left noted, not
+done: `frontend/src/services/override-revert-undo.test.ts`
+(TASK-699) is still unpinned — `node-proofs.mjs` carries foreign
+TASK-697 WIP in the shared tree, so pinning it here would have
+mixed that diff into this change; the pin plus its
+`inventory.test.mjs`/baseline refresh stay for the wave-close
+step, and `budget.mjs --check` fails on that one orphan until
+then (pre-existing, reproduced before and after this change).
+
 ## Limits
 
 - `editor-bevy` test targets (incl. `rig_runtime`) did not compile in

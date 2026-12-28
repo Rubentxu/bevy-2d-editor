@@ -253,7 +253,7 @@ test("TASK-402 check CLIs agree with the contract (silent PASS, named FAIL, no T
   assert.match(r.stderr, /usage:/);
 });
 
-function recordSync(dir, dest, source, checksJson, notrun = "", stamp = "", profile = "") {
+function recordSync(dir, dest, source, checksJson, notrun = "", stamp = "", profile = "", metrics = "") {
   // TASK-694: minting requires a run stamp. Stamp "auto" captures a
   // fresh per-call stamp (unique path, so concurrent writers each own
   // their run) with the mint's source/profile before recording.
@@ -263,7 +263,7 @@ function recordSync(dir, dest, source, checksJson, notrun = "", stamp = "", prof
     const cap = run("bash", [CAPTURE, stampPath, source, profile || "quick"], { cwd: dir });
     assert.equal(cap.status, 0, `auto capture failed: ${cap.stderr}`);
   }
-  return run("bash", [RECORD, dest, source, checksJson, notrun, stampPath, profile], { cwd: dir });
+  return run("bash", [RECORD, dest, source, checksJson, notrun, stampPath, profile, metrics], { cwd: dir });
 }
 
 test("TASK-402 atomic publish under concurrency: readers never see a partial receipt; final is one whole payload", async (t) => {
@@ -756,4 +756,112 @@ test("TASK-717 superset CLI (silent PASS, named FAIL) and pipeline wiring pins k
   assert.match(contractsText, /"editor-model-tests"/, "contracts receipt keeps editor-model-tests identity");
   assert.match(contractsText, /"gallery-corpus"/, "contracts receipt keeps gallery-corpus identity");
   assert.match(contractsText, /"editor-application-tests"/, "contracts receipt keeps editor-application-tests identity");
+});
+
+test("TASK-727 per-check metrics: coherent entries pass, incoherent entries are named problems (never a silent PASS)", async (t) => {
+  const { receiptProblems, checkMetricsProblems } = await import(join(TOOLS, "receipt-contract.mjs"));
+  const expected = { head: "h1", treeKey: "t1", source: QUICK_SOURCE, requiredChecks: QUICK_CHECKS };
+  const base = { head: "h1", treeKey: "t1", source: QUICK_SOURCE, checks: QUICK_CHECKS, run: validRun("h1", "t1") };
+  const env = { platform: "linux", arch: "x64", node: "v25.9.0", load1: 2.5 };
+  const good = {
+    ...base,
+    notRun: [{ check: "opensandbox-provider-tests", status: "NOT_RUN", testsExecuted: 0, testsNotRun: 16 }],
+    checkMetrics: [
+      { check: "inventory", status: "PASS", durationS: 0.3, memoryMaxRssKb: 51200, profile: "quick", coldWarm: "warm", environment: env },
+      { check: "opensandbox-provider-tests", status: "NOT_RUN", durationS: null, memoryMaxRssKb: null, coldWarm: null },
+    ],
+  };
+  assert.deepEqual(receiptProblems(good, expected), [], "coherent PASS/NOT_RUN metrics validate clean");
+  assert.deepEqual(checkMetricsProblems({ ...base }), [], "absent metrics stay valid (older receipts)");
+  const named = (receipt, needle) =>
+    assert.ok(
+      receiptProblems(receipt, expected).some((p) => p.code === "checkMetrics" && p.message.includes(needle)),
+      `${needle}: ${JSON.stringify(receiptProblems(receipt, expected))}`,
+    );
+  named({ ...base, checkMetrics: "x" }, "not an array");
+  named({ ...base, checkMetrics: [{ check: "inventory", status: "OK", durationS: 1, memoryMaxRssKb: null }] }, "status OK");
+  named({ ...base, checkMetrics: [{ check: "inventory", status: "PASS", durationS: -1, memoryMaxRssKb: null }] }, "durationS -1");
+  named({ ...base, checkMetrics: [{ check: "inventory", status: "PASS", durationS: null, memoryMaxRssKb: null }] }, "measured durationS");
+  named({ ...base, checkMetrics: [{ check: "inventory", status: "PASS", memoryMaxRssKb: null }] }, "durationS is required");
+  named({ ...base, checkMetrics: [{ check: "inventory", status: "PASS", durationS: 1, memoryMaxRssKb: 0 }] }, "memoryMaxRssKb 0");
+  named({ ...base, checkMetrics: [{ check: "inventory", status: "PASS", durationS: 1 }] }, "memoryMaxRssKb is required");
+  named({ ...base, checkMetrics: [{ check: "inventory", status: "PASS", durationS: 1, memoryMaxRssKb: null, coldWarm: "hot" }] }, 'coldWarm hot');
+  named({ ...base, checkMetrics: [{ check: "inventory", status: "PASS", durationS: 1, memoryMaxRssKb: null }, { check: "inventory", status: "PASS", durationS: 2, memoryMaxRssKb: null }] }, "duplicate metric");
+  named({ ...base, checkMetrics: [{ check: "nope", status: "PASS", durationS: 1, memoryMaxRssKb: null }] }, "absent from checks[]");
+  named({ ...base, checkMetrics: [{ check: "inventory", status: "FAIL", durationS: 1, memoryMaxRssKb: null }] }, "listed in checks[]");
+  named({ ...base, checkMetrics: [{ check: "opensandbox-provider-tests", status: "NOT_RUN", durationS: 3, memoryMaxRssKb: null }] }, "NOT_RUN entries carry durationS null");
+  named({ ...base, checkMetrics: [{ check: "opensandbox-provider-tests", status: "NOT_RUN", durationS: null, memoryMaxRssKb: null }] }, "without a matching notRun[] entry");
+});
+
+test("TASK-727 single aggregator: median/p95 over PASS only, FAIL/NOT_RUN counted, variants and profiles never pool", async () => {
+  const { aggregateCheckMetrics, summarizeDurations } = await import(join(TOOLS, "receipt-contract.mjs"));
+  assert.equal(summarizeDurations([]), null);
+  assert.equal(summarizeDurations("x"), null);
+  assert.deepEqual(summarizeDurations([5]), { count: 1, minS: 5, medianS: 5, p95S: 5, maxS: 5 });
+  const receipt = (checkMetrics, profile = "quick") => ({ run: { profile }, checkMetrics });
+  const m = (over) => ({ check: "editor-model-lib", status: "PASS", durationS: 1, memoryMaxRssKb: null, coldWarm: "warm", environment: { platform: "linux", arch: "x64" }, ...over });
+  const groups = aggregateCheckMetrics([
+    receipt([m({ durationS: 1, memoryMaxRssKb: 1000 })]),
+    receipt([m({ durationS: 2, memoryMaxRssKb: 3000 })]),
+    receipt([m({ durationS: 3, memoryMaxRssKb: null })]),
+    receipt([m({ durationS: 4, memoryMaxRssKb: 2000 })]),
+    receipt([m({ status: "FAIL", durationS: 99, memoryMaxRssKb: 9999 })]),
+    receipt([{ check: "editor-model-lib", status: "NOT_RUN", durationS: null, memoryMaxRssKb: null, coldWarm: "warm", environment: { platform: "linux", arch: "x64" } }]),
+    receipt([m({ durationS: 50, coldWarm: "cold" })]),
+    receipt([m({ durationS: 60 })], "contracts"),
+    receipt([m({ durationS: 70, environment: { platform: "darwin", arch: "arm64" } })]),
+    receipt([{ check: "inventory", status: "PASS", durationS: 0.3, memoryMaxRssKb: null }]),
+    null,
+    "junk",
+    receipt([{ check: "", status: "PASS", durationS: 1, memoryMaxRssKb: null }, { check: "bad", status: "PASS", durationS: 1, memoryMaxRssKb: null }, { check: "bad", status: "PASS", durationS: 9, memoryMaxRssKb: null }]),
+  ]);
+  const warm = groups.find((g) => g.check === "editor-model-lib" && g.coldWarm === "warm" && g.profile === "quick" && g.environment.platform === "linux");
+  assert.ok(warm, JSON.stringify(groups));
+  assert.equal(warm.samples, 6, "4 PASS + 1 FAIL + 1 NOT_RUN samples recorded");
+  assert.deepEqual(warm.statuses, { PASS: 4, FAIL: 1, NOT_RUN: 1 });
+  assert.deepEqual(warm.duration, { count: 4, minS: 1, medianS: 2.5, p95S: 4, maxS: 4 }, "FAIL 99s never enters the PASS distribution");
+  assert.deepEqual(warm.memory, { count: 3, maxRssKb: 3000, medianRssKb: 2000 });
+  assert.deepEqual(warm.segments, ["editor-model:lib"], "semantic cohort carried from CHECK_COVERAGE (TASK-717)");
+  assert.equal(warm.cargoProfile, "dev");
+  const cold = groups.find((g) => g.check === "editor-model-lib" && g.coldWarm === "cold");
+  assert.deepEqual(cold.duration, { count: 1, minS: 50, medianS: 50, p95S: 50, maxS: 50 }, "cold never pools with warm");
+  assert.equal(cold.memory, null, "unobserved memory stays null, never fabricated");
+  assert.ok(groups.some((g) => g.check === "editor-model-lib" && g.profile === "contracts"), "different profile is its own group");
+  assert.ok(groups.some((g) => g.check === "editor-model-lib" && g.environment.platform === "darwin"), "different environment is its own group");
+  const bad = groups.find((g) => g.check === "bad");
+  assert.equal(bad.samples, 1, "duplicate metric within one receipt counted once");
+  assert.equal(bad.duration.medianS, 1);
+});
+
+test("TASK-727 record-receipt mints coherent checkMetrics and refuses incoherent ones byte-identical", (t) => {
+  const dir = makeFixture(t);
+  const destRel = "target/pipeline-receipts/quick.json";
+  const destAbs = join(dir, destRel);
+  const metrics = JSON.stringify([
+    { check: "inventory", status: "PASS", durationS: 0.25, memoryMaxRssKb: 40960, profile: "quick", coldWarm: "warm", environment: { platform: "linux", arch: "x64", node: "v1", load1: 1.25 } },
+  ]);
+  const ok = recordSync(dir, destRel, QUICK_SOURCE, '["inventory"]', "", "auto", "quick", `,"checkMetrics":${metrics}`);
+  assert.equal(ok.status, 0, ok.stderr);
+  const minted = JSON.parse(readFileSync(destAbs, "utf8"));
+  assert.deepEqual(minted.checkMetrics, JSON.parse(metrics));
+  const before = readFileSync(destAbs, "utf8");
+  // PASS metric for a check absent from checks[]: self-validation refuses.
+  const bad = recordSync(
+    dir, destRel, QUICK_SOURCE, '["inventory"]', "", "auto", "quick",
+    ',"checkMetrics":[{"check":"nope","status":"PASS","durationS":1,"memoryMaxRssKb":null}]',
+  );
+  assert.notEqual(bad.status, 0);
+  assert.match(bad.stderr, /NOT recorded/);
+  assert.equal(readFileSync(destAbs, "utf8"), before, "refused mint leaves the prior receipt byte-identical");
+  const broken = recordSync(dir, destRel, QUICK_SOURCE, '["inventory"]', "", "auto", "quick", ',"checkMetrics":[{');
+  assert.notEqual(broken.status, 0);
+  assert.match(broken.stderr, /check-metrics fragment is not valid JSON/);
+  assert.equal(readFileSync(destAbs, "utf8"), before);
+  // TASK-727: the notRun fragment had the same sentinel-key bug
+  // (minted notRun:1, evidence lost); the minted receipt now carries
+  // the fragment's array verbatim.
+  const notrunEntries = [{ check: "opensandbox-provider-tests", status: "NOT_RUN", testsExecuted: 0, testsNotRun: 16 }];
+  const withNotRun = recordSync(dir, destRel, QUICK_SOURCE, '["inventory"]', `,"notRun":${JSON.stringify(notrunEntries)}`, "auto", "quick");
+  assert.equal(withNotRun.status, 0, withNotRun.stderr);
+  assert.deepEqual(JSON.parse(readFileSync(destAbs, "utf8")).notRun, notrunEntries);
 });
