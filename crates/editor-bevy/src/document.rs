@@ -3,7 +3,6 @@
 //! This module contains the core types for representing editor scenes
 //! as structured JSON documents.
 
-use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -27,56 +26,35 @@ pub type StableId = editor_model::ids::StableId;
 pub use editor_model::ids::LocalId;
 
 /// 2D vector with x and y components.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub struct Vec2 {
-    pub x: f32,
-    pub y: f32,
-}
-
-impl Vec2 {
-    pub fn new(x: f32, y: f32) -> Self {
-        Self { x, y }
-    }
-
-    pub fn splat(v: f32) -> Self {
-        Self { x: v, y: v }
-    }
-}
+///
+/// TASK-691: re-export of the canonical `editor_model::document::Vec2`.
+/// The former local copy was member-by-member identical (public
+/// `x`/`y: f32`, `new`/`splat`, `Debug + Clone + Copy + PartialEq +
+/// Serialize + Deserialize`, no `Default`, serde shape `{"x":…,"y":…}`),
+/// proven by the TASK-691 characterization tests in this module passing
+/// unchanged before and after the switch. No conversion is needed
+/// because there is a single type now.
+pub use editor_model::document::Vec2;
 
 /// RGBA color with floating-point components in [0, 1] range.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub struct Color {
-    pub r: f32,
-    pub g: f32,
-    pub b: f32,
-    pub a: f32,
-}
-
-impl Color {
-    pub fn new(r: f32, g: f32, b: f32, a: f32) -> Self {
-        Self { r, g, b, a }
-    }
-
-    pub fn srgb(r: f32, g: f32, b: f32) -> Self {
-        Self { r, g, b, a: 1.0 }
-    }
-}
+///
+/// TASK-691: re-export of the canonical `editor_model::document::Color`.
+/// The former local copy was member-by-member identical (public
+/// `r`/`g`/`b`/`a: f32`, `new`/`srgb`, `Debug + Clone + Copy + PartialEq
+/// + Serialize + Deserialize`, no `Default`, serde shape
+/// `{"r":…,"g":…,"b":…,"a":…}`).
+pub use editor_model::document::Color;
 
 /// Anchor point for sprites and other positioned elements.
 /// Serializes as PascalCase strings (e.g., "Center", "TopLeft").
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "PascalCase")]
-pub enum Anchor {
-    Center,
-    TopLeft,
-    TopRight,
-    BottomLeft,
-    BottomRight,
-    TopCenter,
-    BottomCenter,
-    CenterLeft,
-    CenterRight,
-}
+///
+/// TASK-691: re-export of the canonical `editor_model::document::Anchor`.
+/// The former local copy was member-by-member identical (same 9 variants
+/// in the same order, `Debug + Clone + Copy + PartialEq + Eq + Serialize
+/// + Deserialize`, `#[serde(rename_all = "PascalCase")]`, no `Default`).
+/// The model copy additionally carries `Anchor::to_pivot` (composition),
+/// which this path now shares.
+pub use editor_model::document::Anchor;
 
 /// The root document type representing a complete scene.
 /// This is the source-of-truth structure stored as JSON.
@@ -335,5 +313,101 @@ mod tests {
         let roundtripped: ComponentInstance = serde_json::from_str(&json).unwrap();
         assert_eq!(roundtripped.type_id, "editor.Sprite2D");
         assert_eq!(roundtripped.values["color"]["r"], 1.0);
+    }
+
+    // TASK-691 characterization: Vec2, Color and Anchor have no Default
+    // impl in either crate (public fields + new/splat/srgb constructors
+    // only); their exact serde shapes must survive the editor-bevy
+    // re-export unchanged.
+    fn assert_vec2_color_traits<T: std::fmt::Debug + Clone + Copy + PartialEq + serde::Serialize + serde::de::DeserializeOwned>() {}
+    fn assert_anchor_traits<T: std::fmt::Debug + Clone + Copy + PartialEq + Eq + serde::Serialize + serde::de::DeserializeOwned>() {}
+
+    #[test]
+    fn test_vec2_color_anchor_exact_serde_shapes_task691() {
+        assert_vec2_color_traits::<Vec2>();
+        assert_vec2_color_traits::<Color>();
+        assert_anchor_traits::<Anchor>();
+
+        assert_eq!(
+            serde_json::to_string(&Vec2::new(10.0, 20.0)).unwrap(),
+            "{\"x\":10.0,\"y\":20.0}"
+        );
+        assert_eq!(
+            serde_json::to_string(&Vec2::splat(-3.5)).unwrap(),
+            "{\"x\":-3.5,\"y\":-3.5}"
+        );
+        let v: Vec2 = serde_json::from_str("{\"x\":10.0,\"y\":20.0}").unwrap();
+        assert_eq!(v, Vec2 { x: 10.0, y: 20.0 });
+
+        assert_eq!(
+            serde_json::to_string(&Color::new(1.0, 0.5, 0.25, 1.0)).unwrap(),
+            "{\"r\":1.0,\"g\":0.5,\"b\":0.25,\"a\":1.0}"
+        );
+        assert_eq!(
+            Color::srgb(1.0, 0.0, 0.0),
+            Color {
+                r: 1.0,
+                g: 0.0,
+                b: 0.0,
+                a: 1.0
+            }
+        );
+        let c: Color = serde_json::from_str("{\"r\":1.0,\"g\":0.5,\"b\":0.25,\"a\":1.0}").unwrap();
+        assert_eq!(c, Color::new(1.0, 0.5, 0.25, 1.0));
+
+        let anchors = [
+            (Anchor::Center, "\"Center\""),
+            (Anchor::TopLeft, "\"TopLeft\""),
+            (Anchor::TopRight, "\"TopRight\""),
+            (Anchor::BottomLeft, "\"BottomLeft\""),
+            (Anchor::BottomRight, "\"BottomRight\""),
+            (Anchor::TopCenter, "\"TopCenter\""),
+            (Anchor::BottomCenter, "\"BottomCenter\""),
+            (Anchor::CenterLeft, "\"CenterLeft\""),
+            (Anchor::CenterRight, "\"CenterRight\""),
+        ];
+        for (anchor, expected) in anchors {
+            assert_eq!(serde_json::to_string(&anchor).unwrap(), expected);
+            let back: Anchor = serde_json::from_str(expected).unwrap();
+            assert_eq!(back, anchor);
+        }
+    }
+
+    // TASK-691: the bevy paths must be the very same types as the model
+    // ones (assignments only compile if they are identical types).
+    #[test]
+    fn test_vec2_color_anchor_are_the_model_types_task691() {
+        let v: editor_model::document::Vec2 = super::Vec2::new(1.0, 2.0);
+        let _back: super::Vec2 = v;
+        let c: editor_model::document::Color = super::Color::srgb(1.0, 0.0, 0.0);
+        let _back: super::Color = c;
+        let a: editor_model::document::Anchor = super::Anchor::TopLeft;
+        let _back: super::Anchor = a;
+        // The model-side inherent impl travels with the type.
+        let _pivot = super::Anchor::Center.to_pivot();
+    }
+
+    // TASK-691: a historical v0.1 scene carrying Vec2/Color/Anchor JSON
+    // shapes inside component values must round-trip byte-identically
+    // through canonical_bytes before and after the editor-bevy re-export.
+    #[test]
+    fn test_historical_scene_vec2_color_anchor_roundtrip_task691() {
+        let historical = r#"{"version":"0.1","scene_id":"legacy","name":"Legacy","entities":[{"id":"e1","name":"Hero","components":[{"type_id":"editor.Transform2D","values":{"translation":{"x":100.0,"y":200.0},"scale":{"x":2.0,"y":2.0}}},{"type_id":"editor.Sprite2D","values":{"color":{"r":1.0,"g":0.5,"b":0.25,"a":1.0},"anchor":"BottomRight"}}]}]}"#;
+
+        let doc: SceneDocument = serde_json::from_str(historical).unwrap();
+        let first = doc.canonical_bytes();
+        let reparsed: SceneDocument = serde_json::from_slice(&first).unwrap();
+        assert_eq!(reparsed, doc);
+        assert_eq!(reparsed.canonical_bytes(), first);
+
+        let transform = &doc.entities[0].components[0].values;
+        assert_eq!(transform["translation"]["x"], 100.0);
+        assert_eq!(transform["translation"]["y"], 200.0);
+        let sprite = &doc.entities[0].components[1].values;
+        assert_eq!(sprite["color"]["r"], 1.0);
+        assert_eq!(sprite["color"]["g"], 0.5);
+        assert_eq!(sprite["color"]["b"], 0.25);
+        assert_eq!(sprite["color"]["a"], 1.0);
+        assert_eq!(sprite["anchor"], "BottomRight");
     }
 }

@@ -371,4 +371,86 @@ mod tests {
         assert_eq!(roundtripped.type_id, "editor.Sprite2D");
         assert_eq!(roundtripped.values["color"]["r"], 1.0);
     }
+
+    // TASK-691 characterization: Vec2, Color and Anchor have no Default
+    // impl in either crate (public fields + new/splat/srgb constructors
+    // only); their exact serde shapes must survive the editor-bevy
+    // re-export unchanged.
+    fn assert_vec2_color_traits<T: std::fmt::Debug + Clone + Copy + PartialEq + serde::Serialize + serde::de::DeserializeOwned>() {}
+    fn assert_anchor_traits<T: std::fmt::Debug + Clone + Copy + PartialEq + Eq + serde::Serialize + serde::de::DeserializeOwned>() {}
+
+    #[test]
+    fn test_vec2_color_anchor_exact_serde_shapes_task691() {
+        assert_vec2_color_traits::<Vec2>();
+        assert_vec2_color_traits::<Color>();
+        assert_anchor_traits::<Anchor>();
+
+        assert_eq!(
+            serde_json::to_string(&Vec2::new(10.0, 20.0)).unwrap(),
+            "{\"x\":10.0,\"y\":20.0}"
+        );
+        assert_eq!(
+            serde_json::to_string(&Vec2::splat(-3.5)).unwrap(),
+            "{\"x\":-3.5,\"y\":-3.5}"
+        );
+        let v: Vec2 = serde_json::from_str("{\"x\":10.0,\"y\":20.0}").unwrap();
+        assert_eq!(v, Vec2 { x: 10.0, y: 20.0 });
+
+        assert_eq!(
+            serde_json::to_string(&Color::new(1.0, 0.5, 0.25, 1.0)).unwrap(),
+            "{\"r\":1.0,\"g\":0.5,\"b\":0.25,\"a\":1.0}"
+        );
+        assert_eq!(
+            Color::srgb(1.0, 0.0, 0.0),
+            Color {
+                r: 1.0,
+                g: 0.0,
+                b: 0.0,
+                a: 1.0
+            }
+        );
+        let c: Color = serde_json::from_str("{\"r\":1.0,\"g\":0.5,\"b\":0.25,\"a\":1.0}").unwrap();
+        assert_eq!(c, Color::new(1.0, 0.5, 0.25, 1.0));
+
+        let anchors = [
+            (Anchor::Center, "\"Center\""),
+            (Anchor::TopLeft, "\"TopLeft\""),
+            (Anchor::TopRight, "\"TopRight\""),
+            (Anchor::BottomLeft, "\"BottomLeft\""),
+            (Anchor::BottomRight, "\"BottomRight\""),
+            (Anchor::TopCenter, "\"TopCenter\""),
+            (Anchor::BottomCenter, "\"BottomCenter\""),
+            (Anchor::CenterLeft, "\"CenterLeft\""),
+            (Anchor::CenterRight, "\"CenterRight\""),
+        ];
+        for (anchor, expected) in anchors {
+            assert_eq!(serde_json::to_string(&anchor).unwrap(), expected);
+            let back: Anchor = serde_json::from_str(expected).unwrap();
+            assert_eq!(back, anchor);
+        }
+    }
+
+    // TASK-691: a historical v0.1 scene carrying Vec2/Color/Anchor JSON
+    // shapes inside component values must round-trip byte-identically
+    // through canonical_bytes before and after the editor-bevy re-export.
+    #[test]
+    fn test_historical_scene_vec2_color_anchor_roundtrip_task691() {
+        let historical = r#"{"version":"0.1","scene_id":"legacy","name":"Legacy","entities":[{"id":"e1","name":"Hero","components":[{"type_id":"editor.Transform2D","values":{"translation":{"x":100.0,"y":200.0},"scale":{"x":2.0,"y":2.0}}},{"type_id":"editor.Sprite2D","values":{"color":{"r":1.0,"g":0.5,"b":0.25,"a":1.0},"anchor":"BottomRight"}}]}]}"#;
+
+        let doc: SceneDocument = serde_json::from_str(historical).unwrap();
+        let first = doc.canonical_bytes();
+        let reparsed: SceneDocument = serde_json::from_slice(&first).unwrap();
+        assert_eq!(reparsed, doc);
+        assert_eq!(reparsed.canonical_bytes(), first);
+
+        let transform = &doc.entities[0].components[0].values;
+        assert_eq!(transform["translation"]["x"], 100.0);
+        assert_eq!(transform["translation"]["y"], 200.0);
+        let sprite = &doc.entities[0].components[1].values;
+        assert_eq!(sprite["color"]["r"], 1.0);
+        assert_eq!(sprite["color"]["g"], 0.5);
+        assert_eq!(sprite["color"]["b"], 0.25);
+        assert_eq!(sprite["color"]["a"], 1.0);
+        assert_eq!(sprite["anchor"], "BottomRight");
+    }
 }
