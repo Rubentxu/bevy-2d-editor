@@ -1,9 +1,10 @@
 ---
 id: TASK-733
 title: Segregar lifecycle de documentos y backup/lanzamiento de los handlers
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-28T21:47:25Z'
+updated_date: '2026-12-28T23:38:15Z'
 labels:
   - r26
   - r26-b15
@@ -38,7 +39,13 @@ Entregar revisión exacta, pruebas ejecutadas y resultado por AC, evidencia de e
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Hook raíz conserva composición; entradas/salidas pequeñas por workflow, sin otro controlador universal.
-- [ ] #2 Abrir/guardar/cambiar/restaurar documentos y backup/launch conservan semántica y errores.
-- [ ] #3 No alterar public props o extraer Build/Export de nuevo; cada extracción deja tests de caracterización.
+- [x] #1 Hook raíz conserva composición; entradas/salidas pequeñas por workflow, sin otro controlador universal.
+- [x] #2 Abrir/guardar/cambiar/restaurar documentos y backup/launch conservan semántica y errores.
+- [x] #3 No alterar public props o extraer Build/Export de nuevo; cada extracción deja tests de caracterización.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Cerrada; integrada en main como 4d6c29c (9 ficheros). Tres controladores por workflow (document-lifecycle, project-backup, play-window; patrón BuildExportDialogController); useSceneHandlers 3912->3452 líneas conservando composición y gates TASK-720/729; interfaz SceneHandlers intacta. Evidencia: tsc/eslint/prettier limpios; proofs headless nuevas 46+38+37 aserciones PASS; node-proofs quick 28 PASS; journeys task542 3/3, task523 2/2, task581 1/1 en puertos propios. Preexistentes fuera de alcance: inventory.test.mjs rojo por huérfano override-revert-undo, rustIgnoredUnwired 24>22 y playwright.task697.config.ts sin factory (lo recoge la sucesora de cierre).
+<!-- SECTION:FINAL_SUMMARY:END -->
