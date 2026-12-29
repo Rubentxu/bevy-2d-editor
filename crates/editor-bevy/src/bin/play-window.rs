@@ -4659,6 +4659,104 @@ mod tests {
         assert_eq!(session_ring, vec![event], "bridge-recorded event on the session ring");
     }
 
+    // TASK-780 (AC2): the movement action of the same bound entity
+    // must be the same observable in both destinations — ArrowRight
+    // held decides velocity_x = 220 through the Player (window)
+    // delivery adapter and through the session-backed (Play)
+    // delivery adapter alike (TASK-681 pattern, movement leg).
+    #[test]
+    fn movement_velocity_parity_across_both_delivery_adapters() {
+        use editor_bevy::logic_evaluator::{PortValue, evaluate_logic_binding_headless};
+        use editor_bevy::logic_graph::{
+            LogicEdge, LogicGraphAsset, LogicNode, LogicNodeRole, NodeId, NodeTypeId, PortId,
+        };
+        use editor_bevy::ports_bridge::{ActuatorDeliveryPort, SessionActuatorDelivery};
+        use std::collections::HashSet;
+
+        struct RestoreWindowDelivery;
+        impl Drop for RestoreWindowDelivery {
+            fn drop(&mut self) {
+                ensure_logic_session();
+            }
+        }
+        let _restore = RestoreWindowDelivery;
+
+        register_logic_graph(LogicGraphAsset {
+            asset_id: "test/task780-move-parity".to_string(),
+            logical_path: "test/task780-move-parity".to_string(),
+            version: 1,
+            nodes: vec![
+                LogicNode {
+                    node_id: NodeId::new("sensor_move_right"),
+                    role: LogicNodeRole::Sensor,
+                    node_type_id: NodeTypeId::new("sensor.key_pressed"),
+                    field_values: serde_json::json!({ "key": "ArrowRight" }),
+                    controller_id: None,
+                },
+                LogicNode {
+                    node_id: NodeId::new("actuator_move_right"),
+                    role: LogicNodeRole::Actuator,
+                    node_type_id: NodeTypeId::new("actuator.set_velocity"),
+                    field_values: serde_json::json!({ "direction": "right", "speed": 220.0 }),
+                    controller_id: None,
+                },
+            ],
+            edges: vec![LogicEdge {
+                from_node: NodeId::new("sensor_move_right"),
+                from_port: PortId::new("pressed"),
+                to_node: NodeId::new("actuator_move_right"),
+                to_port: PortId::new("trigger"),
+            }],
+            ..Default::default()
+        });
+
+        let held: HashSet<String> = ["ArrowRight".to_string()].into_iter().collect();
+        let entity_bits = 780_002u64;
+
+        // Player leg: window delivery, empty composition root.
+        ensure_logic_session();
+        reset_headless_logic_state();
+        let window_outputs =
+            evaluate_logic_binding_headless("test/task780-move-parity", 1, entity_bits, &held)
+                .unwrap();
+
+        // Play leg: session-backed delivery adapter.
+        let session_arc: Arc<Mutex<dyn editor_model::EditorSessionPort>> =
+            Arc::new(Mutex::new(editor_application::EditorSession::new(
+                Arc::new(editor_application::InMemoryProjectStore::new()),
+                Arc::new(editor_model::time::FakeClock::new()),
+            )));
+        let delivery: Arc<Mutex<dyn ActuatorDeliveryPort>> = Arc::new(Mutex::new(
+            SessionActuatorDelivery::new(session_arc.clone()),
+        ));
+        editor_bevy::ports_bridge::install_actuator_delivery_port(delivery);
+        reset_headless_logic_state();
+        let session_outputs =
+            evaluate_logic_binding_headless("test/task780-move-parity", 1, entity_bits, &held)
+                .unwrap();
+
+        let window_velocity = window_outputs
+            .iter()
+            .find(|o| o.field == "velocity_x")
+            .unwrap_or_else(|| panic!("velocity_x action decided, got {window_outputs:?}"));
+        let session_velocity = session_outputs
+            .iter()
+            .find(|o| o.field == "velocity_x")
+            .unwrap_or_else(|| panic!("velocity_x action decided, got {session_outputs:?}"));
+        for (label, velocity) in [("player", &window_velocity), ("play", &session_velocity)] {
+            assert_eq!(velocity.entity_bits, entity_bits, "{label}: same entity");
+            assert!(
+                matches!(velocity.value, PortValue::Float(v) if v == 220.0),
+                "{label}: rightward 220 decided, got {:?}",
+                velocity.value
+            );
+        }
+        assert_eq!(
+            window_velocity.value, session_velocity.value,
+            "same observable movement action in Player and Play"
+        );
+    }
+
     #[test]
     fn logic_bound_player_jumps_in_window_via_headless_evaluation() {
         // TASK-579 wiring: a LogicBinding-only player (no

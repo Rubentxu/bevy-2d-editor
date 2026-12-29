@@ -239,6 +239,106 @@ mod tests {
         );
     }
 
+    // TASK-780 (AC2): reproduce the movement rule of the jump
+    // recipe through the same command path the `logic.apply_command`
+    // route uses (MCP catalog -> CLI logic-apply ->
+    // SceneService::apply_logic_command -> model `apply`), then
+    // accredit the three route outcomes on the reproduced graph:
+    // `logic.validate` finds no issues, `logic.bind`'s stored
+    // projection names the graph, and the evaluator turns a held
+    // ArrowRight into the observable rightward velocity action on
+    // the bound entity (a visible node alone never counts).
+    #[test]
+    fn movement_rule_reproduced_via_commands_validates_binds_and_moves() {
+        use crate::logic_evaluator::{
+            PortValue, evaluate_logic_binding_headless, global_node_registry,
+            register_logic_graph,
+        };
+        use crate::logic_graph::{LogicInstance, editor_logic_binding_component};
+        use editor_model::logic_operation_log::{LogicCommand, apply};
+        use std::collections::HashSet;
+
+        let mut doc = LogicGraphAsset {
+            asset_id: "test/task780-move".to_string(),
+            logical_path: "test/task780-move".to_string(),
+            version: 1,
+            ..Default::default()
+        };
+        for command in [
+            LogicCommand::AddNode {
+                node_id: crate::logic_graph::NodeId::new("sensor_move_right"),
+                role: crate::logic_graph::LogicNodeRole::Sensor,
+                node_type_id: crate::logic_graph::NodeTypeId::new("sensor.key_pressed"),
+                field_values: serde_json::json!({ "key": "ArrowRight" }),
+                controller_id: None,
+            },
+            LogicCommand::AddNode {
+                node_id: crate::logic_graph::NodeId::new("actuator_move_right"),
+                role: crate::logic_graph::LogicNodeRole::Actuator,
+                node_type_id: crate::logic_graph::NodeTypeId::new("actuator.set_velocity"),
+                field_values: serde_json::json!({ "direction": "right", "speed": 220.0 }),
+                controller_id: None,
+            },
+            LogicCommand::ConnectPorts {
+                from_node: crate::logic_graph::NodeId::new("sensor_move_right"),
+                from_port: crate::logic_graph::PortId::new("pressed"),
+                to_node: crate::logic_graph::NodeId::new("actuator_move_right"),
+                to_port: crate::logic_graph::PortId::new("trigger"),
+            },
+        ] {
+            apply(&mut doc, &command).expect("movement command applies");
+        }
+        assert_eq!(doc.nodes.len(), 2, "sensor + actuator reproduced");
+        assert_eq!(doc.edges.len(), 1, "pressed -> trigger connected");
+
+        // logic.validate route outcome: no structural issues.
+        let issues = crate::logic_validation::validate_logic_graph(
+            &doc,
+            global_node_registry(),
+        );
+        assert!(issues.is_empty(), "reproduced graph validates: {issues:?}");
+
+        // logic.bind route outcome: the component the bind stores.
+        let component = editor_logic_binding_component(&LogicInstance {
+            asset_id: doc.asset_id.clone(),
+            version: doc.version,
+        });
+        assert_eq!(component.values["asset_id"], "test/task780-move");
+        assert_eq!(component.values["version"], 1);
+
+        // Observable effect on the bound entity: held ArrowRight
+        // decides the rightward velocity; no key, no motion action.
+        // (install_fresh_session resolves the delivery port the
+        // headless drain reads, as in the TASK-664 headless tests.)
+        crate::actuator_bus::test_helpers::install_fresh_session();
+        let _ = crate::actuator_bus::drain_actuator_outputs();
+        register_logic_graph(doc);
+        let entity_bits = 780_001u64;
+        let held: HashSet<String> = ["ArrowRight".to_string()].into_iter().collect();
+        let outputs =
+            evaluate_logic_binding_headless("test/task780-move", 1, entity_bits, &held)
+                .expect("held-key evaluation succeeds");
+        let velocity = outputs
+            .iter()
+            .find(|o| o.field == "velocity_x")
+            .expect("held ArrowRight decides a velocity_x action");
+        assert_eq!(velocity.entity_bits, entity_bits);
+        assert!(
+            matches!(velocity.value, PortValue::Float(v) if v == 220.0),
+            "rightward speed 220 observable, got {:?}",
+            velocity.value
+        );
+
+        let none: HashSet<String> = HashSet::new();
+        let idle =
+            evaluate_logic_binding_headless("test/task780-move", 1, entity_bits, &none)
+                .expect("idle evaluation succeeds");
+        assert!(
+            idle.iter().all(|o| !matches!(&o.value, PortValue::Float(v) if *v == 220.0)),
+            "no held key must not decide rightward motion: {idle:?}"
+        );
+    }
+
     #[test]
     fn seed_is_idempotent() {
         use crate::logic_evaluator::get_logic_graph_asset;
