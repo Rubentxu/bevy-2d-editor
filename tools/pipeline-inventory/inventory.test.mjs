@@ -1721,8 +1721,9 @@ test("TASK-478 real configs derive the cohort union from per-project declaration
   assert.ok(serial.testMatch.includes("task764-atlas-window.spec.ts"), "task764 wired into full serial");
   assert.ok(serial.testMatch.includes("task763-sprite-studio-window.spec.ts"), "task763 wired into full serial");
   assert.ok(serial.testMatch.includes("task810-entity-create-parity.spec.ts"), "task810 wired into full serial");
+  assert.ok(serial.testMatch.includes("task765-sprite-to-atlas.spec.ts"), "task765 wired into full serial");
   assert.ok(w800.testMatch.includes("task757-world-open-level.spec.ts"), "task757 wired into full w800");
-  assert.equal(full.union.length, 198, "160 pre-existing + 2 TASK-478 wave specs + 4 TASK-489 wave specs + 2 TASK-503 wave specs + 3 TASK-519 wave specs + 12 TASK-554 wave specs + 9 TASK-574 wave specs + 1 TASK-758 wave spec + 1 TASK-768 wave spec + 1 TASK-764 wave spec + 1 TASK-763 wave spec + 1 TASK-810 wave spec + 1 TASK-757 wave spec");
+  assert.equal(full.union.length, 199, "160 pre-existing + 2 TASK-478 wave specs + 4 TASK-489 wave specs + 2 TASK-503 wave specs + 3 TASK-519 wave specs + 12 TASK-554 wave specs + 9 TASK-574 wave specs + 1 TASK-758 wave spec + 1 TASK-768 wave spec + 1 TASK-764 wave spec + 1 TASK-763 wave spec + 1 TASK-810 wave spec + 1 TASK-757 wave spec + 1 TASK-765 wave spec");
   // The six intentional cross-project duplicate executions survive:
   const counts = {};
   for (const p of projectDeclarations(REPO, "playwright.full.config.ts")) {
