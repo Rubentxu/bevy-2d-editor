@@ -893,14 +893,6 @@
     },
     {
       "mode": "native",
-      "file": "crates/editor-application/tests/rig_parity.rs",
-      "lint": "clippy::field_reassign_with_default",
-      "max": 1,
-      "owner": "quality",
-      "reason": "pre-existing Clippy warning at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
-    },
-    {
-      "mode": "native",
       "file": "crates/editor-application/tests/rig_service.rs",
       "lint": "clippy::field_reassign_with_default",
       "max": 1,

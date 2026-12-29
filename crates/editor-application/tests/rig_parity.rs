@@ -233,10 +233,11 @@ fn scenario_ops(facts: &Facts) -> Vec<RigOp> {
 }
 
 fn empty_doc() -> SceneDocument {
-    let mut doc = SceneDocument::default();
-    doc.scene_id = "rig-parity".to_string();
-    doc.name = "Rig Parity".to_string();
-    doc
+    SceneDocument {
+        scene_id: "rig-parity".to_string(),
+        name: "Rig Parity".to_string(),
+        ..Default::default()
+    }
 }
 
 fn commit(doc: &mut SceneDocument, outcome: RigOutcome) {
@@ -1047,10 +1048,11 @@ const WEBMCP_SCENE_ID: &str = "webmcp-rig";
 const WEBMCP_SCENE_NAME: &str = "WebMCP Rig";
 
 fn webmcp_empty_doc() -> SceneDocument {
-    let mut doc = SceneDocument::default();
-    doc.scene_id = WEBMCP_SCENE_ID.to_string();
-    doc.name = WEBMCP_SCENE_NAME.to_string();
-    doc
+    SceneDocument {
+        scene_id: WEBMCP_SCENE_ID.to_string(),
+        name: WEBMCP_SCENE_NAME.to_string(),
+        ..Default::default()
+    }
 }
 
 /// The five-mutation TASK-794 WebMCP lane scenario, in order: two
