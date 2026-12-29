@@ -1,9 +1,11 @@
 ---
 id: TASK-784
 title: Editar un campo de esquema y comprobarlo en el inspector
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - mcode-goal
 created_date: '2026-12-29T10:46:03Z'
+updated_date: '2026-12-29T14:06:01Z'
 labels:
   - estudios-2d
   - componentes
@@ -35,3 +37,15 @@ Un responsable por tarea. Coordinar cambios compartidos antes de escribir. Mante
 - [ ] #2 Contrastar component.schemas y component.set_field con el tipo Rust expuesto tras recargar. Rechazar tipos incompatibles en ambas rutas.
 - [ ] #3 Una revisión antigua no borra campos ni datos desconocidos. Un tipo sin editor soportado queda consultable con un diagnóstico.
 <!-- AC:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+created: 2026-12-29T14:06:01Z
+
+---
+
+Reserva mcode-goal (goal tg_lm5nlsvtramy8ngr3b): lote 4; worktree aislado /var/tmp/mcode-784; no duplicar.
+
+---
+<!-- COMMENTS:END -->
