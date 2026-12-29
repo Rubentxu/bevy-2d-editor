@@ -2026,16 +2026,10 @@ mod tests {
         state.validate().unwrap();
 
         let after = state.animation_tracks().unwrap().expect("view");
-        let ids_before: Vec<(&StableId, crate::bone_clip::ClipChannel)> = before
-            .tracks
-            .iter()
-            .map(|r| (&r.bone, r.channel))
-            .collect();
-        let ids_after: Vec<(&StableId, crate::bone_clip::ClipChannel)> = after
-            .tracks
-            .iter()
-            .map(|r| (&r.bone, r.channel))
-            .collect();
+        let ids_before: Vec<(&StableId, crate::bone_clip::ClipChannel)> =
+            before.tracks.iter().map(|r| (&r.bone, r.channel)).collect();
+        let ids_after: Vec<(&StableId, crate::bone_clip::ClipChannel)> =
+            after.tracks.iter().map(|r| (&r.bone, r.channel)).collect();
         assert_eq!(ids_before, ids_after, "track identities survive a rename");
         assert!(
             after

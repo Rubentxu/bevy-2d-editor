@@ -192,6 +192,38 @@ pub fn rig_studio_sample_clip(t_ms: f32) -> String {
     }
 }
 
+/// Typed animation-tracks projection of the active clip
+/// (TASK-761): `{ok:true, clip_name, duration_ms, loop_mode,
+/// tracks:[{bone, bone_name, channel, query_only, keys}]}`.
+/// Read-only and fetched once per clip/state change by the
+/// tracks window — playback sampling never goes through here,
+/// so no scene state is re-read per frame through this path.
+/// Track identity is the bone StableId; `bone_name` is display
+/// data only.
+#[wasm_bindgen]
+pub fn rig_studio_animation_tracks() -> String {
+    let Some(state) = current_state() else {
+        return service_err_response(&RigContractError::NoRigState);
+    };
+    match state.animation_tracks() {
+        Ok(Some(view)) => serde_json::json!({
+            "ok": true,
+            "clip_name": view.clip_name,
+            "duration_ms": view.duration_ms,
+            "loop_mode": serde_json::to_value(view.loop_mode)
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_string))
+                .unwrap_or_else(|| format!("{:?}", view.loop_mode)),
+            "tracks": serde_json::to_value(&view.tracks).unwrap_or(serde_json::Value::Null),
+        })
+        .to_string(),
+        Ok(None) => service_err_response(&RigContractError::InvalidInput(
+            "no active clip loaded in the timeline".to_string(),
+        )),
+        Err(e) => service_err_response(&RigContractError::Model(e)),
+    }
+}
+
 /// Create a rig from a C10 template slug at the given size.
 /// `expected_revision`: consumer-observed CAS token (`""` =
 /// expect no rig yet; omit = legacy unguarded). `include_snapshot`:

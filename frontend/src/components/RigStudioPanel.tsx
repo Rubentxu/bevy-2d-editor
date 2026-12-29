@@ -46,6 +46,20 @@
  * Because this panel renders from the reply state, it also opts
  * into the snapshot explicitly (`includeSnapshot`); delta-only
  * consumers (SDK/CLI/MCP mutators) get revision+delta+fk.
+ *
+ * TASK-761: an Animation tracks & poses window over the same
+ * rig — opened from the timeline without losing the selected
+ * bone/instance or the active clip. It renders the typed Rust
+ * projection (`rig_studio_animation_tracks`: one row per
+ * bone StableId + channel, never parsed from DOM labels),
+ * fetched once per clip/state change; playback still samples
+ * through `rig_studio_sample_clip` only (no scene re-read per
+ * frame), and closing the window or leaving the studio stops
+ * playback. The baked walk shows twelve rotation lanes plus
+ * the pelvis translation lane marked query-only. Track
+ * identity is the bone id, so renaming a bone or switching
+ * language cannot retarget a lane; transport controls carry
+ * stable accessible names independent of their visible text.
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -122,9 +136,44 @@ interface RigClipKey {
 interface RigClip {
   name: string;
   duration_ms: number;
-  tracks?: Array<{ bone: string; rotation?: RigClipKey[] }>;
+  loop_mode?: string;
+  tracks?: Array<{
+    bone: string;
+    rotation?: RigClipKey[];
+    translation?: Array<{
+      time_ms: number;
+      translation: { x: number; y: number };
+    }>;
+    scale?: Array<{ time_ms: number; scale: { x: number; y: number } }>;
+  }>;
   markers?: Array<{ name: string; time_ms: number }>;
   events?: Array<{ name: string; time_ms: number; payload?: string }>;
+}
+
+// TASK-761: typed animation-tracks projection from Rust
+// (`rig_studio_animation_tracks`), mirroring
+// `AnimationTracksView` in editor-model. Identity is `bone`
+// (StableId); `bone_name` is display data only.
+interface AnimationTrackKeyView {
+  time_ms: number;
+  rotation_rad?: number;
+  translation?: { x: number; y: number };
+  scale?: { x: number; y: number };
+}
+
+interface AnimationTrackRowView {
+  bone: string;
+  bone_name: string;
+  channel: string;
+  query_only: boolean;
+  keys: AnimationTrackKeyView[];
+}
+
+interface AnimationTracksView {
+  clip_name: string;
+  duration_ms: number;
+  loop_mode: string;
+  tracks: AnimationTrackRowView[];
 }
 
 interface RigState {
@@ -308,6 +357,13 @@ export default function RigStudioPanel({
       // best-effort UI preference (same policy as dock prefs cache)
     }
   }, [rigLayout]);
+  // TASK-761: animation tracks & poses window (view state only;
+  // the clip, selection and cursor survive open/back because
+  // they live in Rust state / this panel's existing state).
+  const [animationOpen, setAnimationOpen] = useState(false);
+  const [tracksView, setTracksView] = useState<AnimationTracksView | null>(
+    null,
+  );
   const clipTimeRef = useRef(0);
   clipTimeRef.current = clipTime;
   // TASK-260 CAS token: revision this consumer last observed
@@ -428,6 +484,46 @@ export default function RigStudioPanel({
     }, 100);
     return () => clearInterval(timer);
   }, [playing, activeClip, activeDuration, sampleAt]);
+
+  // TASK-761 AC3: leaving the studio unmounts this panel; stop
+  // playback explicitly so no sampling tick outlives the window
+  // (the interval cleanup above already clears the timer).
+  useEffect(() => {
+    return () => {
+      setPlaying(false);
+    };
+  }, []);
+
+  // TASK-761: fetch the typed tracks projection once per
+  // clip/state change while the animation window is open —
+  // never per playback frame (playback samples via
+  // `rig_studio_sample_clip` only, above).
+  const fetchTracks = useCallback(() => {
+    const result = bridgeCall("rig_studio_animation_tracks");
+    if (result.ok && Array.isArray(result.tracks)) {
+      setTracksView(result as unknown as AnimationTracksView);
+    } else {
+      setTracksView(null);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (animationOpen) fetchTracks();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [animationOpen, activeClip?.name, fetchTracks]);
+
+  const openAnimationWindow = () => {
+    setAnimationOpen(true);
+    fetchTracks();
+    sampleAt(clipTimeRef.current);
+  };
+
+  const closeAnimationWindow = () => {
+    // Back from the tracks window: stop playback, keep the
+    // clip, cursor and bone/instance selection untouched.
+    setPlaying(false);
+    setAnimationOpen(false);
+  };
 
   const selectBone = (boneId: string) => {
     setSelectedBone(boneId);
@@ -1274,6 +1370,7 @@ export default function RigStudioPanel({
                     <button
                       type="button"
                       data-testid="rig-play"
+                      aria-label="Play animation"
                       onClick={() => setPlaying(true)}
                     >
                       Play
@@ -1281,6 +1378,7 @@ export default function RigStudioPanel({
                     <button
                       type="button"
                       data-testid="rig-pause"
+                      aria-label="Pause animation"
                       onClick={() => setPlaying(false)}
                     >
                       Pause
@@ -1289,6 +1387,7 @@ export default function RigStudioPanel({
                       Scrub (ms){" "}
                       <input
                         type="range"
+                        aria-label="Animation playhead cursor"
                         min={0}
                         max={Math.max(0, Math.round(activeDuration))}
                         step={10}
@@ -1343,6 +1442,122 @@ export default function RigStudioPanel({
                     )}
                   </div>
                 </>
+              )}
+              {/* TASK-761: animation tracks & poses window. */}
+              <div>
+                <button
+                  type="button"
+                  data-testid="rig-open-animation"
+                  aria-label="Open animation tracks window"
+                  onClick={openAnimationWindow}
+                >
+                  Animation tracks
+                </button>
+              </div>
+              {animationOpen && (
+                <section
+                  data-testid="rig-animation-window"
+                  aria-label="Animation tracks and poses"
+                  data-clip-name={tracksView?.clip_name ?? ""}
+                  style={{
+                    border: "1px solid #444",
+                    borderRadius: 6,
+                    padding: "6px 10px",
+                  }}
+                >
+                  <div
+                    style={{
+                      display: "flex",
+                      flexWrap: "wrap",
+                      gap: "4px 12px",
+                      alignItems: "center",
+                    }}
+                  >
+                    <strong>Animation — tracks &amp; poses</strong>
+                    <button
+                      type="button"
+                      data-testid="rig-animation-back"
+                      aria-label="Back to rig view"
+                      onClick={closeAnimationWindow}
+                    >
+                      Back to rig
+                    </button>
+                    <span data-testid="rig-animation-cursor">
+                      cursor {Math.round(clipTime)} /{" "}
+                      {Math.round(tracksView?.duration_ms ?? activeDuration)}{" "}
+                      ms
+                    </span>
+                    <span data-testid="rig-animation-loop-mode">
+                      loop: {tracksView?.loop_mode ?? activeClip?.loop_mode ?? "once"}
+                    </span>
+                    <span data-testid="rig-animation-rotation-count">
+                      rotation tracks:{" "}
+                      {
+                        tracksView?.tracks.filter(
+                          (t) => t.channel === "rotation",
+                        ).length
+                      }
+                    </span>
+                    <span data-testid="rig-animation-query-count">
+                      query tracks:{" "}
+                      {
+                        tracksView?.tracks.filter((t) => t.query_only).length
+                      }
+                    </span>
+                  </div>
+                  {tracksView ? (
+                    <div
+                      data-testid="rig-animation-tracks"
+                      style={{ maxHeight: 260, overflowY: "auto" }}
+                    >
+                      {tracksView.tracks.map((row) => (
+                        <div
+                          key={`${row.bone}-${row.channel}`}
+                          data-testid={`rig-track-${row.bone}-${row.channel}`}
+                          data-bone-id={row.bone}
+                          data-channel={row.channel}
+                          data-query-only={String(row.query_only)}
+                        >
+                          <button
+                            type="button"
+                            aria-label={`Select bone ${row.bone} ${row.channel} track`}
+                            onClick={() => selectBone(row.bone)}
+                            style={
+                              selectedBone === row.bone
+                                ? { fontWeight: "bold" }
+                                : undefined
+                            }
+                          >
+                            {row.bone_name} ({row.bone}) — {row.channel}
+                            {row.query_only ? " (query only)" : ""} ·{" "}
+                            {row.keys.length} keys
+                          </button>{" "}
+                          {row.keys.map((key, idx) => (
+                            <span
+                              key={idx}
+                              data-testid={`rig-track-key-${row.bone}-${row.channel}-${idx}`}
+                              data-time-ms={key.time_ms}
+                              title={`${Math.round(key.time_ms)}ms${
+                                key.rotation_rad !== undefined
+                                  ? ` rot ${key.rotation_rad.toFixed(3)}`
+                                  : key.translation
+                                    ? ` x ${key.translation.x.toFixed(1)} y ${key.translation.y.toFixed(1)}`
+                                    : ""
+                              }`}
+                            >
+                              {"◆"}
+                            </span>
+                          ))}
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p data-testid="rig-animation-empty">
+                      No active clip loaded. Generate or select a clip
+                      above, then open the animation tracks again.
+                    </p>
+                  )}
+                </section>
               )}
             </main>
             <aside

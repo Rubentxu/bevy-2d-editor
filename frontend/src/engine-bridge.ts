@@ -1278,6 +1278,11 @@ async function doInitEngine(
   bridgeApi.rig_studio_fk = () => wasm.rig_studio_fk();
   bridgeApi.rig_studio_sample_clip = (tMs: number) =>
     wasm.rig_studio_sample_clip(tMs);
+  // TASK-761: typed animation-tracks projection of the active
+  // clip (read-only; the tracks window fetches it once per
+  // clip/state change, never per playback frame).
+  bridgeApi.rig_studio_animation_tracks = () =>
+    wasm.rig_studio_animation_tracks();
   bridgeApi.rig_studio_create_template = (
     kindSlug: string,
     size: number,
