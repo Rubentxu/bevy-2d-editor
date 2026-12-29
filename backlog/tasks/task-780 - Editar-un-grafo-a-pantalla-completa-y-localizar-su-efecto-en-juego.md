@@ -1,9 +1,11 @@
 ---
 id: TASK-780
 title: Editar un grafo a pantalla completa y localizar su efecto en juego
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - mcode-goal
 created_date: '2026-12-29T10:46:02Z'
+updated_date: '2026-12-29T22:45:29Z'
 labels:
   - estudios-2d
   - lógica
@@ -36,3 +38,15 @@ Un responsable por tarea. Coordinar cambios compartidos antes de escribir. Mante
 - [ ] #2 Reproducir la receta con logic.apply_command, logic.validate y logic.bind y comparar la acción observable de la misma entidad en Play y Player.
 - [ ] #3 Puente degradado o nodo incompatible informa el destino, conserva el último grafo y evita sondeos fallidos repetidos. Verificar reconexión.
 <!-- AC:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+created: 2026-12-29T22:45:29Z
+
+---
+
+Claim: mcode/task-780 en /var/tmp/mcode-780 (origin/main e1674df). Implementador delegado. Alcance AC1-3: grafo pantalla completa, receta movement via logic.*, puente degradado. Sin push/cierre.
+
+---
+<!-- COMMENTS:END -->
