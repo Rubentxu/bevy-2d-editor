@@ -1,9 +1,11 @@
 ---
 id: TASK-796
 title: Operar niveles desde WebMCP en la sesión gráfica correcta
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - mcode-goal
 created_date: '2026-12-29T10:46:06Z'
+updated_date: '2026-12-29T13:45:56Z'
 labels:
   - estudios-2d
   - webmcp
@@ -38,3 +40,15 @@ Un responsable por tarea. Coordinar cambios compartidos antes de escribir. Mante
 - [ ] #2 Confrontar efecto y error tipado con GUI y MCP desde la misma entrada inicial. Derivar nombres del inventario Rust y verificar coherencia con el generador.
 - [ ] #3 Probar permiso insuficiente, cambio de sesión y revisión caducada. Ninguna afecta al documento. Una operación restante sin ejecutar se identifica por canal.
 <!-- AC:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+created: 2026-12-29T13:45:56Z
+
+---
+
+Reserva mcode-goal (goal tg_lm5nlsvtramy8ngr3b): lote 3; worktree aislado /var/tmp/mcode-796; no duplicar.
+
+---
+<!-- COMMENTS:END -->
