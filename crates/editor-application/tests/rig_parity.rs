@@ -1958,9 +1958,7 @@ fn task760_ac2_service_ops_read_back_and_invalid_weight_preserves_revision() {
     task760_apply(
         &service,
         &mut doc,
-        RigOp::SetActiveSkin {
-            skin: skin.clone(),
-        },
+        RigOp::SetActiveSkin { skin: skin.clone() },
     );
     let state3 = doc.rig_studio().expect("state after skin");
     assert_eq!(state3.active_skin, skin);
@@ -2088,7 +2086,10 @@ fn task760_ac3_instance_rotation_isolates_sibling_save_reload_and_undo() {
         "reopened document keeps the edited revision"
     );
     let reopened_state = reopened.rig_studio().expect("reopened rig state");
-    assert_eq!(reopened_state, edited, "reopened rig state equals edited state");
+    assert_eq!(
+        reopened_state, edited,
+        "reopened rig state equals edited state"
+    );
 
     // Undo (processor inverse) reverts only the expected edit:
     // A returns to the pre-edit pose, B stays byte-identical.

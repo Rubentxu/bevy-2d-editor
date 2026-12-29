@@ -28,6 +28,16 @@
  * inventory declared missing). Sibling poses stay independent
  * in Rust; this panel only names the target and the number.
  *
+ * TASK-760: the rig scope stays always visible — a banner above
+ * the workbench names the selected instance (local), its shared
+ * definition, the instance's IK effector, its active skin and
+ * the selected vertex's influences, and the inspector headings
+ * distinguish local controls (pose, IK target, skin selection)
+ * from definition controls (shared skinned-mesh weights).
+ * Switching the selected instance re-seeds the inspector drafts
+ * from the newly selected instance's Rust state so no readout
+ * keeps showing the previous instance's values.
+ *
  * TASK-260: the panel tracks the rig revision it last observed
  * (from `get_rig_studio` reads and mutation replies) and threads
  * it into every mutation as the CAS token — a rig change by
@@ -101,10 +111,18 @@ interface RigState {
   active_clip?: string | null;
   // TASK-351 canonical registries (TASK-235/258): definitions are
   // shared structure; instances own pose/skin/clips independently.
+  // TASK-760: per-instance active_skin / ik_goals ride along so
+  // the scope banner can name the selected instance's own effector
+  // and skin straight from its registry entry.
   definitions?: Array<{ id: string }>;
   instances?: Array<{
     id: string;
     definition_id: string;
+    active_skin?: string;
+    ik_goals?: Array<{
+      effector: string;
+      target: { x: number; y: number };
+    }>;
     pose?: {
       overrides?: Record<string, { rotation_rad?: number }>;
     };
@@ -304,15 +322,18 @@ export default function RigStudioPanel({
   }, [refreshAll]);
 
   // Seed the IK inputs from the stored goal when a rig loads.
+  // TASK-760: also on selected-instance changes, so the inputs
+  // show the newly selected instance's own goal, not the previous
+  // instance's (the flat view already follows the selection).
   const ikGoal = rig?.ik_goals?.[0] ?? null;
   useEffect(() => {
     if (ikGoal) {
       setIkX(String(ikGoal.target.x));
       setIkY(String(ikGoal.target.y));
     }
-    // Only on rig identity (skeleton name), not every state refresh.
+    // Only on rig/instance identity, not every state refresh.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rig?.skeleton?.name]);
+  }, [rig?.skeleton?.name, rig?.selected_instance]);
 
   const sampleAt = useCallback(
     (t: number) => {
@@ -398,12 +419,24 @@ export default function RigStudioPanel({
   };
 
   const handleSelectInstance = (instanceId: string) => {
-    applyResult(
-      mutate("rig_studio_select_instance", instanceId),
-      `Instance ${instanceId} selected`,
-    );
+    const result = mutate("rig_studio_select_instance", instanceId);
+    applyResult(result, `Instance ${instanceId} selected`);
     setInstanceTarget(instanceId);
-    seedInstanceRotation(instanceId, selectedBone);
+    // TASK-760: seed from the reply state (the newly selected
+    // instance), not the pre-switch render, so no draft keeps
+    // showing the previous instance's numbers.
+    const state = result.state as RigState | undefined;
+    if (result.ok && state) {
+      if (selectedBone) syncBoneDrafts(state, selectedBone);
+      const override = selectedBone
+        ? state.instances?.find((i) => i.id === instanceId)?.pose?.overrides?.[
+            selectedBone
+          ]?.rotation_rad
+        : undefined;
+      setInstanceRotation(override !== undefined ? String(override) : "");
+    } else {
+      seedInstanceRotation(instanceId, selectedBone);
+    }
   };
 
   const handleAddInstance = () => {
@@ -420,7 +453,19 @@ export default function RigStudioPanel({
     if (result.ok) {
       setNewInstanceId("");
       setInstanceTarget(instanceId);
-      seedInstanceRotation(instanceId, selectedBone);
+      // TASK-760: the service auto-selects the new instance;
+      // seed its drafts from the reply state (see select above).
+      const state = result.state as RigState | undefined;
+      if (state) {
+        if (selectedBone) syncBoneDrafts(state, selectedBone);
+        const override = selectedBone
+          ? state.instances?.find((i) => i.id === instanceId)?.pose
+              ?.overrides?.[selectedBone]?.rotation_rad
+          : undefined;
+        setInstanceRotation(override !== undefined ? String(override) : "");
+      } else {
+        seedInstanceRotation(instanceId, selectedBone);
+      }
     }
   };
 
@@ -521,6 +566,18 @@ export default function RigStudioPanel({
   const targetBoneRotation = selectedBone
     ? targetInstance?.pose?.overrides?.[selectedBone]?.rotation_rad
     : undefined;
+  // TASK-760 scope readouts: the selected instance's registry
+  // entry wins; the flat compatibility view is the fallback for
+  // legacy states without registries.
+  const selectedInstanceEntry =
+    rigInstances.find((i) => i.id === selectedInstanceId) ?? null;
+  const selectedDefinitionId = selectedInstanceEntry?.definition_id ?? "";
+  const scopeEffector =
+    selectedInstanceEntry?.ik_goals?.[0]?.effector ??
+    rig?.ik_goals?.[0]?.effector ??
+    "(none)";
+  const scopeSkin =
+    selectedInstanceEntry?.active_skin ?? rig?.active_skin ?? "(none)";
 
   // TASK-758: an unapplied inspector draft (typed number differing from
   // the committed Rust pose) is reported upwards so StudioWindow can
@@ -683,6 +740,41 @@ export default function RigStudioPanel({
               ? `, effector ${ikGoal?.effector} at (${effectorFk.x.toFixed(1)}, ${effectorFk.y.toFixed(1)})`
               : ""}
           </p>
+          <div
+            data-testid="rig-scope"
+            style={{
+              display: "flex",
+              flexWrap: "wrap",
+              gap: "4px 14px",
+              flexShrink: 0,
+              border: "1px solid #444",
+              borderRadius: 6,
+              padding: "6px 10px",
+              marginBottom: 10,
+              fontSize: 13,
+            }}
+          >
+            <span data-testid="rig-scope-instance">
+              Instance (local): {selectedInstanceId ?? "(none)"}
+            </span>{" "}
+            <span data-testid="rig-scope-definition">
+              Definition (shared): {selectedDefinitionId || "(none)"}
+            </span>{" "}
+            <span data-testid="rig-scope-effector">
+              Effector: {scopeEffector}
+            </span>{" "}
+            <span data-testid="rig-scope-skin">
+              Active skin (local): {scopeSkin}
+            </span>{" "}
+            <span data-testid="rig-scope-vertex">
+              Vertex {vertexIndex} influences (definition):{" "}
+              {influences.length > 0
+                ? influences
+                    .map((inf) => `${inf.bone}=${inf.weight.toFixed(4)}`)
+                    .join(", ")
+                : "(none)"}
+            </span>
+          </div>
           <div
             data-testid="rig-workbench"
             style={{
@@ -1126,7 +1218,7 @@ export default function RigStudioPanel({
                 borderLeft: "1px solid #333",
               }}
             >
-              <h3>Pose — selected bone</h3>
+              <h3>Pose — selected bone (local)</h3>
               <p data-testid="rig-selected-bone">
                 Selected:{" "}
                 {selectedBone ?? "(none — pick a bone in the tree or viewport)"}
@@ -1248,7 +1340,7 @@ export default function RigStudioPanel({
                   Apply translation
                 </button>
               </div>
-              <h3>IK goal</h3>
+              <h3>IK goal (local to selected instance)</h3>
               {ikGoal ? (
                 <div>
                   <span data-testid="rig-ik-effector">
@@ -1301,7 +1393,7 @@ export default function RigStudioPanel({
               ) : (
                 <p data-testid="rig-ik-none">This rig has no IK goal.</p>
               )}
-              <h3>Skin</h3>
+              <h3>Skin (selection local; skins from definition)</h3>
               <label>
                 Active skin{" "}
                 <select
@@ -1321,7 +1413,7 @@ export default function RigStudioPanel({
                   ))}
                 </select>
               </label>
-              <h3>Skin weights</h3>
+              <h3>Skin weights (definition — shared by all instances)</h3>
               <label>
                 Vertex{" "}
                 <input

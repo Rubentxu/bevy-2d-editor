@@ -1409,14 +1409,10 @@ mod tests {
             .copied()
             .unwrap();
         // Diverge IK targets per instance (second is selected).
-        state
-            .set_ik_target((hand.x + 20.0, hand.y - 10.0))
-            .unwrap();
+        state.set_ik_target((hand.x + 20.0, hand.y - 10.0)).unwrap();
         let second_target = state.ik_goals[0].target.clone();
         state.select_instance(&first).unwrap();
-        state
-            .set_ik_target((hand.x - 15.0, hand.y + 25.0))
-            .unwrap();
+        state.set_ik_target((hand.x - 15.0, hand.y + 25.0)).unwrap();
         let first_target = state.ik_goals[0].target.clone();
         assert_ne!(first_target, second_target);
         assert_eq!(state.ik_goals[0].effector.as_str(), "hand_left");
