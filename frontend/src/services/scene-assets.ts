@@ -546,6 +546,50 @@ export async function getSceneInstances(): Promise<
   return typeof result === "string" ? JSON.parse(result) : result;
 }
 
+// ── Resource definition read-model (TASK-782) ───────────────────────────────
+
+/** Resolution status decided by the Rust domain for a resource definition. */
+export type SceneAssetDefinitionStatus =
+  "available" | "missing_asset" | "incompatible_role" | "missing_body";
+
+/** Actions the domain allows for a definition status (the UI only labels them). */
+export type SceneAssetDefinitionAction =
+  | "open_definition"
+  | "place_instance"
+  | "reassign_asset"
+  | "remove_instance"
+  | "browse_resources";
+
+/**
+ * Read-only definition view for a resource, opened from a Scene Instance or
+ * from the scene library. Never mutates the focused asset slot nor the scene.
+ */
+export interface SceneAssetDefinitionView {
+  status: SceneAssetDefinitionStatus;
+  asset_ref: string;
+  asset_id: string | null;
+  logical_path: string;
+  role: string | null;
+  version: number | null;
+  entity_count: number;
+  definition: SceneAssetDocument | null;
+  allowed_actions: SceneAssetDefinitionAction[];
+  reason: string;
+}
+
+/**
+ * Read the definition read-model for a resource (asset id or logical path).
+ * A missing or incompatible resource resolves to a typed status view, so
+ * callers keep the scene and explain the allowed action instead of failing.
+ */
+export async function getSceneAssetDefinition(
+  assetRef: string,
+): Promise<SceneAssetDefinitionView> {
+  await waitForEngine();
+  const result = await raw("scene_asset_definition_wasm", assetRef);
+  return typeof result === "string" ? JSON.parse(result) : result;
+}
+
 /**
  * Read `instance_components` for a given placed `instance_id`.
  * Returns `null` if no instance with that id is loaded.

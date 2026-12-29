@@ -109,6 +109,8 @@ interface Props {
     newAssetId: string,
   ) => Promise<void>;
   assetEntries?: Array<{ asset_id: string; logical_path: string }>;
+  /** TASK-782: open the instance's resource definition in its own window. */
+  onOpenDefinition?: (assetRef: string, instanceId: string) => void;
   // Jump to source (rust-source-integration)
   onJumpToSource?: (typeId: string) => void;
   // Logic Workflow v2 actions (PR4)
@@ -141,12 +143,14 @@ function InstanceRow({
   onReplace,
   assetEntries,
   onAttachLogic,
+  onOpenDefinition,
 }: {
   instance: SceneInstance;
   onRemove: () => void;
   onReplace: () => void;
   assetEntries?: Array<{ asset_id: string; logical_path: string }>;
   onAttachLogic?: (instanceId: string) => void;
+  onOpenDefinition?: (assetRef: string, instanceId: string) => void;
 }) {
   const isBroken = instance.asset_version_seen === 0;
   return (
@@ -177,6 +181,17 @@ function InstanceRow({
         </span>
       )}
       <div className="instance-actions">
+        {onOpenDefinition && (
+          <button
+            onClick={() =>
+              onOpenDefinition(instance.asset_ref, instance.instance_id)
+            }
+            data-testid={`instance-open-definition-btn-${instance.instance_id}`}
+            title="Abrir la definición del recurso en una ventana"
+          >
+            Definición
+          </button>
+        )}
         {onAttachLogic && (
           <button
             onClick={() => onAttachLogic(instance.instance_id)}
@@ -734,6 +749,7 @@ export default function InspectorPanel({
   instances = {},
   onRemoveInstance,
   onReplaceInstanceAsset,
+  onOpenDefinition,
   assetEntries = [],
   onJumpToSource,
   onAttachLogic,
@@ -2141,6 +2157,7 @@ export default function InspectorPanel({
                     ? (id) => onAttachLogic(inst.instance_id)
                     : undefined
                 }
+                onOpenDefinition={onOpenDefinition}
               />
             ))
           )}

@@ -47,8 +47,10 @@ import { parseTypedWasmError } from "../services/typed-wasm-error";
 import { codeDiscardedMessage, codeSavedMessage } from "./toast-feedback";
 import {
   getAssetDocumentJson,
+  getSceneAssetDefinition,
   parseInstanceChild,
   upsertOverride,
+  type SceneAssetDefinitionView,
 } from "../services/scene-assets";
 import {
   captureSelectionIntent,
@@ -174,7 +176,7 @@ export interface SceneAssetsApi {
   deleteAsset: (assetId: string) => Promise<void>;
   placeInstance: (
     assetId: string,
-    translation: { x: number; y: number },
+    translation?: { x: number; y: number },
   ) => Promise<void>;
   dirty: boolean;
   logState: { can_undo: boolean; can_redo: boolean; size: number };
@@ -443,6 +445,16 @@ export interface SceneHandlersContext {
  * memoised panel-content trees in App.tsx from churning.
  */
 export interface SceneHandlers {
+  // ── TASK-782 resource placement + definition ──────────────────────────
+  /** Placement entry used by the scene library; explains refusals via the
+   * Rust definition read-model and re-throws the original error. */
+  handlePlaceInstance: (
+    assetId: string,
+    translation?: { x: number; y: number },
+  ) => Promise<void>;
+  /** Last refused placement (status + allowed actions), shown by App. */
+  placementBlocked: SceneAssetDefinitionView | null;
+  handleDismissPlacementBlocked: () => void;
   // ── Scene / entity editing ────────────────────────────────────────────
   handleDeleteEntity: (id: string) => Promise<void>;
   handleDeleteEntities: (ids: Iterable<string>) => Promise<void>;
@@ -1122,6 +1134,33 @@ export function useSceneHandlers(ctx: SceneHandlersContext): SceneHandlers {
   }
   const assetEntityController = assetEntityControllerRef.current;
 
+  // TASK-782: placement refusal explanation. Every placement surface (the
+  // library's keyboard Place button and the canvas drop) funnels through
+  // `placeInstanceExplained`; on failure the Rust definition read-model
+  // says why and which actions are allowed. The throw is re-raised so the
+  // caller keeps its own error path (toast) and the scene is untouched.
+  const [placementBlocked, setPlacementBlocked] =
+    useState<SceneAssetDefinitionView | null>(null);
+  const placeInstanceExplained = useCallback(
+    async (assetId: string, translation?: { x: number; y: number }) => {
+      try {
+        await latestCtxRef.current.assets.placeInstance(assetId, translation);
+      } catch (e) {
+        try {
+          const view = await getSceneAssetDefinition(assetId);
+          if (view.status !== "available") setPlacementBlocked(view);
+        } catch {
+          // Read-model unavailable: keep the caller's own error path.
+        }
+        throw e;
+      }
+    },
+    [],
+  );
+  const dismissPlacementBlocked = useCallback(() => {
+    setPlacementBlocked(null);
+  }, []);
+
   const panelControllerRef = useRef<PanelCompositionController | null>(null);
   if (panelControllerRef.current === null) {
     panelControllerRef.current = new PanelCompositionController({
@@ -1179,7 +1218,7 @@ export function useSceneHandlers(ctx: SceneHandlersContext): SceneHandlers {
       resetViewport: () => latestCtxRef.current.viewport.reset(),
       fitViewport: () => latestCtxRef.current.viewport.fitToContent(),
       placeInstance: (assetId, translation) =>
-        latestCtxRef.current.assets.placeInstance(assetId, translation),
+        placeInstanceExplained(assetId, translation),
       getCanvasViewport: () => latestCtxRef.current.viewport,
       addToast: (message, severity) =>
         latestCtxRef.current.addToast(message, severity),
@@ -2782,6 +2821,11 @@ export function useSceneHandlers(ctx: SceneHandlersContext): SceneHandlers {
   // and dock/fullscreen toggles live in PanelCompositionController.
 
   return {
+    // TASK-782: placement entry used by the scene resource library; the
+    // refusal explanation state rides the handlers bag to App's dialog.
+    handlePlaceInstance: placeInstanceExplained,
+    placementBlocked,
+    handleDismissPlacementBlocked: dismissPlacementBlocked,
     handleDeleteEntity: sceneEntityController.deleteEntity,
     handleDeleteEntities: sceneEntityController.deleteEntities,
     handleCreateEntity: sceneEntityController.createEntity,

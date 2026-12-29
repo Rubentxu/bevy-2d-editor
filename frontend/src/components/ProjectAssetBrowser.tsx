@@ -27,6 +27,13 @@ function operationErrorText(e: unknown): string {
 }
 
 interface Props {
+  /**
+   * TASK-782: which surface hosts this browser. `authoring` (default) is
+   * the file/authoring explorer in asset-authoring mode; `scene` is the
+   * read-only resource library shown in Scene, limited to locating,
+   * placing and opening a resource definition.
+   */
+  surface?: "authoring" | "scene";
   entries: SceneAssetCatalogEntry[];
   logicGraphEntries?: LogicGraphCatalogEntry[];
   onCreate: (name: string, role: string) => Promise<void>;
@@ -34,6 +41,8 @@ interface Props {
   onDuplicate: (assetId: string) => Promise<void>;
   onDelete: (assetId: string) => Promise<void>;
   onOpen: (assetId: string) => void;
+  /** TASK-782: open the read-only definition window (no authoring switch). */
+  onOpenDefinition?: (assetId: string) => void;
   onOpenLogicGraph?: (assetId: string) => void;
   onPlaceInstance: (
     assetId: string,
@@ -53,6 +62,7 @@ const ROLES = [
 type Role = (typeof ROLES)[number];
 
 export default function ProjectAssetBrowser({
+  surface = "authoring",
   entries,
   logicGraphEntries = [],
   onCreate,
@@ -60,10 +70,15 @@ export default function ProjectAssetBrowser({
   onDuplicate,
   onDelete,
   onOpen,
+  onOpenDefinition,
   onOpenLogicGraph,
   onPlaceInstance,
 }: Props) {
   const [roleFilter, setRoleFilter] = useState<string>("all");
+  // TASK-782: text search so a resource can be located by name or role
+  // from the scene library (and the authoring browser) before placing it
+  // or opening its definition.
+  const [searchQuery, setSearchQuery] = useState<string>("");
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState("");
   const [placingAssetId, setPlacingAssetId] = useState<string | null>(null);
@@ -83,6 +98,9 @@ export default function ProjectAssetBrowser({
   );
 
   const { addToast } = useToasts();
+  // TASK-782: the scene library offers only locating/placing/definition;
+  // authoring actions stay on the asset-authoring explorer.
+  const isAuthoringSurface = surface === "authoring";
 
   const bsnFileInputRef = useRef<HTMLInputElement>(null);
   const assetFileInputRef = useRef<HTMLInputElement>(null);
@@ -134,11 +152,21 @@ export default function ProjectAssetBrowser({
   }, [refreshBindings, entries]);
 
   const isLogicFilter = roleFilter === "logic";
-  const filteredEntries = isLogicFilter
+  const roleFilteredEntries = isLogicFilter
     ? []
     : roleFilter === "all"
       ? entries
       : entries.filter((e) => e.role === roleFilter);
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+  const filteredEntries =
+    normalizedQuery.length === 0
+      ? roleFilteredEntries
+      : roleFilteredEntries.filter(
+          (e) =>
+            e.logical_path.toLowerCase().includes(normalizedQuery) ||
+            e.role.toLowerCase().includes(normalizedQuery) ||
+            e.asset_id.toLowerCase().includes(normalizedQuery),
+        );
 
   const handleRoleChange = useCallback(
     (e: React.ChangeEvent<HTMLSelectElement>) => {
@@ -563,33 +591,35 @@ export default function ProjectAssetBrowser({
         <h2>Project Assets</h2>
         {/* TASK-143 (D137-K): actions grouped on their own row with
             real gaps instead of sharing the title line inline. */}
-        <div className="browser-actions">
-          <button
-            onClick={handleCreate}
-            data-testid="create-asset-btn"
-            className="primary"
-          >
-            + Create Scene Asset
-          </button>
-          <button
-            onClick={() => bsnFileInputRef.current?.click()}
-            data-testid="import-bsn-btn"
-            className="secondary"
-            title="Import a .bsn file"
-          >
-            Import .bsn
-          </button>
-          <button
-            ref={importAssetBtnRef}
-            onClick={() => assetFileInputRef.current?.click()}
-            data-testid="import-asset-btn"
-            className="secondary"
-            aria-label="Import asset"
-            title="Import an asset file (PNG image, Aseprite, LDtk, Tiled, JSON)"
-          >
-            Import asset
-          </button>
-        </div>
+        {isAuthoringSurface && (
+          <div className="browser-actions">
+            <button
+              onClick={handleCreate}
+              data-testid="create-asset-btn"
+              className="primary"
+            >
+              + Create Scene Asset
+            </button>
+            <button
+              onClick={() => bsnFileInputRef.current?.click()}
+              data-testid="import-bsn-btn"
+              className="secondary"
+              title="Import a .bsn file"
+            >
+              Import .bsn
+            </button>
+            <button
+              ref={importAssetBtnRef}
+              onClick={() => assetFileInputRef.current?.click()}
+              data-testid="import-asset-btn"
+              className="secondary"
+              aria-label="Import asset"
+              title="Import an asset file (PNG image, Aseprite, LDtk, Tiled, JSON)"
+            >
+              Import asset
+            </button>
+          </div>
+        )}
         <input
           ref={bsnFileInputRef}
           type="file"
@@ -609,6 +639,17 @@ export default function ProjectAssetBrowser({
       </div>
 
       <div className="browser-filters">
+        <label>
+          Buscar:
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            data-testid="asset-search-input"
+            placeholder="Nombre o rol del recurso"
+            aria-label="Buscar recursos"
+          />
+        </label>
         <label>
           Filter by role:
           <select
@@ -675,9 +716,11 @@ export default function ProjectAssetBrowser({
         ) : filteredEntries.length === 0 ? (
           <div className="empty-state" data-testid="asset-browser-empty">
             <p>
-              {roleFilter === "all"
-                ? "No Scene Assets yet — click + to create your first one"
-                : `No Scene Assets with role "${roleFilter}".`}
+              {normalizedQuery.length > 0
+                ? `No Scene Assets match "${searchQuery.trim()}".`
+                : roleFilter === "all"
+                  ? "No Scene Assets yet — click + to create your first one"
+                  : `No Scene Assets with role "${roleFilter}".`}
             </p>
           </div>
         ) : (
@@ -744,13 +787,15 @@ export default function ProjectAssetBrowser({
                     </span>
                   </td>
                   <td className="actions">
-                    <button
-                      onClick={() => onOpen(entry.asset_id)}
-                      data-testid="asset-open-btn"
-                      title="Open for editing"
-                    >
-                      Open
-                    </button>
+                    {isAuthoringSurface && (
+                      <button
+                        onClick={() => onOpen(entry.asset_id)}
+                        data-testid="asset-open-btn"
+                        title="Open for editing"
+                      >
+                        Open
+                      </button>
+                    )}
                     <button
                       onClick={() => handlePlaceInstance(entry.asset_id)}
                       data-testid="asset-place-btn"
@@ -761,6 +806,17 @@ export default function ProjectAssetBrowser({
                         ? "Placing..."
                         : "Place Instance"}
                     </button>
+                    {/* TASK-782: opening the definition never leaves the
+                        scene and never touches the focused asset slot. */}
+                    {onOpenDefinition && (
+                      <button
+                        onClick={() => onOpenDefinition(entry.asset_id)}
+                        data-testid="asset-definition-btn"
+                        title="Abrir la definición del recurso en una ventana"
+                      >
+                        Definición
+                      </button>
+                    )}
                     {/* Hito 7 (PR2 / S5, S7): when a SceneComponent schema binds
                         this asset, surface a separate entry point that
                         resolves through `placeSceneComponentInstance`. The
@@ -787,39 +843,43 @@ export default function ProjectAssetBrowser({
                           : "Place (SceneComponent)"}
                       </button>
                     )}
-                    <button
-                      onClick={() => handleRenameStart(entry)}
-                      data-testid="asset-rename-btn"
-                      disabled={renamingId !== null}
-                      title="Rename asset"
-                    >
-                      Rename
-                    </button>
-                    <button
-                      onClick={() => handleDuplicate(entry.asset_id)}
-                      data-testid="asset-duplicate-btn"
-                      title="Duplicate asset"
-                    >
-                      Duplicate
-                    </button>
-                    <button
-                      onClick={() => handleDelete(entry.asset_id)}
-                      data-testid="asset-delete-btn"
-                      className="danger"
-                      title="Delete asset"
-                    >
-                      Delete
-                    </button>
-                    <button
-                      onClick={() => handleExportBsn(entry.asset_id)}
-                      data-testid="asset-export-bsn-btn"
-                      disabled={exportingAssetId === entry.asset_id}
-                      title="Export as .bsn file"
-                    >
-                      {exportingAssetId === entry.asset_id
-                        ? "Exporting…"
-                        : "Export .bsn"}
-                    </button>
+                    {isAuthoringSurface && (
+                      <>
+                        <button
+                          onClick={() => handleRenameStart(entry)}
+                          data-testid="asset-rename-btn"
+                          disabled={renamingId !== null}
+                          title="Rename asset"
+                        >
+                          Rename
+                        </button>
+                        <button
+                          onClick={() => handleDuplicate(entry.asset_id)}
+                          data-testid="asset-duplicate-btn"
+                          title="Duplicate asset"
+                        >
+                          Duplicate
+                        </button>
+                        <button
+                          onClick={() => handleDelete(entry.asset_id)}
+                          data-testid="asset-delete-btn"
+                          className="danger"
+                          title="Delete asset"
+                        >
+                          Delete
+                        </button>
+                        <button
+                          onClick={() => handleExportBsn(entry.asset_id)}
+                          data-testid="asset-export-bsn-btn"
+                          disabled={exportingAssetId === entry.asset_id}
+                          title="Export as .bsn file"
+                        >
+                          {exportingAssetId === entry.asset_id
+                            ? "Exporting…"
+                            : "Export .bsn"}
+                        </button>
+                      </>
+                    )}
                   </td>
                 </tr>
               ))}

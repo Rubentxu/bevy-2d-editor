@@ -1878,6 +1878,10 @@ async function doInitEngine(
     wasm.list_scene_assets(roleFilter ?? null);
   bridgeApi.open_scene_asset = (assetId: string) =>
     wasm.open_scene_asset(assetId);
+  // TASK-782: read-only resource definition read-model (never mutates the
+  // focused asset slot nor the scene).
+  bridgeApi.scene_asset_definition_wasm = (assetRef: string) =>
+    wasm.scene_asset_definition_wasm(assetRef);
   bridgeApi.close_scene_asset = () => wasm.close_scene_asset();
   bridgeApi.get_asset_document_json = () => wasm.get_asset_document_json();
   bridgeApi.get_scene_asset_catalog_json = () =>

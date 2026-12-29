@@ -135,6 +135,16 @@ export interface AppModeControllerContext {
   // TASK-45: shared semantic commands; the hierarchy projects
   // `edit.delete` as its row context menu.
   editorCommands?: readonly EditorCommandDescriptor[];
+
+  // TASK-782: scene resource library visibility + definition entry. The
+  // library reuses ProjectAssetBrowser in Scene (search / drag / keyboard
+  // placement) and the definition opens in its own read-only window.
+  sceneLibraryOpen?: boolean;
+  onToggleSceneLibrary?: () => void;
+  onOpenAssetDefinition?: (
+    assetRef: string,
+    instanceId?: string | null,
+  ) => void;
 }
 
 /**
@@ -204,6 +214,9 @@ export function useAppModeController(
     onSetLogicBinding,
     onRemoveLogicBinding,
     editorCommands,
+    sceneLibraryOpen = false,
+    onToggleSceneLibrary,
+    onOpenAssetDefinition,
   } = ctx;
 
   // TASK-78: asset-authoring entity selection. This used to be
@@ -311,7 +324,34 @@ export function useAppModeController(
                   : undefined
               }
               onOpenSample={handlers.handleOpenSample}
+              resourceLibraryOpen={sceneLibraryOpen}
+              onToggleResourceLibrary={onToggleSceneLibrary}
+              onOpenDefinition={onOpenAssetDefinition}
             />
+            {sceneLibraryOpen && (
+              <div
+                className="scene-resource-library"
+                data-testid="scene-resource-library"
+              >
+                <ProjectAssetBrowser
+                  surface="scene"
+                  entries={assetEntries}
+                  logicGraphEntries={logicGraphEntries}
+                  onCreate={handlers.handleAssetCreate}
+                  onRename={handlers.handleAssetRename}
+                  onDuplicate={handlers.handleAssetDuplicate}
+                  onDelete={handlers.handleAssetDelete}
+                  onOpen={handlers.handleOpenAsset}
+                  onOpenDefinition={(assetId) =>
+                    onOpenAssetDefinition?.(assetId, null)
+                  }
+                  onOpenLogicGraph={async (assetId) => {
+                    await openLogicGraphAsset(assetId);
+                  }}
+                  onPlaceInstance={placeInstance}
+                />
+              </div>
+            )}
           </>
         )}
         {editorMode === "asset-authoring" && (
@@ -408,6 +448,9 @@ export function useAppModeController(
       onCodeDirtyChange,
       registerCodeActions,
       editorCommands,
+      sceneLibraryOpen,
+      onToggleSceneLibrary,
+      onOpenAssetDefinition,
     ],
   );
 
@@ -448,6 +491,7 @@ export function useAppModeController(
             onInspectRuntimeLogic={handlers.handleInspectRuntimeLogic}
             onSwitchToLogicMode={handlers.handleSwitchToLogicMode}
             onUndoOverrideRevert={handleUndoOverrideRevert}
+            onOpenDefinition={onOpenAssetDefinition}
           />
         )}
         {editorMode === "asset-authoring" && assetDoc && (
@@ -540,6 +584,7 @@ export function useAppModeController(
       handlers.assetOrigin,
       refresh,
       handleUndoOverrideRevert,
+      onOpenAssetDefinition,
     ],
   );
 

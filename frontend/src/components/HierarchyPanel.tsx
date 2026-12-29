@@ -112,6 +112,17 @@ interface Props {
    * CTA (standalone renders).
    */
   onOpenSample?: (id: SampleId) => void;
+  /**
+   * TASK-782: scene resource library visibility + toggle (search/drag a
+   * resource, place instances and open definitions without leaving Scene).
+   */
+  resourceLibraryOpen?: boolean;
+  onToggleResourceLibrary?: () => void;
+  /**
+   * TASK-782: open the read-only definition window of the resource behind
+   * an instance row (never leaves the scene, never opens the asset slot).
+   */
+  onOpenDefinition?: (assetRef: string, instanceId: string) => void;
 }
 
 /** TASK-79: parent segment of an asset local path ("/root/door" -> "/root"). */
@@ -281,6 +292,9 @@ export default function HierarchyPanel({
   deleteEntityCommand,
   addEntityCommand,
   onOpenSample,
+  resourceLibraryOpen = false,
+  onToggleResourceLibrary,
+  onOpenDefinition,
 }: Props) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editValue, setEditValue] = useState("");
@@ -489,6 +503,33 @@ export default function HierarchyPanel({
       }
     }
     return out;
+  }, [scene, instances, assetByInstance]);
+
+  // TASK-782: stable ids of the synthetic root row of each resolvable
+  // instance — the row that carries the "open definition" affordance.
+  const instanceRootEntityIds = useMemo(() => {
+    const ids = new Set<string>();
+    if (!scene) return ids;
+    for (const instance of Object.values(instances)) {
+      const asset = assetByInstance[instance.instance_id];
+      if (!asset) continue;
+      const idMap = instance.id_map ?? {};
+      const childLocals = new Set<string>();
+      for (const rel of asset.relationships ?? []) {
+        if (rel.kind === "Child" || (rel.kind as unknown) === "child") {
+          childLocals.add(rel.to_local_id);
+        }
+      }
+      for (const assetEntity of asset.entities) {
+        if (childLocals.has(assetEntity.local_id)) continue;
+        ids.add(
+          idMap[assetEntity.local_id] ??
+            `${instance.instance_id}_${assetEntity.local_id}`,
+        );
+        break;
+      }
+    }
+    return ids;
   }, [scene, instances, assetByInstance]);
 
   const allEntities = useMemo(
@@ -1105,6 +1146,19 @@ export default function HierarchyPanel({
       + {addEntityLabel} <span className="kbd-hint">({addEntityShortcut})</span>
     </button>
   );
+  const renderResourceLibraryToggle = () =>
+    onToggleResourceLibrary ? (
+      <button
+        type="button"
+        className="hierarchy-resources-btn"
+        data-testid="hierarchy-resources-toggle"
+        aria-pressed={resourceLibraryOpen}
+        onClick={onToggleResourceLibrary}
+        title="Mostrar u ocultar la biblioteca de recursos de la escena"
+      >
+        {resourceLibraryOpen ? "Ocultar recursos" : "Recursos"}
+      </button>
+    ) : null;
   const renderLogicHeaderButtons = () => (
     <>
       {onCreateFromRecipe && (
@@ -1164,6 +1218,7 @@ export default function HierarchyPanel({
       <div className="panel" data-testid="hierarchy-panel">
         <div className="panel-header">
           <h2>Hierarchy</h2>
+          {renderResourceLibraryToggle()}
         </div>
         {renderSearch()}
         <div className="panel-empty">No scene loaded</div>
@@ -1175,6 +1230,7 @@ export default function HierarchyPanel({
       <div className="panel" data-testid="hierarchy-panel">
         <div className="panel-header">
           <h2>Hierarchy</h2>
+          {renderResourceLibraryToggle()}
           {onCreateEntity &&
             renderAddEntityButton("add-entity-btn", "add-entity-btn")}
           {renderLogicHeaderButtons()}
@@ -1249,6 +1305,7 @@ export default function HierarchyPanel({
     >
       <div className="panel-header">
         <h2>Hierarchy</h2>
+        {renderResourceLibraryToggle()}
         {onCreateEntity &&
           renderAddEntityButton("add-entity-btn", "add-entity-btn")}
         {renderLogicHeaderButtons()}
@@ -1498,6 +1555,31 @@ export default function HierarchyPanel({
                   I
                 </InstanceBadge>
               )}
+              {/* TASK-782: open the instance's resource definition in its own
+                  window (scene preserved, asset slot untouched). */}
+              {onOpenDefinition &&
+                instanceRootEntityIds.has(entity.id) &&
+                (() => {
+                  const parsed = parseInstanceChild(entity.id);
+                  const inst = parsed
+                    ? instances[parsed.instance_id]
+                    : undefined;
+                  if (!inst) return null;
+                  return (
+                    <button
+                      type="button"
+                      className="hierarchy-open-definition-btn"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onOpenDefinition(inst.asset_ref, inst.instance_id);
+                      }}
+                      data-testid={`hierarchy-open-definition-btn-${entity.id}`}
+                      title="Abrir la definición del recurso"
+                    >
+                      Definición
+                    </button>
+                  );
+                })()}
               {/* LogicBadge: entity is logic-bound via editor.LogicBinding.
                     Detection: entity carries the editor.LogicBinding component
                     (per ADR-0011 D5 / schema.rs:365). The badge marks the

@@ -1125,6 +1125,8 @@ export interface WindowWithBridge {
     newPath: string,
   ) => Promise<string> | string;
   open_scene_asset?: (assetId: string) => Promise<string> | string;
+  /** TASK-782: read-only resource definition read-model (slot untouched). */
+  scene_asset_definition_wasm?: (assetRef: string) => Promise<string> | string;
   close_scene_asset?: () => Promise<string> | string;
   save_scene_asset?: () => Promise<string> | string;
   list_scene_instance_layers_wasm?: (

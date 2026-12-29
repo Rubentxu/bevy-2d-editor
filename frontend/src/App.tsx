@@ -27,6 +27,7 @@ import ValidationCenter from "./components/ValidationCenter";
 import SaveSceneModal from "./components/SaveSceneModal";
 import PromptDialog from "./components/PromptDialog";
 import ConfirmDialog from "./components/ConfirmDialog";
+import AssetDefinitionWindow from "./components/AssetDefinitionWindow";
 import SceneTabs from "./components/SceneTabs";
 import UnsavedChangesDialog from "./components/UnsavedChangesDialog";
 import ProjectAssetBrowser from "./components/ProjectAssetBrowser";
@@ -92,6 +93,7 @@ import { type TilesetMetadata } from "./services/tilesets";
 import {
   type AutoLayerPayload,
   type LevelLayerPayload,
+  type SceneAssetDefinitionView,
   placeSceneInstance,
 } from "./services/scene-assets";
 import { findSourceLocation } from "./services/code-files";
@@ -135,6 +137,49 @@ function studioHostExecutorFromLocation() {
   return createHttpHostBuildExecutor({
     baseUrl: `${url.protocol}//${url.host}`,
   });
+}
+
+// TASK-782: allowed-action labels for the placement refusal dialog. The
+// allowed actions themselves are decided by the Rust definition read-model;
+// this only presents them.
+function allowedActionLabel(action: string): string | null {
+  switch (action) {
+    case "reassign_asset":
+      return "reasignar la instancia";
+    case "remove_instance":
+      return "quitar la instancia";
+    case "browse_resources":
+      return "elegir otro recurso en la biblioteca";
+    case "open_definition":
+      return "abrir la definición";
+    case "place_instance":
+      return "colocar una instancia";
+    default:
+      return null;
+  }
+}
+
+function placementBlockedMessage(view: SceneAssetDefinitionView): string {
+  let cause: string;
+  switch (view.status) {
+    case "missing_asset":
+      cause = `El recurso «${view.logical_path}» no está en el catálogo del proyecto.`;
+      break;
+    case "incompatible_role":
+      cause = `El rol «${view.role ?? "desconocido"}» no se puede colocar como instancia en la escena.`;
+      break;
+    case "missing_body":
+      cause = `El cuerpo del recurso «${view.logical_path}» no está disponible.`;
+      break;
+    default:
+      cause = "La definición no está disponible.";
+  }
+  const allowed = view.allowed_actions
+    .map(allowedActionLabel)
+    .filter((label): label is string => label !== null);
+  return allowed.length > 0
+    ? `${cause} La escena se mantiene sin cambios. Acción permitida: ${allowed.join(", ")}.`
+    : `${cause} La escena se mantiene sin cambios.`;
 }
 
 export default function App() {
@@ -297,6 +342,14 @@ function AppInner() {
   const [selectedAutoLayerId, setSelectedAutoLayerId] = useState<string | null>(
     null,
   );
+  // TASK-782: read-only resource definition window target (instance or
+  // library entry) and the scene resource library toggle. Neither touches
+  // the focused asset slot nor switches the editor mode.
+  const [definitionTarget, setDefinitionTarget] = useState<{
+    assetRef: string;
+    instanceId: string | null;
+  } | null>(null);
+  const [sceneLibraryOpen, setSceneLibraryOpen] = useState(false);
   const [exportRustOpen, setExportRustOpen] = useState(false);
   const [saveModalOpen, setSaveModalOpen] = useState(false);
   // TASK-542: Load-before-first-save empty-state dialog.
@@ -769,6 +822,41 @@ function AppInner() {
     sceneFeature,
   });
 
+  // TASK-782: open/close the definition window, reassign a broken instance
+  // to a composable resource, remove it, or route to the scene library.
+  const handleOpenAssetDefinition = useCallback(
+    (assetRef: string, instanceId: string | null = null) => {
+      setDefinitionTarget({ assetRef, instanceId });
+    },
+    [],
+  );
+  const handleCloseAssetDefinition = useCallback(() => {
+    setDefinitionTarget(null);
+  }, []);
+  const handleToggleSceneLibrary = useCallback(() => {
+    setSceneLibraryOpen((open) => !open);
+  }, []);
+  const handleDefinitionReassign = useCallback(
+    async (instanceId: string, newAssetId: string) => {
+      await replaceInstanceAsset(instanceId, newAssetId);
+      const entry = assetEntries.find((e) => e.asset_id === newAssetId);
+      if (entry)
+        setDefinitionTarget({ assetRef: entry.logical_path, instanceId });
+    },
+    [replaceInstanceAsset, assetEntries],
+  );
+  const handleDefinitionRemoveInstance = useCallback(
+    async (instanceId: string) => {
+      await removeInstance(instanceId);
+      setDefinitionTarget(null);
+    },
+    [removeInstance],
+  );
+  const handleDefinitionBrowseResources = useCallback(() => {
+    setDefinitionTarget(null);
+    setSceneLibraryOpen(true);
+  }, []);
+
   // TASK-28: route the `__setEditorMode` bridge through the same
   // guarded request as every UI path (see controller
   // `setExternalModeRequest`). Registered every render (like
@@ -939,7 +1027,10 @@ function AppInner() {
       activeAssetLogicalPath,
       removeInstance,
       replaceInstanceAsset,
-      placeInstance,
+      placeInstance: handlers.handlePlaceInstance,
+      sceneLibraryOpen,
+      onToggleSceneLibrary: handleToggleSceneLibrary,
+      onOpenAssetDefinition: handleOpenAssetDefinition,
       onSetLogicBinding: setLogicBinding,
       onRemoveLogicBinding: removeLogicBinding,
       refresh,
@@ -1055,6 +1146,30 @@ function AppInner() {
         cheatSheetGroups={cheatSheetGroups}
         editorCommands={editorCommands}
       />
+      {handlers.placementBlocked && (
+        <ConfirmDialog
+          title="No se puede colocar"
+          message={placementBlockedMessage(handlers.placementBlocked)}
+          confirmLabel="Entendido"
+          onConfirm={handlers.handleDismissPlacementBlocked}
+          onCancel={handlers.handleDismissPlacementBlocked}
+        />
+      )}
+      {definitionTarget && (
+        <AssetDefinitionWindow
+          assetRef={definitionTarget.assetRef}
+          instance={
+            definitionTarget.instanceId
+              ? (instances[definitionTarget.instanceId] ?? null)
+              : null
+          }
+          assetEntries={assetEntries}
+          onClose={handleCloseAssetDefinition}
+          onReassign={handleDefinitionReassign}
+          onRemoveInstance={handleDefinitionRemoveInstance}
+          onBrowseResources={handleDefinitionBrowseResources}
+        />
+      )}
       <PwaStatus hasUnsavedChanges={anyDocumentDirty} />
     </>
   );
