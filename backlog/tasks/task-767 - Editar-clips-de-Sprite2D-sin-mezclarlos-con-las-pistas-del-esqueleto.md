@@ -1,9 +1,11 @@
 ---
 id: TASK-767
 title: Editar clips de Sprite2D sin mezclarlos con las pistas del esqueleto
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - mcode-goal
 created_date: '2026-12-29T10:45:58Z'
+updated_date: '2026-12-29T21:10:39Z'
 labels:
   - estudios-2d
   - animación
@@ -36,3 +38,15 @@ Un responsable por tarea. Coordinar cambios compartidos antes de escribir. Mante
 - [ ] #2 Comparar anim.clip_upsert, anim.assign, anim.marker_add y anim.clip_rename con la edición visual usando dos entidades. Las referencias sobreviven al guardado.
 - [ ] #3 Una marca por cruce y actor. Al detener se ve un fotograma, no la hoja entera. Un rango inválido no corrompe el clip.
 <!-- AC:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+created: 2026-12-29T21:10:39Z
+
+---
+
+Reserved by mcode-goal child (muse-ember-1.1) in worktree /var/tmp/mcode-767 branch mcode/task-767 from origin/main 6d7d2ac; implements Sprite2D clip editing AC1-3, no push/close.
+
+---
+<!-- COMMENTS:END -->
