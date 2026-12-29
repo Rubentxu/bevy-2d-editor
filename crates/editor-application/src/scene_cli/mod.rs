@@ -45,6 +45,7 @@ mod entity;
 mod extension;
 mod gallery;
 mod logic;
+mod physics;
 mod proposal;
 mod rig;
 mod scene;
@@ -59,6 +60,7 @@ use entity::{EntityCommand, run_entity_command};
 use extension::{ExtensionCommand, run_extension_command};
 use gallery::{GalleryPlaygroundCommand, run_gallery_command};
 use logic::{LogicGraphCommand, run_logic_command};
+use physics::{PhysicsCommand, run_physics_command};
 use proposal::{ProposalCommand, run_proposal_command};
 use rig::{RigCommand, run_rig_command};
 use scene::{SceneCommand, run_scene_command};
@@ -123,6 +125,8 @@ enum Command {
     AtlasSprite(AtlasSpriteCommand),
     #[command(flatten)]
     Audio(AudioCommand),
+    #[command(flatten)]
+    Physics(PhysicsCommand),
 }
 
 impl Command {
@@ -141,6 +145,7 @@ impl Command {
             Command::AssetFactory(command) => command.name(),
             Command::AtlasSprite(command) => command.name(),
             Command::Audio(command) => command.name(),
+            Command::Physics(command) => command.name(),
         }
     }
 }
@@ -547,6 +552,7 @@ fn run(cli: Cli, apply: &dyn ApplyCommandFn) -> Result<Outcome, CliError> {
         Command::AssetFactory(command) => run_asset_factory_command(command),
         Command::AtlasSprite(command) => run_atlas_sprite_command(command),
         Command::Audio(command) => run_audio_command(command),
+        Command::Physics(command) => run_physics_command(command),
     }
 }
 
