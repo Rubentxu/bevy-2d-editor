@@ -1,9 +1,11 @@
 ---
 id: TASK-758
 title: Trabajar con el esqueleto a ventana completa desde Escena
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - mcode-goal
 created_date: '2026-12-29T10:45:55Z'
+updated_date: '2026-12-29T11:59:46Z'
 labels:
   - estudios-2d
   - rig
@@ -37,3 +39,15 @@ Un responsable por tarea. Coordinar cambios compartidos antes de escribir. Mante
 - [ ] #3 Entrar desde menú y teclado. Un cambio sucio cancelado conserva sesión y foco. Probar a 1280 × 720 y 1500 × 960 sin superponer el editor de escena.
 - [ ] #4 La ruta de entrada y regreso admite otro estudio en la misma sesión sin duplicar modos ni introducir estado de dominio en TypeScript. Probar un segundo destino con el Atlas existente.
 <!-- AC:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+created: 2026-12-29T11:59:46Z
+
+---
+
+Reserva mcode-goal (goal tg_lm5nlsvtramy8ngr3b): lote 1 de ejecucion del backlog importado; worktree aislado /var/tmp/mcode-758; no duplicar.
+
+---
+<!-- COMMENTS:END -->
