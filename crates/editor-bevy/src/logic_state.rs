@@ -1360,13 +1360,21 @@ pub fn dispatch_logic_command_via_kernel(cmd: crate::logic_command::LogicCommand
     // only then propagate a captured error (TASK-13 lesson).
     // TASK-337: a lost write-back is an error, not `Ok` over the
     // pre-command graph.
+    // TASK-780: snapshot the mutated doc for evaluator registration
+    // once the write-back lands (see open_logic_graph_asset).
+    let registered_doc = doc_opt.clone();
     let written = crate::ports_bridge::with_session_mut(|sess| {
         let state = sess.logic_state_mut(&editor_model::ids::DocumentPath::new(crate::logic_state::ACTIVE_LOGIC_GRAPH_PATH));
         state.active_doc = doc_opt;
         state.active_log = log_opt;
     });
     match written {
-        Some(()) => outcome,
+        Some(()) => {
+            if let Some(doc) = registered_doc {
+                crate::logic_evaluator::register_logic_graph(doc);
+            }
+            outcome
+        }
         None => Err("EditorSession unavailable".to_string()),
     }
 }
@@ -1382,6 +1390,8 @@ pub fn dispatch_logic_command_via_kernel(cmd: crate::logic_command::LogicCommand
 pub fn undo_logic() -> Result<String, String> {
     with_logic_doc_and_log_mut(|doc, log| {
         log.undo(doc).map_err(|e| e.to_string())?;
+        // TASK-780: keep the evaluator registry on the undone doc.
+        crate::logic_evaluator::register_logic_graph(doc.clone());
         serde_json::to_string(&())
             .map_err(|e| format!("Failed to serialize: {}", e))
     })
@@ -1392,6 +1402,8 @@ pub fn undo_logic() -> Result<String, String> {
 pub fn redo_logic() -> Result<String, String> {
     with_logic_doc_and_log_mut(|doc, log| {
         log.redo(doc).map_err(|e| e.to_string())?;
+        // TASK-780: keep the evaluator registry on the redone doc.
+        crate::logic_evaluator::register_logic_graph(doc.clone());
         serde_json::to_string(&())
             .map_err(|e| format!("Failed to serialize: {}", e))
     })
@@ -1530,6 +1542,22 @@ pub(crate) async fn create_logic_graph_asset(
 /// Open an existing LogicGraphAsset from OPFS by asset_id.
 #[cfg(target_arch = "wasm32")]
 pub(crate) async fn open_logic_graph_asset(asset_id: &str) -> Result<String, JsValue> {
+    // TASK-780 (AC1): reopening the already-active graph returns the
+    // live document instead of reloading the store body over it.
+    // In-session edits persist to OPFS from JS, bypassing the Rust
+    // project-store mirror, so the mirror body is stale (the empty
+    // created body for a user graph) and a reload would silently
+    // drop the user's new nodes on the Scene -> Logic return. The
+    // active slot is the newest copy; the operation log stays too.
+    let active = with_logic_graph(|doc_opt| doc_opt.clone());
+    if let Some(doc) = active.filter(|d| d.asset_id == asset_id) {
+        // Keep the evaluator registry coherent with the live doc
+        // (TASK-780 AC1 activation leg; see step 3 below).
+        crate::logic_evaluator::register_logic_graph(doc.clone());
+        return serde_json::to_string(&doc)
+            .map_err(|e| JsValue::from_str(&format!("Failed to serialize: {e}")));
+    }
+
     // 1. Look up the catalog entry
     let entry = with_logic_graph_catalog(|cat| cat.get(asset_id).cloned())
         .ok_or_else(|| JsValue::from_str(&format!("Logic graph not found: {}", asset_id)))?;
@@ -1548,10 +1576,15 @@ pub(crate) async fn open_logic_graph_asset(asset_id: &str) -> Result<String, JsV
             .map_err(|e| JsValue::from_str(&e))?
     };
 
-    // 3. Set as active graph
+    // 3. Set as active graph and register it for evaluation.
+    // TASK-780 (AC1): dispatch never registered edited user graphs,
+    // so Play's sensor producer/evaluator found no asset under the
+    // binding's asset_id and the graph could not run in-editor.
+    // The active document is the registration source of truth.
     with_logic_graph_mut(|doc_opt| {
         *doc_opt = Some(doc.clone());
     });
+    crate::logic_evaluator::register_logic_graph(doc.clone());
 
     // 4. Clear the operation log
     with_logic_log_mut(|log| {
