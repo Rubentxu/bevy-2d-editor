@@ -34,6 +34,12 @@ interface Props {
   onRevertField?: (fieldPath: string) => void;
   /** Called when user clicks "Jump to Source" button. */
   onJumpToSource?: () => void;
+  /**
+   * TASK-784 (AC1): open this component's schema for editing. The
+   * Inspector supplies it only for user (`game.*`) schemas — built-in
+   * `editor.*` schemas are immutable and get no entry point.
+   */
+  onEditSchema?: () => void;
 }
 
 /** CSS class suffix for each override status. */
@@ -65,6 +71,7 @@ export default function ComponentCard({
   fieldOverrideDetail,
   onRevertField,
   onJumpToSource,
+  onEditSchema,
 }: Props) {
   return (
     <div
@@ -83,6 +90,18 @@ export default function ComponentCard({
               data-testid={`jump-to-source-${component.type_id}`}
             >
               ↗
+            </button>
+          )}
+          {onEditSchema && (
+            <button
+              type="button"
+              className="edit-schema-btn"
+              onClick={onEditSchema}
+              title={`Edit schema ${component.type_id}`}
+              aria-label={`Edit schema for ${component.type_id}`}
+              data-testid={`edit-schema-${component.type_id}`}
+            >
+              ✎
             </button>
           )}
           <button

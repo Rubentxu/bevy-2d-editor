@@ -21,6 +21,14 @@ export interface DraftField {
   field_type: FieldType;
   default: any;
   constraints: Constraint[];
+  /**
+   * TASK-784: verbatim loaded field definition when its `field_type`
+   * has no supported editor here (Rust `Enum {...}`, `ComponentRef`
+   * type-id strings, unknown shapes). The row renders read-only with
+   * a diagnostic and the panel re-emits this object unchanged on
+   * save, so an older revision never loses the field (AC3).
+   */
+  rawFieldDef?: unknown;
 }
 
 interface Props {
@@ -192,6 +200,39 @@ export default function SchemaFieldRow({
   onMoveUp,
   onMoveDown,
 }: Props) {
+  // TASK-784 (AC3): a field type with no supported editor stays
+  // consultable with a diagnostic instead of rendering blank controls
+  // that would corrupt it on save. Read-only: no type/default editors
+  // and no remove/move — the definition is preserved verbatim.
+  if (field.rawFieldDef !== undefined) {
+    const raw = field.rawFieldDef as {
+      field_type?: unknown;
+      default?: unknown;
+    };
+    return (
+      <div
+        className="schema-field-row schema-field-row-unsupported"
+        data-testid="schema-field-unsupported"
+      >
+        <div className="schema-field-row-header">
+          <span className="schema-field-index">#{index + 1}</span>
+          <span className="schema-field-name-static">{field.name}</span>
+          <span className="schema-field-type-static">
+            {JSON.stringify(raw.field_type)}
+          </span>
+        </div>
+        <div
+          className="schema-field-unsupported-diagnostic"
+          role="status"
+          data-testid="schema-field-unsupported-diagnostic"
+        >
+          Unsupported field type — no editor for this type in the panel. The
+          field stays exactly as loaded and is preserved unchanged when the
+          schema is saved. Default: {JSON.stringify(raw.default)}
+        </div>
+      </div>
+    );
+  }
   const [localName, setLocalName] = useState(field.name);
 
   useEffect(() => {

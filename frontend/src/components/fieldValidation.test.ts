@@ -17,6 +17,13 @@ import {
   isValidScaleAxis,
   parseDraftNumber,
 } from "./fieldValidation";
+import {
+  computeSchemaImpact,
+  describeRawFieldType,
+  preservedSchemaExtras,
+  supportedFieldTypeName,
+  validateValueForDraftField,
+} from "./schemaImpact";
 
 // ── tiny assertion helpers (same pattern as bridge-call.test.ts) ───────
 let assertions = 0;
@@ -82,8 +89,194 @@ async function main(): Promise<void> {
   check("normal name valid", !isEmptyEntityName("SeedHero"));
   check("name with spaces valid", !isEmptyEntityName(" My Hero "));
 
+  // ── TASK-784 (AC1/AC2/AC3): schema-edit impact over existing values ──
+  // Baseline: game.PlayerHealth { hp: F32 Min0 Max200 default 100,
+  // label: String default "hero", mode: Enum(idle|run) }.
+  const baseline = [
+    {
+      name: "hp",
+      field_type: "F32" as unknown,
+      default: 100,
+      constraints: [
+        { type: "Min", value: 0 },
+        { type: "Max", value: 200 },
+      ],
+    },
+    {
+      name: "label",
+      field_type: "String" as unknown,
+      default: "hero",
+      constraints: [] as Array<{ type: string; value?: number }>,
+    },
+    {
+      name: "mode",
+      field_type: { variants: ["idle", "run"] } as unknown,
+      default: "idle",
+      constraints: [] as Array<{ type: string; value?: number }>,
+    },
+  ];
+  const instances = [
+    {
+      entityId: "ent-a",
+      entityName: "Hero",
+      values: { hp: 80, label: "hero", mode: "run", future_key: 1 },
+    },
+    {
+      entityId: "ent-b",
+      entityName: "Boss",
+      values: { hp: 150, label: "boss", mode: "idle" },
+    },
+  ];
+
+  // AC2 parity helper: declared names supported, raw shapes described.
+  eq("supported F32", supportedFieldTypeName("F32"), "F32");
+  eq("unsupported Quaternion", supportedFieldTypeName("Quaternion"), null);
+  eq(
+    "unsupported Enum object",
+    supportedFieldTypeName({ variants: ["idle"] }),
+    null,
+  );
+  eq(
+    "describe Enum bare envelope",
+    describeRawFieldType({ variants: ["idle", "run"] }),
+    "Enum(idle|run)",
+  );
+  eq(
+    "describe Enum legacy envelope",
+    describeRawFieldType({ Enum: { variants: ["jump"] } }),
+    "Enum(jump)",
+  );
+  eq(
+    "describe ComponentRef string",
+    describeRawFieldType("game.Enemy"),
+    "ComponentRef(game.Enemy)",
+  );
+
+  // Unchanged draft: scope lists both entities, nothing invalid, the
+  // Enum field is reported unsupported (never judged, AC3).
+  const unchanged = computeSchemaImpact(baseline, baseline, instances);
+  eq("scope counts both entities", unchanged.scopeEntities.length, 2);
+  eq("unchanged draft invalidates nothing", unchanged.invalidValues.length, 0);
+  eq("unchanged draft removes nothing", unchanged.removedFields.length, 0);
+  check(
+    "Enum field reported unsupported",
+    unchanged.unsupportedFields.some(
+      (f) => f.fieldName === "mode" && f.rawTypeLabel === "Enum(idle|run)",
+    ),
+  );
+
+  // AC1: tightening Max 200 -> 100 invalidates Boss hp=150 only, with
+  // the exact entity/field/value/reason the panel must show.
+  const tightened = baseline.map((f) =>
+    f.name === "hp"
+      ? {
+          ...f,
+          constraints: [
+            { type: "Min", value: 0 },
+            { type: "Max", value: 100 },
+          ],
+        }
+      : f,
+  );
+  const tightImpact = computeSchemaImpact(baseline, tightened, instances);
+  eq(
+    "tightened Max invalidates one value",
+    tightImpact.invalidValues.length,
+    1,
+  );
+  eq("invalid entity is Boss", tightImpact.invalidValues[0].entityId, "ent-b");
+  eq("invalid field is hp", tightImpact.invalidValues[0].fieldName, "hp");
+  eq("invalid value is 150", tightImpact.invalidValues[0].value, 150);
+  check(
+    "reason names the bound",
+    tightImpact.invalidValues[0].reason.includes("<= 100"),
+  );
+
+  // AC1/AC3: changing hp to String invalidates both numeric values;
+  // removing label reports preserved values instead of deleting them.
+  const typeChangedAndRemoved = [
+    {
+      name: "hp",
+      field_type: "String" as unknown,
+      default: "",
+      constraints: [] as Array<{ type: string; value?: number }>,
+    },
+    baseline[2],
+  ];
+  const changedImpact = computeSchemaImpact(
+    baseline,
+    typeChangedAndRemoved,
+    instances,
+  );
+  eq(
+    "type change invalidates both hp values",
+    changedImpact.invalidValues.length,
+    2,
+  );
+  check(
+    "reason expects a string",
+    changedImpact.invalidValues[0].reason.includes("expected a string"),
+  );
+  eq("one removed field", changedImpact.removedFields.length, 1);
+  eq(
+    "removed field is label",
+    changedImpact.removedFields[0].fieldName,
+    "label",
+  );
+  eq(
+    "removed values stay accounted on both entities",
+    changedImpact.removedFields[0].entityLabels.length,
+    2,
+  );
+  check(
+    "removed entities labelled with ids",
+    changedImpact.removedFields[0].entityLabels[0].includes("ent-a"),
+  );
+
+  // AC2: draft-default gate mirrors Rust (F32 default "fast" invalid;
+  // null default is "no default declared" and never judged here).
+  const badDefault = validateValueForDraftField(
+    { name: "speed", field_type: "F32", default: "fast", constraints: [] },
+    "fast",
+  );
+  check(
+    "F32 string default invalid",
+    badDefault.status === "invalid" &&
+      badDefault.reason.includes("expected a number"),
+  );
+  const goodDefault = validateValueForDraftField(
+    { name: "speed", field_type: "F32", default: 5, constraints: [] },
+    5,
+  );
+  eq("F32 numeric default ok", goodDefault.status, "ok");
+  const enumValue = validateValueForDraftField(
+    {
+      name: "mode",
+      field_type: { variants: ["idle"] },
+      default: "idle",
+      constraints: [],
+    },
+    "anything",
+  );
+  eq("Enum values never judged in panel", enumValue.status, "unsupported");
+
+  // AC3: unknown top-level schema keys survive an edit-save cycle.
+  const extras = preservedSchemaExtras({
+    version: "0.1",
+    future_top: { x: 1 },
+    type_id: "game.Old",
+    fields: [],
+    kind: "simple",
+  });
+  eq("version preserved", extras.version, "0.1");
+  check("future key preserved", (extras.future_top as { x: number }).x === 1);
+  check(
+    "managed keys excluded",
+    !("type_id" in extras) && !("fields" in extras),
+  );
+
   console.log(
-    `FIELD-VALIDATION NODE PROOF (TASK-540): PASS (${assertions} assertions)`,
+    `FIELD-VALIDATION NODE PROOF (TASK-540+TASK-784): PASS (${assertions} assertions)`,
   );
 }
 

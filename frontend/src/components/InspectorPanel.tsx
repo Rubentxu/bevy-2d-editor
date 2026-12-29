@@ -33,7 +33,9 @@ import {
 import ComponentCard, { type FieldOverrideDetail } from "./ComponentCard";
 import AddComponentButton from "./AddComponentButton";
 import ComponentEditor from "./ComponentEditor";
-import SchemaAuthoringPanel from "./SchemaAuthoringPanel";
+import SchemaAuthoringPanel, {
+  type ComponentSchema,
+} from "./SchemaAuthoringPanel";
 import RuntimePreviewInspector from "./RuntimePreviewInspector";
 import InspectorSection from "./InspectorSection";
 import LogicBindingSection from "./Inspector/LogicBindingSection";
@@ -821,6 +823,35 @@ export default function InspectorPanel({
   const [componentQuery, setComponentQuery] = useState("");
   const [showSchemaPanel, setShowSchemaPanel] = useState(false);
   const [schemaRefreshKey, setSchemaRefreshKey] = useState(0);
+  // TASK-784 (AC1): schema opened from a component card on the
+  // selected entity. Closing/saving only clears this context — the
+  // selection (`selectedId`) is never touched, so the user returns
+  // to the same entity they opened the schema from.
+  const [editingSchemaFromEntity, setEditingSchemaFromEntity] = useState<{
+    typeId: string;
+    entityId: string;
+    entityName: string;
+  } | null>(null);
+  const editingSchemaInstances = useMemo(() => {
+    if (!editingSchemaFromEntity || !scene) return undefined;
+    const instances: Array<{
+      entityId: string;
+      entityName: string;
+      values: Record<string, unknown>;
+    }> = [];
+    for (const sceneEntity of scene.entities) {
+      for (const component of sceneEntity.components) {
+        if (component.type_id === editingSchemaFromEntity.typeId) {
+          instances.push({
+            entityId: sceneEntity.id,
+            entityName: sceneEntity.name,
+            values: (component.values ?? {}) as Record<string, unknown>,
+          });
+        }
+      }
+    }
+    return instances;
+  }, [editingSchemaFromEntity, scene]);
   const [overrideIssues, setOverrideIssues] = useState<OverrideIssue[]>([]);
   // TASK-79 AC3: user-visible outcome of the last Rebind attempt.
   const [rebindNotice, setRebindNotice] = useState<string | null>(null);
@@ -1660,6 +1691,16 @@ export default function InspectorPanel({
                           ? () => onJumpToSource(c.type_id)
                           : undefined
                       }
+                      onEditSchema={
+                        c.type_id.startsWith("editor.")
+                          ? undefined
+                          : () =>
+                              setEditingSchemaFromEntity({
+                                typeId: c.type_id,
+                                entityId: entity.id,
+                                entityName: entity.name,
+                              })
+                      }
                     />
                   ))}
                 </InspectorSection>
@@ -1696,6 +1737,16 @@ export default function InspectorPanel({
                           onJumpToSource
                             ? () => onJumpToSource(c.type_id)
                             : undefined
+                        }
+                        onEditSchema={
+                          c.type_id.startsWith("editor.")
+                            ? undefined
+                            : () =>
+                                setEditingSchemaFromEntity({
+                                  typeId: c.type_id,
+                                  entityId: entity.id,
+                                  entityName: entity.name,
+                                })
                         }
                       />
                     ))}
@@ -2134,6 +2185,24 @@ export default function InspectorPanel({
           onClose={() => setShowSchemaPanel(false)}
           onSaved={() => {
             setShowSchemaPanel(false);
+            setSchemaRefreshKey((k) => k + 1);
+          }}
+        />
+      )}
+      {/* TASK-784 (AC1): schema opened from a component card. The
+          panel loads the schema by type_id; closing/saving clears
+          only this context and the same entity stays selected. */}
+      {editingSchemaFromEntity && (
+        <SchemaAuthoringPanel
+          mode="edit"
+          initial={
+            { type_id: editingSchemaFromEntity.typeId } as ComponentSchema
+          }
+          affectedInstances={editingSchemaInstances}
+          openedFromEntityLabel={`${editingSchemaFromEntity.entityName} (${editingSchemaFromEntity.entityId})`}
+          onClose={() => setEditingSchemaFromEntity(null)}
+          onSaved={() => {
+            setEditingSchemaFromEntity(null);
             setSchemaRefreshKey((k) => k + 1);
           }}
         />

@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useMemo } from "react";
 import SchemaFieldRow, {
   DraftField,
   FieldType,
@@ -14,6 +14,15 @@ import {
 } from "../services/scene-components";
 import type { SceneAssetCatalogEntry } from "../services/scene-assets";
 import { bridge, callBridge, callBridgeSync } from "../services/bridge-call";
+import {
+  computeSchemaImpact,
+  entityLabel,
+  preservedSchemaExtras,
+  supportedFieldTypeName,
+  validateValueForDraftField,
+  type AffectedInstance,
+  type DraftFieldLike,
+} from "./schemaImpact";
 
 export interface ComponentSchema {
   type_id: string;
@@ -43,6 +52,15 @@ interface Props {
   initial?: ComponentSchema;
   onClose: () => void;
   onSaved: (schemaData?: ComponentSchema) => void;
+  /**
+   * TASK-784 (AC1): entities already carrying this schema's component
+   * in the current scene (`{entityId, entityName, values}`), used to
+   * show the change scope and which existing values would become
+   * invalid. When omitted, the panel shows the generic scope text.
+   */
+  affectedInstances?: AffectedInstance[];
+  /** TASK-784 (AC1): label of the entity the panel was opened from. */
+  openedFromEntityLabel?: string;
 }
 
 interface ValidationErrors {
@@ -73,11 +91,50 @@ function convertConstraint(
   }
 }
 
+/**
+ * TASK-784 (AC3): hydrate one loaded field. Supported types become
+ * editable draft fields; anything else (Rust `Enum {...}`,
+ * `ComponentRef` type-id strings, unknown shapes) keeps the verbatim
+ * definition in `rawFieldDef` so it renders read-only with a
+ * diagnostic and survives a save unchanged.
+ */
+function toDraftField(f: FieldDef): DraftField {
+  const rawType: unknown = (f as { field_type: unknown }).field_type;
+  if (!supportedFieldTypeName(rawType)) {
+    return {
+      id: generateId(),
+      name: f.name ?? "",
+      field_type: "String",
+      default: f.default,
+      constraints: [],
+      rawFieldDef: f,
+    };
+  }
+  return {
+    id: generateId(),
+    name: f.name,
+    field_type: rawType as FieldType,
+    default: f.default,
+    constraints: (f.constraints ?? []).map(convertConstraint),
+  };
+}
+
+function toBaselineFields(fields: FieldDef[]): DraftFieldLike[] {
+  return fields.map((f) => ({
+    name: f.name,
+    field_type: (f as { field_type: unknown }).field_type,
+    default: f.default,
+    constraints: (f.constraints ?? []).map(convertConstraint),
+  }));
+}
+
 export default function SchemaAuthoringPanel({
   mode,
   initial,
   onClose,
   onSaved,
+  affectedInstances,
+  openedFromEntityLabel,
 }: Props) {
   const [typeId, setTypeId] = useState(initial?.type_id ?? "");
   const [displayName, setDisplayName] = useState(initial?.display_name ?? "");
@@ -86,16 +143,22 @@ export default function SchemaAuthoringPanel({
   );
   const [fields, setFields] = useState<DraftField[]>(() => {
     if (initial?.fields) {
-      return initial.fields.map((f) => ({
-        id: generateId(),
-        name: f.name,
-        field_type: f.field_type,
-        default: f.default,
-        constraints: f.constraints.map(convertConstraint),
-      }));
+      return initial.fields.map(toDraftField);
     }
     return [];
   });
+  // TASK-784: loaded field definitions (baseline for impact diff).
+  const [baselineFields, setBaselineFields] = useState<DraftFieldLike[]>(() =>
+    initial?.fields ? toBaselineFields(initial.fields) : [],
+  );
+  // TASK-784 (AC3): unknown top-level schema keys preserved on save.
+  const [preservedExtras, setPreservedExtras] = useState<
+    Record<string, unknown>
+  >(() =>
+    preservedSchemaExtras(
+      initial ? (initial as unknown as Record<string, unknown>) : undefined,
+    ),
+  );
   const [errors, setErrors] = useState<ValidationErrors>({});
   const [isBuiltin, setIsBuiltin] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
@@ -174,18 +237,21 @@ export default function SchemaAuthoringPanel({
         setTypeId(schema.type_id);
         setDisplayName(schema.display_name);
         setExportsToBevy(schema.exports_to_bevy);
-
-        // Convert fields from Rust format to DraftField format. Reuses the
-        // module-scoped convertConstraint() so both hydration paths stay in sync.
-        setFields(
-          schema.fields.map((f: FieldDef) => ({
-            id: generateId(),
-            name: f.name,
-            field_type: f.field_type,
-            default: f.default,
-            constraints: f.constraints.map(convertConstraint),
-          })),
+        // TASK-784: hydrate the SceneComponent identity too — without
+        // this, editing a field of a scene_component schema silently
+        // downgraded it to Simple on save.
+        setSchemaKind(schema.kind ?? "simple");
+        setBoundSceneAssetRef(schema.bound_scene_asset_ref ?? "");
+        setAutoSpawn(schema.auto_spawn ?? true);
+        setPreservedExtras(
+          preservedSchemaExtras(schema as Record<string, unknown>),
         );
+
+        // Convert fields from Rust format to DraftField format.
+        // Unsupported types stay verbatim (toDraftField, AC3).
+        const loadedFields: FieldDef[] = schema.fields ?? [];
+        setFields(loadedFields.map(toDraftField));
+        setBaselineFields(toBaselineFields(loadedFields));
 
         setIsBuiltin(
           typeof bridge()?.["is_builtin_type"] === "function"
@@ -231,6 +297,30 @@ export default function SchemaAuthoringPanel({
         fieldErrors[i] = `Duplicate field name: '${f.name}'`;
       } else {
         fieldNames.add(f.name);
+      }
+      // TASK-784 (AC2): a non-null default must match its declared
+      // type — the same gate Rust applies at registration
+      // (`validate_component_schema`). Unsupported verbatim fields
+      // are not judged here; Rust judges their raw definitions.
+      if (
+        !fieldErrors[i] &&
+        f.rawFieldDef === undefined &&
+        f.default !== null &&
+        f.default !== undefined
+      ) {
+        const verdict = validateValueForDraftField(
+          {
+            name: f.name,
+            field_type: f.field_type,
+            default: f.default,
+            constraints: f.constraints,
+          },
+          f.default,
+        );
+        if (verdict.status === "invalid") {
+          fieldErrors[i] =
+            `Default is incompatible with ${f.field_type}: ${verdict.reason}`;
+        }
       }
     });
     if (Object.keys(fieldErrors).length > 0) {
@@ -340,6 +430,26 @@ export default function SchemaAuthoringPanel({
     }
     return true;
   })();
+
+  // TASK-784 (AC1): live impact of the current draft over the
+  // entities already carrying this component (edit mode only).
+  const impact = useMemo(() => {
+    if (mode !== "edit") return null;
+    const draftLike: DraftFieldLike[] = fields.map((f) => ({
+      name: f.name,
+      field_type:
+        f.rawFieldDef !== undefined
+          ? (f.rawFieldDef as { field_type: unknown }).field_type
+          : f.field_type,
+      default: f.default,
+      constraints: f.constraints,
+    }));
+    return computeSchemaImpact(
+      baselineFields,
+      draftLike,
+      affectedInstances ?? [],
+    );
+  }, [mode, fields, baselineFields, affectedInstances]);
 
   function handleFieldChange(index: number, updated: DraftField) {
     setFields((prev) => {
@@ -455,24 +565,38 @@ export default function SchemaAuthoringPanel({
       });
     };
 
-    const schema: ComponentSchema = {
+    // TASK-784 (AC3): unsupported fields go back verbatim; unknown
+    // top-level keys from the loaded revision are preserved around
+    // the managed keys instead of being dropped on save.
+    const managed: Record<string, unknown> = {
       type_id: typeId,
       display_name: displayName,
       exports_to_bevy: exportsToBevy,
-      version: "0.1",
       kind: schemaKind,
       bound_scene_asset_ref:
         schemaKind === "scene_component" && boundSceneAssetRef
           ? boundSceneAssetRef
           : undefined,
       auto_spawn: schemaKind === "scene_component" ? autoSpawn : true,
-      fields: fields.map((f) => ({
-        name: f.name,
-        field_type: f.field_type,
-        default: f.default,
-        constraints: buildConstraints(f.constraints),
-      })),
+      fields: fields.map((f) =>
+        f.rawFieldDef !== undefined
+          ? f.rawFieldDef
+          : {
+              name: f.name,
+              field_type: f.field_type,
+              default: f.default,
+              constraints: buildConstraints(f.constraints),
+            },
+      ),
     };
+    const payload: Record<string, unknown> = {
+      ...preservedExtras,
+      ...managed,
+    };
+    if (!("version" in payload)) {
+      payload.version = "0.1";
+    }
+    const schema = payload as ComponentSchema & Record<string, unknown>;
 
     try {
       // Register the schema in memory
@@ -523,6 +647,12 @@ export default function SchemaAuthoringPanel({
     >
       <div className="panel-content">
         <h2>{mode === "create" ? "Create New Schema" : "Edit Schema"}</h2>
+        {openedFromEntityLabel && (
+          <p className="schema-opened-from" data-testid="schema-opened-from">
+            Opened from entity {openedFromEntityLabel}. Closing or saving
+            returns to the same entity.
+          </p>
+        )}
 
         {errors.general && <div className="schema-error">{errors.general}</div>}
 
@@ -687,6 +817,96 @@ export default function SchemaAuthoringPanel({
             <label htmlFor="exports_to_bevy">Export to Bevy</label>
           </div>
         </div>
+
+        {mode === "edit" && impact && (
+          <div className="schema-impact" data-testid="schema-impact">
+            <strong>Scope of this change</strong>
+            <p data-testid="schema-impact-scope">
+              {affectedInstances !== undefined
+                ? `This schema is used by ${impact.scopeEntities.length} ${
+                    impact.scopeEntities.length === 1 ? "entity" : "entities"
+                  } in the current scene${
+                    impact.scopeEntities.length > 0
+                      ? `: ${impact.scopeEntities
+                          .slice(0, 8)
+                          .map((e) => entityLabel(e.entityId, e.entityName))
+                          .join(", ")}${
+                          impact.scopeEntities.length > 8
+                            ? `, … (+${impact.scopeEntities.length - 8} more)`
+                            : ""
+                        }`
+                      : ""
+                  }. The change applies to every entity using ${typeId}.`
+                : `The change applies to every entity using ${typeId}. Existing values stay in place unless a field's type or constraints change below.`}
+            </p>
+            {impact.invalidValues.length > 0 && (
+              <div
+                className="schema-impact-invalid"
+                data-testid="schema-impact-invalid"
+                role="alert"
+              >
+                <strong>
+                  {impact.invalidValues.length} existing{" "}
+                  {impact.invalidValues.length === 1 ? "value" : "values"} would
+                  become invalid:
+                </strong>
+                <ul>
+                  {impact.invalidValues.slice(0, 20).map((entry, idx) => (
+                    <li key={idx}>
+                      {entityLabel(entry.entityId, entry.entityName)} ·{" "}
+                      {entry.fieldName}: {JSON.stringify(entry.value)} —{" "}
+                      {entry.reason}
+                    </li>
+                  ))}
+                </ul>
+                {impact.invalidValues.length > 20 && (
+                  <span>… (+{impact.invalidValues.length - 20} more)</span>
+                )}
+              </div>
+            )}
+            {impact.removedFields.length > 0 && (
+              <div
+                className="schema-impact-removed"
+                data-testid="schema-impact-removed"
+              >
+                <ul>
+                  {impact.removedFields.map((removed) => (
+                    <li key={removed.fieldName}>
+                      Field &quot;{removed.fieldName}&quot; removed:{" "}
+                      {removed.entityLabels.length > 0
+                        ? `values on ${removed.entityLabels.join(", ")} are kept as unknown data (not deleted).`
+                        : "no entity carries a value for it."}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            {impact.unsupportedFields.length > 0 && (
+              <div
+                className="schema-impact-unsupported"
+                data-testid="schema-impact-unsupported"
+                role="status"
+              >
+                <ul>
+                  {impact.unsupportedFields.map((unsupported) => (
+                    <li key={unsupported.fieldName}>
+                      Field &quot;{unsupported.fieldName}&quot; (
+                      {unsupported.rawTypeLabel}) has no supported editor here:
+                      read-only, preserved unchanged on save.
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            {impact.addedFields.length > 0 && (
+              <p data-testid="schema-impact-added">
+                New fields: {impact.addedFields.join(", ")}. Existing components
+                keep their current values; new fields apply when the component
+                is added to an entity.
+              </p>
+            )}
+          </div>
+        )}
 
         <div className="fields-header">
           <h3>Fields</h3>
