@@ -137,6 +137,10 @@ export default function PhysicsStudioPanel({ onClose }: Props) {
     null,
   );
   const [overlay, setOverlay] = useState<OverlayView | null>(null);
+  // Bumped by every refreshAll so undo/redo (same collider, same
+  // tolerance) still refetch the overlay instead of serving the
+  // pre-undo bake.
+  const [overlayEpoch, setOverlayEpoch] = useState(0);
   const [toleranceText, setToleranceText] = useState("");
   const [showContour, setShowContour] = useState(true);
   const [showSimplified, setShowSimplified] = useState(true);
@@ -187,6 +191,7 @@ export default function PhysicsStudioPanel({ onClose }: Props) {
   }, [selectedEntityId, selectedColliderId]);
 
   const refreshAll = useCallback(() => {
+    setOverlayEpoch((e) => e + 1);
     const studio = bridgeCall("get_physics_studio");
     const colliderList = studio.ok ? (studio.colliders ?? []) : [];
     if (studio.ok) setColliders(colliderList);
@@ -247,7 +252,7 @@ export default function PhysicsStudioPanel({ onClose }: Props) {
     } else if (!res.ok) {
       setError(errorMessage(res.error));
     }
-  }, [selectedColliderId, tolerance]);
+  }, [selectedColliderId, tolerance, overlayEpoch]);
 
   // Load the selected sprite's texture for the stage + alpha trace.
   useEffect(() => {
@@ -383,8 +388,25 @@ export default function PhysicsStudioPanel({ onClose }: Props) {
     setStatus(okText);
   }, []);
 
-  const handleTrace = () => {
-    const img = imageRef.current;
+  const handleTrace = async () => {
+    if (!selectedEntity) {
+      setError("No hay imagen de sprite cargada para trazar.");
+      return;
+    }
+    // The stage <image> can render before the probe <img> finished
+    // decoding; load/decode on demand so a click never races it.
+    let img = imageRef.current;
+    if (!img && imageUrl) {
+      const probe = new Image();
+      probe.src = imageUrl;
+      try {
+        await probe.decode();
+        img = probe;
+        imageRef.current = probe;
+      } catch {
+        img = null;
+      }
+    }
     if (!img || !selectedEntity) {
       setError("No hay imagen de sprite cargada para trazar.");
       return;
