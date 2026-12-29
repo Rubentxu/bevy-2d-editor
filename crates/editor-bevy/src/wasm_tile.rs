@@ -440,10 +440,10 @@ fn run_level_mutation(
         Ok(revision) => revision,
         Err(message) => return level_store_error(message),
     };
-    if let Some(expected) = expected_revision {
-        if expected != before_revision {
-            return level_revision_conflict_error(expected, &before_revision);
-        }
+    if let Some(expected) = expected_revision
+        && expected != before_revision
+    {
+        return level_revision_conflict_error(expected, &before_revision);
     }
     // Apply on a clone: a rejected command leaves the focused document
     // untouched (nothing is committed or logged).
