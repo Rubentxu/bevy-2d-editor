@@ -1,9 +1,10 @@
 ---
 id: TASK-743
 title: Aislar apply-back y deltas observados del runtime
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-28T21:49:16Z'
+updated_date: '2026-12-29T00:04:45Z'
 labels:
   - r26
   - r26-b28
@@ -37,7 +38,13 @@ Entregar revisión exacta, pruebas ejecutadas y resultado por AC, evidencia de e
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Extraer lectura de baseline/delta y política de elegibilidad sin duplicar changesets ni autoridad de documento.
-- [ ] #2 Preservar comparación, selección, revisión, Apply Back y diagnóstico de cambios no elegibles.
-- [ ] #3 Unitarios de diff y recorrido de aplicación de cambio con evidencia.
+- [x] #1 Extraer lectura de baseline/delta y política de elegibilidad sin duplicar changesets ni autoridad de documento.
+- [x] #2 Preservar comparación, selección, revisión, Apply Back y diagnóstico de cambios no elegibles.
+- [x] #3 Unitarios de diff y recorrido de aplicación de cambio con evidencia.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Cerrada; integrada como 0e6fb31 (candidato f3e5bb4 de worktree aislado vía índice temporal; merge-tree limpio vs ad5b6ca). Nuevo seam preview_apply_back.rs (patrón #[path] de 738/742) con baselines y deltas observados verbatim; documento solo lectura, sin construir ChangeSets aquí; rutas preview_runtime:: y wasm intactos (check editor-wasm OK). Evidencia: 8 unitarios nuevos, lib editor-bevy 637 passed/1 ignored, integración runtime_delta_wiring/tunable_baselines/apply_back_policy y cohortes semánticas verdes. AC2 focal; E2E GUI de Apply Back NOT_RUN (capa no tocada). Hallazgo preservado sin cambio: delta de campo duplicado si falta el componente entero (conviene ficha propia si se corrige).
+<!-- SECTION:FINAL_SUMMARY:END -->
