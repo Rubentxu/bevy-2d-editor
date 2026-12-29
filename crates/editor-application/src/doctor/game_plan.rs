@@ -389,7 +389,35 @@ impl Snapshot {
             campaign: None,
             diagnostics: Vec::new(),
         };
-        let entries = store.list("")?;
+        let mut entries = store.list("")?;
+        // TASK-750: a directory with its own `project.json` at depth
+        // > 0 is a nested subproject (e.g. `gravedad/project/`,
+        // TASK-590), a separate project root rather than part of the
+        // container project. Everything under it is outside this
+        // project's snapshot: it is neither classified nor recorded
+        // as an input, so scene ids/assets from a nested project
+        // cannot collide with or shadow the container's own files.
+        // The root manifest (`project.json` at depth 0) defines the
+        // container itself and never creates a boundary; the same
+        // project opened as its own root still sees its files.
+        let nested_prefixes: Vec<String> = entries
+            .iter()
+            .filter_map(|entry| {
+                let path = entry.path.as_str();
+                if path == "project.json" {
+                    return None;
+                }
+                path.strip_suffix("/project.json")
+                    .map(|dir| format!("{dir}/"))
+            })
+            .collect();
+        if !nested_prefixes.is_empty() {
+            entries.retain(|entry| {
+                !nested_prefixes
+                    .iter()
+                    .any(|prefix| entry.path.starts_with(prefix.as_str()))
+            });
+        }
         snapshot.paths = entries.iter().map(|e| e.path.clone()).collect();
         for entry in &entries {
             if !entry.path.ends_with(".json") {

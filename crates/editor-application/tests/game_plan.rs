@@ -283,6 +283,100 @@ fn lumi_campana_resolves_real_project() {
     assert_eq!(plan.fingerprint, again.fingerprint, "deterministic plan");
 }
 
+/// TASK-750: a nested subproject is a separate project root, not
+/// part of the container's snapshot. The container plan must classify
+/// only its own scenes (no duplicate id, no nested input paths), and
+/// the same subproject opened as its own root must still resolve its
+/// scenes standalone.
+#[test]
+fn nested_subproject_is_excluded_from_container_and_resolves_standalone() {
+    use editor_application::adapters::filesystem::FilesystemProjectStore;
+    let root = temp_project_dir("nested-subproject");
+    let nested = root.join("gravedad/project");
+    std::fs::create_dir_all(root.join("scenes")).unwrap();
+    std::fs::create_dir_all(root.join("tpl")).unwrap();
+    std::fs::create_dir_all(nested.join("scenes")).unwrap();
+    std::fs::create_dir_all(nested.join("tpl")).unwrap();
+    std::fs::write(root.join("tpl/player"), b"player").unwrap();
+    std::fs::write(nested.join("tpl/player"), b"player").unwrap();
+    std::fs::write(
+        root.join("project.json"),
+        br#"{"version":"0.1","name":"Root","scenes":["shared"],"active_scene":"shared"}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("scenes/shared.scene.json"),
+        scene_json("shared", json!([entity("root-e1", json!([]))])),
+    )
+    .unwrap();
+    std::fs::write(
+        nested.join("project.json"),
+        br#"{"version":"0.1","name":"Nested","scenes":["shared"],"active_scene":"shared"}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        nested.join("scenes/shared.scene.json"),
+        scene_json(
+            "shared",
+            json!([
+                entity("nested-e1", json!([])),
+                entity("nested-e2", json!([]))
+            ]),
+        ),
+    )
+    .unwrap();
+
+    let store = FilesystemProjectStore::new(&root).expect("root store");
+    let plan = build_game_plan(&store, &request_with_store_template()).unwrap();
+    let ids: Vec<&str> = plan.scenes.iter().map(|s| s.scene_id.as_str()).collect();
+    assert_eq!(ids, ["shared"], "only the root project's scene resolves");
+    assert_eq!(plan.scenes[0].path, "scenes/shared.scene.json");
+    assert_eq!(plan.scenes[0].entity_count, 1, "root scene body wins");
+    assert_eq!(
+        plan.start_scene.as_ref().expect("start").path,
+        "scenes/shared.scene.json"
+    );
+    assert!(
+        !has_kind(&plan, PlanDiagnosticKind::DuplicateId),
+        "nested subproject scene must not collide: {:?}",
+        plan.diagnostics
+    );
+    assert!(
+        plan.diagnostics.iter().all(|d| !d
+            .origin_path
+            .as_deref()
+            .is_some_and(|p| p.starts_with("gravedad/project/"))),
+        "no diagnostics from nested subproject: {:?}",
+        plan.diagnostics
+    );
+    assert!(
+        plan.inputs
+            .iter()
+            .all(|input| !input.path.starts_with("gravedad/project/")),
+        "nested files must not enter plan inputs: {:?}",
+        plan.inputs
+    );
+
+    // The nested subproject is usable standalone when it is the root.
+    let nested_store = FilesystemProjectStore::new(&nested).expect("nested store");
+    let nested_plan = build_game_plan(&nested_store, &request_with_store_template()).unwrap();
+    assert_eq!(
+        nested_plan
+            .scenes
+            .iter()
+            .map(|s| s.scene_id.as_str())
+            .collect::<Vec<_>>(),
+        ["shared"]
+    );
+    assert_eq!(nested_plan.scenes[0].path, "scenes/shared.scene.json");
+    assert_eq!(
+        nested_plan.scenes[0].entity_count, 2,
+        "standalone nested root resolves its own scene body"
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// Generic project with no fixed store paths: custom scene dir,
 /// custom manifest name, custom audio dir. Discovery is by JSON
 /// shape, so nothing here assumes `scenes/` or `campana.json`.
