@@ -1651,6 +1651,14 @@ async function doInitEngine(
     emitSceneChanged();
     return result;
   };
+  bridgeApi.sprite_studio_set_frame_duration = (
+    frame: number,
+    durationMs: number,
+  ) => {
+    const result = wasm.sprite_studio_set_frame_duration(frame, durationMs);
+    emitSceneChanged();
+    return result;
+  };
   bridgeApi.sprite_studio_flip_frame = (frame: number, vertical: boolean) => {
     const result = wasm.sprite_studio_flip_frame(frame, vertical);
     emitSceneChanged();

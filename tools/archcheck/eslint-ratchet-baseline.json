@@ -284,13 +284,6 @@
       "reason": "pre-existing react/no-unescaped-entities violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
     },
     {
-      "file": "frontend/src/components/SpriteStudioPanel.tsx",
-      "rule": "@typescript-eslint/no-explicit-any",
-      "max": 5,
-      "owner": "quality",
-      "reason": "pre-existing @typescript-eslint/no-explicit-any violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
-    },
-    {
       "file": "frontend/src/components/StatusBar.tsx",
       "rule": "@typescript-eslint/no-unused-vars",
       "max": 2,
