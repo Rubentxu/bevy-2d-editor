@@ -1,11 +1,11 @@
 ---
 id: TASK-782
 title: Abrir la definición de un recurso desde una instancia y regresar
-status: In Progress
+status: Done
 assignee:
   - mcode-goal
 created_date: '2026-12-29T10:46:02Z'
-updated_date: '2026-12-29T13:16:09Z'
+updated_date: '2026-12-29T15:54:51Z'
 labels:
   - estudios-2d
   - recursos
@@ -51,3 +51,9 @@ Reserva mcode-goal (goal tg_lm5nlsvtramy8ngr3b): lote 2; worktree aislado /var/t
 
 ---
 <!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Receipts quick+contracts valid for HEAD 322ab5642582 tree 34be3e0c8b5c; closed via scripts/backlog-close.mjs 2026-12-29. Integrada en origin/main: rebase sobre 54dac70, HEAD 322ab564258250aed99c8ca0972e1a00acb12dbb tree 34be3e0c8b5c7d139c5a5693d052215859c53d69fa802ad02f780b63cb5cd858. Verificado en esta ronda sobre el árbol rebasado: inventory() specs 291/291 rust 247 configs 95, budget --check PASS, orphans PASS, inventory.test.mjs 126/126, cargo focal editor-model scene_asset 37 + editor-bevy 8 + authoring_cli 7, tsc --noEmit 0, Playwright playwright.task782.config.ts 3/3 (AC1/AC2/AC3). Gates: bld rust pipelinek run pipelines/ci/quick.pipeline.kts SUCCESS y pipelines/gates/contracts.pipeline.kts SUCCESS, recibos quick.json+contracts.json validos para HEAD+tree; lane opensandbox-provider-tests NOT_RUN 0/16 (TASK189_TEST_OPENSANDBOX_URL no fijada). Push ff 54dac70..322ab56.
+<!-- SECTION:FINAL_SUMMARY:END -->
