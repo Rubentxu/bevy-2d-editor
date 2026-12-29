@@ -1,9 +1,11 @@
 ---
 id: TASK-765
 title: Pasar un fotograma de Sprite a Atlas conservando su procedencia
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - mcode-goal
 created_date: '2026-12-29T10:45:57Z'
+updated_date: '2026-12-29T13:30:20Z'
 labels:
   - estudios-2d
   - atlas
@@ -38,3 +40,15 @@ Un responsable por tarea. Coordinar cambios compartidos antes de escribir. Mante
 - [ ] #2 Repetir la selección por referencia y revisión en Rust y lote nativo. Comparar dimensiones y bytes decodificados del recorte resultante con el cuadro elegido.
 - [ ] #3 Reintentar no duplica fuentes. Rechazar origen retirado o salida fuera del proyecto sin sobrescribir el último resultado válido. En web distinguir plan y escritura delegada.
 <!-- AC:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+created: 2026-12-29T13:30:20Z
+
+---
+
+Reserva mcode-goal (goal tg_lm5nlsvtramy8ngr3b): lote 3; worktree aislado /var/tmp/mcode-765; no duplicar.
+
+---
+<!-- COMMENTS:END -->
