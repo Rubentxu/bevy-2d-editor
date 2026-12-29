@@ -17,6 +17,7 @@ use wasm_bindgen::prelude::*;
 use editor_model::command::{Command, CommandEnvelope, CommandMetadata};
 use editor_model::sprite::{
     BrushShape, BrushSpec, SpriteDocument, SpriteOp, SpriteSession, SpriteStudioState, Symmetry,
+    sprite_revision,
 };
 
 fn current_state() -> Option<SpriteStudioState> {
@@ -27,6 +28,7 @@ fn ok_response(state: &SpriteStudioState) -> String {
     serde_json::json!({
         "ok": true,
         "state": state,
+        "revision": sprite_revision(&state.document),
     })
     .to_string()
 }
@@ -111,8 +113,13 @@ fn validate_studio_canvas(width: u32, height: u32) -> Result<(), String> {
 #[wasm_bindgen]
 pub fn get_sprite_studio() -> String {
     match current_state() {
-        Some(state) => serde_json::json!({ "ok": true, "state": state }).to_string(),
-        None => serde_json::json!({ "ok": true, "state": null }).to_string(),
+        Some(state) => serde_json::json!({
+            "ok": true,
+            "state": state,
+            "revision": sprite_revision(&state.document),
+        })
+        .to_string(),
+        None => serde_json::json!({ "ok": true, "state": null, "revision": null }).to_string(),
     }
 }
 
@@ -312,7 +319,7 @@ pub fn sprite_studio_clear() -> String {
         metadata: CommandMetadata::now(editor_model::Principal::User),
     };
     match crate::scene_session::apply_command(&envelope) {
-        Ok(_) => serde_json::json!({ "ok": true, "state": null }).to_string(),
+        Ok(_) => serde_json::json!({ "ok": true, "state": null, "revision": null }).to_string(),
         Err(e) => err_response(e),
     }
 }

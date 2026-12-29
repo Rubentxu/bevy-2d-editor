@@ -527,6 +527,7 @@ fn hero_sources() -> Vec<AtlasSource> {
             trim_size: Size::new(64.0, 32.0),
             pivot: Pivot::new(0.5, 1.0),
             content_hash: "body-pixels-v1".to_string(),
+            provenance: None,
         },
         AtlasSource {
             id: sid("hero_arm"),
@@ -535,6 +536,7 @@ fn hero_sources() -> Vec<AtlasSource> {
             trim_size: Size::new(24.0, 28.0),
             pivot: Pivot::new(0.25, 0.75),
             content_hash: "arm-pixels-v1".to_string(),
+            provenance: None,
         },
     ]
 }

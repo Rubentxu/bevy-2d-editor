@@ -92,6 +92,13 @@ pub const SPRITE_STUDIO_KEY: &str = "sprite_studio";
 /// Declared default frames-per-second for sheet-only imports and
 /// new documents that do not state one.
 pub const DEFAULT_SPRITE_FPS: u32 = 12;
+
+/// Content revision (canonical JSON SHA-256 hex) of a sprite
+/// document (TASK-765): the single token atlas provenance compares
+/// against to identify a stale source, identical on every surface.
+pub fn sprite_revision(document: &SpriteDocument) -> String {
+    crate::revision::revision_of_json(document)
+}
 /// Duration (ms) of a frame with no explicit duration at `fps`.
 pub fn default_frame_duration_ms(fps: u32) -> u32 {
     if fps == 0 {

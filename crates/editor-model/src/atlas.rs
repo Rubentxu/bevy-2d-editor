@@ -130,11 +130,17 @@ use crate::composition::{FramePlacement, Pivot, QuarterTurn, Size};
 use crate::document::Vec2;
 use crate::ids::StableId;
 use crate::recipes::{RecipeDefinition, RecipeExecutor, RecipeId};
+use crate::sprite::{SpriteDocument, sprite_revision};
 
 /// Format version of [`AtlasPlan`] JSON.
 pub const ATLAS_PLAN_VERSION: u32 = 1;
 /// `extension_data` key the atlas studio state persists under.
 pub const ATLAS_STUDIO_KEY: &str = "atlas_studio";
+/// Provenance reference used by the active scene's Sprite Studio
+/// document (TASK-765). Sources sent from its frames carry this
+/// reference, the frame index and the sprite revision observed at
+/// selection time; staleness is judged against the live document.
+pub const SPRITE_STUDIO_REFERENCE: &str = "sprite_studio";
 /// C02 recipe kind produced by [`atlas_recipe_definition`].
 pub const ATLAS_RECIPE_KIND: &str = "atlas.pack";
 /// C02 recipe id for the atlas packer.
@@ -239,6 +245,22 @@ pub enum AtlasError {
     /// padding violation, alias inconsistency, stale studio plan).
     #[error("invalid atlas plan: {0}")]
     InvalidPlan(String),
+    /// The origin document moved on: the caller expected one revision
+    /// but the origin currently holds another (TASK-765).
+    #[error("atlas origin revision conflict for {reference}: expected {expected}, actual {actual}")]
+    RevisionConflict {
+        /// Origin reference (e.g. `sprite_studio` or a sidecar path).
+        reference: String,
+        /// Revision the caller expected.
+        expected: String,
+        /// Revision the origin currently holds.
+        actual: String,
+    },
+    /// The referenced origin document or frame is no longer present
+    /// (removed origin): the selection is rejected without touching
+    /// any previously stored result (TASK-765).
+    #[error("atlas origin removed: {0}")]
+    OriginRemoved(String),
 }
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -432,6 +454,119 @@ pub(crate) fn pot_ceil(v: u32) -> u32 {
     }
 }
 
+/// Origin link of an atlas source selected from another document
+/// (TASK-765): the reference it was selected from, the frame index
+/// and the source revision observed at selection time. The source's
+/// `content_hash` is the pixel binding (hash of the flattened frame
+/// bytes); provenance adds the identity/revision link so a later
+/// change to the origin can be detected as stale.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AtlasSourceProvenance {
+    /// Stable reference to the origin document (e.g. `sprite_studio`
+    /// for the active scene's Sprite Studio, or a project-relative
+    /// sprite sidecar path for native batches).
+    pub reference: String,
+    /// Frame index inside the referenced sprite document.
+    pub frame: usize,
+    /// Content revision of the origin document when selected.
+    pub revision: String,
+}
+
+/// Derived freshness of an atlas source's provenance link against
+/// the current origin. Never persisted: recomputed by callers from
+/// the stored provenance and the live origin.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum AtlasOriginStatus {
+    /// Hand-declared source with no provenance link.
+    Manual,
+    /// Origin still holds the recorded revision and frame.
+    Current,
+    /// Origin moved on; the source still points at the old snapshot.
+    Outdated {
+        /// Revision the origin currently holds.
+        current_revision: String,
+    },
+    /// Origin document or frame is gone and can no longer be resolved.
+    OriginRemoved,
+    /// Provenance names another origin that the caller did not resolve.
+    External,
+}
+
+/// Outcome of idempotent provenance-based source insertion (TASK-765).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AtlasSourceUpsert {
+    /// A new source was inserted.
+    Added,
+    /// An existing source for the same origin was replaced in place.
+    Updated,
+    /// An identical source for the same origin already existed.
+    Unchanged,
+}
+
+/// Deterministic source id for a sprite frame selection: retrying the
+/// same reference and frame maps onto the same identity.
+pub fn sprite_frame_source_id(reference: &str, frame: usize) -> StableId {
+    StableId::new(format!("{reference}#frame-{frame}"))
+}
+
+/// Select one frame from `doc` by reference and revision (TASK-765):
+/// returns an atlas source bound to the frame's flattened pixels
+/// (`content_hash`) and provenance (`reference`, `frame`, `revision`).
+/// Dimensions are the real canvas size — never hand-resized. A
+/// removed frame/document and a mismatched `expected_revision` are
+/// rejected loud before any state changes.
+pub fn select_sprite_frame_source(
+    reference: &str,
+    doc: &SpriteDocument,
+    frame: usize,
+    expected_revision: Option<&str>,
+) -> Result<AtlasSource, AtlasError> {
+    let id = sprite_frame_source_id(reference, frame);
+    let pixels = doc.flatten_frame(frame).map_err(|e| match e {
+        crate::sprite::SpriteError::FrameOutOfRange { index, len } => {
+            AtlasError::OriginRemoved(format!(
+                "{reference} frame {index} is no longer present (sprite has {len} frame(s))"
+            ))
+        }
+        other => AtlasError::InvalidSource {
+            id: id.clone(),
+            reason: other.to_string(),
+        },
+    })?;
+    let revision = sprite_revision(doc);
+    if let Some(expected) = expected_revision
+        && expected != revision
+    {
+        return Err(AtlasError::RevisionConflict {
+            reference: reference.to_string(),
+            expected: expected.to_string(),
+            actual: revision,
+        });
+    }
+    let width = doc.width;
+    let height = doc.height;
+    let mut raw = Vec::with_capacity(pixels.len() * 4);
+    for px in &pixels {
+        raw.extend_from_slice(px);
+    }
+    let content_hash = crate::revision::revision_of_bytes(&raw);
+    Ok(AtlasSource {
+        id,
+        source_size: Size::new(width as f32, height as f32),
+        trim_offset: Vec2::new(0.0, 0.0),
+        trim_size: Size::new(width as f32, height as f32),
+        pivot: Pivot::new(0.5, 0.5),
+        content_hash,
+        provenance: Some(AtlasSourceProvenance {
+            reference: reference.to_string(),
+            frame,
+            revision,
+        }),
+    })
+}
+
 /// One packable source frame: identity, image size, trim and pivot
 /// (the C01 frame inputs) plus a content hash for dedup/editorial
 /// fingerprinting. Sizes are whole pixels (atlas rects are integral,
@@ -455,6 +590,11 @@ pub struct AtlasSource {
     /// Empty disables dedup for this source.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub content_hash: String,
+    /// Origin link for sources selected from another document
+    /// (TASK-765). `None` for hand-declared sources; provenance is
+    /// metadata and never alters the atlas plan fingerprint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provenance: Option<AtlasSourceProvenance>,
 }
 
 impl AtlasSource {
@@ -467,6 +607,7 @@ impl AtlasSource {
             trim_size: Size::new(width as f32, height as f32),
             pivot: Pivot::new(0.5, 0.5),
             content_hash: String::new(),
+            provenance: None,
         }
     }
 
@@ -479,6 +620,38 @@ impl AtlasSource {
             trim_size: placement.trim_size,
             pivot: placement.pivot,
             content_hash: content_hash.into(),
+            provenance: None,
+        }
+    }
+
+    /// Freshness of this source's provenance against the current
+    /// origin (`reference`, its revision when present, and its frame
+    /// count). Derived, never persisted.
+    pub fn origin_status(
+        &self,
+        reference: &str,
+        current_revision: Option<&str>,
+        frame_count: usize,
+    ) -> AtlasOriginStatus {
+        let Some(provenance) = &self.provenance else {
+            return AtlasOriginStatus::Manual;
+        };
+        if provenance.reference != reference {
+            return AtlasOriginStatus::External;
+        }
+        match current_revision {
+            None => AtlasOriginStatus::OriginRemoved,
+            Some(actual) => {
+                if provenance.frame >= frame_count {
+                    AtlasOriginStatus::OriginRemoved
+                } else if actual == provenance.revision {
+                    AtlasOriginStatus::Current
+                } else {
+                    AtlasOriginStatus::Outdated {
+                        current_revision: actual.to_string(),
+                    }
+                }
+            }
         }
     }
 
@@ -819,6 +992,7 @@ impl AtlasPlan {
                 trim_size: f.trim_size,
                 pivot: f.pivot,
                 content_hash: f.content_hash.clone(),
+                provenance: None,
             })
             .collect();
         let expected = plan_fingerprint(&self.options, &sources);
@@ -2146,6 +2320,59 @@ impl AtlasStudioState {
         self.sources.push(source);
         self.plan = None;
         Ok(())
+    }
+
+    /// Insert or refresh a provenance-bearing source (TASK-765).
+    /// Idempotent retry: when a source for the same origin
+    /// (`reference` + `frame`) already exists, an identical copy is a
+    /// no-op (`Unchanged`), while a changed revision/pixels replaces
+    /// it in place (`Updated`) without duplicating the source. A
+    /// different source with the same id is never overwritten
+    /// (`DuplicateId`). Any change clears the stored plan.
+    pub fn upsert_provenance_source(
+        &mut self,
+        source: AtlasSource,
+    ) -> Result<AtlasSourceUpsert, AtlasError> {
+        source.validate()?;
+        let Some(origin) = source.provenance.clone() else {
+            return Err(AtlasError::InvalidSource {
+                id: source.id.clone(),
+                reason: "provenance source requires an origin link (reference + frame + revision)"
+                    .to_string(),
+            });
+        };
+        if origin.reference.is_empty() || origin.revision.is_empty() {
+            return Err(AtlasError::InvalidSource {
+                id: source.id.clone(),
+                reason: "provenance reference and revision must be non-empty".to_string(),
+            });
+        }
+        if let Some(index) = self.sources.iter().position(|s| {
+            s.provenance.as_ref().is_some_and(|p| {
+                p.reference == origin.reference && p.frame == origin.frame
+            })
+        }) {
+            if self.sources[index] == source {
+                return Ok(AtlasSourceUpsert::Unchanged);
+            }
+            if self
+                .sources
+                .iter()
+                .enumerate()
+                .any(|(i, s)| i != index && s.id == source.id)
+            {
+                return Err(AtlasError::DuplicateId(source.id));
+            }
+            self.sources[index] = source;
+            self.plan = None;
+            return Ok(AtlasSourceUpsert::Updated);
+        }
+        if self.sources.iter().any(|s| s.id == source.id) {
+            return Err(AtlasError::DuplicateId(source.id));
+        }
+        self.sources.push(source);
+        self.plan = None;
+        Ok(AtlasSourceUpsert::Added)
     }
 
     /// Remove a source by id; returns whether it existed. Clears any

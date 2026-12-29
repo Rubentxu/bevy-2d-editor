@@ -14,10 +14,12 @@
 use wasm_bindgen::prelude::*;
 
 use editor_model::atlas::{
-    AtlasSource, AtlasStudioState, PackAlgorithm, PackOptions, RotationPolicy,
+    AtlasError, AtlasSource, AtlasSourceUpsert, AtlasStudioState, PackAlgorithm, PackOptions,
+    RotationPolicy, SPRITE_STUDIO_REFERENCE, select_sprite_frame_source,
 };
 use editor_model::command::{Command, CommandEnvelope, CommandMetadata};
 use editor_model::ids::StableId;
+use editor_model::sprite::{SpriteStudioState, sprite_revision};
 use editor_model::texture_set::{MapKind, TextureSetConfig, TextureSetLimits, VariantSpec};
 
 fn current_state() -> Option<AtlasStudioState> {
@@ -31,11 +33,59 @@ fn occupancy_of(state: &AtlasStudioState) -> Option<f64> {
     state.plan.as_ref().map(|plan| plan.occupancy())
 }
 
+/// Freshness of every source's provenance against the live Sprite
+/// Studio document of the active scene (TASK-765). Computed in Rust
+/// from stored provenance + the current sprite revision/frame count;
+/// the panel only renders the result.
+fn statuses_with_sprite(
+    state: &AtlasStudioState,
+    sprite: Option<&SpriteStudioState>,
+) -> serde_json::Value {
+    let (current_revision, frame_count) = match sprite {
+        Some(sprite) => (
+            Some(sprite_revision(&sprite.document)),
+            sprite.document.frames.len(),
+        ),
+        None => (None, 0usize),
+    };
+    let entries: Vec<serde_json::Value> = state
+        .sources
+        .iter()
+        .map(|source| {
+            let status = source.origin_status(
+                SPRITE_STUDIO_REFERENCE,
+                current_revision.as_deref(),
+                frame_count,
+            );
+            let mut object = serde_json::to_value(&status)
+                .unwrap_or_else(|_| serde_json::json!({ "status": "external" }));
+            object["id"] = serde_json::json!(source.id.as_str());
+            object
+        })
+        .collect();
+    serde_json::json!(entries)
+}
+
+fn current_statuses(state: &AtlasStudioState) -> serde_json::Value {
+    let sprite = crate::scene_session::snapshot_active_doc()
+        .and_then(|doc| doc.sprite_studio());
+    statuses_with_sprite(state, sprite.as_ref())
+}
+
+fn attach_extra(out: &mut serde_json::Value, extra: &serde_json::Value) {
+    if let (Some(object), Some(extra_object)) = (out.as_object_mut(), extra.as_object()) {
+        for (key, value) in extra_object {
+            object.insert(key.clone(), value.clone());
+        }
+    }
+}
+
 fn ok_response(state: &AtlasStudioState) -> String {
     serde_json::json!({
         "ok": true,
         "state": state,
         "occupancy": occupancy_of(state),
+        "source_statuses": current_statuses(state),
     })
     .to_string()
 }
@@ -80,9 +130,16 @@ pub fn get_atlas_studio() -> String {
             "ok": true,
             "state": state,
             "occupancy": occupancy_of(&state),
+            "source_statuses": current_statuses(&state),
         })
         .to_string(),
-        None => serde_json::json!({ "ok": true, "state": null, "occupancy": null }).to_string(),
+        None => serde_json::json!({
+            "ok": true,
+            "state": null,
+            "occupancy": null,
+            "source_statuses": [],
+        })
+        .to_string(),
     }
 }
 
@@ -92,6 +149,79 @@ pub fn get_atlas_studio() -> String {
 pub fn atlas_studio_add_source(id: &str, width: u32, height: u32) -> String {
     let source = AtlasSource::new(StableId::new(id), width, height);
     mutate(|state| state.add_source(source))
+}
+
+/// Add (or refresh) one source selected from the active scene's
+/// Sprite Studio frame by reference and revision (TASK-765).
+/// `expected_sprite_revision` is the sprite revision the caller
+/// observed (CAS): a mismatch is rejected as a revision conflict and
+/// leaves the document — and the last valid atlas result — untouched.
+/// A removed sprite document or frame is rejected loud as an origin
+/// removal. Retrying the same reference + revision is idempotent:
+/// `upsert` reports `unchanged` and no duplicate source is added.
+#[wasm_bindgen]
+pub fn atlas_studio_add_sprite_frame(
+    frame: u32,
+    expected_sprite_revision: Option<String>,
+) -> String {
+    let Some(doc) = crate::scene_session::snapshot_active_doc() else {
+        return err_response(AtlasError::OriginRemoved(
+            "no active scene document".to_string(),
+        ));
+    };
+    let Some(sprite) = doc.sprite_studio() else {
+        return err_response(AtlasError::OriginRemoved(
+            "sprite studio document is not present in the scene".to_string(),
+        ));
+    };
+    let source = match select_sprite_frame_source(
+        SPRITE_STUDIO_REFERENCE,
+        &sprite.document,
+        frame as usize,
+        expected_sprite_revision.as_deref(),
+    ) {
+        Ok(source) => source,
+        Err(error) => return err_response(error),
+    };
+    let mut state = doc.atlas_studio().unwrap_or_default();
+    let upsert = match state.upsert_provenance_source(source.clone()) {
+        Ok(upsert) => upsert,
+        Err(error) => return err_response(error),
+    };
+    let extra = serde_json::json!({
+        "source_id": source.id.as_str(),
+        "source": source,
+        "upsert": upsert,
+        "sprite_revision": sprite_revision(&sprite.document),
+        "source_statuses": statuses_with_sprite(&state, Some(&sprite)),
+    });
+    if upsert == AtlasSourceUpsert::Unchanged {
+        let mut out = serde_json::json!({
+            "ok": true,
+            "state": state,
+            "occupancy": occupancy_of(&state),
+        });
+        attach_extra(&mut out, &extra);
+        return out.to_string();
+    }
+    let envelope = CommandEnvelope {
+        command: Command::SetAtlasStudioState {
+            state: Some(state.clone()),
+        },
+        metadata: CommandMetadata::now(editor_model::Principal::User),
+    };
+    match crate::scene_session::apply_command(&envelope) {
+        Ok(_) => {
+            let mut out = serde_json::json!({
+                "ok": true,
+                "state": state,
+                "occupancy": occupancy_of(&state),
+            });
+            attach_extra(&mut out, &extra);
+            out.to_string()
+        }
+        Err(e) => err_response(e),
+    }
 }
 
 /// Remove one frame source by id.

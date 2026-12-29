@@ -23,9 +23,11 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use editor_model::atlas::{
-    AtlasError, AtlasPlan, AtlasSheet, AtlasSource, PackAlgorithm, PackOptions, RotationPolicy,
-    pack_atlas,
+    AtlasError, AtlasPlan, AtlasSheet, AtlasSource, AtlasSourceUpsert, PackAlgorithm, PackOptions,
+    RotationPolicy, pack_atlas, select_sprite_frame_source,
 };
+use editor_model::sprite::{RgbaPixel, sprite_revision};
+use serde::{Deserialize, Serialize};
 use editor_model::composition::{Pivot, QuarterTurn, Size};
 use editor_model::document::Vec2;
 use editor_model::ids::StableId;
@@ -67,6 +69,25 @@ pub enum AtlasCliError {
     /// The pure texture-set core rejected the set (limits,
     /// variants, nine-slice, masks, splitter spec).
     TextureSet(TextureSetError),
+    /// The origin sprite sidecar/frame is missing (removed origin,
+    /// TASK-765). Nothing was written.
+    OriginMissing {
+        /// Origin path that could not be resolved.
+        path: PathBuf,
+        /// Human-readable cause.
+        message: String,
+    },
+    /// The requested output directory escapes the project root
+    /// (TASK-765). Nothing was written or overwritten.
+    OutputOutsideProject {
+        /// Requested output path.
+        path: PathBuf,
+        /// Canonical project root it must stay inside.
+        project_root: PathBuf,
+    },
+    /// Sprite sidecar loading/flattening/pixel composition failed
+    /// (TASK-765).
+    Sprite(String),
 }
 
 impl std::fmt::Display for AtlasCliError {
@@ -82,6 +103,19 @@ impl std::fmt::Display for AtlasCliError {
             AtlasCliError::SetMismatch(m) => write!(f, "texture set maps are misaligned: {m}"),
             AtlasCliError::TextureSet(e) => write!(f, "texture set failed: {e}"),
             AtlasCliError::Illuminator(m) => write!(f, "sprite illuminator failed: {m}"),
+            AtlasCliError::OriginMissing { path, message } => {
+                write!(f, "sprite origin removed ({}): {message}", path.display())
+            }
+            AtlasCliError::OutputOutsideProject {
+                path,
+                project_root,
+            } => write!(
+                f,
+                "output {} lies outside project root {}",
+                path.display(),
+                project_root.display()
+            ),
+            AtlasCliError::Sprite(m) => write!(f, "sprite origin failed: {m}"),
         }
     }
 }
@@ -225,6 +259,7 @@ pub fn pack_directory(
             trim_size,
             pivot: Pivot::new(0.5, 0.5),
             content_hash,
+            provenance: None,
         });
         images.insert(id, rgba);
     }
@@ -1187,4 +1222,338 @@ pub fn parse_height_source(raw: Option<&str>) -> Result<HeightSource, String> {
             "--height-source must be luminance, alpha or luminance_times_alpha, got {other:?}"
         )),
     }
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// Sprite frame → atlas source with provenance (TASK-765)
+// ─────────────────────────────────────────────────────────────────────────
+
+/// Format version of the on-disk atlas source manifest.
+pub const ATLAS_SOURCE_MANIFEST_VERSION: u32 = 1;
+
+/// One source recorded in `sources.json`: the provenance link plus
+/// the bound pixel metadata and crop file name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AtlasSourceManifestEntry {
+    /// Deterministic source id (reference + frame).
+    pub id: String,
+    /// Origin reference (project-relative sprite sidecar path).
+    pub reference: String,
+    /// Frame index inside the origin sprite.
+    pub frame: usize,
+    /// Origin sprite revision observed at selection time.
+    pub revision: String,
+    /// Crop width in px (exact frame canvas width).
+    pub width: u32,
+    /// Crop height in px (exact frame canvas height).
+    pub height: u32,
+    /// SHA-256 of the flattened frame RGBA bytes.
+    pub content_hash: String,
+    /// Crop PNG file name inside the output directory.
+    pub file: String,
+}
+
+/// On-disk manifest of atlas sources exported from sprite frames.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AtlasSourceManifest {
+    /// Manifest format version ([ATLAS_SOURCE_MANIFEST_VERSION]).
+    pub format_version: u32,
+    /// Sources, one entry per (reference, frame).
+    #[serde(default)]
+    pub sources: Vec<AtlasSourceManifestEntry>,
+}
+
+/// Result of one native sprite-frame → atlas-source export.
+#[derive(Debug, Clone)]
+pub struct SpriteToAtlasOutcome {
+    /// Selected source bound to frame pixels + provenance.
+    pub source: AtlasSource,
+    /// Project-relative reference of the origin sidecar.
+    pub reference: String,
+    /// Selected frame index.
+    pub frame: usize,
+    /// Origin sprite revision observed at selection time.
+    pub revision: String,
+    /// Crop width in px.
+    pub width: u32,
+    /// Crop height in px.
+    pub height: u32,
+    /// SHA-256 of the flattened frame RGBA bytes.
+    pub content_hash: String,
+    /// Added / updated / unchanged on this call.
+    pub status: AtlasSourceUpsert,
+    /// Written crop PNG path.
+    pub crop_path: PathBuf,
+    /// Written source manifest path.
+    pub manifest_path: PathBuf,
+    /// Total source entries in the manifest after the upsert.
+    pub source_count: usize,
+}
+
+fn lexical_normalize(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if matches!(out.components().next_back(), Some(Component::Normal(_))) {
+                    out.pop();
+                } else if !out.has_root() {
+                    out.push("..");
+                }
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+/// Resolve an output directory and reject anything that would land
+/// outside the project root — lexically (`..`, absolute paths) and
+/// through symlinks (including dangling targets), failing closed
+/// before any write happens (TASK-765).
+pub fn resolve_project_output(
+    project_dir: &Path,
+    output_dir: &Path,
+) -> Result<PathBuf, AtlasCliError> {
+    let root = std::fs::canonicalize(project_dir).map_err(|e| {
+        AtlasCliError::Io(format!(
+            "cannot resolve project root {}: {e}",
+            project_dir.display()
+        ))
+    })?;
+    let raw = if output_dir.is_absolute() {
+        output_dir.to_path_buf()
+    } else {
+        root.join(output_dir)
+    };
+    let candidate = lexical_normalize(&raw);
+    let reject = || AtlasCliError::OutputOutsideProject {
+        path: output_dir.to_path_buf(),
+        project_root: root.clone(),
+    };
+    if !candidate.starts_with(&root) {
+        return Err(reject());
+    }
+    let mut probe = candidate.clone();
+    loop {
+        match std::fs::canonicalize(&probe) {
+            Ok(canonical) => {
+                if !canonical.starts_with(&root) {
+                    return Err(reject());
+                }
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let dangling = std::fs::symlink_metadata(&probe)
+                    .map(|m| m.file_type().is_symlink())
+                    .unwrap_or(false);
+                if dangling {
+                    return Err(reject());
+                }
+                match probe.parent() {
+                    Some(parent) if parent != probe => probe = parent.to_path_buf(),
+                    _ => return Err(reject()),
+                }
+            }
+            Err(e) => {
+                return Err(AtlasCliError::Io(format!(
+                    "cannot resolve output {}: {e}",
+                    probe.display()
+                )));
+            }
+        }
+    }
+    Ok(candidate)
+}
+
+fn sanitize_file_component(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .take(80)
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    if cleaned.is_empty() {
+        "source".to_string()
+    } else {
+        cleaned
+    }
+}
+
+fn encode_rgba_png(
+    width: u32,
+    height: u32,
+    pixels: &[RgbaPixel],
+) -> Result<Vec<u8>, AtlasCliError> {
+    let mut raw = Vec::with_capacity(pixels.len() * 4);
+    for pixel in pixels {
+        raw.extend_from_slice(pixel);
+    }
+    let image = RgbaImage::from_raw(width, height, raw).ok_or_else(|| {
+        AtlasCliError::Sprite(format!(
+            "cannot build {width}x{height} crop image from {} pixels",
+            pixels.len()
+        ))
+    })?;
+    let mut cursor = std::io::Cursor::new(Vec::new());
+    DynamicImage::ImageRgba8(image)
+        .write_to(&mut cursor, image::ImageFormat::Png)
+        .map_err(|e| AtlasCliError::Sprite(format!("cannot encode crop PNG: {e}")))?;
+    Ok(cursor.into_inner())
+}
+
+fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), AtlasCliError> {
+    let parent = path.parent().ok_or_else(|| {
+        AtlasCliError::Compose(format!("path {} has no parent directory", path.display()))
+    })?;
+    std::fs::create_dir_all(parent)
+        .map_err(|e| AtlasCliError::Compose(format!("cannot create {}: {e}", parent.display())))?;
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("file");
+    let shadow = parent.join(format!(".{name}.tmp-{}", std::process::id()));
+    if let Err(e) = std::fs::write(&shadow, bytes) {
+        let _ = std::fs::remove_file(&shadow);
+        return Err(AtlasCliError::Compose(format!(
+            "cannot write {}: {e}",
+            shadow.display()
+        )));
+    }
+    if let Err(e) = std::fs::rename(&shadow, path) {
+        let _ = std::fs::remove_file(&shadow);
+        return Err(AtlasCliError::Compose(format!(
+            "cannot replace {}: {e}",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+/// Select one sprite frame by reference + revision and export it as
+/// an atlas source crop inside the project (TASK-765): the PNG holds
+/// the flattened frame pixels at the exact canvas size (never
+/// hand-resized), and `sources.json` keeps one provenance entry per
+/// (reference, frame) — retries do not duplicate sources. A removed
+/// origin, stale expected revision or output outside the project is
+/// rejected before any write, preserving the last valid result.
+pub fn export_sprite_frame_to_atlas(
+    project_dir: &Path,
+    sprite_path: &Path,
+    frame: usize,
+    expected_revision: Option<&str>,
+    output_dir: &Path,
+) -> Result<SpriteToAtlasOutcome, AtlasCliError> {
+    let root = std::fs::canonicalize(project_dir).map_err(|e| {
+        AtlasCliError::Io(format!(
+            "cannot resolve project root {}: {e}",
+            project_dir.display()
+        ))
+    })?;
+    let output = resolve_project_output(project_dir, output_dir)?;
+    let sprite_requested = if sprite_path.is_absolute() {
+        sprite_path.to_path_buf()
+    } else {
+        root.join(sprite_path)
+    };
+    let sprite_canon = std::fs::canonicalize(&sprite_requested).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            AtlasCliError::OriginMissing {
+                path: sprite_requested.clone(),
+                message: "sprite sidecar not found".to_string(),
+            }
+        } else {
+            AtlasCliError::Sprite(format!(
+                "cannot resolve sprite sidecar {}: {e}",
+                sprite_requested.display()
+            ))
+        }
+    })?;
+    let doc = crate::sprite_cli::load_sprite_sidecar(&sprite_canon)
+        .map_err(|e| AtlasCliError::Sprite(e.to_string()))?;
+    let reference = sprite_canon
+        .strip_prefix(&root)
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_else(|_| sprite_canon.to_string_lossy().replace('\\', "/"));
+    let source = select_sprite_frame_source(&reference, &doc, frame, expected_revision)
+        .map_err(AtlasCliError::Pack)?;
+    let content_hash = source.content_hash.clone();
+    let revision = sprite_revision(&doc);
+    let width = source.source_size.w.round() as u32;
+    let height = source.source_size.h.round() as u32;
+    let pixels = doc
+        .flatten_frame(frame)
+        .map_err(|e| AtlasCliError::Sprite(e.to_string()))?;
+    let png_bytes = encode_rgba_png(width, height, &pixels)?;
+    let safe_id = sanitize_file_component(source.id.as_str());
+    let digest = editor_model::revision::revision_of_bytes(source.id.as_str().as_bytes());
+    let file_name = format!("{safe_id}_{}.png", &digest[..8]);
+    let manifest_path = output.join("sources.json");
+    let crop_path = output.join(&file_name);
+    let mut manifest = if manifest_path.exists() {
+        let text = std::fs::read_to_string(&manifest_path).map_err(|e| {
+            AtlasCliError::Compose(format!("cannot read {}: {e}", manifest_path.display()))
+        })?;
+        serde_json::from_str::<AtlasSourceManifest>(&text).map_err(|e| {
+            AtlasCliError::Compose(format!(
+                "invalid atlas source manifest {}: {e}",
+                manifest_path.display()
+            ))
+        })?
+    } else {
+        AtlasSourceManifest {
+            format_version: ATLAS_SOURCE_MANIFEST_VERSION,
+            sources: Vec::new(),
+        }
+    };
+    if manifest.format_version != ATLAS_SOURCE_MANIFEST_VERSION {
+        return Err(AtlasCliError::Compose(format!(
+            "unsupported atlas source manifest version {} (expected {ATLAS_SOURCE_MANIFEST_VERSION})",
+            manifest.format_version
+        )));
+    }
+    let entry = AtlasSourceManifestEntry {
+        id: source.id.as_str().to_string(),
+        reference: reference.clone(),
+        frame,
+        revision: revision.clone(),
+        width,
+        height,
+        content_hash: content_hash.clone(),
+        file: file_name,
+    };
+    let status = match manifest
+        .sources
+        .iter_mut()
+        .find(|e| e.reference == reference && e.frame == frame)
+    {
+        Some(existing) if *existing == entry => AtlasSourceUpsert::Unchanged,
+        Some(existing) => {
+            *existing = entry;
+            AtlasSourceUpsert::Updated
+        }
+        None => {
+            manifest.sources.push(entry);
+            AtlasSourceUpsert::Added
+        }
+    };
+    let manifest_json = serde_json::to_vec_pretty(&manifest)
+        .map_err(|e| AtlasCliError::Compose(format!("cannot encode source manifest: {e}")))?;
+    let source_count = manifest.sources.len();
+    write_atomic(&crop_path, &png_bytes)?;
+    write_atomic(&manifest_path, &manifest_json)?;
+    Ok(SpriteToAtlasOutcome {
+        source,
+        reference,
+        frame,
+        revision,
+        width,
+        height,
+        content_hash,
+        status,
+        crop_path,
+        manifest_path,
+        source_count,
+    })
 }

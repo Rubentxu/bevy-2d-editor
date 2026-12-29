@@ -100,7 +100,8 @@ pub use asset_operation_log::{
 pub use atlas::{
     ATLAS_GEOMETRY_ASSET_ID, ATLAS_PLAN_DERIVATIVE_ID, ATLAS_PLAN_VERSION, ATLAS_RECIPE_ID,
     ATLAS_RECIPE_KIND, ATLAS_RECIPE_VERSION, ATLAS_SOURCES_ASSET_ID, ATLAS_STUDIO_KEY,
-    AtlasDerivativeChain, AtlasError, AtlasPlan, AtlasRecipeExecutor, AtlasSheet, AtlasSource,
+    SPRITE_STUDIO_REFERENCE, AtlasDerivativeChain, AtlasError, AtlasOriginStatus, AtlasPlan,
+    AtlasRecipeExecutor, AtlasSheet, AtlasSource, AtlasSourceProvenance, AtlasSourceUpsert,
     AtlasStudioState, CLIP_DERIVATIVE_ID, CLIP_GEOMETRY_RECIPE_ID, CLIP_GEOMETRY_RECIPE_VERSION,
     ClipGeometryExecutor, MaxRectsHeuristic, PackAlgorithm, PackOptions, PackedFrame,
     RIG_DERIVATIVE_ID, RIG_GEOMETRY_RECIPE_ID, RIG_GEOMETRY_RECIPE_VERSION, RigGeometryExecutor,
@@ -108,7 +109,8 @@ pub use atlas::{
     atlas_recipe_definition, atlas_uv_rect, clip_geometry_recipe_definition, derive_uv,
     geometry_fingerprint, geometry_manifest_bytes, normalize_by_bounds, pack_atlas,
     plan_fingerprint, register_atlas_derivative_chain, rig_geometry_recipe_definition,
-    source_geometry, update_atlas_sources, uv_for_local_point,
+    select_sprite_frame_source, source_geometry, sprite_frame_source_id, update_atlas_sources,
+    uv_for_local_point,
 };
 pub use auto_layer::{
     AutoLayer, AutoLayerId, Pattern3x3, PatternCell, is_auto_layer_stale, regenerate,

@@ -552,6 +552,7 @@ impl TextureSetSource {
             trim_size: self.trim_size,
             pivot: self.pivot,
             content_hash,
+            provenance: None,
         }
     }
 
@@ -683,6 +684,7 @@ pub fn scaled_source(base: &AtlasSource, variant: &VariantSpec) -> AtlasSource {
         trim_size: Size::new(trim_w as f32, trim_h as f32),
         pivot: base.pivot,
         content_hash,
+        provenance: None,
     }
 }
 

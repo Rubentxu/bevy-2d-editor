@@ -261,6 +261,32 @@ pub(super) enum AtlasSpriteCommand {
         #[arg(long)]
         all: bool,
     },
+    /// Send one Sprite frame to the atlas source batch preserving its
+    /// provenance (TASK-765): select by sprite sidecar reference +
+    /// `--expected-revision`, write the exact flattened frame crop
+    /// PNG and upsert its `sources.json` entry inside the project.
+    /// Retrying does not duplicate the source; a removed origin,
+    /// stale revision or output outside the project is rejected
+    /// before any write, preserving the last valid result.
+    SpriteToAtlas {
+        /// Project directory; `--output-dir` must stay inside it.
+        #[arg(long)]
+        project_dir: PathBuf,
+        /// Sprite sidecar JSON (the origin reference).
+        #[arg(long)]
+        sprite: PathBuf,
+        /// Frame index to export (0-based).
+        #[arg(long)]
+        frame: usize,
+        /// Expected content revision of the sprite sidecar (stale
+        /// revision rejects with `revision_conflict`).
+        #[arg(long)]
+        expected_revision: Option<String>,
+        /// Output directory inside the project for the crop PNG and
+        /// `sources.json` provenance manifest.
+        #[arg(long)]
+        output_dir: PathBuf,
+    },
 }
 
 impl AtlasSpriteCommand {
@@ -273,6 +299,7 @@ impl AtlasSpriteCommand {
             AtlasSpriteCommand::SpriteExport { .. } => "sprite-export",
             AtlasSpriteCommand::SpriteImport { .. } => "sprite-import",
             AtlasSpriteCommand::SpriteBatch { .. } => "sprite-batch",
+            AtlasSpriteCommand::SpriteToAtlas { .. } => "sprite-to-atlas",
         }
     }
 }
@@ -610,5 +637,65 @@ pub(super) fn run_atlas_sprite_command(command: AtlasSpriteCommand) -> Result<Ou
                 "sprite_path": sprite.display().to_string(),
             })))
         }
+        AtlasSpriteCommand::SpriteToAtlas {
+            project_dir,
+            sprite,
+            frame,
+            expected_revision,
+            output_dir,
+        } => {
+            let outcome = crate::atlas_cli::export_sprite_frame_to_atlas(
+                &project_dir,
+                &sprite,
+                frame,
+                expected_revision.as_deref(),
+                &output_dir,
+            )
+            .map_err(sprite_to_atlas_error)?;
+            let source_id = outcome.source.id.as_str().to_string();
+            Ok(Outcome::Json(json!({
+                "ok": true,
+                "command": "sprite-to-atlas",
+                "source_id": source_id,
+                "reference": outcome.reference,
+                "frame": outcome.frame,
+                "revision": outcome.revision,
+                "width": outcome.width,
+                "height": outcome.height,
+                "content_hash": outcome.content_hash,
+                "status": outcome.status,
+                "crop_path": outcome.crop_path.display().to_string(),
+                "manifest_path": outcome.manifest_path.display().to_string(),
+                "sources": outcome.source_count,
+            })))
+        }
+    }
+}
+
+/// Map native sprite-to-atlas rejections onto the shared CLI error
+/// vocabulary: stale expected revision -> `revision_conflict` (exit
+/// 4), removed origin sidecar -> `not_found` (exit 3), everything
+/// else -> `invalid_input` (exit 5). Nothing was written on any error.
+fn sprite_to_atlas_error(error: crate::atlas_cli::AtlasCliError) -> CliError {
+    use crate::atlas_cli::AtlasCliError as A;
+    use crate::scene_service::SemanticError;
+    use editor_model::atlas::AtlasError;
+    match error {
+        A::Pack(AtlasError::RevisionConflict {
+            reference,
+            expected,
+            actual,
+        }) => CliError::Semantic(SemanticError::RevisionConflict {
+            path: reference,
+            expected,
+            actual: Some(actual),
+        }),
+        A::OriginMissing { path, message } => {
+            CliError::Semantic(SemanticError::NotFound(format!(
+                "{}: {message}",
+                path.display()
+            )))
+        }
+        other => invalid_input(other.to_string()),
     }
 }

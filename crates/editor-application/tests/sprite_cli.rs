@@ -359,3 +359,156 @@ fn scene_cli_sprite_batch_selector_rejections_are_exact() {
     assert!(default_sidecar.is_file());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// TASK-765 — native batch pass of a sprite frame to the atlas with
+/// provenance: selection by reference + revision, decoded crop bytes
+/// equal to the chosen frame, retries do not duplicate sources, and
+/// stale/removed origins or output outside the project are rejected
+/// without overwriting the last valid result.
+#[test]
+fn scene_cli_sprite_to_atlas_preserves_provenance_and_rejects_stale_or_outside() {
+    let project = temp_dir("s2a-project");
+    let sprites = project.join("sprites");
+    std::fs::create_dir_all(&sprites).unwrap();
+    let doc = rich_doc();
+    let sidecar = sprites.join("hero.sprite.json");
+    save_sprite_sidecar(&doc, &sidecar).expect("seed sidecar");
+    let revision = editor_model::sprite::sprite_revision(&doc);
+    let out_dir = project.join("atlas-sources");
+
+    let run = |frame: &str, expected: &str, output: &Path| {
+        editor_application::scene_cli::execute(
+            vec![
+                "sprite-to-atlas".to_string(),
+                "--project-dir".to_string(),
+                project.display().to_string(),
+                "--sprite".to_string(),
+                "sprites/hero.sprite.json".to_string(),
+                "--frame".to_string(),
+                frame.to_string(),
+                "--expected-revision".to_string(),
+                expected.to_string(),
+                "--output-dir".to_string(),
+                output.display().to_string(),
+            ],
+            ProcessorApply,
+        )
+    };
+
+    let ok = run("1", &revision, &out_dir);
+    assert_eq!(ok.exit_code, 0, "stderr: {}", ok.stderr);
+    let env: serde_json::Value = serde_json::from_str(&ok.stdout).expect("envelope json");
+    assert_eq!(env["command"], "sprite-to-atlas");
+    assert_eq!(env["ok"], true);
+    assert_eq!(env["frame"], 1);
+    assert_eq!(env["reference"], "sprites/hero.sprite.json");
+    assert_eq!(env["revision"], revision);
+    assert_eq!(env["width"], 4);
+    assert_eq!(env["height"], 3);
+    assert_eq!(env["status"], "added");
+    assert_eq!(env["sources"], 1);
+    let crop_path = PathBuf::from(env["crop_path"].as_str().unwrap());
+    let manifest_path = PathBuf::from(env["manifest_path"].as_str().unwrap());
+    assert!(crop_path.is_file() && manifest_path.is_file());
+
+    // Decoded crop dimensions and RGBA bytes equal the chosen frame.
+    let flat = doc.flatten_frame(1).unwrap();
+    let mut flat_bytes = Vec::new();
+    for px in &flat {
+        flat_bytes.extend_from_slice(px);
+    }
+    assert_eq!(
+        env["content_hash"].as_str().unwrap(),
+        editor_model::revision::revision_of_bytes(&flat_bytes)
+    );
+    let decoded = image::open(&crop_path).expect("crop opens").to_rgba8();
+    assert_eq!(decoded.dimensions(), (doc.width, doc.height));
+    assert_eq!(decoded.as_raw().as_slice(), flat_bytes.as_slice());
+
+    let manifest_text = std::fs::read_to_string(&manifest_path).unwrap();
+    let manifest: editor_application::atlas_cli::AtlasSourceManifest =
+        serde_json::from_str(&manifest_text).expect("manifest parses");
+    assert_eq!(manifest.sources.len(), 1);
+    assert_eq!(manifest.sources[0].frame, 1);
+    assert_eq!(manifest.sources[0].reference, "sprites/hero.sprite.json");
+    assert_eq!(manifest.sources[0].revision, revision);
+    assert_eq!(manifest.sources[0].content_hash, env["content_hash"].as_str().unwrap());
+
+    // Retrying the same selection does not duplicate the source.
+    let retry = run("1", &revision, &out_dir);
+    assert_eq!(retry.exit_code, 0, "stderr: {}", retry.stderr);
+    let retry_env: serde_json::Value = serde_json::from_str(&retry.stdout).unwrap();
+    assert_eq!(retry_env["status"], "unchanged");
+    assert_eq!(retry_env["sources"], 1);
+    let manifest_after_retry: editor_application::atlas_cli::AtlasSourceManifest =
+        serde_json::from_str(&std::fs::read_to_string(&manifest_path).unwrap()).unwrap();
+    assert_eq!(manifest_after_retry.sources.len(), 1);
+
+    // Last valid result captured before the rejection paths.
+    let valid_crop = std::fs::read(&crop_path).unwrap();
+    let valid_manifest = std::fs::read(&manifest_path).unwrap();
+
+    // A later sprite change moves the revision: stale expected rejected.
+    let mut changed = doc.clone();
+    changed.frames[1].layers[0].pixels[0] = [9, 8, 7, 255];
+    save_sprite_sidecar(&changed, &sidecar).expect("save changed sidecar");
+    let new_revision = editor_model::sprite::sprite_revision(&changed);
+    let stale = run("1", &revision, &out_dir);
+    assert_eq!(stale.exit_code, 4, "stderr: {}", stale.stderr);
+    let stale_err: serde_json::Value = serde_json::from_str(&stale.stderr).unwrap();
+    assert_eq!(stale_err["error"]["code"], "revision_conflict");
+    assert_eq!(std::fs::read(&crop_path).unwrap(), valid_crop);
+    assert_eq!(std::fs::read(&manifest_path).unwrap(), valid_manifest);
+
+    // Output outside the project rejected before any write.
+    let outside = temp_dir("s2a-outside");
+    let escaped = run("1", &new_revision, &outside);
+    assert_eq!(escaped.exit_code, 5, "stderr: {}", escaped.stderr);
+    let escaped_err: serde_json::Value = serde_json::from_str(&escaped.stderr).unwrap();
+    assert_eq!(escaped_err["error"]["code"], "invalid_input");
+    assert!(escaped_err["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("outside project root"));
+    assert!(!outside.join("sources.json").exists());
+    assert_eq!(std::fs::read(&crop_path).unwrap(), valid_crop);
+    assert_eq!(std::fs::read(&manifest_path).unwrap(), valid_manifest);
+    // Relative escape through `..` is rejected too.
+    let rel_escape = run("1", &new_revision, Path::new("../s2a-escape"));
+    assert_eq!(rel_escape.exit_code, 5, "stderr: {}", rel_escape.stderr);
+    assert_eq!(std::fs::read(&manifest_path).unwrap(), valid_manifest);
+
+    // Fresh revision updates the same source in place (still one entry)
+    // and the crop now matches the changed frame.
+    let updated = run("1", &new_revision, &out_dir);
+    assert_eq!(updated.exit_code, 0, "stderr: {}", updated.stderr);
+    let updated_env: serde_json::Value = serde_json::from_str(&updated.stdout).unwrap();
+    assert_eq!(updated_env["status"], "updated");
+    assert_eq!(updated_env["sources"], 1);
+    let updated_manifest: editor_application::atlas_cli::AtlasSourceManifest =
+        serde_json::from_str(&std::fs::read_to_string(&manifest_path).unwrap()).unwrap();
+    assert_eq!(updated_manifest.sources.len(), 1);
+    assert_eq!(updated_manifest.sources[0].revision, new_revision);
+    let updated_crop = image::open(&crop_path).expect("crop opens").to_rgba8();
+    let changed_flat = changed.flatten_frame(1).unwrap();
+    let mut changed_bytes = Vec::new();
+    for px in &changed_flat {
+        changed_bytes.extend_from_slice(px);
+    }
+    assert_eq!(updated_crop.as_raw().as_slice(), changed_bytes.as_slice());
+
+    // Origin removed (sidecar deleted): rejected, last valid result kept.
+    let valid_crop = std::fs::read(&crop_path).unwrap();
+    let valid_manifest = std::fs::read(&manifest_path).unwrap();
+    std::fs::remove_file(&sidecar).unwrap();
+    let removed = run("1", &new_revision, &out_dir);
+    assert_eq!(removed.exit_code, 3, "stderr: {}", removed.stderr);
+    let removed_err: serde_json::Value = serde_json::from_str(&removed.stderr).unwrap();
+    assert_eq!(removed_err["error"]["code"], "not_found");
+    assert_eq!(std::fs::read(&crop_path).unwrap(), valid_crop);
+    assert_eq!(std::fs::read(&manifest_path).unwrap(), valid_manifest);
+
+    let _ = std::fs::remove_dir_all(&project);
+    let _ = std::fs::remove_dir_all(&outside);
+}
+

@@ -804,3 +804,182 @@ fn maxrects_free_rect_cap_keeps_plan_valid_in_large_bin() {
     );
     assert_eq!(f4999.rotation, QuarterTurn::None);
 }
+
+// ─────────────────────────────────────────────────────────────────────────
+// TASK-765 — sprite frame provenance in the atlas
+// ─────────────────────────────────────────────────────────────────────────
+
+fn two_frame_sprite() -> editor_model::sprite::SpriteDocument {
+    let mut doc = editor_model::sprite::SpriteDocument::new(8, 8, 12);
+    doc.frames[0].layers[0].pixels[0] = [255, 0, 0, 255];
+    doc.frames.push(editor_model::sprite::SpriteFrame::new(83, 8, 8));
+    doc.frames[1].layers[0].pixels[9] = [0, 0, 255, 255];
+    doc
+}
+
+fn flattened_bytes(doc: &editor_model::sprite::SpriteDocument, frame: usize) -> Vec<u8> {
+    let mut raw = Vec::new();
+    for px in doc.flatten_frame(frame).expect("frame flattens") {
+        raw.extend_from_slice(&px);
+    }
+    raw
+}
+
+#[test]
+fn sprite_frame_selection_binds_pixels_reference_and_revision() {
+    use editor_model::atlas::{
+        SPRITE_STUDIO_REFERENCE, AtlasOriginStatus, sprite_frame_source_id,
+    };
+    use editor_model::sprite::sprite_revision;
+
+    let doc = two_frame_sprite();
+    let revision = sprite_revision(&doc);
+    let source = editor_model::atlas::select_sprite_frame_source(
+        SPRITE_STUDIO_REFERENCE,
+        &doc,
+        1,
+        Some(&revision),
+    )
+    .expect("frame 1 selects");
+    assert_eq!(source.id, sprite_frame_source_id(SPRITE_STUDIO_REFERENCE, 1));
+    assert_eq!((source.source_size.w, source.source_size.h), (8.0, 8.0));
+    assert_eq!((source.trim_size.w, source.trim_size.h), (8.0, 8.0));
+    assert_eq!(
+        source.content_hash,
+        editor_model::revision::revision_of_bytes(&flattened_bytes(&doc, 1))
+    );
+    let provenance = source.provenance.as_ref().expect("provenance present");
+    assert_eq!(provenance.reference, SPRITE_STUDIO_REFERENCE);
+    assert_eq!(provenance.frame, 1);
+    assert_eq!(provenance.revision, revision);
+    assert_eq!(
+        source.origin_status(SPRITE_STUDIO_REFERENCE, Some(&revision), doc.frames.len()),
+        AtlasOriginStatus::Current
+    );
+
+    // A later sprite change moves the revision: the source is stale.
+    let mut changed = doc.clone();
+    changed.frames[0].layers[0].pixels[1] = [1, 2, 3, 255];
+    let new_revision = sprite_revision(&changed);
+    assert_ne!(new_revision, revision);
+    assert_eq!(
+        source.origin_status(
+            SPRITE_STUDIO_REFERENCE,
+            Some(&new_revision),
+            changed.frames.len()
+        ),
+        AtlasOriginStatus::Outdated {
+            current_revision: new_revision.clone()
+        }
+    );
+    // Stale expected revision is rejected loud.
+    let err = editor_model::atlas::select_sprite_frame_source(
+        SPRITE_STUDIO_REFERENCE,
+        &changed,
+        1,
+        Some(&revision),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, AtlasError::RevisionConflict { .. }),
+        "expected revision conflict, got {err:?}"
+    );
+    // Removed frame / document is rejected as a removed origin.
+    let mut removed = doc.clone();
+    removed.frames.truncate(1);
+    let err = editor_model::atlas::select_sprite_frame_source(
+        SPRITE_STUDIO_REFERENCE,
+        &removed,
+        1,
+        None,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, AtlasError::OriginRemoved(_)),
+        "expected origin removed, got {err:?}"
+    );
+    assert_eq!(
+        source.origin_status(SPRITE_STUDIO_REFERENCE, None, 0),
+        AtlasOriginStatus::OriginRemoved
+    );
+    assert_eq!(
+        source.origin_status("other-reference", Some(&revision), 2),
+        AtlasOriginStatus::External
+    );
+    assert_eq!(
+        AtlasSource::new(StableId::new("manual"), 4, 4).origin_status(
+            SPRITE_STUDIO_REFERENCE,
+            Some(&revision),
+            2
+        ),
+        AtlasOriginStatus::Manual
+    );
+}
+
+#[test]
+fn studio_upsert_sprite_source_is_idempotent_and_updates_in_place() {
+    use editor_model::atlas::{
+        SPRITE_STUDIO_REFERENCE, AtlasSourceUpsert, select_sprite_frame_source,
+    };
+    use editor_model::sprite::sprite_revision;
+
+    let mut doc = two_frame_sprite();
+    let revision = sprite_revision(&doc);
+    let source = select_sprite_frame_source(
+        SPRITE_STUDIO_REFERENCE,
+        &doc,
+        1,
+        Some(&revision),
+    )
+    .unwrap();
+    let mut state = AtlasStudioState::new();
+    assert_eq!(
+        state.upsert_provenance_source(source.clone()).unwrap(),
+        AtlasSourceUpsert::Added
+    );
+    // Retry: no duplicate, plan untouched.
+    state.repack().expect("repack");
+    let plan_fingerprint = state.plan.as_ref().unwrap().fingerprint.clone();
+    assert_eq!(
+        state.upsert_provenance_source(source.clone()).unwrap(),
+        AtlasSourceUpsert::Unchanged
+    );
+    assert_eq!(state.sources.len(), 1);
+    assert_eq!(state.plan.as_ref().unwrap().fingerprint, plan_fingerprint);
+
+    // A later change + re-send replaces the same origin in place.
+    doc.frames[1].layers[0].pixels[10] = [7, 8, 9, 255];
+    let new_revision = sprite_revision(&doc);
+    let refreshed = select_sprite_frame_source(
+        SPRITE_STUDIO_REFERENCE,
+        &doc,
+        1,
+        Some(&new_revision),
+    )
+    .unwrap();
+    assert_eq!(
+        state.upsert_provenance_source(refreshed.clone()).unwrap(),
+        AtlasSourceUpsert::Updated
+    );
+    assert_eq!(state.sources.len(), 1, "one source per origin, no duplicate");
+    assert_eq!(state.sources[0].id, source.id);
+    assert_eq!(state.sources[0].provenance.as_ref().unwrap().revision, new_revision);
+    assert_ne!(state.sources[0].content_hash, source.content_hash);
+    assert!(state.plan.is_none(), "source refresh clears the stale plan");
+
+    // Removed origin: the recorded source stays, selection is rejected
+    // and the last valid state is never overwritten by an error path.
+    let mut removed = doc.clone();
+    removed.frames.truncate(1);
+    let err = select_sprite_frame_source(
+        SPRITE_STUDIO_REFERENCE,
+        &removed,
+        1,
+        None,
+    )
+    .unwrap_err();
+    assert!(matches!(err, AtlasError::OriginRemoved(_)));
+    assert_eq!(state.sources.len(), 1);
+    assert_eq!(state.sources[0], refreshed);
+}
+
