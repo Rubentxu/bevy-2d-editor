@@ -1,5 +1,6 @@
 /**
- * AtlasStudioPanel (TASK-220, C14) — human Atlas Studio.
+ * AtlasStudioPanel (TASK-220 C14; full-window review TASK-764) — human
+ * Atlas Studio.
  *
  * Presentation only: frame edits and options are captured as
  * intent (ids, numbers, selections) and sent to the Rust bridges
@@ -9,10 +10,17 @@
  * through `Command::SetAtlasStudioState`, so repack undo/redo
  * ride the document operation log exactly like the Rig Studio.
  * The sheet preview only scales plan rects for display; all
- * packing math stays in Rust.
+ * packing math — and the displayed occupancy — stays in Rust
+ * (`occupancy` arrives in the bridge response, never re-derived here).
  *
- * Pixel composition/export lives in the native batch CLI
- * (`editor-scene-cli atlas-pack`), not in this panel.
+ * Layout (TASK-764): sources on the left, enlargeable sheets in the
+ * centre and packing/texture-set options on the right. Selecting a
+ * source highlights its plan rectangle and clicking a rectangle
+ * selects its source, with the frame coordinates shown next to the
+ * sheets. The panel states when the stored plan is pending a
+ * recalculation and when pixels or sheet files are still missing:
+ * the GUI state holds geometry only, so sheet PNGs and `plan.json`
+ * come from the native batch CLI (`editor-scene-cli atlas-pack`).
  */
 
 import { useCallback, useEffect, useState } from "react";
@@ -22,6 +30,7 @@ interface AtlasSourceView {
   id: string;
   source_size?: { w: number; h: number };
   trim_size?: { w: number; h: number };
+  content_hash?: string;
 }
 
 interface PackedFrameView {
@@ -30,6 +39,7 @@ interface PackedFrameView {
   atlas_rect: { x: number; y: number; w: number; h: number };
   rotation: string;
   canonical_id: string;
+  content_hash?: string;
 }
 
 interface AtlasSheetView {
@@ -66,6 +76,20 @@ interface AtlasState {
   } | null;
 }
 
+/** Zoom steps for the centre sheet preview (1 CSS px per sheet px at 1x). */
+const ZOOM_STEPS = [1, 2, 4, 8, 16, 32];
+const DEFAULT_ZOOM = 4;
+
+function nextZoom(zoom: number): number {
+  return (
+    ZOOM_STEPS.find((step) => step > zoom) ?? ZOOM_STEPS[ZOOM_STEPS.length - 1]
+  );
+}
+
+function prevZoom(zoom: number): number {
+  return [...ZOOM_STEPS].reverse().find((step) => step < zoom) ?? ZOOM_STEPS[0];
+}
+
 function mapSlug(map: string | { custom: string }): string {
   return typeof map === "string" ? map : `custom_${map.custom}`;
 }
@@ -93,19 +117,25 @@ function bridgeCall(fnName: string, ...args: unknown[]): Record<string, any> {
   }
 }
 
-/** Occupancy recomputed for display from the plan rects. */
-function planOccupancy(plan: AtlasPlanView): number {
-  const sheetArea = plan.sheets.reduce((sum, s) => sum + s.width * s.height, 0);
-  if (sheetArea === 0) return 0;
-  const frameArea = plan.frames
-    .filter((f) => f.canonical_id === f.id)
-    .reduce((sum, f) => sum + f.atlas_rect.w * f.atlas_rect.h, 0);
-  return frameArea / sheetArea;
+function frameCoords(frame: PackedFrameView): string {
+  return `hoja ${frame.atlas_index} · (${frame.atlas_rect.x}, ${frame.atlas_rect.y}) ${frame.atlas_rect.w}×${frame.atlas_rect.h} · rot ${frame.rotation}`;
 }
+
+const PANE_STYLE: React.CSSProperties = {
+  minWidth: 0,
+  minHeight: 0,
+  overflowY: "auto",
+  overflowX: "auto",
+  boxSizing: "border-box",
+};
 
 export default function AtlasStudioPanel({ onClose }: { onClose: () => void }) {
   const [state, setState] = useState<AtlasState | null>(null);
+  /** Occupancy (0..1) of the stored plan, computed by Rust. */
+  const [occupancy, setOccupancy] = useState<number | null>(null);
   const [status, setStatus] = useState<string | null>(null);
+  const [selectedSource, setSelectedSource] = useState<string | null>(null);
+  const [zoom, setZoom] = useState(DEFAULT_ZOOM);
   const [addId, setAddId] = useState("");
   const [addW, setAddW] = useState("32");
   const [addH, setAddH] = useState("32");
@@ -130,6 +160,9 @@ export default function AtlasStudioPanel({ onClose }: { onClose: () => void }) {
       if ("state" in result) {
         const next = (result.state as AtlasState | null) ?? null;
         setState(next);
+        setOccupancy(
+          typeof result.occupancy === "number" ? result.occupancy : null,
+        );
         if (next?.texture_set) {
           const slugs = next.texture_set.maps.map(mapSlug);
           setMapColor(slugs.includes("color"));
@@ -151,7 +184,7 @@ export default function AtlasStudioPanel({ onClose }: { onClose: () => void }) {
           setPowerOfTwo(Boolean(next.options.power_of_two));
         }
       }
-      setStatus(okText ?? "Atlas studio updated");
+      if (okText) setStatus(okText);
     },
     [],
   );
@@ -182,6 +215,28 @@ export default function AtlasStudioPanel({ onClose }: { onClose: () => void }) {
 
   const plan = state?.plan ?? null;
   const sources = state?.sources ?? [];
+  const canonicalFrames = plan
+    ? plan.frames.filter((f) => f.canonical_id === f.id)
+    : [];
+  const frameFor = (id: string | null): PackedFrameView | null => {
+    if (!id || !plan) return null;
+    return plan.frames.find((f) => f.id === id) ?? null;
+  };
+  const selectedFrame = frameFor(selectedSource);
+  const planPending = plan === null && sources.length > 0;
+  const framesWithoutPixels = canonicalFrames.filter(
+    (f) => !f.content_hash,
+  ).length;
+  const applied = state?.options ?? null;
+  const draftOptionsDiffer =
+    applied !== null &&
+    (algorithm !== (applied.algorithm === "grid" ? "grid" : "maxrects") ||
+      rotation !== (applied.rotation ?? "only_if_needed") ||
+      Number(padding) !== applied.padding ||
+      Number(extrude) !== applied.extrude ||
+      Number(maxWidth) !== applied.max_width ||
+      Number(maxHeight) !== applied.max_height ||
+      powerOfTwo !== Boolean(applied.power_of_two));
 
   return (
     <div
@@ -189,409 +244,636 @@ export default function AtlasStudioPanel({ onClose }: { onClose: () => void }) {
       role="region"
       aria-label="Atlas Studio"
       style={{
+        display: "flex",
+        flexDirection: "column",
         width: "100%",
         height: "100%",
         minWidth: 0,
         minHeight: 0,
-        overflowY: "auto",
+        overflow: "hidden",
         boxSizing: "border-box",
         background: "var(--panel-bg, #1e1e24)",
         color: "var(--text, #eee)",
-        padding: 12,
+        padding: "10px 14px",
         fontSize: 13,
       }}
     >
       <div
+        data-testid="atlas-toolbar"
         style={{
           display: "flex",
           justifyContent: "space-between",
           alignItems: "center",
+          flexShrink: 0,
+          gap: 8,
         }}
       >
         <strong>Atlas Studio</strong>
+        <span style={{ opacity: 0.7, fontSize: 12 }}>
+          MaxRects/Grid packing in Rust · repack is an undoable document command
+        </span>
         <button type="button" onClick={onClose} aria-label="Close Atlas Studio">
           ✕
         </button>
       </div>
-      <p style={{ opacity: 0.75 }}>
-        Pack frames into atlas sheets (MaxRects/Grid). Repack is an undoable
-        document command — Ctrl+Z restores the previous plan.
-      </p>
-
-      <h4>Frames ({sources.length})</h4>
-      {sources.length === 0 && <p>No frames yet — add one below.</p>}
-      <ul style={{ listStyle: "none", padding: 0, margin: 0 }}>
-        {sources.map((s) => (
-          <li
-            key={s.id}
-            data-testid={`atlas-source-${s.id}`}
-            style={{ display: "flex", justifyContent: "space-between", gap: 8 }}
-          >
-            <span>
-              {s.id} ({s.source_size?.w ?? "?"}×{s.source_size?.h ?? "?"})
-            </span>
-            <button
-              type="button"
-              data-testid={`atlas-remove-${s.id}`}
-              aria-label={`Remove frame ${s.id}`}
-              onClick={() =>
-                applyResult(
-                  bridgeCall("atlas_studio_remove_source", s.id),
-                  `Removed frame ${s.id}`,
-                )
-              }
-            >
-              Remove
-            </button>
-          </li>
-        ))}
-      </ul>
-
-      <h4>Add frame</h4>
-      <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-        <input
-          data-testid="atlas-add-id"
-          aria-label="Frame id"
-          placeholder="frame id"
-          value={addId}
-          onChange={(e) => setAddId(e.target.value)}
-        />
-        <input
-          data-testid="atlas-add-w"
-          aria-label="Frame width"
-          type="number"
-          value={addW}
-          onChange={(e) => setAddW(e.target.value)}
-          style={{ width: 70 }}
-        />
-        <input
-          data-testid="atlas-add-h"
-          aria-label="Frame height"
-          type="number"
-          value={addH}
-          onChange={(e) => setAddH(e.target.value)}
-          style={{ width: 70 }}
-        />
-        <button
-          type="button"
-          data-testid="atlas-add-button"
-          onClick={() =>
-            applyResult(
-              bridgeCall(
-                "atlas_studio_add_source",
-                addId.trim(),
-                Number(addW),
-                Number(addH),
-              ),
-              `Added frame ${addId.trim()}`,
-            )
-          }
-        >
-          Add frame
-        </button>
-      </div>
-
-      <h4>Packing options</h4>
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 }}>
-        <label>
-          Algorithm{" "}
-          <select
-            data-testid="atlas-algorithm"
-            aria-label="Packing algorithm"
-            value={algorithm}
-            onChange={(e) => setAlgorithm(e.target.value)}
-          >
-            <option value="maxrects">MaxRects</option>
-            <option value="grid">Grid</option>
-          </select>
-        </label>
-        <label>
-          Rotation{" "}
-          <select
-            data-testid="atlas-rotation"
-            aria-label="Rotation policy"
-            value={rotation}
-            onChange={(e) => setRotation(e.target.value)}
-          >
-            <option value="only_if_needed">Only if needed</option>
-            <option value="try_both">Try both</option>
-            <option value="never">Never</option>
-          </select>
-        </label>
-        <label>
-          Padding{" "}
-          <input
-            data-testid="atlas-padding"
-            aria-label="Padding px"
-            type="number"
-            value={padding}
-            onChange={(e) => setPadding(e.target.value)}
-            style={{ width: 70 }}
-          />
-        </label>
-        <label>
-          Extrude{" "}
-          <input
-            data-testid="atlas-extrude"
-            aria-label="Extrude px"
-            type="number"
-            value={extrude}
-            onChange={(e) => setExtrude(e.target.value)}
-            style={{ width: 70 }}
-          />
-        </label>
-        <label>
-          Max width{" "}
-          <input
-            data-testid="atlas-max-width"
-            aria-label="Max width px"
-            type="number"
-            value={maxWidth}
-            onChange={(e) => setMaxWidth(e.target.value)}
-            style={{ width: 80 }}
-          />
-        </label>
-        <label>
-          Max height{" "}
-          <input
-            data-testid="atlas-max-height"
-            aria-label="Max height px"
-            type="number"
-            value={maxHeight}
-            onChange={(e) => setMaxHeight(e.target.value)}
-            style={{ width: 80 }}
-          />
-        </label>
-        <label>
-          <input
-            data-testid="atlas-pot"
-            aria-label="Power of two sizes"
-            type="checkbox"
-            checked={powerOfTwo}
-            onChange={(e) => setPowerOfTwo(e.target.checked)}
-          />{" "}
-          Power-of-two sheets
-        </label>
-      </div>
-      <h4>Texture set</h4>
-      <p style={{ opacity: 0.75 }}>
-        Treat the frames above as one associated set: a single shared packing
-        distributes every declared map identically (variants expand each frame
-        at its scale, keeping the pivot). Bitmap occupancy packing is CLI-only —
-        it needs pixel masks.
-      </p>
-      <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
-        <label>
-          <input
-            data-testid="atlas-map-color"
-            aria-label="Color map"
-            type="checkbox"
-            checked={mapColor}
-            onChange={(e) => setMapColor(e.target.checked)}
-          />{" "}
-          Color
-        </label>
-        <label>
-          <input
-            data-testid="atlas-map-normal"
-            aria-label="Normal map"
-            type="checkbox"
-            checked={mapNormal}
-            onChange={(e) => setMapNormal(e.target.checked)}
-          />{" "}
-          Normal
-        </label>
-        <label>
-          <input
-            data-testid="atlas-map-emissive"
-            aria-label="Emissive map"
-            type="checkbox"
-            checked={mapEmissive}
-            onChange={(e) => setMapEmissive(e.target.checked)}
-          />{" "}
-          Emissive
-        </label>
-      </div>
-      <div style={{ display: "flex", gap: 6, marginTop: 6 }}>
-        <input
-          data-testid="atlas-variants"
-          aria-label="Variants (name:scale, comma separated)"
-          placeholder="1x:1, 0.5x:0.5"
-          value={variantsText}
-          onChange={(e) => setVariantsText(e.target.value)}
-          style={{ flex: 1 }}
-        />
-        <button
-          type="button"
-          data-testid="atlas-apply-set"
-          onClick={() => {
-            const slugs = [
-              ...(mapColor ? ["color"] : []),
-              ...(mapNormal ? ["normal"] : []),
-              ...(mapEmissive ? ["emissive"] : []),
-            ];
-            applyResult(
-              bridgeCall(
-                "atlas_studio_set_texture_set",
-                slugs.join(","),
-                variantsText,
-              ),
-              "Texture set applied — repack to build the shared plan",
-            );
-          }}
-        >
-          Apply texture set
-        </button>
-      </div>
-      {state?.texture_set && (
-        <>
-          <p
-            data-testid="atlas-set-summary"
-            role="status"
-            style={{ marginTop: 6 }}
-          >
-            Set maps: {state.texture_set.maps.map(mapSlug).join(", ")}
-            {(state.texture_set.variants ?? []).length > 0 &&
-              ` · variants: ${state.texture_set.variants
-                ?.map((v) => `${v.name}:${v.scale}`)
-                .join(", ")}`}
-          </p>
-          <button
-            type="button"
-            data-testid="atlas-clear-set"
-            onClick={() =>
-              applyResult(
-                bridgeCall("atlas_studio_clear_texture_set"),
-                "Texture set cleared — single-atlas mode",
-              )
-            }
-          >
-            Clear texture set
-          </button>
-        </>
-      )}
-      <div style={{ display: "flex", gap: 6, marginTop: 8 }}>
-        <button
-          type="button"
-          data-testid="atlas-apply-options"
-          onClick={() =>
-            applyResult(
-              bridgeCall(
-                "atlas_studio_set_options",
-                algorithm,
-                rotation,
-                Number(padding),
-                Number(extrude),
-                Number(maxWidth),
-                Number(maxHeight),
-                powerOfTwo,
-              ),
-              "Options updated — repack to apply",
-            )
-          }
-        >
-          Apply options
-        </button>
-        <button
-          type="button"
-          data-testid="atlas-repack"
-          onClick={() =>
-            applyResult(bridgeCall("atlas_studio_repack"), "Repacked atlas")
-          }
-        >
-          Repack
-        </button>
-        <button
-          type="button"
-          data-testid="atlas-clear"
-          onClick={() =>
-            applyResult(
-              bridgeCall("atlas_studio_clear"),
-              "Atlas studio cleared",
-            )
-          }
-        >
-          Clear
-        </button>
-        <button
-          type="button"
-          data-testid="atlas-undo"
-          onClick={() => handleUndoRedo("undo")}
-        >
-          Undo
-        </button>
-        <button
-          type="button"
-          data-testid="atlas-redo"
-          onClick={() => handleUndoRedo("redo")}
-        >
-          Redo
-        </button>
-      </div>
       {status && (
-        <p data-testid="atlas-status" role="status" style={{ marginTop: 8 }}>
+        <p
+          data-testid="atlas-status"
+          role="status"
+          style={{ margin: "6px 0 0", flexShrink: 0 }}
+        >
           {status}
         </p>
       )}
 
-      {plan ? (
-        <>
-          <h4>Plan</h4>
-          <p data-testid="atlas-plan-summary">
-            Sheets: {plan.sheets.length} · Occupancy:{" "}
-            {(planOccupancy(plan) * 100).toFixed(1)}% · Fingerprint:{" "}
-            {plan.fingerprint.slice(0, 12)}…
-          </p>
-          {plan.sheets.map((sheet) => (
-            <div key={sheet.index} data-testid={`atlas-sheet-${sheet.index}`}>
-              <p>
-                Sheet {sheet.index}: {sheet.width}×{sheet.height} (extrude{" "}
-                {sheet.extrude_px}px)
-              </p>
-              <svg
-                viewBox={`0 0 ${sheet.width} ${sheet.height}`}
-                width="100%"
-                role="img"
-                aria-label={`Atlas sheet ${sheet.index} preview`}
-                style={{ background: "#111", border: "1px solid #555" }}
-              >
-                {plan.frames
-                  .filter(
-                    (f) =>
-                      f.atlas_index === sheet.index && f.canonical_id === f.id,
-                  )
-                  .map((f) => (
-                    <rect
-                      key={f.id}
-                      x={f.atlas_rect.x}
-                      y={f.atlas_rect.y}
-                      width={f.atlas_rect.w}
-                      height={f.atlas_rect.h}
-                      fill="rgba(120,180,255,0.45)"
-                      stroke="#9cf"
-                    >
-                      <title>{f.id}</title>
-                    </rect>
-                  ))}
-              </svg>
-            </div>
-          ))}
-          <ul style={{ listStyle: "none", padding: 0, margin: "8px 0 0" }}>
-            {plan.frames.map((f) => (
-              <li key={f.id} data-testid={`atlas-frame-${f.id}`}>
-                {f.id} → ({f.atlas_rect.x}, {f.atlas_rect.y}, {f.atlas_rect.w}×
-                {f.atlas_rect.h}) rot={f.rotation}
-                {f.canonical_id !== f.id ? ` alias of ${f.canonical_id}` : ""}
-              </li>
-            ))}
+      <div
+        data-testid="atlas-workbench"
+        style={{
+          display: "grid",
+          gridTemplateColumns:
+            "minmax(200px, 260px) minmax(0, 1fr) minmax(260px, 340px)",
+          gap: 10,
+          flex: 1,
+          minHeight: 0,
+          minWidth: 0,
+          marginTop: 8,
+          overflow: "hidden",
+        }}
+      >
+        {/* ── Left: sources ─────────────────────────────────────── */}
+        <aside
+          data-testid="atlas-sources-pane"
+          aria-label="Fuentes"
+          style={{ ...PANE_STYLE, paddingRight: 4 }}
+        >
+          <h4 style={{ margin: "0 0 6px" }}>Frames ({sources.length})</h4>
+          {sources.length === 0 && (
+            <p data-testid="atlas-sources-empty">
+              No frames yet — add one below.
+            </p>
+          )}
+          <ul
+            data-testid="atlas-source-list"
+            style={{ listStyle: "none", padding: 0, margin: 0 }}
+          >
+            {sources.map((s) => {
+              const frame = frameFor(s.id);
+              const selected = selectedSource === s.id;
+              return (
+                <li
+                  key={s.id}
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 6,
+                    marginBottom: 4,
+                  }}
+                >
+                  <button
+                    type="button"
+                    data-testid={`atlas-source-${s.id}`}
+                    aria-pressed={selected}
+                    onClick={() => setSelectedSource(s.id)}
+                    style={{
+                      flex: 1,
+                      textAlign: "left",
+                      fontWeight: selected ? "bold" : "normal",
+                      outline: selected ? "1px solid #ffd166" : undefined,
+                    }}
+                  >
+                    {s.id} ({s.source_size?.w ?? "?"}×{s.source_size?.h ?? "?"})
+                    {frame
+                      ? ` · hoja ${frame.atlas_index} (${frame.atlas_rect.x}, ${frame.atlas_rect.y})`
+                      : ""}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid={`atlas-remove-${s.id}`}
+                    aria-label={`Remove frame ${s.id}`}
+                    onClick={() => {
+                      const result = bridgeCall(
+                        "atlas_studio_remove_source",
+                        s.id,
+                      );
+                      applyResult(result, `Removed frame ${s.id}`);
+                      if (result.ok && selectedSource === s.id) {
+                        setSelectedSource(null);
+                      }
+                    }}
+                  >
+                    Remove
+                  </button>
+                </li>
+              );
+            })}
           </ul>
-        </>
-      ) : (
-        <p>
-          No plan yet — add frames and press Repack. (Editing frames or options
-          clears the stored plan; undo restores it.)
-        </p>
-      )}
+
+          <h4 style={{ margin: "10px 0 6px" }}>Add frame</h4>
+          <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+            <input
+              data-testid="atlas-add-id"
+              aria-label="Frame id"
+              placeholder="frame id"
+              value={addId}
+              onChange={(e) => setAddId(e.target.value)}
+              style={{ minWidth: 0, flex: "1 1 90px" }}
+            />
+            <input
+              data-testid="atlas-add-w"
+              aria-label="Frame width"
+              type="number"
+              value={addW}
+              onChange={(e) => setAddW(e.target.value)}
+              style={{ width: 64 }}
+            />
+            <input
+              data-testid="atlas-add-h"
+              aria-label="Frame height"
+              type="number"
+              value={addH}
+              onChange={(e) => setAddH(e.target.value)}
+              style={{ width: 64 }}
+            />
+            <button
+              type="button"
+              data-testid="atlas-add-button"
+              onClick={() => {
+                const id = addId.trim();
+                const result = bridgeCall(
+                  "atlas_studio_add_source",
+                  id,
+                  Number(addW),
+                  Number(addH),
+                );
+                applyResult(result, `Added frame ${id}`);
+                if (result.ok) setSelectedSource(id);
+              }}
+            >
+              Add frame
+            </button>
+          </div>
+        </aside>
+
+        {/* ── Centre: plan state, sheets and coordinates ────────── */}
+        <section
+          data-testid="atlas-sheets-pane"
+          aria-label="Hojas del atlas"
+          style={PANE_STYLE}
+        >
+          <p
+            data-testid="atlas-plan-state"
+            role="status"
+            style={{
+              margin: "0 0 6px",
+              fontWeight: 600,
+              color: planPending
+                ? "var(--color-warn, #f5c451)"
+                : plan
+                  ? "var(--color-ok, #8fd694)"
+                  : undefined,
+            }}
+          >
+            {planPending
+              ? "Plan pendiente de recalcular — pulsa Repack."
+              : plan
+                ? `Plan vigente — ${plan.sheets.length} hoja(s), ${plan.frames.length} frame(s).`
+                : "Sin plan — añade frames y pulsa Repack."}
+          </p>
+
+          {plan ? (
+            <>
+              <p data-testid="atlas-plan-summary" style={{ margin: "0 0 6px" }}>
+                Sheets: {plan.sheets.length} · Occupancy:{" "}
+                {occupancy === null ? "—" : `${(occupancy * 100).toFixed(1)}%`}{" "}
+                · Fingerprint: {plan.fingerprint.slice(0, 12)}…
+              </p>
+              <p
+                data-testid="atlas-selected-frame"
+                style={{ margin: "0 0 6px" }}
+              >
+                {selectedSource ? (
+                  selectedFrame ? (
+                    <>
+                      <strong>{selectedSource}</strong> →{" "}
+                      {frameCoords(selectedFrame)}
+                      {selectedFrame.canonical_id !== selectedFrame.id
+                        ? ` · alias de ${selectedFrame.canonical_id}`
+                        : ""}
+                    </>
+                  ) : (
+                    <>
+                      <strong>{selectedSource}</strong> — sin colocar (el plan
+                      no cubre esta fuente)
+                    </>
+                  )
+                ) : (
+                  "Sin selección — pulsa una fuente o un rectángulo de la hoja."
+                )}
+              </p>
+              <div
+                data-testid="atlas-zoom-controls"
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 6,
+                  marginBottom: 6,
+                }}
+              >
+                <button
+                  type="button"
+                  data-testid="atlas-zoom-out"
+                  aria-label="Reducir hojas"
+                  onClick={() => setZoom((z) => prevZoom(z))}
+                >
+                  −
+                </button>
+                <span data-testid="atlas-zoom-level">
+                  {Math.round(zoom * 100)}%
+                </span>
+                <button
+                  type="button"
+                  data-testid="atlas-zoom-in"
+                  aria-label="Ampliar hojas"
+                  onClick={() => setZoom((z) => nextZoom(z))}
+                >
+                  +
+                </button>
+                <button
+                  type="button"
+                  data-testid="atlas-zoom-reset"
+                  aria-label="Restablecer zoom"
+                  onClick={() => setZoom(DEFAULT_ZOOM)}
+                >
+                  {Math.round(DEFAULT_ZOOM * 100)}%
+                </button>
+              </div>
+              {plan.sheets.map((sheet) => (
+                <div
+                  key={sheet.index}
+                  data-testid={`atlas-sheet-${sheet.index}`}
+                  style={{ marginBottom: 10 }}
+                >
+                  <p style={{ margin: "0 0 4px" }}>
+                    Sheet {sheet.index}: {sheet.width}×{sheet.height} (extrude{" "}
+                    {sheet.extrude_px}px) · zoom {Math.round(zoom * 100)}%
+                  </p>
+                  <div style={{ overflow: "auto", maxWidth: "100%" }}>
+                    <svg
+                      data-testid={`atlas-sheet-svg-${sheet.index}`}
+                      viewBox={`0 0 ${sheet.width} ${sheet.height}`}
+                      width={Math.round(sheet.width * zoom)}
+                      height={Math.round(sheet.height * zoom)}
+                      role="img"
+                      aria-label={`Atlas sheet ${sheet.index} preview`}
+                      style={{
+                        background: "#111",
+                        border: "1px solid #555",
+                        display: "block",
+                      }}
+                    >
+                      {canonicalFrames
+                        .filter((f) => f.atlas_index === sheet.index)
+                        .map((f) => {
+                          const selected =
+                            selectedSource === f.id ||
+                            selectedSource === f.canonical_id;
+                          return (
+                            <rect
+                              key={f.id}
+                              data-testid={`atlas-rect-${f.id}`}
+                              data-selected={selected ? "true" : "false"}
+                              x={f.atlas_rect.x}
+                              y={f.atlas_rect.y}
+                              width={f.atlas_rect.w}
+                              height={f.atlas_rect.h}
+                              fill={
+                                selected
+                                  ? "rgba(255,196,80,0.85)"
+                                  : "rgba(120,180,255,0.45)"
+                              }
+                              stroke={selected ? "#ffd166" : "#9cf"}
+                              strokeWidth={selected ? 1 : 0.5}
+                              style={{ cursor: "pointer" }}
+                              onClick={() => setSelectedSource(f.id)}
+                            >
+                              <title>{f.id}</title>
+                            </rect>
+                          );
+                        })}
+                    </svg>
+                  </div>
+                </div>
+              ))}
+              <p
+                data-testid="atlas-plan-missing"
+                style={{ margin: "0 0 6px", opacity: 0.85 }}
+              >
+                {framesWithoutPixels === 0
+                  ? `Píxeles: los ${canonicalFrames.length} frame(s) declaran imagen fuente (content_hash presente).`
+                  : `Píxeles: ${framesWithoutPixels} de ${canonicalFrames.length} frame(s) sin imagen fuente (content_hash vacío).`}{" "}
+                Archivos de hoja: {plan.sheets.length} sheet(s) sin PNG
+                referenciado — esta vista solo dibuja geometría; ejecuta
+                editor-scene-cli atlas-pack --input-dir &lt;pngs&gt;
+                --output-dir &lt;salida&gt; para escribir atlas_&lt;n&gt;.png y
+                plan.json.
+              </p>
+              <h4 style={{ margin: "8px 0 4px" }}>Plan frames</h4>
+              <ul
+                data-testid="atlas-plan-frames"
+                style={{ listStyle: "none", padding: 0, margin: 0 }}
+              >
+                {plan.frames.map((f) => (
+                  <li key={f.id} data-testid={`atlas-frame-${f.id}`}>
+                    <button
+                      type="button"
+                      aria-pressed={selectedSource === f.id}
+                      onClick={() => setSelectedSource(f.id)}
+                      style={{
+                        textAlign: "left",
+                        fontWeight: selectedSource === f.id ? "bold" : "normal",
+                      }}
+                    >
+                      {f.id} → ({f.atlas_rect.x}, {f.atlas_rect.y},{" "}
+                      {f.atlas_rect.w}×{f.atlas_rect.h}) hoja {f.atlas_index}{" "}
+                      rot={f.rotation}
+                      {f.canonical_id !== f.id
+                        ? ` alias of ${f.canonical_id}`
+                        : ""}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </>
+          ) : (
+            <p data-testid="atlas-plan-empty">
+              No plan yet — add frames and press Repack. (Editing frames or
+              options clears the stored plan; undo restores it.)
+            </p>
+          )}
+        </section>
+
+        {/* ── Right: options, texture set and actions ───────────── */}
+        <aside
+          data-testid="atlas-options-pane"
+          aria-label="Opciones de empaquetado"
+          style={{ ...PANE_STYLE, paddingRight: 4 }}
+        >
+          <h4 style={{ margin: "0 0 6px" }}>Packing options</h4>
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "repeat(auto-fit, minmax(110px, 1fr))",
+              gap: 6,
+            }}
+          >
+            <label>
+              Algorithm{" "}
+              <select
+                data-testid="atlas-algorithm"
+                aria-label="Packing algorithm"
+                value={algorithm}
+                onChange={(e) => setAlgorithm(e.target.value)}
+              >
+                <option value="maxrects">MaxRects</option>
+                <option value="grid">Grid</option>
+              </select>
+            </label>
+            <label>
+              Rotation{" "}
+              <select
+                data-testid="atlas-rotation"
+                aria-label="Rotation policy"
+                value={rotation}
+                onChange={(e) => setRotation(e.target.value)}
+              >
+                <option value="only_if_needed">Only if needed</option>
+                <option value="try_both">Try both</option>
+                <option value="never">Never</option>
+              </select>
+            </label>
+            <label>
+              Padding{" "}
+              <input
+                data-testid="atlas-padding"
+                aria-label="Padding px"
+                type="number"
+                value={padding}
+                onChange={(e) => setPadding(e.target.value)}
+                style={{ width: 64 }}
+              />
+            </label>
+            <label>
+              Extrude{" "}
+              <input
+                data-testid="atlas-extrude"
+                aria-label="Extrude px"
+                type="number"
+                value={extrude}
+                onChange={(e) => setExtrude(e.target.value)}
+                style={{ width: 64 }}
+              />
+            </label>
+            <label>
+              Max width{" "}
+              <input
+                data-testid="atlas-max-width"
+                aria-label="Max width px"
+                type="number"
+                value={maxWidth}
+                onChange={(e) => setMaxWidth(e.target.value)}
+                style={{ width: 72 }}
+              />
+            </label>
+            <label>
+              Max height{" "}
+              <input
+                data-testid="atlas-max-height"
+                aria-label="Max height px"
+                type="number"
+                value={maxHeight}
+                onChange={(e) => setMaxHeight(e.target.value)}
+                style={{ width: 72 }}
+              />
+            </label>
+            <label>
+              <input
+                data-testid="atlas-pot"
+                aria-label="Power of two sizes"
+                type="checkbox"
+                checked={powerOfTwo}
+                onChange={(e) => setPowerOfTwo(e.target.checked)}
+              />{" "}
+              Power-of-two sheets
+            </label>
+          </div>
+          {draftOptionsDiffer && (
+            <p
+              data-testid="atlas-draft-options"
+              style={{ margin: "6px 0 0", color: "var(--color-warn, #f5c451)" }}
+            >
+              Opciones del formulario sin aplicar — pulsa Apply options antes de
+              Repack.
+            </p>
+          )}
+          <div
+            style={{ display: "flex", gap: 6, marginTop: 8, flexWrap: "wrap" }}
+          >
+            <button
+              type="button"
+              data-testid="atlas-apply-options"
+              onClick={() =>
+                applyResult(
+                  bridgeCall(
+                    "atlas_studio_set_options",
+                    algorithm,
+                    rotation,
+                    Number(padding),
+                    Number(extrude),
+                    Number(maxWidth),
+                    Number(maxHeight),
+                    powerOfTwo,
+                  ),
+                  "Options updated — repack to apply",
+                )
+              }
+            >
+              Apply options
+            </button>
+            <button
+              type="button"
+              data-testid="atlas-repack"
+              onClick={() =>
+                applyResult(bridgeCall("atlas_studio_repack"), "Repacked atlas")
+              }
+            >
+              Repack
+            </button>
+            <button
+              type="button"
+              data-testid="atlas-clear"
+              onClick={() => {
+                const result = bridgeCall("atlas_studio_clear");
+                applyResult(result, "Atlas studio cleared");
+                if (result.ok) setSelectedSource(null);
+              }}
+            >
+              Clear
+            </button>
+            <button
+              type="button"
+              data-testid="atlas-undo"
+              onClick={() => handleUndoRedo("undo")}
+            >
+              Undo
+            </button>
+            <button
+              type="button"
+              data-testid="atlas-redo"
+              onClick={() => handleUndoRedo("redo")}
+            >
+              Redo
+            </button>
+          </div>
+
+          <h4 style={{ margin: "12px 0 6px" }}>Texture set</h4>
+          <p style={{ opacity: 0.75, margin: "0 0 6px" }}>
+            Treat the frames above as one associated set: a single shared
+            packing distributes every declared map identically (variants expand
+            each frame at its scale, keeping the pivot). Bitmap occupancy
+            packing is CLI-only — it needs pixel masks.
+          </p>
+          <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+            <label>
+              <input
+                data-testid="atlas-map-color"
+                aria-label="Color map"
+                type="checkbox"
+                checked={mapColor}
+                onChange={(e) => setMapColor(e.target.checked)}
+              />{" "}
+              Color
+            </label>
+            <label>
+              <input
+                data-testid="atlas-map-normal"
+                aria-label="Normal map"
+                type="checkbox"
+                checked={mapNormal}
+                onChange={(e) => setMapNormal(e.target.checked)}
+              />{" "}
+              Normal
+            </label>
+            <label>
+              <input
+                data-testid="atlas-map-emissive"
+                aria-label="Emissive map"
+                type="checkbox"
+                checked={mapEmissive}
+                onChange={(e) => setMapEmissive(e.target.checked)}
+              />{" "}
+              Emissive
+            </label>
+          </div>
+          <div style={{ display: "flex", gap: 6, marginTop: 6 }}>
+            <input
+              data-testid="atlas-variants"
+              aria-label="Variants (name:scale, comma separated)"
+              placeholder="1x:1, 0.5x:0.5"
+              value={variantsText}
+              onChange={(e) => setVariantsText(e.target.value)}
+              style={{ flex: 1, minWidth: 0 }}
+            />
+            <button
+              type="button"
+              data-testid="atlas-apply-set"
+              onClick={() => {
+                const slugs = [
+                  ...(mapColor ? ["color"] : []),
+                  ...(mapNormal ? ["normal"] : []),
+                  ...(mapEmissive ? ["emissive"] : []),
+                ];
+                applyResult(
+                  bridgeCall(
+                    "atlas_studio_set_texture_set",
+                    slugs.join(","),
+                    variantsText,
+                  ),
+                  "Texture set applied — repack to build the shared plan",
+                );
+              }}
+            >
+              Apply texture set
+            </button>
+          </div>
+          {state?.texture_set && (
+            <>
+              <p
+                data-testid="atlas-set-summary"
+                role="status"
+                style={{ marginTop: 6 }}
+              >
+                Set maps: {state.texture_set.maps.map(mapSlug).join(", ")}
+                {(state.texture_set.variants ?? []).length > 0 &&
+                  ` · variants: ${state.texture_set.variants
+                    ?.map((v) => `${v.name}:${v.scale}`)
+                    .join(", ")}`}
+              </p>
+              <button
+                type="button"
+                data-testid="atlas-clear-set"
+                onClick={() =>
+                  applyResult(
+                    bridgeCall("atlas_studio_clear_texture_set"),
+                    "Texture set cleared — single-atlas mode",
+                  )
+                }
+              >
+                Clear texture set
+              </button>
+            </>
+          )}
+        </aside>
+      </div>
     </div>
   );
 }

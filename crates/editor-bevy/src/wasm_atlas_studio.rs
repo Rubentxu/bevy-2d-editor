@@ -24,10 +24,18 @@ fn current_state() -> Option<AtlasStudioState> {
     crate::scene_session::snapshot_active_doc().and_then(|doc| doc.atlas_studio())
 }
 
+/// Occupancy of the stored plan, computed by the model
+/// (`AtlasPlan::occupancy`) so the panel shows the Rust number instead
+/// of re-deriving it in TypeScript (TASK-764).
+fn occupancy_of(state: &AtlasStudioState) -> Option<f64> {
+    state.plan.as_ref().map(|plan| plan.occupancy())
+}
+
 fn ok_response(state: &AtlasStudioState) -> String {
     serde_json::json!({
         "ok": true,
         "state": state,
+        "occupancy": occupancy_of(state),
     })
     .to_string()
 }
@@ -68,8 +76,13 @@ where
 #[wasm_bindgen]
 pub fn get_atlas_studio() -> String {
     match current_state() {
-        Some(state) => serde_json::json!({ "ok": true, "state": state }).to_string(),
-        None => serde_json::json!({ "ok": true, "state": null }).to_string(),
+        Some(state) => serde_json::json!({
+            "ok": true,
+            "state": state,
+            "occupancy": occupancy_of(&state),
+        })
+        .to_string(),
+        None => serde_json::json!({ "ok": true, "state": null, "occupancy": null }).to_string(),
     }
 }
 
@@ -196,7 +209,7 @@ pub fn atlas_studio_clear() -> String {
         metadata: CommandMetadata::now(editor_model::Principal::User),
     };
     match crate::scene_session::apply_command(&envelope) {
-        Ok(_) => serde_json::json!({ "ok": true, "state": null }).to_string(),
+        Ok(_) => serde_json::json!({ "ok": true, "state": null, "occupancy": null }).to_string(),
         Err(e) => err_response(e),
     }
 }

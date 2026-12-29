@@ -22,7 +22,9 @@ import { definePlaywrightConfig } from "./playwright.factory.ts";
  *   TASK-468 adds the @full-tagged task452 focal spec here.
  *   TASK-758 adds the untagged task758-studio-window focal spec here
  *   (full-window studio route; serialized next to the rig/atlas/sprite
- *   studio specs it exercises).
+ *   studio specs it exercises). TASK-764 adds the untagged
+ *   task764-atlas-window focal spec here (Atlas Studio full-window
+ *   review; serialized next to the atlas studio specs it exercises).
  * - `tasks`: the former cohort-tasks default-viewport untagged specs
  *   plus the two TASK-340 specs (formerly orphaned: no pipeline line
  *   referenced them or their config). TASK-449 adds the untagged
@@ -152,6 +154,7 @@ export default definePlaywrightConfig({
         "sprite-studio.spec.ts",
         "rig-instances.spec.ts",
         "task758-studio-window.spec.ts",
+        "task764-atlas-window.spec.ts",
       ],
       workers: 1,
     },

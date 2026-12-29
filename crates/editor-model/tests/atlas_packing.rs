@@ -546,6 +546,109 @@ fn studio_state_repack_undo_shape_and_stale_detection() {
     ));
 }
 
+/// TASK-764 AC2: reference layout (hero 32×24 + tile 16×24, padding
+/// 2, MaxRects default) reproduces the 56×28 / 73.5 % reference
+/// footprint and coordinates: inflated 36×28 + 20×28 side by side,
+/// frame rects at the padded origin, sheet extent adds the trailing
+/// padding ring (38+16+2=56, 2+24+2=28). 1152 canonical px over 1568
+/// sheet px = 73.47 %. Grid differs because it rotates the landscape
+/// hero into a uniform 28×36 cell (48×36, 66.7 %), never because of a
+/// different packing domain. Reduced capacity proves multi-sheet and
+/// the loud TooLarge limit.
+#[test]
+fn task764_reference_hero_tile_footprint_and_occupancy() {
+    let sources = vec![source("hero", 32, 24), source("tile", 16, 24)];
+    let options = PackOptions {
+        padding: 2,
+        ..PackOptions::default()
+    };
+    let plan = pack_atlas(&sources, &options).expect("reference packs");
+    plan.validate().expect("reference plan validates");
+    assert_eq!(plan.sheets.len(), 1);
+    assert_eq!((plan.sheets[0].width, plan.sheets[0].height), (56, 28));
+    let hero = plan.frame_for(&StableId::new("hero")).unwrap();
+    assert_eq!(
+        (hero.atlas_rect.x, hero.atlas_rect.y, hero.atlas_rect.w, hero.atlas_rect.h),
+        (2, 2, 32, 24)
+    );
+    assert_eq!(hero.rotation, QuarterTurn::None);
+    let tile = plan.frame_for(&StableId::new("tile")).unwrap();
+    assert_eq!(
+        (tile.atlas_rect.x, tile.atlas_rect.y, tile.atlas_rect.w, tile.atlas_rect.h),
+        (38, 2, 16, 24)
+    );
+    assert_eq!(tile.rotation, QuarterTurn::None);
+    assert_eq!(plan.occupancy(), 1152.0 / 1568.0);
+    assert!(
+        (plan.occupancy() * 100.0 - 73.5).abs() < 0.05,
+        "reference occupancy 73.5 %, got {}",
+        plan.occupancy() * 100.0
+    );
+
+    // Grid (default rotation only_if_needed) rotates the landscape
+    // hero to portrait and lays both frames on a uniform 28×36 cell.
+    let grid = pack_atlas(
+        &sources,
+        &PackOptions {
+            algorithm: PackAlgorithm::Grid,
+            padding: 2,
+            ..PackOptions::default()
+        },
+    )
+    .expect("grid packs");
+    grid.validate().expect("grid plan validates");
+    assert_eq!(grid.sheets.len(), 1);
+    assert_eq!((grid.sheets[0].width, grid.sheets[0].height), (48, 36));
+    let hero_grid = grid.frame_for(&StableId::new("hero")).unwrap();
+    assert_eq!(hero_grid.rotation, QuarterTurn::Cw90);
+    assert_eq!(
+        (hero_grid.atlas_rect.x, hero_grid.atlas_rect.y, hero_grid.atlas_rect.w, hero_grid.atlas_rect.h),
+        (2, 2, 24, 32)
+    );
+    let tile_grid = grid.frame_for(&StableId::new("tile")).unwrap();
+    assert_eq!(
+        (tile_grid.atlas_rect.x, tile_grid.atlas_rect.y, tile_grid.atlas_rect.w, tile_grid.atlas_rect.h),
+        (30, 2, 16, 24)
+    );
+    assert!(
+        (grid.occupancy() * 100.0 - 66.7).abs() < 0.05,
+        "grid occupancy 66.7 %, got {}",
+        grid.occupancy() * 100.0
+    );
+
+    // A 40×32 capacity holds only the hero (36×28 inflated); the tile
+    // (20×28 inflated) opens sheet 1 with its own padded extent.
+    let narrow = PackOptions {
+        padding: 2,
+        max_width: 40,
+        max_height: 32,
+        ..PackOptions::default()
+    };
+    let multi = pack_atlas(&sources, &narrow).expect("multi-sheet packs");
+    multi.validate().expect("multi-sheet plan validates");
+    assert_eq!(multi.sheets.len(), 2);
+    assert_eq!((multi.sheets[0].width, multi.sheets[0].height), (36, 28));
+    assert_eq!((multi.sheets[1].width, multi.sheets[1].height), (20, 28));
+    assert_eq!(multi.frame_for(&StableId::new("hero")).unwrap().atlas_index, 0);
+    assert_eq!(multi.frame_for(&StableId::new("tile")).unwrap().atlas_index, 1);
+
+    // 32×32 cannot hold the hero inflated 36×28 in any allowed
+    // orientation: explicit TooLarge, nothing clamped.
+    let too_small = PackOptions {
+        padding: 2,
+        max_width: 32,
+        max_height: 32,
+        ..PackOptions::default()
+    };
+    match pack_atlas(&sources, &too_small) {
+        Err(AtlasError::TooLarge { id, w, h, max_w, max_h }) => {
+            assert_eq!(id, StableId::new("hero"));
+            assert_eq!((w, h, max_w, max_h), (36, 28, 32, 32));
+        }
+        other => panic!("expected TooLarge, got {other:?}"),
+    }
+}
+
 #[test]
 fn benchmark_fixture_reports_time_and_occupancy() {
     // Deterministic 200-image fixture: trim sizes in 8..=128 px,
