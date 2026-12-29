@@ -126,6 +126,12 @@ export const PROFILES = {
     // requirement wording in parity with isAvailable) pinned into
     // quick (same criterion as the pins above).
     "frontend/src/commands/editorCommands.availability.test.ts",
+    // TASK-783: canvas pick/drag composed-transform proof (ancestor
+    // T·R·S affine composition + world→own drag inversion parity
+    // with entity.get/component.set_field; degenerate-parent and
+    // cycle lanes) pinned into quick (same criterion as the pins
+    // above: discoverable only via --profile all otherwise).
+    "frontend/src/components/CanvasEntityDrag.test.ts",
   ],
   all: null,
 };
