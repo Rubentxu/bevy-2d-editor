@@ -1,11 +1,11 @@
 ---
 id: TASK-796
 title: Operar niveles desde WebMCP en la sesión gráfica correcta
-status: In Progress
+status: Done
 assignee:
   - mcode-goal
 created_date: '2026-12-29T10:46:06Z'
-updated_date: '2026-12-29T13:45:56Z'
+updated_date: '2026-12-29T19:29:45Z'
 labels:
   - estudios-2d
   - webmcp
@@ -52,3 +52,9 @@ Reserva mcode-goal (goal tg_lm5nlsvtramy8ngr3b): lote 3; worktree aislado /var/t
 
 ---
 <!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Receipts quick+contracts valid for HEAD 1a03e823d73f tree d095e8ab4a6c; closed via scripts/backlog-close.mjs 2026-12-29. Integrada en main 1a03e82 (feat rebased a339a9c sobre 38ad52e sin conflictos + fix calidad 1a03e82 let-chain wasm_tile y re-medida estructural support/mod.rs 37o includer): herramientas WebMCP asset.open/create_tile_layer/paint_tile/erase_tile sobre la sesion grafica con CAS de revision y errores tipados (wasm_tile level_studio_*, engine-bridge, EditorGateway, proyeccion compartida AssetCommandPublicError), inventario/passport con superficie WebMcp en editor-protocol, catalogo/adapter WebMCP y spec real webmcp-real-session. Evidencia sobre el arbol rebasado: Playwright focal task796 1/1 navegador real (CHROME_151_PATH=chromium-1260 CfT161, sustitucion ya declarada en TASK-794; descubrimiento CDP de 4 tools, pintar en B con A abierto y CAS, persistencia tras reabrir, A intacto, guards sesion/revision sin mutar) con WASM reconstruido en target propio /var; Rust capability_inventory 4 + capability_passport 8 PASS, tile_level_lane_guards 4/4, authoring_cli 7/7; tsc 0; node-proofs quick PASS; inventory.test 126 PASS; budget PASS; clippy-ratchet nativo/wasm/no-bevy OK. Recibos frescos para este HEAD+arbol: quick SUCCESS (4 checks) y contracts SUCCESS (19 checks; NOT_RUN declarados OpenSandbox provider 0/16, 85 ignored manual/full, gate full diferido). Limites: required_permission WebMCP advisory (enforcement real en editor-mcp-server --read-only).
+<!-- SECTION:FINAL_SUMMARY:END -->
