@@ -163,6 +163,7 @@ export default definePlaywrightConfig({
         "task764-atlas-window.spec.ts",
         "task763-sprite-studio-window.spec.ts",
         "task765-sprite-to-atlas.spec.ts",
+        "task782-resource-definition.spec.ts",
       ],
       workers: 1,
     },
