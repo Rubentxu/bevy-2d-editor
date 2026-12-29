@@ -1,9 +1,11 @@
 ---
 id: TASK-782
 title: Abrir la definición de un recurso desde una instancia y regresar
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - mcode-goal
 created_date: '2026-12-29T10:46:02Z'
+updated_date: '2026-12-29T13:16:09Z'
 labels:
   - estudios-2d
   - recursos
@@ -37,3 +39,15 @@ Un responsable por tarea. Coordinar cambios compartidos antes de escribir. Mante
 - [ ] #2 Con asset.open, instance.place y lectura de componentes contrastar identidad y referencias tras reabrir. Una edición local y su reversión no cambian la segunda instancia.
 - [ ] #3 Recurso ausente o rol incompatible mantiene la escena y explica la acción permitida. Ofrecer la misma colocación por teclado.
 <!-- AC:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+created: 2026-12-29T13:16:08Z
+
+---
+
+Reserva mcode-goal (goal tg_lm5nlsvtramy8ngr3b): lote 2; worktree aislado /var/tmp/mcode-782; no duplicar.
+
+---
+<!-- COMMENTS:END -->

@@ -1,57 +1,58 @@
 //! Bevy runtime systems and `start_engine` entry point.
 //!
 //! HIGH-1 god-module phase 4: extracted from `lib.rs` to keep the crate root
-//! focused on public API + module wiring. Final R26 shape (TASK-744):
-//! this root unit registers the owner seams below via `#[path]` and
-//! re-exports their public APIs (so `preview_runtime::` paths are
-//! unchanged), keeps the sprite projection/diagnostics composition
-//! zone, the `setup` Startup system, the WASM `start_engine` entry
-//! point and the legacy bus glue systems (hot-reload drain, command
-//! drain, frame-end events, log sync, recent-change-set poll).
-//! Simulation rules are NOT here: preview-local movement/actuation
-//! rules live in `preview_movement` (player/platform routes stay
-//! canonical in `gameplay_runtime`, play actuation in
-//! `actuator_bus`), and all scheduling/composition lives in
-//! `preview_composition` (RunIf gates, screen wiring,
-//! `add_preview_gameplay_systems`, `add_preview_update_systems`).
+//! focused on public API + module wiring. Contains:
+//!
+//! - `start_engine` — the WASM entry point that builds and runs the Bevy `App`
+//! - `setup` — `Startup` system that initializes default resources
+//! - `process_play_mode_request` — handles Enter/Exit Play transitions
+//! - `process_hot_reload_requests` — drains the hot-reload bus each frame
+//! - `rebuild_preview_world` — respawns scene entities when `active_scene.dirty` is set
+//! - `process_commands` — drains the command bus and applies the legacy
+//!   sprite-move command (kept for backward compatibility with the JS host)
+//! - `sync_log_state` — mirrors `EditorSession.active_scene.log` into the
+//!   `OperationLogState` resource for UI hooks
+//! - `emit_events` — publishes Sprite position + FPS on the event bus
+//! - `in_play_mode` / `in_edit_mode` — `RunIf` helpers gating systems
+//! - `add_preview_gameplay_systems` — registers the shared
+//!   `gameplay-runtime` production systems in Play mode (TASK-190)
+//!
+//! Plus the `spawn_entity` and `spawn_preview_entity` helpers used by
+//! `rebuild_preview_world`.
 
 use bevy::prelude::*;
-use std::collections::HashSet;
+use bevy::window::WindowFocused;
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
 use wasm_bindgen::prelude::*;
 
-use crate::document::SceneDocument;
-#[cfg(test)]
-use crate::document::{Entity, StableId};
+use crate::actuator_bus;
+use crate::bevy_anchor::anchor_str_to_bevy_anchor;
+use crate::bevy_logic_binding::LogicBinding;
+use crate::document::{Entity, SceneDocument, StableId};
+use crate::dynamic_scene::is_known_anchor_str;
 use crate::instance_projection::PreviewEntity;
+use crate::logic_dispatch;
+use crate::logic_evaluator::{self, PortValue};
 // TASK-190: shared production gameplay runtime — the preview
 // registers these exact systems (Play mode only; see
-// `preview_composition::add_preview_gameplay_systems`) and spawns
-// entities through `GameplayComponents`, so preview/headless/export
-// share one definition of components, parsing, markers, clock and
-// inputs. The registration and its system imports live in
-// `preview_composition` (TASK-744); the spawn side stays in
-// `preview_rebuild` (TASK-742).
+// `add_preview_gameplay_systems` below) and spawns entities through
+// `GameplayComponents`, so preview/headless/export share one
+// definition of components, parsing, markers, clock and inputs.
 use crate::state::{
-    HOT_RELOAD_BUS_FALLBACK, HotReloadRequest, mark_dirty, with_asset_body_cache_mut,
-    with_logic_graph_mut,
+    HOT_RELOAD_BUS_FALLBACK, HotReloadRequest, PLAY_MODE_REQUEST_FALLBACK, PlayModeRequest,
+    mark_dirty, with_asset_body_cache_mut, with_logic_graph_mut,
 };
 use crate::{
-    OperationLogState, PlayMode, PlayPhase, PlaySession, SceneDocumentState, SceneEntity,
-    TransformSnapshot, source_files,
+    BevyEntity, OperationLogState, PlayMode, PlayPhase, PlaySession, SceneDocumentState,
+    SceneEntity, SceneInstanceChild, TransformSnapshot, source_files,
 };
-// TASK-744: names the inline tests below still resolve through
-// `super::*` after the movement/composition extractions (same
-// stance as the other `#[cfg(test)]` imports in this unit).
-#[cfg(test)]
-use crate::bevy_logic_binding::LogicBinding;
-#[cfg(test)]
-use crate::logic_evaluator::PortValue;
-#[cfg(test)]
-use crate::state::{PLAY_MODE_REQUEST_FALLBACK, PlayModeRequest};
-#[cfg(test)]
-use editor_model::animation_clip::AtlasRect;
-#[cfg(test)]
-use gameplay_runtime::{MovementOwner, PlayerController, reset_match_state};
+use gameplay_runtime::components::PlatformBody;
+use gameplay_runtime::{
+    GameplayComponents, JumpState, MatchState, MovementOwner, PlayerController,
+    advance_world_step_clock, jump::capture_jump_edge_system, match_outcome_system,
+    pickup_collision_system, player_movement_system, reset_match_state,
+};
 
 // ─────────────────────────────────────────────────────────────────────────────
 // EditorComponent — JSON representation of component data (ADR-0042)
@@ -70,8 +71,53 @@ pub struct EditorComponent(pub ComponentInstance);
 // v0.90 PR3: TUNABLE_BASELINES thread_local removed. The canonical owner is
 // `EditorSession.tunable_baselines`, written/read via
 // `crate::ports_bridge::with_session_mut` from `capture_tunable_baselines_internal`
-// in `preview_apply_back` (TASK-743). The WASM export `get_tunable_baselines_wasm` lives in
+// below. The WASM export `get_tunable_baselines_wasm` lives in
 // `editor-application::wasm` (reads from the session). No more dual-write.
+
+/// Capture tunable baselines synchronously from `SCENE_DOC`.
+///
+/// This function reads the current scene document and uses `project_instances`
+/// to derive baseline values WITHOUT needing a Bevy world / query. It can be
+/// called from `enter_play_mode` in `wasm.rs` before setting the
+/// `PlayModeRequest`, ensuring baselines are available immediately.
+///
+/// Returns a JSON string: `BTreeMap<String, serde_json::Value>` keyed by
+/// `stable_id`.
+pub fn capture_baselines_from_scene_doc() -> String {
+    use crate::instance_projection::project_instances;
+    use crate::state::with_asset_body_cache;
+    use std::collections::BTreeMap;
+
+    let doc = crate::scene_session::snapshot_active_doc();
+    let doc = match doc {
+        Some(d) => d,
+        None => return String::new(),
+    };
+
+    let resolver = |asset_ref: &crate::scene_asset::AssetReference| -> Option<crate::scene_asset::SceneAssetDocument> {
+        with_asset_body_cache(|cache| cache.get(asset_ref.as_str()).cloned())
+    };
+
+    let projected = project_instances(&doc, &resolver);
+    let mut baselines: BTreeMap<String, serde_json::Value> = BTreeMap::new();
+
+    for preview in projected {
+        let mut merged = serde_json::Map::new();
+        for comp in &preview.component_values {
+            if let Some(obj) = comp.values.as_object() {
+                let nested: serde_json::Map<String, serde_json::Value> =
+                    obj.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+                merged.insert(comp.type_id.as_str().to_string(), serde_json::Value::Object(nested));
+            }
+        }
+        baselines.insert(
+            preview.stable_id.as_str().to_string(),
+            serde_json::Value::Object(merged),
+        );
+    }
+
+    serde_json::to_string(&baselines).unwrap_or_default()
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Sprite2D image resolution (TASK-57, B20-02)
@@ -151,7 +197,7 @@ use preview_texture_resolution::{
     TextureProfileRead, decode_sprite_png, resolve_sprite_image_with, sprite_asset_store_path,
     texture_profile_from_sidecar_read,
 };
-use preview_texture_resolution::resolve_sprite_image;
+use preview_texture_resolution::{drain_sprite_image_invalidations, resolve_sprite_image};
 
 /// TASK-656: the per-asset image/profile registry lives in the
 /// sibling `preview_diagnostics` module (registered here so the
@@ -178,7 +224,6 @@ pub use preview_attempt_session::{
     MatchResetRequested, play_ready, play_session, play_simulating, request_play_step,
     set_play_paused,
 };
-#[cfg(test)]
 use preview_attempt_session::{
     apply_match_reset_request, clear_step_request, complete_play_attempt_load,
     process_play_mode_request,
@@ -206,106 +251,13 @@ pub use preview_animation::{
     rename_animation_clip, resume_animation_clip, seek_animation_clip, set_animation_clip,
     set_sprite_animation_clip, start_animation_clip, stop_animation_clip, upsert_animation_clip,
 };
-use editor_model::animation_clip::AnimationClip;
-#[cfg(test)]
-use preview_animation::advance_animation_clips;
-#[cfg(test)]
-use preview_animation::{
-    apply_clip_poster_frame, atlas_rect_to_bevy, build_animation_binding,
-    parse_sprite_clip_binding, restore_authored_sprite, should_show_clip_poster,
-};
 pub(crate) use preview_animation::{queue_logic_set_clip, warn_animation_clip};
-
-/// TASK-742 (R26-b27): ECS rebuild and entity spawn projection live
-/// in the sibling `preview_rebuild` module (registered here so the
-/// crate root stays untouched): it owns `rebuild_preview_world`
-/// (dirty-gated despawn/respawn, instance-projection consumption,
-/// per-rebuild reconciliation) and the `spawn_entity` /
-/// `spawn_preview_entity` Commands construction, reusing
-/// `build_sprite_from_values` (TASK-657 texture resolution, kept
-/// here), `preview_animation` binding/poster helpers (TASK-738)
-/// and `crate::instance_projection` (not duplicated). This unit
-/// keeps registering `rebuild_preview_world` in the same schedule
-/// positions; the World owns the spawned entities through
-/// `Commands`, with document/projection order and tags unchanged.
-#[path = "preview_rebuild.rs"]
-mod preview_rebuild;
-
-// Registered only by `start_engine` (wasm32); the allow keeps native
-// `--lib` checks free of the import warning that cfg(wasm32) causes.
-#[allow(unused_imports)]
-use preview_rebuild::rebuild_preview_world;
-#[cfg(test)]
-use preview_rebuild::spawn_entity;
-
-/// TASK-743 (R26-b28): runtime baseline/delta reading and
-/// apply-back eligibility live in the sibling `preview_apply_back`
-/// module (registered here so the crate root stays untouched): it
-/// owns `capture_baselines_from_scene_doc`,
-/// `capture_tunable_baselines_internal`,
-/// `compute_runtime_deltas_internal` and the recursive diff /
-/// `ApplyBackPolicy` eligibility derivation, reusing the
-/// session-owned baseline/delta buffers and the schema registry
-/// without duplicating ChangeSet or document authority. This unit
-/// keeps re-exporting the public names so `preview_runtime::`
-/// paths and WASM contracts are unchanged; the attempt lifecycle
-/// (`preview_attempt_session`) keeps consuming the internal
-/// capture/compute helpers through this unit.
-#[path = "preview_apply_back.rs"]
-mod preview_apply_back;
-
-pub use preview_apply_back::{
-    capture_baselines_from_scene_doc, compute_runtime_deltas_internal,
+use editor_model::animation_clip::{AnimationClip, AtlasRect};
+use preview_animation::{
+    advance_animation_clips, apply_clip_poster_frame, atlas_rect_to_bevy,
+    build_animation_binding, parse_sprite_clip_binding, restore_authored_sprite,
+    should_show_clip_poster,
 };
-pub(crate) use preview_apply_back::capture_tunable_baselines_internal;
-
-/// TASK-744 (R26-b29): preview-local movement/actuation simulation
-/// lives in the sibling `preview_movement` module (registered here
-/// so the crate root stays untouched): it owns `Velocity`, the
-/// fixed-step integrator (`integrate_step` /
-/// `integrate_preview_velocity`), movement-owner diagnosis and the
-/// edit-mode actuator evaluation (`apply_actuator_outputs_in_preview`).
-/// Player/platform routes stay canonical in `gameplay_runtime` and
-/// play-mode actuation in `actuator_bus` (existing simulation
-/// owners, not duplicated). This unit re-exports the public names
-/// so `preview_runtime::` paths are unchanged; registration order
-/// is owned by `preview_composition` below.
-#[path = "preview_movement.rs"]
-mod preview_movement;
-
-pub use preview_movement::{
-    AmbiguousMovementActors, PreviewActuatorOutput, PreviewStepAccumulator, Velocity,
-    apply_actuator_outputs_in_preview, integrate_preview_velocity,
-};
-pub(crate) use preview_movement::{
-    ambiguous_movement_actor_names, sprite_world_size,
-};
-#[cfg(test)]
-use preview_movement::{FloorRect, integrate_step};
-
-/// TASK-744 (R26-b29): Preview composition/scheduling is explicit
-/// in the sibling `preview_composition` module (registered here so
-/// the crate root stays untouched): RunIf gates, TASK-630 screen
-/// wiring, `add_preview_gameplay_systems`/`PreviewGameplayPlugin`
-/// and `add_preview_update_systems` (every full-app `Update`/`Last`
-/// registration formerly chained in `start_engine`, verbatim edges
-/// and order). This unit re-exports the public names so
-/// `preview_runtime::` paths and the crate-root re-exports are
-/// unchanged; `start_engine` below only builds the `App`, installs
-/// resources/plugins and calls the composition registration.
-#[path = "preview_composition.rs"]
-mod preview_composition;
-
-pub use preview_composition::{
-    ScreenInputMemory, add_preview_gameplay_systems, in_play_mode,
-};
-#[cfg(test)]
-use preview_composition::{follow_player_camera, in_edit_mode};
-// Registered only by `start_engine` (wasm32); the allow keeps native
-// `--lib` checks free of the import warning that cfg(wasm32) causes
-// (same stance as `rebuild_preview_world` above).
-#[allow(unused_imports)]
-use preview_composition::PreviewGameplayPlugin;
 
 /// TASK-411: per-world owner of sprite diagnostics and pending image
 /// invalidations.
@@ -696,11 +648,11 @@ fn build_sprite_from_values(
 
 #[cfg(target_arch = "wasm32")]
 use crate::sprite_materials::SpriteMaterialPresetPlugin;
+use crate::sprite_materials::attach_sprite_material;
 pub use crate::sprite_materials::{
     SpriteDissolveMaterial, SpriteFlashMaterial, SpriteMaterialDiagnostic,
 };
-#[cfg(test)]
-use editor_model::sprite_material::SpriteMaterialPreset;
+use editor_model::sprite_material::{ParsedSpriteMaterial, SpriteMaterialPreset};
 
 /// JS probe: current sprite-material diagnostics as a JSON array string.
 #[wasm_bindgen]
@@ -737,23 +689,394 @@ unsafe extern "C" {
     fn on_frame_end();
 }
 
-// TASK-744: `in_play_mode`/`in_edit_mode` RunIf gates moved to
-// `preview_composition` (registered below); re-exported here.
+// ─────────────────────────────────────────────────────────────────────────────
+// RunIf helpers
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// RunIf helper — returns true when PlayMode is Playing.
+pub fn in_play_mode(mode: Res<PlayMode>) -> bool {
+    *mode == PlayMode::Playing
+}
+
+/// RunIf helper — returns true when PlayMode is Edit.
+fn in_edit_mode(mode: Res<PlayMode>) -> bool {
+    *mode == PlayMode::Edit
+}
 
 // TASK-658: play-session gates and host controls (`play_simulating`,
 // `play_ready`, `set_play_paused`, `request_play_step`, `play_session`,
 // `clear_step_request`) moved to `preview_attempt_session`.
 
-// TASK-744: TASK-630 screen-stack wiring (`ScreenInputMemory`,
-// `screen_focus_loss`, `screen_keyboard_input`, `sync_screen_state`)
-// moved to `preview_composition` (registered below).
+// ─────────────────────────────────────────────────────────────────────────────
+// TASK-630 (SES-02): screen-stack wiring over the play attempt
+// ─────────────────────────────────────────────────────────────────────────────
+//
+// The declarative stack (`crate::screen_flow`) lives here as the
+// consumption layer over `PlaySession`: keyboard opens/closes
+// screens and moves focus, the Bevy `State<ScreenPhase>` mirrors
+// the stack top for other systems, and the one host action the
+// preview itself handles (`quit`) is forwarded through the normal
+// Play Exit request. Nothing here ends or restarts the attempt
+// except that explicit host consumption, and nothing here touches
+// match state, campaign progress or the document.
+
+/// Previous-frame pressed memory for the screen keys. Edge =
+/// freshly pressed (covers drivers that only call `press()`) or
+/// `just_pressed` (covers sub-frame taps on the real event path);
+/// the engine clears `just_pressed` before post-`InputSystems`
+/// systems run, so neither signal alone is reliable.
+#[derive(Debug, Default, Resource)]
+pub struct ScreenInputMemory {
+    escape: bool,
+    enter: bool,
+    down: bool,
+    up: bool,
+    tab: bool,
+}
+
+fn screen_key_edge(keys: &ButtonInput<KeyCode>, key: KeyCode, previous: &mut bool) -> bool {
+    let now = keys.pressed(key);
+    let edge = (now && !*previous) || keys.just_pressed(key);
+    *previous = now;
+    edge
+}
+
+/// Keys released when the window loses focus: gameplay keys first
+/// (no stuck movement, no fresh jump edge on return), then the
+/// screen navigation keys.
+const SCREEN_FOCUS_LOSS_KEYS: [KeyCode; 11] = [
+    KeyCode::ArrowLeft,
+    KeyCode::ArrowRight,
+    KeyCode::Space,
+    KeyCode::KeyA,
+    KeyCode::KeyD,
+    KeyCode::ArrowDown,
+    KeyCode::ArrowUp,
+    KeyCode::Tab,
+    KeyCode::Enter,
+    KeyCode::Escape,
+    KeyCode::ShiftLeft,
+];
+
+/// Focus loss (TASK-630 AC1 recovery): release every held gameplay
+/// and navigation key, reset the screen edge memory and the jump
+/// edge memory, and leave the stack — including its remembered
+/// focus — exactly as it was. Runs before the keyboard system so
+/// a key still physically held cannot look fresh on return.
+fn screen_focus_loss(
+    mut keys: ResMut<ButtonInput<KeyCode>>,
+    mut memory: ResMut<ScreenInputMemory>,
+    mut stack: Option<ResMut<crate::screen_flow::ScreenStack>>,
+    mut jump: Option<ResMut<JumpState>>,
+    mut platform: Option<ResMut<gameplay_runtime::jump::PlatformClock>>,
+    mut reader: MessageReader<WindowFocused>,
+) {
+    for event in reader.read() {
+        if event.focused {
+            continue;
+        }
+        for key in SCREEN_FOCUS_LOSS_KEYS {
+            keys.release(key);
+        }
+        memory.escape = false;
+        memory.enter = false;
+        memory.down = false;
+        memory.up = false;
+        memory.tab = false;
+        if let Some(jump) = jump.as_deref_mut() {
+            jump.space_was_pressed = false;
+            jump.pending_edge = false;
+        }
+        if let Some(clock) = platform.as_deref_mut() {
+            clock.space_was_pressed = false;
+            clock.pending_edge = false;
+        }
+        if let Some(stack) = stack.as_deref_mut() {
+            stack.on_focus_lost();
+        }
+    }
+}
+
+/// Screen keyboard (TASK-630 AC1/AC2), Play mode only and only over
+/// a `Ready` attempt — during Loading/Failed there is no level to
+/// overlay yet. Escape drives the declared `escape` transitions;
+/// while an overlay is open, ArrowDown/ArrowUp (and Tab /
+/// Shift+Tab) move focus and Enter activates the focused entry.
+/// While playing, only Escape is observed: arrows and Space keep
+/// flowing to movement/jump untouched (the HUD/stack layer never
+/// intercepts the jump), and a tap made under an overlay cannot
+/// latch because simulation stays gated off.
+fn screen_keyboard_input(
+    keys: Res<ButtonInput<KeyCode>>,
+    session: Option<Res<PlaySession>>,
+    mut stack: Option<ResMut<crate::screen_flow::ScreenStack>>,
+    mut memory: ResMut<ScreenInputMemory>,
+) {
+    let (Some(session), Some(stack)) = (session.as_deref(), stack.as_deref_mut()) else {
+        return;
+    };
+    if session.phase != PlayPhase::Ready {
+        // Refresh edge memories so a key held through Loading
+        // cannot fire as a fresh menu edge once the attempt is
+        // Ready.
+        memory.escape = keys.pressed(KeyCode::Escape);
+        memory.enter = keys.pressed(KeyCode::Enter);
+        memory.down = keys.pressed(KeyCode::ArrowDown);
+        memory.up = keys.pressed(KeyCode::ArrowUp);
+        memory.tab = keys.pressed(KeyCode::Tab);
+        return;
+    }
+    let overlay_open = stack.blocks_simulation();
+    if screen_key_edge(&keys, KeyCode::Escape, &mut memory.escape) {
+        let _ = stack.escape();
+        return;
+    }
+    if !overlay_open {
+        // Keep edge memories fresh without acting: a key pressed
+        // during gameplay must not fire as a menu edge the frame
+        // pause opens.
+        memory.down = keys.pressed(KeyCode::ArrowDown);
+        memory.up = keys.pressed(KeyCode::ArrowUp);
+        memory.tab = keys.pressed(KeyCode::Tab);
+        memory.enter = keys.pressed(KeyCode::Enter);
+        return;
+    }
+    if screen_key_edge(&keys, KeyCode::ArrowDown, &mut memory.down) {
+        stack.move_focus(1);
+    } else if screen_key_edge(&keys, KeyCode::ArrowUp, &mut memory.up) {
+        stack.move_focus(-1);
+    } else if screen_key_edge(&keys, KeyCode::Tab, &mut memory.tab) {
+        if keys.pressed(KeyCode::ShiftLeft) {
+            stack.move_focus(-1);
+        } else {
+            stack.move_focus(1);
+        }
+    } else if screen_key_edge(&keys, KeyCode::Enter, &mut memory.enter) {
+        let _ = stack.activate_focused();
+    }
+}
+
+/// Per-frame reconciliation (TASK-630): outside a Ready attempt
+/// the stack resets to the root (overlays never outlive their
+/// attempt); inside one, the Bevy `ScreenPhase` state mirrors the
+/// stack top and a pending `quit` host action is forwarded as the
+/// ordinary Play Exit request — the stack itself never ends the
+/// attempt. Other host actions are consumed here as observations
+/// for the host surface; campaign advance is never among them.
+fn sync_screen_state(
+    mode: Res<PlayMode>,
+    session: Option<Res<PlaySession>>,
+    mut stack: Option<ResMut<crate::screen_flow::ScreenStack>>,
+    phase: Res<State<crate::screen_flow::ScreenPhase>>,
+    mut next_state: ResMut<NextState<crate::screen_flow::ScreenPhase>>,
+) {
+    let Some(stack) = stack.as_deref_mut() else {
+        return;
+    };
+    let attempt_ready = session
+        .as_deref()
+        .is_some_and(|s| s.phase == PlayPhase::Ready)
+        && *mode == PlayMode::Playing;
+    if !attempt_ready {
+        if stack.blocks_simulation() || stack.pending_action().is_some() {
+            stack.reset();
+        }
+        if *phase.get() != crate::screen_flow::ScreenPhase::Playing {
+            next_state.set(crate::screen_flow::ScreenPhase::Playing);
+        }
+        return;
+    }
+    if let Some(action) = stack.take_pending_action() {
+        if action == "quit" {
+            PLAY_MODE_REQUEST_FALLBACK.with(|r| {
+                *r.borrow_mut() = Some(PlayModeRequest::Exit);
+            });
+        }
+        // Any other host action was surfaced for the host surface
+        // and is consumed here; the preview only executes `quit`.
+    }
+    let wanted = stack.phase();
+    if *phase.get() != wanted {
+        next_state.set(wanted);
+    }
+}
 
 // TASK-658: `document_fingerprint` moved to `preview_attempt_session`
 // alongside the attempt load it guards.
 
-// TASK-744: `add_preview_gameplay_systems`/`PreviewGameplayPlugin`
-// moved to `preview_composition` (registered below); scheduling
-// order/edges unchanged and re-exported here.
+// ─────────────────────────────────────────────────────────────────────────────
+// Shared gameplay systems in the preview (TASK-190)
+// ─────────────────────────────────────────────────────────────────────────────
+//
+// The preview registers the exact systems defined in
+// `gameplay-runtime` — player movement, jump, enemy patrol, pickup
+// collision, match outcome (TASK-203) — the same set the headless harness and the compiled
+// export profile run (`gameplay_runtime::add_gameplay_plugins`).
+// Only schedule policy is preview-local: Play mode only (Edit mode
+// keeps authored transforms untouched, as with the other play
+// systems), ordered after the preview velocity integrator and the
+// animation-clip playback, before frame-end events — which also
+// keeps Bevy's Transform aliasing detector satisfied against the
+// play-mode ParamSet systems above. The resource setup comes from
+// the shared crate (`init_gameplay_resources`); this function is
+// the native-testable registration path `start_engine` consumes
+// through `PreviewGameplayPlugin` (the wasm entry point itself
+// cannot run natively).
+
+/// Register the shared production gameplay systems for the preview,
+/// gated to Play mode and ordered into the preview chain.
+pub fn add_preview_gameplay_systems(app: &mut App) {
+    gameplay_runtime::init_gameplay_resources(app);
+    app.init_resource::<MatchResetRequested>();
+    // TASK-630 (SES-02): screen stack + stable phase state. Bare
+    // apps that never install a `PlaySession` keep the legacy
+    // mode-only gates (`play_simulating` falls back when the stack
+    // or session is absent); apps calling this get the default flow
+    // at the playing root.
+    app.init_resource::<crate::screen_flow::ScreenStack>();
+    app.init_resource::<ScreenInputMemory>();
+    // Bare test apps run MinimalPlugins without the states plugin;
+    // production (DefaultPlugins) already has it. `insert_state`
+    // panics without the StateTransition schedule, so install the
+    // plugin only when missing.
+    if !app.is_plugin_added::<bevy::state::app::StatesPlugin>() {
+        app.add_plugins(bevy::state::app::StatesPlugin);
+    }
+    if app
+        .world()
+        .get_resource::<State<crate::screen_flow::ScreenPhase>>()
+        .is_none()
+    {
+        app.insert_state(crate::screen_flow::ScreenPhase::Playing);
+    }
+    if app.world().get_resource::<Messages<WindowFocused>>().is_none() {
+        app.add_message::<WindowFocused>();
+    }
+    app.add_systems(
+        PreUpdate,
+        screen_focus_loss
+            .before(screen_keyboard_input)
+            .after(bevy::input::InputSystems),
+    );
+    app.add_systems(
+        PreUpdate,
+        screen_keyboard_input
+            .run_if(in_play_mode)
+            .after(bevy::input::InputSystems),
+    );
+    // Ordered before load completion (registered just below, same
+    // schedule) so the phase mirror settles ahead of the step
+    // chain; the quit forwarding lands in the fallback request
+    // slot and is consumed by `process_play_mode_request` on its
+    // next run, whichever app registered that system.
+    app.add_systems(Update, sync_screen_state.before(complete_play_attempt_load));
+    // TASK-576: fixed-step remainder for the preview velocity
+    // integrator + the Play-enter ambiguity report (owners resolved
+    // before export; see `apply_match_reset_request`).
+    app.init_resource::<PreviewStepAccumulator>();
+    // TASK-635: visual interpolation state (presentation only; the
+    // recorder below only reads physics transforms).
+    app.init_resource::<crate::visual_interpolation::VisualInterpolationState>();
+    app.init_resource::<AmbiguousMovementActors>();
+    // TASK-571: Play-enter match reset (exclusive, needs `&mut
+    // World` for `reset_match_state`). Ordered after the play-mode
+    // request consumer (which snapshots transforms and raises the
+    // flag) and before the step clock, movement and pickup
+    // collision (TASK-611: the capture — and the step-clock reset
+    // inside it — must land before any of this frame's gameplay
+    // consumes time or moves actors), so the capture sees the
+    // authored world untouched — the same spawn-then-reset order
+    // `playtest_app`/headless run.
+    // TASK-626: attempt load completion — after the request consumer
+    // (and, in the full app, after the Edit rebuild via the dirty
+    // flags it waits on), before the match reset. Captures the
+    // snapshot/baselines only from the rebuilt authored world.
+    app.add_systems(
+        Update,
+        complete_play_attempt_load.after(process_play_mode_request),
+    );
+    app.add_systems(
+        Update,
+        apply_match_reset_request
+            .after(complete_play_attempt_load)
+            .before(advance_world_step_clock)
+            .before(player_movement_system)
+            .before(pickup_collision_system),
+    );
+    // TASK-626: a one-step advance while paused is consumed at frame
+    // end, after every system of the step frame observed it.
+    app.add_systems(Last, clear_step_request);
+    // TASK-600: every-frame jump-edge capture in Play, after the
+    // engine keyboard system — the shared jump systems consume
+    // the latch on their next run, so a brief tap between
+    // simulation steps registers exactly once in the preview too.
+    // Play-enter discards any stale latch (see
+    // `apply_match_reset_request`); Edit never captures. TASK-626:
+    // gated on simulating, so a tap during Loading or pause is
+    // dropped here instead of latching into the next tick.
+    app.add_systems(
+        PreUpdate,
+        capture_jump_edge_system
+            .run_if(play_simulating)
+            .after(bevy::input::InputSystems),
+    );
+    // TASK-611: the shared world step itself — one registration
+    // (system set, chain order, tick-gated patrol/pickup/burst/
+    // match, step clock) shared with headless/export and the
+    // player window. Preview policy is only the Play gate and
+    // the local anchors: after the preview velocity integrator
+    // and animation playback, before frame-end events. The
+    // chain orders pickup collection before match evaluation
+    // with a deferred flush between them, so the score settles
+    // on the collection tick in every executor (the old preview
+    // tuple had no pickup→match edge and lagged one frame under
+    // pooled executors). TASK-612: an actor carrying BOTH a
+    // LogicBinding and a PlatformProfile integrates exactly once
+    // in Play — its intents route to the PlatformBody (see
+    // `actuator_bus::apply_actuator_outputs`) and the preview
+    // Velocity integrator skips body carriers. TASK-571 latching stays observational (never freezes
+    // movement), like every other profile; `publish_match_state`
+    // below surfaces the tuple on the preview metrics.
+    gameplay_runtime::add_gameplay_systems_in(
+        app,
+        Update,
+        play_simulating,
+        Some(integrate_preview_velocity),
+        Some(advance_animation_clips),
+        Some(emit_events),
+    );
+    // TASK-571: surface the match tuple on the preview metrics the
+    // HUD polls (`get_preview_metrics_wasm`), after the outcome
+    // system has evaluated this tick. Play-only: in Edit the HUD is
+    // unmounted and the last Play tuple stays as authored context.
+    app.add_systems(
+        Update,
+        publish_match_state
+            .run_if(play_ready)
+            .after(match_outcome_system),
+    );
+    // TASK-635: record physics positions for visual interpolation
+    // after the step chain and the preview integrator have written
+    // this frame's transforms. Read-only over actors; gated to
+    // simulating Play exactly like the step it observes.
+    app.add_systems(
+        Update,
+        crate::visual_interpolation::record_visual_positions
+            .run_if(play_simulating)
+            .after(match_outcome_system)
+            .after(integrate_preview_velocity),
+    );
+}
+
+/// Plugin form of [`add_preview_gameplay_systems`] for the
+/// `start_engine` plugin chain.
+struct PreviewGameplayPlugin;
+
+impl Plugin for PreviewGameplayPlugin {
+    fn build(&self, app: &mut App) {
+        add_preview_gameplay_systems(app);
+    }
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // start_engine — WASM entry point
@@ -774,11 +1097,11 @@ pub fn start_engine(canvas_id: &str) {
         .into(),
     );
 
-    let mut app = App::new();
-    // TASK-278: the installed composition root as a Resource, so
-    // systems can resolve ports via Res<PortsRoot> from the same
-    // single root the border bridge reads.
-    app.insert_resource(crate::ports_bridge::PortsRoot(
+    App::new()
+        // TASK-278: the installed composition root as a Resource, so
+        // systems can resolve ports via Res<PortsRoot> from the same
+        // single root the border bridge reads.
+        .insert_resource(crate::ports_bridge::PortsRoot(
             editor_model::ports::composition_root().unwrap_or_default(),
         ))
         .add_plugins(DefaultPlugins.set(WindowPlugin {
@@ -813,9 +1136,179 @@ pub fn start_engine(canvas_id: &str) {
         // TASK-190: shared production gameplay systems (movement,
         // jump, patrol, pickup) — same definitions headless/export
         // run, gated to Play mode inside the registration.
-        .add_plugins(PreviewGameplayPlugin);
-    preview_composition::add_preview_update_systems(&mut app);
-    app.run();
+        .add_plugins(PreviewGameplayPlugin)
+        // BUG-2 (Bevy 0.19 B0001) fix: every system pair that could alias on
+        // `Transform` / `Sprite` is connected by an explicit `.before()` /
+        // `.after()` chain OR by a `Without<SceneEntity>` disjoint filter on
+        // the editor/legacy systems. `apply_actuator_outputs` (play mode) is
+        // chained after `process_play_mode_request` + `process_commands` so
+        // Bevy 0.19's stricter conflict detector sees the systems as ordered
+        // (never running in parallel) and accepts the Transform/Sprite
+        // mutable overlap with the scene-entity ParamSet below.
+        .add_systems(Update, process_play_mode_request)
+        // process_hot_reload_requests drains the hot-reload bus (session first, FALLBACK otherwise) each frame before rebuild
+        .add_systems(
+            Update,
+            process_hot_reload_requests_system.before(rebuild_preview_world),
+        )
+        // Editor-only systems gated during play mode. `Without<SceneEntity>`
+        // keeps these queries provably disjoint from play-mode systems that
+        // write to scene-entity Transforms/Sprites (process_play_mode_request
+        // ParamSet, apply_actuator_outputs).
+        .add_systems(
+            Update,
+            process_commands
+                .run_if(in_edit_mode)
+                .before(actuator_bus::apply_actuator_outputs),
+        )
+        .add_systems(
+            Update,
+            rebuild_preview_world
+                .run_if(in_edit_mode)
+                .after(process_commands),
+        )
+        // TASK-237: materialize the document's rig studio state
+        // (all instances: hierarchy, slots, skinning, clips) into
+        // the same preview world. Exclusive system; its revision
+        // guard respawns only on studio changes and advances
+        // active clips in Play mode. Runs in both modes (Play
+        // keeps the Edit-spawned rig and animates it).
+        .add_systems(
+            Update,
+            crate::rig_runtime::sync_rig_studio_preview.after(rebuild_preview_world),
+        )
+        .add_systems(
+            Update,
+            sync_log_state
+                .run_if(in_edit_mode)
+                .after(rebuild_preview_world),
+        )
+        // v0.92 HIGH-4: poll recent change sets after process_commands so
+        // each apply shows up in the ApplyBackPanel's "Recent History" view.
+        .add_systems(
+            Update,
+            poll_recent_change_sets_system
+                .run_if(in_edit_mode)
+                .after(process_commands),
+        )
+        // Play-mode sensor systems — run before logic evaluation
+        .add_systems(
+            Update,
+            crate::keyboard_state::update_keyboard_state
+                .run_if(play_simulating)
+                .before(logic_dispatch::dispatch_dirty_bindings),
+        )
+        // Dirty-tracking dispatch: mark_bindings_dirty is an Observer (observers
+        // fire synchronously when the event is triggered — no schedule order
+        // required). In Bevy 0.20 only lifecycle observers changed shape
+        // (`On<Add<B>>`); this custom-event observer keeps `On<SensorEvent>`.
+        // dispatch_dirty_bindings is a regular Update system that runs the
+        // evaluator over dirty bindings.
+        .add_observer(logic_dispatch::mark_bindings_dirty)
+        // TASK-147: keyboard sensor producer — emits SensorEvent on the
+        // rising edge of sensor.key_pressed nodes and re-dirties held /
+        // released bindings, so dispatch sees key presses and holds.
+        .add_systems(
+            Update,
+            logic_dispatch::emit_keyboard_sensor_events
+                .run_if(play_simulating)
+                .after(crate::keyboard_state::update_keyboard_state)
+                .before(logic_dispatch::dispatch_dirty_bindings),
+        )
+        // TASK-161: positional sensor producer (Play) — writes the
+        // snapshot and fires SensorEvent on 0→1 edges before dispatch,
+        // mirroring the keyboard producer ordering.
+        .add_systems(
+            Update,
+            crate::positional_sensors::update_positional_sensors
+                .run_if(play_simulating)
+                .after(logic_dispatch::emit_keyboard_sensor_events)
+                .before(logic_dispatch::dispatch_dirty_bindings),
+        )
+        .add_systems(
+            Update,
+            logic_dispatch::dispatch_dirty_bindings
+                .run_if(play_simulating)
+                .after(sync_log_state),
+        )
+        // apply_actuator_outputs (play mode) is explicitly ordered AFTER
+        // process_play_mode_request and process_commands so Bevy 0.19 treats
+        // the &mut Transform overlap with those systems as sequential rather
+        // than parallel. `before(emit_events)` makes the Update→Last ordering
+        // explicit for the same reason.
+        .add_systems(
+            Update,
+            actuator_bus::apply_actuator_outputs
+                .run_if(play_simulating)
+                .after(logic_dispatch::logic_evaluation_system)
+                .after(logic_dispatch::dispatch_dirty_bindings)
+                .after(process_play_mode_request)
+                .before(emit_events),
+        )
+        // TASK-59 zone (atlas/playback): ephemeral clip playback. Ordered
+        // after the actuator writes and before emit_events; runs in both
+        // modes (manual start in edit mode previews the clip; Play-enter
+        // auto-starts bound clips, Play-exit restores authored sprites).
+        .add_systems(
+            Update,
+            advance_animation_clips
+                .after(actuator_bus::apply_actuator_outputs)
+                .before(emit_events),
+        )
+        // apply_actuator_outputs_in_preview: logic evaluation in edit mode
+        // Runs alongside rebuild_preview_world so velocity updates appear immediately.
+        // TASK-60: ordered after advance_animation_clips so a marker crossing
+        // fired this frame (SensorEvent re-dirties the binding) evaluates the
+        // same frame instead of the next.
+        .add_systems(
+            Update,
+            apply_actuator_outputs_in_preview
+                .run_if(in_edit_mode)
+                .after(rebuild_preview_world)
+                .after(advance_animation_clips),
+        )
+        // TASK-161: positional sensor producer (Edit) — after the world
+        // rebuild and clip advance, before Edit evaluation, so an
+        // Inspector teleport onto a target fires the edge the same frame
+        // without entering Play.
+        .add_systems(
+            Update,
+            crate::positional_sensors::update_positional_sensors
+                .run_if(in_edit_mode)
+                .after(rebuild_preview_world)
+                .after(advance_animation_clips)
+                .before(apply_actuator_outputs_in_preview),
+        )
+        // TASK-147: preview integrator — gravity + Velocity→Transform +
+        // floor landing for Play. After the actuator consumer writes
+        // Velocity, before frame-end events read positions.
+        .add_systems(
+            Update,
+            integrate_preview_velocity
+                .run_if(play_simulating)
+                .after(actuator_bus::apply_actuator_outputs)
+                .before(emit_events),
+        )
+        // TASK-568: Play camera follow (minimum wiring; the preview
+        // spawned a bare Camera2d at the origin and nothing ever
+        // moved it, so the avatar left the frame at the level
+        // extremes). Runs in both modes: Playing copies the player
+        // position, Edit restores the authored origin view. Ordered
+        // after every Transform writer on the player path so the
+        // follow reads post-move positions in the same frame.
+        .add_systems(
+            Update,
+            follow_player_camera
+                .after(process_play_mode_request)
+                .after(process_commands)
+                .after(actuator_bus::apply_actuator_outputs)
+                .after(advance_animation_clips)
+                .after(integrate_preview_velocity)
+                .after(crate::rig_runtime::sync_rig_studio_preview)
+                .before(emit_events),
+        )
+        .add_systems(Last, emit_events)
+        .run();
 
     web_sys::console::log_1(&"[editor-bevy] Bevy app.run() returned".into());
 }
@@ -907,15 +1400,295 @@ fn setup(mut commands: Commands, ports: Option<Res<crate::ports_bridge::PortsRoo
 // and match reset moved to `preview_attempt_session` (registered
 // above); this unit keeps their registration order unchanged.
 
-// TASK-744: `publish_match_state`/`follow_player_camera` moved to
-// `preview_composition` with the registrations that consume them.
+/// Publish the shared-runtime match tuple (outcome wire name, score,
+/// total pickups) to the preview metrics whenever it changes
+/// (TASK-571). The GameOverlay HUD reads it via
+/// `get_preview_metrics_wasm`; the strings are the same terminal
+/// names `play-scene` prints (`win`/`lose_hazard`/`lose_enemy`).
+fn publish_match_state(
+    state: Res<MatchState>,
+    mut last: Local<Option<(String, u32, u32, Option<u64>)>>,
+) {
+    let current = (
+        state.outcome.as_str().to_string(),
+        state.score,
+        state.total_pickups,
+        state.outcome_tick,
+    );
+    if last.as_ref() != Some(&current) {
+        // TASK-614 (declared minimal): same motive + tick the
+        // agentic RESULT line prints from this MatchState.
+        crate::preview_inspector::set_match_state_with_tick(
+            &current.0,
+            current.1,
+            current.2,
+            current.3,
+        );
+        *last = Some(current);
+    }
+}
 
+/// TASK-568: camera follow for Play (LUMI-14 draft validation).
+/// The preview spawns one bare `Camera2d` at the origin and, before
+/// this wiring, nothing moved it in either mode: at the level
+/// extremes (LUMI spawn x=-320, goal x=+320 on a 800-wide ground)
+/// the avatar sat at — or beyond — the frame edge in any canvas
+/// narrower than the level. In Playing the camera copies the
+/// [`PlayerController`] entity's x/y every frame (z preserved), so
+/// the avatar stays centered at both extremes and when Play is
+/// (re-)entered; in Edit it restores the authored origin view the
+/// shell's pointer mapping assumes. First camera / first player
+/// wins; no player in Playing leaves the camera untouched.
+#[allow(dead_code)] // registered in the wasm app builder; native tests drive it directly
+fn follow_player_camera(
+    mode: Res<PlayMode>,
+    // TASK-635: when the visual layer is installed, the camera
+    // follows the player's interpolated (purely visual) position;
+    // absent it, the legacy verbatim copy below is unchanged.
+    visual: Option<Res<crate::visual_interpolation::VisualInterpolationState>>,
+    mut cameras: Query<
+        &mut Transform,
+        (With<Camera2d>, Without<SceneEntity>, Without<PlayerController>),
+    >,
+    players: Query<
+        (bevy::prelude::Entity, &Transform),
+        (With<PlayerController>, Without<Camera2d>),
+    >,
+) {
+    let Some(mut camera) = cameras.iter_mut().next() else {
+        return;
+    };
+    let z = camera.translation.z;
+    match *mode {
+        PlayMode::Playing => {
+            if let Some((entity, player)) = players.iter().next() {
+                let target = visual
+                    .and_then(|state| state.visual_position(entity))
+                    .unwrap_or(player.translation);
+                camera.translation = Vec3::new(target.x, target.y, z);
+            }
+        }
+        PlayMode::Edit => {
+            camera.translation = Vec3::new(0.0, 0.0, z);
+        }
+    }
+}
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Baseline capture, runtime deltas and apply-back eligibility —
-// extracted to `preview_apply_back` (TASK-743; registered beside
-// `preview_rebuild` above).
-// ─────────────────────────────────────────────────────────────────────────────
+/// Internal helper — captures baselines from the given query (avoid generic in Bevy system).
+///
+/// v0.90 PR1: writes to `EditorSession.tunable_baselines` (canonical owner) via
+/// the `EditorSessionPort` trait. The session is the single source of truth
+/// for the apply-back pipeline. The `TUNABLE BASELINES (legacy)` thread_local is also
+/// updated as a secondary read cache (kept for backward compat with the
+/// `get_tunable_baselines_wasm` export; can be removed in v0.91).
+fn capture_tunable_baselines_internal(
+    editor_components: &Query<(&EditorComponent, &SceneInstanceChild)>,
+    root: Option<&editor_model::ports::CompositionRoot>,
+) {
+    use std::collections::BTreeMap;
+
+    let mut baselines: BTreeMap<String, serde_json::Value> = BTreeMap::new();
+
+    for (editor_comp, instance_child) in editor_components.iter() {
+        let key = instance_child.instance_id.as_str().to_string();
+        baselines.insert(key, editor_comp.0.values.clone());
+    }
+
+    // v0.90 PR3: write ONLY to the session (single source of truth).
+    // The TUNABLE BASELINES (legacy) thread_local has been removed; the
+    // session is the canonical owner (per ADR-0031).
+    let _ = root
+        .and_then(|r| r.with_session_mut(|sess| *sess.tunable_baselines_mut() = baselines.clone()))
+        .or_else(|| {
+            crate::ports_bridge::with_session_mut(|sess| {
+                *sess.tunable_baselines_mut() = baselines;
+            })
+        });
+}
+
+/// v0.91 PR1: derive `apply_back_eligible` from the schema's `ApplyBackPolicy`
+/// (ADR-0050 / ADR-0042). A delta is eligible only when the schema's policy
+/// is NOT `Never`. Schemas with `ExplicitOnly` or `Tunable` produce eligible
+/// deltas; schemas with `Never` produce deltas that the ApplyBackPanel will
+/// filter out (the "Never policy records no delta" scenario in spec §3).
+///
+/// Falls back to `true` (eligible) if the schema is not registered —
+/// conservative default to avoid silently dropping deltas for unknown
+/// component types.
+fn is_eligible_for_apply_back(component_type_id: &str) -> bool {
+    use crate::ApplyBackPolicy;
+    crate::schema::get_schema(component_type_id)
+        .map(|schema| !matches!(schema.apply_back, ApplyBackPolicy::Never))
+        .unwrap_or(true)
+}
+
+/// Recursive field-level diff. Emits one `RuntimeDelta` per leaf key whose
+/// value differs from the current (or that is missing in current).
+fn diff_recursive(
+    instance_id: &str,
+    component_type_id: &str,
+    field_path: &str,
+    baseline: &serde_json::Value,
+    current: Option<&serde_json::Value>,
+    now_ms: u64,
+    out: &mut Vec<editor_model::RuntimeDelta>,
+) {
+    match (baseline, current) {
+        // Both are objects → recurse into the keys.
+        (serde_json::Value::Object(b), Some(serde_json::Value::Object(c))) => {
+            for (k, v) in b {
+                let nested_path = format!("{field_path}.{k}");
+                let cur = c.get(k);
+                diff_recursive(
+                    instance_id,
+                    component_type_id,
+                    &nested_path,
+                    v,
+                    cur,
+                    now_ms,
+                    out,
+                );
+            }
+            // Keys present in current but not in baseline → runtime-only changes,
+            // not part of the apply-back delta stream (we report baseline→current
+            // only). The user can still edit them in the editor.
+        }
+        // Baseline is an object, current is not (e.g. was removed) → one delta
+        // for the whole path.
+        (serde_json::Value::Object(_), Some(other)) => {
+            out.push(editor_model::RuntimeDelta {
+                instance_id: instance_id.to_string(),
+                target_local_id: String::new(),
+                component_type_id: crate::schema::ComponentTypeId::new(component_type_id),
+                field_path: field_path.to_string(),
+                baseline_value: baseline.clone(),
+                runtime_value: other.clone(),
+                captured_at_ms: now_ms,
+                apply_back_eligible: is_eligible_for_apply_back(component_type_id),
+            });
+        }
+        // Leaf values: compare and emit delta on difference.
+        _ => {
+            if Some(baseline) != current {
+                out.push(editor_model::RuntimeDelta {
+                    instance_id: instance_id.to_string(),
+                    target_local_id: String::new(),
+                    component_type_id: crate::schema::ComponentTypeId::new(component_type_id),
+                    field_path: field_path.to_string(),
+                    baseline_value: baseline.clone(),
+                    runtime_value: current.cloned().unwrap_or(serde_json::Value::Null),
+                    captured_at_ms: now_ms,
+                    apply_back_eligible: is_eligible_for_apply_back(component_type_id),
+                });
+            }
+        }
+    }
+}
+
+/// Compute runtime deltas (v0.90 PR1) — pure function for testability.
+///
+/// Compares the baselines captured at `PlayModeEnter` (in
+/// `EditorSession.tunable_baselines`) against the current `EditorComponent`
+/// values from the Bevy query, and appends a `RuntimeDelta` to
+/// `EditorSession.runtime_delta_buffer` for every instance whose values
+/// changed.
+///
+/// The runtime getter `current_values` is a closure that maps an instance id
+/// to its current `ComponentInstance` (typically queried from Bevy ECS). The
+/// function does NOT depend on Bevy ECS directly — only the closure does —
+/// which makes it testable from `crates/editor-application/tests/` without
+/// spinning up a Bevy App.
+///
+/// The `apply_back_eligible` field on each delta is set to `true` for any
+/// field whose baseline differs from the current value. (Field-level
+/// diff granularity is a v0.91 follow-up; v0.90 PR1 emits one delta per
+/// instance with `field_path = "*"`.)
+///
+/// Returns the number of deltas appended.
+pub fn compute_runtime_deltas_internal<F>(current_values: F, now_ms: u64) -> usize
+where
+    F: Fn(&str) -> Option<crate::document::ComponentInstance>,
+{
+    use crate::document::ComponentInstance;
+
+    // Snapshot the baselines out of the session (release the lock before
+    // taking the runtime values).
+    let baselines: std::collections::BTreeMap<String, serde_json::Value> =
+        match crate::ports_bridge::with_session_mut(|sess| sess.tunable_baselines_mut().clone()) {
+            Some(b) => b,
+            None => return 0,
+        };
+
+    let mut deltas: Vec<editor_model::RuntimeDelta> = Vec::new();
+
+    for (instance_id, baseline_value) in &baselines {
+        let current = current_values(instance_id);
+        let (current_obj, baseline_obj) = match (current, baseline_value.as_object()) {
+            (Some(c), Some(b)) => (c.values, b.clone()),
+            _ => continue,
+        };
+
+        // Field-level diff (recursive). Each component at the top level is
+        // keyed by component_type_id. Nested fields are walked recursively:
+        // e.g. {"editor.Transform2D": {"translation": {"x": 10.0, "y": 5.0}}}
+        // emits one delta per leaf key (e.g. "translation.x", "translation.y")
+        // when the value differs from the current.
+        for (component_type_id, baseline_comp_value) in &baseline_obj {
+            let baseline_comp = match baseline_comp_value.as_object() {
+                Some(o) => o,
+                None => continue,
+            };
+            let current_comp = current_obj
+                .get(component_type_id)
+                .and_then(|v| v.as_object());
+
+            let mut leaf_deltas: Vec<editor_model::RuntimeDelta> = Vec::new();
+            for (field_name, baseline_field_value) in baseline_comp {
+                let current_field_value = current_comp.and_then(|c| c.get(field_name));
+                diff_recursive(
+                    instance_id,
+                    component_type_id,
+                    field_name,
+                    baseline_field_value,
+                    current_field_value,
+                    now_ms,
+                    &mut leaf_deltas,
+                );
+            }
+            // If the component was present in baseline but missing in current,
+            // emit one delta per top-level field with runtime_value = Null.
+            if current_comp.is_none() {
+                for (field_name, baseline_field_value) in baseline_comp {
+                    leaf_deltas.push(editor_model::RuntimeDelta {
+                        instance_id: instance_id.clone(),
+                        target_local_id: String::new(),
+                        component_type_id: crate::schema::ComponentTypeId::new(component_type_id.as_str()),
+                        field_path: field_name.clone(),
+                        baseline_value: baseline_field_value.clone(),
+                        runtime_value: serde_json::Value::Null,
+                        captured_at_ms: now_ms,
+                        apply_back_eligible: is_eligible_for_apply_back(component_type_id),
+                    });
+                }
+            }
+            deltas.extend(leaf_deltas);
+        }
+        // Suppress unused-variable lint when ComponentInstance import is only
+        // used in the closure signature above.
+        let _ = std::marker::PhantomData::<ComponentInstance>;
+    }
+
+    let appended = deltas.len();
+    if appended > 0 {
+        let _ = crate::ports_bridge::with_session_mut(|sess| {
+            let buffer = sess.runtime_delta_buffer_mut();
+            for d in deltas {
+                buffer.push_back(d);
+            }
+        });
+    }
+    appended
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // process_hot_reload_requests
@@ -1025,9 +1798,674 @@ fn process_hot_reload_requests_with_root(
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// rebuild_preview_world + spawn projection — extracted to `preview_rebuild`
-// (TASK-742; registered beside `preview_animation` above).
+// rebuild_preview_world + helpers (push_preview_inspector_state, spawn_*)
 // ─────────────────────────────────────────────────────────────────────────────
+
+/// Respawns scene entities when the SceneDocumentState dirty flag is set.
+/// Triggered by `dispatch_command` setting DIRTY_FLAG via mark_dirty().
+///
+/// Design decision 3: Syncs SceneDocumentState.document from SCENE_DOC on every
+/// dirty tick. This fixes both multi-scene switching AND pre-existing preview
+/// staleness where entity edits never reached the canvas.
+///
+/// Design decision 7: Also projects Scene Instances via `project_instances`
+/// and spawns them with `SceneEntity` + `SceneInstanceChild` tags.
+fn rebuild_preview_world(
+    mut commands: Commands,
+    mut state: ResMut<SceneDocumentState>,
+    mut images: ResMut<Assets<Image>>,
+    mut sprite_cache: ResMut<SpriteImageCache>,
+    mut diagnostics: ResMut<SpriteDiagnostics>,
+    // TASK-58: preset material assets. `Option` keeps apps that never
+    // registered `SpriteMaterialPresetPlugin` alive (preset then diagnoses
+    // instead of applying); the production preview always registers it.
+    mut flash_materials: Option<ResMut<Assets<SpriteFlashMaterial>>>,
+    mut dissolve_materials: Option<ResMut<Assets<SpriteDissolveMaterial>>>,
+    scene_entities: Query<BevyEntity, With<SceneEntity>>,
+) {
+    // Check both the resource dirty flag and the cross-thread flag
+    let external_dirty = crate::scene_session::is_dirty();
+    if !state.dirty && !external_dirty {
+        return;
+    }
+
+    // Sync document from `EditorSession.active_scene` (H2.3 — replaces the
+    // SCENE_DOC thread_local). This ensures the preview reflects the
+    // currently focused scene after a switch.
+    if let Some(doc) = crate::scene_session::snapshot_active_doc() {
+        state.document = doc;
+    }
+
+    // TASK-57: apply hot-reload sprite invalidations before spawning so
+    // re-imported assets re-decode instead of serving stale handles.
+    drain_sprite_image_invalidations(&mut images, &mut sprite_cache, &mut diagnostics);
+
+    // TASK-58: material diagnostics describe the world being spawned now;
+    // drop the previous rebuild's entries before re-recording.
+    diagnostics.clear_material();
+    // TASK-435: instance-projection diagnostics describe this rebuild
+    // the same way; re-recorded from the projection below.
+    diagnostics.clear_instance_projection();
+
+    // Despawn existing scene entities (Camera2d survives)
+    for entity in scene_entities.iter() {
+        commands.entity(entity).despawn();
+    }
+
+    // TASK-59: scene clip definitions for spawn-time animation bindings.
+    let clips = state.document.animation_clips();
+
+    // Spawn authored entities from the document
+    for entity in state.document.entities.iter() {
+        spawn_entity(
+            &mut commands,
+            entity,
+            &mut images,
+            &mut sprite_cache,
+            &mut diagnostics,
+            flash_materials.as_deref_mut(),
+            dissolve_materials.as_deref_mut(),
+            &clips,
+        );
+    }
+
+    // Project and spawn Scene Instances
+    let resolver = |asset_ref: &crate::scene_asset::AssetReference| -> Option<crate::scene_asset::SceneAssetDocument> {
+        crate::state::with_asset_body_cache(|cache| cache.get(asset_ref.as_str()).cloned())
+    };
+    let (projected, projection_diagnostics) =
+        crate::instance_projection::project_instances_with_diagnostics(&state.document, &resolver);
+    for diagnostic in &projection_diagnostics {
+        diagnostics.record_instance_projection(diagnostic);
+    }
+
+    for preview in &projected {
+        spawn_preview_entity(
+            &mut commands,
+            preview,
+            &mut images,
+            &mut sprite_cache,
+            &mut diagnostics,
+            flash_materials.as_deref_mut(),
+            dissolve_materials.as_deref_mut(),
+            &clips,
+        );
+    }
+
+    // TASK-382: reconcile sprite-image diagnostics against the live
+    // references of the world just spawned. Assets no longer referenced
+    // by any authored/projected Sprite2D or scene clip atlas lose their
+    // (phantom) diagnostics; still-referenced missing assets keep theirs.
+    // Runs before `push_preview_inspector_state` refreshes warnings.
+    let live_assets = live_sprite_image_assets(&state.document, &projected, &clips);
+    diagnostics.prune_image(&live_assets);
+
+    // runtime-preview-inspector: push mapping + provenance + bump rebuild_count
+    push_preview_inspector_state(&state.document, &projected, &diagnostics);
+
+    state.dirty = false;
+    crate::scene_session::clear_dirty();
+}
+
+/// Update the runtime preview inspector thread-locals after a rebuild.
+/// `projected` is the list returned by `project_instances` for the same doc.
+fn push_preview_inspector_state(
+    doc: &SceneDocument,
+    projected: &[PreviewEntity],
+    diagnostics: &SpriteDiagnostics,
+) {
+    use crate::preview_inspector::{
+        PreviewMappingEntry, PreviewProvenance, set_mapping, set_provenance,
+    };
+    use std::collections::BTreeMap;
+
+    let mut mapping: Vec<PreviewMappingEntry> = Vec::new();
+    let mut provenance: BTreeMap<StableId, PreviewProvenance> = BTreeMap::new();
+
+    // Build per-instance mapping/provenance from doc.instances + projected.
+    for instance in doc.instances.values() {
+        let projected_for_instance: Vec<&PreviewEntity> = projected
+            .iter()
+            .filter(|p| p.stable_id == instance.instance_id)
+            .collect();
+        if projected_for_instance.is_empty() {
+            continue;
+        }
+        // For the listing we keep one entry per (instance, root local_id) pair.
+        // We expose the asset_ref of the instance plus the local_id of the
+        // first projected root for context.
+        for preview in projected_for_instance {
+            mapping.push(PreviewMappingEntry {
+                stable_id: preview.stable_id.clone(),
+                local_id: preview.local_id.clone(),
+                asset_ref: instance.asset_ref.clone(),
+                component_count: preview.component_values.len(),
+            });
+            provenance.insert(
+                preview.stable_id.clone(),
+                PreviewProvenance {
+                    stable_id: preview.stable_id.clone(),
+                    local_id: preview.local_id.clone(),
+                    asset_ref: instance.asset_ref.clone(),
+                    components: preview
+                        .component_values
+                        .iter()
+                        .map(|c| c.type_id.clone())
+                        .collect(),
+                    is_from_instance: true,
+                    causality_edges: Vec::new(), // §6: stamped by submit_actuator_output
+                },
+            );
+        }
+    }
+
+    set_mapping(mapping);
+    set_provenance(provenance);
+    // §6: Apply any causality edges collected during logic evaluation.
+    // Note: full BevyEntity→StableId mapping requires Query iteration;
+    // edges stamped by submit_actuator_output are stored by entity bits
+    // and converted using the scene_entity query in apply_actuator_outputs.
+    crate::preview_inspector::apply_pending_causality_edges();
+    crate::preview_inspector::increment_rebuild_count();
+    // TASK-124: refresh runtime-facing warnings from the Sprite2D image
+    // diagnostics recorded while spawning above (missing/undecodable image
+    // assets), so `PreviewMetrics.warnings` reflects this rebuild.
+    crate::preview_inspector::set_warnings(diagnostics.warnings());
+    // TASK-411: refresh the bridge-published diagnostic snapshot from
+    // this world's resource (image + profile + material lists).
+    diagnostics.publish_to_session();
+}
+
+fn spawn_entity(
+    commands: &mut Commands,
+    entity: &Entity,
+    images: &mut Assets<Image>,
+    sprite_cache: &mut SpriteImageCache,
+    diagnostics: &mut SpriteDiagnostics,
+    flash_materials: Option<&mut Assets<SpriteFlashMaterial>>,
+    dissolve_materials: Option<&mut Assets<SpriteDissolveMaterial>>,
+    clips: &[AnimationClip],
+) {
+    use bevy::prelude::Name as BevyName;
+    use bevy::sprite::Anchor;
+
+    let mut name: Option<BevyName> = None;
+    let mut transform: Option<Transform> = None;
+    let mut sprite: Option<Sprite> = None;
+    let mut sprite_values: Option<serde_json::Value> = None;
+    let mut anchor_str: Option<String> = None;
+    let mut sprite_image: Option<Handle<Image>> = None;
+    let mut parsed_material: Option<ParsedSpriteMaterial> = None;
+    let mut logic_binding: Option<LogicBinding> = None;
+
+    for component in &entity.components {
+        match component.type_id.as_str() {
+            "editor.Name" => {
+                if let Some(name_val) = component.values.get("name") {
+                    if let Some(name_str) = name_val.as_str() {
+                        name = Some(BevyName::new(name_str.to_string()));
+                    }
+                }
+            }
+            "editor.Transform2D" => {
+                let translation = component
+                    .values
+                    .get("translation")
+                    .and_then(|v| v.get("x").zip(v.get("y")))
+                    .map(|(x, y)| {
+                        Vec3::new(
+                            x.as_f64().unwrap_or(0.0) as f32,
+                            y.as_f64().unwrap_or(0.0) as f32,
+                            0.0,
+                        )
+                    })
+                    .unwrap_or(Vec3::ZERO);
+
+                let rotation = component
+                    .values
+                    .get("rotation")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.0) as f32;
+
+                let scale = component
+                    .values
+                    .get("scale")
+                    .and_then(|v| v.get("x").zip(v.get("y")))
+                    .map(|(x, y)| {
+                        Vec3::new(
+                            x.as_f64().unwrap_or(1.0) as f32,
+                            y.as_f64().unwrap_or(1.0) as f32,
+                            1.0,
+                        )
+                    })
+                    .unwrap_or(Vec3::new(1.0, 1.0, 1.0));
+
+                transform = Some(
+                    Transform::from_translation(translation)
+                        .with_rotation(Quat::from_rotation_z(rotation))
+                        .with_scale(scale),
+                );
+            }
+            "editor.Sprite2D" => {
+                // TASK-57: resolve Sprite2D.asset through the shared rule
+                // (real image, color quad when unassigned, magenta fallback
+                // + diagnostic when unresolvable).
+                // TASK-58: also capture the resolved image + material preset.
+                let (built_sprite, built_anchor, built_image, built_material) =
+                    build_sprite_from_values(
+                        &component.values,
+                        &format!("entity {}", entity.id),
+                        images,
+                        sprite_cache,
+                        diagnostics,
+                    );
+                sprite = Some(built_sprite);
+                sprite_image = built_image;
+                parsed_material = Some(built_material);
+                sprite_values = Some(component.values.clone());
+
+                // Read anchor string. Missing → silent Center default.
+                // We track the raw string so we can warn on invalid values after the
+                // mapping; the Bevy Anchor Component itself is inserted after Sprite
+                // (so it overrides the `#[require(Anchor)]` auto-insert).
+                anchor_str = built_anchor;
+            }
+            // LogicBinding: same parse as spawn_preview_entity (instance
+            // children). Authored entities skipped this before, so a logic
+            // binding on a clip-bound authored entity could never evaluate
+            // in preview; TASK-60 needs it for SetAnimation/marker graphs.
+            "editor.LogicBinding" => {
+                let asset_id = component
+                    .values
+                    .get("asset_id")
+                    .and_then(|v| v.as_str())
+                    .map(String::from)
+                    .unwrap_or_default();
+                let version = component
+                    .values
+                    .get("version")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0) as u32;
+                // R1: binding_version starts at 1 (non-zero = evaluated at least once)
+                // dirty = true so the first dispatch pass evaluates this binding
+                logic_binding = Some(LogicBinding {
+                    asset_id,
+                    version,
+                    dirty: true,
+                    binding_version: 1,
+                });
+            }
+            // Skip editorial-only components: editor.Visible, editor.Locked
+            _ => {}
+        }
+    }
+
+    // TASK-161: effective-name fallback — without `editor.Name`, spawn
+    // the Bevy `Name` from `Entity.name` so positional sensor matching
+    // (`target_tag`) finds authored entities like `Player` (spike §4.1).
+    if name.is_none() && !entity.name.trim().is_empty() {
+        name = Some(BevyName::new(entity.name.clone()));
+    }
+
+    // TASK-190: shared gameplay construction — typed `game.*`
+    // components parsed by `gameplay-runtime` (same defaults and
+    // marker name rules as the harness loader and export profile),
+    // so Play mode runs the production systems over authored
+    // entities instead of a preview-only interpretation.
+    let gameplay_name = name
+        .as_ref()
+        .map(|n| n.as_str().to_string())
+        .unwrap_or_else(|| entity.name.clone());
+    let gameplay = GameplayComponents::from_components(
+        &gameplay_name,
+        entity
+            .components
+            .iter()
+            .map(|c| (c.type_id.as_str(), &c.values)),
+    );
+
+    // Build and spawn the entity
+    let mut cmd = commands.spawn_empty();
+    cmd.insert(SceneEntity);
+    gameplay.apply_to_commands(&mut cmd);
+
+    if let Some(n) = name {
+        cmd.insert(n);
+    }
+    if let Some(t) = transform {
+        cmd.insert(t);
+    }
+    if let Some(mut s) = sprite {
+        // TASK-59: capture the animation binding before the sprite moves.
+        let binding = sprite_values.as_ref().and_then(|values| {
+            build_animation_binding(values, &s, clips, &format!("entity {}", entity.id))
+        });
+        // TASK-150 (F-17): poster the clip's first frame onto the sprite
+        // BEFORE it enters the world, so the first rendered frame after a
+        // load never shows the whole sheet. The binding above already
+        // captured the authored appearance for the no-poster
+        // (`clip_auto_play=false`) path.
+        if let Some(b) = &binding {
+            if should_show_clip_poster(b) {
+                apply_clip_poster_frame(
+                    &mut s,
+                    b,
+                    images,
+                    sprite_cache,
+                    diagnostics,
+                    &format!("entity {}", entity.id),
+                );
+            }
+        }
+        // Insert Sprite first — Bevy's `#[require(Anchor)]` auto-inserts
+        // `Anchor::default()` (= Anchor::CENTER) at this point.
+        cmd.insert(s);
+
+        // Insert our Anchor AFTER Sprite so it overrides the auto-required default.
+        let raw_anchor = anchor_str.as_deref().unwrap_or("Center");
+        if !is_known_anchor_str(raw_anchor) {
+            // Use web-sys console.warn directly so the message reaches the browser
+            // devtools / Playwright console listeners (Bevy's warn! goes to the
+            // logger plugin, which is not configured to forward to the browser
+            // console in this WASM build).
+            #[cfg(target_arch = "wasm32")]
+            {
+                let msg = format!(
+                    "[editor-bevy] Sprite2D anchor '{}' on entity {} is not recognized; using Center",
+                    raw_anchor, entity.id
+                );
+                web_sys::console::warn_1(&JsValue::from_str(&msg));
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                eprintln!(
+                    "[editor-bevy] Sprite2D anchor '{}' on entity {} is not recognized; using Center",
+                    raw_anchor, entity.id
+                );
+            }
+        }
+        let bevy_anchor = anchor_str_to_bevy_anchor(raw_anchor);
+        cmd.insert(Anchor::from(bevy_anchor.0));
+
+        // TASK-58: attach the authored Flash/Dissolve preset, if any.
+        if let Some(parsed) = &parsed_material {
+            attach_sprite_material(
+                &mut cmd,
+                &format!("entity {}", entity.id),
+                &sprite_image,
+                parsed,
+                flash_materials,
+                dissolve_materials,
+                diagnostics,
+            );
+        }
+        if let Some(binding) = binding {
+            cmd.insert(SceneStableId(entity.id.as_str().to_string()));
+            cmd.insert(binding);
+        }
+    }
+    if let Some(lb) = logic_binding {
+        cmd.insert(lb);
+        // Add Velocity component for logic binding preview physics
+        // (same pairing as spawn_preview_entity). Grounded at spawn:
+        // authored placement is taken as resting (TASK-147) until the
+        // integrator's first pass finds no floor under the entity.
+        cmd.insert(Velocity {
+            grounded: true,
+            ..Default::default()
+        });
+    }
+}
+
+/// Spawn a projected entity from a Scene Instance.
+///
+/// This is similar to `spawn_entity` but uses the `PreviewEntity` structure
+/// which carries the stable_id from the instance's id_map and the local_id
+/// from the source asset. The entity is tagged with `SceneInstanceChild`
+/// so it can be identified and despawned separately from authored entities.
+fn spawn_preview_entity(
+    commands: &mut Commands,
+    preview: &PreviewEntity,
+    images: &mut Assets<Image>,
+    sprite_cache: &mut SpriteImageCache,
+    diagnostics: &mut SpriteDiagnostics,
+    flash_materials: Option<&mut Assets<SpriteFlashMaterial>>,
+    dissolve_materials: Option<&mut Assets<SpriteDissolveMaterial>>,
+    clips: &[AnimationClip],
+) {
+    use bevy::prelude::Name as BevyName;
+    use bevy::sprite::Anchor;
+
+    let mut name: Option<BevyName> = None;
+    let mut transform: Option<Transform> = None;
+    let mut sprite: Option<Sprite> = None;
+    let mut sprite_values: Option<serde_json::Value> = None;
+    let mut anchor_str: Option<String> = None;
+    let mut sprite_image: Option<Handle<Image>> = None;
+    let mut parsed_material: Option<ParsedSpriteMaterial> = None;
+    let mut logic_binding: Option<LogicBinding> = None;
+
+    for component in &preview.component_values {
+        match component.type_id.as_str() {
+            "editor.Name" => {
+                if let Some(name_val) = component.values.get("name") {
+                    if let Some(name_str) = name_val.as_str() {
+                        name = Some(BevyName::new(name_str.to_string()));
+                    }
+                }
+            }
+            "editor.Transform2D" => {
+                let translation = component
+                    .values
+                    .get("translation")
+                    .and_then(|v| v.get("x").zip(v.get("y")))
+                    .map(|(x, y)| {
+                        Vec3::new(
+                            x.as_f64().unwrap_or(0.0) as f32,
+                            y.as_f64().unwrap_or(0.0) as f32,
+                            0.0,
+                        )
+                    })
+                    .unwrap_or(Vec3::ZERO);
+
+                let rotation = component
+                    .values
+                    .get("rotation")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.0) as f32;
+
+                let scale = component
+                    .values
+                    .get("scale")
+                    .and_then(|v| v.get("x").zip(v.get("y")))
+                    .map(|(x, y)| {
+                        Vec3::new(
+                            x.as_f64().unwrap_or(1.0) as f32,
+                            y.as_f64().unwrap_or(1.0) as f32,
+                            1.0,
+                        )
+                    })
+                    .unwrap_or(Vec3::new(1.0, 1.0, 1.0));
+
+                transform = Some(
+                    Transform::from_translation(translation)
+                        .with_rotation(Quat::from_rotation_z(rotation))
+                        .with_scale(scale),
+                );
+            }
+            "editor.Sprite2D" => {
+                // TASK-57: same shared resolution rule as authored entities.
+                // TASK-58: same material-preset capture as authored entities.
+                let (built_sprite, built_anchor, built_image, built_material) =
+                    build_sprite_from_values(
+                        &component.values,
+                        &format!(
+                            "instance {} local {}",
+                            preview.stable_id.as_str(),
+                            preview.local_id.as_str()
+                        ),
+                        images,
+                        sprite_cache,
+                        diagnostics,
+                    );
+                sprite = Some(built_sprite);
+                sprite_image = built_image;
+                parsed_material = Some(built_material);
+                sprite_values = Some(component.values.clone());
+                anchor_str = built_anchor;
+            }
+            // LogicBinding: deserialize asset_id and version for the dispatch scheduler
+            "editor.LogicBinding" => {
+                let asset_id = component
+                    .values
+                    .get("asset_id")
+                    .and_then(|v| v.as_str())
+                    .map(String::from)
+                    .unwrap_or_default();
+                let version = component
+                    .values
+                    .get("version")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0) as u32;
+                // R1: binding_version starts at 1 (non-zero = evaluated at least once)
+                // dirty = true so the first dispatch pass evaluates this binding
+                logic_binding = Some(LogicBinding {
+                    asset_id,
+                    version,
+                    dirty: true,
+                    binding_version: 1,
+                });
+            }
+            // Skip editorial-only components
+            _ => {}
+        }
+    }
+
+    // Build and spawn the entity with SceneInstanceChild tag
+    let mut cmd = commands.spawn_empty();
+    cmd.insert(SceneEntity);
+    cmd.insert(SceneInstanceChild {
+        instance_id: preview.stable_id.clone(),
+        local_id: preview.local_id.clone(),
+    });
+
+    // ADR-0042: Store all component values as JSON so process_play_mode_request
+    // can capture tunable baselines at PlayModeEnter without re-running project_instances.
+    // Nested structure: { "editor.Transform2D": {"translation": {...}}, ... }
+    let mut merged_values = serde_json::Map::new();
+    for comp in &preview.component_values {
+        if let Some(obj) = comp.values.as_object() {
+            let nested: serde_json::Map<String, serde_json::Value> =
+                obj.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+            merged_values.insert(
+                comp.type_id.as_str().to_string(),
+                serde_json::Value::Object(nested),
+            );
+        }
+    }
+    let merged = serde_json::Value::Object(merged_values);
+    cmd.insert(EditorComponent(ComponentInstance {
+        type_id: crate::schema::ComponentTypeId::new(""), // unused — values are self-contained
+        values: merged,
+    }));
+
+    // TASK-190: shared gameplay construction, same rule as
+    // `spawn_entity` (authored entities): typed `game.*` components
+    // + markers resolved by `gameplay-runtime` from the projected
+    // component values and the resolved entity name.
+    let gameplay_name = name
+        .as_ref()
+        .map(|n| n.as_str().to_string())
+        .unwrap_or_default();
+    let gameplay = GameplayComponents::from_components(
+        &gameplay_name,
+        preview
+            .component_values
+            .iter()
+            .map(|c| (c.type_id.as_str(), &c.values)),
+    );
+    gameplay.apply_to_commands(&mut cmd);
+
+    if let Some(n) = name {
+        cmd.insert(n);
+    }
+    if let Some(t) = transform {
+        cmd.insert(t);
+    }
+    if let Some(mut s) = sprite {
+        // TASK-59: same binding rule as authored entities; the playback key
+        // distinguishes instance children by stable/local pair.
+        let binding = sprite_values.as_ref().and_then(|values| {
+            build_animation_binding(
+                values,
+                &s,
+                clips,
+                &format!(
+                    "instance {} local {}",
+                    preview.stable_id.as_str(),
+                    preview.local_id.as_str()
+                ),
+            )
+        });
+        // TASK-150 (F-17): same first-frame poster as `spawn_entity`, keyed
+        // by the same stable/local pair the playback system queries.
+        let stable_key = format!(
+            "{}/{}",
+            preview.stable_id.as_str(),
+            preview.local_id.as_str()
+        );
+        if let Some(b) = &binding {
+            if should_show_clip_poster(b) {
+                apply_clip_poster_frame(
+                    &mut s,
+                    b,
+                    images,
+                    sprite_cache,
+                    diagnostics,
+                    &format!(
+                        "instance {} local {}",
+                        preview.stable_id.as_str(),
+                        preview.local_id.as_str()
+                    ),
+                );
+            }
+        }
+        cmd.insert(s);
+        let raw_anchor = anchor_str.as_deref().unwrap_or("Center");
+        let bevy_anchor = anchor_str_to_bevy_anchor(raw_anchor);
+        cmd.insert(Anchor::from(bevy_anchor.0));
+
+        // TASK-58: attach the authored Flash/Dissolve preset, if any.
+        if let Some(parsed) = &parsed_material {
+            attach_sprite_material(
+                &mut cmd,
+                &format!(
+                    "instance {} local {}",
+                    preview.stable_id.as_str(),
+                    preview.local_id.as_str()
+                ),
+                &sprite_image,
+                parsed,
+                flash_materials,
+                dissolve_materials,
+                diagnostics,
+            );
+        }
+        if let Some(binding) = binding {
+            cmd.insert(SceneStableId(stable_key));
+            cmd.insert(binding);
+        }
+    }
+    if let Some(lb) = logic_binding {
+        cmd.insert(lb);
+        // Add Velocity component for logic binding preview physics
+        // (grounded at spawn, as in spawn_entity — TASK-147).
+        cmd.insert(Velocity {
+            grounded: true,
+            ..Default::default()
+        });
+    }
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // process_commands
@@ -1218,11 +2656,486 @@ fn sync_log_state(mut log_state: ResMut<OperationLogState>) {
     log_state.can_redo = snap.can_redo;
 }
 
-// TASK-744: preview-local movement/actuation simulation (`Velocity`,
-// `integrate_step`, `integrate_preview_velocity`,
-// `apply_actuator_outputs_in_preview`) moved to `preview_movement`
-// (registered below); player/platform routes stay canonical in
-// `gameplay_runtime` and play-mode actuation in `actuator_bus`.
+// ─────────────────────────────────────────────────────────────────────────────
+// Velocity — simple 2D velocity for logic binding preview physics
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// Simple 2D velocity component for logic binding preview.
+///
+/// Attached to entities with `LogicBinding` in edit mode so that
+/// `apply_actuator_outputs_in_preview` can mutate velocity directly
+/// from logic graph actuator outputs.
+///
+/// This is a local component, not from a physics crate. It is separate
+/// from Bevy's physics integration which would be used in play mode.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Velocity {
+    pub linvel: Vec2,
+    /// Maintained by `integrate_preview_velocity` (Play): true while the
+    /// entity rests on a floor top. Gates jump impulses in
+    /// `apply_actuator_outputs` (TASK-147). Spawned `true` — authored
+    /// placement is taken as resting until the first integration pass
+    /// proves otherwise by finding no floor under the entity.
+    pub grounded: bool,
+}
+
+impl Default for Velocity {
+    fn default() -> Self {
+        Self {
+            linvel: Vec2::ZERO,
+            grounded: false,
+        }
+    }
+}
+
+/// Preview gravity (TASK-147), px/s². With the jump impulse scale
+/// (650 px/s at force 1.0) a jump rises ≈150 px — enough to land on
+/// the demo's floating platform (130 px above the ground top).
+pub(crate) const PREVIEW_GRAVITY: f32 = 1400.0;
+/// Terminal fall speed of the preview integrator, px/s.
+pub(crate) const PREVIEW_MAX_FALL_SPEED: f32 = 900.0;
+/// Largest frame delta the integrator consumes; a longer frame (tab
+/// switch, software-render hitch) slows preview time instead of
+/// tunnelling through floors.
+pub(crate) const PREVIEW_MAX_DT: f32 = 0.1;
+
+/// A floor candidate for the preview integrator: the top edge of a
+/// static sprite entity's world AABB.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct FloorRect {
+    pub left: f32,
+    pub right: f32,
+    pub top: f32,
+}
+
+/// World-space size of a sprite: custom size, else atlas rect, else
+/// image size (the same fallback chain the renderer effectively uses),
+/// scaled by the transform. No sprite/size source at all falls back
+/// to the 100×100 spawn fallback quad.
+pub(crate) fn sprite_world_size(
+    transform: &Transform,
+    sprite: &Sprite,
+    image: Option<&Image>,
+) -> Vec2 {
+    let base = sprite
+        .custom_size
+        .or_else(|| sprite.rect.map(|r| r.size()))
+        .or_else(|| image.map(|i| i.size().as_vec2()))
+        .unwrap_or(Vec2::splat(100.0));
+    Vec2::new(
+        base.x * transform.scale.x.abs(),
+        base.y * transform.scale.y.abs(),
+    )
+}
+
+/// One fixed step of the minimal Play integrator (TASK-147): gravity,
+/// position integration, and swept landing on floor tops.
+///
+/// Landing requires approaching the top from above (`prev_feet` at or
+/// above it) while horizontally overlapping and moving down (or
+/// resting, after gravity made `vy` negative this step); the highest
+/// crossed top wins. `virtual_top` is the scene's lowest floor top:
+/// falling past it from above outside every floor lands on its unseen
+/// extension, but walking off a floor at exactly that level does not
+/// (prev feet must start strictly above it), so ground edges behave
+/// as pits. With no floors at all there is no landing — the entity
+/// falls until Play stops. Side collision is out of scope: entities
+/// pass through floor sides.
+pub(crate) fn integrate_step(
+    translation: &mut Vec3,
+    velocity: &mut Velocity,
+    half_size: Vec2,
+    dt: f32,
+    floors: &[FloorRect],
+    virtual_top: Option<f32>,
+) {
+    let dt = dt.clamp(0.0, PREVIEW_MAX_DT);
+    let prev_feet = translation.y - half_size.y;
+    velocity.linvel.y = (velocity.linvel.y - PREVIEW_GRAVITY * dt).max(-PREVIEW_MAX_FALL_SPEED);
+    translation.x += velocity.linvel.x * dt;
+    translation.y += velocity.linvel.y * dt;
+
+    let mut grounded = false;
+    if velocity.linvel.y <= 0.0 {
+        let feet = translation.y - half_size.y;
+        let mut landing: Option<f32> = None;
+        for floor in floors {
+            let overlaps_x = translation.x + half_size.x > floor.left
+                && translation.x - half_size.x < floor.right;
+            if overlaps_x && prev_feet >= floor.top - 0.5 && feet <= floor.top {
+                landing = Some(landing.map_or(floor.top, |top: f32| top.max(floor.top)));
+            }
+        }
+        if landing.is_none() {
+            if let Some(vtop) = virtual_top {
+                if prev_feet > vtop + 0.5 && feet <= vtop {
+                    landing = Some(vtop);
+                }
+            }
+        }
+        if let Some(top) = landing {
+            translation.y = top + half_size.y;
+            velocity.linvel.y = 0.0;
+            grounded = true;
+        }
+    }
+    velocity.grounded = grounded;
+}
+
+/// Fixed integrator step for the preview velocity route
+/// (TASK-576): 1/60 s regardless of render rate — the same step the
+/// shared player route consumes through
+/// `gameplay_runtime::MovementClock`, so both routes share one
+/// fixed step and the TASK-555 arc numbers hold at 30/60/144 FPS.
+pub(crate) const PREVIEW_FIXED_DT: f32 = 1.0 / 60.0;
+
+/// Largest fixed steps the preview integrator consumes per frame:
+/// 6 × 1/60 = 0.1 s, the same clamp as [`PREVIEW_MAX_DT`] — a longer
+/// frame slows preview time instead of tunnelling through floors.
+pub(crate) const PREVIEW_MAX_STEPS_PER_FRAME: usize = 6;
+
+/// Fixed-step remainder for [`integrate_preview_velocity`]
+/// (TASK-576). Initialized by [`add_preview_gameplay_systems`];
+/// apps registering the integrator without it keep the legacy
+/// variable-step behaviour.
+#[derive(Debug, Default, Resource)]
+pub struct PreviewStepAccumulator {
+    pub remainder: f32,
+}
+
+/// Actors whose movement owner is ambiguous (TASK-576): entities
+/// carrying both `game.PlayerController` and `editor.LogicBinding`
+/// with no explicit `MovementOwner`, captured at Play enter by
+/// `apply_match_reset_request`. Resolution must be requested before
+/// export; at runtime such actors integrate through the legacy
+/// player route only (exactly one integrator).
+#[derive(Debug, Default, Resource)]
+pub struct AmbiguousMovementActors(pub Vec<String>);
+
+/// Names of ambiguous movement actors in `world` (TASK-576, AC1):
+/// `PlayerController` + `LogicBinding` present, no explicit
+/// `MovementOwner`. Unnamed actors are reported by entity bits.
+pub(crate) fn ambiguous_movement_actor_names(world: &World) -> Vec<String> {
+    let mut names = Vec::new();
+    for entity in world.iter_entities() {
+        let entity = entity.id();
+        let ambiguous = gameplay_runtime::resolve_movement_owner(
+            world.get::<PlayerController>(entity).is_some(),
+            world.get::<LogicBinding>(entity).is_some(),
+            world.get::<MovementOwner>(entity).copied(),
+        )
+        .is_err();
+        if ambiguous {
+            let label = world
+                .get::<Name>(entity)
+                .map(|n| n.as_str().to_string())
+                .unwrap_or_else(|| format!("entity {}", entity.to_bits()));
+            names.push(label);
+        }
+    }
+    names
+}
+
+/// Play-mode preview integrator (TASK-147): the system that turns the
+/// `Velocity` accumulated by `apply_actuator_outputs` into motion.
+/// Floors are sprite entities without `Velocity` (static scenery such
+/// as Ground/Platform) sized by [`sprite_world_size`]; entities that
+/// carry a logic binding are movers, never floors. Ordered after the
+/// actuator consumer in Play; Edit preview deliberately does not
+/// integrate (authored entities must not drift while editing).
+///
+/// TASK-576: integration runs in fixed 1/60 s steps drawn from the
+/// [`PreviewStepAccumulator`] remainder (render-rate independent;
+/// at 60 FPS this is exactly the legacy one-step-per-frame path),
+/// and actors owned by the player route are skipped — an explicit
+/// `MovementOwner::PlayerController`, or an unresolved
+/// PlayerController+LogicBinding actor (legacy fallback) — so no
+/// actor is ever integrated by both routes.
+pub fn integrate_preview_velocity(
+    mut movables: Query<(
+        &mut Transform,
+        &mut Velocity,
+        Option<&Sprite>,
+        Option<&PlayerController>,
+        Option<&MovementOwner>,
+        Option<&PlatformBody>,
+    )>,
+    floors_query: Query<(&Transform, Option<&Sprite>), Without<Velocity>>,
+    images: Res<Assets<Image>>,
+    time: Res<Time>,
+    mut step_acc: Option<ResMut<PreviewStepAccumulator>>,
+) {
+    let dt = time.delta_secs();
+    let (steps, step_dt) = match step_acc.as_deref_mut() {
+        Some(acc) => {
+            acc.remainder += dt.max(0.0);
+            // Epsilon guards the binary-fp floor (see MovementClock).
+            let mut n = (acc.remainder / PREVIEW_FIXED_DT + 1e-3).floor() as usize;
+            if n > PREVIEW_MAX_STEPS_PER_FRAME {
+                n = PREVIEW_MAX_STEPS_PER_FRAME;
+            }
+            if n == 0 {
+                return;
+            }
+            acc.remainder -= n as f32 * PREVIEW_FIXED_DT;
+            if acc.remainder < 0.0 || acc.remainder > PREVIEW_FIXED_DT {
+                acc.remainder = 0.0;
+            }
+            (n, PREVIEW_FIXED_DT)
+        }
+        None => (1, dt.clamp(0.0, PREVIEW_MAX_DT)),
+    };
+    let floors: Vec<FloorRect> = floors_query
+        .iter()
+        .filter_map(|(transform, sprite)| {
+            let sprite = sprite?;
+            let image = images.get(&sprite.image);
+            let size = sprite_world_size(transform, sprite, image);
+            Some(FloorRect {
+                left: transform.translation.x - size.x / 2.0,
+                right: transform.translation.x + size.x / 2.0,
+                top: transform.translation.y + size.y / 2.0,
+            })
+        })
+        .collect();
+    let virtual_top = floors.iter().map(|f| f.top).reduce(f32::min);
+
+    for _ in 0..steps {
+        for (mut transform, mut velocity, sprite, has_player, owner, platform_body) in
+            movables.iter_mut()
+        {
+            // Single movement owner (TASK-576): player-owned actors
+            // (explicit, or unresolved both-routes legacy fallback)
+            // are integrated by the PlayerController route only.
+            let player_owned = owner == Some(&MovementOwner::PlayerController)
+                || (owner.is_none() && has_player.is_some());
+            if player_owned {
+                continue;
+            }
+            // Single integrator (TASK-612, BR-02): an actor carrying
+            // a PlatformBody is integrated by the shared platform
+            // integrator (`platform_profile_system` in the gameplay
+            // step); this preview integrator must never move it a
+            // second time. Logic intents for such actors are routed
+            // to the body by `apply_actuator_outputs`.
+            if platform_body.is_some() {
+                continue;
+            }
+            let half_size = sprite
+                .map(|s| sprite_world_size(&transform, s, images.get(&s.image)) / 2.0)
+                .unwrap_or(Vec2::ZERO);
+            integrate_step(
+                &mut transform.translation,
+                &mut velocity,
+                half_size,
+                step_dt,
+                &floors,
+                virtual_top,
+            );
+        }
+    }
+}
+
+/// Actuator output enum for preview-mode logic evaluation.
+///
+/// Historical shape (TASK-60): both variants are realized on the
+/// actuator bus as typed `ActuatorIntent`s (TASK-724) —
+/// `ApplyImpulse` as `ActuatorIntent::Impulse`, `SetAnimation` as
+/// `ActuatorIntent::SetAnimation` — consumed by
+/// `apply_actuator_outputs` (play) and
+/// `apply_actuator_outputs_in_preview` (edit). Kept as the
+/// documented preview-mode vocabulary; no producer emits it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PreviewActuatorOutput {
+    /// Apply an impulse vector to velocity.
+    ApplyImpulse { vector: Vec2 },
+    /// Trigger an animation by name. Realized since TASK-60 as the
+    /// actuator-bus field `"animation"` (`actuator.set_animation` →
+    /// `Action(clip_name)`), consumed by `apply_actuator_outputs` in play
+    /// mode and `apply_actuator_outputs_in_preview` in edit mode.
+    SetAnimation { name: String },
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// apply_actuator_outputs_in_preview — logic evaluation in edit mode
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// Preview-mode system: evaluates logic bindings and applies actuator outputs.
+///
+/// This system runs in edit mode (Without<PlayMode>) and applies logic graph
+/// actuator outputs to the `Velocity` component on entities with `LogicBinding`.
+///
+/// Unlike `apply_actuator_outputs` which runs in play mode and drains the
+/// `ACTUATOR_OUTPUT_BUS`, this system directly evaluates logic graphs and
+/// mutates `Velocity.linvel` based on `ApplyImpulse` outputs. The one
+/// exception is field `"translation"` (`actuator.translate`): TASK-164
+/// parity with play mode assigns it as an absolute `Transform` position
+/// destination, exactly like `apply_single_output` in `actuator_bus.rs`.
+///
+/// R8: only dispatches bindings with `dirty == true`. Skips idle bindings.
+pub fn apply_actuator_outputs_in_preview(
+    mut bindings: Query<
+        (
+            bevy::prelude::Entity,
+            &mut LogicBinding,
+            &mut Velocity,
+            Option<&mut Transform>,
+            Option<&SceneStableId>,
+            Option<&AnimationBinding>,
+        ),
+        (Without<PlayMode>, With<LogicBinding>),
+    >,
+    // TASK-161: positional sensors read the producer snapshot (written
+    // earlier this frame by `update_positional_sensors` in Edit).
+    snapshot: Option<Res<crate::positional_sensors::PositionalSensorSnapshot>>,
+    // TASK-423: owning world's playback queue for SetAnimation intents.
+    // `Option` keeps apps that never install `AnimationPlayback` alive
+    // (intent then diagnoses instead of applying); production installs it.
+    mut playback: Option<ResMut<AnimationPlayback>>,
+) {
+    use crate::logic_evaluator::PortValue;
+
+    for (entity, mut binding, mut velocity, mut transform, stable_id, anim_binding) in
+        bindings.iter_mut()
+    {
+        // R8: skip bindings with dirty == false (idle skip)
+        if !binding.dirty {
+            continue;
+        }
+
+        // Evaluate the logic graph — this populates the ACTUATOR_OUTPUT_BUS
+        // with actuator outputs. We drain it and apply to Velocity.
+        // TASK-730: `sensor.animation_marker` consumes only this
+        // actor's crossings, taken from this world's playback
+        // resource for the evaluation and returned unconsumed.
+        let entity_bits = entity.to_bits();
+        let mut markers: Vec<crate::logic_evaluator::PendingAnimationMarker> =
+            match (stable_id, playback.as_deref_mut()) {
+                (Some(stable), Some(playback)) => playback.take_pending_markers_for(&stable.0),
+                _ => Vec::new(),
+            };
+        let evaluated = crate::logic_evaluator::evaluate_logic_binding_with_marker_source(
+            &binding.asset_id,
+            binding.version,
+            entity_bits,
+            snapshot.as_deref(),
+            &mut markers,
+        );
+        if let Some(playback) = playback.as_deref_mut() {
+            playback.return_pending_markers(markers);
+        }
+        if evaluated.is_err() {
+            // AssetNotFound or other error — continue silently
+            continue;
+        }
+
+        // Drain actuator outputs and apply to Velocity
+        let outputs = crate::actuator_bus::drain_actuator_outputs();
+        for output in outputs {
+            // TASK-60: `actuator.set_animation` intent (bus field
+            // "animation", Action(clip_name)). Routed strictly by
+            // entity_bits — this binding's drain must never consume
+            // another entity's clip switch. Without a registered
+            // animation consumer (stable id + AnimationBinding) the
+            // intent is a diagnosed no-op, never a silent change; an
+            // undefined clip name is diagnosed at drain time in
+            // `advance_animation_clips`.
+            // TASK-724: single typed routing — classify once and
+            // match the intent, mirroring `apply_single_output` in
+            // actuator_bus.rs. TASK-164 parity: translation assigns
+            // the absolute `Transform.translation` destination
+            // (Vec2 sets x/y, Float sets only x), never Velocity.
+            // TASK-147: continuous-drive axes are absolute
+            // velocities, not deltas — never fold them into the
+            // generic accumulate below. All three intents route
+            // strictly by entity_bits; the generic value accumulate
+            // remains the legacy fallthrough for impulse and
+            // extension fields in edit mode.
+            let intent = crate::actuator_bus::ActuatorIntent::from_output(&output);
+            match intent {
+                Ok(crate::actuator_bus::ActuatorIntent::SetAnimation { clip: clip_name }) => {
+                    if output.entity_bits == entity_bits {
+                        match (stable_id, anim_binding, playback.as_deref_mut()) {
+                            (Some(stable), Some(_), Some(playback)) => {
+                                queue_logic_set_clip(playback, &stable.0, &clip_name)
+                            }
+                            (Some(stable), Some(_), None) => warn_animation_clip(&format!(
+                                "[editor-bevy] SetAnimation clip '{}' from logic on entity {} but this app has no animation playback resource (no animation consumer); ignored",
+                                clip_name, stable.0
+                            )),
+                            (Some(stable), None, _) => warn_animation_clip(&format!(
+                                "[editor-bevy] SetAnimation clip '{}' from logic on entity {} which has no clip binding (no animation consumer); ignored",
+                                clip_name, stable.0
+                            )),
+                            (None, _, _) => warn_animation_clip(&format!(
+                                "[editor-bevy] SetAnimation clip '{}' from logic on entity {} with no stable id (no animation consumer); ignored",
+                                clip_name, entity_bits
+                            )),
+                        }
+                    }
+                    continue;
+                }
+                Ok(crate::actuator_bus::ActuatorIntent::Translation { value }) => {
+                    if output.entity_bits == entity_bits {
+                        if let Some(t) = transform.as_mut() {
+                            match value {
+                                PortValue::Vec2 { x, y } => {
+                                    t.translation.x = x;
+                                    t.translation.y = y;
+                                }
+                                PortValue::Float(v) => {
+                                    t.translation.x = v;
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    continue;
+                }
+                Ok(crate::actuator_bus::ActuatorIntent::VelocityX(v)) => {
+                    if output.entity_bits == entity_bits {
+                        velocity.linvel.x = v;
+                    }
+                    continue;
+                }
+                Ok(crate::actuator_bus::ActuatorIntent::VelocityY(v)) => {
+                    if output.entity_bits == entity_bits {
+                        velocity.linvel.y = v;
+                    }
+                    continue;
+                }
+                Err(crate::actuator_bus::ActuatorIntentError::EmptyClipName) => {
+                    // Unusable clip name: diagnosed no-op (play parity).
+                    if output.entity_bits == entity_bits {
+                        warn_animation_clip(&format!(
+                            "[editor-bevy] SetAnimation from logic on entity {} has an empty clip name; ignored",
+                            entity_bits
+                        ));
+                    }
+                    continue;
+                }
+                _ => {}
+            }
+            match output.value {
+                PortValue::Vec2 { x, y } => {
+                    // Apply impulse to velocity
+                    velocity.linvel.x += x;
+                    velocity.linvel.y += y;
+                }
+                PortValue::Float(v) => {
+                    // Float impulse — apply in Y direction (vertical)
+                    velocity.linvel.y += v;
+                }
+                _ => {
+                    // Other port values not applicable to velocity
+                }
+            }
+        }
+
+        // R8: clear dirty after dispatch
+        binding.dirty = false;
+    }
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // v0.91 PR1: poll_recent_change_sets system — populates
@@ -2259,11 +4172,7 @@ mod sprite_image_tests {
             let mut images = world.remove_resource::<Assets<Image>>().unwrap();
             let mut cache = world.remove_resource::<SpriteImageCache>().unwrap();
             let mut diag = world.remove_resource::<SpriteDiagnostics>().unwrap();
-            super::preview_texture_resolution::drain_sprite_image_invalidations(
-                &mut images,
-                &mut cache,
-                &mut diag,
-            );
+            drain_sprite_image_invalidations(&mut images, &mut cache, &mut diag);
             world.insert_resource(images);
             world.insert_resource(cache);
             world.insert_resource(diag);
@@ -2311,11 +4220,7 @@ mod sprite_image_tests {
             let mut images = world_b.remove_resource::<Assets<Image>>().unwrap();
             let mut cache = world_b.remove_resource::<SpriteImageCache>().unwrap();
             let mut diag = world_b.remove_resource::<SpriteDiagnostics>().unwrap();
-            super::preview_texture_resolution::drain_sprite_image_invalidations(
-                &mut images,
-                &mut cache,
-                &mut diag,
-            );
+            drain_sprite_image_invalidations(&mut images, &mut cache, &mut diag);
             world_b.insert_resource(images);
             world_b.insert_resource(cache);
             world_b.insert_resource(diag);
