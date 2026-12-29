@@ -200,6 +200,12 @@ export default function SchemaFieldRow({
   onMoveUp,
   onMoveDown,
 }: Props) {
+  const [localName, setLocalName] = useState(field.name);
+
+  useEffect(() => {
+    setLocalName(field.name);
+  }, [field.name]);
+
   // TASK-784 (AC3): a field type with no supported editor stays
   // consultable with a diagnostic instead of rendering blank controls
   // that would corrupt it on save. Read-only: no type/default editors
@@ -233,12 +239,6 @@ export default function SchemaFieldRow({
       </div>
     );
   }
-  const [localName, setLocalName] = useState(field.name);
-
-  useEffect(() => {
-    setLocalName(field.name);
-  }, [field.name]);
-
   function updateField(updates: Partial<DraftField>) {
     onChange({ ...field, ...updates });
   }
