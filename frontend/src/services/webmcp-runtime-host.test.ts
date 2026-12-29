@@ -15,7 +15,11 @@
  * suite is the regression pin, not that evidence.
  */
 
-import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import {
+  createServer,
+  type IncomingMessage,
+  type ServerResponse,
+} from "node:http";
 import { createHttpRuntimeHostExecutor } from "./webmcp-runtime-host";
 
 let assertions = 0;
@@ -50,143 +54,144 @@ async function main(): Promise<void> {
   let tick = 0;
   let revision = 0;
   let open = false;
-  const server = createServer(
-    (req: IncomingMessage, res: ServerResponse) => {
-      const chunks: Buffer[] = [];
-      req.on("data", (chunk: Buffer) => chunks.push(chunk));
-      req.on("end", () => {
-        const raw = Buffer.concat(chunks).toString("utf8");
-        let body: Record<string, unknown> = {};
-        try {
-          body = JSON.parse(raw) as Record<string, unknown>;
-        } catch {
-          body = {};
-        }
-        const token = req.headers["x-studio-session"];
-        seen.push({
-          method: req.method ?? "",
-          path: req.url ?? "",
-          token: typeof token === "string" ? token : undefined,
-          body,
+  const server = createServer((req: IncomingMessage, res: ServerResponse) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (chunk: Buffer) => chunks.push(chunk));
+    req.on("end", () => {
+      const raw = Buffer.concat(chunks).toString("utf8");
+      let body: Record<string, unknown> = {};
+      try {
+        body = JSON.parse(raw) as Record<string, unknown>;
+      } catch {
+        body = {};
+      }
+      const token = req.headers["x-studio-session"];
+      seen.push({
+        method: req.method ?? "",
+        path: req.url ?? "",
+        token: typeof token === "string" ? token : undefined,
+        body,
+      });
+      const send = (status: number, payload: unknown) => {
+        const text = JSON.stringify(payload);
+        res.writeHead(status, {
+          "content-type": "application/json",
+          "content-length": Buffer.byteLength(text),
         });
-        const send = (status: number, payload: unknown) => {
-          const text = JSON.stringify(payload);
-          res.writeHead(status, {
-            "content-type": "application/json",
-            "content-length": Buffer.byteLength(text),
-          });
-          res.end(text);
-        };
-        if (req.method === "GET" && req.url === "/v1/session") {
-          send(200, { token: "tok-1" });
+        res.end(text);
+      };
+      if (req.method === "GET" && req.url === "/v1/session") {
+        send(200, { token: "tok-1" });
+        return;
+      }
+      if (!token || !validTokens.has(token)) {
+        send(401, { ok: false, error: "invalid_session" });
+        return;
+      }
+      if (req.method === "POST" && req.url === "/v1/session/revoke") {
+        validTokens.delete(token);
+        send(200, { ok: true, revoked: true });
+        return;
+      }
+      if (req.method === "POST" && req.url === "/v1/runtime/dispatch") {
+        const callMethod = String(body.method ?? "");
+        const params = (body.params ?? {}) as Record<string, unknown>;
+        if (mode === "slow" && callMethod === "runtime.step") {
+          setTimeout(() => {
+            try {
+              send(200, { ok: true, result: { ticks: 999 } });
+            } catch {
+              // socket aborted by the client cancel; nothing to do
+            }
+          }, 400);
           return;
         }
-        if (!token || !validTokens.has(token)) {
-          send(401, { ok: false, error: "invalid_session" });
-          return;
-        }
-        if (req.method === "POST" && req.url === "/v1/session/revoke") {
-          validTokens.delete(token);
-          send(200, { ok: true, revoked: true });
-          return;
-        }
-        if (req.method === "POST" && req.url === "/v1/runtime/dispatch") {
-          const callMethod = String(body.method ?? "");
-          const params = (body.params ?? {}) as Record<string, unknown>;
-          if (mode === "slow" && callMethod === "runtime.step") {
-            setTimeout(() => {
-              try {
-                send(200, { ok: true, result: { ticks: 999 } });
-              } catch {
-                // socket aborted by the client cancel; nothing to do
-              }
-            }, 400);
-            return;
-          }
-          if (mode === "conflict" && callMethod === "runtime.step") {
-            send(200, {
-              ok: false,
-              error: {
-                code: "revision_conflict",
-                message: "stale revision: expected 9, actual 1",
-                expected_revision: 9,
-                actual_revision: 1,
-              },
-            });
-            return;
-          }
-          if (callMethod === "runtime.launch") {
-            open = true;
-            tick = 0;
-            revision = 0;
-            send(200, {
-              ok: true,
-              result: {
-                session_id: "runtime-1",
-                session_kind: "headless",
-                revision: 0,
-                snapshot: { tick_count: 0, revision: 0 },
-              },
-            });
-            return;
-          }
-          if (!open) {
-            send(200, {
-              ok: false,
-              error: { code: "not_found", message: "runtime session not found" },
-            });
-            return;
-          }
-          if (callMethod === "runtime.inspect") {
-            send(200, {
-              ok: true,
-              result: {
-                session_id: "runtime-1",
-                tick_count: tick,
-                revision,
-                focus_entity: "Player",
-                call_cost: { calls: 1, ticks_executed: tick },
-              },
-            });
-            return;
-          }
-          if (callMethod === "runtime.step") {
-            tick += typeof params.ticks === "number" ? params.ticks : 1;
-            revision += 1;
-            send(200, {
-              ok: true,
-              result: {
-                revision,
-                receipt: { action: "runtime.step", revision, tick_count: tick },
-              },
-            });
-            return;
-          }
-          if (callMethod === "runtime.cancel") {
-            send(200, {
-              ok: true,
-              result: { session_id: "runtime-1", cancel_requested: true },
-            });
-            return;
-          }
-          if (callMethod === "runtime.close") {
-            open = false;
-            send(200, {
-              ok: true,
-              result: { session_id: "runtime-1", closed: true },
-            });
-            return;
-          }
+        if (mode === "conflict" && callMethod === "runtime.step") {
           send(200, {
             ok: false,
-            error: { code: "invalid_input", message: `unknown method: ${callMethod}` },
+            error: {
+              code: "revision_conflict",
+              message: "stale revision: expected 9, actual 1",
+              expected_revision: 9,
+              actual_revision: 1,
+            },
           });
           return;
         }
-        send(404, { ok: false, error: "not_found" });
-      });
-    },
-  );
+        if (callMethod === "runtime.launch") {
+          open = true;
+          tick = 0;
+          revision = 0;
+          send(200, {
+            ok: true,
+            result: {
+              session_id: "runtime-1",
+              session_kind: "headless",
+              revision: 0,
+              snapshot: { tick_count: 0, revision: 0 },
+            },
+          });
+          return;
+        }
+        if (!open) {
+          send(200, {
+            ok: false,
+            error: { code: "not_found", message: "runtime session not found" },
+          });
+          return;
+        }
+        if (callMethod === "runtime.inspect") {
+          send(200, {
+            ok: true,
+            result: {
+              session_id: "runtime-1",
+              tick_count: tick,
+              revision,
+              focus_entity: "Player",
+              call_cost: { calls: 1, ticks_executed: tick },
+            },
+          });
+          return;
+        }
+        if (callMethod === "runtime.step") {
+          tick += typeof params.ticks === "number" ? params.ticks : 1;
+          revision += 1;
+          send(200, {
+            ok: true,
+            result: {
+              revision,
+              receipt: { action: "runtime.step", revision, tick_count: tick },
+            },
+          });
+          return;
+        }
+        if (callMethod === "runtime.cancel") {
+          send(200, {
+            ok: true,
+            result: { session_id: "runtime-1", cancel_requested: true },
+          });
+          return;
+        }
+        if (callMethod === "runtime.close") {
+          open = false;
+          send(200, {
+            ok: true,
+            result: { session_id: "runtime-1", closed: true },
+          });
+          return;
+        }
+        send(200, {
+          ok: false,
+          error: {
+            code: "invalid_input",
+            message: `unknown method: ${callMethod}`,
+          },
+        });
+        return;
+      }
+      send(404, { ok: false, error: "not_found" });
+    });
+  });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address();
   if (address === null || typeof address === "string") {
@@ -196,7 +201,11 @@ async function main(): Promise<void> {
 
   try {
     const executor = createHttpRuntimeHostExecutor({ baseUrl });
-    eq(executor.isConnected(), true, "628 executor: connected before first dispatch (lazy token)");
+    eq(
+      executor.isConnected(),
+      true,
+      "628 executor: connected before first dispatch (lazy token)",
+    );
 
     const launched = await executor.dispatch("runtime.launch", {
       path: "scenes/a.scene.json",
@@ -208,9 +217,16 @@ async function main(): Promise<void> {
       "628 dispatch launch: service result verbatim",
     );
     const sessionReq = seen.find((r) => r.path === "/v1/session");
-    check(sessionReq !== undefined, "628 wire: GET /v1/session issued the token");
+    check(
+      sessionReq !== undefined,
+      "628 wire: GET /v1/session issued the token",
+    );
     const dispatchReq = seen.find((r) => r.path === "/v1/runtime/dispatch");
-    eq(dispatchReq?.token, "tok-1", "628 wire: dispatch carried X-Studio-Session token");
+    eq(
+      dispatchReq?.token,
+      "tok-1",
+      "628 wire: dispatch carried X-Studio-Session token",
+    );
     eq(
       (dispatchReq?.body.params as Record<string, unknown>).path,
       "scenes/a.scene.json",
@@ -233,7 +249,11 @@ async function main(): Promise<void> {
       expected_revision: 9,
     });
     mode = "ok";
-    eq(conflicted.ok, false, "628 dispatch conflict: ok:false returned, not thrown");
+    eq(
+      conflicted.ok,
+      false,
+      "628 dispatch conflict: ok:false returned, not thrown",
+    );
     eq(
       conflicted.error?.code,
       "revision_conflict",
@@ -304,8 +324,7 @@ async function main(): Promise<void> {
       revokeError = error;
     }
     check(
-      revokeError instanceof Error &&
-        revokeError.message.includes("revoked"),
+      revokeError instanceof Error && revokeError.message.includes("revoked"),
       "628 revoke: further dispatch refused locally",
     );
     check(

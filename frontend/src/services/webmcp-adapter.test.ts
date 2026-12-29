@@ -792,7 +792,11 @@ async function main(): Promise<void> {
     WEBMCP_CATALOG.length + 5,
     "supported: descriptor count equals catalog + 5 session build tools (no executor gaps)",
   );
-  eq(client.registerCalls, 31, "supported: one registration per tool (26 derived + 5 session)");
+  eq(
+    client.registerCalls,
+    31,
+    "supported: one registration per tool (26 derived + 5 session)",
+  );
   eq(adapter.register(), true, "supported: second register() idempotent");
   eq(client.tools.size, 31, "supported: still 31 tools after re-register");
   eq(
@@ -807,7 +811,11 @@ async function main(): Promise<void> {
   // derived entry (total is asserted separately).
   const discovered = await client.executeTool("discover", { limit: 100 });
   eq(discovered.ok, true, "discover: ok");
-  eq(discovered.total, 31, "discover: total 31 tools (26 derived + 5 session build)");
+  eq(
+    discovered.total,
+    31,
+    "discover: total 31 tools (26 derived + 5 session build)",
+  );
   check(
     (discovered.items as Array<Record<string, unknown>>).some(
       (item) => item.operation === "entity.rename",
@@ -865,7 +873,11 @@ async function main(): Promise<void> {
   );
   const listed = await client.executeTool("capabilities.list", {});
   eq(listed.ok, true, "capabilities.list: ok");
-  eq(listed.total, 31, "capabilities.list: total 31 (26 derived + 5 session build)");
+  eq(
+    listed.total,
+    31,
+    "capabilities.list: total 31 (26 derived + 5 session build)",
+  );
   eq(
     (listed.items as Array<Record<string, unknown>>)[0].id,
     "scene.get",
@@ -2555,15 +2567,17 @@ async function main(): Promise<void> {
         if (!fakeOpen) {
           return {
             ok: false,
-            error: { code: "not_found", message: "runtime session not found: runtime-1" },
+            error: {
+              code: "not_found",
+              message: "runtime session not found: runtime-1",
+            },
           };
         }
         if (method === "runtime.inspect") {
           return { ok: true, result: fakeSnapshot() };
         }
         if (method === "runtime.step") {
-          const ticks =
-            typeof params.ticks === "number" ? params.ticks : 1;
+          const ticks = typeof params.ticks === "number" ? params.ticks : 1;
           fakeTick += ticks;
           fakeRevision += 1;
           return {
@@ -2642,7 +2656,10 @@ async function main(): Promise<void> {
         }
         return {
           ok: false,
-          error: { code: "invalid_input", message: `unknown method: ${method}` },
+          error: {
+            code: "invalid_input",
+            message: `unknown method: ${method}`,
+          },
         };
       },
       async cancel(): Promise<void> {},
@@ -2690,7 +2707,10 @@ async function main(): Promise<void> {
     eq(waited.ticks_executed, 3, "628 tape: bounded ticks executed");
     const batched = await runtimeCtx.executeTool("runtime.batch", {
       session_id: "runtime-1",
-      ops: [{ method: "runtime.inspect" }, { method: "runtime.step", params: { ticks: 1 } }],
+      ops: [
+        { method: "runtime.inspect" },
+        { method: "runtime.step", params: { ticks: 1 } },
+      ],
     });
     eq(batched.ok, true, "628 batch: ok");
     eq(
@@ -2711,7 +2731,8 @@ async function main(): Promise<void> {
     eq(afterCancel.focus_entity, "Player", "628 post-cancel: focus recovered");
     eq(afterCancel.revision, 3, "628 post-cancel: revision preserved");
     check(
-      typeof afterCancel.call_cost === "object" && afterCancel.call_cost !== null,
+      typeof afterCancel.call_cost === "object" &&
+        afterCancel.call_cost !== null,
       "628 post-cancel: call_cost saved on the session",
     );
     const callsBeforeBadTape = fakeCalls.length;
@@ -2803,7 +2824,11 @@ async function main(): Promise<void> {
       modelContext: buildCtx,
       buildSession: session589,
     });
-    eq(buildAdapter.register(), true, "589: adapter with build session registers");
+    eq(
+      buildAdapter.register(),
+      true,
+      "589: adapter with build session registers",
+    );
     check(
       !buildCtx.tools.has("build.execute"),
       "589: build.execute NOT announced without a linked host (effective ops only)",
@@ -2813,7 +2838,11 @@ async function main(): Promise<void> {
     eq(plan589.executed, false, "589 plan: never claims execution");
     eq(plan589.phase, "planned", "589 plan: phase planned");
     const identity589 = plan589.identity as Record<string, unknown>;
-    eq(identity589.project_name, "webmcp589", "589 plan: identity project_name");
+    eq(
+      identity589.project_name,
+      "webmcp589",
+      "589 plan: identity project_name",
+    );
     check(
       typeof identity589.revision === "string" &&
         (identity589.revision as string).length === 64,
@@ -2832,7 +2861,11 @@ async function main(): Promise<void> {
     const describeExec = await buildCtx.executeTool("describe", {
       id: "build.execute",
     });
-    eq(describeExec.ok, false, "589 describe build.execute: absent without host");
+    eq(
+      describeExec.ok,
+      false,
+      "589 describe build.execute: absent without host",
+    );
     eq(
       (describeExec.error as Record<string, unknown>).code,
       "not_found",
@@ -2898,9 +2931,17 @@ async function main(): Promise<void> {
       confirm_execution: true,
       expected_revision: identity589.revision,
     });
-    eq(prepared589.ok, true, `589 prepare: ok (${JSON.stringify(prepared589)})`);
+    eq(
+      prepared589.ok,
+      true,
+      `589 prepare: ok (${JSON.stringify(prepared589)})`,
+    );
     eq(prepared589.phase, "prepared", "589 prepare: phase prepared, not built");
-    eq(prepared589.executed, false, "589 prepare: executed stays false in browser");
+    eq(
+      prepared589.executed,
+      false,
+      "589 prepare: executed stays false in browser",
+    );
     eq(
       prepared589.native_build_executed,
       false,
@@ -2912,9 +2953,9 @@ async function main(): Promise<void> {
       "589 prepare: package sha256 reported",
     );
     check(
-      String(
-        (prepared589.commands as Record<string, unknown>).build,
-      ).includes("--out"),
+      String((prepared589.commands as Record<string, unknown>).build).includes(
+        "--out",
+      ),
       "589 prepare: exact native commands ride the result",
     );
     eq(downloads589.length, 1, "589 prepare: package download triggered once");
@@ -3024,7 +3065,10 @@ async function main(): Promise<void> {
       if (typeof st.operation_id === "string") slowOpId = st.operation_id;
       else await sleep589(10);
     }
-    check(slowOpId !== null, "589 cancel: in-flight operation became visible in status");
+    check(
+      slowOpId !== null,
+      "589 cancel: in-flight operation became visible in status",
+    );
     const cancelling = await slowCtx.executeTool("build.cancel", {
       operation_id: slowOpId,
     });
@@ -3110,19 +3154,32 @@ async function main(): Promise<void> {
     const hostNoConfirm = await hostCtx.executeTool("build.execute", {
       destination: "dist/games/webmcp589b",
     });
-    eq(hostNoConfirm.ok, false, "589 host execute without confirmations: refused");
+    eq(
+      hostNoConfirm.ok,
+      false,
+      "589 host execute without confirmations: refused",
+    );
     eq(hostCalls589, 0, "589 host execute refused: host executor never called");
     const hostPlan = await hostCtx.executeTool("build.plan", {});
-    const hostRevision = (hostPlan.identity as Record<string, unknown>).revision;
+    const hostRevision = (hostPlan.identity as Record<string, unknown>)
+      .revision;
     const hostBuilt = await hostCtx.executeTool("build.execute", {
       destination: "dist/games/webmcp589b",
       confirm_destination: true,
       confirm_execution: true,
       expected_revision: hostRevision,
     });
-    eq(hostBuilt.ok, true, `589 host execute: ok (${JSON.stringify(hostBuilt)})`);
+    eq(
+      hostBuilt.ok,
+      true,
+      `589 host execute: ok (${JSON.stringify(hostBuilt)})`,
+    );
     eq(hostBuilt.executed, true, "589 host execute: host attests execution");
-    eq(hostBuilt.phase, "built", "589 host execute: host phase rides the result");
+    eq(
+      hostBuilt.phase,
+      "built",
+      "589 host execute: host phase rides the result",
+    );
     eq(hostCalls589, 1, "589 host execute: host called once");
     eq(
       (hostBuilt.identity as Record<string, unknown>).build_id,
@@ -3142,7 +3199,11 @@ async function main(): Promise<void> {
     const hostStatus = await hostCtx.executeTool("build.status", {
       operation_id: hostBuilt.operation_id,
     });
-    eq(hostStatus.phase, "built", "589 host status: host progress/phase visible");
+    eq(
+      hostStatus.phase,
+      "built",
+      "589 host status: host progress/phase visible",
+    );
     eq(hostStatus.host_connected, true, "589 host status: link state reported");
     hostConnected589 = false;
     const hostGone = await hostCtx.executeTool("build.execute", {
@@ -3200,8 +3261,7 @@ async function main(): Promise<void> {
       ).find((s) => s.path === "scenes/Beta.scene.json")?.sha256;
     const errorOf = (
       payload: Record<string, unknown>,
-    ): Record<string, unknown> =>
-      payload.error as Record<string, unknown>;
+    ): Record<string, unknown> => payload.error as Record<string, unknown>;
 
     // Mutable source: when armed, the 2nd post-arm project.json
     // load swaps Beta to v3. Since TASK-606 prepare packs its
@@ -3299,7 +3359,11 @@ async function main(): Promise<void> {
     eq(downloads601.length, 0, "601 prepare conflict: zero downloads");
 
     // AC1: explicit unknown id errors; omitted id keeps documented fallback.
-    eq(downloads601.length, 0, "601 setup: still no download before stable prepare");
+    eq(
+      downloads601.length,
+      0,
+      "601 setup: still no download before stable prepare",
+    );
     const plan601c = await ctx601.executeTool("build.plan", {});
     const prepared601 = await ctx601.executeTool("build.prepare", {
       destination: "dist/games/webmcp601",
@@ -3432,9 +3496,7 @@ async function main(): Promise<void> {
         confirm_execution: true,
       });
     } catch (error) {
-      noHostCause601 = String(
-        (error as { cause?: unknown }).cause ?? "",
-      );
+      noHostCause601 = String((error as { cause?: unknown }).cause ?? "");
     }
     eq(
       noHostCause601,
@@ -3687,9 +3749,7 @@ async function main(): Promise<void> {
           if (projectLoads606 === 2) {
             files606d.set(
               "scenes/Beta.scene.json",
-              enc606.encode(
-                scene606("id-beta606", "Beta", "b2-midbuild606"),
-              ),
+              enc606.encode(scene606("id-beta606", "Beta", "b2-midbuild606")),
             );
           }
         }
@@ -3718,9 +3778,7 @@ async function main(): Promise<void> {
           .revision,
       });
     } catch (error) {
-      driftCause606 = String(
-        (error as { cause?: unknown }).cause ?? "",
-      );
+      driftCause606 = String((error as { cause?: unknown }).cause ?? "");
     }
     armed606 = false;
     eq(
@@ -3762,11 +3820,7 @@ async function main(): Promise<void> {
       "webmcp606-second",
       "606 AC2 second project: identity is its own",
     );
-    eq(
-      reads606p2,
-      50,
-      "606 AC2 second project: 50 reads on its own source",
-    );
+    eq(reads606p2, 50, "606 AC2 second project: 50 reads on its own source");
     eq(
       reads606,
       readsBefore606,

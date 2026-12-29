@@ -74,19 +74,11 @@ import {
   type BackupExcluded,
   type BackupFileEntry,
 } from "./project-backup";
-import {
-  resolveSceneToken,
-  sceneResolutionViaLabel,
-} from "./scene-resolver";
+import { resolveSceneToken, sceneResolutionViaLabel } from "./scene-resolver";
 
 export type BuildExportMode = "build" | "export";
 
-export type BuildExportPhase =
-  | "collect"
-  | "order"
-  | "hash"
-  | "pack"
-  | "verify";
+export type BuildExportPhase = "collect" | "order" | "hash" | "pack" | "verify";
 
 export const BUILD_EXPORT_PHASES: readonly BuildExportPhase[] = [
   "collect",
@@ -230,16 +222,12 @@ function parseSceneCandidate(
       name?: unknown;
     };
     if (!doc || typeof doc !== "object" || Array.isArray(doc)) return null;
-    const stem = path
-      .split("/")
-      .pop()!
-      .slice(0, -".scene.json".length);
+    const stem = path.split("/").pop()!.slice(0, -".scene.json".length);
     return {
       path,
       sceneId:
         typeof doc.scene_id === "string" && doc.scene_id ? doc.scene_id : null,
-      name:
-        typeof doc.name === "string" && doc.name ? doc.name : stem,
+      name: typeof doc.name === "string" && doc.name ? doc.name : stem,
       bytes: bytes.length,
       sha256,
     };
@@ -291,7 +279,9 @@ interface ProjectJsonShape {
   active_scene?: unknown;
 }
 
-function parseProjectJson(bytes: Uint8Array | undefined): ProjectJsonShape | null {
+function parseProjectJson(
+  bytes: Uint8Array | undefined,
+): ProjectJsonShape | null {
   if (!bytes) return null;
   try {
     const parsed = JSON.parse(textDecoder.decode(bytes)) as unknown;
@@ -320,9 +310,7 @@ function orderScenes(
   diagnostics: BuildExportDiagnostic[];
 } {
   const candidates = [...files.entries()]
-    .map(([p, b]) =>
-      parseSceneCandidate(p, b, hashes.get(p) ?? ""),
-    )
+    .map(([p, b]) => parseSceneCandidate(p, b, hashes.get(p) ?? ""))
     .filter((c): c is SceneCandidate => c !== null);
   const project = parseProjectJson(files.get("project.json"));
   const diagnostics: BuildExportDiagnostic[] = [];
@@ -568,7 +556,9 @@ async function fingerprintOf(
   }
   const canonical = `{${[...inputs.entries()]
     .sort(([a], [b]) => comparePaths(a, b))
-    .map(([path, sha256]) => `${JSON.stringify(path)}:${JSON.stringify(sha256)}`)
+    .map(
+      ([path, sha256]) => `${JSON.stringify(path)}:${JSON.stringify(sha256)}`,
+    )
     .join(",")}}`;
   return sha256Hex(textEncoder.encode(canonical));
 }
@@ -615,7 +605,10 @@ export interface BuildExportSnapshot {
   readonly plan: BuildExportPlan;
   readonly files: ReadonlyMap<string, Uint8Array>;
   readonly hashes: ReadonlyMap<string, string>;
-  readonly excluded: readonly { readonly path?: string; readonly reason: string }[];
+  readonly excluded: readonly {
+    readonly path?: string;
+    readonly reason: string;
+  }[];
 }
 
 /**
@@ -685,8 +678,7 @@ async function buildPlanFromCollected(
       .filter(isIconPath)
       .sort(
         (a, b) =>
-          a.split("/").length - b.split("/").length ||
-          a.localeCompare(b),
+          a.split("/").length - b.split("/").length || a.localeCompare(b),
       )[0] ?? null;
   const topLevel = new Set<string>();
   for (const path of files.keys()) {
@@ -744,7 +736,8 @@ export function validateBuildDestination(
   if (!dest) {
     return {
       code: "destination_empty",
-      message: "Choose a destination folder for the build (for example dist/games/my-game).",
+      message:
+        "Choose a destination folder for the build (for example dist/games/my-game).",
       originPath: null,
       blocking: true,
     };
@@ -815,7 +808,8 @@ export function validateBuildId(buildId: string): BuildExportValidation | null {
   if (!id) {
     return {
       code: "build_id_empty",
-      message: "Paste the build id of the built folder you want to export: the SHA-256 of its BUILD-INFO.json bytes (run `sha256sum '<build folder>/BUILD-INFO.json'`) or the build_id printed in the native build receipt. BUILD-INFO.json holds no build_id property.",
+      message:
+        "Paste the build id of the built folder you want to export: the SHA-256 of its BUILD-INFO.json bytes (run `sha256sum '<build folder>/BUILD-INFO.json'`) or the build_id printed in the native build receipt. BUILD-INFO.json holds no build_id property.",
       originPath: null,
       blocking: true,
     };
@@ -1125,7 +1119,7 @@ async function buildPackageFromCollected(
   const changedDuringBuild = fingerprintAfter !== effectiveFingerprintBefore;
   const changedSinceOpened = Boolean(
     options.openedFingerprint &&
-      options.openedFingerprint !== effectiveFingerprintBefore,
+    options.openedFingerprint !== effectiveFingerprintBefore,
   );
 
   const manifest: BuildExportManifest = {

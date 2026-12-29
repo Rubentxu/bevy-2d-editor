@@ -71,13 +71,19 @@ async function readJson(response: Response): Promise<Record<string, unknown>> {
   const text = await response.text();
   try {
     const parsed: unknown = JSON.parse(text);
-    if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
+    if (
+      typeof parsed === "object" &&
+      parsed !== null &&
+      !Array.isArray(parsed)
+    ) {
       return parsed as Record<string, unknown>;
     }
   } catch {
     // fall through to the typed error below
   }
-  throw hostError(`host returned a non-JSON response (HTTP ${response.status})`);
+  throw hostError(
+    `host returned a non-JSON response (HTTP ${response.status})`,
+  );
 }
 
 /**
@@ -179,7 +185,9 @@ export function createHttpHostBuildExecutor(
           );
         }
         if (!response.ok) {
-          throw hostError(`host build request failed (HTTP ${response.status})`);
+          throw hostError(
+            `host build request failed (HTTP ${response.status})`,
+          );
         }
         const envelope = await readJson(response);
         if (envelope.ok === true) {
@@ -211,7 +219,7 @@ export function createHttpHostBuildExecutor(
                 envelopeError !== null &&
                 typeof (envelopeError as { message?: unknown }).message ===
                   "string" &&
-                ((envelopeError as { message: string }).message.length > 0)
+                (envelopeError as { message: string }).message.length > 0
               ? typeof (envelopeError as { code?: unknown }).code === "string"
                 ? `${(envelopeError as { code: string }).code}: ${(envelopeError as { message: string }).message}`
                 : (envelopeError as { message: string }).message

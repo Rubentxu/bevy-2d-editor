@@ -229,14 +229,14 @@ export default function BuildExportDialog({
         data-testid="build-export-export-help"
         style={{ color: "#cbd5e0", fontSize: 13, lineHeight: 1.5 }}
       >
-        Export packs an existing native build folder by its immutable id —
-        it never rebuilds the project. The id is not a property inside{" "}
+        Export packs an existing native build folder by its immutable id — it
+        never rebuilds the project. The id is not a property inside{" "}
         <code>BUILD-INFO.json</code> (that file has no <code>build_id</code>{" "}
-        property): it is the SHA-256 of the <code>BUILD-INFO.json</code>{" "}
-        file bytes, or the <code>build_id</code> printed in the native build
-        receipt. The <code>plan_fingerprint</code> property inside{" "}
-        <code>BUILD-INFO.json</code> is also accepted as the id. Get the
-        SHA-256 in a terminal with{" "}
+        property): it is the SHA-256 of the <code>BUILD-INFO.json</code> file
+        bytes, or the <code>build_id</code> printed in the native build receipt.
+        The <code>plan_fingerprint</code> property inside{" "}
+        <code>BUILD-INFO.json</code> is also accepted as the id. Get the SHA-256
+        in a terminal with{" "}
         <code data-testid="build-export-export-sha-hint">
           sha256sum &apos;
           {`${exportBuildDir.trim().replace(/\/+$/, "")}/BUILD-INFO.json`}
@@ -244,8 +244,8 @@ export default function BuildExportDialog({
         </code>{" "}
         — the printed hex digest is the id. A wrong id refuses to export
         (build_id_mismatch), packs nothing, and — this command passes no{" "}
-        <code>--force</code> — leaves any previous export file untouched.
-        This page packs nothing itself; run the command below in a terminal.
+        <code>--force</code> — leaves any previous export file untouched. This
+        page packs nothing itself; run the command below in a terminal.
       </p>
       <label style={{ display: "block", fontSize: 13, padding: "3px 0" }}>
         Build folder{" "}
@@ -386,7 +386,9 @@ export default function BuildExportDialog({
         {state.kind === "done" ? (
           <>
             <p style={{ color: "#cbd5e0", fontSize: 14, lineHeight: 1.5 }}>
-              <strong>Build package downloaded — nothing was built or launched.</strong>{" "}
+              <strong>
+                Build package downloaded — nothing was built or launched.
+              </strong>{" "}
               {state.result.downloadName} holds {state.result.fileCount} file(s)
               (~{formatBytes(state.result.estimateBytes)}) of{" "}
               {state.result.projectName} v{state.result.projectVersion}. Verify
@@ -406,8 +408,9 @@ export default function BuildExportDialog({
                   : "since you opened this dialog"}
                 . The package holds the revision at preparation start
                 (fingerprint {state.result.fingerprintBefore.slice(0, 12)}…);
-                the current project is {state.result.fingerprintAfter.slice(0, 12)}….
-                Rebuild to package the current version.
+                the current project is{" "}
+                {state.result.fingerprintAfter.slice(0, 12)}…. Rebuild to
+                package the current version.
               </p>
             )}
             <dl
@@ -415,17 +418,25 @@ export default function BuildExportDialog({
               style={{ fontSize: 13, lineHeight: 1.6, color: "#cbd5e0" }}
             >
               <div>
-                <dt style={{ display: "inline", fontWeight: 600 }}>Destination: </dt>
-                <dd style={{ display: "inline" }}>{state.result.destination}</dd>
+                <dt style={{ display: "inline", fontWeight: 600 }}>
+                  Destination:{" "}
+                </dt>
+                <dd style={{ display: "inline" }}>
+                  {state.result.destination}
+                </dd>
               </div>
               <div>
-                <dt style={{ display: "inline", fontWeight: 600 }}>Profile / target: </dt>
+                <dt style={{ display: "inline", fontWeight: 600 }}>
+                  Profile / target:{" "}
+                </dt>
                 <dd style={{ display: "inline" }}>
                   {state.result.profile} / {state.result.target}
                 </dd>
               </div>
               <div>
-                <dt style={{ display: "inline", fontWeight: 600 }}>Start scene: </dt>
+                <dt style={{ display: "inline", fontWeight: 600 }}>
+                  Start scene:{" "}
+                </dt>
                 <dd style={{ display: "inline" }}>
                   {state.result.startScenePath ?? "—"}
                   {state.result.startResolution
@@ -452,14 +463,19 @@ export default function BuildExportDialog({
               </div>
             </dl>
             <p style={{ fontSize: 13, fontWeight: 600 }}>Build (terminal):</p>
-            <pre data-testid="build-export-result-command" style={commandPreStyle}>
+            <pre
+              data-testid="build-export-result-command"
+              style={commandPreStyle}
+            >
               {state.result.commands.build}
             </pre>
             <button
               type="button"
               aria-label="Copy build command"
               data-testid="build-export-copy-build-btn"
-              onClick={() => void handleCopy("build", state.result.commands.build)}
+              onClick={() =>
+                void handleCopy("build", state.result.commands.build)
+              }
             >
               Copy build command
             </button>{" "}
@@ -485,8 +501,8 @@ export default function BuildExportDialog({
             </button>{" "}
             {copyFeedback("buildRun")}
             <p style={{ fontSize: 13, fontWeight: 600, marginTop: 10 }}>
-              Open the built folder (run on the host; this page cannot open
-              host folders):
+              Open the built folder (run on the host; this page cannot open host
+              folders):
             </p>
             <pre
               data-testid="build-export-result-open-command"
@@ -565,7 +581,11 @@ export default function BuildExportDialog({
                 );
               })}
             </ol>
-            <p role="status" data-testid="build-export-working-status" style={{ fontSize: 13 }}>
+            <p
+              role="status"
+              data-testid="build-export-working-status"
+              style={{ fontSize: 13 }}
+            >
               Phase {state.phaseIndex + 1} of {BUILD_EXPORT_PHASES.length}:{" "}
               {BUILD_EXPORT_PHASE_LABELS[state.phase]}
             </p>
@@ -589,9 +609,9 @@ export default function BuildExportDialog({
             >
               This page cannot build or launch a game on your machine.
               Confirming only prepares a download: a package of one precise
-              revision plus the exact native commands (build / Build &amp;
-              Run / export) to run in a terminal — nothing is built, launched
-              or executed from here.
+              revision plus the exact native commands (build / Build &amp; Run /
+              export) to run in a terminal — nothing is built, launched or
+              executed from here.
             </p>
             <p
               data-testid="build-export-origin"
@@ -619,20 +639,29 @@ export default function BuildExportDialog({
                   style={{ fontSize: 13, lineHeight: 1.6, color: "#cbd5e0" }}
                 >
                   <div>
-                    <dt style={{ display: "inline", fontWeight: 600 }}>Project: </dt>
+                    <dt style={{ display: "inline", fontWeight: 600 }}>
+                      Project:{" "}
+                    </dt>
                     <dd style={{ display: "inline" }}>
                       {plan.projectName} v{plan.projectVersion}
                     </dd>
                   </div>
                   <div>
-                    <dt style={{ display: "inline", fontWeight: 600 }}>Icon: </dt>
+                    <dt style={{ display: "inline", fontWeight: 600 }}>
+                      Icon:{" "}
+                    </dt>
                     <dd style={{ display: "inline" }}>
                       {plan.iconPath ?? "none in project"}
                     </dd>
                   </div>
                   <div>
-                    <dt style={{ display: "inline", fontWeight: 600 }}>Estimated size: </dt>
-                    <dd style={{ display: "inline" }} data-testid="build-export-estimate">
+                    <dt style={{ display: "inline", fontWeight: 600 }}>
+                      Estimated size:{" "}
+                    </dt>
+                    <dd
+                      style={{ display: "inline" }}
+                      data-testid="build-export-estimate"
+                    >
                       ~{formatBytes(plan.estimateBytes)} ({plan.fileCount} file
                       {plan.fileCount === 1 ? "" : "s"})
                     </dd>
@@ -644,7 +673,9 @@ export default function BuildExportDialog({
                   renderDiagnostics([destinationProblem])}
                 {spaceProblem !== null && renderDiagnostics([spaceProblem])}
 
-                <label style={{ display: "block", fontSize: 13, padding: "3px 0" }}>
+                <label
+                  style={{ display: "block", fontSize: 13, padding: "3px 0" }}
+                >
                   Destination folder{" "}
                   <input
                     ref={destinationRef}
@@ -656,7 +687,9 @@ export default function BuildExportDialog({
                     onChange={(e) => setDestination(e.target.value)}
                   />
                 </label>
-                <label style={{ display: "block", fontSize: 13, padding: "3px 0" }}>
+                <label
+                  style={{ display: "block", fontSize: 13, padding: "3px 0" }}
+                >
                   Distribution profile{" "}
                   <select
                     value={profile}
@@ -671,7 +704,9 @@ export default function BuildExportDialog({
                     ))}
                   </select>
                 </label>
-                <label style={{ display: "block", fontSize: 13, padding: "3px 0" }}>
+                <label
+                  style={{ display: "block", fontSize: 13, padding: "3px 0" }}
+                >
                   Target{" "}
                   <select
                     value={target}
@@ -688,7 +723,11 @@ export default function BuildExportDialog({
                 </label>
 
                 <fieldset
-                  style={{ margin: "10px 0", maxHeight: 210, overflowY: "auto" }}
+                  style={{
+                    margin: "10px 0",
+                    maxHeight: 210,
+                    overflowY: "auto",
+                  }}
                 >
                   <legend style={{ fontWeight: 600, fontSize: 14 }}>
                     Start scene (distribution order)
@@ -728,7 +767,11 @@ export default function BuildExportDialog({
                   {plan.startResolution && (
                     <p
                       data-testid="build-export-start-resolution"
-                      style={{ color: "#cbd5e0", fontSize: 12, lineHeight: 1.5 }}
+                      style={{
+                        color: "#cbd5e0",
+                        fontSize: 12,
+                        lineHeight: 1.5,
+                      }}
                     >
                       Suggested start: {plan.startResolution}
                     </p>

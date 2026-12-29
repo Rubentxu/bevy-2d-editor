@@ -259,9 +259,14 @@ export default function CodeEditor({
     setPendingBusy(gate.busy);
   }, []);
   const offerPendingIntent = useCallback(
-    (intent: { kind: "open"; id: string } | { kind: "create"; name: string }) => {
+    (
+      intent: { kind: "open"; id: string } | { kind: "create"; name: string },
+    ) => {
       const intentId = ++pendingIntentSeqRef.current;
-      pendingGateRef.current?.open({ ...intent, intentId } as PendingFileIntent);
+      pendingGateRef.current?.open({
+        ...intent,
+        intentId,
+      } as PendingFileIntent);
       syncPendingFromGate();
     },
     [syncPendingFromGate],
@@ -495,9 +500,7 @@ export default function CodeEditor({
           </div>
         )}
         <span style={{ maxWidth: 420 }}>
-          {listError
-            ? "Source file list unavailable"
-            : "No source files yet"}
+          {listError ? "Source file list unavailable" : "No source files yet"}
         </span>
         <button
           onClick={handleNewClick}

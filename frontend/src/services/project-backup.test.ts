@@ -145,13 +145,30 @@ async function proofZipCodec(): Promise<void> {
   );
 
   const validated = await validateBackup(zipA);
-  eq(validated.manifest.format, "bevy2d-project-backup", "manifest: format declared");
+  eq(
+    validated.manifest.format,
+    "bevy2d-project-backup",
+    "manifest: format declared",
+  );
   eq(validated.manifest.version, 1, "manifest: version declared");
   eq(validated.files.size, 5, "validate: project file set complete");
-  eq(validated.manifest.codeDraft, null, "validate: no code draft when none was dirty");
+  eq(
+    validated.manifest.codeDraft,
+    null,
+    "validate: no code draft when none was dirty",
+  );
 
   // Path guard (TASK-40 slip probe).
-  for (const bad of ["../evil.txt", "a/../../b", "/abs.txt", "a\\b.txt", "a//b", "./a", "C:/x", "dir/"]) {
+  for (const bad of [
+    "../evil.txt",
+    "a/../../b",
+    "/abs.txt",
+    "a\\b.txt",
+    "a//b",
+    "./a",
+    "C:/x",
+    "dir/",
+  ]) {
     let threw = false;
     try {
       assertSafeBackupPath(bad);
@@ -378,7 +395,10 @@ async function proofCollect(): Promise<void> {
       },
     ],
   });
-  check(collected.codeDraftIncluded, "collect: dirty code draft folds into the snapshot");
+  check(
+    collected.codeDraftIncluded,
+    "collect: dirty code draft folds into the snapshot",
+  );
   eq(
     dec.decode(collected.files.get("sources/main.rs")!),
     "// DRAFT523 unsaved\n",
@@ -430,9 +450,16 @@ async function proofCollect(): Promise<void> {
 
   // A clean draft does not override (persisted bytes already equal it).
   const clean = await collectBackup(source, {
-    codeDraft: { opfsPath: "sources/main.rs", content: "// persisted\n", dirty: false },
+    codeDraft: {
+      opfsPath: "sources/main.rs",
+      content: "// persisted\n",
+      dirty: false,
+    },
   });
-  check(!clean.codeDraftIncluded, "collect: clean draft does not claim inclusion");
+  check(
+    !clean.codeDraftIncluded,
+    "collect: clean draft does not claim inclusion",
+  );
 }
 
 // ── restore into a fake destination ─────────────────────────────────

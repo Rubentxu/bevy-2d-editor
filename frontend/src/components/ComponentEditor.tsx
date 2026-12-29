@@ -181,9 +181,10 @@ function Vec2Editor({ fieldPath, value, onCommit, entityId }: FieldProps) {
   // "typed 0" from "typed nothing valid" and keep the prior value.
   const [x, setX] = useState(String(value.x));
   const [y, setY] = useState(String(value.y));
-  const [error, setError] = useState<{ axis: "x" | "y"; message: string } | null>(
-    null,
-  );
+  const [error, setError] = useState<{
+    axis: "x" | "y";
+    message: string;
+  } | null>(null);
   const errorId = `field-${fieldPath}-error-msg`;
   // TASK-92: last value this editor committed. A blur that leaves the
   // value untouched (e.g. clicking the Edit menu after Tab committed
@@ -604,9 +605,7 @@ function NumberEditor({ fieldPath, value, onCommit, entityId }: FieldProps) {
     const parsed = parseDraftNumber(local);
     if (parsed === null) {
       setLocal(String(lastCommitted.current));
-      setError(
-        `${fieldPath} must be a number; kept ${lastCommitted.current}.`,
-      );
+      setError(`${fieldPath} must be a number; kept ${lastCommitted.current}.`);
       return;
     }
     setLocal(String(parsed));

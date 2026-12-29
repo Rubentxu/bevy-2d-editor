@@ -77,13 +77,19 @@ async function readJson(response: Response): Promise<Record<string, unknown>> {
   const text = await response.text();
   try {
     const parsed: unknown = JSON.parse(text);
-    if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
+    if (
+      typeof parsed === "object" &&
+      parsed !== null &&
+      !Array.isArray(parsed)
+    ) {
       return parsed as Record<string, unknown>;
     }
   } catch {
     // fall through to the typed error below
   }
-  throw hostError(`host returned a non-JSON response (HTTP ${response.status})`);
+  throw hostError(
+    `host returned a non-JSON response (HTTP ${response.status})`,
+  );
 }
 
 /**
@@ -100,10 +106,7 @@ export function createHttpRuntimeHostExecutor(
   let revoked = false;
   const inFlight = new Map<string, AbortController>();
 
-  function flightKey(
-    method: string,
-    params: Record<string, unknown>,
-  ): string {
+  function flightKey(method: string, params: Record<string, unknown>): string {
     const sessionId =
       typeof params.session_id === "string" ? params.session_id : "";
     return `${method}:${sessionId}`;
@@ -171,7 +174,9 @@ export function createHttpRuntimeHostExecutor(
         );
       }
       if (!response.ok) {
-        throw hostError(`host runtime request failed (HTTP ${response.status})`);
+        throw hostError(
+          `host runtime request failed (HTTP ${response.status})`,
+        );
       }
       const envelope = await readJson(response);
       if (envelope.ok === true) {

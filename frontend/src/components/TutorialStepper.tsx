@@ -229,8 +229,7 @@ function TourStepperContent({
   onFinish: () => void;
   onClose: () => void;
 }) {
-  const { ref: tourRef, onKeyDown: handleKeyDown } =
-    useDialogKeyboard(onClose);
+  const { ref: tourRef, onKeyDown: handleKeyDown } = useDialogKeyboard(onClose);
 
   return (
     <section

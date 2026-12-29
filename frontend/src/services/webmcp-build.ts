@@ -88,7 +88,8 @@ import {
 } from "./build-export-handoff";
 
 /** Stable public codes (TASK-176 parity, adapter-owned mapping). */
-export type WebMcpBuildPublicCode = "invalid_input" | "not_found" | "store_error";
+export type WebMcpBuildPublicCode =
+  "invalid_input" | "not_found" | "store_error";
 
 /** Typed failure of a session build call; `cause` rides verbatim in the tool error. */
 export class WebMcpBuildError extends Error {
@@ -277,7 +278,8 @@ const BUILD_ENTRIES: Record<string, WebMcpBuildCatalogEntry> = {
     adapter: "host",
     effect: "external-write",
     required_permission: "project.external-write",
-    contract: "TASK-587 game.build via linked host executor (announced only when linked)",
+    contract:
+      "TASK-587 game.build via linked host executor (announced only when linked)",
     session_only: true,
   },
 };
@@ -286,7 +288,13 @@ const BUILD_ENTRIES: Record<string, WebMcpBuildCatalogEntry> = {
 export function webmcpBuildCatalogEntries(
   hasHost: boolean,
 ): WebMcpBuildCatalogEntry[] {
-  const names = ["build.plan", "build.prepare", "build.status", "build.cancel", "build.verify"];
+  const names = [
+    "build.plan",
+    "build.prepare",
+    "build.status",
+    "build.cancel",
+    "build.verify",
+  ];
   if (hasHost) names.push("build.execute");
   return names.map((name) => BUILD_ENTRIES[name]);
 }
@@ -300,7 +308,10 @@ function argOptString(
   const value = args[key];
   if (value === undefined || value === null) return undefined;
   if (typeof value === "string" && value.length > 0) return value;
-  throw invalid("invalid_argument", `argument \`${key}\` must be a non-empty string`);
+  throw invalid(
+    "invalid_argument",
+    `argument \`${key}\` must be a non-empty string`,
+  );
 }
 
 function argBool(args: Record<string, unknown>, key: string): boolean {
@@ -451,7 +462,8 @@ export function createWebMcpBuildSession(
     plan: BuildExportPlan,
   ): string {
     const destination =
-      argOptString(args, "destination") ?? defaultBuildDestination(plan.projectName);
+      argOptString(args, "destination") ??
+      defaultBuildDestination(plan.projectName);
     const problem = validateBuildDestination(destination, plan.topLevelEntries);
     if (problem?.blocking) {
       throw invalid(problem.code, problem.message);
@@ -594,9 +606,16 @@ export function createWebMcpBuildSession(
       );
     } catch (error) {
       record.finished = true;
-      if (error instanceof BuildExportCancelledError || record.cancelled || revoked) {
+      if (
+        error instanceof BuildExportCancelledError ||
+        record.cancelled ||
+        revoked
+      ) {
         record.phase = "cancelled";
-        throw store("cancelled", "build preparation cancelled; nothing was downloaded");
+        throw store(
+          "cancelled",
+          "build preparation cancelled; nothing was downloaded",
+        );
       }
       record.phase = "failed";
       throw store(
@@ -613,8 +632,7 @@ export function createWebMcpBuildSession(
     const pinnedRevision = argOptString(args, "expected_revision");
     if (
       pkg.changedDuringBuild ||
-      (pinnedRevision !== undefined &&
-        pkg.plan.fingerprint !== pinnedRevision)
+      (pinnedRevision !== undefined && pkg.plan.fingerprint !== pinnedRevision)
     ) {
       record.finished = true;
       record.phase = "failed";
@@ -809,9 +827,16 @@ export function createWebMcpBuildSession(
       tool: "build.status",
       operation: record.kind === "execute" ? "build" : "prepare",
       phase: record.phase,
-      executed: record.kind === "execute" && record.finished && record.phase !== "failed" && record.phase !== "cancelled",
+      executed:
+        record.kind === "execute" &&
+        record.finished &&
+        record.phase !== "failed" &&
+        record.phase !== "cancelled",
       native_build_executed:
-        record.kind === "execute" && record.finished && record.phase !== "failed" && record.phase !== "cancelled",
+        record.kind === "execute" &&
+        record.finished &&
+        record.phase !== "failed" &&
+        record.phase !== "cancelled",
       operation_id: record.operationId,
       identity: record.identity,
       destination: record.destination,
@@ -885,7 +910,8 @@ export function createWebMcpBuildSession(
       operation_id: record.operationId,
       identity: record.identity,
       cancelled: true,
-      next_action: "Cancellation requested; poll build.status for the final phase.",
+      next_action:
+        "Cancellation requested; poll build.status for the final phase.",
     };
   }
 

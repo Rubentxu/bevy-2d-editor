@@ -323,30 +323,18 @@ async function proofGate(): Promise<void> {
       null,
       "gate: superseded save completion claims no continuation",
     );
-    eq(
-      gate.intent?.intentId,
-      2,
-      "gate: newest intention is the only live one",
-    );
+    eq(gate.intent?.intentId, 2, "gate: newest intention is the only live one");
     const flight2 = deferred<void>();
     const flow2 = saveFlow(gate, flight2);
     flight2.resolve();
-    eq(
-      (await flow2)?.intentId,
-      2,
-      "gate: newest intention resolves normally",
-    );
+    eq((await flow2)?.intentId, 2, "gate: newest intention resolves normally");
   }
 
   // Discard: claimed once, and not while a save owns resolution.
   {
     const gate = new PendingIntentGate<Intent>();
     gate.open({ intentId: 1, kind: "create", name: "c.rs" });
-    eq(
-      gate.claimDiscard()?.intentId,
-      1,
-      "gate: discard claims the intention",
-    );
+    eq(gate.claimDiscard()?.intentId, 1, "gate: discard claims the intention");
     check(
       gate.claimDiscard() === null,
       "gate: second discard (double click) claims nothing",
@@ -768,11 +756,7 @@ function proofDiagnosticDeciders(): void {
     "drop",
     "518 diag: draft verdict drops once another draft is active",
   );
-  eq(
-    decideDeleteApply(5, 5),
-    "apply",
-    "518 delete: latest intention applies",
-  );
+  eq(decideDeleteApply(5, 5), "apply", "518 delete: latest intention applies");
   eq(
     decideDeleteApply(5, 6),
     "drop-superseded",
@@ -873,10 +857,7 @@ async function proofDraftDiagnosticsAndDirty(): Promise<void> {
       "edited-same-tick",
       "518 AC1: save wrote the live snapshot text, not the render text",
     );
-    check(
-      !sim.dirty(),
-      "518 AC1: confirmed snapshot leaves the draft clean",
-    );
+    check(!sim.dirty(), "518 AC1: confirmed snapshot leaves the draft clean");
   }
 
   // Edit during write: storage gets the snapshot, the later text
@@ -940,8 +921,7 @@ async function proofDraftDiagnosticsAndDirty(): Promise<void> {
     write.reject(new Error("write failed for a.rs"));
     const cause = await outcome;
     check(
-      cause instanceof Error &&
-        cause.message === "write failed for a.rs",
+      cause instanceof Error && cause.message === "write failed for a.rs",
       "518 diag: stale save still rejects for its own caller",
     );
     eq(
@@ -1034,7 +1014,11 @@ async function proofDeleteLandingAndOrder(): Promise<void> {
     await tick();
     flight.resolve();
     await del;
-    eq(sim.snap.fileId, null, "518 delete: latest delete resets the active file");
+    eq(
+      sim.snap.fileId,
+      null,
+      "518 delete: latest delete resets the active file",
+    );
     eq(sim.error, null, "518 delete: latest delete clears the operation error");
     check(!sim.dirty(), "518 delete: reset draft is clean");
   }
@@ -1159,9 +1143,7 @@ async function main(): Promise<void> {
   await proofDraftDiagnosticsAndDirty();
   await proofDeleteLandingAndOrder();
   await proofStayPolicyDeferred();
-  console.log(
-    `CODE-FILE-INTENT NODE PROOF: PASS (${assertions} assertions)`,
-  );
+  console.log(`CODE-FILE-INTENT NODE PROOF: PASS (${assertions} assertions)`);
 }
 
 main().catch((cause: unknown) => {

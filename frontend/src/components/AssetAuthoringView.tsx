@@ -233,10 +233,7 @@ export default function AssetAuthoringView({
         <div className="authoring-content">
           {selectedTab === "entities" ? (
             <>
-              {renderAddEntityButton(
-                "asset-add-entity-btn",
-                "add-entity-btn",
-              )}
+              {renderAddEntityButton("asset-add-entity-btn", "add-entity-btn")}
               <EntityList
                 entities={document.entities}
                 activeEntityId={activeEntityId}

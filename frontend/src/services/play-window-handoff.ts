@@ -48,10 +48,7 @@ import {
   type BackupFileEntry,
   type CodeDraftForBackup,
 } from "./project-backup";
-import {
-  resolveSceneToken,
-  sceneResolutionViaLabel,
-} from "./scene-resolver";
+import { resolveSceneToken, sceneResolutionViaLabel } from "./scene-resolver";
 
 export type PlayWindowHandoffMode = "current-scene" | "project-start";
 

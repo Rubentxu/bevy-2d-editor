@@ -168,7 +168,9 @@ interface ZipEntryBytes {
 }
 
 /** Build a deterministic STORE zip from already-sorted entries. */
-export function buildDeterministicZip(entries: readonly ZipEntryBytes[]): Uint8Array {
+export function buildDeterministicZip(
+  entries: readonly ZipEntryBytes[],
+): Uint8Array {
   const chunks: Uint8Array[] = [];
   const central: Uint8Array[] = [];
   let offset = 0;
@@ -252,7 +254,9 @@ async function inflateRaw(data: Uint8Array): Promise<Uint8Array> {
       "This browser cannot decompress DEFLATE backup entries (DecompressionStream unavailable)",
     );
   }
-  const stream = new Blob([data as BlobPart]).stream().pipeThrough(new StreamCtor("deflate-raw"));
+  const stream = new Blob([data as BlobPart])
+    .stream()
+    .pipeThrough(new StreamCtor("deflate-raw"));
   return new Uint8Array(await new Response(stream).arrayBuffer());
 }
 
@@ -262,7 +266,9 @@ async function inflateRaw(data: Uint8Array): Promise<Uint8Array> {
  * paths are rejected here; case-insensitive collisions and the
  * manifest cross-check live in `validateBackup`.
  */
-export async function readBackupZip(bytes: Uint8Array): Promise<Map<string, Uint8Array>> {
+export async function readBackupZip(
+  bytes: Uint8Array,
+): Promise<Map<string, Uint8Array>> {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   // EOCD lives in the last min(64KiB + 22) bytes.
   const scanStart = Math.max(0, bytes.length - (0x10000 + 22));
@@ -274,13 +280,18 @@ export async function readBackupZip(bytes: Uint8Array): Promise<Map<string, Uint
     }
   }
   if (eocd < 0) {
-    throw new BackupError("Not a ZIP backup (end-of-central-directory not found)");
+    throw new BackupError(
+      "Not a ZIP backup (end-of-central-directory not found)",
+    );
   }
   const entryCount = view.getUint16(eocd + 10, true);
   let cursor = view.getUint32(eocd + 16, true);
   const files = new Map<string, Uint8Array>();
   for (let n = 0; n < entryCount; n += 1) {
-    if (cursor + 46 > bytes.length || view.getUint32(cursor, true) !== 0x02014b50) {
+    if (
+      cursor + 46 > bytes.length ||
+      view.getUint32(cursor, true) !== 0x02014b50
+    ) {
       throw new BackupError("Corrupt ZIP backup (bad central directory)");
     }
     const method = view.getUint16(cursor + 10, true);
@@ -291,15 +302,26 @@ export async function readBackupZip(bytes: Uint8Array): Promise<Map<string, Uint
     const extraLen = view.getUint16(cursor + 30, true);
     const commentLen = view.getUint16(cursor + 32, true);
     const localOffset = view.getUint32(cursor + 42, true);
-    if (compressedSize === 0xffffffff || uncompressedSize === 0xffffffff || localOffset === 0xffffffff) {
+    if (
+      compressedSize === 0xffffffff ||
+      uncompressedSize === 0xffffffff ||
+      localOffset === 0xffffffff
+    ) {
       throw new BackupError("ZIP64 backups are not supported");
     }
-    const name = textDecoder.decode(bytes.subarray(cursor + 46, cursor + 46 + nameLen));
+    const name = textDecoder.decode(
+      bytes.subarray(cursor + 46, cursor + 46 + nameLen),
+    );
     if (files.has(name)) {
       throw new BackupError(`Backup contains a duplicate entry: "${name}"`);
     }
-    if (localOffset + 30 > bytes.length || view.getUint32(localOffset, true) !== 0x04034b50) {
-      throw new BackupError(`Corrupt ZIP backup (bad local header for "${name}")`);
+    if (
+      localOffset + 30 > bytes.length ||
+      view.getUint32(localOffset, true) !== 0x04034b50
+    ) {
+      throw new BackupError(
+        `Corrupt ZIP backup (bad local header for "${name}")`,
+      );
     }
     const localNameLen = view.getUint16(localOffset + 26, true);
     const localExtraLen = view.getUint16(localOffset + 28, true);
@@ -314,7 +336,9 @@ export async function readBackupZip(bytes: Uint8Array): Promise<Map<string, Uint
     } else if (method === ZIP_METHOD_DEFLATE) {
       data = await inflateRaw(packed);
     } else {
-      throw new BackupError(`Unsupported ZIP compression method ${method} for "${name}"`);
+      throw new BackupError(
+        `Unsupported ZIP compression method ${method} for "${name}"`,
+      );
     }
     if (data.length !== uncompressedSize) {
       throw new BackupError(
@@ -322,7 +346,9 @@ export async function readBackupZip(bytes: Uint8Array): Promise<Map<string, Uint
       );
     }
     if (crc32(data) !== expectedCrc) {
-      throw new BackupError(`Backup entry "${name}" failed its CRC check (corrupt backup)`);
+      throw new BackupError(
+        `Backup entry "${name}" failed its CRC check (corrupt backup)`,
+      );
     }
     files.set(name, data);
     cursor += 46 + nameLen + extraLen + commentLen;
@@ -369,14 +395,16 @@ export async function collectBackup(
     if (path === BACKUP_MANIFEST_PATH) {
       excluded.push({
         path,
-        reason: "stale backup manifest in OPFS; a fresh manifest is written into the zip",
+        reason:
+          "stale backup manifest in OPFS; a fresh manifest is written into the zip",
       });
       continue;
     }
     if (isEditorUiOpfsFile(path)) {
       excluded.push({
         path,
-        reason: "editor UI preferences (dock layout/workspace presets), not project data",
+        reason:
+          "editor UI preferences (dock layout/workspace presets), not project data",
       });
       continue;
     }
@@ -413,9 +441,7 @@ export async function buildBackupManifest(
     version: BACKUP_FORMAT_VERSION,
     files: entries,
     codeDraft:
-      options.codeDraftIncluded && draft
-        ? { path: draft.opfsPath }
-        : null,
+      options.codeDraftIncluded && draft ? { path: draft.opfsPath } : null,
     excluded: [...(options.excluded ?? [])],
   };
 }
@@ -566,7 +592,7 @@ export async function validateBackup(
   const projectBytes = files.get("project.json");
   if (!projectBytes) {
     throw new BackupError(
-      'Backup has no project.json; refusing to import a project without one',
+      "Backup has no project.json; refusing to import a project without one",
     );
   }
   let project: unknown;
@@ -578,7 +604,12 @@ export async function validateBackup(
     );
   }
   const p = project as { version?: unknown; scenes?: unknown } | null;
-  if (!p || typeof p !== "object" || !("version" in p) || !Array.isArray(p.scenes)) {
+  if (
+    !p ||
+    typeof p !== "object" ||
+    !("version" in p) ||
+    !Array.isArray(p.scenes)
+  ) {
     throw new BackupError(
       "project.json in the backup lacks the expected version/scenes fields",
     );
@@ -677,9 +708,7 @@ interface OpfsBridgeShape {
     path: string,
     contents: Uint8Array,
   ) => Promise<{ ok: boolean; error?: string }>;
-  opfs_delete_file?: (
-    path: string,
-  ) => Promise<{ ok: boolean; error?: string }>;
+  opfs_delete_file?: (path: string) => Promise<{ ok: boolean; error?: string }>;
 }
 
 function opfsBridges(): Required<OpfsBridgeShape> {
@@ -700,7 +729,9 @@ function opfsBridges(): Required<OpfsBridgeShape> {
 export async function listOpfsProjectFiles(): Promise<string[]> {
   const result = await opfsBridges().opfs_list_tree("");
   if (!result.ok) {
-    throw new BackupError(`Could not list the OPFS project: ${result.error ?? "unknown error"}`);
+    throw new BackupError(
+      `Could not list the OPFS project: ${result.error ?? "unknown error"}`,
+    );
   }
   return result.value ?? [];
 }

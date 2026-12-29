@@ -879,8 +879,7 @@ export function createWebMcpAdapter(deps: WebMcpAdapterDeps): WebMcpAdapter {
         description: EXECUTOR_META[sessionEntry.operation]?.description ?? "",
         webmcp_tool: sessionEntry.operation,
         session_identity: {
-          note:
-            "every build result carries identity {project_name, project_version, revision}",
+          note: "every build result carries identity {project_name, project_version, revision}",
         },
       };
     }

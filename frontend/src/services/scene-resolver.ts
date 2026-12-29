@@ -88,8 +88,7 @@ const CATEGORIES: readonly {
     via: "alias",
     label: "alias (scene name or file stem)",
     matches: (c, token) =>
-      (c.name !== null && c.name === token) ||
-      sceneFileStem(c.path) === token,
+      (c.name !== null && c.name === token) || sceneFileStem(c.path) === token,
   },
 ];
 

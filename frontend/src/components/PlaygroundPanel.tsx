@@ -267,7 +267,9 @@ function PlaytestDetailSections({
   const contrast = asRecord(d.contrast);
   const report = asRecord(d.report);
   const firstDiffRaw = report ? asRecord(report.first_difference) : null;
-  const firstDiffEntry = firstDiffRaw ? Object.entries(firstDiffRaw)[0] : undefined;
+  const firstDiffEntry = firstDiffRaw
+    ? Object.entries(firstDiffRaw)[0]
+    : undefined;
   const firstDiffKind = firstDiffEntry?.[0];
   const firstDiff = firstDiffEntry ? asRecord(firstDiffEntry[1]) : null;
   const firstDiffField = (() => {
@@ -351,13 +353,11 @@ function PlaytestDetailSections({
                       "none (package header)",
                   )}
                 </li>
-                <li>
-                  Field: {fmtVal(contrast?.field ?? firstDiffField)}
-                </li>
+                <li>Field: {fmtVal(contrast?.field ?? firstDiffField)}</li>
                 {contrast && (
                   <li>
-                    Expected (recorded): {fmtVal(contrast.expected)} ·
-                    Observed (playback): {fmtVal(contrast.actual)}
+                    Expected (recorded): {fmtVal(contrast.expected)} · Observed
+                    (playback): {fmtVal(contrast.actual)}
                   </li>
                 )}
               </>

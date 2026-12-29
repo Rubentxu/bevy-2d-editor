@@ -302,24 +302,26 @@ export default function SceneTabs({
           UnsavedChangesDialog as the tab-switch guard (TASK-444),
           resolved in place because there is no scene to switch to
           and the last scene cannot be deleted. */}
-      {lastSceneDirtyCandidate && onSaveSceneInPlace && onDiscardSceneInPlace && (
-        <div data-testid="scene-last-delete-dirty-confirm">
-          <UnsavedChangesDialog
-            sourceName={lastSceneDirtyCandidate.name}
-            onSave={() => {
-              const id = lastSceneDirtyCandidate.id;
-              setLastSceneDirtyCandidate(null);
-              void onSaveSceneInPlace(id);
-            }}
-            onDiscard={() => {
-              const id = lastSceneDirtyCandidate.id;
-              setLastSceneDirtyCandidate(null);
-              void onDiscardSceneInPlace(id);
-            }}
-            onCancel={() => setLastSceneDirtyCandidate(null)}
-          />
-        </div>
-      )}
+      {lastSceneDirtyCandidate &&
+        onSaveSceneInPlace &&
+        onDiscardSceneInPlace && (
+          <div data-testid="scene-last-delete-dirty-confirm">
+            <UnsavedChangesDialog
+              sourceName={lastSceneDirtyCandidate.name}
+              onSave={() => {
+                const id = lastSceneDirtyCandidate.id;
+                setLastSceneDirtyCandidate(null);
+                void onSaveSceneInPlace(id);
+              }}
+              onDiscard={() => {
+                const id = lastSceneDirtyCandidate.id;
+                setLastSceneDirtyCandidate(null);
+                void onDiscardSceneInPlace(id);
+              }}
+              onCancel={() => setLastSceneDirtyCandidate(null)}
+            />
+          </div>
+        )}
 
       {/* T3.2 — in-app dialog replacing window.prompt */}
       {newSceneDialogOpen && (

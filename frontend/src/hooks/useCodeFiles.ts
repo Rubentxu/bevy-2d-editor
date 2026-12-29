@@ -165,10 +165,13 @@ export function useCodeFiles() {
   // TASK-492: each draft also carries a unique id — revision alone
   // resets to 0 on reopen and would collide in the save key.
   const draftSeqRef = useRef(0);
-  const newDraft = useCallback(() => ({
-    draftId: ++draftSeqRef.current,
-    revision: 0,
-  }), []);
+  const newDraft = useCallback(
+    () => ({
+      draftId: ++draftSeqRef.current,
+      revision: 0,
+    }),
+    [],
+  );
   const activeDraft = useRef<{ draftId: number; revision: number }>({
     draftId: 0,
     revision: 0,
@@ -210,13 +213,16 @@ export function useCodeFiles() {
   // render-derived `dirty`) reads THIS shape from the refs, so
   // text, dirtiness and diagnostics can never disagree about
   // which draft is live.
-  const draftSnapshotNow = useCallback((): ActiveDraftSnapshot => ({
-    fileId: currentIdRef.current,
-    draftId: activeDraft.current.draftId,
-    revision: activeDraft.current.revision,
-    content: contentRef.current,
-    lastSavedContent: lastSavedRef.current,
-  }), []);
+  const draftSnapshotNow = useCallback(
+    (): ActiveDraftSnapshot => ({
+      fileId: currentIdRef.current,
+      draftId: activeDraft.current.draftId,
+      revision: activeDraft.current.revision,
+      content: contentRef.current,
+      lastSavedContent: lastSavedRef.current,
+    }),
+    [],
+  );
   const liveStamp = useCallback(
     (): DraftStamp => draftSnapshotNow(),
     [draftSnapshotNow],
@@ -235,9 +241,7 @@ export function useCodeFiles() {
   // produced it is still the live one.
   const publishDiagnostic = useCallback(
     (issued: DraftStamp, message: string) => {
-      if (
-        decideDiagnosticPublish(issued, liveStamp()) === "publish"
-      ) {
+      if (decideDiagnosticPublish(issued, liveStamp()) === "publish") {
         setError(message);
       }
     },
@@ -246,14 +250,17 @@ export function useCodeFiles() {
   // Live-draft verdict publish (TASK-518): for diagnostics
   // generated because the draft itself moved — publishes while
   // that same draft is still active, whatever its revision.
-  const publishDraftDiagnostic = useCallback((draftId: number, message: string) => {
-    if (
-      decideDraftDiagnosticPublish(draftId, activeDraft.current.draftId) ===
-      "publish"
-    ) {
-      setError(message);
-    }
-  }, []);
+  const publishDraftDiagnostic = useCallback(
+    (draftId: number, message: string) => {
+      if (
+        decideDraftDiagnosticPublish(draftId, activeDraft.current.draftId) ===
+        "publish"
+      ) {
+        setError(message);
+      }
+    },
+    [],
+  );
   const dirty = isDraftDirty(draftSnapshotNow());
 
   /**
@@ -391,7 +398,10 @@ export function useCodeFiles() {
       throw new Error(message);
     }
     const draft = activeDraft.current;
-    const issued: DraftStamp = { draftId: snap.draftId, revision: snap.revision };
+    const issued: DraftStamp = {
+      draftId: snap.draftId,
+      revision: snap.revision,
+    };
     const snapshot = snap.content;
     const key = saveAttemptKey(id, draft.draftId, draft.revision);
     const inFlight = saveInFlightRef.current;
@@ -525,7 +535,10 @@ export function useCodeFiles() {
         // during the flight (revision moved) drops it too.
         if (issuedIntentId !== intentSeqRef.current) return;
         console.error("useCodeFiles: create failed:", e);
-        publishDiagnostic(issuedSnap, e instanceof Error ? e.message : String(e));
+        publishDiagnostic(
+          issuedSnap,
+          e instanceof Error ? e.message : String(e),
+        );
         return;
       }
       // Always refresh: a created file belongs in the catalog
@@ -552,9 +565,7 @@ export function useCodeFiles() {
       }
       const outcome = await performOpen(id, { force: true });
       if (outcome.applied && !outcome.ok) {
-        setError(
-          `Created "${name}" but could not open it: ${outcome.error}`,
-        );
+        setError(`Created "${name}" but could not open it: ${outcome.error}`);
       }
     },
     [draftSnapshotNow, publishDiagnostic, refresh, performOpen],

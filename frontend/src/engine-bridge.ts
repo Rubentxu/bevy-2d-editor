@@ -258,10 +258,7 @@ export interface LogicReadHealthEntry {
   cause: string | null;
 }
 
-export type LogicReadHealth = Record<
-  LogicReadCapability,
-  LogicReadHealthEntry
->;
+export type LogicReadHealth = Record<LogicReadCapability, LogicReadHealthEntry>;
 
 export interface LogicReadOutcome {
   status: "unavailable" | "failed";
@@ -326,9 +323,7 @@ export function getLogicReadHealth(): LogicReadHealth {
 }
 
 /** Subscribe to logic-read health changes (React `useSyncExternalStore`). */
-export function subscribeLogicReadHealth(
-  listener: () => void,
-): () => void {
+export function subscribeLogicReadHealth(listener: () => void): () => void {
   logicReadListeners.add(listener);
   return () => {
     logicReadListeners.delete(listener);
@@ -370,9 +365,7 @@ export interface LogicReadToken {
 }
 
 export type LogicReadDataAction =
-  | { kind: "set"; value: unknown }
-  | { kind: "clear" }
-  | { kind: "keep" };
+  { kind: "set"; value: unknown } | { kind: "clear" } | { kind: "keep" };
 
 export interface LogicReadCapObservation {
   /** Last accepted payload for the capability (`undefined` = none yet / cleared). */
@@ -581,9 +574,7 @@ let logicActivationSeq = 0;
 let pendingLogicActivation: LogicActivationIntent | null = null;
 
 /** Mint a new activation intent, superseding any pending one. */
-export function beginLogicActivation(
-  assetId: string,
-): LogicActivationIntent {
+export function beginLogicActivation(assetId: string): LogicActivationIntent {
   const intent: LogicActivationIntent = {
     intentId: ++logicActivationSeq,
     assetId,
@@ -638,9 +629,7 @@ export function publishLogicActivation(
  * Explicitly abandon a pending intent (consumer gave up applying it).
  * Returns whether the intent was still pending.
  */
-export function abandonLogicActivation(
-  intent: LogicActivationIntent,
-): boolean {
+export function abandonLogicActivation(intent: LogicActivationIntent): boolean {
   if (pendingLogicActivation?.intentId !== intent.intentId) return false;
   pendingLogicActivation = null;
   return true;

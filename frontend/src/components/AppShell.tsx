@@ -439,9 +439,7 @@ export function AppShell(props: AppShellProps) {
               onLoad={handlers.handleLoad}
               onOpenSample={handlers.handleOpenSample}
               onExportProjectBackup={handlers.handleExportProjectBackup}
-              onImportProjectBackup={() =>
-                backupFileInputRef.current?.click()
-              }
+              onImportProjectBackup={() => backupFileInputRef.current?.click()}
               onExportRust={handleOpenExportRust}
               onNewScene={() => handlers.handleNewScene(`scene_${Date.now()}`)}
               onDeleteEntity={() => {
@@ -845,17 +843,16 @@ export function AppShell(props: AppShellProps) {
           onCancel={handlers.handleNoSavedProjectCancel}
         />
       )}
-      {pendingDocumentGuard?.channel === "asset" &&
-        activeAssetLogicalPath && (
-          <AssetUnsavedChangesDialog
-            logicalPath={activeAssetLogicalPath}
-            unsavedCount={assetLogState.size}
-            busy={documentGuardBusy}
-            onSave={handlers.handleAssetSaveAndLeave}
-            onDiscard={handlers.handleAssetDiscardAndLeave}
-            onCancel={handlers.handleAssetCancelBack}
-          />
-        )}
+      {pendingDocumentGuard?.channel === "asset" && activeAssetLogicalPath && (
+        <AssetUnsavedChangesDialog
+          logicalPath={activeAssetLogicalPath}
+          unsavedCount={assetLogState.size}
+          busy={documentGuardBusy}
+          onSave={handlers.handleAssetSaveAndLeave}
+          onDiscard={handlers.handleAssetDiscardAndLeave}
+          onCancel={handlers.handleAssetCancelBack}
+        />
+      )}
       {pendingDocumentGuard?.channel === "code" && (
         <CodeUnsavedChangesDialog
           logicalPath={codeFileName ?? "Code file"}
@@ -885,9 +882,7 @@ export function AppShell(props: AppShellProps) {
             scenes.find((s) => s.id === currentId)?.name ?? null
           }
           dirty={logState.dirty}
-          origin={
-            typeof window !== "undefined" ? window.location.origin : ""
-          }
+          origin={typeof window !== "undefined" ? window.location.origin : ""}
           onConfirm={(args) => void handlers.handlePlayWindowConfirm(args)}
           onCancel={handlers.handlePlayWindowCancel}
           onBack={handlers.handlePlayWindowBack}
@@ -896,9 +891,7 @@ export function AppShell(props: AppShellProps) {
       {handlers.buildExportDialogState.kind !== "closed" && (
         <BuildExportDialog
           state={handlers.buildExportDialogState}
-          origin={
-            typeof window !== "undefined" ? window.location.origin : ""
-          }
+          origin={typeof window !== "undefined" ? window.location.origin : ""}
           openerRef={buildExportOpenerRef}
           onConfirm={(args) => void handlers.handleBuildExportConfirm(args)}
           onCancel={handlers.handleBuildExportCancel}

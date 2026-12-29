@@ -1483,19 +1483,22 @@ export default function InspectorPanel({
             // (each remove deletes the first remaining copy).
             const componentCounts = new Map<string, number>();
             for (const c of componentsToRender) {
-                componentCounts.set(c.type_id, (componentCounts.get(c.type_id) ?? 0) + 1);
+              componentCounts.set(
+                c.type_id,
+                (componentCounts.get(c.type_id) ?? 0) + 1,
+              );
             }
             const duplicateTypes = [...componentCounts.entries()].filter(
-                ([, count]) => count > 1,
+              ([, count]) => count > 1,
             );
             const guardDuplicateCommit = (typeId: string): boolean => {
-                const count = componentCounts.get(typeId) ?? 0;
-                if (count <= 1) return false;
-                addToast(
-                    `Cannot edit ${typeId}: this entity has ${count} copies and components are singleton per type. Remove the extra copies first (each remove deletes the first copy).`,
-                    "error",
-                );
-                return true;
+              const count = componentCounts.get(typeId) ?? 0;
+              if (count <= 1) return false;
+              addToast(
+                `Cannot edit ${typeId}: this entity has ${count} copies and components are singleton per type. Remove the extra copies first (each remove deletes the first copy).`,
+                "error",
+              );
+              return true;
             };
             // Helper to extract per-component override status from the
             // flat "typeId:fieldName" map that fieldOverrideStatusMap uses.
@@ -1556,9 +1559,9 @@ export default function InspectorPanel({
                     {duplicateTypes
                       .map(([typeId, count]) => `${typeId} ×${count}`)
                       .join(", ")}
-                    . Editing is blocked until the extra copies are
-                    removed — each remove deletes the first copy, and
-                    nothing is deleted automatically.
+                    . Editing is blocked until the extra copies are removed —
+                    each remove deletes the first copy, and nothing is deleted
+                    automatically.
                   </div>
                 )}
                 {/* TASK-361: Components right after Identity, with the

@@ -370,12 +370,15 @@ async function proofOrderIndependent672(): Promise<void> {
       "scenes/B.scene.json",
       `672 ${tag}: active_scene resolves by exact ID (B) in both orders`,
     );
-    const byId = await buildPlayWindowPackage(fakeSource(crossFiles(reversed)), {
-      mode: "current-scene",
-      revision: "saved",
-      currentSceneId: "shared",
-      currentSceneName: "Bee",
-    });
+    const byId = await buildPlayWindowPackage(
+      fakeSource(crossFiles(reversed)),
+      {
+        mode: "current-scene",
+        revision: "saved",
+        currentSceneId: "shared",
+        currentSceneName: "Bee",
+      },
+    );
     eq(
       byId.scenePath,
       "scenes/B.scene.json",
@@ -412,14 +415,15 @@ async function proofOrderIndependent672(): Promise<void> {
         }),
       ),
     ],
-    ["scenes/Alpha.scene.json", enc.encode(sceneJson("id-alpha", "Alpha", "a1"))],
+    [
+      "scenes/Alpha.scene.json",
+      enc.encode(sceneJson("id-alpha", "Alpha", "a1")),
+    ],
     ["scenes/One.scene.json", enc.encode(sceneJson("id-one", "dup", "o1"))],
     ["scenes/Two.scene.json", enc.encode(sceneJson("id-two", "dup", "t1"))],
   ]);
   for (const reversed of [false, true]) {
-    const files = reversed
-      ? new Map([...dupFiles].reverse())
-      : dupFiles;
+    const files = reversed ? new Map([...dupFiles].reverse()) : dupFiles;
     const pkg = await buildPlayWindowPackage(fakeSource(files), {
       mode: "project-start",
       revision: "saved",

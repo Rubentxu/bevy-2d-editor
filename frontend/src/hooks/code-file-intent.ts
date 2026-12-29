@@ -45,10 +45,7 @@ export interface IssuanceSnapshot {
   content: string;
 }
 
-export type OpenApplyDecision =
-  | "apply"
-  | "drop-superseded"
-  | "drop-edited";
+export type OpenApplyDecision = "apply" | "drop-superseded" | "drop-edited";
 
 /**
  * Decide whether a settling open response may publish. A newer
@@ -184,10 +181,7 @@ export function decideSaveWriteAfterDelete(args: {
   return args.deletedDraftIds.has(args.draftId) ? "skip-deleted" : "write";
 }
 
-export type OpenRequestDecision =
-  | "issue"
-  | "keep-active"
-  | "refuse-dirty";
+export type OpenRequestDecision = "issue" | "keep-active" | "refuse-dirty";
 
 /**
  * Classify an open request against the active draft (TASK-518
@@ -220,10 +214,7 @@ export function saveAttemptKey(
   return `${id}#${draftId}#${revision}`;
 }
 
-export type CreateAutoOpenDecision =
-  | "open"
-  | "skip-superseded"
-  | "skip-edited";
+export type CreateAutoOpenDecision = "open" | "skip-superseded" | "skip-edited";
 
 /**
  * Decide whether a finished creation may auto-open its file.

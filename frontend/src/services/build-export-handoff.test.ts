@@ -115,7 +115,10 @@ function baseFiles(): Map<string, Uint8Array> {
       enc.encode(sceneJson("id-alpha", "Alpha", "a1")),
     ],
     ["scenes/Beta.scene.json", enc.encode(sceneJson("id-beta", "Beta", "b1"))],
-    ["scenes/Gamma.scene.json", enc.encode(sceneJson("id-gamma", "Gamma", "g1"))],
+    [
+      "scenes/Gamma.scene.json",
+      enc.encode(sceneJson("id-gamma", "Gamma", "g1")),
+    ],
     ["resources/hero.bin", new Uint8Array([0, 1, 2, 250])],
     ["scenes/Alpha.scene.json.tmp", enc.encode("incomplete shadow")],
     ["dock-prefs.json", enc.encode('{"schemaVersion":4}')],
@@ -133,19 +136,35 @@ async function proofPlan(): Promise<void> {
     ["Beta", "Alpha", "Gamma"],
     "plan: scenes ordered by project.json scenes[] then path",
   );
-  eq(plan.startScenePath, "scenes/Beta.scene.json", "plan: active_scene resolves");
+  eq(
+    plan.startScenePath,
+    "scenes/Beta.scene.json",
+    "plan: active_scene resolves",
+  );
   check(
     (plan.startResolution ?? "").includes("active_scene"),
     "plan: start resolution recorded",
   );
   const beta = plan.scenes[0];
-  eq(beta.shortVersion, beta.sha256.slice(0, 8), "plan: short version is sha prefix");
-  eq(beta.bytes, files.get("scenes/Beta.scene.json")!.length, "plan: scene bytes");
+  eq(
+    beta.shortVersion,
+    beta.sha256.slice(0, 8),
+    "plan: short version is sha prefix",
+  );
+  eq(
+    beta.bytes,
+    files.get("scenes/Beta.scene.json")!.length,
+    "plan: scene bytes",
+  );
   check(beta.isStart, "plan: start row flagged");
   const expectedEstimate = [...files.entries()]
     .filter(([p]) => !p.endsWith(".tmp") && p !== "dock-prefs.json")
     .reduce((sum, [, b]) => sum + b.length, 0);
-  eq(plan.estimateBytes, expectedEstimate, "plan: estimate sums collected files only");
+  eq(
+    plan.estimateBytes,
+    expectedEstimate,
+    "plan: estimate sums collected files only",
+  );
   check(plan.fingerprint.length === 64, "plan: fingerprint is sha256 hex");
   check(
     plan.topLevelEntries.includes("scenes"),
@@ -168,8 +187,16 @@ async function proofMissingListedScene(): Promise<void> {
   const plan = await planBuildExport(fakeSource(files));
   const diag = plan.diagnostics.find((d) => d.code === "missing_listed_scene");
   check(diag !== undefined, "missing listed scene: diagnostic raised");
-  eq(diag!.originPath, "project.json", "missing listed scene: origin is project.json");
-  eq(diag!.originRef, "scenes[1]", "missing listed scene: origin ref scenes[1]");
+  eq(
+    diag!.originPath,
+    "project.json",
+    "missing listed scene: origin is project.json",
+  );
+  eq(
+    diag!.originRef,
+    "scenes[1]",
+    "missing listed scene: origin ref scenes[1]",
+  );
   check(diag!.blocking, "missing listed scene: blocking");
   await rejects(
     () =>
@@ -211,11 +238,23 @@ function proofValidation(): void {
     "space: estimate above free quota refused",
   );
   eq(validateStorageSpace(100, 5_000, 0), null, "space: fits accepted");
-  eq(validateStorageSpace(100, null, null), null, "space: unknown quota does not block");
+  eq(
+    validateStorageSpace(100, null, null),
+    null,
+    "space: unknown quota does not block",
+  );
   eq(validateBuildId("a".repeat(64)), null, "build id: 64-hex accepted");
-  eq(validateBuildId("fingerprint-test-586"), null, "build id: fingerprint token accepted");
+  eq(
+    validateBuildId("fingerprint-test-586"),
+    null,
+    "build id: fingerprint token accepted",
+  );
   eq(validateBuildId("")?.code, "build_id_empty", "build id: empty refused");
-  eq(validateBuildId("a b")?.code, "build_id_invalid", "build id: spaces refused");
+  eq(
+    validateBuildId("a b")?.code,
+    "build_id_invalid",
+    "build id: spaces refused",
+  );
 }
 
 async function proofPackage(): Promise<void> {
@@ -227,10 +266,22 @@ async function proofPackage(): Promise<void> {
     destination: "dist/games/handoff586",
     startScenePath: "scenes/Alpha.scene.json",
   });
-  eq(pkg.manifest.format, "bevy2d-build-export-handoff", "package: manifest format");
-  eq(pkg.startScenePath, "scenes/Alpha.scene.json", "package: chosen start scene wins");
+  eq(
+    pkg.manifest.format,
+    "bevy2d-build-export-handoff",
+    "package: manifest format",
+  );
+  eq(
+    pkg.startScenePath,
+    "scenes/Alpha.scene.json",
+    "package: chosen start scene wins",
+  );
   eq(pkg.changedDuringBuild, false, "package: stable source unchanged");
-  eq(pkg.changedSinceOpened, false, "package: no opened fingerprint, no change claim");
+  eq(
+    pkg.changedSinceOpened,
+    false,
+    "package: no opened fingerprint, no change claim",
+  );
   check(
     pkg.commands.build.includes(
       "./scripts/build-game.sh build --project-dir bevy2d-build-files --out 'dist/games/handoff586'",
@@ -238,21 +289,29 @@ async function proofPackage(): Promise<void> {
     "package: build command exact",
   );
   check(
-    pkg.commands.buildRun.includes("--start-scene 'scenes/Alpha.scene.json' --run"),
+    pkg.commands.buildRun.includes(
+      "--start-scene 'scenes/Alpha.scene.json' --run",
+    ),
     "package: build&run command carries --run",
   );
   check(
     pkg.commands.build.includes(pkg.packageSha256),
     "package: build command carries package sha256",
   );
-  eq(pkg.commands.openFolder, "xdg-open 'dist/games/handoff586'", "package: open-folder command");
+  eq(
+    pkg.commands.openFolder,
+    "xdg-open 'dist/games/handoff586'",
+    "package: open-folder command",
+  );
   const exportCmd = buildExportCommand({
     buildDir: "dist/games/handoff586",
     outTar: "dist/games/handoff586.tar.gz",
     buildId: "b".repeat(64),
   });
   check(
-    exportCmd.includes(`./scripts/export-game.sh export --build-dir 'dist/games/handoff586' --out 'dist/games/handoff586.tar.gz' --id '${"b".repeat(64)}'`),
+    exportCmd.includes(
+      `./scripts/export-game.sh export --build-dir 'dist/games/handoff586' --out 'dist/games/handoff586.tar.gz' --id '${"b".repeat(64)}'`,
+    ),
     "package: export command binds the immutable id",
   );
 
@@ -260,7 +319,11 @@ async function proofPackage(): Promise<void> {
   const manifest = JSON.parse(
     dec.decode(unzipped.get("build-export-handoff.json")!),
   );
-  eq(manifest.destination, "dist/games/handoff586", "package: manifest destination");
+  eq(
+    manifest.destination,
+    "dist/games/handoff586",
+    "package: manifest destination",
+  );
   eq(manifest.iconPath, "icon.png", "package: manifest icon");
   eq(
     await sha256Hex(pkg.zipBytes),
@@ -482,12 +545,15 @@ async function proofOrderIndependent672(): Promise<void> {
       `672 ${tag}: manual start selection still wins`,
     );
     // Export mode runs the same plan: no manual choice → B starts.
-    const pkg = await buildBuildExportPackage(fakeSource(crossFiles(reversed)), {
-      mode: "export",
-      profile: "desktop",
-      target: "linux",
-      destination: "dist/games/cross672",
-    });
+    const pkg = await buildBuildExportPackage(
+      fakeSource(crossFiles(reversed)),
+      {
+        mode: "export",
+        profile: "desktop",
+        target: "linux",
+        destination: "dist/games/cross672",
+      },
+    );
     eq(
       pkg.startScenePath,
       "scenes/B.scene.json",
@@ -509,7 +575,10 @@ async function proofOrderIndependent672(): Promise<void> {
         }),
       ),
     ],
-    ["scenes/Alpha.scene.json", enc.encode(sceneJson("id-alpha", "Alpha", "a1"))],
+    [
+      "scenes/Alpha.scene.json",
+      enc.encode(sceneJson("id-alpha", "Alpha", "a1")),
+    ],
     ["scenes/One.scene.json", enc.encode(sceneJson("id-one", "dup", "o1"))],
     ["scenes/Two.scene.json", enc.encode(sceneJson("id-two", "dup", "t1"))],
   ]);
@@ -517,7 +586,10 @@ async function proofOrderIndependent672(): Promise<void> {
   const diag = dupPlan.diagnostics.find(
     (d) => d.code === "ambiguous_listed_scene",
   );
-  check(diag !== undefined, "672: alias collision raises ambiguous_listed_scene");
+  check(
+    diag !== undefined,
+    "672: alias collision raises ambiguous_listed_scene",
+  );
   check(diag!.blocking, "672: ambiguous listed scene blocks the build");
   await rejects(
     () =>
@@ -539,8 +611,16 @@ async function proofOrderIndependent672(): Promise<void> {
  * candidate reordering (A/B and B/A).
  */
 function proofSceneResolver672(): void {
-  eq(sceneFileStem("scenes/A.scene.json"), "A", "672 unit: stem of a scene path");
-  eq(sceneFileStem("plain.json"), "plain.json", "672 unit: stem of a non-scene path");
+  eq(
+    sceneFileStem("scenes/A.scene.json"),
+    "A",
+    "672 unit: stem of a scene path",
+  );
+  eq(
+    sceneFileStem("plain.json"),
+    "plain.json",
+    "672 unit: stem of a non-scene path",
+  );
   const cand = (
     path: string,
     sceneId: string | null,
@@ -564,10 +644,26 @@ function proofSceneResolver672(): void {
     cand("scenes/B.scene.json", "shared", "Bee"),
   ];
   for (const list of both(cross)) {
-    eq(resolvedPath(list, "shared"), "scenes/B.scene.json via id", "672 unit: exact ID beats alias name, either order");
-    eq(resolvedPath(list, "Bee"), "scenes/B.scene.json via alias", "672 unit: unique alias name resolves");
-    eq(resolvedPath(list, "A"), "scenes/A.scene.json via alias", "672 unit: unique alias stem resolves");
-    eq(resolvedPath(list, "scenes/A.scene.json"), "scenes/A.scene.json via path", "672 unit: exact path resolves");
+    eq(
+      resolvedPath(list, "shared"),
+      "scenes/B.scene.json via id",
+      "672 unit: exact ID beats alias name, either order",
+    );
+    eq(
+      resolvedPath(list, "Bee"),
+      "scenes/B.scene.json via alias",
+      "672 unit: unique alias name resolves",
+    );
+    eq(
+      resolvedPath(list, "A"),
+      "scenes/A.scene.json via alias",
+      "672 unit: unique alias stem resolves",
+    );
+    eq(
+      resolvedPath(list, "scenes/A.scene.json"),
+      "scenes/A.scene.json via path",
+      "672 unit: exact path resolves",
+    );
   }
   // ID beats path: A's id is B's exact path.
   const idVsPath = [
@@ -575,7 +671,11 @@ function proofSceneResolver672(): void {
     cand("scenes/B.scene.json", "id-b", "Bee"),
   ];
   for (const list of both(idVsPath)) {
-    eq(resolvedPath(list, "scenes/B.scene.json"), "scenes/A.scene.json via id", "672 unit: exact ID beats exact path, either order");
+    eq(
+      resolvedPath(list, "scenes/B.scene.json"),
+      "scenes/A.scene.json via id",
+      "672 unit: exact ID beats exact path, either order",
+    );
   }
   // Path beats alias: A's name is B's exact path.
   const pathVsAlias = [
@@ -583,7 +683,11 @@ function proofSceneResolver672(): void {
     cand("scenes/B.scene.json", "id-b", "Bee"),
   ];
   for (const list of both(pathVsAlias)) {
-    eq(resolvedPath(list, "scenes/B.scene.json"), "scenes/B.scene.json via path", "672 unit: exact path beats alias, either order");
+    eq(
+      resolvedPath(list, "scenes/B.scene.json"),
+      "scenes/B.scene.json via path",
+      "672 unit: exact path beats alias, either order",
+    );
   }
   // Alias collision (name vs stem of another scene): ambiguous,
   // candidates sorted by path in both orders.
@@ -593,9 +697,17 @@ function proofSceneResolver672(): void {
   ];
   for (const list of both(aliasClash)) {
     const r = resolveSceneToken(list, "x");
-    eq(r.kind, "ambiguous", "672 unit: alias name-vs-stem collision is ambiguous");
+    eq(
+      r.kind,
+      "ambiguous",
+      "672 unit: alias name-vs-stem collision is ambiguous",
+    );
     if (r.kind === "ambiguous") {
-      eq(r.via, "alias", "672 unit: alias collision reports the alias category");
+      eq(
+        r.via,
+        "alias",
+        "672 unit: alias collision reports the alias category",
+      );
       eq(
         r.candidates.map((c) => c.path),
         ["scenes/Zed.scene.json", "scenes/x.scene.json"],
@@ -611,8 +723,13 @@ function proofSceneResolver672(): void {
   ];
   for (const list of both(idClash)) {
     const r = resolveSceneToken(list, "t");
-    eq(r.kind, "ambiguous", "672 unit: duplicate ID is ambiguous, no path fallthrough");
-    if (r.kind === "ambiguous") eq(r.via, "id", "672 unit: ID collision reports the id category");
+    eq(
+      r.kind,
+      "ambiguous",
+      "672 unit: duplicate ID is ambiguous, no path fallthrough",
+    );
+    if (r.kind === "ambiguous")
+      eq(r.via, "id", "672 unit: ID collision reports the id category");
   }
   // Same scene listed twice (same path) is not a collision.
   const dup = cand("scenes/A.scene.json", "id-a", "Ay");
@@ -621,12 +738,28 @@ function proofSceneResolver672(): void {
     "scenes/A.scene.json via id",
     "672 unit: duplicate entry for one path still resolves",
   );
-  eq(resolveSceneToken(cross, "ghost").kind, "not-found", "672 unit: unknown token is not-found");
-  eq(resolveSceneToken(cross, "").kind, "not-found", "672 unit: empty token is not-found");
+  eq(
+    resolveSceneToken(cross, "ghost").kind,
+    "not-found",
+    "672 unit: unknown token is not-found",
+  );
+  eq(
+    resolveSceneToken(cross, "").kind,
+    "not-found",
+    "672 unit: empty token is not-found",
+  );
   // Null identities never match.
   const nulls = [cand("scenes/A.scene.json", null, null)];
-  eq(resolveSceneToken(nulls, "A").kind, "resolved", "672 unit: stem alias still matches a null name/id scene");
-  eq(resolveSceneToken(nulls, "null").kind, "not-found", "672 unit: null id/name never match");
+  eq(
+    resolveSceneToken(nulls, "A").kind,
+    "resolved",
+    "672 unit: stem alias still matches a null name/id scene",
+  );
+  eq(
+    resolveSceneToken(nulls, "null").kind,
+    "not-found",
+    "672 unit: null id/name never match",
+  );
 }
 
 async function main(): Promise<void> {
@@ -642,6 +775,6 @@ async function main(): Promise<void> {
 }
 
 void main().catch((e) => {
-  console.error(e instanceof Error ? e.stack ?? e.message : String(e));
+  console.error(e instanceof Error ? (e.stack ?? e.message) : String(e));
   process.exit(1);
 });

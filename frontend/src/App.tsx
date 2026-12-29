@@ -117,9 +117,7 @@ import {
  */
 function studioHostExecutorFromLocation() {
   if (typeof window === "undefined") return undefined;
-  const raw = new URLSearchParams(window.location.search).get(
-    "studio-host",
-  );
+  const raw = new URLSearchParams(window.location.search).get("studio-host");
   if (!raw) return undefined;
   let url: URL;
   try {
@@ -637,100 +635,98 @@ function AppInner() {
     [refreshScenes],
   );
 
-  const handlers = useSceneHandlers(
-    {
-      scene: { refresh, dispatch, dispatchEntityMutation },
-      workspace: {
-        editorMode,
-        setEditorMode,
-        selectedIds,
-        selectedEntityId,
-        setSelectedEntityId,
-        selectEntity,
-        clearSelection,
-        setSelectedIds,
-        setPendingNavigation,
-        pendingDocumentGuard,
-        setPendingDocumentGuard,
-        documentTabs,
-        removeDocumentTab,
-        documentModeBeforePlay,
-      },
-      assets: {
-        open: openAsset,
-        close: closeAsset,
-        activeAssetId,
-        dispatch: dispatchAssetCommand,
-        undo: undoAsset,
-        redo: redoAsset,
-        save: saveAsset,
-        create: createAsset,
-        rename: renameAsset,
-        duplicate: duplicateAsset,
-        deleteAsset: deleteAssetFn,
-        placeInstance,
-        dirty: assetDirty,
-        logState: assetLogState,
-      },
-      scenes: {
-        scenes: scenes as Array<{ id: string; name: string }>,
-        currentId,
-        refresh: refreshScenes,
-        currentDirty: logState.dirty,
-      },
-      dialogs: {
-        setExportRustOpen,
-        setSaveModalOpen,
-        setNoSavedProjectOpen,
-        setSaveWorkspacePresetOpen,
-        setAboutOpen,
-        setAiPanelOpen,
-        setEnabledSources,
-        setValidationCenterOpen,
-        setTilesetPanelOpen,
-        setSelectedTilesetId,
-        setAutoLayerPanelOpen,
-        setRigStudioOpen,
-        setAtlasStudioOpen,
-        setSpriteStudioOpen,
-        setIsDragOverCanvas,
-        setActiveAssetLogicalPath,
-        setRenameRequestTick,
-        setCommandPaletteOpen,
-        setCheatSheetOpen,
-        setLeftCollapsed,
-        setFocusedFloatingPanel,
-        setApplyingIds,
-      },
-      dock,
-      fullscreen,
-      viewport: { zoom, pan, fitToContent, reset: resetViewport },
-      assetEntries,
-      addToast,
-      ai: { submit, applyProposal },
-      focusedFloatingPanel,
-      code: {
-        dirty: codeDirty,
-        // TASK-523: live draft for project-backup export.
-        getDraft: () => codeActionsRef.current?.getDraft?.() ?? null,
-        // TASK-550: names the save/discard confirmations.
-        fileName: codeFileName,
-        save: async () => {
-          // TASK-469: an unregistered editor cannot confirm the
-          // draft — fail the guard instead of resolving into a
-          // silent leave that unmounts and loses the text.
-          const actions = codeActionsRef.current;
-          if (!actions) throw new Error("Code editor unavailable");
-          await actions.save();
-        },
-        discard: async () => {
-          await codeActionsRef.current?.discard();
-        },
-      },
-      entities: scene?.entities ?? [],
-      sceneFeature,
+  const handlers = useSceneHandlers({
+    scene: { refresh, dispatch, dispatchEntityMutation },
+    workspace: {
+      editorMode,
+      setEditorMode,
+      selectedIds,
+      selectedEntityId,
+      setSelectedEntityId,
+      selectEntity,
+      clearSelection,
+      setSelectedIds,
+      setPendingNavigation,
+      pendingDocumentGuard,
+      setPendingDocumentGuard,
+      documentTabs,
+      removeDocumentTab,
+      documentModeBeforePlay,
     },
-  );
+    assets: {
+      open: openAsset,
+      close: closeAsset,
+      activeAssetId,
+      dispatch: dispatchAssetCommand,
+      undo: undoAsset,
+      redo: redoAsset,
+      save: saveAsset,
+      create: createAsset,
+      rename: renameAsset,
+      duplicate: duplicateAsset,
+      deleteAsset: deleteAssetFn,
+      placeInstance,
+      dirty: assetDirty,
+      logState: assetLogState,
+    },
+    scenes: {
+      scenes: scenes as Array<{ id: string; name: string }>,
+      currentId,
+      refresh: refreshScenes,
+      currentDirty: logState.dirty,
+    },
+    dialogs: {
+      setExportRustOpen,
+      setSaveModalOpen,
+      setNoSavedProjectOpen,
+      setSaveWorkspacePresetOpen,
+      setAboutOpen,
+      setAiPanelOpen,
+      setEnabledSources,
+      setValidationCenterOpen,
+      setTilesetPanelOpen,
+      setSelectedTilesetId,
+      setAutoLayerPanelOpen,
+      setRigStudioOpen,
+      setAtlasStudioOpen,
+      setSpriteStudioOpen,
+      setIsDragOverCanvas,
+      setActiveAssetLogicalPath,
+      setRenameRequestTick,
+      setCommandPaletteOpen,
+      setCheatSheetOpen,
+      setLeftCollapsed,
+      setFocusedFloatingPanel,
+      setApplyingIds,
+    },
+    dock,
+    fullscreen,
+    viewport: { zoom, pan, fitToContent, reset: resetViewport },
+    assetEntries,
+    addToast,
+    ai: { submit, applyProposal },
+    focusedFloatingPanel,
+    code: {
+      dirty: codeDirty,
+      // TASK-523: live draft for project-backup export.
+      getDraft: () => codeActionsRef.current?.getDraft?.() ?? null,
+      // TASK-550: names the save/discard confirmations.
+      fileName: codeFileName,
+      save: async () => {
+        // TASK-469: an unregistered editor cannot confirm the
+        // draft — fail the guard instead of resolving into a
+        // silent leave that unmounts and loses the text.
+        const actions = codeActionsRef.current;
+        if (!actions) throw new Error("Code editor unavailable");
+        await actions.save();
+      },
+      discard: async () => {
+        await codeActionsRef.current?.discard();
+      },
+    },
+    entities: scene?.entities ?? [],
+    sceneFeature,
+  });
 
   // TASK-28: route the `__setEditorMode` bridge through the same
   // guarded request as every UI path (see controller
@@ -951,74 +947,74 @@ function AppInner() {
 
   return (
     <>
-    <AppShell
-      handlers={handlers}
-      sceneFeature={sceneFeature}
-      editorMode={editorMode}
-      selectedEntityId={selectedEntityId}
-      onSelectEntityByStableId={setSelectedEntityId}
-      activeAssetLogicalPath={activeAssetLogicalPath}
-      assetDirty={assetDirty}
-      logState={logState}
-      assetLogState={assetLogState}
-      activeLogicGraph={activeLogicGraph}
-      scenes={scenes}
-      currentId={currentId}
-      setSaveModalOpen={setSaveModalOpen}
-      setExportRustOpen={setExportRustOpen}
-      setSaveWorkspacePresetOpen={setSaveWorkspacePresetOpen}
-      setAboutOpen={setAboutOpen}
-      setCommandPaletteOpen={setCommandPaletteOpen}
-      setCheatSheetOpen={setCheatSheetOpen}
-      setFocusedFloatingPanel={setFocusedFloatingPanel}
-      setLeftCollapsed={setLeftCollapsed}
-      setPendingNavigation={setPendingNavigation}
-      dock={dock}
-      fullscreen={fullscreen}
-      floatingPanelIds={floatingPanelIds}
-      focusedFloatingPanel={focusedFloatingPanel}
-      leftCollapsed={leftCollapsed}
-      aiPanelOpen={aiPanelOpen}
-      validationCenterOpen={validationCenterOpen}
-      tilesetPanelOpen={tilesetPanelOpen}
-      autoLayerPanelOpen={autoLayerPanelOpen}
-      rigStudioOpen={rigStudioOpen}
-      setRigStudioOpen={setRigStudioOpen}
-      atlasStudioOpen={atlasStudioOpen}
-      setAtlasStudioOpen={setAtlasStudioOpen}
-      spriteStudioOpen={spriteStudioOpen}
-      setSpriteStudioOpen={setSpriteStudioOpen}
-      exportRustOpen={exportRustOpen}
-      saveModalOpen={saveModalOpen}
-      noSavedProjectOpen={noSavedProjectOpen}
-      saveWorkspacePresetOpen={saveWorkspacePresetOpen}
-      aboutOpen={aboutOpen}
-      commandPaletteOpen={commandPaletteOpen}
-      cheatSheetOpen={cheatSheetOpen}
-      pendingSceneGuardIntent={handlers.pendingSceneGuardIntent}
-      sceneGuardBusy={handlers.sceneGuardBusy}
-      pendingDocumentGuard={pendingDocumentGuard}
-      documentGuardBusy={handlers.documentGuardBusy}
-      codeDirty={codeDirty}
-      codeFileName={codeFileName}
-      documentTabs={documentTabs}
-      ready={ready}
-      initError={initError}
-      onRetryInit={retryEngineInit}
-      pan={pan}
-      zoom={zoom}
-      isDragOverCanvas={isDragOverCanvas}
-      canvasEntities={scene?.entities ?? []}
-      onCanvasSelectEntity={setSelectedEntityId}
-      onCanvasMoveEntity={handleCanvasMoveEntity}
-      outlinePanelContent={outlineContent}
-      propertiesPanelContent={propertiesContent}
-      bottomPanelContent={bottomContent}
-      paletteCommands={paletteCommands}
-      cheatSheetGroups={cheatSheetGroups}
-      editorCommands={editorCommands}
-    />
-    <PwaStatus hasUnsavedChanges={anyDocumentDirty} />
+      <AppShell
+        handlers={handlers}
+        sceneFeature={sceneFeature}
+        editorMode={editorMode}
+        selectedEntityId={selectedEntityId}
+        onSelectEntityByStableId={setSelectedEntityId}
+        activeAssetLogicalPath={activeAssetLogicalPath}
+        assetDirty={assetDirty}
+        logState={logState}
+        assetLogState={assetLogState}
+        activeLogicGraph={activeLogicGraph}
+        scenes={scenes}
+        currentId={currentId}
+        setSaveModalOpen={setSaveModalOpen}
+        setExportRustOpen={setExportRustOpen}
+        setSaveWorkspacePresetOpen={setSaveWorkspacePresetOpen}
+        setAboutOpen={setAboutOpen}
+        setCommandPaletteOpen={setCommandPaletteOpen}
+        setCheatSheetOpen={setCheatSheetOpen}
+        setFocusedFloatingPanel={setFocusedFloatingPanel}
+        setLeftCollapsed={setLeftCollapsed}
+        setPendingNavigation={setPendingNavigation}
+        dock={dock}
+        fullscreen={fullscreen}
+        floatingPanelIds={floatingPanelIds}
+        focusedFloatingPanel={focusedFloatingPanel}
+        leftCollapsed={leftCollapsed}
+        aiPanelOpen={aiPanelOpen}
+        validationCenterOpen={validationCenterOpen}
+        tilesetPanelOpen={tilesetPanelOpen}
+        autoLayerPanelOpen={autoLayerPanelOpen}
+        rigStudioOpen={rigStudioOpen}
+        setRigStudioOpen={setRigStudioOpen}
+        atlasStudioOpen={atlasStudioOpen}
+        setAtlasStudioOpen={setAtlasStudioOpen}
+        spriteStudioOpen={spriteStudioOpen}
+        setSpriteStudioOpen={setSpriteStudioOpen}
+        exportRustOpen={exportRustOpen}
+        saveModalOpen={saveModalOpen}
+        noSavedProjectOpen={noSavedProjectOpen}
+        saveWorkspacePresetOpen={saveWorkspacePresetOpen}
+        aboutOpen={aboutOpen}
+        commandPaletteOpen={commandPaletteOpen}
+        cheatSheetOpen={cheatSheetOpen}
+        pendingSceneGuardIntent={handlers.pendingSceneGuardIntent}
+        sceneGuardBusy={handlers.sceneGuardBusy}
+        pendingDocumentGuard={pendingDocumentGuard}
+        documentGuardBusy={handlers.documentGuardBusy}
+        codeDirty={codeDirty}
+        codeFileName={codeFileName}
+        documentTabs={documentTabs}
+        ready={ready}
+        initError={initError}
+        onRetryInit={retryEngineInit}
+        pan={pan}
+        zoom={zoom}
+        isDragOverCanvas={isDragOverCanvas}
+        canvasEntities={scene?.entities ?? []}
+        onCanvasSelectEntity={setSelectedEntityId}
+        onCanvasMoveEntity={handleCanvasMoveEntity}
+        outlinePanelContent={outlineContent}
+        propertiesPanelContent={propertiesContent}
+        bottomPanelContent={bottomContent}
+        paletteCommands={paletteCommands}
+        cheatSheetGroups={cheatSheetGroups}
+        editorCommands={editorCommands}
+      />
+      <PwaStatus hasUnsavedChanges={anyDocumentDirty} />
     </>
   );
 }

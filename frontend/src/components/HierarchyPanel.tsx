@@ -1102,8 +1102,7 @@ export default function HierarchyPanel({
       onClick={onCreateEntity}
       title={`${addEntityLabel} (${addEntityShortcut})`}
     >
-      + {addEntityLabel}{" "}
-      <span className="kbd-hint">({addEntityShortcut})</span>
+      + {addEntityLabel} <span className="kbd-hint">({addEntityShortcut})</span>
     </button>
   );
   const renderLogicHeaderButtons = () => (
@@ -1297,8 +1296,8 @@ export default function HierarchyPanel({
         data-testid="hierarchy-reparent-hint"
         style={{ padding: "4px 16px", fontSize: "12px" }}
       >
-        Drag a row onto another to reparent · Space grabs, arrows choose,
-        Space drops (Shift+Space drops at the root)
+        Drag a row onto another to reparent · Space grabs, arrows choose, Space
+        drops (Shift+Space drops at the root)
       </div>
       <div
         ref={zoneRef}
@@ -1604,9 +1603,7 @@ export default function HierarchyPanel({
               cannot create a cycle). Shown only for parented doc
               entities; root rows have nothing to move. */}
           {(() => {
-            const target = scene.entities.find(
-              (e) => e.id === contextMenu.id,
-            );
+            const target = scene.entities.find((e) => e.id === contextMenu.id);
             if (!target?.parent) return null;
             return (
               <button
