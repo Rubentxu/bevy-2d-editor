@@ -1,11 +1,11 @@
 ---
 id: TASK-759
 title: Recuperar distribución y foco por estudio sin perder la escena
-status: In Progress
+status: Done
 assignee:
   - mcode-goal
 created_date: '2026-12-29T10:45:55Z'
-updated_date: '2026-12-29T20:04:47Z'
+updated_date: '2026-12-29T21:12:10Z'
 labels:
   - estudios-2d
   - navegación
@@ -59,3 +59,9 @@ Implementation in branch mcode/task-759: claim dbc3566, feat f6e14a5 (base 412c0
 
 ---
 <!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Receipts quick+contracts valid for HEAD 8d2c0f3966ae tree 5646abfed8f0; closed via scripts/backlog-close.mjs 2026-12-29. Rebased on origin/main 6d7d2ac (TASK-760): RigStudioPanel auto-merge disjoint verified (rig-scope banner + IK/weights preserved, no scope lines removed), playwright.full+inventory union additive measured via inventory(): full union 203 (202+759), specs 294/294, node 33, configs 99/83, budget --check PASS; inventory.test.mjs 126/126; node-proofs quick PASS incl editorCommands.availability 52 assertions; tsc 0 errors; Playwright focal task759 3/3 (36.9s, port 53759, fresh dev WASM built in worktree via bld rust wasm-pack); editor-scene-cli built from this tree (bld rust cargo build -p editor-bevy --bin editor-scene-cli, after tools/alsa-shim.sh); bld rust pipelinek quick SUCCESS + contracts SUCCESS receipts head 8d2c0f3966ae tree 5646abfed8f0, contracts notRun opensandbox-provider-tests NOT_RUN 0/16; pushed ff 6d7d2ac..8d2c0f3 to origin/main. AC1 per-studio Rigging layout (fold/swap/reset isolated from Scene prefs, localStorage per studio) + Ctrl+K unavailable-with-reason; AC2 StudioWindow capture guard + palette/seam re-check current destination, no Rust snapshot/dirty/revision change; AC3 keyboard/focus both themes + 800x450 proxy, Escape defers to top dialog/restores invoker, single dispatch. NOT_RUN by design: real screen reader (ARIA asserted), browser zoom (halved-viewport proxy), full workspace/full gate.
+<!-- SECTION:FINAL_SUMMARY:END -->
