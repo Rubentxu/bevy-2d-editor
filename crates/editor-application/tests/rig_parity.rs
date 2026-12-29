@@ -1863,3 +1863,248 @@ fn read_only_mcp_denies_rig_mutations_without_touching_document() {
         "refused key edit must not write the requested value"
     );
 }
+
+// ── TASK-760: scope visibility at the service boundary ──
+
+fn task760_service() -> RigService {
+    RigService::new(Principal::Agent("task760".to_string()))
+}
+
+fn task760_apply(
+    service: &RigService,
+    doc: &mut SceneDocument,
+    op: RigOp,
+) -> editor_model::rig_contract::RigOutcome {
+    let expected = current_rig_revision(doc);
+    let outcome = service
+        .apply_op(doc, expected.as_deref(), &op)
+        .expect("task760 op applies");
+    editor_bevy::processor::apply(doc, &outcome.envelope.command)
+        .expect("outcome envelope applies through the processor");
+    outcome
+}
+
+#[test]
+fn task760_ac2_service_ops_read_back_and_invalid_weight_preserves_revision() {
+    let service = task760_service();
+    let mut doc = empty_doc();
+    let created = task760_apply(
+        &service,
+        &mut doc,
+        RigOp::CreateFromTemplateSlug {
+            slug: "biped".to_string(),
+            size: 180.0,
+            seed: 42,
+        },
+    );
+    let rev0 = current_rig_revision(&doc).expect("rig revision after create");
+    assert_eq!(created.delta.after_revision.as_ref(), Some(&rev0));
+
+    // rig.set_ik_target read back through rig.get's revision source
+    // (rig_revision over the persisted state) and the stored goal.
+    let hand = created
+        .state
+        .world_positions(None)
+        .unwrap()
+        .get(&StableId::new("hand_left"))
+        .copied()
+        .expect("hand_left");
+    let (tx, ty) = (hand.x + 20.0, hand.y - 15.0);
+    let ik_outcome = task760_apply(&service, &mut doc, RigOp::SetIkTarget { x: tx, y: ty });
+    let rev1 = current_rig_revision(&doc).expect("rig revision after ik");
+    assert_ne!(rev1, rev0);
+    assert_eq!(ik_outcome.delta.after_revision.as_ref(), Some(&rev1));
+    let state1 = doc.rig_studio().expect("state after ik");
+    assert_eq!(state1.ik_goals.len(), 1);
+    assert_eq!(state1.ik_goals[0].effector.as_str(), "hand_left");
+    assert!((state1.ik_goals[0].target.x - tx).abs() < 1e-4);
+    assert!((state1.ik_goals[0].target.y - ty).abs() < 1e-4);
+
+    // rig.set_vertex_weight read back: renormalised to sum 1 with
+    // the dominant bone lifted, visible in the persisted document.
+    let dominant = state1.skinned_mesh.as_ref().unwrap().weights[0]
+        .influences
+        .iter()
+        .max_by(|a, b| a.weight.total_cmp(&b.weight))
+        .unwrap()
+        .bone
+        .clone();
+    task760_apply(
+        &service,
+        &mut doc,
+        RigOp::SetVertexWeight {
+            vertex: 0,
+            bone: dominant.clone(),
+            weight: 3.0,
+        },
+    );
+    let rev2 = current_rig_revision(&doc).expect("rig revision after weight");
+    assert_ne!(rev2, rev1);
+    let state2 = doc.rig_studio().expect("state after weight");
+    let view0 = &state2.skinned_mesh.as_ref().unwrap().weights[0];
+    let sum: f32 = view0.influences.iter().map(|i| i.weight).sum();
+    assert!((sum - 1.0).abs() < 1e-4, "weights sum to {sum}");
+    let applied = view0
+        .influences
+        .iter()
+        .find(|i| i.bone == dominant)
+        .expect("dominant influence")
+        .weight;
+    assert!(applied > 0.5, "dominant renormalised up: {applied}");
+
+    // rig.set_active_skin read back (biped ships one skin; selecting
+    // it is the applicable parity step on this template).
+    let skin = state2.active_skin.clone();
+    task760_apply(
+        &service,
+        &mut doc,
+        RigOp::SetActiveSkin {
+            skin: skin.clone(),
+        },
+    );
+    let state3 = doc.rig_studio().expect("state after skin");
+    assert_eq!(state3.active_skin, skin);
+    let rev3 = current_rig_revision(&doc).expect("rig revision after skin");
+
+    // Invalid weights (negative, NaN, unknown bone) are rejected
+    // and preserve the persisted revision exactly.
+    for bad in [
+        RigOp::SetVertexWeight {
+            vertex: 0,
+            bone: dominant.clone(),
+            weight: -1.0,
+        },
+        RigOp::SetVertexWeight {
+            vertex: 0,
+            bone: dominant.clone(),
+            weight: f32::NAN,
+        },
+        RigOp::SetVertexWeight {
+            vertex: 0,
+            bone: StableId::new("no_such_bone"),
+            weight: 1.0,
+        },
+    ] {
+        assert!(
+            service.apply_op(&doc, Some(&rev3), &bad).is_err(),
+            "invalid weight op must fail: {bad:?}"
+        );
+        assert_eq!(
+            current_rig_revision(&doc).as_ref(),
+            Some(&rev3),
+            "invalid weight preserved the revision"
+        );
+    }
+}
+
+#[test]
+fn task760_ac3_instance_rotation_isolates_sibling_save_reload_and_undo() {
+    let service = task760_service();
+    let mut doc = empty_doc();
+    let created = task760_apply(
+        &service,
+        &mut doc,
+        RigOp::CreateFromTemplateSlug {
+            slug: "biped".to_string(),
+            size: 180.0,
+            seed: 42,
+        },
+    );
+    let def_id = created.state.definitions[0].id.clone();
+    let first = created.state.instances[0].id.clone();
+    task760_apply(
+        &service,
+        &mut doc,
+        RigOp::AddInstance {
+            definition_id: def_id,
+            instance_id: StableId::new("hero_b"),
+        },
+    );
+    task760_apply(
+        &service,
+        &mut doc,
+        RigOp::SelectInstance {
+            instance_id: first.clone(),
+        },
+    );
+    let rev_before = current_rig_revision(&doc).expect("revision before edit");
+    let state_before = doc.rig_studio().expect("state before edit");
+    let sibling_before = state_before
+        .instances
+        .iter()
+        .find(|i| i.id.as_str() == "hero_b")
+        .expect("hero_b")
+        .clone();
+    assert!(
+        sibling_before.pose.overrides.is_empty(),
+        "hero_b starts at rest pose"
+    );
+
+    // rig.set_instance_bone_rotation on A (selected), committed
+    // through the production processor so its inverse is captured.
+    let expected = current_rig_revision(&doc);
+    let outcome = service
+        .apply_op(
+            &doc,
+            expected.as_deref(),
+            &RigOp::SetInstanceBoneRotation {
+                instance_id: first.clone(),
+                bone: StableId::new("forearm_left"),
+                rotation_rad: 0.9,
+                snap_rad: 0.0,
+            },
+        )
+        .expect("instance rotation applies");
+    let inverse = editor_bevy::processor::apply(&mut doc, &outcome.envelope.command)
+        .expect("outcome envelope applies through the processor");
+    let edited = doc.rig_studio().expect("state after edit");
+    let a_rot = edited
+        .instances
+        .iter()
+        .find(|i| i.id == first)
+        .expect("instance A")
+        .pose
+        .overrides
+        .get(&StableId::new("forearm_left"))
+        .and_then(|o| o.rotation_rad)
+        .expect("A forearm override");
+    assert!((a_rot - 0.9).abs() < 1e-6, "A rotation {a_rot}");
+    let b_after = edited
+        .instances
+        .iter()
+        .find(|i| i.id.as_str() == "hero_b")
+        .expect("hero_b after edit")
+        .clone();
+    assert_eq!(b_after, sibling_before, "editing A left B intact");
+
+    // Save and reopen (document JSON roundtrip) preserves the
+    // A/B separation exactly.
+    let rev_edited = current_rig_revision(&doc).expect("revision after edit");
+    let json = serde_json::to_string(&doc).expect("document serializes");
+    let reopened: SceneDocument = serde_json::from_str(&json).expect("document reopens");
+    assert_eq!(
+        current_rig_revision(&reopened).as_ref(),
+        Some(&rev_edited),
+        "reopened document keeps the edited revision"
+    );
+    let reopened_state = reopened.rig_studio().expect("reopened rig state");
+    assert_eq!(reopened_state, edited, "reopened rig state equals edited state");
+
+    // Undo (processor inverse) reverts only the expected edit:
+    // A returns to the pre-edit pose, B stays byte-identical.
+    editor_bevy::processor::apply(&mut doc, &inverse).expect("undo applies");
+    let undone = doc.rig_studio().expect("state after undo");
+    assert_eq!(undone, state_before, "undo restored the pre-edit state");
+    assert_eq!(
+        current_rig_revision(&doc).as_ref(),
+        Some(&rev_before),
+        "undo restored the pre-edit revision"
+    );
+    let b_undone = undone
+        .instances
+        .iter()
+        .find(|i| i.id.as_str() == "hero_b")
+        .expect("hero_b after undo")
+        .clone();
+    assert_eq!(b_undone, sibling_before, "undo left B intact");
+}
