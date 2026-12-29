@@ -1,0 +1,38 @@
+---
+id: TASK-766
+title: Entregar un conjunto coherente de color, normales y emisión
+status: To Do
+assignee: []
+created_date: '2026-12-29T10:45:57Z'
+labels:
+  - estudios-2d
+  - atlas
+  - agent-first
+dependencies:
+  - TASK-764
+references:
+  - frontend/src/components/AtlasStudioPanel.tsx
+  - crates/editor-application/src/scene_cli/atlas_sprite.rs
+priority: medium
+ordinal: 766000
+workflow_history:
+  - at: '2026-12-29T10:45:58Z'
+    status: To Do
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+El mismo plan geométrico debe seguir siendo válido al publicar variantes de textura.
+
+Reutilizar TASK-221, TASK-224, TASK-385. Punto de entrada en frontend/src/components/AtlasStudioPanel.tsx.
+
+Un responsable por tarea. Coordinar cambios compartidos antes de escribir. Mantener el dominio en Rust y los adaptadores existentes. Verificar sobre la misma revisión con datos reproducibles y lectura posterior del efecto. Indicar comando, destino, evidencia y límites. No contar una operación ausente como éxito.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 Elegir mapas y variante, revisar ausencias antes de escribir y señalar el destino efectivo de cada hoja.
+- [ ] #2 Con atlas-pack-set comprobar coordenadas, pivotes, rotación y correspondencia entre mapas mediante lectura del manifiesto y píxeles de prueba asimétricos.
+- [ ] #3 Una dimensión incompatible produce diagnóstico por fuente y conserva la entrega anterior. En web sin host no anunciar archivos generados.
+<!-- AC:END -->

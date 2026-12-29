@@ -1,0 +1,38 @@
+---
+id: TASK-773
+title: Comprobar el contorno horneado contra los contactos de juego
+status: To Do
+assignee: []
+created_date: '2026-12-29T10:45:59Z'
+labels:
+  - estudios-2d
+  - física
+  - agent-first
+dependencies:
+  - TASK-772
+references:
+  - crates/editor-model/src/physics.rs
+  - crates/gameplay-runtime/src/collision.rs
+priority: high
+ordinal: 773000
+workflow_history:
+  - at: '2026-12-29T10:46:00Z'
+    status: To Do
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+Un contorno visible no demuestra que la colisión del Player lo consuma.
+
+Reutilizar TASK-223, TASK-613. Punto de entrada en crates/editor-model/src/physics.rs.
+
+Un responsable por tarea. Coordinar cambios compartidos antes de escribir. Mantener el dominio en Rust y los adaptadores existentes. Verificar sobre la misma revisión con datos reproducibles y lectura posterior del efecto. Indicar comando, destino, evidencia y límites. No contar una operación ausente como éxito.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 Mostrar para una pieza cóncava el contacto observado y contrastarlo con el contorno visible en el mismo tick.
+- [ ] #2 Repetir una cinta por runtime Rust y Player con una entrada en el hueco y otra sobre la pieza. Coinciden IDs, filtros y ticks de contacto.
+- [ ] #3 Si el destino no consume la geometría, bloquear la afirmación de compatibilidad y mostrar el motivo. Demostrar al menos una forma compatible sin sustituir el contorno por su caja.
+<!-- AC:END -->

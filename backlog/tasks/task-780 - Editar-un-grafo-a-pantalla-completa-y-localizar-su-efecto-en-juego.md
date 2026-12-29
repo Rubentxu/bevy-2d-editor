@@ -1,0 +1,38 @@
+---
+id: TASK-780
+title: Editar un grafo a pantalla completa y localizar su efecto en juego
+status: To Do
+assignee: []
+created_date: '2026-12-29T10:46:02Z'
+labels:
+  - estudios-2d
+  - lógica
+  - agent-first
+dependencies: []
+references:
+  - frontend/src/components/LogicGraphEditor.tsx
+  - frontend/src/components/RecipePicker.tsx
+  - crates/editor-bevy/src/logic_graph.rs
+priority: high
+ordinal: 780000
+workflow_history:
+  - at: '2026-12-29T10:46:02Z'
+    status: To Do
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+El grafo requiere paleta, lienzo y propiedades propios. Un nodo visible no acredita su efecto.
+
+Reutilizar TASK-593, TASK-595, TASK-596, TASK-615. Punto de entrada en frontend/src/components/LogicGraphEditor.tsx.
+
+Un responsable por tarea. Coordinar cambios compartidos antes de escribir. Mantener el dominio en Rust y los adaptadores existentes. Verificar sobre la misma revisión con datos reproducibles y lectura posterior del efecto. Indicar comando, destino, evidencia y límites. No contar una operación ausente como éxito.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 Abrir desde un actor, añadir una regla de movimiento y volver conservando nodo y encuadre. Seleccionar una activación lleva al sensor y actuador correctos.
+- [ ] #2 Reproducir la receta con logic.apply_command, logic.validate y logic.bind y comparar la acción observable de la misma entidad en Play y Player.
+- [ ] #3 Puente degradado o nodo incompatible informa el destino, conserva el último grafo y evita sondeos fallidos repetidos. Verificar reconexión.
+<!-- AC:END -->

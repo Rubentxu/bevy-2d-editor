@@ -1,0 +1,39 @@
+---
+id: TASK-774
+title: Editar relieve y normales en una vista iluminada del sprite
+status: To Do
+assignee: []
+created_date: '2026-12-29T10:46:00Z'
+labels:
+  - estudios-2d
+  - materiales
+  - agent-first
+dependencies:
+  - TASK-758
+references:
+  - crates/editor-model/src/sprite_illuminator.rs
+  - crates/editor-bevy/src/sprite_illuminator.rs
+  - crates/editor-application/src/scene_cli/atlas_sprite.rs
+priority: medium
+ordinal: 774000
+workflow_history:
+  - at: '2026-12-29T10:46:00Z'
+    status: To Do
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+El modelo y la ruta nativa existen. Falta comparar la respuesta visual sobre el mismo recurso.
+
+Reutilizar TASK-224. Punto de entrada en crates/editor-model/src/sprite_illuminator.rs.
+
+Un responsable por tarea. Coordinar cambios compartidos antes de escribir. Mantener el dominio en Rust y los adaptadores existentes. Verificar sobre la misma revisión con datos reproducibles y lectura posterior del efecto. Indicar comando, destino, evidencia y límites. No contar una operación ausente como éxito.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 En Iluminación a ventana completa alternar color, relieve, normales y emisión. Mover la luz sobre dos pendientes invierte el lado iluminado sin ensuciar el documento.
+- [ ] #2 Misma entrada y parámetros en el servicio y en illuminator-pack-set generan mapas equivalentes por píxel. Documentar la orientación del eje vertical.
+- [ ] #3 Editar, cancelar y volver a abrir. Verificar que cambiar la luz de prueba no modifica el hash y que un destino sin material informa el límite.
+<!-- AC:END -->
