@@ -1,11 +1,11 @@
 ---
 id: TASK-767
 title: Editar clips de Sprite2D sin mezclarlos con las pistas del esqueleto
-status: In Progress
+status: Done
 assignee:
   - mcode-goal
 created_date: '2026-12-29T10:45:58Z'
-updated_date: '2026-12-29T21:10:39Z'
+updated_date: '2026-12-29T22:39:04Z'
 labels:
   - estudios-2d
   - animación
@@ -50,3 +50,9 @@ Reserved by mcode-goal child (muse-ember-1.1) in worktree /var/tmp/mcode-767 bra
 
 ---
 <!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Receipts quick+contracts valid for HEAD 9d9cb6ea74b0 tree 412cf1f7d4ac; closed via scripts/backlog-close.mjs 2026-12-29. TASK-767 rebased onto origin/main 9b667ae HEAD=9d9cb6e tree=412cf1f7d4ac72059a85282fbfbad193c43e17675872507494c27930610a8787; inventory measured specs 296/296 configs 101/85 node 33 union 205; budget --check PASS; inventory.test.mjs 126/126; WASM dev rebuilt + editor-scene-cli rebuilt (alsa shim); focal playwright task767 1 passed 38.1s; logic_animation_cli 5 passed; quick+contracts receipts PASS (opensandbox-provider-tests NOT_RUN 0/16); push ff 9b667ae..9d9cb6e verified
+<!-- SECTION:FINAL_SUMMARY:END -->
