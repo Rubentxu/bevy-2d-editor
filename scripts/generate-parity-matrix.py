@@ -176,6 +176,12 @@ RIG_EVIDENCE = {
         "(none exist; no node_modules in this gate)"
     ),
     "mcp": "PASS — tests/rig_parity.rs path D (real editor-mcp-server stdio binary)",
+    "webmcp_pass": (
+        "PASS — frontend/tests/webmcp-real-session.spec.ts (TASK-794 real "
+        "browser CDP WebMCP.invokeTool vs GUI and shared golden "
+        "tests/fixtures/rig-webmcp-golden.json, proved equal to service/CLI/MCP "
+        "by tests/rig_parity.rs)"
+    ),
     "webmcp": "NOT_RUN — no WebMcp passport surface (declared exception)",
     "codemode": (
         "allowlist PASS (derived_codemode_tools; code_mode gate); "
@@ -188,7 +194,7 @@ RIG_EVIDENCE = {
 # and the surface(s) with no adapter or no inventory entry.
 STUDIO_AUDIT = [
     ("Rigging Studio", "RigService (editor-application) + RigOp contract (editor-model) + Bevy runtime (TASK-237)",
-     "inventoried TASK-238 (13 rig.* entries); CLI/MCP/CodeMode executed, GUI bridge partial, WebMCP none"),
+     "inventoried TASK-238 (13 rig.* entries); CLI/MCP/CodeMode executed, GUI bridge partial; WebMCP TASK-794 on exactly 3 ops (rig.get, rig.edit_clip_rotation_key, rig.set_instance_bone_rotation) via real-browser spec + shared golden; remaining 10 ops declared exception"),
     ("Sprite Studio", "wasm_sprite_studio bridge; sprite_cli sidecar library; scene-cli sprite-* subcommands exist",
      "GAP: zero inventory entries — no passport, no derived MCP/CodeMode/WebMCP tools"),
     ("Atlas Studio", "wasm_atlas_studio bridge; atlas_cli library; scene-cli atlas-* subcommands exist",
@@ -425,12 +431,20 @@ def main() -> int:
             if "gui" in passport["surfaces"]
             else RIG_EVIDENCE["gui_gap"]
         )
+        # TASK-794: the three rig ops carrying a WebMcp passport
+        # declare their real-browser evidence; the remaining rig
+        # ops keep the declared exception.
+        webmcp_ev = (
+            RIG_EVIDENCE["webmcp_pass"]
+            if "web-mcp" in passport["surfaces"]
+            else RIG_EVIDENCE["webmcp"]
+        )
         cells = {
             "GUI": gui_ev,
             "CLI": RIG_EVIDENCE["cli"],
             "SDK": RIG_EVIDENCE["sdk"],
             "MCP": RIG_EVIDENCE["mcp"],
-            "WebMCP": RIG_EVIDENCE["webmcp"],
+            "WebMCP": webmcp_ev,
             "Code Mode": RIG_EVIDENCE["codemode"],
         }
         # No evidence cell may claim PASS on a surface the passport

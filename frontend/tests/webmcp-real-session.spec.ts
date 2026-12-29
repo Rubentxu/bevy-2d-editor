@@ -34,6 +34,16 @@
  * (`build.plan` / `build.prepare` / `build.verify` over CDP;
  * `build.execute` must stay unannounced without a linked host).
  *
+ * TASK-794 adds the rig lane: `rig.get`,
+ * `rig.set_instance_bone_rotation` and `rig.edit_clip_rotation_key`
+ * over the real graphic session, contrasted against the shared Rust
+ * golden (`crates/editor-application/tests/fixtures/
+ * rig-webmcp-golden.json`, proven service == CLI == MCP in
+ * `rig_parity.rs`) from the same initial input on both the WebMCP and
+ * GUI lanes, covering stale revision, unknown instance/bone, session
+ * change and per-channel permission metadata. Focal launcher:
+ * `playwright.task794.config.ts` (own vite port 53794).
+ *
  * Run (from `frontend/`):
  *   npx playwright test tests/webmcp-real-session.spec.ts --workers=1
  *
@@ -50,6 +60,7 @@ import {
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { fileURLToPath } from "node:url";
 import { waitForEditorReady } from "./helpers/waitForEditorReady";
 
 const CHROME_151 = path.join(
@@ -119,6 +130,9 @@ const EXPECTED_TOOL_NAMES_SORTED = [
   "inspect",
   "playground.run",
   "playground.snapshot",
+  "rig.edit_clip_rotation_key",
+  "rig.get",
+  "rig.set_instance_bone_rotation",
   "runtime.batch",
   "runtime.cancel",
   "runtime.close",
@@ -168,8 +182,7 @@ type WebMcpClient = Awaited<
 
 async function loadCustomScene(page: Page): Promise<void> {
   await page.waitForFunction(
-    () =>
-      typeof (window as any).__editorTest__?.load_scene_json === "function",
+    () => typeof (window as any).__editorTest__?.load_scene_json === "function",
     undefined,
     { timeout: WASM_LOAD_TIMEOUT },
   );
@@ -401,17 +414,12 @@ test.describe("WebMCP real session (TASK-196)", { tag: ["@full"] }, () => {
         "build.prepare: typed confirmation_required",
       ).toBe("confirmation_required");
       if (buildPlan.phase === "planned") {
-        const prepared = await invokeTool(
-          client,
-          frameId,
-          "build.prepare",
-          {
-            destination: "dist/games/webmcp-real",
-            confirm_destination: true,
-            confirm_execution: true,
-            expected_revision: buildIdentity.revision,
-          },
-        );
+        const prepared = await invokeTool(client, frameId, "build.prepare", {
+          destination: "dist/games/webmcp-real",
+          confirm_destination: true,
+          confirm_execution: true,
+          expected_revision: buildIdentity.revision,
+        });
         expect(
           prepared.ok,
           `build.prepare payload: ${JSON.stringify(prepared)}`,
@@ -481,6 +489,673 @@ test.describe("WebMCP real session (TASK-196)", { tag: ["@full"] }, () => {
       // GUI path untouched: scene loads and renders in the hierarchy.
       await loadCustomScene(page);
       expect(pageErrors, "no page errors on the fallback GUI path").toEqual([]);
+      await context.close();
+    } finally {
+      await browser.close();
+    }
+  });
+});
+
+// ── TASK-794: rig lane over the real graphic session ─────────────
+
+interface RigGolden {
+  scene: { scene_id: string; name: string };
+  steps: Array<{
+    tool: string;
+    rig_revision: string;
+    changed: string[];
+  }>;
+  errors: {
+    stale_revision: {
+      code: string;
+      message: string;
+      expected_revision: string;
+      actual_revision: string;
+    };
+    unknown_instance: { code: string; message: string; instance: string };
+    unknown_bone: { code: string; message: string };
+  };
+  final: {
+    summary: Record<string, unknown>;
+    definition_id: string;
+    default_instance: string;
+    default_instance_overrides: Record<string, unknown>;
+    hero_b_overrides: Record<string, unknown>;
+    hero_b_chest_clip_key0: number;
+  };
+}
+
+/**
+ * TASK-794 shared golden, proved equal to the Rust service, CLI
+ * dispatch and real MCP stdio binary by
+ * `crates/editor-application/tests/rig_parity.rs`. Both browser
+ * lanes below replay its scenario from the same initial scene and
+ * compare their revisions, effect fields and typed errors against
+ * it — never GUI against WebMCP alone.
+ */
+const SPEC_DIR = path.dirname(fileURLToPath(import.meta.url));
+const RIG_GOLDEN: RigGolden = JSON.parse(
+  fs.readFileSync(
+    path.resolve(
+      SPEC_DIR,
+      "../../crates/editor-application/tests/fixtures/rig-webmcp-golden.json",
+    ),
+    "utf-8",
+  ),
+) as RigGolden;
+
+const RIG_SCENE = {
+  version: "0.1",
+  scene_id: "webmcp-rig",
+  name: "WebMCP Rig",
+  entities: [
+    {
+      id: "rig-target",
+      name: "RigTarget",
+      components: [
+        { type_id: "editor.Name", values: { name: "RigTarget" } },
+        {
+          type_id: "editor.Transform2D",
+          values: {
+            translation: { x: 0, y: 0 },
+            rotation: 0,
+            scale: { x: 1, y: 1 },
+          },
+        },
+      ],
+    },
+  ],
+};
+
+const RIG_OTHER_SCENE = {
+  version: "0.1",
+  scene_id: "webmcp-rig-other",
+  name: "Other Rig Scene",
+  entities: [
+    {
+      id: "rig-other-target",
+      name: "OtherTarget",
+      components: [
+        { type_id: "editor.Name", values: { name: "OtherTarget" } },
+        {
+          type_id: "editor.Transform2D",
+          values: {
+            translation: { x: 0, y: 0 },
+            rotation: 0,
+            scale: { x: 1, y: 1 },
+          },
+        },
+      ],
+    },
+  ],
+};
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return typeof value === "object" && value !== null
+    ? (value as Record<string, unknown>)
+    : {};
+}
+
+/** Call one production bridge function exposed via __editorTest__. */
+async function bridgeCall(
+  page: Page,
+  name: string,
+  args: unknown[],
+): Promise<Record<string, unknown>> {
+  const raw: unknown = await page.evaluate(
+    ({ bridgeName, bridgeArgs }) => {
+      const test = (
+        window as unknown as {
+          __editorTest__?: Record<string, (...a: unknown[]) => unknown>;
+        }
+      ).__editorTest__;
+      const fn = test?.[bridgeName];
+      if (typeof fn !== "function") {
+        throw new Error(`__editorTest__.${bridgeName} is not available`);
+      }
+      return fn(...bridgeArgs);
+    },
+    { bridgeName: name, bridgeArgs: args },
+  );
+  if (typeof raw === "string") {
+    return JSON.parse(raw) as Record<string, unknown>;
+  }
+  return asRecord(raw);
+}
+
+async function loadRigScene(
+  page: Page,
+  scene: Record<string, unknown>,
+  visibleText: string,
+): Promise<void> {
+  await page.waitForFunction(
+    () =>
+      typeof (
+        window as unknown as {
+          __editorTest__?: { load_scene_json?: unknown };
+        }
+      ).__editorTest__?.load_scene_json === "function",
+    undefined,
+    { timeout: WASM_LOAD_TIMEOUT },
+  );
+  await page.evaluate((sceneJson) => {
+    const test = (
+      window as unknown as {
+        __editorTest__?: { load_scene_json?: (json: string) => unknown };
+      }
+    ).__editorTest__;
+    test?.load_scene_json?.(JSON.stringify(sceneJson));
+  }, scene);
+  await expect(page.locator(`text=${visibleText}`).first()).toBeVisible({
+    timeout: 30_000,
+  });
+}
+
+async function readRigStudio(page: Page): Promise<Record<string, unknown>> {
+  const payload = await bridgeCall(page, "get_rig_studio", []);
+  expect(payload.ok, `get_rig_studio: ${JSON.stringify(payload)}`).toBe(true);
+  return payload;
+}
+
+async function rigState(page: Page): Promise<Record<string, unknown>> {
+  const payload = await readRigStudio(page);
+  expect(payload.state, "rig state present").toBeTruthy();
+  return asRecord(payload.state);
+}
+
+function instanceById(
+  state: Record<string, unknown>,
+  id: string,
+): Record<string, unknown> {
+  const instances = (state.instances as Record<string, unknown>[]) ?? [];
+  const found = instances.find((instance) => instance.id === id);
+  expect(found, `instance ${id} present`).toBeTruthy();
+  return asRecord(found);
+}
+
+function overrides(
+  state: Record<string, unknown>,
+  instanceId: string,
+): Record<string, unknown> {
+  const pose = asRecord(instanceById(state, instanceId).pose);
+  return asRecord(pose.overrides);
+}
+
+function chestKeyValue(
+  state: Record<string, unknown>,
+  instanceId: string,
+  clipName: string,
+  bone: string,
+  keyIndex: number,
+): unknown {
+  const clips = (instanceById(state, instanceId).clips ?? []) as Record<
+    string,
+    unknown
+  >[];
+  const clip = clips.find((candidate) => candidate.name === clipName);
+  expect(clip, `clip ${clipName} present`).toBeTruthy();
+  const tracks = (asRecord(clip).tracks ?? []) as Record<string, unknown>[];
+  const track = tracks.find((candidate) => candidate.bone === bone);
+  expect(track, `track ${bone} present`).toBeTruthy();
+  const rotation = (asRecord(track).rotation ?? []) as Record<
+    string,
+    unknown
+  >[];
+  return rotation[keyIndex]?.rotation_rad;
+}
+
+/**
+ * Setup shared by GUI and WebMCP: create the biped (seed 42), add the
+ * second instance `hero_b` and bake the `walk` clip through the
+ * production bridge. Every step must land on the native golden
+ * revision — a WASM/native divergence fails here, not silently.
+ */
+async function setupRigScenario(page: Page): Promise<void> {
+  const created = await bridgeCall(page, "rig_studio_create_template", [
+    "biped",
+    180,
+    "",
+    false,
+  ]);
+  expect(created.ok, `rig create: ${JSON.stringify(created)}`).toBe(true);
+  expect(
+    created.revision,
+    "browser WASM create revision equals the native golden",
+  ).toBe(RIG_GOLDEN.steps[0].rig_revision);
+  expect(asRecord(created.delta).changed).toEqual(RIG_GOLDEN.steps[0].changed);
+
+  const added = await bridgeCall(page, "rig_studio_add_instance", [
+    RIG_GOLDEN.final.definition_id,
+    "hero_b",
+    created.revision,
+    false,
+  ]);
+  expect(added.ok, `rig add instance: ${JSON.stringify(added)}`).toBe(true);
+  expect(added.revision).toBe(RIG_GOLDEN.steps[1].rig_revision);
+  expect(asRecord(added.delta).changed).toEqual(RIG_GOLDEN.steps[1].changed);
+
+  const walked = await bridgeCall(page, "rig_studio_generate_walk", [
+    "walk",
+    added.revision,
+    false,
+  ]);
+  expect(walked.ok, `rig walk: ${JSON.stringify(walked)}`).toBe(true);
+  expect(walked.revision).toBe(RIG_GOLDEN.steps[2].rig_revision);
+  expect(asRecord(walked.delta).changed).toEqual(RIG_GOLDEN.steps[2].changed);
+}
+
+test.describe("WebMCP rig lane (TASK-794)", { tag: ["@full"] }, () => {
+  test("rig tools over the real graphic session match the GUI and MCP golden", async ({}, testInfo) => {
+    test.setTimeout(300_000);
+    const chromePath = resolveChromiumOrSkip(testInfo);
+    if (!chromePath) return;
+
+    const browser = await chromium.launch({
+      executablePath: chromePath,
+      headless: true,
+      args: WEBMCP_FLAGS,
+    });
+    try {
+      const context = await browser.newContext();
+      const page = await context.newPage();
+      const pageErrors: string[] = [];
+      page.on("pageerror", (error) => pageErrors.push(String(error)));
+
+      const client = (await context.newCDPSession(
+        page,
+      )) as unknown as WebMcpClient;
+      const discovered = new Map<string, CdpToolInfo>();
+      let frameId = "";
+      (
+        client as unknown as {
+          on: (
+            event: string,
+            handler: (e: { tools: CdpToolInfo[] }) => void,
+          ) => void;
+        }
+      ).on("WebMCP.toolsAdded", (event) => {
+        for (const tool of event.tools) {
+          discovered.set(tool.name, tool);
+          if (tool.frameId) frameId = tool.frameId;
+        }
+      });
+      await client.send("WebMCP.enable" as never, {} as never);
+
+      await page.goto("/?skip-welcome=1");
+      await expect(page.locator('[data-testid="topbar"]')).toBeVisible({
+        timeout: WASM_LOAD_TIMEOUT,
+      });
+      await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
+      await expect
+        .poll(() => discovered.size, { timeout: 30_000 })
+        .toBe(EXPECTED_TOOL_NAMES_SORTED.length);
+      expect(
+        discovered.has("rig.get") &&
+          discovered.has("rig.edit_clip_rotation_key") &&
+          discovered.has("rig.set_instance_bone_rotation"),
+        "three rig tools announced over CDP",
+      ).toBe(true);
+      expect(frameId, "toolsAdded carries a frameId for invocation").not.toBe(
+        "",
+      );
+
+      // Initial input shared by every channel: a rig-less scene.
+      await loadRigScene(page, RIG_SCENE, "RigTarget");
+      const emptyRead = await readRigStudio(page);
+      expect(emptyRead.state, "no rig before the scenario").toBeNull();
+      expect(emptyRead.revision, "no revision before the scenario").toBeNull();
+
+      // ── WebMCP lane (AC1) ──────────────────────────────────────
+      await setupRigScenario(page);
+      const initialGet = await invokeTool(client, frameId, "rig.get", {});
+      expect(
+        initialGet.ok,
+        `rig.get payload: ${JSON.stringify(initialGet)}`,
+      ).toBe(true);
+      expect(initialGet.tool).toBe("rig.get");
+      expect(initialGet.scene_id).toBe(RIG_GOLDEN.scene.scene_id);
+      expect(initialGet.name).toBe(RIG_GOLDEN.scene.name);
+      expect(initialGet.rig_revision).toBe(RIG_GOLDEN.steps[2].rig_revision);
+      expect(initialGet.rig).toEqual({
+        ...RIG_GOLDEN.final.summary,
+        rig_revision: RIG_GOLDEN.steps[2].rig_revision,
+      });
+
+      // Edit the chest key of the walk clip with the observed rig
+      // revision; the snapshot proves the effect on the selected
+      // instance and the sibling instance stays untouched.
+      const edit = await invokeTool(
+        client,
+        frameId,
+        "rig.edit_clip_rotation_key",
+        {
+          clip_name: "walk",
+          bone: "chest",
+          key_index: 0,
+          rotation_rad: 0.5,
+          expected_revision: initialGet.rig_revision,
+          expected_scene_id: initialGet.scene_id,
+          include_snapshot: true,
+        },
+      );
+      expect(edit.ok, `edit key payload: ${JSON.stringify(edit)}`).toBe(true);
+      expect(edit.tool).toBe("rig.edit_clip_rotation_key");
+      expect(edit.scene_id).toBe(RIG_GOLDEN.scene.scene_id);
+      expect(edit.rig_revision).toBe(RIG_GOLDEN.steps[3].rig_revision);
+      expect(edit.delta).toEqual({
+        before_revision: RIG_GOLDEN.steps[2].rig_revision,
+        after_revision: RIG_GOLDEN.steps[3].rig_revision,
+        changed: RIG_GOLDEN.steps[3].changed,
+      });
+      expect(edit.response_mode).toBe("snapshot");
+      let state = await rigState(page);
+      expect(chestKeyValue(state, "hero_b", "walk", "chest", 0)).toBeCloseTo(
+        RIG_GOLDEN.final.hero_b_chest_clip_key0,
+        6,
+      );
+      expect(overrides(state, RIG_GOLDEN.final.default_instance)).toEqual(
+        RIG_GOLDEN.final.default_instance_overrides,
+      );
+
+      // Rotate hero_b's chest: hero_b changes; the default instance
+      // and the clip key remain exactly as they were.
+      const rotated = await invokeTool(
+        client,
+        frameId,
+        "rig.set_instance_bone_rotation",
+        {
+          instance_id: "hero_b",
+          bone: "chest",
+          rotation_rad: 0.75,
+          expected_revision: edit.rig_revision,
+          expected_scene_id: initialGet.scene_id,
+          include_snapshot: true,
+        },
+      );
+      expect(
+        rotated.ok,
+        `rotate bone payload: ${JSON.stringify(rotated)}`,
+      ).toBe(true);
+      expect(rotated.tool).toBe("rig.set_instance_bone_rotation");
+      expect(rotated.scene_id).toBe(RIG_GOLDEN.scene.scene_id);
+      expect(rotated.rig_revision).toBe(RIG_GOLDEN.steps[4].rig_revision);
+      expect(rotated.delta).toEqual({
+        before_revision: RIG_GOLDEN.steps[3].rig_revision,
+        after_revision: RIG_GOLDEN.steps[4].rig_revision,
+        changed: RIG_GOLDEN.steps[4].changed,
+      });
+      expect(rotated.response_mode).toBe("snapshot");
+      state = await rigState(page);
+      expect(overrides(state, "hero_b")).toEqual(
+        RIG_GOLDEN.final.hero_b_overrides,
+      );
+      expect(overrides(state, RIG_GOLDEN.final.default_instance)).toEqual(
+        RIG_GOLDEN.final.default_instance_overrides,
+      );
+      expect(chestKeyValue(state, "hero_b", "walk", "chest", 0)).toBeCloseTo(
+        RIG_GOLDEN.final.hero_b_chest_clip_key0,
+        6,
+      );
+      const webmcpFinalState = state;
+
+      const readBack = await invokeTool(client, frameId, "rig.get", {});
+      expect(
+        readBack.ok,
+        `rig.get readback payload: ${JSON.stringify(readBack)}`,
+      ).toBe(true);
+      expect(readBack.rig_revision).toBe(RIG_GOLDEN.steps[4].rig_revision);
+      expect(readBack.rig).toEqual(RIG_GOLDEN.final.summary);
+
+      // ── AC2/AC3: typed errors over WebMCP ──────────────────────
+      // Stale revision: typed revision_conflict carrying the Rust
+      // message and expected/actual revisions; nothing mutates.
+      const stale = await invokeTool(
+        client,
+        frameId,
+        "rig.set_instance_bone_rotation",
+        {
+          instance_id: "hero_b",
+          bone: "chest",
+          rotation_rad: 0.9,
+          expected_revision: RIG_GOLDEN.steps[3].rig_revision,
+          expected_scene_id: RIG_GOLDEN.scene.scene_id,
+        },
+      );
+      expect(stale.ok, `stale payload: ${JSON.stringify(stale)}`).toBe(false);
+      expect(stale.tool).toBe("rig.set_instance_bone_rotation");
+      const staleError = asRecord(stale.error);
+      expect(staleError.cause).toBe(RIG_GOLDEN.errors.stale_revision.code);
+      expect(staleError.message).toBe(RIG_GOLDEN.errors.stale_revision.message);
+      expect(staleError.expected_revision).toBe(
+        RIG_GOLDEN.errors.stale_revision.expected_revision,
+      );
+      expect(staleError.actual_revision).toBe(
+        RIG_GOLDEN.errors.stale_revision.actual_revision,
+      );
+      let afterRefusal = await readRigStudio(page);
+      expect(afterRefusal.revision).toBe(RIG_GOLDEN.steps[4].rig_revision);
+      expect(overrides(asRecord(afterRefusal.state), "hero_b")).toEqual(
+        RIG_GOLDEN.final.hero_b_overrides,
+      );
+
+      // Unknown instance: typed unknown_instance naming the instance.
+      const unknownInstance = await invokeTool(
+        client,
+        frameId,
+        "rig.set_instance_bone_rotation",
+        {
+          instance_id: "no-such-inst",
+          bone: "chest",
+          rotation_rad: 0.1,
+          expected_revision: RIG_GOLDEN.steps[4].rig_revision,
+          expected_scene_id: RIG_GOLDEN.scene.scene_id,
+        },
+      );
+      expect(
+        unknownInstance.ok,
+        `unknown instance payload: ${JSON.stringify(unknownInstance)}`,
+      ).toBe(false);
+      const unknownInstanceError = asRecord(unknownInstance.error);
+      expect(unknownInstanceError.cause).toBe("unknown_instance");
+      expect(unknownInstanceError.message).toBe(
+        RIG_GOLDEN.errors.unknown_instance.message,
+      );
+      expect(unknownInstanceError.instance).toBe(
+        RIG_GOLDEN.errors.unknown_instance.instance,
+      );
+
+      // Unknown bone: typed invalid_input with the Rust message.
+      const unknownBone = await invokeTool(
+        client,
+        frameId,
+        "rig.set_instance_bone_rotation",
+        {
+          instance_id: "hero_b",
+          bone: "no-such-bone",
+          rotation_rad: 0.1,
+          expected_revision: RIG_GOLDEN.steps[4].rig_revision,
+          expected_scene_id: RIG_GOLDEN.scene.scene_id,
+        },
+      );
+      expect(
+        unknownBone.ok,
+        `unknown bone payload: ${JSON.stringify(unknownBone)}`,
+      ).toBe(false);
+      const unknownBoneError = asRecord(unknownBone.error);
+      expect(unknownBoneError.cause).toBe("invalid_input");
+      expect(unknownBoneError.message).toBe(
+        RIG_GOLDEN.errors.unknown_bone.message,
+      );
+      afterRefusal = await readRigStudio(page);
+      expect(afterRefusal.revision).toBe(RIG_GOLDEN.steps[4].rig_revision);
+      expect(overrides(asRecord(afterRefusal.state), "hero_b")).toEqual(
+        RIG_GOLDEN.final.hero_b_overrides,
+      );
+
+      // AC3 permission, identified by channel: the WebMCP surface
+      // declares the permission each rig tool would require; the
+      // local graphic session has no permission tier (advisory
+      // metadata, docs/security-mcp-codemode-identity.md). Real
+      // enforcement is the MCP server's --read-only gate, proved in
+      // crates/editor-application/tests/rig_parity.rs.
+      const describedGet = await invokeTool(client, frameId, "describe", {
+        id: "rig.get",
+      });
+      expect(describedGet.ok).toBe(true);
+      expect(describedGet.effect).toBe("read");
+      expect(describedGet.required_permission).toBe("project.read");
+      expect(describedGet.webmcp_tool).toBe("rig.get");
+      for (const rigTool of [
+        "rig.edit_clip_rotation_key",
+        "rig.set_instance_bone_rotation",
+      ]) {
+        const described = await invokeTool(client, frameId, "describe", {
+          id: rigTool,
+        });
+        expect(described.ok).toBe(true);
+        expect(described.effect).toBe("external-write");
+        expect(described.required_permission).toBe("project.external-write");
+        expect(described.webmcp_tool).toBe(rigTool);
+      }
+
+      // AC3 session change: scene B holds its own rig at revision
+      // r3 (the revision the caller holds). Only the scene token
+      // from rig.get catches the switch; scene B stays untouched.
+      await loadRigScene(page, RIG_OTHER_SCENE, "OtherTarget");
+      await setupRigScenario(page);
+      const otherBefore = await readRigStudio(page);
+      expect(otherBefore.revision).toBe(RIG_GOLDEN.steps[2].rig_revision);
+      const moved = await invokeTool(
+        client,
+        frameId,
+        "rig.set_instance_bone_rotation",
+        {
+          instance_id: "hero_b",
+          bone: "chest",
+          rotation_rad: 2.0,
+          expected_revision: otherBefore.revision,
+          expected_scene_id: RIG_GOLDEN.scene.scene_id,
+        },
+      );
+      expect(moved.ok, `session change payload: ${JSON.stringify(moved)}`).toBe(
+        false,
+      );
+      const movedError = asRecord(moved.error);
+      expect(movedError.cause).toBe("session_changed");
+      expect(movedError.expected_scene_id).toBe(RIG_GOLDEN.scene.scene_id);
+      expect(movedError.actual_scene_id).toBe("webmcp-rig-other");
+      const otherAfter = await readRigStudio(page);
+      expect(otherAfter.revision).toBe(RIG_GOLDEN.steps[2].rig_revision);
+      expect(overrides(asRecord(otherAfter.state), "hero_b")).toEqual({});
+      expect(
+        overrides(
+          asRecord(otherAfter.state),
+          RIG_GOLDEN.final.default_instance,
+        ),
+      ).toEqual({});
+      const otherGet = await invokeTool(client, frameId, "rig.get", {});
+      expect(otherGet.ok).toBe(true);
+      expect(otherGet.scene_id).toBe("webmcp-rig-other");
+      expect(otherGet.rig_revision).toBe(RIG_GOLDEN.steps[2].rig_revision);
+
+      // ── GUI lane from the same initial input (AC2) ─────────────
+      // Reset to the same rig-less scene, replay the same setup and
+      // the same two mutations through the production GUI bridge.
+      await loadRigScene(page, RIG_SCENE, "RigTarget");
+      await setupRigScenario(page);
+      const guiBefore = await readRigStudio(page);
+      expect(guiBefore.revision).toBe(RIG_GOLDEN.steps[2].rig_revision);
+      const guiEdit = await bridgeCall(page, "rig_studio_edit_key", [
+        "walk",
+        "chest",
+        0,
+        0.5,
+        guiBefore.revision,
+        true,
+      ]);
+      expect(guiEdit.ok, `GUI edit key: ${JSON.stringify(guiEdit)}`).toBe(true);
+      expect(guiEdit.revision).toBe(RIG_GOLDEN.steps[3].rig_revision);
+      expect(asRecord(guiEdit.delta).changed).toEqual(
+        RIG_GOLDEN.steps[3].changed,
+      );
+      expect(guiEdit.response_mode).toBe("snapshot");
+      const guiRotated = await bridgeCall(
+        page,
+        "rig_studio_set_instance_bone_rotation",
+        ["hero_b", "chest", 0.75, 0, guiEdit.revision, true],
+      );
+      expect(guiRotated.ok, `GUI rotate: ${JSON.stringify(guiRotated)}`).toBe(
+        true,
+      );
+      expect(guiRotated.revision).toBe(RIG_GOLDEN.steps[4].rig_revision);
+      expect(asRecord(guiRotated.delta).changed).toEqual(
+        RIG_GOLDEN.steps[4].changed,
+      );
+      const guiState = await rigState(page);
+      expect(guiState, "GUI and WebMCP final rig states are identical").toEqual(
+        webmcpFinalState,
+      );
+      expect(overrides(guiState, "hero_b")).toEqual(
+        RIG_GOLDEN.final.hero_b_overrides,
+      );
+      expect(overrides(guiState, RIG_GOLDEN.final.default_instance)).toEqual(
+        RIG_GOLDEN.final.default_instance_overrides,
+      );
+      expect(chestKeyValue(guiState, "hero_b", "walk", "chest", 0)).toBeCloseTo(
+        RIG_GOLDEN.final.hero_b_chest_clip_key0,
+        6,
+      );
+
+      // The GUI bridge error objects are byte-equal to the golden
+      // (the same Rust service objects the WebMCP errors preserve
+      // through their typed cause/message/fields).
+      const guiStale = await bridgeCall(
+        page,
+        "rig_studio_set_instance_bone_rotation",
+        ["hero_b", "chest", 0.9, 0, RIG_GOLDEN.steps[3].rig_revision, false],
+      );
+      expect(guiStale.ok).toBe(false);
+      expect(guiStale.error).toEqual(RIG_GOLDEN.errors.stale_revision);
+      const guiUnknownInstance = await bridgeCall(
+        page,
+        "rig_studio_set_instance_bone_rotation",
+        [
+          "no-such-inst",
+          "chest",
+          0.1,
+          0,
+          RIG_GOLDEN.steps[4].rig_revision,
+          false,
+        ],
+      );
+      expect(guiUnknownInstance.ok).toBe(false);
+      expect(guiUnknownInstance.error).toEqual(
+        RIG_GOLDEN.errors.unknown_instance,
+      );
+      const guiUnknownBone = await bridgeCall(
+        page,
+        "rig_studio_set_instance_bone_rotation",
+        [
+          "hero_b",
+          "no-such-bone",
+          0.1,
+          0,
+          RIG_GOLDEN.steps[4].rig_revision,
+          false,
+        ],
+      );
+      expect(guiUnknownBone.ok).toBe(false);
+      expect(guiUnknownBone.error).toEqual(RIG_GOLDEN.errors.unknown_bone);
+      const guiAfter = await readRigStudio(page);
+      expect(guiAfter.revision).toBe(RIG_GOLDEN.steps[4].rig_revision);
+      expect(overrides(asRecord(guiAfter.state), "hero_b")).toEqual(
+        RIG_GOLDEN.final.hero_b_overrides,
+      );
+
+      expect(
+        pageErrors,
+        "no page errors during the rig WebMCP session",
+      ).toEqual([]);
       await context.close();
     } finally {
       await browser.close();

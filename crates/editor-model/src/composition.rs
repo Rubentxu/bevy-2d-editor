@@ -615,7 +615,7 @@ impl FramePlacement {
 // ─────────────────────────────────────────────────────────────────────────
 
 fn affine_forward(p: (f32, f32), t: Vec2, rot_rad: f32, s: Vec2) -> (f32, f32) {
-    let (sin, cos) = rot_rad.sin_cos();
+    let (sin, cos) = crate::det_math::sin_cos(rot_rad);
     let sx = p.0 * s.x;
     let sy = p.1 * s.y;
     (t.x + cos * sx - sin * sy, t.y + sin * sx + cos * sy)
@@ -633,7 +633,7 @@ fn affine_inverse(
             s.x, s.y
         )));
     }
-    let (sin, cos) = rot_rad.sin_cos();
+    let (sin, cos) = crate::det_math::sin_cos(rot_rad);
     let dx = p.0 - t.x;
     let dy = p.1 - t.y;
     // Inverse rotation by -rot, then inverse scale.

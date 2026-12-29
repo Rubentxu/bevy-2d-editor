@@ -1218,6 +1218,27 @@ export interface WindowWithBridge {
     sceneAssetId: string | null,
   ) => Promise<string> | string;
   list_scene_component_schemas?: () => Promise<string> | string;
+  // ── Rig & Animation Studio (TASK-236/351; TASK-794 WebMCP lane) ──────────
+  // Thin JSON-string exports over the shared Rust RigService in the
+  // active graphic session; the WebMCP adapter executes the three
+  // derived rig tools through these without touching `window`.
+  get_rig_studio?: () => Promise<string> | string;
+  rig_studio_set_instance_bone_rotation?: (
+    instanceId: string,
+    bone: string,
+    rotationRad: number,
+    snapRad: number,
+    expectedRevision?: string | null,
+    includeSnapshot?: boolean,
+  ) => Promise<string> | string;
+  rig_studio_edit_key?: (
+    clipName: string,
+    bone: string,
+    keyIndex: number,
+    rotationRad: number,
+    expectedRevision?: string | null,
+    includeSnapshot?: boolean,
+  ) => Promise<string> | string;
   // ── Tilesets / AutoLayer ─────────────────────────────────────────────────
   list_tilesets?: () => Promise<string> | string;
   save_tileset?: (tilesetJson: string) => Promise<string> | string;

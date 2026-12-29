@@ -884,6 +884,7 @@
         "cli",
         "sdk",
         "mcp",
+        "web-mcp",
         "code-mode"
       ],
       "ui_only_surfaces": []
@@ -1037,6 +1038,7 @@
         "cli",
         "sdk",
         "mcp",
+        "web-mcp",
         "code-mode"
       ],
       "ui_only_surfaces": []
@@ -1088,6 +1090,7 @@
         "cli",
         "sdk",
         "mcp",
+        "web-mcp",
         "code-mode"
       ],
       "ui_only_surfaces": []
@@ -3088,6 +3091,7 @@
         "cli",
         "sdk",
         "mcp",
+        "web-mcp",
         "code-mode"
       ],
       "exception": null,
@@ -3259,6 +3263,7 @@
         "cli",
         "sdk",
         "mcp",
+        "web-mcp",
         "code-mode"
       ],
       "exception": null,
@@ -3316,6 +3321,7 @@
         "cli",
         "sdk",
         "mcp",
+        "web-mcp",
         "code-mode"
       ],
       "exception": null,

@@ -548,7 +548,7 @@ fn origin_of(world: &BTreeMap<StableId, Affine2D>, id: &StableId) -> RigPoint {
 /// (exact for similarity transforms; anisotropic ancestor scale
 /// distorts it — same declared domain as C05 IK).
 fn world_angle_of(affine: &Affine2D) -> f32 {
-    affine.b.atan2(affine.a)
+    crate::det_math::atan2(affine.b, affine.a)
 }
 
 fn wrap_angle(a: f32) -> f32 {
@@ -1661,7 +1661,7 @@ impl MotionGenerator {
     fn sample_idle(&self, params: IdleParams, t_ms: f32) -> Result<Pose, MotionError> {
         let mut b = self.builder();
         let phase = TAU * t_ms / params.period_ms;
-        let breath = phase.sin() * params.amplitude;
+        let breath = crate::det_math::sin(phase) * params.amplitude;
         for bone in bones_with_role(&self.skeleton, BoneRoleKind::Spine) {
             b.add_rotation(&bone.id, 0.020 * breath);
         }
@@ -1676,7 +1676,7 @@ impl MotionGenerator {
             b.add_rotation(&bone.id, -0.010 * breath);
         }
         for bone in bones_with_role(&self.skeleton, BoneRoleKind::Head) {
-            b.add_rotation(&bone.id, 0.018 * (phase + 1.0).sin() * params.amplitude);
+            b.add_rotation(&bone.id, 0.018 * crate::det_math::sin(phase + 1.0) * params.amplitude);
         }
         for bone in bones_with_role(&self.skeleton, BoneRoleKind::UpperArm) {
             b.add_rotation(&bone.id, 0.020 * breath);
@@ -1705,7 +1705,7 @@ impl MotionGenerator {
         } else {
             0.018 * self.shortest_leg()
         };
-        let bob = bob_amp * (TAU * 2.0 * phase).sin();
+        let bob = bob_amp * crate::det_math::sin(TAU * 2.0 * phase);
         let lean = if run { 0.16 } else { 0.04 } * facing;
         if let Some(root) = &self.root_bone {
             b.offset_translation(root, Vec2::new(0.0, -derived.hip_drop + bob));
@@ -1717,11 +1717,11 @@ impl MotionGenerator {
             .into_iter()
             .enumerate()
         {
-            let off = -lean * 0.5 + sway * (TAU * phase + i as f32 * 0.4).sin();
+            let off = -lean * 0.5 + sway * crate::det_math::sin(TAU * phase + i as f32 * 0.4);
             b.add_rotation(&bone.id, off);
         }
         for bone in bones_with_role(&self.skeleton, BoneRoleKind::Chest) {
-            let off = -lean * 0.5 - sway * 0.7 * (TAU * phase).sin();
+            let off = -lean * 0.5 - sway * 0.7 * crate::det_math::sin(TAU * phase);
             b.add_rotation(&bone.id, off);
         }
         for bone in bones_with_role(&self.skeleton, BoneRoleKind::Neck) {
@@ -1759,9 +1759,9 @@ impl MotionGenerator {
                     )
                 })
                 .unwrap_or(phase);
-            let swing = facing * arm_amp * (TAU * leg_phase_same_side).sin();
+            let swing = facing * arm_amp * crate::det_math::sin(TAU * leg_phase_same_side);
             b.add_rotation(&arm.root, -swing);
-            let flex = flex_sign(arm.side) * (0.30 + 0.15 * (TAU * leg_phase_same_side).cos());
+            let flex = flex_sign(arm.side) * (0.30 + 0.15 * crate::det_math::cos(TAU * leg_phase_same_side));
             b.add_rotation(&arm.middle, flex);
         }
         Ok(b.pose)
@@ -1785,7 +1785,7 @@ impl MotionGenerator {
             -derived.anticipate_drop * (1.0 - v) + derived.height * 4.0 * v * (1.0 - v)
         } else {
             let w = (u - 0.75) / 0.25;
-            -derived.land_drop * (PI * w).sin().max(0.0)
+            -derived.land_drop * crate::det_math::sin(PI * w).max(0.0)
         };
         if let Some(root) = &self.root_bone {
             b.offset_translation(root, Vec2::new(0.0, root_dy));
@@ -1793,7 +1793,7 @@ impl MotionGenerator {
         // Airborne tuck weight: 0 at takeoff/land boundaries.
         let tuck = if (0.25..0.75).contains(&u) {
             let v = (u - 0.25) / 0.5;
-            (PI * v).sin().max(0.0)
+            crate::det_math::sin(PI * v).max(0.0)
         } else {
             0.0
         };
@@ -1838,7 +1838,7 @@ impl MotionGenerator {
         t_ms: f32,
     ) -> Result<Pose, MotionError> {
         let u = (t_ms / params.duration_ms).clamp(0.0, 1.0);
-        let envelope = (PI * u).sin().max(0.0);
+        let envelope = crate::det_math::sin(PI * u).max(0.0);
         let amount = params.amount * envelope;
         let mut b = self.builder();
         if let Some(root) = &self.root_bone {
@@ -1885,7 +1885,7 @@ fn gait_foot_target(
     } else {
         let u = ((phase - stance_fraction) / (1.0 - stance_fraction)).clamp(0.0, 1.0);
         let x = neutral_x + facing * half_amp_x * (-1.0 + 2.0 * smoothstep(u));
-        RigPoint::new(x, terrain.height_at(x) + lift * (PI * u).sin())
+        RigPoint::new(x, terrain.height_at(x) + lift * crate::det_math::sin(PI * u))
     }
 }
 
@@ -1976,23 +1976,23 @@ impl MotionGenerator {
         for (seg, id) in &sorted {
             let frac = if n > 1.0 { (seg - 1.0) / (n - 1.0) } else { 0.0 };
             let amp = params.amplitude_rad * (0.35 + 0.65 * frac.clamp(0.0, 1.0));
-            b.add_rotation(id, amp * (phase - seg * lag).sin());
+            b.add_rotation(id, amp * crate::det_math::sin(phase - seg * lag));
         }
         // Head counters the first vertebra (stabilisation).
         for bone in bones_with_role(&self.skeleton, BoneRoleKind::Head) {
-            b.add_rotation(&bone.id, -0.45 * params.amplitude_rad * (phase - lag).sin());
+            b.add_rotation(&bone.id, -0.45 * params.amplitude_rad * crate::det_math::sin(phase - lag));
         }
         // Caudal fins sweep with the tail tip, same sense both
         // lobes (lateral sweep of the fork).
         for bone in bones_with_role(&self.skeleton, BoneRoleKind::CaudalFin) {
             let amp = params.amplitude_rad * 1.6;
-            b.add_rotation(&bone.id, amp * (phase - (n + 1.0) * lag).sin());
+            b.add_rotation(&bone.id, amp * crate::det_math::sin(phase - (n + 1.0) * lag));
         }
         for role in [BoneRoleKind::DorsalFin, BoneRoleKind::AnalFin] {
             for bone in bones_with_role(&self.skeleton, role) {
                 b.add_rotation(
                     &bone.id,
-                    0.30 * params.amplitude_rad * (phase - (n / 2.0) * lag).sin(),
+                    0.30 * params.amplitude_rad * crate::det_math::sin(phase - (n / 2.0) * lag),
                 );
             }
         }
@@ -2018,12 +2018,12 @@ impl MotionGenerator {
         for (seg, id) in &chain {
             let frac = seg / max_seg;
             let amp = params.amplitude_rad * (0.25 + 0.75 * frac);
-            b.add_rotation(id, amp * (phase - seg * lag).sin());
+            b.add_rotation(id, amp * crate::det_math::sin(phase - seg * lag));
         }
         for bone in bones_with_role(&self.skeleton, BoneRoleKind::Head) {
             b.add_rotation(
                 &bone.id,
-                -0.65 * params.amplitude_rad * (phase - lag).sin(),
+                -0.65 * params.amplitude_rad * crate::det_math::sin(phase - lag),
             );
         }
         Ok(b.pose)
@@ -2049,23 +2049,23 @@ impl MotionGenerator {
             let off = side_sign
                 * amp
                 * params.amplitude_scale
-                * (phase - bone.segment_index as f32 * lag).sin();
+                * crate::det_math::sin(phase - bone.segment_index as f32 * lag);
             b.add_rotation(&bone.id, off);
         }
         // Body bob (downstroke lifts the body) + leg trail +
         // head stabilisation.
         if let Some(root) = &self.root_bone {
-            let bob = 0.03 * self.rig_height_span * (phase + PI / 2.0).sin();
+            let bob = 0.03 * self.rig_height_span * crate::det_math::sin(phase + PI / 2.0);
             b.offset_translation(root, Vec2::new(0.0, bob));
         }
         for bone in bones_with_role(&self.skeleton, BoneRoleKind::Neck) {
-            b.add_rotation(&bone.id, -0.25 * params.amplitude_scale * phase.sin());
+            b.add_rotation(&bone.id, -0.25 * params.amplitude_scale * crate::det_math::sin(phase));
         }
         for bone in bones_with_role(&self.skeleton, BoneRoleKind::Head) {
-            b.add_rotation(&bone.id, -0.15 * params.amplitude_scale * phase.sin());
+            b.add_rotation(&bone.id, -0.15 * params.amplitude_scale * crate::det_math::sin(phase));
         }
         for chain in &self.legs {
-            b.add_rotation(&chain.root, -0.25 - 0.08 * phase.sin());
+            b.add_rotation(&chain.root, -0.25 - 0.08 * crate::det_math::sin(phase));
         }
         Ok(b.pose)
     }
@@ -2080,7 +2080,7 @@ impl MotionGenerator {
         let facing = params.facing;
         let mut b = self.builder();
         if let Some(root) = &self.root_bone {
-            let bob = 0.012 * self.rig_height_span * (TAU * 2.0 * phase).sin();
+            let bob = 0.012 * self.rig_height_span * crate::det_math::sin(TAU * 2.0 * phase);
             b.offset_translation(root, Vec2::new(derived.root_offset_x, bob));
         }
         for bone in bones_with_role(&self.skeleton, BoneRoleKind::Spine) {
@@ -2108,7 +2108,7 @@ impl MotionGenerator {
             } else {
                 let u = ((p - 0.5) / 0.5).clamp(0.0, 1.0);
                 let y = joint_y - leg.length * (0.85 - 0.27 * smoothstep(u));
-                let x = derived.wall_x - facing * 0.28 * leg.length * (PI * u).sin();
+                let x = derived.wall_x - facing * 0.28 * leg.length * crate::det_math::sin(PI * u);
                 RigPoint::new(x, y)
             };
             b.solve_chain(leg, target, leg_bend(leg, facing), 1e-3)?;
@@ -2123,11 +2123,11 @@ impl MotionGenerator {
                 .and_then(|l| derived.phase_offsets.get(&l.effector).copied())
                 .unwrap_or(0.0);
             let p_arm = (phase + leg_off + 0.5).rem_euclid(1.0);
-            let wave = (TAU * p_arm).sin();
+            let wave = crate::det_math::sin(TAU * p_arm);
             b.add_rotation(&arm.root, facing * (1.25 + 0.65 * wave));
             b.add_rotation(
                 &arm.middle,
-                flex_sign(arm.side) * (0.35 + 0.20 * (TAU * p_arm + 0.6).sin()),
+                flex_sign(arm.side) * (0.35 + 0.20 * crate::det_math::sin(TAU * p_arm + 0.6)),
             );
         }
         Ok(b.pose)
@@ -2453,7 +2453,7 @@ pub fn look_at_pose(
             "look-at target coincides with the head joint (no direction)".to_string(),
         ));
     }
-    let desired = dy.atan2(dx);
+    let desired = crate::det_math::atan2(dy, dx);
     let current = world_angle_of(&world[&head.id]);
     let delta_world = wrap_angle(desired - current);
     // Ancestor mirror sense above the topmost rotating bone.

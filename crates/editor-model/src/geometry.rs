@@ -1359,7 +1359,7 @@ impl Affine2D {
 
     /// Rotation about the origin, counter-clockwise in y-up space.
     pub fn rotation_rad(theta: f32) -> Self {
-        let (s, c) = theta.sin_cos();
+        let (s, c) = crate::det_math::sin_cos(theta);
         Self {
             a: c,
             b: s,
@@ -1384,7 +1384,7 @@ impl Affine2D {
     /// through this transform lands exactly where the composition
     /// contract puts the corresponding points.
     pub fn from_placement(p: &crate::composition::Placement) -> Self {
-        let (s, c) = p.rotation_rad.sin_cos();
+        let (s, c) = crate::det_math::sin_cos(p.rotation_rad);
         Self {
             a: c * p.scale.x,
             b: s * p.scale.x,

@@ -175,6 +175,62 @@ interface FakeEntity {
 
 type UndoFn = () => void;
 
+// TASK-794: in-memory rig studio state mirroring the Rust
+// `RigStudioState` agency shape (v2 registries) used by the fake
+// bridge's `get_rig_studio` / `rig_studio_*` exports.
+interface FakeRigBone {
+  id: string;
+  name: string;
+}
+
+interface FakeRigKey {
+  time_ms: number;
+  rotation_rad: number;
+}
+
+interface FakeRigTrack {
+  bone: string;
+  rotation: FakeRigKey[];
+}
+
+interface FakeRigClip {
+  name: string;
+  duration_ms: number;
+  tracks: FakeRigTrack[];
+}
+
+interface FakeRigOverride {
+  rotation_rad?: number;
+}
+
+interface FakeRigInstance {
+  id: string;
+  definition_id: string;
+  active_skin: string;
+  pose: { name: string; overrides: Record<string, FakeRigOverride> };
+  clips: FakeRigClip[];
+  active_clip: string | null;
+}
+
+interface FakeRigDefinition {
+  id: string;
+  skeleton: { bones: FakeRigBone[] };
+  slot_rig: { skins: Array<{ id: string }> };
+}
+
+interface FakeRigState {
+  format_version: number;
+  skeleton: { bones: FakeRigBone[] };
+  slot_rig: { skins: Array<{ id: string }> };
+  active_skin: string;
+  pose: { name: string; overrides: Record<string, FakeRigOverride> };
+  clips: FakeRigClip[];
+  active_clip: string | null;
+  definitions: FakeRigDefinition[];
+  instances: FakeRigInstance[];
+  selected_instance: string | null;
+}
+
 function clone<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
 }
@@ -239,9 +295,274 @@ function makeFakeBridge() {
     return previous;
   };
 
+  // ── TASK-794 fake rig bridge (Rust-mirroring semantics) ──────────
+  // Content-addressed revision (equal state -> equal revision),
+  // revision CAS before any edit, typed `{ok:false,error}`
+  // rejections that leave the state untouched and delta replies
+  // identical in shape to `wasm_rig_studio`.
+  let rigState: FakeRigState | null = null;
+  let rigRevision: string | null = null;
+
+  const fakeRigRevision = (state: FakeRigState | null): string | null => {
+    if (!state) return null;
+    const text = JSON.stringify(state);
+    let hash = 0x811c9dc5;
+    for (let i = 0; i < text.length; i += 1) {
+      hash ^= text.charCodeAt(i);
+      hash = Math.imul(hash, 0x01000193) >>> 0;
+    }
+    return `fake-rig-${hash.toString(16).padStart(8, "0")}-${text.length}`;
+  };
+
+  const rigError = (
+    code: string,
+    message: string,
+    extra: Record<string, unknown> = {},
+  ): string =>
+    JSON.stringify({ ok: false, error: { code, message, ...extra } });
+
+  const rigConflict = (
+    expectedRevision: string | null | undefined,
+  ): string | null => {
+    if (expectedRevision === null || expectedRevision === undefined) {
+      return null;
+    }
+    const expectedNorm = expectedRevision === "" ? null : expectedRevision;
+    if (expectedNorm !== rigRevision) {
+      return rigError(
+        "revision_conflict",
+        `rig state revision conflict: expected ${expectedRevision}, actual ${rigRevision ?? "<absent>"}; refusing to overwrite`,
+        {
+          expected_revision: expectedRevision,
+          actual_revision: rigRevision,
+        },
+      );
+    }
+    return null;
+  };
+
+  const rigChangedSections = (
+    before: FakeRigState,
+    after: FakeRigState,
+  ): string[] => {
+    const changed: string[] = [];
+    const beforeSelected = before.instances.find(
+      (instance) => instance.id === before.selected_instance,
+    );
+    const afterSelected = after.instances.find(
+      (instance) => instance.id === after.selected_instance,
+    );
+    if (
+      JSON.stringify(beforeSelected?.pose ?? null) !==
+      JSON.stringify(afterSelected?.pose ?? null)
+    ) {
+      changed.push("pose");
+    }
+    if (
+      JSON.stringify(beforeSelected?.clips ?? null) !==
+      JSON.stringify(afterSelected?.clips ?? null)
+    ) {
+      changed.push("clips");
+    }
+    if (before.active_clip !== after.active_clip) changed.push("active_clip");
+    if (
+      JSON.stringify(before.definitions) !== JSON.stringify(after.definitions)
+    ) {
+      changed.push("definitions");
+    }
+    if (JSON.stringify(before.instances) !== JSON.stringify(after.instances)) {
+      changed.push("instances");
+    }
+    if (before.selected_instance !== after.selected_instance) {
+      changed.push("selected_instance");
+    }
+    return changed;
+  };
+
+  const rigFk = (state: FakeRigState, definitionId: string) => {
+    const definition = state.definitions.find(
+      (candidate) => candidate.id === definitionId,
+    );
+    return {
+      bones: (definition?.skeleton.bones ?? []).map((bone) => ({
+        id: bone.id,
+        name: bone.name,
+        x: 0,
+        y: 0,
+      })),
+    };
+  };
+
+  const rigCommit = (
+    next: FakeRigState,
+    beforeRevision: string | null,
+    includeSnapshot: boolean,
+    fk: Record<string, unknown>,
+  ): string => {
+    const afterRevision = fakeRigRevision(next);
+    const changed = rigChangedSections(rigState as FakeRigState, next);
+    const payload: Record<string, unknown> = {
+      ok: true,
+      fk,
+      revision: afterRevision,
+      delta: {
+        before_revision: beforeRevision,
+        after_revision: afterRevision,
+        changed,
+      },
+      response_mode: includeSnapshot ? "snapshot" : "delta",
+    };
+    if (includeSnapshot) payload.state = clone(next);
+    return JSON.stringify(payload);
+  };
+
+  const getRigStudio = (): string =>
+    JSON.stringify({
+      ok: true,
+      state: rigState ? clone(rigState) : null,
+      revision: rigRevision,
+    });
+
+  const rigSetInstanceBoneRotation = (
+    instanceId: string,
+    bone: string,
+    rotationRad: number,
+    snapRad: number,
+    expectedRevision?: string | null,
+    includeSnapshot?: boolean,
+  ): string => {
+    const conflict = rigConflict(expectedRevision);
+    if (conflict) return conflict;
+    if (!Number.isFinite(rotationRad) || !Number.isFinite(snapRad)) {
+      return rigError(
+        "invalid_input",
+        `invalid rig service input: value must be finite (got ${Number.isFinite(rotationRad) ? snapRad : rotationRad})`,
+      );
+    }
+    if (!rigState) {
+      return rigError(
+        "no_rig_state",
+        "no rig studio state in the active scene",
+      );
+    }
+    const next = clone(rigState);
+    const instance = next.instances.find(
+      (candidate) => candidate.id === instanceId,
+    );
+    if (!instance) {
+      return rigError(
+        "unknown_instance",
+        `unknown rig instance '${instanceId}'`,
+        { instance: instanceId },
+      );
+    }
+    const definition = next.definitions.find(
+      (candidate) => candidate.id === instance.definition_id,
+    );
+    if (
+      !definition ||
+      !definition.skeleton.bones.some((candidate) => candidate.id === bone)
+    ) {
+      return rigError("invalid_input", `unknown bone '${bone}'`);
+    }
+    const snapped =
+      snapRad > 0 ? Math.round(rotationRad / snapRad) * snapRad : rotationRad;
+    const override = instance.pose.overrides[bone] ?? {};
+    override.rotation_rad = snapped;
+    instance.pose.overrides[bone] = override;
+    // refresh_compat_view: flat view mirrors the selected instance.
+    const selected = next.instances.find(
+      (candidate) => candidate.id === next.selected_instance,
+    );
+    if (selected) {
+      next.pose = clone(selected.pose);
+      next.clips = clone(selected.clips);
+      next.active_clip = selected.active_clip;
+      next.active_skin = selected.active_skin;
+    }
+    const beforeRevision = rigRevision;
+    const committed = rigCommit(
+      next,
+      beforeRevision,
+      includeSnapshot ?? false,
+      rigFk(next, instance.definition_id),
+    );
+    rigState = next;
+    rigRevision = fakeRigRevision(next);
+    return committed;
+  };
+
+  const rigEditKey = (
+    clipName: string,
+    bone: string,
+    keyIndex: number,
+    rotationRad: number,
+    expectedRevision?: string | null,
+    includeSnapshot?: boolean,
+  ): string => {
+    const conflict = rigConflict(expectedRevision);
+    if (conflict) return conflict;
+    if (!Number.isFinite(rotationRad)) {
+      return rigError("invalid_input", "rotation key value must be finite");
+    }
+    if (!rigState) {
+      return rigError(
+        "no_rig_state",
+        "no rig studio state in the active scene",
+      );
+    }
+    const next = clone(rigState);
+    const selectedId = next.selected_instance;
+    const instance = next.instances.find(
+      (candidate) => candidate.id === selectedId,
+    );
+    if (!instance) {
+      return rigError(
+        "unknown_instance",
+        `unknown rig instance '${selectedId ?? ""}'`,
+        { instance: selectedId ?? "" },
+      );
+    }
+    const clip = instance.clips.find(
+      (candidate) => candidate.name === clipName,
+    );
+    if (!clip) {
+      return rigError("invalid_input", `unknown bone clip '${clipName}'`);
+    }
+    const track = clip.tracks.find((candidate) => candidate.bone === bone);
+    if (!track) {
+      return rigError(
+        "invalid_input",
+        `clip '${clipName}' has no track for bone '${bone}'`,
+      );
+    }
+    const key = track.rotation[keyIndex];
+    if (!key) {
+      return rigError(
+        "invalid_input",
+        `clip '${clipName}' bone '${bone}' has no rotation key ${keyIndex}`,
+      );
+    }
+    key.rotation_rad = rotationRad;
+    next.clips = clone(instance.clips);
+    const beforeRevision = rigRevision;
+    const committed = rigCommit(
+      next,
+      beforeRevision,
+      includeSnapshot ?? false,
+      rigFk(next, instance.definition_id),
+    );
+    rigState = next;
+    rigRevision = fakeRigRevision(next);
+    return committed;
+  };
+
   const bridge: WindowWithBridge = {
     get_scene_snapshot: () => JSON.stringify(doc),
     get_scene_revision: () => `${revisionCounter}:${doc.scene_id}`,
+    get_rig_studio: () => getRigStudio(),
+    rig_studio_set_instance_bone_rotation: rigSetInstanceBoneRotation,
+    rig_studio_edit_key: rigEditKey,
     list_schemas: () =>
       JSON.stringify([
         { type_id: "Transform2D", fields: [] },
@@ -575,6 +896,74 @@ function makeFakeBridge() {
     get dispatchCalls() {
       return dispatchCalls;
     },
+    /** TASK-794: deterministic two-instance rig + chest walk key. */
+    installRigFixture(): void {
+      const bones: FakeRigBone[] = [
+        { id: "root", name: "root" },
+        { id: "chest", name: "chest" },
+        { id: "forearm_left", name: "forearm_left" },
+      ];
+      const definition: FakeRigDefinition = {
+        id: "biped_definition",
+        skeleton: { bones },
+        slot_rig: { skins: [{ id: "default" }] },
+      };
+      const walkClip = (name: string): FakeRigClip => ({
+        name,
+        duration_ms: 1000,
+        tracks: [
+          {
+            bone: "chest",
+            rotation: [
+              { time_ms: 0, rotation_rad: 0.25 },
+              { time_ms: 500, rotation_rad: 0.1 },
+            ],
+          },
+        ],
+      });
+      const heroBClip = walkClip("walk");
+      const heroB: FakeRigInstance = {
+        id: "hero_b",
+        definition_id: definition.id,
+        active_skin: "default",
+        pose: { name: "rest", overrides: {} },
+        clips: [heroBClip],
+        active_clip: "walk",
+      };
+      const defaultInstance: FakeRigInstance = {
+        id: "biped_default_instance",
+        definition_id: definition.id,
+        active_skin: "default",
+        pose: { name: "rest", overrides: {} },
+        clips: [],
+        active_clip: null,
+      };
+      rigState = {
+        format_version: 2,
+        skeleton: { bones: clone(bones) },
+        slot_rig: { skins: [{ id: "default" }] },
+        active_skin: "default",
+        pose: { name: "rest", overrides: {} },
+        clips: [],
+        active_clip: null,
+        definitions: [definition],
+        instances: [defaultInstance, heroB],
+        selected_instance: "hero_b",
+      };
+      rigRevision = fakeRigRevision(rigState);
+    },
+    /** TASK-794: drop the rig state (scene without a rig). */
+    clearRig(): void {
+      rigState = null;
+      rigRevision = null;
+    },
+    /** TASK-794: switch the open graphic session (same rig state). */
+    switchScene(sceneId: string, name = "Second"): void {
+      doc.scene_id = sceneId;
+      doc.name = name;
+    },
+    rigState: () => (rigState ? clone(rigState) : null),
+    rigRevision: () => rigRevision,
   };
 }
 
@@ -700,6 +1089,9 @@ const EXPECTED_TOOL_NAMES_SORTED = [
   "inspect",
   "playground.run",
   "playground.snapshot",
+  "rig.edit_clip_rotation_key",
+  "rig.get",
+  "rig.set_instance_bone_rotation",
   "runtime.batch",
   "runtime.cancel",
   "runtime.close",
@@ -721,7 +1113,7 @@ async function main(): Promise<void> {
     derived,
     "catalog: generated entries equal capabilities.json derivation (order + passport ids)",
   );
-  eq(derived.length, 26, "catalog: 26 derived tools");
+  eq(derived.length, 29, "catalog: 29 derived tools");
 
   const session = makeFakeBridge();
   const gateway = createEditorGateway(session.bridge);
@@ -785,7 +1177,7 @@ async function main(): Promise<void> {
   eq(
     [...client.tools.keys()].sort(),
     EXPECTED_TOOL_NAMES_SORTED,
-    "supported: exactly 31 tools registered (26 derived + 5 TASK-589 session build)",
+    "supported: exactly 34 tools registered (29 derived + 5 TASK-589 session build)",
   );
   eq(
     adapter.tools().length,
@@ -794,27 +1186,27 @@ async function main(): Promise<void> {
   );
   eq(
     client.registerCalls,
-    31,
-    "supported: one registration per tool (26 derived + 5 session)",
+    34,
+    "supported: one registration per tool (29 derived + 5 session)",
   );
   eq(adapter.register(), true, "supported: second register() idempotent");
-  eq(client.tools.size, 31, "supported: still 31 tools after re-register");
+  eq(client.tools.size, 34, "supported: still 34 tools after re-register");
   eq(
     client.registerCalls,
-    31,
+    34,
     "supported: re-register made no duplicate registrations",
   );
 
   // discover / describe / capabilities.list over the derived catalog.
-  // TASK-628: 31 tools now exceed the default 20-item page; ask
+  // TASK-628: 34 tools now exceed the default 20-item page; ask
   // for one full page so the derivation checks below see every
   // derived entry (total is asserted separately).
   const discovered = await client.executeTool("discover", { limit: 100 });
   eq(discovered.ok, true, "discover: ok");
   eq(
     discovered.total,
-    31,
-    "discover: total 31 tools (26 derived + 5 session build)",
+    34,
+    "discover: total 34 tools (29 derived + 5 session build)",
   );
   check(
     (discovered.items as Array<Record<string, unknown>>).some(
@@ -875,8 +1267,8 @@ async function main(): Promise<void> {
   eq(listed.ok, true, "capabilities.list: ok");
   eq(
     listed.total,
-    31,
-    "capabilities.list: total 31 (26 derived + 5 session build)",
+    34,
+    "capabilities.list: total 34 (29 derived + 5 session build)",
   );
   eq(
     (listed.items as Array<Record<string, unknown>>)[0].id,
@@ -2022,7 +2414,7 @@ async function main(): Promise<void> {
     "dispose: client tool registry empty (signal abort)",
   );
   eq(adapter.register(), true, "re-register after dispose: true");
-  eq(client.tools.size, 31, "re-register after dispose: 31 tools again");
+  eq(client.tools.size, 34, "re-register after dispose: 34 tools again");
   const rediscovered = await client.executeTool("discover", {});
   eq(rediscovered.ok, true, "re-register: tools callable again");
   adapter.dispose();
@@ -2114,7 +2506,7 @@ async function main(): Promise<void> {
   );
   eq(
     deferredCtx.tools.size,
-    31,
+    34,
     "TASK-499: generation 1 tools present while its promise is pending",
   );
   eq(
@@ -2124,14 +2516,14 @@ async function main(): Promise<void> {
   );
   eq(
     deferredCtx.registerCalls,
-    31,
+    34,
     "TASK-499: pending re-register made no duplicate registrations",
   );
   genAdapter.dispose();
   eq(deferredCtx.tools.size, 0, "TASK-499: dispose empties generation 1");
   eq(genAdapter.register(), true, "TASK-499: generation 2 register() true");
-  eq(deferredCtx.tools.size, 31, "TASK-499: generation 2 registers 31 tools");
-  const gen2Signals = deferredCtx.signals.slice(31);
+  eq(deferredCtx.tools.size, 34, "TASK-499: generation 2 registers 34 tools");
+  const gen2Signals = deferredCtx.signals.slice(34);
   deferredCtx.deferred[0].reject(
     new Error("late generation-1 registration failure"),
   );
@@ -2143,7 +2535,7 @@ async function main(): Promise<void> {
   );
   eq(
     deferredCtx.tools.size,
-    31,
+    34,
     "TASK-499: current generation tools survive a superseded rejection",
   );
   const gen2Discover = await deferredCtx.executeTool("discover", {});
@@ -2164,7 +2556,7 @@ async function main(): Promise<void> {
   genAdapter.dispose();
   const signalsBeforeGen4 = deferredCtx.signals.length;
   eq(genAdapter.register(), true, "TASK-499: generation 4 register() true");
-  eq(deferredCtx.tools.size, 31, "TASK-499: generation 4 registers 31 tools");
+  eq(deferredCtx.tools.size, 34, "TASK-499: generation 4 registers 34 tools");
   const gen4Signals = deferredCtx.signals.slice(signalsBeforeGen4);
   deferredCtx.deferred[1].resolve();
   await flushMicrotasks();
@@ -2174,7 +2566,7 @@ async function main(): Promise<void> {
   );
   eq(
     deferredCtx.tools.size,
-    31,
+    34,
     "TASK-499: current generation tools survive a superseded resolution",
   );
   genAdapter.dispose();
@@ -2195,7 +2587,7 @@ async function main(): Promise<void> {
   );
   eq(
     failingCtx.tools.size,
-    31,
+    34,
     "TASK-499: tools present before the current generation failure",
   );
   failingCtx.deferred[0].reject(
@@ -2219,8 +2611,8 @@ async function main(): Promise<void> {
   );
   eq(
     failingCtx.tools.size,
-    31,
-    "TASK-499: recovered generation registers 31 tools",
+    34,
+    "TASK-499: recovered generation registers 34 tools",
   );
   const recovered = await failingCtx.executeTool("discover", {});
   eq(recovered.ok, true, "TASK-499: recovered tools are callable");
@@ -2252,8 +2644,8 @@ async function main(): Promise<void> {
   );
   eq(
     syncCtx.tools.size,
-    31,
-    "TASK-499: recovered generation registers 31 tools after synchronous failure",
+    34,
+    "TASK-499: recovered generation registers 34 tools after synchronous failure",
   );
   syncAdapter.dispose();
 
@@ -3895,6 +4287,556 @@ async function main(): Promise<void> {
       50,
       "606 AC3 warm reps: every prepare stays at 50 reads",
     );
+  }
+
+  // ── TASK-794: rig lane (rig.get / rig.set_instance_bone_rotation /
+  // rig.edit_clip_rotation_key) over the open graphic session ──────────
+  {
+    const rigCatalog = WEBMCP_CATALOG.filter((entry) =>
+      entry.toolName.startsWith("rig."),
+    ).map((entry) => entry.toolName);
+    eq(
+      rigCatalog,
+      [
+        "rig.get",
+        "rig.edit_clip_rotation_key",
+        "rig.set_instance_bone_rotation",
+      ],
+      "794 catalog: exactly the three rig WebMCP tools (inventory order)",
+    );
+    eq(
+      WEBMCP_CATALOG.find((entry) => entry.toolName === "rig.get")
+        ?.requiredPermission,
+      "project.read",
+      "794 catalog: rig.get is project.read",
+    );
+    eq(
+      WEBMCP_CATALOG.find(
+        (entry) => entry.toolName === "rig.set_instance_bone_rotation",
+      )?.requiredPermission,
+      "project.external-write",
+      "794 catalog: rig.set_instance_bone_rotation requires external-write",
+    );
+
+    const rigSession = makeFakeBridge();
+    rigSession.installRigFixture();
+    const rigGateway = createEditorGateway(rigSession.bridge);
+    const rigClient = new FakeModelContext();
+    const rigAdapter = createWebMcpAdapter({
+      gateway: rigGateway,
+      modelContext: rigClient,
+    });
+    eq(rigAdapter.register(), true, "794 adapter: registration ok");
+    check(
+      rigClient.tools.has("rig.get") &&
+        rigClient.tools.has("rig.set_instance_bone_rotation") &&
+        rigClient.tools.has("rig.edit_clip_rotation_key"),
+      "794 adapter: three rig tools registered",
+    );
+
+    // Read: bounded RigInfo summary + session/rig identity.
+    const got = await rigClient.executeTool("rig.get", {});
+    eq(got.ok, true, "794 rig.get: ok");
+    eq(got.scene_id, "scene-1", "794 rig.get: scene/session id");
+    eq(
+      got.rig_revision,
+      rigSession.rigRevision(),
+      "794 rig.get: rig revision matches the bridge",
+    );
+    const gotRig = got.rig as Record<string, unknown>;
+    eq(gotRig.rig_revision, got.rig_revision, "794 rig.get: rig.rig_revision");
+    eq(gotRig.bone_count, 3, "794 rig.get: bone_count");
+    eq(gotRig.skin_ids, ["default"], "794 rig.get: skin_ids");
+    eq(gotRig.active_skin, "default", "794 rig.get: active_skin");
+    eq(gotRig.clip_names, ["walk"], "794 rig.get: clip_names");
+    eq(gotRig.active_clip, "walk", "794 rig.get: active_clip");
+    eq(
+      gotRig.definition_ids,
+      ["biped_definition"],
+      "794 rig.get: definition_ids",
+    );
+    eq(
+      gotRig.instance_ids,
+      ["biped_default_instance", "hero_b"],
+      "794 rig.get: two instance ids",
+    );
+    eq(gotRig.selected_instance, "hero_b", "794 rig.get: selected instance");
+    check(!("path" in gotRig), "794 rig.get: bounded summary has no path");
+
+    // AC1: edit a chest key with the rig revision, then rotate the
+    // instance bone — the sibling instance stays untouched.
+    const rev0 = got.rig_revision as string;
+    const edited = await rigClient.executeTool("rig.edit_clip_rotation_key", {
+      clip_name: "walk",
+      bone: "chest",
+      key_index: 0,
+      rotation_rad: 0.5,
+      expected_revision: rev0,
+      expected_scene_id: got.scene_id,
+      include_snapshot: true,
+    });
+    eq(edited.ok, true, "794 AC1 edit key: ok");
+    check(
+      edited.rig_revision !== rev0,
+      "794 AC1 edit key: rig revision advances",
+    );
+    const editedDelta = edited.delta as Record<string, unknown>;
+    eq(editedDelta.before_revision, rev0, "794 AC1 edit key: delta before");
+    eq(
+      editedDelta.after_revision,
+      edited.rig_revision,
+      "794 AC1 edit key: delta after equals revision",
+    );
+    check(
+      (editedDelta.changed as string[]).includes("clips"),
+      "794 AC1 edit key: delta reports the clips section",
+    );
+    const editedState = edited.rig_state as FakeRigState;
+    const heroAfterKey = editedState.instances.find(
+      (instance) => instance.id === "hero_b",
+    );
+    eq(
+      heroAfterKey?.clips[0]?.tracks.find((track) => track.bone === "chest")
+        ?.rotation[0]?.rotation_rad,
+      0.5,
+      "794 AC1 edit key: chest key updated on hero_b",
+    );
+    eq(
+      editedState.instances.find(
+        (instance) => instance.id === "biped_default_instance",
+      )?.pose.overrides,
+      {},
+      "794 AC1 edit key: sibling instance pose intact",
+    );
+    eq(
+      rigSession.rigRevision(),
+      edited.rig_revision,
+      "794 AC1 edit key: persisted revision matches",
+    );
+
+    const rev1 = edited.rig_revision as string;
+    const rotated = await rigClient.executeTool(
+      "rig.set_instance_bone_rotation",
+      {
+        instance_id: "hero_b",
+        bone: "chest",
+        rotation_rad: 0.75,
+        expected_revision: rev1,
+        expected_scene_id: got.scene_id,
+        include_snapshot: true,
+      },
+    );
+    eq(rotated.ok, true, "794 AC1 rotate instance bone: ok");
+    const rotatedDelta = rotated.delta as Record<string, unknown>;
+    eq(rotatedDelta.before_revision, rev1, "794 AC1 rotate: delta before");
+    eq(
+      rotatedDelta.after_revision,
+      rotated.rig_revision,
+      "794 AC1 rotate: delta after equals revision",
+    );
+    check(
+      (rotatedDelta.changed as string[]).includes("instances"),
+      "794 AC1 rotate: delta reports the instances section",
+    );
+    const rotatedState = rotated.rig_state as FakeRigState;
+    eq(
+      rotatedState.instances.find((instance) => instance.id === "hero_b")?.pose
+        .overrides.chest?.rotation_rad,
+      0.75,
+      "794 AC1 rotate: hero_b chest rotation confirmed in the result state",
+    );
+    eq(
+      rotatedState.instances.find(
+        (instance) => instance.id === "biped_default_instance",
+      )?.pose.overrides,
+      {},
+      "794 AC1 rotate: sibling instance remains untouched",
+    );
+    const readBack = await rigClient.executeTool("rig.get", {});
+    eq(
+      readBack.rig_revision,
+      rotated.rig_revision,
+      "794 AC1 read-back: rig.get returns the new revision",
+    );
+    eq(
+      (readBack.rig as Record<string, unknown>).selected_instance,
+      "hero_b",
+      "794 AC1 read-back: selected instance preserved",
+    );
+    eq(
+      rigSession.rigRevision(),
+      rotated.rig_revision,
+      "794 AC1 read-back persisted",
+    );
+
+    // TASK-508 contract: a same-state mutation is a typed no-op, never
+    // an accredited success; a stale revision is a typed conflict and
+    // leaves the document untouched.
+    const noop = await rigClient.executeTool("rig.set_instance_bone_rotation", {
+      instance_id: "hero_b",
+      bone: "chest",
+      rotation_rad: 0.75,
+      expected_revision: rotated.rig_revision,
+    });
+    eq(noop.ok, false, "794 no-op: never ok");
+    eq(
+      (noop.error as Record<string, unknown>).cause,
+      "effect_no_op",
+      "794 no-op: typed effect_no_op cause",
+    );
+    eq(
+      rigSession.rigRevision(),
+      rotated.rig_revision,
+      "794 no-op: revision unchanged",
+    );
+
+    const stale = await rigClient.executeTool(
+      "rig.set_instance_bone_rotation",
+      {
+        instance_id: "hero_b",
+        bone: "chest",
+        rotation_rad: 1.1,
+        expected_revision: rev1,
+        expected_scene_id: got.scene_id,
+      },
+    );
+    eq(stale.ok, false, "794 AC3 stale revision: refused");
+    const staleErr = stale.error as Record<string, unknown>;
+    eq(
+      staleErr.cause,
+      "revision_conflict",
+      "794 AC3 stale revision: typed revision_conflict cause",
+    );
+    eq(staleErr.expected_revision, rev1, "794 AC3 stale: expected revision");
+    eq(
+      staleErr.actual_revision,
+      rotated.rig_revision,
+      "794 AC3 stale: actual revision",
+    );
+    eq(
+      rigSession.rigRevision(),
+      rotated.rig_revision,
+      "794 AC3 stale revision: document untouched",
+    );
+    eq(
+      rigSession
+        .rigState()
+        ?.instances.find((instance) => instance.id === "hero_b")?.pose.overrides
+        .chest?.rotation_rad,
+      0.75,
+      "794 AC3 stale revision: pose untouched",
+    );
+
+    const unknown = await rigClient.executeTool(
+      "rig.set_instance_bone_rotation",
+      {
+        instance_id: "no-such-inst",
+        bone: "chest",
+        rotation_rad: 0.1,
+        expected_revision: rotated.rig_revision,
+      },
+    );
+    eq(unknown.ok, false, "794 unknown instance: refused");
+    const unknownErr = unknown.error as Record<string, unknown>;
+    eq(
+      unknownErr.cause,
+      "unknown_instance",
+      "794 unknown instance: typed cause",
+    );
+    eq(
+      unknownErr.instance,
+      "no-such-inst",
+      "794 unknown instance: instance field",
+    );
+    eq(
+      rigSession.rigRevision(),
+      rotated.rig_revision,
+      "794 unknown instance: document untouched",
+    );
+
+    // AC3 session change: the same rig revision exists in the new
+    // scene, so only the session token from rig.get catches it. The
+    // mutation must not touch the new session's document.
+    const beforeSwitch = rigSession.rigRevision();
+    rigSession.switchScene("scene-2", "Other Scene");
+    const moved = await rigClient.executeTool(
+      "rig.set_instance_bone_rotation",
+      {
+        instance_id: "hero_b",
+        bone: "chest",
+        rotation_rad: 2.0,
+        expected_revision: rotated.rig_revision,
+        expected_scene_id: got.scene_id,
+      },
+    );
+    eq(moved.ok, false, "794 AC3 session change: refused");
+    const movedErr = moved.error as Record<string, unknown>;
+    eq(
+      movedErr.cause,
+      "session_changed",
+      "794 AC3 session change: typed session_changed cause",
+    );
+    eq(
+      movedErr.expected_scene_id,
+      "scene-1",
+      "794 AC3 session change: expected scene",
+    );
+    eq(
+      movedErr.actual_scene_id,
+      "scene-2",
+      "794 AC3 session change: actual scene",
+    );
+    eq(
+      rigSession.rigRevision(),
+      beforeSwitch,
+      "794 AC3 session change: new session document untouched",
+    );
+    eq(
+      rigSession
+        .rigState()
+        ?.instances.find((instance) => instance.id === "hero_b")?.pose.overrides
+        .chest?.rotation_rad,
+      0.75,
+      "794 AC3 session change: pose untouched",
+    );
+    // A fresh read in the new session yields its token and a fresh
+    // guarded mutation applies there.
+    const got2 = await rigClient.executeTool("rig.get", {});
+    eq(got2.scene_id, "scene-2", "794 new session: rig.get reports scene-2");
+    const applied2 = await rigClient.executeTool("rig.edit_clip_rotation_key", {
+      clip_name: "walk",
+      bone: "chest",
+      key_index: 1,
+      rotation_rad: 0.33,
+      expected_revision: got2.rig_revision,
+      expected_scene_id: got2.scene_id,
+    });
+    eq(
+      applied2.ok,
+      true,
+      "794 new session: guarded mutation applies with fresh token",
+    );
+    eq(
+      rigSession
+        .rigState()
+        ?.instances.find((instance) => instance.id === "hero_b")?.clips[0]
+        ?.tracks[0]?.rotation[1]?.rotation_rad,
+      0.33,
+      "794 new session: key 1 updated",
+    );
+
+    // Argument validation: wrong shapes are invalid_input, never a
+    // mutation; a path argument is rejected (open session is scope).
+    const badNumber = await rigClient.executeTool(
+      "rig.set_instance_bone_rotation",
+      { instance_id: "hero_b", bone: "chest", rotation_rad: "0.5" },
+    );
+    eq(badNumber.ok, false, "794 invalid arg: refused");
+    eq(
+      (badNumber.error as Record<string, unknown>).code,
+      "invalid_input",
+      "794 invalid arg: invalid_input code",
+    );
+    const badIndex = await rigClient.executeTool("rig.edit_clip_rotation_key", {
+      clip_name: "walk",
+      bone: "chest",
+      key_index: -1,
+      rotation_rad: 0.2,
+    });
+    eq(badIndex.ok, false, "794 invalid key_index: refused");
+    eq(
+      (badIndex.error as Record<string, unknown>).code,
+      "invalid_input",
+      "794 invalid key_index: invalid_input code",
+    );
+    const badBoolean = await rigClient.executeTool(
+      "rig.set_instance_bone_rotation",
+      {
+        instance_id: "hero_b",
+        bone: "chest",
+        rotation_rad: 0.2,
+        include_snapshot: "yes",
+      },
+    );
+    eq(badBoolean.ok, false, "794 invalid include_snapshot: refused");
+    eq(
+      (badBoolean.error as Record<string, unknown>).code,
+      "invalid_input",
+      "794 invalid include_snapshot: invalid_input code",
+    );
+    const pathArg = await rigClient.executeTool("rig.get", {
+      path: "scenes/a.scene.json",
+    });
+    eq(pathArg.ok, false, "794 rig.get path: rejected");
+    eq(
+      (pathArg.error as Record<string, unknown>).code,
+      "invalid_input",
+      "794 rig.get path: invalid_input code",
+    );
+
+    // Malformed bridge replies are never accredited ok:true; missing
+    // exports surface typed export_not_available; a snapshot that
+    // does not show the requested effect surfaces effect_unconfirmed.
+    const malformedRigClient = new FakeModelContext();
+    const malformedRigBridge: WindowWithBridge = {
+      ...rigSession.bridge,
+      get_rig_studio: () =>
+        JSON.stringify({ ok: true, state: { instances: [] }, revision: null }),
+    };
+    const malformedRigAdapter = createWebMcpAdapter({
+      gateway: createEditorGateway(malformedRigBridge),
+      modelContext: malformedRigClient,
+    });
+    malformedRigAdapter.register();
+    const malformedRead = await malformedRigClient.executeTool("rig.get", {});
+    eq(malformedRead.ok, false, "794 malformed rig.get: never ok");
+    eq(
+      (malformedRead.error as Record<string, unknown>).cause,
+      "malformed_rig_result",
+      "794 malformed rig.get: typed malformed_rig_result",
+    );
+    malformedRigAdapter.dispose();
+
+    const badDeltaClient = new FakeModelContext();
+    const badDeltaBridge: WindowWithBridge = {
+      ...rigSession.bridge,
+      rig_studio_set_instance_bone_rotation: () =>
+        JSON.stringify({
+          ok: true,
+          revision: "rig-after",
+          delta: {
+            before_revision: rigSession.rigRevision(),
+            after_revision: "rig-other",
+            changed: ["instances"],
+          },
+          response_mode: "delta",
+        }),
+    };
+    const badDeltaAdapter = createWebMcpAdapter({
+      gateway: createEditorGateway(badDeltaBridge),
+      modelContext: badDeltaClient,
+    });
+    badDeltaAdapter.register();
+    const badDelta = await badDeltaClient.executeTool(
+      "rig.set_instance_bone_rotation",
+      {
+        instance_id: "hero_b",
+        bone: "chest",
+        rotation_rad: 0.9,
+        expected_revision: rigSession.rigRevision(),
+      },
+    );
+    eq(badDelta.ok, false, "794 incoherent delta: never ok");
+    eq(
+      (badDelta.error as Record<string, unknown>).cause,
+      "malformed_rig_result",
+      "794 incoherent delta: typed malformed_rig_result",
+    );
+    badDeltaAdapter.dispose();
+
+    const unconfirmedClient = new FakeModelContext();
+    const unconfirmedBridge: WindowWithBridge = {
+      ...rigSession.bridge,
+      rig_studio_set_instance_bone_rotation: () =>
+        JSON.stringify({
+          ok: true,
+          revision: "rig-next",
+          delta: {
+            before_revision: rigSession.rigRevision(),
+            after_revision: "rig-next",
+            changed: ["instances"],
+          },
+          response_mode: "snapshot",
+          state: rigSession.rigState(),
+        }),
+    };
+    const unconfirmedAdapter = createWebMcpAdapter({
+      gateway: createEditorGateway(unconfirmedBridge),
+      modelContext: unconfirmedClient,
+    });
+    unconfirmedAdapter.register();
+    const unconfirmed = await unconfirmedClient.executeTool(
+      "rig.set_instance_bone_rotation",
+      {
+        instance_id: "hero_b",
+        bone: "chest",
+        rotation_rad: 9.0,
+        expected_revision: rigSession.rigRevision(),
+        include_snapshot: true,
+      },
+    );
+    eq(
+      unconfirmed.ok,
+      false,
+      "794 snapshot without requested effect: never ok",
+    );
+    eq(
+      (unconfirmed.error as Record<string, unknown>).cause,
+      "effect_unconfirmed",
+      "794 snapshot without effect: typed effect_unconfirmed",
+    );
+    unconfirmedAdapter.dispose();
+
+    const noBridgeClient = new FakeModelContext();
+    const noRigBridge: WindowWithBridge = {
+      get_scene_snapshot: () => JSON.stringify(rigSession.doc),
+      get_scene_revision: () => "1:scene-2",
+    };
+    const noBridgeAdapter = createWebMcpAdapter({
+      gateway: createEditorGateway(noRigBridge),
+      modelContext: noBridgeClient,
+    });
+    noBridgeAdapter.register();
+    const missingExport = await noBridgeClient.executeTool("rig.get", {});
+    eq(missingExport.ok, false, "794 missing rig bridge: never ok");
+    eq(
+      (missingExport.error as Record<string, unknown>).cause,
+      "export_not_available",
+      "794 missing rig bridge: typed export_not_available",
+    );
+    const missingMutation = await noBridgeClient.executeTool(
+      "rig.set_instance_bone_rotation",
+      { instance_id: "hero_b", bone: "chest", rotation_rad: 0.1 },
+    );
+    eq(missingMutation.ok, false, "794 missing rig mutation: never ok");
+    eq(
+      (missingMutation.error as Record<string, unknown>).cause,
+      "export_not_available",
+      "794 missing rig mutation: typed export_not_available",
+    );
+    noBridgeAdapter.dispose();
+
+    // Scene without a rig: rig.get succeeds with null revision and
+    // empty lists; a guarded mutation fails typed no_rig_state.
+    const emptyRigSession = makeFakeBridge();
+    emptyRigSession.clearRig();
+    const emptyRigClient = new FakeModelContext();
+    const emptyRigAdapter = createWebMcpAdapter({
+      gateway: createEditorGateway(emptyRigSession.bridge),
+      modelContext: emptyRigClient,
+    });
+    emptyRigAdapter.register();
+    const noRig = await emptyRigClient.executeTool("rig.get", {});
+    eq(noRig.ok, true, "794 no-rig rig.get: read succeeds");
+    eq(noRig.rig_revision, null, "794 no-rig rig.get: null rig revision");
+    eq(
+      (noRig.rig as Record<string, unknown>).bone_count,
+      0,
+      "794 no-rig rig.get: empty summary",
+    );
+    const noRigMut = await emptyRigClient.executeTool(
+      "rig.set_instance_bone_rotation",
+      { instance_id: "hero_b", bone: "chest", rotation_rad: 0.5 },
+    );
+    eq(noRigMut.ok, false, "794 no-rig mutation: refused");
+    eq(
+      (noRigMut.error as Record<string, unknown>).cause,
+      "no_rig_state",
+      "794 no-rig mutation: typed no_rig_state",
+    );
+    emptyRigAdapter.dispose();
+
+    rigAdapter.dispose();
   }
 
   console.log(`WEBMCP NODE PROOF: PASS (${assertions} assertions)`);

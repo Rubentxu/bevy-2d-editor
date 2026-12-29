@@ -274,6 +274,14 @@ const SURFACES_GUI_CLI_SDK_MCP_CODEMODE: &[CapabilitySurface] = &[
     CapabilitySurface::Mcp,
     CapabilitySurface::CodeMode,
 ];
+const SURFACES_GUI_CLI_SDK_MCP_WEBMCP_CODEMODE: &[CapabilitySurface] = &[
+    CapabilitySurface::Gui,
+    CapabilitySurface::Cli,
+    CapabilitySurface::Sdk,
+    CapabilitySurface::Mcp,
+    CapabilitySurface::WebMcp,
+    CapabilitySurface::CodeMode,
+];
 const SURFACES_GUI_ONLY: &[CapabilitySurface] = &[CapabilitySurface::Gui];
 const SURFACES_GUI_WEBMCP: &[CapabilitySurface] =
     &[CapabilitySurface::Gui, CapabilitySurface::WebMcp];
@@ -835,11 +843,14 @@ pub const CAPABILITIES: &[CapabilityEntry] = &[
     // every op below including the TASK-235 instance ops
     // (`rig.add_instance` / `rig.select_instance` /
     // `rig.set_instance_bone_rotation`), whose bridge handlers and
-    // RigStudioPanel surface landed in TASK-351 (`Gui` surface). No `WebMcp`
-    // surface: rig ops run on the native project store / rig bridge,
-    // not the graphic-session dispatcher the derived WebMCP tools
-    // execute through (same declared exception as logic/animation,
-    // TASK-196). `rig.create` is the slug form
+    // RigStudioPanel surface landed in TASK-351 (`Gui` surface).
+    // TASK-794 narrows the no-`WebMcp` exception: `rig.get`,
+    // `rig.edit_clip_rotation_key` and `rig.set_instance_bone_rotation`
+    // gain the `WebMcp` surface so the derived WebMCP catalog can
+    // read the rig, edit a clip rotation key and rotate an instance
+    // bone in the correct graphic session; every other rig op keeps
+    // the declared exception (logic/animation, TASK-196).
+    // `rig.create` is the slug form
     // (`CreateFromTemplateSlug`, seed defaulting to 42 like the
     // bridge); the full-params `CreateFromTemplate` form stays a
     // service-level entry point with no CLI spelling.
@@ -850,7 +861,7 @@ pub const CAPABILITIES: &[CapabilityEntry] = &[
         "editor-application",
         "editor-scene-cli rig-get",
         CapabilityEffect::Read,
-        SURFACES_GUI_CLI_SDK_MCP_CODEMODE,
+        SURFACES_GUI_CLI_SDK_MCP_WEBMCP_CODEMODE,
         &[],
     ),
     proto(
@@ -940,7 +951,7 @@ pub const CAPABILITIES: &[CapabilityEntry] = &[
         "editor-application",
         "RigOp::EditClipRotationKey via editor-scene-cli rig-edit-clip-rotation-key",
         CapabilityEffect::ExternalWrite,
-        SURFACES_GUI_CLI_SDK_MCP_CODEMODE,
+        SURFACES_GUI_CLI_SDK_MCP_WEBMCP_CODEMODE,
         &[],
     ),
     proto(
@@ -970,7 +981,7 @@ pub const CAPABILITIES: &[CapabilityEntry] = &[
         "editor-application",
         "RigOp::SetInstanceBoneRotation via editor-scene-cli rig-set-instance-bone-rotation",
         CapabilityEffect::ExternalWrite,
-        SURFACES_GUI_CLI_SDK_MCP_CODEMODE,
+        SURFACES_GUI_CLI_SDK_MCP_WEBMCP_CODEMODE,
         &[],
     ),
     // TASK-247: semantic intent/selection contract. Resolution

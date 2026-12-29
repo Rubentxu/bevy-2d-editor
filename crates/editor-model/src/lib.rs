@@ -87,6 +87,8 @@ pub mod world;
 pub mod world_command;
 pub mod world_studio;
 
+mod det_math;
+
 // Re-export all public types at the root for ergonomic use.
 pub use animation_clip::{ANIMATION_CLIPS_KEY, AnimationClip, AnimationMarker, AtlasRect};
 pub use asset_focus::{AssetApplyOutcome, AssetFocus, AssetFocusError};

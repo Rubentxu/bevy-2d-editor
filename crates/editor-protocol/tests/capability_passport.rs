@@ -154,6 +154,11 @@ fn derived_webmcp_tools_match_passport_surfaces() {
             "component.set_field",
             "component.set_field_multiple",
             "component.schemas",
+            // TASK-794: the three rig ops with a WebMcp surface
+            // (GUI + WebMCP on the graphic-session rig bridge).
+            "rig.get",
+            "rig.edit_clip_rotation_key",
+            "rig.set_instance_bone_rotation",
             // TASK-269: playground workspace tools on the
             // graphic-session bridge (Gui + WebMcp surfaces).
             "playground.run",
