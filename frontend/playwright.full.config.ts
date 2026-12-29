@@ -44,6 +44,9 @@ import { definePlaywrightConfig } from "./playwright.factory.ts";
  *   TASK-767 adds the untagged task767-sprite-clips focal spec here
  *   (Sprite2D clip editing from the Inspector, separated from the
  *   skeleton tracks; serialized next to the rig studio specs).
+ *   TASK-772 adds the untagged task772-physics-studio focal spec here
+ *   (Colisiones full-window trace/drag/undo; serialized next to the
+ *   studio specs it exercises).
  * - `tasks`: the former cohort-tasks default-viewport untagged specs
  *   plus the two TASK-340 specs (formerly orphaned: no pipeline line
  *   referenced them or their config). TASK-449 adds the untagged
@@ -183,6 +186,7 @@ export default definePlaywrightConfig({
         "task759-studio-layout.spec.ts",
         "task761-rig-animation-tracks.spec.ts",
         "task767-sprite-clips.spec.ts",
+        "task772-physics-studio.spec.ts",
       ],
       workers: 1,
     },
