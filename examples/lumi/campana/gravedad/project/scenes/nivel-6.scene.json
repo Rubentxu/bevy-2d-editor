@@ -84,8 +84,8 @@
           "values": {
             "rotation": 0,
             "scale": {
-              "x": 640,
-              "y": 40
+              "x": 6.4,
+              "y": 0.4
             },
             "translation": {
               "x": 0,
@@ -96,7 +96,7 @@
         {
           "type_id": "editor.Sprite2D",
           "values": {
-            "anchor": "BottomCenter",
+            "anchor": "Center",
             "color": {
               "a": 1,
               "b": 0.3,
@@ -138,8 +138,8 @@
           "values": {
             "rotation": 0,
             "scale": {
-              "x": 150,
-              "y": 24
+              "x": 1.5,
+              "y": 0.24
             },
             "translation": {
               "x": -140,
@@ -192,8 +192,8 @@
           "values": {
             "rotation": 0,
             "scale": {
-              "x": 150,
-              "y": 24
+              "x": 1.5,
+              "y": 0.24
             },
             "translation": {
               "x": 110,

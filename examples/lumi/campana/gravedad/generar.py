@@ -27,7 +27,15 @@ into six steps with a single jump edge. The historical 10 Hz
 campaign in ../ (parent dir) is untouched and declares nothing.
 
 Usage: python3 generar.py [--check]
+       python3 generar.py --migrate-scale <dir>
+       python3 generar.py --restore-scale <dir>
   --check: fail (exit 1) if any committed scene differs.
+  --migrate-scale / --restore-scale (TASK-809): rewrite the
+  pre-TASK-809 scene files in <dir> in place. Migration maps the
+  historical world-unit Transform2D.scale of collider-backed colour
+  sprites onto the canonical 100-unit reference quad and normalises
+  their visual pivot to the collider centre; restoration recovers the
+  old authoring byte-identically (see README.md).
 """
 import json, sys
 from pathlib import Path
@@ -47,12 +55,26 @@ def ent(eid, name, x, y, sx=1, sy=1, extra=None, visible=True, sprite=None):
     return e
 
 PLAT_SPRITE = {"anchor": "Center", "color": {"a": 1, "b": 0.3, "g": 0.6, "r": 0.3}}
-GROUND_SPRITE = {"anchor": "BottomCenter", "color": {"a": 1, "b": 0.3, "g": 0.6, "r": 0.3}}
+# TASK-809: the ground sprite is centred on its collider box
+# (translation -280, half_height 20 -> top -260), so the authored
+# anchor is Center. The previous BottomCenter put the visible box at
+# [-280, -240] while the solid collider box was [-300, -260].
+GROUND_SPRITE = {"anchor": "Center", "color": {"a": 1, "b": 0.3, "g": 0.6, "r": 0.3}}
 PLAYER_SPRITE = {"anchor": "Center", "asset": "lumi.png", "color": {"a": 1.0, "b": 1.0, "g": 1.0, "r": 1.0}}
 PICKUP_SPRITE = {"anchor": "Center", "color": {"a": 1, "b": 0.2, "g": 0.85, "r": 0.95}}
 ENEMY_SPRITE = {"anchor": "Center", "color": {"a": 1, "b": 0.2, "g": 0.2, "r": 0.9}}
 GOAL_SPRITE = {"anchor": "Center", "asset": "lumi.png", "color": {"a": 1.0, "b": 0.4, "g": 0.9, "r": 0.2}}
 PROFILE = {"gravity": 1400, "max_fall_speed": 900, "jump_velocity": 650}
+# TASK-809: editor.Transform2D.scale multiplies the 100x100
+# reference quad of a colour-only Sprite2D (preview/Play and the
+# Player's presentation_fixup). Author the scale as world size / 100
+# so an 800x40 ground renders as 800x40 world units instead of
+# 80000x4000; the explicit PlatformCollider stays in world units.
+QUAD = 100.0
+
+def qsc(units):
+    value = units / QUAD
+    return int(value) if float(value).is_integer() else value
 def pc(hw, hh, ow=False):
     return comp("game.PlatformCollider", {"half_width": hw, "half_height": hh, "anchor_x": 0, "anchor_y": 0, "one_way": ow})
 
@@ -62,9 +84,9 @@ def scene(name, sid, W, platforms, pickups, enemy, goal_x, spawn_x):
                     extra=[comp("game.PlayerController", {"speed": 200, "jump_force": 400}),
                            comp("game.PlatformProfile", dict(PROFILE)), pc(16, 16)],
                     sprite=PLAYER_SPRITE))
-    ents.append(ent("ground", "Ground", 0, -280, sx=W, sy=40, extra=[pc(W / 2, 20)], sprite=GROUND_SPRITE))
+    ents.append(ent("ground", "Ground", 0, -280, sx=qsc(W), sy=qsc(40), extra=[pc(W / 2, 20)], sprite=GROUND_SPRITE))
     for i, (cx, cy, w) in enumerate(platforms):
-        ents.append(ent(f"platform_{i}", "Platform", cx, cy, sx=w, sy=24, extra=[pc(w / 2, 12, ow=True)], sprite=PLAT_SPRITE))
+        ents.append(ent(f"platform_{i}", "Platform", cx, cy, sx=qsc(w), sy=qsc(24), extra=[pc(w / 2, 12, ow=True)], sprite=PLAT_SPRITE))
     ents.append(ent("enemy", "Enemy", enemy["x"], enemy["y"], visible=False,
                     extra=[comp("game.EnemyPatrol", {"speed": enemy["speed"], "patrol_range": enemy["range"]})],
                     sprite=ENEMY_SPRITE))
@@ -84,8 +106,60 @@ LEVELS = {
  "nivel-8": dict(name="El molino final (gravedad)", platforms=[(-340,-212,150),(-180,-182,150),(-20,-152,150),(140,-182,150),(300,-162,150),(420,-202,130)], pickups=[(-180,-142),(-20,-112),(140,-142),(340,-244)], enemy={"x":60,"y":-244,"speed":90,"range":150}, goal_x=460, spawn_x=-460, W=1000),
 }
 
+def _collider_sprite(entity):
+    transform = sprite = collider = None
+    for c in entity.get("components", []):
+        tid = c.get("type_id")
+        if tid == "editor.Transform2D": transform = c["values"]
+        elif tid == "editor.Sprite2D": sprite = c["values"]
+        elif tid == "game.PlatformCollider": collider = c["values"]
+    return transform, sprite, collider
+
+def _num(value):
+    return int(value) if float(value).is_integer() else value
+
+def rewrite_scale(scene_doc, direction):
+    # TASK-809 reversible migration for collider-backed colour sprites.
+    # migrate: pre-fix scenes wrote Transform2D.scale in world units; the
+    # canonical contract for colour-only Sprite2D is world = 100 * scale
+    # and the visual pivot is the collider centre (anchor Center, same
+    # translation). restore: pre-fix world-unit scale and the historical
+    # Ground BottomCenter anchor, byte-identical to the old generator.
+    for entity in scene_doc.get("entities", []):
+        transform, sprite, collider = _collider_sprite(entity)
+        if transform is None or sprite is None or collider is None:
+            continue
+        if sprite.get("asset"):
+            continue
+        hw, hh = collider["half_width"], collider["half_height"]
+        if direction == "migrate":
+            transform["scale"] = {"x": _num(2 * hw / QUAD), "y": _num(2 * hh / QUAD)}
+            sprite["anchor"] = "Center"
+        else:
+            transform["scale"] = {"x": _num(2 * hw), "y": _num(2 * hh)}
+            sprite["anchor"] = "BottomCenter" if entity.get("id") == "ground" else "Center"
+    return scene_doc
+
+def rewrite_dir(direction, directory):
+    target = Path(directory)
+    paths = sorted(target.glob("*.scene.json"))
+    if not paths:
+        print(f"no *.scene.json in {target}"); sys.exit(1)
+    for path in paths:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        path.write_text(json.dumps(rewrite_scale(doc, direction), indent=2) + "\n", encoding="utf-8")
+        print(f"{direction} {path}")
+
 def main():
-    check = "--check" in sys.argv
+    argv = sys.argv[1:]
+    for flag, direction in (("--migrate-scale", "migrate"), ("--restore-scale", "restore")):
+        if flag in argv:
+            idx = argv.index(flag)
+            if idx + 1 >= len(argv):
+                print(f"missing directory for {flag}"); sys.exit(2)
+            rewrite_dir(direction, argv[idx + 1])
+            return
+    check = "--check" in argv
     bad = []
     for lid, spec in LEVELS.items():
         text = json.dumps(scene(spec["name"], lid, spec["W"], spec["platforms"], spec["pickups"], spec["enemy"], spec["goal_x"], spec["spawn_x"]), indent=2) + "\n"

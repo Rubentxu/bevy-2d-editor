@@ -265,6 +265,10 @@ pipeline {
                 // explicitly (its focal config has no testMatch).
                 sh("bld e2e npx playwright test --config=playwright.task595.config.ts tests/task595-logic-degraded-recovery.spec.ts")
                 sh("bld e2e npx playwright test --config=playwright.task619.config.ts tests/task619-ux-loop.spec.ts")
+                // TASK-809: gravity nivel-1 platform/ground scale fix —
+                // focal config on its own vite port 53809, titular file
+                // (TASK-592/642 dedicated-step pattern; :5173 untouched).
+                sh("bld e2e npx playwright test --config=playwright.task809.config.ts tests/task809-gravedad-scale.spec.ts")
                 sh("bld e2e npx playwright test --config=playwright.full.config.ts")
             }
         }

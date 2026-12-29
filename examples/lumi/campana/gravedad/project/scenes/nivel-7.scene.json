@@ -84,8 +84,8 @@
           "values": {
             "rotation": 0,
             "scale": {
-              "x": 800,
-              "y": 40
+              "x": 8,
+              "y": 0.4
             },
             "translation": {
               "x": 0,
@@ -96,7 +96,7 @@
         {
           "type_id": "editor.Sprite2D",
           "values": {
-            "anchor": "BottomCenter",
+            "anchor": "Center",
             "color": {
               "a": 1,
               "b": 0.3,

@@ -2275,13 +2275,15 @@ mod presentation {
     /// Presentation-only sizing for loader sprites: the harness loader
     /// spawns colour-only sprites with no `custom_size` and the default
     /// (texture-less) image handle. Editor scenes encode authored size
-    /// in the transform scale (ground/platforms) or rely on the
-    /// preview's 100×100 quad fallback (actors at scale 1). Folding the
-    /// authored scale into `custom_size` and resetting scale to 1 keeps
-    /// the authored on-screen size. Gameplay systems never read sprite
-    /// size or transform scale, and this runs before
-    /// `reset_match_state` captures the initial match, so simulation
-    /// and restart are unaffected.
+    /// in the transform scale relative to the preview's 100×100
+    /// reference quad (ground/platforms = world size / 100; actors at
+    /// scale 1 keep the 100×100 fallback). TASK-809: folding
+    /// `scale × SPRITE_QUAD_SIZE` into `custom_size` and resetting
+    /// scale to 1 reproduces the preview/Play box exactly instead of
+    /// scaling the authored units twice (or omitting the quad factor in
+    /// the Player). Gameplay systems never read sprite size or transform
+    /// scale, and this runs before `reset_match_state` captures the
+    /// initial match, so simulation and restart are unaffected.
     ///
     /// TASK-584 wiring: the scale-1 fallback branch resolves the
     /// authored `editor.Sprite2D` values through
@@ -2312,7 +2314,7 @@ mod presentation {
             }
             let authored = Vec2::new(transform.scale.x.abs(), transform.scale.y.abs());
             if authored.x > 0.0 && authored.y > 0.0 && authored != Vec2::ONE {
-                sprite.custom_size = Some(authored);
+                sprite.custom_size = Some(authored * SPRITE_QUAD_SIZE);
                 transform.scale =
                     Vec3::new(transform.scale.x.signum(), transform.scale.y.signum(), 1.0);
             } else {
@@ -3754,7 +3756,7 @@ mod tests {
   ]}},
   {{"id": "g", "name": "Ground", "components": [
     {{"type_id": "editor.Name", "values": {{"name": "Ground"}}}},
-    {{"type_id": "editor.Transform2D", "values": {{"translation": {{"x": 0.0, "y": -244.0}}, "rotation": 0.0, "scale": {{"x": 896.0, "y": 40.0}}}}}},
+    {{"type_id": "editor.Transform2D", "values": {{"translation": {{"x": 0.0, "y": -244.0}}, "rotation": 0.0, "scale": {{"x": 8.96, "y": 0.4}}}}}},
     {{"type_id": "editor.Sprite2D", "values": {{"asset": "", "color": {{"r": 0.3, "g": 0.6, "b": 0.3, "a": 1.0}}, "anchor": "Center"}}}},
     {{"type_id": "editor.Visible", "values": {{"visible": true}}}},
     {{"type_id": "game.PlatformCollider", "values": {{"half_width": 448.0, "half_height": 20.0, "anchor_x": 0.0, "anchor_y": 0.0, "one_way": false}}}}
@@ -4795,7 +4797,7 @@ mod tests {
   ]},
   {"id": "g", "name": "Ground", "components": [
     {"type_id": "editor.Name", "values": {"name": "Ground"}},
-    {"type_id": "editor.Transform2D", "values": {"translation": {"x": 0.0, "y": -244.0}, "rotation": 0.0, "scale": {"x": 896.0, "y": 40.0}}},
+    {"type_id": "editor.Transform2D", "values": {"translation": {"x": 0.0, "y": -244.0}, "rotation": 0.0, "scale": {"x": 8.96, "y": 0.4}}},
     {"type_id": "editor.Sprite2D", "values": {"asset": "", "color": {"r": 0.3, "g": 0.6, "b": 0.3, "a": 1.0}, "anchor": "Center"}},
     {"type_id": "editor.Visible", "values": {"visible": true}},
     {"type_id": "game.PlatformCollider", "values": {"half_width": 448.0, "half_height": 20.0, "anchor_x": 0.0, "anchor_y": 0.0, "one_way": false}}
@@ -5992,6 +5994,104 @@ mod tests {
             player_sprite.expect("player sprite present").custom_size,
             Some(Vec2::splat(COLOR_QUAD_FALLBACK)),
             "resolve_sprite quad size applied at spawn"
+        );
+    }
+
+    /// TASK-809: gravity campaign ground/platforms are authored as
+    /// world size / 100 (the colour-sprite reference quad).
+    /// `presentation_fixup` folds that quad factor into `custom_size`
+    /// once, so the visible box equals the world-unit
+    /// `PlatformCollider` box and a scale-1 legacy sprite keeps its
+    /// 100x100 quad instead of being scaled twice.
+    #[test]
+    fn gravity_visual_bounds_match_colliders_and_scale_one_is_unchanged() {
+        use bevy::sprite::Anchor;
+        let doc = load_doc("examples/lumi/campana/gravedad/project/scenes/nivel-1.scene.json");
+        let app = build_headless_player_app(&doc, None);
+        let world = app.world();
+        let close = |a: f32, b: f32, what: &str| {
+            assert!((a - b).abs() < 1e-3, "{what}: {a} != {b}");
+        };
+        let visual = |entity: Entity| -> (Vec2, Vec2, [f32; 4]) {
+            let transform = world.get::<Transform>(entity).unwrap();
+            let sprite = world.get::<Sprite>(entity).unwrap();
+            let size = sprite
+                .custom_size
+                .expect("presentation_fixup sets world size");
+            let anchor = world
+                .get::<Anchor>(entity)
+                .map(|a| a.0)
+                .unwrap_or(Vec2::ZERO);
+            // Bevy anchor pivot: quad centre = translation - anchor * size.
+            let center =
+                Vec2::new(transform.translation.x, transform.translation.y) - anchor * size;
+            (
+                transform.scale.truncate(),
+                size,
+                [
+                    center.x - size.x / 2.0,
+                    center.x + size.x / 2.0,
+                    center.y + size.y / 2.0,
+                    center.y - size.y / 2.0,
+                ],
+            )
+        };
+
+        let ground = named_entity(world, "Ground");
+        let (ground_scale, ground_size, ground_box) = visual(ground);
+        assert_eq!(ground_scale, Vec2::ONE, "fixup folds scale once and resets it");
+        close(ground_size.x, 800.0, "ground visible width");
+        close(ground_size.y, 40.0, "ground visible height");
+        let ground_t = world.get::<Transform>(ground).unwrap();
+        let ground_collider = world
+            .get::<PlatformCollider>(ground)
+            .expect("ground carries the authored collider")
+            .world_box(ground_t.translation.to_array());
+        for (i, (got, want)) in ground_box.iter().zip(ground_collider).enumerate() {
+            close(*got, want, &format!("ground box axis {i}"));
+        }
+        close(ground_box[2], -260.0, "ground top");
+        close(ground_box[3], -300.0, "ground bottom");
+
+        let mut platforms = 0usize;
+        for entity in world.iter_entities() {
+            let id = entity.id();
+            if world.get::<Name>(id).map(|n| n.as_str()) != Some("Platform") {
+                continue;
+            }
+            platforms += 1;
+            let (scale, size, box_) = visual(id);
+            assert_eq!(scale, Vec2::ONE, "platform {platforms} scale folded once");
+            let t = world.get::<Transform>(id).unwrap();
+            let collider = world
+                .get::<PlatformCollider>(id)
+                .expect("platform carries the authored collider")
+                .world_box(t.translation.to_array());
+            for (axis, (got, want)) in box_.iter().zip(collider).enumerate() {
+                close(*got, want, &format!("platform {platforms} box axis {axis}"));
+            }
+            close(size.y, 24.0, &format!("platform {platforms} visible height"));
+            assert!(size.x >= 100.0, "platform {platforms} visible width");
+        }
+        assert_eq!(platforms, 3, "level-1 authors three floating platforms");
+
+        // Scale-1 actors (no authored scale) keep the 100x100 quad:
+        // asset sprite (Player) and colour-only legacy sprite (Pickup).
+        let player = named_entity(world, "Player");
+        let (player_scale, player_size, _) = visual(player);
+        assert_eq!(player_scale, Vec2::ONE);
+        assert_eq!(
+            player_size,
+            Vec2::splat(SPRITE_QUAD_SIZE),
+            "scale-1 asset actor keeps the 100x100 quad"
+        );
+        let pickup = named_entity(world, "Pickup");
+        let (pickup_scale, pickup_size, _) = visual(pickup);
+        assert_eq!(pickup_scale, Vec2::ONE);
+        assert_eq!(
+            pickup_size,
+            Vec2::splat(SPRITE_QUAD_SIZE),
+            "legacy colour-only scale-1 sprite keeps 100x100"
         );
     }
 
