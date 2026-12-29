@@ -51,6 +51,7 @@ impl AudioCommand {
     }
 }
 
+#[allow(clippy::result_large_err)] // shared CliError: same dispatch signature as every scene_cli command
 pub(super) fn run_audio_command(command: AudioCommand) -> Result<Outcome, CliError> {
     match command {
         AudioCommand::AudioRender {
