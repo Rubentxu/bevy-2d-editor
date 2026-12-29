@@ -115,7 +115,7 @@ pipeline {
             // re-run duplicates consumer-smoke on purpose: certification
             // must stay runnable standalone against a downloaded
             // candidate directory.
-            sh("bash scripts/certify-candidate.sh \"$(cat dist/.candidate-dir)\"; ec=\\$?; [ \\$ec -eq 0 ] || [ \\$ec -eq 3 ] || exit \\$ec")
+            sh("bash scripts/certify-candidate.sh \"$(cat dist/.candidate-dir)\"; ec=\$?; [ \$ec -eq 0 ] || [ \$ec -eq 3 ] || exit \$ec")
         }
 
         stage("release-promotion") {
