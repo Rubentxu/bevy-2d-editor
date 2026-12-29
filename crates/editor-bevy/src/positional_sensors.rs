@@ -892,6 +892,51 @@ mod tests {
         Aabb::new(cx, cy, size / 2.0, size / 2.0)
     }
 
+    /// TASK-751: thread CPU time on Linux, so the TASK-161 cost bound
+    /// measures the producer code and not scheduler contention (flaky
+    /// test policy, docs/testing/TEST_STRATEGY.md). Direct FFI to
+    /// `clock_gettime(CLOCK_THREAD_CPUTIME_ID)`; no new dependency.
+    #[cfg(target_os = "linux")]
+    fn thread_cpu_time() -> std::time::Duration {
+        #[repr(C)]
+        struct Timespec {
+            tv_sec: i64,
+            tv_nsec: i64,
+        }
+        unsafe extern "C" {
+            fn clock_gettime(clk_id: i32, tp: *mut Timespec) -> i32;
+        }
+        // CLOCK_THREAD_CPUTIME_ID from <time.h> on Linux.
+        const CLOCK_THREAD_CPUTIME_ID: i32 = 3;
+        let mut ts = Timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: `ts` is a live, owned, repr(C) timespec for the call.
+        let rc = unsafe { clock_gettime(CLOCK_THREAD_CPUTIME_ID, &mut ts) };
+        assert!(
+            rc == 0 && ts.tv_sec >= 0 && (0..1_000_000_000).contains(&ts.tv_nsec),
+            "clock_gettime(CLOCK_THREAD_CPUTIME_ID) failed (rc={rc}); refusing to invent a cost sample"
+        );
+        std::time::Duration::new(ts.tv_sec as u64, ts.tv_nsec as u32)
+    }
+
+    /// Runs `f` and returns the cost clock elapsed: thread CPU time on
+    /// Linux, wall clock elsewhere.
+    #[cfg(target_os = "linux")]
+    fn measure_cost(f: impl FnOnce()) -> std::time::Duration {
+        let start = thread_cpu_time();
+        f();
+        thread_cpu_time().saturating_sub(start)
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn measure_cost(f: impl FnOnce()) -> std::time::Duration {
+        let start = std::time::Instant::now();
+        f();
+        start.elapsed()
+    }
+
     #[test]
     fn overlap_is_inclusive_of_touching_edges() {
         let a = box_at(0.0, 0.0, 100.0);
@@ -1298,7 +1343,15 @@ mod tests {
     /// TASK-161 AC6 cost bound (spike §4.5): one producer pass over a
     /// synthetic 500-entity scene with 50 bindings (each evaluating
     /// collision + proximity against all candidates) must stay under
-    /// 1 ms median. The measured median is printed for the record.
+    /// 1 ms median. TASK-751: the budget is evaluated in thread CPU
+    /// time (clock_gettime(CLOCK_THREAD_CPUTIME_ID) on Linux) so the
+    /// bound measures producer code rather than scheduler contention
+    /// from other load on the host (flaky test policy,
+    /// docs/testing/TEST_STRATEGY.md); an earlier wall-clock run
+    /// failed at 1.107 ms under load without any producer change. The
+    /// workload (500 candidates, 50 owners, warm-up, 21 passes) and the
+    /// 1 ms threshold are unchanged. Wall-clock median is printed as a
+    /// diagnostic only.
     #[test]
     fn producer_cost_500_entities_50_bindings_under_1ms() {
         let mut candidates: Vec<SensorCandidate> = (0..500u64)
@@ -1334,24 +1387,37 @@ mod tests {
             acc
         };
 
-        // Warm-up, then median of 21 passes.
+        // Warm-up, then median of 21 passes. Each pass is timed with
+        // the thread CPU clock (cost) and the wall clock (diagnostic).
         let mut acc = run_pass(&candidates, &owners);
-        let mut samples: Vec<std::time::Duration> = Vec::new();
+        let mut cpu_samples: Vec<std::time::Duration> = Vec::new();
+        let mut wall_samples: Vec<std::time::Duration> = Vec::new();
         for _ in 0..21 {
-            let start = std::time::Instant::now();
-            acc += run_pass(&candidates, &owners);
-            samples.push(start.elapsed());
+            let wall_start = std::time::Instant::now();
+            let mut value = 0.0f32;
+            let cost = measure_cost(|| {
+                value = run_pass(&candidates, &owners);
+            });
+            acc += value;
+            wall_samples.push(wall_start.elapsed());
+            cpu_samples.push(cost);
         }
-        samples.sort_unstable();
-        let median = samples[samples.len() / 2];
+        cpu_samples.sort_unstable();
+        wall_samples.sort_unstable();
+        let cpu_median = cpu_samples[cpu_samples.len() / 2];
+        let wall_median = wall_samples[wall_samples.len() / 2];
         println!(
-            "TASK161_COST median={median:?} min={:?} acc={acc}",
-            samples[0]
+            "TASK161_COST cpu_median={cpu_median:?} cpu_min={:?} wall_median={wall_median:?} acc={acc}",
+            cpu_samples[0]
+        );
+        assert!(
+            cpu_samples[0] > std::time::Duration::ZERO,
+            "thread CPU clock returned a zero sample; cost measurement is not live"
         );
         assert!(acc.is_finite());
         assert!(
-            median < std::time::Duration::from_millis(1),
-            "producer pass median {median:?} exceeds the 1ms TASK-161 budget"
+            cpu_median < std::time::Duration::from_millis(1),
+            "producer pass CPU median {cpu_median:?} exceeds the 1ms TASK-161 budget (TASK-161/TASK-751)"
         );
     }
 
@@ -1366,7 +1432,10 @@ mod tests {
         assert_eq!(eval.value, 1.0, "endpoint outside but path crossed");
         assert_eq!(eval.chosen_bits, Some(7));
         let evalp = evaluate_sensor_among(false, 1, &owner, Some(owner), &crossed, &prev);
-        assert_eq!(evalp.value, 0.0, "proximity min gap along the crossing path is 0");
+        assert_eq!(
+            evalp.value, 0.0,
+            "proximity min gap along the crossing path is 0"
+        );
         // Same-side move outside→outside far away: no crossing.
         let stayed = vec![cand(7, "Player", box_at(-300.0, 0.0, 40.0))];
         let eval2 = evaluate_sensor_among(true, 1, &owner, Some(owner), &stayed, &prev);
@@ -1420,7 +1489,7 @@ mod tests {
     fn emitter_choice_is_deterministic_nearest_then_lowest_bits() {
         let owner = box_at(0.0, 0.0, 10.0);
         let candidates = vec![
-            cand(9, "Player", box_at(30.0, 0.0, 10.0)), // gap 20
+            cand(9, "Player", box_at(30.0, 0.0, 10.0)),  // gap 20
             cand(3, "Player", box_at(-30.0, 0.0, 10.0)), // gap 20 (tie)
             cand(5, "Player", box_at(18.0, 0.0, 10.0)),  // gap 8 (nearest)
         ];
