@@ -105,14 +105,17 @@
 //! - **Body dynamics** (gravity/resting/resolution): backend deferred
 //!   to C23 per the evaluation above. No home-grown integrator is
 //!   shipped disguised as physics.
-//! - **GUI shape editor panel** (select entity, view/edit colliders,
-//!   re-trace alpha): no React panel or Bevy gizmo overlay is added;
-//!   faking graphical editing with a read-only panel was rejected.
-//!   The document command + pure ops are the exercised surfaces;
-//!   the panel is C17-follow-up work on top of them.
-//! - **WASM bridge / frontend ops**: NOT_RUN (no `wasm_*` surface);
-//!   `editor-model` itself compiles for wasm32 as part of
-//!   `editor-wasm` (pure `f32` math + `sha2`, no new deps).
+//! - **GUI shape editor panel**: delivered by TASK-772 (Colisiones
+//!   full-window studio) on top of the pure ops here — trace from
+//!   sprite alpha, contour/simplification/pieces overlay, and the
+//!   atomic [`PhysicsStudioState::move_collider_vertex`] drag
+//!   committed as one `SetPhysicsStudioState` operation.
+//! - **WASM bridge / frontend ops**: the `physics_studio_*` bridge
+//!   (editor-bevy `wasm_physics_studio`) and the `physics-*`
+//!   `editor-scene-cli` family (editor-application `scene_cli`)
+//!   are thin adapters over this module (TASK-772); `editor-model`
+//!   itself compiles for wasm32 (pure `f32` math + `sha2`, no new
+//!   deps).
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -170,6 +173,27 @@ pub enum PhysicsError {
     /// No collider with this id exists in the studio state.
     #[error("unknown collider: {0}")]
     UnknownCollider(StableId),
+    /// A vertex edit cannot be applied: contour/vertex out of
+    /// range, a parametric source with no editable vertices, a
+    /// non-finite point, or a moved shape that fails to bake
+    /// (TASK-772). The edited collider/state is left untouched —
+    /// the last valid baked result survives — and the message
+    /// names the offending vertex so the authoring surface can
+    /// point at it instead of reporting a bare failure.
+    #[error(
+        "invalid vertex edit on collider {collider} contour {contour} vertex {vertex}: {reason}"
+    )]
+    InvalidVertex {
+        /// Collider the edit targeted.
+        collider: StableId,
+        /// Source contour index the edit targeted.
+        contour: usize,
+        /// Vertex index within the contour the edit targeted.
+        vertex: usize,
+        /// Why the edit was refused (range, parametric source, or
+        /// the underlying bake/validation failure, verbatim).
+        reason: String,
+    },
 }
 
 fn vsub(a: Vec2, b: Vec2) -> Vec2 {
@@ -1436,6 +1460,138 @@ impl AuthoredCollider {
             _ => None,
         }
     }
+
+    /// Editable source contours: silhouette contours verbatim for a
+    /// [`ColliderSource::Silhouette`], the single ring for
+    /// [`ColliderSource::Polygon`], and empty for parametric
+    /// capsule/circle sources (TASK-772). Vertex indices in
+    /// [`Self::move_source_vertex`] address these contours as
+    /// stored — no normalization reorders them.
+    pub fn source_contours(&self) -> Vec<Vec<Vec2>> {
+        match &self.source {
+            ColliderSource::Silhouette(sil) => sil.contours.clone(),
+            ColliderSource::Polygon(poly) => vec![poly.points.clone()],
+            ColliderSource::Capsule { .. } | ColliderSource::Circle { .. } => Vec::new(),
+        }
+    }
+
+    /// Move one source vertex (`contour`, `vertex`) to `point`
+    /// (model y-up space, the source's own units). Like every
+    /// source edit this does **not** rebake: the baked snapshot
+    /// stays the last valid result and [`Self::is_stale`] reports
+    /// the drift until [`Self::rebake`] runs (or the atomic
+    /// [`PhysicsStudioState::move_collider_vertex`] combines both).
+    ///
+    /// Refusals are typed [`PhysicsError::InvalidVertex`] naming
+    /// the collider/contour/vertex: non-finite point, contour or
+    /// vertex out of range, or a parametric source with no
+    /// editable vertices. A refused edit mutates nothing.
+    pub fn move_source_vertex(
+        &mut self,
+        contour: usize,
+        vertex: usize,
+        point: Vec2,
+    ) -> Result<(), PhysicsError> {
+        let invalid = |reason: String| PhysicsError::InvalidVertex {
+            collider: self.id.clone(),
+            contour,
+            vertex,
+            reason,
+        };
+        if !vfinite(point) {
+            return Err(invalid(format!(
+                "point ({}, {}) is not finite",
+                point.x, point.y
+            )));
+        }
+        match &mut self.source {
+            ColliderSource::Silhouette(sil) => {
+                let contour_count = sil.contours.len();
+                let ring = sil.contours.get_mut(contour).ok_or_else(|| {
+                    invalid(format!(
+                        "contour {contour} out of range ({contour_count} contours)"
+                    ))
+                })?;
+                let ring_len = ring.len();
+                let slot = ring.get_mut(vertex).ok_or_else(|| {
+                    invalid(format!(
+                        "vertex {vertex} out of range (contour {contour} has {ring_len} vertices)"
+                    ))
+                })?;
+                *slot = point;
+                Ok(())
+            }
+            ColliderSource::Polygon(poly) => {
+                if contour != 0 {
+                    return Err(invalid(format!(
+                        "polygon source has one contour (0), got {contour}"
+                    )));
+                }
+                let point_count = poly.points.len();
+                let slot = poly.points.get_mut(vertex).ok_or_else(|| {
+                    invalid(format!(
+                        "vertex {vertex} out of range (polygon has {point_count} vertices)"
+                    ))
+                })?;
+                *slot = point;
+                Ok(())
+            }
+            ColliderSource::Capsule { .. } | ColliderSource::Circle { .. } => Err(invalid(
+                "parametric capsule/circle sources have no editable vertices".to_string(),
+            )),
+        }
+    }
+
+    /// Read-only authoring overlay for the Colisiones studio
+    /// (TASK-772): the three layers the author compares over the
+    /// sprite — source `contour` verbatim (vertex indices match
+    /// [`Self::move_source_vertex`]), `simplified` at
+    /// `simplify_tolerance` (`None` repeats the contour; parametric
+    /// sources repeat their baked ring), and the convex `pieces`
+    /// of the current baked snapshot. Never mutates; a
+    /// simplification that would self-intersect is the typed
+    /// bake error, not a returned invalid layer.
+    pub fn overlay(
+        &self,
+        simplify_tolerance: Option<f32>,
+    ) -> Result<ColliderOverlay, PhysicsError> {
+        let contour = match &self.source {
+            ColliderSource::Silhouette(sil) => sil.contours.clone(),
+            ColliderSource::Polygon(poly) => vec![poly.points.clone()],
+            ColliderSource::Capsule { .. } | ColliderSource::Circle { .. } => self
+                .baked_polygons
+                .iter()
+                .map(|p| p.points.clone())
+                .collect(),
+        };
+        let simplified = match (&self.source, simplify_tolerance) {
+            (ColliderSource::Silhouette(sil), Some(tol)) => {
+                simplify_silhouette(sil, tol)?.contours
+            }
+            (ColliderSource::Polygon(poly), Some(tol)) => {
+                let sil = Silhouette::single(poly.points.clone(), FillRule::NonZero);
+                simplify_silhouette(&sil, tol)?.contours
+            }
+            _ => contour.clone(),
+        };
+        Ok(ColliderOverlay {
+            contour,
+            simplified,
+            pieces: self.baked_polygons.clone(),
+        })
+    }
+}
+
+/// The three authoring layers of one collider (TASK-772): source
+/// contour, its simplification, and the baked convex pieces.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ColliderOverlay {
+    /// Source contours, verbatim (editable vertex indices).
+    pub contour: Vec<Vec<Vec2>>,
+    /// Source contours simplified at the requested tolerance.
+    pub simplified: Vec<Vec<Vec2>>,
+    /// Baked polygons (convex pieces when decomposition is on).
+    pub pieces: Vec<ColliderPolygon>,
 }
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -1649,6 +1805,44 @@ impl PhysicsStudioState {
         self.colliders
             .iter()
             .filter(move |c| c.owner_entity.as_ref() == Some(owner))
+    }
+
+    /// Move one source vertex of a stored collider and rebake it
+    /// as ONE atomic operation (TASK-772): the Colisiones studio's
+    /// drag gesture commits exactly this against the document, so
+    /// one undo restores source, baked polygons and hash together.
+    ///
+    /// `point` is in model y-up source units — callers convert
+    /// from their display space exactly once before calling (the
+    /// bridge/panel boundary owns that single conversion; this op
+    /// never flips). Unknown id ⇒
+    /// [`PhysicsError::UnknownCollider`]; any refusal (range,
+    /// parametric source, non-finite point, or a moved shape that
+    /// fails to bake) is [`PhysicsError::InvalidVertex`] naming
+    /// the vertex, and the state — including the last valid baked
+    /// result — is left untouched.
+    pub fn move_collider_vertex(
+        &mut self,
+        id: &StableId,
+        contour: usize,
+        vertex: usize,
+        point: Vec2,
+    ) -> Result<(), PhysicsError> {
+        let pos = self
+            .colliders
+            .iter()
+            .position(|c| &c.id == id)
+            .ok_or_else(|| PhysicsError::UnknownCollider(id.clone()))?;
+        let mut next = self.colliders[pos].clone();
+        next.move_source_vertex(contour, vertex, point)?;
+        next.rebake().map_err(|e| PhysicsError::InvalidVertex {
+            collider: id.clone(),
+            contour,
+            vertex,
+            reason: e.to_string(),
+        })?;
+        self.colliders[pos] = next;
+        Ok(())
     }
 
     /// Explicitly re-bake one stored collider from its current

@@ -6,8 +6,9 @@
 //! sensor level — body dynamics are NOT_RUN pending the C23 backend
 //! decision, see the `physics` module evaluation) and the shared
 //! contract half of AC2 (pure serde types + the
-//! `SetPhysicsStudioState` document command; GUI/SDK/MCP surfaces are
-//! NOT_RUN until wired — see the module docs).
+//! `SetPhysicsStudioState` document command). TASK-772 adds the
+//! vertex-move operation and the studio overlay used by the
+//! Colisiones GUI/CLI surfaces.
 //!
 //! Run: `CARGO_TARGET_DIR=$PWD/target bld rust cargo test -p editor-model --test physics_authoring`
 
@@ -961,4 +962,228 @@ fn studio_state_roundtrips_through_document_and_serde() {
             .count(),
         0
     );
+}
+
+// ── TASK-772: vertex moves + studio overlay ──────────────────────────────
+
+/// Asymmetric L traced from alpha (y-down input): vertical bar at
+/// cols 0..2 plus a foot at rows 4..6. Opaque count 20.
+fn traced_l_collider(id: &str) -> AuthoredCollider {
+    let img = alpha_where(6, 6, |c, r| c < 2 || r >= 4);
+    let sil = trace_alpha(&img, &TraceOptions::default()).unwrap();
+    AuthoredCollider::bake(
+        StableId::new(id),
+        Some(StableId::new("hero")),
+        ColliderRole::Solid,
+        PhysicsMaterial::default(),
+        CollisionFilter::permissive(LAYER_PLAYER).unwrap(),
+        ColliderSource::Silhouette(sil),
+        BakeOptions {
+            simplify_tolerance: None,
+            decompose_convex: true,
+        },
+    )
+    .unwrap()
+}
+
+#[test]
+fn move_collider_vertex_rebakes_atomically_and_clears_stale() {
+    let mut state = PhysicsStudioState::default();
+    state
+        .add_collider(box_collider("hero-body", 0.0, 0.0, 10.0, 10.0))
+        .unwrap();
+    let before = state
+        .get_collider(&StableId::new("hero-body"))
+        .unwrap()
+        .clone();
+    // Vertex 2 of the rect is (10, 10); widen the top-right corner.
+    state
+        .move_collider_vertex(&StableId::new("hero-body"), 0, 2, v(12.0, 10.0))
+        .unwrap();
+    let after = state
+        .get_collider(&StableId::new("hero-body"))
+        .unwrap()
+        .clone();
+    assert!(!after.is_stale(), "atomic move+rebake leaves no drift");
+    // Trapezoid: bases 10 (bottom) and 12 (top), height 10.
+    assert!(
+        approx(after.area(), 110.0, 1e-4),
+        "area {}",
+        after.area()
+    );
+    assert_ne!(after.bake_hash, before.bake_hash);
+    // The source moved too (one operation, both halves).
+    assert_eq!(after.source_contours()[0][2], v(12.0, 10.0));
+    state.validate().unwrap();
+}
+
+#[test]
+fn move_source_vertex_without_rebake_goes_stale_but_keeps_baked_snapshot() {
+    let mut c = box_collider("hero-body", 0.0, 0.0, 10.0, 10.0);
+    let baked_before = c.baked_polygons.clone();
+    c.move_source_vertex(0, 1, v(10.0, -2.0)).unwrap();
+    assert!(c.is_stale());
+    assert_eq!(c.baked_polygons, baked_before, "snapshot untouched");
+    assert!(approx(c.area(), 100.0, 1e-4));
+    c.rebake().unwrap();
+    assert!(!c.is_stale());
+    assert!(approx(c.area(), 110.0, 1e-4), "area {}", c.area());
+}
+
+#[test]
+fn invalid_vertex_move_preserves_last_valid_result_and_names_the_vertex() {
+    let mut state = PhysicsStudioState::default();
+    state
+        .add_collider(box_collider("hero-body", 0.0, 0.0, 10.0, 10.0))
+        .unwrap();
+    let before = state
+        .get_collider(&StableId::new("hero-body"))
+        .unwrap()
+        .clone();
+    // Dragging vertex 2 onto vertex 0 repeats a point: the moved
+    // shape cannot bake.
+    let err = state
+        .move_collider_vertex(&StableId::new("hero-body"), 0, 2, v(0.0, 0.0))
+        .unwrap_err();
+    match &err {
+        PhysicsError::InvalidVertex {
+            collider,
+            contour,
+            vertex,
+            reason,
+        } => {
+            assert_eq!(collider, &StableId::new("hero-body"));
+            assert_eq!(*contour, 0);
+            assert_eq!(*vertex, 2);
+            assert!(!reason.is_empty());
+        }
+        other => panic!("expected InvalidVertex, got {other:?}"),
+    }
+    assert!(
+        err.to_string().contains("vertex 2"),
+        "message names the vertex: {err}"
+    );
+    let after = state
+        .get_collider(&StableId::new("hero-body"))
+        .unwrap()
+        .clone();
+    assert_eq!(after, before, "last valid result preserved verbatim");
+    assert!(!after.is_stale());
+}
+
+#[test]
+fn vertex_move_refusals_are_typed_and_leave_state_untouched() {
+    let mut state = PhysicsStudioState::default();
+    state
+        .add_collider(box_collider("hero-body", 0.0, 0.0, 10.0, 10.0))
+        .unwrap();
+    let before = state.get_collider(&c_id("hero-body")).unwrap().clone();
+    for (contour, vertex, why) in [
+        (9usize, 0usize, "contour"),
+        (0, 99, "vertex"),
+        (0, 1, "finite"),
+    ] {
+        let point = if why == "finite" {
+            v(f32::NAN, 0.0)
+        } else {
+            v(5.0, 5.0)
+        };
+        let err = state
+            .move_collider_vertex(&c_id("hero-body"), contour, vertex, point)
+            .unwrap_err();
+        assert!(
+            matches!(err, PhysicsError::InvalidVertex { .. }),
+            "{why}: {err:?}"
+        );
+        assert_eq!(
+            state.get_collider(&c_id("hero-body")).unwrap().clone(),
+            before,
+            "{why} refusal must not mutate"
+        );
+    }
+    // Unknown collider keeps its own typed error.
+    assert!(matches!(
+        state.move_collider_vertex(&c_id("ghost"), 0, 0, v(0.0, 0.0)),
+        Err(PhysicsError::UnknownCollider(_))
+    ));
+    // Parametric sources have no editable vertices.
+    let capsule = collider(
+        "cap",
+        ColliderRole::Solid,
+        CollisionFilter::permissive(LAYER_WORLD).unwrap(),
+        ColliderSource::Capsule {
+            a: v(0.0, 0.0),
+            b: v(4.0, 0.0),
+            radius: 1.0,
+            segments_per_cap: 6,
+        },
+    );
+    let mut capsule_state = PhysicsStudioState::default();
+    capsule_state.add_collider(capsule).unwrap();
+    let err = capsule_state
+        .move_collider_vertex(&c_id("cap"), 0, 0, v(1.0, 1.0))
+        .unwrap_err();
+    match &err {
+        PhysicsError::InvalidVertex { reason, .. } => {
+            assert!(reason.contains("parametric"), "reason: {reason}");
+        }
+        other => panic!("expected InvalidVertex, got {other:?}"),
+    }
+}
+
+fn c_id(id: &str) -> StableId {
+    StableId::new(id)
+}
+
+#[test]
+fn overlay_layers_agree_with_trace_and_bake() {
+    let c = traced_l_collider("hero-body");
+    assert!(approx(c.area(), 20.0, 1e-4), "traced area {}", c.area());
+    let overlay = c.overlay(None).unwrap();
+    // Contour verbatim from the traced source: one outer ring whose
+    // area equals the opaque pixel count exactly.
+    assert_eq!(overlay.contour.len(), 1);
+    assert!(approx(
+        signed_area(&overlay.contour[0]).abs(),
+        20.0,
+        1e-4
+    ));
+    assert_eq!(overlay.simplified, overlay.contour, "no tolerance=None");
+    // Pieces are the baked snapshot: convex, CCW, union = traced area.
+    assert_eq!(overlay.pieces, c.baked_polygons);
+    let pieces_area: f32 = overlay.pieces.iter().map(|p| p.area()).sum();
+    assert!(approx(pieces_area, 20.0, 1e-4));
+    assert!(overlay.pieces.iter().all(|p| is_convex(&p.points)));
+    assert!(!overlay.pieces.is_empty());
+    // Simplified layer never invents vertices.
+    let simplified = c.overlay(Some(0.75)).unwrap();
+    assert_eq!(simplified.simplified.len(), overlay.contour.len());
+    for (s, o) in simplified
+        .simplified
+        .iter()
+        .zip(overlay.contour.iter())
+    {
+        assert!(s.len() <= o.len(), "simplified grew: {} > {}", s.len(), o.len());
+        assert!(s.len() >= 3);
+    }
+}
+
+#[test]
+fn vertex_move_on_traced_silhouette_updates_overlay_verbatim() {
+    let mut state = PhysicsStudioState::default();
+    state.add_collider(traced_l_collider("hero-body")).unwrap();
+    // Trace canonicalizes contour 0 to start at its smallest point
+    // (0, 0); nudging it inward keeps the ring simple.
+    state
+        .move_collider_vertex(&StableId::new("hero-body"), 0, 0, v(0.5, 0.0))
+        .unwrap();
+    let c = state
+        .get_collider(&StableId::new("hero-body"))
+        .unwrap()
+        .clone();
+    assert!(!c.is_stale());
+    let overlay = c.overlay(None).unwrap();
+    assert_eq!(overlay.contour[0][0], v(0.5, 0.0));
+    assert!(c.area() < 20.0, "corner cut shrinks the bake: {}", c.area());
+    assert!(approx(c.area(), 18.5, 1e-4), "area {}", c.area());
 }
