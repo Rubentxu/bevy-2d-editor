@@ -568,6 +568,39 @@ function makeFakeBridge() {
         { type_id: "Transform2D", fields: [] },
         { type_id: "Sprite2D", fields: [] },
       ]),
+    // TASK-810: canonical templates as the Rust export returns them
+    // (composition + schema defaults resolved in the engine).
+    entity_create_templates: () =>
+      JSON.stringify([
+        {
+          id: "empty",
+          description: "Entity with no components",
+          components: [],
+        },
+        {
+          id: "visible",
+          description: "Starter entity with Transform2D and Sprite2D",
+          components: [
+            {
+              type_id: "editor.Transform2D",
+              values: {
+                translation: { x: 0, y: 0 },
+                rotation: 0,
+                scale: { x: 1, y: 1 },
+              },
+            },
+            {
+              type_id: "editor.Sprite2D",
+              values: {
+                asset: "",
+                color: { r: 1, g: 1, b: 1, a: 1 },
+                anchor: "Center",
+                material_preset: "None",
+              },
+            },
+          ],
+        },
+      ]),
     dispatch_command: (json: string) => {
       dispatchCalls += 1;
       const envelope = JSON.parse(json) as {
@@ -1086,6 +1119,7 @@ const EXPECTED_TOOL_NAMES_SORTED = [
   "entity.list",
   "entity.rename",
   "entity.reparent",
+  "entity.templates",
   "inspect",
   "playground.run",
   "playground.snapshot",
@@ -1113,7 +1147,7 @@ async function main(): Promise<void> {
     derived,
     "catalog: generated entries equal capabilities.json derivation (order + passport ids)",
   );
-  eq(derived.length, 29, "catalog: 29 derived tools");
+  eq(derived.length, 30, "catalog: 30 derived tools");
 
   const session = makeFakeBridge();
   const gateway = createEditorGateway(session.bridge);
@@ -1177,7 +1211,7 @@ async function main(): Promise<void> {
   eq(
     [...client.tools.keys()].sort(),
     EXPECTED_TOOL_NAMES_SORTED,
-    "supported: exactly 34 tools registered (29 derived + 5 TASK-589 session build)",
+    "supported: exactly 35 tools registered (30 derived + 5 TASK-589 session build)",
   );
   eq(
     adapter.tools().length,
@@ -1186,27 +1220,27 @@ async function main(): Promise<void> {
   );
   eq(
     client.registerCalls,
-    34,
-    "supported: one registration per tool (29 derived + 5 session)",
+    35,
+    "supported: one registration per tool (30 derived + 5 session)",
   );
   eq(adapter.register(), true, "supported: second register() idempotent");
-  eq(client.tools.size, 34, "supported: still 34 tools after re-register");
+  eq(client.tools.size, 35, "supported: still 35 tools after re-register");
   eq(
     client.registerCalls,
-    34,
+    35,
     "supported: re-register made no duplicate registrations",
   );
 
   // discover / describe / capabilities.list over the derived catalog.
-  // TASK-628: 34 tools now exceed the default 20-item page; ask
+  // TASK-628: 35 tools now exceed the default 20-item page; ask
   // for one full page so the derivation checks below see every
   // derived entry (total is asserted separately).
   const discovered = await client.executeTool("discover", { limit: 100 });
   eq(discovered.ok, true, "discover: ok");
   eq(
     discovered.total,
-    34,
-    "discover: total 34 tools (29 derived + 5 session build)",
+    35,
+    "discover: total 35 tools (30 derived + 5 session build)",
   );
   check(
     (discovered.items as Array<Record<string, unknown>>).some(
@@ -1267,8 +1301,8 @@ async function main(): Promise<void> {
   eq(listed.ok, true, "capabilities.list: ok");
   eq(
     listed.total,
-    34,
-    "capabilities.list: total 34 (29 derived + 5 session build)",
+    35,
+    "capabilities.list: total 35 (30 derived + 5 session build)",
   );
   eq(
     (listed.items as Array<Record<string, unknown>>)[0].id,
@@ -1355,6 +1389,85 @@ async function main(): Promise<void> {
     eq(undone.ok, true, `${label}: scene.undo ok`);
   };
 
+  // TASK-810: entity.templates lists the canonical templates resolved
+  // in Rust; entity.create template=visible materializes their values
+  // in one dispatch with one undo.
+  const templates = await client.executeTool("entity.templates", {});
+  eq(templates.ok, true, "entity.templates: ok");
+  eq(templates.total, 2, "entity.templates: two canonical templates");
+  eq(
+    (templates.templates as Array<Record<string, unknown>>).map((t) => t.id),
+    ["empty", "visible"],
+    "entity.templates: ids empty + visible",
+  );
+  const templateDispatchBefore = session.dispatchCalls;
+  const templated = await client.executeTool("entity.create", {
+    name: "Starter",
+    template: "visible",
+  });
+  eq(templated.ok, true, "entity.create template=visible: ok");
+  eq(
+    session.dispatchCalls - templateDispatchBefore,
+    1,
+    "entity.create template=visible: one dispatch",
+  );
+  eq(
+    (await snapshotEntity("ent-new"))?.components,
+    [
+      {
+        type_id: "editor.Transform2D",
+        values: {
+          translation: { x: 0, y: 0 },
+          rotation: 0,
+          scale: { x: 1, y: 1 },
+        },
+      },
+      {
+        type_id: "editor.Sprite2D",
+        values: {
+          asset: "",
+          color: { r: 1, g: 1, b: 1, a: 1 },
+          anchor: "Center",
+          material_preset: "None",
+        },
+      },
+    ],
+    "entity.create template=visible: Transform2D + Sprite2D with resolved values",
+  );
+  await undoOk("create template=visible");
+  eq(
+    await snapshotEntity("ent-new"),
+    undefined,
+    "entity.create template=visible undo: entity gone from session document",
+  );
+  // template + components are mutually exclusive; unknown template fails
+  // typed and dispatches nothing.
+  const bothInputs = await client.executeTool("entity.create", {
+    name: "Both",
+    template: "visible",
+    components: [],
+  });
+  eq(
+    (bothInputs.error as Record<string, unknown>).code,
+    "invalid_input",
+    "entity.create template+components: invalid_input",
+  );
+  const unknownDispatchBefore = session.dispatchCalls;
+  const unknownTemplate = await client.executeTool("entity.create", {
+    name: "Ghost",
+    template: "nope",
+  });
+  eq(
+    (unknownTemplate.error as Record<string, unknown>).code,
+    "invalid_input",
+    "entity.create unknown template: invalid_input",
+  );
+  eq(
+    session.dispatchCalls,
+    unknownDispatchBefore,
+    "entity.create unknown template: nothing dispatched",
+  );
+
   // entity.create (injected id) → visible → undo removes it.
   const created = await client.executeTool("entity.create", {
     name: "Minion",
@@ -1365,6 +1478,11 @@ async function main(): Promise<void> {
     (await snapshotEntity("ent-new"))?.name,
     "Minion",
     "entity.create: session document shows new entity",
+  );
+  eq(
+    (await snapshotEntity("ent-new"))?.components,
+    [],
+    "entity.create minimal: historical empty components contract",
   );
   await undoOk("create");
   eq(
@@ -2414,7 +2532,7 @@ async function main(): Promise<void> {
     "dispose: client tool registry empty (signal abort)",
   );
   eq(adapter.register(), true, "re-register after dispose: true");
-  eq(client.tools.size, 34, "re-register after dispose: 34 tools again");
+  eq(client.tools.size, 35, "re-register after dispose: 35 tools again");
   const rediscovered = await client.executeTool("discover", {});
   eq(rediscovered.ok, true, "re-register: tools callable again");
   adapter.dispose();
@@ -2506,7 +2624,7 @@ async function main(): Promise<void> {
   );
   eq(
     deferredCtx.tools.size,
-    34,
+    35,
     "TASK-499: generation 1 tools present while its promise is pending",
   );
   eq(
@@ -2516,14 +2634,14 @@ async function main(): Promise<void> {
   );
   eq(
     deferredCtx.registerCalls,
-    34,
+    35,
     "TASK-499: pending re-register made no duplicate registrations",
   );
   genAdapter.dispose();
   eq(deferredCtx.tools.size, 0, "TASK-499: dispose empties generation 1");
   eq(genAdapter.register(), true, "TASK-499: generation 2 register() true");
-  eq(deferredCtx.tools.size, 34, "TASK-499: generation 2 registers 34 tools");
-  const gen2Signals = deferredCtx.signals.slice(34);
+  eq(deferredCtx.tools.size, 35, "TASK-499: generation 2 registers 35 tools");
+  const gen2Signals = deferredCtx.signals.slice(35);
   deferredCtx.deferred[0].reject(
     new Error("late generation-1 registration failure"),
   );
@@ -2535,7 +2653,7 @@ async function main(): Promise<void> {
   );
   eq(
     deferredCtx.tools.size,
-    34,
+    35,
     "TASK-499: current generation tools survive a superseded rejection",
   );
   const gen2Discover = await deferredCtx.executeTool("discover", {});
@@ -2556,7 +2674,7 @@ async function main(): Promise<void> {
   genAdapter.dispose();
   const signalsBeforeGen4 = deferredCtx.signals.length;
   eq(genAdapter.register(), true, "TASK-499: generation 4 register() true");
-  eq(deferredCtx.tools.size, 34, "TASK-499: generation 4 registers 34 tools");
+  eq(deferredCtx.tools.size, 35, "TASK-499: generation 4 registers 35 tools");
   const gen4Signals = deferredCtx.signals.slice(signalsBeforeGen4);
   deferredCtx.deferred[1].resolve();
   await flushMicrotasks();
@@ -2566,7 +2684,7 @@ async function main(): Promise<void> {
   );
   eq(
     deferredCtx.tools.size,
-    34,
+    35,
     "TASK-499: current generation tools survive a superseded resolution",
   );
   genAdapter.dispose();
@@ -2587,7 +2705,7 @@ async function main(): Promise<void> {
   );
   eq(
     failingCtx.tools.size,
-    34,
+    35,
     "TASK-499: tools present before the current generation failure",
   );
   failingCtx.deferred[0].reject(
@@ -2611,8 +2729,8 @@ async function main(): Promise<void> {
   );
   eq(
     failingCtx.tools.size,
-    34,
-    "TASK-499: recovered generation registers 34 tools",
+    35,
+    "TASK-499: recovered generation registers 35 tools",
   );
   const recovered = await failingCtx.executeTool("discover", {});
   eq(recovered.ok, true, "TASK-499: recovered tools are callable");
@@ -2644,8 +2762,8 @@ async function main(): Promise<void> {
   );
   eq(
     syncCtx.tools.size,
-    34,
-    "TASK-499: recovered generation registers 34 tools after synchronous failure",
+    35,
+    "TASK-499: recovered generation registers 35 tools after synchronous failure",
   );
   syncAdapter.dispose();
 

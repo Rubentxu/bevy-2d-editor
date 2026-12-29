@@ -99,6 +99,17 @@ export const WEBMCP_CATALOG: WebMcpCatalogEntry[] = [
     contract: "editor-scene-cli entity-list",
   },
   {
+    passportId: "entity.templates",
+    toolName: "entity.templates",
+    api: "editor-cli",
+    operation: "entity.templates",
+    status: "available",
+    adapter: "editor-application",
+    effect: "read",
+    requiredPermission: "project.read",
+    contract: "editor-scene-cli entity-templates",
+  },
+  {
     passportId: "entity.reparent",
     toolName: "entity.reparent",
     api: "editor-cli",

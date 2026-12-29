@@ -1203,6 +1203,8 @@ export interface WindowWithBridge {
   // Real export returns a JsValue array of type ids (serde_wasm_bindgen,
   // TASK-427 characterization) — not a JSON string. Consumers narrow it.
   list_schemas?: () => Promise<unknown> | unknown;
+  // TASK-810: canonical entity creation templates (JSON array).
+  entity_create_templates?: () => Promise<string> | string;
   save_schema?: (typeId: string) => Promise<string> | string;
   load_schema?: (typeId: string) => Promise<string> | string;
   delete_schema?: (typeId: string) => Promise<string> | string;

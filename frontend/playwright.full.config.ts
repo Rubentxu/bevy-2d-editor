@@ -150,6 +150,7 @@ export default definePlaywrightConfig({
       name: "serial",
       testMatch: [
         "webmcp-real-session.spec.ts",
+        "task810-entity-create-parity.spec.ts",
         "rig-studio.spec.ts",
         "atlas-studio.spec.ts",
         "atlas-texture-set.spec.ts",

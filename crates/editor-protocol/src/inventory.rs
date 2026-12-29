@@ -433,6 +433,19 @@ pub const CAPABILITIES: &[CapabilityEntry] = &[
         SURFACES_ALL,
         &[],
     ),
+    // TASK-810: canonical entity creation templates resolved in Rust
+    // (composition + schema defaults), consulted by every surface
+    // instead of copying defaults into TypeScript.
+    proto(
+        "editor-cli",
+        "entity.templates",
+        CapabilityStatus::Available,
+        "editor-application",
+        "editor-scene-cli entity-templates",
+        CapabilityEffect::Read,
+        SURFACES_CLI_SDK_MCP_WEBMCP_CODEMODE,
+        &[],
+    ),
     proto(
         "editor-cli",
         "entity.reparent",

@@ -126,7 +126,9 @@ fn passport_evidence_derives_from_predicates() {
     // 7 `editor-mcp` runtime-session operations (130):
     // launch/inspect/step/tape/batch/cancel/close on the shared
     // RuntimeService contract (MCP+WebMCP+CodeMode surfaces).
-    assert_eq!(CAPABILITIES.len(), 130);
+    // TASK-810 adds `entity.templates` (131): the canonical entity
+    // creation templates (composition + schema defaults) in Rust.
+    assert_eq!(CAPABILITIES.len(), 131);
 }
 
 /// TASK-196: the WebMCP tool list is derived from the passports
@@ -148,6 +150,8 @@ fn derived_webmcp_tools_match_passport_surfaces() {
             "entity.delete",
             "entity.get",
             "entity.list",
+            // TASK-810: canonical entity creation templates.
+            "entity.templates",
             "entity.reparent",
             "component.add",
             "component.remove",

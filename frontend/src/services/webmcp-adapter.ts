@@ -257,6 +257,9 @@ export interface WebMcpGatewayLike {
       expectedRevision?: string | null,
       includeSnapshot?: boolean,
     ) => Promise<unknown> | unknown;
+    // TASK-810: canonical entity creation templates resolved in
+    // Rust (JSON array string, or already-parsed array).
+    entity_create_templates?: () => Promise<unknown> | unknown;
   } | null;
   /**
    * Playground graphic lane (TASK-269). Optional on this
@@ -1051,12 +1054,84 @@ export function createWebMcpAdapter(deps: WebMcpAdapterDeps): WebMcpAdapter {
     return { ok: true, tool: "scene.get", ...sceneSummary(doc, revision) };
   }
 
+  /**
+   * Read the canonical entity creation templates from the Rust
+   * export (TASK-810). Composition and schema defaults live in the
+   * engine: this adapter copies no defaults and inspects no sample
+   * entity.
+   */
+  async function readEntityTemplates(): Promise<unknown[]> {
+    const listTemplates = deps.gateway.bridge?.entity_create_templates;
+    if (!listTemplates) {
+      throw storeError(
+        "entity templates export not available on the session bridge",
+        EXPORT_NOT_AVAILABLE_CODE,
+      );
+    }
+    let raw: unknown;
+    try {
+      raw = await listTemplates();
+    } catch (error) {
+      throw storeError(error instanceof Error ? error.message : String(error));
+    }
+    let parsed: unknown = raw;
+    if (typeof raw === "string") {
+      try {
+        parsed = JSON.parse(raw);
+      } catch {
+        throw storeError("entity templates list is not valid JSON");
+      }
+    }
+    if (!Array.isArray(parsed)) {
+      throw storeError("entity templates list has no templates array");
+    }
+    return parsed;
+  }
+
+  /** Resolve one canonical template by id, or `invalid_input`. */
+  async function resolveEntityTemplate(
+    templateId: string,
+  ): Promise<{ id: string; components: unknown[] }> {
+    const templates = await readEntityTemplates();
+    const template = templates.find(
+      (candidate): candidate is { id?: unknown; components?: unknown } =>
+        candidate !== null &&
+        typeof candidate === "object" &&
+        (candidate as { id?: unknown }).id === templateId,
+    );
+    if (!template) {
+      throw invalidInput(`unknown entity template: ${templateId}`);
+    }
+    if (!Array.isArray(template.components)) {
+      throw storeError(`entity template ${templateId} has no components array`);
+    }
+    return { id: templateId, components: template.components };
+  }
+
+  async function entityTemplates(): Promise<Record<string, unknown>> {
+    const templates = await readEntityTemplates();
+    return {
+      ok: true,
+      tool: "entity.templates",
+      total: templates.length,
+      templates,
+    };
+  }
+
   async function entityCreate(
     args: Record<string, unknown>,
   ): Promise<Record<string, unknown>> {
     const name = argString(args, "name");
+    const templateId = argOptString(args, "template");
     let components: unknown = [];
-    if (args.components !== undefined && args.components !== null) {
+    if (templateId !== undefined) {
+      if (args.components !== undefined && args.components !== null) {
+        throw invalidInput(
+          "arguments `template` and `components` are mutually exclusive",
+        );
+      }
+      components = (await resolveEntityTemplate(templateId)).components;
+    } else if (args.components !== undefined && args.components !== null) {
       if (!Array.isArray(args.components)) {
         throw invalidInput("argument `components` must be an array");
       }
@@ -1856,6 +1931,7 @@ export function createWebMcpAdapter(deps: WebMcpAdapterDeps): WebMcpAdapter {
     "entity.delete": entityDelete,
     "entity.get": entityGet,
     "entity.list": entityList,
+    "entity.templates": async () => entityTemplates(),
     "entity.reparent": entityReparent,
     "component.add": componentAdd,
     "component.remove": componentRemove,
@@ -2089,12 +2165,13 @@ const EXECUTOR_META: Record<string, ExecutorMeta> = {
   },
   "entity.create": {
     description:
-      "Create an entity in the open document through the session dispatcher; visible immediately and undoable. The server generates the entity id (GUI-parity scheme) and returns it.",
+      "Create an entity in the open document through the session dispatcher; visible immediately and undoable. The server generates the entity id (GUI-parity scheme) and returns it. Pass `template` to start from a canonical Rust-resolved template (entity.templates lists them); it is mutually exclusive with `components`.",
     inputSchema: {
       type: "object",
       properties: {
         name: { type: "string" },
         components: { type: "array" },
+        template: { type: "string", enum: ["empty", "visible"] },
       },
       required: ["name"],
     },
@@ -2139,6 +2216,11 @@ const EXECUTOR_META: Record<string, ExecutorMeta> = {
         offset: { type: "integer", minimum: 0 },
       },
     },
+  },
+  "entity.templates": {
+    description:
+      "List the canonical entity creation templates (composition and schema defaults resolved in Rust) usable with entity.create template.",
+    inputSchema: { type: "object", properties: {} },
   },
   "entity.reparent": {
     description:

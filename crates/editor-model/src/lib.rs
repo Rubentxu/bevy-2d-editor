@@ -17,6 +17,7 @@ pub mod command;
 pub mod component;
 pub mod composition;
 pub mod document;
+pub mod entity_template;
 pub mod error_code;
 pub mod extension;
 pub mod external_source;

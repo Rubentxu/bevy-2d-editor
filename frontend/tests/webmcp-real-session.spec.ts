@@ -127,6 +127,7 @@ const EXPECTED_TOOL_NAMES_SORTED = [
   "entity.list",
   "entity.rename",
   "entity.reparent",
+  "entity.templates",
   "inspect",
   "playground.run",
   "playground.snapshot",

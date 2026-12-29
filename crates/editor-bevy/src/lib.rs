@@ -2338,6 +2338,24 @@ pub fn list_schemas() -> Result<JsValue, JsValue> {
     serde_wasm_bindgen::to_value(&type_ids).map_err(|e| JsValue::from_str(&e.to_string()))
 }
 
+/// List the canonical entity creation templates with their initial
+/// components resolved from the registered schemas (TASK-810).
+/// Returns a JSON array of `{id, description, components}`; the
+/// browser WebMCP adapter consumes this instead of copying component
+/// defaults into TypeScript.
+#[wasm_bindgen]
+pub fn entity_create_templates() -> Result<String, JsValue> {
+    if crate::ports_bridge::with_user_schema_registry().is_none() {
+        return Err(JsValue::from_str(
+            "schema registry not initialised; entity templates unavailable",
+        ));
+    }
+    let templates =
+        editor_model::entity_template::entity_templates(crate::schema::get_schema)
+            .map_err(|e| JsValue::from_str(&e.to_string()))?;
+    serde_json::to_string(&templates).map_err(|e| JsValue::from_str(&e.to_string()))
+}
+
 /// Register a schema from JSON (in-memory only, no OPFS save).
 /// Built-in schemas (editor.*) are rejected.
 /// TASK-725: core owned by `schema::register_schema_from_json`.
