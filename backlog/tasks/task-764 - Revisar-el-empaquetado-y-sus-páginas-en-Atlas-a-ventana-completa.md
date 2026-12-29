@@ -1,9 +1,11 @@
 ---
 id: TASK-764
 title: Revisar el empaquetado y sus páginas en Atlas a ventana completa
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - mcode-goal
 created_date: '2026-12-29T10:45:57Z'
+updated_date: '2026-12-29T12:42:20Z'
 labels:
   - estudios-2d
   - atlas
@@ -36,3 +38,15 @@ Un responsable por tarea. Coordinar cambios compartidos antes de escribir. Mante
 - [ ] #2 Comparar la huella y coordenadas del plan Rust para hero 32 × 24 y tile 16 × 24 con margen 2. La referencia produjo 56 × 28 y 73,5 %. Explicar toda variación.
 - [ ] #3 Verificar MaxRects, Grid, varias hojas y límites excedidos. Undo recupera el plan anterior. Identificar cuándo aún faltan píxeles o archivos.
 <!-- AC:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+created: 2026-12-29T12:42:20Z
+
+---
+
+Reserva mcode-goal (goal tg_lm5nlsvtramy8ngr3b): lote 2, tras TASK-758; worktree aislado /var/tmp/mcode-764; no duplicar.
+
+---
+<!-- COMMENTS:END -->
