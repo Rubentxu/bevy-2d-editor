@@ -122,7 +122,21 @@ test.describe("TASK-444 scene navigation & dirty protection", () => {
     await expect(page.locator(`[data-testid="scene-tab-${A}"]`)).toBeVisible();
     await expect(page.locator(`[data-testid="scene-tab-${B}"]`)).toBeVisible();
 
-    await clickTabDiscardingIfGuarded(page, A);
+    // TASK-573: creating B activates it, and a never-persisted A is
+    // born dirty, so the activation already opened the unsaved guard.
+    // Cancel keeps A current and its state untouched (no second tab
+    // click: the dialog overlay would intercept it).
+    await expect(page.locator('[data-testid="unsaved-dialog"]')).toBeVisible({
+      timeout: 15_000,
+    });
+    await page.locator('[data-testid="unsaved-cancel-btn"]').click();
+    await expect(page.locator('[data-testid="unsaved-dialog"]')).toHaveCount(
+      0,
+      {
+        timeout: 15_000,
+      },
+    );
+    await expectCurrentScene(page, A);
 
     // A never-persisted scene is born dirty (baseline differs), so
     // save both scenes first; isolation is then measured from clean.

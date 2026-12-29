@@ -139,7 +139,9 @@ test.describe("TASK-138 unsaved guard semantics", { tag: ["@full"] }, () => {
     await expectIndicators(page, A, true);
     await createSceneViaPrompt(page, B);
 
-    await page.locator(`[data-testid="scene-tab-${B}"]`).click();
+    // TASK-573: creating from the dialog activates the new tab, so with
+    // A dirty the activation already opened the unsaved-changes guard.
+    // No second tab click: the dialog overlay would intercept it.
     await expect(page.locator('[data-testid="unsaved-dialog"]')).toBeVisible({
       timeout: 15_000,
     });
