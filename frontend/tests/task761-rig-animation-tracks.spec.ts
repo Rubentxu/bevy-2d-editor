@@ -326,22 +326,50 @@ test.describe("TASK-761 animation tracks and poses window", () => {
       .toContain(`${mid} /`);
     const jointMid = await jointPos(page, "pelvis");
     expect(jointMid, "GUI mid pose differs from GUI t=0").not.toEqual(joint0);
+    // The slider max is the rounded duration (476 of 476.1 ms),
+    // so the GUI final pose is near — not exactly — t=0; the
+    // exact wrap sample(duration) == sample(0) is proven through
+    // the bridge above, and scrubbing back to 0 must reproduce
+    // the initial joint exactly.
     await scrubTo(page, Math.round(duration));
     await expect
-      .poll(async () => jointPos(page, "pelvis"), { timeout: 30_000 })
-      .toEqual(joint0);
+      .poll(
+        async () => {
+          const j = await jointPos(page, "pelvis");
+          return (
+            Math.abs(Number(j.cx) - Number(joint0.cx)) < 2 &&
+            Math.abs(Number(j.cy) - Number(joint0.cy)) < 2
+          );
+        },
+        { timeout: 30_000 },
+      )
+      .toBe(true);
     await expect(
       page.locator('[data-testid="rig-animation-cursor"]'),
     ).toContainText(`${Math.round(duration)}`);
+    await scrubTo(page, 0);
+    await expect
+      .poll(async () => jointPos(page, "pelvis"), { timeout: 30_000 })
+      .toEqual(joint0);
 
     // AC3: count bridge calls during 10 s of playback. Only the
     // sampling tick may fire (~10/s at the 100 ms presentation
-    // clock); no scene/state re-read per frame.
+    // clock); the rig path must not re-read rig state, FK or
+    // tracks per frame. The editor shell's own 5 s revision poll
+    // (useSceneState REVISION_POLL_MS) reads scene snapshots in
+    // the background regardless of playback — measured as a
+    // paused baseline below and bounded, not zeroed.
     await installBridgeCounters(page);
+    await resetBridgeCounters(page);
+    await page.waitForTimeout(5_000);
+    const baseline = await readBridgeCounters(page);
     await resetBridgeCounters(page);
     await page.getByRole("button", { name: "Play animation" }).click();
     await page.waitForTimeout(10_000);
     const during = await readBridgeCounters(page);
+    console.log(
+      `TASK761 bridge10s sample=${during.sample} getRigStudio=${during.getRigStudio} fk=${during.fk} tracks=${during.tracks} sceneSnapshot=${during.sceneSnapshot} baseline5sSceneSnapshot=${baseline.sceneSnapshot}`,
+    );
     expect(
       during.sample,
       `sampling bridge calls in 10 s (measured ${during.sample}, expected ~100 at the 100 ms tick)`,
@@ -349,28 +377,37 @@ test.describe("TASK-761 animation tracks and poses window", () => {
     expect(during.sample).toBeLessThanOrEqual(140);
     expect(during.getRigStudio, "no rig re-read during playback").toBe(0);
     expect(during.fk, "no FK re-read during playback").toBe(0);
-    expect(during.sceneSnapshot, "no scene re-read during playback").toBe(0);
+    expect(
+      during.sceneSnapshot,
+      `scene snapshots during playback stay at the shell poll baseline (baseline 5 s=${baseline.sceneSnapshot}, measured 10 s=${during.sceneSnapshot})`,
+    ).toBeLessThanOrEqual(Math.max(8, baseline.sceneSnapshot * 3 + 2));
+    expect(during.sample).toBeGreaterThan(during.sceneSnapshot * 5);
     expect(during.tracks, "no tracks re-read during playback").toBe(0);
 
-    // Pause stops the sampling tick.
+    // Pause stops the sampling tick. (Rig counters only: the
+    // shell's scene poll above keeps firing in the background.)
+    const rigCounters = (c: BridgeCounts) => ({
+      sample: c.sample,
+      getRigStudio: c.getRigStudio,
+      fk: c.fk,
+      tracks: c.tracks,
+    });
     await page.getByRole("button", { name: "Pause animation" }).click();
-    const afterPause = await readBridgeCounters(page);
+    const afterPause = rigCounters(await readBridgeCounters(page));
     await page.waitForTimeout(1_500);
-    expect(await readBridgeCounters(page)).toEqual(afterPause);
+    expect(rigCounters(await readBridgeCounters(page))).toEqual(afterPause);
 
     // Back from the animation window stops playback too and
     // keeps clip, cursor and selection.
     await page.getByRole("button", { name: "Play animation" }).click();
     await page.waitForTimeout(700);
-    await page
-      .getByRole("button", { name: "Back to rig view" })
-      .click();
+    await page.getByRole("button", { name: "Back to rig view" }).click();
     await expect(
       page.locator('[data-testid="rig-animation-window"]'),
     ).toBeHidden({ timeout: 30_000 });
-    const afterBack = await readBridgeCounters(page);
+    const afterBack = rigCounters(await readBridgeCounters(page));
     await page.waitForTimeout(1_500);
-    expect(await readBridgeCounters(page)).toEqual(afterBack);
+    expect(rigCounters(await readBridgeCounters(page))).toEqual(afterBack);
     await expect
       .poll(
         async () =>
@@ -401,9 +438,7 @@ test.describe("TASK-761 animation tracks and poses window", () => {
     await expect(
       page.locator('[data-testid="rig-animation-rotation-count"]'),
     ).toContainText("rotation tracks: 12", { timeout: 30_000 });
-    expect(pageErrors, "no page errors in the AC1/AC2/AC3 journey").toEqual(
-      [],
-    );
+    expect(pageErrors, "no page errors in the AC1/AC2/AC3 journey").toEqual([]);
   });
 
   test("AC2+AC4: GUI generate vs set_active_clip produce the same clip; renaming bones does not change track identity", async ({
@@ -468,9 +503,10 @@ test.describe("TASK-761 animation tracks and poses window", () => {
     await page.evaluate((sceneJson) => {
       (window as any).__editorTest__.load_scene_json(sceneJson);
     }, JSON.stringify(snap));
-    await expect(
-      page.locator('[data-testid="rig-bone-pelvis"]'),
-    ).toContainText("PelvisRenamed", { timeout: 30_000 });
+    await expect(page.locator('[data-testid="rig-bone-pelvis"]')).toContainText(
+      "PelvisRenamed",
+      { timeout: 30_000 },
+    );
 
     await page
       .getByRole("button", { name: "Open animation tracks window" })

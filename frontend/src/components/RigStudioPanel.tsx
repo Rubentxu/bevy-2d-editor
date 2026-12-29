@@ -509,7 +509,6 @@ export default function RigStudioPanel({
 
   useEffect(() => {
     if (animationOpen) fetchTracks();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [animationOpen, activeClip?.name, fetchTracks]);
 
   const openAnimationWindow = () => {
@@ -1484,11 +1483,11 @@ export default function RigStudioPanel({
                     </button>
                     <span data-testid="rig-animation-cursor">
                       cursor {Math.round(clipTime)} /{" "}
-                      {Math.round(tracksView?.duration_ms ?? activeDuration)}{" "}
-                      ms
+                      {Math.round(tracksView?.duration_ms ?? activeDuration)} ms
                     </span>
                     <span data-testid="rig-animation-loop-mode">
-                      loop: {tracksView?.loop_mode ?? activeClip?.loop_mode ?? "once"}
+                      loop:{" "}
+                      {tracksView?.loop_mode ?? activeClip?.loop_mode ?? "once"}
                     </span>
                     <span data-testid="rig-animation-rotation-count">
                       rotation tracks:{" "}
@@ -1500,9 +1499,7 @@ export default function RigStudioPanel({
                     </span>
                     <span data-testid="rig-animation-query-count">
                       query tracks:{" "}
-                      {
-                        tracksView?.tracks.filter((t) => t.query_only).length
-                      }
+                      {tracksView?.tracks.filter((t) => t.query_only).length}
                     </span>
                   </div>
                   {tracksView ? (
@@ -1553,8 +1550,8 @@ export default function RigStudioPanel({
                     </div>
                   ) : (
                     <p data-testid="rig-animation-empty">
-                      No active clip loaded. Generate or select a clip
-                      above, then open the animation tracks again.
+                      No active clip loaded. Generate or select a clip above,
+                      then open the animation tracks again.
                     </p>
                   )}
                 </section>
