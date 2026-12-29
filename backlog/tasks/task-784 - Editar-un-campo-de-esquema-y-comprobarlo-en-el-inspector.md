@@ -1,11 +1,11 @@
 ---
 id: TASK-784
 title: Editar un campo de esquema y comprobarlo en el inspector
-status: In Progress
+status: Done
 assignee:
   - mcode-goal
 created_date: '2026-12-29T10:46:03Z'
-updated_date: '2026-12-29T14:06:01Z'
+updated_date: '2026-12-29T17:02:23Z'
 labels:
   - estudios-2d
   - componentes
@@ -49,3 +49,9 @@ Reserva mcode-goal (goal tg_lm5nlsvtramy8ngr3b): lote 4; worktree aislado /var/t
 
 ---
 <!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Receipts quick+contracts valid for HEAD 6459177c58df tree 9adec8522988; closed via scripts/backlog-close.mjs 2026-12-29. Delivery rebase clean onto origin/main d4924eb (no conflicts); headless browser: schema-authoring.spec.ts 4 passed twice (pre/post hooks fix, own vite port 53784) + temporary AC1 probe 1 passed (open schema from component via edit-schema testid, scope used-by-1-entity, hp F32-to-String invalid preview, Cancel and Save return to same entity; probe not committed). Gates re-run this round: bld rust pipelinek run pipelines/ci/quick.pipeline.kts SUCCESS and pipelines/gates/contracts.pipeline.kts SUCCESS, both receipts head 6459177c58df tree 9adec8522988 (contracts 19 checks; opensandbox-provider-tests NOT_RUN 0/16 TASK189_TEST_OPENSANDBOX_URL unset). Root-cause fixes in separate commits: 677bebe collapse nested ifs in validate_component_schema (clippy ratchet), 6459177 unconditional hooks in SchemaFieldRow (eslint ratchet); stale contracts stamp claim from failed run removed per capture script docs before final mint.
+<!-- SECTION:FINAL_SUMMARY:END -->
