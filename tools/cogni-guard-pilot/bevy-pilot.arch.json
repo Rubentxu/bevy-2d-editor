@@ -1,0 +1,234 @@
+{
+ "pack_id": "bevy.pilot",
+ "pack_version": "1.0.0",
+ "description": "TASK-740 pilot pack (ADVISORY ONLY, never a gate): Bevy-faithful namespace boundaries + file-size SRP proxy + layer-vocabulary probe. Fixtures embedded; self-cert must pass before any Bevy scan.",
+ "rules": [
+  {
+   "id": "bevy.pilot.app_no_bevy_import",
+   "version": "1.0.0",
+   "description": "{\"tag\": \"namespace_boundary\", \"caller_namespace\": \"\", \"forbidden_targets\": [\"bevy\"]}",
+   "kind": {
+    "kind": "architecture_constraint"
+   },
+   "requirements": [
+    {
+     "language": "rust",
+     "provider": "cognicode-core",
+     "semantic_precision": "canonical"
+    }
+   ],
+   "severity": "warning",
+   "fix_support": "none",
+   "tags": [
+    "bevy-pilot",
+    "advisory"
+   ]
+  },
+  {
+   "id": "bevy.pilot.model_no_bevy_wasm_import",
+   "version": "1.0.0",
+   "description": "{\"tag\": \"namespace_boundary\", \"caller_namespace\": \"\", \"forbidden_targets\": [\"bevy\", \"wasm_bindgen\", \"web_sys\", \"js_sys\"]}",
+   "kind": {
+    "kind": "architecture_constraint"
+   },
+   "requirements": [
+    {
+     "language": "rust",
+     "provider": "cognicode-core",
+     "semantic_precision": "canonical"
+    }
+   ],
+   "severity": "warning",
+   "fix_support": "none",
+   "tags": [
+    "bevy-pilot",
+    "advisory"
+   ]
+  },
+  {
+   "id": "bevy.pilot.preview_no_std_process",
+   "version": "1.0.0",
+   "description": "{\"tag\": \"namespace_boundary\", \"caller_namespace\": \"preview_\", \"forbidden_targets\": [\"std::process\"]}",
+   "kind": {
+    "kind": "architecture_constraint"
+   },
+   "requirements": [
+    {
+     "language": "rust",
+     "provider": "cognicode-core",
+     "semantic_precision": "canonical"
+    }
+   ],
+   "severity": "warning",
+   "fix_support": "none",
+   "tags": [
+    "bevy-pilot",
+    "advisory"
+   ]
+  },
+  {
+   "id": "bevy.pilot.preview_no_std_fs",
+   "version": "1.0.0",
+   "description": "{\"tag\": \"namespace_boundary\", \"caller_namespace\": \"preview_\", \"forbidden_targets\": [\"std::fs\"]}",
+   "kind": {
+    "kind": "architecture_constraint"
+   },
+   "requirements": [
+    {
+     "language": "rust",
+     "provider": "cognicode-core",
+     "semantic_precision": "canonical"
+    }
+   ],
+   "severity": "warning",
+   "fix_support": "none",
+   "tags": [
+    "bevy-pilot",
+    "advisory"
+   ]
+  },
+  {
+   "id": "bevy.pilot.layer_vocabulary_probe",
+   "version": "1.0.0",
+   "description": "{\"tag\": \"layer_dependency\", \"from_layer\": \"application\", \"forbidden_targets\": [\"infrastructure\"]}",
+   "kind": {
+    "kind": "architecture_constraint"
+   },
+   "requirements": [
+    {
+     "language": "rust",
+     "provider": "cognicode-core",
+     "semantic_precision": "canonical"
+    }
+   ],
+   "severity": "warning",
+   "fix_support": "none",
+   "tags": [
+    "bevy-pilot",
+    "advisory"
+   ]
+  }
+ ],
+ "__fixtures__": [
+  {
+   "rule_id": "bevy.pilot.app_no_bevy_import",
+   "fixture_kind": "pass",
+   "note": "application file without bevy import",
+   "files": [
+    {
+     "file_path": "crates/editor-application/src/sample.rs",
+     "module_path": "sample",
+     "source": "use serde::Serialize;\npub fn f() {}\n"
+    }
+   ]
+  },
+  {
+   "rule_id": "bevy.pilot.app_no_bevy_import",
+   "fixture_kind": "fail",
+   "note": "use bevy must fire",
+   "files": [
+    {
+     "file_path": "crates/editor-application/src/sample.rs",
+     "module_path": "sample",
+     "source": "use bevy::prelude::*;\npub fn f() {}\n"
+    }
+   ]
+  },
+  {
+   "rule_id": "bevy.pilot.model_no_bevy_wasm_import",
+   "fixture_kind": "pass",
+   "note": "model file clean",
+   "files": [
+    {
+     "file_path": "crates/editor-model/src/sample.rs",
+     "module_path": "sample",
+     "source": "use serde::Serialize;\npub fn f() {}\n"
+    }
+   ]
+  },
+  {
+   "rule_id": "bevy.pilot.model_no_bevy_wasm_import",
+   "fixture_kind": "fail",
+   "note": "wasm_bindgen must fire",
+   "files": [
+    {
+     "file_path": "crates/editor-model/src/sample.rs",
+     "module_path": "sample",
+     "source": "use wasm_bindgen::prelude::*;\npub fn f() {}\n"
+    }
+   ]
+  },
+  {
+   "rule_id": "bevy.pilot.preview_no_std_process",
+   "fixture_kind": "pass",
+   "note": "preview file without process",
+   "files": [
+    {
+     "file_path": "crates/editor-bevy/src/preview_sample.rs",
+     "module_path": "preview_sample",
+     "source": "pub fn f() {}\n"
+    }
+   ]
+  },
+  {
+   "rule_id": "bevy.pilot.preview_no_std_process",
+   "fixture_kind": "fail",
+   "note": "std::process must fire under preview_ caller",
+   "files": [
+    {
+     "file_path": "crates/editor-bevy/src/preview_sample.rs",
+     "module_path": "preview_sample",
+     "source": "use std::process::Command;\npub fn f() { let _ = Command::new(\"x\"); }\n"
+    }
+   ]
+  },
+  {
+   "rule_id": "bevy.pilot.preview_no_std_fs",
+   "fixture_kind": "pass",
+   "note": "preview file without fs",
+   "files": [
+    {
+     "file_path": "crates/editor-bevy/src/preview_sample.rs",
+     "module_path": "preview_sample",
+     "source": "pub fn f() {}\n"
+    }
+   ]
+  },
+  {
+   "rule_id": "bevy.pilot.preview_no_std_fs",
+   "fixture_kind": "fail",
+   "note": "std::fs must fire under preview_ caller",
+   "files": [
+    {
+     "file_path": "crates/editor-bevy/src/preview_sample.rs",
+     "module_path": "preview_sample",
+     "source": "use std::fs;\npub fn f() { let _ = fs::read(\"x\"); }\n"
+    }
+   ]
+  },
+  {
+   "rule_id": "bevy.pilot.layer_vocabulary_probe",
+   "fixture_kind": "pass",
+   "note": "application layer clean",
+   "files": [
+    {
+     "file_path": "src/application/service.rs",
+     "module_path": "application::service",
+     "source": "use application::other::Thing;\npub fn make() -> Thing { Thing::new(42) }\n"
+    }
+   ]
+  },
+  {
+   "rule_id": "bevy.pilot.layer_vocabulary_probe",
+   "fixture_kind": "fail",
+   "note": "application reaching infrastructure must fire on its own vocabulary",
+   "files": [
+    {
+     "file_path": "src/application/service.rs",
+     "module_path": "application::service",
+     "source": "use infrastructure::db::Conn;\npub fn make(_c: Option<Conn>) {}\n"
+    }
+   ]
+  }
+ ]
+}
