@@ -1,9 +1,11 @@
 ---
 id: TASK-783
 title: Conservar selección y transformaciones al regresar a Escena
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - mcode-goal
 created_date: '2026-12-29T10:46:03Z'
+updated_date: '2026-12-29T23:37:54Z'
 labels:
   - estudios-2d
   - escena
