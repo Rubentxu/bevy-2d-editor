@@ -736,13 +736,13 @@ pub fn validate_component_schema(schema: &ComponentSchema) -> Result<(), String>
                 field.name, schema.type_id
             ));
         }
-        if let FieldType::Enum { variants } = &field.field_type {
-            if variants.is_empty() {
-                return Err(format!(
-                    "field {:?} in schema {} is an Enum with no variants",
-                    field.name, schema.type_id
-                ));
-            }
+        if let FieldType::Enum { variants } = &field.field_type
+            && variants.is_empty()
+        {
+            return Err(format!(
+                "field {:?} in schema {} is an Enum with no variants",
+                field.name, schema.type_id
+            ));
         }
         let mut min: Option<f32> = None;
         let mut max: Option<f32> = None;
@@ -753,13 +753,13 @@ pub fn validate_component_schema(schema: &ComponentSchema) -> Result<(), String>
                 Constraint::NonEmpty => {}
             }
         }
-        if let (Some(lo), Some(hi)) = (min, max) {
-            if lo > hi {
-                return Err(format!(
-                    "field {:?} in schema {} declares Min {lo} greater than Max {hi}",
-                    field.name, schema.type_id
-                ));
-            }
+        if let (Some(lo), Some(hi)) = (min, max)
+            && lo > hi
+        {
+            return Err(format!(
+                "field {:?} in schema {} declares Min {lo} greater than Max {hi}",
+                field.name, schema.type_id
+            ));
         }
         if !field.default.is_null() {
             validate_field_value(schema, &field.name, &field.default).map_err(|cause| {
