@@ -812,6 +812,11 @@ impl SceneService {
         }
         let logical = normalize_logical_path(asset_ref);
         let (_, asset) = self.read_asset_document(&logical)?;
+        // TASK-782: same domain role gate as the GUI `place_scene_instance`:
+        // a non-composable role (logic) is refused with the shared reason.
+        if !asset.role.is_instance_composable() {
+            return Err(invalid(asset.role.incompatible_instance_reason()));
+        }
         let dialect = SceneAssetDialect::new(&asset);
         let root_count = roots(&dialect)
             .into_iter()

@@ -268,9 +268,10 @@ pub use slots::{
     rig_attachment_affine,
 };
 pub use scene_asset::{
-    AssetReference, ExposedProperty, LevelLayer, RelationshipKind, RoleWarning, SceneAssetDocument,
-    SceneAssetEntity, SceneAssetRelationship, SceneAssetRole, SceneInstanceLayer,
-    SceneInstanceLayerKind,
+    AssetReference, ExposedProperty, LevelLayer, RelationshipKind, RoleWarning,
+    SceneAssetDefinitionAction, SceneAssetDefinitionStatus, SceneAssetDefinitionView,
+    SceneAssetDocument, SceneAssetEntity, SceneAssetRelationship, SceneAssetRole,
+    SceneInstanceLayer, SceneInstanceLayerKind, scene_asset_definition_view,
 };
 pub use scene_asset_catalog::{
     CatalogError, CatalogWarning, SceneAssetCatalog, SceneAssetCatalogEntry, mint_asset_id,
@@ -279,7 +280,7 @@ pub use scene_asset_catalog::{
 pub use scene_focus::{ApplyOutcome, SceneFocus, SceneFocusError};
 pub use scene_instance::{
     ComponentOverride, ComponentOverrideStatus, SceneInstance,
-    component_override_status_after_field_rename,
+    component_override_status_after_field_rename, mint_instance_id,
 };
 pub use schema::{
     ApplyBackPolicy, ApplyBackScope, ComponentSchema, ComponentTypeId, Constraint, FieldDef,

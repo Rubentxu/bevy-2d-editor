@@ -496,6 +496,85 @@ fn multi_set_field_schemas_and_scene_rename() {
     );
 }
 
+/// TASK-782: a resource whose role cannot be instantiated (role "logic")
+/// is refused at instance-place with the shared domain reason, and the
+/// scene is left untouched.
+#[test]
+fn instance_place_refuses_incompatible_role() {
+    let dir = TempDir::new("role-gate");
+    let scene = create_scene(dir.path());
+    let pd = dir.path().to_str().unwrap();
+
+    ok(&[
+        "asset-create",
+        "--project-dir",
+        pd,
+        "--logical-path",
+        "logic/rules",
+        "--role",
+        "actor",
+    ]);
+    ok(&[
+        "asset-add-entity",
+        "--project-dir",
+        pd,
+        "--logical-path",
+        "logic/rules",
+        "--local-id",
+        "root",
+        "--name",
+        "RulesRoot",
+        "--components",
+        "[{\"type_id\":\"editor.Transform2D\",\"values\":{}}]",
+    ]);
+
+    // Fixture: the stored body carries role "logic" (public create paths
+    // only mint composable roles; the body role drives the domain gate).
+    let body_path = dir.path().join("assets/logic/rules.asset.json");
+    let mut body: Value = serde_json::from_slice(&std::fs::read(&body_path).unwrap()).unwrap();
+    body["role"] = json!("logic");
+    std::fs::write(&body_path, serde_json::to_vec(&body).unwrap()).unwrap();
+    assert_eq!(
+        ok(&[
+            "asset-open",
+            "--project-dir",
+            pd,
+            "--logical-path",
+            "logic/rules",
+        ])["role"],
+        json!("logic"),
+        "fixture asset carries the incompatible role"
+    );
+
+    let (code, envelope) = err(&[
+        "instance-place",
+        "--project-dir",
+        pd,
+        "--path",
+        &scene,
+        "--asset-ref",
+        "logic/rules",
+        "--translation",
+        "{\"x\":1,\"y\":2}",
+    ]);
+    assert_eq!(code, 5);
+    assert_eq!(envelope["error"]["code"], json!("invalid_input"));
+    let message = envelope["error"]["message"].as_str().unwrap_or_default();
+    assert!(
+        message.contains("Role 'logic' cannot be placed as a scene instance"),
+        "shared domain reason, got: {message}"
+    );
+
+    // Scene unchanged: no instance was placed (empty instances are omitted).
+    let opened = ok(&["open", "--project-dir", pd, "--path", &scene]);
+    assert!(
+        opened["scene"].get("instances").is_none() || opened["scene"]["instances"] == json!({}),
+        "no instance landed in the scene: {}",
+        opened["scene"]
+    );
+    assert_eq!(opened["entity_count"], json!(0));
+}
+
 #[test]
 fn asset_import_create_place_and_tiles() {
     let dir = TempDir::new("assets");

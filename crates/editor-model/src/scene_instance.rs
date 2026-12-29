@@ -9,6 +9,7 @@ use crate::component::ComponentInstance;
 use crate::ids::{SceneAssetLocalId, StableId};
 use crate::scene_asset::AssetReference;
 use crate::schema::ComponentTypeId;
+use crate::time::Clock;
 
 /// Component override health (ADR-0005 §Overrides, §Versioning; ADR-0009).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -85,5 +86,50 @@ pub fn component_override_status_after_field_rename(
         ComponentOverrideStatus::Stale
     } else {
         patch.status
+    }
+}
+
+/// TASK-782: mint a fresh `inst_<hex>` Scene Instance id from the wall clock
+/// (milliseconds) plus a caller-supplied random hex suffix.
+///
+/// The suffix MUST vary per call even within the same millisecond: on wasm32
+/// the clock is `Date.now()` (<= 1 ms precision), so a clock-only id made two
+/// placements in the same tick collide on `DuplicateId`. The shape stays
+/// `inst_<lowercase hex>` (no extra underscores) because child stable ids are
+/// `<instance_id>_<local_id>` and `parseInstanceChild` splits on the first
+/// underscore after `inst_`.
+pub fn mint_instance_id(clock: &dyn Clock, random_hex: &str) -> String {
+    let now = clock.now().into_u64();
+    format!("inst_{:x}{}", now, random_hex)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::time::FakeClock;
+
+    #[test]
+    fn mint_instance_id_keeps_inst_hex_shape() {
+        let clock = FakeClock::new();
+        clock.set(42);
+        let id = mint_instance_id(&clock, "00000000deadbeef");
+        assert_eq!(id, "inst_2a00000000deadbeef");
+        let suffix = id.strip_prefix("inst_").expect("inst_ prefix");
+        assert!(!suffix.contains('_'), "no inner underscore: {id}");
+        assert!(
+            suffix
+                .chars()
+                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()),
+            "lowercase hex only: {id}"
+        );
+    }
+
+    #[test]
+    fn same_millisecond_placements_get_distinct_ids() {
+        let clock = FakeClock::new();
+        clock.set(42);
+        let a = mint_instance_id(&clock, "0000000000000000");
+        let b = mint_instance_id(&clock, "0000000000000001");
+        assert_ne!(a, b);
     }
 }

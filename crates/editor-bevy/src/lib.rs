@@ -884,6 +884,12 @@ pub fn place_scene_instance(
     let entry = with_asset_catalog(|cat| cat.get(asset_id).cloned())
         .ok_or_else(|| JsValue::from_str(&format!("Asset not found in catalog: {}", asset_id)))?;
 
+    // TASK-782: role gate. A non-composable role (logic) is refused with the
+    // domain's explanation before any body/dispatch work; scene unchanged.
+    if !entry.role.is_instance_composable() {
+        return Err(JsValue::from_str(&entry.role.incompatible_instance_reason()));
+    }
+
     // Step 2: Look up asset body in cache (keyed by logical_path)
     let asset = with_asset_body_cache(|cache| cache.get(&entry.logical_path).cloned()).ok_or_else(
         || {
@@ -908,9 +914,27 @@ pub fn place_scene_instance(
         )));
     }
 
-    // Step 4: Mint fresh instance_id
-    let now = crate::time::now_nanos();
-    let instance_id = crate::document::StableId::new(format!("inst_{:x}", now));
+    // Step 4: Mint fresh instance_id (TASK-782). On wasm32 the clock is
+    // `Date.now()` (<=1 ms precision), so a clock-only id made two placements
+    // in the same tick collide on `DuplicateId`. Mint from the clock plus the
+    // counter-backed random hex and probe the active doc to stay unique while
+    // keeping the `inst_<hex>` shape child ids and `parseInstanceChild` need.
+    let clock = crate::time::JsSysClock::new();
+    let mut mint = || {
+        crate::document::StableId::new(editor_model::scene_instance::mint_instance_id(
+            &clock,
+            &editor_model::scene_asset_catalog::random_hex_8(&clock),
+        ))
+    };
+    let mut instance_id = mint();
+    let mut attempts = 0;
+    while scene_session::with_active_doc(|doc| doc.instances.contains_key(&instance_id))
+        .unwrap_or(false)
+        && attempts < 8
+    {
+        instance_id = mint();
+        attempts += 1;
+    }
 
     // Step 5: Mint id_map entries with `inst_{iid}_{lid}` pattern
     let id_map: std::collections::BTreeMap<crate::scene_asset::LocalId, crate::document::StableId> =
@@ -2767,6 +2791,41 @@ pub async fn open_scene_asset(asset_id: &str) -> Result<String, JsValue> {
 #[wasm_bindgen]
 pub async fn save_scene_asset() -> Result<String, JsValue> {
     asset_state::save_scene_asset().await
+}
+
+/// TASK-782: read-only definition read-model for a resource (asset id or
+/// logical path), opened from a Scene Instance or from the scene library.
+///
+/// Never touches the focused asset slot nor the scene: resolves the catalog
+/// entry, applies the domain role gate and reads the body from the project
+/// store. Every status/allowed-action decision lives in
+/// `editor_model::scene_asset::scene_asset_definition_view`, so a missing or
+/// incompatible resource comes back as a typed status view (never an error
+/// that would blur the cause) and the scene stays as it was.
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen]
+pub async fn scene_asset_definition_wasm(asset_ref: &str) -> Result<String, JsValue> {
+    use crate::persistence;
+
+    let entry = with_asset_catalog(|cat| {
+        cat.get(asset_ref).cloned().or_else(|| {
+            let normalized = normalize_logical_path(asset_ref);
+            cat.resolve_path(&normalized)
+                .and_then(|asset_id| cat.get(asset_id).cloned())
+        })
+    });
+    let body = match &entry {
+        Some(e) if e.role.is_instance_composable() => {
+            match crate::js_load_file(&persistence::asset_path(&e.logical_path)).await {
+                Ok(json) => serde_json::from_str::<SceneAssetDocument>(&json).ok(),
+                Err(_) => None,
+            }
+        }
+        _ => None,
+    };
+    let view =
+        editor_model::scene_asset::scene_asset_definition_view(asset_ref, entry.as_ref(), body.as_ref());
+    serde_json::to_string(&view).map_err(|e| JsValue::from_str(&e.to_string()))
 }
 
 /// List all Scene Assets, optionally filtered by role.

@@ -264,6 +264,181 @@ pub enum LevelLayer {
     /// A layer holding an IntGridLayer.
     IntGrid(crate::int_grid::IntGridLayer),
 }
+impl SceneAssetRole {
+    /// TASK-782: whether a resource with this role can be placed as a Scene
+    /// Instance in a scene. `Logic` is a logic-graph asset role (not a
+    /// single-root entity body), so it is not instance-composable.
+    pub fn is_instance_composable(self) -> bool {
+        !matches!(self, SceneAssetRole::Logic)
+    }
+
+    /// TASK-782: wire name used in messages (matches the serde spelling).
+    pub fn wire_name(self) -> &'static str {
+        match self {
+            SceneAssetRole::Actor => "actor",
+            SceneAssetRole::Fragment => "fragment",
+            SceneAssetRole::Screen => "screen",
+            SceneAssetRole::Level => "level",
+            SceneAssetRole::Ui => "ui",
+            SceneAssetRole::Effect => "effect",
+            SceneAssetRole::Logic => "logic",
+        }
+    }
+
+    /// TASK-782: single-source explanation for a refused placement because
+    /// of an incompatible role (shared by the WASM and CLI placement paths).
+    pub fn incompatible_instance_reason(self) -> String {
+        format!(
+            "Role '{}' cannot be placed as a scene instance; allowed action: choose a composable resource (actor, fragment, screen, level, ui, effect).",
+            self.wire_name()
+        )
+    }
+}
+
+/// TASK-782: resolution status of a resource definition opened from a Scene
+/// Instance or from the scene library. `Available` is the only status that
+/// carries the definition body; the others are explanation states that leave
+/// the scene untouched.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SceneAssetDefinitionStatus {
+    /// Resource exists, is composable and its body is readable.
+    Available,
+    /// Resource reference is not present in the project catalog.
+    MissingAsset,
+    /// Resource exists but its role cannot be instantiated/opened here.
+    IncompatibleRole,
+    /// Catalog entry exists (composable role) but the body is unreadable.
+    MissingBody,
+}
+
+/// TASK-782: actions a surface may offer for a definition status. The domain
+/// decides which actions are allowed; the UI only labels and wires them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SceneAssetDefinitionAction {
+    /// Show the read-only definition window for the resource.
+    OpenDefinition,
+    /// Place a new Scene Instance of the resource in the active scene.
+    PlaceInstance,
+    /// Point the instance at another composable catalog resource.
+    ReassignAsset,
+    /// Remove the instance that referenced the unavailable resource.
+    RemoveInstance,
+    /// Locate another composable resource in the scene library.
+    BrowseResources,
+}
+
+/// TASK-782: read-only definition view-model. Building it never mutates the
+/// active asset slot nor the scene; an unavailable resource is reported as a
+/// typed status plus the allowed actions instead of an error string.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SceneAssetDefinitionView {
+    /// Resolution status (drives the header and the explanation).
+    pub status: SceneAssetDefinitionStatus,
+    /// The reference that was resolved (asset id or logical path).
+    pub asset_ref: String,
+    /// Resolved catalog asset id, when the entry exists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_id: Option<String>,
+    /// Resolved logical path (echoes the reference when missing).
+    pub logical_path: String,
+    /// Asset role, when the entry exists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<SceneAssetRole>,
+    /// Definition version (catalog `current_version`), when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<u32>,
+    /// Number of entities in the definition body (`0` when unavailable).
+    pub entity_count: u32,
+    /// Read-only definition body, only for `Available`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub definition: Option<SceneAssetDocument>,
+    /// Actions the caller may offer for this status.
+    pub allowed_actions: Vec<SceneAssetDefinitionAction>,
+    /// Factual reason for the status (empty when `Available`).
+    pub reason: String,
+}
+
+/// TASK-782: pure builder for the definition read-model over an optional
+/// catalog entry and optional asset body (the adapter loads the body; this
+/// function owns every status/action decision).
+pub fn scene_asset_definition_view(
+    asset_ref: &str,
+    entry: Option<&crate::scene_asset_catalog::SceneAssetCatalogEntry>,
+    body: Option<&SceneAssetDocument>,
+) -> SceneAssetDefinitionView {
+    let Some(entry) = entry else {
+        return SceneAssetDefinitionView {
+            status: SceneAssetDefinitionStatus::MissingAsset,
+            asset_ref: asset_ref.to_string(),
+            asset_id: None,
+            logical_path: asset_ref.to_string(),
+            role: None,
+            version: None,
+            entity_count: 0,
+            definition: None,
+            allowed_actions: vec![
+                SceneAssetDefinitionAction::ReassignAsset,
+                SceneAssetDefinitionAction::RemoveInstance,
+                SceneAssetDefinitionAction::BrowseResources,
+            ],
+            reason: format!(
+                "Resource '{asset_ref}' is not in the project catalog; the scene is unchanged."
+            ),
+        };
+    };
+    if !entry.role.is_instance_composable() {
+        return SceneAssetDefinitionView {
+            status: SceneAssetDefinitionStatus::IncompatibleRole,
+            asset_ref: asset_ref.to_string(),
+            asset_id: Some(entry.asset_id.clone()),
+            logical_path: entry.logical_path.clone(),
+            role: Some(entry.role),
+            version: Some(entry.current_version),
+            entity_count: 0,
+            definition: None,
+            allowed_actions: vec![SceneAssetDefinitionAction::BrowseResources],
+            reason: entry.role.incompatible_instance_reason(),
+        };
+    }
+    let Some(doc) = body else {
+        return SceneAssetDefinitionView {
+            status: SceneAssetDefinitionStatus::MissingBody,
+            asset_ref: asset_ref.to_string(),
+            asset_id: Some(entry.asset_id.clone()),
+            logical_path: entry.logical_path.clone(),
+            role: Some(entry.role),
+            version: Some(entry.current_version),
+            entity_count: 0,
+            definition: None,
+            allowed_actions: vec![
+                SceneAssetDefinitionAction::ReassignAsset,
+                SceneAssetDefinitionAction::RemoveInstance,
+                SceneAssetDefinitionAction::BrowseResources,
+            ],
+            reason: format!(
+                "Resource '{}' has no readable body; reassign the instance or remove it; the scene is unchanged.",
+                entry.logical_path
+            ),
+        };
+    };
+    SceneAssetDefinitionView {
+        status: SceneAssetDefinitionStatus::Available,
+        asset_ref: asset_ref.to_string(),
+        asset_id: Some(entry.asset_id.clone()),
+        logical_path: entry.logical_path.clone(),
+        role: Some(entry.role),
+        version: Some(entry.current_version),
+        entity_count: doc.entities.len() as u32,
+        definition: Some(doc.clone()),
+        allowed_actions: vec![
+            SceneAssetDefinitionAction::OpenDefinition,
+            SceneAssetDefinitionAction::PlaceInstance,
+        ],
+        reason: String::new(),
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -415,5 +590,141 @@ mod tests {
         assert_eq!(parsed.asset_id, "hero");
         assert_eq!(parsed.entities.len(), 1);
         assert_eq!(parsed.entities[0].name, "Hero");
+    }
+}
+
+#[cfg(test)]
+mod definition_view_tests {
+    use super::*;
+    use crate::scene_asset_catalog::SceneAssetCatalogEntry;
+    use crate::time::FakeClock;
+
+    fn entry(role: SceneAssetRole) -> SceneAssetCatalogEntry {
+        SceneAssetCatalogEntry {
+            asset_id: "id_1700000000000_deadbeef".to_string(),
+            logical_path: "actors/hero".to_string(),
+            role,
+            current_version: 3,
+            tags: vec![],
+            created_at: 1,
+            updated_at: 1,
+            preview_resource: None,
+        }
+    }
+
+    fn body(role: SceneAssetRole) -> SceneAssetDocument {
+        SceneAssetDocument {
+            asset_id: "id_1700000000000_deadbeef".to_string(),
+            logical_path: "actors/hero".to_string(),
+            role,
+            version: 3,
+            entities: vec![SceneAssetEntity {
+                local_id: SceneAssetLocalId::new("e1"),
+                local_path: "/hero".to_string(),
+                name: "Hero".to_string(),
+                components: vec![],
+                extension_data: BTreeMap::new(),
+            }],
+            relationships: vec![],
+            exposed_properties: vec![],
+            metadata: SceneAssetMetadata::default(),
+            layers: vec![],
+            extension_data: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn composable_roles_exclude_logic_only() {
+        for role in [
+            SceneAssetRole::Actor,
+            SceneAssetRole::Fragment,
+            SceneAssetRole::Screen,
+            SceneAssetRole::Level,
+            SceneAssetRole::Ui,
+            SceneAssetRole::Effect,
+        ] {
+            assert!(role.is_instance_composable(), "{role:?} should compose");
+        }
+        assert!(!SceneAssetRole::Logic.is_instance_composable());
+        assert!(
+            SceneAssetRole::Logic
+                .incompatible_instance_reason()
+                .contains("logic")
+        );
+    }
+
+    #[test]
+    fn available_definition_view_carries_role_body_and_actions() {
+        let e = entry(SceneAssetRole::Actor);
+        let b = body(SceneAssetRole::Actor);
+        let view = scene_asset_definition_view("id_1700000000000_deadbeef", Some(&e), Some(&b));
+        assert_eq!(view.status, SceneAssetDefinitionStatus::Available);
+        assert_eq!(view.role, Some(SceneAssetRole::Actor));
+        assert_eq!(view.version, Some(3));
+        assert_eq!(view.entity_count, 1);
+        assert_eq!(view.definition.as_ref(), Some(&b));
+        assert_eq!(
+            view.allowed_actions,
+            vec![
+                SceneAssetDefinitionAction::OpenDefinition,
+                SceneAssetDefinitionAction::PlaceInstance
+            ]
+        );
+        assert!(view.reason.is_empty());
+        // Wire shape consumed by the frontend read-model.
+        let json = serde_json::to_string(&view).unwrap();
+        assert!(json.contains("\"status\":\"available\""));
+        assert!(json.contains("\"allowed_actions\":[\"open_definition\",\"place_instance\"]"));
+    }
+
+    #[test]
+    fn incompatible_role_view_explains_allowed_action() {
+        let e = entry(SceneAssetRole::Logic);
+        let view = scene_asset_definition_view("actors/hero", Some(&e), None);
+        assert_eq!(view.status, SceneAssetDefinitionStatus::IncompatibleRole);
+        assert_eq!(view.role, Some(SceneAssetRole::Logic));
+        assert_eq!(view.version, Some(3));
+        assert!(view.definition.is_none());
+        assert_eq!(
+            view.allowed_actions,
+            vec![SceneAssetDefinitionAction::BrowseResources]
+        );
+        assert!(view.reason.contains("logic"));
+        assert!(view.reason.contains("allowed action"));
+    }
+
+    #[test]
+    fn missing_asset_view_is_typed_and_offers_recovery_actions() {
+        let view = scene_asset_definition_view("actors/ghost", None, None);
+        assert_eq!(view.status, SceneAssetDefinitionStatus::MissingAsset);
+        assert_eq!(view.logical_path, "actors/ghost");
+        assert!(view.role.is_none());
+        assert!(view.definition.is_none());
+        assert_eq!(
+            view.allowed_actions,
+            vec![
+                SceneAssetDefinitionAction::ReassignAsset,
+                SceneAssetDefinitionAction::RemoveInstance,
+                SceneAssetDefinitionAction::BrowseResources
+            ]
+        );
+        assert!(view.reason.contains("actors/ghost"));
+    }
+
+    #[test]
+    fn missing_body_view_keeps_role_and_offers_recovery_actions() {
+        let e = entry(SceneAssetRole::Actor);
+        let view = scene_asset_definition_view("actors/hero", Some(&e), None);
+        assert_eq!(view.status, SceneAssetDefinitionStatus::MissingBody);
+        assert_eq!(view.role, Some(SceneAssetRole::Actor));
+        assert_eq!(
+            view.allowed_actions,
+            vec![
+                SceneAssetDefinitionAction::ReassignAsset,
+                SceneAssetDefinitionAction::RemoveInstance,
+                SceneAssetDefinitionAction::BrowseResources
+            ]
+        );
+        assert!(view.reason.contains("actors/hero"));
     }
 }
