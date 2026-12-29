@@ -872,6 +872,27 @@ impl RigStudioState {
             .collect())
     }
 
+    /// World frame per bone under `pose` (`None` = the selected
+    /// instance's pose): translation plus world rotation in radians,
+    /// from the same single C04 FK evaluation as [`Self::world_positions`].
+    /// TASK-758: the studio viewport draws each bone's orientation so a
+    /// rotation override is visible even on a leaf bone (no descendants
+    /// whose position would move).
+    pub fn world_frames(
+        &self,
+        pose: Option<&Pose>,
+    ) -> Result<BTreeMap<StableId, (Vec2, f32)>, RigStudioError> {
+        let (skeleton, effective) = match self.selected_pair() {
+            Some((def, inst)) => (&def.skeleton, pose.unwrap_or(&inst.pose)),
+            None => (&self.skeleton, pose.unwrap_or(&self.pose)),
+        };
+        let world = evaluate_fk(skeleton, Some(effective))?;
+        Ok(world
+            .iter()
+            .map(|(id, a)| (id.clone(), (Vec2::new(a.e, a.f), a.b.atan2(a.a))))
+            .collect())
+    }
+
     /// Set one bone's pose rotation override on the selected
     /// instance, snapped in Rust (`snap_rad <= 0` disables
     /// snapping). Other channels of an existing override are

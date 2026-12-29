@@ -275,18 +275,15 @@ export default function SpriteStudioPanel({
       role="region"
       aria-label="Sprite Studio"
       style={{
-        position: "fixed",
-        right: 12,
-        top: 64,
-        width: 420,
-        maxHeight: "calc(100vh - 140px)",
+        width: "100%",
+        height: "100%",
+        minWidth: 0,
+        minHeight: 0,
         overflowY: "auto",
+        boxSizing: "border-box",
         background: "#1e1e28",
         color: "#e8e8f0",
-        border: "1px solid #44445c",
-        borderRadius: 8,
         padding: 12,
-        zIndex: 60,
         fontSize: 12,
       }}
     >

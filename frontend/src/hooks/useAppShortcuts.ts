@@ -175,6 +175,12 @@ export function useAppShortcuts({
     onLoad: gate(loadCommand?.run ?? (() => void handlers.handleLoad())),
     onExportRust: gate(exportCommand?.run),
     onToggleAI: gate(aiCommand?.run ?? handlers.handleToggleAI),
+    // TASK-758: Ctrl/Cmd+Shift+G enters the full-window Rigging &
+    // Animation Studio from Scene — same handler and same Scene-only
+    // availability as the Tools menu item that advertises it (TASK-347
+    // keeps the three studios disabled outside Scene).
+    onOpenRigStudio:
+      editorMode === "scene" ? handlers.handleToggleRigStudio : undefined,
     // TASK-357: Ctrl+S / Ctrl+Shift+S (advertised by the File menu
     // but previously unconsumed — silently dead). Mode routing
     // mirrors MenuBar's onSave in AppShell, except the scene path

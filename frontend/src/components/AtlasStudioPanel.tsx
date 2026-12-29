@@ -189,17 +189,14 @@ export default function AtlasStudioPanel({ onClose }: { onClose: () => void }) {
       role="region"
       aria-label="Atlas Studio"
       style={{
-        position: "fixed",
-        right: 12,
-        top: 56,
-        width: 420,
-        maxHeight: "calc(100vh - 72px)",
+        width: "100%",
+        height: "100%",
+        minWidth: 0,
+        minHeight: 0,
         overflowY: "auto",
-        zIndex: 60,
+        boxSizing: "border-box",
         background: "var(--panel-bg, #1e1e24)",
         color: "var(--text, #eee)",
-        border: "1px solid var(--border, #444)",
-        borderRadius: 8,
         padding: 12,
         fontSize: 13,
       }}

@@ -55,7 +55,11 @@ fn current_state() -> Option<RigStudioState> {
 }
 
 fn fk_json(state: &RigStudioState, pose: Option<&editor_model::rig::Pose>) -> serde_json::Value {
-    let positions = state.world_positions(pose);
+    // TASK-758: world frames carry both position and world rotation
+    // from the single Rust FK evaluation, so the viewport can draw bone
+    // orientation (a leaf bone's rotation has no descendant position to
+    // move but is still an observable pose edit).
+    let frames = state.world_frames(pose);
     // TASK-258: bone identity comes from the canonical
     // selected definition; the flat skeleton is only the
     // fallback for an unmigrated legacy state. (The `state`
@@ -65,15 +69,15 @@ fn fk_json(state: &RigStudioState, pose: Option<&editor_model::rig::Pose>) -> se
         Some((def, _)) => &def.skeleton,
         None => &state.skeleton,
     };
-    let bones: Vec<serde_json::Value> = match &positions {
-        Ok(positions) => skeleton
+    let bones: Vec<serde_json::Value> = match &frames {
+        Ok(frames) => skeleton
             .bones
             .iter()
             .map(|bone| {
-                let pos = positions
+                let (pos, rotation) = frames
                     .get(&bone.id)
                     .copied()
-                    .unwrap_or(editor_model::Vec2::new(0.0, 0.0));
+                    .unwrap_or((editor_model::Vec2::new(0.0, 0.0), 0.0));
                 serde_json::json!({
                     "id": bone.id.as_str(),
                     "name": bone.name,
@@ -82,6 +86,7 @@ fn fk_json(state: &RigStudioState, pose: Option<&editor_model::rig::Pose>) -> se
                     "side": format!("{:?}", bone.side),
                     "x": pos.x,
                     "y": pos.y,
+                    "rotation": rotation,
                 })
             })
             .collect(),

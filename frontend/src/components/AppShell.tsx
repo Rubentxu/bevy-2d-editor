@@ -37,9 +37,7 @@ import BottomDock from "./Dock/BottomDock";
 import { FloatingPanel } from "./FloatingPanel/FloatingPanel";
 import AssetNavigator from "./AssetNavigator";
 import { TilesetPanel } from "./TilesetPanel";
-import RigStudioPanel from "./RigStudioPanel";
-import AtlasStudioPanel from "./AtlasStudioPanel";
-import SpriteStudioPanel from "./SpriteStudioPanel";
+import StudioWindow, { type StudioId } from "./StudioWindow";
 import WorldWorkspace from "./WorldWorkspace";
 import ExportRustModal from "./ExportRustModal";
 import SaveSceneModal from "./SaveSceneModal";
@@ -362,6 +360,57 @@ export function AppShell(props: AppShellProps) {
     }
   }, [editorMode]);
 
+  // TASK-758: one shared full-window studio route (Rigging / Atlas /
+  // Sprite) instead of per-studio floating panels and per-studio
+  // modes. At most one studio is active (App's single activeStudio
+  // state drives these flags); the scene editor shell is hidden while
+  // it is open so the studio never overlays the scene editor, and the
+  // scene selection/camera state survive underneath untouched.
+  const activeStudio: StudioId | null = rigStudioOpen
+    ? "rig"
+    : atlasStudioOpen
+      ? "atlas"
+      : spriteStudioOpen
+        ? "sprite"
+        : null;
+  const closeActiveStudio = () => {
+    if (activeStudio === "rig") setRigStudioOpen(false);
+    else if (activeStudio === "atlas") setAtlasStudioOpen(false);
+    else if (activeStudio === "sprite") setSpriteStudioOpen(false);
+  };
+  // TASK-758: remember the invoking control before the studio commits
+  // (captured during render while it is still focused) and restore
+  // focus on return, falling back to the named Scene document tab when
+  // the menu item unmounted with its menu.
+  const studioOpenerRef = useRef<HTMLElement | null>(null);
+  const prevStudioRef = useRef<StudioId | null>(null);
+  if (activeStudio !== null && prevStudioRef.current === null) {
+    const el = typeof document !== "undefined" ? document.activeElement : null;
+    studioOpenerRef.current =
+      el instanceof HTMLElement && el !== document.body ? el : null;
+  }
+  useEffect(() => {
+    const prev = prevStudioRef.current;
+    if (prev === activeStudio) return;
+    prevStudioRef.current = activeStudio;
+    if (
+      activeStudio === null &&
+      prev !== null &&
+      typeof document !== "undefined"
+    ) {
+      const opener = studioOpenerRef.current;
+      studioOpenerRef.current = null;
+      const fallback = document.querySelector<HTMLElement>(
+        '[data-testid="task27-doc-tab-scene"]',
+      );
+      const target =
+        opener && opener.isConnected && opener.offsetParent !== null
+          ? opener
+          : fallback;
+      target?.focus({ preventScroll: true });
+    }
+  }, [activeStudio]);
+
   // TASK-360: WelcomeOverlay is the single welcome surface; the former
   // OnboardingBanner strip was removed. The tour remains reachable
   // from Help → Welcome Tour below.
@@ -370,266 +419,280 @@ export function AppShell(props: AppShellProps) {
   // the bottom dock, so the mode needs a persistent visible label.
   return (
     <div className="app">
-      <DockLayout
-        banner={
-          editorMode === "play" ? (
-            <PlayPreviewBanner onStop={handlers.handleTogglePlay} />
-          ) : undefined
-        }
-        onMovePanel={handlers.handleMovePanel}
-        menu={
-          <>
-            <AppHeader
-              editorMode={editorMode}
-              onBackToScene={
-                editorMode === "asset-authoring"
-                  ? handlers.handleBackToScene
-                  : // TASK-74 (AC3): Logic mode gets the same visible
-                    // way back as asset-authoring (guarded request to
-                    // scene); previously the mode bar exposed no
-                    // action in Logic, forcing bridge exits.
-                    // TASK-549: code mode gets that same visible way
-                    // back. It routes through the same guarded
-                    // request (requestMode) Logic uses — never a
-                    // second exit: clean code switches straight to
-                    // scene, dirty code defers behind the TASK-510
-                    // code-leave dialog (Save and Leave / Discard and
-                    // Leave / Cancel, single-resolution gate).
-                    editorMode === "logic" || editorMode === "code"
-                    ? () => handlers.handleActivateDocumentTab("scene")
-                    : undefined
-              }
-              onOpenLogic={
-                editorMode === "scene" ? handlers.handleOpenLogic : undefined
-              }
-              onOpenCode={
-                editorMode === "scene" ? handlers.handleOpenCode : undefined
-              }
-              onOpenWorldWorkspace={handlers.handleOpenWorldWorkspace}
-              logState={editorMode === "scene" ? logState : assetLogState}
-              onUndo={
-                editorMode === "scene"
-                  ? handlers.handleUndo
-                  : handlers.handleAssetUndo
-              }
-              onRedo={
-                editorMode === "scene"
-                  ? handlers.handleRedo
-                  : handlers.handleAssetRedo
-              }
-              onSave={
-                // TASK-74: only asset-authoring saves the Scene
-                // Asset; every other mode (scene, logic, play,
-                // world) saves the scene. Routing Logic here called
-                // the asset saver with nothing open, which threw
-                // "No asset open" (AssetNotOpenError) as an unhandled
-                // pageerror and the save modal never appeared.
-                // TASK-548: code mode saves the active code file in
-                // place (the visible Save the user sees while editing
-                // code — audit shot 12 had it open the Save Scene
-                // modal and leave the code unsaved). Same strict save
-                // as Ctrl+S / Save-and-Leave, minus the leave.
-                editorMode === "asset-authoring"
-                  ? handlers.handleAssetSave
-                  : editorMode === "code"
-                    ? handlers.handleCodeSave
-                    : handlers.handleSave
-              }
-              onSaveAs={() => setSaveModalOpen(true)}
-              onLoad={handlers.handleLoad}
-              onOpenSample={handlers.handleOpenSample}
-              onExportProjectBackup={handlers.handleExportProjectBackup}
-              onImportProjectBackup={() => backupFileInputRef.current?.click()}
-              onExportRust={handleOpenExportRust}
-              onNewScene={() => handlers.handleNewScene(`scene_${Date.now()}`)}
-              onDeleteEntity={() => {
-                if (selectedEntityId)
-                  void handlers.handleDeleteEntity(selectedEntityId);
-              }}
+      <div
+        data-testid="editor-shell"
+        style={{
+          display: activeStudio ? "none" : "flex",
+          flexDirection: "column",
+          flex: 1,
+          minHeight: 0,
+          minWidth: 0,
+        }}
+      >
+        <DockLayout
+          banner={
+            editorMode === "play" ? (
+              <PlayPreviewBanner onStop={handlers.handleTogglePlay} />
+            ) : undefined
+          }
+          onMovePanel={handlers.handleMovePanel}
+          menu={
+            <>
+              <AppHeader
+                editorMode={editorMode}
+                onBackToScene={
+                  editorMode === "asset-authoring"
+                    ? handlers.handleBackToScene
+                    : // TASK-74 (AC3): Logic mode gets the same visible
+                      // way back as asset-authoring (guarded request to
+                      // scene); previously the mode bar exposed no
+                      // action in Logic, forcing bridge exits.
+                      // TASK-549: code mode gets that same visible way
+                      // back. It routes through the same guarded
+                      // request (requestMode) Logic uses — never a
+                      // second exit: clean code switches straight to
+                      // scene, dirty code defers behind the TASK-510
+                      // code-leave dialog (Save and Leave / Discard and
+                      // Leave / Cancel, single-resolution gate).
+                      editorMode === "logic" || editorMode === "code"
+                      ? () => handlers.handleActivateDocumentTab("scene")
+                      : undefined
+                }
+                onOpenLogic={
+                  editorMode === "scene" ? handlers.handleOpenLogic : undefined
+                }
+                onOpenCode={
+                  editorMode === "scene" ? handlers.handleOpenCode : undefined
+                }
+                onOpenWorldWorkspace={handlers.handleOpenWorldWorkspace}
+                logState={editorMode === "scene" ? logState : assetLogState}
+                onUndo={
+                  editorMode === "scene"
+                    ? handlers.handleUndo
+                    : handlers.handleAssetUndo
+                }
+                onRedo={
+                  editorMode === "scene"
+                    ? handlers.handleRedo
+                    : handlers.handleAssetRedo
+                }
+                onSave={
+                  // TASK-74: only asset-authoring saves the Scene
+                  // Asset; every other mode (scene, logic, play,
+                  // world) saves the scene. Routing Logic here called
+                  // the asset saver with nothing open, which threw
+                  // "No asset open" (AssetNotOpenError) as an unhandled
+                  // pageerror and the save modal never appeared.
+                  // TASK-548: code mode saves the active code file in
+                  // place (the visible Save the user sees while editing
+                  // code — audit shot 12 had it open the Save Scene
+                  // modal and leave the code unsaved). Same strict save
+                  // as Ctrl+S / Save-and-Leave, minus the leave.
+                  editorMode === "asset-authoring"
+                    ? handlers.handleAssetSave
+                    : editorMode === "code"
+                      ? handlers.handleCodeSave
+                      : handlers.handleSave
+                }
+                onSaveAs={() => setSaveModalOpen(true)}
+                onLoad={handlers.handleLoad}
+                onOpenSample={handlers.handleOpenSample}
+                onExportProjectBackup={handlers.handleExportProjectBackup}
+                onImportProjectBackup={() =>
+                  backupFileInputRef.current?.click()
+                }
+                onExportRust={handleOpenExportRust}
+                onNewScene={() =>
+                  handlers.handleNewScene(`scene_${Date.now()}`)
+                }
+                onDeleteEntity={() => {
+                  if (selectedEntityId)
+                    void handlers.handleDeleteEntity(selectedEntityId);
+                }}
+                selectedEntityId={selectedEntityId}
+                onToggleAI={handlers.handleToggleAI}
+                aiPanelOpen={aiPanelOpen}
+                onToggleValidationCenter={handlers.handleToggleValidationCenter}
+                validationCenterOpen={validationCenterOpen}
+                onToggleTileset={handlers.handleToggleTileset}
+                tilesetPanelOpen={tilesetPanelOpen}
+                onToggleAutoLayer={handlers.handleToggleAutoLayer}
+                autoLayerPanelOpen={autoLayerPanelOpen}
+                onToggleRigStudio={handlers.handleToggleRigStudio}
+                onToggleAtlasStudio={handlers.handleToggleAtlasStudio}
+                atlasStudioOpen={atlasStudioOpen}
+                onToggleSpriteStudio={handlers.handleToggleSpriteStudio}
+                spriteStudioOpen={spriteStudioOpen}
+                rigStudioOpen={rigStudioOpen}
+                onTogglePlay={handlers.handleTogglePlay}
+                onOpenPlayWindow={handlers.handleOpenPlayWindow}
+                onOpenBuildExport={(mode) => {
+                  buildExportOpenerRef.current =
+                    document.querySelector<HTMLElement>(
+                      '[data-testid="menu-file"] .menu-trigger',
+                    ) ??
+                    (document.activeElement instanceof HTMLElement
+                      ? document.activeElement
+                      : null);
+                  handlers.handleOpenBuildExport(mode);
+                }}
+                onOpenSearch={() => setCommandPaletteOpen(true)}
+                onOpenCheatSheet={() => setCheatSheetOpen(true)}
+                onWelcomeTour={() => setTourOpen(true)}
+                onAbout={handlers.handleAbout}
+                onToggleLeftDock={dock.toggleLeft}
+                onToggleOutlineDock={dock.toggleOutline}
+                onTogglePropertiesDock={dock.toggleProperties}
+                onToggleBottomDock={dock.toggleBottom}
+                onToggleFullscreen={fullscreen.toggle}
+                onResetLayout={dock.reset}
+                onApplyPreset={dock.applyPreset}
+                onSaveWorkspacePreset={() => {
+                  setSaveWorkspacePresetOpen(true);
+                }}
+                editorCommands={editorCommands}
+                // TASK-443: boot readiness wired from App's engine state;
+                // MenuBar signals unavailable actions until it flips.
+                engineReady={ready}
+                // ModeContextBar props
+                currentSceneName={
+                  scenes.find((s) => s.id === currentId)?.name ?? null
+                }
+                activeAssetPath={activeAssetLogicalPath}
+                assetDirty={assetDirty}
+                sceneDirty={logState.dirty}
+                activeLogicGraphId={activeLogicGraph?.logical_path ?? null}
+                // TASK-547: bar reads the editor's lifted draft identity
+                // (codeFileName/codeDirty from App ← CodeEditor
+                // onDirtyChange ← useCodeFiles), not the navigation
+                // intent — one source of truth for name + dirty.
+                activeCodeFileName={codeFileName}
+                codeDirty={codeDirty}
+                isPlaying={editorMode === "play"}
+                canUndo={logState.can_undo}
+                canRedo={logState.can_redo}
+                assetCanUndo={assetLogState.can_undo}
+                assetCanRedo={assetLogState.can_redo}
+              />
+              <DocumentTabs
+                tabs={documentTabs}
+                activeMode={editorMode}
+                assetDirty={assetDirty}
+                sceneDirty={logState.dirty}
+                codeDirty={codeDirty}
+                assetLabel={activeAssetLogicalPath}
+                onActivate={handlers.handleActivateDocumentTab}
+                onClose={handlers.handleCloseDocumentTab}
+              />
+              {editorMode === "play" && (
+                <GameOverlay onStop={handlers.handleTogglePlay} />
+              )}
+            </>
+          }
+          status={
+            <StatusBar
               selectedEntityId={selectedEntityId}
-              onToggleAI={handlers.handleToggleAI}
-              aiPanelOpen={aiPanelOpen}
-              onToggleValidationCenter={handlers.handleToggleValidationCenter}
-              validationCenterOpen={validationCenterOpen}
-              onToggleTileset={handlers.handleToggleTileset}
-              tilesetPanelOpen={tilesetPanelOpen}
-              onToggleAutoLayer={handlers.handleToggleAutoLayer}
-              autoLayerPanelOpen={autoLayerPanelOpen}
-              onToggleRigStudio={handlers.handleToggleRigStudio}
-              onToggleAtlasStudio={handlers.handleToggleAtlasStudio}
-              atlasStudioOpen={atlasStudioOpen}
-              onToggleSpriteStudio={handlers.handleToggleSpriteStudio}
-              spriteStudioOpen={spriteStudioOpen}
-              rigStudioOpen={rigStudioOpen}
-              onTogglePlay={handlers.handleTogglePlay}
-              onOpenPlayWindow={handlers.handleOpenPlayWindow}
-              onOpenBuildExport={(mode) => {
-                buildExportOpenerRef.current =
-                  document.querySelector<HTMLElement>(
-                    '[data-testid="menu-file"] .menu-trigger',
-                  ) ??
-                  (document.activeElement instanceof HTMLElement
-                    ? document.activeElement
-                    : null);
-                handlers.handleOpenBuildExport(mode);
-              }}
-              onOpenSearch={() => setCommandPaletteOpen(true)}
-              onOpenCheatSheet={() => setCheatSheetOpen(true)}
-              onWelcomeTour={() => setTourOpen(true)}
-              onAbout={handlers.handleAbout}
-              onToggleLeftDock={dock.toggleLeft}
-              onToggleOutlineDock={dock.toggleOutline}
-              onTogglePropertiesDock={dock.toggleProperties}
-              onToggleBottomDock={dock.toggleBottom}
-              onToggleFullscreen={fullscreen.toggle}
-              onResetLayout={dock.reset}
-              onApplyPreset={dock.applyPreset}
-              onSaveWorkspacePreset={() => {
-                setSaveWorkspacePresetOpen(true);
-              }}
-              editorCommands={editorCommands}
-              // TASK-443: boot readiness wired from App's engine state;
-              // MenuBar signals unavailable actions until it flips.
-              engineReady={ready}
-              // ModeContextBar props
-              currentSceneName={
-                scenes.find((s) => s.id === currentId)?.name ?? null
-              }
-              activeAssetPath={activeAssetLogicalPath}
-              assetDirty={assetDirty}
-              sceneDirty={logState.dirty}
-              activeLogicGraphId={activeLogicGraph?.logical_path ?? null}
-              // TASK-547: bar reads the editor's lifted draft identity
-              // (codeFileName/codeDirty from App ← CodeEditor
-              // onDirtyChange ← useCodeFiles), not the navigation
-              // intent — one source of truth for name + dirty.
-              activeCodeFileName={codeFileName}
-              codeDirty={codeDirty}
-              isPlaying={editorMode === "play"}
-              canUndo={logState.can_undo}
-              canRedo={logState.can_redo}
-              assetCanUndo={assetLogState.can_undo}
-              assetCanRedo={assetLogState.can_redo}
+              onExportRust={handleOpenExportRust}
             />
-            <DocumentTabs
-              tabs={documentTabs}
-              activeMode={editorMode}
-              assetDirty={assetDirty}
-              sceneDirty={logState.dirty}
-              codeDirty={codeDirty}
-              assetLabel={activeAssetLogicalPath}
-              onActivate={handlers.handleActivateDocumentTab}
-              onClose={handlers.handleCloseDocumentTab}
-            />
-            {editorMode === "play" && (
-              <GameOverlay onStop={handlers.handleTogglePlay} />
-            )}
-          </>
-        }
-        status={
-          <StatusBar
-            selectedEntityId={selectedEntityId}
-            onExportRust={handleOpenExportRust}
-          />
-        }
-        leftWidth={dock.prefs.left.width}
-        rightWidth={dock.prefs.right.width}
-        bottomHeight={dock.prefs.bottom.height}
-        statusBarHeight={dock.prefs.statusBar.height}
-        onResizeLeft={handlers.handleResizeLeft}
-        onResizeRight={handlers.handleResizeRight}
-        onResizeBottom={handlers.handleResizeBottom}
-        onResizeStatusBar={handlers.handleResizeStatusBar}
-        onResetLeft={() => dock.setLeftWidth(280)}
-        onResetRight={() => dock.setRightWidth(320)}
-        onResetBottom={() => dock.setBottomHeight(240)}
-        onResetStatusBar={() => dock.setStatusBarHeight(24)}
-        leftVisible={dock.prefs.left.visible}
-        bottomVisible={dock.prefs.bottom.visible && editorMode === "scene"}
-        // TASK-359: compact Tools tab re-shows the bottom dock when
-        // hidden (scene only — the bottom dock renders only there).
-        onToggleBottomDock={
-          editorMode === "scene" ? dock.toggleBottom : undefined
-        }
-        selectedEntityId={selectedEntityId}
-        // TASK-546: compact tab follows the mode (code/logic →
-        // Hierarchy surface; back to scene → Scene tab).
-        editorMode={editorMode}
-        left={
-          floatingPanelIds.has("assets") ? null : (
-            <LeftDock
-              visible={dock.prefs.left.visible}
-              collapsed={leftCollapsed}
-              onToggleCollapse={() => setLeftCollapsed((v) => !v)}
-              onClose={dock.toggleLeft}
-              onMove={(target) => dock.movePanel("assets", target)}
-              onFloatToggle={() => handlers.handleFloatPanel("assets")}
-              floating={false}
-            />
-          )
-        }
-        center={
-          <CenterDock
-            scenes={scenes}
-            currentId={currentId}
-            currentSceneDirty={logState.dirty}
-            onTabClick={handlers.handleTabClick}
-            onNewScene={handlers.handleNewScene}
-            onDeleteScene={handlers.handleDeleteScene}
-            onRenameScene={sceneFeature.renameScene}
-            onSaveSceneInPlace={handlers.handleSaveSceneInPlace}
-            onDiscardSceneInPlace={handlers.handleDiscardSceneInPlace}
-            canvas={
-              editorMode === "world" ? (
-                <WorldWorkspace
-                  onOpenLevel={(_levelId, _assetRef) => {
-                    // TASK-28: through the guarded request (world
-                    // entry never closes a dirty asset slot, and
-                    // code exits are deferred by requestMode).
-                    handlers.handleActivateDocumentTab("scene");
-                  }}
-                  onBackToScene={() =>
-                    handlers.handleActivateDocumentTab("scene")
-                  }
-                />
-              ) : (
-                <div
-                  className={`canvas-container${isDragOverCanvas ? " canvas-drop-active" : ""}`}
-                  data-testid="canvas-drop-target"
-                  onDragOver={handlers.handleCanvasDragOver}
-                  onDragLeave={handlers.handleCanvasDragLeave}
-                  onDrop={handlers.handleCanvasDrop}
-                >
-                  {!ready && (
-                    <div style={{ padding: 16 }}>
-                      {initError ? (
-                        <>
-                          <div
-                            style={{ color: "#c00" }}
-                            data-testid="engine-init-error"
+          }
+          leftWidth={dock.prefs.left.width}
+          rightWidth={dock.prefs.right.width}
+          bottomHeight={dock.prefs.bottom.height}
+          statusBarHeight={dock.prefs.statusBar.height}
+          onResizeLeft={handlers.handleResizeLeft}
+          onResizeRight={handlers.handleResizeRight}
+          onResizeBottom={handlers.handleResizeBottom}
+          onResizeStatusBar={handlers.handleResizeStatusBar}
+          onResetLeft={() => dock.setLeftWidth(280)}
+          onResetRight={() => dock.setRightWidth(320)}
+          onResetBottom={() => dock.setBottomHeight(240)}
+          onResetStatusBar={() => dock.setStatusBarHeight(24)}
+          leftVisible={dock.prefs.left.visible}
+          bottomVisible={dock.prefs.bottom.visible && editorMode === "scene"}
+          // TASK-359: compact Tools tab re-shows the bottom dock when
+          // hidden (scene only — the bottom dock renders only there).
+          onToggleBottomDock={
+            editorMode === "scene" ? dock.toggleBottom : undefined
+          }
+          selectedEntityId={selectedEntityId}
+          // TASK-546: compact tab follows the mode (code/logic →
+          // Hierarchy surface; back to scene → Scene tab).
+          editorMode={editorMode}
+          left={
+            floatingPanelIds.has("assets") ? null : (
+              <LeftDock
+                visible={dock.prefs.left.visible}
+                collapsed={leftCollapsed}
+                onToggleCollapse={() => setLeftCollapsed((v) => !v)}
+                onClose={dock.toggleLeft}
+                onMove={(target) => dock.movePanel("assets", target)}
+                onFloatToggle={() => handlers.handleFloatPanel("assets")}
+                floating={false}
+              />
+            )
+          }
+          center={
+            <CenterDock
+              scenes={scenes}
+              currentId={currentId}
+              currentSceneDirty={logState.dirty}
+              onTabClick={handlers.handleTabClick}
+              onNewScene={handlers.handleNewScene}
+              onDeleteScene={handlers.handleDeleteScene}
+              onRenameScene={sceneFeature.renameScene}
+              onSaveSceneInPlace={handlers.handleSaveSceneInPlace}
+              onDiscardSceneInPlace={handlers.handleDiscardSceneInPlace}
+              canvas={
+                editorMode === "world" ? (
+                  <WorldWorkspace
+                    onOpenLevel={(_levelId, _assetRef) => {
+                      // TASK-28: through the guarded request (world
+                      // entry never closes a dirty asset slot, and
+                      // code exits are deferred by requestMode).
+                      handlers.handleActivateDocumentTab("scene");
+                    }}
+                    onBackToScene={() =>
+                      handlers.handleActivateDocumentTab("scene")
+                    }
+                  />
+                ) : (
+                  <div
+                    className={`canvas-container${isDragOverCanvas ? " canvas-drop-active" : ""}`}
+                    data-testid="canvas-drop-target"
+                    onDragOver={handlers.handleCanvasDragOver}
+                    onDragLeave={handlers.handleCanvasDragLeave}
+                    onDrop={handlers.handleCanvasDrop}
+                  >
+                    {!ready && (
+                      <div style={{ padding: 16 }}>
+                        {initError ? (
+                          <>
+                            <div
+                              style={{ color: "#c00" }}
+                              data-testid="engine-init-error"
+                            >
+                              Error: {initError}
+                            </div>
+                            <button
+                              data-testid="engine-retry-btn"
+                              onClick={onRetryInit}
+                              style={{ marginTop: 8 }}
+                            >
+                              Reintentar inicialización
+                            </button>
+                          </>
+                        ) : (
+                          <span
+                            className="engine-loading"
+                            data-testid="engine-loading"
+                            role="status"
                           >
-                            Error: {initError}
-                          </div>
-                          <button
-                            data-testid="engine-retry-btn"
-                            onClick={onRetryInit}
-                            style={{ marginTop: 8 }}
-                          >
-                            Reintentar inicialización
-                          </button>
-                        </>
-                      ) : (
-                        <span
-                          className="engine-loading"
-                          data-testid="engine-loading"
-                          role="status"
-                        >
-                          Loading WASM...
-                        </span>
-                      )}
-                    </div>
-                  )}
-                  {/* TASK-364: the viewport (zoom) controls render
+                            Loading WASM...
+                          </span>
+                        )}
+                      </div>
+                    )}
+                    {/* TASK-364: the viewport (zoom) controls render
                         before the canvas in DOM order — still in the
                         canvas zone, visually absolute-positioned at
                         the corner — so Tab reaches them right after
@@ -637,60 +700,60 @@ export function AppShell(props: AppShellProps) {
                         "next" stop after the (Tab-swallowing) canvas.
                         The canvas itself keeps tabIndex -1 (TASK-147:
                         programmatically focusable only). */}
-                  <ViewportControls />
-                  <div
-                    className="canvas-transform"
-                    style={{
-                      transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
-                    }}
-                  >
-                    {/* TASK-147: tabIndex -1 makes the canvas
+                    <ViewportControls />
+                    <div
+                      className="canvas-transform"
+                      style={{
+                        transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+                      }}
+                    >
+                      {/* TASK-147: tabIndex -1 makes the canvas
                           programmatically focusable so Play entry can
                           move focus here (see handleTogglePlay). */}
-                    <canvas id="bevy-canvas" tabIndex={-1} />
-                  </div>
-                  {isDragOverCanvas && (
-                    <div
-                      className="canvas-drop-outline"
-                      data-testid="canvas-drop-outline"
-                      aria-hidden="true"
-                    />
-                  )}
-                  {canvasEntities &&
-                    onCanvasSelectEntity &&
-                    onCanvasMoveEntity && (
-                      <CanvasEntityDrag
-                        enabled={editorMode === "scene"}
-                        entities={canvasEntities}
-                        onSelectEntity={onCanvasSelectEntity}
-                        onMoveEntity={onCanvasMoveEntity}
+                      <canvas id="bevy-canvas" tabIndex={-1} />
+                    </div>
+                    {isDragOverCanvas && (
+                      <div
+                        className="canvas-drop-outline"
+                        data-testid="canvas-drop-outline"
+                        aria-hidden="true"
                       />
                     )}
-                </div>
-              )
-            }
-          />
-        }
-        right={
-          <RightDock
-            visible={dock.prefs.right.visible}
-            outlineVisible={dock.prefs.right.outlineVisible}
-            propertiesVisible={dock.prefs.right.propertiesVisible}
-            outlineCollapsed={dock.prefs.right.outlineCollapsed}
-            propertiesCollapsed={dock.prefs.right.propertiesCollapsed}
-            topHeightPct={dock.prefs.right.topHeight}
-            editorMode={editorMode}
-            outlineFloating={floatingPanelIds.has("outline")}
-            propertiesFloating={floatingPanelIds.has("properties")}
-            onFloatToggleOutline={() => handlers.handleFloatPanel("outline")}
-            onFloatToggleProperties={() =>
-              handlers.handleFloatPanel("properties")
-            }
-            outline={outlinePanelContent}
-            properties={
-              <>
-                {propertiesPanelContent}
-                {/* TASK-96 (AC3): the tileset/tile-painting surface
+                    {canvasEntities &&
+                      onCanvasSelectEntity &&
+                      onCanvasMoveEntity && (
+                        <CanvasEntityDrag
+                          enabled={editorMode === "scene"}
+                          entities={canvasEntities}
+                          onSelectEntity={onCanvasSelectEntity}
+                          onMoveEntity={onCanvasMoveEntity}
+                        />
+                      )}
+                  </div>
+                )
+              }
+            />
+          }
+          right={
+            <RightDock
+              visible={dock.prefs.right.visible}
+              outlineVisible={dock.prefs.right.outlineVisible}
+              propertiesVisible={dock.prefs.right.propertiesVisible}
+              outlineCollapsed={dock.prefs.right.outlineCollapsed}
+              propertiesCollapsed={dock.prefs.right.propertiesCollapsed}
+              topHeightPct={dock.prefs.right.topHeight}
+              editorMode={editorMode}
+              outlineFloating={floatingPanelIds.has("outline")}
+              propertiesFloating={floatingPanelIds.has("properties")}
+              onFloatToggleOutline={() => handlers.handleFloatPanel("outline")}
+              onFloatToggleProperties={() =>
+                handlers.handleFloatPanel("properties")
+              }
+              outline={outlinePanelContent}
+              properties={
+                <>
+                  {propertiesPanelContent}
+                  {/* TASK-96 (AC3): the tileset/tile-painting surface
                     mounts in asset-authoring through the same toggle
                     as scene mode. Previously tilesetPanelOpen only
                     gated the scene-mode outline mount
@@ -699,98 +762,97 @@ export function AppShell(props: AppShellProps) {
                     Props left undefined: the panel owns its tileset
                     selection and self-hydrates the open asset doc
                     (see TilesetPanelProps). */}
-                {editorMode === "asset-authoring" && tilesetPanelOpen && (
-                  <TilesetPanel
-                    onSelectTileset={handlers.handleSelectTileset}
-                    activeAssetLogicalPath={activeAssetLogicalPath}
-                  />
-                )}
-              </>
-            }
-            onToggleCollapseOutline={dock.toggleOutlineCollapsed}
-            onToggleCollapseProperties={dock.togglePropertiesCollapsed}
-            onCloseOutline={dock.toggleOutline}
-            onCloseProperties={dock.toggleProperties}
-            onResizeSplit={handlers.handleResizeRightSplit}
-            onResetSplit={() => dock.setRightTopHeight(60)}
-            onOpen={dock.toggleRight}
-            onMove={(target) => dock.movePanel("outline", target)}
-          />
-        }
-        bottom={
-          floatingPanelIds.has("bottom") ? null : (
-            <BottomDock
-              visible={dock.prefs.bottom.visible && editorMode === "scene"}
-              onToggle={dock.toggleBottom}
-              onClose={dock.toggleBottom}
-              onMove={(target) => dock.movePanel("bottom", target)}
-              onFloatToggle={() => handlers.handleFloatPanel("bottom")}
-              floating={false}
-              onSourceNavigate={setPendingNavigation}
+                  {editorMode === "asset-authoring" && tilesetPanelOpen && (
+                    <TilesetPanel
+                      onSelectTileset={handlers.handleSelectTileset}
+                      activeAssetLogicalPath={activeAssetLogicalPath}
+                    />
+                  )}
+                </>
+              }
+              onToggleCollapseOutline={dock.toggleOutlineCollapsed}
+              onToggleCollapseProperties={dock.togglePropertiesCollapsed}
+              onCloseOutline={dock.toggleOutline}
+              onCloseProperties={dock.toggleProperties}
+              onResizeSplit={handlers.handleResizeRightSplit}
+              onResetSplit={() => dock.setRightTopHeight(60)}
+              onOpen={dock.toggleRight}
+              onMove={(target) => dock.movePanel("outline", target)}
             />
-          )
-        }
-      />
-      {/* v0.82 P2 (ADR-0025) floating panels — render portals for any
-       * panel id whose entry lives in `dock.prefs.floats`. Each portal
-       * hosts a lightweight body that points the user back at the dock
-       * region it lifted from; filling the floating portal with the
-       * full docked content (Inspector / Hierarchy / AssetNavigator
-       * / BottomDock tabs) is the next iteration. */}
-      {Array.from(floatingPanelIds).map((panelId) => {
-        const rect = dock.prefs.floats[panelId];
-        if (!rect) return null;
-        // Mode-aware floating panel titles — mirrors RightDock.getOutlineTitle/getPropertiesTitle
-        // so floating portals show the same labels as their docked counterparts.
-        const outlineFloatingTitle =
-          editorMode === "asset-authoring"
-            ? "Project Assets"
-            : editorMode === "scene"
-              ? "Outline"
-              : "Outline"; // logic/code/play: outline body is empty
-        const propertiesFloatingTitle =
-          editorMode === "asset-authoring"
-            ? "Authoring"
-            : editorMode === "scene"
-              ? "Properties"
-              : "Properties"; // logic/code/play: properties body is empty
-        const floatingTitles: Record<PanelId, string> = {
-          assets: "Assets",
-          outline: outlineFloatingTitle,
-          properties: propertiesFloatingTitle,
-          bottom: "Tools",
-          "change-workbench": "Tools",
-        };
-        return (
-          <FloatingPanel
-            key={panelId}
-            panelId={panelId}
-            title={floatingTitles[panelId]}
-            initialRect={rect}
-            focused={focusedFloatingPanel === panelId}
-            onFocus={() => setFocusedFloatingPanel(panelId)}
-            onDock={() => handlers.handleDockFloatingPanel(panelId)}
-            onPersistRect={(next) => dock.setFloatRect(panelId, next)}
-          >
-            {/* Phase B T2.1: render the actual dock body content, not a placeholder.
+          }
+          bottom={
+            floatingPanelIds.has("bottom") ? null : (
+              <BottomDock
+                visible={dock.prefs.bottom.visible && editorMode === "scene"}
+                onToggle={dock.toggleBottom}
+                onClose={dock.toggleBottom}
+                onMove={(target) => dock.movePanel("bottom", target)}
+                onFloatToggle={() => handlers.handleFloatPanel("bottom")}
+                floating={false}
+                onSourceNavigate={setPendingNavigation}
+              />
+            )
+          }
+        />
+        {/* v0.82 P2 (ADR-0025) floating panels — render portals for any
+         * panel id whose entry lives in `dock.prefs.floats`. Each portal
+         * hosts a lightweight body that points the user back at the dock
+         * region it lifted from; filling the floating portal with the
+         * full docked content (Inspector / Hierarchy / AssetNavigator
+         * / BottomDock tabs) is the next iteration. */}
+        {Array.from(floatingPanelIds).map((panelId) => {
+          const rect = dock.prefs.floats[panelId];
+          if (!rect) return null;
+          // Mode-aware floating panel titles — mirrors RightDock.getOutlineTitle/getPropertiesTitle
+          // so floating portals show the same labels as their docked counterparts.
+          const outlineFloatingTitle =
+            editorMode === "asset-authoring"
+              ? "Project Assets"
+              : editorMode === "scene"
+                ? "Outline"
+                : "Outline"; // logic/code/play: outline body is empty
+          const propertiesFloatingTitle =
+            editorMode === "asset-authoring"
+              ? "Authoring"
+              : editorMode === "scene"
+                ? "Properties"
+                : "Properties"; // logic/code/play: properties body is empty
+          const floatingTitles: Record<PanelId, string> = {
+            assets: "Assets",
+            outline: outlineFloatingTitle,
+            properties: propertiesFloatingTitle,
+            bottom: "Tools",
+            "change-workbench": "Tools",
+          };
+          return (
+            <FloatingPanel
+              key={panelId}
+              panelId={panelId}
+              title={floatingTitles[panelId]}
+              initialRect={rect}
+              focused={focusedFloatingPanel === panelId}
+              onFocus={() => setFocusedFloatingPanel(panelId)}
+              onDock={() => handlers.handleDockFloatingPanel(panelId)}
+              onPersistRect={(next) => dock.setFloatRect(panelId, next)}
+            >
+              {/* Phase B T2.1: render the actual dock body content, not a placeholder.
                 The panel body matches what the docked version renders. */}
-            <div data-testid={`floating-panel-${panelId}-body`}>
-              {panelId === "assets" && <AssetNavigator />}
-              {panelId === "outline" && outlinePanelContent}
-              {panelId === "properties" && propertiesPanelContent}
-              {panelId === "bottom" && bottomPanelContent}
-            </div>
-          </FloatingPanel>
-        );
-      })}
-      {rigStudioOpen && editorMode === "scene" && (
-        <RigStudioPanel onClose={() => setRigStudioOpen(false)} />
-      )}
-      {atlasStudioOpen && editorMode === "scene" && (
-        <AtlasStudioPanel onClose={() => setAtlasStudioOpen(false)} />
-      )}
-      {spriteStudioOpen && editorMode === "scene" && (
-        <SpriteStudioPanel onClose={() => setSpriteStudioOpen(false)} />
+              <div data-testid={`floating-panel-${panelId}-body`}>
+                {panelId === "assets" && <AssetNavigator />}
+                {panelId === "outline" && outlinePanelContent}
+                {panelId === "properties" && propertiesPanelContent}
+                {panelId === "bottom" && bottomPanelContent}
+              </div>
+            </FloatingPanel>
+          );
+        })}
+      </div>
+      {activeStudio && (
+        <StudioWindow
+          key={activeStudio}
+          studio={activeStudio}
+          onClose={closeActiveStudio}
+        />
       )}
       {exportRustOpen && (
         <ExportRustModal

@@ -20,6 +20,9 @@ import { definePlaywrightConfig } from "./playwright.factory.ts";
  *   (webmcp-real-session, rig/atlas/sprite studios, rig-instances);
  *   the project worker limit preserves that serialization.
  *   TASK-468 adds the @full-tagged task452 focal spec here.
+ *   TASK-758 adds the untagged task758-studio-window focal spec here
+ *   (full-window studio route; serialized next to the rig/atlas/sprite
+ *   studio specs it exercises).
  * - `tasks`: the former cohort-tasks default-viewport untagged specs
  *   plus the two TASK-340 specs (formerly orphaned: no pipeline line
  *   referenced them or their config). TASK-449 adds the untagged
@@ -148,6 +151,7 @@ export default definePlaywrightConfig({
         "atlas-texture-set.spec.ts",
         "sprite-studio.spec.ts",
         "rig-instances.spec.ts",
+        "task758-studio-window.spec.ts",
       ],
       workers: 1,
     },
@@ -306,9 +310,7 @@ export default definePlaywrightConfig({
     },
     {
       name: "task42",
-      testMatch: [
-        "task42-first-contact-a11y.spec.ts",
-      ],
+      testMatch: ["task42-first-contact-a11y.spec.ts"],
       timeout: 180_000,
       use: { baseURL: "http://localhost:5221" },
     },

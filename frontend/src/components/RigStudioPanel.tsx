@@ -49,6 +49,8 @@ interface BoneView {
   side: string;
   x: number;
   y: number;
+  /** TASK-758: world rotation from Rust FK (radians, y-up CCW). */
+  rotation?: number;
 }
 
 interface RigBone {
@@ -198,7 +200,16 @@ function KeyRow({
   );
 }
 
-export default function RigStudioPanel({ onClose }: { onClose: () => void }) {
+export default function RigStudioPanel({
+  onClose,
+  onDraftDirtyChange,
+}: {
+  onClose: () => void;
+  /** TASK-758: reports whether a typed inspector draft differs from the
+   * applied Rust pose, so the shared StudioWindow can guard "Volver"
+   * without discarding an unapplied change. */
+  onDraftDirtyChange?: (dirty: boolean) => void;
+}) {
   const [rig, setRig] = useState<RigState | null>(null);
   const [fkBones, setFkBones] = useState<BoneView[]>([]);
   const [ghostBones, setGhostBones] = useState<BoneView[]>([]);
@@ -369,6 +380,23 @@ export default function RigStudioPanel({ onClose }: { onClose: () => void }) {
     setInstanceRotation(override !== undefined ? String(override) : "");
   };
 
+  // TASK-758: reseed the pose drafts from a committed Rust state so a
+  // snapped value (or the first template bone) leaves no false dirty
+  // draft behind.
+  const syncBoneDrafts = (state: RigState, boneId: string) => {
+    const bone = state.skeleton?.bones?.find((b) => b.id === boneId);
+    const override = state.pose?.overrides?.[boneId];
+    setRotationDraft(
+      String(override?.rotation_rad ?? bone?.rest?.rotation_rad ?? 0),
+    );
+    setTransX(
+      String(override?.translation?.x ?? bone?.rest?.translation?.x ?? 0),
+    );
+    setTransY(
+      String(override?.translation?.y ?? bone?.rest?.translation?.y ?? 0),
+    );
+  };
+
   const handleSelectInstance = (instanceId: string) => {
     applyResult(
       mutate("rig_studio_select_instance", instanceId),
@@ -403,9 +431,11 @@ export default function RigStudioPanel({ onClose }: { onClose: () => void }) {
       Number(templateSize),
     );
     applyResult(result, `Rig created from template "${templateKind}"`);
-    const bones = (result.state as RigState | undefined)?.skeleton?.bones;
-    if (result.ok && bones && bones.length > 0) {
+    const state = result.state as RigState | undefined;
+    const bones = state?.skeleton?.bones;
+    if (result.ok && state && bones && bones.length > 0) {
       setSelectedBone(bones[0].id);
+      syncBoneDrafts(state, bones[0].id);
     }
   };
 
@@ -492,91 +522,149 @@ export default function RigStudioPanel({ onClose }: { onClose: () => void }) {
     ? targetInstance?.pose?.overrides?.[selectedBone]?.rotation_rad
     : undefined;
 
+  // TASK-758: an unapplied inspector draft (typed number differing from
+  // the committed Rust pose) is reported upwards so StudioWindow can
+  // guard "Volver"; committed edits never count as dirty drafts.
+  const selectedBoneDef = selectedBone
+    ? rig?.skeleton.bones.find((b) => b.id === selectedBone)
+    : undefined;
+  const selectedOverride = selectedBone
+    ? rig?.pose?.overrides?.[selectedBone]
+    : undefined;
+  const appliedRotation = selectedBoneDef
+    ? (selectedOverride?.rotation_rad ??
+      selectedBoneDef.rest?.rotation_rad ??
+      0)
+    : null;
+  const appliedTransX = selectedBoneDef
+    ? (selectedOverride?.translation?.x ??
+      selectedBoneDef.rest?.translation?.x ??
+      0)
+    : null;
+  const appliedTransY = selectedBoneDef
+    ? (selectedOverride?.translation?.y ??
+      selectedBoneDef.rest?.translation?.y ??
+      0)
+    : null;
+  const draftDiffers = (draft: string, applied: number | null): boolean => {
+    if (applied === null) return false;
+    const trimmed = draft.trim();
+    if (trimmed === "") return false;
+    const value = Number(trimmed);
+    if (!Number.isFinite(value)) return false;
+    return Math.abs(value - applied) > 1e-6;
+  };
+  const appliedIk = rig?.ik_goals?.[0];
+  const draftDirty =
+    draftDiffers(rotationDraft, appliedRotation) ||
+    draftDiffers(transX, appliedTransX) ||
+    draftDiffers(transY, appliedTransY) ||
+    (appliedIk
+      ? draftDiffers(ikX, appliedIk.target.x) ||
+        draftDiffers(ikY, appliedIk.target.y)
+      : false) ||
+    draftDiffers(
+      instanceRotation,
+      targetBoneRotation ?? (targetInstance ? appliedRotation : null),
+    );
+  useEffect(() => {
+    onDraftDirtyChange?.(draftDirty);
+  }, [draftDirty, onDraftDirtyChange]);
+
   return (
     <section
       data-testid="rig-studio-panel"
       aria-label="Rigging and Animation Studio"
       style={{
-        position: "fixed",
-        top: 52,
-        bottom: 16,
-        left: 16,
-        width: 760,
-        maxWidth: "94vw",
-        overflowY: "auto",
-        zIndex: 60,
+        display: "flex",
+        flexDirection: "column",
+        width: "100%",
+        height: "100%",
+        minWidth: 0,
+        minHeight: 0,
+        overflow: "hidden",
+        boxSizing: "border-box",
         padding: "10px 14px",
-        border: "1px solid #555",
-        borderRadius: 8,
         background: "#1e1e24",
         color: "#eee",
       }}
     >
-      <h2 style={{ margin: "4px 0" }}>Rigging &amp; Animation Studio</h2>
-      <button type="button" data-testid="rig-studio-close" onClick={onClose}>
-        Close
-      </button>{" "}
-      <button
-        type="button"
-        data-testid="rig-undo"
-        onClick={() => handleUndoRedo("undo")}
+      <div
+        data-testid="rig-studio-toolbar"
+        style={{
+          display: "flex",
+          flexWrap: "wrap",
+          alignItems: "center",
+          gap: 8,
+          flexShrink: 0,
+        }}
       >
-        Undo
-      </button>{" "}
-      <button
-        type="button"
-        data-testid="rig-redo"
-        onClick={() => handleUndoRedo("redo")}
-      >
-        Redo
-      </button>{" "}
-      <button
-        type="button"
-        data-testid="rig-save"
-        onClick={() => void handleSave()}
-      >
-        Save scene
-      </button>
-      <h3>Create rig from template</h3>
-      <label>
-        Template{" "}
-        <select
-          data-testid="rig-template-kind"
-          value={templateKind}
-          onChange={(e) => {
-            setTemplateKind(e.target.value);
-            const defaults = bridgeCall(
-              "rig_studio_template_defaults",
-              e.target.value,
-            );
-            if (defaults.ok && typeof defaults.size === "number") {
-              setTemplateSize(String(defaults.size));
-            }
-          }}
+        <h2 style={{ margin: "4px 0" }}>Rigging &amp; Animation Studio</h2>
+        <button type="button" data-testid="rig-studio-close" onClick={onClose}>
+          Close
+        </button>{" "}
+        <button
+          type="button"
+          data-testid="rig-undo"
+          onClick={() => handleUndoRedo("undo")}
         >
-          {TEMPLATE_KINDS.map((kind) => (
-            <option key={kind} value={kind}>
-              {kind}
-            </option>
-          ))}
-        </select>
-      </label>{" "}
-      <label>
-        Size{" "}
-        <input
-          type="number"
-          data-testid="rig-template-size"
-          value={templateSize}
-          onChange={(e) => setTemplateSize(e.target.value)}
-        />
-      </label>{" "}
-      <button
-        type="button"
-        data-testid="rig-create-template"
-        onClick={handleCreate}
-      >
-        Create rig
-      </button>
+          Undo
+        </button>{" "}
+        <button
+          type="button"
+          data-testid="rig-redo"
+          onClick={() => handleUndoRedo("redo")}
+        >
+          Redo
+        </button>{" "}
+        <button
+          type="button"
+          data-testid="rig-save"
+          onClick={() => void handleSave()}
+        >
+          Save scene
+        </button>
+        <h3>Create rig from template</h3>
+        <label>
+          Template{" "}
+          <select
+            data-testid="rig-template-kind"
+            value={templateKind}
+            onChange={(e) => {
+              setTemplateKind(e.target.value);
+              const defaults = bridgeCall(
+                "rig_studio_template_defaults",
+                e.target.value,
+              );
+              if (defaults.ok && typeof defaults.size === "number") {
+                setTemplateSize(String(defaults.size));
+              }
+            }}
+          >
+            {TEMPLATE_KINDS.map((kind) => (
+              <option key={kind} value={kind}>
+                {kind}
+              </option>
+            ))}
+          </select>
+        </label>{" "}
+        <label>
+          Size{" "}
+          <input
+            type="number"
+            data-testid="rig-template-size"
+            value={templateSize}
+            onChange={(e) => setTemplateSize(e.target.value)}
+          />
+        </label>{" "}
+        <button
+          type="button"
+          data-testid="rig-create-template"
+          onClick={handleCreate}
+        >
+          Create rig
+        </button>
+      </div>
       {!rig ? (
         <p data-testid="rig-studio-empty">
           No rig in this document yet. Create one from a template above — it is
@@ -595,601 +683,705 @@ export default function RigStudioPanel({ onClose }: { onClose: () => void }) {
               ? `, effector ${ikGoal?.effector} at (${effectorFk.x.toFixed(1)}, ${effectorFk.y.toFixed(1)})`
               : ""}
           </p>
-          <h3>Bone tree</h3>
-          <ul
-            data-testid="rig-bone-tree"
-            style={{ maxHeight: 180, overflowY: "auto" }}
+          <div
+            data-testid="rig-workbench"
+            style={{
+              display: "grid",
+              gridTemplateColumns:
+                "minmax(200px, 250px) minmax(0, 1fr) minmax(250px, 320px)",
+              gap: 10,
+              flex: 1,
+              minHeight: 0,
+              minWidth: 0,
+              overflow: "hidden",
+            }}
           >
-            {rig.skeleton.bones.map((bone) => (
-              <li key={bone.id}>
-                <button
-                  type="button"
-                  data-testid={`rig-bone-${bone.id}`}
-                  onClick={() => selectBone(bone.id)}
-                  style={
-                    selectedBone === bone.id
-                      ? { fontWeight: "bold" }
-                      : undefined
-                  }
-                >
-                  {bone.name} ({bone.id}) — {bone.role ?? "generic"}/
-                  {bone.side ?? "center"}
-                  {bone.parent ? ` parent ${bone.parent}` : " root"}
-                </button>
-              </li>
-            ))}
-          </ul>
-          <h3>Instances</h3>
-          <p data-testid="rig-selected-instance">
-            Selected instance: {selectedInstanceId ?? "(none)"}
-          </p>
-          <ul
-            data-testid="rig-instances"
-            style={{ maxHeight: 140, overflowY: "auto" }}
-          >
-            {rigInstances.map((inst) => (
-              <li key={inst.id}>
-                <button
-                  type="button"
-                  data-testid={`rig-instance-${inst.id}`}
-                  onClick={() => handleSelectInstance(inst.id)}
-                  style={
-                    selectedInstanceId === inst.id
-                      ? { fontWeight: "bold" }
-                      : undefined
-                  }
-                >
-                  {inst.id} (definition {inst.definition_id})
-                  {selectedInstanceId === inst.id ? " — selected" : ""}
-                </button>
-              </li>
-            ))}
-          </ul>
-          <label>
-            Definition{" "}
-            <select
-              data-testid="rig-instance-definition"
-              value={effectiveDefinition}
-              disabled={rigDefinitions.length === 0}
-              title={
-                rigDefinitions.length === 0
-                  ? "No rig definition in this document yet — create a rig from a template first"
-                  : "Definition the new instance will instantiate"
-              }
-              onChange={(e) => setInstanceDefinition(e.target.value)}
-            >
-              {rigDefinitions.map((def) => (
-                <option key={def.id} value={def.id}>
-                  {def.id}
-                </option>
-              ))}
-            </select>
-          </label>{" "}
-          <label>
-            New instance id{" "}
-            <input
-              type="text"
-              data-testid="rig-instance-new-id"
-              value={newInstanceId}
-              placeholder="hero_b"
-              onChange={(e) => setNewInstanceId(e.target.value)}
-            />
-          </label>{" "}
-          <button
-            type="button"
-            data-testid="rig-instance-add"
-            disabled={!effectiveDefinition || !newInstanceId.trim()}
-            title={
-              !effectiveDefinition
-                ? "No rig definition in this document yet — create a rig from a template first"
-                : !newInstanceId.trim()
-                  ? "Name the new instance first"
-                  : "Add an instance of the selected definition to the scene (it becomes the selected instance)"
-            }
-            onClick={handleAddInstance}
-          >
-            Add instance
-          </button>
-          <div>
-            <label>
-              Instance bone target{" "}
-              <select
-                data-testid="rig-instance-target"
-                value={effectiveInstanceTarget}
-                disabled={rigInstances.length === 0}
-                title={
-                  rigInstances.length === 0
-                    ? "This rig has no instances yet — add one above"
-                    : "Instance whose bone pose will be edited (independent of the selected instance)"
-                }
-                onChange={(e) => {
-                  setInstanceTarget(e.target.value);
-                  seedInstanceRotation(e.target.value, selectedBone);
-                }}
-              >
-                {rigInstances.map((inst) => (
-                  <option key={inst.id} value={inst.id}>
-                    {inst.id}
-                  </option>
-                ))}
-              </select>
-            </label>{" "}
-            <span data-testid="rig-instance-rotation-current">
-              {selectedBone
-                ? `${effectiveInstanceTarget || "(no instance)"} ${selectedBone} rotation: ${
-                    targetBoneRotation !== undefined
-                      ? targetBoneRotation.toFixed(3)
-                      : "(rest)"
-                  }`
-                : "Select a bone first"}
-            </span>{" "}
-            <label>
-              Rotation (rad){" "}
-              <input
-                type="number"
-                step="0.05"
-                data-testid="rig-instance-rotation-input"
-                value={instanceRotation}
-                placeholder={rotationDraft}
-                onChange={(e) => setInstanceRotation(e.target.value)}
-              />
-            </label>{" "}
-            <button
-              type="button"
-              data-testid="rig-instance-rotation-apply"
-              disabled={!effectiveInstanceTarget || !selectedBone}
-              title={
-                !effectiveInstanceTarget
-                  ? "This rig has no instances yet — add one above"
-                  : !selectedBone
-                    ? "Select a bone in the tree or viewport first"
-                    : `Rotate ${selectedBone} on instance ${effectiveInstanceTarget}`
-              }
-              onClick={() =>
-                effectiveInstanceTarget &&
-                selectedBone &&
-                applyResult(
-                  mutate(
-                    "rig_studio_set_instance_bone_rotation",
-                    effectiveInstanceTarget,
-                    selectedBone,
-                    Number(instanceRotation || rotationDraft || 0),
-                    snapEnabled ? Number(rotationSnap) : 0,
-                  ),
-                  `Instance rotation applied to ${selectedBone} on ${effectiveInstanceTarget}`,
-                )
-              }
-            >
-              Apply instance rotation
-            </button>
-          </div>
-          <h3>Viewport (Rust FK)</h3>
-          <label>
-            <input
-              type="checkbox"
-              data-testid="rig-ghosting"
-              checked={ghosting}
-              onChange={(e) => {
-                setGhosting(e.target.checked);
-                if (!e.target.checked) setGhostBones([]);
+            <aside
+              data-testid="rig-tree-pane"
+              aria-label="Bone tree"
+              style={{
+                minWidth: 0,
+                minHeight: 0,
+                overflowY: "auto",
+                paddingRight: 4,
               }}
-            />{" "}
-            Ghosting (previous sample)
-          </label>
-          {proj && (
-            <svg
-              data-testid="rig-viewport"
-              viewBox="0 0 400 300"
-              width="400"
-              height="300"
-              role="img"
-              aria-label="Rig skeleton viewport"
-              style={{ background: "#14141a", display: "block" }}
             >
-              {ghosting &&
-                ghostBones.map((bone) => {
-                  const from = bone.parent
-                    ? ghostById.get(bone.parent)
-                    : undefined;
-                  if (!from) return null;
-                  const a = proj(from);
-                  const b = proj(bone);
+              <h3>Bone tree</h3>
+              <ul data-testid="rig-bone-tree" style={{ margin: 0 }}>
+                {rig.skeleton.bones.map((bone) => {
+                  const override = rig.pose?.overrides?.[bone.id];
+                  const rotation =
+                    override?.rotation_rad ?? bone.rest?.rotation_rad ?? 0;
                   return (
-                    <line
-                      key={`ghost-${bone.id}`}
-                      x1={a.x}
-                      y1={a.y}
-                      x2={b.x}
-                      y2={b.y}
-                      stroke="#6a6"
-                      strokeOpacity={0.4}
-                    />
+                    <li key={bone.id}>
+                      <button
+                        type="button"
+                        data-testid={`rig-bone-${bone.id}`}
+                        aria-pressed={selectedBone === bone.id}
+                        onClick={() => selectBone(bone.id)}
+                        style={
+                          selectedBone === bone.id
+                            ? { fontWeight: "bold" }
+                            : undefined
+                        }
+                      >
+                        {bone.name} ({bone.id}) — {bone.role ?? "generic"}/
+                        {bone.side ?? "center"}
+                        {bone.parent ? ` parent ${bone.parent}` : " root"}{" "}
+                        <span data-testid={`rig-bone-rotation-${bone.id}`}>
+                          rot {rotation.toFixed(3)}
+                        </span>
+                      </button>
+                    </li>
                   );
                 })}
-              {fkBones.map((bone) => {
-                const from = bone.parent ? byId.get(bone.parent) : undefined;
-                if (!from) return null;
-                const a = proj(from);
-                const b = proj(bone);
-                return (
-                  <line
-                    key={`link-${bone.id}`}
-                    x1={a.x}
-                    y1={a.y}
-                    x2={b.x}
-                    y2={b.y}
-                    stroke="#8ab"
-                  />
-                );
-              })}
-              {fkBones.map((bone) => {
-                const p = proj(bone);
-                return (
-                  <circle
-                    key={bone.id}
-                    data-testid={`rig-joint-${bone.id}`}
-                    cx={p.x}
-                    cy={p.y}
-                    r={selectedBone === bone.id ? 5 : 3}
-                    fill={selectedBone === bone.id ? "#fc3" : "#8ab"}
-                    onClick={() => selectBone(bone.id)}
-                    style={{ cursor: "pointer" }}
-                  />
-                );
-              })}
-            </svg>
-          )}
-          <h3>Pose — selected bone</h3>
-          <p data-testid="rig-selected-bone">
-            Selected:{" "}
-            {selectedBone ?? "(none — pick a bone in the tree or viewport)"}
-          </p>
-          <label>
-            <input
-              type="checkbox"
-              data-testid="rig-snap-enabled"
-              checked={snapEnabled}
-              onChange={(e) => setSnapEnabled(e.target.checked)}
-            />{" "}
-            Snapping
-          </label>{" "}
-          <label>
-            Rotation snap{" "}
-            <input
-              type="number"
-              step="0.05"
-              data-testid="rig-rotation-snap"
-              value={rotationSnap}
-              onChange={(e) => setRotationSnap(e.target.value)}
-            />
-          </label>{" "}
-          <label>
-            Translation snap{" "}
-            <input
-              type="number"
-              step="1"
-              data-testid="rig-translation-snap"
-              value={transSnap}
-              onChange={(e) => setTransSnap(e.target.value)}
-            />
-          </label>
-          <div>
-            <label>
-              Rotation (rad){" "}
-              <input
-                type="number"
-                step="0.05"
-                data-testid="rig-rotation-input"
-                value={rotationDraft}
-                onChange={(e) => setRotationDraft(e.target.value)}
-              />
-            </label>{" "}
-            <button
-              type="button"
-              data-testid="rig-rotation-apply"
-              disabled={!selectedBone}
-              title={
-                selectedBone
-                  ? `Apply rotation to ${selectedBone}`
-                  : "Select a bone in the tree or viewport first"
-              }
-              onClick={() =>
-                selectedBone &&
-                applyResult(
-                  mutate(
-                    "rig_studio_set_rotation",
-                    selectedBone,
-                    Number(rotationDraft),
-                    snapEnabled ? Number(rotationSnap) : 0,
-                  ),
-                  `Rotation applied to ${selectedBone}`,
-                )
-              }
-            >
-              Apply rotation
-            </button>
-          </div>
-          <div>
-            <label>
-              Translation x{" "}
-              <input
-                type="number"
-                step="1"
-                data-testid="rig-translation-x"
-                value={transX}
-                onChange={(e) => setTransX(e.target.value)}
-              />
-            </label>{" "}
-            <label>
-              y{" "}
-              <input
-                type="number"
-                step="1"
-                data-testid="rig-translation-y"
-                value={transY}
-                onChange={(e) => setTransY(e.target.value)}
-              />
-            </label>{" "}
-            <button
-              type="button"
-              data-testid="rig-translation-apply"
-              disabled={!selectedBone}
-              title={
-                selectedBone
-                  ? `Apply translation to ${selectedBone}`
-                  : "Select a bone in the tree or viewport first"
-              }
-              onClick={() =>
-                selectedBone &&
-                applyResult(
-                  mutate(
-                    "rig_studio_set_translation",
-                    selectedBone,
-                    Number(transX),
-                    Number(transY),
-                    snapEnabled ? Number(transSnap) : 0,
-                  ),
-                  `Translation applied to ${selectedBone}`,
-                )
-              }
-            >
-              Apply translation
-            </button>
-          </div>
-          <h3>IK goal</h3>
-          {ikGoal ? (
-            <div>
-              <span data-testid="rig-ik-effector">
-                Effector: {ikGoal.effector}
-              </span>{" "}
+              </ul>
+              <h3>Instances</h3>
+              <p data-testid="rig-selected-instance">
+                Selected instance: {selectedInstanceId ?? "(none)"}
+              </p>
+              <ul
+                data-testid="rig-instances"
+                style={{ maxHeight: 140, overflowY: "auto" }}
+              >
+                {rigInstances.map((inst) => (
+                  <li key={inst.id}>
+                    <button
+                      type="button"
+                      data-testid={`rig-instance-${inst.id}`}
+                      onClick={() => handleSelectInstance(inst.id)}
+                      style={
+                        selectedInstanceId === inst.id
+                          ? { fontWeight: "bold" }
+                          : undefined
+                      }
+                    >
+                      {inst.id} (definition {inst.definition_id})
+                      {selectedInstanceId === inst.id ? " — selected" : ""}
+                    </button>
+                  </li>
+                ))}
+              </ul>
               <label>
-                Target x{" "}
-                <input
-                  type="number"
-                  step="1"
-                  data-testid="rig-ik-x"
-                  value={ikX}
-                  onChange={(e) => setIkX(e.target.value)}
-                />
+                Definition{" "}
+                <select
+                  data-testid="rig-instance-definition"
+                  value={effectiveDefinition}
+                  disabled={rigDefinitions.length === 0}
+                  title={
+                    rigDefinitions.length === 0
+                      ? "No rig definition in this document yet — create a rig from a template first"
+                      : "Definition the new instance will instantiate"
+                  }
+                  onChange={(e) => setInstanceDefinition(e.target.value)}
+                >
+                  {rigDefinitions.map((def) => (
+                    <option key={def.id} value={def.id}>
+                      {def.id}
+                    </option>
+                  ))}
+                </select>
               </label>{" "}
               <label>
-                y{" "}
+                New instance id{" "}
                 <input
-                  type="number"
-                  step="1"
-                  data-testid="rig-ik-y"
-                  value={ikY}
-                  onChange={(e) => setIkY(e.target.value)}
+                  type="text"
+                  data-testid="rig-instance-new-id"
+                  value={newInstanceId}
+                  placeholder="hero_b"
+                  onChange={(e) => setNewInstanceId(e.target.value)}
                 />
               </label>{" "}
               <button
                 type="button"
-                data-testid="rig-ik-apply"
+                data-testid="rig-instance-add"
+                disabled={!effectiveDefinition || !newInstanceId.trim()}
+                title={
+                  !effectiveDefinition
+                    ? "No rig definition in this document yet — create a rig from a template first"
+                    : !newInstanceId.trim()
+                      ? "Name the new instance first"
+                      : "Add an instance of the selected definition to the scene (it becomes the selected instance)"
+                }
+                onClick={handleAddInstance}
+              >
+                Add instance
+              </button>
+              <div>
+                <label>
+                  Instance bone target{" "}
+                  <select
+                    data-testid="rig-instance-target"
+                    value={effectiveInstanceTarget}
+                    disabled={rigInstances.length === 0}
+                    title={
+                      rigInstances.length === 0
+                        ? "This rig has no instances yet — add one above"
+                        : "Instance whose bone pose will be edited (independent of the selected instance)"
+                    }
+                    onChange={(e) => {
+                      setInstanceTarget(e.target.value);
+                      seedInstanceRotation(e.target.value, selectedBone);
+                    }}
+                  >
+                    {rigInstances.map((inst) => (
+                      <option key={inst.id} value={inst.id}>
+                        {inst.id}
+                      </option>
+                    ))}
+                  </select>
+                </label>{" "}
+                <span data-testid="rig-instance-rotation-current">
+                  {selectedBone
+                    ? `${effectiveInstanceTarget || "(no instance)"} ${selectedBone} rotation: ${
+                        targetBoneRotation !== undefined
+                          ? targetBoneRotation.toFixed(3)
+                          : "(rest)"
+                      }`
+                    : "Select a bone first"}
+                </span>{" "}
+                <label>
+                  Rotation (rad){" "}
+                  <input
+                    type="number"
+                    step="0.05"
+                    data-testid="rig-instance-rotation-input"
+                    value={instanceRotation}
+                    placeholder={rotationDraft}
+                    onChange={(e) => setInstanceRotation(e.target.value)}
+                  />
+                </label>{" "}
+                <button
+                  type="button"
+                  data-testid="rig-instance-rotation-apply"
+                  disabled={!effectiveInstanceTarget || !selectedBone}
+                  title={
+                    !effectiveInstanceTarget
+                      ? "This rig has no instances yet — add one above"
+                      : !selectedBone
+                        ? "Select a bone in the tree or viewport first"
+                        : `Rotate ${selectedBone} on instance ${effectiveInstanceTarget}`
+                  }
+                  onClick={() => {
+                    if (!effectiveInstanceTarget || !selectedBone) return;
+                    const result = mutate(
+                      "rig_studio_set_instance_bone_rotation",
+                      effectiveInstanceTarget,
+                      selectedBone,
+                      Number(instanceRotation || rotationDraft || 0),
+                      snapEnabled ? Number(rotationSnap) : 0,
+                    );
+                    applyResult(
+                      result,
+                      `Instance rotation applied to ${selectedBone} on ${effectiveInstanceTarget}`,
+                    );
+                    if (result.ok && result.state) {
+                      const state = result.state as RigState;
+                      const override = state.instances?.find(
+                        (i) => i.id === effectiveInstanceTarget,
+                      )?.pose?.overrides?.[selectedBone]?.rotation_rad;
+                      setInstanceRotation(
+                        override !== undefined ? String(override) : "",
+                      );
+                    }
+                  }}
+                >
+                  Apply instance rotation
+                </button>
+              </div>
+            </aside>
+            <main
+              data-testid="rig-viewport-pane"
+              aria-label="Rig FK viewport"
+              style={{
+                minWidth: 0,
+                minHeight: 0,
+                overflowY: "auto",
+                display: "flex",
+                flexDirection: "column",
+                gap: 6,
+              }}
+            >
+              <h3>Viewport (Rust FK)</h3>
+              <label>
+                <input
+                  type="checkbox"
+                  data-testid="rig-ghosting"
+                  checked={ghosting}
+                  onChange={(e) => {
+                    setGhosting(e.target.checked);
+                    if (!e.target.checked) setGhostBones([]);
+                  }}
+                />{" "}
+                Ghosting (previous sample)
+              </label>
+              {proj && (
+                <svg
+                  data-testid="rig-viewport"
+                  viewBox="0 0 400 300"
+                  role="img"
+                  aria-label="Rig skeleton viewport"
+                  style={{
+                    background: "#14141a",
+                    display: "block",
+                    width: "100%",
+                    height: "auto",
+                    maxHeight: "min(58vh, 520px)",
+                    aspectRatio: "4 / 3",
+                    minHeight: 160,
+                  }}
+                >
+                  {ghosting &&
+                    ghostBones.map((bone) => {
+                      const from = bone.parent
+                        ? ghostById.get(bone.parent)
+                        : undefined;
+                      if (!from) return null;
+                      const a = proj(from);
+                      const b = proj(bone);
+                      return (
+                        <line
+                          key={`ghost-${bone.id}`}
+                          x1={a.x}
+                          y1={a.y}
+                          x2={b.x}
+                          y2={b.y}
+                          stroke="#6a6"
+                          strokeOpacity={0.4}
+                        />
+                      );
+                    })}
+                  {fkBones.map((bone) => {
+                    const from = bone.parent
+                      ? byId.get(bone.parent)
+                      : undefined;
+                    if (!from) return null;
+                    const a = proj(from);
+                    const b = proj(bone);
+                    return (
+                      <line
+                        key={`link-${bone.id}`}
+                        x1={a.x}
+                        y1={a.y}
+                        x2={b.x}
+                        y2={b.y}
+                        stroke="#8ab"
+                      />
+                    );
+                  })}
+                  {fkBones.map((bone) => {
+                    const p = proj(bone);
+                    const rot =
+                      typeof bone.rotation === "number" ? bone.rotation : 0;
+                    const axisLen = 14;
+                    const ax = p.x + Math.cos(rot) * axisLen;
+                    const ay = p.y - Math.sin(rot) * axisLen;
+                    const selected = selectedBone === bone.id;
+                    return (
+                      <g key={bone.id}>
+                        <line
+                          data-testid={`rig-bone-axis-${bone.id}`}
+                          x1={p.x}
+                          y1={p.y}
+                          x2={ax}
+                          y2={ay}
+                          stroke={selected ? "#fc3" : "#5c8a6a"}
+                          strokeWidth={2}
+                          strokeLinecap="round"
+                        />
+                        <circle
+                          data-testid={`rig-joint-${bone.id}`}
+                          cx={p.x}
+                          cy={p.y}
+                          r={selected ? 5 : 3}
+                          fill={selected ? "#fc3" : "#8ab"}
+                          onClick={() => selectBone(bone.id)}
+                          style={{ cursor: "pointer" }}
+                        />
+                      </g>
+                    );
+                  })}
+                </svg>
+              )}
+              <h3>Timeline / dopesheet</h3>
+              <button
+                type="button"
+                data-testid="rig-generate-walk"
                 onClick={() =>
                   applyResult(
-                    mutate(
-                      "rig_studio_set_ik_target",
-                      Number(ikX),
-                      Number(ikY),
-                    ),
-                    "IK target applied",
+                    mutate("rig_studio_generate_walk", "walk"),
+                    'Walk cycle generated and baked to clip "walk"',
                   )
                 }
               >
-                Apply IK
-              </button>
-              {ikStatus && <span data-testid="rig-ik-status"> {ikStatus}</span>}
-            </div>
-          ) : (
-            <p data-testid="rig-ik-none">This rig has no IK goal.</p>
-          )}
-          <h3>Skin</h3>
-          <label>
-            Active skin{" "}
-            <select
-              data-testid="rig-skin-select"
-              value={rig.active_skin}
-              onChange={(e) =>
-                applyResult(
-                  mutate("rig_studio_set_active_skin", e.target.value),
-                  `Active skin ${e.target.value}`,
-                )
-              }
+                Generate walk motion
+              </button>{" "}
+              <label>
+                Clip{" "}
+                <select
+                  data-testid="rig-clip-select"
+                  value={rig.active_clip ?? ""}
+                  onChange={(e) =>
+                    applyResult(
+                      mutate("rig_studio_set_active_clip", e.target.value),
+                      e.target.value
+                        ? `Clip ${e.target.value} loaded`
+                        : "Clip unloaded",
+                    )
+                  }
+                >
+                  <option value="">(none)</option>
+                  {(rig.clips ?? []).map((clip) => (
+                    <option key={clip.name} value={clip.name}>
+                      {clip.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {activeClip && (
+                <>
+                  <div>
+                    <button
+                      type="button"
+                      data-testid="rig-play"
+                      onClick={() => setPlaying(true)}
+                    >
+                      Play
+                    </button>{" "}
+                    <button
+                      type="button"
+                      data-testid="rig-pause"
+                      onClick={() => setPlaying(false)}
+                    >
+                      Pause
+                    </button>{" "}
+                    <label>
+                      Scrub (ms){" "}
+                      <input
+                        type="range"
+                        min={0}
+                        max={Math.max(0, Math.round(activeDuration))}
+                        step={10}
+                        data-testid="rig-scrub"
+                        value={clipTime}
+                        onChange={(e) => {
+                          const t = Number(e.target.value);
+                          setClipTime(t);
+                          sampleAt(t);
+                        }}
+                      />
+                    </label>{" "}
+                    <span data-testid="rig-time-readout">
+                      {Math.round(clipTime)} / {Math.round(activeDuration)} ms
+                    </span>
+                  </div>
+                  <div data-testid="rig-clip-events">
+                    {(activeClip.markers ?? []).map((m) => (
+                      <div key={`marker-${m.name}`}>
+                        marker {m.name} @ {Math.round(m.time_ms)}ms
+                      </div>
+                    ))}
+                    {(activeClip.events ?? []).map((ev) => (
+                      <div key={`event-${ev.name}`}>
+                        event {ev.name} @ {Math.round(ev.time_ms)}ms
+                        {ev.payload ? ` (${ev.payload})` : ""}
+                      </div>
+                    ))}
+                  </div>
+                  <div
+                    data-testid="rig-keyframes"
+                    style={{ maxHeight: 220, overflowY: "auto" }}
+                  >
+                    {(activeClip.tracks ?? []).flatMap((track) =>
+                      (track.rotation ?? []).map((key, idx) => (
+                        <KeyRow
+                          key={`${track.bone}-${idx}-${key.rotation_rad}`}
+                          clipName={activeClip.name}
+                          bone={track.bone}
+                          keyIndex={idx}
+                          keyTime={key.time_ms}
+                          value={key.rotation_rad}
+                          onEdited={(result) =>
+                            applyResult(
+                              result,
+                              `Key ${track.bone}#${idx} edited`,
+                            )
+                          }
+                          mutate={mutate}
+                        />
+                      )),
+                    )}
+                  </div>
+                </>
+              )}
+            </main>
+            <aside
+              data-testid="rig-inspector"
+              aria-label="Rig inspector"
+              style={{
+                minWidth: 0,
+                minHeight: 0,
+                overflowY: "auto",
+                paddingLeft: 8,
+                borderLeft: "1px solid #333",
+              }}
             >
-              {(rig.slot_rig?.skins ?? []).map((skin) => (
-                <option key={skin.id} value={skin.id}>
-                  {skin.name} ({skin.id})
-                </option>
-              ))}
-            </select>
-          </label>
-          <h3>Skin weights</h3>
-          <label>
-            Vertex{" "}
-            <input
-              type="number"
-              min="0"
-              step="1"
-              data-testid="rig-weight-vertex"
-              value={weightVertex}
-              onChange={(e) => setWeightVertex(e.target.value)}
-            />
-          </label>{" "}
-          <span data-testid="rig-weight-bone">
-            Bone: {selectedBone ?? "(select a bone first)"}
-          </span>{" "}
-          <label>
-            Raw weight{" "}
-            <input
-              type="number"
-              step="0.5"
-              min="0"
-              data-testid="rig-weight-value"
-              value={weightValue}
-              onChange={(e) => setWeightValue(e.target.value)}
-            />
-          </label>{" "}
-          <button
-            type="button"
-            data-testid="rig-weight-apply"
-            disabled={!selectedBone || !rig.skinned_mesh}
-            title={
-              !selectedBone
-                ? "Select a bone in the tree or viewport first"
-                : !rig.skinned_mesh
-                  ? "This rig has no skinned mesh — skin a mesh to this rig first"
-                  : `Apply weight to vertex ${vertexIndex} on ${selectedBone}`
-            }
-            onClick={() =>
-              selectedBone &&
-              applyResult(
-                mutate(
-                  "rig_studio_set_vertex_weight",
-                  vertexIndex,
-                  selectedBone,
-                  Number(weightValue),
-                ),
-                `Weight applied to vertex ${vertexIndex} / ${selectedBone} (renormalised in Rust)`,
-              )
-            }
-          >
-            Apply weight
-          </button>
-          <ul data-testid="rig-weight-influences">
-            {influences.map((inf) => (
-              <li key={inf.bone}>
-                {inf.bone}: {inf.weight.toFixed(4)}
-              </li>
-            ))}
-          </ul>
-          <h3>Timeline / dopesheet</h3>
-          <button
-            type="button"
-            data-testid="rig-generate-walk"
-            onClick={() =>
-              applyResult(
-                mutate("rig_studio_generate_walk", "walk"),
-                'Walk cycle generated and baked to clip "walk"',
-              )
-            }
-          >
-            Generate walk motion
-          </button>{" "}
-          <label>
-            Clip{" "}
-            <select
-              data-testid="rig-clip-select"
-              value={rig.active_clip ?? ""}
-              onChange={(e) =>
-                applyResult(
-                  mutate("rig_studio_set_active_clip", e.target.value),
-                  e.target.value
-                    ? `Clip ${e.target.value} loaded`
-                    : "Clip unloaded",
-                )
-              }
-            >
-              <option value="">(none)</option>
-              {(rig.clips ?? []).map((clip) => (
-                <option key={clip.name} value={clip.name}>
-                  {clip.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          {activeClip && (
-            <>
+              <h3>Pose — selected bone</h3>
+              <p data-testid="rig-selected-bone">
+                Selected:{" "}
+                {selectedBone ?? "(none — pick a bone in the tree or viewport)"}
+              </p>
+              <label>
+                <input
+                  type="checkbox"
+                  data-testid="rig-snap-enabled"
+                  checked={snapEnabled}
+                  onChange={(e) => setSnapEnabled(e.target.checked)}
+                />{" "}
+                Snapping
+              </label>{" "}
+              <label>
+                Rotation snap{" "}
+                <input
+                  type="number"
+                  step="0.05"
+                  data-testid="rig-rotation-snap"
+                  value={rotationSnap}
+                  onChange={(e) => setRotationSnap(e.target.value)}
+                />
+              </label>{" "}
+              <label>
+                Translation snap{" "}
+                <input
+                  type="number"
+                  step="1"
+                  data-testid="rig-translation-snap"
+                  value={transSnap}
+                  onChange={(e) => setTransSnap(e.target.value)}
+                />
+              </label>
               <div>
-                <button
-                  type="button"
-                  data-testid="rig-play"
-                  onClick={() => setPlaying(true)}
-                >
-                  Play
-                </button>{" "}
-                <button
-                  type="button"
-                  data-testid="rig-pause"
-                  onClick={() => setPlaying(false)}
-                >
-                  Pause
-                </button>{" "}
                 <label>
-                  Scrub (ms){" "}
+                  Rotation (rad){" "}
                   <input
-                    type="range"
-                    min={0}
-                    max={Math.max(0, Math.round(activeDuration))}
-                    step={10}
-                    data-testid="rig-scrub"
-                    value={clipTime}
-                    onChange={(e) => {
-                      const t = Number(e.target.value);
-                      setClipTime(t);
-                      sampleAt(t);
-                    }}
+                    type="number"
+                    step="0.05"
+                    data-testid="rig-rotation-input"
+                    value={rotationDraft}
+                    onChange={(e) => setRotationDraft(e.target.value)}
                   />
                 </label>{" "}
-                <span data-testid="rig-time-readout">
-                  {Math.round(clipTime)} / {Math.round(activeDuration)} ms
-                </span>
+                <button
+                  type="button"
+                  data-testid="rig-rotation-apply"
+                  disabled={!selectedBone}
+                  title={
+                    selectedBone
+                      ? `Apply rotation to ${selectedBone}`
+                      : "Select a bone in the tree or viewport first"
+                  }
+                  onClick={() => {
+                    if (!selectedBone) return;
+                    const result = mutate(
+                      "rig_studio_set_rotation",
+                      selectedBone,
+                      Number(rotationDraft),
+                      snapEnabled ? Number(rotationSnap) : 0,
+                    );
+                    applyResult(result, `Rotation applied to ${selectedBone}`);
+                    if (result.ok && result.state) {
+                      syncBoneDrafts(result.state as RigState, selectedBone);
+                    }
+                  }}
+                >
+                  Apply rotation
+                </button>
               </div>
-              <div data-testid="rig-clip-events">
-                {(activeClip.markers ?? []).map((m) => (
-                  <div key={`marker-${m.name}`}>
-                    marker {m.name} @ {Math.round(m.time_ms)}ms
-                  </div>
-                ))}
-                {(activeClip.events ?? []).map((ev) => (
-                  <div key={`event-${ev.name}`}>
-                    event {ev.name} @ {Math.round(ev.time_ms)}ms
-                    {ev.payload ? ` (${ev.payload})` : ""}
-                  </div>
-                ))}
+              <div>
+                <label>
+                  Translation x{" "}
+                  <input
+                    type="number"
+                    step="1"
+                    data-testid="rig-translation-x"
+                    value={transX}
+                    onChange={(e) => setTransX(e.target.value)}
+                  />
+                </label>{" "}
+                <label>
+                  y{" "}
+                  <input
+                    type="number"
+                    step="1"
+                    data-testid="rig-translation-y"
+                    value={transY}
+                    onChange={(e) => setTransY(e.target.value)}
+                  />
+                </label>{" "}
+                <button
+                  type="button"
+                  data-testid="rig-translation-apply"
+                  disabled={!selectedBone}
+                  title={
+                    selectedBone
+                      ? `Apply translation to ${selectedBone}`
+                      : "Select a bone in the tree or viewport first"
+                  }
+                  onClick={() => {
+                    if (!selectedBone) return;
+                    const result = mutate(
+                      "rig_studio_set_translation",
+                      selectedBone,
+                      Number(transX),
+                      Number(transY),
+                      snapEnabled ? Number(transSnap) : 0,
+                    );
+                    applyResult(
+                      result,
+                      `Translation applied to ${selectedBone}`,
+                    );
+                    if (result.ok && result.state) {
+                      syncBoneDrafts(result.state as RigState, selectedBone);
+                    }
+                  }}
+                >
+                  Apply translation
+                </button>
               </div>
-              <div
-                data-testid="rig-keyframes"
-                style={{ maxHeight: 220, overflowY: "auto" }}
-              >
-                {(activeClip.tracks ?? []).flatMap((track) =>
-                  (track.rotation ?? []).map((key, idx) => (
-                    <KeyRow
-                      key={`${track.bone}-${idx}-${key.rotation_rad}`}
-                      clipName={activeClip.name}
-                      bone={track.bone}
-                      keyIndex={idx}
-                      keyTime={key.time_ms}
-                      value={key.rotation_rad}
-                      onEdited={(result) =>
-                        applyResult(result, `Key ${track.bone}#${idx} edited`)
-                      }
-                      mutate={mutate}
+              <h3>IK goal</h3>
+              {ikGoal ? (
+                <div>
+                  <span data-testid="rig-ik-effector">
+                    Effector: {ikGoal.effector}
+                  </span>{" "}
+                  <label>
+                    Target x{" "}
+                    <input
+                      type="number"
+                      step="1"
+                      data-testid="rig-ik-x"
+                      value={ikX}
+                      onChange={(e) => setIkX(e.target.value)}
                     />
-                  )),
-                )}
-              </div>
-            </>
-          )}
+                  </label>{" "}
+                  <label>
+                    y{" "}
+                    <input
+                      type="number"
+                      step="1"
+                      data-testid="rig-ik-y"
+                      value={ikY}
+                      onChange={(e) => setIkY(e.target.value)}
+                    />
+                  </label>{" "}
+                  <button
+                    type="button"
+                    data-testid="rig-ik-apply"
+                    onClick={() => {
+                      const result = mutate(
+                        "rig_studio_set_ik_target",
+                        Number(ikX),
+                        Number(ikY),
+                      );
+                      applyResult(result, "IK target applied");
+                      const goal = (result.state as RigState | undefined)
+                        ?.ik_goals?.[0];
+                      if (goal) {
+                        setIkX(String(goal.target.x));
+                        setIkY(String(goal.target.y));
+                      }
+                    }}
+                  >
+                    Apply IK
+                  </button>
+                  {ikStatus && (
+                    <span data-testid="rig-ik-status"> {ikStatus}</span>
+                  )}
+                </div>
+              ) : (
+                <p data-testid="rig-ik-none">This rig has no IK goal.</p>
+              )}
+              <h3>Skin</h3>
+              <label>
+                Active skin{" "}
+                <select
+                  data-testid="rig-skin-select"
+                  value={rig.active_skin}
+                  onChange={(e) =>
+                    applyResult(
+                      mutate("rig_studio_set_active_skin", e.target.value),
+                      `Active skin ${e.target.value}`,
+                    )
+                  }
+                >
+                  {(rig.slot_rig?.skins ?? []).map((skin) => (
+                    <option key={skin.id} value={skin.id}>
+                      {skin.name} ({skin.id})
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <h3>Skin weights</h3>
+              <label>
+                Vertex{" "}
+                <input
+                  type="number"
+                  min="0"
+                  step="1"
+                  data-testid="rig-weight-vertex"
+                  value={weightVertex}
+                  onChange={(e) => setWeightVertex(e.target.value)}
+                />
+              </label>{" "}
+              <span data-testid="rig-weight-bone">
+                Bone: {selectedBone ?? "(select a bone first)"}
+              </span>{" "}
+              <label>
+                Raw weight{" "}
+                <input
+                  type="number"
+                  step="0.5"
+                  min="0"
+                  data-testid="rig-weight-value"
+                  value={weightValue}
+                  onChange={(e) => setWeightValue(e.target.value)}
+                />
+              </label>{" "}
+              <button
+                type="button"
+                data-testid="rig-weight-apply"
+                disabled={!selectedBone || !rig.skinned_mesh}
+                title={
+                  !selectedBone
+                    ? "Select a bone in the tree or viewport first"
+                    : !rig.skinned_mesh
+                      ? "This rig has no skinned mesh — skin a mesh to this rig first"
+                      : `Apply weight to vertex ${vertexIndex} on ${selectedBone}`
+                }
+                onClick={() =>
+                  selectedBone &&
+                  applyResult(
+                    mutate(
+                      "rig_studio_set_vertex_weight",
+                      vertexIndex,
+                      selectedBone,
+                      Number(weightValue),
+                    ),
+                    `Weight applied to vertex ${vertexIndex} / ${selectedBone} (renormalised in Rust)`,
+                  )
+                }
+              >
+                Apply weight
+              </button>
+              <ul data-testid="rig-weight-influences">
+                {influences.map((inf) => (
+                  <li key={inf.bone}>
+                    {inf.bone}: {inf.weight.toFixed(4)}
+                  </li>
+                ))}
+              </ul>
+            </aside>
+          </div>
         </>
       )}
       {status && (

@@ -252,9 +252,45 @@ function AppInner() {
   );
   const [leftCollapsed, setLeftCollapsed] = useState(false);
   const [autoLayerPanelOpen, setAutoLayerPanelOpen] = useState(false);
-  const [rigStudioOpen, setRigStudioOpen] = useState(false);
-  const [atlasStudioOpen, setAtlasStudioOpen] = useState(false);
-  const [spriteStudioOpen, setSpriteStudioOpen] = useState(false);
+  // TASK-758: one shared full-window studio route. A single active
+  // studio keeps the three visibility flags mutually exclusive while
+  // preserving the existing boolean/updater setter contract consumed
+  // by the panel handlers and their tests.
+  const [activeStudio, setActiveStudio] = useState<
+    "rig" | "atlas" | "sprite" | null
+  >(null);
+  const setStudioOpen = useCallback(
+    (
+      studio: "rig" | "atlas" | "sprite",
+      open: boolean | ((prev: boolean) => boolean),
+    ) => {
+      setActiveStudio((prev) => {
+        const wasOpen = prev === studio;
+        const nextOpen = typeof open === "function" ? open(wasOpen) : open;
+        if (nextOpen) return studio;
+        return wasOpen ? null : prev;
+      });
+    },
+    [],
+  );
+  const setRigStudioOpen = useCallback(
+    (open: boolean | ((prev: boolean) => boolean)) =>
+      setStudioOpen("rig", open),
+    [setStudioOpen],
+  );
+  const setAtlasStudioOpen = useCallback(
+    (open: boolean | ((prev: boolean) => boolean)) =>
+      setStudioOpen("atlas", open),
+    [setStudioOpen],
+  );
+  const setSpriteStudioOpen = useCallback(
+    (open: boolean | ((prev: boolean) => boolean)) =>
+      setStudioOpen("sprite", open),
+    [setStudioOpen],
+  );
+  const rigStudioOpen = activeStudio === "rig";
+  const atlasStudioOpen = activeStudio === "atlas";
+  const spriteStudioOpen = activeStudio === "sprite";
   const [selectedAutoLayerId, setSelectedAutoLayerId] = useState<string | null>(
     null,
   );

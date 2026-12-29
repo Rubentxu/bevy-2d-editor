@@ -182,8 +182,10 @@ export function createMenuConfig(
     label: string,
     handler: (() => void) | undefined,
     testId: string,
+    shortcut?: string,
   ): MenuItem => ({
     label,
+    shortcut,
     onClick: handler,
     disabled: !handler || !sceneMode,
     title: !handler
@@ -616,6 +618,10 @@ export function createMenuConfig(
         "Rigging & Animation Studio",
         handlers.handleToggleRigStudio,
         "menu-item-rig-studio",
+        // TASK-758: advertised keyboard entry into the full-window Rig
+        // studio from Scene (consumed by useKeyboardShortcuts; the
+        // cheat sheet reads the same menu catalog).
+        "Ctrl+Shift+G",
       ),
       studioMenuItem(
         "Atlas Studio",

@@ -49,6 +49,9 @@ interface UseKeyboardShortcutsOptions {
   onExportRust?: () => void;
   onLoad?: () => void;
   onToggleAI?: () => void;
+  // TASK-758: advertised chord into the full-window Rig studio
+  // (Tools menu shortcut "Ctrl+Shift+G"; Scene only via the caller).
+  onOpenRigStudio?: () => void;
 }
 
 /**
@@ -111,6 +114,7 @@ export function useKeyboardShortcuts({
   onExportRust,
   onLoad,
   onToggleAI,
+  onOpenRigStudio,
 }: UseKeyboardShortcutsOptions) {
   useEffect(() => {
     if (!enabled) return;
@@ -223,6 +227,21 @@ export function useKeyboardShortcuts({
       ) {
         e.preventDefault();
         onToggleAI();
+        return;
+      }
+      // TASK-758: Ctrl/Cmd+Shift+G opens (or toggles) the full-window
+      // Rigging & Animation Studio; advertised by the Tools menu and
+      // the cheat sheet derived from it. Runs before the typing guard
+      // like the other advertised global chords.
+      if (
+        modKey &&
+        !hasAlt &&
+        e.shiftKey &&
+        e.key.toLowerCase() === "g" &&
+        onOpenRigStudio
+      ) {
+        e.preventDefault();
+        onOpenRigStudio();
         return;
       }
 
@@ -341,5 +360,6 @@ export function useKeyboardShortcuts({
     onExportRust,
     onLoad,
     onToggleAI,
+    onOpenRigStudio,
   ]);
 }
