@@ -1675,6 +1675,24 @@ async function doInitEngine(
     wasm.import_bsn_asset_wasm(name, bsnText);
 
   // ── Tile Painting (level-design-tools PR2) ────────────────────────────────
+  // TASK-768: layer creation on the same AssetCommand surface as
+  // paint_tile/erase_tile (mirrors public asset.create_tile_layer).
+  bridgeApi.create_tile_layer = (
+    assetRef: string,
+    layerId: string,
+    name: string,
+    tilesetId: string,
+    gridWidth: number,
+    gridHeight: number,
+  ) =>
+    wasm.create_tile_layer(
+      assetRef,
+      layerId,
+      name,
+      tilesetId,
+      gridWidth,
+      gridHeight,
+    );
   bridgeApi.paint_tile = (
     assetRef: string,
     layerId: string,

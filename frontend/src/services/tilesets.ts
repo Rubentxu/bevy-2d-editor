@@ -114,6 +114,41 @@ export async function createTileset(
 }
 
 /**
+ * Create an empty tile layer on the given asset reference.
+ *
+ * TASK-768: browser route for the public `asset.create_tile_layer`
+ * contract. Routes through the AssetCommand log on the focused asset so
+ * the layer is appended without replacing the rest of the document
+ * (imported layers survive) and creation is undoable.
+ *
+ * @param assetRef  - The asset's logical path (must be the focused asset)
+ * @param layerId   - Unique layer id
+ * @param name      - Human-readable layer name
+ * @param tilesetId - Tileset assigned to the layer
+ * @param gridWidth - Grid width in cells (0 = model default 50)
+ * @param gridHeight - Grid height in cells (0 = model default 50)
+ */
+export async function createTileLayer(
+  assetRef: string,
+  layerId: string,
+  name: string,
+  tilesetId: string,
+  gridWidth: number = 50,
+  gridHeight: number = 50,
+): Promise<void> {
+  await waitForEngine();
+  await callBridge(
+    "create_tile_layer",
+    assetRef,
+    layerId,
+    name,
+    tilesetId,
+    gridWidth,
+    gridHeight,
+  );
+}
+
+/**
  * Paint a tile at the given grid coordinate.
  *
  * @param assetRef  - The asset's logical path

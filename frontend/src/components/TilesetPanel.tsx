@@ -5,6 +5,7 @@ import {
   deleteTileset,
   paintTile,
   eraseTile,
+  createTileLayer,
   type TilesetMetadata,
 } from "../services/tilesets";
 import {
@@ -53,6 +54,17 @@ interface TilesetPanelProps {
    */
   assetDoc?: SceneAssetDocument | null;
   activeAssetLogicalPath: string | null;
+  /**
+   * TASK-768: bumped by the full-window Map studio after it performs
+   * undo/redo/save, so the panel's bridge-fetched document mirror
+   * refreshes immediately instead of waiting for the 1.5 s poll.
+   */
+  refreshToken?: number;
+  /**
+   * TASK-768: "studio" arranges the surface as sidebar + canvas area
+   * inside the full-window Map studio; "panel" keeps the dock column.
+   */
+  variant?: "panel" | "studio";
 }
 
 export const TilesetPanel: React.FC<TilesetPanelProps> = ({
@@ -60,6 +72,8 @@ export const TilesetPanel: React.FC<TilesetPanelProps> = ({
   selectedTilesetId: selectedTilesetIdProp,
   assetDoc: assetDocProp,
   activeAssetLogicalPath,
+  refreshToken = 0,
+  variant = "panel",
 }) => {
   const { addToast } = useToastsOptional();
   const [tilesets, setTilesets] = useState<TilesetMetadata[]>([]);
@@ -121,6 +135,16 @@ export const TilesetPanel: React.FC<TilesetPanelProps> = ({
   const [cellX, setCellX] = useState("0");
   const [cellY, setCellY] = useState("0");
   const [creatingLayer, setCreatingLayer] = useState(false);
+  // TASK-768: hovered cell (canvas mousemove) and last painted/erased
+  // cell, surfaced as visible coordinates in the studio summary.
+  const [hoverCell, setHoverCell] = useState<{ x: number; y: number } | null>(
+    null,
+  );
+  const [lastCell, setLastCell] = useState<{
+    x: number;
+    y: number;
+    action: "paint" | "erase";
+  } | null>(null);
 
   const refreshDoc =
     useCallback(async (): Promise<SceneAssetDocument | null> => {
@@ -146,7 +170,12 @@ export const TilesetPanel: React.FC<TilesetPanelProps> = ({
       void refreshDoc();
     }, 1500);
     return () => clearInterval(interval);
-  }, [refreshDoc, activeAssetLogicalPath, assetDocProp?.logical_path]);
+  }, [
+    refreshDoc,
+    activeAssetLogicalPath,
+    assetDocProp?.logical_path,
+    refreshToken,
+  ]);
 
   // Derive TileLayers from assetDoc
   const tileLayers: TileLayerPayload[] =
@@ -332,6 +361,30 @@ export const TilesetPanel: React.FC<TilesetPanelProps> = ({
                 grid_width: DEFAULT_GRID_WIDTH,
                 grid_height: DEFAULT_GRID_HEIGHT,
               };
+      if (newLayer.kind === "tile") {
+        // TASK-768: use the public `asset.create_tile_layer` contract
+        // (AssetCommand log on the focused asset) instead of rewriting
+        // the document JSON, so pre-existing/imported layers survive
+        // untouched and creation is undoable. Persisting here keeps the
+        // legacy TASK-96/117 behaviour (layer creation saved itself so a
+        // reload kept the layer without a separate Save click).
+        await createTileLayer(
+          freshDoc.logical_path,
+          newLayer.id,
+          name,
+          tilesetId,
+          DEFAULT_GRID_WIDTH,
+          DEFAULT_GRID_HEIGHT,
+        );
+        await saveSceneAsset();
+        await refreshDoc();
+        setNewLayerName("");
+        setSelectedTileLayerId(newLayer.id);
+        const ts = tilesets.find((t) => t.id === tilesetId);
+        if (ts) selectTileset(ts);
+        addToast(`Tile layer "${name}" created`, "success");
+        return;
+      }
       const updatedDoc = {
         ...freshDoc,
         layers: [...layers, newLayer],
@@ -340,7 +393,7 @@ export const TilesetPanel: React.FC<TilesetPanelProps> = ({
       await saveSceneAsset();
       setLocalDoc(updatedDoc as SceneAssetDocument);
       setNewLayerName("");
-      setSelectedTileLayerId(newLayerKind === "tile" ? newLayer.id : null);
+      setSelectedTileLayerId(null);
       const ts = tilesets.find((t) => t.id === tilesetId);
       if (ts) selectTileset(ts);
       addToast(`${kindLabel} layer "${name}" created`, "success");
@@ -396,6 +449,7 @@ export const TilesetPanel: React.FC<TilesetPanelProps> = ({
           await eraseTile(assetRef, selectedTileLayerId, x, y);
         }
         await persistPaintResult();
+        setLastCell({ x, y, action: paintMode });
       } catch (e) {
         addToast(`Paint failed: ${operationErrorText(e)}`, "error");
       }
@@ -429,7 +483,10 @@ export const TilesetPanel: React.FC<TilesetPanelProps> = ({
       selectedTilesetId,
       selectedTileIndex,
     )
-      .then(() => persistPaintResult())
+      .then(async () => {
+        await persistPaintResult();
+        setLastCell({ x, y, action: "paint" });
+      })
       .catch((e) =>
         addToast(`Paint failed: ${operationErrorText(e)}`, "error"),
       );
@@ -451,7 +508,10 @@ export const TilesetPanel: React.FC<TilesetPanelProps> = ({
     if (!assetDoc || !selectedTileLayerId) return;
     setPaintMode("erase");
     void eraseTile(assetDoc.logical_path, selectedTileLayerId, x, y)
-      .then(() => persistPaintResult())
+      .then(async () => {
+        await persistPaintResult();
+        setLastCell({ x, y, action: "erase" });
+      })
       .catch((e) =>
         addToast(`Erase failed: ${operationErrorText(e)}`, "error"),
       );
@@ -484,377 +544,433 @@ export const TilesetPanel: React.FC<TilesetPanelProps> = ({
   }
 
   const allLayers = assetDoc?.layers ?? [];
+  const studio = variant === "studio";
+  const currentCell =
+    hoverCell ?? (lastCell ? { x: lastCell.x, y: lastCell.y } : null);
 
   return (
-    <div className="tileset-panel" data-testid="tileset-panel">
-      <h3>Tilesets</h3>
-      <button onClick={() => setShowCreate(!showCreate)}>+ New Tileset</button>
+    <div
+      className={studio ? "tileset-panel tileset-studio" : "tileset-panel"}
+      data-testid="tileset-panel"
+      data-variant={variant}
+    >
+      <div className="tileset-sidebar">
+        <h3>Tilesets</h3>
+        <button onClick={() => setShowCreate(!showCreate)}>
+          + New Tileset
+        </button>
 
-      {showCreate && (
-        <div className="create-form">
-          <input
-            placeholder="Name"
-            value={newTileset.name}
-            onChange={(e) =>
-              setNewTileset({ ...newTileset, name: e.target.value })
-            }
-          />
-          <input
-            placeholder="Image path (e.g. assets/tilesets/grass.png)"
-            value={newTileset.imageRef}
-            onChange={(e) =>
-              setNewTileset({ ...newTileset, imageRef: e.target.value })
-            }
-          />
-          <div className="grid-dims">
+        {showCreate && (
+          <div className="create-form">
             <input
-              type="number"
-              placeholder="Tile W"
-              value={newTileset.tileWidth}
+              placeholder="Name"
+              value={newTileset.name}
               onChange={(e) =>
-                setNewTileset({ ...newTileset, tileWidth: +e.target.value })
+                setNewTileset({ ...newTileset, name: e.target.value })
               }
             />
             <input
-              type="number"
-              placeholder="Tile H"
-              value={newTileset.tileHeight}
+              placeholder="Image path (e.g. assets/tilesets/grass.png)"
+              value={newTileset.imageRef}
               onChange={(e) =>
-                setNewTileset({ ...newTileset, tileHeight: +e.target.value })
+                setNewTileset({ ...newTileset, imageRef: e.target.value })
               }
             />
-            <input
-              type="number"
-              placeholder="Columns"
-              value={newTileset.columns}
-              onChange={(e) =>
-                setNewTileset({ ...newTileset, columns: +e.target.value })
-              }
-            />
-            <input
-              type="number"
-              placeholder="Spacing"
-              value={newTileset.spacing}
-              onChange={(e) =>
-                setNewTileset({ ...newTileset, spacing: +e.target.value })
-              }
-            />
+            <div className="grid-dims">
+              <input
+                type="number"
+                placeholder="Tile W"
+                value={newTileset.tileWidth}
+                onChange={(e) =>
+                  setNewTileset({ ...newTileset, tileWidth: +e.target.value })
+                }
+              />
+              <input
+                type="number"
+                placeholder="Tile H"
+                value={newTileset.tileHeight}
+                onChange={(e) =>
+                  setNewTileset({ ...newTileset, tileHeight: +e.target.value })
+                }
+              />
+              <input
+                type="number"
+                placeholder="Columns"
+                value={newTileset.columns}
+                onChange={(e) =>
+                  setNewTileset({ ...newTileset, columns: +e.target.value })
+                }
+              />
+              <input
+                type="number"
+                placeholder="Spacing"
+                value={newTileset.spacing}
+                onChange={(e) =>
+                  setNewTileset({ ...newTileset, spacing: +e.target.value })
+                }
+              />
+            </div>
+            <button onClick={handleCreate}>Create</button>
           </div>
-          <button onClick={handleCreate}>Create</button>
-        </div>
-      )}
+        )}
 
-      <ul>
-        {tilesets.map((ts) => (
-          <li
-            key={ts.id}
-            className={ts.id === selectedTilesetId ? "selected" : ""}
-            onClick={() => selectTileset(ts)}
-          >
-            {ts.name}
-            <button
-              aria-label={`Delete tileset ${ts.name}`}
-              onClick={(e) => {
-                e.stopPropagation();
-                deleteTileset(ts.id)
-                  .then(() =>
-                    setTilesets((prev) => prev.filter((t) => t.id !== ts.id)),
-                  )
-                  .catch((err) => {
-                    addToast(
-                      `Failed to delete tileset "${ts.name}": ${operationErrorText(err)}`,
-                      "error",
-                    );
-                  });
-              }}
+        <ul>
+          {tilesets.map((ts) => (
+            <li
+              key={ts.id}
+              className={ts.id === selectedTilesetId ? "selected" : ""}
+              onClick={() => selectTileset(ts)}
             >
-              ×
-            </button>
-          </li>
-        ))}
-      </ul>
+              {ts.name}
+              <button
+                aria-label={`Delete tileset ${ts.name}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  deleteTileset(ts.id)
+                    .then(() =>
+                      setTilesets((prev) => prev.filter((t) => t.id !== ts.id)),
+                    )
+                    .catch((err) => {
+                      addToast(
+                        `Failed to delete tileset "${ts.name}": ${operationErrorText(err)}`,
+                        "error",
+                      );
+                    });
+                }}
+              >
+                ×
+              </button>
+            </li>
+          ))}
+        </ul>
 
-      {/* TASK-96 (AC1) + TASK-117: level-layer creation (tile / auto /
+        {/* TASK-96 (AC1) + TASK-117: level-layer creation (tile / auto /
           int_grid via the kind selector) + all-layers listing. Shown
           whenever a level asset document is the panel's doc; without
           an open level the form explains what is missing. */}
-      <div className="tile-layer-section">
-        <h4>Tile, Auto &amp; IntGrid Layers</h4>
-        {assetDoc && assetDoc.role === "level" ? (
-          <div className="tile-layer-create">
-            <input
-              type="text"
-              placeholder={
-                newLayerKind === "auto"
-                  ? "New auto layer name"
-                  : newLayerKind === "int_grid"
-                    ? "New IntGrid layer name"
-                    : "New tile layer name"
-              }
-              value={newLayerName}
-              onChange={(e) => setNewLayerName(e.target.value)}
-              data-testid="tile-layer-name"
-            />
-            <select
-              value={newLayerKind}
-              onChange={(e) =>
-                setNewLayerKind(e.target.value as "tile" | "auto" | "int_grid")
-              }
-              data-testid="tile-layer-kind"
-              aria-label="Kind for new layer"
-            >
-              <option value="tile">Tile</option>
-              <option value="auto">Auto</option>
-              <option value="int_grid">IntGrid</option>
-            </select>
-            {newLayerKind !== "int_grid" && (
-              <select
-                value={newLayerTilesetId}
-                onChange={(e) => setNewLayerTilesetId(e.target.value)}
-                data-testid="tile-layer-tileset"
-                aria-label="Tileset for new layer"
-              >
-                <option value="" disabled>
-                  — tileset —
-                </option>
-                {tilesets.map((ts) => (
-                  <option key={ts.id} value={ts.id}>
-                    {ts.name}
-                  </option>
-                ))}
-              </select>
-            )}
-            {newLayerKind === "auto" && (
-              <select
-                value={newLayerSourceId}
-                onChange={(e) => setNewLayerSourceId(e.target.value)}
-                data-testid="tile-layer-source"
-                aria-label="Source tile layer for new auto layer"
-              >
-                <option value="" disabled>
-                  — source tile layer —
-                </option>
-                {tileLayers.map((layer) => (
-                  <option key={layer.id} value={layer.id}>
-                    {layer.name}
-                  </option>
-                ))}
-              </select>
-            )}
-            <button
-              onClick={() => void handleCreateLevelLayer()}
-              disabled={
-                !newLayerName.trim() ||
-                (newLayerKind !== "int_grid" &&
-                  !(newLayerTilesetId || selectedTilesetId)) ||
-                (newLayerKind === "auto" && !newLayerSourceId) ||
-                creatingLayer
-              }
-              title={
-                !newLayerName.trim()
-                  ? "Name the layer first"
-                  : newLayerKind !== "int_grid" &&
-                      !(newLayerTilesetId || selectedTilesetId)
-                    ? "Select a tileset first"
-                    : newLayerKind === "auto" && !newLayerSourceId
-                      ? "Select a source layer for the auto layer first"
-                      : creatingLayer
-                        ? "Creating layer…"
-                        : undefined
-              }
-              data-testid="tile-layer-create-btn"
-            >
-              {newLayerKind === "auto"
-                ? "Create Auto Layer"
-                : newLayerKind === "int_grid"
-                  ? "Create IntGrid Layer"
-                  : "Create Tile Layer"}
-            </button>
-            {newLayerKind === "auto" && tileLayers.length === 0 && (
-              <p
-                className="tile-layer-hint"
-                data-testid="tile-layer-source-hint"
-              >
-                Create a tile layer first: an auto layer pattern-matches against
-                a source tile layer.
-              </p>
-            )}
-          </div>
-        ) : (
-          <p className="tile-layer-hint" data-testid="tile-layer-no-level">
-            Open a level scene asset to create level layers.
-          </p>
-        )}
-
-        {allLayers.length > 0 && (
-          <ul className="tileset-layers-list" data-testid="tileset-layers-list">
-            {allLayers.map((layer) => (
-              <li
-                key={layer.id}
-                className={
-                  layer.id === selectedTileLayerId
-                    ? "tileset-layer-row selected"
-                    : "tileset-layer-row"
-                }
-                data-testid={`tileset-layer-row-${layer.id}`}
-                onClick={() =>
-                  layer.kind === "tile" ? selectTileLayer(layer.id) : undefined
-                }
-              >
-                <span className="tileset-layer-name">{layer.name}</span>
-                <span className="tileset-layer-kind">{layer.kind}</span>
-              </li>
-            ))}
-          </ul>
-        )}
-      </div>
-
-      {/* Tile Layer picker — only in asset-authoring with level assets */}
-      {tileLayers.length > 0 && (
-        <div className="tile-layer-picker">
-          <h4>Tile Layer</h4>
-          <select
-            value={selectedTileLayerId ?? ""}
-            onChange={(e) => selectTileLayer(e.target.value || null)}
-            data-testid="tile-layer-picker"
-          >
-            <option value="">— select layer —</option>
-            {tileLayers.map((layer) => (
-              <option key={layer.id} value={layer.id}>
-                {layer.name}
-              </option>
-            ))}
-          </select>
-        </div>
-      )}
-
-      {/* Tile Canvas — shown when layer + tileset are both selected */}
-      {showTileCanvas && (
-        <>
-          <div className="tile-canvas-toolbar">
-            <button
-              className={paintMode === "paint" ? "active" : ""}
-              onClick={() => setPaintMode("paint")}
-            >
-              Paint
-            </button>
-            <button
-              className={paintMode === "erase" ? "active" : ""}
-              onClick={() => setPaintMode("erase")}
-            >
-              Erase
-            </button>
-            <span className="tile-canvas-toolbar-label">Pick tile:</span>
-            <input
-              type="number"
-              min={0}
-              value={selectedTileIndex ?? ""}
-              onChange={(e) =>
-                setSelectedTileIndex(
-                  e.target.value ? parseInt(e.target.value) : null,
-                )
-              }
-              placeholder="index"
-              style={{ width: 50 }}
-              data-testid="tile-index-input"
-            />
-          </div>
-          {/* TASK-96 (AC2): explicit cell paint/erase controls — the
-              same paintTile/eraseTile route as canvas clicks, without
-              depending on the tileset image decoding first. */}
-          <div className="tile-cell-controls">
-            <label>
-              X
+        <div className="tile-layer-section">
+          <h4>Tile, Auto &amp; IntGrid Layers</h4>
+          {assetDoc && assetDoc.role === "level" ? (
+            <div className="tile-layer-create">
               <input
-                type="number"
-                value={cellX}
-                onChange={(e) => setCellX(e.target.value)}
-                data-testid="tile-cell-x"
-                style={{ width: 56 }}
+                type="text"
+                placeholder={
+                  newLayerKind === "auto"
+                    ? "New auto layer name"
+                    : newLayerKind === "int_grid"
+                      ? "New IntGrid layer name"
+                      : "New tile layer name"
+                }
+                value={newLayerName}
+                onChange={(e) => setNewLayerName(e.target.value)}
+                data-testid="tile-layer-name"
               />
-            </label>
-            <label>
-              Y
-              <input
-                type="number"
-                value={cellY}
-                onChange={(e) => setCellY(e.target.value)}
-                data-testid="tile-cell-y"
-                style={{ width: 56 }}
-              />
-            </label>
-            <button
-              onClick={paintCell}
-              disabled={
-                !selectedTileLayerId ||
-                !selectedTilesetId ||
-                selectedTileIndex === null
-              }
-              title={
-                !selectedTileLayerId
-                  ? "Select a tile layer first"
-                  : !selectedTilesetId
-                    ? "Select a tileset first"
-                    : selectedTileIndex === null
-                      ? "Pick a tile first"
-                      : undefined
-              }
-              data-testid="tile-paint-cell-btn"
-            >
-              Paint cell
-            </button>
-            <button
-              onClick={eraseCell}
-              disabled={!selectedTileLayerId}
-              title={
-                !selectedTileLayerId ? "Select a tile layer first" : undefined
-              }
-              data-testid="tile-erase-cell-btn"
-            >
-              Erase cell
-            </button>
-          </div>
-          {paintedCells.length > 0 && (
-            <ul className="painted-cells" data-testid="painted-cells">
-              {paintedCells.map((cell) => (
-                <li
-                  key={`${cell.x},${cell.y}`}
-                  data-testid={`painted-cell-${cell.x}-${cell.y}`}
+              <select
+                value={newLayerKind}
+                onChange={(e) =>
+                  setNewLayerKind(
+                    e.target.value as "tile" | "auto" | "int_grid",
+                  )
+                }
+                data-testid="tile-layer-kind"
+                aria-label="Kind for new layer"
+              >
+                <option value="tile">Tile</option>
+                <option value="auto">Auto</option>
+                <option value="int_grid">IntGrid</option>
+              </select>
+              {newLayerKind !== "int_grid" && (
+                <select
+                  value={newLayerTilesetId}
+                  onChange={(e) => setNewLayerTilesetId(e.target.value)}
+                  data-testid="tile-layer-tileset"
+                  aria-label="Tileset for new layer"
                 >
-                  {cell.x},{cell.y} → tile #{cell.tile}
+                  <option value="" disabled>
+                    — tileset —
+                  </option>
+                  {tilesets.map((ts) => (
+                    <option key={ts.id} value={ts.id}>
+                      {ts.name}
+                    </option>
+                  ))}
+                </select>
+              )}
+              {newLayerKind === "auto" && (
+                <select
+                  value={newLayerSourceId}
+                  onChange={(e) => setNewLayerSourceId(e.target.value)}
+                  data-testid="tile-layer-source"
+                  aria-label="Source tile layer for new auto layer"
+                >
+                  <option value="" disabled>
+                    — source tile layer —
+                  </option>
+                  {tileLayers.map((layer) => (
+                    <option key={layer.id} value={layer.id}>
+                      {layer.name}
+                    </option>
+                  ))}
+                </select>
+              )}
+              <button
+                onClick={() => void handleCreateLevelLayer()}
+                disabled={
+                  !newLayerName.trim() ||
+                  (newLayerKind !== "int_grid" &&
+                    !(newLayerTilesetId || selectedTilesetId)) ||
+                  (newLayerKind === "auto" && !newLayerSourceId) ||
+                  creatingLayer
+                }
+                title={
+                  !newLayerName.trim()
+                    ? "Name the layer first"
+                    : newLayerKind !== "int_grid" &&
+                        !(newLayerTilesetId || selectedTilesetId)
+                      ? "Select a tileset first"
+                      : newLayerKind === "auto" && !newLayerSourceId
+                        ? "Select a source layer for the auto layer first"
+                        : creatingLayer
+                          ? "Creating layer…"
+                          : undefined
+                }
+                data-testid="tile-layer-create-btn"
+              >
+                {newLayerKind === "auto"
+                  ? "Create Auto Layer"
+                  : newLayerKind === "int_grid"
+                    ? "Create IntGrid Layer"
+                    : "Create Tile Layer"}
+              </button>
+              {newLayerKind === "auto" && tileLayers.length === 0 && (
+                <p
+                  className="tile-layer-hint"
+                  data-testid="tile-layer-source-hint"
+                >
+                  Create a tile layer first: an auto layer pattern-matches
+                  against a source tile layer.
+                </p>
+              )}
+            </div>
+          ) : (
+            <p className="tile-layer-hint" data-testid="tile-layer-no-level">
+              Open a level scene asset to create level layers.
+            </p>
+          )}
+
+          {allLayers.length > 0 && (
+            <ul
+              className="tileset-layers-list"
+              data-testid="tileset-layers-list"
+            >
+              {allLayers.map((layer) => (
+                <li
+                  key={layer.id}
+                  className={
+                    layer.id === selectedTileLayerId
+                      ? "tileset-layer-row selected"
+                      : "tileset-layer-row"
+                  }
+                  data-testid={`tileset-layer-row-${layer.id}`}
+                  onClick={() =>
+                    layer.kind === "tile"
+                      ? selectTileLayer(layer.id)
+                      : undefined
+                  }
+                >
+                  <span className="tileset-layer-name">{layer.name}</span>
+                  <span className="tileset-layer-kind">{layer.kind}</span>
                 </li>
               ))}
             </ul>
           )}
-          <TileCanvas
-            layerId={selectedTileLayer!.id}
-            assetRef={assetDoc?.logical_path ?? activeAssetLogicalPath ?? ""}
-            tilesetImage={selectedTileset!.image_ref}
-            tileWidth={selectedTileset!.tile_width}
-            tileHeight={selectedTileset!.tile_height}
-            columns={selectedTileset!.columns}
-            gridWidth={selectedTileLayer!.grid_width ?? DEFAULT_GRID_WIDTH}
-            gridHeight={selectedTileLayer!.grid_height ?? DEFAULT_GRID_HEIGHT}
-            mode={paintMode}
-            selectedTile={
-              selectedTileIndex !== null
-                ? {
-                    tilesetId: selectedTilesetId!,
-                    localIndex: selectedTileIndex,
-                  }
-                : null
-            }
-            onPaint={handlePaint}
-            paintedCells={paintedCells}
-          />
-        </>
-      )}
+        </div>
 
-      {selectedTileLayer && !selectedTileset && (
-        <p className="tile-layer-hint">
-          Select a tileset to paint on &quot;{selectedTileLayer.name}&quot;
-        </p>
-      )}
+        {/* Tile Layer picker — only in asset-authoring with level assets */}
+        {tileLayers.length > 0 && (
+          <div className="tile-layer-picker">
+            <h4>Tile Layer</h4>
+            <select
+              value={selectedTileLayerId ?? ""}
+              onChange={(e) => selectTileLayer(e.target.value || null)}
+              data-testid="tile-layer-picker"
+            >
+              <option value="">— select layer —</option>
+              {tileLayers.map((layer) => (
+                <option key={layer.id} value={layer.id}>
+                  {layer.name}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+      </div>
+      <div className="tileset-canvas-area">
+        {/* TASK-768: persistent readout of the active selection and the
+            hovered/last-painted cell so painting never loses context. */}
+        <div
+          className="tileset-selection-summary"
+          data-testid="tileset-selection-summary"
+        >
+          <span className="tileset-selection-item">
+            Tileset:{" "}
+            <strong data-testid="tileset-selected-name">
+              {selectedTileset?.name ?? "—"}
+            </strong>
+          </span>
+          <span className="tileset-selection-item">
+            Layer:{" "}
+            <strong data-testid="tileset-selected-layer">
+              {selectedTileLayer?.name ?? "—"}
+            </strong>
+          </span>
+          <span className="tileset-selection-item">
+            Tile:{" "}
+            <strong data-testid="tileset-selected-tile">
+              {selectedTileIndex !== null ? `#${selectedTileIndex}` : "—"}
+            </strong>
+          </span>
+          <span className="tileset-selection-item">
+            Cell:{" "}
+            <strong data-testid="tile-coordinates">
+              {currentCell
+                ? `X ${currentCell.x} · Y ${currentCell.y}`
+                : "X — · Y —"}
+            </strong>
+          </span>
+        </div>
+        {/* Tile Canvas — shown when layer + tileset are both selected */}
+        {showTileCanvas && (
+          <>
+            <div className="tile-canvas-toolbar">
+              <button
+                className={paintMode === "paint" ? "active" : ""}
+                onClick={() => setPaintMode("paint")}
+                data-testid="tile-mode-paint"
+              >
+                Paint
+              </button>
+              <button
+                className={paintMode === "erase" ? "active" : ""}
+                onClick={() => setPaintMode("erase")}
+                data-testid="tile-mode-erase"
+              >
+                Erase
+              </button>
+              <span className="tile-canvas-toolbar-label">Pick tile:</span>
+              <input
+                type="number"
+                min={0}
+                value={selectedTileIndex ?? ""}
+                onChange={(e) =>
+                  setSelectedTileIndex(
+                    e.target.value ? parseInt(e.target.value) : null,
+                  )
+                }
+                placeholder="index"
+                style={{ width: 50 }}
+                data-testid="tile-index-input"
+              />
+            </div>
+            {/* TASK-96 (AC2): explicit cell paint/erase controls — the
+              same paintTile/eraseTile route as canvas clicks, without
+              depending on the tileset image decoding first. */}
+            <div className="tile-cell-controls">
+              <label>
+                X
+                <input
+                  type="number"
+                  value={cellX}
+                  onChange={(e) => setCellX(e.target.value)}
+                  data-testid="tile-cell-x"
+                  style={{ width: 56 }}
+                />
+              </label>
+              <label>
+                Y
+                <input
+                  type="number"
+                  value={cellY}
+                  onChange={(e) => setCellY(e.target.value)}
+                  data-testid="tile-cell-y"
+                  style={{ width: 56 }}
+                />
+              </label>
+              <button
+                onClick={paintCell}
+                disabled={
+                  !selectedTileLayerId ||
+                  !selectedTilesetId ||
+                  selectedTileIndex === null
+                }
+                title={
+                  !selectedTileLayerId
+                    ? "Select a tile layer first"
+                    : !selectedTilesetId
+                      ? "Select a tileset first"
+                      : selectedTileIndex === null
+                        ? "Pick a tile first"
+                        : undefined
+                }
+                data-testid="tile-paint-cell-btn"
+              >
+                Paint cell
+              </button>
+              <button
+                onClick={eraseCell}
+                disabled={!selectedTileLayerId}
+                title={
+                  !selectedTileLayerId ? "Select a tile layer first" : undefined
+                }
+                data-testid="tile-erase-cell-btn"
+              >
+                Erase cell
+              </button>
+            </div>
+            {paintedCells.length > 0 && (
+              <ul className="painted-cells" data-testid="painted-cells">
+                {paintedCells.map((cell) => (
+                  <li
+                    key={`${cell.x},${cell.y}`}
+                    data-testid={`painted-cell-${cell.x}-${cell.y}`}
+                  >
+                    {cell.x},{cell.y} → tile #{cell.tile}
+                  </li>
+                ))}
+              </ul>
+            )}
+            <TileCanvas
+              layerId={selectedTileLayer!.id}
+              assetRef={assetDoc?.logical_path ?? activeAssetLogicalPath ?? ""}
+              tilesetImage={selectedTileset!.image_ref}
+              tileWidth={selectedTileset!.tile_width}
+              tileHeight={selectedTileset!.tile_height}
+              columns={selectedTileset!.columns}
+              spacing={selectedTileset!.spacing}
+              gridWidth={selectedTileLayer!.grid_width ?? DEFAULT_GRID_WIDTH}
+              gridHeight={selectedTileLayer!.grid_height ?? DEFAULT_GRID_HEIGHT}
+              mode={paintMode}
+              selectedTile={
+                selectedTileIndex !== null
+                  ? {
+                      tilesetId: selectedTilesetId!,
+                      localIndex: selectedTileIndex,
+                    }
+                  : null
+              }
+              onPaint={handlePaint}
+              onHoverCell={setHoverCell}
+              paintedCells={paintedCells}
+            />
+          </>
+        )}
+
+        {selectedTileLayer && !selectedTileset && (
+          <p className="tile-layer-hint">
+            Select a tileset to paint on &quot;{selectedTileLayer.name}&quot;
+          </p>
+        )}
+      </div>
     </div>
   );
 };

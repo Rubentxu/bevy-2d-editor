@@ -1223,6 +1223,14 @@ export interface WindowWithBridge {
   save_tileset?: (tilesetJson: string) => Promise<string> | string;
   delete_tileset?: (id: string) => Promise<string> | string;
   load_tileset?: (id: string) => Promise<string> | string;
+  create_tile_layer?: (
+    assetRef: string,
+    layerId: string,
+    name: string,
+    tilesetId: string,
+    gridWidth: number,
+    gridHeight: number,
+  ) => Promise<string> | string;
   paint_tile?: (
     assetRef: string,
     layerId: string,

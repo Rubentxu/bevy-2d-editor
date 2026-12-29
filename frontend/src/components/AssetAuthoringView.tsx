@@ -2,6 +2,7 @@ import { useState, useCallback, useEffect, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import ComponentCard from "./ComponentCard";
 import AddComponentButton from "./AddComponentButton";
+import { MapStudioPanel } from "./MapStudioPanel";
 import {
   SceneAssetDocument,
   SceneAssetEntity,
@@ -75,6 +76,13 @@ export default function AssetAuthoringView({
   const [selectedTab, setSelectedTab] = useState<
     "entities" | "relationships" | "layers"
   >("entities");
+  // TASK-768: full-window Map studio overlay (levels only).
+  const [mapStudioOpen, setMapStudioOpen] = useState(false);
+  // Leaving the asset closes the overlay so it never lingers mounted
+  // over an unrelated document.
+  useEffect(() => {
+    setMapStudioOpen(false);
+  }, [document.logical_path]);
 
   // TASK-143 (D137-K): portal target — the center dock canvas.
   // Re-sync on resize and on DOM mutations (compact ↔ desktop
@@ -167,6 +175,16 @@ export default function AssetAuthoringView({
           </span>
         </div>
         <div className="authoring-actions">
+          {isLevel && (
+            <button
+              type="button"
+              onClick={() => setMapStudioOpen(true)}
+              data-testid="open-map-studio-btn"
+              title="Open the full-window Map studio to paint this level"
+            >
+              Map
+            </button>
+          )}
           <button
             onClick={onUndo}
             disabled={!canUndo}
@@ -304,12 +322,38 @@ export default function AssetAuthoringView({
     </div>
   );
 
+  // TASK-768: full-window Map studio portal on document.body so the
+  // overlay is never clipped by the dock/center host. Only levels get
+  // the entry point; the studio wraps the same TilesetPanel surface.
+  const mapStudio =
+    isLevel && mapStudioOpen
+      ? createPortal(
+          <MapStudioPanel
+            document={document}
+            activeAssetLogicalPath={document.logical_path}
+            onClose={() => setMapStudioOpen(false)}
+            onUndo={onUndo}
+            onRedo={onRedo}
+            onSave={onSave}
+          />,
+          globalThis.document.body,
+        )
+      : null;
+
   // TASK-143 (D137-K): center-canvas portal when the host exists
   // (desktop); in-place dock render otherwise (compact fallback).
-  if (!centerHost) return surface;
+  if (!centerHost) {
+    return (
+      <>
+        {surface}
+        {mapStudio}
+      </>
+    );
+  }
   return createPortal(
     <div className="asset-authoring-host" data-testid="asset-authoring-host">
       {surface}
+      {mapStudio}
     </div>,
     centerHost,
   );

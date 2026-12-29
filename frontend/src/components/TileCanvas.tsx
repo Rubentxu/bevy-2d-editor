@@ -1,17 +1,22 @@
 import React, { useEffect, useRef, useState } from "react";
+import { readAssetFileBytesShared } from "../services/asset-files-store";
 
 interface TileCanvasProps {
   layerId: string;
   assetRef: string;
-  tilesetImage: string; // image URL
+  tilesetImage: string; // OPFS resources/<path> reference (tileset.image_ref)
   tileWidth: number;
   tileHeight: number;
   columns: number;
+  /** Optional spacing between tiles in the tileset sheet. */
+  spacing?: number;
   gridWidth: number; // number of tiles horizontally
   gridHeight: number; // number of tiles vertically
   mode: "paint" | "erase";
   selectedTile: { tilesetId: string; localIndex: number } | null;
   onPaint: (x: number, y: number) => void;
+  /** TASK-768: reports the hovered cell so the studio can show coordinates. */
+  onHoverCell?: (cell: { x: number; y: number } | null) => void;
   paintedCells?: Array<{ x: number; y: number; tile: number }>;
 }
 
@@ -21,9 +26,9 @@ interface TileCanvasProps {
 // in an effect gated on the tileset image being loaded, so a
 // tileset whose image_ref never decodes kept the 300x150
 // browser-default canvas and clicks could not reach cells beyond
-// that box. The tileset sheet is not drawn on this surface (it
-// never was): the canvas shows the level grid and its painted
-// cells, and click mapping depends only on the geometry above.
+// that box. TASK-116 keeps sizing and click mapping dependent only on
+// that geometry even while the sheet is unavailable; TASK-768 draws
+// painted cells from the decoded sheet when it is available.
 //
 // TASK-140 (D137-E): the backing store above stays exactly
 // gw*tw x gh*th, but the element is now rendered at an explicit
@@ -37,8 +42,21 @@ interface TileCanvasProps {
 // than the dock. Click mapping already goes through
 // getBoundingClientRect (TASK-116), so CSS zoom cannot skew the
 // painted cell.
+//
+// TASK-768 (identidad visual con textura real): painted cells are
+// drawn from the tileset sheet read from OPFS `resources/` — the
+// asymmetric source pixels are copied verbatim per local index
+// (columns + spacing), never flattened to an orange sample route.
+// Borders stay drawn over the texture (crisp 1px grid + outer frame)
+// and an absent/undecodable image raises an explicit diagnostic that
+// is distinguishable from tile 0 (painted cells show index markers;
+// tile 0 with a decoded image shows its real pixels).
 const ZOOM_LEVELS = [0.5, 1, 2, 4] as const;
 const MIN_CELL_PX = 12;
+const GRID_LINE = "#333333";
+const OUTER_LINE = "#111111";
+const FALLBACK_BG = "#e8a33d";
+const OUT_OF_RANGE_BG = "#c2185b";
 
 function defaultZoomIndex(tw: number, th: number): number {
   const smallest = Math.min(tw, th);
@@ -46,13 +64,43 @@ function defaultZoomIndex(tw: number, th: number): number {
   return idx >= 0 ? idx : ZOOM_LEVELS.length - 1;
 }
 
+type TileImageState = "idle" | "loading" | "ready" | "missing";
+
+function drawMarkerCell(
+  ctx: CanvasRenderingContext2D,
+  dx: number,
+  dy: number,
+  tw: number,
+  th: number,
+  label: string,
+  baseColor: string,
+): void {
+  ctx.fillStyle = baseColor;
+  ctx.fillRect(dx, dy, tw, th);
+  ctx.strokeStyle = "#7a4b0f";
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(dx + 0.5, dy + th - 0.5);
+  ctx.lineTo(dx + tw - 0.5, dy + 0.5);
+  ctx.stroke();
+  ctx.fillStyle = "#1b1b1b";
+  ctx.font = `${Math.max(6, Math.min(10, Math.floor(Math.min(tw, th) / 1.6)))}px monospace`;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(label, dx + tw / 2, dy + th / 2);
+}
+
 export const TileCanvas: React.FC<TileCanvasProps> = ({
+  tilesetImage,
   tileWidth,
   tileHeight,
+  columns,
+  spacing,
   gridWidth,
   gridHeight,
   mode,
   onPaint,
+  onHoverCell,
   paintedCells,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -64,6 +112,7 @@ export const TileCanvas: React.FC<TileCanvasProps> = ({
   const th = tileHeight > 0 ? tileHeight : 16;
   const gw = gridWidth > 0 ? gridWidth : 0;
   const gh = gridHeight > 0 ? gridHeight : 0;
+  const spacingPx = spacing && spacing > 0 ? spacing : 0;
 
   const backingW = gw * tw;
   const backingH = gh * th;
@@ -71,6 +120,52 @@ export const TileCanvas: React.FC<TileCanvasProps> = ({
   const [zoomIdx, setZoomIdx] = useState(() => defaultZoomIndex(tw, th));
   const [fitZoom, setFitZoom] = useState<number | null>(null);
   const zoom = fitZoom ?? ZOOM_LEVELS[zoomIdx];
+
+  // TASK-768: real tileset texture from OPFS resources/, decoded once
+  // per image reference. Missing/undecodable images stay an explicit
+  // state (never silently substituted with tile 0).
+  const [image, setImage] = useState<HTMLImageElement | null>(null);
+  const [imageState, setImageState] = useState<TileImageState>("idle");
+  const [imageError, setImageError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    let objectUrl: string | null = null;
+    setImage(null);
+    setImageError(null);
+    if (!tilesetImage) {
+      setImageState("missing");
+      setImageError("tileset has no image reference");
+      return;
+    }
+    setImageState("loading");
+    void (async () => {
+      try {
+        const bytes = await readAssetFileBytesShared(tilesetImage);
+        if (!alive) return;
+        const blob = new Blob([new Uint8Array(bytes)], { type: "image/png" });
+        objectUrl = URL.createObjectURL(blob);
+        const img = new Image();
+        img.src = objectUrl;
+        await img.decode();
+        if (!alive) return;
+        if (!img.naturalWidth || !img.naturalHeight) {
+          throw new Error("decoded image has no dimensions");
+        }
+        setImage(img);
+        setImageState("ready");
+      } catch (e) {
+        if (!alive) return;
+        setImage(null);
+        setImageState("missing");
+        setImageError(e instanceof Error ? e.message : String(e));
+      }
+    })();
+    return () => {
+      alive = false;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [tilesetImage]);
 
   // A new layer/tileset geometry starts again at the usable
   // default zoom (Fit is a per-grid choice, not sticky).
@@ -114,40 +209,67 @@ export const TileCanvas: React.FC<TileCanvasProps> = ({
     if (!ctx) return;
 
     ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.imageSmoothingEnabled = false;
 
-    // Painted cells stay visible on the surface itself.
+    const cols = columns > 0 ? columns : 1;
+    const ready = imageState === "ready" && image !== null;
     if (paintedCells) {
-      ctx.fillStyle = "#e8a33d";
       for (const cell of paintedCells) {
         if (cell.x < 0 || cell.x >= gw || cell.y < 0 || cell.y >= gh) {
           continue;
         }
-        ctx.fillRect(cell.x * tw, cell.y * th, tw, th);
+        const dx = cell.x * tw;
+        const dy = cell.y * th;
+        const sx = (cell.tile % cols) * (tw + spacingPx);
+        const sy = Math.floor(cell.tile / cols) * (th + spacingPx);
+        const inSheet =
+          ready &&
+          sx >= 0 &&
+          sy >= 0 &&
+          sx + tw <= image!.naturalWidth &&
+          sy + th <= image!.naturalHeight;
+        if (inSheet) {
+          ctx.drawImage(image!, sx, sy, tw, th, dx, dy, tw, th);
+        } else if (ready) {
+          // Decoded sheet but the index falls outside it: visibly
+          // different marker from both a real tile and a missing image.
+          drawMarkerCell(ctx, dx, dy, tw, th, `!${cell.tile}`, OUT_OF_RANGE_BG);
+        } else {
+          drawMarkerCell(ctx, dx, dy, tw, th, String(cell.tile), FALLBACK_BG);
+        }
       }
     }
 
-    // Draw a background grid
-    ctx.strokeStyle = "#333";
+    // Crisp 1px grid borders over the painted tiles.
+    ctx.strokeStyle = GRID_LINE;
     ctx.lineWidth = 1;
     for (let x = 0; x <= gw; x++) {
+      const px = x * tw + 0.5;
       ctx.beginPath();
-      ctx.moveTo(x * tw, 0);
-      ctx.lineTo(x * tw, canvas.height);
+      ctx.moveTo(px, 0);
+      ctx.lineTo(px, canvas.height);
       ctx.stroke();
     }
     for (let y = 0; y <= gh; y++) {
+      const py = y * th + 0.5;
       ctx.beginPath();
-      ctx.moveTo(0, y * th);
-      ctx.lineTo(canvas.width, y * th);
+      ctx.moveTo(0, py);
+      ctx.lineTo(canvas.width, py);
       ctx.stroke();
     }
-  }, [paintedCells, gw, gh, tw, th]);
+    if (canvas.width > 0 && canvas.height > 0) {
+      ctx.strokeStyle = OUTER_LINE;
+      ctx.strokeRect(0.5, 0.5, canvas.width - 1, canvas.height - 1);
+    }
+  }, [image, imageState, paintedCells, gw, gh, tw, th, columns, spacingPx]);
 
-  const handleClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
+  const cellFromEvent = (
+    e: React.MouseEvent<HTMLCanvasElement>,
+  ): { x: number; y: number } | null => {
     const canvas = canvasRef.current;
-    if (!canvas || gw <= 0 || gh <= 0) return;
+    if (!canvas || gw <= 0 || gh <= 0) return null;
     const rect = canvas.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return;
+    if (rect.width <= 0 || rect.height <= 0) return null;
     // Map through the rendered box so CSS scaling/zoom of the
     // element can never skew the cell (the canvas backing store
     // is exactly gw*tw by gh*th; the ratio absorbs any zoom).
@@ -155,9 +277,18 @@ export const TileCanvas: React.FC<TileCanvasProps> = ({
     const py = ((e.clientY - rect.top) * canvas.height) / rect.height;
     const x = Math.floor(px / tw);
     const y = Math.floor(py / th);
-    if (x >= 0 && x < gw && y >= 0 && y < gh) {
-      onPaint(x, y);
-    }
+    if (x >= 0 && x < gw && y >= 0 && y < gh) return { x, y };
+    return null;
+  };
+
+  const handleClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    const cell = cellFromEvent(e);
+    if (cell) onPaint(cell.x, cell.y);
+  };
+
+  const handleMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    if (!onHoverCell) return;
+    onHoverCell(cellFromEvent(e));
   };
 
   return (
@@ -210,10 +341,32 @@ export const TileCanvas: React.FC<TileCanvasProps> = ({
         </button>
         <span className="tile-canvas-hint">Scroll to pan</span>
       </div>
+      {imageState === "loading" && (
+        <p
+          className="tile-canvas-image-status"
+          data-testid="tile-canvas-image-loading"
+          role="status"
+        >
+          Loading tile texture “{tilesetImage}”…
+        </p>
+      )}
+      {imageState === "missing" && (
+        <p
+          className="tile-canvas-image-diagnostic"
+          data-testid="tile-canvas-image-diagnostic"
+          role="status"
+          title={imageError ?? undefined}
+        >
+          Image not found in resources/: “{tilesetImage || "(none)"}” — painted
+          cells show tile-index markers, not tile 0.
+          {imageError ? ` (${imageError})` : ""}
+        </p>
+      )}
       <div
         ref={viewportRef}
         className="tile-canvas-viewport"
         data-testid="tile-canvas-viewport"
+        data-image-state={imageState}
         tabIndex={0}
         role="region"
         aria-label="Tile canvas viewport: scroll to pan across the level grid"
@@ -225,6 +378,8 @@ export const TileCanvas: React.FC<TileCanvasProps> = ({
           width={backingW}
           height={backingH}
           onClick={handleClick}
+          onMouseMove={handleMouseMove}
+          onMouseLeave={() => onHoverCell?.(null)}
           style={{
             cursor: "crosshair",
             width: backingW * zoom,

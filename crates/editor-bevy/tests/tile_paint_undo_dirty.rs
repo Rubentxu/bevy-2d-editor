@@ -132,6 +132,140 @@ fn paint_marks_dirty_and_undo_redo_revert_and_reapply() {
 }
 
 #[test]
+fn create_tile_layer_uses_public_command_and_preserves_existing_layers() {
+    fresh_session();
+    let mut doc = tile_doc();
+    // A pre-existing (imported) tile layer with a painted cell must survive
+    // the create route untouched: the command appends one layer on the
+    // focused document instead of replacing the document from a stale copy.
+    if let LevelLayer::Tile(tl) = &mut doc.layers[0] {
+        tl.paint_tile(
+            TileCoord::new(4, 5),
+            TileRef {
+                tileset_id: "ts1".to_string(),
+                local_index: 2,
+            },
+        );
+    }
+    focus(doc);
+
+    // 0 dimensions select the model default (50x50), with next free order.
+    let updated = editor_bevy::wasm_tile::create_tile_layer_inner(
+        ASSET_PATH,
+        "new_tiles",
+        "New Ground",
+        "ts1",
+        0,
+        0,
+    )
+    .expect("create_tile_layer_inner");
+    let created = updated
+        .layers
+        .iter()
+        .find_map(|l| match l {
+            LevelLayer::Tile(tl) if tl.id.as_str() == "new_tiles" => Some(tl.clone()),
+            _ => None,
+        })
+        .expect("created tile layer present in the document");
+    assert_eq!(created.name, "New Ground");
+    assert_eq!(created.tileset_id, TilesetId::new("ts1".to_string()));
+    assert_eq!((created.grid_width, created.grid_height), (50, 50));
+    assert_eq!(created.order, 1, "order is next free across layer kinds");
+    assert_eq!(
+        tile_at(4, 5).map(|t| t.local_index),
+        Some(2),
+        "pre-existing imported layer cell survives layer creation"
+    );
+
+    let st = log_state();
+    assert_eq!(st["dirty"], true, "create must mark the asset dirty: {st}");
+    assert_eq!(st["can_undo"], true, "create must be undoable: {st}");
+
+    // Same reference: paint and erase on the created layer through the
+    // existing cores, then undo/redo the create itself.
+    editor_bevy::wasm_tile::paint_tile_inner(ASSET_PATH, "new_tiles", 2, 3, "ts1", 7)
+        .expect("paint on created layer");
+    editor_bevy::wasm_tile::erase_tile_inner(ASSET_PATH, "new_tiles", 2, 3)
+        .expect("erase on created layer");
+    editor_bevy::undo_asset().expect("undo erase");
+    let painted_after_undo = with_asset_doc(|doc_opt| {
+        let doc = doc_opt.expect("focused doc");
+        doc.layers.iter().find_map(|l| match l {
+            LevelLayer::Tile(tl) if tl.id.as_str() == "new_tiles" => {
+                tl.get_tile(&TileCoord::new(2, 3)).map(|t| t.local_index)
+            }
+            _ => None,
+        })
+    });
+    assert_eq!(painted_after_undo, Some(7), "undo restores the erased tile");
+
+    // Undo the three remaining commands (paint, erase undo's redo branch
+    // is truncated by undo) until the create itself is undone.
+    editor_bevy::undo_asset().expect("undo paint");
+    editor_bevy::undo_asset().expect("undo create");
+    with_asset_doc(|doc_opt| {
+        let doc = doc_opt.expect("focused doc");
+        assert!(
+            !doc.layers
+                .iter()
+                .any(|l| matches!(l, LevelLayer::Tile(tl) if tl.id.as_str() == "new_tiles")),
+            "undo of create removes the created layer"
+        );
+    });
+    assert_eq!(
+        tile_at(4, 5).map(|t| t.local_index),
+        Some(2),
+        "undo of create keeps the pre-existing layer intact"
+    );
+
+    editor_bevy::redo_asset().expect("redo create");
+    with_asset_doc(|doc_opt| {
+        let doc = doc_opt.expect("focused doc");
+        assert!(
+            doc.layers
+                .iter()
+                .any(|l| matches!(l, LevelLayer::Tile(tl) if tl.id.as_str() == "new_tiles")),
+            "redo restores the created layer"
+        );
+    });
+}
+
+#[test]
+fn create_tile_layer_rejects_empty_and_duplicate_ids_without_mutating() {
+    fresh_session();
+    focus(tile_doc());
+    let before = with_asset_doc(|doc_opt| doc_opt.expect("focused doc").clone());
+    assert!(
+        editor_bevy::wasm_tile::create_tile_layer_inner(ASSET_PATH, " ", "Empty", "ts1", 50, 50)
+            .is_err(),
+        "empty layer id is rejected"
+    );
+    assert!(
+        editor_bevy::wasm_tile::create_tile_layer_inner(
+            ASSET_PATH,
+            "ok",
+            "No Tileset",
+            " ",
+            50,
+            50
+        )
+        .is_err(),
+        "empty tileset id is rejected"
+    );
+    assert!(
+        editor_bevy::wasm_tile::create_tile_layer_inner(ASSET_PATH, LAYER, "Dup", "ts1", 50, 50)
+            .is_err(),
+        "duplicate layer id is rejected"
+    );
+    let after = with_asset_doc(|doc_opt| doc_opt.expect("focused doc").clone());
+    assert_eq!(
+        before, after,
+        "rejected creates leave the document unchanged"
+    );
+    assert_eq!(log_state()["dirty"], false, "rejected creates do not dirty");
+}
+
+#[test]
 fn paint_overwrite_undo_restores_previous_and_erase_undo_restores_erased() {
     fresh_session();
     let mut doc = tile_doc();

@@ -3146,6 +3146,159 @@
   color: var(--color-ink-muted);
 }
 
+/* TASK-768: tile texture diagnostics (missing image vs tile 0). */
+.tile-canvas-image-status,
+.tile-canvas-image-diagnostic {
+  margin: 4px 0 6px;
+  padding: 4px 8px;
+  border-radius: 4px;
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.tile-canvas-image-status {
+  color: var(--color-ink-muted);
+  background: var(--color-surface-hi);
+}
+
+.tile-canvas-image-diagnostic {
+  color: #8a4300;
+  background: #fff4e0;
+  border: 1px solid #e0a34a;
+}
+
+/* TASK-768: persistent selection + coordinate summary in the studio. */
+.tileset-selection-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  margin: 0 0 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: var(--color-surface-hi);
+  font-size: 12px;
+  color: var(--color-ink);
+}
+
+.tileset-selection-item strong {
+  font-weight: 600;
+}
+
+/* TASK-768: studio variant layout (sidebar + canvas area). */
+.tileset-panel.tileset-studio {
+  display: grid;
+  grid-template-columns: minmax(240px, 300px) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.tileset-panel.tileset-studio .tileset-sidebar {
+  min-width: 0;
+  max-height: calc(100vh - 150px);
+  overflow-y: auto;
+  padding-right: 6px;
+}
+
+.tileset-panel.tileset-studio .tileset-canvas-area {
+  min-width: 0;
+}
+
+.tileset-panel.tileset-studio .tile-canvas-viewport {
+  max-height: calc(100vh - 260px);
+}
+
+/* TASK-768: full-window Map studio overlay. */
+.map-studio-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-modal);
+  display: flex;
+  flex-direction: column;
+  background: var(--color-surface);
+  color: var(--color-ink);
+}
+
+.map-studio-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--color-border-hi);
+  background: var(--color-surface-hi);
+}
+
+.map-studio-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.map-studio-title h2 {
+  margin: 0;
+  font-size: 16px;
+}
+
+.map-studio-level-ref {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 12px;
+  color: var(--color-ink-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 46vw;
+}
+
+.map-studio-dirty {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--color-border);
+  color: var(--color-ink-muted);
+}
+
+.map-studio-dirty[data-dirty="true"] {
+  color: #8a4300;
+  border-color: #e0a34a;
+  background: #fff4e0;
+}
+
+.map-studio-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.map-studio-actions button {
+  padding: 4px 10px;
+  border: 1px solid var(--color-border-hi);
+  border-radius: 6px;
+  background: var(--color-surface);
+  color: var(--color-ink);
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.map-studio-actions button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.map-studio-actions button.primary:not(:disabled) {
+  border-color: var(--color-accent);
+}
+
+.map-studio-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 12px 16px 20px;
+}
+
 /* ── Runtime Preview Inspector ───────────────────────────────────────────── */
 
 /* TASK-133 (F10, same root): RPI texts were fixed near-white on
