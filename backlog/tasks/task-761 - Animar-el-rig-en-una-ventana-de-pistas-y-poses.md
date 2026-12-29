@@ -1,9 +1,11 @@
 ---
 id: TASK-761
 title: Animar el rig en una ventana de pistas y poses
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - mcode-goal
 created_date: '2026-12-29T10:45:56Z'
+updated_date: '2026-12-29T20:40:43Z'
 labels:
   - estudios-2d
   - animación
@@ -38,3 +40,15 @@ Un responsable por tarea. Coordinar cambios compartidos antes de escribir. Mante
 - [ ] #3 Usar datos tipados, sin analizar rótulos ni releer la escena por fotograma. Medir llamadas al puente durante 10 s y verificar que salir detiene la reproducción.
 - [ ] #4 Cambiar idioma o renombrar un hueso no cambia la identidad de la pista. Los controles se identifican por nombre accesible y no por su texto traducido.
 <!-- AC:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+created: 2026-12-29T20:40:43Z
+
+---
+
+Claim mcode/task-761 in /var/tmp/mcode-761 (base origin/main 6d7d2ac): implementing animation tracks/poses window, AC1-4.
+
+---
+<!-- COMMENTS:END -->
