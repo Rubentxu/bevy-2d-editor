@@ -156,6 +156,7 @@ function makeHarness(tweak: Partial<PanelCompositionDeps> = {}): Harness {
     setAtlasStudioOpen: recordUpdater("atlas"),
     setSpriteStudioOpen: recordUpdater("sprite"),
     setSoundStudioOpen: recordUpdater("sound"),
+    setPhysicsStudioOpen: recordUpdater("physics"),
     setEnabledSources: recordUpdater("sources"),
     setApplyingIds: (updater) => {
       applying = updater(applying);
@@ -402,11 +403,12 @@ async function main(): Promise<void> {
     h.controller.toggleAtlasStudio();
     h.controller.toggleSpriteStudio();
     h.controller.toggleSoundStudio();
+    h.controller.togglePhysicsStudio();
     const flipped = Object.values(h.updaters).map((list) =>
       list.map((fn) => (fn as unknown as (p: boolean) => boolean)(true)),
     );
     check(
-      flipped.length === 8 && flipped.every((list) => list[0] === false),
+      flipped.length === 9 && flipped.every((list) => list[0] === false),
       "toggles: every panel toggle flips via a prev-updater",
     );
     h.controller.selectTileset({ id: "tileset-9" });

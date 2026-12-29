@@ -298,6 +298,8 @@ export interface DialogFlagsApi {
   setSpriteStudioOpen: (open: boolean | ((prev: boolean) => boolean)) => void;
   /** TASK-776: Sound Studio (Sonido) visibility. */
   setSoundStudioOpen: (open: boolean | ((prev: boolean) => boolean)) => void;
+  /** TASK-772: Colisiones Studio visibility. */
+  setPhysicsStudioOpen: (open: boolean | ((prev: boolean) => boolean)) => void;
   setIsDragOverCanvas: (over: boolean) => void;
   setActiveAssetLogicalPath: (path: string | null) => void;
   setRenameRequestTick: (updater: (prev: number) => number) => void;
@@ -707,6 +709,7 @@ export interface SceneHandlers {
   handleToggleAtlasStudio: () => void;
   handleToggleSpriteStudio: () => void;
   handleToggleSoundStudio: () => void;
+  handleTogglePhysicsStudio: () => void;
   handleSubmitAI: () => Promise<void>;
   handleApplyProposal: (proposalId: string) => Promise<void>;
 
@@ -1210,6 +1213,8 @@ export function useSceneHandlers(ctx: SceneHandlersContext): SceneHandlers {
         latestCtxRef.current.dialogs.setSpriteStudioOpen(updater),
       setSoundStudioOpen: (updater) =>
         latestCtxRef.current.dialogs.setSoundStudioOpen(updater),
+      setPhysicsStudioOpen: (updater) =>
+        latestCtxRef.current.dialogs.setPhysicsStudioOpen(updater),
       setEnabledSources: (updater) =>
         latestCtxRef.current.dialogs.setEnabledSources(updater),
       setApplyingIds: (updater) =>
@@ -2942,6 +2947,7 @@ export function useSceneHandlers(ctx: SceneHandlersContext): SceneHandlers {
     handleToggleAtlasStudio: panelController.toggleAtlasStudio,
     handleToggleSpriteStudio: panelController.toggleSpriteStudio,
     handleToggleSoundStudio: panelController.toggleSoundStudio,
+    handleTogglePhysicsStudio: panelController.togglePhysicsStudio,
     handleSubmitAI: panelController.submitAI,
     handleApplyProposal: panelController.applyProposal,
     handleResetViewport: panelController.resetViewport,

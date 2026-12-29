@@ -1727,6 +1727,51 @@ async function doInitEngine(
   bridgeApi.audio_studio_restart = () => wasm.audio_studio_restart();
   bridgeApi.audio_studio_export = () => wasm.audio_studio_export();
 
+  // ── Colisiones Studio (TASK-772) ──────────────────────────────────────
+  // Thin wrappers over the wasm_physics_studio exports. Every geometry
+  // decision (trace, bake, vertex move, overlay) lives in Rust; the panel
+  // only forwards the sprite alpha, bake tolerance and dragged vertices
+  // in model y-up units. Mutations emit bevy-scene-changed (the Rust
+  // document moved through the command log, one operation per drag).
+  bridgeApi.get_physics_studio = () => wasm.get_physics_studio();
+  bridgeApi.physics_studio_entities = () => wasm.physics_studio_entities();
+  bridgeApi.physics_studio_trace = (
+    ownerEntity: string,
+    alphaJson: string,
+    simplifyTolerance: number | null,
+    decomposeConvex: boolean,
+  ) => {
+    const result = wasm.physics_studio_trace(
+      ownerEntity,
+      alphaJson,
+      simplifyTolerance,
+      decomposeConvex,
+    );
+    emitSceneChanged();
+    return result;
+  };
+  bridgeApi.physics_studio_move_vertex = (
+    collider: string,
+    contour: number,
+    vertex: number,
+    x: number,
+    y: number,
+  ) => {
+    const result = wasm.physics_studio_move_vertex(
+      collider,
+      Math.trunc(contour),
+      Math.trunc(vertex),
+      x,
+      y,
+    );
+    emitSceneChanged();
+    return result;
+  };
+  bridgeApi.physics_studio_overlay = (
+    collider: string,
+    simplifyTolerance: number | null,
+  ) => wasm.physics_studio_overlay(collider, simplifyTolerance);
+
   // ── Play/Stop Mode (build-and-run-loop) ──────────────────────────────────
   bridgeApi.enter_play_mode = () => wasm.enter_play_mode();
   bridgeApi.exit_play_mode = () => wasm.exit_play_mode();

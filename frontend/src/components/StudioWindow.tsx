@@ -25,15 +25,17 @@ import RigStudioPanel from "./RigStudioPanel";
 import AtlasStudioPanel from "./AtlasStudioPanel";
 import SpriteStudioPanel from "./SpriteStudioPanel";
 import SoundStudioPanel from "./SoundStudioPanel";
+import PhysicsStudioPanel from "./PhysicsStudioPanel";
 import ConfirmDialog from "./ConfirmDialog";
 
-export type StudioId = "rig" | "atlas" | "sprite" | "sound";
+export type StudioId = "rig" | "atlas" | "sprite" | "sound" | "physics";
 
 export const STUDIO_TITLES: Record<StudioId, string> = {
   rig: "Rigging & Animation Studio",
   atlas: "Atlas Studio",
   sprite: "Sprite Studio",
   sound: "Sonido Studio",
+  physics: "Colisiones Studio",
 };
 
 /**
@@ -262,6 +264,7 @@ export default function StudioWindow({ studio, onClose }: Props) {
         {studio === "atlas" && <AtlasStudioPanel onClose={requestExit} />}
         {studio === "sprite" && <SpriteStudioPanel onClose={requestExit} />}
         {studio === "sound" && <SoundStudioPanel onClose={requestExit} />}
+        {studio === "physics" && <PhysicsStudioPanel onClose={requestExit} />}
       </div>
       {confirmOpen && (
         <ConfirmDialog

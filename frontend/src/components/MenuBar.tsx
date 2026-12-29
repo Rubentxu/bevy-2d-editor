@@ -55,6 +55,9 @@ export interface MenuBarProps {
   /** TASK-776: optional toggle for the Sound Studio (Sonido). */
   onToggleSoundStudio?: () => void;
   soundStudioOpen?: boolean;
+  /** TASK-772: optional toggle for the Colisiones Studio. */
+  onTogglePhysicsStudio?: () => void;
+  physicsStudioOpen?: boolean;
   onTogglePlay?: () => void;
   /** TASK-581: native-window handoff opener (Run menu). */
   onOpenPlayWindow?: (mode: "current-scene" | "project-start") => void;
@@ -118,6 +121,7 @@ export default function MenuBar({
   onToggleAtlasStudio,
   onToggleSpriteStudio,
   onToggleSoundStudio,
+  onTogglePhysicsStudio,
   onTogglePlay,
   onOpenPlayWindow,
   onOpenBuildExport,
@@ -236,6 +240,7 @@ export default function MenuBar({
         handleToggleAtlasStudio: onToggleAtlasStudio,
         handleToggleSpriteStudio: onToggleSpriteStudio,
         handleToggleSoundStudio: onToggleSoundStudio,
+        handleTogglePhysicsStudio: onTogglePhysicsStudio,
         handleOpenLogic: onOpenLogic ?? (() => {}),
         handleOpenCode: onOpenCode ?? (() => {}),
         handleOpenWorldWorkspace: onOpenWorldWorkspace ?? (() => {}),
@@ -283,6 +288,7 @@ export default function MenuBar({
       onToggleAtlasStudio,
       onToggleSpriteStudio,
       onToggleSoundStudio,
+      onTogglePhysicsStudio,
       onTogglePlay,
       onOpenPlayWindow,
       onOpenBuildExport,
