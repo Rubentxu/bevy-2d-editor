@@ -1,9 +1,11 @@
 ---
 id: TASK-757
 title: Abrir desde Mundo el nivel exacto y volver al mismo nodo
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - mcode-goal
 created_date: '2026-12-29T10:45:54Z'
+updated_date: '2026-12-29T13:03:00Z'
 labels:
   - estudios-2d
   - navegación
@@ -36,3 +38,15 @@ Un responsable por tarea. Coordinar cambios compartidos antes de escribir. Mante
 - [ ] #2 asset.open y la GUI resuelven el mismo documento y revisión. Una referencia perdida explica el fallo y mantiene Mundo.
 - [ ] #3 Playwright reproduce el fallo y verifica nombre, identidad y rol tras recargar. Cancelar con cambios sucios conserva el origen.
 <!-- AC:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+created: 2026-12-29T13:03:00Z
+
+---
+
+Reserva mcode-goal (goal tg_lm5nlsvtramy8ngr3b): navegacion Mundo, tras TASK-758; worktree aislado /var/tmp/mcode-757; no duplicar.
+
+---
+<!-- COMMENTS:END -->
