@@ -47,6 +47,10 @@ import { definePlaywrightConfig } from "./playwright.factory.ts";
  *   TASK-772 adds the untagged task772-physics-studio focal spec here
  *   (Colisiones full-window trace/drag/undo; serialized next to the
  *   studio specs it exercises).
+ *   TASK-780 adds the untagged task780-logic-graph-fullscreen focal
+ *   spec here (full-screen logic graph round trip from an actor +
+ *   degraded-bridge preservation; serialized next to the studio
+ *   specs it exercises GUI state beside).
  * - `tasks`: the former cohort-tasks default-viewport untagged specs
  *   plus the two TASK-340 specs (formerly orphaned: no pipeline line
  *   referenced them or their config). TASK-449 adds the untagged
@@ -187,6 +191,7 @@ export default definePlaywrightConfig({
         "task761-rig-animation-tracks.spec.ts",
         "task767-sprite-clips.spec.ts",
         "task772-physics-studio.spec.ts",
+        "task780-logic-graph-fullscreen.spec.ts",
       ],
       workers: 1,
     },
