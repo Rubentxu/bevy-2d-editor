@@ -1,9 +1,11 @@
 ---
 id: TASK-759
 title: Recuperar distribución y foco por estudio sin perder la escena
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - mcode-goal
 created_date: '2026-12-29T10:45:55Z'
+updated_date: '2026-12-29T19:31:28Z'
 labels:
   - estudios-2d
   - navegación
@@ -37,3 +39,15 @@ Un responsable por tarea. Coordinar cambios compartidos antes de escribir. Mante
 - [ ] #2 Cambiar foco, tema o disposición no altera el snapshot Rust, dirty, revisión ni historial de dominio. Un comando de sesión antigua no cambia el destino actual.
 - [ ] #3 Prueba por teclado y lector de árbol accesible en ambos temas y al 200 %. Escape respeta el diálogo superior y restaura el invocador. Verificar foco visible y ausencia de doble despacho.
 <!-- AC:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+created: 2026-12-29T19:31:28Z
+
+---
+
+Reserved by mcode-goal in worktree /var/tmp/mcode-759 branch mcode/task-759 (base origin/main 412c020). Focus: DockLayout/AppShell/CommandPalette per-studio layout+focus isolation (AC1-3). No push/close in this delegation.
+
+---
+<!-- COMMENTS:END -->
