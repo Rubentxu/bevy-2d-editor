@@ -372,3 +372,33 @@
   gap: 6px;
   align-items: center;
 }
+
+/* ── TASK-770: edit-edge note + topology issues ── */
+
+.world-workspace__link-note {
+  font-size: 11px;
+  color: #a1a1aa;
+  font-style: italic;
+}
+
+.world-workspace__issues {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 12px;
+  background: #2a2113;
+  border-bottom: 1px solid #f59e0b;
+  flex-shrink: 0;
+}
+
+.world-workspace__issue {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  font-size: 12px;
+  color: #fde68a;
+}
+
+.world-workspace__issue--error {
+  color: #fecaca;
+}

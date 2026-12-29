@@ -72,6 +72,11 @@ interface Props {
   onResetBottom: () => void;
   onResetStatusBar: () => void;
   leftVisible: boolean;
+  /** TASK-770: symmetric right-track collapse. Optional default true
+   * keeps isolated renders compiling; AppShell passes false in World
+   * mode so the level canvas gets the full window instead of an
+   * empty entity-panel column. */
+  rightVisible?: boolean;
   bottomVisible: boolean;
   /** TASK-359: compact-mode affordance to show the bottom dock when
    * it is hidden. Optional so isolated renders keep compiling; the
@@ -415,6 +420,7 @@ export default function DockLayout({
   onResetBottom,
   onResetStatusBar,
   leftVisible,
+  rightVisible = true,
   bottomVisible,
   onToggleBottomDock,
   selectedEntityId,
@@ -512,7 +518,10 @@ export default function DockLayout({
         // below its content min-size instead of pushing the whole
         // grid (menubar + context bar included) past the viewport
         // at exactly 1280px.
-        gridTemplateColumns: `${leftVisible ? leftWidth : COLLAPSED_STRIP_WIDTH}px minmax(0, 1fr) ${rightWidth}px`,
+        // TASK-770: the right track collapses symmetrically when
+        // rightVisible is false (World full-window mode); previously
+        // it always reserved rightWidth even with the dock hidden.
+        gridTemplateColumns: `${leftVisible ? leftWidth : COLLAPSED_STRIP_WIDTH}px minmax(0, 1fr) ${rightVisible ? rightWidth : COLLAPSED_STRIP_WIDTH}px`,
         gridTemplateRows: rows,
         gridTemplateAreas: areas,
       }}
@@ -573,12 +582,14 @@ export default function DockLayout({
         onDrop={handleRegionDrop("right")}
       >
         {right}
-        <DockDivider
-          orientation="vertical"
-          testId="dock-divider-right"
-          onResize={onResizeRight}
-          onReset={onResetRight}
-        />
+        {rightVisible && (
+          <DockDivider
+            orientation="vertical"
+            testId="dock-divider-right"
+            onResize={onResizeRight}
+            onReset={onResetRight}
+          />
+        )}
       </div>
       <div
         className="dock-layout-region dock-layout-center"

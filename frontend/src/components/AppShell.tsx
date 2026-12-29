@@ -620,7 +620,12 @@ export function AppShell(props: AppShellProps) {
           onResetRight={() => dock.setRightWidth(320)}
           onResetBottom={() => dock.setBottomHeight(240)}
           onResetStatusBar={() => dock.setStatusBarHeight(24)}
-          leftVisible={dock.prefs.left.visible}
+          leftVisible={dock.prefs.left.visible && editorMode !== "world"}
+          // TASK-770: World topology editing is full-window — the
+          // entity docks collapse to strips (prefs untouched, Scene
+          // restores them) so levels, links and broken references
+          // get the whole center width.
+          rightVisible={dock.prefs.right.visible && editorMode !== "world"}
           bottomVisible={dock.prefs.bottom.visible && editorMode === "scene"}
           // TASK-359: compact Tools tab re-shows the bottom dock when
           // hidden (scene only — the bottom dock renders only there).
@@ -634,7 +639,7 @@ export function AppShell(props: AppShellProps) {
           left={
             floatingPanelIds.has("assets") ? null : (
               <LeftDock
-                visible={dock.prefs.left.visible}
+                visible={dock.prefs.left.visible && editorMode !== "world"}
                 collapsed={leftCollapsed}
                 onToggleCollapse={() => setLeftCollapsed((v) => !v)}
                 onClose={dock.toggleLeft}
@@ -750,7 +755,7 @@ export function AppShell(props: AppShellProps) {
           }
           right={
             <RightDock
-              visible={dock.prefs.right.visible}
+              visible={dock.prefs.right.visible && editorMode !== "world"}
               outlineVisible={dock.prefs.right.outlineVisible}
               propertiesVisible={dock.prefs.right.propertiesVisible}
               outlineCollapsed={dock.prefs.right.outlineCollapsed}

@@ -26,6 +26,7 @@ import {
   type WorldLevelRef,
   type WorldLink,
 } from "../services/EditorGateway";
+import ConfirmDialog from "./ConfirmDialog";
 import "./WorldWorkspace.css";
 
 const LEVEL_SQUARE_SIZE = 80;
@@ -88,6 +89,8 @@ export default function WorldWorkspace({ onOpenLevel, onBackToScene }: Props) {
   const [connectDirection, setConnectDirection] = useState("east");
   const [connectKind, setConnectKind] = useState("one_way");
   const [confirmDelete, setConfirmDelete] = useState(false);
+  // TASK-770 AC3: dirty-exit guard state (StudioWindow draft pattern).
+  const [confirmLeave, setConfirmLeave] = useState(false);
   const [pending, setPending] = useState(false);
 
   // Load the first available world on mount; also list worlds so the
@@ -442,6 +445,32 @@ export default function WorldWorkspace({ onOpenLevel, onBackToScene }: Props) {
     reportError,
   ]);
 
+  // TASK-770 AC3: re-run the Rust topology service on demand so a
+  // destination deleted in another revision surfaces as a warning
+  // without touching the in-memory document or its unsaved edits.
+  const handleRefreshTopology = useCallback(async () => {
+    if (pending) return;
+    setPending(true);
+    try {
+      await refreshTopology();
+    } finally {
+      setPending(false);
+    }
+  }, [pending, refreshTopology]);
+
+  // TASK-770 AC3: leaving World with unsaved topology changes asks
+  // first; Cancel stays in World with every change intact, so
+  // cancelling the exit can never lose work. Leaving keeps the
+  // changes unsaved in this session (honest retention, TASK-757
+  // snapshot) until Save persists them.
+  const handleBackClick = useCallback(() => {
+    if (isDirty) {
+      setConfirmLeave(true);
+      return;
+    }
+    onBackToScene?.();
+  }, [isDirty, onBackToScene]);
+
   const handleRemoveLink = useCallback(
     async (linkId: string) => {
       if (pending) return;
@@ -604,6 +633,8 @@ export default function WorldWorkspace({ onOpenLevel, onBackToScene }: Props) {
           <button
             type="button"
             className={`world-workspace__layout-btn ${worldDoc.layout_policy.kind === "free" ? "active" : ""}`}
+            data-testid="world-layout-free"
+            aria-pressed={worldDoc.layout_policy.kind === "free"}
             onClick={() => handleLayoutPolicyChange({ kind: "free" })}
             title="Free layout"
           >
@@ -612,6 +643,8 @@ export default function WorldWorkspace({ onOpenLevel, onBackToScene }: Props) {
           <button
             type="button"
             className={`world-workspace__layout-btn ${worldDoc.layout_policy.kind === "grid" ? "active" : ""}`}
+            data-testid="world-layout-grid"
+            aria-pressed={worldDoc.layout_policy.kind === "grid"}
             onClick={() =>
               handleLayoutPolicyChange({ kind: "grid", cell_size: 100 })
             }
@@ -622,6 +655,8 @@ export default function WorldWorkspace({ onOpenLevel, onBackToScene }: Props) {
           <button
             type="button"
             className={`world-workspace__layout-btn ${worldDoc.layout_policy.kind === "horizontal" ? "active" : ""}`}
+            data-testid="world-layout-horizontal"
+            aria-pressed={worldDoc.layout_policy.kind === "horizontal"}
             onClick={() => handleLayoutPolicyChange({ kind: "horizontal" })}
             title="Horizontal layout"
           >
@@ -630,6 +665,8 @@ export default function WorldWorkspace({ onOpenLevel, onBackToScene }: Props) {
           <button
             type="button"
             className={`world-workspace__layout-btn ${worldDoc.layout_policy.kind === "vertical" ? "active" : ""}`}
+            data-testid="world-layout-vertical"
+            aria-pressed={worldDoc.layout_policy.kind === "vertical"}
             onClick={() => handleLayoutPolicyChange({ kind: "vertical" })}
             title="Vertical layout"
           >
@@ -639,7 +676,8 @@ export default function WorldWorkspace({ onOpenLevel, onBackToScene }: Props) {
         <button
           type="button"
           className="world-workspace__back-btn"
-          onClick={onBackToScene}
+          data-testid="world-back-btn"
+          onClick={handleBackClick}
           title="Back to Scene"
         >
           ← Back
@@ -650,6 +688,22 @@ export default function WorldWorkspace({ onOpenLevel, onBackToScene }: Props) {
 
       {/* Level + link actions */}
       <div className="world-workspace__actions">
+        <div className="world-workspace__action-group">
+          <button
+            type="button"
+            className="world-workspace__action-btn"
+            data-testid="world-refresh-topology-btn"
+            disabled={pending}
+            title={
+              pending
+                ? "Please wait — a world operation is in progress"
+                : "Re-run Rust topology validation (notices destinations deleted elsewhere)"
+            }
+            onClick={() => void handleRefreshTopology()}
+          >
+            Re-validate topology
+          </button>
+        </div>
         <div className="world-workspace__action-group">
           <label htmlFor="world-add-level-select">Add level:</label>
           <select
@@ -805,7 +859,41 @@ export default function WorldWorkspace({ onOpenLevel, onBackToScene }: Props) {
             ))}
           </div>
         )}
+        {/* TASK-770 AC2: honest edge semantics — arrows are World
+            edit edges, never presented as verified playable
+            transitions (no such claim exists in the data). */}
+        <span
+          className="world-workspace__link-note"
+          data-testid="world-link-edit-note"
+        >
+          Arrows are World edit edges — not verified playable transitions.
+        </span>
       </div>
+
+      {/* TASK-770 AC3: topology warnings with their cause (severity,
+          code, level/link) so a broken destination deleted in
+          another revision is readable, not just a badge count. */}
+      {topologyIssues.length > 0 && (
+        <div
+          className="world-workspace__issues"
+          data-testid="world-topology-issues"
+          role="alert"
+        >
+          {topologyIssues.map((issue, index) => (
+            <div
+              key={`${issue.code}-${issue.level_id ?? ""}-${issue.link_id ?? ""}-${index}`}
+              className={`world-workspace__issue world-workspace__issue--${issue.severity.toLowerCase()}`}
+              data-testid={`world-topology-issue-${issue.code}`}
+            >
+              <strong>{issue.severity}</strong>
+              <span>{issue.code}</span>
+              <span>{issue.message}</span>
+              {issue.level_id && <span>level: {issue.level_id}</span>}
+              {issue.link_id && <span>link: {issue.link_id}</span>}
+            </div>
+          ))}
+        </div>
+      )}
 
       {/* Main canvas area */}
       <div className="world-workspace__canvas-wrapper">
@@ -868,7 +956,14 @@ export default function WorldWorkspace({ onOpenLevel, onBackToScene }: Props) {
                   fill="none"
                   markerEnd={`url(#${markerId})`}
                   opacity={0.8}
-                />
+                  data-testid={`world-link-${link.id}`}
+                  data-edge="edit"
+                  data-verified-playable="false"
+                >
+                  <title>
+                    {`${link.from} → ${link.to} (${link.direction}, ${link.kind}) — World edit edge, not a verified playable transition`}
+                  </title>
+                </path>
               );
             })}
           </svg>
@@ -929,7 +1024,7 @@ export default function WorldWorkspace({ onOpenLevel, onBackToScene }: Props) {
         </div>
 
         {/* Minimap */}
-        <div className="world-workspace__minimap">
+        <div className="world-workspace__minimap" data-testid="world-minimap">
           <div className="world-workspace__minimap-title">Minimap</div>
           <svg
             width={MINIMAP_WIDTH}
@@ -998,6 +1093,21 @@ export default function WorldWorkspace({ onOpenLevel, onBackToScene }: Props) {
           </span>
         )}
       </div>
+
+      {/* TASK-770 AC3: dirty-exit confirmation (Cancel = Stay). */}
+      {confirmLeave && (
+        <ConfirmDialog
+          title="Unsaved world changes"
+          message="Leave World with unsaved topology changes? Staying keeps every change in place. Leaving keeps them unsaved in this session until you Save."
+          confirmLabel="Leave without saving"
+          cancelLabel="Stay in World"
+          onConfirm={() => {
+            setConfirmLeave(false);
+            onBackToScene?.();
+          }}
+          onCancel={() => setConfirmLeave(false)}
+        />
+      )}
     </div>
   );
 }

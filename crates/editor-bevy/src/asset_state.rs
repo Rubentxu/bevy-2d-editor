@@ -1169,16 +1169,25 @@ pub(crate) fn derive_duplicate_path(original: &str) -> String {
 #[cfg(target_arch = "wasm32")]
 pub(crate) async fn update_project_metadata_for_asset(
     entry: &editor_model::scene_asset_catalog::SceneAssetCatalogEntry,
-    _operation: &str,
+    operation: &str,
 ) -> Result<(), JsValue> {
     let mut project = load_project_metadata().await?;
 
-    // Find and replace or add entry
-    if let Some(existing) = project
+    // TASK-770 AC3: a delete must remove the persisted entry —
+    // honoring the operation here keeps a destination deleted in
+    // another revision deleted after reload (previously the delete
+    // branch re-upserted the entry, resurrecting it in project.json).
+    // Create/rename/duplicate keep the upsert below.
+    if operation == "delete" {
+        project
+            .scene_assets
+            .retain(|e| e.asset_id != entry.asset_id);
+    } else if let Some(existing) = project
         .scene_assets
         .iter_mut()
         .find(|e| e.asset_id == entry.asset_id)
     {
+        // Find and replace or add entry
         *existing = entry.clone();
     } else {
         project.scene_assets.push(entry.clone());

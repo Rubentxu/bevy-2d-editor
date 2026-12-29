@@ -638,6 +638,88 @@ mod tests {
         assert!(unreach.is_empty(), "all levels reachable from lvl-a");
     }
 
+    #[test]
+    fn test_serialized_topology_matches_rust_service_topology() {
+        // TASK-770 AC2: the topology serialized in the WorldDocument
+        // and the topology the Rust validation service derives from
+        // it are the same topology. The serde round-trip preserves
+        // levels, directed edit edges and layout policy exactly,
+        // and `validate_topology` returns identical issues for the
+        // original and the restored document. A `WorldLink` is an
+        // edit edge (from/to/direction/kind/entrance/exit): neither
+        // the serialized form nor the service outcome presents it
+        // as a verified playable transition.
+        let mut back = lnk("l-ba", "lvl-b", "lvl-a");
+        back.direction = LinkDirection::West;
+        back.kind = WorldLinkKind::Bidirectional;
+        let world = WorldDocument {
+            id: WorldId::new("test-world"),
+            name: "Test".to_string(),
+            version: 1,
+            layout_policy: LayoutPolicy::Grid { cell_size: 100 },
+            levels: vec![lvl("lvl-a", "levels/a"), lvl("lvl-b", "levels/b")],
+            links: vec![lnk("l-ab", "lvl-a", "lvl-b"), back],
+            updated_at: 7,
+            extension_data: BTreeMap::new(),
+        };
+        let catalog = empty_catalog();
+
+        let json = serde_json::to_string(&world).expect("world serializes");
+        let lowered = json.to_ascii_lowercase();
+        assert!(
+            !lowered.contains("playable"),
+            "serialized edit edges carry no playable claim: {json}"
+        );
+        assert!(
+            !lowered.contains("verified"),
+            "serialized edit edges carry no verified claim: {json}"
+        );
+
+        let restored: WorldDocument = serde_json::from_str(&json).expect("world deserializes");
+        assert_eq!(world, restored, "serialized topology == restored topology");
+        assert_eq!(
+            restored.links[0].from, "lvl-a",
+            "directed edit edge source preserved"
+        );
+        assert_eq!(
+            restored.links[0].to, "lvl-b",
+            "directed edit edge target preserved"
+        );
+        assert_eq!(
+            restored.links[0].direction,
+            LinkDirection::East,
+            "directed edit edge direction preserved"
+        );
+        assert_eq!(
+            restored.links[0].kind,
+            WorldLinkKind::OneWay,
+            "directed edit edge kind preserved"
+        );
+        assert_eq!(restored.links[1].kind, WorldLinkKind::Bidirectional);
+        assert_eq!(
+            restored.layout_policy,
+            LayoutPolicy::Grid { cell_size: 100 },
+            "layout policy preserved"
+        );
+
+        let original_issues = validate_topology(&world, &catalog);
+        let restored_issues = validate_topology(&restored, &catalog);
+        assert_eq!(
+            original_issues, restored_issues,
+            "service topology identical for serialized and original documents"
+        );
+        let missing_refs: Vec<Option<&str>> = original_issues
+            .iter()
+            .filter(|i| matches!(i.code, TopologyIssueCode::MissingLevelRef))
+            .map(|i| i.level_id.as_deref())
+            .collect();
+        assert_eq!(
+            missing_refs,
+            vec![Some("lvl-a"), Some("lvl-b")],
+            "service still reports both unresolved level references"
+        );
+    }
+
     fn lvl(id: &str, asset: &str) -> WorldLevelRef {
         WorldLevelRef {
             level_id: id.to_string(),

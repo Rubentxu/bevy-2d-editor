@@ -867,7 +867,37 @@ export type TopologySeverity = "Warning" | "Error";
 
 /** Issue code for topology validation errors. */
 export type TopologyIssueCode =
-  "Unreachable" | "InvalidReciprocal" | "MissingNeighbour" | "MissingLevelRef";
+  | "Unreachable"
+  | "InvalidReciprocal"
+  | "MissingNeighbour"
+  | "MissingLevelRef"
+  | "Cycle";
+
+// TASK-770 AC3: the Rust wire emits snake_case codes/severities
+// (`missing_level_ref`, `error`, …) while the types above declare
+// PascalCase. Consumers compare against the declared values, so the
+// gateway normalizes at this boundary; unknown values pass through
+// untouched instead of being silently rewritten.
+const TOPOLOGY_CODE_WIRE: Record<string, TopologyIssueCode> = {
+  unreachable: "Unreachable",
+  invalid_reciprocal: "InvalidReciprocal",
+  missing_neighbour: "MissingNeighbour",
+  missing_level_ref: "MissingLevelRef",
+  cycle: "Cycle",
+};
+
+const TOPOLOGY_SEVERITY_WIRE: Record<string, TopologySeverity> = {
+  warning: "Warning",
+  error: "Error",
+};
+
+function normalizeTopologyIssue(issue: TopologyIssue): TopologyIssue {
+  return {
+    ...issue,
+    code: TOPOLOGY_CODE_WIRE[issue.code] ?? issue.code,
+    severity: TOPOLOGY_SEVERITY_WIRE[issue.severity] ?? issue.severity,
+  };
+}
 
 /** A single topology validation issue. */
 export interface TopologyIssue {
@@ -3032,7 +3062,7 @@ export function createEditorGateway(bridge?: WindowWithBridge): EditorGateway {
         }
         try {
           const result = await w.validate_world_topology_wasm(worldId);
-          return decodeBridgeResult<TopologyIssue[]>(
+          const decoded = decodeBridgeResult<TopologyIssue[]>(
             result,
             "json",
             "validate_world_topology_wasm",
@@ -3041,6 +3071,8 @@ export function createEditorGateway(bridge?: WindowWithBridge): EditorGateway {
               shapeLabel: "topology issue array",
             },
           );
+          if (!decoded.ok) return decoded;
+          return { ok: true, value: decoded.value.map(normalizeTopologyIssue) };
         } catch (e) {
           return {
             ok: false,
