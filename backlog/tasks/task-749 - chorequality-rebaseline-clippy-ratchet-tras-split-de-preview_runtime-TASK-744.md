@@ -3,11 +3,11 @@ id: TASK-749
 title: >-
   chore(quality): rebaseline clippy-ratchet tras split de preview_runtime
   (TASK-744)
-status: In Progress
+status: Done
 assignee:
   - mcode-goal
 created_date: '2026-12-29T01:04:49Z'
-updated_date: '2026-12-29T01:05:02Z'
+updated_date: '2026-12-29T01:10:21Z'
 labels:
   - quality
   - release
@@ -24,11 +24,17 @@ El stage clippy-ratchet del gate Contracts falla en la revision 1475c22: modo na
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 node tools/archcheck/clippy-ratchet.mjs --mode native --run, --mode wasm --run y --mode no-bevy --run terminan exit 0 (0 new, 0 increased) en worktree limpio.
-- [ ] #2 clippy-ratchet-baseline.json actualizado: entradas huerfanas de preview_runtime.rs (collapsible_if/type_complexity) re-clavadas a preview_composition.rs/preview_movement.rs con max medidos; sin duplicados; validateBaseline sin problemas.
-- [ ] #3 El campo method documenta la remedicion y la causa (TASK-744 tras baseline de TASK-746 en 405f96d).
-- [ ] #4 cd tools/archcheck && npm run check && npm test exit 0.
+- [x] #1 node tools/archcheck/clippy-ratchet.mjs --mode native --run, --mode wasm --run y --mode no-bevy --run terminan exit 0 (0 new, 0 increased) en worktree limpio.
+- [x] #2 clippy-ratchet-baseline.json actualizado: entradas huerfanas de preview_runtime.rs (collapsible_if/type_complexity) re-clavadas a preview_composition.rs/preview_movement.rs con max medidos; sin duplicados; validateBaseline sin problemas.
+- [x] #3 El campo method documenta la remedicion y la causa (TASK-744 tras baseline de TASK-746 en 405f96d).
+- [x] #4 cd tools/archcheck && npm run check && npm test exit 0.
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Cierre TASK-749 (deriva del stage clippy-ratchet del gate Contracts en main tras TASK-744). Evidencia: commit 68ab49b en worktree limpio /var/tmp/mcode-749 (base d565e2f). Primera remedicion: native exit 1 (4 NEW, 0 increased, 2 ORPHAN), wasm exit 1 (4 NEW, 0 increased, 2 ORPHAN), no-bevy exit 0. Baseline actualizado 790->794 entradas (solo 4 ORPHAN eliminadas de preview_runtime.rs collapsible_if/type_complexity + 8 NEW anadidas para preview_composition.rs/preview_movement.rs con max medidos: native 2/6/6/4, wasm 1/3/3/2; 0 entradas existentes alteradas; method ampliado con la remedicion). Segunda remedicion final: native/wasm/no-bevy exit 0 (0 new, 0 increased, 0 orphans); totales 1619/422/339 warnings sin cambio de total. tools/archcheck npm run check exit 0 y npm test exit 0 (11/11). Logs: /var/tmp/mcode-verify-tmp/task749-clippy-<mode>.log y -final.log. El gate Contracts completo se re-ejecuta como verificacion final.
+<!-- SECTION:NOTES:END -->
 
 ## Comments
 
@@ -41,3 +47,9 @@ Reserva mcode-goal: fallo del stage clippy-ratchet del gate Contracts en main 14
 
 ---
 <!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Baseline clippy-ratchet re-clavado tras el split de preview_runtime.rs (TASK-744): 4 entradas huerfanas sustituidas por 8 pares equivalentes con max medidos; los 3 modos (native, wasm, no-bevy) pasan con exit 0 y npm test de archcheck en verde.
+<!-- SECTION:FINAL_SUMMARY:END -->
