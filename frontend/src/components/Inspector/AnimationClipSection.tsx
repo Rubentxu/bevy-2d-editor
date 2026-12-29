@@ -37,6 +37,11 @@
  * logic `actuator.set_animation` nodes in the loaded logic graph still
  * naming the old clip are reported as a warning (separate assets, never
  * silently rewritten).
+ *
+ * TASK-767: opening the bound clip shows its frames (one read-only row
+ * per atlas rect, in playback order) next to its markers. These are
+ * sprite clips only — skeleton bone clips live in the Rigging Studio,
+ * and neither surface offers the other's clips.
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -1108,6 +1113,22 @@ export default function AnimationClipSection({
               <div data-testid="clip-marker-cycle-hint">
                 Cycle: {cycleMs} ms (marker times must be from 0 to{" "}
                 {Math.max(0, cycleMs - 1)} ms).
+              </div>
+              {/* TASK-767 (AC1): opening a bound clip shows its frames —
+                  one read-only row per atlas rect, in playback order,
+                  next to the markers below. Sprite clips only: bone
+                  (skeleton) clips live in the Rigging Studio, never
+                  here. */}
+              <div>
+                <div>{`Frames of clip "${boundClip}"`}</div>
+                <div data-testid="clip-frames-list">
+                  {boundClipDef.frames.map((frame, i) => (
+                    <div key={i} data-testid={`clip-frame-row-${i}`}>
+                      Frame {i}: x={frame.x} y={frame.y} w={frame.w} h=
+                      {frame.h}
+                    </div>
+                  ))}
+                </div>
               </div>
               {boundMarkers.length === 0 ? (
                 <div data-testid="clip-markers-empty">No markers yet.</div>
