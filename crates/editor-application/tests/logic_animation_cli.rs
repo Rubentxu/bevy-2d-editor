@@ -1013,6 +1013,259 @@ fn bind_unbind_and_animation_lifecycle_with_undo() {
     assert_eq!(env["error"]["code"], json!("not_found"));
 }
 
+/// TASK-767 (AC2/AC3, CLI side): with TWO Sprite2D entities bound to the
+/// same scene clip, `anim.clip_upsert` / `anim.assign` / `anim.marker_add`
+/// / `anim.clip_rename` keep both references, the references survive a
+/// reopen, an out-of-cycle marker is rejected without changing the
+/// stored revision (the clip is not corrupted), and none of it touches
+/// the skeleton store: a bone clip named `walk` in the rig state stays
+/// `walk` while the sprite clip is renamed `walk -> run -> walk -> run`
+/// in its own store.
+#[test]
+fn task767_two_entity_sprite_clip_parity_invalid_marker_and_rig_separation() {
+    let dir = TempDir::new("t767");
+    let p = pd(dir.path());
+    ok(&[
+        "create",
+        "--project-dir",
+        &p,
+        "--path",
+        SCENE,
+        "--scene-id",
+        "t767",
+        "--name",
+        "T767",
+    ]);
+    for (id, name) in [("t767-a", "AnimA"), ("t767-b", "AnimB")] {
+        ok(&[
+            "entity-create",
+            "--project-dir",
+            &p,
+            "--path",
+            SCENE,
+            "--id",
+            id,
+            "--name",
+            name,
+            "--components",
+            r#"[{"type_id":"editor.Transform2D","values":{}},{"type_id":"editor.Sprite2D","values":{"asset":"t767-atlas.png"}}]"#,
+        ]);
+    }
+
+    // Skeleton store first: a bone clip named "walk" (TASK-761 surface),
+    // generated through the rig CLI on the same scene document.
+    let rig_created = ok(&[
+        "rig-create",
+        "--project-dir",
+        &p,
+        "--path",
+        SCENE,
+        "--slug",
+        "biped",
+        "--size",
+        "180",
+        "--expected-revision",
+        "",
+    ]);
+    let rig_rev = rig_created["rig_revision"]
+        .as_str()
+        .expect("rig revision after create")
+        .to_string();
+    ok(&[
+        "rig-generate-walk-clip",
+        "--project-dir",
+        &p,
+        "--path",
+        SCENE,
+        "--clip-name",
+        "walk",
+        "--expected-revision",
+        &rig_rev,
+    ]);
+    let rig_before = ok(&["rig-get", "--project-dir", &p, "--path", SCENE]);
+    assert_eq!(rig_before["rig"]["clip_names"], json!(["walk"]));
+    let rig_revision_before = rig_before["rig"]["rig_revision"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Sprite clip store: upsert "walk" (same name as the bone clip),
+    // assign to BOTH entities, add the marker through its own command.
+    let clip = json!({
+        "name": "walk",
+        "atlas": "t767-atlas.png",
+        "frames": [
+            {"x":0,"y":0,"w":64,"h":64},
+            {"x":64,"y":0,"w":64,"h":64},
+            {"x":128,"y":0,"w":64,"h":64},
+            {"x":0,"y":64,"w":64,"h":64}
+        ],
+        "frame_duration_ms": 400,
+        "loop": true
+    });
+    ok(&[
+        "anim-clip-upsert",
+        "--project-dir",
+        &p,
+        "--path",
+        SCENE,
+        "--clip",
+        &clip.to_string(),
+    ]);
+    for id in ["t767-a", "t767-b"] {
+        let assigned = ok(&[
+            "anim-assign",
+            "--project-dir",
+            &p,
+            "--path",
+            SCENE,
+            "--entity-id",
+            id,
+            "--clip-name",
+            "walk",
+            "--auto-play",
+            "true",
+        ]);
+        assert_eq!(assigned["clip"], json!("walk"));
+        assert_eq!(assigned["clip_auto_play"], json!(true));
+    }
+    ok(&[
+        "anim-marker-add",
+        "--project-dir",
+        &p,
+        "--path",
+        SCENE,
+        "--clip-name",
+        "walk",
+        "--name",
+        "step",
+        "--elapsed-ms",
+        "200",
+    ]);
+
+    // AC3 (invalid range): a marker at the cycle boundary (4 x 400 ms)
+    // is invalid_input and writes nothing — revision and clip intact.
+    let before = ok(&["get", "--project-dir", &p, "--path", SCENE]);
+    let (code, env) = err(&[
+        "anim-marker-add",
+        "--project-dir",
+        &p,
+        "--path",
+        SCENE,
+        "--clip-name",
+        "walk",
+        "--name",
+        "late",
+        "--elapsed-ms",
+        "1600",
+    ]);
+    assert_eq!(code, 5);
+    assert_eq!(env["error"]["code"], json!("invalid_input"));
+    let after = ok(&["get", "--project-dir", &p, "--path", SCENE]);
+    assert_eq!(
+        after["revision"], before["revision"],
+        "invalid marker range must not change the stored scene"
+    );
+
+    // Rename cascades to both entities in the same mutation.
+    let renamed = ok(&[
+        "anim-clip-rename",
+        "--project-dir",
+        &p,
+        "--path",
+        SCENE,
+        "--old-name",
+        "walk",
+        "--new-name",
+        "run",
+    ]);
+    let mut linked: Vec<&str> = renamed["linked_entities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    linked.sort_unstable();
+    assert_eq!(linked, ["t767-a", "t767-b"]);
+
+    // Persistence: reopen shows one sprite clip "run" with its marker
+    // and both Sprite2D references (clip + clip_auto_play).
+    let listed = ok(&["anim-clip-list", "--project-dir", &p, "--path", SCENE]);
+    let clips = listed["clips"].as_array().unwrap();
+    assert_eq!(
+        clips.len(),
+        1,
+        "only the sprite clip, no bone clip mixed in: {clips:?}"
+    );
+    assert_eq!(clips[0]["name"], json!("run"));
+    assert_eq!(
+        clips[0]["markers"],
+        json!([{"name": "step", "elapsed_ms": 200}])
+    );
+    assert_eq!(clips[0]["frames"].as_array().unwrap().len(), 4);
+    let opened = ok(&["open", "--project-dir", &p, "--path", SCENE]);
+    for id in ["t767-a", "t767-b"] {
+        let entity = opened["scene"]["entities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["id"] == id)
+            .unwrap();
+        let sprite = entity["components"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["type_id"] == "editor.Sprite2D")
+            .unwrap();
+        assert_eq!(sprite["values"]["clip"], json!("run"), "{id} binding");
+        assert_eq!(
+            sprite["values"]["clip_auto_play"],
+            json!(true),
+            "{id} auto-play"
+        );
+    }
+
+    // Separation: the bone clip is still "walk" and the rig revision
+    // did not move; renaming the sprite clip BACK to "walk" succeeds
+    // (separate stores may share a name) and still leaves the rig alone.
+    let rig_mid = ok(&["rig-get", "--project-dir", &p, "--path", SCENE]);
+    assert_eq!(rig_mid["rig"]["clip_names"], json!(["walk"]));
+    assert_eq!(rig_mid["rig"]["rig_revision"], json!(rig_revision_before));
+    ok(&[
+        "anim-clip-rename",
+        "--project-dir",
+        &p,
+        "--path",
+        SCENE,
+        "--old-name",
+        "run",
+        "--new-name",
+        "walk",
+    ]);
+    ok(&[
+        "anim-clip-rename",
+        "--project-dir",
+        &p,
+        "--path",
+        SCENE,
+        "--old-name",
+        "walk",
+        "--new-name",
+        "run",
+    ]);
+    let rig_after = ok(&["rig-get", "--project-dir", &p, "--path", SCENE]);
+    assert_eq!(rig_after["rig"]["clip_names"], json!(["walk"]));
+    assert_eq!(rig_after["rig"]["rig_revision"], json!(rig_revision_before));
+    let listed_again = ok(&["anim-clip-list", "--project-dir", &p, "--path", SCENE]);
+    let names: Vec<Value> = listed_again["clips"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["name"].clone())
+        .collect();
+    assert_eq!(names, [json!("run")]);
+}
+
 /// TASK-412 differential contract: the CLI/SDK rename path and the
 /// shared document cascade the GUI bridge delegates to
 /// (`SceneDocument::rename_animation_clip_cascade`) must produce the
