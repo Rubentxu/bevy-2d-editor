@@ -71,53 +71,8 @@ pub struct EditorComponent(pub ComponentInstance);
 // v0.90 PR3: TUNABLE_BASELINES thread_local removed. The canonical owner is
 // `EditorSession.tunable_baselines`, written/read via
 // `crate::ports_bridge::with_session_mut` from `capture_tunable_baselines_internal`
-// below. The WASM export `get_tunable_baselines_wasm` lives in
+// in `preview_apply_back` (TASK-743). The WASM export `get_tunable_baselines_wasm` lives in
 // `editor-application::wasm` (reads from the session). No more dual-write.
-
-/// Capture tunable baselines synchronously from `SCENE_DOC`.
-///
-/// This function reads the current scene document and uses `project_instances`
-/// to derive baseline values WITHOUT needing a Bevy world / query. It can be
-/// called from `enter_play_mode` in `wasm.rs` before setting the
-/// `PlayModeRequest`, ensuring baselines are available immediately.
-///
-/// Returns a JSON string: `BTreeMap<String, serde_json::Value>` keyed by
-/// `stable_id`.
-pub fn capture_baselines_from_scene_doc() -> String {
-    use crate::instance_projection::project_instances;
-    use crate::state::with_asset_body_cache;
-    use std::collections::BTreeMap;
-
-    let doc = crate::scene_session::snapshot_active_doc();
-    let doc = match doc {
-        Some(d) => d,
-        None => return String::new(),
-    };
-
-    let resolver = |asset_ref: &crate::scene_asset::AssetReference| -> Option<crate::scene_asset::SceneAssetDocument> {
-        with_asset_body_cache(|cache| cache.get(asset_ref.as_str()).cloned())
-    };
-
-    let projected = project_instances(&doc, &resolver);
-    let mut baselines: BTreeMap<String, serde_json::Value> = BTreeMap::new();
-
-    for preview in projected {
-        let mut merged = serde_json::Map::new();
-        for comp in &preview.component_values {
-            if let Some(obj) = comp.values.as_object() {
-                let nested: serde_json::Map<String, serde_json::Value> =
-                    obj.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-                merged.insert(comp.type_id.as_str().to_string(), serde_json::Value::Object(nested));
-            }
-        }
-        baselines.insert(
-            preview.stable_id.as_str().to_string(),
-            serde_json::Value::Object(merged),
-        );
-    }
-
-    serde_json::to_string(&baselines).unwrap_or_default()
-}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Sprite2D image resolution (TASK-57, B20-02)
@@ -281,6 +236,27 @@ mod preview_rebuild;
 use preview_rebuild::rebuild_preview_world;
 #[cfg(test)]
 use preview_rebuild::spawn_entity;
+
+/// TASK-743 (R26-b28): runtime baseline/delta reading and
+/// apply-back eligibility live in the sibling `preview_apply_back`
+/// module (registered here so the crate root stays untouched): it
+/// owns `capture_baselines_from_scene_doc`,
+/// `capture_tunable_baselines_internal`,
+/// `compute_runtime_deltas_internal` and the recursive diff /
+/// `ApplyBackPolicy` eligibility derivation, reusing the
+/// session-owned baseline/delta buffers and the schema registry
+/// without duplicating ChangeSet or document authority. This unit
+/// keeps re-exporting the public names so `preview_runtime::`
+/// paths and WASM contracts are unchanged; the attempt lifecycle
+/// (`preview_attempt_session`) keeps consuming the internal
+/// capture/compute helpers through this unit.
+#[path = "preview_apply_back.rs"]
+mod preview_apply_back;
+
+pub use preview_apply_back::{
+    capture_baselines_from_scene_doc, compute_runtime_deltas_internal,
+};
+pub(crate) use preview_apply_back::capture_tunable_baselines_internal;
 
 /// TASK-411: per-world owner of sprite diagnostics and pending image
 /// invalidations.
@@ -1497,221 +1473,11 @@ fn follow_player_camera(
     }
 }
 
-/// Internal helper — captures baselines from the given query (avoid generic in Bevy system).
-///
-/// v0.90 PR1: writes to `EditorSession.tunable_baselines` (canonical owner) via
-/// the `EditorSessionPort` trait. The session is the single source of truth
-/// for the apply-back pipeline. The `TUNABLE BASELINES (legacy)` thread_local is also
-/// updated as a secondary read cache (kept for backward compat with the
-/// `get_tunable_baselines_wasm` export; can be removed in v0.91).
-fn capture_tunable_baselines_internal(
-    editor_components: &Query<(&EditorComponent, &SceneInstanceChild)>,
-    root: Option<&editor_model::ports::CompositionRoot>,
-) {
-    use std::collections::BTreeMap;
-
-    let mut baselines: BTreeMap<String, serde_json::Value> = BTreeMap::new();
-
-    for (editor_comp, instance_child) in editor_components.iter() {
-        let key = instance_child.instance_id.as_str().to_string();
-        baselines.insert(key, editor_comp.0.values.clone());
-    }
-
-    // v0.90 PR3: write ONLY to the session (single source of truth).
-    // The TUNABLE BASELINES (legacy) thread_local has been removed; the
-    // session is the canonical owner (per ADR-0031).
-    let _ = root
-        .and_then(|r| r.with_session_mut(|sess| *sess.tunable_baselines_mut() = baselines.clone()))
-        .or_else(|| {
-            crate::ports_bridge::with_session_mut(|sess| {
-                *sess.tunable_baselines_mut() = baselines;
-            })
-        });
-}
-
-/// v0.91 PR1: derive `apply_back_eligible` from the schema's `ApplyBackPolicy`
-/// (ADR-0050 / ADR-0042). A delta is eligible only when the schema's policy
-/// is NOT `Never`. Schemas with `ExplicitOnly` or `Tunable` produce eligible
-/// deltas; schemas with `Never` produce deltas that the ApplyBackPanel will
-/// filter out (the "Never policy records no delta" scenario in spec §3).
-///
-/// Falls back to `true` (eligible) if the schema is not registered —
-/// conservative default to avoid silently dropping deltas for unknown
-/// component types.
-fn is_eligible_for_apply_back(component_type_id: &str) -> bool {
-    use crate::ApplyBackPolicy;
-    crate::schema::get_schema(component_type_id)
-        .map(|schema| !matches!(schema.apply_back, ApplyBackPolicy::Never))
-        .unwrap_or(true)
-}
-
-/// Recursive field-level diff. Emits one `RuntimeDelta` per leaf key whose
-/// value differs from the current (or that is missing in current).
-fn diff_recursive(
-    instance_id: &str,
-    component_type_id: &str,
-    field_path: &str,
-    baseline: &serde_json::Value,
-    current: Option<&serde_json::Value>,
-    now_ms: u64,
-    out: &mut Vec<editor_model::RuntimeDelta>,
-) {
-    match (baseline, current) {
-        // Both are objects → recurse into the keys.
-        (serde_json::Value::Object(b), Some(serde_json::Value::Object(c))) => {
-            for (k, v) in b {
-                let nested_path = format!("{field_path}.{k}");
-                let cur = c.get(k);
-                diff_recursive(
-                    instance_id,
-                    component_type_id,
-                    &nested_path,
-                    v,
-                    cur,
-                    now_ms,
-                    out,
-                );
-            }
-            // Keys present in current but not in baseline → runtime-only changes,
-            // not part of the apply-back delta stream (we report baseline→current
-            // only). The user can still edit them in the editor.
-        }
-        // Baseline is an object, current is not (e.g. was removed) → one delta
-        // for the whole path.
-        (serde_json::Value::Object(_), Some(other)) => {
-            out.push(editor_model::RuntimeDelta {
-                instance_id: instance_id.to_string(),
-                target_local_id: String::new(),
-                component_type_id: crate::schema::ComponentTypeId::new(component_type_id),
-                field_path: field_path.to_string(),
-                baseline_value: baseline.clone(),
-                runtime_value: other.clone(),
-                captured_at_ms: now_ms,
-                apply_back_eligible: is_eligible_for_apply_back(component_type_id),
-            });
-        }
-        // Leaf values: compare and emit delta on difference.
-        _ => {
-            if Some(baseline) != current {
-                out.push(editor_model::RuntimeDelta {
-                    instance_id: instance_id.to_string(),
-                    target_local_id: String::new(),
-                    component_type_id: crate::schema::ComponentTypeId::new(component_type_id),
-                    field_path: field_path.to_string(),
-                    baseline_value: baseline.clone(),
-                    runtime_value: current.cloned().unwrap_or(serde_json::Value::Null),
-                    captured_at_ms: now_ms,
-                    apply_back_eligible: is_eligible_for_apply_back(component_type_id),
-                });
-            }
-        }
-    }
-}
-
-/// Compute runtime deltas (v0.90 PR1) — pure function for testability.
-///
-/// Compares the baselines captured at `PlayModeEnter` (in
-/// `EditorSession.tunable_baselines`) against the current `EditorComponent`
-/// values from the Bevy query, and appends a `RuntimeDelta` to
-/// `EditorSession.runtime_delta_buffer` for every instance whose values
-/// changed.
-///
-/// The runtime getter `current_values` is a closure that maps an instance id
-/// to its current `ComponentInstance` (typically queried from Bevy ECS). The
-/// function does NOT depend on Bevy ECS directly — only the closure does —
-/// which makes it testable from `crates/editor-application/tests/` without
-/// spinning up a Bevy App.
-///
-/// The `apply_back_eligible` field on each delta is set to `true` for any
-/// field whose baseline differs from the current value. (Field-level
-/// diff granularity is a v0.91 follow-up; v0.90 PR1 emits one delta per
-/// instance with `field_path = "*"`.)
-///
-/// Returns the number of deltas appended.
-pub fn compute_runtime_deltas_internal<F>(current_values: F, now_ms: u64) -> usize
-where
-    F: Fn(&str) -> Option<crate::document::ComponentInstance>,
-{
-    use crate::document::ComponentInstance;
-
-    // Snapshot the baselines out of the session (release the lock before
-    // taking the runtime values).
-    let baselines: std::collections::BTreeMap<String, serde_json::Value> =
-        match crate::ports_bridge::with_session_mut(|sess| sess.tunable_baselines_mut().clone()) {
-            Some(b) => b,
-            None => return 0,
-        };
-
-    let mut deltas: Vec<editor_model::RuntimeDelta> = Vec::new();
-
-    for (instance_id, baseline_value) in &baselines {
-        let current = current_values(instance_id);
-        let (current_obj, baseline_obj) = match (current, baseline_value.as_object()) {
-            (Some(c), Some(b)) => (c.values, b.clone()),
-            _ => continue,
-        };
-
-        // Field-level diff (recursive). Each component at the top level is
-        // keyed by component_type_id. Nested fields are walked recursively:
-        // e.g. {"editor.Transform2D": {"translation": {"x": 10.0, "y": 5.0}}}
-        // emits one delta per leaf key (e.g. "translation.x", "translation.y")
-        // when the value differs from the current.
-        for (component_type_id, baseline_comp_value) in &baseline_obj {
-            let baseline_comp = match baseline_comp_value.as_object() {
-                Some(o) => o,
-                None => continue,
-            };
-            let current_comp = current_obj
-                .get(component_type_id)
-                .and_then(|v| v.as_object());
-
-            let mut leaf_deltas: Vec<editor_model::RuntimeDelta> = Vec::new();
-            for (field_name, baseline_field_value) in baseline_comp {
-                let current_field_value = current_comp.and_then(|c| c.get(field_name));
-                diff_recursive(
-                    instance_id,
-                    component_type_id,
-                    field_name,
-                    baseline_field_value,
-                    current_field_value,
-                    now_ms,
-                    &mut leaf_deltas,
-                );
-            }
-            // If the component was present in baseline but missing in current,
-            // emit one delta per top-level field with runtime_value = Null.
-            if current_comp.is_none() {
-                for (field_name, baseline_field_value) in baseline_comp {
-                    leaf_deltas.push(editor_model::RuntimeDelta {
-                        instance_id: instance_id.clone(),
-                        target_local_id: String::new(),
-                        component_type_id: crate::schema::ComponentTypeId::new(component_type_id.as_str()),
-                        field_path: field_name.clone(),
-                        baseline_value: baseline_field_value.clone(),
-                        runtime_value: serde_json::Value::Null,
-                        captured_at_ms: now_ms,
-                        apply_back_eligible: is_eligible_for_apply_back(component_type_id),
-                    });
-                }
-            }
-            deltas.extend(leaf_deltas);
-        }
-        // Suppress unused-variable lint when ComponentInstance import is only
-        // used in the closure signature above.
-        let _ = std::marker::PhantomData::<ComponentInstance>;
-    }
-
-    let appended = deltas.len();
-    if appended > 0 {
-        let _ = crate::ports_bridge::with_session_mut(|sess| {
-            let buffer = sess.runtime_delta_buffer_mut();
-            for d in deltas {
-                buffer.push_back(d);
-            }
-        });
-    }
-    appended
-}
+// ─────────────────────────────────────────────────────────────────────────────
+// Baseline capture, runtime deltas and apply-back eligibility —
+// extracted to `preview_apply_back` (TASK-743; registered beside
+// `preview_rebuild` above).
+// ─────────────────────────────────────────────────────────────────────────────
 
 // ─────────────────────────────────────────────────────────────────────────────
 // process_hot_reload_requests
