@@ -190,6 +190,19 @@ function classifyReadFailure(e: unknown): LogicReadResult {
     : { action: { kind: "keep" }, outcome };
 }
 
+/**
+ * TASK-780 (AC3): the last graph a successful bridge READ returned.
+ * Only read-backed publications latch here — an activation publish
+ * (open) followed by a degraded mount read must not manufacture a
+ * "last valid" graph (TASK-595 degraded-open race). The editor
+ * preserves exactly this graph while the bridge is degraded.
+ */
+let lastValidReadGraph: LogicGraphAsset | null = null;
+
+export function getLastValidReadGraph(): LogicGraphAsset | null {
+  return lastValidReadGraph;
+}
+
 async function loadGraphRead(): Promise<LogicReadResult> {
   try {
     await waitForEditorReady();
@@ -197,11 +210,10 @@ async function loadGraphRead(): Promise<LogicReadResult> {
     if (!graphJson) {
       return { action: { kind: "set", value: null }, outcome: null };
     }
+    const value = JSON.parse(graphJson) as LogicGraphAsset;
+    lastValidReadGraph = value;
     return {
-      action: {
-        kind: "set",
-        value: JSON.parse(graphJson) as LogicGraphAsset,
-      },
+      action: { kind: "set", value },
       outcome: null,
     };
   } catch (e) {

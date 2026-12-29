@@ -399,9 +399,19 @@ export function useLogicActivation(
       // Chain the next poll only after this cycle completed (TASK-429:
       // no overlapping cycles; ≥1 s cadence between polls preserved).
       if (stopped || genRef.current !== gen) return;
+      // TASK-780 (AC3): a degraded bridge must not be polled at the
+      // healthy cadence forever — back off exponentially (doubling
+      // per consecutive failure, capped at 30 s) while still
+      // re-checking periodically so a reconnect is picked up
+      // without any user action. Healthy cycles keep the floor.
+      const failures = metaRef.current.consecutiveFailures;
+      const delay = Math.min(
+        pollIntervalMs * 2 ** Math.min(failures, 4),
+        30_000,
+      );
       timer = window.setTimeout(() => {
         void tick();
-      }, pollIntervalMs);
+      }, delay);
     };
     void tick();
 

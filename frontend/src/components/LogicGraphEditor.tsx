@@ -32,8 +32,10 @@ import "@xyflow/react/dist/style.css";
 
 import {
   useLogicGraph,
+  getLastValidReadGraph,
   toRFNodes,
   toRFEdges,
+  type LogicGraphAsset,
   type RFNodePort,
 } from "../hooks/useLogicGraph";
 import {
@@ -97,10 +99,12 @@ function LogicNodeView({ id, data }: NodeProps) {
   const inputs = toPorts(data.inputs);
   const outputs = toPorts(data.outputs);
   const explained = data.explained === true;
+  const incompatible = data.compatible === false;
   return (
     <div
       data-testid={`logic-node-${id}`}
       data-explained={explained ? "true" : undefined}
+      data-incompatible={incompatible ? "true" : undefined}
       style={{
         minWidth: 120,
         padding: "6px 10px",
@@ -149,19 +153,79 @@ const logicNodeTypes: NodeTypes = {
  * graph loads/adds nodes afterwards), leaving later nodes off-pane in
  * narrow dock slots; fitting on count change keeps every node — and
  * its handles — inside the settled pane.
+ *
+ * TASK-780 (AC1): when the editor returns to a graph whose viewport
+ * the user framed earlier in this page session (`skipFit`), the
+ * saved framing wins — re-fitting on mount would discard the exact
+ * encuadre AC1 requires preserving across the round trip.
  */
-function FitOnNodeCount() {
+function FitOnNodeCount({ skipFit }: { skipFit: boolean }) {
   const nodes = useNodes();
   const { fitView } = useReactFlow();
   const fittedCount = useRef(0);
   useEffect(() => {
     if (nodes.length > 0 && nodes.length !== fittedCount.current) {
       fittedCount.current = nodes.length;
-      fitView({ padding: 0.15, duration: 0 });
+      if (!skipFit) {
+        fitView({ padding: 0.15, duration: 0 });
+      }
     }
-  }, [nodes.length, fitView]);
+  }, [nodes.length, fitView, skipFit]);
   return null;
 }
+
+/**
+ * TASK-780 (AC1): bring the sensor→actuator path of the selected
+ * activation on-screen. Highlighting alone (TASK-615) does not
+ * "lead" anywhere when the framed viewport excludes the chain, so
+ * selecting a tick fits the explained nodes into view.
+ */
+function CenterOnExplainedNodes({ nodeIds }: { nodeIds: string[] }) {
+  const { fitView } = useReactFlow();
+  const key = nodeIds.join(",");
+  const centeredKey = useRef("");
+  useEffect(() => {
+    if (key !== "" && key !== centeredKey.current) {
+      centeredKey.current = key;
+      fitView({
+        nodes: nodeIds.map((id) => ({ id })),
+        padding: 0.25,
+        duration: 250,
+      });
+    }
+  }, [key, nodeIds, fitView]);
+  return null;
+}
+
+interface LogicViewport {
+  x: number;
+  y: number;
+  zoom: number;
+}
+
+interface LogicViewSnapshot {
+  selectedNodeId: string | null;
+  viewport: LogicViewport | null;
+}
+
+/**
+ * TASK-780 (AC1): per-asset view snapshots for this page session.
+ * The editor mounts only in logic mode, so leaving for Scene/Play
+ * unmounts it and React Flow state (selection, framing) with it.
+ * Snapshots keyed by asset_id let the return visit restore the
+ * selected node and the viewport instead of starting blank-fitted.
+ */
+const logicViewSnapshots = new Map<string, LogicViewSnapshot>();
+
+/**
+ * TASK-780 (AC3): the last graph a successful bridge READ returned
+ * (`getLastValidReadGraph` in useLogicGraph, module-level there so
+ * it survives the mode-switch unmount). A degraded bridge clears
+ * the shared payload (TASK-495 unavailable lane); without this,
+ * the editor could only fall back to the picker and the valid
+ * graph the user was editing would vanish from view. Activation
+ * publishes deliberately do not latch (TASK-595 race).
+ */
 
 function errorText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
@@ -209,8 +273,54 @@ export default function LogicGraphEditor({
     createDefault,
     open,
     refresh,
+    refreshGraph,
+    refreshLogState,
     refreshDescriptors,
   } = useLogicGraph();
+
+  // TASK-780 (AC3): last read-backed graph (see getLastValidReadGraph).
+  const lastValidLogicGraph = getLastValidReadGraph();
+
+  const degradedPreserved =
+    graph === null &&
+    health.graph.status !== "available" &&
+    lastValidLogicGraph !== null;
+  const displayGraph: LogicGraphAsset | null =
+    graph ?? (degradedPreserved ? lastValidLogicGraph : null);
+  const editingPaused = degradedPreserved;
+
+  // TASK-780 (AC1): capture this mount's preserved viewport the
+  // first time an asset appears (render-phase ref write, the same
+  // pattern as the selection mirrors below) so React Flow can take
+  // it as defaultViewport synchronously at mount — an effect would
+  // run after FitOnNodeCount already re-fitted the canvas.
+  const preservedViewportRef = useRef<LogicViewport | null>(null);
+  const preservedForRef = useRef<string | null>(null);
+  const activeAssetIdRef = useRef<string | null>(null);
+  activeAssetIdRef.current = displayGraph?.asset_id ?? null;
+  if (
+    displayGraph !== null &&
+    preservedForRef.current !== displayGraph.asset_id
+  ) {
+    preservedForRef.current = displayGraph.asset_id;
+    preservedViewportRef.current =
+      logicViewSnapshots.get(displayGraph.asset_id)?.viewport ?? null;
+  }
+  const preservedViewport = preservedViewportRef.current;
+
+  const saveViewport = useCallback((viewport: LogicViewport) => {
+    const assetId = activeAssetIdRef.current;
+    if (assetId === null) return;
+    const snapshot = logicViewSnapshots.get(assetId) ?? {
+      selectedNodeId: null,
+      viewport: null,
+    };
+    snapshot.viewport = viewport;
+    logicViewSnapshots.set(assetId, snapshot);
+  }, []);
+
+  // TASK-780 (AC1): selected-node restore/save live further below,
+  // next to the selection state they read and write.
 
   // TASK-615 (BR-06): bounded activation ring (edge-triggered, ≤64)
   // polled from WASM; selecting one entry explains that tick on the
@@ -265,6 +375,33 @@ export default function LogicGraphEditor({
   // no-op. Refs updated during render are current at paint.
   const selectedNodeIdRef = useRef<string | null>(null);
   selectedNodeIdRef.current = selectedNodeId;
+
+  // TASK-780 (AC1): restore the selected node for this asset once
+  // per mount when the snapshot's node still exists, and persist
+  // every selection change back into the snapshot.
+  const restoredSelectionForRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (displayGraph === null) return;
+    if (restoredSelectionForRef.current === displayGraph.asset_id) return;
+    restoredSelectionForRef.current = displayGraph.asset_id;
+    const snapshot = logicViewSnapshots.get(displayGraph.asset_id);
+    if (
+      snapshot?.selectedNodeId &&
+      displayGraph.nodes.some((n) => n.node_id === snapshot.selectedNodeId)
+    ) {
+      setSelectedNodeId(snapshot.selectedNodeId);
+    }
+  }, [displayGraph]);
+  useEffect(() => {
+    const assetId = activeAssetIdRef.current;
+    if (assetId === null) return;
+    const snapshot = logicViewSnapshots.get(assetId) ?? {
+      selectedNodeId: null,
+      viewport: null,
+    };
+    snapshot.selectedNodeId = selectedNodeId;
+    logicViewSnapshots.set(assetId, snapshot);
+  }, [selectedNodeId]);
   const selectedEdgeRef = useRef(selectedEdge);
   selectedEdgeRef.current = selectedEdge;
 
@@ -377,14 +514,14 @@ export default function LogicGraphEditor({
   // TASK-615: the explanation for the selected tick (pure projection
   // over the open graph + bounded ring; see logicExplanation.ts).
   const explanation: LogicExplanation | null = useMemo(() => {
-    if (!graph || explainedTick === null) return null;
+    if (!displayGraph || explainedTick === null) return null;
     return explainActivation(
-      graph,
+      displayGraph,
       activationEvents,
       explainedTick.nodeId,
       explainedTick.triggeredAtMs,
     );
-  }, [graph, activationEvents, explainedTick]);
+  }, [displayGraph, activationEvents, explainedTick]);
   const explainedNodeIds = useMemo(
     () => new Set(explanation?.highlighted_node_ids ?? []),
     [explanation],
@@ -417,10 +554,10 @@ export default function LogicGraphEditor({
   // Sync from WASM whenever graph changes — this implements RF1 and RF3.
   // TASK-67: enrich nodes with descriptor ports and the current selection.
   useEffect(() => {
-    if (editorMode === "logic" && graph) {
+    if (editorMode === "logic" && displayGraph) {
       const byTypeId = new Map(descriptors.map((d) => [d.node_type_id, d]));
       setNodes(
-        toRFNodes(graph).map((node) => {
+        toRFNodes(displayGraph).map((node) => {
           const desc = byTypeId.get(node.data.nodeTypeId);
           return {
             ...node,
@@ -429,6 +566,10 @@ export default function LogicGraphEditor({
               ...node.data,
               inputs: desc?.inputs ?? [],
               outputs: desc?.outputs ?? [],
+              // TASK-780 (AC3): a node whose type has no loaded
+              // descriptor is incompatible with this destination;
+              // it stays on the canvas (never dropped) and says so.
+              compatible: desc !== undefined,
               // TASK-615: tick-explanation highlight (LogicNodeView).
               explained: explainedNodeIds.has(node.id),
             },
@@ -436,7 +577,7 @@ export default function LogicGraphEditor({
         }) as Node[],
       );
       setEdges(
-        toRFEdges(graph).map((edge) => ({
+        toRFEdges(displayGraph).map((edge) => ({
           ...edge,
           // TASK-168: XYFlow's default edge paint (#b1b1b7 at 1px on
           // the #f5f5f5 pane) is indistinguishable after the drop;
@@ -458,7 +599,7 @@ export default function LogicGraphEditor({
     }
   }, [
     editorMode,
-    graph,
+    displayGraph,
     descriptors,
     selectedNodeId,
     selectedEdge,
@@ -475,11 +616,17 @@ export default function LogicGraphEditor({
   // current. This covers the open-while-degraded race: activation
   // publishes the opened graph, then the mount read reports the
   // missing export and clears it.
+  //
+  // TASK-780 (AC3): with a last valid graph to preserve, that clear
+  // no longer applies — the preserved snapshot stays on the canvas
+  // paused (banner + reconnect), never presented as live-current.
+  // The picker fallback remains for the no-valid-graph-yet case.
   useEffect(() => {
     if (
       editorMode === "logic" &&
       graph === null &&
-      health.graph.status !== "available"
+      health.graph.status !== "available" &&
+      lastValidLogicGraph === null
     ) {
       setPickerDone(false);
       setNodes([]);
@@ -522,6 +669,12 @@ export default function LogicGraphEditor({
    */
   const onConnect = useCallback(
     async (connection: Connection) => {
+      if (editingPaused) {
+        setError(
+          "Logic bridge degraded: editing is paused until the reads reconnect.",
+        );
+        return;
+      }
       if (!connection.source || !connection.target) return;
       if (!connection.sourceHandle || !connection.targetHandle) return;
       if (connection.source === connection.target) {
@@ -546,7 +699,7 @@ export default function LogicGraphEditor({
         setError(`Could not connect ports: ${errorText(e)}`);
       }
     },
-    [dispatch],
+    [dispatch, editingPaused],
   );
 
   /**
@@ -555,6 +708,12 @@ export default function LogicGraphEditor({
    */
   const onPaletteAdd = useCallback(
     async (item: PaletteItem) => {
+      if (editingPaused) {
+        setError(
+          "Logic bridge degraded: editing is paused until the reads reconnect.",
+        );
+        return;
+      }
       // Generate a unique node ID
       const nodeId = `node_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
 
@@ -593,7 +752,7 @@ export default function LogicGraphEditor({
         setError(`Could not add node "${item.displayName}": ${errorText(e)}`);
       }
     },
-    [dispatch],
+    [dispatch, editingPaused],
   );
 
   /**
@@ -604,6 +763,12 @@ export default function LogicGraphEditor({
    */
   const saveNodeField = useCallback(
     async (nodeId: string, spec: NodeFieldSpec, raw: string | boolean) => {
+      if (editingPaused) {
+        setError(
+          "Logic bridge degraded: editing is paused until the reads reconnect.",
+        );
+        return;
+      }
       let value: string | number | boolean;
       if (spec.kind === "boolean") {
         value = raw === true;
@@ -636,7 +801,7 @@ export default function LogicGraphEditor({
         setError(`Could not save field "${spec.label}": ${errorText(e)}`);
       }
     },
-    [dispatch],
+    [dispatch, editingPaused],
   );
 
   /**
@@ -646,6 +811,12 @@ export default function LogicGraphEditor({
    * undo. Never a local-only React Flow removal.
    */
   const deleteSelectedNode = useCallback(async () => {
+    if (editingPaused) {
+      setError(
+        "Logic bridge degraded: editing is paused until the reads reconnect.",
+      );
+      return;
+    }
     if (selectedNodeId === null) return;
     const nodeId = selectedNodeId;
     try {
@@ -656,7 +827,7 @@ export default function LogicGraphEditor({
     } catch (e) {
       setError(`Could not delete node "${nodeId}": ${errorText(e)}`);
     }
-  }, [dispatch, selectedNodeId]);
+  }, [dispatch, selectedNodeId, editingPaused]);
 
   /**
    * TASK-81: disconnect the selected edge through DisconnectPorts (by
@@ -664,6 +835,12 @@ export default function LogicGraphEditor({
    * (ConnectPorts) restores the edge on undo.
    */
   const disconnectSelectedEdge = useCallback(async () => {
+    if (editingPaused) {
+      setError(
+        "Logic bridge degraded: editing is paused until the reads reconnect.",
+      );
+      return;
+    }
     if (selectedEdge === null) return;
     try {
       await dispatch({
@@ -678,9 +855,15 @@ export default function LogicGraphEditor({
     } catch (e) {
       setError(`Could not disconnect edge: ${errorText(e)}`);
     }
-  }, [dispatch, selectedEdge]);
+  }, [dispatch, selectedEdge, editingPaused]);
 
   const onUndo = useCallback(async () => {
+    if (editingPaused) {
+      setError(
+        "Logic bridge degraded: editing is paused until the reads reconnect.",
+      );
+      return;
+    }
     try {
       await undo();
       setError(null);
@@ -690,9 +873,15 @@ export default function LogicGraphEditor({
     } catch (e) {
       setError(`Could not undo: ${errorText(e)}`);
     }
-  }, [undo]);
+  }, [undo, editingPaused]);
 
   const onRedo = useCallback(async () => {
+    if (editingPaused) {
+      setError(
+        "Logic bridge degraded: editing is paused until the reads reconnect.",
+      );
+      return;
+    }
     try {
       await redo();
       setError(null);
@@ -700,7 +889,7 @@ export default function LogicGraphEditor({
     } catch (e) {
       setError(`Could not redo: ${errorText(e)}`);
     }
-  }, [redo]);
+  }, [redo, editingPaused]);
 
   /**
    * TASK-81: select an edge by resolving the React Flow edge back to its
@@ -708,7 +897,7 @@ export default function LogicGraphEditor({
    */
   const onEdgeClick = useCallback(
     (_event: ReactMouseEvent, edge: Edge) => {
-      const match = graph?.edges.find(
+      const match = displayGraph?.edges.find(
         (e) =>
           e.from_node === edge.source &&
           e.to_node === edge.target &&
@@ -719,7 +908,7 @@ export default function LogicGraphEditor({
       setSelectedEdge({ ...match });
       setSelectedNodeId(null);
     },
-    [graph],
+    [displayGraph],
   );
 
   // TASK-81: React Flow must never delete locally — drop "remove"
@@ -808,7 +997,7 @@ export default function LogicGraphEditor({
 
   const selectedNode =
     selectedNodeId !== null
-      ? (graph?.nodes.find((n) => n.node_id === selectedNodeId) ?? null)
+      ? (displayGraph?.nodes.find((n) => n.node_id === selectedNodeId) ?? null)
       : null;
   const selectedDescriptor = selectedNode
     ? (descriptors.find((d) => d.node_type_id === selectedNode.node_type_id) ??
@@ -856,6 +1045,7 @@ export default function LogicGraphEditor({
             id={inputId}
             data-testid={`logic-node-field-${spec.name}`}
             type="checkbox"
+            disabled={editingPaused}
             checked={checked}
             onChange={(e) =>
               void saveNodeField(node.node_id, spec, e.target.checked)
@@ -878,6 +1068,7 @@ export default function LogicGraphEditor({
           <select
             id={inputId}
             data-testid={`logic-node-field-${spec.name}`}
+            disabled={editingPaused}
             defaultValue={value}
             style={inputStyle}
             onChange={(e) =>
@@ -912,6 +1103,7 @@ export default function LogicGraphEditor({
         <input
           id={inputId}
           data-testid={`logic-node-field-${spec.name}`}
+          disabled={editingPaused}
           type={spec.kind === "number" ? "number" : "text"}
           step={spec.kind === "number" ? "any" : undefined}
           defaultValue={textValue}
@@ -985,10 +1177,41 @@ export default function LogicGraphEditor({
           <div key={line}>{line}</div>
         ))}
         <div>Scene editing remains operational.</div>
+        {degradedPreserved && lastValidLogicGraph !== null && (
+          <div data-testid="logic-read-health-preserved">
+            Showing the last valid graph "{lastValidLogicGraph.asset_id}";
+            editing is paused until the bridge reconnects.
+          </div>
+        )}
+        <button
+          type="button"
+          data-testid="logic-read-health-retry"
+          onClick={() => {
+            void refreshGraph({ force: true });
+            void refreshLogState({ force: true });
+            void refreshDescriptors({ force: true });
+          }}
+          style={{
+            marginTop: 4,
+            padding: "2px 8px",
+            borderRadius: 4,
+            border: "1px solid #c9a227",
+            background: "#fff",
+            cursor: "pointer",
+            fontSize: 12,
+            fontFamily: "inherit",
+          }}
+        >
+          Reconnect logic reads
+        </button>
       </div>
     ) : null;
 
-  if (!pickerDone) {
+  // TASK-780 (AC3): a preserved last-valid graph takes the canvas
+  // branch even on a fresh (remounted) editor whose picker was never
+  // completed in this mount; with no valid graph yet, the picker
+  // branch below is unchanged (TASK-595).
+  if (!pickerDone && !degradedPreserved) {
     return renderSurface(
       <div
         style={{
@@ -1075,6 +1298,7 @@ export default function LogicGraphEditor({
               key={item.nodeTypeId}
               type="button"
               data-testid={`logic-palette-item-${item.nodeTypeId}`}
+              disabled={editingPaused}
               aria-label={`Add ${item.displayName} node`}
               draggable
               onDragStart={(e) => {
@@ -1132,9 +1356,21 @@ export default function LogicGraphEditor({
         <div style={{ fontSize: 11, color: "#888", marginBottom: 8 }}>
           {selectedNode.node_type_id} · {selectedNode.node_id}
         </div>
-        {selectedDescriptor === null ? (
+        {selectedDescriptor === null &&
+        descriptors.length === 0 &&
+        health.descriptors.status === "available" ? (
           <div style={{ fontSize: 12, color: "#666" }}>
             Loading node fields…
+          </div>
+        ) : selectedDescriptor === null ? (
+          <div
+            data-testid="logic-node-inspector-incompatible"
+            style={{ fontSize: 12, color: "#8b1a1a" }}
+          >
+            Node type "{selectedNode.node_type_id}" is incompatible with this
+            destination (editor): no descriptor is loaded for it. The node stays
+            on the canvas and in the saved graph; reconnect the logic reads to
+            inspect its fields.
           </div>
         ) : selectedFieldSpecs.length === 0 ? (
           <div
@@ -1149,6 +1385,7 @@ export default function LogicGraphEditor({
         <button
           type="button"
           data-testid="logic-delete-node-btn"
+          disabled={editingPaused}
           onClick={() => void deleteSelectedNode()}
           style={{
             width: "100%",
@@ -1277,7 +1514,7 @@ export default function LogicGraphEditor({
             type="button"
             data-testid="logic-undo-btn"
             aria-label="Undo last logic edit"
-            disabled={!logState.can_undo}
+            disabled={!logState.can_undo || editingPaused}
             title={
               logState.can_undo
                 ? "Undo last logic edit"
@@ -1300,7 +1537,7 @@ export default function LogicGraphEditor({
             type="button"
             data-testid="logic-redo-btn"
             aria-label="Redo last logic edit"
-            disabled={!logState.can_redo}
+            disabled={!logState.can_redo || editingPaused}
             title={
               logState.can_redo
                 ? "Redo last logic edit"
@@ -1384,6 +1621,7 @@ export default function LogicGraphEditor({
               <button
                 type="button"
                 data-testid="logic-disconnect-edge-btn"
+                disabled={editingPaused}
                 onClick={() => void disconnectSelectedEdge()}
                 style={{
                   padding: "4px 8px",
@@ -1499,10 +1737,18 @@ export default function LogicGraphEditor({
             // paint above so dropping does not change the line.
             connectionLineStyle={{ stroke: "#555555", strokeWidth: 2 }}
             autoPanOnConnect={false}
-            fitView
+            fitView={preservedViewport === null}
+            defaultViewport={preservedViewport ?? undefined}
+            onMove={(_event, viewport) => saveViewport(viewport)}
+            onMoveEnd={(_event, viewport) => saveViewport(viewport)}
             style={{ background: "#f5f5f5" }}
           >
-            <FitOnNodeCount />
+            <FitOnNodeCount skipFit={preservedViewport !== null} />
+            {explanation !== null && (
+              <CenterOnExplainedNodes
+                nodeIds={explanation.highlighted_node_ids}
+              />
+            )}
             <Background />
             <Controls />
             {!narrowLayout && <MiniMap />}
