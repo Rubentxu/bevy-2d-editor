@@ -25,8 +25,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use bevy::prelude::*;
-use editor_bevy::adapter_impls::playtest_app::BevyDocumentPlayback;
-use editor_bevy::operation_log::ProcessorApply;
 use editor_application::changeset_service::ChangeSetService;
 use editor_application::playtest::{
     CorrectionOutcome, CorrectionRefusalKind, HypothesisKind, HypothesisSupport, correction_for,
@@ -34,6 +32,8 @@ use editor_application::playtest::{
 };
 use editor_application::playtest_cli::execute;
 use editor_application::scene_service::SceneService;
+use editor_bevy::adapter_impls::playtest_app::BevyDocumentPlayback;
+use editor_bevy::operation_log::ProcessorApply;
 use editor_model::ComponentInstance;
 use editor_model::SceneDocument;
 use editor_model::document::Entity;
@@ -348,8 +348,14 @@ fn correction_for_document_drift_is_proposed_never_applied_without_permission() 
         doc_bytes_before,
         "correction_for borrows the document immutably"
     );
-    assert_eq!(change_set.origin, editor_model::transaction::ChangeOrigin::Agent);
-    assert_eq!(change_set.actor, editor_model::Principal::Agent("playtest-copilot".to_string()));
+    assert_eq!(
+        change_set.origin,
+        editor_model::transaction::ChangeOrigin::Agent
+    );
+    assert_eq!(
+        change_set.actor,
+        editor_model::Principal::Agent("playtest-copilot".to_string())
+    );
     assert!(change_set.base_revision.is_some(), "CAS-guarded proposal");
     let ops = change_set.typed_ops().expect("ops are typed Commands");
     assert_eq!(ops.len(), 1);
@@ -454,7 +460,10 @@ fn cli_propose_correction_on_seeded_tamper_refuses_typed_and_stages_nothing() {
         "--document",
         document_path.to_str().unwrap(),
     ]);
-    assert_eq!(code, 1, "diverged without a supported correction: {out} {stderr}");
+    assert_eq!(
+        code, 1,
+        "diverged without a supported correction: {out} {stderr}"
+    );
     assert_eq!(
         out["applied"],
         json!(false),
@@ -482,8 +491,14 @@ fn cli_propose_correction_on_seeded_tamper_refuses_typed_and_stages_nothing() {
             .find(|h| h["kind"] == json!(kind))
             .unwrap_or_else(|| panic!("hypothesis {kind} present: {hypotheses:?}"))
     };
-    assert_eq!(find("recorded_input_difference")["support"], json!("compatible"));
-    assert_eq!(find("document_translation_drift")["support"], json!("compatible"));
+    assert_eq!(
+        find("recorded_input_difference")["support"],
+        json!("compatible")
+    );
+    assert_eq!(
+        find("document_translation_drift")["support"],
+        json!("compatible")
+    );
     assert!(
         hypotheses
             .iter()
@@ -566,9 +581,8 @@ fn propose_correction_core_outcomes_hint_laziness_and_label_parity() {
     let mut tampered = record_reference_replay();
     tampered.ticks[1].input = TickInput::LEFT;
     let tampered_text = tampered.to_json();
-    let refused =
-        propose_correction(&tampered_text, &doc, 2, EntityIdHint::Absent, now_ms)
-            .expect("diverged replay diagnoses");
+    let refused = propose_correction(&tampered_text, &doc, 2, EntityIdHint::Absent, now_ms)
+        .expect("diverged replay diagnoses");
     match &refused {
         ProposeCorrectionOutcome::Diverged(diverged) => {
             assert_eq!(diverged.first_divergent_tick, 1);
@@ -583,14 +597,8 @@ fn propose_correction_core_outcomes_hint_laziness_and_label_parity() {
     }
 
     // ...but on a diverged replay the malformed hint surfaces typed.
-    let err = propose_correction(
-        &tampered_text,
-        &doc,
-        2,
-        EntityIdHint::InvalidType,
-        now_ms,
-    )
-    .expect_err("diverged replay surfaces a malformed hint");
+    let err = propose_correction(&tampered_text, &doc, 2, EntityIdHint::InvalidType, now_ms)
+        .expect_err("diverged replay surfaces a malformed hint");
     assert_eq!(err, ProposeCorrectionError::InvalidEntityIdArgument);
     assert_eq!(
         ProposeCorrectionError::INVALID_ENTITY_ID_MESSAGE,
@@ -751,8 +759,12 @@ fn lab_win_script() -> Vec<TickInput> {
 /// A recording of the WIN script over the Composition Lab — a
 /// real SDK-built user project, not the reference Lab.
 fn record_lab_project_replay(doc: &SceneDocument) -> Replay {
-    editor_application::playtest::record_document_replay(doc, &lab_win_script(), &BevyDocumentPlayback)
-        .expect("document recording finishes")
+    editor_application::playtest::record_document_replay(
+        doc,
+        &lab_win_script(),
+        &BevyDocumentPlayback,
+    )
+    .expect("document recording finishes")
 }
 
 #[test]
@@ -776,8 +788,8 @@ fn document_replay_verifies_over_its_own_project_by_service_and_cli() {
     );
 
     // Service (what SDK/MCP call): same envelope contract as the Lab.
-    let envelope =
-        verify_replay_document_text(&replay.to_json(), &doc, 2, &BevyDocumentPlayback).expect("document text verify runs");
+    let envelope = verify_replay_document_text(&replay.to_json(), &doc, 2, &BevyDocumentPlayback)
+        .expect("document text verify runs");
     assert_eq!(envelope["ok"], json!(true));
     assert_eq!(envelope["outcome"], json!("verified"), "{envelope}");
     assert_eq!(envelope["world"]["kind"], json!("document"));
@@ -843,8 +855,8 @@ fn document_replay_foreign_worlds_fail_typed_world_mismatch_never_pass() {
             }
         }
     }
-    let err =
-        verify_replay_document(&replay, &altered, 2, &BevyDocumentPlayback).expect_err("foreign document must not verify");
+    let err = verify_replay_document(&replay, &altered, 2, &BevyDocumentPlayback)
+        .expect_err("foreign document must not verify");
     assert_eq!(err.code.as_str(), "world_mismatch", "{err}");
     assert!(
         err.message.contains(&replay.header.world_fingerprint),
@@ -1127,7 +1139,10 @@ fn diagnosis_duplicate_names_resolve_by_authored_value_or_refuse_ambiguous() {
     );
     let op_text = proposed_target(&diagnosis);
     assert!(op_text.contains("\"ent-a\""), "targets ent-a: {op_text}");
-    assert!(!op_text.contains("ent-b"), "never aims at the other duplicate: {op_text}");
+    assert!(
+        !op_text.contains("ent-b"),
+        "never aims at the other duplicate: {op_text}"
+    );
 
     // Neither authored value matches playback: identity is
     // ambiguous and the refusal names every candidate StableId.
@@ -1152,13 +1167,9 @@ fn diagnosis_duplicate_names_resolve_by_authored_value_or_refuse_ambiguous() {
     // Explicit StableId targeting: ent-b resolves as the observed
     // entity, but its authored 700 does not support drift.
     let doc = dup_doc(500.0, 700.0);
-    let diagnosis = diagnose_divergence_for_entity(
-        &doc,
-        &report,
-        &StableId::new("ent-b"),
-        1_700_000_000_000,
-    )
-    .expect("diagnosis builds");
+    let diagnosis =
+        diagnose_divergence_for_entity(&doc, &report, &StableId::new("ent-b"), 1_700_000_000_000)
+            .expect("diagnosis builds");
     assert_eq!(
         diagnosis.observation.entity_id,
         Some(StableId::new("ent-b"))
@@ -1171,13 +1182,9 @@ fn diagnosis_duplicate_names_resolve_by_authored_value_or_refuse_ambiguous() {
     }
 
     // Explicit id on the supporting duplicate proposes for it.
-    let diagnosis = diagnose_divergence_for_entity(
-        &doc,
-        &report,
-        &StableId::new("ent-a"),
-        1_700_000_000_000,
-    )
-    .expect("diagnosis builds");
+    let diagnosis =
+        diagnose_divergence_for_entity(&doc, &report, &StableId::new("ent-a"), 1_700_000_000_000)
+            .expect("diagnosis builds");
     assert!(proposed_target(&diagnosis).contains("\"ent-a\""));
 
     // Unknown id and wrong-entity id refuse typed, never guess.
@@ -1255,13 +1262,19 @@ fn diagnosis_missing_entity_refuses_typed_without_translation_correction() {
     let doc = player_doc(0.0);
     let diagnosis =
         diagnose_divergence(&doc, &report, 1_700_000_000_000).expect("diagnosis builds");
-    assert_eq!(diagnosis.observation.difference_kind, "entity_missing_in_playback");
+    assert_eq!(
+        diagnosis.observation.difference_kind,
+        "entity_missing_in_playback"
+    );
     assert_eq!(
         diagnosis.observation.entity_id,
         Some(StableId::new("ent-player")),
         "presence observation still resolves by StableId"
     );
-    assert_eq!(diagnosis.hypotheses[0].kind, HypothesisKind::WorldConstructionDifference);
+    assert_eq!(
+        diagnosis.hypotheses[0].kind,
+        HypothesisKind::WorldConstructionDifference
+    );
     assert_eq!(
         diagnosis.hypotheses[0].support,
         HypothesisSupport::Compatible
@@ -1276,4 +1289,3 @@ fn diagnosis_missing_entity_refuses_typed_without_translation_correction() {
         other => panic!("expected typed refusal, got {other:?}"),
     }
 }
-

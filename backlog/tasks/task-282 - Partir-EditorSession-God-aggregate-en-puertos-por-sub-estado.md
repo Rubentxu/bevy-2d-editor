@@ -4,14 +4,19 @@ title: Partir EditorSession (God aggregate) en puertos por sub-estado
 status: Done
 assignee: []
 created_date: '2026-12-24T15:43:40Z'
-updated_date: '2026-12-24T17:28:15Z'
+updated_date: '2026-12-25T09:19:34Z'
 labels:
   - audit-2026-12
   - architecture
+  - area:architecture
+  - clase:task
+  - oleada:audit-2026-12
+  - sin-hito
 dependencies: []
 references:
   - docs/audit-2026-12-architecture.md
 priority: medium
+type: task
 ordinal: 282000
 ---
 

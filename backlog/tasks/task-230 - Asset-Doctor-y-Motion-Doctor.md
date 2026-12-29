@@ -4,14 +4,19 @@ title: Asset Doctor y Motion Doctor
 status: Done
 assignee: []
 created_date: '2026-12-23T20:45:51Z'
-updated_date: '2026-12-24T00:21:05Z'
-labels: []
+updated_date: '2026-12-25T09:19:05Z'
+labels:
+  - area:rust
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies:
   - TASK-208
   - TASK-214
   - TASK-223
   - TASK-224
 priority: high
+type: task
 ordinal: 230000
 ---
 

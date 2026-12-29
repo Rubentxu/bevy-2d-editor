@@ -4,13 +4,18 @@ title: Autoridad canónica de rigs y migración
 status: Done
 assignee: []
 created_date: '2026-12-24T11:30:20Z'
-updated_date: '2026-12-24T14:12:44Z'
+updated_date: '2026-12-25T09:19:27Z'
 labels:
   - agent-first
   - creative-composition
   - delivery:core
+  - area:rust
+  - clase:task
+  - oleada:agent-first
+  - sin-hito
 dependencies: []
 priority: high
+type: task
 ordinal: 258000
 ---
 

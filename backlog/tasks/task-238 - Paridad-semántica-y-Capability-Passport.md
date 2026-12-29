@@ -4,12 +4,17 @@ title: Paridad semántica y Capability Passport
 status: Done
 assignee: []
 created_date: '2026-12-24T08:52:45Z'
-updated_date: '2026-12-24T14:12:20Z'
-labels: []
+updated_date: '2026-12-25T09:19:05Z'
+labels:
+  - area:rust
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies:
   - TASK-236
   - TASK-237
 priority: high
+type: task
 ordinal: 238000
 ---
 

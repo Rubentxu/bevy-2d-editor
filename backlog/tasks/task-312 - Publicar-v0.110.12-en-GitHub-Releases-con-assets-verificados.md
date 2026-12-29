@@ -4,14 +4,19 @@ title: Publicar v0.110.12 en GitHub Releases con assets verificados
 status: Done
 assignee: []
 created_date: '2026-12-24T15:48:59Z'
-updated_date: '2026-12-24T15:53:24Z'
+updated_date: '2026-12-25T09:19:32Z'
 labels:
   - distribution
   - release
+  - area:tooling
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies: []
 references:
   - docs/distribution-plan.md
 priority: high
+type: task
 ordinal: 312000
 ---
 

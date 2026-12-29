@@ -4,15 +4,20 @@ title: SBOM y firma de la release (CycloneDX + valoración Sigstore)
 status: Done
 assignee: []
 created_date: '2026-12-24T15:49:48Z'
-updated_date: '2026-12-24T18:16:22Z'
+updated_date: '2026-12-25T09:19:32Z'
 labels:
   - distribution
   - integrity
+  - area:tooling
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies:
   - TASK-312
 references:
   - docs/distribution-plan.md
 priority: low
+type: task
 ordinal: 318000
 ---
 

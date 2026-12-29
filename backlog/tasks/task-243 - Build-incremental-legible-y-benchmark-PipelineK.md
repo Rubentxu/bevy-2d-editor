@@ -4,10 +4,15 @@ title: Build incremental legible y benchmark PipelineK
 status: Done
 assignee: []
 created_date: '2026-12-24T08:53:20Z'
-updated_date: '2026-12-24T14:12:27Z'
-labels: []
+updated_date: '2026-12-25T09:19:31Z'
+labels:
+  - area:tooling
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies: []
 priority: medium
+type: task
 ordinal: 243000
 ---
 

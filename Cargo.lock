@@ -2711,7 +2711,6 @@ name = "editor-model"
 version = "0.110.13"
 dependencies = [
  "hex",
- "libm",
  "rand 0.9.4",
  "serde",
  "serde_json",

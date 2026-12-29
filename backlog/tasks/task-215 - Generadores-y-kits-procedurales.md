@@ -4,12 +4,17 @@ title: Generadores y kits procedurales
 status: Done
 assignee: []
 created_date: '2026-12-23T20:43:44Z'
-updated_date: '2026-12-23T22:01:49Z'
-labels: []
+updated_date: '2026-12-25T09:19:03Z'
+labels:
+  - area:rust
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies:
   - TASK-208
   - TASK-195
 priority: high
+type: task
 ordinal: 215000
 ---
 

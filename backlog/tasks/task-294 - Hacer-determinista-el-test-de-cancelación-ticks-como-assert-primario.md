@@ -4,14 +4,19 @@ title: 'Hacer determinista el test de cancelación: ticks como assert primario'
 status: Done
 assignee: []
 created_date: '2026-12-24T15:45:54Z'
-updated_date: '2026-12-24T15:59:40Z'
+updated_date: '2026-12-25T09:19:33Z'
 labels:
   - audit-2026-12
   - testing
+  - area:testing
+  - clase:task
+  - oleada:audit-2026-12
+  - sin-hito
 dependencies: []
 references:
   - docs/audit-2026-12-testing.md
 priority: medium
+type: task
 ordinal: 294000
 ---
 

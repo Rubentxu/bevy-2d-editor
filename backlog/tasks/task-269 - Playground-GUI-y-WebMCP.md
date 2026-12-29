@@ -4,14 +4,19 @@ title: Playground GUI y WebMCP
 status: Done
 assignee: []
 created_date: '2026-12-24T13:55:29Z'
-updated_date: '2026-12-24T14:59:07Z'
+updated_date: '2026-12-25T09:19:28Z'
 labels:
   - agent-first
   - creative-composition
   - functional-consolidation
+  - area:rust
+  - clase:task
+  - oleada:agent-first
+  - sin-hito
 dependencies:
   - TASK-263
 priority: high
+type: task
 ordinal: 269000
 ---
 

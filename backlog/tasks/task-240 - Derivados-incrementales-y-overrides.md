@@ -4,12 +4,17 @@ title: Derivados incrementales y overrides
 status: Done
 assignee: []
 created_date: '2026-12-24T08:52:59Z'
-updated_date: '2026-12-24T14:12:22Z'
-labels: []
+updated_date: '2026-12-25T09:19:05Z'
+labels:
+  - area:rust
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies:
   - TASK-235
   - TASK-239
 priority: medium
+type: task
 ordinal: 240000
 ---
 

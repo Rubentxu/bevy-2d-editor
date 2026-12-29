@@ -584,8 +584,14 @@ mod tests {
         let built = build_import_change_set(&importer, "test.ldtk", b"bytes", 42)
             .expect("one draft + one op must build");
         assert_eq!(built.importer_id, "test.stub");
-        assert_eq!(built.change_set.origin, editor_model::transaction::ChangeOrigin::Importer);
-        assert_eq!(built.change_set.actor, editor_model::Principal::Importer("test.stub".to_string()));
+        assert_eq!(
+            built.change_set.origin,
+            editor_model::transaction::ChangeOrigin::Importer
+        );
+        assert_eq!(
+            built.change_set.actor,
+            editor_model::Principal::Importer("test.stub".to_string())
+        );
         assert_eq!(built.change_set.ops.len(), 1);
         assert_eq!(built.change_set.submitted_at_ms, 42);
         // The typed principal round-trips through the strict parser.

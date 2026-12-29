@@ -4,16 +4,21 @@ title: Playtest Copilot y replay accionable
 status: Done
 assignee: []
 created_date: '2026-12-24T11:26:34Z'
-updated_date: '2026-12-24T14:12:39Z'
+updated_date: '2026-12-25T09:19:27Z'
 labels:
   - agent-first
   - creative-composition
   - delivery:core
+  - area:rust
+  - clase:task
+  - oleada:agent-first
+  - sin-hito
 dependencies:
   - TASK-248
   - TASK-249
   - TASK-259
 priority: high
+type: task
 ordinal: 254000
 ---
 

@@ -4,14 +4,19 @@ title: Paridad y descubrimiento contextual de superficies PG
 status: Done
 assignee: []
 created_date: '2026-12-24T13:55:45Z'
-updated_date: '2026-12-24T15:04:47Z'
+updated_date: '2026-12-25T09:19:28Z'
 labels:
   - agent-first
   - creative-composition
   - functional-consolidation
+  - area:rust
+  - clase:task
+  - oleada:agent-first
+  - sin-hito
 dependencies:
   - TASK-269
 priority: medium
+type: task
 ordinal: 271000
 ---
 

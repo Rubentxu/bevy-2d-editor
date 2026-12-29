@@ -307,10 +307,15 @@ mod tests {
             .annotate(&doc, None, &note(stale))
             .expect_err("stale snapshot must not annotate");
         assert_eq!(err.code().as_str(), "revision_conflict");
-        assert!(service.annotations().is_empty(), "nothing stored on conflict");
+        assert!(
+            service.annotations().is_empty(),
+            "nothing stored on conflict"
+        );
 
         let fresh = Selection::single(SemanticRef::for_entity(&doc, StableId::new("hero")));
-        let ann = service.annotate(&doc, None, &note(fresh)).expect("annotates");
+        let ann = service
+            .annotate(&doc, None, &note(fresh))
+            .expect("annotates");
         assert_eq!(ann.body, "cape physics pending");
         assert_eq!(service.annotations().len(), 1);
     }

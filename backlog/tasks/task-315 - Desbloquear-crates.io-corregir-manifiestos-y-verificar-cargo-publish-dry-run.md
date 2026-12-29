@@ -6,7 +6,7 @@ title: >-
 status: Done
 assignee: []
 created_date: '2026-12-24T15:49:24Z'
-updated_date: '2026-12-24T18:35:44Z'
+updated_date: '2026-12-24T19:34:40Z'
 labels:
   - distribution
   - registry
@@ -29,3 +29,9 @@ ordinal: 315000
 - [ ] #1 cargo publish --dry-run pasa por crate en el orden del grafo, sin errores de manifiesto ni de resolución
 - [x] #2 La publicación real queda hecha con cuenta del operador o registrada como bloqueada con la causa exacta
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Auditoría 2026-12-24 (consultado crates.io): el nombre de crate ai-proxy ya está tomado por otro proyecto (v0.0.2-rc.17); los otros 8 nombres están libres pero sin marca. AC#1 sigue sin marcar. Decisión pendiente en TASK-348.
+<!-- SECTION:NOTES:END -->

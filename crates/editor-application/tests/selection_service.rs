@@ -19,14 +19,14 @@
 //! proven end-to-end for rig ops in `rig_parity.rs`).
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use editor_application::SelectionService;
 use editor_application::scene_cli::{ExecResult, execute};
-use editor_bevy::operation_log::ProcessorApply;
 use editor_application::scene_service::{SceneService, canonical_scene_bytes};
+use editor_bevy::operation_log::ProcessorApply;
 use editor_model::SceneDocument;
 use editor_model::composition::SpaceKind;
 use editor_model::document::{Entity, Vec2};
@@ -40,9 +40,7 @@ use editor_model::rig_studio::RigStudioState;
 use editor_model::rig_templates::{RigTemplateKind, RigTemplateParams};
 use editor_model::scene_asset::SceneAssetRole;
 use editor_model::scene_asset_catalog::{SceneAssetCatalog, SceneAssetCatalogEntry};
-use editor_model::semantic_selection::{
-    NewAnnotation, Selection, SemanticIntent, SemanticRef,
-};
+use editor_model::semantic_selection::{NewAnnotation, Selection, SemanticIntent, SemanticRef};
 use serde_json::{Value, json};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -52,7 +50,10 @@ struct TempDir(PathBuf);
 impl TempDir {
     fn new(tag: &str) -> Self {
         let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
         let path = std::env::temp_dir().join(format!(
             "bevy2d-selection-{tag}-{}-{n}-{nanos}",
             std::process::id()
@@ -79,7 +80,11 @@ fn run(args: &[&str]) -> ExecResult {
 
 fn ok(args: &[&str]) -> Value {
     let out = run(args);
-    assert_eq!(out.exit_code, 0, "expected success for {args:?}, stderr: {}", out.stderr);
+    assert_eq!(
+        out.exit_code, 0,
+        "expected success for {args:?}, stderr: {}",
+        out.stderr
+    );
     serde_json::from_str(&out.stdout).expect("stdout is JSON")
 }
 
@@ -99,7 +104,12 @@ fn project_with_scene(dir: &Path) -> (SceneService, SceneDocument, StableId, Sta
     let info = service.create(SCENE, "main", None).expect("create scene");
     let state = RigStudioState::from_template(
         RigTemplateKind::Biped,
-        &RigTemplateParams { size: 180.0, segments: 2, limb_pairs: 0, limb_segments: 0 },
+        &RigTemplateParams {
+            size: 180.0,
+            segments: 2,
+            limb_pairs: 0,
+            limb_segments: 0,
+        },
         42,
     )
     .expect("template rig");
@@ -117,7 +127,9 @@ fn project_with_scene(dir: &Path) -> (SceneService, SceneDocument, StableId, Sta
         extension_data: Default::default(),
     });
     doc.set_rig_studio(Some(state));
-    service.save(SCENE, &doc, Some(&info.revision)).expect("save scene");
+    service
+        .save(SCENE, &doc, Some(&info.revision))
+        .expect("save scene");
     let (_, parsed) = service.open(SCENE).expect("reopen scene");
     (service, parsed, instance, bone)
 }
@@ -129,7 +141,10 @@ fn stamped_selection(doc: &SceneDocument, instance: &StableId, bone: &StableId) 
         SemanticRef::for_region(
             doc,
             SpaceKind::World,
-            Bounds { min: Vec2::new(-5.0, -5.0), max: Vec2::new(5.0, 5.0) },
+            Bounds {
+                min: Vec2::new(-5.0, -5.0),
+                max: Vec2::new(5.0, 5.0),
+            },
         ),
     ])
 }
@@ -141,7 +156,9 @@ fn gui_port_and_sdk_resolve_the_same_selection_to_the_same_objects() {
     let selection = stamped_selection(&doc, &instance, &bone);
 
     // SDK route: stored scene + project catalog.
-    let sdk_resolved = service.resolve_selection_at(SCENE, &selection).expect("sdk resolves");
+    let sdk_resolved = service
+        .resolve_selection_at(SCENE, &selection)
+        .expect("sdk resolves");
     assert_eq!(sdk_resolved.len(), 3);
 
     // GUI route: the registered port trait object, against the
@@ -150,7 +167,9 @@ fn gui_port_and_sdk_resolve_the_same_selection_to_the_same_objects() {
     let port: Arc<dyn SelectionServicePort> = concrete.clone();
     register_selection_service(port);
     let gui = with_selection_service().expect("port registered");
-    let gui_resolved = gui.resolve_selection(&doc, None, &selection).expect("gui resolves");
+    let gui_resolved = gui
+        .resolve_selection(&doc, None, &selection)
+        .expect("gui resolves");
 
     assert_eq!(gui_resolved, sdk_resolved);
     for (g, s) in gui_resolved.iter().zip(&sdk_resolved) {
@@ -163,7 +182,9 @@ fn gui_port_and_sdk_resolve_the_same_selection_to_the_same_objects() {
         "hero walks right",
         selection.clone(),
     );
-    let via_intent = service.resolve_intent_at(SCENE, &intent).expect("intent resolves");
+    let via_intent = service
+        .resolve_intent_at(SCENE, &intent)
+        .expect("intent resolves");
     assert_eq!(via_intent, sdk_resolved);
 }
 
@@ -179,7 +200,9 @@ fn stale_reference_is_typed_conflict_on_sdk_and_cli_and_writes_nothing() {
     let (_, mut moved) = service.open(SCENE).expect("reopen");
     moved.entities[0].name = "HeroMoved".to_string();
     let before = service.get(SCENE).expect("info before move");
-    service.save(SCENE, &moved, Some(&before.revision)).expect("save move");
+    service
+        .save(SCENE, &moved, Some(&before.revision))
+        .expect("save move");
     let after_move = service.get(SCENE).expect("info after move");
     assert_ne!(before.revision, after_move.revision);
 
@@ -191,7 +214,10 @@ fn stale_reference_is_typed_conflict_on_sdk_and_cli_and_writes_nothing() {
         editor_application::SelectionStoreError::Selection(e) => {
             assert_eq!(e.code().as_str(), "revision_conflict");
             assert_eq!(e.error_object()["target_kind"], "entity");
-            assert_eq!(e.error_object()["actual_revision"], editor_model::document_revision(&moved));
+            assert_eq!(
+                e.error_object()["actual_revision"],
+                editor_model::document_revision(&moved)
+            );
         }
         other => panic!("expected selection conflict, got {other:?}"),
     }
@@ -216,7 +242,10 @@ fn stale_reference_is_typed_conflict_on_sdk_and_cli_and_writes_nothing() {
     );
 
     // The failed resolutions wrote nothing.
-    assert_eq!(service.get(SCENE).expect("info after").revision, after_move.revision);
+    assert_eq!(
+        service.get(SCENE).expect("info after").revision,
+        after_move.revision
+    );
 }
 
 #[test]
@@ -240,8 +269,14 @@ fn annotate_never_modifies_the_project_on_any_route() {
     // SDK route.
     let ann = service.annotate_at(SCENE, &note).expect("sdk annotates");
     assert_eq!(ann.id.as_str(), "note1");
-    assert_eq!(std::fs::read(&scene_file).expect("scene bytes after sdk"), bytes_before);
-    assert_eq!(service.get(SCENE).expect("revision after sdk").revision, revision_before);
+    assert_eq!(
+        std::fs::read(&scene_file).expect("scene bytes after sdk"),
+        bytes_before
+    );
+    assert_eq!(
+        service.get(SCENE).expect("revision after sdk").revision,
+        revision_before
+    );
 
     // Port (GUI bridge) route: book grows, document bytes do not move.
     let concrete = Arc::new(SelectionService::new());
@@ -252,7 +287,10 @@ fn annotate_never_modifies_the_project_on_any_route() {
     gui.annotate(&doc, None, &note).expect("port annotates");
     assert_eq!(concrete.annotations().len(), 1);
     assert_eq!(canonical_scene_bytes(&doc), doc_bytes_before);
-    assert_eq!(std::fs::read(&scene_file).expect("scene bytes after port"), bytes_before);
+    assert_eq!(
+        std::fs::read(&scene_file).expect("scene bytes after port"),
+        bytes_before
+    );
 
     // CLI route: annotation in the envelope, project untouched.
     let note_json = serde_json::to_string(&note).expect("note serializes");
@@ -266,9 +304,18 @@ fn annotate_never_modifies_the_project_on_any_route() {
         &note_json,
     ]);
     assert_eq!(envelope["command"], "selection-annotate");
-    assert_eq!(envelope["annotation"]["body"], "cape layer sits above the scarf slot");
-    assert_eq!(std::fs::read(&scene_file).expect("scene bytes after cli"), bytes_before);
-    assert_eq!(service.get(SCENE).expect("revision after cli").revision, revision_before);
+    assert_eq!(
+        envelope["annotation"]["body"],
+        "cape layer sits above the scarf slot"
+    );
+    assert_eq!(
+        std::fs::read(&scene_file).expect("scene bytes after cli"),
+        bytes_before
+    );
+    assert_eq!(
+        service.get(SCENE).expect("revision after cli").revision,
+        revision_before
+    );
 }
 
 #[test]
@@ -296,7 +343,9 @@ fn asset_ref_resolves_against_project_catalog() {
         &catalog,
         AssetId::new("id_heroasset"),
     ));
-    let resolved = service.resolve_selection_at(SCENE, &selection).expect("asset resolves");
+    let resolved = service
+        .resolve_selection_at(SCENE, &selection)
+        .expect("asset resolves");
     match &resolved[0].target {
         editor_model::semantic_selection::ResolvedTarget::Asset { logical_path, .. } => {
             assert_eq!(logical_path, "assets/hero");

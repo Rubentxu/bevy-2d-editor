@@ -77,7 +77,9 @@ mod bsn_gate {
 const DEMO_DIR: &str = "../../examples/composable-demo";
 
 fn demo_path(rel: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(DEMO_DIR).join(rel)
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join(DEMO_DIR)
+        .join(rel)
 }
 
 /// Parse a versioned input script (same tokens as `play-scene`).
@@ -207,7 +209,11 @@ fn hop_pickups_wins_and_grounded_run_loses_on_hazard() {
 
     let lose = parse_script("scripts/hop-pickups-lose-hazard.txt");
     let (_, state) = run_headless("hop-pickups", &lose);
-    assert_eq!(state.outcome, MatchOutcome::LoseHazard, "hop LOSE: {state:?}");
+    assert_eq!(
+        state.outcome,
+        MatchOutcome::LoseHazard,
+        "hop LOSE: {state:?}"
+    );
     assert_eq!(state.outcome_tick, Some(6), "hop hazard LOSE tick");
     assert_eq!(state.score, 1, "grounded pickup already collected");
 }
@@ -224,7 +230,11 @@ fn patrol_dodge_wins_with_timed_jump_and_grounded_run_loses() {
 
     let lose = parse_script("scripts/patrol-dodge-lose-enemy.txt");
     let (_, state) = run_headless("patrol-dodge", &lose);
-    assert_eq!(state.outcome, MatchOutcome::LoseEnemy, "patrol LOSE: {state:?}");
+    assert_eq!(
+        state.outcome,
+        MatchOutcome::LoseEnemy,
+        "patrol LOSE: {state:?}"
+    );
     assert_eq!(state.outcome_tick, Some(11), "patrol enemy LOSE tick");
     assert_eq!(state.score, 1);
 }
@@ -242,12 +252,20 @@ fn score_gate_requires_every_pickup_and_idle_loses() {
     // Reaching the goal without the pickup must NOT win.
     let gate = parse_script("scripts/score-gate-gate.txt");
     let (_, state) = run_headless("score-gate", &gate);
-    assert_eq!(state.outcome, MatchOutcome::Playing, "gate holds: {state:?}");
+    assert_eq!(
+        state.outcome,
+        MatchOutcome::Playing,
+        "gate holds: {state:?}"
+    );
     assert_eq!(state.score, 0);
 
     let lose = parse_script("scripts/score-gate-lose-enemy.txt");
     let (_, state) = run_headless("score-gate", &lose);
-    assert_eq!(state.outcome, MatchOutcome::LoseEnemy, "gate LOSE: {state:?}");
+    assert_eq!(
+        state.outcome,
+        MatchOutcome::LoseEnemy,
+        "gate LOSE: {state:?}"
+    );
     assert_eq!(state.outcome_tick, Some(15), "idle enemy LOSE tick");
     assert_eq!(state.score, 0);
 }
@@ -314,10 +332,7 @@ fn run_bsn_win(spawn: fn(Commands), script: &[TickInput]) -> MatchState {
 
 #[test]
 fn bsn_exports_reproduce_each_win() {
-    let hop = run_bsn_win(
-        spawn_hop_all,
-        &parse_script("scripts/hop-pickups-win.txt"),
-    );
+    let hop = run_bsn_win(spawn_hop_all, &parse_script("scripts/hop-pickups-win.txt"));
     assert_eq!(hop.outcome, MatchOutcome::Win, "BSN hop WIN: {hop:?}");
     assert_eq!(hop.outcome_tick, Some(11));
     assert_eq!(hop.score, 2);
@@ -326,14 +341,15 @@ fn bsn_exports_reproduce_each_win() {
         spawn_patrol_all,
         &parse_script("scripts/patrol-dodge-win.txt"),
     );
-    assert_eq!(patrol.outcome, MatchOutcome::Win, "BSN patrol WIN: {patrol:?}");
+    assert_eq!(
+        patrol.outcome,
+        MatchOutcome::Win,
+        "BSN patrol WIN: {patrol:?}"
+    );
     assert_eq!(patrol.outcome_tick, Some(15));
     assert_eq!(patrol.score, 2);
 
-    let gate = run_bsn_win(
-        spawn_gate_all,
-        &parse_script("scripts/score-gate-win.txt"),
-    );
+    let gate = run_bsn_win(spawn_gate_all, &parse_script("scripts/score-gate-win.txt"));
     assert_eq!(gate.outcome, MatchOutcome::Win, "BSN gate WIN: {gate:?}");
     assert_eq!(gate.outcome_tick, Some(15));
     assert_eq!(gate.score, 1);
@@ -343,14 +359,8 @@ fn bsn_exports_reproduce_each_win() {
 
 /// Per-entity BSN export (forest emit pattern): run the public
 /// emitter once per entity document, concatenated under one header.
-fn emit_scenario_bsn(
-    scenario: &str,
-    doc: &editor_bevy::scene_asset::SceneAssetDocument,
-) -> String {
-    let prefix = format!(
-        "composable_demo_{}",
-        scenario.replace('-', "_")
-    );
+fn emit_scenario_bsn(scenario: &str, doc: &editor_bevy::scene_asset::SceneAssetDocument) -> String {
+    let prefix = format!("composable_demo_{}", scenario.replace('-', "_"));
     let mut bodies: Vec<String> = Vec::new();
     let mut needs_anchor = false;
     for entity in &doc.entities {
@@ -542,18 +552,39 @@ fn author_hop_pickups(client: &mut SdkClient, dir: &str) {
         entities.push((
             id,
             "Pickup",
-            base_components("Pickup", x, y, 1.0, 1.0, sprite_json(0.95, 0.8, 0.2, "Center")),
+            base_components(
+                "Pickup",
+                x,
+                y,
+                1.0,
+                1.0,
+                sprite_json(0.95, 0.8, 0.2, "Center"),
+            ),
         ));
     }
     entities.push((
         "hazard",
         "Hazard",
-        base_components("Hazard", 140.0, 0.0, 1.0, 1.0, sprite_json(0.9, 0.15, 0.5, "Center")),
+        base_components(
+            "Hazard",
+            140.0,
+            0.0,
+            1.0,
+            1.0,
+            sprite_json(0.9, 0.15, 0.5, "Center"),
+        ),
     ));
     entities.push((
         "goal",
         "Goal",
-        base_components("Goal", 240.0, 40.0, 1.0, 1.0, sprite_json(0.4, 0.95, 0.95, "Center")),
+        base_components(
+            "Goal",
+            240.0,
+            40.0,
+            1.0,
+            1.0,
+            sprite_json(0.4, 0.95, 0.95, "Center"),
+        ),
     ));
     for (id, name, comps) in entities {
         client.args_ok(vec![
@@ -623,11 +654,7 @@ fn runtime_launch(client: &mut SdkClient) -> (String, SceneSnapshot, Value) {
         .expect("session id")
         .to_string();
     let snapshot = launched["snapshot"].clone();
-    (
-        session_id,
-        snapshot_from_json(&snapshot),
-        snapshot,
-    )
+    (session_id, snapshot_from_json(&snapshot), snapshot)
 }
 
 #[test]
@@ -664,13 +691,8 @@ fn hop_pickups_authored_from_empty_wins_and_reopens() {
         assert_eq!(final_snapshot["outcome_tick"], json!(11));
         assert_eq!(final_snapshot["score"], json!(2));
         let final_snap = snapshot_from_json(&final_snapshot);
-        assert_position_near(
-            &final_snap,
-            "Player",
-            [220.0, 40.0],
-            ANALYTIC_TOLERANCE,
-        )
-        .expect("persistent final player position");
+        assert_position_near(&final_snap, "Player", [220.0, 40.0], ANALYTIC_TOLERANCE)
+            .expect("persistent final player position");
         client.method_ok("runtime.close", json!({"session_id": session_id}));
         let _ = client.call(json!({"method": "session.close", "params": {}}));
     }

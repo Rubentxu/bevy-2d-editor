@@ -1081,12 +1081,6 @@ async function doInitEngine(
   bridgeApi.load_schema = (typeId: string) => wasm.load_schema(typeId);
   bridgeApi.delete_schema = (typeId: string) => wasm.delete_schema(typeId);
   bridgeApi.list_schemas = () => wasm.list_schemas();
-  // TASK-810: canonical entity creation templates resolved in Rust
-  // (composition + schema defaults). Registered only when the loaded
-  // module exposes the export (TASK-459 pattern).
-  if (typeof wasm.entity_create_templates === "function") {
-    bridgeApi.entity_create_templates = () => wasm.entity_create_templates();
-  }
   bridgeApi.register_schema = (json: string) =>
     wasm.register_schema_from_json(json);
   bridgeApi.unregister_schema = (typeId: string) =>
@@ -1654,14 +1648,6 @@ async function doInitEngine(
     opacity: number,
   ) => {
     const result = wasm.sprite_studio_set_layer_opacity(frame, layer, opacity);
-    emitSceneChanged();
-    return result;
-  };
-  bridgeApi.sprite_studio_set_frame_duration = (
-    frame: number,
-    durationMs: number,
-  ) => {
-    const result = wasm.sprite_studio_set_frame_duration(frame, durationMs);
     emitSceneChanged();
     return result;
   };

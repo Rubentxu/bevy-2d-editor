@@ -4,13 +4,17 @@ title: Caracterizar paridad kernel vs legacy con corpus de comandos
 status: Done
 assignee: []
 created_date: '2026-11-11T20:12:00Z'
-updated_date: '2026-11-11T20:13:00Z'
-labels: []
+updated_date: '2026-12-25T09:18:54Z'
+labels:
+  - area:rust
+  - clase:task
+  - oleada:roadmap-v1
 milestone: m-4
 dependencies:
   - TASK-4
 references:
   - docs/roadmaps/v1.0-stabilization.md#B2D-H4.01
+type: task
 ordinal: 20000
 ---
 

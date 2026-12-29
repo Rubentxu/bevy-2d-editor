@@ -4,14 +4,19 @@ title: Aceptación independiente R3 y reconciliación profesional
 status: Done
 assignee: []
 created_date: '2026-12-24T08:53:42Z'
-updated_date: '2026-12-24T14:12:31Z'
-labels: []
+updated_date: '2026-12-25T09:19:06Z'
+labels:
+  - area:rust
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies:
   - TASK-245
   - TASK-239
   - TASK-240
   - TASK-244
 priority: high
+type: task
 ordinal: 246000
 ---
 

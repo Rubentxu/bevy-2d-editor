@@ -122,7 +122,10 @@ fn persistent_server_args_runtime_cancel_and_export() {
         "runtime.launch",
         json!({ "path": "scenes/main.scene.json" }),
     );
-    let session_id = launched["session_id"].as_str().expect("session id").to_string();
+    let session_id = launched["session_id"]
+        .as_str()
+        .expect("session id")
+        .to_string();
     assert_eq!(launched["entity_count"], json!(1));
 
     let stepped = client.method_ok(
@@ -132,7 +135,10 @@ fn persistent_server_args_runtime_cancel_and_export() {
     let snapshot = &stepped["snapshot"];
     assert_eq!(snapshot["tick_count"], json!(3));
     let x = player_x(snapshot);
-    assert!((x - 60.0).abs() < 0.5, "player x after 3 right ticks ≈ 60, got {x}");
+    assert!(
+        (x - 60.0).abs() < 0.5,
+        "player x after 3 right ticks ≈ 60, got {x}"
+    );
 
     // input sets the held keys without ticking.
     let held = client.method_ok(
@@ -140,11 +146,12 @@ fn persistent_server_args_runtime_cancel_and_export() {
         json!({ "session_id": session_id, "input": {"left": true} }),
     );
     assert_eq!(held["left"], json!(true));
-    let inspected = client.method_ok(
-        "runtime.inspect",
-        json!({ "session_id": session_id }),
+    let inspected = client.method_ok("runtime.inspect", json!({ "session_id": session_id }));
+    assert_eq!(
+        inspected["tick_count"],
+        json!(3),
+        "input alone does not tick"
     );
-    assert_eq!(inspected["tick_count"], json!(3), "input alone does not tick");
 
     // Cancellable long run: start it, cancel from the same wire, and
     // prove it stopped early while the session stays responsive.
@@ -170,17 +177,24 @@ fn persistent_server_args_runtime_cancel_and_export() {
         executed < 10_000_000,
         "cancel stopped the run early, executed {executed}"
     );
-    let after_cancel = result["snapshot"]["tick_count"].as_u64().expect("tick_count");
-    assert_eq!(after_cancel, 3 + executed, "snapshot matches executed ticks");
+    let after_cancel = result["snapshot"]["tick_count"]
+        .as_u64()
+        .expect("tick_count");
+    assert_eq!(
+        after_cancel,
+        3 + executed,
+        "snapshot matches executed ticks"
+    );
 
     let cancel_response = client.read_response(cancel_id);
-    assert_eq!(cancel_response["ok"], json!(true), "cancel ok: {cancel_response}");
+    assert_eq!(
+        cancel_response["ok"],
+        json!(true),
+        "cancel ok: {cancel_response}"
+    );
 
     // Session still responsive after cancellation.
-    let inspected = client.method_ok(
-        "runtime.inspect",
-        json!({ "session_id": session_id }),
-    );
+    let inspected = client.method_ok("runtime.inspect", json!({ "session_id": session_id }));
     assert_eq!(inspected["tick_count"], json!(3 + executed));
 
     // Unknown session -> structured not_found.
@@ -208,25 +222,25 @@ fn persistent_server_args_runtime_cancel_and_export() {
         "reported size matches the artifact on disk"
     );
     let source = std::fs::read_to_string(&export_path).expect("export readable");
-    assert!(source.contains("Player"), "exported source includes the entity");
+    assert!(
+        source.contains("Player"),
+        "exported source includes the entity"
+    );
 
     // Close the runtime session, then the server process cleanly.
-    let closed = client.method_ok(
-        "runtime.close",
-        json!({ "session_id": session_id }),
-    );
+    let closed = client.method_ok("runtime.close", json!({ "session_id": session_id }));
     assert_eq!(closed["closed"], json!(true));
 
     let response = client.call(json!({ "method": "session.close", "params": {} }));
     assert_eq!(response["ok"], json!(true));
-    let status = client.try_wait()
-        .expect("poll child");
+    let status = client.try_wait().expect("poll child");
     // The executor breaks after answering close; give it a moment.
     let status = match status {
         Some(s) => s,
         None => {
             std::thread::sleep(Duration::from_millis(500));
-            client.try_wait()
+            client
+                .try_wait()
                 .expect("poll child after close")
                 .expect("child exits after session.close")
         }
@@ -388,7 +402,9 @@ fn persistent_server_runtime_causal_evidence() {
     let tick_dt = receipt["tick_dt_secs"].as_f64().expect("tick_dt_secs");
     assert!((tick_dt - 0.1).abs() < 1e-6, "tick dt ≈ 0.1, got {tick_dt}");
     assert_eq!(
-        receipt["outcome"]["failed"].as_str().expect("failed detail"),
+        receipt["outcome"]["failed"]
+            .as_str()
+            .expect("failed detail"),
         summary
     );
     assert_eq!(receipt["metrics"]["ticks_executed"], json!(1));
@@ -439,7 +455,8 @@ fn persistent_server_runtime_causal_evidence() {
     let response = client.call(json!({ "method": "session.close", "params": {} }));
     assert_eq!(response["ok"], json!(true));
     std::thread::sleep(Duration::from_millis(300));
-    let status = client.try_wait()
+    let status = client
+        .try_wait()
         .expect("poll child after close")
         .expect("child exits after session.close");
     assert!(status.success(), "clean shutdown, got {status}");
@@ -473,7 +490,10 @@ fn playtest_methods_verify_inspect_and_staged_correction() {
     // Intact recording verifies over Bevy headless.
     let verified = client.method_ok("playtest.verify", json!({ "replay": intact_text }));
     assert_eq!(verified["outcome"], json!("verified"), "{verified}");
-    assert_eq!(verified["final_digest"], json!(replay.ticks.last().unwrap().digest));
+    assert_eq!(
+        verified["final_digest"],
+        json!(replay.ticks.last().unwrap().digest)
+    );
     assert!(
         verified["determinism_limits"]
             .as_array()
@@ -516,7 +536,11 @@ fn playtest_methods_verify_inspect_and_staged_correction() {
         json!({ "replay": tampered_text, "document": document, "submitted_at_ms": 1700000000000u64 }),
     );
     assert_eq!(proposed["applied"], json!(false), "{proposed}");
-    assert_eq!(proposed["correction"]["status"], json!("refused"), "{proposed}");
+    assert_eq!(
+        proposed["correction"]["status"],
+        json!("refused"),
+        "{proposed}"
+    );
     assert_eq!(
         proposed["correction"]["code"],
         json!("insufficient_evidence"),
@@ -544,7 +568,8 @@ fn close_and_expect_clean(client: &mut SdkClient) {
     let response = client.call(json!({ "method": "session.close", "params": {} }));
     assert_eq!(response["ok"], json!(true));
     std::thread::sleep(Duration::from_millis(300));
-    let status = client.try_wait()
+    let status = client
+        .try_wait()
         .expect("poll child after close")
         .expect("child exits after session.close");
     assert!(status.success(), "clean shutdown, got {status}");
@@ -581,8 +606,9 @@ fn playtest_methods_verify_document_project() {
             other => panic!("unexpected win script token {other}"),
         })
         .collect();
-    let replay = editor_application::playtest::record_document_replay(&doc, &inputs, &BevyDocumentPlayback)
-        .expect("document recording finishes");
+    let replay =
+        editor_application::playtest::record_document_replay(&doc, &inputs, &BevyDocumentPlayback)
+            .expect("document recording finishes");
     let replay_text = replay.to_json();
 
     let project = TempDir::new("playtest-doc");
@@ -670,7 +696,11 @@ fn playtest_payload_caps_match_mcp() {
         "params": { "replay": "{}", "document": oversized_document },
     }));
     assert_eq!(document["ok"], json!(false), "{document}");
-    assert_eq!(document["error"]["code"], json!("invalid_input"), "{document}");
+    assert_eq!(
+        document["error"]["code"],
+        json!("invalid_input"),
+        "{document}"
+    );
     assert_eq!(
         document["error"]["message"],
         json!(format!(

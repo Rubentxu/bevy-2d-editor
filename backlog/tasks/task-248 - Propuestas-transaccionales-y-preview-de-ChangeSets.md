@@ -4,15 +4,20 @@ title: Propuestas transaccionales y preview de ChangeSets
 status: Done
 assignee: []
 created_date: '2026-12-24T11:25:43Z'
-updated_date: '2026-12-24T14:12:33Z'
+updated_date: '2026-12-25T09:19:27Z'
 labels:
   - agent-first
   - creative-composition
   - delivery:core
+  - area:rust
+  - clase:task
+  - oleada:agent-first
+  - sin-hito
 dependencies:
   - TASK-247
   - TASK-260
 priority: high
+type: task
 ordinal: 248000
 ---
 

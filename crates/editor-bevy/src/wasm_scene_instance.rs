@@ -11,7 +11,7 @@
 use wasm_bindgen::prelude::*;
 
 use crate::document::ComponentInstance;
-use crate::scene_asset::{LocalId, SceneAssetDocument};
+use crate::scene_asset::{SceneAssetDocument, SceneAssetLocalId};
 use crate::scene_instance::{ComponentOverride, SceneInstance};
 use crate::schema::ComponentTypeId;
 use editor_model::command::{Command, CommandEnvelope, CommandMetadata};
@@ -71,7 +71,7 @@ pub fn effective_values_wasm(instance_json: &str, asset_json: &str) -> Result<St
 }
 
 /// Try to rebind an orphaned ComponentOverride to a new asset.
-/// Returns the matching LocalId as JSON string, or null if no match.
+/// Returns the matching SceneAssetLocalId as JSON string, or null if no match.
 #[wasm_bindgen]
 pub fn try_rebind_wasm(orphaned_override_json: &str, asset_json: &str) -> Result<String, JsValue> {
     let patch: ComponentOverride = serde_json::from_str(orphaned_override_json)
@@ -142,7 +142,7 @@ pub fn upsert_override_wasm(
 
     let command = Command::UpsertOverride {
         instance_id: crate::document::StableId::new(instance_id.to_string()),
-        target_local_id: LocalId::new(local_id.to_string()),
+        target_local_id: SceneAssetLocalId::new(local_id.to_string()),
         component_type_id: ComponentTypeId::new(type_id.to_string()),
         field_path,
         value,
@@ -177,7 +177,7 @@ pub fn revert_override_wasm(
 
     let command = Command::RevertOverride {
         instance_id: crate::document::StableId::new(instance_id.to_string()),
-        target_local_id: LocalId::new(local_id.to_string()),
+        target_local_id: SceneAssetLocalId::new(local_id.to_string()),
         component_type_id: ComponentTypeId::new(type_id.to_string()),
         field_path,
     };

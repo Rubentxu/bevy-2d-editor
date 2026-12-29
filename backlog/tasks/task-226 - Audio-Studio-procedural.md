@@ -4,11 +4,16 @@ title: Audio Studio procedural
 status: Done
 assignee: []
 created_date: '2026-12-23T20:45:16Z'
-updated_date: '2026-12-23T23:24:49Z'
-labels: []
+updated_date: '2026-12-25T09:19:04Z'
+labels:
+  - area:rust
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies:
   - TASK-215
 priority: medium
+type: task
 ordinal: 226000
 ---
 

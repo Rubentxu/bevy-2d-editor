@@ -12,8 +12,8 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
-use editor_model::ids::DocumentPath;
 use editor_model::SceneSessionPort;
+use editor_model::ids::DocumentPath;
 
 use crate::session::{EditorSession, LocalSceneSessionState};
 use crate::transaction::ChangeSetSummary;

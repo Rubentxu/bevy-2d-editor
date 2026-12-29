@@ -4,7 +4,7 @@ title: Undo/redo semántico de composiciones
 status: Done
 assignee: []
 created_date: '2026-12-24T13:54:50Z'
-updated_date: '2026-12-24T14:35:07Z'
+updated_date: '2026-12-24T19:34:39Z'
 labels:
   - agent-first
   - creative-composition
@@ -26,3 +26,9 @@ Tratar un ChangeSet aplicado como una unidad de undo/redo sobre el OperationLog 
 - [x] #1 Undo de un ChangeSet de N ops restaura el estado previo exacto en los tres caminos; redo lo reaplica.
 - [x] #2 Undo tras una edición posterior ajena al ChangeSet falla tipado sin borrar historial ajeno.
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Auditoría 2026-12-24 (ejecutado): el cambio de redo a «aplicar antes de avanzar el cursor» dejó rojo crates/editor-bevy/tests/scene_session_contract.rs:309 (redo_applier_failure_restores_focus_and_stays_recoverable, contrato de TASK-48). La semántica nueva es la correcta; el test no se actualizó. Corrección en TASK-325.
+<!-- SECTION:NOTES:END -->

@@ -4,14 +4,19 @@ title: Revisiones de intención y respuestas incrementales
 status: Done
 assignee: []
 created_date: '2026-12-24T11:30:37Z'
-updated_date: '2026-12-24T14:12:46Z'
+updated_date: '2026-12-25T09:19:28Z'
 labels:
   - agent-first
   - creative-composition
   - delivery:core
+  - area:rust
+  - clase:task
+  - oleada:agent-first
+  - sin-hito
 dependencies:
   - TASK-258
 priority: high
+type: task
 ordinal: 260000
 ---
 

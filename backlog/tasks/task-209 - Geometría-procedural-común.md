@@ -4,11 +4,16 @@ title: Geometría procedural común
 status: Done
 assignee: []
 created_date: '2026-12-23T20:42:54Z'
-updated_date: '2026-12-23T21:17:48Z'
-labels: []
+updated_date: '2026-12-25T09:19:03Z'
+labels:
+  - area:rust
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies:
   - TASK-207
 priority: high
+type: task
 ordinal: 209000
 ---
 

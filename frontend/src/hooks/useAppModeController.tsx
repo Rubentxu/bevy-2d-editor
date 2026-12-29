@@ -472,11 +472,6 @@ export function useAppModeController(
             onRedo={handlers.handleAssetRedo}
             onSave={handlers.handleAssetSave}
             onBackToScene={handlers.handleBackToScene}
-            backLabel={
-              handlers.assetOrigin?.mode === "world"
-                ? "Back to World"
-                : undefined
-            }
             canUndo={assetLogState.can_undo}
             canRedo={assetLogState.can_redo}
             dirty={assetDirty}
@@ -537,7 +532,6 @@ export function useAppModeController(
       handlers.handleAssetRedo,
       handlers.handleAssetSave,
       handlers.handleBackToScene,
-      handlers.assetOrigin,
       refresh,
       handleUndoOverrideRevert,
     ],

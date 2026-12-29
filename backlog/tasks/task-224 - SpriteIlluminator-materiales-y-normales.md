@@ -4,12 +4,17 @@ title: 'SpriteIlluminator: materiales y normales'
 status: Done
 assignee: []
 created_date: '2026-12-23T20:45:00Z'
-updated_date: '2026-12-23T23:49:40Z'
-labels: []
+updated_date: '2026-12-25T09:19:04Z'
+labels:
+  - area:rust
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies:
   - TASK-209
   - TASK-221
 priority: medium
+type: task
 ordinal: 224000
 ---
 

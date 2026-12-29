@@ -645,13 +645,12 @@ export function AppShell(props: AppShellProps) {
               canvas={
                 editorMode === "world" ? (
                   <WorldWorkspace
-                    onOpenLevel={(levelId, assetRef) =>
-                      // TASK-757: open the exact level resolved by the
-                      // World (level identity -> asset_ref), through
-                      // the guarded asset-open route. Failures throw
-                      // back to the World error banner and keep Mundo.
-                      handlers.handleOpenWorldLevel(levelId, assetRef)
-                    }
+                    onOpenLevel={(_levelId, _assetRef) => {
+                      // TASK-28: through the guarded request (world
+                      // entry never closes a dirty asset slot, and
+                      // code exits are deferred by requestMode).
+                      handlers.handleActivateDocumentTab("scene");
+                    }}
                     onBackToScene={() =>
                       handlers.handleActivateDocumentTab("scene")
                     }

@@ -4,16 +4,21 @@ title: Experimentos aislados y variantes parametrizadas
 status: Done
 assignee: []
 created_date: '2026-12-24T11:26:00Z'
-updated_date: '2026-12-24T14:12:35Z'
+updated_date: '2026-12-25T09:19:27Z'
 labels:
   - agent-first
   - creative-composition
   - delivery:core
+  - area:rust
+  - clase:task
+  - oleada:agent-first
+  - sin-hito
 dependencies:
   - TASK-248
   - TASK-249
   - TASK-261
 priority: high
+type: task
 ordinal: 250000
 ---
 

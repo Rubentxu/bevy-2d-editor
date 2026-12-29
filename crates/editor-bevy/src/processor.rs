@@ -438,19 +438,6 @@ pub fn validate(doc: &SceneDocument, cmd: &Command) -> Result<(), CommandError> 
             // creation — a new entity cannot be born with two
             // copies of a type (shared policy in editor-model).
             ensure_singleton_for_new_entity(id, components)?;
-            // TASK-810: a component type with no registered schema is
-            // rejected typed before anything is written, exactly like
-            // AddComponent (no partial creation). Skipped when no
-            // registry is installed so registry-less unit tests keep
-            // creating entities (same rule as
-            // `materialize_schema_defaults`).
-            if crate::ports_bridge::with_user_schema_registry().is_some() {
-                for component in components {
-                    if crate::schema::get_schema(component.type_id.as_str()).is_none() {
-                        return Err(CommandError::UnknownSchema(component.type_id.clone()));
-                    }
-                }
-            }
         }
         Command::DeleteEntity { id } => {
             find_entity(doc, id)?;
@@ -3239,7 +3226,7 @@ mod tests {
         let (_, mut doc) = make_instance("inst_1");
         let cmd = Command::UpsertOverride {
             instance_id: StableId::new("inst_1"),
-            target_local_id: crate::scene_asset::LocalId::new("root"),
+            target_local_id: crate::scene_asset::SceneAssetLocalId::new("root"),
             component_type_id: crate::schema::ComponentTypeId::new("editor.Sprite2D"),
             field_path: vec!["asset".to_string()],
             value: serde_json::json!("cannon.png"),
@@ -3267,7 +3254,7 @@ mod tests {
             .unwrap()
             .component_overrides
             .push(crate::scene_instance::ComponentOverride {
-                target_local_id: crate::scene_asset::LocalId::new("root"),
+                target_local_id: crate::scene_asset::SceneAssetLocalId::new("root"),
                 component_type_id: crate::schema::ComponentTypeId::new("editor.Sprite2D"),
                 field_path: vec!["asset".to_string()],
                 value: serde_json::json!("cannon.png"),
@@ -3276,7 +3263,7 @@ mod tests {
 
         let cmd = Command::UpsertOverride {
             instance_id: StableId::new("inst_1"),
-            target_local_id: crate::scene_asset::LocalId::new("root"),
+            target_local_id: crate::scene_asset::SceneAssetLocalId::new("root"),
             component_type_id: crate::schema::ComponentTypeId::new("editor.Sprite2D"),
             field_path: vec!["asset".to_string()],
             value: serde_json::json!("enemy.png"),
@@ -3316,7 +3303,7 @@ mod tests {
             .unwrap()
             .component_overrides
             .push(crate::scene_instance::ComponentOverride {
-                target_local_id: crate::scene_asset::LocalId::new("root"),
+                target_local_id: crate::scene_asset::SceneAssetLocalId::new("root"),
                 component_type_id: crate::schema::ComponentTypeId::new("editor.Sprite2D"),
                 field_path: vec!["asset".to_string()],
                 value: serde_json::json!("cannon.png"),
@@ -3325,7 +3312,7 @@ mod tests {
 
         let cmd = Command::RevertOverride {
             instance_id: StableId::new("inst_1"),
-            target_local_id: crate::scene_asset::LocalId::new("root"),
+            target_local_id: crate::scene_asset::SceneAssetLocalId::new("root"),
             component_type_id: crate::schema::ComponentTypeId::new("editor.Sprite2D"),
             field_path: vec!["asset".to_string()],
         };
@@ -3348,7 +3335,7 @@ mod tests {
         let (_, mut doc) = make_instance("inst_1");
         let cmd = Command::RevertOverride {
             instance_id: StableId::new("inst_1"),
-            target_local_id: crate::scene_asset::LocalId::new("root"),
+            target_local_id: crate::scene_asset::SceneAssetLocalId::new("root"),
             component_type_id: crate::schema::ComponentTypeId::new("editor.Sprite2D"),
             field_path: vec!["asset".to_string()],
         };

@@ -4,10 +4,15 @@ title: Identidad de rigs, instancias y sesiones
 status: Done
 assignee: []
 created_date: '2026-12-24T08:52:23Z'
-updated_date: '2026-12-24T14:12:15Z'
-labels: []
+updated_date: '2026-12-25T09:19:05Z'
+labels:
+  - area:rust
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies: []
 priority: high
+type: task
 ordinal: 235000
 ---
 

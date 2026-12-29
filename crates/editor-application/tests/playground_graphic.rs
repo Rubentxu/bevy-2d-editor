@@ -638,9 +638,9 @@ fn graphic_playtest_step_verifies_tampered_replay_and_diagnoses_by_stable_id() {
         .expect("hypotheses array");
     assert!(!hypotheses.is_empty(), "detail: {detail}");
     assert!(
-        hypotheses
-            .iter()
-            .all(|h| h["kind"].is_string() && h["support"].is_string() && h["evidence"].is_string()),
+        hypotheses.iter().all(|h| h["kind"].is_string()
+            && h["support"].is_string()
+            && h["evidence"].is_string()),
         "each hypothesis carries kind/support/evidence: {hypotheses:?}"
     );
     // A verified-prefix divergence never grounds a correction:

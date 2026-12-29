@@ -6,14 +6,19 @@ title: >-
 status: Done
 assignee: []
 created_date: '2026-12-24T15:45:29Z'
-updated_date: '2026-12-24T16:05:23Z'
+updated_date: '2026-12-25T09:19:33Z'
 labels:
   - audit-2026-12
   - testing
+  - area:testing
+  - clase:task
+  - oleada:audit-2026-12
+  - sin-hito
 dependencies: []
 references:
   - docs/audit-2026-12-testing.md
 priority: high
+type: task
 ordinal: 291000
 ---
 

@@ -4,11 +4,16 @@ title: Constraints e IK
 status: Done
 assignee: []
 created_date: '2026-12-23T20:43:11Z'
-updated_date: '2026-12-23T21:28:17Z'
-labels: []
+updated_date: '2026-12-25T09:19:03Z'
+labels:
+  - area:rust
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies:
   - TASK-210
 priority: high
+type: task
 ordinal: 211000
 ---
 

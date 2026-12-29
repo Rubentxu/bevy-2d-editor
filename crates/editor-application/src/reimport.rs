@@ -811,7 +811,10 @@ mod tests {
                 let queued = pending
                     .get(&change_set_id)
                     .expect("conflicting reimport must queue a pending ChangeSet");
-                assert_eq!(queued.origin, editor_model::transaction::ChangeOrigin::Importer);
+                assert_eq!(
+                    queued.origin,
+                    editor_model::transaction::ChangeOrigin::Importer
+                );
                 assert_eq!(queued.actor.to_wire(), format!("importer:{}", desc.id));
                 assert_eq!(queued.actor.to_wire(), "importer:builtin.ldtk");
                 // The queued ChangeSet carries the importer's real ops for

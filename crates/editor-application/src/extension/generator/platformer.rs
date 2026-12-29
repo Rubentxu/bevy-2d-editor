@@ -170,8 +170,7 @@ pub fn build_fragment(seed: u64, version: &str, parameters: &Value) -> Value {
 
     // Pickups — above a seeded platform (ground included).
     for j in 0..pickup_count {
-        let pick =
-            rng.next_range(0, (platform_pos.len() - 1) as i64) as usize;
+        let pick = rng.next_range(0, (platform_pos.len() - 1) as i64) as usize;
         let (base_x, base_y) = platform_pos[pick];
         let jx = rng.next_range(-30, 30);
         let x = base_x + jx;
@@ -179,10 +178,7 @@ pub fn build_fragment(seed: u64, version: &str, parameters: &Value) -> Value {
         entities.push(entity(
             &format!("pickup_{j}"),
             "Pickup",
-            vec![
-                transform(x, y, 1, 1),
-                sprite(0.95, 0.85, 0.2, "Center"),
-            ],
+            vec![transform(x, y, 1, 1), sprite(0.95, 0.85, 0.2, "Center")],
         ));
     }
 

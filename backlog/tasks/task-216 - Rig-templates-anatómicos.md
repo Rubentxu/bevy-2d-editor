@@ -4,13 +4,18 @@ title: Rig templates anatómicos
 status: Done
 assignee: []
 created_date: '2026-12-23T20:43:53Z'
-updated_date: '2026-12-23T22:10:21Z'
-labels: []
+updated_date: '2026-12-25T09:19:03Z'
+labels:
+  - area:rust
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies:
   - TASK-211
   - TASK-212
   - TASK-215
 priority: high
+type: task
 ordinal: 216000
 ---
 

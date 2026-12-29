@@ -4,14 +4,19 @@ title: Presupuestos acumulados y cancelación propagada
 status: Done
 assignee: []
 created_date: '2026-12-24T13:55:06Z'
-updated_date: '2026-12-24T15:22:42Z'
+updated_date: '2026-12-25T09:19:28Z'
 labels:
   - agent-first
   - creative-composition
   - functional-consolidation
+  - area:rust
+  - clase:task
+  - oleada:agent-first
+  - sin-hito
 dependencies:
   - TASK-265
 priority: medium
+type: task
 ordinal: 266000
 ---
 

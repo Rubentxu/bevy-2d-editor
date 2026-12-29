@@ -4,13 +4,18 @@ title: Replay y validación de niveles
 status: Done
 assignee: []
 created_date: '2026-12-23T20:45:59Z'
-updated_date: '2026-12-24T00:25:04Z'
-labels: []
+updated_date: '2026-12-25T09:19:05Z'
+labels:
+  - area:rust
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies:
   - TASK-225
   - TASK-229
   - TASK-200
 priority: medium
+type: task
 ordinal: 231000
 ---
 

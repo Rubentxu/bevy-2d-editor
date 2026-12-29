@@ -64,7 +64,8 @@ pub fn is_auto_layer_stale_wasm(asset_ref: &str, layer_id: &str) -> Result<bool,
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen]
 pub fn regenerate_auto_layer_wasm(asset_ref: &str, layer_id: &str) -> Result<String, JsValue> {
-    use crate::scene_asset::{LayerId, LevelLayer};
+    use crate::scene_asset::LevelLayer;
+    use editor_model::ids::LayerId;
 
     // Load the doc from cache to find the AutoLayer
     let doc_for_layer = with_asset_body_cache(|cache| cache.get(asset_ref).cloned())

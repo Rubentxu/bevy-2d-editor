@@ -92,8 +92,8 @@ use bevy::asset::AssetPlugin;
 use bevy::prelude::*;
 use bevy::scene::ScenePlugin as BevyScenePlugin;
 use examples_bevy_harness::{
-    DEFAULT_TICK_DT_SECS, EnemyPatrol, HeadlessRunner, MatchOutcome, MatchState, POSITION_TOLERANCE,
-    Pickup, SceneSnapshot, TickInput, add_gameplay_plugins, apply_tick_input,
+    DEFAULT_TICK_DT_SECS, EnemyPatrol, HeadlessRunner, MatchOutcome, MatchState,
+    POSITION_TOLERANCE, Pickup, SceneSnapshot, TickInput, add_gameplay_plugins, apply_tick_input,
     insert_missing_gameplay_markers, reset_match_state, set_manual_clock, snapshot_scene,
 };
 use serde_json::{Value, json};
@@ -114,7 +114,9 @@ const SCENE: &str = "composition-lab";
 const SCENE_PATH: &str = "scenes/composition-lab.scene.json";
 
 fn lab_path(rel: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(LAB_DIR).join(rel)
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join(LAB_DIR)
+        .join(rel)
 }
 
 /// Parse a versioned input script (same tokens as `play-scene`).
@@ -140,7 +142,9 @@ fn parse_script(rel: &str) -> Vec<TickInput> {
                 jump: true,
             },
             "." | "-" | "NONE" => TickInput::NONE,
-            other => panic!("unknown script token {other} in {rel} (RESTART is play-scene/runner level)"),
+            other => {
+                panic!("unknown script token {other} in {rel} (RESTART is play-scene/runner level)")
+            }
         });
     }
     assert!(!out.is_empty(), "script {rel} has tokens");
@@ -265,7 +269,11 @@ fn lab_win_collects_both_pickups_and_reaches_gate() {
 fn lab_grounded_run_loses_on_hazard() {
     let lose = parse_script("scripts/lose-hazard.txt");
     let (_, state) = run_headless(&lose);
-    assert_eq!(state.outcome, MatchOutcome::LoseHazard, "hazard LOSE: {state:?}");
+    assert_eq!(
+        state.outcome,
+        MatchOutcome::LoseHazard,
+        "hazard LOSE: {state:?}"
+    );
     assert_eq!(state.outcome_tick, Some(6), "hazard LOSE tick");
     assert_eq!(state.score, 0);
 }
@@ -274,7 +282,11 @@ fn lab_grounded_run_loses_on_hazard() {
 fn lab_idle_loses_to_creature_a() {
     let lose = parse_script("scripts/lose-enemy.txt");
     let (_, state) = run_headless(&lose);
-    assert_eq!(state.outcome, MatchOutcome::LoseEnemy, "enemy LOSE: {state:?}");
+    assert_eq!(
+        state.outcome,
+        MatchOutcome::LoseEnemy,
+        "enemy LOSE: {state:?}"
+    );
     assert_eq!(state.outcome_tick, Some(15), "idle enemy LOSE tick");
     assert_eq!(state.score, 0);
 }
@@ -283,7 +295,11 @@ fn lab_idle_loses_to_creature_a() {
 fn lab_goal_without_every_pickup_stays_playing() {
     let gate = parse_script("scripts/gate.txt");
     let (_, state) = run_headless(&gate);
-    assert_eq!(state.outcome, MatchOutcome::Playing, "gate holds: {state:?}");
+    assert_eq!(
+        state.outcome,
+        MatchOutcome::Playing,
+        "gate holds: {state:?}"
+    );
     assert_eq!(state.tick, 14);
     assert_eq!(state.score, 1, "only the airborne pickup was collected");
     assert_eq!(state.total_pickups, 2);
@@ -337,7 +353,11 @@ fn lab_both_creature_instances_patrol() {
     assert_eq!(after.len(), 2);
     // Instance B: -300 + 4*10 = -260 (inside its [-360,-240] lane).
     // Instance A: -120 + 6*10 = -60 (chasing, no reflection yet).
-    assert_eq!(after, vec![-260.0, -60.0], "both instances travelled: {after:?}");
+    assert_eq!(
+        after,
+        vec![-260.0, -60.0],
+        "both instances travelled: {after:?}"
+    );
     assert_eq!(runner.match_state().outcome, MatchOutcome::Playing);
 }
 
@@ -604,18 +624,39 @@ fn author_lab(client: &mut SdkClient, dir: &str) {
         entities.push((
             id,
             "Pickup",
-            base_components("Pickup", x, y, 1.0, 1.0, sprite_json(0.95, 0.8, 0.2, "Center")),
+            base_components(
+                "Pickup",
+                x,
+                y,
+                1.0,
+                1.0,
+                sprite_json(0.95, 0.8, 0.2, "Center"),
+            ),
         ));
     }
     entities.push((
         "hazard",
         "Hazard",
-        base_components("Hazard", 140.0, 0.0, 1.0, 1.0, sprite_json(0.9, 0.15, 0.5, "Center")),
+        base_components(
+            "Hazard",
+            140.0,
+            0.0,
+            1.0,
+            1.0,
+            sprite_json(0.9, 0.15, 0.5, "Center"),
+        ),
     ));
     entities.push((
         "goal",
         "Goal",
-        base_components("Goal", 280.0, 40.0, 1.0, 1.0, sprite_json(0.4, 0.95, 0.95, "Center")),
+        base_components(
+            "Goal",
+            280.0,
+            40.0,
+            1.0,
+            1.0,
+            sprite_json(0.4, 0.95, 0.95, "Center"),
+        ),
     ));
     for (id, name, comps) in entities {
         client.args_ok(vec![
@@ -760,7 +801,10 @@ fn snapshot_from_json(snapshot: &Value) -> SceneSnapshot {
 
 fn runtime_launch(client: &mut SdkClient) -> (String, SceneSnapshot, Value) {
     let launched = client.method_ok("runtime.launch", json!({"path": SCENE_PATH}));
-    let session_id = launched["session_id"].as_str().expect("session id").to_string();
+    let session_id = launched["session_id"]
+        .as_str()
+        .expect("session id")
+        .to_string();
     let snapshot = launched["snapshot"].clone();
     (session_id, snapshot_from_json(&snapshot), snapshot)
 }
@@ -834,7 +878,13 @@ fn lab_authored_from_empty_wins_and_reopens_with_rig() {
     assert_eq!(state.definitions.len(), 1, "one shared definition");
     assert_eq!(state.instances.len(), 2, "source + explorer_b variant");
     let variant_id = StableId::new("explorer_b");
-    let source_id = state.instances.iter().find(|i| i.id != variant_id).unwrap().id.clone();
+    let source_id = state
+        .instances
+        .iter()
+        .find(|i| i.id != variant_id)
+        .unwrap()
+        .id
+        .clone();
     assert_eq!(
         state.resolve_instance(&variant_id).unwrap().0.id,
         state.resolve_instance(&source_id).unwrap().0.id,
@@ -848,7 +898,10 @@ fn lab_authored_from_empty_wins_and_reopens_with_rig() {
     let src_hand = src_fk[&hand].apply(Vec2::new(0.0, 0.0));
     let var_hand = var_fk[&hand].apply(Vec2::new(0.0, 0.0));
     let moved = ((var_hand.x - src_hand.x).powi(2) + (var_hand.y - src_hand.y).powi(2)).sqrt();
-    assert!(moved > 1.0, "variant forearm pose moves its hand (moved {moved})");
+    assert!(
+        moved > 1.0,
+        "variant forearm pose moves its hand (moved {moved})"
+    );
 
     // TASK-242 Doctor over the reopened Lab document (method +
     // measured evidence, asserted exactly as observed on this
@@ -865,11 +918,20 @@ fn lab_authored_from_empty_wins_and_reopens_with_rig() {
         doc_file.to_string_lossy().into_owned(),
     ]);
     assert_eq!(report.exit_code, 0, "doctor stderr: {}", report.stderr);
-    let payload: Value = serde_json::from_str(&report.stdout)
-        .expect("doctor stdout is JSON");
-    assert_eq!(payload["measured_count"], json!(0), "no blocking findings: {payload}");
-    assert_eq!(payload["judgment_count"], json!(17), "one per template bone: {payload}");
-    let judgments = payload["report"]["judgment"].as_array().expect("judgment array");
+    let payload: Value = serde_json::from_str(&report.stdout).expect("doctor stdout is JSON");
+    assert_eq!(
+        payload["measured_count"],
+        json!(0),
+        "no blocking findings: {payload}"
+    );
+    assert_eq!(
+        payload["judgment_count"],
+        json!(17),
+        "one per template bone: {payload}"
+    );
+    let judgments = payload["report"]["judgment"]
+        .as_array()
+        .expect("judgment array");
     assert_eq!(judgments.len(), 17);
     for j in judgments {
         assert_eq!(j["category"], json!("naming_style"), "judgment: {j}");
@@ -933,7 +995,9 @@ fn build_rig_app() -> App {
 }
 
 fn world_affine(world: &World, entity: Entity) -> Affine2D {
-    let global = world.get::<GlobalTransform>(entity).expect("GlobalTransform");
+    let global = world
+        .get::<GlobalTransform>(entity)
+        .expect("GlobalTransform");
     let m = global.to_matrix();
     Affine2D {
         a: m.x_axis.x,
@@ -987,7 +1051,10 @@ fn bone_origins(world: &World, live: &RigInstanceRuntime) -> BTreeMap<StableId, 
 
 fn stored_positions(world: &World, entity: Entity) -> Vec<[f32; 3]> {
     let mesh2d = world.get::<Mesh2d>(entity).expect("Mesh2d component");
-    let mesh = world.resource::<Assets<Mesh>>().get(&mesh2d.0).expect("mesh asset loaded");
+    let mesh = world
+        .resource::<Assets<Mesh>>()
+        .get(&mesh2d.0)
+        .expect("mesh asset loaded");
     match mesh.attribute(Mesh::ATTRIBUTE_POSITION) {
         Some(VertexAttributeValues::Float32x3(v)) => v.clone(),
         other => panic!("expected Float32x3 positions, got {other:?}"),
@@ -1051,12 +1118,16 @@ fn explorer_blueprint_pure_state() -> (RigStudioState, StableId) {
     };
     editor_bevy::processor::apply(
         &mut doc,
-        &EditorCommand::SetRigStudioState { state: Some(state.clone()) },
+        &EditorCommand::SetRigStudioState {
+            state: Some(state.clone()),
+        },
     )
     .expect("rig blueprint commit");
     editor_bevy::processor::apply(
         &mut doc,
-        &EditorCommand::SetPhysicsStudioState { state: Some(physics.clone()) },
+        &EditorCommand::SetPhysicsStudioState {
+            state: Some(physics.clone()),
+        },
     )
     .expect("physics blueprint commit");
     assert_eq!(doc.rig_studio().as_ref(), Some(&state));
@@ -1250,7 +1321,11 @@ fn mechanism_rig_pure_state() -> RigStudioState {
     )
     .unwrap();
     state.validate().unwrap();
-    assert_eq!(state.skeleton.bones.len(), 8, "mechanical default bone count");
+    assert_eq!(
+        state.skeleton.bones.len(),
+        8,
+        "mechanical default bone count"
+    );
     state
 }
 
@@ -1338,7 +1413,10 @@ fn blueprints_execute_and_publish_as_derivatives() {
             .unwrap_or_else(|e| panic!("execute {generator_id}: {e:?}"));
         // Determinism: same seed, same bytes (hash twice).
         let again = execute_candidate(&registry, generator_id, Some(42), &json!({})).unwrap();
-        assert_eq!(again.sha256_hex, candidate.sha256_hex, "{generator_id} hash twice");
+        assert_eq!(
+            again.sha256_hex, candidate.sha256_hex,
+            "{generator_id} hash twice"
+        );
         assert_eq!(again.bytes, candidate.bytes, "{generator_id} bytes twice");
 
         let outcome = execute_and_publish(
@@ -1358,7 +1436,11 @@ fn blueprints_execute_and_publish_as_derivatives() {
         let effective = recipes
             .effective(&DerivativeId::new(derivative_id))
             .unwrap_or_else(|| panic!("derivative {derivative_id} effective"));
-        assert_eq!(effective.content, candidate.bytes.as_slice(), "{derivative_id} bytes");
+        assert_eq!(
+            effective.content,
+            candidate.bytes.as_slice(),
+            "{derivative_id} bytes"
+        );
         match recipes.provenance(&DerivativeId::new(derivative_id)) {
             Some(Provenance::Generated { fingerprint, .. }) => {
                 assert_eq!(fingerprint, outcome.publish.fingerprint)
@@ -1378,8 +1460,16 @@ fn blueprints_execute_and_publish_as_derivatives() {
         execute_candidate(&registry, "gen.character.creature", Some(42), &json!({})).unwrap();
     let creature_state: RigStudioState = serde_json::from_slice(&creature.bytes).unwrap();
     creature_state.validate().unwrap();
-    for role in [BoneRoleKind::UpperLeg, BoneRoleKind::LowerLeg, BoneRoleKind::Paw, BoneRoleKind::Tail] {
-        assert!(!creature_state.skeleton.bones_by_role(role).is_empty(), "creature {role:?}");
+    for role in [
+        BoneRoleKind::UpperLeg,
+        BoneRoleKind::LowerLeg,
+        BoneRoleKind::Paw,
+        BoneRoleKind::Tail,
+    ] {
+        assert!(
+            !creature_state.skeleton.bones_by_role(role).is_empty(),
+            "creature {role:?}"
+        );
     }
 
     let mech = execute_candidate(&registry, "gen.rig.mechanical", Some(42), &json!({})).unwrap();

@@ -4,14 +4,19 @@ title: Composición tipada de generadores
 status: Done
 assignee: []
 created_date: '2026-12-24T13:54:58Z'
-updated_date: '2026-12-24T14:33:21Z'
+updated_date: '2026-12-25T09:19:28Z'
 labels:
   - agent-first
   - creative-composition
   - functional-consolidation
+  - area:rust
+  - clase:task
+  - oleada:agent-first
+  - sin-hito
 dependencies:
   - TASK-263
 priority: high
+type: task
 ordinal: 265000
 ---
 

@@ -4,13 +4,18 @@ title: Gallery como corpus de pruebas ejecutable
 status: Done
 assignee: []
 created_date: '2026-12-24T13:55:53Z'
-updated_date: '2026-12-24T14:36:56Z'
+updated_date: '2026-12-25T09:19:29Z'
 labels:
   - agent-first
   - creative-composition
   - functional-consolidation
+  - area:rust
+  - clase:task
+  - oleada:agent-first
+  - sin-hito
 dependencies: []
 priority: medium
+type: task
 ordinal: 272000
 ---
 

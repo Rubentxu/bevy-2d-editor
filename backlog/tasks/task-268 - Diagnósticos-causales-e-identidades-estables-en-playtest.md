@@ -4,14 +4,19 @@ title: Diagnósticos causales e identidades estables en playtest
 status: Done
 assignee: []
 created_date: '2026-12-24T13:55:21Z'
-updated_date: '2026-12-24T14:42:58Z'
+updated_date: '2026-12-25T09:19:28Z'
 labels:
   - agent-first
   - creative-composition
   - functional-consolidation
+  - area:rust
+  - clase:task
+  - oleada:agent-first
+  - sin-hito
 dependencies:
   - TASK-267
 priority: medium
+type: task
 ordinal: 268000
 ---
 

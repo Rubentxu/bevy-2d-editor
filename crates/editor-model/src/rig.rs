@@ -224,7 +224,7 @@ impl BoneLocalTransform {
     /// also the local shape the Bevy spawn seam writes into a
     /// `Transform` (translation/rotation/scale, no shear term).
     pub fn to_placement(&self) -> Placement {
-        let (sin, cos) = crate::det_math::sin_cos(self.rotation_rad);
+        let (sin, cos) = self.rotation_rad.sin_cos();
         let sx = self.scale.x * self.pivot.x;
         let sy = self.scale.y * self.pivot.y;
         Placement {
@@ -986,8 +986,8 @@ mod tests {
 
         // Shin world linear = R(90+45) * S(2, 0.5).
         let m = world[&sid("shin")];
-        let c = -crate::det_math::cos(FRAC_PI_4); // cos(135°) = -√2/2
-        let s = crate::det_math::sin(FRAC_PI_4); // sin(135°) = +√2/2
+        let c = -FRAC_PI_4.cos(); // cos(135°) = -√2/2
+        let s = FRAC_PI_4.sin(); // sin(135°) = +√2/2
         assert!(approx(m.a, c * 2.0), "a {} vs {}", m.a, c * 2.0);
         assert!(approx(m.b, s * 2.0), "b {} vs {}", m.b, s * 2.0);
         assert!(approx(m.c, -s * 0.5), "c {} vs {}", m.c, -s * 0.5);

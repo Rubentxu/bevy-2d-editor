@@ -4,14 +4,19 @@ title: Política de source archives de GitHub (.gitattributes export-ignore)
 status: Done
 assignee: []
 created_date: '2026-12-24T15:49:56Z'
-updated_date: '2026-12-24T18:35:47Z'
+updated_date: '2026-12-25T09:19:32Z'
 labels:
   - distribution
   - git-hygiene
+  - area:tooling
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies: []
 references:
   - docs/distribution-plan.md
 priority: low
+type: task
 ordinal: 319000
 ---
 

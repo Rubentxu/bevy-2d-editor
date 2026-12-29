@@ -56,10 +56,10 @@
 //! over-promise cross-platform bit-exactness.
 
 use editor_model::SceneDocument;
-use editor_model::error_code::ErrorCode;
-use editor_model::document::Entity;
-use editor_model::ids::StableId;
 use editor_model::command::Command;
+use editor_model::document::Entity;
+use editor_model::error_code::ErrorCode;
+use editor_model::ids::StableId;
 use editor_model::pending_change_set::PendingChangeSet;
 use editor_model::semantic_selection::{ObservedRevision, document_revision};
 // TASK-392: interpretation (parse/validate/inspect/diagnose over
@@ -316,10 +316,9 @@ fn simulation_contrast(report: &DivergenceReport) -> Value {
             json!(report.expected_tick.state_summary),
             json!(report.actual_summary),
         ),
-        FirstDifference::EncodingDrift => (
-            json!(report.expected_digest),
-            json!(report.actual_digest),
-        ),
+        FirstDifference::EncodingDrift => {
+            (json!(report.expected_digest), json!(report.actual_digest))
+        }
     };
     json!({
         "layer": "simulation",
@@ -412,9 +411,8 @@ fn package_incompatible_envelope(
             }))
             .collect::<Vec<_>>()
     );
-    envelope["render_window"] =
-        serde_json::to_value(render_window(replay, 0, window_radius))
-            .expect("render window always serializes");
+    envelope["render_window"] = serde_json::to_value(render_window(replay, 0, window_radius))
+        .expect("render window always serializes");
     envelope
 }
 
@@ -464,17 +462,15 @@ pub fn contrast_replay_text(text: &str, window_radius: u64) -> Result<Value, Pla
             window_radius,
             reference_lab_world(),
         )),
-        Err(error) => {
-            match package_contrast_value(&replay, REFERENCE_LAB_FINGERPRINT) {
-                Some(contrast) => Ok(package_incompatible_envelope(
-                    &replay,
-                    window_radius,
-                    reference_lab_world(),
-                    contrast,
-                )),
-                None => Err(error),
-            }
-        }
+        Err(error) => match package_contrast_value(&replay, REFERENCE_LAB_FINGERPRINT) {
+            Some(contrast) => Ok(package_incompatible_envelope(
+                &replay,
+                window_radius,
+                reference_lab_world(),
+                contrast,
+            )),
+            None => Err(error),
+        },
     }
 }
 
@@ -1187,7 +1183,10 @@ fn resolve_entity<'a>(
                 Some(actual) => candidates
                     .iter()
                     .copied()
-                    .filter(|e| authored_axis_value(e, axis).is_some_and(|v| v.to_bits() == actual.to_bits()))
+                    .filter(|e| {
+                        authored_axis_value(e, axis)
+                            .is_some_and(|v| v.to_bits() == actual.to_bits())
+                    })
                     .collect(),
                 None => Vec::new(),
             };
@@ -1200,7 +1199,11 @@ fn resolve_entity<'a>(
     }
 }
 
-fn hypothesis(kind: HypothesisKind, support: HypothesisSupport, evidence: impl Into<String>) -> CausalHypothesis {
+fn hypothesis(
+    kind: HypothesisKind,
+    support: HypothesisSupport,
+    evidence: impl Into<String>,
+) -> CausalHypothesis {
     CausalHypothesis {
         kind,
         support,
@@ -1226,8 +1229,7 @@ fn drift_is_supported(report: &DivergenceReport, relevant: &[&Entity]) -> bool {
     report.tick == 0
         && relevant.len() == 1
         && expected.to_bits() != actual.to_bits()
-        && authored_axis_value(relevant[0], *axis)
-            .is_some_and(|v| v.to_bits() == actual.to_bits())
+        && authored_axis_value(relevant[0], *axis).is_some_and(|v| v.to_bits() == actual.to_bits())
 }
 
 fn authored_summary(relevant: &[&Entity], axis: usize) -> String {
@@ -1273,47 +1275,106 @@ fn build_hypotheses(report: &DivergenceReport, relevant: &[&Entity]) -> Vec<Caus
             });
             let supported = drift_is_supported(report, relevant);
             let drift = if supported {
-                hypothesis(K::DocumentTranslationDrift, S::Supported,
-                    format!("divergence at tick 0 with no verified prefix; {authored} equals the playback value {actual} bit-exactly and differs from the recording {expected} — the document as authored explains the observed playback position"))
+                hypothesis(
+                    K::DocumentTranslationDrift,
+                    S::Supported,
+                    format!(
+                        "divergence at tick 0 with no verified prefix; {authored} equals the playback value {actual} bit-exactly and differs from the recording {expected} — the document as authored explains the observed playback position"
+                    ),
+                )
             } else if relevant.is_empty() {
-                hypothesis(K::DocumentTranslationDrift, S::Contradicted,
-                    format!("no document entity named '{name}'; a document translation cannot be aligned for an entity the document does not carry"))
+                hypothesis(
+                    K::DocumentTranslationDrift,
+                    S::Contradicted,
+                    format!(
+                        "no document entity named '{name}'; a document translation cannot be aligned for an entity the document does not carry"
+                    ),
+                )
             } else if tick == 0 && matches_expected && !matches_actual {
-                hypothesis(K::DocumentTranslationDrift, S::Contradicted,
-                    format!("divergence at tick 0; {authored} equals the recording {expected}, not the playback value {actual} — authoring agrees with the recording, so playback departed during the first tick's systems"))
+                hypothesis(
+                    K::DocumentTranslationDrift,
+                    S::Contradicted,
+                    format!(
+                        "divergence at tick 0; {authored} equals the recording {expected}, not the playback value {actual} — authoring agrees with the recording, so playback departed during the first tick's systems"
+                    ),
+                )
             } else if tick > 0 {
-                hypothesis(K::DocumentTranslationDrift, S::Compatible,
-                    format!("divergence at tick {tick} after {} verified tick(s); {authored} vs recorded {expected} / playback {actual} — a drifted document is consistent with this, but so are input and motion differences accumulated over the verified prefix; the report alone does not distinguish them", report.ticks_verified_before))
+                hypothesis(
+                    K::DocumentTranslationDrift,
+                    S::Compatible,
+                    format!(
+                        "divergence at tick {tick} after {} verified tick(s); {authored} vs recorded {expected} / playback {actual} — a drifted document is consistent with this, but so are input and motion differences accumulated over the verified prefix; the report alone does not distinguish them",
+                        report.ticks_verified_before
+                    ),
+                )
             } else {
-                hypothesis(K::DocumentTranslationDrift, S::Compatible,
-                    format!("divergence at tick 0; {authored} vs recorded {expected} / playback {actual} — consistent with document drift, but the authored value does not explain the playback value bit-exactly, so drift is not supported over the alternatives"))
+                hypothesis(
+                    K::DocumentTranslationDrift,
+                    S::Compatible,
+                    format!(
+                        "divergence at tick 0; {authored} vs recorded {expected} / playback {actual} — consistent with document drift, but the authored value does not explain the playback value bit-exactly, so drift is not supported over the alternatives"
+                    ),
+                )
             };
             let input = if player_any {
                 let i = &report.expected_tick.input;
-                hypothesis(K::RecordedInputDifference, S::Compatible,
-                    format!("entity carries game.PlayerController; player_movement_system integrates the recorded input every tick (tick {tick} input: left={} right={} jump={}) — a recording whose inputs differ from the run that produced its snapshots is consistent with this observation and indistinguishable from motion timing here", i.left, i.right, i.jump))
+                hypothesis(
+                    K::RecordedInputDifference,
+                    S::Compatible,
+                    format!(
+                        "entity carries game.PlayerController; player_movement_system integrates the recorded input every tick (tick {tick} input: left={} right={} jump={}) — a recording whose inputs differ from the run that produced its snapshots is consistent with this observation and indistinguishable from motion timing here",
+                        i.left, i.right, i.jump
+                    ),
+                )
             } else if relevant.is_empty() {
-                hypothesis(K::RecordedInputDifference, S::Compatible,
-                    format!("entity '{name}' is absent from the document, so its playback-world drivers are not visible here — an input difference cannot be excluded"))
+                hypothesis(
+                    K::RecordedInputDifference,
+                    S::Compatible,
+                    format!(
+                        "entity '{name}' is absent from the document, so its playback-world drivers are not visible here — an input difference cannot be excluded"
+                    ),
+                )
             } else {
-                hypothesis(K::RecordedInputDifference, S::Contradicted,
-                    "no candidate carries game.PlayerController; TickInput drives only PlayerController entities (player_movement_system), so an input difference cannot move this entity in a document-built world")
+                hypothesis(
+                    K::RecordedInputDifference,
+                    S::Contradicted,
+                    "no candidate carries game.PlayerController; TickInput drives only PlayerController entities (player_movement_system), so an input difference cannot move this entity in a document-built world",
+                )
             };
             let motion = if *axis == 2 {
-                hypothesis(K::MotionTimingDifference, S::Contradicted,
-                    "no registered system writes translation.z in document-built worlds (the loader spawns z=0; movement, patrol and jump write x/y only)")
+                hypothesis(
+                    K::MotionTimingDifference,
+                    S::Contradicted,
+                    "no registered system writes translation.z in document-built worlds (the loader spawns z=0; movement, patrol and jump write x/y only)",
+                )
             } else if patrol_any && *axis == 0 {
-                hypothesis(K::MotionTimingDifference, S::Compatible,
-                    "entity patrols (game.EnemyPatrol or the name-implied Enemy marker); enemy_patrol_system integrates speed*dt within spawn-relative bounds — patrol speed/range/origin differences are consistent with this observation")
+                hypothesis(
+                    K::MotionTimingDifference,
+                    S::Compatible,
+                    "entity patrols (game.EnemyPatrol or the name-implied Enemy marker); enemy_patrol_system integrates speed*dt within spawn-relative bounds — patrol speed/range/origin differences are consistent with this observation",
+                )
             } else if player_any {
-                hypothesis(K::MotionTimingDifference, S::Compatible,
-                    format!("entity is player-driven and translation.{letter} is integrated from the authored controller speed (player_movement_system / jump) — a speed difference is consistent and indistinguishable from an input difference in the report alone"))
+                hypothesis(
+                    K::MotionTimingDifference,
+                    S::Compatible,
+                    format!(
+                        "entity is player-driven and translation.{letter} is integrated from the authored controller speed (player_movement_system / jump) — a speed difference is consistent and indistinguishable from an input difference in the report alone"
+                    ),
+                )
             } else if relevant.is_empty() {
-                hypothesis(K::MotionTimingDifference, S::Compatible,
-                    format!("entity '{name}' is absent from the document; its playback motion systems are not visible here — cannot be excluded"))
+                hypothesis(
+                    K::MotionTimingDifference,
+                    S::Compatible,
+                    format!(
+                        "entity '{name}' is absent from the document; its playback motion systems are not visible here — cannot be excluded"
+                    ),
+                )
             } else {
-                hypothesis(K::MotionTimingDifference, S::Contradicted,
-                    "no candidate carries a motion component (game.PlayerController / game.EnemyPatrol) and no name-implied patrol marker applies; in a document-built world nothing integrates this entity's translation")
+                hypothesis(
+                    K::MotionTimingDifference,
+                    S::Contradicted,
+                    "no candidate carries a motion component (game.PlayerController / game.EnemyPatrol) and no name-implied patrol marker applies; in a document-built world nothing integrates this entity's translation",
+                )
             };
             // Evidence-driven order: a supported drift first; after
             // a verified prefix the accumulation-sensitive causes
@@ -1334,7 +1395,9 @@ fn build_hypotheses(report: &DivergenceReport, relevant: &[&Entity]) -> Vec<Caus
             expected,
             actual,
         } => {
-            let has_transform = relevant.iter().any(|e| has_component(e, "editor.Transform2D"));
+            let has_transform = relevant
+                .iter()
+                .any(|e| has_component(e, "editor.Transform2D"));
             out.push(if patrol_any {
                 hypothesis(K::MotionTimingDifference, S::Compatible,
                     format!("patrol direction is flipped by enemy_patrol_system at the spawn-relative bounds (origin ± patrol_range); direction {actual:?} vs recorded {expected:?} at tick {tick} is consistent with speed/range/origin timing differences, which the report does not separate"))
@@ -1367,7 +1430,10 @@ fn build_hypotheses(report: &DivergenceReport, relevant: &[&Entity]) -> Vec<Caus
         }
         FirstDifference::EntityMissingInPlayback { name }
         | FirstDifference::EntityExtraInPlayback { name } => {
-            let missing = matches!(report.first_difference, FirstDifference::EntityMissingInPlayback { .. });
+            let missing = matches!(
+                report.first_difference,
+                FirstDifference::EntityMissingInPlayback { .. }
+            );
             let ids = relevant
                 .iter()
                 .map(|e| e.id.as_str())
@@ -1387,8 +1453,11 @@ fn build_hypotheses(report: &DivergenceReport, relevant: &[&Entity]) -> Vec<Caus
                 "first difference is presence, not displacement; aligning a translation axis cannot create or remove the entity"));
             out.push(hypothesis(K::RecordedInputDifference, S::Contradicted,
                 "presence/absence is not a displacement an input difference produces in this observation"));
-            out.push(hypothesis(K::MotionTimingDifference, S::Contradicted,
-                "presence/absence is not a motion-integration difference in this observation"));
+            out.push(hypothesis(
+                K::MotionTimingDifference,
+                S::Contradicted,
+                "presence/absence is not a motion-integration difference in this observation",
+            ));
         }
         FirstDifference::LabEvents {
             expected_count,
@@ -1402,8 +1471,11 @@ fn build_hypotheses(report: &DivergenceReport, relevant: &[&Entity]) -> Vec<Caus
                 "translations matched on the divergent tick; the first difference is the event sequence, not a document axis"));
             out.push(hypothesis(K::RecordedInputDifference, S::Contradicted,
                 "Lab events are fired by Lab systems, not by TickInput directly, and positions matched on this tick"));
-            out.push(hypothesis(K::MotionTimingDifference, S::Contradicted,
-                "translations matched on the divergent tick; no motion field differs"));
+            out.push(hypothesis(
+                K::MotionTimingDifference,
+                S::Contradicted,
+                "translations matched on the divergent tick; no motion field differs",
+            ));
         }
         FirstDifference::StateSummary => {
             out.push(hypothesis(K::WorldConstructionDifference, S::Compatible,
@@ -1414,8 +1486,11 @@ fn build_hypotheses(report: &DivergenceReport, relevant: &[&Entity]) -> Vec<Caus
                 "snapshot translations matched on the divergent tick; the first difference is the match/inventory summary, not a document axis"));
             out.push(hypothesis(K::RecordedInputDifference, S::Contradicted,
                 "positions matched on this tick; the summary difference is not an input displacement in this observation"));
-            out.push(hypothesis(K::MotionTimingDifference, S::Contradicted,
-                "translations matched on the divergent tick; no motion field differs"));
+            out.push(hypothesis(
+                K::MotionTimingDifference,
+                S::Contradicted,
+                "translations matched on the divergent tick; no motion field differs",
+            ));
         }
         FirstDifference::EncodingDrift => {
             out.push(hypothesis(K::EncodingDrift, S::Compatible,
@@ -1782,10 +1857,6 @@ pub fn correction_for(
         .cloned())
 }
 
-
-
-
-
 // ─────────────────────────────────────────────────────────────────────────
 // propose_correction core (TASK-280): the single algorithm behind the
 // MCP `playtest.propose_correction` tool and the SDK
@@ -1840,11 +1911,9 @@ impl std::fmt::Display for ProposeCorrectionError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Playtest(error) => write!(f, "{error}"),
-            Self::InvalidEntityIdArgument => write!(
-                f,
-                "invalid_input: {}",
-                Self::INVALID_ENTITY_ID_MESSAGE
-            ),
+            Self::InvalidEntityIdArgument => {
+                write!(f, "invalid_input: {}", Self::INVALID_ENTITY_ID_MESSAGE)
+            }
         }
     }
 }
@@ -2020,7 +2089,7 @@ pub fn propose_correction_with_service(
                 EntityIdHint::Absent => None,
                 EntityIdHint::StableId(id) => Some(id),
                 EntityIdHint::InvalidType => {
-                    return Err(ProposeCorrectionError::InvalidEntityIdArgument)
+                    return Err(ProposeCorrectionError::InvalidEntityIdArgument);
                 }
             };
             let diagnosis = match &hint {

@@ -4,13 +4,18 @@ title: 'PhysicsEditor: geometría y authoring'
 status: Done
 assignee: []
 created_date: '2026-12-23T20:44:51Z'
-updated_date: '2026-12-23T23:33:42Z'
-labels: []
+updated_date: '2026-12-25T09:19:04Z'
+labels:
+  - area:rust
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies:
   - TASK-209
   - TASK-207
   - TASK-190
 priority: high
+type: task
 ordinal: 223000
 ---
 

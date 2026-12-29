@@ -4,13 +4,18 @@ title: Contratos de diagnóstico y presupuesto de pruebas
 status: Done
 assignee: []
 created_date: '2026-12-24T11:30:54Z'
-updated_date: '2026-12-24T14:12:48Z'
+updated_date: '2026-12-25T09:19:28Z'
 labels:
   - agent-first
   - creative-composition
   - delivery:core
+  - area:rust
+  - clase:task
+  - oleada:agent-first
+  - sin-hito
 dependencies: []
 priority: medium
+type: task
 ordinal: 262000
 ---
 

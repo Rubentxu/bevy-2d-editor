@@ -7,7 +7,9 @@ use std::collections::BTreeMap;
 
 use serde::Serialize;
 
-use crate::scene_asset::{LocalId, RelationshipKind, SceneAssetDocument, SceneAssetRelationship};
+use crate::scene_asset::{
+    RelationshipKind, SceneAssetDocument, SceneAssetLocalId, SceneAssetRelationship,
+};
 
 /// Why one Scene Instance (or one of its asset entities) was not projected.
 ///
@@ -63,7 +65,7 @@ pub struct InstanceProjectionDiagnostic {
     pub asset_ref: String,
     /// Asset entity that could not be projected; `None` when the whole
     /// instance was skipped (missing reference / invalid resolution).
-    pub local_id: Option<LocalId>,
+    pub local_id: Option<SceneAssetLocalId>,
     /// Why the projection is incomplete.
     pub cause: InstanceProjectionCause,
 }
@@ -101,8 +103,8 @@ impl InstanceProjectionDiagnostic {
 pub struct PreviewEntity {
     /// The StableId assigned during instance placement.
     pub stable_id: crate::document::StableId,
-    /// The LocalId from the source asset.
-    pub local_id: LocalId,
+    /// The SceneAssetLocalId from the source asset.
+    pub local_id: SceneAssetLocalId,
     /// Component values from the asset entity.
     pub component_values: Vec<crate::document::ComponentInstance>,
 }
@@ -124,8 +126,8 @@ pub struct PreviewEntity {
 ///
 /// # Returns
 ///
-/// Vec of LocalId representing root entities
-pub fn root_local_ids(asset: &SceneAssetDocument) -> Vec<LocalId> {
+/// Vec of SceneAssetLocalId representing root entities
+pub fn root_local_ids(asset: &SceneAssetDocument) -> Vec<SceneAssetLocalId> {
     use editor_model::graph_kernel::{Graph, SceneAssetDialect, roots};
 
     let dialect = SceneAssetDialect::new(asset);
@@ -288,7 +290,7 @@ mod tests {
     #[test]
     fn root_local_ids_single_entity_returns_that_entity() {
         let entity = SceneAssetEntity {
-            local_id: LocalId::new("root".to_string()),
+            local_id: SceneAssetLocalId::new("root".to_string()),
             local_path: "root".to_string(),
             name: "Single Entity".to_string(),
             components: vec![],
@@ -304,22 +306,22 @@ mod tests {
     fn root_local_ids_multi_entity_hierarchy_returns_only_toplevel() {
         // root -> child (root has outgoing Child to child, child has incoming)
         let root = SceneAssetEntity {
-            local_id: LocalId::new("root".to_string()),
+            local_id: SceneAssetLocalId::new("root".to_string()),
             local_path: "root".to_string(),
             name: "Root".to_string(),
             components: vec![],
             extension_data: BTreeMap::new(),
         };
         let child = SceneAssetEntity {
-            local_id: LocalId::new("child".to_string()),
+            local_id: SceneAssetLocalId::new("child".to_string()),
             local_path: "root/child".to_string(),
             name: "Child".to_string(),
             components: vec![],
             extension_data: BTreeMap::new(),
         };
         let relationships = vec![SceneAssetRelationship {
-            from_local_id: LocalId::new("root".to_string()),
-            to_local_id: LocalId::new("child".to_string()),
+            from_local_id: SceneAssetLocalId::new("root".to_string()),
+            to_local_id: SceneAssetLocalId::new("child".to_string()),
             kind: RelationshipKind::Child,
             field_path: None,
         }];
@@ -334,14 +336,14 @@ mod tests {
     fn root_local_ids_two_roots_no_relationships() {
         // Two unrelated entities - both are roots
         let entity1 = SceneAssetEntity {
-            local_id: LocalId::new("entity1".to_string()),
+            local_id: SceneAssetLocalId::new("entity1".to_string()),
             local_path: "entity1".to_string(),
             name: "Entity 1".to_string(),
             components: vec![],
             extension_data: BTreeMap::new(),
         };
         let entity2 = SceneAssetEntity {
-            local_id: LocalId::new("entity2".to_string()),
+            local_id: SceneAssetLocalId::new("entity2".to_string()),
             local_path: "entity2".to_string(),
             name: "Entity 2".to_string(),
             components: vec![],
@@ -361,21 +363,21 @@ mod tests {
     fn root_local_ids_deep_hierarchy_only_top_level_returned() {
         // root -> child1 -> grandchild (only root is a root)
         let root = SceneAssetEntity {
-            local_id: LocalId::new("root".to_string()),
+            local_id: SceneAssetLocalId::new("root".to_string()),
             local_path: "root".to_string(),
             name: "Root".to_string(),
             components: vec![],
             extension_data: BTreeMap::new(),
         };
         let child1 = SceneAssetEntity {
-            local_id: LocalId::new("child1".to_string()),
+            local_id: SceneAssetLocalId::new("child1".to_string()),
             local_path: "root/child1".to_string(),
             name: "Child1".to_string(),
             components: vec![],
             extension_data: BTreeMap::new(),
         };
         let grandchild = SceneAssetEntity {
-            local_id: LocalId::new("grandchild".to_string()),
+            local_id: SceneAssetLocalId::new("grandchild".to_string()),
             local_path: "root/child1/grandchild".to_string(),
             name: "Grandchild".to_string(),
             components: vec![],
@@ -383,14 +385,14 @@ mod tests {
         };
         let relationships = vec![
             SceneAssetRelationship {
-                from_local_id: LocalId::new("root".to_string()),
-                to_local_id: LocalId::new("child1".to_string()),
+                from_local_id: SceneAssetLocalId::new("root".to_string()),
+                to_local_id: SceneAssetLocalId::new("child1".to_string()),
                 kind: RelationshipKind::Child,
                 field_path: None,
             },
             SceneAssetRelationship {
-                from_local_id: LocalId::new("child1".to_string()),
-                to_local_id: LocalId::new("grandchild".to_string()),
+                from_local_id: SceneAssetLocalId::new("child1".to_string()),
+                to_local_id: SceneAssetLocalId::new("grandchild".to_string()),
                 kind: RelationshipKind::Child,
                 field_path: None,
             },
@@ -406,29 +408,29 @@ mod tests {
     fn root_local_ids_multiple_roots_with_relationships() {
         // Two separate trees - each has its own root
         let root1 = SceneAssetEntity {
-            local_id: LocalId::new("root1".to_string()),
+            local_id: SceneAssetLocalId::new("root1".to_string()),
             local_path: "root1".to_string(),
             name: "Root1".to_string(),
             components: vec![],
             extension_data: BTreeMap::new(),
         };
         let child1 = SceneAssetEntity {
-            local_id: LocalId::new("child1".to_string()),
+            local_id: SceneAssetLocalId::new("child1".to_string()),
             local_path: "root1/child1".to_string(),
             name: "Child1".to_string(),
             components: vec![],
             extension_data: BTreeMap::new(),
         };
         let root2 = SceneAssetEntity {
-            local_id: LocalId::new("root2".to_string()),
+            local_id: SceneAssetLocalId::new("root2".to_string()),
             local_path: "root2".to_string(),
             name: "Root2".to_string(),
             components: vec![],
             extension_data: BTreeMap::new(),
         };
         let relationships = vec![SceneAssetRelationship {
-            from_local_id: LocalId::new("root1".to_string()),
-            to_local_id: LocalId::new("child1".to_string()),
+            from_local_id: SceneAssetLocalId::new("root1".to_string()),
+            to_local_id: SceneAssetLocalId::new("child1".to_string()),
             kind: RelationshipKind::Child,
             field_path: None,
         }];
@@ -444,7 +446,7 @@ mod tests {
 
     fn asset_entity(local_id: &str) -> SceneAssetEntity {
         SceneAssetEntity {
-            local_id: LocalId::new(local_id.to_string()),
+            local_id: SceneAssetLocalId::new(local_id.to_string()),
             local_path: local_id.to_string(),
             name: local_id.to_string(),
             components: vec![],
@@ -465,7 +467,7 @@ mod tests {
                 .iter()
                 .map(|(local, stable)| {
                     (
-                        LocalId::new(local.to_string()),
+                        SceneAssetLocalId::new(local.to_string()),
                         crate::document::StableId::new(stable.to_string()),
                     )
                 })
@@ -593,7 +595,10 @@ mod tests {
         let d = &diagnostics[0];
         assert_eq!(d.instance_id.as_str(), "inst_pair");
         assert_eq!(d.asset_ref, "assets/pair");
-        assert_eq!(d.local_id, Some(LocalId::new("child".to_string())));
+        assert_eq!(
+            d.local_id,
+            Some(SceneAssetLocalId::new("child".to_string()))
+        );
         assert_eq!(d.cause, InstanceProjectionCause::MissingIdentity);
         assert_eq!(d.cause.code(), "missing_identity");
         assert!(d.warning_message().contains("missing_identity"));

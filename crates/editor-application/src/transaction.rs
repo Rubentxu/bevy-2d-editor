@@ -50,9 +50,7 @@ use editor_model::command::Command;
 pub fn check_plugin_permission(
     principal: &Principal,
     resources: &[ResourceRef],
-    registry: &std::sync::Arc<
-        std::sync::Mutex<dyn editor_model::ports::ExtensionRegistryPort>,
-    >,
+    registry: &std::sync::Arc<std::sync::Mutex<dyn editor_model::ports::ExtensionRegistryPort>>,
 ) -> Result<(), KernelError<std::convert::Infallible>> {
     let extension_id = match principal {
         Principal::Extension(id) => id.as_ref(),
@@ -184,9 +182,7 @@ pub fn check_plugin_permission(
 /// submit/dispatch), not this gate's.
 pub fn transaction_kernel_check_plugin_permission<O>(
     cs: &ChangeSet<O>,
-    registry: &std::sync::Arc<
-        std::sync::Mutex<dyn editor_model::ports::ExtensionRegistryPort>,
-    >,
+    registry: &std::sync::Arc<std::sync::Mutex<dyn editor_model::ports::ExtensionRegistryPort>>,
 ) -> Result<(), KernelError<std::convert::Infallible>>
 where
     O: std::fmt::Debug + Clone,
@@ -223,9 +219,7 @@ where
 /// denied, as is an importer id absent from the registry.
 pub fn check_importer_permission(
     principal: &Principal,
-    registry: &std::sync::Arc<
-        std::sync::Mutex<dyn editor_model::ports::ImporterRegistryPort>,
-    >,
+    registry: &std::sync::Arc<std::sync::Mutex<dyn editor_model::ports::ImporterRegistryPort>>,
 ) -> Result<(), KernelError<std::convert::Infallible>> {
     let importer_id = match principal {
         Principal::Importer(id) => id.as_str(),
@@ -269,9 +263,7 @@ pub fn check_importer_permission(
 /// Preserves the historical contract: a no-op for non-Importer origins.
 pub fn transaction_kernel_check_importer_permission<O>(
     cs: &ChangeSet<O>,
-    registry: &std::sync::Arc<
-        std::sync::Mutex<dyn editor_model::ports::ImporterRegistryPort>,
-    >,
+    registry: &std::sync::Arc<std::sync::Mutex<dyn editor_model::ports::ImporterRegistryPort>>,
 ) -> Result<(), KernelError<std::convert::Infallible>>
 where
     O: std::fmt::Debug + Clone,
@@ -446,15 +438,13 @@ mod tests {
         Arc::new(Mutex::new(registry)) as Arc<Mutex<dyn ExtensionRegistryPort>>
     }
 
-    fn make_test_importer_registry(
-    ) -> Arc<Mutex<dyn editor_model::ports::ImporterRegistryPort>> {
+    fn make_test_importer_registry() -> Arc<Mutex<dyn editor_model::ports::ImporterRegistryPort>> {
         Arc::new(Mutex::new(
             crate::importer_registry::ImporterRegistry::with_builtins(),
         )) as Arc<Mutex<dyn editor_model::ports::ImporterRegistryPort>>
     }
 
-    fn empty_importer_registry(
-    ) -> Arc<Mutex<dyn editor_model::ports::ImporterRegistryPort>> {
+    fn empty_importer_registry() -> Arc<Mutex<dyn editor_model::ports::ImporterRegistryPort>> {
         Arc::new(Mutex::new(
             crate::importer_registry::ImporterRegistry::empty(),
         )) as Arc<Mutex<dyn editor_model::ports::ImporterRegistryPort>>
@@ -578,9 +568,8 @@ mod tests {
             "test".into(),
         );
         cs.add_resource(editor_model::ResourceKind::Scene, "test.json");
-        let err =
-            transaction_kernel_check_importer_permission(&cs, &empty_importer_registry())
-                .unwrap_err();
+        let err = transaction_kernel_check_importer_permission(&cs, &empty_importer_registry())
+            .unwrap_err();
         assert!(matches!(err, KernelError::PermissionDenied { .. }));
     }
 

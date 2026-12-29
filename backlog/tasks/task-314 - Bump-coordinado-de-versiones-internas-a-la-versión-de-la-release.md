@@ -4,14 +4,19 @@ title: Bump coordinado de versiones internas a la versión de la release
 status: Done
 assignee: []
 created_date: '2026-12-24T15:49:16Z'
-updated_date: '2026-12-24T18:29:48Z'
+updated_date: '2026-12-25T09:19:32Z'
 labels:
   - distribution
   - release
+  - area:tooling
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies: []
 references:
   - docs/distribution-plan.md
 priority: medium
+type: task
 ordinal: 314000
 ---
 

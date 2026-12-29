@@ -222,23 +222,6 @@
       "ui_only_surfaces": []
     },
     {
-      "id": "entity.templates",
-      "api": "editor-cli",
-      "operation": "entity.templates",
-      "status": "available",
-      "adapter": "editor-application",
-      "contract": "editor-scene-cli entity-templates",
-      "effect": "read",
-      "surfaces": [
-        "cli",
-        "sdk",
-        "mcp",
-        "web-mcp",
-        "code-mode"
-      ],
-      "ui_only_surfaces": []
-    },
-    {
       "id": "entity.reparent",
       "api": "editor-cli",
       "operation": "entity.reparent",
@@ -901,7 +884,6 @@
         "cli",
         "sdk",
         "mcp",
-        "web-mcp",
         "code-mode"
       ],
       "ui_only_surfaces": []
@@ -1055,7 +1037,6 @@
         "cli",
         "sdk",
         "mcp",
-        "web-mcp",
         "code-mode"
       ],
       "ui_only_surfaces": []
@@ -1107,7 +1088,6 @@
         "cli",
         "sdk",
         "mcp",
-        "web-mcp",
         "code-mode"
       ],
       "ui_only_surfaces": []
@@ -2373,25 +2353,6 @@
       "verified": true
     },
     {
-      "id": "entity.templates",
-      "contract": "editor-scene-cli entity-templates",
-      "effect": "read",
-      "required_permission": "project.read",
-      "surfaces": [
-        "cli",
-        "sdk",
-        "mcp",
-        "web-mcp",
-        "code-mode"
-      ],
-      "exception": null,
-      "evidence": "pass",
-      "declared": true,
-      "implemented": true,
-      "authorized": true,
-      "verified": true
-    },
-    {
       "id": "entity.reparent",
       "contract": "editor-scene-cli entity-reparent",
       "effect": "external-write",
@@ -3127,7 +3088,6 @@
         "cli",
         "sdk",
         "mcp",
-        "web-mcp",
         "code-mode"
       ],
       "exception": null,
@@ -3299,7 +3259,6 @@
         "cli",
         "sdk",
         "mcp",
-        "web-mcp",
         "code-mode"
       ],
       "exception": null,
@@ -3357,7 +3316,6 @@
         "cli",
         "sdk",
         "mcp",
-        "web-mcp",
         "code-mode"
       ],
       "exception": null,

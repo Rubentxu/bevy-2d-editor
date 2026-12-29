@@ -4,13 +4,18 @@ title: Optimización de revisiones del runtime de rigs
 status: Done
 assignee: []
 created_date: '2026-12-24T13:55:37Z'
-updated_date: '2026-12-24T14:24:55Z'
+updated_date: '2026-12-25T09:19:28Z'
 labels:
   - agent-first
   - creative-composition
   - functional-consolidation
+  - area:rust
+  - clase:task
+  - oleada:agent-first
+  - sin-hito
 dependencies: []
 priority: medium
+type: task
 ordinal: 270000
 ---
 

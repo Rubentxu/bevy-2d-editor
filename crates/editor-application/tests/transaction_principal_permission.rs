@@ -92,8 +92,14 @@ fn direct_plugin_check_authorizes_only_the_typed_extension_kind() {
 #[test]
 fn direct_importer_check_authorizes_only_registered_importers() {
     let (_extensions, importers) = builtin_registries();
-    assert!(check_importer_permission(&Principal::Importer("builtin.aseprite".into()), &importers).is_ok());
-    assert!(check_importer_permission(&Principal::Importer("builtin.unknown".into()), &importers).is_err());
+    assert!(
+        check_importer_permission(&Principal::Importer("builtin.aseprite".into()), &importers)
+            .is_ok()
+    );
+    assert!(
+        check_importer_permission(&Principal::Importer("builtin.unknown".into()), &importers)
+            .is_err()
+    );
     for principal in [
         Principal::User,
         extension_principal("builtin.aseprite"),
@@ -128,7 +134,8 @@ fn plugin_wrapper_rejects_declared_plugin_spoofs_and_lookalikes() {
         "importer:builtin.aseprite",
         "builtin.logic-bricks.controllers",
     ] {
-        let err = transaction_kernel_check_plugin_permission(&plugin_cs(actor), &extensions).unwrap_err();
+        let err =
+            transaction_kernel_check_plugin_permission(&plugin_cs(actor), &extensions).unwrap_err();
         assert!(
             matches!(err, KernelError::PermissionDenied { .. }),
             "actor {actor:?} under Plugin origin must be denied"
@@ -149,7 +156,8 @@ fn plugin_wrapper_rejects_declared_plugin_spoofs_and_lookalikes() {
         "extension:builtin/logic-bricks.controllers",
         "extension:com.unknown.extension",
     ] {
-        let err = transaction_kernel_check_plugin_permission(&plugin_cs(actor), &extensions).unwrap_err();
+        let err =
+            transaction_kernel_check_plugin_permission(&plugin_cs(actor), &extensions).unwrap_err();
         assert!(
             matches!(err, KernelError::PermissionDenied { .. }),
             "actor {actor:?} must be denied"
@@ -192,7 +200,8 @@ fn importer_wrapper_rejects_declared_importer_spoofs_and_lookalikes() {
         "Importer:builtin.aseprite",
         "importer:builtin.unknown",
     ] {
-        let err = transaction_kernel_check_importer_permission(&importer_cs(actor), &importers).unwrap_err();
+        let err = transaction_kernel_check_importer_permission(&importer_cs(actor), &importers)
+            .unwrap_err();
         assert!(
             matches!(err, KernelError::PermissionDenied { .. }),
             "actor {actor:?} under Importer origin must be denied"

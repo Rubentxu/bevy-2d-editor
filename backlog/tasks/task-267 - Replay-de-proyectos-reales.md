@@ -4,13 +4,18 @@ title: Replay de proyectos reales
 status: Done
 assignee: []
 created_date: '2026-12-24T13:55:13Z'
-updated_date: '2026-12-24T14:22:31Z'
+updated_date: '2026-12-25T09:19:28Z'
 labels:
   - agent-first
   - creative-composition
   - functional-consolidation
+  - area:rust
+  - clase:task
+  - oleada:agent-first
+  - sin-hito
 dependencies: []
 priority: high
+type: task
 ordinal: 267000
 ---
 

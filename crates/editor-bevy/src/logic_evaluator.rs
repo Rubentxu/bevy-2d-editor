@@ -16,7 +16,6 @@ use editor_model::graph_kernel::{
 };
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
 use std::sync::OnceLock;
 
 // WASM bindings — only compiled on wasm32 target
@@ -144,26 +143,14 @@ pub fn global_node_registry() -> &'static LogicNodeRegistry {
 // ─────────────────────────────────────────────────────────────────────────────
 
 thread_local! {
-    /// In-memory registry of LogicGraphAsset documents, keyed by
-    /// asset_id, shared as `Rc` snapshots (TASK-738): evaluation
-    /// clones the cheap refcount instead of deep-cloning the whole
-    /// asset per actor per tick, while re-registration still swaps
-    /// in a fresh snapshot (and bumps the generation below), so
-    /// snapshot semantics are unchanged. Initialized lazily on
-    /// first access.
-    static LOGIC_GRAPH_REGISTRY: RefCell<Option<HashMap<String, Rc<LogicGraphAsset>>>> =
+    /// In-memory registry of LogicGraphAsset documents, keyed by asset_id.
+    /// Initialized lazily on first access.
+    static LOGIC_GRAPH_REGISTRY: RefCell<Option<HashMap<String, LogicGraphAsset>>> =
         const { RefCell::new(None) };
-    /// Per-asset registry generation (TASK-734): bumped on every
-    /// `register_logic_graph` for that asset_id, so re-registering an
-    /// edited graph (same id, even same version) invalidates its
-    /// compiled logic plan. Keyed by asset_id alongside the registry.
-    static LOGIC_GRAPH_GENERATIONS: RefCell<HashMap<String, u64>> =
-        RefCell::new(HashMap::new());
 }
 
 /// Register a LogicGraphAsset in the in-memory registry.
 pub fn register_logic_graph(asset: LogicGraphAsset) {
-    let asset_id = asset.asset_id.clone();
     LOGIC_GRAPH_REGISTRY.with(|cell| {
         let mut reg = cell.borrow_mut();
         if reg.is_none() {
@@ -173,22 +160,11 @@ pub fn register_logic_graph(asset: LogicGraphAsset) {
             crate::logic_recipes::seed_builtin_recipes();
             LOGIC_GRAPH_REGISTRY.with(|cell| {
                 let mut reg = cell.borrow_mut();
-                reg.as_mut()
-                    .unwrap()
-                    .insert(asset.asset_id.clone(), Rc::new(asset));
+                reg.as_mut().unwrap().insert(asset.asset_id.clone(), asset);
             });
         } else {
-            reg.as_mut()
-                .unwrap()
-                .insert(asset.asset_id.clone(), Rc::new(asset));
+            reg.as_mut().unwrap().insert(asset.asset_id.clone(), asset);
         }
-    });
-    // TASK-734: every registration (first insert or edition) bumps
-    // the asset's registry generation, invalidating its cached plan.
-    LOGIC_GRAPH_GENERATIONS.with(|cell| {
-        let mut generations = cell.borrow_mut();
-        let generation = generations.entry(asset_id).or_insert(0);
-        *generation = generation.wrapping_add(1);
     });
 }
 
@@ -201,34 +177,10 @@ pub fn get_logic_graph_asset(asset_id: &str) -> Option<LogicGraphAsset> {
             drop(reg);
             // Lazy seed on first read — must not hold the borrow while seeding
             crate::logic_recipes::seed_builtin_recipes();
-            return cell
-                .borrow()
-                .as_ref()?
-                .get(asset_id)
-                .map(|asset| (**asset).clone());
-        }
-        reg.as_ref()?.get(asset_id).map(|asset| (**asset).clone())
-    })
-}
-
-/// Like [`get_logic_graph_asset`], but shares the registry snapshot
-/// as an `Rc` (TASK-738: no deep clone per evaluation) and returns
-/// the asset's current registry generation (TASK-734) for use as
-/// part of the compiled-plan cache key.
-fn get_logic_graph_asset_with_generation(asset_id: &str) -> Option<(Rc<LogicGraphAsset>, u64)> {
-    let asset = LOGIC_GRAPH_REGISTRY.with(|cell| {
-        let reg = cell.borrow();
-        if reg.is_none() {
-            drop(reg);
-            // Lazy seed on first read — must not hold the borrow while seeding
-            crate::logic_recipes::seed_builtin_recipes();
             return cell.borrow().as_ref()?.get(asset_id).cloned();
         }
         reg.as_ref()?.get(asset_id).cloned()
-    })?;
-    let generation =
-        LOGIC_GRAPH_GENERATIONS.with(|cell| cell.borrow().get(asset_id).copied().unwrap_or(0));
-    Some((asset, generation))
+    })
 }
 
 /// Evaluate a logic binding: find graph by asset_id, run sensor→controller→actuator.
@@ -658,9 +610,8 @@ fn evaluate_logic_binding_inner(
     held_keys: Option<&HashSet<String>>,
     marker_source: Option<&mut Vec<PendingAnimationMarker>>,
 ) -> Result<(), LogicError> {
-    // Step 1: Find the LogicGraphAsset by asset_id, with its
-    // registry generation for the plan cache key (TASK-734).
-    let (asset, generation) = get_logic_graph_asset_with_generation(asset_id)
+    // Step 1: Find the LogicGraphAsset by asset_id
+    let asset = get_logic_graph_asset(asset_id)
         .ok_or_else(|| LogicError::AssetNotFound(asset_id.to_string()))?;
 
     // Step 2: Version check
@@ -672,21 +623,21 @@ fn evaluate_logic_binding_inner(
         });
     }
 
-    // Steps 2b+3 (TASK-579 AC3, TASK-663, TASK-734): validate
-    // executors and plan the execution order over the borrowed asset
-    // BEFORE any node evaluates, so an unsupported node or a cycle
-    // aborts before the first effect (no partial actuator outputs).
-    // The compiled plan (Kahn order + typed in/out slots) is reused
-    // across evaluations while `(asset_id, version, generation)` is
-    // unchanged, and recompiled after any re-registration (edition).
-    let plan = get_or_compile_logic_plan(&asset, generation)?;
+    // Steps 2b+3 (TASK-579 AC3, TASK-663): validate executors and plan
+    // the execution order over the borrowed asset BEFORE any node
+    // evaluates, so an unsupported node or a cycle aborts before the
+    // first effect (no partial actuator outputs). Sensors run first
+    // (they have no input dependencies), then controllers, then
+    // actuators; edges go from output port of source to input port of
+    // target, ordered by the kernel's Kahn algorithm.
+    let execution_order = plan_execution_order(&asset)?;
 
     // Step 4: Run sensors first, collect their output values
     // Step 5: Run controllers, propagating values through the graph
     // Step 6: Run actuators, calling submit_actuator_output for each
     evaluate_nodes_in_order(
         &asset,
-        &plan,
+        &execution_order,
         entity_bits,
         snapshot,
         held_keys,
@@ -712,279 +663,16 @@ fn validate_executors(asset: &LogicGraphAsset) -> Result<(), LogicError> {
     Ok(())
 }
 
-/// Compiled logic plan (TASK-734): the reusable, typed form of one
-/// asset revision — Kahn execution order plus per-node input/output
-/// value slots — built once per `(asset_id, version, registry
-/// generation)` and shared by every evaluation (every actor, every
-/// tick) until the asset is re-registered.
-///
-/// Slot semantics reproduce the previous per-evaluation scans
-/// exactly, so determinism, descriptor input ordering, missing-input
-/// defaults and traces are unchanged:
-/// - one slot per distinct `(from_node, from_port)` edge key, in
-///   first-appearance (asset edge) order;
-/// - incoming slots per node follow the historical gather order:
-///   asset edge order, stable-sorted by the target descriptor's
-///   declared input-port order (undeclared ports last, in edge
-///   order) when a descriptor exists;
-/// - outgoing slots per node follow asset edge order, and output
-///   `i` is written to outgoing slot `i` (duplicate edges to the
-///   same slot overwrite, as the old `(NodeId, PortId)` map did);
-/// - a node id resolves to the last node carrying it (the old
-///   `node_map` collect), so duplicate-id assets evaluate with the
-///   same nodes as before.
-/// Pre-compiled sensor overlay (TASK-738): the tick-dependent
-/// part of a sensor node (held keys, snapshot, pending markers)
-/// stays per-tick, but its `field_values` parsing — key name,
-/// marker/clip names — is resolved once here instead of through
-/// string-keyed JSON lookups per actor per tick.
-enum CompiledSensorKind {
-    /// Ordinary evaluator-dispatched sensor.
-    Generic,
-    /// `sensor.collision` / `sensor.proximity`: read by
-    /// `(entity_bits, node_id)` from the tick snapshot.
-    Positional,
-    /// `sensor.key_pressed` with its configured key (default
-    /// `"Space"`), parsed at compile time.
-    KeyPressed { key: String },
-    /// `sensor.animation_marker` with trimmed marker name and
-    /// optional trimmed clip filter, parsed at compile time.
-    AnimationMarker {
-        marker: String,
-        clip: Option<String>,
-    },
-}
-
-/// Pre-compiled actuator template (TASK-738): every value the
-/// trigger path used to re-derive from `field_values` on each
-/// evaluation — impulse vector, velocity axis/speed, health
-/// delta, validated signal id, trimmed clip, translate target —
-/// resolved once at plan-compile time with the historical
-/// defaults. Tick work is only the typed trigger gate plus the
-/// bus submission, so the delivered `ActuatorIntent`/`Trigger`
-/// wire is unchanged (TASK-724).
-enum CompiledActuator {
-    /// `actuator.apply_impulse`: direction/force already folded
-    /// into the fired impulse vector.
-    ApplyImpulse { vector: PortValue },
-    /// `actuator.set_velocity`: submits `multiplier * speed`
-    /// while fired and `0.0` otherwise, on the picked axis.
-    SetVelocity {
-        speed: f32,
-        multiplier: f32,
-        vertical: bool,
-    },
-    /// `actuator.modify_health`: gated health-pool delta.
-    ModifyHealth { delta: f32 },
-    /// `actuator.emit_signal`: validated signal id (`None` when
-    /// blank — submits nothing, as the per-tick validation did).
-    EmitSignal {
-        signal: Option<crate::actuator_bus::SignalId>,
-    },
-    /// `actuator.set_animation`: trimmed clip name (empty keeps
-    /// the diagnosed no-op when triggered).
-    SetAnimation { clip: String },
-    /// `actuator.translate`: absolute destination.
-    Translate { x: f32, y: f32 },
-    /// Standard passthrough dispatch: wire field derived from
-    /// the node type once, values from evaluator outputs.
-    Standard { field: String },
-}
-
-struct CompiledLogicPlan {
-    /// Resolved node index (into `asset.nodes`) per execution position.
-    order_node_indexes: Vec<usize>,
-    /// Node id per execution position (diagnostics).
-    order_node_ids: Vec<NodeId>,
-    /// Input value-slot ids per execution position, in gather order.
-    incoming_slots: Vec<Vec<usize>>,
-    /// Output value-slot ids per execution position, in asset edge order.
-    outgoing_slots: Vec<Vec<usize>>,
-    /// Number of distinct `(from_node, from_port)` value slots.
-    slot_count: usize,
-    /// Resolved evaluator per execution position (TASK-738): the
-    /// registry is an immutable `OnceLock` singleton after
-    /// seeding, so the dispatcher reference captured here cannot
-    /// drift while the asset revision is unchanged — no node-type
-    /// hash lookup per tick.
-    evaluators: Vec<Option<&'static dyn NodeEvaluator>>,
-    /// Pre-compiled sensor overlay per execution position.
-    sensor_kinds: Vec<CompiledSensorKind>,
-    /// Pre-compiled actuator template per execution position
-    /// (`Some` exactly when `is_actuator` holds).
-    actuators: Vec<Option<CompiledActuator>>,
-    /// Whether the position's node carries the actuator role.
-    is_actuator: Vec<bool>,
-}
-
-enum CachedLogicPlanKind {
-    Plan(Rc<CompiledLogicPlan>),
-    /// Compilation diagnostic, cached so precedence (unsupported
-    /// before cycle) and the reported node are identical on hits.
-    Error(LogicError),
-}
-
-struct CachedLogicPlan {
-    version: u32,
-    generation: u64,
-    kind: CachedLogicPlanKind,
-}
-
-thread_local! {
-    /// One compiled plan per asset_id (TASK-734), validated against
-    /// `(version, generation)` on every lookup: an edition bumps the
-    /// generation, a new revision changes the version, and either
-    /// recompiles. Bounded by the number of registered assets.
-    static LOGIC_PLAN_CACHE: RefCell<HashMap<String, CachedLogicPlan>> =
-        RefCell::new(HashMap::new());
-}
-
-/// Return the cached compiled plan for `asset` at `generation`, or
-/// compile and cache it. The global node registry is an immutable
-/// `OnceLock` singleton after seeding, so executor validation and
-/// descriptor port order captured at compile time cannot drift
-/// while the asset revision is unchanged.
-fn get_or_compile_logic_plan(
-    asset: &LogicGraphAsset,
-    generation: u64,
-) -> Result<Rc<CompiledLogicPlan>, LogicError> {
-    let cached = LOGIC_PLAN_CACHE.with(|cell| {
-        let cache = cell.borrow();
-        cache
-            .get(&asset.asset_id)
-            .filter(|entry| entry.version == asset.version && entry.generation == generation)
-            .map(|entry| match &entry.kind {
-                CachedLogicPlanKind::Plan(plan) => Ok(plan.clone()),
-                CachedLogicPlanKind::Error(error) => Err(error.clone()),
-            })
-    });
-    if let Some(cached) = cached {
-        return cached;
-    }
-    let (kind, result) = match compile_logic_plan(asset) {
-        Ok(plan) => {
-            let plan = Rc::new(plan);
-            (CachedLogicPlanKind::Plan(plan.clone()), Ok(plan))
-        }
-        Err(error) => (CachedLogicPlanKind::Error(error.clone()), Err(error)),
-    };
-    LOGIC_PLAN_CACHE.with(|cell| {
-        cell.borrow_mut().insert(
-            asset.asset_id.clone(),
-            CachedLogicPlan {
-                version: asset.version,
-                generation,
-                kind,
-            },
-        );
-    });
-    result
-}
-
-/// Compile one asset revision: validate executors first, then order
-/// the nodes with the kernel's Kahn algorithm and precompute the
-/// typed in/out slots — all over the borrowed asset, before any
-/// node evaluates. The validation-first order preserves the
-/// historical diagnostics: an unsupported node is reported even
-/// when the graph also cycles.
-fn compile_logic_plan(asset: &LogicGraphAsset) -> Result<CompiledLogicPlan, LogicError> {
+/// Plan one evaluation (TASK-663): validate executors first, then
+/// order the nodes — both over the borrowed asset, before any node
+/// evaluates. No order or dialect is cached between evaluations: the
+/// dialect's adjacency is rebuilt per plan and dropped with it, so
+/// the only allocation is the returned `Vec<NodeId>` (ids only).
+/// The validation-first order preserves the historical diagnostics:
+/// an unsupported node is reported even when the graph also cycles.
+fn plan_execution_order(asset: &LogicGraphAsset) -> Result<Vec<NodeId>, LogicError> {
     validate_executors(asset)?;
-    let order_ids = topological_sort(asset).ok_or(LogicError::CycleDetected)?;
-
-    // Node resolution exactly as the old per-evaluation `node_map`
-    // collect: the last node carrying an id wins.
-    let node_index_by_id: HashMap<NodeId, usize> = asset
-        .nodes
-        .iter()
-        .enumerate()
-        .map(|(index, node)| (node.node_id.clone(), index))
-        .collect();
-
-    // One value slot per distinct (from_node, from_port), assigned
-    // in first-appearance (asset edge) order.
-    let mut slot_by_key: HashMap<(NodeId, PortId), usize> = HashMap::new();
-    for edge in &asset.edges {
-        let next_slot = slot_by_key.len();
-        slot_by_key
-            .entry((edge.from_node.clone(), edge.from_port.clone()))
-            .or_insert(next_slot);
-    }
-    let slot_of = |slot_by_key: &HashMap<(NodeId, PortId), usize>, edge: &LogicEdge| {
-        slot_by_key[&(edge.from_node.clone(), edge.from_port.clone())]
-    };
-
-    let registry = global_node_registry();
-    let mut plan = CompiledLogicPlan {
-        order_node_indexes: Vec::with_capacity(order_ids.len()),
-        order_node_ids: Vec::with_capacity(order_ids.len()),
-        incoming_slots: Vec::with_capacity(order_ids.len()),
-        outgoing_slots: Vec::with_capacity(order_ids.len()),
-        slot_count: slot_by_key.len(),
-        evaluators: Vec::with_capacity(order_ids.len()),
-        sensor_kinds: Vec::with_capacity(order_ids.len()),
-        actuators: Vec::with_capacity(order_ids.len()),
-        is_actuator: Vec::with_capacity(order_ids.len()),
-    };
-    for node_id in &order_ids {
-        let node_index = node_index_by_id
-            .get(node_id)
-            .copied()
-            .ok_or_else(|| LogicError::NodeNotFound(node_id.clone()))?;
-        let node = &asset.nodes[node_index];
-
-        // Incoming slots in the historical gather order (see the
-        // `CompiledLogicPlan` contract above).
-        let mut incoming_edges: Vec<&LogicEdge> = asset
-            .edges
-            .iter()
-            .filter(|edge| &edge.to_node == &node.node_id)
-            .collect();
-        if let Some(descriptor) = registry.descriptor(&node.node_type_id) {
-            let port_order: HashMap<&str, usize> = descriptor
-                .inputs
-                .iter()
-                .enumerate()
-                .map(|(index, port)| (port.port_id.as_str(), index))
-                .collect();
-            incoming_edges.sort_by_key(|edge| {
-                port_order
-                    .get(edge.to_port.as_str())
-                    .copied()
-                    .unwrap_or(usize::MAX)
-            });
-        }
-        plan.incoming_slots.push(
-            incoming_edges
-                .iter()
-                .map(|edge| slot_of(&slot_by_key, edge))
-                .collect(),
-        );
-
-        // Outgoing slots in asset edge order.
-        plan.outgoing_slots.push(
-            asset
-                .edges
-                .iter()
-                .filter(|edge| &edge.from_node == &node.node_id)
-                .map(|edge| slot_of(&slot_by_key, edge))
-                .collect(),
-        );
-
-        plan.order_node_indexes.push(node_index);
-        plan.order_node_ids.push(node_id.clone());
-
-        // TASK-738: resolve everything the trigger path used to
-        // re-derive per tick — evaluator, sensor overlay parsing
-        // and the actuator template — once, here.
-        plan.evaluators
-            .push(registry.get_evaluator(&node.node_type_id));
-        plan.sensor_kinds.push(compiled_sensor_kind(node));
-        let is_actuator = node.role == LogicNodeRole::Actuator;
-        plan.is_actuator.push(is_actuator);
-        plan.actuators
-            .push(is_actuator.then(|| compiled_actuator_for(node)));
-    }
-    Ok(plan)
+    topological_sort(asset).ok_or(LogicError::CycleDetected)
 }
 
 /// Kahn topological order over the borrowed asset. Returns None if a
@@ -1006,54 +694,46 @@ fn topological_sort(asset: &LogicGraphAsset) -> Option<Vec<NodeId>> {
     Some(out)
 }
 
-/// Evaluate all nodes in the compiled plan's order (TASK-734):
-/// nodes are addressed by plan index, inputs are read from the
-/// plan's typed slots (missing slot ⇒ the historical empty-Action
-/// default), and outputs are written back to the node's outgoing
-/// slots — no edge scans, node maps or port-order sorts per tick.
+/// Evaluate all nodes in the given order (result of topological sort).
 fn evaluate_nodes_in_order(
     asset: &LogicGraphAsset,
-    plan: &CompiledLogicPlan,
+    order: &[NodeId],
     entity_bits: u64,
     snapshot: Option<&crate::positional_sensors::PositionalSensorSnapshot>,
     held_keys: Option<&HashSet<String>>,
     mut marker_source: Option<&mut Vec<PendingAnimationMarker>>,
 ) -> Result<(), LogicError> {
-    // Value slots for this evaluation, populated as nodes run.
-    let mut slot_values: Vec<Option<PortValue>> = vec![None; plan.slot_count];
+    let registry = global_node_registry();
 
-    for (position, &node_index) in plan.order_node_indexes.iter().enumerate() {
-        let node = asset
-            .nodes
-            .get(node_index)
-            .ok_or_else(|| LogicError::NodeNotFound(plan.order_node_ids[position].clone()))?;
+    // Build a map from NodeId to LogicNode for O(1) lookup
+    let node_map: HashMap<NodeId, &LogicNode> =
+        asset.nodes.iter().map(|n| (n.node_id.clone(), n)).collect();
 
-        // Gather inputs for this node from its compiled incoming
-        // slots (values set by upstream nodes); a slot no upstream
-        // node wrote to keeps the missing-input default.
-        let input_values: Vec<PortValue> = plan.incoming_slots[position]
-            .iter()
-            .map(|&slot| {
-                slot_values[slot]
-                    .clone()
-                    .unwrap_or_else(|| PortValue::Action(String::new()))
-            })
-            .collect();
+    // Build a map from (NodeId, PortId) to PortValue for input resolution
+    // This is populated as nodes are evaluated
+    let mut port_values: HashMap<(NodeId, PortId), PortValue> = HashMap::new();
 
-        // Evaluate the node (TASK-738: evaluator resolved at
-        // plan-compile time; the missing-evaluator diagnostic is
-        // preserved for parity even though compile-time
-        // validation already guarantees a dispatcher).
-        let evaluator = plan.evaluators[position]
-            .ok_or_else(|| LogicError::MissingEvaluator(node.node_type_id.clone()))?;
+    for node_id in order {
+        let node = node_map
+            .get(node_id)
+            .ok_or_else(|| LogicError::NodeNotFound(node_id.clone()))?;
+
+        // Gather inputs for this node from port_values (set by upstream nodes)
+        let input_values = gather_input_values(node, &asset.edges, &port_values)?;
+
+        // Evaluate the node
+        let evaluator = registry.get_evaluator(&node.node_type_id);
+
+        let evaluator =
+            evaluator.ok_or_else(|| LogicError::MissingEvaluator(node.node_type_id.clone()))?;
 
         // TASK-161: positional sensors are thin readers of the producer
         // snapshot. The registry lookup above still gates a missing
         // evaluator; the snapshot value (when present for this owner)
         // replaces the inert evaluator default, so two owners sharing one
         // recipe each evaluate with their own value.
-        let snapshot_value = match &plan.sensor_kinds[position] {
-            CompiledSensorKind::Positional => {
+        let snapshot_value = match node.node_type_id.as_str() {
+            "sensor.collision" | "sensor.proximity" => {
                 snapshot.and_then(|snap| snap.get(entity_bits, &node.node_id))
             }
             _ => None,
@@ -1064,9 +744,14 @@ fn evaluate_nodes_in_order(
         // (Action("pressed") when held, empty Action otherwise,
         // default key "Space"). `held_keys=None` (Play/preview) keeps
         // the evaluator's global-fallback read untouched.
-        let key_sensor_value = match &plan.sensor_kinds[position] {
-            CompiledSensorKind::KeyPressed { key } => held_keys.map(|keys| {
-                if keys.contains(key.as_str()) {
+        let key_sensor_value = match node.node_type_id.as_str() {
+            "sensor.key_pressed" => held_keys.map(|keys| {
+                let key = node
+                    .field_values
+                    .get("key")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("Space");
+                if keys.contains(key) {
                     PortValue::Action("pressed".to_string())
                 } else {
                     PortValue::Action(String::new())
@@ -1080,18 +765,32 @@ fn evaluate_nodes_in_order(
         // resource), exactly like the positional snapshot and the
         // headless held-key set above. The registry evaluator stays
         // inert; consumption removes one matching crossing here.
-        let marker_value = match &plan.sensor_kinds[position] {
-            CompiledSensorKind::AnimationMarker { marker, clip } => {
-                marker_source.as_deref_mut().map(|pending| {
-                    if !marker.is_empty()
-                        && take_matching_pending_animation_marker(pending, marker, clip.as_deref())
-                    {
-                        PortValue::Action("fired".to_string())
-                    } else {
-                        PortValue::Action(String::new())
-                    }
-                })
-            }
+        let marker_value = match node.node_type_id.as_str() {
+            "sensor.animation_marker" => marker_source.as_deref_mut().map(|pending| {
+                let marker = node
+                    .field_values
+                    .get("marker")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim();
+                let clip = node
+                    .field_values
+                    .get("clip")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim();
+                if !marker.is_empty()
+                    && take_matching_pending_animation_marker(
+                        pending,
+                        marker,
+                        (!clip.is_empty()).then_some(clip),
+                    )
+                {
+                    PortValue::Action("fired".to_string())
+                } else {
+                    PortValue::Action(String::new())
+                }
+            }),
             _ => None,
         };
         let outputs = match (snapshot_value, key_sensor_value, marker_value) {
@@ -1101,74 +800,142 @@ fn evaluate_nodes_in_order(
             (None, None, None) => evaluator.evaluate(node, &input_values),
         };
 
-        // Store output values for downstream nodes: output `i`
-        // goes to outgoing slot `i` (asset edge order), exactly as
-        // the previous edge scan + `(NodeId, PortId)` map did.
-        for (index, &slot) in plan.outgoing_slots[position].iter().enumerate() {
-            if index < outputs.len() {
-                slot_values[slot] = Some(outputs[index].clone());
-            }
-        }
+        // Store output values for downstream nodes
+        store_output_values(node, &outputs, &asset.edges, &mut port_values)?;
 
-        // If actuator, submit to the bus through its
-        // pre-compiled template (TASK-738).
-        if plan.is_actuator[position] {
-            if let Some(compiled) = &plan.actuators[position] {
-                submit_compiled_actuator(compiled, &outputs, entity_bits);
-            }
+        // If actuator, submit to the bus
+        if node.role == LogicNodeRole::Actuator {
+            submit_actuator_outputs_from_node(node, &outputs, entity_bits);
         }
     }
 
     Ok(())
 }
 
-/// Clone-free trigger gates (TASK-738), mirroring the typed
-/// `Trigger` matrix of TASK-724 in `editor-model` exactly: the
-/// standard gate fires on a non-empty `Action` or `Bool(true)`;
-/// the signal gate (the historically distinct `emit_signal`
-/// semantics) fires only on a non-empty `Action`. The per-tick
-/// path needs only the fired bit — the explanation text the
-/// owned `Trigger` carries was only ever debug-asserted — so
-/// checking the first output's variant avoids cloning the
-/// action payload on every fired actuator evaluation. The
-/// matrix itself stays owned and tested in `editor-model`; the
-/// headless wire tests in `task738_trigger_path` pin both gates
-/// end to end.
-fn trigger_fired(outputs: &[PortValue]) -> bool {
-    matches!(outputs.first(), Some(PortValue::Action(text)) if !text.is_empty())
-        || matches!(outputs.first(), Some(PortValue::Bool(true)))
+/// Gather input values for a node from edges and port_values map.
+fn gather_input_values(
+    node: &LogicNode,
+    edges: &[LogicEdge],
+    port_values: &HashMap<(NodeId, PortId), PortValue>,
+) -> Result<Vec<PortValue>, LogicError> {
+    // Find edges that target this node
+    let mut input_edges: Vec<&LogicEdge> = edges
+        .iter()
+        .filter(|e| &e.to_node == &node.node_id)
+        .collect();
+
+    // Order inputs by the target node's declared input ports (TASK-147):
+    // evaluators address inputs by descriptor position (e.g. gate
+    // condition=[0], trigger=[1]), so edge insertion order in the asset
+    // must not leak into evaluation. Ports the descriptor does not
+    // declare keep their relative edge order after the declared ones.
+    let registry = global_node_registry();
+    if let Some(descriptor) = registry.descriptor(&node.node_type_id) {
+        let port_order: HashMap<&str, usize> = descriptor
+            .inputs
+            .iter()
+            .enumerate()
+            .map(|(i, p)| (p.port_id.as_str(), i))
+            .collect();
+        input_edges.sort_by_key(|e| {
+            port_order
+                .get(e.to_port.as_str())
+                .copied()
+                .unwrap_or(usize::MAX)
+        });
+    }
+
+    // Collect inputs in that deterministic order
+    let mut inputs: Vec<PortValue> = Vec::new();
+    for input_edge in input_edges {
+        if let Some(value) =
+            port_values.get(&(input_edge.from_node.clone(), input_edge.from_port.clone()))
+        {
+            inputs.push(value.clone());
+        } else {
+            // Missing input — use default
+            inputs.push(PortValue::Action(String::new()));
+        }
+    }
+
+    Ok(inputs)
 }
 
-fn signal_trigger_fired(outputs: &[PortValue]) -> bool {
-    matches!(outputs.first(), Some(PortValue::Action(text)) if !text.is_empty())
+/// Store output values from a node into the port_values map.
+fn store_output_values(
+    node: &LogicNode,
+    outputs: &[PortValue],
+    edges: &[LogicEdge],
+    port_values: &mut HashMap<(NodeId, PortId), PortValue>,
+) -> Result<(), LogicError> {
+    // Find edges that originate from this node
+    let output_edges: Vec<&LogicEdge> = edges
+        .iter()
+        .filter(|e| &e.from_node == &node.node_id)
+        .collect();
+
+    for (i, output_edge) in output_edges.iter().enumerate() {
+        if i < outputs.len() {
+            port_values.insert(
+                (output_edge.from_node.clone(), output_edge.from_port.clone()),
+                outputs[i].clone(),
+            );
+        }
+    }
+
+    Ok(())
 }
 
-/// Pure impulse decision (TASK-664): the trigger gate (TASK-147
-/// (d)) plus the direction/force translation into the impulse
-/// bus output, with no bus access. Retained under TASK-738 as
-/// the test/direct-caller seam, now built over the compiled
-/// template (same field reads and defaults); the per-tick path
-/// submits the template vector directly. The fired trigger text
-/// is kept as `sensor_explanation` (the payload the originating
-/// sensor emitted, e.g. "pressed"; "always" for Bool(true)).
-#[cfg(test)]
+/// Pure interpretation of one `actuator.apply_impulse` evaluation
+/// (TASK-664): the trigger gate (TASK-147 (d)) and the
+/// direction/force translation into the impulse bus output, with
+/// no bus access — the decision is testable headlessly and the
+/// sending stays in the single adapter [`submit_impulse_decision`]
+/// called from [`submit_actuator_outputs_from_node`]. The fired
+/// trigger text is kept as `sensor_explanation` (the payload the
+/// originating sensor emitted, e.g. "pressed"; "always" for the
+/// Bool(true) a `sensor.always` chain delivers), so the impulse
+/// keeps the explanation of the sensor that originated it instead
+/// of collapsing to a bare gate.
 struct ApplyImpulseDecision {
     output: crate::actuator_bus::ActuatorOutput,
     sensor_explanation: String,
 }
 
-#[cfg(test)]
 fn decide_apply_impulse(
     node: &LogicNode,
     outputs: &[PortValue],
     entity_bits: u64,
 ) -> Option<ApplyImpulseDecision> {
-    let CompiledActuator::ApplyImpulse { vector } = compiled_actuator_for(node) else {
-        return None;
-    };
+    // TASK-147 (d): only a fired trigger (a non-empty Action, or
+    // Bool(true) from sensor.always), mirroring
+    // set_animation/modify_health, decides an impulse. Without this
+    // check the impulse fired once at spawn evaluation and on
+    // every re-dirty, with no key pressed. An empty Action,
+    // Bool(false), any other value or a missing output decides
+    // nothing, so re-evaluation leaves the bus without an impulse.
+    // TASK-724: the gate is the typed `Trigger::from_first` (its
+    // explanation is the sensor text, or "always" for Bool(true)).
     let sensor_explanation = match crate::actuator_bus::Trigger::from_first(outputs).explanation() {
         Some(text) => text.to_string(),
         None => return None,
+    };
+    let direction = node
+        .field_values
+        .get("direction")
+        .and_then(|v| v.as_str())
+        .unwrap_or("up");
+    let force: f32 = node
+        .field_values
+        .get("force")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(1.0) as f32;
+    let vector = match direction {
+        "up" => PortValue::Vec2 { x: 0.0, y: force },
+        "down" => PortValue::Vec2 { x: 0.0, y: -force },
+        "left" => PortValue::Vec2 { x: -force, y: 0.0 },
+        "right" => PortValue::Vec2 { x: force, y: 0.0 },
+        _ => PortValue::Vec2 { x: 0.0, y: force },
     };
     Some(ApplyImpulseDecision {
         output: crate::actuator_bus::ActuatorIntent::Impulse { value: vector }
@@ -1177,47 +944,68 @@ fn decide_apply_impulse(
     })
 }
 
-/// Submit one actuator node's outputs to the ACTUATOR_OUTPUT_BUS
-/// from its pre-compiled template (TASK-738; TASK-724 typed
-/// routing conserved): every branch decides a typed
-/// `ActuatorIntent` and submits it through the single
-/// `submit_actuator_intent` adapter, gated by the clone-free
-/// [`trigger_fired`] / [`signal_trigger_fired`] mirrors of the
-/// typed `Trigger` matrix. Recipe values come from the template
-/// (parsed once at plan-compile time), not from `field_values`.
-/// Standard passthrough field derivation (TASK-738, pre-compiled):
+/// Single bus adapter for a decided impulse (TASK-664): the only
+/// place a pure [`ApplyImpulseDecision`] becomes a bus submission.
+fn submit_impulse_decision(decision: ApplyImpulseDecision) {
+    let ApplyImpulseDecision {
+        output,
+        sensor_explanation,
+    } = decision;
+    debug_assert!(
+        !sensor_explanation.is_empty(),
+        "a decided impulse always carries its originating sensor explanation"
+    );
+    // TASK-724: submit through the single typed adapter. The
+    // decision's wire output was built from this same Impulse intent
+    // in `decide_apply_impulse`, so the submitted wire is unchanged.
+    crate::actuator_bus::submit_actuator_intent(
+        bevy::prelude::Entity::from_bits(output.entity_bits),
+        crate::actuator_bus::ActuatorIntent::Impulse {
+            value: output.value,
+        },
+    );
+}
+
+/// Submit actuator outputs to the ACTUATOR_OUTPUT_BUS.
+/// Field name is derived from `node.node_type_id` (e.g., `"actuator.translate"`):
 /// - "actuator.translate" → "translation"
 /// - "actuator.rotate" → "rotation"
 /// - "actuator.scale" → "scale"
 /// - "actuator.set_color" → "color"
-/// - other → the node type id verbatim
-fn submit_compiled_actuator(compiled: &CompiledActuator, outputs: &[PortValue], entity_bits: u64) {
-    use crate::actuator_bus::{ActuatorIntent, submit_actuator_intent};
+/// - "actuator.apply_impulse" → "impulse" (Vec2 derived from field_values)
+/// - "actuator.modify_health" → "health_delta" (Float derived from field_values,
+///   only when the trigger input fired)
+/// - "actuator.emit_signal" → field = signal_id from field_values
+/// - "actuator.set_animation" → "animation" (Action(clip) from field_values["clip"],
+///   only when the trigger input fired; consumed by the preview actuator
+///   consumers in play and edit modes, TASK-60)
+/// - "actuator.translate" → "translation" (absolute Vec2 from field_values
+///   "x"/"y", only when the trigger input fired, TASK-163)
+fn submit_actuator_outputs_from_node(node: &LogicNode, outputs: &[PortValue], entity_bits: u64) {
+    // TASK-724: every branch decides a typed `ActuatorIntent` and
+    // submits it through the single `submit_actuator_intent`
+    // adapter; trigger gates come from the typed `Trigger`.
+    use crate::actuator_bus::{ActuatorIntent, SignalId, Trigger, submit_actuator_intent};
     use bevy::prelude::Entity;
 
     let entity = Entity::from_bits(entity_bits);
 
-    match compiled {
-        CompiledActuator::ApplyImpulse { vector } => {
-            // TASK-147 (d) + TASK-664: only a fired trigger
-            // decides an impulse; the direction/force vector was
-            // pre-folded into the template at compile time. An
-            // unfired evaluation submits nothing.
-            if trigger_fired(outputs) {
-                submit_actuator_intent(
-                    entity,
-                    ActuatorIntent::Impulse {
-                        value: vector.clone(),
-                    },
-                );
+    // For recipe actuators, derive the output value from field_values rather than evaluator outputs.
+    // The evaluator returned an Action passthrough; the real data is in field_values.
+    match node.node_type_id.as_str() {
+        "actuator.apply_impulse" => {
+            // TASK-664: pure interpretation first
+            // (`decide_apply_impulse`: trigger gate + direction/
+            // force → the impulse `ActuatorOutput`, sensor
+            // explanation kept); the bus write happens only in
+            // the single adapter (`submit_impulse_decision`). A
+            // non-decision submits nothing.
+            if let Some(decision) = decide_apply_impulse(node, outputs, entity_bits) {
+                submit_impulse_decision(decision);
             }
             return;
         }
-        CompiledActuator::SetVelocity {
-            speed,
-            multiplier,
-            vertical,
-        } => {
+        "actuator.set_velocity" => {
             // TASK-147 (c)+(e): continuous drive. Unlike apply_impulse
             // (one-shot Δv, submitted only when triggered), set_velocity
             // submits its axis on EVERY evaluation: the signed speed
@@ -1225,190 +1013,8 @@ fn submit_compiled_actuator(compiled: &CompiledActuator, outputs: &[PortValue], 
             // release-edge evaluation of a key sensor therefore submits
             // the zero axis that stops movement, and the Play consumer
             // arbitrates same-frame siblings (last non-zero wins, else
-            // the zero). Axis/speed were resolved at compile time.
-            let signed = if trigger_fired(outputs) { *speed } else { 0.0 };
-            let value = multiplier * signed;
-            let intent = if *vertical {
-                ActuatorIntent::VelocityY(value)
-            } else {
-                ActuatorIntent::VelocityX(value)
-            };
-            submit_actuator_intent(entity, intent);
-            return;
-        }
-        CompiledActuator::ModifyHealth { delta } => {
-            // Same standard trigger gate as set_animation: only a fired
-            // Action or Bool(true) (sensor.always) submits the delta; an
-            // unfired Action("") must not emit health_delta.
-            if trigger_fired(outputs) {
-                submit_actuator_intent(entity, ActuatorIntent::HealthDelta(*delta));
-            }
-            return;
-        }
-        CompiledActuator::EmitSignal { signal } => {
-            // TASK-724 AC2: emit_signal's gate is historically
-            // distinct — only a fired Action emits; Bool(true) from
-            // sensor.always does NOT (see the Trigger matrix in
-            // editor-model). Characterized as-is, not silently
-            // unified with the standard gate.
-            if !signal_trigger_fired(outputs) {
-                return;
-            }
-            // TASK-724 AC1: signal ids are validated typed values;
-            // validation ran once at compile time (`None` here for
-            // a blank id) and submits nothing then, exactly as the
-            // per-tick validation did.
-            if let Some(signal) = signal {
-                submit_actuator_intent(
-                    entity,
-                    ActuatorIntent::EmitSignal {
-                        signal: signal.clone(),
-                    },
-                );
-            }
-            return;
-        }
-        CompiledActuator::SetAnimation { clip } => {
-            // Triggered = a fired Action (e.g. sensor.animation_marker,
-            // controller.compare) or Bool(true) (sensor.always, the
-            // evaluate-once-at-spawn chain). An unfired marker sensor
-            // emits Action("") and must NOT switch clips.
-            if trigger_fired(outputs) {
-                if clip.is_empty() {
-                    // Diagnosed no-op (AC4): an unnamed clip can never
-                    // resolve to a defined clip at the consumer.
-                    crate::preview_runtime::warn_animation_clip(
-                        "[editor-bevy] actuator.set_animation emitted an empty clip name; ignored",
-                    );
-                } else if let Ok(intent) = ActuatorIntent::set_animation(clip.clone()) {
-                    submit_actuator_intent(entity, intent);
-                }
-            }
-            return;
-        }
-        CompiledActuator::Translate { x, y } => {
-            // TASK-163 (spike TASK-159): same trigger gate as
-            // set_animation — a fired Action or Bool(true)
-            // (sensor.always) assigns the node's absolute x/y
-            // destination once per evaluation. No trigger
-            // (Action(""), Bool(false), or a disconnected node)
-            // submits nothing, so the entity is never snapped to
-            // the (0, 0) fallback.
-            if trigger_fired(outputs) {
-                submit_actuator_intent(
-                    entity,
-                    ActuatorIntent::Translation {
-                        value: PortValue::Vec2 { x: *x, y: *y },
-                    },
-                );
-            }
-            return;
-        }
-        CompiledActuator::Standard { field } => {
-            // Standard dispatch: field pre-derived from the node
-            // type at compile time, values from evaluator outputs.
-            for output in outputs.iter() {
-                // Passthrough extensions: classify onto the wire once and
-                // submit through the same typed adapter; shapes the intent
-                // layer rejects are conserved verbatim as Extension.
-                let wire = crate::actuator_bus::ActuatorOutput {
-                    entity_bits,
-                    field: field.clone(),
-                    value: output.clone(),
-                };
-                let intent = ActuatorIntent::from_output(&wire).unwrap_or_else(|_| {
-                    ActuatorIntent::Extension {
-                        field: field.clone(),
-                        value: output.clone(),
-                    }
-                });
-                submit_actuator_intent(entity, intent);
-            }
-            return;
-        }
-    }
-}
-
-/// Direct-caller entry kept for the in-module tests
-/// (TASK-162): compiles the single node's template on the spot
-/// and submits through the same compiled path, so both entries
-/// share one semantics implementation.
-#[cfg(test)]
-fn submit_actuator_outputs_from_node(node: &LogicNode, outputs: &[PortValue], entity_bits: u64) {
-    let compiled = compiled_actuator_for(node);
-    submit_compiled_actuator(&compiled, outputs, entity_bits);
-}
-
-/// Resolve one node's sensor overlay at plan-compile time
-/// (TASK-738), with the exact defaults the per-tick overlay
-/// reads used: key `"Space"`, marker/clip trimmed with `""`
-/// defaults (empty clip ⇒ no filter).
-fn compiled_sensor_kind(node: &LogicNode) -> CompiledSensorKind {
-    match node.node_type_id.as_str() {
-        "sensor.collision" | "sensor.proximity" => CompiledSensorKind::Positional,
-        "sensor.key_pressed" => CompiledSensorKind::KeyPressed {
-            key: node
-                .field_values
-                .get("key")
-                .and_then(|v| v.as_str())
-                .unwrap_or("Space")
-                .to_string(),
-        },
-        "sensor.animation_marker" => {
-            let marker = node
-                .field_values
-                .get("marker")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .trim()
-                .to_string();
-            let clip = node
-                .field_values
-                .get("clip")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .trim()
-                .to_string();
-            CompiledSensorKind::AnimationMarker {
-                marker,
-                clip: (!clip.is_empty()).then_some(clip),
-            }
-        }
-        _ => CompiledSensorKind::Generic,
-    }
-}
-
-/// Resolve one node's actuator template at plan-compile time
-/// (TASK-738): the exact `field_values` reads and defaults the
-/// former per-tick submission performed — direction `"up"` /
-/// force `1.0` (unknown direction folds to up), velocity
-/// direction `"right"` / speed `200.0`, health delta `0.0`,
-/// signal id `"unknown"` validated once, animation clip
-/// trimmed, translate `x`/`y` `0.0`, and the standard
-/// passthrough field derivation.
-fn compiled_actuator_for(node: &LogicNode) -> CompiledActuator {
-    match node.node_type_id.as_str() {
-        "actuator.apply_impulse" => {
-            let direction = node
-                .field_values
-                .get("direction")
-                .and_then(|v| v.as_str())
-                .unwrap_or("up");
-            let force: f32 = node
-                .field_values
-                .get("force")
-                .and_then(|v| v.as_f64())
-                .unwrap_or(1.0) as f32;
-            let vector = match direction {
-                "up" => PortValue::Vec2 { x: 0.0, y: force },
-                "down" => PortValue::Vec2 { x: 0.0, y: -force },
-                "left" => PortValue::Vec2 { x: -force, y: 0.0 },
-                "right" => PortValue::Vec2 { x: force, y: 0.0 },
-                _ => PortValue::Vec2 { x: 0.0, y: force },
-            };
-            CompiledActuator::ApplyImpulse { vector }
-        }
-        "actuator.set_velocity" => {
+            // the zero). Fields: "direction" (up/down/left/right,
+            // default right) picks the axis, "speed" (px/s, default 200).
             let direction = node
                 .field_values
                 .get("direction")
@@ -1419,64 +1025,135 @@ fn compiled_actuator_for(node: &LogicNode) -> CompiledActuator {
                 .get("speed")
                 .and_then(|v| v.as_f64())
                 .unwrap_or(200.0) as f32;
-            let (vertical, multiplier) = match direction {
-                "up" => (true, 1.0),
-                "down" => (true, -1.0),
-                "left" => (false, -1.0),
-                _ => (false, 1.0),
+            let triggered = Trigger::from_first(outputs).is_fired();
+            let signed = if triggered { speed } else { 0.0 };
+            let intent = match direction {
+                "up" => ActuatorIntent::VelocityY(signed),
+                "down" => ActuatorIntent::VelocityY(-signed),
+                "left" => ActuatorIntent::VelocityX(-signed),
+                _ => ActuatorIntent::VelocityX(signed),
             };
-            CompiledActuator::SetVelocity {
-                speed,
-                multiplier,
-                vertical,
-            }
+            submit_actuator_intent(entity, intent);
+            return;
         }
-        "actuator.modify_health" => CompiledActuator::ModifyHealth {
-            delta: node
+        "actuator.modify_health" => {
+            // Same standard trigger gate as set_animation: only a fired
+            // Action or Bool(true) (sensor.always) submits the delta; an
+            // unfired Action("") must not emit health_delta.
+            let triggered = Trigger::from_first(outputs).is_fired();
+            let delta: f32 = node
                 .field_values
                 .get("delta")
                 .and_then(|v| v.as_f64())
-                .unwrap_or(0.0) as f32,
-        },
-        "actuator.emit_signal" => CompiledActuator::EmitSignal {
-            signal: crate::actuator_bus::SignalId::new(
-                node.field_values
-                    .get("signal_id")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("unknown"),
-            )
-            .ok(),
-        },
-        "actuator.set_animation" => CompiledActuator::SetAnimation {
-            clip: node
+                .unwrap_or(0.0) as f32;
+            if triggered {
+                submit_actuator_intent(entity, ActuatorIntent::HealthDelta(delta));
+            }
+            return;
+        }
+        "actuator.emit_signal" => {
+            let signal_id = node
                 .field_values
-                .get("clip")
+                .get("signal_id")
                 .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .trim()
-                .to_string(),
-        },
-        "actuator.translate" => CompiledActuator::Translate {
-            x: node
-                .field_values
-                .get("x")
-                .and_then(|v| v.as_f64())
-                .unwrap_or(0.0) as f32,
-            y: node
-                .field_values
-                .get("y")
-                .and_then(|v| v.as_f64())
-                .unwrap_or(0.0) as f32,
-        },
-        other => CompiledActuator::Standard {
-            field: match other {
-                "actuator.translate" => "translation".to_string(),
-                "actuator.rotate" => "rotation".to_string(),
-                "actuator.scale" => "scale".to_string(),
-                "actuator.set_color" => "color".to_string(),
-                other => other.to_string(),
-            },
-        },
+                .unwrap_or("unknown");
+            // TASK-724 AC2: emit_signal's gate is historically
+            // distinct — only a fired Action emits; Bool(true) from
+            // sensor.always does NOT (see the Trigger matrix in
+            // editor-model). Characterized as-is, not silently
+            // unified with the standard gate.
+            if !Trigger::from_first_signal(outputs).is_fired() {
+                return;
+            }
+            // TASK-724 AC1: signal ids are validated typed values; an
+            // empty/whitespace id submits nothing (the legacy
+            // producer submitted it verbatim as an empty wire field).
+            if let Ok(signal) = SignalId::new(signal_id) {
+                submit_actuator_intent(entity, ActuatorIntent::EmitSignal { signal });
+            }
+            return;
+        }
+        "actuator.set_animation" => {
+            // Triggered = a fired Action (e.g. sensor.animation_marker,
+            // controller.compare) or Bool(true) (sensor.always, the
+            // evaluate-once-at-spawn chain). An unfired marker sensor
+            // emits Action("") and must NOT switch clips.
+            let triggered = Trigger::from_first(outputs).is_fired();
+            if triggered {
+                let clip = node
+                    .field_values
+                    .get("clip")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim();
+                if clip.is_empty() {
+                    // Diagnosed no-op (AC4): an unnamed clip can never
+                    // resolve to a defined clip at the consumer.
+                    crate::preview_runtime::warn_animation_clip(
+                        "[editor-bevy] actuator.set_animation emitted an empty clip name; ignored",
+                    );
+                } else if let Ok(intent) = ActuatorIntent::set_animation(clip.to_string()) {
+                    submit_actuator_intent(entity, intent);
+                }
+            }
+            return;
+        }
+        "actuator.translate" => {
+            // TASK-163 (spike TASK-159): same trigger gate as
+            // set_animation — a fired Action or Bool(true)
+            // (sensor.always) assigns the node's absolute x/y
+            // destination once per evaluation. No trigger
+            // (Action(""), Bool(false), or a disconnected node)
+            // submits nothing, so the entity is never snapped to
+            // the (0, 0) fallback.
+            let triggered = Trigger::from_first(outputs).is_fired();
+            if triggered {
+                let x = node
+                    .field_values
+                    .get("x")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.0) as f32;
+                let y = node
+                    .field_values
+                    .get("y")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.0) as f32;
+                submit_actuator_intent(
+                    entity,
+                    ActuatorIntent::Translation {
+                        value: PortValue::Vec2 { x, y },
+                    },
+                );
+            }
+            return;
+        }
+        _ => {}
+    }
+
+    // Standard dispatch: field derived from node type, values from evaluator outputs
+    let field = match node.node_type_id.as_str() {
+        "actuator.translate" => "translation",
+        "actuator.rotate" => "rotation",
+        "actuator.scale" => "scale",
+        "actuator.set_color" => "color",
+        other => other,
+    };
+
+    for output in outputs.iter() {
+        // Passthrough extensions: classify onto the wire once and
+        // submit through the same typed adapter; shapes the intent
+        // layer rejects are conserved verbatim as Extension.
+        let wire = crate::actuator_bus::ActuatorOutput {
+            entity_bits,
+            field: field.to_string(),
+            value: output.clone(),
+        };
+        let intent =
+            ActuatorIntent::from_output(&wire).unwrap_or_else(|_| ActuatorIntent::Extension {
+                field: field.to_string(),
+                value: output.clone(),
+            });
+        submit_actuator_intent(entity, intent);
     }
 }
 
@@ -1969,7 +1646,7 @@ impl NodeEvaluator for GateEvaluator {
         }
 
         // The trigger is the Action input, wherever it sits (TASK-147):
-        // the compiled plan only delivers wired edges, so the jump
+        // `gather_input_values` only delivers wired edges, so the jump
         // recipe wires just the sensor into `trigger` and the vector has
         // a single element at [0] — reading inputs[1] would always miss
         // it. Fully wired graphs deliver [condition(Bool), trigger(Action)]
@@ -1993,10 +1670,8 @@ impl NodeEvaluator for GateEvaluator {
 /// actuator.apply_impulse — submits Vec2 impulse vector to ACTUATOR_OUTPUT_BUS.
 /// Reads field_values["direction"] ("up"/"down"/"left"/"right") and ["force"] (f32).
 /// Passes through Action trigger to "done".
-/// The actual impulse vector is decided from the same
-/// field_values at plan-compile time (TASK-664 decision folded
-/// into the TASK-738 compiled template; `decide_apply_impulse`
-/// remains as the pure test seam), so the evaluator only forwards
+/// The actual impulse vector is decided purely by `decide_apply_impulse`
+/// (TASK-664) from the same field_values, so the evaluator only forwards
 /// the trigger.
 struct ApplyImpulseEvaluator;
 impl NodeEvaluator for ApplyImpulseEvaluator {

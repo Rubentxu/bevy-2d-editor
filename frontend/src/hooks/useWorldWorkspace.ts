@@ -92,36 +92,6 @@ function useDebounce<T>(value: T, delay: number): T {
   return debouncedValue;
 }
 
-/**
- * TASK-757: durable per-session World workspace snapshot.
- *
- * WorldWorkspace unmounts whenever the editor switches to another mode
- * (for example opening a level document from a world square and coming
- * back with Volver). The hook's React state used to die with that
- * unmount, so returning on a multi-world project re-opened the first
- * catalog world, lost the selected level ("nodo") and reset the dirty
- * marker. This module snapshot keeps the same in-session view alive
- * across those unmounts — the World document itself stays authoritative
- * in the Rust thread-local, and the snapshot is rebuilt from Rust on
- * every page reload. The viewport framing already survives unmounts
- * through useCanvasViewport's module store.
- */
-interface WorldSessionSnapshot {
-  worldDoc: WorldSummary | null;
-  activeWorldName: string | null;
-  topologyIssues: readonly TopologyIssue[];
-  selectedLevelId: string | null;
-  isDirty: boolean;
-}
-
-let worldSessionSnapshot: WorldSessionSnapshot = {
-  worldDoc: null,
-  activeWorldName: null,
-  topologyIssues: [],
-  selectedLevelId: null,
-  isDirty: false,
-};
-
 // ── TASK-160: lifted dirty signal for the App-level beforeunload guard ──
 // `isDirty` in the hook below is the truth of the World surface (true
 // after every successful mutation, false after load/create/save/
@@ -154,45 +124,26 @@ function setWorldDirtySnapshot(dirty: boolean): void {
 }
 
 export function useWorldWorkspace(): WorldWorkspaceState {
-  // TASK-757: rehydrate the in-session view when WorldWorkspace remounts
-  // after a level round trip (Volver restores the same World node).
-  const [worldDoc, setWorldDoc] = useState<WorldSummary | null>(
-    () => worldSessionSnapshot.worldDoc,
-  );
+  const [worldDoc, setWorldDoc] = useState<WorldSummary | null>(null);
   const [topologyIssues, setTopologyIssues] = useState<
     readonly TopologyIssue[]
-  >(() => worldSessionSnapshot.topologyIssues);
-  const [selectedLevelId, setSelectedLevelId] = useState<string | null>(() => {
-    const cached = worldSessionSnapshot.selectedLevelId;
-    const levels = worldSessionSnapshot.worldDoc?.levels ?? [];
-    return cached && levels.some((l) => l.level_id === cached) ? cached : null;
-  });
+  >([]);
+  const [selectedLevelId, setSelectedLevelId] = useState<string | null>(null);
   const [dragState, setDragState] = useState<DragState>({ active: false });
-  const [activeWorldName, setActiveWorldName] = useState<string | null>(
-    () => worldSessionSnapshot.activeWorldName,
-  );
+  const [activeWorldName, setActiveWorldName] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [isDirty, setIsDirty] = useState(() => worldSessionSnapshot.isDirty);
-
-  // TASK-757: keep the session snapshot in step with the live world
-  // view so a remount restores the same document, node and dirty flag.
-  useEffect(() => {
-    worldSessionSnapshot = {
-      worldDoc,
-      activeWorldName,
-      topologyIssues,
-      selectedLevelId,
-      isDirty,
-    };
-  }, [worldDoc, activeWorldName, topologyIssues, selectedLevelId, isDirty]);
+  const [isDirty, setIsDirty] = useState(false);
 
   // TASK-160: publish the surface truth to the App-level guard store.
-  // TASK-757: no unmount reset — the dirty document survives the trip
-  // to a level and back, so the unload guard must keep warning while
-  // that unsaved World work is still only in the session snapshot.
   useEffect(() => {
     setWorldDirtySnapshot(isDirty);
   }, [isDirty]);
+  useEffect(
+    () => () => {
+      setWorldDirtySnapshot(false);
+    },
+    [],
+  );
 
   const clearError = useCallback(() => setError(null), []);
   const reportError = useCallback((message: string) => setError(message), []);

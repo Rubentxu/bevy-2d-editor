@@ -4,8 +4,12 @@ title: Demostrador técnico componible de plataforma
 status: Done
 assignee: []
 created_date: '2026-12-23T20:42:08Z'
-updated_date: '2026-12-23T23:19:09Z'
-labels: []
+updated_date: '2026-12-25T09:19:02Z'
+labels:
+  - area:rust
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies:
   - TASK-195
   - TASK-196
@@ -13,6 +17,7 @@ dependencies:
   - TASK-198
   - TASK-200
 priority: high
+type: task
 ordinal: 205000
 ---
 

@@ -4,11 +4,15 @@ title: Aceptación independiente y eficiencia creativa
 status: Done
 assignee: []
 created_date: '2026-12-24T11:27:01Z'
-updated_date: '2026-12-24T14:12:43Z'
+updated_date: '2026-12-25T09:19:27Z'
 labels:
   - agent-first
   - creative-composition
   - delivery:core
+  - area:rust
+  - clase:task
+  - oleada:agent-first
+  - sin-hito
 dependencies:
   - TASK-251
   - TASK-253
@@ -16,6 +20,7 @@ dependencies:
   - TASK-262
   - TASK-261
 priority: high
+type: task
 ordinal: 257000
 ---
 

@@ -214,19 +214,22 @@ fn scene_cli_dispatches_illuminator_pack_set() {
     std::fs::create_dir_all(&color_dir).unwrap();
     write_content_png(&color_dir.join("hero.png"), 32, 16, 4, 4, 24, 8, 5);
     let out = root.join("out");
-    let ok = editor_application::scene_cli::execute(vec![
-        "illuminator-pack-set".to_string(),
-        "--color-dir".to_string(),
-        color_dir.display().to_string(),
-        "--output-dir".to_string(),
-        out.display().to_string(),
-        "--padding".to_string(),
-        "2".to_string(),
-        "--variant".to_string(),
-        "1x:1".to_string(),
-        "--variant".to_string(),
-        "0.5x:0.5".to_string(),
-    ], ProcessorApply);
+    let ok = editor_application::scene_cli::execute(
+        vec![
+            "illuminator-pack-set".to_string(),
+            "--color-dir".to_string(),
+            color_dir.display().to_string(),
+            "--output-dir".to_string(),
+            out.display().to_string(),
+            "--padding".to_string(),
+            "2".to_string(),
+            "--variant".to_string(),
+            "1x:1".to_string(),
+            "--variant".to_string(),
+            "0.5x:0.5".to_string(),
+        ],
+        ProcessorApply,
+    );
     assert_eq!(ok.exit_code, 0, "stderr: {}", ok.stderr);
     let envelope: serde_json::Value = serde_json::from_str(&ok.stdout).expect("envelope parses");
     assert_eq!(envelope["ok"], true);
@@ -241,15 +244,18 @@ fn scene_cli_dispatches_illuminator_pack_set() {
     assert!(!out.join(".illuminator-staging").exists());
 
     // Invalid strength is a loud non-zero exit, never a pack.
-    let bad = editor_application::scene_cli::execute(vec![
-        "illuminator-pack-set".to_string(),
-        "--color-dir".to_string(),
-        color_dir.display().to_string(),
-        "--output-dir".to_string(),
-        root.join("nowhere2").display().to_string(),
-        "--normal-strength".to_string(),
-        "-1".to_string(),
-    ], ProcessorApply);
+    let bad = editor_application::scene_cli::execute(
+        vec![
+            "illuminator-pack-set".to_string(),
+            "--color-dir".to_string(),
+            color_dir.display().to_string(),
+            "--output-dir".to_string(),
+            root.join("nowhere2").display().to_string(),
+            "--normal-strength".to_string(),
+            "-1".to_string(),
+        ],
+        ProcessorApply,
+    );
     assert_ne!(
         bad.exit_code, 0,
         "negative strength must fail: {}",

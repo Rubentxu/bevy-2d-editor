@@ -7,9 +7,9 @@
 //! 2. `world_state_mut` returns existing state on subsequent calls
 //! 3. Different world paths get isolated state
 
-use editor_application::{adapters::InMemoryProjectStore, EditorSession};
-use editor_model::time::FakeClock;
+use editor_application::{EditorSession, adapters::InMemoryProjectStore};
 use editor_model::SceneSessionPort;
+use editor_model::time::FakeClock;
 use std::sync::Arc;
 
 fn make_session() -> EditorSession {

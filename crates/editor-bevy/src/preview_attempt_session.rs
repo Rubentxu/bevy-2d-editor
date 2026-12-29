@@ -161,9 +161,9 @@ fn release_attempt_artifacts(
     if let Some(mut playback) = playback.as_deref_mut() {
         playback.clear_pending_requests();
     }
-    let _ = crate::ports_bridge::with_session_mut(|s| {
-        s.runtime_actuator_outputs_mut().drain();
-    });
+    // TASK-681: discard through the narrow delivery port (the
+    // resolved adapter's bus), not the full session port.
+    let _ = crate::actuator_bus::drain_actuator_outputs();
     let _ = crate::ports_bridge::with_runtime_mut(|s| {
         s.preview_inspector_mut().pending_animation_requests.clear();
     });

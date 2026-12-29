@@ -4,12 +4,17 @@ title: Slots, attachments y skins
 status: Done
 assignee: []
 created_date: '2026-12-23T20:43:19Z'
-updated_date: '2026-12-23T21:36:49Z'
-labels: []
+updated_date: '2026-12-25T09:19:03Z'
+labels:
+  - area:rust
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies:
   - TASK-210
   - TASK-209
 priority: high
+type: task
 ordinal: 212000
 ---
 

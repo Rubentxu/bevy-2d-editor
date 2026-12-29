@@ -47,9 +47,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use editor_model::asset_operation_log::{AssetCommand, AssetCommandError};
 use editor_model::component::ComponentInstance;
 use editor_model::document::{Entity, SceneDocument};
-use editor_model::entity_template::{
-    EntityTemplate, EntityTemplateError, entity_templates, resolve_entity_template,
-};
 use editor_model::graph_kernel::{Graph, SceneAssetDialect, roots};
 use editor_model::hierarchy::{ReparentError, check_reparent};
 use editor_model::ids::{LayerId, LocalId, StableId};
@@ -207,18 +204,6 @@ fn cardinality_rejection(error: editor_model::command::CommandError) -> Semantic
     invalid(error.to_string())
 }
 
-/// TASK-810: map template resolution failures onto the native
-/// vocabulary. An unknown template id is caller input
-/// (`invalid_input`); a template component whose schema is missing
-/// is a broken installation (`service_unavailable`).
-fn template_rejection(error: EntityTemplateError) -> SemanticError {
-    let message = error.to_string();
-    match error {
-        EntityTemplateError::UnknownTemplate(_) => invalid(message),
-        EntityTemplateError::MissingSchema(_) => SemanticError::InitializationFailed(message),
-    }
-}
-
 /// Set a field at a dotted path inside a JSON object; returns the old
 /// value. Mirrors `editor-bevy` `processor::set_field_path`.
 fn set_field_path(value: &mut Value, path: &str, new: Value) -> Result<Value, SemanticError> {
@@ -340,29 +325,9 @@ impl SceneService {
             .ok_or_else(|| not_found(id))
     }
 
-    /// Entity creation templates with their initial components
-    /// resolved against this service's schema view (TASK-810): the
-    /// single Rust source every surface consults instead of copying
-    /// defaults into TypeScript.
-    pub fn entity_templates(&self) -> Result<Vec<EntityTemplate>, SemanticError> {
-        entity_templates(|type_id| self.schema_for(type_id)).map_err(template_rejection)
-    }
-
-    /// Resolve one entity creation template id into its concrete
-    /// components; unknown ids are `invalid_input`.
-    pub fn resolve_entity_template(
-        &self,
-        template_id: &str,
-    ) -> Result<EntityTemplate, SemanticError> {
-        resolve_entity_template(template_id, |type_id| self.schema_for(type_id))
-            .map_err(template_rejection)
-    }
-
     /// Create an entity (GUI `CreateEntity`): duplicate id is
     /// `already_exists`; component values gain schema defaults and
     /// Sprite2D material keys exactly as the GUI processor writes.
-    /// A component type with no known schema is `invalid_input`
-    /// before anything is written (TASK-810: no partial write).
     pub fn create_entity(
         &self,
         path: &str,
@@ -373,9 +338,6 @@ impl SceneService {
     ) -> Result<(SceneInfo, Entity), SemanticError> {
         let mut components = components;
         for component in &mut components {
-            if self.schema_for(&component.type_id).is_none() {
-                return Err(invalid(format!("Unknown schema: {}", component.type_id)));
-            }
             self.materialize_component_defaults(&mut component.values, &component.type_id);
         }
         self.mutate_scene(path, expected_revision, |doc| {

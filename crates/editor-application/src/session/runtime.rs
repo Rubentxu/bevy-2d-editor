@@ -9,14 +9,14 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
-use editor_model::causality::CausalityEdge;
-use editor_model::runtime::{ActuatorBus, HotReloadRequest, LinearBus, PlayModeRequest};
 use editor_model::RebuildCause;
 use editor_model::RuntimeSessionPort;
 use editor_model::StableId;
+use editor_model::causality::CausalityEdge;
+use editor_model::runtime::{ActuatorBus, HotReloadRequest, LinearBus, PlayModeRequest};
 
-use crate::session::EditorSession;
 use crate::RuntimeDelta;
+use crate::session::EditorSession;
 
 /// Session state for the runtime preview inspector and source-file cache.
 ///

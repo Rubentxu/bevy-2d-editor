@@ -4,14 +4,19 @@ title: Design Lens y composición de kits
 status: Done
 assignee: []
 created_date: '2026-12-23T20:46:07Z'
-updated_date: '2026-12-24T00:25:04Z'
-labels: []
+updated_date: '2026-12-25T09:19:05Z'
+labels:
+  - area:rust
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies:
   - TASK-219
   - TASK-225
   - TASK-227
   - TASK-229
 priority: medium
+type: task
 ordinal: 232000
 ---
 

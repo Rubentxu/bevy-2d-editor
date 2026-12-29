@@ -48,7 +48,7 @@ use editor_model::ids::{LocalId, StableId};
 use editor_model::operation_log::ApplyCommandFn;
 use editor_model::ports::ChangeSetServicePort;
 use editor_model::schema::ComponentTypeId;
-use editor_model::semantic_selection::{document_revision, ObservedRevision};
+use editor_model::semantic_selection::{ObservedRevision, document_revision};
 use editor_model::transaction::ChangeOrigin;
 use editor_model::{PendingChangeSet, Principal};
 

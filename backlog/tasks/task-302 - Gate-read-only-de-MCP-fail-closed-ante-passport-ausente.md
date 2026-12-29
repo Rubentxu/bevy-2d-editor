@@ -4,14 +4,19 @@ title: Gate --read-only de MCP fail-closed ante passport ausente
 status: Done
 assignee: []
 created_date: '2026-12-24T15:46:59Z'
-updated_date: '2026-12-24T15:59:43Z'
+updated_date: '2026-12-25T09:19:38Z'
 labels:
   - audit-2026-12
   - security
+  - area:security
+  - clase:task
+  - oleada:audit-2026-12
+  - sin-hito
 dependencies: []
 references:
   - docs/audit-2026-12-security-perf.md
 priority: low
+type: task
 ordinal: 302000
 ---
 

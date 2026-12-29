@@ -4,10 +4,15 @@ title: Artefactos procedurales y límites de ejecución
 status: Done
 assignee: []
 created_date: '2026-12-24T08:52:52Z'
-updated_date: '2026-12-24T14:12:21Z'
-labels: []
+updated_date: '2026-12-25T09:19:05Z'
+labels:
+  - area:rust
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies: []
 priority: high
+type: task
 ordinal: 239000
 ---
 

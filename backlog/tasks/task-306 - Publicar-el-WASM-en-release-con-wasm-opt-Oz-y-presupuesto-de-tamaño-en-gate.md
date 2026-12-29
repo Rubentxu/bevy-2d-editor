@@ -4,14 +4,19 @@ title: Publicar el WASM en release con wasm-opt -Oz y presupuesto de tamaño en 
 status: Done
 assignee: []
 created_date: '2026-12-24T15:47:31Z'
-updated_date: '2026-12-24T16:21:02Z'
+updated_date: '2026-12-25T09:19:39Z'
 labels:
   - audit-2026-12
   - performance
+  - area:rust
+  - clase:task
+  - oleada:audit-2026-12
+  - sin-hito
 dependencies: []
 references:
   - docs/audit-2026-12-security-perf.md
 priority: high
+type: task
 ordinal: 306000
 ---
 

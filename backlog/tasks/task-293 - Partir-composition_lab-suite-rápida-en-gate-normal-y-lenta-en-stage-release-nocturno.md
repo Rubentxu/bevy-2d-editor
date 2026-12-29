@@ -6,7 +6,7 @@ title: >-
 status: Done
 assignee: []
 created_date: '2026-12-24T15:45:45Z'
-updated_date: '2026-12-24T16:53:11Z'
+updated_date: '2026-12-24T19:34:42Z'
 labels:
   - audit-2026-12
   - testing
@@ -28,3 +28,9 @@ Hallazgo MEDIA H4: composition_lab tarda ~48,54 s (heredado TASK-274, mecanismo 
 - [x] #1 La parte rápida de composition_lab corre en el gate normal con presupuesto declarado y la lenta en stage explícito --release/nocturno
 - [x] #2 composition_lab focal rápida medida en esta sesión con tiempo registrado; sin pérdida de asertos
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Auditoría 2026-12-24: AC#2 pide un tiempo registrado y no hay medición en pyramid.md, baseline ni commit. Pendiente en TASK-334.
+<!-- SECTION:NOTES:END -->

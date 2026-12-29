@@ -4,11 +4,14 @@ title: Publicar v0.110.13 desde main verificado y avisar en v0.110.12
 status: Done
 assignee: []
 created_date: '2026-12-24T19:27:41Z'
-updated_date: '2026-12-25T01:42:13Z'
+updated_date: '2026-12-25T09:19:44Z'
 labels:
   - audit-2026-12-r2
   - distribution
   - security
+  - area:security
+  - clase:task
+  - oleada:audit-r2
 milestone: m-12
 dependencies:
   - TASK-325

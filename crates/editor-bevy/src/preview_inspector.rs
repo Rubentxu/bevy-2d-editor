@@ -4,7 +4,7 @@
 //! inspector without leaking Bevy Entity IDs into the editor-owned model.
 //! Per ADR-0006 §Capability 6 question "What runtime data can be exposed
 //! without leaking Bevy Entity IDs into the editor model?", this module is
-//! editor-owned: payloads reference `StableId`, `LocalId`, and `AssetReference`
+//! editor-owned: payloads reference `StableId`, `SceneAssetLocalId`, and `AssetReference`
 //! only.
 
 use editor_model::RuntimeSessionPort;
@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::document::StableId;
-use crate::scene_asset::{AssetReference, LocalId};
+use crate::scene_asset::{AssetReference, SceneAssetLocalId};
 
 /// Live preview metrics: frames per second, last frame time in milliseconds,
 /// number of times the preview world has been rebuilt, and runtime-facing
@@ -86,7 +86,7 @@ impl Default for PreviewMetrics {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PreviewMappingEntry {
     pub stable_id: StableId,
-    pub local_id: LocalId,
+    pub local_id: SceneAssetLocalId,
     pub asset_ref: AssetReference,
     pub component_count: usize,
 }
@@ -95,7 +95,7 @@ pub struct PreviewMappingEntry {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PreviewProvenance {
     pub stable_id: StableId,
-    pub local_id: LocalId,
+    pub local_id: SceneAssetLocalId,
     pub asset_ref: AssetReference,
     pub components: Vec<crate::schema::ComponentTypeId>,
     pub is_from_instance: bool,
@@ -481,7 +481,7 @@ mod tests {
     fn test_entry(id: &str, local: &str) -> PreviewMappingEntry {
         PreviewMappingEntry {
             stable_id: StableId::new(id),
-            local_id: LocalId::new(local),
+            local_id: SceneAssetLocalId::new(local),
             asset_ref: AssetReference::new("assets/test"),
             component_count: 3,
         }

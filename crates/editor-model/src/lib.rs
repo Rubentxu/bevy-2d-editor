@@ -17,7 +17,6 @@ pub mod command;
 pub mod component;
 pub mod composition;
 pub mod document;
-pub mod entity_template;
 pub mod error_code;
 pub mod extension;
 pub mod external_source;
@@ -87,8 +86,6 @@ pub mod validation;
 pub mod world;
 pub mod world_command;
 pub mod world_studio;
-
-mod det_math;
 
 // Re-export all public types at the root for ergonomic use.
 pub use animation_clip::{ANIMATION_CLIPS_KEY, AnimationClip, AnimationMarker, AtlasRect};

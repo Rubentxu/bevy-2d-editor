@@ -79,38 +79,6 @@ node scripts/validar-campana-590.mjs            # completo (build+export+ventana
 node scripts/validar-campana-590.mjs --skip-package --out /tmp/ev.json  # solo rutas dev
 ```
 
-## Escala y pivote de suelo/plataformas (TASK-809)
-
-`editor.Transform2D.scale` multiplica el quad de referencia de
-100×100 de un `editor.Sprite2D` solo-color (preview/Play y
-`presentation_fixup` del Player). El generador autoriza por tanto
-`escala = tamaño_mundo / 100` (suelo 8×0,4 = 800×40 u.; plataformas
-`w/100`×0,24) y el pivote del suelo es `Center` sobre
-`translation.y = -280`, de modo que la caja visible coincide con la
-caja física de `game.PlatformCollider` (suelo `[-400, 400] ×
-[-300, -260]`, top −260, origen de pie −244). Antes de TASK-809 el
-generador escribía el tamaño mundo directo como escala (el suelo se
-renderizaba 80.000×4.000 y cubría el visor) y el suelo usaba
-`BottomCenter`, desplazando la caja visible respecto al collider. Los
-colliders, las trayectorias y los ticks de contacto no cambian.
-
-Migración reversible de escenas pre-TASK-809 (sobre una copia; las
-fixtures históricas de `../scenes` no se tocan):
-
-```sh
-python3 examples/lumi/campana/gravedad/generar.py --migrate-scale <dir>
-python3 examples/lumi/campana/gravedad/generar.py --restore-scale <dir>
-```
-
-`--migrate-scale` reescribe en sitio los `*.scene.json` de `<dir>`:
-para cada entidad con `game.PlatformCollider` y sprite solo-color,
-escala = `2 × half / 100` y ancla `Center` (mismo translation; los
-colliders no se tocan). `--restore-scale` recupera la autoría previa
-a TASK-809 byte a byte: escala = `2 × half` en unidades mundo y ancla
-`BottomCenter` para `ground` (`Center` en plataformas). Comprobado:
-migrar las escenas de `HEAD` produce los ficheros actuales idénticos
-byte a byte y restaurar reproduce `HEAD` idéntico byte a byte.
-
 ## Límites declarados (no ocultos)
 
 - **Play/preview GUI por una persona: NOT_RUN** con equivalente

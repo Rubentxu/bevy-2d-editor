@@ -6,14 +6,19 @@ title: >-
 status: Done
 assignee: []
 created_date: '2026-12-24T15:46:35Z'
-updated_date: '2026-12-24T15:59:42Z'
+updated_date: '2026-12-25T09:19:38Z'
 labels:
   - audit-2026-12
   - security
+  - area:security
+  - clase:task
+  - oleada:audit-2026-12
+  - sin-hito
 dependencies: []
 references:
   - docs/audit-2026-12-security-perf.md
 priority: high
+type: task
 ordinal: 299000
 ---
 

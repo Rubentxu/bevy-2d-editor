@@ -4,13 +4,18 @@ title: Aceptación independiente de plataforma y benchmark
 status: Done
 assignee: []
 created_date: '2026-12-23T20:42:29Z'
-updated_date: '2026-12-24T00:06:06Z'
-labels: []
+updated_date: '2026-12-25T09:19:03Z'
+labels:
+  - area:rust
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies:
   - TASK-188
   - TASK-199
   - TASK-205
 priority: high
+type: task
 ordinal: 206000
 ---
 

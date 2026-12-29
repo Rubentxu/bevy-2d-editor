@@ -470,11 +470,7 @@ fn runtime_launch(client: &mut SdkClient) -> (String, SceneSnapshot, Value) {
         .expect("session id")
         .to_string();
     let snapshot = launched["snapshot"].clone();
-    (
-        session_id,
-        snapshot_from_json(&snapshot),
-        snapshot,
-    )
+    (session_id, snapshot_from_json(&snapshot), snapshot)
 }
 
 fn runtime_step(
@@ -579,7 +575,9 @@ fn level1_playthrough_wins_on_headless_persistent_and_bsn_adapters() {
             .unwrap_or_else(|e| panic!("persistent tick {} diverges: {e}", i + 1));
         persistent_score_at.insert(
             i as u64 + 1,
-            stepped_snapshot["score"].as_u64().expect("persistent score"),
+            stepped_snapshot["score"]
+                .as_u64()
+                .expect("persistent score"),
         );
         if i + 1 < 21 {
             assert_eq!(
@@ -615,7 +613,11 @@ fn level1_playthrough_wins_on_headless_persistent_and_bsn_adapters() {
     assert_eq!(bsn_score_at(11), 2, "BSN score tick 11");
     assert_eq!(bsn_score_at(19), 3, "BSN score tick 19");
     let (_, _, bsn_outcome, bsn_outcome_tick) = bsn_history[20];
-    assert_eq!(bsn_outcome, MatchOutcome::Win, "BSN playthrough wins at the Goal");
+    assert_eq!(
+        bsn_outcome,
+        MatchOutcome::Win,
+        "BSN playthrough wins at the Goal"
+    );
     assert_eq!(bsn_outcome_tick, Some(21), "BSN win latched on tick 21");
 }
 
@@ -640,8 +642,15 @@ fn hazard_and_enemy_lose_paths_and_restart() {
     {
         let state = runner.match_state();
         assert_eq!(state.outcome, MatchOutcome::LoseHazard);
-        assert_eq!(state.outcome_tick, Some(7), "hazard overlap at x=140 on tick 7");
-        assert!(state.score < 3, "hazard loss happens before collecting all pickups");
+        assert_eq!(
+            state.outcome_tick,
+            Some(7),
+            "hazard overlap at x=140 on tick 7"
+        );
+        assert!(
+            state.score < 3,
+            "hazard loss happens before collecting all pickups"
+        );
     }
 
     // Restart is a product operation (TASK-203): restore the
@@ -652,7 +661,11 @@ fn hazard_and_enemy_lose_paths_and_restart() {
         .compare(&runner.snapshot(), POSITION_TOLERANCE)
         .expect("restart reproduces the initial state");
     assert_eq!(runner.tick_count(), 0, "restart resets the tick counter");
-    assert_eq!(remaining_pickups(&runner), 3, "restart restores all pickups");
+    assert_eq!(
+        remaining_pickups(&runner),
+        3,
+        "restart restores all pickups"
+    );
     {
         let state = runner.match_state();
         assert_eq!(state.outcome, MatchOutcome::Playing);

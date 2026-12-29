@@ -4,13 +4,18 @@ title: Ciclo de vida transaccional común de ChangeSets
 status: Done
 assignee: []
 created_date: '2026-12-24T13:54:41Z'
-updated_date: '2026-12-24T14:21:15Z'
+updated_date: '2026-12-25T09:19:28Z'
 labels:
   - agent-first
   - creative-composition
   - functional-consolidation
+  - area:rust
+  - clase:task
+  - oleada:agent-first
+  - sin-hito
 dependencies: []
 priority: high
+type: task
 ordinal: 263000
 ---
 

@@ -637,7 +637,11 @@ fn non_publishable_candidate_is_inspectable_but_never_proposed() {
             100,
         )
         .unwrap_err();
-    assert_eq!(err.code().as_str(), "candidate_not_publishable", "got {err:?}");
+    assert_eq!(
+        err.code().as_str(),
+        "candidate_not_publishable",
+        "got {err:?}"
+    );
     assert!(service.change_sets().list().is_empty(), "nothing proposed");
     assert!(service.inspect("exp-opaque").is_some(), "still inspectable");
     assert_eq!(doc_bytes(&doc), base_bytes);
@@ -973,11 +977,15 @@ fn session_variant_budget_rejects_without_executing() {
         max_retained_variants: 0,
         ..Default::default()
     };
-    assert_eq!(invalid.validate().unwrap_err().code().as_str(), "invalid_spec");
+    assert_eq!(
+        invalid.validate().unwrap_err().code().as_str(),
+        "invalid_spec"
+    );
     assert_eq!(
         ExperimentService::with_session_budget(invalid)
             .unwrap_err()
-            .code().as_str(),
+            .code()
+            .as_str(),
         "invalid_spec"
     );
 
@@ -1010,7 +1018,11 @@ fn session_variant_budget_rejects_without_executing() {
     let err = service
         .run_experiment(&registry, &doc, &spec("exp-2", &[3]), &fresh_token())
         .unwrap_err();
-    assert_eq!(err.code().as_str(), "session_budget_exceeded", "got {err:?}");
+    assert_eq!(
+        err.code().as_str(),
+        "session_budget_exceeded",
+        "got {err:?}"
+    );
     assert_eq!(err.error_object()["dimension"], "variants");
     assert_eq!(
         calls.load(Ordering::SeqCst),
@@ -1042,7 +1054,11 @@ fn session_byte_budget_rejects_without_executing() {
             &fresh_token(),
         )
         .unwrap_err();
-    assert_eq!(err.code().as_str(), "session_budget_exceeded", "got {err:?}");
+    assert_eq!(
+        err.code().as_str(),
+        "session_budget_exceeded",
+        "got {err:?}"
+    );
     assert_eq!(err.error_object()["dimension"], "bytes");
     assert_eq!(
         calls.load(Ordering::SeqCst),
@@ -1083,9 +1099,17 @@ fn session_byte_budget_rejects_without_executing() {
             &fresh_token(),
         )
         .unwrap_err();
-    assert_eq!(err.code().as_str(), "session_budget_exceeded", "got {err:?}");
+    assert_eq!(
+        err.code().as_str(),
+        "session_budget_exceeded",
+        "got {err:?}"
+    );
     assert_eq!(err.error_object()["dimension"], "bytes");
-    assert_eq!(calls.load(Ordering::SeqCst), 2, "third run executed nothing");
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        2,
+        "third run executed nothing"
+    );
 }
 
 #[test]
@@ -1117,12 +1141,24 @@ fn expired_candidates_free_session_budget() {
     let err = service
         .run_experiment(&registry, &doc, &spec("exp-new"), &fresh_token())
         .unwrap_err();
-    assert_eq!(err.code().as_str(), "session_budget_exceeded", "got {err:?}");
+    assert_eq!(
+        err.code().as_str(),
+        "session_budget_exceeded",
+        "got {err:?}"
+    );
 
     // Publishing protects the run from expiry while its
     // ChangeSet is still pending in the book.
     service
-        .publish_variant(&doc, None, "exp-old", "only", "Agent", "agent:experiments", 100)
+        .publish_variant(
+            &doc,
+            None,
+            "exp-old",
+            "only",
+            "Agent",
+            "agent:experiments",
+            100,
+        )
         .unwrap();
     std::thread::sleep(Duration::from_millis(260));
     let outcome = service.prune_expired();
@@ -1226,7 +1262,11 @@ fn accumulated_run_time_budget_rejects_new_runs() {
             &fresh_token(),
         )
         .unwrap_err();
-    assert_eq!(err.code().as_str(), "session_budget_exceeded", "got {err:?}");
+    assert_eq!(
+        err.code().as_str(),
+        "session_budget_exceeded",
+        "got {err:?}"
+    );
     assert_eq!(err.error_object()["dimension"], "accumulated_run_ms");
     assert_eq!(
         counting_calls.load(Ordering::SeqCst),
@@ -1250,8 +1290,7 @@ fn concurrent_run_limit_rejects_typed_without_executing() {
     let spec_b = one_variant_spec("exp-b", "gen.test.counting", 1);
 
     let (result_a, err_b) = std::thread::scope(|scope| {
-        let handle =
-            scope.spawn(|| service.run_experiment(&registry, &doc, &spec_a, &token_a));
+        let handle = scope.spawn(|| service.run_experiment(&registry, &doc, &spec_a, &token_a));
         wait_started(&control.started);
         // The single slot is held by the slow run: the second
         // run is refused typed, without executing any step.
@@ -1263,7 +1302,11 @@ fn concurrent_run_limit_rejects_typed_without_executing() {
         (result_a, err_b)
     });
 
-    assert_eq!(err_b.code().as_str(), "too_many_concurrent_runs", "got {err_b:?}");
+    assert_eq!(
+        err_b.code().as_str(),
+        "too_many_concurrent_runs",
+        "got {err_b:?}"
+    );
     assert_eq!(
         counting_calls.load(Ordering::SeqCst),
         0,
@@ -1332,8 +1375,7 @@ fn cancel_during_active_generation_stops_work_and_stores_nothing() {
 
     let started_at = std::time::Instant::now();
     let result = std::thread::scope(|scope| {
-        let handle =
-            scope.spawn(|| service.run_experiment(&registry, &doc, &spec, &token));
+        let handle = scope.spawn(|| service.run_experiment(&registry, &doc, &spec, &token));
         wait_started(&control.started);
         wait_ticks_at_least(&control.ticks, 3);
         token.cancel();
@@ -1358,10 +1400,16 @@ fn cancel_during_active_generation_stops_work_and_stores_nothing() {
         "no generation work may continue after the cancelled run returned"
     );
 
-    assert!(service.inspect("exp-cancel-live").is_none(), "nothing stored");
+    assert!(
+        service.inspect("exp-cancel-live").is_none(),
+        "nothing stored"
+    );
     let usage = service.session_usage();
     assert_eq!(usage.retained_variants, 0);
-    assert_eq!(usage.retained_bytes, 0, "the cancelled variant retains nothing");
+    assert_eq!(
+        usage.retained_bytes, 0,
+        "the cancelled variant retains nothing"
+    );
     assert_eq!(usage.active_runs, 0);
 
     // No half-generated candidate is publishable.

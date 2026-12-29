@@ -4,12 +4,17 @@ title: Motion Doctor y Asset Doctor accionables
 status: Done
 assignee: []
 created_date: '2026-12-24T08:53:13Z'
-updated_date: '2026-12-24T14:12:25Z'
-labels: []
+updated_date: '2026-12-25T09:19:06Z'
+labels:
+  - area:rust
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies:
   - TASK-237
   - TASK-238
 priority: medium
+type: task
 ordinal: 242000
 ---
 

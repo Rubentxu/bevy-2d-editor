@@ -4,10 +4,14 @@ title: Videojuego completo creado por agente
 status: Done
 assignee: []
 created_date: '2026-12-23T17:12:05Z'
-updated_date: '2026-12-23T20:31:43Z'
+updated_date: '2026-12-25T09:19:26Z'
 labels:
   - agent-first
   - r2
+  - area:rust
+  - clase:task
+  - oleada:agent-first
+  - sin-hito
 dependencies:
   - TASK-195
   - TASK-196
@@ -15,6 +19,7 @@ dependencies:
   - TASK-198
   - TASK-200
 priority: high
+type: task
 ordinal: 201000
 ---
 

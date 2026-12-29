@@ -4,13 +4,18 @@ title: Composition Lab consumible
 status: Done
 assignee: []
 created_date: '2026-12-24T08:53:35Z'
-updated_date: '2026-12-24T14:12:29Z'
-labels: []
+updated_date: '2026-12-25T09:19:06Z'
+labels:
+  - area:rust
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies:
   - TASK-241
   - TASK-242
   - TASK-244
 priority: high
+type: task
 ordinal: 245000
 ---
 

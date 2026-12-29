@@ -47,8 +47,8 @@ use editor_application::extension::generator::{
 use editor_application::extension::kit::install_kit;
 use editor_application::playground::{PlaygroundFlow, PlaygroundSession, PlaygroundStep};
 use editor_application::scene_cli::{ExecResult, execute};
-use editor_bevy::operation_log::ProcessorApply;
 use editor_application::scene_service::SceneService;
+use editor_bevy::operation_log::ProcessorApply;
 use editor_model::SceneDocument;
 use editor_model::command::Command as ModelCommand;
 use editor_model::document::Entity;
@@ -428,9 +428,9 @@ fn sdk_flow_composes_scene_variants_annotation_approval_and_playtest() {
         "GUI surface wired since TASK-269; must not declare gui-panel NOT_RUN, got {not_run:?}"
     );
     assert!(
-        not_run
-            .iter()
-            .any(|n| n.as_str().is_some_and(|s| s.starts_with("assistant-provider"))),
+        not_run.iter().any(|n| n
+            .as_str()
+            .is_some_and(|s| s.starts_with("assistant-provider"))),
         "assistant provider declared NOT_RUN, got {not_run:?}"
     );
 }

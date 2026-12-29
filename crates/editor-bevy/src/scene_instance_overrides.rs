@@ -7,7 +7,7 @@ use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::document::StableId;
-use crate::scene_asset::{LocalId, SceneAssetDocument, SceneAssetEntity};
+use crate::scene_asset::{SceneAssetDocument, SceneAssetEntity, SceneAssetLocalId};
 use crate::scene_instance::{ComponentOverride, ComponentOverrideStatus, SceneInstance};
 use editor_model::ComponentInstance;
 
@@ -24,8 +24,8 @@ pub use editor_model::asset_operation_log::ResyncReport;
 /// Result of merging a `SceneAssetDocument` with an instance's overrides.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ResolvedScene {
-    pub entities: BTreeMap<LocalId, ResolvedEntity>,
-    pub id_map: BTreeMap<LocalId, StableId>,
+    pub entities: BTreeMap<SceneAssetLocalId, ResolvedEntity>,
+    pub id_map: BTreeMap<SceneAssetLocalId, StableId>,
     pub minted_stable_ids: BTreeSet<StableId>,
     pub unresolved: Vec<ComponentOverride>,
 }
@@ -33,7 +33,7 @@ pub struct ResolvedScene {
 /// One entity inside a resolved scene (projection of `SceneAssetEntity`).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ResolvedEntity {
-    pub local_id: LocalId,
+    pub local_id: SceneAssetLocalId,
     pub local_path: String,
     pub name: String,
     pub components: Vec<ComponentInstance>,
@@ -62,7 +62,7 @@ pub enum OverrideError {
 
 fn find_entity<'a>(
     asset: &'a SceneAssetDocument,
-    local_id: &LocalId,
+    local_id: &SceneAssetLocalId,
 ) -> Option<&'a SceneAssetEntity> {
     asset.entities.iter().find(|e| &e.local_id == local_id)
 }
@@ -219,7 +219,7 @@ pub fn classify_overrides(
 pub fn mint_id_map(
     asset: &SceneAssetDocument,
     mint: &mut dyn FnMut() -> StableId,
-) -> BTreeMap<LocalId, StableId> {
+) -> BTreeMap<SceneAssetLocalId, StableId> {
     asset
         .entities
         .iter()
@@ -230,9 +230,9 @@ pub fn mint_id_map(
 /// Extend an existing `id_map` with new entities from the asset (non-destructive).
 pub fn reconcile_id_map(
     asset: &SceneAssetDocument,
-    existing: &BTreeMap<LocalId, StableId>,
+    existing: &BTreeMap<SceneAssetLocalId, StableId>,
     mint: &mut dyn FnMut() -> StableId,
-) -> BTreeMap<LocalId, StableId> {
+) -> BTreeMap<SceneAssetLocalId, StableId> {
     let mut result = existing.clone();
     for entity in &asset.entities {
         if !result.contains_key(&entity.local_id) {
@@ -243,7 +243,10 @@ pub fn reconcile_id_map(
 }
 
 /// Try to rebind an orphaned component override by exact `target_local_id` match (spike).
-pub fn try_rebind(asset: &SceneAssetDocument, orphaned: &ComponentOverride) -> Option<LocalId> {
+pub fn try_rebind(
+    asset: &SceneAssetDocument,
+    orphaned: &ComponentOverride,
+) -> Option<SceneAssetLocalId> {
     find_entity(asset, &orphaned.target_local_id).map(|e| e.local_id.clone())
 }
 
@@ -431,7 +434,7 @@ pub fn effective_values(
         return Err(OverrideError::EmptyAsset);
     }
 
-    let entities: BTreeMap<LocalId, ResolvedEntity> = asset
+    let entities: BTreeMap<SceneAssetLocalId, ResolvedEntity> = asset
         .entities
         .iter()
         .map(|e| {
@@ -448,7 +451,7 @@ pub fn effective_values(
         .collect();
 
     let mut unresolved = Vec::new();
-    let mut resolved_entities: BTreeMap<LocalId, ResolvedEntity> = entities;
+    let mut resolved_entities: BTreeMap<SceneAssetLocalId, ResolvedEntity> = entities;
 
     for patch in &instance.component_overrides {
         if patch.status == ComponentOverrideStatus::Orphaned {
@@ -516,7 +519,7 @@ pub fn upsert_override(inst: &mut SceneInstance, mut patch: ComponentOverride) {
 /// if no override matched (idempotent). Does not touch `orphaned_component_overrides`.
 pub fn remove_override(
     inst: &mut SceneInstance,
-    target_local_id: LocalId,
+    target_local_id: SceneAssetLocalId,
     component_type_id: crate::schema::ComponentTypeId,
     field_path: Vec<String>,
 ) -> Option<ComponentOverride> {
@@ -532,7 +535,7 @@ pub fn remove_override(
 /// per-field indicators without re-walking the asset schema.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct FieldOverrideEntry {
-    pub local_id: LocalId,
+    pub local_id: SceneAssetLocalId,
     pub component_type_id: crate::schema::ComponentTypeId,
     pub field_path: Vec<String>,
     pub status: ComponentOverrideStatus,
@@ -664,7 +667,7 @@ mod tests {
         status: ComponentOverrideStatus,
     ) -> ComponentOverride {
         ComponentOverride {
-            target_local_id: LocalId::new(target_local_id),
+            target_local_id: SceneAssetLocalId::new(target_local_id),
             component_type_id: crate::schema::ComponentTypeId::new(component_type_id),
             field_path: field_path.into_iter().map(str::to_string).collect(),
             value,
@@ -711,7 +714,7 @@ mod tests {
     ) -> SceneAssetDocument {
         let mut asset = fixture_asset();
         asset.entities.push(SceneAssetEntity {
-            local_id: LocalId::new(local_id),
+            local_id: SceneAssetLocalId::new(local_id),
             local_path: local_path.to_string(),
             name: name.to_string(),
             components: vec![ComponentInstance {
@@ -728,7 +731,7 @@ mod tests {
         let mut asset = fixture_asset();
         for (local_id, local_path, name) in entities {
             asset.entities.push(SceneAssetEntity {
-                local_id: LocalId::new(*local_id),
+                local_id: SceneAssetLocalId::new(*local_id),
                 local_path: (*local_path).to_string(),
                 name: (*name).to_string(),
                 components: vec![],
@@ -745,7 +748,7 @@ mod tests {
         let mut asset = fixture_asset();
         for (local_id, local_path, name, component_type_id, component_values) in entities {
             asset.entities.push(SceneAssetEntity {
-                local_id: LocalId::new(*local_id),
+                local_id: SceneAssetLocalId::new(*local_id),
                 local_path: (*local_path).to_string(),
                 name: (*name).to_string(),
                 components: vec![ComponentInstance {
@@ -834,8 +837,8 @@ mod tests {
         };
 
         assert_eq!(id_map.len(), 2);
-        assert!(id_map.contains_key(&LocalId::new("a")));
-        assert!(id_map.contains_key(&LocalId::new("b")));
+        assert!(id_map.contains_key(&SceneAssetLocalId::new("a")));
+        assert!(id_map.contains_key(&SceneAssetLocalId::new("b")));
         assert_eq!(counter, 2);
     }
 
@@ -843,8 +846,8 @@ mod tests {
     fn test_reconcile_id_map_preserves_existing() {
         let asset = fixture_asset_with_entities(&[("a", "a", "A"), ("b", "b", "B")]);
 
-        let existing: BTreeMap<LocalId, StableId> =
-            vec![(LocalId::new("a"), StableId::new("existing_a"))]
+        let existing: BTreeMap<SceneAssetLocalId, StableId> =
+            vec![(SceneAssetLocalId::new("a"), StableId::new("existing_a"))]
                 .into_iter()
                 .collect();
 
@@ -856,10 +859,10 @@ mod tests {
 
         assert_eq!(result.len(), 2);
         assert_eq!(
-            result.get(&LocalId::new("a")).map(|s| s.as_str()),
+            result.get(&SceneAssetLocalId::new("a")).map(|s| s.as_str()),
             Some("existing_a")
         );
-        assert!(result.get(&LocalId::new("b")).is_some());
+        assert!(result.get(&SceneAssetLocalId::new("b")).is_some());
     }
 
     #[test]
@@ -882,7 +885,7 @@ mod tests {
         );
 
         let result = try_rebind(&asset, &orphan);
-        assert_eq!(result, Some(LocalId::new("new_abc")));
+        assert_eq!(result, Some(SceneAssetLocalId::new("new_abc")));
     }
 
     #[test]
@@ -903,7 +906,7 @@ mod tests {
             serde_json::Value::String("cannon.png".to_string()),
             ComponentOverrideStatus::Active,
         );
-        instance.id_map = vec![(LocalId::new("abc"), StableId::new("ent_a"))]
+        instance.id_map = vec![(SceneAssetLocalId::new("abc"), StableId::new("ent_a"))]
             .into_iter()
             .collect();
         instance.asset_version_seen = 1;
@@ -949,7 +952,7 @@ mod tests {
         );
         assert_eq!(
             instance.orphaned_component_overrides[0].target_local_id,
-            LocalId::new("abc")
+            SceneAssetLocalId::new("abc")
         );
     }
 
@@ -1027,7 +1030,7 @@ mod tests {
             ComponentOverrideStatus::Active,
         );
         instance.asset_version_seen = 1;
-        instance.id_map = vec![(LocalId::new("abc"), StableId::new("ent_a"))]
+        instance.id_map = vec![(SceneAssetLocalId::new("abc"), StableId::new("ent_a"))]
             .into_iter()
             .collect();
 
@@ -1053,7 +1056,7 @@ mod tests {
         );
         assert_eq!(
             instance.component_overrides[0].target_local_id,
-            LocalId::new("abc")
+            SceneAssetLocalId::new("abc")
         );
     }
 
@@ -1202,7 +1205,7 @@ mod tests {
         );
         let result = remove_override(
             &mut inst,
-            LocalId::new("root"),
+            SceneAssetLocalId::new("root"),
             crate::schema::ComponentTypeId::new("editor.Sprite2D"),
             vec!["asset".to_string()],
         );
@@ -1227,7 +1230,7 @@ mod tests {
         );
         let result = remove_override(
             &mut inst,
-            LocalId::new("root"),
+            SceneAssetLocalId::new("root"),
             crate::schema::ComponentTypeId::new("editor.Sprite2D"),
             vec!["nonexistent".to_string()], // different field_path
         );
@@ -1247,7 +1250,7 @@ mod tests {
         );
         let index = field_override_index(&inst);
         assert_eq!(index.len(), 1);
-        assert_eq!(index[0].local_id, LocalId::new("root"));
+        assert_eq!(index[0].local_id, SceneAssetLocalId::new("root"));
         assert_eq!(index[0].component_type_id.as_str(), "editor.Sprite2D");
         assert_eq!(index[0].field_path, vec!["asset"]);
         assert_eq!(index[0].status, ComponentOverrideStatus::Active);
@@ -1303,8 +1306,8 @@ mod tests {
         ));
         let index = field_override_index(&inst);
         assert_eq!(index.len(), 3);
-        assert_eq!(index[0].local_id, LocalId::new("a"));
-        assert_eq!(index[1].local_id, LocalId::new("b"));
-        assert_eq!(index[2].local_id, LocalId::new("c"));
+        assert_eq!(index[0].local_id, SceneAssetLocalId::new("a"));
+        assert_eq!(index[1].local_id, SceneAssetLocalId::new("b"));
+        assert_eq!(index[2].local_id, SceneAssetLocalId::new("c"));
     }
 }

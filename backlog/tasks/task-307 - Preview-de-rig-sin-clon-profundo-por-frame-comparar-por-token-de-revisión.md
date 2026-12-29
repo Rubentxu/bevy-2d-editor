@@ -4,14 +4,19 @@ title: 'Preview de rig sin clon profundo por frame: comparar por token de revisi
 status: Done
 assignee: []
 created_date: '2026-12-24T15:47:39Z'
-updated_date: '2026-12-24T17:58:15Z'
+updated_date: '2026-12-25T09:19:39Z'
 labels:
   - audit-2026-12
   - performance
+  - area:rust
+  - clase:task
+  - oleada:audit-2026-12
+  - sin-hito
 dependencies: []
 references:
   - docs/audit-2026-12-security-perf.md
 priority: medium
+type: task
 ordinal: 307000
 ---
 

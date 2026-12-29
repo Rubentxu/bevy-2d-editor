@@ -4,13 +4,18 @@ title: Contratos diferenciales y pirámide proporcional
 status: Done
 assignee: []
 created_date: '2026-12-24T08:53:27Z'
-updated_date: '2026-12-24T14:12:28Z'
-labels: []
+updated_date: '2026-12-25T09:19:06Z'
+labels:
+  - area:rust
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies:
   - TASK-237
   - TASK-238
   - TASK-243
 priority: high
+type: task
 ordinal: 244000
 ---
 

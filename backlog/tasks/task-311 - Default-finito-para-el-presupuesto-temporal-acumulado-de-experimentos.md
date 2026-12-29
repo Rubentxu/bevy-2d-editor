@@ -4,14 +4,19 @@ title: Default finito para el presupuesto temporal acumulado de experimentos
 status: Done
 assignee: []
 created_date: '2026-12-24T15:48:11Z'
-updated_date: '2026-12-24T17:58:17Z'
+updated_date: '2026-12-25T09:19:39Z'
 labels:
   - audit-2026-12
   - performance
+  - area:rust
+  - clase:task
+  - oleada:audit-2026-12
+  - sin-hito
 dependencies: []
 references:
   - docs/audit-2026-12-security-perf.md
 priority: low
+type: task
 ordinal: 311000
 ---
 

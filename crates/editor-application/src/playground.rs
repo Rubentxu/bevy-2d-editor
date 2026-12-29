@@ -77,8 +77,8 @@ use std::time::Duration;
 
 use editor_model::PendingChangeSetSummary;
 use editor_model::error_code::ErrorCode;
-use editor_model::operation_log::ApplyCommandFn;
 use editor_model::ids::StableId;
+use editor_model::operation_log::ApplyCommandFn;
 use editor_model::pending_change_set::ProposalError;
 use editor_model::semantic_selection::{
     Annotation, NewAnnotation, Selection, SelectionError, SemanticRef,
@@ -92,9 +92,9 @@ use crate::experiments::{ExperimentError, ExperimentService, ExperimentSpec};
 // TASK-392: playback execution (`verify_replay*`) is gated behind
 // `playtest-execution`; the playtest step below refuses typed
 // `not_run` in the pure profile.
+use crate::playtest::PlaytestError;
 #[cfg(feature = "playtest-execution")]
 use crate::playtest::verify_replay;
-use crate::playtest::PlaytestError;
 #[cfg(feature = "playtest-execution")]
 use crate::playtest::{
     CorrectionOutcome, contrast_replay_text, diagnose_divergence, parse_replay_text,
@@ -119,7 +119,9 @@ const EXPERIMENT_TOKEN_TIMEOUT: Duration = Duration::from_secs(60);
 /// `crate::playground_graphic` over the open document — so
 /// those surfaces are declared there, with the graphic lane's
 /// own degraded entries, not here.)
-pub const PLAYGROUND_NOT_RUN: &[&str] = &["assistant-provider: no AI provider is depended on by editor-application; agents act through the SDK/MCP/CodeMode surfaces with Agent ChangeSets instead"];
+pub const PLAYGROUND_NOT_RUN: &[&str] = &[
+    "assistant-provider: no AI provider is depended on by editor-application; agents act through the SDK/MCP/CodeMode surfaces with Agent ChangeSets instead",
+];
 
 /// One step of a playground flow. Pure data: the same JSON a
 /// human composes in a session is what an agent sends through
@@ -644,9 +646,9 @@ impl PlaygroundSession {
             PlaygroundStep::PreviewChange { change_id } => {
                 let (_, doc) = service.open(path)?;
                 let catalog = service.load_catalog()?;
-                let preview =
-                    self.change_sets
-                        .preview(&doc, catalog.as_ref(), change_id, apply)?;
+                let preview = self
+                    .change_sets
+                    .preview(&doc, catalog.as_ref(), change_id, apply)?;
                 Ok(json!({
                     "change_id": preview.change_id,
                     "base_revision": preview.base_revision,

@@ -4,14 +4,19 @@ title: Crear el paquete npm del SDK TypeScript (frontend/src/sdk publicable)
 status: Done
 assignee: []
 created_date: '2026-12-24T15:49:32Z'
-updated_date: '2026-12-24T18:35:45Z'
+updated_date: '2026-12-25T09:19:40Z'
 labels:
   - distribution
   - registry
+  - area:tooling
+  - clase:feature
+  - oleada:legacy
+  - sin-hito
 dependencies: []
 references:
   - docs/distribution-plan.md
 priority: low
+type: feature
 ordinal: 316000
 ---
 

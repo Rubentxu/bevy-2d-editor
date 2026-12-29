@@ -4,13 +4,18 @@ title: Rigging y Animation Studio humano
 status: Done
 assignee: []
 created_date: '2026-12-23T20:44:09Z'
-updated_date: '2026-12-23T22:45:31Z'
-labels: []
+updated_date: '2026-12-25T09:19:04Z'
+labels:
+  - area:rust
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies:
   - TASK-213
   - TASK-214
   - TASK-217
 priority: high
+type: task
 ordinal: 218000
 ---
 

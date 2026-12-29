@@ -4,12 +4,17 @@ title: Motion generators y física secundaria
 status: Done
 assignee: []
 created_date: '2026-12-23T20:44:01Z'
-updated_date: '2026-12-23T22:23:04Z'
-labels: []
+updated_date: '2026-12-25T09:19:03Z'
+labels:
+  - area:rust
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies:
   - TASK-214
   - TASK-216
 priority: high
+type: task
 ordinal: 217000
 ---
 

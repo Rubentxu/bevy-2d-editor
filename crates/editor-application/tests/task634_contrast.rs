@@ -26,8 +26,7 @@ use serde_json::{Value, json};
 fn record_lab_text() -> String {
     let tick_dt = Duration::from_secs_f32(DEFAULT_TICK_DT_SECS);
     let mut app = build_reference_lab_app();
-    let mut recorder =
-        ReplayRecorder::new(gameplay_runtime::REFERENCE_LAB_FINGERPRINT, tick_dt);
+    let mut recorder = ReplayRecorder::new(gameplay_runtime::REFERENCE_LAB_FINGERPRINT, tick_dt);
     let script = [
         TickInput::NONE,
         TickInput::RIGHT,
@@ -124,11 +123,7 @@ fn input_incompatibility_opens_same_window_in_gui_envelope_and_rust_api() {
         ]
     );
     assert!(
-        contrast_env["temporal_window"]
-            .as_array()
-            .unwrap()
-            .len() as u64
-            <= 2 * radius + 1,
+        contrast_env["temporal_window"].as_array().unwrap().len() as u64 <= 2 * radius + 1,
         "window bounded by the radius, whole session not transferred"
     );
     assert!(
@@ -187,7 +182,10 @@ fn revision_incompatibility_opens_package_window_at_tick_zero() {
     );
     let layers = &env["verification_layers"];
     assert_eq!(layers["package"]["status"], json!("failed"));
-    assert_eq!(layers["package"]["field"], json!("header.simulation_rules_version"));
+    assert_eq!(
+        layers["package"]["field"],
+        json!("header.simulation_rules_version")
+    );
     assert_eq!(layers["simulation"]["status"], json!("not_run"));
     assert_eq!(layers["interactive"]["status"], json!("not_run"));
 
@@ -217,7 +215,10 @@ fn intact_replay_contrast_is_verified_with_layers_separated() {
     assert_eq!(env["contrast"], Value::Null);
     let layers = &env["verification_layers"];
     assert_eq!(layers["package"]["status"], json!("passed"));
-    assert_eq!(layers["package"]["simulation_rules_version"], json!("sim-rules-v1-10hz"));
+    assert_eq!(
+        layers["package"]["simulation_rules_version"],
+        json!("sim-rules-v1-10hz")
+    );
     assert_eq!(layers["simulation"]["status"], json!("verified"));
     assert_eq!(layers["simulation"]["ticks_verified"], json!(18));
     assert_eq!(layers["interactive"]["status"], json!("not_run"));
@@ -230,8 +231,7 @@ fn intact_replay_contrast_is_verified_with_layers_separated() {
     );
     // Exact result carried verbatim.
     assert_eq!(
-        env["final_digest"],
-        env["verdict"]["final_digest"],
+        env["final_digest"], env["verdict"]["final_digest"],
         "final digest exact"
     );
 }

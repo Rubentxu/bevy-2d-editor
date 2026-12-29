@@ -33,31 +33,8 @@
  *     no WebMcp surface and therefore derive no tool (declared in
  *     `surfaces_of`): native filesystem ops (`scene.create` /
  *     `scene.save` / `scene.list` / `scene.rename`), asset-bridge
- *     ops (`instance.*`, `asset.*`), logic/animation bridge ops
- *     (`logic.*`, `anim.*`) and the ten remaining rig ops stay on
- *     stdio MCP / Code Mode / CLI.
- *   - TASK-794 rig lane: `rig.get`,
- *     `rig.set_instance_bone_rotation` and
- *     `rig.edit_clip_rotation_key` carry the WebMcp surface and run
- *     on the open graphic session through the existing Rust rig
- *     bridge (`get_rig_studio` / `rig_studio_*`) — the same
- *     `RigService` domain as GUI, CLI and MCP. `rig.get` returns a
- *     bounded `RigInfo` summary (no `path`) plus the scene/session
- *     identity and the rig revision; mutations take the rig
- *     revision as `expected_revision` (CAS) and accept the session
- *     token `expected_scene_id` from `rig.get` so an operation
- *     observed in one graphic scene is refused typed
- *     `session_changed` (nothing mutated) if the session moved.
- *     Bridge errors keep their typed code verbatim in
- *     `error.cause` (`revision_conflict` with expected/actual rig
- *     revisions, `unknown_instance`, `invalid_input`, …); the
- *     mutation is accredited only after the result's own delta and
- *     (when requested) snapshot confirm the requested effect, and a
- *     same-revision result surfaces as `effect_no_op`, never as a
- *     confirmed change. Permission tiers are not a WebMCP concept:
- *     the open local session holds full authority and
- *     `required_permission` stays advisory on this surface (MCP
- *     enforces its own `--read-only` gate).
+ *     ops (`instance.*`, `asset.*`) and logic/animation bridge ops
+ *     (`logic.*`, `anim.*`) stay on stdio MCP / Code Mode / CLI.
  *
  * Response and error shapes mirror `editor-mcp-server` (TASK-176):
  * success `{ ok: true, tool, ... }`, failure
@@ -235,31 +212,6 @@ export interface WebMcpGatewayLike {
     // Real export returns a JsValue (array of type ids); the
     // headless fake returns a JSON string — both are handled.
     list_schemas?: () => Promise<unknown> | unknown;
-    // TASK-794 rig studio bridge (graphic session, Rust domain):
-    // read the active scene's rig state; mutate an instance bone
-    // rotation or a clip rotation key through the same service
-    // GUI/CLI/MCP run. Real exports return JSON strings; fakes
-    // may return objects — both are handled.
-    get_rig_studio?: () => Promise<unknown> | unknown;
-    rig_studio_set_instance_bone_rotation?: (
-      instanceId: string,
-      bone: string,
-      rotationRad: number,
-      snapRad: number,
-      expectedRevision?: string | null,
-      includeSnapshot?: boolean,
-    ) => Promise<unknown> | unknown;
-    rig_studio_edit_key?: (
-      clipName: string,
-      bone: string,
-      keyIndex: number,
-      rotationRad: number,
-      expectedRevision?: string | null,
-      includeSnapshot?: boolean,
-    ) => Promise<unknown> | unknown;
-    // TASK-810: canonical entity creation templates resolved in
-    // Rust (JSON array string, or already-parsed array).
-    entity_create_templates?: () => Promise<unknown> | unknown;
   } | null;
   /**
    * Playground graphic lane (TASK-269). Optional on this
@@ -366,15 +318,9 @@ function storeError(message: string, cause?: string): ToolError {
  * `store_error` (TASK-498 — e.g. `export_not_available` must not
  * be relabelled `invalid_input`).
  */
-/** TASK-794 rig reads/writes: malformed bridge payload (never ok). */
-const MALFORMED_RIG_RESULT_CODE = "malformed_rig_result";
-/** TASK-794 rig writes: the graphic session changed under the caller. */
-const SESSION_CHANGED_CODE = "session_changed";
 const STORE_TYPED_CAUSES: ReadonlySet<string> = new Set([
   EXPORT_NOT_AVAILABLE_CODE,
   MALFORMED_DISPATCH_RESULT_CODE,
-  // TASK-794: rig bridge payload that cannot be accredited.
-  MALFORMED_RIG_RESULT_CODE,
   EFFECT_UNCONFIRMED_CODE,
   EFFECT_INDETERMINATE_CODE,
   // TASK-509: history-seam backend states, never caller blame.
@@ -434,49 +380,6 @@ function argOptString(
   if (value === undefined || value === null) return undefined;
   if (typeof value === "string") return value;
   throw invalidInput(`argument \`${key}\` must be a string`);
-}
-
-/** Required finite number argument (TASK-794 rig tools). */
-function argFiniteNumber(args: Record<string, unknown>, key: string): number {
-  const value = args[key];
-  if (typeof value === "number" && Number.isFinite(value)) return value;
-  throw invalidInput(`argument \`${key}\` must be a finite number`);
-}
-
-/** Optional finite number argument; present-but-wrong-type is invalid input. */
-function argOptFiniteNumber(
-  args: Record<string, unknown>,
-  key: string,
-): number | undefined {
-  const value = args[key];
-  if (value === undefined || value === null) return undefined;
-  if (typeof value === "number" && Number.isFinite(value)) return value;
-  throw invalidInput(`argument \`${key}\` must be a finite number`);
-}
-
-/** Optional boolean argument; present-but-wrong-type is invalid input. */
-function argOptBoolean(
-  args: Record<string, unknown>,
-  key: string,
-): boolean | undefined {
-  const value = args[key];
-  if (value === undefined || value === null) return undefined;
-  if (typeof value === "boolean") return value;
-  throw invalidInput(`argument \`${key}\` must be a boolean`);
-}
-
-/** Required non-negative integer argument (clip key index). */
-function argKeyIndex(args: Record<string, unknown>, key: string): number {
-  const value = args[key];
-  if (
-    typeof value === "number" &&
-    Number.isInteger(value) &&
-    value >= 0 &&
-    value <= 0xffffffff
-  ) {
-    return value;
-  }
-  throw invalidInput(`argument \`${key}\` must be a non-negative integer`);
 }
 
 /**
@@ -582,25 +485,6 @@ function asDocument(value: unknown): SessionDocument | null {
     name: doc.name,
     entities: doc.entities,
   };
-}
-
-/** TASK-794: plain-object guard (arrays/null are not records). */
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
-/** TASK-794: keep only object entries from an untrusted array field. */
-function recordList(value: unknown): Record<string, unknown>[] {
-  return Array.isArray(value)
-    ? value.filter((entry): entry is Record<string, unknown> => isRecord(entry))
-    : [];
-}
-
-/** TASK-794: f32-aware comparison for rotation values echoed by Rust. */
-function numbersClose(actual: unknown, expected: number): boolean {
-  if (typeof actual !== "number" || !Number.isFinite(actual)) return false;
-  const tolerance = Math.max(1e-4, Math.abs(expected) * 1e-5);
-  return Math.abs(actual - expected) <= tolerance;
 }
 
 function entitySummary(entity: SessionEntity): Record<string, unknown> {
@@ -1054,84 +938,12 @@ export function createWebMcpAdapter(deps: WebMcpAdapterDeps): WebMcpAdapter {
     return { ok: true, tool: "scene.get", ...sceneSummary(doc, revision) };
   }
 
-  /**
-   * Read the canonical entity creation templates from the Rust
-   * export (TASK-810). Composition and schema defaults live in the
-   * engine: this adapter copies no defaults and inspects no sample
-   * entity.
-   */
-  async function readEntityTemplates(): Promise<unknown[]> {
-    const listTemplates = deps.gateway.bridge?.entity_create_templates;
-    if (!listTemplates) {
-      throw storeError(
-        "entity templates export not available on the session bridge",
-        EXPORT_NOT_AVAILABLE_CODE,
-      );
-    }
-    let raw: unknown;
-    try {
-      raw = await listTemplates();
-    } catch (error) {
-      throw storeError(error instanceof Error ? error.message : String(error));
-    }
-    let parsed: unknown = raw;
-    if (typeof raw === "string") {
-      try {
-        parsed = JSON.parse(raw);
-      } catch {
-        throw storeError("entity templates list is not valid JSON");
-      }
-    }
-    if (!Array.isArray(parsed)) {
-      throw storeError("entity templates list has no templates array");
-    }
-    return parsed;
-  }
-
-  /** Resolve one canonical template by id, or `invalid_input`. */
-  async function resolveEntityTemplate(
-    templateId: string,
-  ): Promise<{ id: string; components: unknown[] }> {
-    const templates = await readEntityTemplates();
-    const template = templates.find(
-      (candidate): candidate is { id?: unknown; components?: unknown } =>
-        candidate !== null &&
-        typeof candidate === "object" &&
-        (candidate as { id?: unknown }).id === templateId,
-    );
-    if (!template) {
-      throw invalidInput(`unknown entity template: ${templateId}`);
-    }
-    if (!Array.isArray(template.components)) {
-      throw storeError(`entity template ${templateId} has no components array`);
-    }
-    return { id: templateId, components: template.components };
-  }
-
-  async function entityTemplates(): Promise<Record<string, unknown>> {
-    const templates = await readEntityTemplates();
-    return {
-      ok: true,
-      tool: "entity.templates",
-      total: templates.length,
-      templates,
-    };
-  }
-
   async function entityCreate(
     args: Record<string, unknown>,
   ): Promise<Record<string, unknown>> {
     const name = argString(args, "name");
-    const templateId = argOptString(args, "template");
     let components: unknown = [];
-    if (templateId !== undefined) {
-      if (args.components !== undefined && args.components !== null) {
-        throw invalidInput(
-          "arguments `template` and `components` are mutually exclusive",
-        );
-      }
-      components = (await resolveEntityTemplate(templateId)).components;
-    } else if (args.components !== undefined && args.components !== null) {
+    if (args.components !== undefined && args.components !== null) {
       if (!Array.isArray(args.components)) {
         throw invalidInput("argument `components` must be an array");
       }
@@ -1448,477 +1260,6 @@ export function createWebMcpAdapter(deps: WebMcpAdapterDeps): WebMcpAdapter {
     };
   }
 
-  // ── TASK-794 rig lane (open graphic session, Rust RigService) ──────
-  // The three rig tools derive from their passports' WebMcp surface
-  // and execute through the WASM rig bridge the GUI panel uses. The
-  // adapter reimplements no rig logic: it validates argument shapes,
-  // guards the session token (`expected_scene_id`) before mutating,
-  // forwards the rig revision CAS (`expected_revision`) unchanged and
-  // accredits a mutation only when the bridge's own delta (and the
-  // snapshot when requested) confirms the requested effect. Bridge
-  // errors keep their typed code verbatim in `error.cause`.
-
-  function rejectRigPath(tool: string, args: Record<string, unknown>): void {
-    const path = argOptString(args, "path");
-    if (path !== undefined) {
-      throw invalidInput(
-        `the graphic-session \`${tool}\` has no \`path\` argument; it operates on the open session`,
-      );
-    }
-  }
-
-  function rigBridge(tool: string) {
-    const bridge = deps.gateway.bridge;
-    if (!bridge) {
-      throw storeError(
-        `rig studio bridge not available on this gateway (${tool})`,
-        EXPORT_NOT_AVAILABLE_CODE,
-      );
-    }
-    return bridge;
-  }
-
-  function decodeRigResult(raw: unknown): Record<string, unknown> {
-    let value: unknown = raw;
-    if (typeof raw === "string") {
-      try {
-        value = JSON.parse(raw);
-      } catch {
-        throw storeError(
-          "rig studio bridge returned non-JSON output",
-          MALFORMED_RIG_RESULT_CODE,
-        );
-      }
-    }
-    if (!isRecord(value)) {
-      throw storeError(
-        "rig studio bridge returned a malformed result",
-        MALFORMED_RIG_RESULT_CODE,
-      );
-    }
-    return value;
-  }
-
-  function typedRigError(error: unknown): ToolError {
-    if (!isRecord(error)) {
-      return storeError(
-        "rig studio bridge failure carries no typed error",
-        MALFORMED_RIG_RESULT_CODE,
-      );
-    }
-    const code = error.code;
-    const message = error.message;
-    if (
-      typeof code !== "string" ||
-      code.length === 0 ||
-      typeof message !== "string"
-    ) {
-      return storeError(
-        "rig studio bridge failure carries a malformed typed error",
-        MALFORMED_RIG_RESULT_CODE,
-      );
-    }
-    const extra: Record<string, unknown> = { cause: code };
-    for (const [key, value] of Object.entries(error)) {
-      if (key !== "code" && key !== "message") extra[key] = value;
-    }
-    return new ToolError(publicCodeForTypedCause(code), message, extra);
-  }
-
-  /** Bounded `RigInfo` summary (no `path`): ids and counts only. */
-  function rigSummary(
-    state: Record<string, unknown>,
-    rigRevision: string,
-  ): Record<string, unknown> {
-    const definitions = recordList(state.definitions);
-    const instances = recordList(state.instances);
-    const selectedInstanceId =
-      typeof state.selected_instance === "string"
-        ? state.selected_instance
-        : null;
-    const selectedInstance =
-      instances.find((instance) => instance.id === selectedInstanceId) ?? null;
-    const definitionId =
-      selectedInstance && typeof selectedInstance.definition_id === "string"
-        ? selectedInstance.definition_id
-        : null;
-    const definition = definitionId
-      ? (definitions.find((candidate) => candidate.id === definitionId) ?? null)
-      : null;
-    const skeleton = isRecord(definition?.skeleton)
-      ? definition.skeleton
-      : isRecord(state.skeleton)
-        ? state.skeleton
-        : {};
-    const slotRig = isRecord(definition?.slot_rig)
-      ? definition.slot_rig
-      : isRecord(state.slot_rig)
-        ? state.slot_rig
-        : {};
-    const bones = Array.isArray(skeleton.bones) ? skeleton.bones : [];
-    const skins = recordList(slotRig.skins)
-      .map((skin) => skin.id)
-      .filter((id): id is string => typeof id === "string");
-    const clips = selectedInstance
-      ? recordList(selectedInstance.clips)
-      : recordList(state.clips);
-    const clipNames = clips
-      .map((clip) => clip.name)
-      .filter((name): name is string => typeof name === "string");
-    const activeSkin = selectedInstance
-      ? selectedInstance.active_skin
-      : state.active_skin;
-    const activeClip = selectedInstance
-      ? selectedInstance.active_clip
-      : state.active_clip;
-    return {
-      rig_revision: rigRevision,
-      bone_count: bones.length,
-      skin_ids: skins,
-      active_skin: typeof activeSkin === "string" ? activeSkin : null,
-      clip_names: clipNames,
-      active_clip: typeof activeClip === "string" ? activeClip : null,
-      definition_ids: definitions
-        .map((entry) => entry.id)
-        .filter((id): id is string => typeof id === "string"),
-      instance_ids: instances
-        .map((entry) => entry.id)
-        .filter((id): id is string => typeof id === "string"),
-      selected_instance: selectedInstanceId,
-    };
-  }
-
-  async function readRigState(tool: string): Promise<{
-    state: Record<string, unknown> | null;
-    rigRevision: string | null;
-  }> {
-    const bridge = rigBridge(tool);
-    if (typeof bridge.get_rig_studio !== "function") {
-      throw storeError(
-        `rig studio read not available on this gateway (${tool})`,
-        EXPORT_NOT_AVAILABLE_CODE,
-      );
-    }
-    const result = decodeRigResult(bridge.get_rig_studio());
-    if (typeof result.ok !== "boolean") {
-      throw storeError(
-        "rig studio read result has no `ok` flag",
-        MALFORMED_RIG_RESULT_CODE,
-      );
-    }
-    if (!result.ok) throw typedRigError(result.error);
-    const rawState = result.state;
-    const rawRevision = result.revision;
-    if (rawState === null || rawState === undefined) {
-      if (rawRevision !== null && rawRevision !== undefined) {
-        throw storeError(
-          "rig studio read result carries a revision without state",
-          MALFORMED_RIG_RESULT_CODE,
-        );
-      }
-      return { state: null, rigRevision: null };
-    }
-    if (
-      !isRecord(rawState) ||
-      typeof rawRevision !== "string" ||
-      rawRevision.length === 0
-    ) {
-      throw storeError(
-        "rig studio read result is malformed (state/revision)",
-        MALFORMED_RIG_RESULT_CODE,
-      );
-    }
-    return { state: rawState, rigRevision: rawRevision };
-  }
-
-  async function rigGet(
-    args: Record<string, unknown>,
-  ): Promise<Record<string, unknown>> {
-    rejectRigPath("rig.get", args);
-    const { doc, revision } = await openDocument();
-    const { state, rigRevision } = await readRigState("rig.get");
-    return {
-      ok: true,
-      tool: "rig.get",
-      ...sceneSummary(doc, revision),
-      rig_revision: rigRevision,
-      rig: state
-        ? rigSummary(state, rigRevision as string)
-        : {
-            rig_revision: null,
-            bone_count: 0,
-            skin_ids: [],
-            active_skin: null,
-            clip_names: [],
-            active_clip: null,
-            definition_ids: [],
-            instance_ids: [],
-            selected_instance: null,
-          },
-    };
-  }
-
-  interface RigMutationGuards {
-    expectedRevision: string | undefined;
-    includeSnapshot: boolean;
-  }
-
-  async function runRigMutation(
-    tool: string,
-    args: Record<string, unknown>,
-    execute: (
-      bridge: NonNullable<WebMcpGatewayLike["bridge"]>,
-      guards: RigMutationGuards,
-    ) => unknown | Promise<unknown>,
-    verifySnapshot?: (state: Record<string, unknown>) => string | null,
-  ): Promise<Record<string, unknown>> {
-    rejectRigPath(tool, args);
-    const expectedRevision = argOptString(args, "expected_revision");
-    const expectedSceneId = argOptString(args, "expected_scene_id");
-    if (expectedSceneId !== undefined && expectedSceneId.length === 0) {
-      throw invalidInput(
-        "argument `expected_scene_id` must be a non-empty string",
-      );
-    }
-    const includeSnapshot = argOptBoolean(args, "include_snapshot") ?? false;
-    // Observe the open graphic session first: the session token from
-    // `rig.get` names the scene the caller observed. A mismatch
-    // refuses before touching the bridge, so nothing in the new
-    // session is mutated.
-    const { doc } = await openDocument();
-    if (expectedSceneId !== undefined && doc.scene_id !== expectedSceneId) {
-      throw new ToolError(
-        publicCodeForTypedCause(SESSION_CHANGED_CODE),
-        `graphic session changed: expected scene ${expectedSceneId}, actual ${doc.scene_id}; nothing was mutated`,
-        {
-          cause: SESSION_CHANGED_CODE,
-          expected_scene_id: expectedSceneId,
-          actual_scene_id: doc.scene_id,
-        },
-      );
-    }
-    const bridge = rigBridge(tool);
-    const result = decodeRigResult(
-      await execute(bridge, { expectedRevision, includeSnapshot }),
-    );
-    if (typeof result.ok !== "boolean") {
-      throw storeError(
-        "rig bridge result has no `ok` flag",
-        MALFORMED_RIG_RESULT_CODE,
-      );
-    }
-    if (!result.ok) throw typedRigError(result.error);
-    const rigRevision = result.revision;
-    if (typeof rigRevision !== "string" || rigRevision.length === 0) {
-      throw storeError(
-        "rig bridge success carries no rig revision",
-        MALFORMED_RIG_RESULT_CODE,
-      );
-    }
-    const delta = result.delta;
-    if (!isRecord(delta)) {
-      throw storeError(
-        "rig bridge success carries no delta",
-        MALFORMED_RIG_RESULT_CODE,
-      );
-    }
-    const beforeRevision = delta.before_revision;
-    const afterRevision = delta.after_revision;
-    const changed = delta.changed;
-    if (
-      (beforeRevision !== null && typeof beforeRevision !== "string") ||
-      typeof afterRevision !== "string" ||
-      !Array.isArray(changed) ||
-      !changed.every((section) => typeof section === "string")
-    ) {
-      throw storeError(
-        "rig bridge delta is malformed",
-        MALFORMED_RIG_RESULT_CODE,
-      );
-    }
-    if (afterRevision !== rigRevision) {
-      throw storeError(
-        "rig bridge revision diverges from delta.after_revision",
-        MALFORMED_RIG_RESULT_CODE,
-      );
-    }
-    if (expectedRevision !== undefined) {
-      const expectedBefore = expectedRevision === "" ? null : expectedRevision;
-      if (beforeRevision !== expectedBefore) {
-        throw storeError(
-          "rig bridge delta.before_revision diverges from the requested expected_revision",
-          MALFORMED_RIG_RESULT_CODE,
-        );
-      }
-    }
-    if (beforeRevision !== null && beforeRevision === afterRevision) {
-      throw typedToolError(
-        EFFECT_NO_OP_CODE,
-        `rig ${tool} made no change: the requested state already held`,
-      );
-    }
-    const responseMode = result.response_mode;
-    if (
-      responseMode !== undefined &&
-      responseMode !== "delta" &&
-      responseMode !== "snapshot"
-    ) {
-      throw storeError(
-        "rig bridge response_mode is malformed",
-        MALFORMED_RIG_RESULT_CODE,
-      );
-    }
-    let state: Record<string, unknown> | null = null;
-    if (includeSnapshot) {
-      if (responseMode !== "snapshot" || !isRecord(result.state)) {
-        throw storeError(
-          "rig bridge snapshot was requested but the full state is missing",
-          MALFORMED_RIG_RESULT_CODE,
-        );
-      }
-      state = result.state;
-    } else if (responseMode === "snapshot" && isRecord(result.state)) {
-      state = result.state;
-    }
-    if (state !== null && verifySnapshot) {
-      const mismatch = verifySnapshot(state);
-      if (mismatch) {
-        throw typedToolError(EFFECT_UNCONFIRMED_CODE, mismatch);
-      }
-    }
-    const payload: Record<string, unknown> = {
-      ok: true,
-      tool,
-      scene_id: doc.scene_id,
-      rig_revision: rigRevision,
-      delta: {
-        before_revision: beforeRevision,
-        after_revision: afterRevision,
-        changed: [...changed],
-      },
-      response_mode: responseMode ?? (includeSnapshot ? "snapshot" : "delta"),
-    };
-    if (state !== null) payload.rig_state = state;
-    if (result.ik !== undefined) payload.ik = result.ik;
-    return payload;
-  }
-
-  async function rigSetInstanceBoneRotation(
-    args: Record<string, unknown>,
-  ): Promise<Record<string, unknown>> {
-    const instanceId = argString(args, "instance_id");
-    const bone = argString(args, "bone");
-    const rotationRad = argFiniteNumber(args, "rotation_rad");
-    const snapRad = argOptFiniteNumber(args, "snap_rad") ?? 0;
-    const snapped =
-      snapRad > 0 ? Math.round(rotationRad / snapRad) * snapRad : rotationRad;
-    return runRigMutation(
-      "rig.set_instance_bone_rotation",
-      args,
-      (bridge, guards) => {
-        if (
-          typeof bridge.rig_studio_set_instance_bone_rotation !== "function"
-        ) {
-          throw storeError(
-            "rig studio mutation not available on this gateway (rig_studio_set_instance_bone_rotation)",
-            EXPORT_NOT_AVAILABLE_CODE,
-          );
-        }
-        return bridge.rig_studio_set_instance_bone_rotation(
-          instanceId,
-          bone,
-          rotationRad,
-          snapRad,
-          guards.expectedRevision ?? null,
-          guards.includeSnapshot,
-        );
-      },
-      (state) => {
-        const instances = recordList(state.instances);
-        const instance = instances.find(
-          (candidate) => candidate.id === instanceId,
-        );
-        if (!instance && instances.length > 0) {
-          return `rig result snapshot has no instance '${instanceId}'`;
-        }
-        const poseSource = instance
-          ? isRecord(instance.pose)
-            ? instance.pose
-            : {}
-          : isRecord(state.pose)
-            ? state.pose
-            : {};
-        const overrides = isRecord(poseSource.overrides)
-          ? poseSource.overrides
-          : {};
-        const override = isRecord(overrides[bone]) ? overrides[bone] : {};
-        if (!numbersClose(override.rotation_rad, snapped)) {
-          return `rig result snapshot does not show rotation ${snapped} on instance '${instanceId}' bone '${bone}'`;
-        }
-        return null;
-      },
-    );
-  }
-
-  async function rigEditClipRotationKey(
-    args: Record<string, unknown>,
-  ): Promise<Record<string, unknown>> {
-    const clipName = argString(args, "clip_name");
-    const bone = argString(args, "bone");
-    const keyIndex = argKeyIndex(args, "key_index");
-    const rotationRad = argFiniteNumber(args, "rotation_rad");
-    return runRigMutation(
-      "rig.edit_clip_rotation_key",
-      args,
-      (bridge, guards) => {
-        if (typeof bridge.rig_studio_edit_key !== "function") {
-          throw storeError(
-            "rig studio mutation not available on this gateway (rig_studio_edit_key)",
-            EXPORT_NOT_AVAILABLE_CODE,
-          );
-        }
-        return bridge.rig_studio_edit_key(
-          clipName,
-          bone,
-          keyIndex,
-          rotationRad,
-          guards.expectedRevision ?? null,
-          guards.includeSnapshot,
-        );
-      },
-      (state) => {
-        const instances = recordList(state.instances);
-        const selectedId =
-          typeof state.selected_instance === "string"
-            ? state.selected_instance
-            : null;
-        const selected =
-          instances.find((candidate) => candidate.id === selectedId) ?? null;
-        const clips = selected
-          ? recordList(selected.clips)
-          : recordList(state.clips);
-        const clip = clips.find((candidate) => candidate.name === clipName);
-        if (!clip) {
-          return `rig result snapshot has no clip '${clipName}' on the selected instance`;
-        }
-        const track = recordList(clip.tracks).find(
-          (candidate) => candidate.bone === bone,
-        );
-        if (!track) {
-          return `rig result snapshot clip '${clipName}' has no track for bone '${bone}'`;
-        }
-        const key = recordList(track.rotation)[keyIndex];
-        if (!key) {
-          return `rig result snapshot clip '${clipName}' bone '${bone}' has no rotation key ${keyIndex}`;
-        }
-        if (!numbersClose(key.rotation_rad, rotationRad)) {
-          return `rig result snapshot clip '${clipName}' bone '${bone}' rotation key ${keyIndex} does not show the requested value`;
-        }
-        return null;
-      },
-    );
-  }
-
   /** Graphic-session executors keyed by derived tool name. */
   const EXECUTORS: Record<string, Executor> = {
     discover,
@@ -1931,17 +1272,12 @@ export function createWebMcpAdapter(deps: WebMcpAdapterDeps): WebMcpAdapter {
     "entity.delete": entityDelete,
     "entity.get": entityGet,
     "entity.list": entityList,
-    "entity.templates": async () => entityTemplates(),
     "entity.reparent": entityReparent,
     "component.add": componentAdd,
     "component.remove": componentRemove,
     "component.set_field": componentSetField,
     "component.set_field_multiple": componentSetFieldMultiple,
     "component.schemas": async () => componentSchemas(),
-    // TASK-794 rig lane (open graphic session, Rust rig bridge).
-    "rig.get": async (args) => rigGet(args),
-    "rig.set_instance_bone_rotation": rigSetInstanceBoneRotation,
-    "rig.edit_clip_rotation_key": rigEditClipRotationKey,
     "scene.undo": async () => sceneUndo(),
     "playground.run": playgroundRun,
     "playground.snapshot": async () => playgroundSnapshot(),
@@ -2165,13 +1501,12 @@ const EXECUTOR_META: Record<string, ExecutorMeta> = {
   },
   "entity.create": {
     description:
-      "Create an entity in the open document through the session dispatcher; visible immediately and undoable. The server generates the entity id (GUI-parity scheme) and returns it. Pass `template` to start from a canonical Rust-resolved template (entity.templates lists them); it is mutually exclusive with `components`.",
+      "Create an entity in the open document through the session dispatcher; visible immediately and undoable. The server generates the entity id (GUI-parity scheme) and returns it.",
     inputSchema: {
       type: "object",
       properties: {
         name: { type: "string" },
         components: { type: "array" },
-        template: { type: "string", enum: ["empty", "visible"] },
       },
       required: ["name"],
     },
@@ -2216,11 +1551,6 @@ const EXECUTOR_META: Record<string, ExecutorMeta> = {
         offset: { type: "integer", minimum: 0 },
       },
     },
-  },
-  "entity.templates": {
-    description:
-      "List the canonical entity creation templates (composition and schema defaults resolved in Rust) usable with entity.create template.",
-    inputSchema: { type: "object", properties: {} },
   },
   "entity.reparent": {
     description:
@@ -2296,47 +1626,6 @@ const EXECUTOR_META: Record<string, ExecutorMeta> = {
     description:
       "Undo the last scene operation in the shared session history (same undo as the GUI).",
     inputSchema: { type: "object", properties: {} },
-  },
-  // TASK-794 rig lane: bounded read + two guarded mutations over the
-  // open graphic session (no path argument — the session is the scope).
-  "rig.get": {
-    description:
-      "Read the rig studio state of the open graphic session (TASK-794): bounded RigInfo summary (rig revision, bone/skin/clip/definition/instance ids, selected instance) plus scene identity. A scene without a rig answers rig_revision:null and empty lists. No path argument — the open session is the scope; pass its scene_id as expected_scene_id and rig_revision as expected_revision to guarded rig mutations.",
-    inputSchema: { type: "object", properties: {} },
-  },
-  "rig.set_instance_bone_rotation": {
-    description:
-      "Set a bone rotation (radians) on one rig instance in the open graphic session through the shared Rust rig service (same domain as GUI/CLI/MCP). expected_revision is the rig revision from rig.get (CAS: stale -> typed revision_conflict, nothing mutated); expected_scene_id is the scene_id from rig.get (changed session -> typed session_changed, nothing mutated). include_snapshot returns the full next rig state as rig_state; the result is accredited only when its own delta/snapshot confirms the requested rotation.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        instance_id: { type: "string" },
-        bone: { type: "string" },
-        rotation_rad: { type: "number" },
-        snap_rad: { type: "number" },
-        expected_revision: { type: "string" },
-        expected_scene_id: { type: "string" },
-        include_snapshot: { type: "boolean" },
-      },
-      required: ["instance_id", "bone", "rotation_rad"],
-    },
-  },
-  "rig.edit_clip_rotation_key": {
-    description:
-      "Edit one rotation key of a clip track on the selected rig instance in the open graphic session through the shared Rust rig service (same domain as GUI/CLI/MCP). expected_revision is the rig revision from rig.get (CAS: stale -> typed revision_conflict, nothing mutated); expected_scene_id is the scene_id from rig.get (changed session -> typed session_changed, nothing mutated). include_snapshot returns the full next rig state as rig_state; the result is accredited only when its own delta/snapshot confirms the requested key value.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        clip_name: { type: "string" },
-        bone: { type: "string" },
-        key_index: { type: "integer", minimum: 0 },
-        rotation_rad: { type: "number" },
-        expected_revision: { type: "string" },
-        expected_scene_id: { type: "string" },
-        include_snapshot: { type: "boolean" },
-      },
-      required: ["clip_name", "bone", "key_index", "rotation_rad"],
-    },
   },
   "playground.run": {
     description:

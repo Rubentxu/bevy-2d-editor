@@ -4,14 +4,19 @@ title: World Studio y biomas procedurales
 status: Done
 assignee: []
 created_date: '2026-12-23T20:45:08Z'
-updated_date: '2026-12-24T00:05:07Z'
-labels: []
+updated_date: '2026-12-25T09:19:04Z'
+labels:
+  - area:rust
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies:
   - TASK-209
   - TASK-215
   - TASK-220
   - TASK-223
 priority: medium
+type: task
 ordinal: 225000
 ---
 

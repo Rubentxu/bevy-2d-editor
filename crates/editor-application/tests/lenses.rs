@@ -19,9 +19,7 @@ use editor_model::scene_asset::AssetReference;
 use editor_model::scene_instance::{ComponentOverride, ComponentOverrideStatus, SceneInstance};
 use editor_model::schema::ComponentTypeId;
 use editor_model::{ComponentInstance, Entity, SceneDocument};
-use editor_protocol::lenses::{
-    LENS_DESCRIPTORS, LensKind, LensQuery, query_lens, resolve_item,
-};
+use editor_protocol::lenses::{LENS_DESCRIPTORS, LensKind, LensQuery, query_lens, resolve_item};
 use editor_protocol::{CAPABILITIES, CapabilityStatus};
 use serde_json::{Value, json};
 
@@ -32,7 +30,12 @@ fn comp(type_id: &str, values: Value) -> ComponentInstance {
     }
 }
 
-fn entity(id: &str, name: &str, parent: Option<&str>, components: Vec<ComponentInstance>) -> Entity {
+fn entity(
+    id: &str,
+    name: &str,
+    parent: Option<&str>,
+    components: Vec<ComponentInstance>,
+) -> Entity {
     Entity {
         id: StableId::new(id),
         local_id: LocalId::new(id),
@@ -200,10 +203,14 @@ fn gameplay_focal_query_subset_size_and_refs() {
         .map(|item| item.entity_id.as_deref().unwrap())
         .collect();
     let expected: Vec<String> = (0..60).map(|i| format!("ent_actor_{i}")).collect();
-    assert_eq!(returned, expected.iter().map(String::as_str).collect::<Vec<_>>());
+    assert_eq!(
+        returned,
+        expected.iter().map(String::as_str).collect::<Vec<_>>()
+    );
     for item in &result.items {
         assert!(
-            item.component_type_ids.contains(&editor_model::schema::ComponentTypeId::new("game.Health")),
+            item.component_type_ids
+                .contains(&editor_model::schema::ComponentTypeId::new("game.Health")),
             "gameplay item must carry game.Health: {item:?}"
         );
         assert!(
@@ -338,7 +345,12 @@ fn animation_level_visual_testing_delivery_projections() {
         .find(|item| item.kind == "instance")
         .expect("placed instance projected");
     assert_eq!(instance.detail["asset_ref"], "levels/level_01");
-    assert!(level.notes.iter().any(|n| n.contains("NOT_RUN: spawns/zones")));
+    assert!(
+        level
+            .notes
+            .iter()
+            .any(|n| n.contains("NOT_RUN: spawns/zones"))
+    );
     assert!(level.items.iter().all(|item| resolve_item(&doc, item)));
 
     // Visual: every sprite entity (540 tiles + 5 actors).
@@ -483,7 +495,10 @@ fn debug_lens_reports_document_diagnostics() {
         "dangling_clip",
         "orphaned_instance_overrides",
     ] {
-        assert!(kinds.contains(&expected), "missing diagnostic {expected}: {kinds:?}");
+        assert!(
+            kinds.contains(&expected),
+            "missing diagnostic {expected}: {kinds:?}"
+        );
     }
     assert_eq!(debug.total, 5); // duplicate_name fires once per twin
     assert!(debug.items.iter().all(|item| resolve_item(&doc, item)));

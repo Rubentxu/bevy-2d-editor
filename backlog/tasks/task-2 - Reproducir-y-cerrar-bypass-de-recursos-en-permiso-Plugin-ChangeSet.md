@@ -4,12 +4,16 @@ title: Reproducir y cerrar bypass de recursos en permiso Plugin ChangeSet
 status: Done
 assignee: []
 created_date: '2026-11-11T20:12:00Z'
-updated_date: '2026-11-11T23:12:00Z'
-labels: []
+updated_date: '2026-12-25T09:18:53Z'
+labels:
+  - area:rust
+  - clase:task
+  - oleada:roadmap-v1
 milestone: m-0
 dependencies: []
 references:
   - docs/roadmaps/v1.0-stabilization.md#B2D-H0.02
+type: task
 ordinal: 2000
 ---
 

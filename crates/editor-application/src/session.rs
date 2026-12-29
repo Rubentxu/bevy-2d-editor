@@ -28,20 +28,20 @@ use editor_model::time::{Clock, Timestamp};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
+use crate::RuntimeDelta;
 use crate::extension::ExtensionRegistry;
 use crate::importer_registry::ImporterRegistry;
 use crate::ports::project_store::ProjectStore;
 use crate::registry::UserSchemaRegistry;
-use crate::RuntimeDelta;
+use editor_model::AssetSessionPort;
+use editor_model::PendingChangeSet;
+use editor_model::PendingChangeSetsSessionPort;
+use editor_model::RebuildCause;
 use editor_model::ids::DocumentPath;
 use editor_model::logic_activation::{LogicActivationEvent, LogicActivationRing};
 use editor_model::ports::ExtensionRegistryPort;
 use editor_model::ports::ImporterRegistryPort;
 use editor_model::ports::UserSchemaRegistryPort;
-use editor_model::AssetSessionPort;
-use editor_model::PendingChangeSetsSessionPort;
-use editor_model::PendingChangeSet;
-use editor_model::RebuildCause;
 
 // Per-domain aggregates (TASK-339). Each module owns its domain state and
 // the `editor_model` sub-port impl for `EditorSession`.

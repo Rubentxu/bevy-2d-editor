@@ -4,14 +4,19 @@ title: Añadir la sección v0.110.12 al CHANGELOG y dejar docs-check en verde
 status: Done
 assignee: []
 created_date: '2026-12-24T17:10:22Z'
-updated_date: '2026-12-24T17:16:29Z'
+updated_date: '2026-12-25T09:19:42Z'
 labels:
   - audit-2026-12
   - docs
+  - area:docs
+  - clase:docs
+  - oleada:audit-2026-12
+  - sin-hito
 dependencies: []
 references:
   - docs/distribution-plan.md
 priority: high
+type: docs
 ordinal: 324000
 ---
 

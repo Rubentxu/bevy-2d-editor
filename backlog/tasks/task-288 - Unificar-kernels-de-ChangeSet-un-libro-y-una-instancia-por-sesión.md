@@ -4,15 +4,20 @@ title: 'Unificar kernels de ChangeSet: un libro y una instancia por sesión'
 status: Done
 assignee: []
 created_date: '2026-12-24T15:44:31Z'
-updated_date: '2026-12-24T16:41:23Z'
+updated_date: '2026-12-25T09:19:36Z'
 labels:
   - audit-2026-12
   - architecture
+  - area:architecture
+  - clase:enhancement
+  - oleada:audit-2026-12
+  - sin-hito
 dependencies:
   - TASK-276
 references:
   - docs/audit-2026-12-architecture.md
 priority: medium
+type: enhancement
 ordinal: 288000
 ---
 

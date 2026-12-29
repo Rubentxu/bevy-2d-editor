@@ -28,8 +28,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use editor_application::discovery::{CompositionPlan, DiscoveryQuery, PlanStep, StepStatus};
 use editor_application::scene_cli::{ExecResult, execute};
-use editor_bevy::operation_log::ProcessorApply;
 use editor_application::scene_service::SceneService;
+use editor_bevy::operation_log::ProcessorApply;
 use editor_model::ComponentInstance;
 use editor_model::SceneDocument;
 use editor_model::document::Entity;
@@ -543,7 +543,10 @@ fn discovery_offers_only_capabilities_implemented_on_the_queried_surface() {
     assert!(mcp.iter().any(|id| id == "discovery.query"), "{mcp:?}");
     assert!(mcp.iter().any(|id| id == "discovery.plan"), "{mcp:?}");
     assert!(mcp.iter().any(|id| id == "gallery.list"), "{mcp:?}");
-    assert!(mcp.iter().any(|id| id == "editor-playtest.verify"), "{mcp:?}");
+    assert!(
+        mcp.iter().any(|id| id == "editor-playtest.verify"),
+        "{mcp:?}"
+    );
     assert!(mcp.iter().any(|id| id == "playground.run"), "{mcp:?}");
     for absent in [
         "selection.resolve",
@@ -565,8 +568,14 @@ fn discovery_offers_only_capabilities_implemented_on_the_queried_surface() {
     let gui = capability_ids(&service, &doc, CapabilitySurface::Gui);
     assert!(gui.iter().any(|id| id == "playground.run"), "{gui:?}");
     assert!(gui.iter().any(|id| id == "playground.snapshot"), "{gui:?}");
-    assert!(gui.iter().any(|id| id == "editor-playtest.verify"), "{gui:?}");
-    assert!(gui.iter().any(|id| id == "editor-playtest.inspect"), "{gui:?}");
+    assert!(
+        gui.iter().any(|id| id == "editor-playtest.verify"),
+        "{gui:?}"
+    );
+    assert!(
+        gui.iter().any(|id| id == "editor-playtest.inspect"),
+        "{gui:?}"
+    );
     for absent in [
         "selection.resolve",
         "change_set.apply",
@@ -582,7 +591,10 @@ fn discovery_offers_only_capabilities_implemented_on_the_queried_surface() {
 
     // WebMCP: only the graphic-session playground tools ride it.
     let webmcp = capability_ids(&service, &doc, CapabilitySurface::WebMcp);
-    assert!(webmcp.iter().any(|id| id == "playground.snapshot"), "{webmcp:?}");
+    assert!(
+        webmcp.iter().any(|id| id == "playground.snapshot"),
+        "{webmcp:?}"
+    );
     for absent in ["discovery.query", "gallery.list", "editor-playtest.verify"] {
         assert!(
             !webmcp.iter().any(|id| id == absent),

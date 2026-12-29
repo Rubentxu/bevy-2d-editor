@@ -84,8 +84,8 @@
           "values": {
             "rotation": 0,
             "scale": {
-              "x": 8,
-              "y": 0.4
+              "x": 800,
+              "y": 40
             },
             "translation": {
               "x": 0,
@@ -96,7 +96,7 @@
         {
           "type_id": "editor.Sprite2D",
           "values": {
-            "anchor": "Center",
+            "anchor": "BottomCenter",
             "color": {
               "a": 1,
               "b": 0.3,
@@ -138,8 +138,8 @@
           "values": {
             "rotation": 0,
             "scale": {
-              "x": 1.4,
-              "y": 0.24
+              "x": 140,
+              "y": 24
             },
             "translation": {
               "x": -260,
@@ -192,8 +192,8 @@
           "values": {
             "rotation": 0,
             "scale": {
-              "x": 1.4,
-              "y": 0.24
+              "x": 140,
+              "y": 24
             },
             "translation": {
               "x": -120,
@@ -246,8 +246,8 @@
           "values": {
             "rotation": 0,
             "scale": {
-              "x": 1.4,
-              "y": 0.24
+              "x": 140,
+              "y": 24
             },
             "translation": {
               "x": 20,
@@ -300,8 +300,8 @@
           "values": {
             "rotation": 0,
             "scale": {
-              "x": 1.4,
-              "y": 0.24
+              "x": 140,
+              "y": 24
             },
             "translation": {
               "x": 160,
@@ -354,8 +354,8 @@
           "values": {
             "rotation": 0,
             "scale": {
-              "x": 1.2,
-              "y": 0.24
+              "x": 120,
+              "y": 24
             },
             "translation": {
               "x": 260,

@@ -162,11 +162,11 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use editor_model::PendingChangeSet;
-use editor_model::error_code::ErrorCode;
 use editor_model::PendingChangeSetSummary;
 use editor_model::SceneDocument;
 use editor_model::command::Command;
 use editor_model::component::ComponentInstance;
+use editor_model::error_code::ErrorCode;
 use editor_model::ids::StableId;
 use editor_model::revision::revision_of_bytes;
 use editor_model::scene_asset_catalog::SceneAssetCatalog;
@@ -1005,11 +1005,7 @@ fn usage_locked(state: &ServiceState, budget: SessionBudget) -> SessionUsage {
     SessionUsage {
         retained_experiments: state.runs.len(),
         retained_variants: state.runs.values().map(|r| r.variants.len()).sum(),
-        retained_bytes: state
-            .runs
-            .values()
-            .map(|r| r.retained_bytes)
-            .sum(),
+        retained_bytes: state.runs.values().map(|r| r.retained_bytes).sum(),
         accumulated_run_ms: state.accumulated_run_ms,
         active_runs: state.active_runs,
         budget,
@@ -1265,7 +1261,9 @@ impl Default for ExperimentService {
 
 impl ExperimentService {
     fn lock_state(&self) -> std::sync::MutexGuard<'_, ServiceState> {
-        self.state.lock().expect("experiment service mutex poisoned")
+        self.state
+            .lock()
+            .expect("experiment service mutex poisoned")
     }
 
     /// A service with an empty experiment book, its own empty
@@ -1335,7 +1333,11 @@ impl ExperimentService {
     /// was freed.
     pub fn prune_expired(&self) -> ExpireOutcome {
         let mut state = self.lock_state();
-        prune_expired_locked(&mut state, &self.change_sets, self.session_budget.retention_ms)
+        prune_expired_locked(
+            &mut state,
+            &self.change_sets,
+            self.session_budget.retention_ms,
+        )
     }
 
     /// Admission check against the session budget, executed
@@ -1380,8 +1382,7 @@ impl ExperimentService {
             && usage.accumulated_run_ms >= budget.max_accumulated_run_ms
         {
             let cap = usize::try_from(budget.max_accumulated_run_ms).unwrap_or(usize::MAX);
-            let current =
-                usize::try_from(usage.accumulated_run_ms).unwrap_or(usize::MAX);
+            let current = usize::try_from(usage.accumulated_run_ms).unwrap_or(usize::MAX);
             return Err(exceeded("accumulated_run_ms", cap, current, 0));
         }
         if let Some(projected) = projected_bytes(registry, spec) {
@@ -1445,12 +1446,10 @@ impl ExperimentService {
         let _slot = self.acquire_run_slot(&spec.experiment_id)?;
         let started = Instant::now();
         let result = self.run_experiment_inner(registry, base_doc, spec, token);
-        let elapsed_ms =
-            u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         {
             let mut state = self.lock_state();
-            state.accumulated_run_ms =
-                state.accumulated_run_ms.saturating_add(elapsed_ms);
+            state.accumulated_run_ms = state.accumulated_run_ms.saturating_add(elapsed_ms);
         }
         result
     }
@@ -1718,11 +1717,7 @@ impl ExperimentService {
     pub fn list(&self) -> Vec<ExperimentSummary> {
         self.prune_expired();
         let state = self.lock_state();
-        state
-            .runs
-            .iter()
-            .map(|(id, run)| run.summary(id))
-            .collect()
+        state.runs.iter().map(|(id, run)| run.summary(id)).collect()
     }
 
     /// Publish one generated variant into the ChangeSet book:

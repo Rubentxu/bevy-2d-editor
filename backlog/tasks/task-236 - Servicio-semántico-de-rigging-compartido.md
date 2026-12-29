@@ -4,12 +4,17 @@ title: Servicio semántico de rigging compartido
 status: Done
 assignee: []
 created_date: '2026-12-24T08:52:30Z'
-updated_date: '2026-12-24T14:12:17Z'
-labels: []
+updated_date: '2026-12-25T09:19:05Z'
+labels:
+  - area:rust
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies:
   - TASK-234
   - TASK-235
 priority: high
+type: task
 ordinal: 236000
 ---
 

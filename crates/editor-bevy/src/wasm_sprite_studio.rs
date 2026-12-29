@@ -79,34 +79,6 @@ fn symmetry(mirror_h: bool, mirror_v: bool) -> Symmetry {
     Symmetry { mirror_h, mirror_v }
 }
 
-/// Studio canvas side limit enforced at the GUI bridge (TASK-763).
-///
-/// The studio viewport draws one cell per canvas pixel and every layer
-/// keeps one RGBA buffer, so an unbounded `u32` request (including the
-/// negative/NaN values JS coerces into huge numbers) would freeze the
-/// DOM renderer or exhaust wasm memory. The limit rejects those loud
-/// before any allocation; `SpriteDocument` keeps its general contract
-/// for documents authored through the native sidecar/CLI path.
-pub const STUDIO_CANVAS_MAX_SIDE: u32 = 256;
-/// Maximum total pixels (`width * height`) a studio-created canvas may
-/// hold (16 384 pixels: 128×128 square, 256×64 strip, ...).
-pub const STUDIO_CANVAS_MAX_PIXELS: u32 = 16_384;
-
-fn validate_studio_canvas(width: u32, height: u32) -> Result<(), String> {
-    if width == 0 || height == 0 {
-        return Err("sprite canvas size must be positive".to_string());
-    }
-    if width > STUDIO_CANVAS_MAX_SIDE
-        || height > STUDIO_CANVAS_MAX_SIDE
-        || width.saturating_mul(height) > STUDIO_CANVAS_MAX_PIXELS
-    {
-        return Err(format!(
-            "sprite canvas {width}x{height} exceeds the studio limit (max {STUDIO_CANVAS_MAX_SIDE} px per side, {STUDIO_CANVAS_MAX_PIXELS} pixels total)"
-        ));
-    }
-    Ok(())
-}
-
 /// The active scene's persisted sprite studio state, if any.
 #[wasm_bindgen]
 pub fn get_sprite_studio() -> String {
@@ -117,13 +89,11 @@ pub fn get_sprite_studio() -> String {
 }
 
 /// Create (or replace) the sprite document: canvas size + fps.
-/// Committed as one undoable studio-state replacement. Canvas limits
-/// are enforced here (see [`STUDIO_CANVAS_MAX_SIDE`]); an out-of-range
-/// request is a loud error and leaves the document untouched.
+/// Committed as one undoable studio-state replacement.
 #[wasm_bindgen]
 pub fn sprite_studio_create(width: u32, height: u32, fps: u32) -> String {
-    if let Err(error) = validate_studio_canvas(width, height) {
-        return err_response(error);
+    if width == 0 || height == 0 {
+        return err_response("sprite canvas size must be positive");
     }
     let doc = SpriteDocument::new(width, height, fps);
     commit(SpriteStudioState::new(doc))
@@ -263,15 +233,6 @@ pub fn sprite_studio_set_layer_opacity(frame: usize, layer: usize, opacity: u8) 
     )
 }
 
-/// Set one frame's duration in ms (≥ 1; undoable through the log).
-#[wasm_bindgen]
-pub fn sprite_studio_set_frame_duration(frame: usize, duration_ms: u32) -> String {
-    apply_op_to_state(
-        SpriteOp::SetFrameDuration { frame, duration_ms },
-        Symmetry::default(),
-    )
-}
-
 /// Flip a whole frame (`vertical=false` → horizontal mirror).
 #[wasm_bindgen]
 pub fn sprite_studio_flip_frame(frame: usize, vertical: bool) -> String {
@@ -314,29 +275,5 @@ pub fn sprite_studio_clear() -> String {
     match crate::scene_session::apply_command(&envelope) {
         Ok(_) => serde_json::json!({ "ok": true, "state": null }).to_string(),
         Err(e) => err_response(e),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn studio_canvas_limits_reject_zero_and_oversized_requests() {
-        assert!(validate_studio_canvas(8, 8).is_ok());
-        assert!(validate_studio_canvas(STUDIO_CANVAS_MAX_SIDE, 1).is_ok());
-        assert!(validate_studio_canvas(0, 8).is_err());
-        assert!(validate_studio_canvas(8, 0).is_err());
-        // Negative JS values coerce to huge u32s; they must be rejected
-        // before any buffer allocation.
-        assert!(validate_studio_canvas(u32::MAX, u32::MAX).is_err());
-        assert!(validate_studio_canvas(STUDIO_CANVAS_MAX_SIDE + 1, 1).is_err());
-        // Side fits, area does not (128×129 > 16 384) — caught by area.
-        assert!(validate_studio_canvas(128, 129).is_err());
-        let err = validate_studio_canvas(200, 200).unwrap_err();
-        assert!(
-            err.contains("exceeds the studio limit"),
-            "error names the limit: {err}"
-        );
     }
 }

@@ -4,7 +4,7 @@ title: 'Cotas de memoria: OperationLog VecDeque, poda BudgetTracker y cap de col
 status: Done
 assignee: []
 created_date: '2026-12-24T15:47:55Z'
-updated_date: '2026-12-24T18:24:15Z'
+updated_date: '2026-12-24T19:34:37Z'
 labels:
   - audit-2026-12
   - performance
@@ -26,3 +26,9 @@ Hallazgos Bajos de cotas: OperationLog expulsa con remove(0) O(n) al llegar al c
 - [x] #1 OperationLog expulsa en O(1) y sus familias quedan acotadas también en bytes o con payloads compartidos declarados
 - [x] #2 BudgetTracker y la cola OPFS tienen poda/cap efectivos con test focal en verde
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Auditoría 2026-12-24 (ejecutado): OperationLog::get_log pasa a devolver &VecDeque y rompe crates/editor-bevy/tests/kernel_legacy_parity.rs:492 (error E0599: la paridad kernel frente a legacy no compila). asset_operation_log.rs:308 y logic_operation_log.rs:522 siguen con remove(0) y el tope por bytes no está implementado. Corrección en TASK-325 y TASK-344.
+<!-- SECTION:NOTES:END -->

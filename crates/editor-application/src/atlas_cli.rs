@@ -166,7 +166,8 @@ pub fn pack_directory(
     let entries = std::fs::read_dir(input_dir)
         .map_err(|e| AtlasCliError::Io(format!("cannot read {}: {e}", input_dir.display())))?;
     for entry in entries {
-        let entry = entry.map_err(|e| AtlasCliError::Io(format!("cannot list {input_dir:?}: {e}")))?;
+        let entry =
+            entry.map_err(|e| AtlasCliError::Io(format!("cannot list {input_dir:?}: {e}")))?;
         let path = entry.path();
         let is_png = path
             .extension()
@@ -186,12 +187,11 @@ pub fn pack_directory(
     for path in &files {
         let bytes = std::fs::read(path)
             .map_err(|e| AtlasCliError::Io(format!("cannot read {}: {e}", path.display())))?;
-        let decoded: DynamicImage = image::load_from_memory(&bytes).map_err(|e| {
-            AtlasCliError::InvalidImage {
+        let decoded: DynamicImage =
+            image::load_from_memory(&bytes).map_err(|e| AtlasCliError::InvalidImage {
                 path: path.clone(),
                 message: e.to_string(),
-            }
-        })?;
+            })?;
         let (w, h) = decoded.dimensions();
         if w == 0 || h == 0 {
             return Err(AtlasCliError::InvalidImage {
@@ -232,8 +232,9 @@ pub fn pack_directory(
     let plan = pack_atlas(&sources, options).map_err(AtlasCliError::Pack)?;
     plan.validate().map_err(AtlasCliError::Pack)?;
 
-    std::fs::create_dir_all(output_dir)
-        .map_err(|e| AtlasCliError::Compose(format!("cannot create {}: {e}", output_dir.display())))?;
+    std::fs::create_dir_all(output_dir).map_err(|e| {
+        AtlasCliError::Compose(format!("cannot create {}: {e}", output_dir.display()))
+    })?;
     let mut sheet_paths = Vec::with_capacity(plan.sheets.len());
     for sheet in &plan.sheets {
         let composed = compose_sheet(&plan, sheet, &images)?;
@@ -246,8 +247,9 @@ pub fn pack_directory(
     let plan_path = output_dir.join("plan.json");
     let plan_json = serde_json::to_string_pretty(&plan)
         .map_err(|e| AtlasCliError::Compose(format!("plan serialization failed: {e}")))?;
-    std::fs::write(&plan_path, plan_json)
-        .map_err(|e| AtlasCliError::Compose(format!("cannot write {}: {e}", plan_path.display())))?;
+    std::fs::write(&plan_path, plan_json).map_err(|e| {
+        AtlasCliError::Compose(format!("cannot write {}: {e}", plan_path.display()))
+    })?;
     Ok(AtlasPackOutcome {
         plan,
         plan_path,
@@ -807,9 +809,16 @@ fn rgba_image_from_map(
     let exported = map
         .export_as(map.kind.clone())
         .map_err(|e| AtlasCliError::Illuminator(e.to_string()))?;
-    assert_eq!(exported.space, editor_model::sprite_illuminator::MapSpace::for_kind(&map.kind));
-    RgbaImage::from_raw(map.width, map.height, map.pixels.iter().flatten().copied().collect())
-        .ok_or_else(|| AtlasCliError::Illuminator("RGBA buffer size mismatch".to_string()))
+    assert_eq!(
+        exported.space,
+        editor_model::sprite_illuminator::MapSpace::for_kind(&map.kind)
+    );
+    RgbaImage::from_raw(
+        map.width,
+        map.height,
+        map.pixels.iter().flatten().copied().collect(),
+    )
+    .ok_or_else(|| AtlasCliError::Illuminator("RGBA buffer size mismatch".to_string()))
 }
 
 /// Generate aligned normal (and optionally validated emissive)
@@ -850,7 +859,15 @@ pub fn pack_illuminated_set_directory(
     })?;
     let staging = output_dir.join(".illuminator-staging");
     let result = pack_illuminated_inner(
-        color_dir, emissive_dir, output_dir, name, options, limits, variants, trim, batch,
+        color_dir,
+        emissive_dir,
+        output_dir,
+        name,
+        options,
+        limits,
+        variants,
+        trim,
+        batch,
         &staging,
     );
     let _ = std::fs::remove_dir_all(&staging);
@@ -896,14 +913,20 @@ fn pack_illuminated_inner(
         let normal_map = height_to_normal_map(&field, &batch.normal)
             .map_err(|e| AtlasCliError::Illuminator(e.to_string()))?;
         let normal_img = rgba_image_from_map(&normal_map)?;
-        normal_img.save(normal_dir.join(format!("{stem}.png"))).map_err(|e| {
-            AtlasCliError::Compose(format!("cannot write generated normal for {stem}: {e}"))
-        })?;
+        normal_img
+            .save(normal_dir.join(format!("{stem}.png")))
+            .map_err(|e| {
+                AtlasCliError::Compose(format!("cannot write generated normal for {stem}: {e}"))
+            })?;
         match emissive_dir {
             None => {
-                RgbaImage::new(w, h).save(staging_emissive.join(format!("{stem}.png"))).map_err(|e| {
-                    AtlasCliError::Compose(format!("cannot write generated emissive for {stem}: {e}"))
-                })?;
+                RgbaImage::new(w, h)
+                    .save(staging_emissive.join(format!("{stem}.png")))
+                    .map_err(|e| {
+                        AtlasCliError::Compose(format!(
+                            "cannot write generated emissive for {stem}: {e}"
+                        ))
+                    })?;
             }
             Some(dir) => {
                 let path = dir.join(format!("{stem}.png"));
@@ -924,13 +947,16 @@ fn pack_illuminated_inner(
             }
         }
     }
-    let emissive_root = emissive_dir.map(Path::to_path_buf).unwrap_or(staging_emissive.clone());
+    let emissive_root = emissive_dir
+        .map(Path::to_path_buf)
+        .unwrap_or(staging_emissive.clone());
     let map_dirs: Vec<(MapKind, PathBuf)> = vec![
         (MapKind::Color, color_dir.to_path_buf()),
         (MapKind::Normal, normal_dir),
         (MapKind::Emissive, emissive_root),
     ];
-    let outcome = pack_texture_set_directory(&map_dirs, output_dir, name, options, limits, variants, trim)?;
+    let outcome =
+        pack_texture_set_directory(&map_dirs, output_dir, name, options, limits, variants, trim)?;
     match outcome.plan {
         TextureSetPackPlanKind::Rect(plan) => Ok(IlluminatedPackOutcome {
             plan,

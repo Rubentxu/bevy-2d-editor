@@ -36,19 +36,6 @@
 //! ([`PhysicalStep`], the rules version's cadence) are distinct
 //! types; expansion itself stays with
 //! [`SimulationRulesVersion::expand_token`] in `gameplay-runtime`.
-//!
-//! Script observation (TASK-741): the trace and headless RESULT
-//! line shapes ([`RESTART_TRACE_LINE`], [`format_trace_line`],
-//! [`format_headless_result_line`]) are the single home of the
-//! per-token observation both binaries print after
-//! [`advance_action`]; the three former loops (play-scene, the
-//! play-window headless twin and its campaign headless chain)
-//! were contrasted and are equivalent in this observation —
-//! they keep their own loop and surrounding lines (campaign
-//! `CAMPAIGN …` continuations, exit-code mapping) and only
-//! share these formatters. The windowed close line is a
-//! different legitimate format (campaign level/progress
-//! suffixes, outcome tick) and stays with `play-window`.
 
 use gameplay_runtime::{SimulationRulesVersion, TickInput};
 
@@ -233,46 +220,6 @@ pub fn advance_action<R: ScriptStepRunner>(
             ActionAdvance::Advanced { steps_run }
         }
     }
-}
-
-/// Trace line printed for a `RESTART` advance (TASK-741): the
-/// match was restored, so the observation is the fresh state
-/// (score 0, still playing) — byte-identical across
-/// `play-scene` and both `play-window` headless loops.
-pub const RESTART_TRACE_LINE: &str = "restart score=0 outcome=playing";
-
-/// One per-token trace observation (TASK-741): `player` is the
-/// already-projected player text
-/// ([`crate::actor_reading::format_player_position`]), `outcome`
-/// the match outcome's `as_str()`. Byte-identical to the lines
-/// both binaries printed before the extraction.
-pub fn format_trace_line(
-    tokens_run: u64,
-    player: &str,
-    score: u32,
-    total_pickups: u32,
-    outcome: &str,
-) -> String {
-    format!("tick={tokens_run} player={player} score={score}/{total_pickups} outcome={outcome}")
-}
-
-/// The headless close line (TASK-741), shared by `play-scene`,
-/// the `play-window` headless twin and each level of the
-/// campaign headless chain: `player` is the already-projected
-/// player text, `scene` the scene path display. (The windowed
-/// close line differs legitimately — campaign suffixes and the
-/// outcome tick — and is not this formatter.)
-pub fn format_headless_result_line(
-    outcome: &str,
-    score: u32,
-    total_pickups: u32,
-    ticks: u64,
-    player: &str,
-    scene: &str,
-) -> String {
-    format!(
-        "RESULT outcome={outcome} score={score}/{total_pickups} ticks={ticks} player={player} scene={scene}"
-    )
 }
 
 // The `examples-bevy-harness` dependency is native-only (the
@@ -661,21 +608,5 @@ mod tests {
         assert_eq!(tokens_run, 0);
         assert_eq!(runner.restarts, 1);
         assert!(!runner.terminal);
-    }
-
-    /* TASK-741: the shared trace/RESULT observation shapes are
-     * byte-identical to what play-scene and play-window printed
-     * before the extraction (golden-pinned by the binary runs). */
-    #[test]
-    fn shared_observation_lines_keep_the_historical_shapes() {
-        assert_eq!(RESTART_TRACE_LINE, "restart score=0 outcome=playing");
-        assert_eq!(
-            format_trace_line(3, "(-60.000008,0)", 1, 3, "playing"),
-            "tick=3 player=(-60.000008,0) score=1/3 outcome=playing"
-        );
-        assert_eq!(
-            format_headless_result_line("win", 3, 3, 21, "(300,40)", "scenes/level1.scene.json"),
-            "RESULT outcome=win score=3/3 ticks=21 player=(300,40) scene=scenes/level1.scene.json"
-        );
     }
 }

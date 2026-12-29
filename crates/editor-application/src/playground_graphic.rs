@@ -69,8 +69,8 @@ use std::sync::Arc;
 use editor_model::PendingChangeSet;
 use editor_model::error_code::ErrorCode;
 use editor_model::ids::StableId;
-use editor_model::pending_change_set::ProposalError;
 use editor_model::operation_log::ApplyCommandFn;
+use editor_model::pending_change_set::ProposalError;
 use editor_model::semantic_selection::{SelectionError, document_revision};
 use editor_protocol::EvidenceStatus;
 use serde::{Deserialize, Serialize};
@@ -470,9 +470,7 @@ impl GraphicPlaygroundSession {
     /// `store` (the project's installed generators), exactly
     /// like the native session hydrates from its service
     /// store on the first experiment step.
-    pub fn with_store(
-        store: Option<Arc<dyn crate::ports::project_store::ProjectStore>>,
-    ) -> Self {
+    pub fn with_store(store: Option<Arc<dyn crate::ports::project_store::ProjectStore>>) -> Self {
         let change_sets = Arc::new(ChangeSetService::new());
         Self {
             experiments: ExperimentService::with_change_sets(Arc::clone(&change_sets)),
@@ -682,7 +680,14 @@ impl GraphicPlaygroundSession {
                 origin,
                 actor,
                 submitted_at_ms,
-            } => self.run_publish(doc, experiment_id, variant_id, origin, actor, *submitted_at_ms),
+            } => self.run_publish(
+                doc,
+                experiment_id,
+                variant_id,
+                origin,
+                actor,
+                *submitted_at_ms,
+            ),
             GraphicPlaygroundStep::PreviewChange { change_id } => {
                 let preview = self.change_sets.preview(doc, None, change_id, apply)?;
                 Ok(json!({
@@ -809,7 +814,9 @@ impl GraphicPlaygroundSession {
         let registry = self.ensure_registry()?;
         let token =
             crate::extension::generator::CancellationToken::with_timeout(EXPERIMENT_TOKEN_TIMEOUT);
-        let summary = self.experiments.run_experiment(&registry, doc, spec, &token)?;
+        let summary = self
+            .experiments
+            .run_experiment(&registry, doc, spec, &token)?;
         Ok(serde_json::to_value(&summary).expect("experiment summary serializes"))
     }
 

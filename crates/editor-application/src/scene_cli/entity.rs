@@ -7,17 +7,13 @@ use clap::Subcommand;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
-use super::{
-    CliError, Outcome, authoring_service, invalid_input, parse_components, scene_envelope,
-};
+use super::{CliError, Outcome, authoring_service, parse_components, scene_envelope};
 
 #[derive(Debug, Subcommand)]
 pub(super) enum EntityCommand {
     /// Create an entity in a stored scene (TASK-192). `--components`
     /// is a JSON array of `{type_id, values}` objects; schema
-    /// defaults are materialized by the service. `--template` names
-    /// a canonical creation template (TASK-810, mutually exclusive
-    /// with `--components`).
+    /// defaults are materialized by the service.
     EntityCreate {
         #[arg(long)]
         project_dir: PathBuf,
@@ -30,17 +26,8 @@ pub(super) enum EntityCommand {
         /// JSON array of component instances (default: none).
         #[arg(long)]
         components: Option<String>,
-        /// Entity creation template id (`entity-templates` lists them).
-        #[arg(long)]
-        template: Option<String>,
         #[arg(long)]
         expected_revision: Option<String>,
-    },
-    /// List the canonical entity creation templates with their
-    /// initial components (TASK-810).
-    EntityTemplates {
-        #[arg(long)]
-        project_dir: PathBuf,
     },
     /// Rename an entity in a stored scene (TASK-192).
     EntityRename {
@@ -113,7 +100,6 @@ impl EntityCommand {
     pub(super) fn name(&self) -> &'static str {
         match self {
             EntityCommand::EntityCreate { .. } => "entity-create",
-            EntityCommand::EntityTemplates { .. } => "entity-templates",
             EntityCommand::EntityRename { .. } => "entity-rename",
             EntityCommand::EntityDelete { .. } => "entity-delete",
             EntityCommand::EntityGet { .. } => "entity-get",
@@ -137,19 +123,10 @@ pub(super) fn run_entity_command(command: EntityCommand) -> Result<Outcome, CliE
             id,
             name,
             components,
-            template,
             expected_revision,
         } => {
-            if template.is_some() && components.is_some() {
-                return Err(invalid_input(
-                    "--template and --components are mutually exclusive".to_string(),
-                ));
-            }
             let service = authoring_service(&project_dir)?;
-            let components = match template {
-                Some(template_id) => service.resolve_entity_template(&template_id)?.components,
-                None => parse_components(components)?,
-            };
+            let components = parse_components(components)?;
             let (info, entity) = service.create_entity(
                 &path,
                 &id,
@@ -162,20 +139,6 @@ pub(super) fn run_entity_command(command: EntityCommand) -> Result<Outcome, CliE
                 "entity-create",
                 json!({ "entity": serde_json::to_value(&entity).expect("entity serializes") }),
             )))
-        }
-        EntityCommand::EntityTemplates { project_dir } => {
-            let service = authoring_service(&project_dir)?;
-            let templates = service.entity_templates()?;
-            let listed: Vec<Value> = templates
-                .iter()
-                .map(|t| serde_json::to_value(t).expect("template serializes"))
-                .collect();
-            Ok(Outcome::Json(json!({
-                "ok": true,
-                "command": "entity-templates",
-                "count": listed.len(),
-                "templates": listed,
-            })))
         }
         EntityCommand::EntityRename {
             project_dir,

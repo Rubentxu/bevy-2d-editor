@@ -38,7 +38,7 @@
 
 use crate::bsn_ir::{BsnIr, BsnIrNode, NodeKind};
 use crate::scene_asset::{
-    LocalId, RelationshipKind, SceneAssetDocument, SceneAssetEntity, SceneAssetMetadata,
+    RelationshipKind, SceneAssetDocument, SceneAssetEntity, SceneAssetLocalId, SceneAssetMetadata,
     SceneAssetRelationship, SceneAssetRole,
 };
 use editor_model::ComponentInstance;
@@ -898,7 +898,7 @@ pub fn scene_asset_from_bsn_ir(ir: BsnIr) -> SceneAssetDocument {
         entities: &mut Vec<SceneAssetEntity>,
         relationships: &mut Vec<SceneAssetRelationship>,
     ) {
-        let local_id = LocalId::new(node.identifier.clone());
+        let local_id = SceneAssetLocalId::new(node.identifier.clone());
         let local_path = match parent_path {
             None => node.identifier.clone(),
             Some(parent) => format!("{parent}/{}", node.identifier),
@@ -1020,7 +1020,7 @@ pub fn scene_asset_from_bsn_ir(ir: BsnIr) -> SceneAssetDocument {
         });
 
         for child in node.children {
-            let child_local_id = LocalId::new(child.identifier.clone());
+            let child_local_id = SceneAssetLocalId::new(child.identifier.clone());
             relationships.push(SceneAssetRelationship {
                 from_local_id: entity_local_id.clone(),
                 to_local_id: child_local_id.clone(),
@@ -1072,7 +1072,8 @@ mod tests {
     #[test]
     fn simple_entity_round_trip() {
         use crate::scene_asset::{
-            LocalId, SceneAssetDocument, SceneAssetEntity, SceneAssetMetadata, SceneAssetRole,
+            SceneAssetDocument, SceneAssetEntity, SceneAssetLocalId, SceneAssetMetadata,
+            SceneAssetRole,
         };
         use editor_model::ComponentInstance;
         let doc = SceneAssetDocument {
@@ -1081,7 +1082,7 @@ mod tests {
             role: SceneAssetRole::Fragment,
             version: 1,
             entities: vec![SceneAssetEntity {
-                local_id: LocalId::new("player".to_string()),
+                local_id: SceneAssetLocalId::new("player".to_string()),
                 local_path: String::new(),
                 name: "Player".to_string(),
                 components: vec![ComponentInstance {
@@ -1137,8 +1138,8 @@ mod tests {
     #[test]
     fn nested_children_round_trip() {
         use crate::scene_asset::{
-            LocalId, RelationshipKind, SceneAssetDocument, SceneAssetEntity, SceneAssetMetadata,
-            SceneAssetRelationship, SceneAssetRole,
+            RelationshipKind, SceneAssetDocument, SceneAssetEntity, SceneAssetLocalId,
+            SceneAssetMetadata, SceneAssetRelationship, SceneAssetRole,
         };
         use editor_model::ComponentInstance;
         let doc = SceneAssetDocument {
@@ -1148,21 +1149,21 @@ mod tests {
             version: 1,
             entities: vec![
                 SceneAssetEntity {
-                    local_id: LocalId::new("root".to_string()),
+                    local_id: SceneAssetLocalId::new("root".to_string()),
                     local_path: String::new(),
                     name: "Root".to_string(),
                     components: vec![],
                     extension_data: BTreeMap::new(),
                 },
                 SceneAssetEntity {
-                    local_id: LocalId::new("child1".to_string()),
+                    local_id: SceneAssetLocalId::new("child1".to_string()),
                     local_path: String::new(),
                     name: "Child1".to_string(),
                     components: vec![],
                     extension_data: BTreeMap::new(),
                 },
                 SceneAssetEntity {
-                    local_id: LocalId::new("child2".to_string()),
+                    local_id: SceneAssetLocalId::new("child2".to_string()),
                     local_path: String::new(),
                     name: "Child2".to_string(),
                     components: vec![],
@@ -1171,14 +1172,14 @@ mod tests {
             ],
             relationships: vec![
                 SceneAssetRelationship {
-                    from_local_id: LocalId::new("root".to_string()),
-                    to_local_id: LocalId::new("child1".to_string()),
+                    from_local_id: SceneAssetLocalId::new("root".to_string()),
+                    to_local_id: SceneAssetLocalId::new("child1".to_string()),
                     kind: RelationshipKind::Child,
                     field_path: None,
                 },
                 SceneAssetRelationship {
-                    from_local_id: LocalId::new("root".to_string()),
-                    to_local_id: LocalId::new("child2".to_string()),
+                    from_local_id: SceneAssetLocalId::new("root".to_string()),
+                    to_local_id: SceneAssetLocalId::new("child2".to_string()),
                     kind: RelationshipKind::Child,
                     field_path: None,
                 },

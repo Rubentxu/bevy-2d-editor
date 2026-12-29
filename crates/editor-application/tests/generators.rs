@@ -28,15 +28,15 @@ use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use editor_application::{InMemoryProjectStore, ProjectStore};
 use editor_application::extension::ExtensionRegistry;
 use editor_application::extension::generator::{
-    CancellationToken, GenerateAndPublishRequest, GeneratorClass, GeneratorError,
-    GeneratorInput, GeneratorRegistry, NativeGenerator, PermissionGrants, describe_generator,
-    execute_and_publish, execute_candidate, install_generator, install_generator_from_dir,
-    list_generators, parse_generator_manifest, uninstall_generator,
+    CancellationToken, GenerateAndPublishRequest, GeneratorClass, GeneratorError, GeneratorInput,
+    GeneratorRegistry, NativeGenerator, PermissionGrants, describe_generator, execute_and_publish,
+    execute_candidate, install_generator, install_generator_from_dir, list_generators,
+    parse_generator_manifest, uninstall_generator,
 };
 use editor_application::extension::kit::install_kit;
+use editor_application::{InMemoryProjectStore, ProjectStore};
 use editor_model::extension::Capability;
 use editor_model::ports::ExtensionRegistryPort;
 use editor_model::recipes::{DerivativeId, RecipeRegistry};
@@ -46,7 +46,9 @@ use serde_json::{Value, json};
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn repo_kit_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join("kits/platformer")
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join("kits/platformer")
 }
 
 fn repo_generator_dir(name: &str) -> PathBuf {
@@ -125,11 +127,7 @@ fn test_manifest_json(
 
 /// Fresh in-memory project with the platformer kit and the native
 /// platformer generator installed (the shipped example packages).
-fn setup_native_platformer() -> (
-    InMemoryProjectStore,
-    ExtensionRegistry,
-    GeneratorRegistry,
-) {
+fn setup_native_platformer() -> (InMemoryProjectStore, ExtensionRegistry, GeneratorRegistry) {
     let store = InMemoryProjectStore::new();
     let mut extensions = ExtensionRegistry::with_builtins();
     install_kit(
@@ -186,8 +184,16 @@ fn shipped_example_manifests_are_valid() {
     )
     .unwrap();
     assert_eq!(sandbox.class, GeneratorClass::Sandbox);
-    assert!(repo_generator_dir("platformer-sandbox").join(&sandbox.entry).is_file());
-    assert!(repo_generator_dir("platformer-sandbox").join("generator.ts").is_file());
+    assert!(
+        repo_generator_dir("platformer-sandbox")
+            .join(&sandbox.entry)
+            .is_file()
+    );
+    assert!(
+        repo_generator_dir("platformer-sandbox")
+            .join("generator.ts")
+            .is_file()
+    );
 }
 
 #[test]
@@ -207,9 +213,13 @@ fn install_and_discover_with_serialized_schema() {
     let ext = extensions.get("gen.platformer.fragment").unwrap();
     assert!(ext.has_capability(&Capability::Recipes));
 
-    let described =
-        describe_generator(&store, &mut registry, &mut extensions, "gen.platformer.fragment")
-            .unwrap();
+    let described = describe_generator(
+        &store,
+        &mut registry,
+        &mut extensions,
+        "gen.platformer.fragment",
+    )
+    .unwrap();
     assert_eq!(
         described.parameters_schema["properties"]["platform_count"]["default"],
         json!(2)
@@ -226,8 +236,7 @@ fn install_and_discover_with_serialized_schema() {
     assert_eq!(wire["grants"]["network"], false);
 
     // Absent ids are typed, never panics or phantom entries.
-    let err = describe_generator(&store, &mut registry, &mut extensions, "gen.absent")
-        .unwrap_err();
+    let err = describe_generator(&store, &mut registry, &mut extensions, "gen.absent").unwrap_err();
     assert!(matches!(err, GeneratorError::NotFound(_)), "got {err:?}");
 }
 
@@ -239,12 +248,17 @@ fn native_execute_publishes_candidate_via_c02() {
     let outcome = execute_and_publish(
         &registry,
         &mut recipes,
-        &publish_request("gen.platformer.fragment", "level-fragment-1", Some(42), json!({})),
+        &publish_request(
+            "gen.platformer.fragment",
+            "level-fragment-1",
+            Some(42),
+            json!({}),
+        ),
     )
     .unwrap();
 
-    let candidate = execute_candidate(&registry, "gen.platformer.fragment", Some(42), &json!({}))
-        .unwrap();
+    let candidate =
+        execute_candidate(&registry, "gen.platformer.fragment", Some(42), &json!({})).unwrap();
     assert_eq!(outcome.sha256_hex, candidate.sha256_hex);
     assert_eq!(outcome.publish.fingerprint.len(), 64);
 
@@ -284,7 +298,10 @@ fn determinism_native_hash_twice_and_seed_differs() {
 
     let other_seed =
         execute_candidate(&registry, "gen.platformer.fragment", Some(43), &json!({})).unwrap();
-    assert_ne!(a.sha256_hex, other_seed.sha256_hex, "seed must affect output");
+    assert_ne!(
+        a.sha256_hex, other_seed.sha256_hex,
+        "seed must affect output"
+    );
 
     let other_params = execute_candidate(
         &registry,
@@ -310,17 +327,33 @@ fn determinism_native_hash_twice_and_seed_differs() {
 fn setup_loop_generator(
     timeout_ms: u64,
     max_output_bytes: usize,
-) -> (InMemoryProjectStore, ExtensionRegistry, GeneratorRegistry, Arc<AtomicU64>) {
+) -> (
+    InMemoryProjectStore,
+    ExtensionRegistry,
+    GeneratorRegistry,
+    Arc<AtomicU64>,
+) {
     let store = InMemoryProjectStore::new();
     let mut extensions = ExtensionRegistry::with_builtins();
     let calls = Arc::new(AtomicU64::new(0));
     let mut registry = GeneratorRegistry::empty();
-    registry.register_native("test.loop", Arc::new(LoopGenerator { calls: Arc::clone(&calls) }));
+    registry.register_native(
+        "test.loop",
+        Arc::new(LoopGenerator {
+            calls: Arc::clone(&calls),
+        }),
+    );
     install_generator(
         &store,
         &mut extensions,
         &mut registry,
-        &test_manifest_json("gen.test.loop", "test.loop", timeout_ms, max_output_bytes, false),
+        &test_manifest_json(
+            "gen.test.loop",
+            "test.loop",
+            timeout_ms,
+            max_output_bytes,
+            false,
+        ),
         None,
         PermissionGrants::default(),
     )
@@ -330,8 +363,7 @@ fn setup_loop_generator(
 
 #[test]
 fn invalid_params_and_missing_seed_do_not_execute() {
-    let (_store, _extensions, registry, calls) =
-        setup_loop_generator(5000, 65536);
+    let (_store, _extensions, registry, calls) = setup_loop_generator(5000, 65536);
     let mut recipes = RecipeRegistry::new();
 
     let err = execute_and_publish(
@@ -362,9 +394,16 @@ fn invalid_params_and_missing_seed_do_not_execute() {
         &publish_request("gen.test.loop", "d1", None, json!({})),
     )
     .unwrap_err();
-    assert!(matches!(err, GeneratorError::MissingSeed { .. }), "got {err:?}");
+    assert!(
+        matches!(err, GeneratorError::MissingSeed { .. }),
+        "got {err:?}"
+    );
 
-    assert_eq!(calls.load(AtomicOrdering::SeqCst), 0, "generator must not have run");
+    assert_eq!(
+        calls.load(AtomicOrdering::SeqCst),
+        0,
+        "generator must not have run"
+    );
     assert!(recipes.derivative(&DerivativeId::new("d1")).is_none());
     assert_eq!(recipes.revision(), 0);
 
@@ -372,7 +411,12 @@ fn invalid_params_and_missing_seed_do_not_execute() {
     execute_and_publish(
         &registry,
         &mut recipes,
-        &publish_request("gen.test.loop", "d1", Some(1), json!({ "steps": 1, "size": 4 })),
+        &publish_request(
+            "gen.test.loop",
+            "d1",
+            Some(1),
+            json!({ "steps": 1, "size": 4 }),
+        ),
     )
     .unwrap();
     assert_eq!(calls.load(AtomicOrdering::SeqCst), 1);
@@ -388,7 +432,12 @@ fn budget_timeout_cancels_and_preserves_published() {
     let first = execute_and_publish(
         &registry,
         &mut recipes,
-        &publish_request("gen.test.loop", "d1", Some(1), json!({ "steps": 1, "size": 4 })),
+        &publish_request(
+            "gen.test.loop",
+            "d1",
+            Some(1),
+            json!({ "steps": 1, "size": 4 }),
+        ),
     )
     .unwrap();
     let published_before = recipes
@@ -404,7 +453,12 @@ fn budget_timeout_cancels_and_preserves_published() {
     let err = execute_and_publish(
         &registry,
         &mut recipes,
-        &publish_request("gen.test.loop", "d1", Some(1), json!({ "steps": 100000, "size": 4 })),
+        &publish_request(
+            "gen.test.loop",
+            "d1",
+            Some(1),
+            json!({ "steps": 100000, "size": 4 }),
+        ),
     )
     .unwrap_err();
     assert!(
@@ -421,9 +475,18 @@ fn budget_timeout_cancels_and_preserves_published() {
     // last_error moved (C02 semantics).
     let after = recipes.derivative(&derivative).unwrap();
     assert_eq!(after.published.as_ref().unwrap(), &published_before);
-    assert_eq!(after.published.as_ref().unwrap().fingerprint, first.publish.fingerprint);
-    assert!(after.last_error.is_some(), "failure must be recorded as last_error");
-    assert_eq!(recipes.effective(&derivative).unwrap().content, &[7u8; 4][..]);
+    assert_eq!(
+        after.published.as_ref().unwrap().fingerprint,
+        first.publish.fingerprint
+    );
+    assert!(
+        after.last_error.is_some(),
+        "failure must be recorded as last_error"
+    );
+    assert_eq!(
+        recipes.effective(&derivative).unwrap().content,
+        &[7u8; 4][..]
+    );
 }
 
 #[test]
@@ -435,25 +498,45 @@ fn budget_output_size_cancels_and_preserves_published() {
     execute_and_publish(
         &registry,
         &mut recipes,
-        &publish_request("gen.test.loop", "d1", Some(1), json!({ "steps": 1, "size": 16 })),
+        &publish_request(
+            "gen.test.loop",
+            "d1",
+            Some(1),
+            json!({ "steps": 1, "size": 16 }),
+        ),
     )
     .unwrap();
 
     let err = execute_and_publish(
         &registry,
         &mut recipes,
-        &publish_request("gen.test.loop", "d1", Some(1), json!({ "steps": 1, "size": 4096 })),
+        &publish_request(
+            "gen.test.loop",
+            "d1",
+            Some(1),
+            json!({ "steps": 1, "size": 4096 }),
+        ),
     )
     .unwrap_err();
     match &err {
         GeneratorError::BudgetExceeded { message, .. } => {
-            assert!(message.contains("4096"), "diagnostic must name the size: {message}");
-            assert!(message.contains("1024"), "diagnostic must name the budget: {message}");
+            assert!(
+                message.contains("4096"),
+                "diagnostic must name the size: {message}"
+            );
+            assert!(
+                message.contains("1024"),
+                "diagnostic must name the budget: {message}"
+            );
         }
         other => panic!("expected BudgetExceeded, got {other:?}"),
     }
     let effective = recipes.effective(&derivative).unwrap();
-    assert_eq!(effective.content.len(), 16, "previous candidate must be intact");
+    assert_eq!(
+        effective.content.len(),
+        16,
+        "previous candidate must be intact"
+    );
 }
 
 #[test]
@@ -471,14 +554,21 @@ fn install_without_required_grants_is_denied() {
         PermissionGrants::default(),
     )
     .unwrap_err();
-    assert!(matches!(err, GeneratorError::PermissionDenied(_)), "got {err:?}");
+    assert!(
+        matches!(err, GeneratorError::PermissionDenied(_)),
+        "got {err:?}"
+    );
     assert!(extensions.get("gen.test.network").is_none());
     assert!(registry.get("gen.test.network").is_none());
-    assert!(!store
-        .exists(&editor_application::extension::generator::installed_generator_path(
-            "gen.test.network"
-        ))
-        .unwrap());
+    assert!(
+        !store
+            .exists(
+                &editor_application::extension::generator::installed_generator_path(
+                    "gen.test.network"
+                )
+            )
+            .unwrap()
+    );
 
     // Granting the declared permission installs and records it.
     install_generator(
@@ -487,11 +577,14 @@ fn install_without_required_grants_is_denied() {
         &mut registry,
         &test_manifest_json("gen.test.network", "platformer_fragment", 2000, 65536, true),
         None,
-        PermissionGrants { network: true, write_assets: false },
+        PermissionGrants {
+            network: true,
+            write_assets: false,
+        },
     )
     .unwrap();
-    let described = describe_generator(&store, &mut registry, &mut extensions, "gen.test.network")
-        .unwrap();
+    let described =
+        describe_generator(&store, &mut registry, &mut extensions, "gen.test.network").unwrap();
     assert!(described.grants.network);
     assert!(described.permissions.network);
 }
@@ -503,7 +596,12 @@ fn uninstall_policy_published_intact_then_typed_not_found() {
     let outcome = execute_and_publish(
         &registry,
         &mut recipes,
-        &publish_request("gen.platformer.fragment", "level-fragment-1", Some(7), json!({})),
+        &publish_request(
+            "gen.platformer.fragment",
+            "level-fragment-1",
+            Some(7),
+            json!({}),
+        ),
     )
     .unwrap();
     let published_bytes = recipes
@@ -529,17 +627,28 @@ fn uninstall_policy_published_intact_then_typed_not_found() {
     // No dangling references: the published candidate is still
     // readable bytes, and resolving the generator is a typed
     // NotFound (never a panic, never a phantom entry).
-    let effective = recipes.effective(&DerivativeId::new("level-fragment-1")).unwrap();
+    let effective = recipes
+        .effective(&DerivativeId::new("level-fragment-1"))
+        .unwrap();
     assert_eq!(effective.content, published_bytes.as_slice());
     assert_eq!(outcome.publish.fingerprint.len(), 64);
     assert!(extensions.get("gen.platformer.fragment").is_none());
-    assert!(list_generators(&store, &mut registry, &mut extensions).unwrap().is_empty());
+    assert!(
+        list_generators(&store, &mut registry, &mut extensions)
+            .unwrap()
+            .is_empty()
+    );
 
-    let err = execute_candidate(&registry, "gen.platformer.fragment", Some(7), &json!({}))
-        .unwrap_err();
+    let err =
+        execute_candidate(&registry, "gen.platformer.fragment", Some(7), &json!({})).unwrap_err();
     assert!(matches!(err, GeneratorError::NotFound(_)), "got {err:?}");
-    let err = describe_generator(&store, &mut registry, &mut extensions, "gen.platformer.fragment")
-        .unwrap_err();
+    let err = describe_generator(
+        &store,
+        &mut registry,
+        &mut extensions,
+        "gen.platformer.fragment",
+    )
+    .unwrap_err();
     assert!(matches!(err, GeneratorError::NotFound(_)), "got {err:?}");
     let err = uninstall_generator(
         &store,
@@ -601,7 +710,11 @@ fn sibling_binary(env_name: &str, name: &str) -> PathBuf {
         .and_then(|deps| deps.parent())
         .map(|profile| profile.join(name))
         .expect("binary sibling of the test target dir");
-    assert!(candidate.exists(), "{name} binary at {}", candidate.display());
+    assert!(
+        candidate.exists(),
+        "{name} binary at {}",
+        candidate.display()
+    );
     candidate
 }
 
@@ -745,7 +858,11 @@ impl McpClient {
             "tools/call",
             json!({ "name": name, "arguments": arguments }),
         );
-        assert_eq!(result["isError"], Value::Bool(false), "{name} failed: {result}");
+        assert_eq!(
+            result["isError"],
+            Value::Bool(false),
+            "{name} failed: {result}"
+        );
         result["structuredContent"].clone()
     }
 }
@@ -785,7 +902,11 @@ fn mcp_discovery_lists_and_describes_generators() {
         "tools/call",
         json!({ "name": "generator.describe", "arguments": { "id": "gen.absent" } }),
     );
-    assert_eq!(missing["isError"], Value::Bool(true), "absent id must be a tool error: {missing}");
+    assert_eq!(
+        missing["isError"],
+        Value::Bool(true),
+        "absent id must be a tool error: {missing}"
+    );
 }
 
 #[test]
@@ -804,7 +925,10 @@ fn sdk_persistent_server_discovers_generators_via_cli_parity() {
     let mut reader = BufReader::new(stdout);
     let _guard = OuterChildGuard(child);
 
-    let call = |stdin: &mut ChildStdin, reader: &mut BufReader<std::process::ChildStdout>, args: Vec<String>| -> Value {
+    let call = |stdin: &mut ChildStdin,
+                reader: &mut BufReader<std::process::ChildStdout>,
+                args: Vec<String>|
+     -> Value {
         let line = json!({ "id": 1, "args": args }).to_string();
         stdin.write_all(line.as_bytes()).unwrap();
         stdin.write_all(b"\n").unwrap();
@@ -817,7 +941,11 @@ fn sdk_persistent_server_discovers_generators_via_cli_parity() {
     let listed = call(
         &mut stdin,
         &mut reader,
-        vec!["generator-list".to_string(), "--project-dir".to_string(), project.to_string_lossy().into_owned()],
+        vec![
+            "generator-list".to_string(),
+            "--project-dir".to_string(),
+            project.to_string_lossy().into_owned(),
+        ],
     );
     assert_eq!(listed["ok"], true, "response: {listed}");
     let payload: Value = serde_json::from_str(listed["stdout"].as_str().unwrap()).unwrap();
@@ -916,23 +1044,48 @@ fn sandbox_fail_closed_when_provider_unreachable() {
 fn sandbox_deterministic_and_matches_native() {
     let registry = setup_sandbox_platformer(test_provider_config());
 
-    let a = execute_candidate(&registry, "gen.platformer.fragment-sandbox", Some(42), &json!({}))
-        .unwrap();
-    let b = execute_candidate(&registry, "gen.platformer.fragment-sandbox", Some(42), &json!({}))
-        .unwrap();
-    assert_eq!(a.sha256_hex, b.sha256_hex, "sandbox determinism: same seed twice");
+    let a = execute_candidate(
+        &registry,
+        "gen.platformer.fragment-sandbox",
+        Some(42),
+        &json!({}),
+    )
+    .unwrap();
+    let b = execute_candidate(
+        &registry,
+        "gen.platformer.fragment-sandbox",
+        Some(42),
+        &json!({}),
+    )
+    .unwrap();
+    assert_eq!(
+        a.sha256_hex, b.sha256_hex,
+        "sandbox determinism: same seed twice"
+    );
     assert_eq!(a.bytes, b.bytes);
-    println!("SANDBOX_MEASURE seed=42 sha256={} bytes={}", a.sha256_hex, a.bytes.len());
+    println!(
+        "SANDBOX_MEASURE seed=42 sha256={} bytes={}",
+        a.sha256_hex,
+        a.bytes.len()
+    );
 
-    let other =
-        execute_candidate(&registry, "gen.platformer.fragment-sandbox", Some(43), &json!({}))
-            .unwrap();
+    let other = execute_candidate(
+        &registry,
+        "gen.platformer.fragment-sandbox",
+        Some(43),
+        &json!({}),
+    )
+    .unwrap();
     assert_ne!(a.sha256_hex, other.sha256_hex, "different seed must differ");
 
     let (_store, _extensions, native_registry) = setup_native_platformer();
-    let native =
-        execute_candidate(&native_registry, "gen.platformer.fragment", Some(42), &json!({}))
-            .unwrap();
+    let native = execute_candidate(
+        &native_registry,
+        "gen.platformer.fragment",
+        Some(42),
+        &json!({}),
+    )
+    .unwrap();
     assert_eq!(
         a.bytes, native.bytes,
         "sandbox and native candidates must be byte-identical for seed 42"
@@ -943,12 +1096,20 @@ fn sandbox_deterministic_and_matches_native() {
     let outcome = execute_and_publish(
         &registry,
         &mut recipes,
-        &publish_request("gen.platformer.fragment-sandbox", "level-fragment-sandbox", Some(42), json!({})),
+        &publish_request(
+            "gen.platformer.fragment-sandbox",
+            "level-fragment-sandbox",
+            Some(42),
+            json!({}),
+        ),
     )
     .unwrap();
     assert_eq!(outcome.sha256_hex, a.sha256_hex);
     assert_eq!(
-        recipes.effective(&DerivativeId::new("level-fragment-sandbox")).unwrap().content,
+        recipes
+            .effective(&DerivativeId::new("level-fragment-sandbox"))
+            .unwrap()
+            .content,
         a.bytes.as_slice()
     );
 }
@@ -991,8 +1152,14 @@ fn sandbox_timeout_budget_interrupts() {
     let mut extensions = ExtensionRegistry::with_builtins();
     let mut registry = GeneratorRegistry::empty();
     registry.set_sandbox_config(test_provider_config());
-    install_generator_from_dir(&store, &mut extensions, &mut registry, &pkg, PermissionGrants::default())
-        .unwrap();
+    install_generator_from_dir(
+        &store,
+        &mut extensions,
+        &mut registry,
+        &pkg,
+        PermissionGrants::default(),
+    )
+    .unwrap();
 
     let mut recipes = RecipeRegistry::new();
     let started = Instant::now();
@@ -1401,11 +1568,13 @@ fn derivative_receipt_validates_against_published_candidate() {
         seed: 42,
         parameters_sha256_hex: parameters_sha256_hex(&input),
     };
-    let receipt_asset =
-        derivative_receipt_asset_id("gen.platformer.fragment", "level-receipt-1");
+    let receipt_asset = derivative_receipt_asset_id("gen.platformer.fragment", "level-receipt-1");
     recipes.set_source(receipt_asset.clone(), serde_json::to_vec(&receipt).unwrap());
 
-    assert_eq!(derivative_receipt(&recipes, &derivative), Some(receipt.clone()));
+    assert_eq!(
+        derivative_receipt(&recipes, &derivative),
+        Some(receipt.clone())
+    );
     assert_eq!(
         validate_derivative_receipt(&recipes, &derivative).unwrap(),
         receipt,
@@ -1414,11 +1583,7 @@ fn derivative_receipt_validates_against_published_candidate() {
 
     // A tampered receipt hash is rejected and the published
     // candidate stays untouched.
-    let published_before = recipes
-        .effective(&derivative)
-        .unwrap()
-        .content
-        .to_vec();
+    let published_before = recipes.effective(&derivative).unwrap().content.to_vec();
     let mut tampered = receipt;
     tampered.sha256_hex = "0".repeat(64);
     recipes.set_source(receipt_asset, serde_json::to_vec(&tampered).unwrap());

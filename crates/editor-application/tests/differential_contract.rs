@@ -166,8 +166,8 @@ fn load_sample_assets() -> BTreeMap<String, SceneAssetDocument> {
         ("effects/pickup", "scene-assets/effects/pickup.actor.json"),
     ] {
         let abs = dir.join(rel);
-        let raw =
-            std::fs::read_to_string(&abs).unwrap_or_else(|e| panic!("read {}: {}", abs.display(), e));
+        let raw = std::fs::read_to_string(&abs)
+            .unwrap_or_else(|e| panic!("read {}: {}", abs.display(), e));
         let doc: SceneAssetDocument =
             serde_json::from_str(&raw).unwrap_or_else(|e| panic!("parse {}: {}", abs.display(), e));
         assets_by_path.insert(logical_path.to_string(), doc);
@@ -382,15 +382,17 @@ fn run_persistent(jump_enabled: bool) -> Vec<SceneSnapshot> {
         );
         snaps.push(snapshot_from_json(&stepped["snapshot"]));
     }
-    client.method_ok(
-        "runtime.close",
-        json!({"session_id": session_id}),
-    );
+    client.method_ok("runtime.close", json!({"session_id": session_id}));
     let _ = client.call(json!({ "method": "session.close", "params": {} }));
     snaps
 }
 
-fn compare_to_reference(adapter: &str, stage: usize, reference: &SceneSnapshot, candidate: &SceneSnapshot) {
+fn compare_to_reference(
+    adapter: &str,
+    stage: usize,
+    reference: &SceneSnapshot,
+    candidate: &SceneSnapshot,
+) {
     if let Err(err) = reference.compare(candidate, POSITION_TOLERANCE) {
         panic!("{adapter} stage {stage}: diverges from reference: {err}");
     }
@@ -425,7 +427,9 @@ fn differential_scenario_matches_across_applicable_adapters() {
     let names: BTreeSet<&str> = persistent[0].entities.keys().map(String::as_str).collect();
     assert_eq!(
         names,
-        ["Enemy", "Ground", "Pickup", "Player"].into_iter().collect(),
+        ["Enemy", "Ground", "Pickup", "Player"]
+            .into_iter()
+            .collect(),
         "authored scene carries exactly the four scenario actors"
     );
 
@@ -499,8 +503,7 @@ fn deliberate_divergence_is_detected_in_each_applicable_adapter() {
 }
 
 fn expect_detected(adapter: &str, comparison: Result<(), String>) {
-    let err = comparison
-        .expect_err(&format!("{adapter}: missing jump impulse must be detected"));
+    let err = comparison.expect_err(&format!("{adapter}: missing jump impulse must be detected"));
     assert!(
         err.contains("Player"),
         "{adapter}: divergence must name the entity: {err}"

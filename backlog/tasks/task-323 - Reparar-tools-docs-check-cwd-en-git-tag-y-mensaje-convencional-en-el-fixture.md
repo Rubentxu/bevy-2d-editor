@@ -4,7 +4,7 @@ title: 'Reparar tools/docs-check: cwd en git tag y mensaje convencional en el fi
 status: Done
 assignee: []
 created_date: '2026-12-24T17:04:41Z'
-updated_date: '2026-12-24T17:10:22Z'
+updated_date: '2026-12-24T19:34:44Z'
 labels:
   - audit-2026-12
   - testing
@@ -26,3 +26,9 @@ Defecto destapado por TASK-292 al cablear por fin npm test de docs-check (nunca 
 - [x] #1 npm test en tools/docs-check sale 0 (4/4 casos) en este entorno, sin shim diagnóstico
 - [ ] #2 El stage docs-check del pipeline full queda verde en su comando focal (npm run check + npm test) y el inventario sigue en exit 0
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Auditoría 2026-12-24 (ejecutado): AC#2 está sin marcar aquí, pero se sostiene por TASK-324: en tools/docs-check sobre HEAD 31e9d0f, npm run check sale 0 (0,6 s) y npm test sale 0 (4 de 4, 6,4 s).
+<!-- SECTION:NOTES:END -->

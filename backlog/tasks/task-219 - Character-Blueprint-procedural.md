@@ -4,14 +4,19 @@ title: Character Blueprint procedural
 status: Done
 assignee: []
 created_date: '2026-12-23T20:44:18Z'
-updated_date: '2026-12-23T22:54:32Z'
-labels: []
+updated_date: '2026-12-25T09:19:04Z'
+labels:
+  - area:rust
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies:
   - TASK-209
   - TASK-212
   - TASK-213
   - TASK-217
 priority: high
+type: task
 ordinal: 219000
 ---
 

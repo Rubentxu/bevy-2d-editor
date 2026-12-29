@@ -12,9 +12,9 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
-use editor_model::ids::DocumentPath;
-use editor_model::logic_activation::{ring_push, LogicActivationEvent, LogicActivationRing};
 use editor_model::LogicSessionPort;
+use editor_model::ids::DocumentPath;
+use editor_model::logic_activation::{LogicActivationEvent, LogicActivationRing, ring_push};
 
 use crate::session::{EditorSession, LocalLogicSessionState};
 

@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "task": "TASK-736+TASK-746",
-  "method": "per-file/per-rule counts from eslint src --format json with the four re-enabled rules forced to error, plus inline eslint-disable directives naming those rules (disable:<rule>). owner=quality (functional owner at TASK-736); every entry is shrink-only: new file/rule pairs and count growth fail. TASK-746 re-measure on 405f96d (generated frontend/src/wasm tree absent, as at the TASK-736 measurement): 283 violations + 20 disables = 303 debt in 86 file/rule pairs; added panel-composition-controller.test.ts no-unused-vars max=3 (TASK-737 proof, new pair) and removed the orphaned useSceneHandlers.ts no-explicit-any entry (violations gone after the TASK-720/733/737 segregation). TASK-757: removed the orphaned AppShell.tsx @typescript-eslint/no-unused-vars pair (max=2) — its only violations were the placeholder World onOpenLevel params (_levelId, _assetRef), replaced by the real handleOpenWorldLevel wiring; npm run lint re-measure reports 280 violations + 20 disables = 300 debt in 85 file/rule pairs, baseline=85, new=0, increased=0, orphans=0.",
+  "method": "per-file/per-rule counts from eslint src --format json with the four re-enabled rules forced to error, plus inline eslint-disable directives naming those rules (disable:<rule>). owner=quality (functional owner at TASK-736); every entry is shrink-only: new file/rule pairs and count growth fail. TASK-746 re-measure on 405f96d (generated frontend/src/wasm tree absent, as at the TASK-736 measurement): 283 violations + 20 disables = 303 debt in 86 file/rule pairs; added panel-composition-controller.test.ts no-unused-vars max=3 (TASK-737 proof, new pair) and removed the orphaned useSceneHandlers.ts no-explicit-any entry (violations gone after the TASK-720/733/737 segregation).",
   "entries": [
     {
       "file": "frontend/src/App.tsx",
@@ -21,6 +21,13 @@
       "file": "frontend/src/components/AIAssistantPanel.tsx",
       "rule": "@typescript-eslint/no-unused-vars",
       "max": 1,
+      "owner": "quality",
+      "reason": "pre-existing @typescript-eslint/no-unused-vars violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/components/AppShell.tsx",
+      "rule": "@typescript-eslint/no-unused-vars",
+      "max": 2,
       "owner": "quality",
       "reason": "pre-existing @typescript-eslint/no-unused-vars violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
     },
@@ -275,6 +282,13 @@
       "max": 2,
       "owner": "quality",
       "reason": "pre-existing react/no-unescaped-entities violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
+    },
+    {
+      "file": "frontend/src/components/SpriteStudioPanel.tsx",
+      "rule": "@typescript-eslint/no-explicit-any",
+      "max": 5,
+      "owner": "quality",
+      "reason": "pre-existing @typescript-eslint/no-explicit-any violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
     },
     {
       "file": "frontend/src/components/StatusBar.tsx",

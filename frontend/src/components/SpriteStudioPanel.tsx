@@ -1,52 +1,26 @@
 /**
- * SpriteStudioPanel (TASK-222, C16; TASK-763 full-window editing) —
- * human Sprite Studio.
+ * SpriteStudioPanel (TASK-222, C16) — human Sprite Studio.
  *
  * Presentation only: every pixel operation (paint, erase, fill,
- * symmetry mirroring, layer/frame edits, frame duration, flattening
- * for display and thumbnails, playback durations) runs in Rust
- * through the `sprite_studio_*` bridges and commits through
- * `Command::SetSpriteStudioState`, so undo/redo ride the document
- * operation log exactly like the Rig/Atlas studios. React captures
- * intent (pointer coordinates, colors, tool choices) and renders the
- * Rust-flattened frame; it never computes pixels.
- *
- * TASK-763 layout inside the shared full-window StudioWindow:
- * - toolbar: canvas creation (limits enforced in Rust, loud errors)
- *   and close; New sprite asks before replacing an edited document.
- * - sidebar: tools, brush, symmetry, layer stack (visibility,
- *   opacity committed through the bridge) and palette.
- * - centered viewport: the canvas sits centred with zoom (0.5×..8×);
- *   pointer strokes are captured on the canvas element, mapped to a
- *   cell from the rendered rect (so changing zoom neither alters
- *   pixels nor shifts the clicked cell), clipped to canvas bounds and
- *   pinned to the frame/layer where the stroke began. Losing pointer
- *   capture ends the stroke instead of leaving a stuck brush.
- * - frame strip: one Rust-flattened thumbnail per frame with its
- *   duration, playback at the document's frame durations (12 FPS =
- *   ~83 ms/frame come from Rust's `duration_ms`), duration editing
- *   and frame flip.
+ * symmetry mirroring, layer/frame edits, flattening for display)
+ * runs in Rust through the `sprite_studio_*` bridges and commits
+ * through `Command::SetSpriteStudioState`, so undo/redo ride the
+ * document operation log exactly like the Rig/Atlas studios.
+ * React captures intent (coordinates, colors, tool choices) and
+ * renders the Rust-flattened frame; it never computes pixels.
  * Export downloads the Rust-authored sidecar document verbatim.
  */
 
-import {
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-  type PointerEvent as ReactPointerEvent,
-} from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { getBridgeFn } from "../services/EditorGateway";
-import ConfirmDialog from "./ConfirmDialog";
 
 type Tool = "brush" | "eraser" | "fill";
-type RgbaTuple = [number, number, number, number];
 
 interface LayerView {
   name: string;
   visible: boolean;
   opacity: number;
-  pixels: RgbaTuple[];
+  pixels: Array<[number, number, number, number]>;
   mask?: number[] | null;
 }
 
@@ -70,60 +44,27 @@ interface SpriteState {
 interface FlatView {
   width: number;
   height: number;
-  pixels: RgbaTuple[];
+  pixels: Array<[number, number, number, number]>;
 }
 
-/** Flattened pixels of one frame, tagged with the frame they belong to. */
-interface FlatFrameView extends FlatView {
-  frame: number;
-}
-
-interface BridgeResult {
-  ok: boolean;
-  error?: string;
-  state?: SpriteState | null;
-  width?: number;
-  height?: number;
-  pixels?: RgbaTuple[];
-}
-
-/** One captured pointer stroke, pinned to the frame/layer it started on. */
-interface StrokeInfo {
-  pointerId: number;
-  frame: number;
-  layer: number;
-  tool: Tool;
-  color: [number, number, number];
-  brushSize: number;
-  mirrorH: boolean;
-  mirrorV: boolean;
-  last: { x: number; y: number } | null;
-}
-
-interface PendingCreate {
-  w: number;
-  h: number;
-  fps: number;
-}
-
-function parseResult(raw: unknown): BridgeResult {
+function parseResult(raw: unknown): Record<string, any> {
   try {
     const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
-    if (parsed && typeof parsed === "object") return parsed as BridgeResult;
+    if (parsed && typeof parsed === "object")
+      return parsed as Record<string, any>;
   } catch {
     // fall through to the loud error below
   }
   return { ok: false, error: "unparsable sprite studio bridge result" };
 }
 
-function bridgeCall(...args: [string, ...unknown[]]): BridgeResult {
-  const [fnName, ...rest] = args;
+function bridgeCall(fnName: string, ...args: unknown[]): Record<string, any> {
   const fn = getBridgeFn(fnName);
   if (typeof fn !== "function") {
     return { ok: false, error: `sprite studio bridge unavailable (${fnName})` };
   }
   try {
-    return parseResult(fn(...rest));
+    return parseResult(fn(...args));
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : String(e) };
   }
@@ -136,70 +77,7 @@ function hexToRgb(hex: string): [number, number, number] {
   return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
 }
 
-function clampIndex(value: number, len: number): number {
-  if (len <= 0) return 0;
-  return Math.max(0, Math.min(value, len - 1));
-}
-
-/**
- * Cell coordinates along a Bresenham line between two painted cells;
- * only sampling for stroke continuity — every cell still paints
- * through the Rust bridge, never here.
- */
-function lineCells(
-  ax: number,
-  ay: number,
-  bx: number,
-  by: number,
-): Array<[number, number]> {
-  const cells: Array<[number, number]> = [];
-  let x = ax;
-  let y = ay;
-  const dx = Math.abs(bx - ax);
-  const dy = Math.abs(by - ay);
-  const sx = ax < bx ? 1 : -1;
-  const sy = ay < by ? 1 : -1;
-  let err = dx - dy;
-  for (;;) {
-    cells.push([x, y]);
-    if (x === bx && y === by) break;
-    const e2 = 2 * err;
-    if (e2 > -dy) {
-      err -= dy;
-      x += sx;
-    }
-    if (e2 < dx) {
-      err += dx;
-      y += sy;
-    }
-  }
-  return cells;
-}
-
-/**
- * Whether replacing the document through New sprite would discard work:
- * any extra frame/layer, a non-default opacity or a painted pixel in
- * the Rust document, or an edit made in this session. Read-only glance
- * at Rust data for the destructive-action guard (no pixel logic here).
- */
-function documentHasWork(doc: SpriteDocumentView | null): boolean {
-  if (!doc) return false;
-  if (doc.frames.length > 1) return true;
-  for (const frame of doc.frames) {
-    if (frame.layers.length > 1) return true;
-    for (const layer of frame.layers) {
-      if (layer.opacity !== 255) return true;
-      if (layer.pixels.some((p) => p[3] !== 0)) return true;
-    }
-  }
-  return false;
-}
-
 const CELL_PX = 22;
-const ZOOM_LEVELS = [0.5, 1, 2, 3, 4, 6, 8] as const;
-const DEFAULT_ZOOM_INDEX = 1;
-const CHECKER_BG =
-  "repeating-conic-gradient(#3a3a4a 0% 25%, #2c2c3a 0% 50%) 0 0 / 16px 16px";
 
 export default function SpriteStudioPanel({
   onClose,
@@ -207,8 +85,7 @@ export default function SpriteStudioPanel({
   onClose: () => void;
 }) {
   const [state, setState] = useState<SpriteState | null>(null);
-  const [flat, setFlat] = useState<FlatFrameView | null>(null);
-  const [thumbs, setThumbs] = useState<Array<FlatView | null>>([]);
+  const [flat, setFlat] = useState<FlatView | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const [createW, setCreateW] = useState("8");
   const [createH, setCreateH] = useState("8");
@@ -221,247 +98,143 @@ export default function SpriteStudioPanel({
   const [mirrorH, setMirrorH] = useState(false);
   const [mirrorV, setMirrorV] = useState(false);
   const [playing, setPlaying] = useState(false);
-  const [newFrameDuration, setNewFrameDuration] = useState<string | null>(null);
-  const [currentDuration, setCurrentDuration] = useState<string | null>(null);
-  const [zoomIndex, setZoomIndex] = useState(DEFAULT_ZOOM_INDEX);
-  const [opacityDraft, setOpacityDraft] = useState<{
-    key: string;
-    value: number;
-  } | null>(null);
-  const [edited, setEdited] = useState(false);
-  const [pendingCreate, setPendingCreate] = useState<PendingCreate | null>(
-    null,
-  );
-
-  const canvasRef = useRef<HTMLDivElement>(null);
-  const thumbRefs = useRef<Array<HTMLCanvasElement | null>>([]);
-  const strokeRef = useRef<StrokeInfo | null>(null);
-  const frameIndexRef = useRef(0);
-  const layerIndexRef = useRef(0);
-  const docRef = useRef<SpriteDocumentView | null>(null);
+  const [frameDuration, setFrameDuration] = useState("100");
+  const paintingRef = useRef(false);
 
   const doc = state?.document ?? null;
-  docRef.current = doc;
-  frameIndexRef.current = frameIndex;
-  layerIndexRef.current = layerIndex;
-
   const frameCount = doc?.frames.length ?? 0;
-  const safeFrameIndex = clampIndex(frameIndex, frameCount);
-  const currentFrame = doc ? doc.frames[safeFrameIndex] : null;
-  const currentLayers = currentFrame?.layers ?? [];
-  const safeLayerIndex = clampIndex(layerIndex, currentLayers.length);
-  const zoom = ZOOM_LEVELS[zoomIndex];
-  const cellPx = CELL_PX * zoom;
 
-  const loadFlat = useCallback((frame: number) => {
-    const res = bridgeCall("sprite_studio_flatten", frame);
-    if (
-      res.ok &&
-      typeof res.width === "number" &&
-      typeof res.height === "number" &&
-      Array.isArray(res.pixels)
-    ) {
-      setFlat({
-        frame,
-        width: res.width,
-        height: res.height,
-        pixels: res.pixels,
-      });
-    } else {
-      setFlat(null);
-    }
-  }, []);
-
-  const loadThumbs = useCallback((documentView: SpriteDocumentView) => {
-    const list: Array<FlatView | null> = documentView.frames.map((_, i) => {
-      const res = bridgeCall("sprite_studio_flatten", i);
-      if (
-        res.ok &&
-        typeof res.width === "number" &&
-        typeof res.height === "number" &&
-        Array.isArray(res.pixels)
-      ) {
-        return { width: res.width, height: res.height, pixels: res.pixels };
-      }
-      return null;
-    });
-    setThumbs(list);
-  }, []);
-
-  /** Re-read the Rust document and refresh the displayed frame/thumbs. */
-  const syncDoc = useCallback(() => {
+  const refresh = useCallback(() => {
     const result = bridgeCall("get_sprite_studio");
     const next: SpriteState | null = result.state ?? null;
     setState(next);
-    if (!next) {
-      setFlat(null);
-      setThumbs([]);
-      return;
-    }
-    const frames = next.document.frames;
-    const fi = clampIndex(frameIndexRef.current, frames.length);
-    frameIndexRef.current = fi;
-    setFrameIndex(fi);
-    const layers = frames[fi]?.layers ?? [];
-    const li = clampIndex(layerIndexRef.current, layers.length);
-    layerIndexRef.current = li;
-    setLayerIndex(li);
-    loadFlat(fi);
-    loadThumbs(next.document);
-  }, [loadFlat, loadThumbs]);
-
-  useEffect(() => {
-    syncDoc();
-  }, [syncDoc]);
-
-  // Selecting another frame only needs the Rust flatten of that frame.
-  useEffect(() => {
-    if (!docRef.current) return;
-    loadFlat(frameIndex);
-  }, [frameIndex, loadFlat]);
-
-  // Keep frame/layer selection inside the document after Rust edits
-  // (removing a layer/frame, creating a smaller document, ...).
-  useEffect(() => {
-    if (!doc) return;
-    const fi = clampIndex(frameIndexRef.current, doc.frames.length);
-    if (fi !== frameIndex) {
-      frameIndexRef.current = fi;
-      setFrameIndex(fi);
-    }
-    const layers = doc.frames[fi]?.layers ?? [];
-    const li = clampIndex(layerIndexRef.current, layers.length);
-    if (li !== layerIndex) {
-      layerIndexRef.current = li;
-      setLayerIndex(li);
-    }
-  }, [doc, frameIndex, layerIndex]);
-
-  // Playback: the timer only schedules when to advance; the frame
-  // duration comes from Rust (`duration_ms`, 12 FPS = 83 ms) and the
-  // pixels of each NEW frame are fetched from Rust, never computed here.
-  useEffect(() => {
-    if (!playing || !doc || doc.frames.length <= 1) return undefined;
-    const active =
-      doc.frames[clampIndex(frameIndexRef.current, doc.frames.length)];
-    const delay = Math.max(
-      1,
-      active?.duration_ms ?? Math.round(1000 / Math.max(1, doc.fps)),
-    );
-    const id = window.setTimeout(() => {
-      const next = (frameIndexRef.current + 1) % doc.frames.length;
-      frameIndexRef.current = next;
-      setCurrentDuration(null);
-      // Fetch the new frame's Rust flatten in the same commit as the
-      // index so the canvas never shows the previous frame's pixels.
-      loadFlat(next);
-      setFrameIndex(next);
-    }, delay);
-    return () => window.clearTimeout(id);
-  }, [playing, frameIndex, doc, loadFlat]);
-
-  // Draw the Rust-flattened thumbnails (presentation only).
-  useEffect(() => {
-    thumbs.forEach((thumb, i) => {
-      const canvas = thumbRefs.current[i];
-      if (!canvas || !thumb) return;
-      const ctx = canvas.getContext("2d");
-      if (!ctx) return;
-      const img = ctx.createImageData(thumb.width, thumb.height);
-      for (let k = 0; k < thumb.pixels.length; k++) {
-        const p = thumb.pixels[k];
-        img.data[k * 4] = p[0];
-        img.data[k * 4 + 1] = p[1];
-        img.data[k * 4 + 2] = p[2];
-        img.data[k * 4 + 3] = p[3];
+    if (next) {
+      const clamped = Math.min(
+        frameIndex,
+        Math.max(0, next.document.frames.length - 1),
+      );
+      const flatResult = bridgeCall("sprite_studio_flatten", clamped);
+      if (flatResult.ok) {
+        setFlat({
+          width: flatResult.width,
+          height: flatResult.height,
+          pixels: flatResult.pixels,
+        });
+      } else {
+        setFlat(null);
       }
-      ctx.putImageData(img, 0, 0);
-    });
-  }, [thumbs]);
+    } else {
+      setFlat(null);
+    }
+  }, [frameIndex]);
 
-  // Losing window focus loses the pointer stream: end the stroke
-  // instead of keeping a brush armed after the pointer is gone.
   useEffect(() => {
-    const onBlur = () => {
-      strokeRef.current = null;
-    };
-    window.addEventListener("blur", onBlur);
-    return () => window.removeEventListener("blur", onBlur);
-  }, []);
+    refresh();
+  }, [refresh]);
+
+  // Playback: advance the displayed frame; pixels come from Rust.
+  // TASK-340 audit: this 200 ms tick only advances the local frame
+  // index (it never reads the bridge); pixel fetches happen per NEW
+  // frame in the frameIndex effect — playback, not state polling.
+  useEffect(() => {
+    if (!playing || frameCount <= 1) return undefined;
+    const id = window.setInterval(() => {
+      setFrameIndex((prev) => (prev + 1) % frameCount);
+    }, 200);
+    return () => window.clearInterval(id);
+  }, [playing, frameCount]);
 
   const applyResult = useCallback(
-    (result: BridgeResult, okMsg: string) => {
+    (result: Record<string, any>, okMsg: string) => {
       if (result.ok) {
         setStatus(okMsg);
-        setEdited(true);
-        syncDoc();
+        refresh();
       } else {
         setStatus(`Sprite studio unavailable: ${result.error}`);
       }
     },
-    [syncDoc],
+    [refresh],
   );
 
-  const selectFrame = (i: number) => {
-    frameIndexRef.current = i;
-    loadFlat(i);
-    setFrameIndex(i);
-    setCurrentDuration(null);
-    setOpacityDraft(null);
-  };
-
-  const selectLayer = (i: number) => {
-    layerIndexRef.current = i;
-    setLayerIndex(i);
-    setOpacityDraft(null);
-  };
-
-  const createNow = (w: number, h: number, fps: number) => {
-    frameIndexRef.current = 0;
-    layerIndexRef.current = 0;
+  const handleCreate = () => {
+    const w = parseInt(createW, 10) || 8;
+    const h = parseInt(createH, 10) || 8;
+    const fps = parseInt(createFps, 10) || 12;
     setFrameIndex(0);
     setLayerIndex(0);
-    setCurrentDuration(null);
-    setNewFrameDuration(null);
-    setOpacityDraft(null);
-    setPlaying(false);
-    strokeRef.current = null;
-    const result = bridgeCall("sprite_studio_create", w, h, fps);
-    if (result.ok) {
-      setEdited(false);
-      setStatus(`Created ${w}x${h} sprite at ${fps} fps`);
-      syncDoc();
-    } else {
-      setStatus(`Sprite studio unavailable: ${result.error}`);
-    }
+    applyResult(
+      bridgeCall("sprite_studio_create", w, h, fps),
+      `Created ${w}x${h} sprite`,
+    );
   };
 
-  const handleCreate = () => {
-    const wRaw = Number(createW);
-    const hRaw = Number(createH);
-    const fpsRaw = Number(createFps);
-    if (
-      !Number.isFinite(wRaw) ||
-      !Number.isFinite(hRaw) ||
-      !Number.isFinite(fpsRaw)
-    ) {
-      setStatus(
-        "Sprite studio unavailable: width, height and fps must be numbers",
-      );
-      return;
-    }
-    const w = Math.trunc(wRaw);
-    const h = Math.trunc(hRaw);
-    const fps = Math.trunc(fpsRaw);
-    // Protect work: replacing a document that already holds content
-    // or session edits asks first; Cancel keeps the document, its
-    // pixels and the current selection.
-    if (doc && (edited || documentHasWork(doc))) {
-      setPendingCreate({ w, h, fps });
-      return;
-    }
-    createNow(w, h, fps);
-  };
+  const paintAt = useCallback(
+    (x: number, y: number) => {
+      if (!doc) return;
+      const size = parseInt(brushSize, 10) || 1;
+      const [r, g, b] = hexToRgb(colorHex);
+      let result: Record<string, any>;
+      if (tool === "eraser") {
+        result = bridgeCall(
+          "sprite_studio_erase",
+          frameIndex,
+          layerIndex,
+          x,
+          y,
+          size,
+          "square",
+          mirrorH,
+          mirrorV,
+        );
+      } else if (tool === "fill") {
+        result = bridgeCall(
+          "sprite_studio_fill",
+          frameIndex,
+          layerIndex,
+          x,
+          y,
+          r,
+          g,
+          b,
+          255,
+          0,
+        );
+      } else {
+        result = bridgeCall(
+          "sprite_studio_paint",
+          frameIndex,
+          layerIndex,
+          x,
+          y,
+          r,
+          g,
+          b,
+          255,
+          size,
+          "square",
+          mirrorH,
+          mirrorV,
+        );
+      }
+      if (result.ok) {
+        setStatus(null);
+        refresh();
+      } else {
+        setStatus(`Sprite studio unavailable: ${result.error}`);
+      }
+    },
+    [
+      doc,
+      brushSize,
+      colorHex,
+      tool,
+      frameIndex,
+      layerIndex,
+      mirrorH,
+      mirrorV,
+      refresh,
+    ],
+  );
 
   const handleUndoRedo = (which: "undo" | "redo") => {
     const fn = getBridgeFn(which);
@@ -470,7 +243,7 @@ export default function SpriteStudioPanel({
       return;
     }
     fn();
-    syncDoc();
+    refresh();
     setStatus(which === "undo" ? "Undid sprite edit" : "Redid sprite edit");
   };
 
@@ -488,219 +261,13 @@ export default function SpriteStudioPanel({
     a.download = "sprite.sprite.json";
     a.click();
     URL.revokeObjectURL(url);
-    setEdited(false);
     setStatus("Exported sprite sidecar JSON");
   };
 
-  const handleAddFrame = () => {
-    const fallback = doc?.frames[0]?.duration_ms ?? "";
-    const raw = newFrameDuration ?? String(fallback);
-    const ms = Number(raw);
-    if (!Number.isFinite(ms)) {
-      setStatus("Sprite studio unavailable: duration must be a number");
-      return;
-    }
-    applyResult(
-      bridgeCall("sprite_studio_add_frame", Math.trunc(ms)),
-      "Added frame",
-    );
-  };
-
-  const handleApplyDuration = () => {
-    if (!currentFrame) return;
-    const raw = currentDuration ?? String(currentFrame.duration_ms);
-    const ms = Number(raw);
-    if (!Number.isFinite(ms)) {
-      setStatus("Sprite studio unavailable: duration must be a number");
-      return;
-    }
-    const result = bridgeCall(
-      "sprite_studio_set_frame_duration",
-      safeFrameIndex,
-      Math.trunc(ms),
-    );
-    if (result.ok) {
-      setCurrentDuration(null);
-    }
-    applyResult(result, `Frame ${safeFrameIndex + 1} duration set`);
-  };
-
-  const commitOpacity = (modelIndex: number, value: number) => {
-    const layer = currentLayers[modelIndex];
-    setOpacityDraft(null);
-    if (!layer || layer.opacity === value) return;
-    applyResult(
-      bridgeCall(
-        "sprite_studio_set_layer_opacity",
-        safeFrameIndex,
-        modelIndex,
-        value,
-      ),
-      "Set layer opacity",
-    );
-  };
-
-  /** Map a viewport point to a canvas cell; null outside the canvas. */
-  const cellFromPointer = useCallback(
-    (clientX: number, clientY: number): { x: number; y: number } | null => {
-      const el = canvasRef.current;
-      const docNow = docRef.current;
-      if (!el || !docNow) return null;
-      const rect = el.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0) return null;
-      const fx = ((clientX - rect.left) / rect.width) * docNow.width;
-      const fy = ((clientY - rect.top) / rect.height) * docNow.height;
-      if (fx < 0 || fy < 0 || fx >= docNow.width || fy >= docNow.height) {
-        return null;
-      }
-      return { x: Math.floor(fx), y: Math.floor(fy) };
-    },
-    [],
-  );
-
-  const emitDab = useCallback(
-    (stroke: StrokeInfo, x: number, y: number) => {
-      let result: BridgeResult;
-      if (stroke.tool === "eraser") {
-        result = bridgeCall(
-          "sprite_studio_erase",
-          stroke.frame,
-          stroke.layer,
-          x,
-          y,
-          stroke.brushSize,
-          "square",
-          stroke.mirrorH,
-          stroke.mirrorV,
-        );
-      } else {
-        const [r, g, b] = stroke.color;
-        result = bridgeCall(
-          "sprite_studio_paint",
-          stroke.frame,
-          stroke.layer,
-          x,
-          y,
-          r,
-          g,
-          b,
-          255,
-          stroke.brushSize,
-          "square",
-          stroke.mirrorH,
-          stroke.mirrorV,
-        );
-      }
-      if (result.ok) {
-        setStatus(null);
-        setEdited(true);
-        syncDoc();
-      } else {
-        setStatus(`Sprite studio unavailable: ${result.error}`);
-      }
-    },
-    [syncDoc],
-  );
-
-  const handlePointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (e.button !== 0) return;
-    e.preventDefault();
-    setPlaying(false);
-    const cell = cellFromPointer(e.clientX, e.clientY);
-    if (!cell || !doc) return;
-    const frame = safeFrameIndex;
-    const layer = safeLayerIndex;
-    if (tool === "fill") {
-      const [r, g, b] = hexToRgb(colorHex);
-      const result = bridgeCall(
-        "sprite_studio_fill",
-        frame,
-        layer,
-        cell.x,
-        cell.y,
-        r,
-        g,
-        b,
-        255,
-        0,
-      );
-      if (result.ok) {
-        setStatus(null);
-        setEdited(true);
-        syncDoc();
-      } else {
-        setStatus(`Sprite studio unavailable: ${result.error}`);
-      }
-      return;
-    }
-    const stroke: StrokeInfo = {
-      pointerId: e.pointerId,
-      frame,
-      layer,
-      tool,
-      color: hexToRgb(colorHex),
-      brushSize: parseInt(brushSize, 10) || 1,
-      mirrorH,
-      mirrorV,
-      last: { x: cell.x, y: cell.y },
-    };
-    strokeRef.current = stroke;
-    try {
-      e.currentTarget.setPointerCapture(e.pointerId);
-    } catch {
-      // Synthetic pointers may not support capture; the stroke still
-      // ends on pointerup/pointercancel/lostpointercapture below.
-    }
-    emitDab(stroke, cell.x, cell.y);
-  };
-
-  const handlePointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
-    const stroke = strokeRef.current;
-    if (!stroke || stroke.pointerId !== e.pointerId) return;
-    const cell = cellFromPointer(e.clientX, e.clientY);
-    if (!cell) {
-      // Captured pointer wandered off the canvas: never paint outside
-      // the canvas bounds; re-entering resumes from the new cell.
-      stroke.last = null;
-      return;
-    }
-    if (stroke.last && stroke.last.x === cell.x && stroke.last.y === cell.y) {
-      return;
-    }
-    const cells = stroke.last
-      ? lineCells(stroke.last.x, stroke.last.y, cell.x, cell.y).slice(1)
-      : ([[cell.x, cell.y]] as Array<[number, number]>);
-    stroke.last = { x: cell.x, y: cell.y };
-    for (const [cx, cy] of cells) emitDab(stroke, cx, cy);
-  };
-
-  const endStroke = (pointerId?: number) => {
-    const stroke = strokeRef.current;
-    if (!stroke) return;
-    if (pointerId !== undefined && stroke.pointerId !== pointerId) return;
-    strokeRef.current = null;
-  };
-
-  const handlePointerUp = (e: ReactPointerEvent<HTMLDivElement>) => {
-    endStroke(e.pointerId);
-    try {
-      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-        e.currentTarget.releasePointerCapture(e.pointerId);
-      }
-    } catch {
-      // Capture already gone; the stroke is ended either way.
-    }
-  };
-
-  const palette = doc?.palette ?? [];
-  const newFrameDurationValue =
-    newFrameDuration ??
-    String(
-      doc?.frames[0]?.duration_ms ??
-        Math.round(1000 / Math.max(1, doc?.fps ?? 12)),
-    );
-  const currentDurationValue =
-    currentDuration ?? String(currentFrame?.duration_ms ?? "");
+  const currentFrame = doc
+    ? doc.frames[Math.min(frameIndex, doc.frames.length - 1)]
+    : null;
+  const currentLayers = currentFrame?.layers ?? [];
 
   return (
     <div
@@ -712,25 +279,34 @@ export default function SpriteStudioPanel({
         height: "100%",
         minWidth: 0,
         minHeight: 0,
-        display: "flex",
-        flexDirection: "column",
-        overflow: "hidden",
+        overflowY: "auto",
         boxSizing: "border-box",
         background: "#1e1e28",
         color: "#e8e8f0",
+        padding: 12,
         fontSize: 12,
       }}
     >
       <div
-        data-testid="sprite-toolbar"
         style={{
           display: "flex",
-          gap: 6,
+          justifyContent: "space-between",
+          alignItems: "center",
+        }}
+      >
+        <strong>Sprite Studio</strong>
+        <button data-testid="sprite-close" onClick={onClose}>
+          Close
+        </button>
+      </div>
+
+      <div
+        style={{
+          marginTop: 8,
+          display: "flex",
+          gap: 4,
           flexWrap: "wrap",
           alignItems: "center",
-          padding: "8px 12px",
-          borderBottom: "1px solid #33334a",
-          flexShrink: 0,
         }}
       >
         <label>
@@ -760,534 +336,173 @@ export default function SpriteStudioPanel({
             style={{ width: 44 }}
           />
         </label>
-        <button
-          type="button"
-          data-testid="sprite-create"
-          onClick={handleCreate}
-        >
+        <button data-testid="sprite-create" onClick={handleCreate}>
           New sprite
-        </button>
-        <span style={{ opacity: 0.7 }}>
-          {doc ? `${doc.width}×${doc.height} @ ${doc.fps} fps` : "Sin sprite"}
-        </span>
-        <button
-          type="button"
-          data-testid="sprite-close"
-          onClick={onClose}
-          style={{ marginLeft: "auto" }}
-        >
-          Close
         </button>
       </div>
 
-      {doc ? (
-        <div
-          style={{
-            display: "flex",
-            flex: 1,
-            minHeight: 0,
-            minWidth: 0,
-            overflow: "hidden",
-          }}
-        >
-          <aside
-            data-testid="sprite-sidebar"
+      {doc && (
+        <>
+          <div
             style={{
-              width: 236,
-              flexShrink: 0,
-              overflowY: "auto",
-              padding: 10,
-              borderRight: "1px solid #33334a",
+              marginTop: 8,
               display: "flex",
-              flexDirection: "column",
-              gap: 8,
-              boxSizing: "border-box",
+              gap: 4,
+              flexWrap: "wrap",
+              alignItems: "center",
             }}
           >
-            <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
-              <button
-                type="button"
-                data-testid="sprite-tool-brush"
-                aria-pressed={tool === "brush"}
-                onClick={() => setTool("brush")}
-                style={{ fontWeight: tool === "brush" ? 700 : 400 }}
-              >
-                Brush
-              </button>
-              <button
-                type="button"
-                data-testid="sprite-tool-eraser"
-                aria-pressed={tool === "eraser"}
-                onClick={() => setTool("eraser")}
-                style={{ fontWeight: tool === "eraser" ? 700 : 400 }}
-              >
-                Eraser
-              </button>
-              <button
-                type="button"
-                data-testid="sprite-tool-fill"
-                aria-pressed={tool === "fill"}
-                onClick={() => setTool("fill")}
-                style={{ fontWeight: tool === "fill" ? 700 : 400 }}
-              >
-                Fill
-              </button>
-            </div>
-            <div
-              style={{
-                display: "flex",
-                gap: 6,
-                alignItems: "center",
-                flexWrap: "wrap",
-              }}
+            <button
+              data-testid="sprite-tool-brush"
+              onClick={() => setTool("brush")}
             >
+              Brush
+            </button>
+            <button
+              data-testid="sprite-tool-eraser"
+              onClick={() => setTool("eraser")}
+            >
+              Eraser
+            </button>
+            <button
+              data-testid="sprite-tool-fill"
+              onClick={() => setTool("fill")}
+            >
+              Fill
+            </button>
+            <input
+              data-testid="sprite-color"
+              type="color"
+              value={colorHex}
+              onChange={(e) => setColorHex(e.target.value)}
+            />
+            <label>
+              Brush{" "}
+              <select
+                data-testid="sprite-brush-size"
+                value={brushSize}
+                onChange={(e) => setBrushSize(e.target.value)}
+              >
+                <option value="1">1</option>
+                <option value="2">2</option>
+                <option value="3">3</option>
+              </select>
+            </label>
+            <label>
               <input
-                data-testid="sprite-color"
-                type="color"
-                value={colorHex}
-                onChange={(e) => setColorHex(e.target.value)}
-                aria-label="Paint color"
-              />
-              <label>
-                Brush{" "}
-                <select
-                  data-testid="sprite-brush-size"
-                  value={brushSize}
-                  onChange={(e) => setBrushSize(e.target.value)}
-                >
-                  <option value="1">1</option>
-                  <option value="2">2</option>
-                  <option value="3">3</option>
-                </select>
-              </label>
-            </div>
-            <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-              <label>
-                <input
-                  data-testid="sprite-sym-h"
-                  type="checkbox"
-                  checked={mirrorH}
-                  onChange={(e) => setMirrorH(e.target.checked)}
-                />{" "}
-                Mirror H
-              </label>
-              <label>
-                <input
-                  data-testid="sprite-sym-v"
-                  type="checkbox"
-                  checked={mirrorV}
-                  onChange={(e) => setMirrorV(e.target.checked)}
-                />{" "}
-                Mirror V
-              </label>
-            </div>
+                data-testid="sprite-sym-h"
+                type="checkbox"
+                checked={mirrorH}
+                onChange={(e) => setMirrorH(e.target.checked)}
+              />{" "}
+              Mirror H
+            </label>
+            <label>
+              <input
+                data-testid="sprite-sym-v"
+                type="checkbox"
+                checked={mirrorV}
+                onChange={(e) => setMirrorV(e.target.checked)}
+              />{" "}
+              Mirror V
+            </label>
+          </div>
 
-            <div>
-              <div
-                style={{
-                  display: "flex",
-                  gap: 6,
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                }}
-              >
-                <span>Layers (top first):</span>
-                <button
-                  type="button"
-                  data-testid="sprite-add-layer"
-                  onClick={() =>
-                    applyResult(
-                      bridgeCall(
-                        "sprite_studio_add_layer",
-                        safeFrameIndex,
-                        `Layer ${currentLayers.length + 1}`,
-                      ),
-                      "Added layer",
-                    )
-                  }
-                >
-                  + Layer
-                </button>
-              </div>
-              {currentLayers
-                .map((layer, modelIndex) => ({ layer, modelIndex }))
-                .reverse()
-                .map(({ layer, modelIndex }) => {
-                  const key = `${safeFrameIndex}:${modelIndex}`;
-                  const shownOpacity =
-                    opacityDraft && opacityDraft.key === key
-                      ? opacityDraft.value
-                      : layer.opacity;
-                  return (
-                    <div
-                      key={modelIndex}
-                      data-testid={`sprite-layer-${modelIndex}`}
-                      data-selected={modelIndex === safeLayerIndex}
-                      aria-selected={modelIndex === safeLayerIndex}
-                      style={{
-                        display: "flex",
-                        gap: 6,
-                        alignItems: "center",
-                        marginTop: 4,
-                        fontWeight:
-                          modelIndex === safeLayerIndex ? "bold" : "normal",
-                        cursor: "pointer",
-                      }}
-                      onClick={() => selectLayer(modelIndex)}
-                    >
-                      <button
-                        type="button"
-                        data-testid={`sprite-layer-vis-${modelIndex}`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          applyResult(
-                            bridgeCall(
-                              "sprite_studio_set_layer_visible",
-                              safeFrameIndex,
-                              modelIndex,
-                              !layer.visible,
-                            ),
-                            "Toggled layer visibility",
-                          );
-                        }}
-                        aria-label={`Toggle visibility of layer ${modelIndex}`}
-                      >
-                        {layer.visible ? "👁" : "—"}
-                      </button>
-                      <span style={{ minWidth: 52 }}>{layer.name}</span>
-                      <input
-                        data-testid={`sprite-layer-opacity-${modelIndex}`}
-                        type="range"
-                        min={0}
-                        max={255}
-                        step={1}
-                        value={shownOpacity}
-                        onClick={(e) => e.stopPropagation()}
-                        onChange={(e) =>
-                          setOpacityDraft({
-                            key,
-                            value: Number(e.target.value),
-                          })
-                        }
-                        onPointerUp={(e) => {
-                          e.stopPropagation();
-                          commitOpacity(
-                            modelIndex,
-                            Number((e.target as HTMLInputElement).value),
-                          );
-                        }}
-                        onKeyUp={(e) =>
-                          commitOpacity(
-                            modelIndex,
-                            Number((e.target as HTMLInputElement).value),
-                          )
-                        }
-                        onBlur={(e) =>
-                          commitOpacity(
-                            modelIndex,
-                            Number((e.target as HTMLInputElement).value),
-                          )
-                        }
-                        aria-label={`Opacity of layer ${modelIndex}`}
-                      />
-                      <span
-                        data-testid={`sprite-layer-opacity-value-${modelIndex}`}
-                      >
-                        {shownOpacity}
-                      </span>
-                    </div>
-                  );
-                })}
-            </div>
-
-            {palette.length > 0 && (
-              <div style={{ display: "flex", gap: 3, flexWrap: "wrap" }}>
-                {palette.map((c, i) => (
-                  <button
-                    key={i}
-                    type="button"
-                    data-testid={`sprite-palette-${i}`}
-                    style={{
-                      width: 20,
-                      height: 20,
-                      background: `rgb(${c[0]},${c[1]},${c[2]})`,
-                      border: "1px solid #666",
-                    }}
-                    onClick={() =>
-                      setColorHex(
-                        `#${c
-                          .map((v) => v.toString(16).padStart(2, "0"))
-                          .join("")}`,
-                      )
-                    }
-                    aria-label={`Palette color ${i}`}
-                  />
-                ))}
-              </div>
-            )}
-
-            <div style={{ display: "flex", gap: 4 }}>
-              <button
-                type="button"
-                data-testid="sprite-undo"
-                onClick={() => handleUndoRedo("undo")}
-              >
-                Undo
-              </button>
-              <button
-                type="button"
-                data-testid="sprite-redo"
-                onClick={() => handleUndoRedo("redo")}
-              >
-                Redo
-              </button>
-              <button
-                type="button"
-                data-testid="sprite-export"
-                onClick={handleExport}
-              >
-                Export
-              </button>
-            </div>
-          </aside>
-
-          <main
-            data-testid="sprite-main"
+          <div
+            data-testid="sprite-canvas"
             style={{
-              display: "flex",
-              flexDirection: "column",
-              flex: 1,
-              minWidth: 0,
-              minHeight: 0,
+              marginTop: 8,
+              display: "grid",
+              gridTemplateColumns: `repeat(${doc.width}, ${CELL_PX}px)`,
+              width: doc.width * CELL_PX,
+              background:
+                "repeating-conic-gradient(#3a3a4a 0% 25%, #2c2c3a 0% 50%) 0 0 / 16px 16px",
+              userSelect: "none",
+            }}
+            onMouseLeave={() => {
+              paintingRef.current = false;
             }}
           >
-            <div
-              data-testid="sprite-zoom-bar"
-              style={{
-                display: "flex",
-                gap: 6,
-                alignItems: "center",
-                padding: "6px 10px",
-                flexShrink: 0,
-              }}
-            >
-              <span>Zoom</span>
-              <button
-                type="button"
-                data-testid="sprite-zoom-out"
-                disabled={zoomIndex <= 0}
-                onClick={() => setZoomIndex((i) => Math.max(0, i - 1))}
-                aria-label="Zoom out"
-              >
-                −
-              </button>
-              <span data-testid="sprite-zoom-level" data-zoom={zoom}>
-                {zoom}×
-              </span>
-              <button
-                type="button"
-                data-testid="sprite-zoom-in"
-                disabled={zoomIndex >= ZOOM_LEVELS.length - 1}
-                onClick={() =>
-                  setZoomIndex((i) => Math.min(ZOOM_LEVELS.length - 1, i + 1))
-                }
-                aria-label="Zoom in"
-              >
-                +
-              </button>
-              <button
-                type="button"
-                data-testid="sprite-zoom-reset"
-                onClick={() => setZoomIndex(DEFAULT_ZOOM_INDEX)}
-              >
-                100%
-              </button>
-              <span
-                data-testid="sprite-current-frame"
-                data-frame={safeFrameIndex}
-                data-frame-count={frameCount}
-              >
-                Frame {safeFrameIndex + 1}/{frameCount}
-              </span>
-            </div>
+            {Array.from({ length: doc.height }, (_, y) =>
+              Array.from({ length: doc.width }, (_, x) => {
+                const p = flat?.pixels[y * doc.width + x];
+                const bg = p
+                  ? `rgba(${p[0]},${p[1]},${p[2]},${p[3] / 255})`
+                  : "transparent";
+                return (
+                  <div
+                    key={`${x}-${y}`}
+                    data-testid={`sprite-cell-${x}-${y}`}
+                    style={{ width: CELL_PX, height: CELL_PX, background: bg }}
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      paintingRef.current = true;
+                      paintAt(x, y);
+                    }}
+                    onMouseEnter={() => {
+                      if (paintingRef.current) paintAt(x, y);
+                    }}
+                    onMouseUp={() => {
+                      paintingRef.current = false;
+                    }}
+                  />
+                );
+              }),
+            )}
+          </div>
 
+          <div style={{ marginTop: 8 }}>
             <div
-              data-testid="sprite-viewport"
-              style={{
-                flex: 1,
-                minHeight: 0,
-                minWidth: 0,
-                overflow: "auto",
-                display: "flex",
-                padding: 16,
-                boxSizing: "border-box",
-              }}
-            >
-              <div
-                data-testid="sprite-canvas"
-                ref={canvasRef}
-                data-zoom={zoom}
-                aria-label="Sprite canvas"
-                style={{
-                  display: "grid",
-                  gridTemplateColumns: `repeat(${doc.width}, ${cellPx}px)`,
-                  gridTemplateRows: `repeat(${doc.height}, ${cellPx}px)`,
-                  width: doc.width * cellPx,
-                  height: doc.height * cellPx,
-                  margin: "auto",
-                  flexShrink: 0,
-                  background: CHECKER_BG,
-                  userSelect: "none",
-                  touchAction: "none",
-                  cursor: "crosshair",
-                  outline: "1px solid #4a4a66",
-                }}
-                onPointerDown={handlePointerDown}
-                onPointerMove={handlePointerMove}
-                onPointerUp={handlePointerUp}
-                onPointerCancel={(e) => endStroke(e.pointerId)}
-                onLostPointerCapture={(e) => endStroke(e.pointerId)}
-              >
-                {Array.from({ length: doc.height }, (_, y) =>
-                  Array.from({ length: doc.width }, (_, x) => {
-                    const p =
-                      flat &&
-                      flat.frame === safeFrameIndex &&
-                      flat.width === doc.width
-                        ? flat.pixels[y * doc.width + x]
-                        : undefined;
-                    const bg = p
-                      ? `rgba(${p[0]},${p[1]},${p[2]},${p[3] / 255})`
-                      : "transparent";
-                    return (
-                      <div
-                        key={`${x}-${y}`}
-                        data-testid={`sprite-cell-${x}-${y}`}
-                        style={{
-                          width: cellPx,
-                          height: cellPx,
-                          background: bg,
-                        }}
-                      />
-                    );
-                  }),
-                )}
-              </div>
-            </div>
-
-            <div
-              data-testid="sprite-frame-strip"
               style={{
                 display: "flex",
-                gap: 6,
-                alignItems: "center",
+                gap: 4,
                 flexWrap: "wrap",
-                padding: "8px 10px",
-                borderTop: "1px solid #33334a",
-                flexShrink: 0,
+                alignItems: "center",
               }}
             >
-              {doc.frames.map((frame, i) => (
+              <span>Frames:</span>
+              {doc.frames.map((_, i) => (
                 <button
                   key={i}
-                  type="button"
                   data-testid={`sprite-frame-${i}`}
-                  data-frame-duration={frame.duration_ms}
-                  aria-pressed={i === safeFrameIndex}
-                  onClick={() => selectFrame(i)}
-                  title={`Frame ${i + 1} — ${frame.duration_ms} ms`}
-                  style={{
-                    display: "flex",
-                    flexDirection: "column",
-                    alignItems: "center",
-                    gap: 2,
-                    padding: 4,
-                    border:
-                      i === safeFrameIndex
-                        ? "2px solid #7aa2f7"
-                        : "1px solid #44445a",
-                    background: "#232330",
-                    color: "inherit",
-                    fontSize: 10,
-                  }}
+                  onClick={() => setFrameIndex(i)}
+                  style={{ fontWeight: i === frameIndex ? "bold" : "normal" }}
                 >
-                  <canvas
-                    ref={(el) => {
-                      thumbRefs.current[i] = el;
-                    }}
-                    width={doc.width}
-                    height={doc.height}
-                    aria-label={`Frame ${i + 1} thumbnail`}
-                    style={{
-                      width: 40,
-                      height: 40,
-                      imageRendering: "pixelated",
-                      background: CHECKER_BG,
-                      display: "block",
-                    }}
-                  />
-                  <span>{i + 1}</span>
-                  <span>{frame.duration_ms}ms</span>
+                  {i + 1}
                 </button>
               ))}
+              <input
+                data-testid="sprite-frame-duration"
+                value={frameDuration}
+                onChange={(e) => setFrameDuration(e.target.value)}
+                style={{ width: 52 }}
+                aria-label="New frame duration ms"
+              />
               <button
-                type="button"
                 data-testid="sprite-add-frame"
-                onClick={handleAddFrame}
+                onClick={() =>
+                  applyResult(
+                    bridgeCall(
+                      "sprite_studio_add_frame",
+                      parseInt(frameDuration, 10) || 100,
+                    ),
+                    "Added frame",
+                  )
+                }
               >
                 + Frame
               </button>
-              <label>
-                Duración nuevo{" "}
-                <input
-                  data-testid="sprite-frame-duration"
-                  value={newFrameDurationValue}
-                  onChange={(e) => setNewFrameDuration(e.target.value)}
-                  style={{ width: 52 }}
-                  aria-label="New frame duration ms"
-                />
-              </label>
-              <label>
-                Duración actual{" "}
-                <input
-                  data-testid="sprite-frame-duration-current"
-                  value={currentDurationValue}
-                  onChange={(e) => setCurrentDuration(e.target.value)}
-                  style={{ width: 52 }}
-                  aria-label="Current frame duration ms"
-                />
-              </label>
               <button
-                type="button"
-                data-testid="sprite-frame-duration-apply"
-                onClick={handleApplyDuration}
-              >
-                Aplicar
-              </button>
-              <button
-                type="button"
                 data-testid="sprite-play"
-                aria-pressed={playing}
-                disabled={frameCount <= 1}
-                title={
-                  frameCount <= 1
-                    ? "Añade un segundo fotograma para reproducir"
-                    : "Reproducir a la duración de cada fotograma"
-                }
                 onClick={() => setPlaying((p) => !p)}
               >
                 {playing ? "Stop" : "Play"}
               </button>
               <button
-                type="button"
                 data-testid="sprite-flip-h"
                 onClick={() =>
                   applyResult(
-                    bridgeCall(
-                      "sprite_studio_flip_frame",
-                      safeFrameIndex,
-                      false,
-                    ),
+                    bridgeCall("sprite_studio_flip_frame", frameIndex, false),
                     "Flipped frame",
                   )
                 }
@@ -1295,46 +510,143 @@ export default function SpriteStudioPanel({
                 Flip H
               </button>
             </div>
-          </main>
-        </div>
-      ) : (
-        <div
-          data-testid="sprite-empty-hint"
-          style={{ padding: 24, opacity: 0.8 }}
-        >
-          No hay sprite en esta escena. Define el tamaño y los FPS y pulsa «New
-          sprite».
-        </div>
+          </div>
+
+          <div style={{ marginTop: 8 }}>
+            <div style={{ display: "flex", gap: 4, alignItems: "center" }}>
+              <span>Layers (top first):</span>
+              <button
+                data-testid="sprite-add-layer"
+                onClick={() =>
+                  applyResult(
+                    bridgeCall(
+                      "sprite_studio_add_layer",
+                      frameIndex,
+                      `Layer ${currentLayers.length + 1}`,
+                    ),
+                    "Added layer",
+                  )
+                }
+              >
+                + Layer
+              </button>
+            </div>
+            {currentLayers
+              .map((layer, modelIndex) => ({ layer, modelIndex }))
+              .reverse()
+              .map(({ layer, modelIndex }) => (
+                <div
+                  key={modelIndex}
+                  data-testid={`sprite-layer-${modelIndex}`}
+                  style={{
+                    display: "flex",
+                    gap: 6,
+                    alignItems: "center",
+                    marginTop: 4,
+                    fontWeight: modelIndex === layerIndex ? "bold" : "normal",
+                  }}
+                  onClick={() => setLayerIndex(modelIndex)}
+                >
+                  <button
+                    data-testid={`sprite-layer-vis-${modelIndex}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      applyResult(
+                        bridgeCall(
+                          "sprite_studio_set_layer_visible",
+                          frameIndex,
+                          modelIndex,
+                          !layer.visible,
+                        ),
+                        "Toggled layer visibility",
+                      );
+                    }}
+                  >
+                    {layer.visible ? "👁" : "—"}
+                  </button>
+                  <span>{layer.name}</span>
+                  <input
+                    data-testid={`sprite-layer-opacity-${modelIndex}`}
+                    type="range"
+                    min={0}
+                    max={255}
+                    defaultValue={layer.opacity}
+                    onClick={(e) => e.stopPropagation()}
+                    onMouseUp={(e) => {
+                      const v = parseInt(
+                        (e.target as HTMLInputElement).value,
+                        10,
+                      );
+                      applyResult(
+                        bridgeCall(
+                          "sprite_studio_set_layer_opacity",
+                          frameIndex,
+                          modelIndex,
+                          v,
+                        ),
+                        "Set layer opacity",
+                      );
+                    }}
+                    aria-label={`Opacity of layer ${modelIndex}`}
+                  />
+                </div>
+              ))}
+          </div>
+
+          {(doc.palette ?? []).length > 0 && (
+            <div
+              style={{
+                marginTop: 8,
+                display: "flex",
+                gap: 3,
+                flexWrap: "wrap",
+              }}
+            >
+              {(doc.palette ?? []).map((c, i) => (
+                <button
+                  key={i}
+                  data-testid={`sprite-palette-${i}`}
+                  style={{
+                    width: 20,
+                    height: 20,
+                    background: `rgb(${c[0]},${c[1]},${c[2]})`,
+                    border: "1px solid #666",
+                  }}
+                  onClick={() =>
+                    setColorHex(
+                      `#${c.map((v) => v.toString(16).padStart(2, "0")).join("")}`,
+                    )
+                  }
+                  aria-label={`Palette color ${i}`}
+                />
+              ))}
+            </div>
+          )}
+
+          <div style={{ marginTop: 10, display: "flex", gap: 4 }}>
+            <button
+              data-testid="sprite-undo"
+              onClick={() => handleUndoRedo("undo")}
+            >
+              Undo
+            </button>
+            <button
+              data-testid="sprite-redo"
+              onClick={() => handleUndoRedo("redo")}
+            >
+              Redo
+            </button>
+            <button data-testid="sprite-export" onClick={handleExport}>
+              Export
+            </button>
+          </div>
+        </>
       )}
 
       {status && (
-        <div
-          data-testid="sprite-status"
-          role="status"
-          style={{
-            padding: "4px 12px",
-            borderTop: "1px solid #33334a",
-            flexShrink: 0,
-          }}
-        >
+        <div data-testid="sprite-status" style={{ marginTop: 8 }}>
           {status}
         </div>
-      )}
-
-      {pendingCreate && (
-        <ConfirmDialog
-          title="Reemplazar el sprite actual"
-          message="El sprite actual tiene contenido o cambios sin exportar. ¿Descartarlos y crear un sprite nuevo?"
-          confirmLabel="Descartar y crear"
-          cancelLabel="Cancelar"
-          danger
-          onConfirm={() => {
-            const pending = pendingCreate;
-            setPendingCreate(null);
-            createNow(pending.w, pending.h, pending.fps);
-          }}
-          onCancel={() => setPendingCreate(null)}
-        />
       )}
     </div>
   );

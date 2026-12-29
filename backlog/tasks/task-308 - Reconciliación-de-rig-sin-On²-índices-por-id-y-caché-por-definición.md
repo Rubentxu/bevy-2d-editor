@@ -4,15 +4,20 @@ title: 'Reconciliación de rig sin O(n²): índices por id y caché por definici
 status: Done
 assignee: []
 created_date: '2026-12-24T15:47:47Z'
-updated_date: '2026-12-24T18:16:19Z'
+updated_date: '2026-12-25T09:19:39Z'
 labels:
   - audit-2026-12
   - performance
+  - area:rust
+  - clase:task
+  - oleada:audit-2026-12
+  - sin-hito
 dependencies:
   - TASK-307
 references:
   - docs/audit-2026-12-security-perf.md
 priority: medium
+type: task
 ordinal: 308000
 ---
 

@@ -4,15 +4,20 @@ title: Composition Gallery local y kits ejecutables
 status: Done
 assignee: []
 created_date: '2026-12-24T11:26:43Z'
-updated_date: '2026-12-24T14:12:41Z'
+updated_date: '2026-12-25T09:19:27Z'
 labels:
   - agent-first
   - creative-composition
   - delivery:core
+  - area:rust
+  - clase:task
+  - oleada:agent-first
+  - sin-hito
 dependencies:
   - TASK-249
   - TASK-251
 priority: medium
+type: task
 ordinal: 255000
 ---
 

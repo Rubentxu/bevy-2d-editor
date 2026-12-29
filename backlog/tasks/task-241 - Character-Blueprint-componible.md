@@ -4,13 +4,18 @@ title: Character Blueprint componible
 status: Done
 assignee: []
 created_date: '2026-12-24T08:53:06Z'
-updated_date: '2026-12-24T14:12:24Z'
-labels: []
+updated_date: '2026-12-25T09:19:05Z'
+labels:
+  - area:rust
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies:
   - TASK-237
   - TASK-238
   - TASK-240
 priority: high
+type: task
 ordinal: 241000
 ---
 

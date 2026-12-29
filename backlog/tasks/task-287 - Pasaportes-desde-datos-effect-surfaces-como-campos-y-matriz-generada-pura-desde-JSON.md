@@ -6,15 +6,20 @@ title: >-
 status: Done
 assignee: []
 created_date: '2026-12-24T15:44:23Z'
-updated_date: '2026-12-24T16:41:21Z'
+updated_date: '2026-12-25T09:19:35Z'
 labels:
   - audit-2026-12
   - architecture
+  - area:architecture
+  - clase:task
+  - oleada:audit-2026-12
+  - sin-hito
 dependencies:
   - TASK-277
 references:
   - docs/audit-2026-12-architecture.md
 priority: medium
+type: task
 ordinal: 287000
 ---
 

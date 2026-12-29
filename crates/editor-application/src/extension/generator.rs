@@ -89,11 +89,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use editor_model::error_code::ErrorCode;
 use editor_model::extension::{
     Capability, CapabilityDescriptor, ExtensionId, ExtensionManifest, Permission, PermissionArea,
     PermissionScope, SemVer,
 };
-use editor_model::error_code::ErrorCode;
 use editor_model::ids::AssetId;
 use editor_model::ports::ExtensionRegistryPort;
 use editor_model::recipes::{

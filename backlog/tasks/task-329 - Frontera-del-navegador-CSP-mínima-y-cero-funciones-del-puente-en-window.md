@@ -4,11 +4,14 @@ title: 'Frontera del navegador: CSP mínima y cero funciones del puente en windo
 status: Done
 assignee: []
 created_date: '2026-12-24T19:28:13Z'
-updated_date: '2026-12-25T02:47:03Z'
+updated_date: '2026-12-25T09:19:45Z'
 labels:
   - audit-2026-12-r2
   - security
   - frontend
+  - area:security
+  - clase:enhancement
+  - oleada:audit-r2
 milestone: m-12
 dependencies: []
 references:

@@ -6,10 +6,13 @@ title: >-
 status: Done
 assignee: []
 created_date: '2026-12-24T19:26:50Z'
-updated_date: '2026-12-25T00:08:41Z'
+updated_date: '2026-12-25T09:19:43Z'
 labels:
   - audit-2026-12-r2
   - testing
+  - area:testing
+  - clase:bug
+  - oleada:audit-r2
 milestone: m-12
 dependencies: []
 references:

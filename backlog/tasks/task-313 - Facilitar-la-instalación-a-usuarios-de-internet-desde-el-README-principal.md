@@ -4,15 +4,20 @@ title: Facilitar la instalación a usuarios de internet desde el README principa
 status: Done
 assignee: []
 created_date: '2026-12-24T15:49:08Z'
-updated_date: '2026-12-24T15:53:25Z'
+updated_date: '2026-12-25T09:19:40Z'
 labels:
   - distribution
   - docs
+  - area:docs
+  - clase:docs
+  - oleada:legacy
+  - sin-hito
 dependencies:
   - TASK-312
 references:
   - docs/distribution-plan.md
 priority: high
+type: docs
 ordinal: 313000
 ---
 

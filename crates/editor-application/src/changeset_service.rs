@@ -77,14 +77,14 @@
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
+use editor_model::PendingChangeSet;
+use editor_model::PendingChangeSetSummary;
+use editor_model::command::{Command, CommandEnvelope, CommandMetadata};
 use editor_model::error_code::ErrorCode;
 use editor_model::gallery_journal::{
     ProvisionalGalleryJournal, is_gallery_scene_file_op, materialize_gallery_journal,
     rollback_gallery_ops,
 };
-use editor_model::PendingChangeSet;
-use editor_model::PendingChangeSetSummary;
-use editor_model::command::{Command, CommandEnvelope, CommandMetadata};
 use editor_model::operation_log::{ApplyCommandFn, OperationLog, OperationLogError};
 use editor_model::ports::ChangeSetServicePort;
 use editor_model::scene_asset_catalog::SceneAssetCatalog;
@@ -681,7 +681,10 @@ impl std::fmt::Debug for ChangeSetService {
         f.debug_struct("ChangeSetService")
             .field("pending", &self.pending)
             .field("log", &self.log)
-            .field("extension_registry_wired", &self.extension_registry.is_some())
+            .field(
+                "extension_registry_wired",
+                &self.extension_registry.is_some(),
+            )
             .field("importer_registry_wired", &self.importer_registry.is_some())
             .finish()
     }
@@ -1069,7 +1072,11 @@ impl SceneService {
             self.change_set_service.extension_registry.as_ref(),
             self.change_set_service.importer_registry.as_ref(),
         )?;
-        match self.save(path, &doc, Some(&crate::adapters::filesystem::content_revision(&bytes))) {
+        match self.save(
+            path,
+            &doc,
+            Some(&crate::adapters::filesystem::content_revision(&bytes)),
+        ) {
             Ok(info) => {
                 // Only a proposal whose guarded save succeeded enters the
                 // history (TASK-263): a byte-CAS loser records nothing, so
@@ -1218,14 +1225,9 @@ mod tests {
             };
             if create {
                 if self.store.exists(target_path).map_err(store_err)? {
-                    let existing = self
-                        .store
-                        .read(target_path)
-                        .map_err(store_err)?;
+                    let existing = self.store.read(target_path).map_err(store_err)?;
                     if existing != expected {
-                        return Err(CommandError::InvalidArgument(
-                            "collision".to_string(),
-                        ));
+                        return Err(CommandError::InvalidArgument("collision".to_string()));
                     }
                     return Ok(inverse);
                 }
@@ -1234,14 +1236,9 @@ mod tests {
                     .map_err(store_err)?;
             } else {
                 if self.store.exists(target_path).map_err(store_err)? {
-                    let existing = self
-                        .store
-                        .read(target_path)
-                        .map_err(store_err)?;
+                    let existing = self.store.read(target_path).map_err(store_err)?;
                     if existing != expected {
-                        return Err(CommandError::InvalidArgument(
-                            "modified".to_string(),
-                        ));
+                        return Err(CommandError::InvalidArgument("modified".to_string()));
                     }
                     self.store.delete(target_path).map_err(store_err)?;
                 }
@@ -1290,14 +1287,8 @@ mod tests {
         };
         let cs = gallery_proposal(&doc, gallery_doc.clone());
 
-        let applied = ChangeSetServicePort::apply_change_set(
-            &service,
-            &mut doc,
-            None,
-            &cs,
-            &stub,
-        )
-        .expect("gallery op applies through the service CAS path");
+        let applied = ChangeSetServicePort::apply_change_set(&service, &mut doc, None, &cs, &stub)
+            .expect("gallery op applies through the service CAS path");
         assert_eq!(applied.ops.len(), 1);
         assert!(matches!(
             applied.inverses[0],
@@ -1976,7 +1967,11 @@ mod tests {
             "provisional gallery effect must never reach the store"
         );
         assert_eq!(doc_bytes(&doc), before_bytes, "document untouched");
-        assert_eq!(service.history().get_log_size(), 0, "failed apply records nothing");
+        assert_eq!(
+            service.history().get_log_size(),
+            0,
+            "failed apply records nothing"
+        );
         assert!(
             service.inspect("cs-apply-trial-fail").is_some(),
             "failed proposal stays pending for inspection/retry"
@@ -2020,10 +2015,20 @@ mod tests {
             }
             other => panic!("expected ApplyFailed at 1, got {other:?}"),
         }
-        assert!(!store.exists("scenes/a.scene.json").unwrap(), "prefix rolled back");
-        assert!(!store.exists("scenes/b.scene.json").unwrap(), "failed op created nothing");
+        assert!(
+            !store.exists("scenes/a.scene.json").unwrap(),
+            "prefix rolled back"
+        );
+        assert!(
+            !store.exists("scenes/b.scene.json").unwrap(),
+            "failed op created nothing"
+        );
         assert_eq!(doc_bytes(&doc), before_bytes, "document untouched");
-        assert_eq!(service.history().get_log_size(), 0, "failed apply records nothing");
+        assert_eq!(
+            service.history().get_log_size(),
+            0,
+            "failed apply records nothing"
+        );
         assert!(service.inspect("cs-apply-materialize-fail").is_some());
 
         // The refusal is retryable as one group: disarm and the same
@@ -2037,10 +2042,12 @@ mod tests {
         assert!(store.exists("scenes/b.scene.json").unwrap());
         let history = service.history();
         assert_eq!(history.get_log_size(), 2);
-        assert!(history
-            .get_log()
-            .iter()
-            .all(|e| e.change_id.as_deref() == Some("cs-apply-materialize-fail")));
+        assert!(
+            history
+                .get_log()
+                .iter()
+                .all(|e| e.change_id.as_deref() == Some("cs-apply-materialize-fail"))
+        );
         assert!(service.inspect("cs-apply-materialize-fail").is_none());
     }
 

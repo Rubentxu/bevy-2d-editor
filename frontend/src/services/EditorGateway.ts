@@ -1203,8 +1203,6 @@ export interface WindowWithBridge {
   // Real export returns a JsValue array of type ids (serde_wasm_bindgen,
   // TASK-427 characterization) — not a JSON string. Consumers narrow it.
   list_schemas?: () => Promise<unknown> | unknown;
-  // TASK-810: canonical entity creation templates (JSON array).
-  entity_create_templates?: () => Promise<string> | string;
   save_schema?: (typeId: string) => Promise<string> | string;
   load_schema?: (typeId: string) => Promise<string> | string;
   delete_schema?: (typeId: string) => Promise<string> | string;
@@ -1220,27 +1218,6 @@ export interface WindowWithBridge {
     sceneAssetId: string | null,
   ) => Promise<string> | string;
   list_scene_component_schemas?: () => Promise<string> | string;
-  // ── Rig & Animation Studio (TASK-236/351; TASK-794 WebMCP lane) ──────────
-  // Thin JSON-string exports over the shared Rust RigService in the
-  // active graphic session; the WebMCP adapter executes the three
-  // derived rig tools through these without touching `window`.
-  get_rig_studio?: () => Promise<string> | string;
-  rig_studio_set_instance_bone_rotation?: (
-    instanceId: string,
-    bone: string,
-    rotationRad: number,
-    snapRad: number,
-    expectedRevision?: string | null,
-    includeSnapshot?: boolean,
-  ) => Promise<string> | string;
-  rig_studio_edit_key?: (
-    clipName: string,
-    bone: string,
-    keyIndex: number,
-    rotationRad: number,
-    expectedRevision?: string | null,
-    includeSnapshot?: boolean,
-  ) => Promise<string> | string;
   // ── Tilesets / AutoLayer ─────────────────────────────────────────────────
   list_tilesets?: () => Promise<string> | string;
   save_tileset?: (tilesetJson: string) => Promise<string> | string;

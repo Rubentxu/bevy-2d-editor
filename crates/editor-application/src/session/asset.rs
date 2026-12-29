@@ -10,8 +10,8 @@
 
 use std::collections::BTreeMap;
 
-use editor_model::ids::DocumentPath;
 use editor_model::AssetSessionPort;
+use editor_model::ids::DocumentPath;
 
 use crate::session::{EditorSession, LocalAssetSessionState};
 

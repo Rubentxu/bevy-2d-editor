@@ -4,10 +4,10 @@ use editor_application::importer_registry::ImporterRegistry;
 use editor_application::transaction::{
     ChangeOrigin, ChangeSet, KernelError, transaction_kernel_check_importer_permission,
 };
+use editor_model::Principal;
 use editor_model::importer::{
     Importer, ImporterDescriptor, ImporterInput, ImporterVersion, ImporterVersionRange, ParseOutput,
 };
-use editor_model::Principal;
 use editor_model::ports::ImporterRegistryPort;
 use std::sync::Arc;
 

@@ -4,10 +4,13 @@ title: Corregir las 21 vulnerabilidades de dependencias y auditarlas en el gate
 status: Done
 assignee: []
 created_date: '2026-12-24T19:28:00Z'
-updated_date: '2026-12-25T00:45:04Z'
+updated_date: '2026-12-25T09:19:44Z'
 labels:
   - audit-2026-12-r2
   - security
+  - area:security
+  - clase:task
+  - oleada:audit-r2
 milestone: m-12
 dependencies: []
 references:

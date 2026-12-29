@@ -246,7 +246,6 @@ pub(crate) const GENERIC_OPS: &[GenericOp] = &[
             arg("id", "id", ArgKind::Str, true),
             arg("name", "name", ArgKind::Str, true),
             arg("components", "components", ArgKind::JsonArray, false),
-            arg("template", "template", ArgKind::Str, false),
             EXP_REV,
         ],
     ),
@@ -274,7 +273,6 @@ pub(crate) const GENERIC_OPS: &[GenericOp] = &[
         &[PATH, arg("id", "id", ArgKind::Str, true)],
     ),
     op("entity.list", "entity-list", true, &[PATH]),
-    op("entity.templates", "entity-templates", true, &[]),
     op(
         "entity.reparent",
         "entity-reparent",

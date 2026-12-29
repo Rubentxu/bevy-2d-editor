@@ -33,19 +33,19 @@ fn temp_dir(tag: &str) -> PathBuf {
 /// Solid RGBA PNG with a transparent margin (for alpha trim) and a
 /// deterministic per-pixel pattern inside the content rect.
 fn patterned_png(path: &Path, size: u32, margin: u32, seed: u32) {
-    patterned_png_rect(path, size, size, margin, margin, size - 2 * margin, size - 2 * margin, seed);
+    patterned_png_rect(
+        path,
+        size,
+        size,
+        margin,
+        margin,
+        size - 2 * margin,
+        size - 2 * margin,
+        seed,
+    );
 }
 
-fn patterned_png_rect(
-    path: &Path,
-    w: u32,
-    h: u32,
-    ox: u32,
-    oy: u32,
-    cw: u32,
-    ch: u32,
-    seed: u32,
-) {
+fn patterned_png_rect(path: &Path, w: u32, h: u32, ox: u32, oy: u32, cw: u32, ch: u32, seed: u32) {
     let mut img = RgbaImage::new(w, h);
     for y in oy..oy + ch {
         for x in ox..ox + cw {
@@ -192,17 +192,20 @@ fn scene_cli_execute_dispatches_atlas_pack() {
     std::fs::create_dir_all(&input).unwrap();
     patterned_png(&input.join("a.png"), 24, 3, 5);
 
-    let ok = editor_application::scene_cli::execute(vec![
-        "atlas-pack".to_string(),
-        "--input-dir".to_string(),
-        input.display().to_string(),
-        "--output-dir".to_string(),
-        output.display().to_string(),
-        "--padding".to_string(),
-        "2".to_string(),
-        "--extrude".to_string(),
-        "1".to_string(),
-    ], ProcessorApply);
+    let ok = editor_application::scene_cli::execute(
+        vec![
+            "atlas-pack".to_string(),
+            "--input-dir".to_string(),
+            input.display().to_string(),
+            "--output-dir".to_string(),
+            output.display().to_string(),
+            "--padding".to_string(),
+            "2".to_string(),
+            "--extrude".to_string(),
+            "1".to_string(),
+        ],
+        ProcessorApply,
+    );
     assert_eq!(ok.exit_code, 0, "stderr: {}", ok.stderr);
     let envelope: serde_json::Value = serde_json::from_str(&ok.stdout).expect("envelope parses");
     assert_eq!(envelope["ok"], true);
@@ -211,15 +214,18 @@ fn scene_cli_execute_dispatches_atlas_pack() {
     assert!(output.join("plan.json").is_file());
     assert!(output.join("atlas_0.png").is_file());
 
-    let bad = editor_application::scene_cli::execute(vec![
-        "atlas-pack".to_string(),
-        "--input-dir".to_string(),
-        input.display().to_string(),
-        "--output-dir".to_string(),
-        output.display().to_string(),
-        "--algorithm".to_string(),
-        "bogus".to_string(),
-    ], ProcessorApply);
+    let bad = editor_application::scene_cli::execute(
+        vec![
+            "atlas-pack".to_string(),
+            "--input-dir".to_string(),
+            input.display().to_string(),
+            "--output-dir".to_string(),
+            output.display().to_string(),
+            "--algorithm".to_string(),
+            "bogus".to_string(),
+        ],
+        ProcessorApply,
+    );
     assert_eq!(bad.exit_code, 5, "invalid flag value maps to exit 5");
     let err_env: serde_json::Value = serde_json::from_str(&bad.stderr).expect("error parses");
     assert_eq!(err_env["ok"], false);

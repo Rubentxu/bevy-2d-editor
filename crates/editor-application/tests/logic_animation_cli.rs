@@ -54,12 +54,19 @@ fn binary() -> PathBuf {
         .and_then(|deps| deps.parent())
         .map(|profile| profile.join("editor-scene-cli"))
         .expect("binary sibling of the test target dir");
-    assert!(candidate.exists(), "scene CLI binary at {}", candidate.display());
+    assert!(
+        candidate.exists(),
+        "scene CLI binary at {}",
+        candidate.display()
+    );
     candidate
 }
 
 fn run(args: &[&str]) -> Output {
-    Command::new(binary()).args(args).output().expect("spawn cli")
+    Command::new(binary())
+        .args(args)
+        .output()
+        .expect("spawn cli")
 }
 
 fn ok(args: &[&str]) -> Value {
@@ -140,10 +147,11 @@ fn graph_lifecycle_inverses_restore_bytes_and_errors() {
     assert_eq!(created["version"], json!(1));
     assert_eq!(created["node_count"], json!(0));
     let _empty_revision = created["revision"].as_str().unwrap().to_string();
-    assert!(dir
-        .path()
-        .join("logic_graphs/logic/jump.logic.json")
-        .exists());
+    assert!(
+        dir.path()
+            .join("logic_graphs/logic/jump.logic.json")
+            .exists()
+    );
 
     let (code, env) = err(&["logic-create", "--project-dir", &p, "--logical-path", GRAPH]);
     assert_eq!(code, 4);
@@ -179,7 +187,11 @@ fn graph_lifecycle_inverses_restore_bytes_and_errors() {
     let mut inverses: Vec<Value> = Vec::new();
     for (node_id, node_type, fields) in [
         ("key", "sensor.key_pressed", r#"{"key":"Space"}"#),
-        ("impulse", "actuator.apply_impulse", r#"{"direction":"up","force":3}"#),
+        (
+            "impulse",
+            "actuator.apply_impulse",
+            r#"{"direction":"up","force":3}"#,
+        ),
         ("marker", "sensor.animation_marker", r#"{"marker":"step"}"#),
         ("setanim", "actuator.set_animation", r#"{"clip":"walk"}"#),
     ] {
@@ -283,10 +295,12 @@ fn graph_lifecycle_inverses_restore_bytes_and_errors() {
     ]);
     assert_eq!(code, 5);
     assert_eq!(env["error"]["code"], json!("invalid_input"));
-    assert!(env["error"]["message"]
-        .as_str()
-        .unwrap()
-        .contains("port type mismatch"));
+    assert!(
+        env["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("port type mismatch")
+    );
 
     // Unknown port -> invalid_input; unknown node -> not_found.
     let (code, env) = err(&[
@@ -422,17 +436,30 @@ fn graph_lifecycle_inverses_restore_bytes_and_errors() {
     assert_eq!(env["error"]["code"], json!("not_found"));
 
     // Validate + reopen persistence.
-    let validation = ok(&["logic-validate", "--project-dir", &p, "--logical-path", GRAPH]);
-    assert_eq!(validation["valid"], json!(true), "issues: {}", validation["issues"]);
+    let validation = ok(&[
+        "logic-validate",
+        "--project-dir",
+        &p,
+        "--logical-path",
+        GRAPH,
+    ]);
+    assert_eq!(
+        validation["valid"],
+        json!(true),
+        "issues: {}",
+        validation["issues"]
+    );
     let opened = ok(&["logic-open", "--project-dir", &p, "--logical-path", GRAPH]);
     assert_eq!(opened["graph"]["nodes"].as_array().unwrap().len(), 7);
     assert_eq!(opened["graph"]["edges"].as_array().unwrap().len(), 3);
     let listed = ok(&["logic-list", "--project-dir", &p]);
-    assert!(listed["graphs"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|g| g["logical_path"] == GRAPH));
+    assert!(
+        listed["graphs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|g| g["logical_path"] == GRAPH)
+    );
 
     // Disconnect: removed=true, then repeat is a no-op success with removed=false.
     let disc = ok(&[
@@ -474,12 +501,22 @@ fn graph_lifecycle_inverses_restore_bytes_and_errors() {
     // via a fresh sequence is tested below on a clean graph).
     let dir2 = TempDir::new("graph-undo");
     let p2 = pd(dir2.path());
-    let created2 = ok(&["logic-create", "--project-dir", &p2, "--logical-path", GRAPH]);
+    let created2 = ok(&[
+        "logic-create",
+        "--project-dir",
+        &p2,
+        "--logical-path",
+        GRAPH,
+    ]);
     let rev0 = created2["revision"].as_str().unwrap().to_string();
     let mut inv: Vec<Value> = Vec::new();
     for (node_id, node_type, fields) in [
         ("key", "sensor.key_pressed", r#"{"key":"Space"}"#),
-        ("impulse", "actuator.apply_impulse", r#"{"direction":"up","force":3}"#),
+        (
+            "impulse",
+            "actuator.apply_impulse",
+            r#"{"direction":"up","force":3}"#,
+        ),
     ] {
         let out = ok(&[
             "logic-add-node",
@@ -627,7 +664,10 @@ fn bind_unbind_and_animation_lifecycle_with_undo() {
         "--logical-path",
         GRAPH,
     ]);
-    assert_eq!(rebound["previous_component"]["values"]["asset_id"], json!(asset_id));
+    assert_eq!(
+        rebound["previous_component"]["values"]["asset_id"],
+        json!(asset_id)
+    );
 
     // Unbind removes; second unbind is a successful no-op.
     let unbound = ok(&[
@@ -866,7 +906,10 @@ fn bind_unbind_and_animation_lifecycle_with_undo() {
     let listed = ok(&["anim-clip-list", "--project-dir", &p, "--path", SCENE]);
     let clips = listed["clips"].as_array().unwrap();
     assert_eq!(clips.len(), 2);
-    let run_clip = clips.iter().find(|c| c["name"] == "run").expect("renamed clip");
+    let run_clip = clips
+        .iter()
+        .find(|c| c["name"] == "run")
+        .expect("renamed clip");
     assert_eq!(run_clip["markers"][0]["name"], json!("step"));
     assert_eq!(run_clip["markers"][0]["elapsed_ms"], json!(250));
     let opened = ok(&["open", "--project-dir", &p, "--path", SCENE]);

@@ -4,13 +4,18 @@ title: Reconciliación de evidencias y cierre con garantías
 status: Done
 assignee: []
 created_date: '2026-12-24T13:56:00Z'
-updated_date: '2026-12-24T14:12:53Z'
+updated_date: '2026-12-25T09:19:29Z'
 labels:
   - agent-first
   - creative-composition
   - functional-consolidation
+  - area:rust
+  - clase:task
+  - oleada:agent-first
+  - sin-hito
 dependencies: []
 priority: high
+type: task
 ordinal: 273000
 ---
 

@@ -7,8 +7,9 @@
 use wasm_bindgen::prelude::*;
 
 use crate::scene_asset::{
-    LayerId, LevelLayer, SceneAssetDocument, SceneInstanceLayer, SceneInstanceLayerKind,
+    LevelLayer, SceneAssetDocument, SceneInstanceLayer, SceneInstanceLayerKind,
 };
+use editor_model::ids::LayerId;
 
 /// Parse the asset JSON once; helper to reduce boilerplate across the 3 fns.
 fn parse_asset_doc(asset_json: &str) -> Result<SceneAssetDocument, JsValue> {

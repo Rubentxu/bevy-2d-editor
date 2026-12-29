@@ -53,7 +53,11 @@ impl editor_model::operation_log::ApplyCommandFn for StubApply {
     ) -> Result<Command, editor_model::command::CommandError> {
         use editor_model::command::CommandError;
         match cmd {
-            Command::CreateEntity { id, name, components } => {
+            Command::CreateEntity {
+                id,
+                name,
+                components,
+            } => {
                 doc.entities.push(Entity {
                     id: id.clone(),
                     local_id: LocalId::new(id.as_str()),
@@ -77,7 +81,11 @@ impl editor_model::operation_log::ApplyCommandFn for StubApply {
                     components: removed.components,
                 })
             }
-            Command::RenameEntity { entity_id, new_name, .. } => {
+            Command::RenameEntity {
+                entity_id,
+                new_name,
+                ..
+            } => {
                 let entity = doc
                     .entities
                     .iter_mut()
@@ -102,9 +110,14 @@ struct TempDir(PathBuf);
 impl TempDir {
     fn new(tag: &str) -> Self {
         let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-        let path = std::env::temp_dir()
-            .join(format!("bevy2d-changeset-{tag}-{}-{n}-{nanos}", std::process::id()));
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let path = std::env::temp_dir().join(format!(
+            "bevy2d-changeset-{tag}-{}-{n}-{nanos}",
+            std::process::id()
+        ));
         std::fs::create_dir_all(&path).unwrap();
         Self(path)
     }
@@ -198,7 +211,9 @@ fn project_with_scene(dir: &Path) -> (SceneService, SceneDocument) {
     let service = SceneService::open_project(dir).expect("open project");
     let created = service.create(SCENE, "main", None).expect("create scene");
     let doc = doc_with_hero();
-    service.save(SCENE, &doc, Some(&created.revision)).expect("save scene");
+    service
+        .save(SCENE, &doc, Some(&created.revision))
+        .expect("save scene");
     let (_, parsed) = service.open(SCENE).expect("reopen scene");
     (service, parsed)
 }
@@ -281,7 +296,11 @@ fn lifecycle_propose_inspect_preview_reject_apply_undo_redo() {
     service.redo(&mut doc, &StubApply).expect("redo proposal");
     assert_eq!(doc.entities.len(), 2);
     assert_eq!(doc.entities[0].name, "Hero2");
-    assert_eq!(service.history().get_log_size(), 2, "undo/redo add no entries");
+    assert_eq!(
+        service.history().get_log_size(),
+        2,
+        "undo/redo add no entries"
+    );
 }
 
 #[test]
@@ -355,7 +374,9 @@ fn permissions_are_checked_at_apply_and_shape_at_propose() {
     // TASK-278: registries are constructor-injected; an empty extension
     // registry denies the unknown plugin below.
     let service = ChangeSetService::new_with_registries(
-        Arc::new(StdMutex::new(editor_application::extension::ExtensionRegistry::empty())),
+        Arc::new(StdMutex::new(
+            editor_application::extension::ExtensionRegistry::empty(),
+        )),
         Arc::new(StdMutex::new(
             editor_application::importer_registry::ImporterRegistry::empty(),
         )),
@@ -364,8 +385,11 @@ fn permissions_are_checked_at_apply_and_shape_at_propose() {
     // Shape: a Human origin carrying an extension actor never proposes.
     let mut bad = guarded_proposal(&doc, "cs-shape", vec![rename("hero", "X")]);
     bad.origin = editor_model::transaction::ChangeOrigin::Human;
-    bad.actor = editor_model::Principal::parse_or_unknown("extension:builtin.logic-bricks.controllers");
-    let err = service.propose(&doc, None, &bad).expect_err("shape mismatch");
+    bad.actor =
+        editor_model::Principal::parse_or_unknown("extension:builtin.logic-bricks.controllers");
+    let err = service
+        .propose(&doc, None, &bad)
+        .expect_err("shape mismatch");
     assert_eq!(err.code().as_str(), "invalid_actor");
     assert!(service.inspect("cs-shape").is_none());
 
@@ -401,8 +425,11 @@ fn permissions_are_checked_at_apply_and_shape_at_propose() {
     );
     let mut allowed = guarded_proposal(&doc, "cs-plugin-ok", vec![rename("hero", "PlugOk")]);
     allowed.origin = editor_model::transaction::ChangeOrigin::Plugin;
-    allowed.actor = editor_model::Principal::parse_or_unknown("extension:builtin.logic-bricks.controllers");
-    builtins_service.propose(&doc, None, &allowed).expect("proposes");
+    allowed.actor =
+        editor_model::Principal::parse_or_unknown("extension:builtin.logic-bricks.controllers");
+    builtins_service
+        .propose(&doc, None, &allowed)
+        .expect("proposes");
     builtins_service
         .apply(&mut doc, None, "cs-plugin-ok", &StubApply)
         .expect("builtin applies");
@@ -620,7 +647,9 @@ fn session_and_port_record_identical_history() {
     let failing = ChangeSetService::new();
     let bad = guarded_proposal(&doc, "cs-hist-bad", vec![rename("ghost", "Nope")]);
     let mut bad_doc = doc.clone();
-    let err = failing.apply_change_set(&mut bad_doc, None, &bad, &StubApply).expect_err("fails");
+    let err = failing
+        .apply_change_set(&mut bad_doc, None, &bad, &StubApply)
+        .expect_err("fails");
     assert_eq!(err.code().as_str(), "apply_failed");
     assert_eq!(failing.history().get_log_size(), 0);
 }
@@ -633,33 +662,63 @@ fn store_apply_records_history_preview_and_reject_never_do() {
     let bytes_before = std::fs::read(&scene_file).expect("bytes before");
     assert_eq!(service.change_set_history().get_log_size(), 0);
 
-    let cs = guarded_proposal(&doc, "cs-store-hist", vec![create("npc", "Npc"), rename("hero", "Hero2")]);
+    let cs = guarded_proposal(
+        &doc,
+        "cs-store-hist",
+        vec![create("npc", "Npc"), rename("hero", "Hero2")],
+    );
 
     // Preview and reject: no history, no writes.
-    service.preview_change_set_at(SCENE, &cs, &ProcessorApply).expect("sdk preview");
-    service.reject_change_set_at(SCENE, &cs).expect("sdk reject");
-    assert_eq!(service.change_set_history().get_log_size(), 0, "preview/reject record nothing");
-    assert_eq!(std::fs::read(&scene_file).expect("bytes after preview/reject"), bytes_before);
+    service
+        .preview_change_set_at(SCENE, &cs, &ProcessorApply)
+        .expect("sdk preview");
+    service
+        .reject_change_set_at(SCENE, &cs)
+        .expect("sdk reject");
+    assert_eq!(
+        service.change_set_history().get_log_size(),
+        0,
+        "preview/reject record nothing"
+    );
+    assert_eq!(
+        std::fs::read(&scene_file).expect("bytes after preview/reject"),
+        bytes_before
+    );
 
     // A failing apply records nothing and writes nothing.
     let bad = guarded_proposal(&doc, "cs-store-bad", vec![rename("ghost", "Nope")]);
-    let err = service.apply_change_set_at(SCENE, &bad, &ProcessorApply).expect_err("failing apply");
+    let err = service
+        .apply_change_set_at(SCENE, &bad, &ProcessorApply)
+        .expect_err("failing apply");
     assert_eq!(err.code().as_str(), "apply_failed");
     assert_eq!(service.change_set_history().get_log_size(), 0);
-    assert_eq!(std::fs::read(&scene_file).expect("bytes after failing apply"), bytes_before);
+    assert_eq!(
+        std::fs::read(&scene_file).expect("bytes after failing apply"),
+        bytes_before
+    );
 
     // Successful apply: recorded exactly once, only after the save.
-    let (_, applied) = service.apply_change_set_at(SCENE, &cs, &ProcessorApply).expect("sdk apply");
+    let (_, applied) = service
+        .apply_change_set_at(SCENE, &cs, &ProcessorApply)
+        .expect("sdk apply");
     let history = service.change_set_history();
     assert_eq!(history.get_log_size(), applied.ops.len());
     for entry in history.get_log() {
         assert_eq!(entry.change_id.as_deref(), Some("cs-store-hist"));
-        assert_eq!(entry.origin, Some(editor_model::transaction::ChangeOrigin::Agent));
-        assert_eq!(entry.actor, Some(editor_model::Principal::Agent("code-writer".to_string())));
+        assert_eq!(
+            entry.origin,
+            Some(editor_model::transaction::ChangeOrigin::Agent)
+        );
+        assert_eq!(
+            entry.actor,
+            Some(editor_model::Principal::Agent("code-writer".to_string()))
+        );
     }
 
     // A stale re-apply conflicts and records nothing further.
-    let err = service.apply_change_set_at(SCENE, &cs, &ProcessorApply).expect_err("stale re-apply");
+    let err = service
+        .apply_change_set_at(SCENE, &cs, &ProcessorApply)
+        .expect_err("stale re-apply");
     assert_eq!(err.code().as_str(), "revision_conflict");
     assert_eq!(service.change_set_history().get_log_size(), 2);
 

@@ -4,13 +4,18 @@ title: Gameplay Lab y composición de comportamientos
 status: Done
 assignee: []
 created_date: '2026-12-23T20:45:42Z'
-updated_date: '2026-12-24T00:10:56Z'
-labels: []
+updated_date: '2026-12-25T09:19:04Z'
+labels:
+  - area:rust
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies:
   - TASK-217
   - TASK-223
   - TASK-190
 priority: medium
+type: task
 ordinal: 229000
 ---
 

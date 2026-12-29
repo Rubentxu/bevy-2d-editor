@@ -4,15 +4,20 @@ title: Aceptación independiente y benchmark integral
 status: Done
 assignee: []
 created_date: '2026-12-23T17:12:14Z'
-updated_date: '2026-12-23T20:40:26Z'
+updated_date: '2026-12-25T09:19:26Z'
 labels:
   - agent-first
   - r2
+  - area:rust
+  - clase:task
+  - oleada:agent-first
+  - sin-hito
 dependencies:
   - TASK-188
   - TASK-199
   - TASK-201
 priority: high
+type: task
 ordinal: 202000
 ---
 

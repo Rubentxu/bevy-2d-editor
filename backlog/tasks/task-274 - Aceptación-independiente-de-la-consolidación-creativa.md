@@ -4,11 +4,15 @@ title: Aceptación independiente de la consolidación creativa
 status: Done
 assignee: []
 created_date: '2026-12-24T13:56:08Z'
-updated_date: '2026-12-24T15:33:54Z'
+updated_date: '2026-12-25T09:19:29Z'
 labels:
   - agent-first
   - creative-composition
   - functional-consolidation
+  - area:rust
+  - clase:task
+  - oleada:agent-first
+  - sin-hito
 dependencies:
   - TASK-263
   - TASK-264
@@ -18,6 +22,7 @@ dependencies:
   - TASK-269
   - TASK-273
 priority: high
+type: task
 ordinal: 274000
 ---
 

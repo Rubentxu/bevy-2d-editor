@@ -6,7 +6,7 @@ title: >-
 status: Done
 assignee: []
 created_date: '2026-12-24T15:46:02Z'
-updated_date: '2026-12-24T16:59:13Z'
+updated_date: '2026-12-24T19:34:41Z'
 labels:
   - audit-2026-12
   - testing
@@ -29,3 +29,9 @@ Hallazgo MEDIA H6 + propuesta §3: el stage editor-model del quick tarda 33 s en
 - [x] #1 El quick gate ejecuta los 3 stages propuestos y declara presupuestos caliente/frío medidos con método TASK-262
 - [x] #2 Nada de lo que sale del quick deja de verificarse: contracts cubre tests/, budget, inventory.test y validates
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Auditoría 2026-12-24 (medido): el gate quick tardó 29 s en caliente con la máquina cargada (load 22), frente al objetivo de la cabecera (<=15 s); el baseline no se re-midió y sigue con el gate anterior. Continúa en TASK-334.
+<!-- SECTION:NOTES:END -->

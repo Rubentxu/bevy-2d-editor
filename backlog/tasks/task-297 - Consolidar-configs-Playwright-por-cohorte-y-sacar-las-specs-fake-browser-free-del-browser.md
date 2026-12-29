@@ -6,7 +6,7 @@ title: >-
 status: Done
 assignee: []
 created_date: '2026-12-24T15:46:18Z'
-updated_date: '2026-12-24T17:41:49Z'
+updated_date: '2026-12-24T19:34:42Z'
 labels:
   - audit-2026-12
   - testing
@@ -28,3 +28,9 @@ Hallazgo BAJA H8: 70 configs Playwright (~68, una por tarea histórica) y la coh
 - [x] #1 Las configs por tarea se consolidan en configs por cohorte sin perder ninguna spec cubierta
 - [x] #2 Las specs fake browser-free corren sin lanzar navegador y el tiempo de la cohorte browser baja medido
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Auditoría 2026-12-24: AC#2 pide que el tiempo de la cohorte baje medido; budget-baseline.json declara «not re-measured». Pendiente en TASK-335.
+<!-- SECTION:NOTES:END -->

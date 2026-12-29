@@ -6,7 +6,7 @@ title: >-
 status: Done
 assignee: []
 created_date: '2026-12-23T20:40:26Z'
-updated_date: '2026-12-23T20:54:37Z'
+updated_date: '2026-12-24T19:34:40Z'
 labels: []
 dependencies: []
 ordinal: 203000
@@ -27,3 +27,9 @@ Sucesora de TASK-201 (B15) tras el FAIL del criterio 5 en TASK-202: la exportaci
 - [ ] #5 forest_adventure pasa contra el runtime de producto; el driver de TASK-201 queda eliminado o reducido a mera inyección de inputs
 - [ ] #6 DEFECTS.md actualizado con evidencia por defecto
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Auditoría 2026-12-24 (código): PARCIAL. Las reglas win/lose/score/restart viven en gameplay-runtime, pero ningún comando de producto carga la exportación .bsn (play-scene solo acepta scene.json; la exportación solo corre dentro de un test mediante include!). Los 6 criterios siguen sin marcar pese a Done. Continúa en TASK-342.
+<!-- SECTION:NOTES:END -->

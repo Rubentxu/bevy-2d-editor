@@ -502,7 +502,7 @@ fn dir_of(v: Vec2) -> Vec2 {
     }
 }
 fn unit_at(angle: f32) -> Vec2 {
-    let (s, c) = crate::det_math::sin_cos(angle);
+    let (s, c) = angle.sin_cos();
     Vec2::new(c, s)
 }
 
@@ -694,9 +694,9 @@ pub fn solve_two_bone_ik_with_root(
     let perp = Vec2::new(-u.y, u.x);
     let elbow = add(add(p0, mul(u, a_along)), mul(perp, bend_sign * h));
 
-    let phi1_base = crate::det_math::atan2(sub(p1, p0).y, sub(p1, p0).x);
-    let phi2_base = crate::det_math::atan2(sub(p_eff, p1).y, sub(p_eff, p1).x);
-    let phi1_des = crate::det_math::atan2(sub(elbow, p0).y, sub(elbow, p0).x);
+    let phi1_base = sub(p1, p0).y.atan2(sub(p1, p0).x);
+    let phi2_base = sub(p_eff, p1).y.atan2(sub(p_eff, p1).x);
+    let phi1_des = sub(elbow, p0).y.atan2(sub(elbow, p0).x);
 
     let rest_root_rot = skeleton.bone(&goal.root).unwrap().rest.rotation_rad;
     let rest_middle_rot = skeleton.bone(&goal.middle).unwrap().rest.rotation_rad;
@@ -724,7 +724,7 @@ pub fn solve_two_bone_ik_with_root(
     // (possibly clamped) root actually puts the middle joint.
     let to_clamped = sub(clamped_target, p1_new);
     let phi2_des = if len(to_clamped) > 1e-6 {
-        crate::det_math::atan2(to_clamped.y, to_clamped.x)
+        to_clamped.y.atan2(to_clamped.x)
     } else {
         phi2_base + sense * delta1_final
     };
@@ -1049,7 +1049,7 @@ mod tests {
         assert_eq!(r.status, IkStatus::Reached, "got {:?}", r.status);
         let root_rot = r.pose.overrides[&sid("root")].rotation_rad.unwrap();
         let mid_rot = r.pose.overrides[&sid("upper")].rotation_rad.unwrap();
-        let expected_root = crate::det_math::atan2(2.4, 1.8);
+        let expected_root = 2.4f32.atan2(1.8);
         assert!(approx(root_rot, expected_root, ANG_TOL), "root rot {root_rot} vs {expected_root}");
         assert!(approx(mid_rot, -FRAC_PI_2, ANG_TOL), "mid rot {mid_rot} vs -90°");
         assert!(approx(r.achieved.x, 5.0, POS_TOL) && approx(r.achieved.y, 0.0, POS_TOL), "achieved {:?}", r.achieved);

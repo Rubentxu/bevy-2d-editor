@@ -4,14 +4,19 @@ title: 'Resolver el seam muerto de los 8 traits de capacidad: implementar o borr
 status: Done
 assignee: []
 created_date: '2026-12-24T15:42:59Z'
-updated_date: '2026-12-24T16:17:48Z'
+updated_date: '2026-12-25T09:19:36Z'
 labels:
   - audit-2026-12
   - architecture
+  - area:architecture
+  - clase:feature
+  - oleada:audit-2026-12
+  - sin-hito
 dependencies: []
 references:
   - docs/audit-2026-12-architecture.md
 priority: high
+type: feature
 ordinal: 277000
 ---
 

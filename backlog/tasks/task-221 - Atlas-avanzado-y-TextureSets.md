@@ -4,11 +4,16 @@ title: Atlas avanzado y TextureSets
 status: Done
 assignee: []
 created_date: '2026-12-23T20:44:35Z'
-updated_date: '2026-12-23T23:28:08Z'
-labels: []
+updated_date: '2026-12-25T09:19:04Z'
+labels:
+  - area:rust
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies:
   - TASK-220
 priority: medium
+type: task
 ordinal: 221000
 ---
 

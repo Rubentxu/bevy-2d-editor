@@ -4,8 +4,12 @@ title: Fitness de paridad y entrega profesional
 status: Done
 assignee: []
 created_date: '2026-12-23T20:46:16Z'
-updated_date: '2026-12-24T00:38:45Z'
-labels: []
+updated_date: '2026-12-25T09:19:05Z'
+labels:
+  - area:rust
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies:
   - TASK-218
   - TASK-221
@@ -17,6 +21,7 @@ dependencies:
   - TASK-232
   - TASK-206
 priority: high
+type: task
 ordinal: 233000
 ---
 

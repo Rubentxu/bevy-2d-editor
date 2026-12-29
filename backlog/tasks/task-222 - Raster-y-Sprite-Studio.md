@@ -4,12 +4,17 @@ title: Raster y Sprite Studio
 status: Done
 assignee: []
 created_date: '2026-12-23T20:44:43Z'
-updated_date: '2026-12-23T23:55:50Z'
-labels: []
+updated_date: '2026-12-25T09:19:04Z'
+labels:
+  - area:rust
+  - clase:task
+  - oleada:legacy
+  - sin-hito
 dependencies:
   - TASK-209
   - TASK-208
 priority: medium
+type: task
 ordinal: 222000
 ---
 

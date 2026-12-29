@@ -4,14 +4,19 @@ title: Cablear task269-playground.spec.ts al pipeline y restaurar el quick gate
 status: Done
 assignee: []
 created_date: '2026-12-24T15:42:21Z'
-updated_date: '2026-12-24T15:59:38Z'
+updated_date: '2026-12-25T09:19:33Z'
 labels:
   - audit-2026-12
   - testing
+  - area:testing
+  - clase:task
+  - oleada:audit-2026-12
+  - sin-hito
 dependencies: []
 references:
   - docs/agent-first-cc-acceptance.md
 priority: high
+type: task
 ordinal: 275000
 ---
 

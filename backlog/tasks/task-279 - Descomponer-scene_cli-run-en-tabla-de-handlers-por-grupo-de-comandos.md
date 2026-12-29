@@ -4,14 +4,19 @@ title: Descomponer scene_cli::run en tabla de handlers por grupo de comandos
 status: Done
 assignee: []
 created_date: '2026-12-24T15:43:16Z'
-updated_date: '2026-12-24T16:35:59Z'
+updated_date: '2026-12-25T09:19:34Z'
 labels:
   - audit-2026-12
   - architecture
+  - area:architecture
+  - clase:task
+  - oleada:audit-2026-12
+  - sin-hito
 dependencies: []
 references:
   - docs/audit-2026-12-architecture.md
 priority: medium
+type: task
 ordinal: 279000
 ---
 

@@ -305,7 +305,11 @@ fn three_step_typed_chain_composes_and_reproduces() {
     let err = service
         .publish_variant(&doc, None, "typed-a", "chain", "Agent", "agent:cc03", 100)
         .unwrap_err();
-    assert_eq!(err.code().as_str(), "candidate_not_publishable", "got {err:?}");
+    assert_eq!(
+        err.code().as_str(),
+        "candidate_not_publishable",
+        "got {err:?}"
+    );
     assert!(service.change_sets().inspect("exp:typed-a:chain").is_none());
     assert_eq!(doc_bytes(&doc), base_bytes);
 }
@@ -767,7 +771,11 @@ fn sandbox_step_with_typed_input_fails_typed() {
     let err = service
         .run_experiment(&registry, &doc, &spec, &fresh_token())
         .unwrap_err();
-    assert_eq!(err.code().as_str(), "sandbox_composition_unsupported", "got {err:?}");
+    assert_eq!(
+        err.code().as_str(),
+        "sandbox_composition_unsupported",
+        "got {err:?}"
+    );
     assert_eq!(producer_count.load(Ordering::SeqCst), 1);
     assert!(service.list().is_empty(), "nothing stored");
     assert_eq!(doc_bytes(&doc), base_bytes, "base intact");
