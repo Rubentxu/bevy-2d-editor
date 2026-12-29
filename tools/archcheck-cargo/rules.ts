@@ -13,7 +13,11 @@
  *
  * `members` lists the workspace member crate names.
  * `deps` maps each member to the names of other workspace members it
- * directly depends on (transitive dependencies are not included).
+ * directly depends on in its shipped dependency graph — normal and
+ * build dependencies, including target-specific sections. Transitive
+ * dependencies are not included, and dev-dependencies are excluded:
+ * they are the Cargo-legal test cycle (TASK-283) and never ship to
+ * consumers of the crate.
  */
 export interface WorkspaceMeta {
   members: string[];
@@ -116,10 +120,13 @@ export function parseCargoMetadata(json: unknown): WorkspaceMeta {
     for (const dep of rawDeps) {
       if (!dep || typeof dep !== "object") continue;
       const depObj = dep as Record<string, unknown>;
-      // We care about every direct dependency kind (normal / build /
-      // dev). Exposing a forbidden edge even in [dev-dependencies]
-      // defeats the purpose of the gate; allowlist exemptions cover
-      // legitimate exceptions.
+      // Evaluate forbidden edges on the shipped dependency graph:
+      // normal (kind: null) and build dependencies, in both plain and
+      // target-specific sections. dev-dependencies (kind: "dev") are
+      // test-only and Cargo-legal even as cycles, as documented for
+      // editor-application's adapter tests in TASK-283 and
+      // docs/architecture/DEPENDENCY_RULES.md.
+      if (depObj.kind === "dev") continue;
       if (typeof depObj.name !== "string") continue;
       if (!memberNames.has(depObj.name)) continue;
       workspaceDeps.push(depObj.name);

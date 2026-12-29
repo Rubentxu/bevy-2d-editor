@@ -95,6 +95,12 @@ editor-storage-web -> editor-bevy
 frontend/components -> bridge-call/raw window wasm API
 ```
 
+Las aristas prohibidas se evalúan sobre el grafo de dependencias enviado
+(dependencias normales y de build, incluidas las secciones target-specific).
+Las `[dev-dependencies]` (y `[target.'…'.dev-dependencies]`) quedan fuera:
+son el ciclo de tests Cargo-legal documentado en TASK-283 y no llegan a los
+consumidores del crate.
+
 ## Transitional allowlist
 
 Una excepción temporal requiere:

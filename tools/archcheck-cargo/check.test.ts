@@ -198,6 +198,77 @@ for (const { rule, graph } of singleEdgeFixtures) {
   );
 }
 
+// ── parseCargoMetadata: dev-dependencies are test-only, not shipped ───────
+
+{
+  const fakeCargoMetadata = {
+    workspace_members: [
+      "editor-application 0.1.0 (path+file:///repo/crates/editor-application)",
+      "editor-bevy 0.1.0 (path+file:///repo/crates/editor-bevy)",
+      "editor-storage-web 0.1.0 (path+file:///repo/crates/editor-storage-web)",
+      "editor-protocol 0.1.0 (path+file:///repo/crates/editor-protocol)",
+      "editor-model 0.1.0 (path+file:///repo/crates/editor-model)",
+    ],
+    packages: [
+      {
+        id: "editor-application 0.1.0 (path+file:///repo/crates/editor-application)",
+        name: "editor-application",
+        dependencies: [
+          { name: "editor-bevy", kind: "dev", path: "/repo/crates/editor-bevy" },
+          {
+            name: "editor-storage-web",
+            kind: "dev",
+            path: "/repo/crates/editor-storage-web",
+            target: "cfg(target_arch = \"wasm32\")",
+          },
+          { name: "editor-protocol", kind: null, path: "/repo/crates/editor-protocol" },
+          { name: "editor-model", kind: "build", path: "/repo/crates/editor-model" },
+        ],
+      },
+      { id: "editor-bevy 0.1.0 (path+file:///repo/crates/editor-bevy)", name: "editor-bevy", dependencies: [] },
+      {
+        id: "editor-storage-web 0.1.0 (path+file:///repo/crates/editor-storage-web)",
+        name: "editor-storage-web",
+        dependencies: [],
+      },
+      {
+        id: "editor-protocol 0.1.0 (path+file:///repo/crates/editor-protocol)",
+        name: "editor-protocol",
+        dependencies: [],
+      },
+      { id: "editor-model 0.1.0 (path+file:///repo/crates/editor-model)", name: "editor-model", dependencies: [] },
+    ],
+  };
+  const meta = parseCargoMetadata(fakeCargoMetadata);
+  const appDeps = meta.deps.get("editor-application") ?? [];
+  expect(
+    "parseCargoMetadata: [dev-dependencies] edge editor-application -> editor-bevy excluded",
+    !appDeps.includes("editor-bevy"),
+    `app deps=${JSON.stringify(appDeps)}`,
+  );
+  expect(
+    "parseCargoMetadata: target-specific dev-dep -> editor-storage-web excluded",
+    !appDeps.includes("editor-storage-web"),
+    `app deps=${JSON.stringify(appDeps)}`,
+  );
+  expect(
+    "parseCargoMetadata: normal dependency still captured",
+    appDeps.includes("editor-protocol"),
+    `app deps=${JSON.stringify(appDeps)}`,
+  );
+  expect(
+    "parseCargoMetadata: build dependency still captured (non-dev)",
+    appDeps.includes("editor-model"),
+    `app deps=${JSON.stringify(appDeps)}`,
+  );
+  const v = applyRules(meta, RULES, []);
+  expect(
+    "applyRules: app with only dev-deps to adapters has 0 violations",
+    v.length === 0,
+    `got ${v.length}: ${v.map((x) => x.ruleId).join(",")}`,
+  );
+}
+
 // ── parseCargoMetadata: malformed input rejected ───────────────────────────
 
 {

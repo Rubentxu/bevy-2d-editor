@@ -48,6 +48,20 @@ function writeCrate(root: string, name: string, extraToml: string): void {
   writeFileSync(join(dir, "src", "lib.rs"), "// archcheck-cargo CLI fixture crate\n");
 }
 
+/** Builds a temp workspace with editor-application and its adapter crates. */
+function writeApplicationWorkspace(extraToml: string): string {
+  const root = mkdtempSync(join(tmpdir(), "archcheck-cargo-app-"));
+  temps.push(root);
+  writeFileSync(
+    join(root, "Cargo.toml"),
+    `[workspace]\nmembers = ["crates/editor-application", "crates/editor-bevy", "crates/editor-storage-web"]\nresolver = "2"\n`,
+  );
+  writeCrate(root, "editor-application", extraToml);
+  writeCrate(root, "editor-bevy", "");
+  writeCrate(root, "editor-storage-web", "");
+  return root;
+}
+
 /** Builds a temp workspace; optionally with editor-model -> editor-bevy only under cfg(wasm32). */
 function writeWorkspace(withTargetEdge: boolean): string {
   const root = mkdtempSync(join(tmpdir(), "archcheck-cargo-cli-"));
@@ -101,6 +115,50 @@ try {
     "CLI fixture: violation message cites rule D2 and the edge editor-model -> editor-bevy",
     bad.stderr.includes("[D2]") && bad.stderr.includes("editor-model -> editor-bevy"),
     `stderr=${bad.stderr.trim()}`,
+  );
+
+  // TASK-283 registration: dev-dependencies between application and its
+  // adapters are Cargo-legal test cycle, not shipped dependency edges.
+  const appDev = runChecker(
+    writeApplicationWorkspace(
+      "\n[dev-dependencies]\neditor-bevy = { path = \"../editor-bevy\" }\n" +
+        "editor-storage-web = { path = \"../editor-storage-web\" }\n",
+    ),
+  );
+  expect(
+    "CLI fixture: application dev-deps to editor-bevy/editor-storage-web exit 0",
+    appDev.status === 0,
+    `status=${appDev.status} error=${appDev.error ?? ""} stderr=${appDev.stderr.trim()}`,
+  );
+
+  const appTargetDev = runChecker(
+    writeApplicationWorkspace(
+      "\n[target.'cfg(target_arch = \"wasm32\")'.dev-dependencies]\n" +
+        "editor-bevy = { path = \"../editor-bevy\" }\n",
+    ),
+  );
+  expect(
+    "CLI fixture: application target-specific dev-dep exits 0",
+    appTargetDev.status === 0,
+    `status=${appTargetDev.status} error=${appTargetDev.error ?? ""} stderr=${appTargetDev.stderr.trim()}`,
+  );
+
+  const appNormal = runChecker(
+    writeApplicationWorkspace(
+      "\n[dependencies]\neditor-bevy = { path = \"../editor-bevy\" }\n" +
+        "editor-storage-web = { path = \"../editor-storage-web\" }\n",
+    ),
+  );
+  expect(
+    "CLI fixture: application normal deps to adapters exit 1",
+    appNormal.status === 1,
+    `status=${appNormal.status} error=${appNormal.error ?? ""} stderr=${appNormal.stderr.trim()}`,
+  );
+  expect(
+    "CLI fixture: normal deps cite both D4 and D5",
+    appNormal.stderr.includes("[D4] editor-application -> editor-bevy") &&
+      appNormal.stderr.includes("[D5] editor-application -> editor-storage-web"),
+    `stderr=${appNormal.stderr.trim()}`,
   );
 
   // Control: identical workspace without the target dependency must pass.

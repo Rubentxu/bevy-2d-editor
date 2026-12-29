@@ -14,6 +14,7 @@
  *   npm run check                       # scan + diff against inventory
  *   npm run seed                        # regenerate inventory from scratch
  *   tsx check.ts --list                 # print scanned declarations
+ *   tsx check.ts --inventory <path>     # diff against a different inventory file
  */
 
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
@@ -52,27 +53,140 @@ export interface Inventory {
 
 const DECL_RE = /^(?<lead>\s*)(?:(?<vis>pub(?:\([^)]*\))?)\s+)?static\s+(?<mut>mut\s+)?(?<name>[A-Z][A-Z0-9_]*)\s*(?::|=)/;
 
+/**
+ * Strips Rust comments (line/doc/block) and string-literal contents from
+ * one line while preserving the structural code (braces, attributes and
+ * declarations). Used only for scope tracking in the scanner.
+ */
+function codeLine(line: string, state: { blockDepth: number }): string {
+  let out = "";
+  let i = 0;
+  while (i < line.length) {
+    const c = line[i];
+    const c2 = line[i + 1];
+    if (state.blockDepth > 0) {
+      if (c === "/" && c2 === "*") {
+        state.blockDepth += 1;
+        i += 2;
+      } else if (c === "*" && c2 === "/") {
+        state.blockDepth -= 1;
+        i += 2;
+      } else {
+        i += 1;
+      }
+      continue;
+    }
+    if (c === "/" && c2 === "/") break;
+    if (c === "/" && c2 === "*") {
+      state.blockDepth = 1;
+      i += 2;
+      continue;
+    }
+    if (c === '"') {
+      out += '""';
+      i += 1;
+      while (i < line.length) {
+        if (line[i] === "\\" && i + 1 < line.length) {
+          i += 2;
+          continue;
+        }
+        if (line[i] === '"') {
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      continue;
+    }
+    out += c;
+    i += 1;
+  }
+  return out;
+}
+
+interface Scope {
+  test: boolean;
+  threadLocal: boolean;
+}
+
 export function scanFile(file: string, repoRoot: string): Declaration[] {
   const content = readFileSync(file, "utf8");
   const lines = content.split("\n");
   const out: Declaration[] = [];
+  const commentState = { blockDepth: 0 };
+  const scopes: Scope[] = [];
+  let pendingTest = false;
+  let pendingThreadLocal = false;
+
   for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    // Skip pure comment lines.
-    const stripped = line.replace(/\/\/.*$/, "").trimEnd();
-    if (stripped.trimStart().startsWith("//")) continue;
-    const m = DECL_RE.exec(line);
-    if (!m || !m.groups) continue;
-    const isMut = Boolean(m.groups.mut);
-    const isThreadLocal = lines.slice(Math.max(0, i - 12), i + 1).some((l) =>
-      l.includes("thread_local!"),
+    const code = codeLine(lines[i], commentState);
+    const current = scopes[scopes.length - 1];
+    const inTestScope = pendingTest || Boolean(current?.test);
+    const inThreadLocalScope =
+      Boolean(current?.threadLocal) || pendingThreadLocal;
+
+    const hasCfgTest =
+      /#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]/.test(code);
+    if (hasCfgTest) pendingTest = true;
+    const codeWithoutAttrs = code
+      .replace(/#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]/g, "")
+      .trim();
+    if (/\bthread_local!\s*\{?/.test(codeWithoutAttrs)) {
+      pendingThreadLocal = true;
+    }
+
+    // Declarations under #[cfg(test)] are test-only and never ship; the
+    // ratchet tracks shipped global state, so they are not charged.
+    const m = DECL_RE.exec(codeWithoutAttrs);
+    if (m && m.groups && !(pendingTest || inTestScope)) {
+      const isMut = Boolean(m.groups.mut);
+      const isThreadLocal =
+        Boolean(current?.threadLocal) || pendingThreadLocal || inThreadLocalScope;
+      out.push({
+        name: m.groups.name!,
+        kind: isMut ? "static_mut" : isThreadLocal ? "thread_local" : "static",
+        file: relative(repoRoot, file),
+        line: i + 1,
+      });
+    }
+
+    // Track brace scopes so cfg(test) modules and thread_local! blocks
+    // are classified from real structure, not a fixed line window.
+    const structural = code.replace(
+      /#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]/g,
+      "",
     );
-    out.push({
-      name: m.groups.name!,
-      kind: isMut ? "static_mut" : isThreadLocal ? "thread_local" : "static",
-      file: relative(repoRoot, file),
-      line: i + 1,
-    });
+    let consumedPendingTest = false;
+    let consumedPendingThreadLocal = false;
+    for (const ch of structural) {
+      if (ch === "{") {
+        const parent = scopes[scopes.length - 1];
+        scopes.push({
+          test:
+            pendingTest || consumedPendingTest || Boolean(parent?.test),
+          threadLocal:
+            pendingThreadLocal ||
+            consumedPendingThreadLocal ||
+            Boolean(parent?.threadLocal),
+        });
+        if (pendingTest) {
+          consumedPendingTest = true;
+          pendingTest = false;
+        }
+        if (pendingThreadLocal) {
+          consumedPendingThreadLocal = true;
+          pendingThreadLocal = false;
+        }
+      } else if (ch === "}") {
+        scopes.pop();
+      }
+    }
+    // A single-item #[cfg(test)] attribute (for example
+    // #[cfg(test)] static X;) applies only to its item; clear it once
+    // the item is seen so later production statics are still charged.
+    if (pendingTest && (m || /;\s*$/.test(codeWithoutAttrs))) {
+      pendingTest = false;
+    }
   }
   return out;
 }
@@ -198,9 +312,27 @@ function readCargoWorkspaceMembers(repoRoot: string): string[] {
 
 function main(): number {
   const args = process.argv.slice(2);
-  const wantsList = args.includes("--list");
-  const wantsSeed = args.includes("--seed");
-  const rootArg = args.find((a) => !a.startsWith("--"));
+  let inventoryPath = INVENTORY_PATH;
+  const positional: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    if (arg === "--inventory") {
+      const value = args[i + 1];
+      if (!value) {
+        process.stderr.write("archcheck-globals: --inventory requires a path\n");
+        return 2;
+      }
+      inventoryPath = resolve(value);
+      i += 1;
+    } else if (arg.startsWith("--inventory=")) {
+      inventoryPath = resolve(arg.slice("--inventory=".length));
+    } else {
+      positional.push(arg);
+    }
+  }
+  const wantsList = positional.includes("--list");
+  const wantsSeed = positional.includes("--seed");
+  const rootArg = positional.find((a) => !a.startsWith("--"));
   const repoRoot = rootArg ? resolve(rootArg) : findRepoRoot(process.cwd());
 
   const members = readCargoWorkspaceMembers(repoRoot);
@@ -217,7 +349,7 @@ function main(): number {
     return 0;
   }
 
-  const inv = loadInventory(INVENTORY_PATH);
+  const inv = loadInventory(inventoryPath);
 
   if (wantsSeed) {
     const seeded: Inventory = {
@@ -230,9 +362,9 @@ function main(): number {
         reason: "TODO",
       })),
     };
-    writeInventory(INVENTORY_PATH, seeded);
+    writeInventory(inventoryPath, seeded);
     process.stdout.write(
-      `archcheck-globals: seeded ${seeded.entries.length} entries into ${relative(repoRoot, INVENTORY_PATH)}\n` +
+      `archcheck-globals: seeded ${seeded.entries.length} entries into ${relative(repoRoot, inventoryPath)}\n` +
         `Review and fill in owner / reason fields before committing.\n`,
     );
     return 0;
@@ -262,7 +394,7 @@ function main(): number {
     process.stderr.write(
       `archcheck-globals: ${orphanEntries.length} inventory entry/entries no longer present in code:\n`,
     );
-    for (const { entry } of orphanEntries) {
+    for (const entry of orphanEntries) {
       process.stderr.write(
         `  - [${entry.kind}] ${entry.name}  (was ${entry.declared_at})\n` +
           `      Remove the entry once the global is genuinely gone.\n`,

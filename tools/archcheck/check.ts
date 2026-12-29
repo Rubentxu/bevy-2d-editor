@@ -77,7 +77,7 @@ function assertNoRegexInDir(dirPath: string, pattern: RegExp, description: strin
   for (const entry of entries) {
     if (entry.isFile() && entry.name.endsWith(".rs")) {
       const filePath = join(dirPath, entry.name);
-      const content = readFileSync(filePath, "utf8");
+      const content = stripRustComments(readFileSync(filePath, "utf8"));
       if (pattern.test(content)) {
         failures.push(`Assertion failed: ${description} — pattern found in ${filePath}`);
         return;
@@ -114,6 +114,65 @@ function assertDependencyFree(cargoTomlPath: string, depNames: string[], descrip
   }
 }
 
+/**
+ * Strips Rust comments (line, doc, and block) while preserving string
+ * literals and all code tokens. B8 must catch real imports, attributes
+ * and usages of wasm_bindgen/web_sys/js_sys without flagging prose
+ * comments that merely mention them.
+ */
+function stripRustComments(source: string): string {
+  let out = "";
+  let i = 0;
+  const n = source.length;
+  let blockDepth = 0;
+  while (i < n) {
+    if (blockDepth > 0) {
+      if (source[i] === "/" && source[i + 1] === "*") {
+        blockDepth += 1;
+        i += 2;
+      } else if (source[i] === "*" && source[i + 1] === "/") {
+        blockDepth -= 1;
+        i += 2;
+        out += " ";
+      } else {
+        if (source[i] === "\n") out += "\n";
+        i += 1;
+      }
+      continue;
+    }
+    const c = source[i];
+    const c2 = source[i + 1];
+    if (c === "/" && c2 === "/") {
+      while (i < n && source[i] !== "\n") i += 1;
+      continue;
+    }
+    if (c === "/" && c2 === "*") {
+      blockDepth = 1;
+      i += 2;
+      continue;
+    }
+    if (c === '"') {
+      out += c;
+      i += 1;
+      while (i < n) {
+        const ch = source[i];
+        out += ch;
+        if (ch === "\\" && i + 1 < n) {
+          out += source[i + 1];
+          i += 2;
+          continue;
+        }
+        i += 1;
+        if (ch === '"') break;
+      }
+      continue;
+    }
+    out += c;
+    i += 1;
+  }
+  return out;
+}
+
 function countPatternInDir(dirPath: string, pattern: RegExp, recursive: boolean): number {
   if (!existsSync(dirPath)) return 0;
   let count = 0;
@@ -121,7 +180,7 @@ function countPatternInDir(dirPath: string, pattern: RegExp, recursive: boolean)
   for (const entry of entries) {
     if (entry.isFile() && entry.name.endsWith(".rs")) {
       const content = readFileSync(join(dirPath, entry.name), "utf8");
-      const matches = content.match(pattern);
+      const matches = stripRustComments(content).match(pattern);
       if (matches) count += matches.length;
     } else if (entry.isDirectory() && recursive) {
       count += countPatternInDir(join(dirPath, entry.name), pattern, recursive);
@@ -230,7 +289,7 @@ const ASSERTIONS: Assertion[] = [
         // Sanctioned exceptions (ADR-0031): wasm.rs is the WASM composition root.
         if (entry.name === "wasm.rs") continue;
         const wasmPattern = /(?:wasm_bindgen|web_sys|js_sys)/;
-        const content = readFileSync(join(appSrc, entry.name), "utf8");
+        const content = stripRustComments(readFileSync(join(appSrc, entry.name), "utf8"));
         if (wasmPattern.test(content)) {
           failures.push(
             `Assertion failed: ${this.description} — pattern found in ${join(appSrc, entry.name)}`,
@@ -431,7 +490,7 @@ const ASSERTIONS: Assertion[] = [
         for (const entry of readdirSync(appSrc, { withFileTypes: true })) {
           if (!entry.isFile() || !entry.name.endsWith(".rs")) continue;
           if (entry.name === "wasm.rs") continue; // wasm.rs is the re-export shim
-          const content = readFileSync(join(appSrc, entry.name), "utf8");
+          const content = stripRustComments(readFileSync(join(appSrc, entry.name), "utf8"));
           if (wasmPattern.test(content)) {
             failures.push(
               `Assertion failed: ${this.description} — wasm_bindgen/web_sys/js_sys found in ${entry.name} (editor-application root must be pure)`,

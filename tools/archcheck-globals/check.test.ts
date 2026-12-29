@@ -8,6 +8,7 @@
  * Run with `npm test` inside tools/archcheck-globals.
  */
 
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -288,6 +289,128 @@ import { mkdirSync } from "node:fs";
   expect(
     "Block D ratchet: re-introduced name matched against existing entry does not surface as new",
     r4.newDeclarations.length === 0 && r4.orphanEntries.length === 0,
+  );
+}
+
+// ── Scanner: skips #[cfg(test)] code and classifies real thread_local! scopes ─
+
+{
+  const file = join(tmpRoot, "cfgtest.rs");
+  writeFileSync(
+    file,
+    [
+      "static PROD_BEFORE: u32 = 0;",
+      "#[cfg(test)]",
+      "mod tests {",
+      "    static TEST_ONLY: u32 = 0;",
+      "    #[test]",
+      "    fn t() {",
+      '        let _ = "static FAKE_STRING: u32 = 0;";',
+      "    }",
+      "}",
+      "#[cfg(test)]",
+      "static TEST_ITEM: u32 = 0;",
+      "static PROD_AFTER: u32 = 0;",
+      "",
+    ].join("\n"),
+  );
+  const decls = scanFile(file, tmpRoot);
+  expect(
+    "scanner: detects production statics before/after cfg(test)",
+    decls.some((d) => d.name === "PROD_BEFORE") && decls.some((d) => d.name === "PROD_AFTER"),
+  );
+  expect(
+    "scanner: skips statics inside #[cfg(test)] mod tests",
+    !decls.some((d) => d.name === "TEST_ONLY"),
+  );
+  expect(
+    "scanner: skips single-item #[cfg(test)] static",
+    !decls.some((d) => d.name === "TEST_ITEM"),
+  );
+  expect(
+    "scanner: ignores statics inside string literals",
+    !decls.some((d) => d.name === "FAKE_STRING"),
+  );
+}
+
+{
+  const file = join(tmpRoot, "long_thread_local.rs");
+  const docLines = Array.from({ length: 15 }, (_, i) => `    /// doc line ${i + 1}`);
+  writeFileSync(
+    file,
+    [
+      "thread_local! {",
+      ...docLines,
+      "    static LONG_DOC_TL: RefCell<u32> = RefCell::new(0);",
+      "}",
+      "",
+    ].join("\n"),
+  );
+  const decls = scanFile(file, tmpRoot);
+  const decl = decls.find((d) => d.name === "LONG_DOC_TL");
+  expect(
+    "scanner: classifies thread_local even after >12 lines of doc comments",
+    decl?.kind === "thread_local",
+    `kind=${decl?.kind}`,
+  );
+}
+
+// ── CLI: orphan inventory entries report cleanly instead of crashing ────────
+
+{
+  const cliRoot = join(tmpRoot, "cli-ws");
+  mkdirSync(join(cliRoot, "crates/demo/src"), { recursive: true });
+  writeFileSync(
+    join(cliRoot, "Cargo.toml"),
+    '[workspace]\nmembers = ["crates/demo"]\nresolver = "2"\n',
+  );
+  writeFileSync(join(cliRoot, "crates/demo/src/lib.rs"), "static LIVE: u32 = 0;\n");
+  const invPath = join(tmpRoot, "cli-inventory.yaml");
+  writeFileSync(
+    invPath,
+    [
+      "schema_version: 1",
+      "entries:",
+      "  - name: LIVE",
+      "    kind: static",
+      "    declared_at: crates/demo/src/lib.rs:1",
+      "    owner: TASK-TEST",
+      "    reason: fixture",
+      "  - name: GONE",
+      "    kind: thread_local",
+      "    declared_at: crates/demo/src/lib.rs:5",
+      "    owner: TASK-TEST",
+      "    reason: fixture orphan",
+      "",
+    ].join("\n"),
+  );
+  const checkPath = join(import.meta.dirname ?? ".", "check.ts");
+  const res = spawnSync(
+    process.execPath,
+    ["--import", "tsx", checkPath, cliRoot, "--inventory", invPath],
+    { cwd: import.meta.dirname ?? ".", encoding: "utf8" },
+  );
+  expect(
+    "CLI orphan path: exits 1 (ratchet failure), no crash",
+    res.status === 1,
+    `status=${res.status} stderr=${res.stderr}`,
+  );
+  expect(
+    "CLI orphan path: reports orphan entry kind/name/location",
+    res.stderr.includes("1 inventory entry/entries no longer present in code") &&
+      res.stderr.includes("- [thread_local] GONE") &&
+      res.stderr.includes("(was crates/demo/src/lib.rs:5)"),
+    `stderr=${res.stderr}`,
+  );
+  expect(
+    "CLI orphan path: does not hit the former undefined-entry TypeError",
+    !res.stderr.includes("TypeError") && !res.stderr.includes("Cannot read properties"),
+    `stderr=${res.stderr}`,
+  );
+  expect(
+    "CLI orphan path: matched declaration is silent and does not fail as undeclared",
+    !res.stderr.includes("undeclared global") && !res.stderr.includes("+ [static] LIVE"),
+    `stderr=${res.stderr}`,
   );
 }
 

@@ -19,35 +19,6 @@ entries:
     owner: H2.5
     reason: "hot-reload request queue dual-write fallback; production code uses EditorSession.runtime.hot_reload_requests via with_session_mut. Kept for tests/non-session entrypoints; will close after parity tests prove full coverage. OPEN until §S-G parity tests pass without it."
 
-  - name: SPRITE_IMAGE_DIAGNOSTICS
-    kind: thread_local
-    declared_at: crates/editor-bevy/src/preview_runtime.rs:163
-    owner: TASK-57
-    reason: "sprite image resolution diagnostics drained by frontend via get_sprite_image_diagnostics; preview-thread local because resolution happens on the preview runtime thread. OPEN until diagnostics move into session state."
-
-  - name: SPRITE_PROFILE_DIAGNOSTICS
-    kind: thread_local
-    declared_at: crates/editor-bevy/src/preview_runtime.rs:166
-    owner: TASK-63
-    reason: "texture profile outcomes (applied/stale/missing-derived) drained by frontend via get_texture_profile_diagnostics; preview-thread local because resolution happens on the preview runtime thread. OPEN until diagnostics move into session state."
-
-  - name: SPRITE_IMAGE_INVALIDATIONS
-    kind: thread_local
-    declared_at: crates/editor-bevy/src/preview_runtime.rs:171
-    owner: TASK-57
-    reason: "hot-reload asset invalidation queue for the sprite image cache, drained on preview rebuild. OPEN until invalidation rides the session hot-reload queue."
-
-  - name: SPRITE_IMAGE_INVALIDATE_ALL
-    kind: thread_local
-    declared_at: crates/editor-bevy/src/preview_runtime.rs:173
-    owner: TASK-57
-    reason: "force-reload-all flag paired with SPRITE_IMAGE_INVALIDATIONS. OPEN until invalidation rides the session hot-reload queue."
-
-  - name: SPRITE_MATERIAL_DIAGNOSTICS
-    kind: thread_local
-    declared_at: crates/editor-bevy/src/preview_runtime.rs:653
-    owner: TASK-58
-    reason: "sprite material preset diagnostics drained by frontend via get_sprite_material_diagnostics; refreshed on every preview rebuild because application happens on the preview thread. OPEN until diagnostics move into session state."
   - name: CLIPS
     kind: static
     declared_at: crates/examples-bevy-harness/src/scene_character_generated.rs:101
@@ -142,36 +113,6 @@ entries:
     owner: H1.x
     reason: "legacy adapter bus; absorbed by EditorSession.adapters during the H1 EditorSession migration"
 
-  - name: PROJECT_STORE
-    kind: thread_local
-    declared_at: crates/editor-model/src/ports.rs:121
-    owner: H1.2
-    reason: "ProjectStore port cell; absorbed by EditorSession.project_store once H1.2 lands the port inversion"
-
-  - name: EDITOR_SESSION
-    kind: thread_local
-    declared_at: crates/editor-model/src/ports.rs:159
-    owner: H1.x
-    reason: "canonical EditorSession cell — the sanctioned owner per ADR-0057; remains after H1 closes"
-
-  - name: EXTENSION_REGISTRY
-    kind: thread_local
-    declared_at: crates/editor-model/src/ports.rs:258
-    owner: H2.2
-    reason: "extension registry cell; absorbed by EditorSession.extensions"
-
-  - name: IMPORTER_REGISTRY
-    kind: thread_local
-    declared_at: crates/editor-model/src/ports.rs:355
-    owner: H2.2
-    reason: "importer registry cell; absorbed by EditorSession.importers"
-
-  - name: USER_SCHEMA_REGISTRY
-    kind: thread_local
-    declared_at: crates/editor-model/src/ports.rs:463
-    owner: H2.2
-    reason: "user-schema registry cell; absorbed by EditorSession.user_schemas"
-
   - name: C
     kind: static
     declared_at: crates/editor-model/src/scene_asset_catalog.rs:400
@@ -191,6 +132,69 @@ entries:
     declared_at: crates/ai-proxy/src/openai/function_calling.rs:32
     owner: H2.x
     reason: "OnceLock memoization of the OpenAI function-calling schema (function-local static); candidate to move into a non-static Lazy once the function-call surface stabilizes"
+
+# ── TASK-747 reconciliation: pre-existing production globals registered
+# when the globals-inventory gate was activated. Ownership follows the
+# originating task; reasons describe the actual observable state.
+  - name: LOGIC_GRAPH_GENERATIONS
+    kind: thread_local
+    declared_at: crates/editor-bevy/src/logic_evaluator.rs:160
+    owner: TASK-734
+    reason: "per-asset registry generation map bumped on every register_logic_graph so re-registering an edited graph invalidates its compiled logic plan (TASK-734); lives inside the LOGIC_GRAPH_REGISTRY thread_local block. Registered by TASK-747."
+
+  - name: LOGIC_PLAN_CACHE
+    kind: thread_local
+    declared_at: crates/editor-bevy/src/logic_evaluator.rs:838
+    owner: TASK-734
+    reason: "thread-local cache of one compiled LogicGraph plan per asset_id, validated against (version, generation) and bounded by registered assets (TASK-734). Registered by TASK-747."
+
+  - name: ACTUATOR_DELIVERY_PORT
+    kind: thread_local
+    declared_at: crates/editor-bevy/src/ports_bridge.rs:275
+    owner: TASK-681
+    reason: "host-installed narrow ActuatorDeliveryPort for hosts that own no editor session (the Player, TASK-681); border ambient-seam pattern installed via install_actuator_delivery_port and consumed ahead of the session-backed adapter. Registered by TASK-747."
+
+  - name: PENDING_DETACHED_FOCUS
+    kind: thread_local
+    declared_at: crates/editor-bevy/src/scene_session.rs:733
+    owner: TASK-481
+    reason: "bounded custody slot holding at most one DetachedFocus per thread when a failed write-back cannot carry it across a String/JsValue error, until explicit restore (TASK-481). Registered by TASK-747."
+
+  - name: COMPOSITION_ROOT
+    kind: thread_local
+    declared_at: crates/editor-model/src/ports.rs:913
+    owner: TASK-278
+    reason: "single border container holding the CompositionRoot installed once by the WASM composition root for seams that cannot receive constructor injection (Bevy systems, wasm-bindgen exports, TASK-278). Registered by TASK-747."
+
+  - name: SHADOW_COUNTER
+    kind: static
+    declared_at: crates/editor-application/src/adapters/filesystem.rs:82
+    owner: TASK-191
+    reason: "process-local AtomicU64 making each atomic-write shadow file name unique per writer so concurrent writers never share and clobber one shadow in the filesystem adapter (TASK-191). Registered by TASK-747."
+
+  - name: COUNTER
+    kind: static
+    declared_at: crates/editor-application/src/doctor/game_build.rs:699
+    owner: TASK-580
+    reason: "function-local AtomicU64 in unique_sibling() making staging/backup sibling directory names unique per process during playable Linux folder builds (TASK-580). Registered by TASK-747."
+
+  - name: TEMP_COUNTER
+    kind: static
+    declared_at: crates/editor-application/src/extension/generator/sandbox.rs:222
+    owner: TASK-215
+    reason: "per-process AtomicU64 used by TempBundle::new() to mint unique sandbox generator scratch directory names alongside process id and timestamp (TASK-215). Registered by TASK-747."
+
+  - name: RUN_COUNTER
+    kind: static
+    declared_at: crates/examples-bevy-harness/src/headless.rs:112
+    owner: TASK-178
+    reason: "process-wide AtomicU64 supplying default headless run correlation ids in the examples-bevy-harness observability runner (TASK-178). Registered by TASK-747."
+
+  - name: ARTEFACT
+    kind: static
+    declared_at: crates/examples-bevy-harness/src/observability.rs:536
+    owner: TASK-197
+    reason: "function-local OnceLock memoizing the SHA-256 artefact id of the current executable once per process; returns an explicit unavailable:<reason> value when unreadable (TASK-197). Registered by TASK-747."
 
 # Retired entries — kept here so the archcheck can prove every
 # previously-documented thread_local has been migrated to the

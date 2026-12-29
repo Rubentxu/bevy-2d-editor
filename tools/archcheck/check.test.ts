@@ -132,8 +132,8 @@ function happyPathFixture(): void {
   );
 
   // editor-application: root must be pure (no wasm at root; wasm.rs excluded)
-  // (B2, B8). NOTE: avoid mentioning the forbidden token names in comments,
-  // because B2/B8 do not strip comments before matching.
+  // (B2, B8). Comments are stripped before matching; these fixtures still keep
+  // forbidden tokens in code positions so any detection regression is caught.
   mkdirSync(join(tmpRoot, "crates/editor-application/src"), { recursive: true });
   writeFileSync(
     join(tmpRoot, "crates/editor-application/src/lib.rs"),
@@ -431,6 +431,58 @@ const tests: TestCase[] = [
       writeFileSync(
         join(tmpRoot, "crates/editor-application/src/lib.rs"),
         "use web_sys::console;\n",
+      );
+    },
+  },
+
+  {
+    name: "B8: comment-only mentions of wasm tokens in editor-model are ignored",
+    violationsExpected: 0,
+    fixture: () => {
+      happyPathFixture();
+      writeFileSync(
+        join(tmpRoot, "crates/editor-model/src/lib.rs"),
+        "//! editor-model docs mention #[wasm_bindgen], web_sys:: and js_sys::\n" +
+          "/// #[wasm_bindgen] in a doc comment does not count\n" +
+          "// use wasm_bindgen::prelude::*;\n" +
+          "/* block comment: web_sys::console and js_sys::Object */\n" +
+          "pub struct LocalId(String);\n",
+      );
+    },
+  },
+  {
+    name: "B8: comment-only mentions of wasm tokens in editor-protocol are ignored",
+    violationsExpected: 0,
+    fixture: () => {
+      happyPathFixture();
+      writeFileSync(
+        join(tmpRoot, "crates/editor-protocol/src/lib.rs"),
+        "//! protocol docs mention wasm_bindgen, web_sys and js_sys\n" +
+          "/// use js_sys::Object;\n" +
+          "/* #[wasm_bindgen] web_sys::console */\n" +
+          "pub struct SceneId(String);\n",
+      );
+    },
+  },
+  {
+    name: "B8: real #[wasm_bindgen] attribute in editor-model still counts",
+    violationsExpected: 1,
+    fixture: () => {
+      happyPathFixture();
+      writeFileSync(
+        join(tmpRoot, "crates/editor-model/src/lib.rs"),
+        "#[wasm_bindgen]\npub fn exported() {}\npub struct LocalId(String);\n",
+      );
+    },
+  },
+  {
+    name: "B8: real web_sys usage in editor-protocol still counts",
+    violationsExpected: 1,
+    fixture: () => {
+      happyPathFixture();
+      writeFileSync(
+        join(tmpRoot, "crates/editor-protocol/src/lib.rs"),
+        "use web_sys::console;\npub struct SceneId(String);\n",
       );
     },
   },
