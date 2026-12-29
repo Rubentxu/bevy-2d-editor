@@ -1486,6 +1486,20 @@ async function doInitEngine(
     emitSceneChanged();
     return result;
   };
+  // TASK-765: select a Sprite Studio frame by reference + revision and
+  // upsert its provenance source into the atlas plan (plan only; host
+  // writes crop/sheet files).
+  bridgeApi.atlas_studio_add_sprite_frame = (
+    frame: number,
+    expectedSpriteRevision?: string | null,
+  ) => {
+    const result = wasm.atlas_studio_add_sprite_frame(
+      frame,
+      expectedSpriteRevision ?? null,
+    );
+    emitSceneChanged();
+    return result;
+  };
   bridgeApi.atlas_studio_remove_source = (id: string) => {
     const result = wasm.atlas_studio_remove_source(id);
     emitSceneChanged();
@@ -1667,6 +1681,11 @@ async function doInitEngine(
   };
   bridgeApi.sprite_studio_flip_frame = (frame: number, vertical: boolean) => {
     const result = wasm.sprite_studio_flip_frame(frame, vertical);
+    emitSceneChanged();
+    return result;
+  };
+  bridgeApi.sprite_studio_clear = () => {
+    const result = wasm.sprite_studio_clear();
     emitSceneChanged();
     return result;
   };

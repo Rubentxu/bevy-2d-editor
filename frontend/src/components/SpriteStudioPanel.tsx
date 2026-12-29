@@ -82,9 +82,13 @@ interface BridgeResult {
   ok: boolean;
   error?: string;
   state?: SpriteState | null;
+  revision?: string | null;
   width?: number;
   height?: number;
   pixels?: RgbaTuple[];
+  upsert?: string;
+  source_id?: string;
+  sprite_revision?: string;
 }
 
 /** One captured pointer stroke, pinned to the frame/layer it started on. */
@@ -207,6 +211,7 @@ export default function SpriteStudioPanel({
   onClose: () => void;
 }) {
   const [state, setState] = useState<SpriteState | null>(null);
+  const [spriteRevision, setSpriteRevision] = useState<string | null>(null);
   const [flat, setFlat] = useState<FlatFrameView | null>(null);
   const [thumbs, setThumbs] = useState<Array<FlatView | null>>([]);
   const [status, setStatus] = useState<string | null>(null);
@@ -293,6 +298,9 @@ export default function SpriteStudioPanel({
     const result = bridgeCall("get_sprite_studio");
     const next: SpriteState | null = result.state ?? null;
     setState(next);
+    setSpriteRevision(
+      typeof result.revision === "string" ? result.revision : null,
+    );
     if (!next) {
       setFlat(null);
       setThumbs([]);
@@ -490,6 +498,31 @@ export default function SpriteStudioPanel({
     URL.revokeObjectURL(url);
     setEdited(false);
     setStatus("Exported sprite sidecar JSON");
+  };
+
+  // TASK-765: send the selected frame to the atlas preserving its
+  // provenance (reference + sprite revision). The bridge selects the
+  // frame in Rust, binds its flattened pixels and upserts the source
+  // so retries never duplicate it; the plan is computed here, while
+  // writing crop/sheet files is delegated to the native host.
+  const handleSendToAtlas = () => {
+    if (!doc) {
+      setStatus("Sprite studio unavailable: no document to send");
+      return;
+    }
+    const result = bridgeCall(
+      "atlas_studio_add_sprite_frame",
+      safeFrameIndex,
+      spriteRevision,
+    );
+    if (result.ok) {
+      const upsert = String(result.upsert ?? "added");
+      setStatus(
+        `Frame ${safeFrameIndex + 1} → Atlas (${upsert}): ${doc.width}×${doc.height} · revisión ${String(result.sprite_revision ?? spriteRevision ?? "").slice(0, 12)}… · plan calculado en Rust; escritura delegada al host`,
+      );
+    } else {
+      setStatus(`Send to Atlas failed: ${result.error}`);
+    }
   };
 
   const handleAddFrame = () => {
@@ -1293,6 +1326,14 @@ export default function SpriteStudioPanel({
                 }
               >
                 Flip H
+              </button>
+              <button
+                type="button"
+                data-testid="sprite-send-to-atlas"
+                onClick={handleSendToAtlas}
+                title="Enviar el fotograma actual al Atlas conservando referencia y revisión de origen"
+              >
+                Enviar a Atlas
               </button>
             </div>
           </main>

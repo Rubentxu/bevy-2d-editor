@@ -26,11 +26,24 @@
 import { useCallback, useEffect, useState } from "react";
 import { getBridgeFn } from "../services/EditorGateway";
 
+interface AtlasProvenanceView {
+  reference: string;
+  frame: number;
+  revision: string;
+}
+
 interface AtlasSourceView {
   id: string;
   source_size?: { w: number; h: number };
   trim_size?: { w: number; h: number };
   content_hash?: string;
+  provenance?: AtlasProvenanceView | null;
+}
+
+interface SourceStatusView {
+  id: string;
+  status: string;
+  current_revision?: string;
 }
 
 interface PackedFrameView {
@@ -135,6 +148,9 @@ export default function AtlasStudioPanel({ onClose }: { onClose: () => void }) {
   const [occupancy, setOccupancy] = useState<number | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const [selectedSource, setSelectedSource] = useState<string | null>(null);
+  const [sourceStatuses, setSourceStatuses] = useState<
+    Record<string, SourceStatusView>
+  >({});
   const [zoom, setZoom] = useState(DEFAULT_ZOOM);
   const [addId, setAddId] = useState("");
   const [addW, setAddW] = useState("32");
@@ -156,6 +172,13 @@ export default function AtlasStudioPanel({ onClose }: { onClose: () => void }) {
       if (!result.ok) {
         setStatus(`Atlas edit failed: ${result.error ?? "unknown error"}`);
         return;
+      }
+      if (Array.isArray(result.source_statuses)) {
+        const map: Record<string, SourceStatusView> = {};
+        for (const entry of result.source_statuses as SourceStatusView[]) {
+          if (entry && typeof entry.id === "string") map[entry.id] = entry;
+        }
+        setSourceStatuses(map);
       }
       if ("state" in result) {
         const next = (result.state as AtlasState | null) ?? null;
@@ -319,6 +342,12 @@ export default function AtlasStudioPanel({ onClose }: { onClose: () => void }) {
             {sources.map((s) => {
               const frame = frameFor(s.id);
               const selected = selectedSource === s.id;
+              const prov = s.provenance ?? null;
+              const statusEntry = sourceStatuses[s.id];
+              const originStatus =
+                statusEntry?.status ?? (prov ? "external" : "manual");
+              const stale = originStatus === "outdated";
+              const removed = originStatus === "origin_removed";
               return (
                 <li
                   key={s.id}
@@ -332,6 +361,8 @@ export default function AtlasStudioPanel({ onClose }: { onClose: () => void }) {
                   <button
                     type="button"
                     data-testid={`atlas-source-${s.id}`}
+                    data-origin-status={originStatus}
+                    data-stale={stale ? "true" : "false"}
                     aria-pressed={selected}
                     onClick={() => setSelectedSource(s.id)}
                     style={{
@@ -345,6 +376,39 @@ export default function AtlasStudioPanel({ onClose }: { onClose: () => void }) {
                     {frame
                       ? ` · hoja ${frame.atlas_index} (${frame.atlas_rect.x}, ${frame.atlas_rect.y})`
                       : ""}
+                    {prov && (
+                      <span
+                        data-testid={`atlas-source-provenance-${s.id}`}
+                        style={{ display: "block", fontSize: 10, opacity: 0.8 }}
+                      >
+                        origen {prov.reference}#{prov.frame} · rev{" "}
+                        {prov.revision.slice(0, 12)}… · píxeles{" "}
+                        {s.content_hash
+                          ? `${s.content_hash.slice(0, 12)}…`
+                          : "sin hash"}
+                      </span>
+                    )}
+                    {(stale || removed || originStatus === "current") && (
+                      <span
+                        data-testid={`atlas-source-status-${s.id}`}
+                        data-status={originStatus}
+                        style={{
+                          display: "block",
+                          fontSize: 10,
+                          fontWeight: 600,
+                          color:
+                            stale || removed
+                              ? "var(--color-warn, #f5c451)"
+                              : "var(--color-ok, #8fd694)",
+                        }}
+                      >
+                        {stale
+                          ? "Fuente desactualizada — el origen cambió de revisión"
+                          : removed
+                            ? "Origen retirado — no se puede refrescar"
+                            : "Fuente vigente"}
+                      </span>
+                    )}
                   </button>
                   <button
                     type="button"
@@ -439,6 +503,30 @@ export default function AtlasStudioPanel({ onClose }: { onClose: () => void }) {
                 ? `Plan vigente — ${plan.sheets.length} hoja(s), ${plan.frames.length} frame(s).`
                 : "Sin plan — añade frames y pulsa Repack."}
           </p>
+          <section
+            data-testid="atlas-delegated-write"
+            aria-label="Plan y escritura delegada"
+            style={{
+              margin: "0 0 6px",
+              padding: "6px 8px",
+              border: "1px solid #44445a",
+              background: "#232330",
+              fontSize: 11,
+              lineHeight: 1.45,
+            }}
+          >
+            <strong>Plan Rust (cálculo) · escritura delegada al host.</strong>{" "}
+            Esta vista calcula el plan (geometría, ocupación y vínculo de
+            píxeles/revisión) en Rust y no escribe archivos en disco. La
+            escritura de recortes y hojas se delega al host con{" "}
+            <code>
+              editor-scene-cli sprite-to-atlas --project-dir &lt;proyecto&gt;
+              --sprite &lt;sprite.sprite.json&gt; --frame &lt;n&gt;
+              --expected-revision &lt;rev&gt; --output-dir
+              &lt;proyecto&gt;/atlas-sources
+            </code>{" "}
+            y <code>editor-scene-cli atlas-pack ...</code>.
+          </section>
 
           {plan ? (
             <>
