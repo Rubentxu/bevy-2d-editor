@@ -200,6 +200,13 @@ entries:
 # previously-documented thread_local has been migrated to the
 # `EditorSession` composition root (ADR-0057). Entries are grouped
 # by the milestone that retired them.
+  # TASK-776 (Sound Studio) — process-local WASM studio session.
+  - name: AUDIO_STUDIO_SESSION
+    kind: static
+    declared_at: crates/editor-bevy/src/wasm_audio_studio.rs:25
+    owner: TASK-776
+    reason: "OnceLock<Mutex<SoundStudioSession>> holding the single Sound Studio session (recipe, preview transport and emission trace) for the editor instance; audio_studio_restart opens a new epoch in place without discarding the recipe. WASM bridge state only — every decision lives in the pure editor_model::audio_synth session."
+
 retired:
 
   # TASK-20 (dual-dispatch toggle) — kernel-only dispatch per ADR-0059.
@@ -288,6 +295,7 @@ retired:
     was_at: crates/editor-bevy/src/asset_state.rs:43
     retired_in: H2.4
     replacement: "EditorSession.asset_states[active_path].validation_issues"
+
 
   # TASK-12 (AppContainer unification) — editor-wasm store/session registration.
   - name: SESSION

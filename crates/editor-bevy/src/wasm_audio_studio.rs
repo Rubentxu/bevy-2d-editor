@@ -22,10 +22,10 @@ use editor_model::audio_synth::{
 use serde_json::{Value, json};
 use wasm_bindgen::prelude::*;
 
-static SESSION: OnceLock<Mutex<SoundStudioSession>> = OnceLock::new();
+static AUDIO_STUDIO_SESSION: OnceLock<Mutex<SoundStudioSession>> = OnceLock::new();
 
 fn session() -> MutexGuard<'static, SoundStudioSession> {
-    SESSION
+    AUDIO_STUDIO_SESSION
         .get_or_init(|| {
             Mutex::new(SoundStudioSession::new(SoundRecipe::default_pickup()))
         })
