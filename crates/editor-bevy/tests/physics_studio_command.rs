@@ -5,6 +5,12 @@
 //! so collider authoring/rebake undo/redo ride the document
 //! operation log exactly like entity commands. An invalid state is
 //! rejected before any mutation.
+//!
+//! TASK-772: a studio vertex drag is the atomic model operation
+//! (`move_collider_vertex`, edit + rebake) committed as exactly one
+//! `SetPhysicsStudioState`, so one undo restores source, baked
+//! polygons and hash together; an invalid drag is refused by the
+//! model op before any commit and the last valid state survives.
 
 use std::collections::BTreeMap;
 
@@ -145,4 +151,62 @@ fn invalid_physics_studio_state_is_rejected_without_mutation() {
     );
     assert!(result.is_err(), "hash mismatch must fail loud");
     assert!(doc.physics_studio().is_none(), "document still untouched");
+}
+
+#[test]
+fn vertex_drag_is_one_command_and_one_undo() {
+    let mut doc = empty_doc();
+    let first = state_with(vec![ground_collider()]);
+    processor::apply(
+        &mut doc,
+        &Command::SetPhysicsStudioState {
+            state: Some(first.clone()),
+        },
+    )
+    .expect("initial commit");
+    let first_hash = first.colliders[0].bake_hash.clone();
+
+    // One studio drag: edit + rebake in the model, one commit.
+    let mut dragged = first.clone();
+    dragged
+        .move_collider_vertex(
+            &StableId::new("ground-body"),
+            0,
+            2,
+            Vec2::new(12.0, 2.0),
+        )
+        .expect("valid drag");
+    let inverse = processor::apply(
+        &mut doc,
+        &Command::SetPhysicsStudioState {
+            state: Some(dragged),
+        },
+    )
+    .expect("drag commit");
+    let after = doc.physics_studio().expect("state stored");
+    assert_ne!(after.colliders[0].bake_hash, first_hash);
+    assert!(!after.colliders[0].is_stale());
+
+    // Exactly one undo restores the pre-drag state (hash included).
+    processor::apply(&mut doc, &inverse).expect("one undo");
+    let restored = doc.physics_studio().expect("state after undo");
+    assert_eq!(restored, first, "single undo restores source+bake+hash");
+
+    // An invalid drag (vertex 2 onto vertex 0) is refused by the
+    // model op naming the vertex; nothing reaches the processor
+    // and the document keeps the last valid state (TASK-772 AC3).
+    let mut broken = first.clone();
+    let err = broken
+        .move_collider_vertex(&StableId::new("ground-body"), 0, 2, Vec2::new(0.0, 0.0))
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("vertex 2"),
+        "refusal names the vertex: {err}"
+    );
+    assert_eq!(broken, first, "model state untouched by refused drag");
+    assert_eq!(
+        doc.physics_studio(),
+        Some(first),
+        "document keeps the last valid result"
+    );
 }
