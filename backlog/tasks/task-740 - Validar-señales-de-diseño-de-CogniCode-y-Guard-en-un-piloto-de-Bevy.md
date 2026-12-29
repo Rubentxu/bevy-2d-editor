@@ -1,9 +1,10 @@
 ---
 id: TASK-740
 title: Validar señales de diseño de CogniCode y Guard en un piloto de Bevy
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-28T21:48:43Z'
+updated_date: '2026-12-29T00:16:08Z'
 labels:
   - r26
   - r26-b51
@@ -40,7 +41,13 @@ Entregar revisión exacta, pruebas ejecutadas y resultado por AC, evidencia de e
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Ejecutar proveedor real solo si identidad/coverage/fixtures externos acreditados; conservar pin hasta comparación explicada, reportar NOT_RUN/limitación si no hay agente/proveedor.
-- [ ] #2 Salida por señal rule/path/span/symbol/evidence/confidence/coverage y contraejemplo; revisar 7 fixtures piloto y ejemplos Bevy antes/después, no tratar candidatos como equivalencia.
-- [ ] #3 Verificación de Bevy por tests/fitness nativos; informe Verified Change Review orientativo con diagrama de owners/dependencias y resultados atribuidos; ningún hallazgo crea tarea/cierra gate automáticamente.
+- [x] #1 Ejecutar proveedor real solo si identidad/coverage/fixtures externos acreditados; conservar pin hasta comparación explicada, reportar NOT_RUN/limitación si no hay agente/proveedor.
+- [x] #2 Salida por señal rule/path/span/symbol/evidence/confidence/coverage y contraejemplo; revisar 7 fixtures piloto y ejemplos Bevy antes/después, no tratar candidatos como equivalencia.
+- [x] #3 Verificación de Bevy por tests/fitness nativos; informe Verified Change Review orientativo con diagrama de owners/dependencias y resultados atribuidos; ningún hallazgo crea tarea/cierra gate automáticamente.
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Cerrada con decisión «no adoptar»; integrada como 6508ff5 (candidato 65906e5 de worktree aislado vía índice temporal): informe y packs de medición bajo tools/cogni-guard-pilot/, sin wiring ni gates (Guard queda como asesor manual según política). Evidencia del piloto (CogniCode 0.109.0, Guard 0.27.5, self-cert 6/6+6/6+10/10): capas Guard vacuas en este layout (caller_namespace no acota por crate: 181 FP sobre editor-bevy/src, 34 en el piloto); métricas por símbolo sin señal de tamaño de fichero; CogniCode en fallback tree-sitter partial con audit 0/3 precisión e impact con falso negativo en RuntimeService; SRP cyclomatic_max25: 4 hotspots candidatos, no defectos. Nativo en la misma revisión verde (runtime_batch628 3/3, runtime_inspect627 30/30). NOT_RUN honestos: LSP --trust-workspace, guard check (por política), explain inalcanzable, SEM-DUP/EFFECT/TEST sin detector, ONTO 0 aristas.
+<!-- SECTION:FINAL_SUMMARY:END -->
