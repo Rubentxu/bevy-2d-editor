@@ -261,68 +261,6 @@ pub(crate) fn merge_validation_catalog(
     merged
 }
 
-#[cfg(test)]
-mod merge_tests {
-    use super::merge_validation_catalog;
-    use editor_model::scene_asset::SceneAssetRole;
-    use editor_model::scene_asset_catalog::{SceneAssetCatalog, SceneAssetCatalogEntry};
-
-    fn entry(asset_id: &str, logical_path: &str) -> SceneAssetCatalogEntry {
-        SceneAssetCatalogEntry {
-            asset_id: asset_id.to_string(),
-            logical_path: logical_path.to_string(),
-            role: SceneAssetRole::Level,
-            current_version: 1,
-            tags: Vec::new(),
-            created_at: 0,
-            updated_at: 0,
-            preview_resource: None,
-        }
-    }
-
-    fn catalog_with(entries: &[(&str, &str)]) -> SceneAssetCatalog {
-        let mut catalog = SceneAssetCatalog::default();
-        for (id, path) in entries {
-            catalog
-                .register(entry(id, path))
-                .expect("fixture registers");
-        }
-        catalog
-    }
-
-    #[test]
-    fn merged_catalog_resolves_session_levels_and_world_entries() {
-        // TASK-770 AC3: a level asset registered only in the session
-        // catalog resolves after the merge (so its later deletion is
-        // observable), and world entries still resolve.
-        let world_catalog = catalog_with(&[("world-770", "task770-world")]);
-        let session_catalog = catalog_with(&[("lvl-b", "task770/dest-b")]);
-
-        let merged = merge_validation_catalog(&world_catalog, Some(&session_catalog));
-        assert_eq!(merged.resolve_path("task770/dest-b"), Some("lvl-b"));
-        assert_eq!(merged.resolve_path("task770-world"), Some("world-770"));
-    }
-
-    #[test]
-    fn merged_catalog_without_session_keeps_world_only_behaviour() {
-        let world_catalog = catalog_with(&[("world-770", "task770-world")]);
-
-        let merged = merge_validation_catalog(&world_catalog, None);
-        assert_eq!(merged.resolve_path("task770-world"), Some("world-770"));
-        assert_eq!(merged.resolve_path("task770/dest-b"), None);
-    }
-
-    #[test]
-    fn merged_catalog_session_entry_wins_conflicts() {
-        let world_catalog = catalog_with(&[("same-id", "world/path")]);
-        let session_catalog = catalog_with(&[("same-id", "session/path")]);
-
-        let merged = merge_validation_catalog(&world_catalog, Some(&session_catalog));
-        assert_eq!(merged.resolve_path("session/path"), Some("same-id"));
-        assert_eq!(merged.resolve_path("world/path"), None);
-    }
-}
-
 /// Place a level already in the active world at the given position.
 pub fn place_level_in_world(level_id: &str, x: f32, y: f32) -> Result<WorldSummary, String> {
     with_world_doc_mut(|doc| {
@@ -752,4 +690,66 @@ pub(crate) async fn update_project_metadata_for_world(
         .await
         .map_err(|e| JsValue::from_str(&e))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod merge_tests {
+    use super::merge_validation_catalog;
+    use editor_model::scene_asset::SceneAssetRole;
+    use editor_model::scene_asset_catalog::{SceneAssetCatalog, SceneAssetCatalogEntry};
+
+    fn entry(asset_id: &str, logical_path: &str) -> SceneAssetCatalogEntry {
+        SceneAssetCatalogEntry {
+            asset_id: asset_id.to_string(),
+            logical_path: logical_path.to_string(),
+            role: SceneAssetRole::Level,
+            current_version: 1,
+            tags: Vec::new(),
+            created_at: 0,
+            updated_at: 0,
+            preview_resource: None,
+        }
+    }
+
+    fn catalog_with(entries: &[(&str, &str)]) -> SceneAssetCatalog {
+        let mut catalog = SceneAssetCatalog::default();
+        for (id, path) in entries {
+            catalog
+                .register(entry(id, path))
+                .expect("fixture registers");
+        }
+        catalog
+    }
+
+    #[test]
+    fn merged_catalog_resolves_session_levels_and_world_entries() {
+        // TASK-770 AC3: a level asset registered only in the session
+        // catalog resolves after the merge (so its later deletion is
+        // observable), and world entries still resolve.
+        let world_catalog = catalog_with(&[("world-770", "task770-world")]);
+        let session_catalog = catalog_with(&[("lvl-b", "task770/dest-b")]);
+
+        let merged = merge_validation_catalog(&world_catalog, Some(&session_catalog));
+        assert_eq!(merged.resolve_path("task770/dest-b"), Some("lvl-b"));
+        assert_eq!(merged.resolve_path("task770-world"), Some("world-770"));
+    }
+
+    #[test]
+    fn merged_catalog_without_session_keeps_world_only_behaviour() {
+        let world_catalog = catalog_with(&[("world-770", "task770-world")]);
+
+        let merged = merge_validation_catalog(&world_catalog, None);
+        assert_eq!(merged.resolve_path("task770-world"), Some("world-770"));
+        assert_eq!(merged.resolve_path("task770/dest-b"), None);
+    }
+
+    #[test]
+    fn merged_catalog_session_entry_wins_conflicts() {
+        let world_catalog = catalog_with(&[("same-id", "world/path")]);
+        let session_catalog = catalog_with(&[("same-id", "session/path")]);
+
+        let merged = merge_validation_catalog(&world_catalog, Some(&session_catalog));
+        assert_eq!(merged.resolve_path("session/path"), Some("same-id"));
+        assert_eq!(merged.resolve_path("world/path"), None);
+    }
 }
