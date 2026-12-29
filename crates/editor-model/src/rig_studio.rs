@@ -47,6 +47,15 @@
 //! model API (`add_instance` / `select_instance` / per-instance
 //! FK) is the tested surface R03 consumes.
 //!
+//! TASK-761: the animation tracks window reads a typed
+//! projection of the active clip ([`RigStudioState::animation_tracks`]):
+//! one row per (track, channel) keyed by bone [`StableId`] —
+//! never by display name or DOM label — with rotation rows as
+//! the editable lanes and the pelvis translation row marked
+//! query-only (consultation). Sampling stays the pure C08
+//! [`BoneClip::sample`] over the same clip `generate_walk_clip`
+//! baked and `set_active_clip` loads.
+//!
 //! TASK-258 (F01): canonical rig authority. The registries
 //! above are the *only* writable authority: every mutator edits
 //! the selected instance / its definition directly, and
@@ -66,7 +75,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use thiserror::Error;
 
-use crate::bone_clip::{BoneClip, BoneClipError};
+use crate::bone_clip::{BoneClip, BoneClipError, ClipChannel, LoopMode};
 use crate::document::{SceneDocument, Vec2};
 use crate::geometry::MeshGeometry;
 use crate::ids::StableId;
@@ -1185,6 +1194,161 @@ impl RigStudioState {
             .ok_or_else(|| RigStudioError::Invalid(format!("unknown bone clip '{name}'")))?;
         Ok(Some(clip.sample(t_ms)?))
     }
+
+    /// Typed projection of the selected instance's active clip
+    /// for the animation tracks window (TASK-761). One row per
+    /// (track, channel) with keys present, keyed by bone
+    /// [`StableId`]; the bone display name rides along as
+    /// presentation data only, so renaming a bone (or switching
+    /// UI language) can never change a track's identity.
+    /// Rotation rows are the editable lanes; every other channel
+    /// row — in the baked walk, the pelvis translation row — is
+    /// marked `query_only` (consultation). `Ok(None)` when no
+    /// clip is active. An unmigrated legacy state falls back to
+    /// its flat fields, mirroring [`Self::sample_active_clip`].
+    pub fn animation_tracks(&self) -> Result<Option<AnimationTracksView>, RigStudioError> {
+        let (skeleton, active, clips) = match self.selected_pair() {
+            Some((def, inst)) => (
+                &def.skeleton,
+                inst.active_clip.as_ref(),
+                inst.clips.as_slice(),
+            ),
+            None => (
+                &self.skeleton,
+                self.active_clip.as_ref(),
+                self.clips.as_slice(),
+            ),
+        };
+        let Some(name) = active else {
+            return Ok(None);
+        };
+        let clip = clips
+            .iter()
+            .find(|c| &c.name == name)
+            .ok_or_else(|| RigStudioError::Invalid(format!("unknown bone clip '{name}'")))?;
+        let bone_name = |id: &StableId| {
+            skeleton
+                .bones
+                .iter()
+                .find(|b| &b.id == id)
+                .map(|b| b.name.clone())
+                .unwrap_or_default()
+        };
+        let mut tracks = Vec::new();
+        for track in &clip.tracks {
+            let channels: [(ClipChannel, Vec<AnimationTrackKey>); 3] = [
+                (
+                    ClipChannel::Rotation,
+                    track
+                        .rotation
+                        .iter()
+                        .map(|k| AnimationTrackKey {
+                            time_ms: k.time_ms,
+                            rotation_rad: Some(k.rotation_rad),
+                            translation: None,
+                            scale: None,
+                        })
+                        .collect(),
+                ),
+                (
+                    ClipChannel::Translation,
+                    track
+                        .translation
+                        .iter()
+                        .map(|k| AnimationTrackKey {
+                            time_ms: k.time_ms,
+                            rotation_rad: None,
+                            translation: Some(k.translation),
+                            scale: None,
+                        })
+                        .collect(),
+                ),
+                (
+                    ClipChannel::Scale,
+                    track
+                        .scale
+                        .iter()
+                        .map(|k| AnimationTrackKey {
+                            time_ms: k.time_ms,
+                            rotation_rad: None,
+                            translation: None,
+                            scale: Some(k.scale),
+                        })
+                        .collect(),
+                ),
+            ];
+            for (channel, keys) in channels {
+                if keys.is_empty() {
+                    continue;
+                }
+                tracks.push(AnimationTrackRow {
+                    bone: track.bone.clone(),
+                    bone_name: bone_name(&track.bone),
+                    channel,
+                    query_only: channel != ClipChannel::Rotation,
+                    keys,
+                });
+            }
+        }
+        Ok(Some(AnimationTracksView {
+            clip_name: clip.name.clone(),
+            duration_ms: clip.duration_ms,
+            loop_mode: clip.loop_mode,
+            tracks,
+        }))
+    }
+}
+
+/// One typed key inside an [`AnimationTrackRow`] (TASK-761):
+/// exactly the channel field of the row's channel is `Some`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AnimationTrackKey {
+    /// Key time in milliseconds from clip start.
+    pub time_ms: f32,
+    /// Rotation value (radians) on rotation rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotation_rad: Option<f32>,
+    /// Translation value (parent space) on translation rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub translation: Option<crate::composition::RigPoint>,
+    /// Scale value on scale rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale: Option<Vec2>,
+}
+
+/// One (bone, channel) lane of the animation tracks window
+/// (TASK-761). Identity is `bone` ([`StableId`]); `bone_name` is
+/// display data only. `query_only` rows (every non-rotation
+/// channel, e.g. the baked pelvis translation) are consultation
+/// lanes in this window, never key-edit surfaces.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AnimationTrackRow {
+    /// Bone this lane animates (stable identity).
+    pub bone: StableId,
+    /// Bone display name at projection time (presentation only).
+    pub bone_name: String,
+    /// Typed animation channel of this lane.
+    pub channel: ClipChannel,
+    /// Consultation lane when `true` (non-rotation channels).
+    pub query_only: bool,
+    /// Typed keys of this lane, in clip order.
+    pub keys: Vec<AnimationTrackKey>,
+}
+
+/// The active clip as the animation tracks window consumes it
+/// (TASK-761): clip identity, duration and loop mode plus the
+/// typed per-channel track rows.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AnimationTracksView {
+    /// Active clip name.
+    pub clip_name: String,
+    /// Clip duration in milliseconds.
+    pub duration_ms: f32,
+    /// How sample times outside `[0, duration]` resolve.
+    pub loop_mode: LoopMode,
+    /// Typed track rows (rotation lanes first per bone, in clip
+    /// track order).
+    pub tracks: Vec<AnimationTrackRow>,
 }
 
 impl SceneDocument {
@@ -1730,6 +1894,161 @@ mod tests {
         let (def, inst) = state.resolve_instance(&second).unwrap();
         assert_eq!(def.id, def_id);
         assert_eq!(inst.id, second);
+    }
+
+    #[test]
+    fn task761_generate_and_set_active_clip_produce_same_clip_and_sampling() {
+        // TASK-761 AC2: `generate_walk_clip` (which loads the clip
+        // active) and an explicit unload+reload through
+        // `set_active_clip` land on the identical clip, and Rust
+        // sampling of both paths agrees at 0 / mid / final under
+        // the clip's own loop mode.
+        let mut generated = biped();
+        generated.generate_walk_clip("walk").unwrap();
+        let duration = generated
+            .clips
+            .iter()
+            .find(|c| c.name == "walk")
+            .unwrap()
+            .duration_ms;
+        assert!(duration > 0.0);
+
+        let mut reloaded = biped();
+        reloaded.generate_walk_clip("walk").unwrap();
+        reloaded.set_active_clip(None).unwrap();
+        assert_eq!(reloaded.active_clip, None);
+        reloaded.set_active_clip(Some("walk")).unwrap();
+
+        assert_eq!(reloaded.clips, generated.clips);
+        assert_eq!(reloaded.active_clip, generated.active_clip);
+        assert_eq!(reloaded.selected_instance, generated.selected_instance);
+
+        let mid = duration / 2.0;
+        for t in [0.0, mid, duration] {
+            let a = generated.sample_active_clip(t).unwrap().expect("pose");
+            let b = reloaded.sample_active_clip(t).unwrap().expect("pose");
+            assert_eq!(a, b, "sampling diverged at t={t} ms");
+        }
+        // The baked walk loops: sampling at the final instant
+        // wraps to the initial pose under the same loop mode.
+        let clip = generated.clips.iter().find(|c| c.name == "walk").unwrap();
+        assert_eq!(clip.loop_mode, crate::bone_clip::LoopMode::Loop);
+        assert_eq!(
+            generated.sample_active_clip(duration).unwrap(),
+            generated.sample_active_clip(0.0).unwrap()
+        );
+        assert_ne!(
+            generated.sample_active_clip(mid).unwrap(),
+            generated.sample_active_clip(0.0).unwrap(),
+            "mid-cycle pose must differ from the initial pose"
+        );
+    }
+
+    #[test]
+    fn task761_animation_tracks_projection_is_typed_with_pelvis_translation_as_query() {
+        // TASK-761 AC1 (domain side): the tracks window reads a
+        // typed projection of the active clip — twelve rotation
+        // tracks plus the pelvis translation track identified as
+        // query-only (consultation, not an editable rotation lane).
+        let mut state = biped();
+        state.generate_walk_clip("walk").unwrap();
+        let view = state.animation_tracks().unwrap().expect("active clip");
+        assert_eq!(view.clip_name, "walk");
+        assert_eq!(view.loop_mode, crate::bone_clip::LoopMode::Loop);
+        let clip = state.clips.iter().find(|c| c.name == "walk").unwrap();
+        assert_eq!(view.duration_ms, clip.duration_ms);
+
+        let rotation_rows: Vec<_> = view
+            .tracks
+            .iter()
+            .filter(|r| r.channel == crate::bone_clip::ClipChannel::Rotation)
+            .collect();
+        assert_eq!(rotation_rows.len(), 12, "twelve rotation tracks");
+        assert!(
+            rotation_rows.iter().all(|r| !r.query_only),
+            "rotation rows are the editable lanes"
+        );
+        assert!(
+            rotation_rows.iter().all(|r| !r.keys.is_empty()),
+            "every rotation row carries typed keys"
+        );
+
+        let query_rows: Vec<_> = view.tracks.iter().filter(|r| r.query_only).collect();
+        assert_eq!(query_rows.len(), 1, "exactly one consultation row");
+        assert_eq!(query_rows[0].bone.as_str(), "pelvis");
+        assert_eq!(
+            query_rows[0].channel,
+            crate::bone_clip::ClipChannel::Translation
+        );
+        assert!(
+            query_rows[0]
+                .keys
+                .iter()
+                .all(|k| k.translation.is_some() && k.rotation_rad.is_none()),
+            "pelvis query keys carry typed translations"
+        );
+        // Track identity is the bone StableId, never the display name.
+        for row in &view.tracks {
+            let bone = state
+                .skeleton
+                .bones
+                .iter()
+                .find(|b| b.id == row.bone)
+                .expect("row bone exists in skeleton");
+            assert_eq!(row.bone_name, bone.name);
+        }
+    }
+
+    #[test]
+    fn task761_renaming_a_bone_does_not_change_track_identity_or_sampling() {
+        // TASK-761 AC4 (domain side): bone display names are
+        // presentation data. Renaming bones in the canonical
+        // definition changes neither track identities (StableIds)
+        // nor sampled poses.
+        let mut state = biped();
+        state.generate_walk_clip("walk").unwrap();
+        let before = state.animation_tracks().unwrap().expect("view");
+        let pose_before = state.sample_active_clip(100.0).unwrap().expect("pose");
+
+        let def_id = state.definitions[0].id.clone();
+        {
+            let def = state.definition_mut(&def_id).unwrap();
+            for bone in &mut def.skeleton.bones {
+                if bone.id.as_str() == "pelvis" {
+                    bone.name = "PelvisRenamed".to_string();
+                }
+                if bone.id.as_str() == "thigh_left" {
+                    bone.name = "ThighLeftRenamed".to_string();
+                }
+            }
+        }
+        state.refresh_compat_view();
+        state.validate().unwrap();
+
+        let after = state.animation_tracks().unwrap().expect("view");
+        let ids_before: Vec<(&StableId, crate::bone_clip::ClipChannel)> = before
+            .tracks
+            .iter()
+            .map(|r| (&r.bone, r.channel))
+            .collect();
+        let ids_after: Vec<(&StableId, crate::bone_clip::ClipChannel)> = after
+            .tracks
+            .iter()
+            .map(|r| (&r.bone, r.channel))
+            .collect();
+        assert_eq!(ids_before, ids_after, "track identities survive a rename");
+        assert!(
+            after
+                .tracks
+                .iter()
+                .any(|r| r.bone.as_str() == "pelvis" && r.bone_name == "PelvisRenamed"),
+            "display name follows the rename while the id stays"
+        );
+        assert_eq!(
+            state.sample_active_clip(100.0).unwrap().expect("pose"),
+            pose_before,
+            "renaming a bone must not change sampled poses"
+        );
     }
 
     #[test]
