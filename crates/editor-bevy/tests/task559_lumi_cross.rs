@@ -173,6 +173,51 @@ fn repeat(tok: &str, n: usize) -> String {
     std::iter::repeat_n(tok, n).collect::<Vec<_>>().join(",")
 }
 
+/// Tolerancia numérica al comparar `player=(x,y)`: la posición se
+/// acumula en `f32` tick a tick (p. ej. `300.00003` en lugar de `300`),
+/// así que la comparación literal del texto es frágil (TASK-752).
+const PLAYER_POS_TOLERANCE: f32 = 1e-2;
+
+/// Línea `RESULT outcome=... score=X/Y ticks=N player=(x,y)` parseada.
+struct PlayResult<'a> {
+    outcome: &'a str,
+    score: &'a str,
+    ticks: &'a str,
+    player: (f32, f32),
+}
+
+fn parse_result_line(line: &str) -> Option<PlayResult<'_>> {
+    let mut tokens = line.split_whitespace();
+    if tokens.next()? != "RESULT" {
+        return None;
+    }
+    let mut outcome = None;
+    let mut score = None;
+    let mut ticks = None;
+    let mut player = None;
+    for token in tokens {
+        let (key, value) = token.split_once('=')?;
+        match key {
+            "outcome" => outcome = Some(value),
+            "score" => score = Some(value),
+            "ticks" => ticks = Some(value),
+            "player" => {
+                let inner = value.strip_prefix('(')?.strip_suffix(')')?;
+                let (x, y) = inner.split_once(',')?;
+                player = Some((x.parse::<f32>().ok()?, y.parse::<f32>().ok()?));
+            }
+            // El CLI añade campos informativos extra (p. ej. `scene=...`).
+            _ => {}
+        }
+    }
+    Some(PlayResult {
+        outcome: outcome?,
+        score: score?,
+        ticks: ticks?,
+        player: player?,
+    })
+}
+
 fn check_play(
     label: &str,
     mode_args: &[String],
@@ -192,9 +237,30 @@ fn check_play(
         code, expect_exit,
         "{label}: exit {expect_exit} expected, got {code}; output:\n{out}"
     );
+    let expected = parse_result_line(expect_result).unwrap_or_else(|| {
+        panic!("{label}: expected RESULT unparseable: `{expect_result}`; output:\n{out}")
+    });
+    let actual_line = out
+        .lines()
+        .find(|line| line.starts_with("RESULT "))
+        .unwrap_or_else(|| {
+            panic!("{label}: no RESULT line in output; expected `{expect_result}`; output:\n{out}")
+        });
+    let actual = parse_result_line(actual_line).unwrap_or_else(|| {
+        panic!(
+            "{label}: RESULT line unparseable: `{actual_line}`; expected `{expect_result}`; output:\n{out}"
+        )
+    });
+    let (expect_x, expect_y) = expected.player;
+    let (actual_x, actual_y) = actual.player;
+    let position_matches = (expect_x - actual_x).abs() <= PLAYER_POS_TOLERANCE
+        && (expect_y - actual_y).abs() <= PLAYER_POS_TOLERANCE;
     assert!(
-        out.contains(expect_result),
-        "{label}: expected `{expect_result}`; output:\n{out}"
+        actual.outcome == expected.outcome
+            && actual.score == expected.score
+            && actual.ticks == expected.ticks
+            && position_matches,
+        "{label}: expected `{expect_result}`, got `{actual_line}`; output:\n{out}"
     );
     out
 }
