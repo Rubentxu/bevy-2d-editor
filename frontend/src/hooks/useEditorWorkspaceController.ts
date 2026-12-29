@@ -50,9 +50,31 @@ import type { ValidatedBackup } from "../services/project-backup";
  * Save/Discard always continues to the intended target and Cancel
  * always clears it without switching.
  */
+/**
+ * TASK-757: where an asset-authoring visit returns when the user
+ * leaves ("Volver"). Only the World Workspace sets an origin today:
+ * opening a level from the world keeps the originating level id so
+ * Volver lands back on the same World node (its workspace state and
+ * framing are preserved by the world session snapshot).
+ */
+export interface AssetReturnOrigin {
+  mode: "world";
+  levelId: string;
+}
+
 export type DocumentTarget =
   | { type: "mode"; mode: EditorMode }
-  | { type: "asset"; assetId: string }
+  | {
+      type: "asset";
+      assetId: string;
+      /**
+       * TASK-757: origin to apply when this deferred target lands.
+       * Absent means a normal asset open (Volver returns to Scene);
+       * a world-level open carries the originating world node so a
+       * cancelled dirty guard never rewrites the origin early.
+       */
+      origin?: AssetReturnOrigin | null;
+    }
   | { type: "scene"; sceneId: string }
   | { type: "scene-create"; name: string; copyContent?: boolean }
   | { type: "close"; mode: EditorMode }
@@ -95,6 +117,9 @@ export interface WorkspaceController {
   /** TASK-720: guard channel + deferred target as one slot. */
   pendingDocumentGuard: PendingDocumentGuard | null;
   setPendingDocumentGuard: (guard: PendingDocumentGuard | null) => void;
+  /** TASK-757: origin of the active asset-authoring visit (null = Scene). */
+  assetOrigin: AssetReturnOrigin | null;
+  setAssetOrigin: (origin: AssetReturnOrigin | null) => void;
   /**
    * TASK-28: remove a document tab (close semantics). The scene tab
    * is the workspace root and never closable here — closing a scene
@@ -162,6 +187,11 @@ export function useEditorWorkspaceController(
   const [documentTabs, setDocumentTabs] = useState<EditorMode[]>(["scene"]);
   const [pendingDocumentGuard, setPendingDocumentGuard] =
     useState<PendingDocumentGuard | null>(null);
+  // TASK-757: asset-authoring return origin (World node when opened
+  // from the world workspace; null keeps the historical Scene exit).
+  const [assetOrigin, setAssetOrigin] = useState<AssetReturnOrigin | null>(
+    null,
+  );
   const [documentModeBeforePlay, setDocumentModeBeforePlay] =
     useState<EditorMode | null>(null);
   const externalModeRequestRef = useRef<((mode: EditorMode) => boolean) | null>(
@@ -332,6 +362,8 @@ export function useEditorWorkspaceController(
     documentTabs,
     pendingDocumentGuard,
     setPendingDocumentGuard,
+    assetOrigin,
+    setAssetOrigin,
     removeDocumentTab,
     documentModeBeforePlay,
     setExternalModeRequest,

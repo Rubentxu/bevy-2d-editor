@@ -36,6 +36,13 @@ interface Props {
   onRedo: () => Promise<void>;
   onSave: () => Promise<void>;
   onBackToScene: () => void;
+  /**
+   * TASK-757: label of the leave-asset control. Defaults to the
+   * historical "Back to Scene"; a level opened from the World
+   * workspace shows "Back to World" because Volver returns to the
+   * same World node.
+   */
+  backLabel?: string;
   canUndo: boolean;
   canRedo: boolean;
   dirty: boolean;
@@ -69,6 +76,7 @@ export default function AssetAuthoringView({
   onRedo,
   onSave,
   onBackToScene,
+  backLabel = "Back to Scene",
   canUndo,
   canRedo,
   dirty,
@@ -162,7 +170,12 @@ export default function AssetAuthoringView({
     ) : null;
 
   const surface: ReactNode = (
-    <div className="asset-authoring-view" data-testid="asset-authoring-view">
+    <div
+      className="asset-authoring-view"
+      data-testid="asset-authoring-view"
+      data-asset-id={document.asset_id}
+      data-asset-role={document.role}
+    >
       {/* Header with asset info and actions */}
       <div className="authoring-header" data-testid="authoring-header">
         <div className="asset-info">
@@ -214,8 +227,12 @@ export default function AssetAuthoringView({
           >
             Save
           </button>
-          <button onClick={onBackToScene} data-testid="back-to-scene-btn">
-            Back to Scene
+          <button
+            onClick={onBackToScene}
+            data-testid="back-to-scene-btn"
+            title={backLabel}
+          >
+            {backLabel}
           </button>
         </div>
       </div>

@@ -34,8 +34,14 @@ const MINIMAP_HEIGHT = 120;
 const MINIMAP_SCALE = 0.05;
 
 interface Props {
-  /** Called when user double-clicks a level to open it in scene mode. */
-  onOpenLevel?: (levelId: string, assetRef: string) => void;
+  /**
+   * Called when user double-clicks a level to open it. The level id
+   * is the stable identity the Rust core resolves to its asset_ref;
+   * the promise rejects when the reference cannot be resolved so the
+   * World error banner explains the cause and keeps the workspace.
+   * TASK-757: world levels open the level document, not Scene.
+   */
+  onOpenLevel?: (levelId: string, assetRef: string) => Promise<void> | void;
   /** Called when user wants to switch back to scene mode. */
   onBackToScene?: () => void;
 }
@@ -229,12 +235,12 @@ export default function WorldWorkspace({ onOpenLevel, onBackToScene }: Props) {
     setDragStartPos(null);
   }, []);
 
-  // Handle double-click on level (open in scene mode)
+  // Handle double-click on level (open the exact level document)
   const handleLevelDoubleClick = useCallback(
     async (level: WorldLevelRef) => {
       try {
         const assetRef = await openLevel(level.level_id);
-        onOpenLevel?.(level.level_id, assetRef);
+        await onOpenLevel?.(level.level_id, assetRef);
       } catch (err) {
         reportError(
           `Failed to open level "${level.level_id}": ${
@@ -884,9 +890,19 @@ export default function WorldWorkspace({ onOpenLevel, onBackToScene }: Props) {
                   width: LEVEL_SQUARE_SIZE,
                   height: LEVEL_SQUARE_SIZE,
                 }}
+                data-testid={`world-level-${level.level_id}`}
+                data-level-id={level.level_id}
+                data-asset-ref={level.asset_ref}
+                data-selected={isSelected ? "true" : "false"}
                 onMouseDown={(e) => handleLevelMouseDown(e, level)}
-                onDoubleClick={() => handleLevelDoubleClick(level)}
-                title={level.asset_ref}
+                onDoubleClick={(e) => {
+                  // TASK-757: keep the canvas dblclick deselect from
+                  // clobbering the node being opened so Volver restores
+                  // the same World node.
+                  e.stopPropagation();
+                  void handleLevelDoubleClick(level);
+                }}
+                title={`${level.level_id} → ${level.asset_ref}`}
               >
                 <span className="world-workspace__level-name">
                   {level.asset_ref.split("/").pop()}

@@ -59,7 +59,7 @@ import {
   type EntityMutationIntent,
   type SelectionIntentSnapshot,
 } from "./scene-state-controller";
-import { getBridgeFn } from "../services/EditorGateway";
+import { getBridgeFn, getEditorGateway } from "../services/EditorGateway";
 import {
   backupPayloadBytes,
   ensureStorageQuota,
@@ -108,6 +108,7 @@ import { callBridge, callBridgeSync } from "../services/bridge-call";
 import type { SceneListObservation } from "./useScenes";
 import type { NavigationTarget } from "../types/navigation";
 import type {
+  AssetReturnOrigin,
   DocumentTarget,
   PendingDocumentGuard,
 } from "./useEditorWorkspaceController";
@@ -225,6 +226,9 @@ export interface WorkspaceApi {
   // TASK-720: guard channel + deferred target as one slot.
   pendingDocumentGuard: PendingDocumentGuard | null;
   setPendingDocumentGuard: (guard: PendingDocumentGuard | null) => void;
+  // TASK-757: asset-authoring return origin (World node or Scene).
+  assetOrigin: AssetReturnOrigin | null;
+  setAssetOrigin: (origin: AssetReturnOrigin | null) => void;
   // TASK-28: tab list (close fallback + play return), tab removal,
   // and play-return memory.
   documentTabs: EditorMode[];
@@ -541,6 +545,18 @@ export interface SceneHandlers {
 
   // ── Asset authoring ───────────────────────────────────────────────────
   handleOpenAsset: (assetId: string) => Promise<void>;
+  /**
+   * TASK-757: open the exact level chosen in the World workspace. The
+   * World passes the level's stable identity plus the asset_ref the
+   * Rust core resolved for it; opening resolves that logical path
+   * against the same catalog asset.open reads, opens the document and
+   * remembers the World origin (Volver returns to the same node). A
+   * missing reference throws the explained cause and the caller keeps
+   * the World workspace mounted.
+   */
+  handleOpenWorldLevel: (levelId: string, assetRef: string) => Promise<void>;
+  /** TASK-757: current asset return origin (World node or null=Scene). */
+  assetOrigin: AssetReturnOrigin | null;
   handleAssetCreate: (name: string, role: string) => Promise<void>;
   handleAssetRename: (assetId: string, newPath: string) => Promise<void>;
   handleAssetDuplicate: (assetId: string) => Promise<void>;
@@ -1210,6 +1226,15 @@ export function useSceneHandlers(ctx: SceneHandlersContext): SceneHandlers {
       ) {
         offerDocumentGuard("asset", { type: "mode", mode });
         return false;
+      }
+      // TASK-757: any mode switch away from asset-authoring other
+      // than Volver drops the recorded World return origin; ordinary
+      // Scene returns keep the historical Back-to-Scene behaviour.
+      if (
+        workspace.editorMode === "asset-authoring" &&
+        mode !== "asset-authoring"
+      ) {
+        workspace.setAssetOrigin(null);
       }
       workspace.setEditorMode(mode);
       return true;
@@ -2057,6 +2082,9 @@ export function useSceneHandlers(ctx: SceneHandlersContext): SceneHandlers {
       // it (guarded for a dirty code exit); it must not reload over
       // unsaved edits in the slot.
       if (assetId === assets.activeAssetId) {
+        // TASK-757: a direct asset open is a Scene-origin visit;
+        // only opening a level from World sets the World origin.
+        workspace.setAssetOrigin(null);
         requestMode("asset-authoring");
         return;
       }
@@ -2078,6 +2106,9 @@ export function useSceneHandlers(ctx: SceneHandlersContext): SceneHandlers {
       }
       await assets.open(assetId);
       dialogs.setActiveAssetLogicalPath(entry.logical_path);
+      // TASK-757: direct asset opens return to Scene unless a World
+      // origin is explicitly attached (handleOpenWorldLevel).
+      workspace.setAssetOrigin(null);
       requestMode("asset-authoring");
     },
     [
@@ -2089,6 +2120,84 @@ export function useSceneHandlers(ctx: SceneHandlersContext): SceneHandlers {
       requestMode,
       code,
       offerDocumentGuard,
+    ],
+  );
+
+  /**
+   * TASK-757: open the exact level chosen in the World workspace.
+   *
+   * The World already resolved the clicked square's stable level_id
+   * through the Rust core (open_level_from_world_wasm) and hands us
+   * the level's asset_ref (logical path). We resolve that logical path
+   * against the catalog the GUI reads — the same document identity
+   * asset.open resolves by logical_path — then open the asset through
+   * the existing Rust open_scene_asset boundary (which verifies the
+   * body's asset_id matches the catalog entry and exposes its version).
+   *
+   * Failure semantics (AC2): a missing catalog entry or an unreadable
+   * document throws an explained cause naming both the level and its
+   * asset reference, before any mode switch, so the World workspace
+   * stays mounted with its error banner instead of bouncing to Scene.
+   * The World origin is recorded only after the document opened, so a
+   * dirty guard cancelled by the user keeps the previous origin intact.
+   */
+  const handleOpenWorldLevel = useCallback(
+    async (levelId: string, assetRef: string) => {
+      if (guardDialogOpen) return;
+      const catalogResult = await getEditorGateway().getSceneAssetCatalog();
+      if (!catalogResult.ok) {
+        throw new Error(
+          `Cannot resolve asset reference "${assetRef}" for level "${levelId}": ${catalogResult.error}`,
+        );
+      }
+      const entry = catalogResult.value.entries.find(
+        (e) => e.logical_path === assetRef,
+      );
+      if (!entry) {
+        throw new Error(
+          `Level "${levelId}" references missing asset "${assetRef}" — no catalog entry in the project.`,
+        );
+      }
+      const origin: AssetReturnOrigin = { mode: "world", levelId };
+      if (assets.dirty && entry.asset_id !== assets.activeAssetId) {
+        offerDocumentGuard("asset", {
+          type: "asset",
+          assetId: entry.asset_id,
+          origin,
+        });
+        return;
+      }
+      if (workspace.editorMode === "code" && code.dirty) {
+        offerDocumentGuard("code", {
+          type: "asset",
+          assetId: entry.asset_id,
+          origin,
+        });
+        return;
+      }
+      if (entry.asset_id !== assets.activeAssetId) {
+        try {
+          await assets.open(entry.asset_id);
+        } catch (e) {
+          throw new Error(
+            `Level "${levelId}" references asset "${assetRef}" that could not be opened: ${
+              e instanceof Error ? e.message : String(e)
+            }`,
+          );
+        }
+      }
+      dialogs.setActiveAssetLogicalPath(entry.logical_path);
+      workspace.setAssetOrigin(origin);
+      requestMode("asset-authoring");
+    },
+    [
+      guardDialogOpen,
+      assets,
+      workspace,
+      dialogs,
+      code,
+      offerDocumentGuard,
+      requestMode,
     ],
   );
 
@@ -2120,15 +2229,27 @@ export function useSceneHandlers(ctx: SceneHandlersContext): SceneHandlers {
     [assets],
   );
 
+  // TASK-757: Volver honours the recorded origin (World node) and
+  // falls back to Scene for every ordinary asset open. A dirty guard
+  // cancelled by the user leaves the origin untouched so a later
+  // Volver still returns to the same World node.
+  const leaveAssetToOrigin = useCallback(
+    (origin: AssetReturnOrigin | null) => {
+      workspace.setAssetOrigin(null);
+      workspace.setEditorMode(origin?.mode === "world" ? "world" : "scene");
+    },
+    [workspace],
+  );
+
   const handleBackToScene = useCallback(() => {
     if (assets.dirty) {
       offerDocumentGuard("asset", null);
     } else {
       assets.close();
       dialogs.setActiveAssetLogicalPath(null);
-      workspace.setEditorMode("scene");
+      leaveAssetToOrigin(workspace.assetOrigin);
     }
-  }, [assets, dialogs, workspace, offerDocumentGuard]);
+  }, [assets, dialogs, workspace, offerDocumentGuard, leaveAssetToOrigin]);
 
   // TASK-28: shared deferred-target continuation. After a dirty
   // guard resolves via Save/Discard, continue to the intended
@@ -2142,9 +2263,13 @@ export function useSceneHandlers(ctx: SceneHandlersContext): SceneHandlers {
       if (target?.type === "asset") {
         const entry = assetEntries.find((e) => e.asset_id === target.assetId);
         if (!entry) {
+          workspace.setAssetOrigin(null);
           workspace.setEditorMode("scene");
           return;
         }
+        // TASK-757: apply the target's origin now that the deferred
+        // open actually lands; undefined = ordinary asset open.
+        workspace.setAssetOrigin(target.origin ?? null);
         if (
           from === "code" &&
           assets.dirty &&
@@ -2205,6 +2330,13 @@ export function useSceneHandlers(ctx: SceneHandlersContext): SceneHandlers {
         const wasActive = workspace.editorMode === target.mode;
         workspace.removeDocumentTab(target.mode);
         if (wasActive) {
+          if (
+            target.mode === "asset-authoring" &&
+            workspace.assetOrigin?.mode === "world"
+          ) {
+            leaveAssetToOrigin(workspace.assetOrigin);
+            return;
+          }
           workspace.setEditorMode(fallbackAfterClose(target.mode));
         }
         return;
@@ -2231,8 +2363,9 @@ export function useSceneHandlers(ctx: SceneHandlersContext): SceneHandlers {
         workspace.setEditorMode(target.mode);
         return;
       }
-      // No deferred target: legacy "back to scene".
-      workspace.setEditorMode("scene");
+      // No deferred target: Volver honours the asset origin (World
+      // node) and otherwise keeps the historical Back to Scene.
+      leaveAssetToOrigin(workspace.assetOrigin);
     },
     [
       assetEntries,
@@ -2244,6 +2377,7 @@ export function useSceneHandlers(ctx: SceneHandlersContext): SceneHandlers {
       fallbackAfterClose,
       addToast,
       offerDocumentGuard,
+      leaveAssetToOrigin,
     ],
   );
 
@@ -2479,6 +2613,13 @@ export function useSceneHandlers(ctx: SceneHandlersContext): SceneHandlers {
       const wasActive = workspace.editorMode === mode;
       workspace.removeDocumentTab(mode);
       if (wasActive) {
+        if (
+          mode === "asset-authoring" &&
+          workspace.assetOrigin?.mode === "world"
+        ) {
+          leaveAssetToOrigin(workspace.assetOrigin);
+          return;
+        }
         workspace.setEditorMode(fallbackAfterClose(mode));
       }
     },
@@ -2490,6 +2631,7 @@ export function useSceneHandlers(ctx: SceneHandlersContext): SceneHandlers {
       dialogs,
       fallbackAfterClose,
       offerDocumentGuard,
+      leaveAssetToOrigin,
     ],
   );
 
@@ -2685,6 +2827,8 @@ export function useSceneHandlers(ctx: SceneHandlersContext): SceneHandlers {
     pendingSceneGuardIntent,
     sceneGuardBusy,
     handleOpenAsset,
+    handleOpenWorldLevel,
+    assetOrigin: workspace.assetOrigin,
     handleAssetCreate,
     handleAssetRename,
     handleAssetDuplicate,

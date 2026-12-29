@@ -305,6 +305,9 @@ export default definePlaywrightConfig({
         "task114-escape-focus.spec.ts",
         "task116-tile-canvas.spec.ts",
         "task117-autointgrid-layers.spec.ts",
+        // TASK-757: World level open/return journey (1280x800 group
+        // next to the same-density asset/map studio focals).
+        "task757-world-open-level.spec.ts",
         "task768-map-studio.spec.ts",
         "task88-panel-density.spec.ts",
         "task92-menu-undo.spec.ts",

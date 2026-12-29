@@ -178,6 +178,9 @@ function AppInner() {
     // TASK-720: guard channel + deferred target as one slot.
     pendingDocumentGuard,
     setPendingDocumentGuard,
+    // TASK-757: asset-authoring return origin (World node or Scene).
+    assetOrigin,
+    setAssetOrigin,
     // TASK-28: close/play-return/bridge-guard surface.
     removeDocumentTab,
     documentModeBeforePlay,
@@ -685,6 +688,8 @@ function AppInner() {
       setPendingNavigation,
       pendingDocumentGuard,
       setPendingDocumentGuard,
+      assetOrigin,
+      setAssetOrigin,
       documentTabs,
       removeDocumentTab,
       documentModeBeforePlay,
