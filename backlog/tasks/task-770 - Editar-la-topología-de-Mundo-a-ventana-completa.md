@@ -1,11 +1,11 @@
 ---
 id: TASK-770
 title: Editar la topología de Mundo a ventana completa
-status: In Progress
+status: Done
 assignee:
   - mcode-goal
 created_date: '2026-12-29T10:45:58Z'
-updated_date: '2026-12-29T22:00:28Z'
+updated_date: '2026-12-29T23:58:47Z'
 labels:
   - estudios-2d
   - mundo
@@ -58,3 +58,9 @@ Worker evidence (branch mcode/task-770, no push): claim f2eb701, feat 6afb6ee, b
 
 ---
 <!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Receipts quick+contracts valid for HEAD eec869957d71 tree 2fd71153552a; closed via scripts/backlog-close.mjs 2026-12-29. Integrated TASK-770 rebased over origin/main e1674df: dev WASM rebuilt in worktree + editor-scene-cli built from this tree; focal task770 2 passed (41.5s), TASK-757 regression 2 passed (34.3s), Rust editor-bevy --lib world_ 28 passed, budget --check PASS (specs 297/297, configs 102), inventory.test.mjs 126/126 (full union measured 206); PipelineK gates at HEAD eec869957d718c7ed0a8395311a303aab3accf2e tree 2fd71153552a9d39d21e5fb7924a97791563d0c4722c9e854374099d86b1ed1d: quick SUCCESS + contracts SUCCESS (clippy 0 new after eec8699; opensandbox-provider-tests NOT_RUN 0/16, TASK189_TEST_OPENSANDBOX_URL not set); pushed ff e1674df..eec8699 HEAD:main.
+<!-- SECTION:FINAL_SUMMARY:END -->
