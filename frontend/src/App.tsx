@@ -305,11 +305,11 @@ function AppInner() {
   // preserving the existing boolean/updater setter contract consumed
   // by the panel handlers and their tests.
   const [activeStudio, setActiveStudio] = useState<
-    "rig" | "atlas" | "sprite" | null
+    "rig" | "atlas" | "sprite" | "sound" | null
   >(null);
   const setStudioOpen = useCallback(
     (
-      studio: "rig" | "atlas" | "sprite",
+      studio: "rig" | "atlas" | "sprite" | "sound",
       open: boolean | ((prev: boolean) => boolean),
     ) => {
       setActiveStudio((prev) => {
@@ -336,9 +336,15 @@ function AppInner() {
       setStudioOpen("sprite", open),
     [setStudioOpen],
   );
+  const setSoundStudioOpen = useCallback(
+    (open: boolean | ((prev: boolean) => boolean)) =>
+      setStudioOpen("sound", open),
+    [setStudioOpen],
+  );
   const rigStudioOpen = activeStudio === "rig";
   const atlasStudioOpen = activeStudio === "atlas";
   const spriteStudioOpen = activeStudio === "sprite";
+  const soundStudioOpen = activeStudio === "sound";
   const [selectedAutoLayerId, setSelectedAutoLayerId] = useState<string | null>(
     null,
   );
@@ -784,6 +790,7 @@ function AppInner() {
       setRigStudioOpen,
       setAtlasStudioOpen,
       setSpriteStudioOpen,
+      setSoundStudioOpen,
       setIsDragOverCanvas,
       setActiveAssetLogicalPath,
       setRenameRequestTick,
@@ -1116,6 +1123,8 @@ function AppInner() {
         setAtlasStudioOpen={setAtlasStudioOpen}
         spriteStudioOpen={spriteStudioOpen}
         setSpriteStudioOpen={setSpriteStudioOpen}
+        soundStudioOpen={soundStudioOpen}
+        setSoundStudioOpen={setSoundStudioOpen}
         exportRustOpen={exportRustOpen}
         saveModalOpen={saveModalOpen}
         noSavedProjectOpen={noSavedProjectOpen}

@@ -30,6 +30,8 @@ import { definePlaywrightConfig } from "./playwright.factory.ts";
  *   TASK-765 adds the untagged task765-sprite-to-atlas focal spec here
  *   (Sprite Studio → Atlas provenance transfer; serialized next to
  *   atlas-studio and sprite-studio).
+ *   TASK-776 adds the untagged task776-sound-studio-window focal spec
+ *   here (full-window Sound Studio; serialized next to the studio specs).
  * - `tasks`: the former cohort-tasks default-viewport untagged specs
  *   plus the two TASK-340 specs (formerly orphaned: no pipeline line
  *   referenced them or their config). TASK-449 adds the untagged
@@ -164,6 +166,7 @@ export default definePlaywrightConfig({
         "task763-sprite-studio-window.spec.ts",
         "task765-sprite-to-atlas.spec.ts",
         "task782-resource-definition.spec.ts",
+        "task776-sound-studio-window.spec.ts",
       ],
       workers: 1,
     },

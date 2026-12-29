@@ -51,6 +51,8 @@
 //! lives in `editor-application`; GUI panel and DSL/WebMCP
 //! surfaces are NOT_RUN (declared, see the application module).
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -81,6 +83,17 @@ pub const MAX_MASTER_VOLUME: f32 = 4.0;
 pub const MAX_MARKERS: usize = 64;
 /// Maximum marker name length in characters.
 pub const MAX_MARKER_NAME_CHARS: usize = 64;
+/// Default preset of the Sound Studio session (the pickup chime).
+pub const DEFAULT_STUDIO_PRESET: &str = "coin";
+/// Default seed of the Sound Studio session (TASK-569 campaign pickup seed).
+pub const DEFAULT_STUDIO_SEED: u64 = 5692;
+/// Fixed event id of the studio's test pickup.
+pub const TEST_PICKUP_EVENT_ID: &str = "pickup_test";
+/// Declared listening status: synthesis to WAV is never hearing it.
+pub const LISTENING_STATUS: &str = "NOT_RUN audible: synthesis to WAV is not physical playback";
+/// Typed limit when no physical output device backs the preview.
+pub const DEVICE_ABSENT_LIMIT: &str =
+    "device_absent: no physical output device; listening NOT_RUN";
 
 /// Errors from audio parameter validation, rendering and WAV
 /// import. Every variant is loud: rejected input renders and
@@ -91,6 +104,9 @@ pub enum AudioSynthError {
     /// falls back to a clock or a fixed default.
     #[error("audio synth seed is required")]
     MissingSeed,
+    /// Preset slug is not one of [AudioPreset::ALL].
+    #[error("unknown audio preset '{0}'")]
+    UnknownPreset(String),
     /// Duration outside [`MIN_DURATION_MS`]..=[`MAX_DURATION_MS`].
     #[error("invalid audio duration {0} ms (must be {MIN_DURATION_MS}..={MAX_DURATION_MS})")]
     InvalidDuration(u32),
@@ -1119,4 +1135,532 @@ pub fn import_wav_pcm16_mono(bytes: &[u8]) -> Result<ImportedSound, AudioSynthEr
         sample_rate_hz: rate,
         samples,
     })
+}
+
+// ---------------------------------------------------------------------------
+// Sound Studio (TASK-776): editable recipe, WAV report/fingerprint, preview
+// state and the deterministic test-pickup event programmer.
+//
+// Three concerns stay explicitly distinct:
+// - generation: `SoundRecipe::export` renders deterministic PCM16 WAV through
+//   the existing `render_audio` pipeline (no parallel synth);
+// - event programming: `SoundStudioSession::test_pickup` fires the recipe as
+//   one pickup event at the session tick (duplicate ids per epoch ignored)
+//   and `restart` opens a new epoch;
+// - listening: an absent output device is the typed
+//   `AudioOutputStatus::DeviceAbsent` limit; synthesis never claims audible
+//   verification (`listening_verified` is always false, `LISTENING_STATUS`
+//   declared).
+// ---------------------------------------------------------------------------
+
+/// Editable Sound Studio recipe: a preset selection, its seed and the
+/// ADSR envelope fields the studio edits. Every other preset field is
+/// inherited unchanged; rendering goes through [`render_audio`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SoundRecipe {
+    /// Preset slug (`AudioPreset::slug`).
+    pub preset: String,
+    /// Mandatory generation seed.
+    pub seed: u64,
+    /// Sound duration in milliseconds (from the preset).
+    pub duration_ms: u32,
+    /// ADSR attack time in milliseconds.
+    pub attack_ms: u32,
+    /// ADSR decay time in milliseconds.
+    pub decay_ms: u32,
+    /// ADSR sustain level (`0.0..=1.0`).
+    pub sustain_level: f32,
+    /// ADSR release time in milliseconds.
+    pub release_ms: u32,
+}
+
+impl SoundRecipe {
+    /// Start from a built-in preset and the caller's seed.
+    pub fn from_preset(slug: &str, seed: u64) -> Result<Self, AudioSynthError> {
+        let preset = AudioPreset::by_slug(slug)
+            .ok_or_else(|| AudioSynthError::UnknownPreset(slug.to_string()))?;
+        let params = preset.params();
+        Ok(Self {
+            preset: preset.slug().to_string(),
+            seed,
+            duration_ms: params.duration_ms,
+            attack_ms: params.attack_ms,
+            decay_ms: params.decay_ms,
+            sustain_level: params.sustain_level,
+            release_ms: params.release_ms,
+        })
+    }
+
+    /// Default test-pickup recipe (the campaign coin preset and seed).
+    pub fn default_pickup() -> Self {
+        Self::from_preset(DEFAULT_STUDIO_PRESET, DEFAULT_STUDIO_SEED)
+            .expect("coin preset is built in")
+    }
+
+    /// Effective synth parameters: preset fields with the seed and
+    /// edited envelope/duration overlaid.
+    pub fn params(&self) -> Result<AudioSynthParams, AudioSynthError> {
+        let preset = AudioPreset::by_slug(&self.preset)
+            .ok_or_else(|| AudioSynthError::UnknownPreset(self.preset.clone()))?;
+        let mut params = preset.params();
+        params.seed = Some(self.seed);
+        params.duration_ms = self.duration_ms;
+        params.attack_ms = self.attack_ms;
+        params.decay_ms = self.decay_ms;
+        params.sustain_level = self.sustain_level;
+        params.release_ms = self.release_ms;
+        Ok(params)
+    }
+
+    /// Render through the shared procedural synth.
+    pub fn render(&self) -> Result<GeneratedSound, AudioSynthError> {
+        render_audio(&self.params()?)
+    }
+
+    /// Render and inspect the exported WAV artifact.
+    pub fn export(&self) -> Result<SoundExport, AudioSynthError> {
+        let sound = self.render()?;
+        let summary = wav_fingerprint(&sound.wav_bytes)?;
+        Ok(SoundExport {
+            recipe: self.clone(),
+            summary,
+            duration_ms: sound.duration_ms(),
+            peak: sound.metadata.peak,
+            wav_bytes: sound.wav_bytes,
+        })
+    }
+}
+
+/// Channels, sample rate, sample count and fingerprint of an exported
+/// WAV, parsed from the artifact's own header and PCM payload.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PcmSummary {
+    /// Channel count (mono = 1).
+    pub channels: u16,
+    /// Sample rate in Hz.
+    pub sample_rate_hz: u32,
+    /// Number of PCM frames.
+    pub sample_count: u64,
+    /// Stable 16-hex-digit FNV-1a 64 fingerprint of the WAV bytes.
+    pub fingerprint: String,
+}
+
+/// Inspect an exported canonical PCM16 mono WAV: parse it with the shared
+/// importer (channels/rate/samples) and fingerprint its exact bytes with
+/// FNV-1a 64. Two producers of the same recipe cross this same function.
+pub fn wav_fingerprint(wav_bytes: &[u8]) -> Result<PcmSummary, AudioSynthError> {
+    let imported = import_wav_pcm16_mono(wav_bytes)?;
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &byte in wav_bytes {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    Ok(PcmSummary {
+        channels: imported.channels(),
+        sample_rate_hz: imported.sample_rate_hz,
+        sample_count: imported.duration_samples(),
+        fingerprint: format!("{hash:016x}"),
+    })
+}
+
+/// One rendered Sound Studio export: recipe + canonical WAV bytes +
+/// the WAV summary read back from those bytes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SoundExport {
+    /// Effective recipe.
+    pub recipe: SoundRecipe,
+    /// Parsed summary and fingerprint of `wav_bytes`.
+    pub summary: PcmSummary,
+    /// Rendered duration in milliseconds.
+    pub duration_ms: f64,
+    /// Post-normalization peak.
+    pub peak: f32,
+    /// Canonical PCM16 mono WAV bytes.
+    pub wav_bytes: Vec<u8>,
+}
+
+/// Whether a physical output device backs the host's preview dispatch.
+/// Absence is a typed limit, never a silent success or a listening claim.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AudioOutputStatus {
+    /// Host reported an output device; the preview may dispatch to it.
+    Available,
+    /// No output device: preview stays stopped and listening is NOT_RUN.
+    DeviceAbsent,
+}
+
+impl AudioOutputStatus {
+    /// Map the host's availability probe to the typed status.
+    pub fn from_host(device_available: bool) -> Self {
+        if device_available {
+            Self::Available
+        } else {
+            Self::DeviceAbsent
+        }
+    }
+
+    /// True only for [`Self::Available`].
+    pub fn is_available(self) -> bool {
+        matches!(self, Self::Available)
+    }
+
+    /// Stable lowercase wire slug.
+    pub fn slug(self) -> &'static str {
+        match self {
+            Self::Available => "available",
+            Self::DeviceAbsent => "device_absent",
+        }
+    }
+
+    /// Typed limit for the absent case; `None` when a host device exists.
+    pub fn limit(self) -> Option<&'static str> {
+        match self {
+            Self::Available => None,
+            Self::DeviceAbsent => Some(DEVICE_ABSENT_LIMIT),
+        }
+    }
+}
+
+/// Preview transport status returned by play/stop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PreviewStatus {
+    /// Sample dispatched to the host's output device.
+    Playing,
+    /// Preview explicitly stopped.
+    Stopped,
+    /// Playback refused: no output device (typed limit, not success).
+    DeviceAbsent,
+}
+
+/// Persisted preview transport state of the studio session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum PreviewState {
+    /// No sample playing.
+    Stopped,
+    /// Sample started at `tick`, with the fingerprint of the WAV it plays.
+    Playing {
+        /// Session tick at which playback started.
+        tick: u64,
+        /// Fingerprint of the playing WAV.
+        fingerprint: String,
+    },
+}
+
+/// Result of one play/stop request. Audibility is never claimed: the
+/// synthesis result is reported, `listening_verified` is always false.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PreviewOutcome {
+    /// Transport status after the request.
+    pub status: PreviewStatus,
+    /// Host output status used for the request.
+    pub output: AudioOutputStatus,
+    /// Session tick of the request.
+    pub tick: u64,
+    /// Summary of the rendered sample when the request rendered one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub report: Option<PcmSummary>,
+    /// Always false: no physical output proof exists in this lane.
+    pub listening_verified: bool,
+    /// Typed limit (device_absent) when applicable.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit: Option<String>,
+}
+
+/// One recorded emission of the studio's test-pickup event.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SoundEventEmission {
+    /// Event id (`TEST_PICKUP_EVENT_ID` in the studio).
+    pub event: String,
+    /// Session tick at which the pickup emitted.
+    pub tick: u64,
+    /// Session epoch (increments on restart).
+    pub epoch: u32,
+    /// Recipe preset slug.
+    pub preset: String,
+    /// Recipe seed.
+    pub seed: u64,
+    /// Fingerprint of the emitted WAV (links the emission to the result).
+    pub fingerprint: String,
+    /// Mono channel count.
+    pub channels: u16,
+    /// Sample rate in Hz.
+    pub sample_rate_hz: u32,
+    /// PCM frame count.
+    pub sample_count: u64,
+    /// Host output status when emitted.
+    pub output: AudioOutputStatus,
+    /// True when the host reported an output device; never a listening proof.
+    pub audible: bool,
+    /// Always false: synthesis/event emission is not listening.
+    pub listening_verified: bool,
+    /// Typed device-absent limit when applicable.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit: Option<String>,
+}
+
+/// Outcome of one test-pickup request: one emission per event id and epoch.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum PickupOutcome {
+    /// First emission of this event in the current epoch.
+    Emitted {
+        /// Recorded emission.
+        emission: SoundEventEmission,
+        /// Total emissions recorded across epochs.
+        emission_count: usize,
+    },
+    /// Same event id already emitted in this epoch: nothing recorded.
+    DuplicateIgnored {
+        /// Event id.
+        event: String,
+        /// Tick of the ignored duplicate request.
+        tick: u64,
+        /// Current epoch.
+        epoch: u32,
+        /// Tick of the one real emission.
+        first_tick: u64,
+        /// Total emissions recorded across epochs.
+        emission_count: usize,
+    },
+}
+
+/// Outcome of restarting the studio session (a fresh run/epoch).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RestartOutcome {
+    /// Epoch before the restart.
+    pub previous_epoch: u32,
+    /// New epoch.
+    pub epoch: u32,
+    /// Tick reset to zero.
+    pub tick: u64,
+    /// Preview transport stopped.
+    pub preview: PreviewState,
+}
+
+/// Sound Studio session: recipe + preview transport + test-pickup event
+/// programmer. Pure state (no audio device, no threads); the host reports
+/// output availability and dispatches the rendered WAV when available.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SoundStudioSession {
+    recipe: SoundRecipe,
+    output: AudioOutputStatus,
+    tick: u64,
+    epoch: u32,
+    preview: PreviewState,
+    emissions: Vec<SoundEventEmission>,
+    fired: BTreeMap<(u32, String), u64>,
+}
+
+impl SoundStudioSession {
+    /// New session at tick 0, epoch 0, preview stopped. The host must
+    /// report output availability before playing (default: absent).
+    pub fn new(recipe: SoundRecipe) -> Self {
+        Self {
+            recipe,
+            output: AudioOutputStatus::DeviceAbsent,
+            tick: 0,
+            epoch: 0,
+            preview: PreviewState::Stopped,
+            emissions: Vec::new(),
+            fired: BTreeMap::new(),
+        }
+    }
+
+    /// Current recipe.
+    pub fn recipe(&self) -> &SoundRecipe {
+        &self.recipe
+    }
+
+    /// Current host output status.
+    pub fn output(&self) -> AudioOutputStatus {
+        self.output
+    }
+
+    /// Current session tick.
+    pub fn tick(&self) -> u64 {
+        self.tick
+    }
+
+    /// Current session epoch (increments on restart).
+    pub fn epoch(&self) -> u32 {
+        self.epoch
+    }
+
+    /// Current preview state.
+    pub fn preview(&self) -> &PreviewState {
+        &self.preview
+    }
+
+    /// Recorded emissions (one per test-pickup event per epoch).
+    pub fn emissions(&self) -> &[SoundEventEmission] {
+        &self.emissions
+    }
+
+    /// Report output availability from the host; an absent device stops
+    /// any in-flight preview so the session never claims playback.
+    pub fn set_output(&mut self, output: AudioOutputStatus) {
+        self.output = output;
+        if !output.is_available() {
+            self.preview = PreviewState::Stopped;
+        }
+    }
+
+    /// Select a preset, keeping the seed and resetting the envelope to
+    /// that preset's values; stops the preview.
+    pub fn select_preset(&mut self, slug: &str) -> Result<(), AudioSynthError> {
+        let fresh = SoundRecipe::from_preset(slug, self.recipe.seed)?;
+        self.recipe = fresh;
+        self.preview = PreviewState::Stopped;
+        Ok(())
+    }
+
+    /// Change the seed; stops the preview.
+    pub fn set_seed(&mut self, seed: u64) {
+        self.recipe.seed = seed;
+        self.preview = PreviewState::Stopped;
+    }
+
+    /// Edit the ADSR envelope. The candidate is validated against the
+    /// recipe's duration before committing; an invalid request returns
+    /// the typed error and leaves the recipe/preview untouched.
+    pub fn set_envelope(
+        &mut self,
+        attack_ms: u32,
+        decay_ms: u32,
+        sustain_level: f32,
+        release_ms: u32,
+    ) -> Result<(), AudioSynthError> {
+        let mut candidate = self.recipe.clone();
+        candidate.attack_ms = attack_ms;
+        candidate.decay_ms = decay_ms;
+        candidate.sustain_level = sustain_level;
+        candidate.release_ms = release_ms;
+        candidate.params()?.validate()?;
+        self.recipe = candidate;
+        self.preview = PreviewState::Stopped;
+        Ok(())
+    }
+
+    /// Advance the session tick by one and return the new value.
+    pub fn advance_tick(&mut self) -> u64 {
+        self.tick = self.tick.saturating_add(1);
+        self.tick
+    }
+
+    /// Play the current recipe. With an absent device the request is a
+    /// typed `DeviceAbsent` outcome (limit reported, preview stays
+    /// stopped) — an absent operation is never counted as success.
+    pub fn play(&mut self) -> Result<PreviewOutcome, AudioSynthError> {
+        let sound = self.recipe.render()?;
+        let summary = wav_fingerprint(&sound.wav_bytes)?;
+        match self.output {
+            AudioOutputStatus::Available => {
+                self.preview = PreviewState::Playing {
+                    tick: self.tick,
+                    fingerprint: summary.fingerprint.clone(),
+                };
+                Ok(PreviewOutcome {
+                    status: PreviewStatus::Playing,
+                    output: self.output,
+                    tick: self.tick,
+                    report: Some(summary),
+                    listening_verified: false,
+                    limit: None,
+                })
+            }
+            AudioOutputStatus::DeviceAbsent => {
+                self.preview = PreviewState::Stopped;
+                Ok(PreviewOutcome {
+                    status: PreviewStatus::DeviceAbsent,
+                    output: self.output,
+                    tick: self.tick,
+                    report: Some(summary),
+                    listening_verified: false,
+                    limit: self.output.limit().map(str::to_string),
+                })
+            }
+        }
+    }
+
+    /// Stop the preview (explicit stop always succeeds).
+    pub fn stop(&mut self) -> PreviewOutcome {
+        self.preview = PreviewState::Stopped;
+        PreviewOutcome {
+            status: PreviewStatus::Stopped,
+            output: self.output,
+            tick: self.tick,
+            report: None,
+            listening_verified: false,
+            limit: self.output.limit().map(str::to_string),
+        }
+    }
+
+    /// Fire the test pickup at the current tick. The same event id emits
+    /// once per epoch; repeats return `DuplicateIgnored` and record
+    /// nothing. The emission carries the recipe WAV fingerprint so the
+    /// result is linked to the pickup.
+    pub fn test_pickup(&mut self, event_id: &str) -> Result<PickupOutcome, AudioSynthError> {
+        if event_id.is_empty() || event_id.chars().count() > MAX_MARKER_NAME_CHARS {
+            return Err(AudioSynthError::InvalidMarker(format!(
+                "pickup event id '{event_id}' is empty or longer than {MAX_MARKER_NAME_CHARS} chars"
+            )));
+        }
+        let key = (self.epoch, event_id.to_string());
+        if let Some(first_tick) = self.fired.get(&key).copied() {
+            return Ok(PickupOutcome::DuplicateIgnored {
+                event: event_id.to_string(),
+                tick: self.tick,
+                epoch: self.epoch,
+                first_tick,
+                emission_count: self.emissions.len(),
+            });
+        }
+        let export = self.recipe.export()?;
+        let audible = self.output.is_available();
+        let emission = SoundEventEmission {
+            event: event_id.to_string(),
+            tick: self.tick,
+            epoch: self.epoch,
+            preset: self.recipe.preset.clone(),
+            seed: self.recipe.seed,
+            fingerprint: export.summary.fingerprint.clone(),
+            channels: export.summary.channels,
+            sample_rate_hz: export.summary.sample_rate_hz,
+            sample_count: export.summary.sample_count,
+            output: self.output,
+            audible,
+            listening_verified: false,
+            limit: self.output.limit().map(str::to_string),
+        };
+        self.fired.insert(key, self.tick);
+        self.emissions.push(emission.clone());
+        Ok(PickupOutcome::Emitted {
+            emission,
+            emission_count: self.emissions.len(),
+        })
+    }
+
+    /// Restart the run: new epoch (so the test pickup emits once again),
+    /// tick reset to zero and preview stopped. The recipe and the
+    /// emission trace are preserved.
+    pub fn restart(&mut self) -> RestartOutcome {
+        let previous_epoch = self.epoch;
+        self.epoch = self.epoch.wrapping_add(1);
+        self.tick = 0;
+        self.preview = PreviewState::Stopped;
+        RestartOutcome {
+            previous_epoch,
+            epoch: self.epoch,
+            tick: self.tick,
+            preview: self.preview.clone(),
+        }
+    }
+
+    /// Export the current recipe's WAV + summary.
+    pub fn export(&self) -> Result<SoundExport, AudioSynthError> {
+        self.recipe.export()
+    }
 }

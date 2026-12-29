@@ -160,6 +160,9 @@ export interface AppShellProps {
   /** TASK-222: Sprite Studio visibility + closer. */
   spriteStudioOpen: boolean;
   setSpriteStudioOpen: (open: boolean) => void;
+  /** TASK-776: Sound Studio (Sonido) visibility + closer. */
+  soundStudioOpen: boolean;
+  setSoundStudioOpen: (open: boolean) => void;
   exportRustOpen: boolean;
   saveModalOpen: boolean;
   /** TASK-542: Load-before-first-save empty-state dialog. */
@@ -276,6 +279,8 @@ export function AppShell(props: AppShellProps) {
     setAtlasStudioOpen,
     spriteStudioOpen,
     setSpriteStudioOpen,
+    soundStudioOpen,
+    setSoundStudioOpen,
     exportRustOpen,
     saveModalOpen,
     noSavedProjectOpen,
@@ -372,11 +377,14 @@ export function AppShell(props: AppShellProps) {
       ? "atlas"
       : spriteStudioOpen
         ? "sprite"
-        : null;
+        : soundStudioOpen
+          ? "sound"
+          : null;
   const closeActiveStudio = () => {
     if (activeStudio === "rig") setRigStudioOpen(false);
     else if (activeStudio === "atlas") setAtlasStudioOpen(false);
     else if (activeStudio === "sprite") setSpriteStudioOpen(false);
+    else if (activeStudio === "sound") setSoundStudioOpen(false);
   };
   // TASK-758: remember the invoking control before the studio commits
   // (captured during render while it is still focused) and restore
@@ -523,6 +531,8 @@ export function AppShell(props: AppShellProps) {
                 atlasStudioOpen={atlasStudioOpen}
                 onToggleSpriteStudio={handlers.handleToggleSpriteStudio}
                 spriteStudioOpen={spriteStudioOpen}
+                onToggleSoundStudio={handlers.handleToggleSoundStudio}
+                soundStudioOpen={soundStudioOpen}
                 rigStudioOpen={rigStudioOpen}
                 onTogglePlay={handlers.handleTogglePlay}
                 onOpenPlayWindow={handlers.handleOpenPlayWindow}

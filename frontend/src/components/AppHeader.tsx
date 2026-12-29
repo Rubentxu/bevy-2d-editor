@@ -56,6 +56,9 @@ export interface AppHeaderProps {
   /** TASK-222: Sprite Studio toggle (optional). */
   onToggleSpriteStudio?: () => void;
   spriteStudioOpen?: boolean;
+  /** TASK-776: Sound Studio (Sonido) toggle (optional). */
+  onToggleSoundStudio?: () => void;
+  soundStudioOpen?: boolean;
   onTogglePlay?: () => void;
   /** TASK-581: native-window handoff opener (Run menu). */
   onOpenPlayWindow?: (mode: "current-scene" | "project-start") => void;
@@ -140,6 +143,8 @@ export default function AppHeader(props: AppHeaderProps) {
     atlasStudioOpen,
     onToggleSpriteStudio,
     spriteStudioOpen,
+    onToggleSoundStudio,
+    soundStudioOpen,
     onTogglePlay,
     onOpenPlayWindow,
     onOpenBuildExport,
@@ -213,6 +218,8 @@ export default function AppHeader(props: AppHeaderProps) {
         atlasStudioOpen={atlasStudioOpen}
         onToggleSpriteStudio={onToggleSpriteStudio}
         spriteStudioOpen={spriteStudioOpen}
+        onToggleSoundStudio={onToggleSoundStudio}
+        soundStudioOpen={soundStudioOpen}
         onTogglePlay={onTogglePlay}
         onOpenPlayWindow={onOpenPlayWindow}
         onOpenBuildExport={onOpenBuildExport}

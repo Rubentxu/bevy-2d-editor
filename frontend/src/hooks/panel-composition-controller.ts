@@ -96,6 +96,7 @@ export interface PanelCompositionDeps {
   setRigStudioOpen: (updater: (prev: boolean) => boolean) => void;
   setAtlasStudioOpen: (updater: (prev: boolean) => boolean) => void;
   setSpriteStudioOpen: (updater: (prev: boolean) => boolean) => void;
+  setSoundStudioOpen: (updater: (prev: boolean) => boolean) => void;
   setEnabledSources: (updater: (prev: Set<string>) => Set<string>) => void;
   setApplyingIds: (updater: (prev: Set<string>) => Set<string>) => void;
   setIsDragOverCanvas: (over: boolean) => void;
@@ -293,6 +294,10 @@ export class PanelCompositionController {
 
   toggleSpriteStudio = (): void => {
     this.deps.setSpriteStudioOpen((prev: boolean) => !prev);
+  };
+
+  toggleSoundStudio = (): void => {
+    this.deps.setSoundStudioOpen((prev: boolean) => !prev);
   };
 
   submitAI = async (): Promise<void> => {

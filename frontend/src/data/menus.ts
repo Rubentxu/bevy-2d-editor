@@ -55,6 +55,8 @@ export interface MenuHandlers {
   handleToggleAtlasStudio?: () => void;
   /** TASK-222: optional so surface previews/tests keep compiling. */
   handleToggleSpriteStudio?: () => void;
+  /** TASK-776: full-window Sound Studio (Sonido). */
+  handleToggleSoundStudio?: () => void;
   handleOpenLogic: () => void;
   handleOpenCode: () => void;
   handleTogglePlay: () => void;
@@ -632,6 +634,11 @@ export function createMenuConfig(
         "Sprite Studio",
         handlers.handleToggleSpriteStudio,
         "menu-item-sprite-studio",
+      ),
+      studioMenuItem(
+        "Sonido Studio",
+        handlers.handleToggleSoundStudio,
+        "menu-item-sound-studio",
       ),
       separator(),
       {

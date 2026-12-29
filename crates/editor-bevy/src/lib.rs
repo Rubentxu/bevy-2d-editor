@@ -89,6 +89,7 @@ mod wasm_preview;
 mod wasm_recipes;
 mod wasm_scene_instance;
 pub mod wasm_atlas_studio;
+pub mod wasm_audio_studio;
 pub mod wasm_rig_studio;
 pub mod wasm_sprite_studio;
 pub mod wasm_tile;

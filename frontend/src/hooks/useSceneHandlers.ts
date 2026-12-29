@@ -296,6 +296,8 @@ export interface DialogFlagsApi {
   setAtlasStudioOpen: (open: boolean | ((prev: boolean) => boolean)) => void;
   /** TASK-222: Sprite Studio visibility. */
   setSpriteStudioOpen: (open: boolean | ((prev: boolean) => boolean)) => void;
+  /** TASK-776: Sound Studio (Sonido) visibility. */
+  setSoundStudioOpen: (open: boolean | ((prev: boolean) => boolean)) => void;
   setIsDragOverCanvas: (over: boolean) => void;
   setActiveAssetLogicalPath: (path: string | null) => void;
   setRenameRequestTick: (updater: (prev: number) => number) => void;
@@ -704,6 +706,7 @@ export interface SceneHandlers {
   handleToggleRigStudio: () => void;
   handleToggleAtlasStudio: () => void;
   handleToggleSpriteStudio: () => void;
+  handleToggleSoundStudio: () => void;
   handleSubmitAI: () => Promise<void>;
   handleApplyProposal: (proposalId: string) => Promise<void>;
 
@@ -1205,6 +1208,8 @@ export function useSceneHandlers(ctx: SceneHandlersContext): SceneHandlers {
         latestCtxRef.current.dialogs.setAtlasStudioOpen(updater),
       setSpriteStudioOpen: (updater) =>
         latestCtxRef.current.dialogs.setSpriteStudioOpen(updater),
+      setSoundStudioOpen: (updater) =>
+        latestCtxRef.current.dialogs.setSoundStudioOpen(updater),
       setEnabledSources: (updater) =>
         latestCtxRef.current.dialogs.setEnabledSources(updater),
       setApplyingIds: (updater) =>
@@ -2936,6 +2941,7 @@ export function useSceneHandlers(ctx: SceneHandlersContext): SceneHandlers {
     handleToggleRigStudio: panelController.toggleRigStudio,
     handleToggleAtlasStudio: panelController.toggleAtlasStudio,
     handleToggleSpriteStudio: panelController.toggleSpriteStudio,
+    handleToggleSoundStudio: panelController.toggleSoundStudio,
     handleSubmitAI: panelController.submitAI,
     handleApplyProposal: panelController.applyProposal,
     handleResetViewport: panelController.resetViewport,

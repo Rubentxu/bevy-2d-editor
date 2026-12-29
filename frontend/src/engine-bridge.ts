@@ -1692,6 +1692,36 @@ async function doInitEngine(
   bridgeApi.sprite_studio_flatten = (frame: number) =>
     wasm.sprite_studio_flatten(frame);
 
+  // ── Sound Studio (TASK-776) ─────────────────────────────────────────────
+  // Thin wrappers over the wasm_audio_studio exports. Every render,
+  // fingerprint, preview transition and test-pickup decision lives in
+  // Rust; the panel only forwards preset/seed/envelope edits and host
+  // output availability.
+  bridgeApi.audio_studio_get = () => wasm.audio_studio_get();
+  bridgeApi.audio_studio_set_preset = (preset: string) =>
+    wasm.audio_studio_set_preset(preset);
+  bridgeApi.audio_studio_set_seed = (seed: number) =>
+    wasm.audio_studio_set_seed(BigInt(Math.max(0, Math.trunc(seed))));
+  bridgeApi.audio_studio_set_envelope = (
+    attackMs: number,
+    decayMs: number,
+    sustainLevel: number,
+    releaseMs: number,
+  ) =>
+    wasm.audio_studio_set_envelope(attackMs, decayMs, sustainLevel, releaseMs);
+  bridgeApi.audio_studio_set_output = (deviceAvailable: boolean) =>
+    wasm.audio_studio_set_output(deviceAvailable);
+  bridgeApi.audio_studio_play = (deviceAvailable: boolean) =>
+    wasm.audio_studio_play(deviceAvailable);
+  bridgeApi.audio_studio_stop = () => wasm.audio_studio_stop();
+  bridgeApi.audio_studio_tick = () => wasm.audio_studio_tick();
+  bridgeApi.audio_studio_test_pickup = (
+    deviceAvailable: boolean,
+    eventId: string,
+  ) => wasm.audio_studio_test_pickup(deviceAvailable, eventId);
+  bridgeApi.audio_studio_restart = () => wasm.audio_studio_restart();
+  bridgeApi.audio_studio_export = () => wasm.audio_studio_export();
+
   // ── Play/Stop Mode (build-and-run-loop) ──────────────────────────────────
   bridgeApi.enter_play_mode = () => wasm.enter_play_mode();
   bridgeApi.exit_play_mode = () => wasm.exit_play_mode();

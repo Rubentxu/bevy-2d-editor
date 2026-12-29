@@ -25,8 +25,10 @@ use editor_application::extension::generator::{
     describe_generator, execute_and_publish, execute_candidate, install_generator_from_dir,
     list_generators, parse_generator_manifest,
 };
+use editor_bevy::operation_log::ProcessorApply;
 use editor_model::audio_synth::{
-    AUDIO_GENERATOR_ID, AUDIO_NATIVE_ENTRY, AudioPreset, import_wav_pcm16_mono, render_audio,
+    AUDIO_GENERATOR_ID, AUDIO_NATIVE_ENTRY, AudioPreset, SoundRecipe, import_wav_pcm16_mono,
+    render_audio, wav_fingerprint,
 };
 use editor_model::recipes::{DerivativeId, RecipeRegistry};
 use editor_model::time::Timestamp;
@@ -229,4 +231,108 @@ fn sdk_render_exposes_aligned_loop_and_markers() {
     let (_store, _extensions, registry) = setup();
     let candidate = execute_candidate(&registry, AUDIO_GENERATOR_ID, Some(11), &params).unwrap();
     assert_eq!(candidate.bytes, sound.wav_bytes);
+}
+
+#[test]
+fn generator_agent_cli_and_studio_recipe_produce_the_same_wav() {
+    // TASK-776 AC2: one edited pickup recipe rendered by (a) the Sound
+    // Studio recipe export, (b) the Rust generator `gen.audio.synth` and
+    // (c) the agent CLI `audio-render` must be byte-identical and report
+    // the same channels, sample rate, sample count and fingerprint after
+    // exporting the WAV.
+    let (_store, _mut_extensions, registry) = setup();
+
+    let mut recipe = SoundRecipe::from_preset("coin", 5692).unwrap();
+    recipe.attack_ms = 4;
+    recipe.decay_ms = 40;
+    recipe.sustain_level = 0.6;
+    recipe.release_ms = 90;
+    let studio_export = recipe.export().unwrap();
+
+    let params = json!({
+        "preset": "coin",
+        "attack_ms": 4,
+        "decay_ms": 40,
+        "sustain_level": 0.6,
+        "release_ms": 90,
+    });
+    let candidate = execute_candidate(&registry, AUDIO_GENERATOR_ID, Some(5692), &params).unwrap();
+    assert_eq!(candidate.bytes, studio_export.wav_bytes, "generator PCM == studio PCM");
+    let generator_summary = wav_fingerprint(&candidate.bytes).unwrap();
+    assert_eq!(generator_summary, studio_export.summary);
+
+    let dir = std::env::temp_dir().join(format!(
+        "bevy2d-audio-render-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let out_wav = dir.join("recogida.wav");
+    let result = editor_application::scene_cli::execute(
+        vec![
+            "audio-render".to_string(),
+            "--preset".to_string(),
+            "coin".to_string(),
+            "--seed".to_string(),
+            "5692".to_string(),
+            "--attack-ms".to_string(),
+            "4".to_string(),
+            "--decay-ms".to_string(),
+            "40".to_string(),
+            "--sustain-level".to_string(),
+            "0.6".to_string(),
+            "--release-ms".to_string(),
+            "90".to_string(),
+            "--out".to_string(),
+            out_wav.display().to_string(),
+        ],
+        ProcessorApply,
+    );
+    assert_eq!(result.exit_code, 0, "agent CLI failed: {}", result.stderr);
+    let envelope: Value = serde_json::from_str(&result.stdout).unwrap();
+    assert_eq!(envelope["ok"], json!(true));
+    assert_eq!(envelope["command"], json!("audio-render"));
+    assert_eq!(envelope["channels"], json!(studio_export.summary.channels));
+    assert_eq!(
+        envelope["sample_rate_hz"],
+        json!(studio_export.summary.sample_rate_hz)
+    );
+    assert_eq!(
+        envelope["samples"],
+        json!(studio_export.summary.sample_count)
+    );
+    assert_eq!(envelope["fingerprint"], json!(studio_export.summary.fingerprint));
+    let cli_wav = std::fs::read(&out_wav).unwrap();
+    assert_eq!(cli_wav, studio_export.wav_bytes, "agent CLI WAV == studio WAV");
+    assert_eq!(cli_wav, candidate.bytes, "agent CLI WAV == generator WAV");
+    let cli_summary = wav_fingerprint(&cli_wav).unwrap();
+    assert_eq!(
+        cli_summary, generator_summary,
+        "channels/rate/samples/fingerprint agree after WAV export"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // A malformed agent request is a loud non-zero exit, not a silent WAV.
+    let bad = editor_application::scene_cli::execute(
+        vec![
+            "audio-render".to_string(),
+            "--preset".to_string(),
+            "coin".to_string(),
+            "--seed".to_string(),
+            "5692".to_string(),
+            "--attack-ms".to_string(),
+            "900".to_string(),
+            "--decay-ms".to_string(),
+            "900".to_string(),
+            "--release-ms".to_string(),
+            "900".to_string(),
+        ],
+        ProcessorApply,
+    );
+    assert_ne!(bad.exit_code, 0, "invalid envelope must fail loudly");
+    assert!(bad.stdout.is_empty());
+    assert!(bad.stderr.contains("invalid audio envelope"), "{}", bad.stderr);
 }

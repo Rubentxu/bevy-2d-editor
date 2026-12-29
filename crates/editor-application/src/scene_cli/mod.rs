@@ -39,6 +39,7 @@
 mod animation;
 mod asset_factory;
 mod atlas_sprite;
+mod audio;
 mod component;
 mod entity;
 mod extension;
@@ -51,6 +52,7 @@ mod scene_asset;
 
 use animation::{AnimationCommand, run_animation_command};
 use asset_factory::{AssetFactoryCommand, run_asset_factory_command};
+use audio::{AudioCommand, run_audio_command};
 use atlas_sprite::{AtlasSpriteCommand, run_atlas_sprite_command};
 use component::{ComponentCommand, run_component_command};
 use entity::{EntityCommand, run_entity_command};
@@ -119,6 +121,8 @@ enum Command {
     AssetFactory(AssetFactoryCommand),
     #[command(flatten)]
     AtlasSprite(AtlasSpriteCommand),
+    #[command(flatten)]
+    Audio(AudioCommand),
 }
 
 impl Command {
@@ -136,6 +140,7 @@ impl Command {
             Command::Extension(command) => command.name(),
             Command::AssetFactory(command) => command.name(),
             Command::AtlasSprite(command) => command.name(),
+            Command::Audio(command) => command.name(),
         }
     }
 }
@@ -541,6 +546,7 @@ fn run(cli: Cli, apply: &dyn ApplyCommandFn) -> Result<Outcome, CliError> {
         Command::Extension(command) => run_extension_command(command),
         Command::AssetFactory(command) => run_asset_factory_command(command),
         Command::AtlasSprite(command) => run_atlas_sprite_command(command),
+        Command::Audio(command) => run_audio_command(command),
     }
 }
 

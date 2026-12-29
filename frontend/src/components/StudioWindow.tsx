@@ -24,14 +24,16 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import RigStudioPanel from "./RigStudioPanel";
 import AtlasStudioPanel from "./AtlasStudioPanel";
 import SpriteStudioPanel from "./SpriteStudioPanel";
+import SoundStudioPanel from "./SoundStudioPanel";
 import ConfirmDialog from "./ConfirmDialog";
 
-export type StudioId = "rig" | "atlas" | "sprite";
+export type StudioId = "rig" | "atlas" | "sprite" | "sound";
 
 export const STUDIO_TITLES: Record<StudioId, string> = {
   rig: "Rigging & Animation Studio",
   atlas: "Atlas Studio",
   sprite: "Sprite Studio",
+  sound: "Sonido Studio",
 };
 
 interface Props {
@@ -165,6 +167,7 @@ export default function StudioWindow({ studio, onClose }: Props) {
         )}
         {studio === "atlas" && <AtlasStudioPanel onClose={requestExit} />}
         {studio === "sprite" && <SpriteStudioPanel onClose={requestExit} />}
+        {studio === "sound" && <SoundStudioPanel onClose={requestExit} />}
       </div>
       {confirmOpen && (
         <ConfirmDialog

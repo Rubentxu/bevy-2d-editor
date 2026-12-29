@@ -7,8 +7,10 @@
 //! Run: `bld rust cargo test -p editor-model --test audio_synth`
 
 use editor_model::audio_synth::{
-    AudioMarker, AudioPreset, AudioSynthError, AudioSynthParams, LoopSpec, Waveform,
-    encode_wav_pcm16_mono, import_wav_pcm16_mono, render_audio,
+    AudioMarker, AudioOutputStatus, AudioPreset, AudioSynthError, AudioSynthParams,
+    DEVICE_ABSENT_LIMIT, LISTENING_STATUS, LoopSpec, PickupOutcome, PreviewState, PreviewStatus,
+    SoundRecipe, SoundStudioSession, Waveform, encode_wav_pcm16_mono, import_wav_pcm16_mono,
+    render_audio, wav_fingerprint,
 };
 use sha2::{Digest, Sha256};
 
@@ -543,4 +545,237 @@ fn invalid_parameters_are_typed_errors() {
         render_audio(&p).unwrap_err(),
         AudioSynthError::LoopSnapUnsupported
     );
+}
+
+#[test]
+fn sound_recipe_renders_deterministic_wav_and_fingerprint_from_exported_bytes() {
+    let recipe = SoundRecipe::from_preset("coin", 5692).unwrap();
+    let export_a = recipe.export().unwrap();
+    let export_b = recipe.export().unwrap();
+    assert_eq!(export_a.wav_bytes, export_b.wav_bytes, "same recipe/seed => identical WAV");
+    assert_eq!(export_a.summary, export_b.summary);
+
+    // The report is read back from the exported WAV bytes, not invented.
+    let parsed = import_wav_pcm16_mono(&export_a.wav_bytes).unwrap();
+    assert_eq!(export_a.summary.channels, parsed.channels());
+    assert_eq!(export_a.summary.sample_rate_hz, parsed.sample_rate_hz);
+    assert_eq!(export_a.summary.sample_count, parsed.duration_samples());
+    assert_eq!(export_a.summary.fingerprint.len(), 16);
+    assert_eq!(
+        export_a.summary,
+        wav_fingerprint(&export_a.wav_bytes).unwrap(),
+        "fingerprint summary is the helper over the same bytes"
+    );
+
+    // Studio recipe export == direct render_audio over the same params.
+    let direct = render_audio(&recipe.params().unwrap()).unwrap();
+    assert_eq!(export_a.wav_bytes, direct.wav_bytes);
+
+    // Envelope edit changes the rendered PCM and therefore the fingerprint.
+    let mut edited = recipe.clone();
+    edited.attack_ms = 4;
+    edited.decay_ms = 40;
+    edited.sustain_level = 0.6;
+    edited.release_ms = 90;
+    let edited_export = edited.export().unwrap();
+    assert_ne!(edited_export.wav_bytes, export_a.wav_bytes);
+    assert_ne!(edited_export.summary.fingerprint, export_a.summary.fingerprint);
+    assert_eq!(edited_export.summary.sample_rate_hz, 22_050);
+    assert_eq!(edited_export.summary.channels, 1);
+
+    // Seed sensitivity: the pickup preset is a pure tone (declared seed
+    // independent); the noise preset differs per seed.
+    let noise_a = SoundRecipe::from_preset("explosion", 1).unwrap().export().unwrap();
+    let noise_b = SoundRecipe::from_preset("explosion", 2).unwrap().export().unwrap();
+    assert_ne!(noise_a.wav_bytes, noise_b.wav_bytes);
+    assert_ne!(noise_a.summary.fingerprint, noise_b.summary.fingerprint);
+
+    let err = SoundRecipe::from_preset("no-such-preset", 1).unwrap_err();
+    assert_eq!(err, AudioSynthError::UnknownPreset("no-such-preset".to_string()));
+}
+
+#[test]
+fn studio_session_preview_play_stop_and_envelope_validation() {
+    let recipe = SoundRecipe::from_preset("coin", 5692).unwrap();
+    let mut session = SoundStudioSession::new(recipe);
+    assert_eq!(session.output(), AudioOutputStatus::DeviceAbsent);
+    assert_eq!(session.preview(), &PreviewState::Stopped);
+
+    // Preset select keeps seed and resets envelope to the preset's values.
+    session.set_seed(777);
+    session.select_preset("jump").unwrap();
+    assert_eq!(session.recipe().preset, "jump");
+    assert_eq!(session.recipe().seed, 777);
+    assert_eq!(session.recipe().attack_ms, AudioPreset::Jump.params().attack_ms);
+
+    // Invalid envelope (attack+decay+release > duration) is rejected and
+    // leaves the recipe untouched.
+    let before = session.recipe().clone();
+    let err = session.set_envelope(500, 500, 0.5, 500).unwrap_err();
+    assert_eq!(
+        err,
+        AudioSynthError::InvalidEnvelopeTimes {
+            attack_ms: 500,
+            decay_ms: 500,
+            release_ms: 500,
+            duration_ms: before.duration_ms,
+        }
+    );
+    assert_eq!(session.recipe(), &before);
+
+    // Valid envelope edit commits.
+    session.set_envelope(2, 20, 0.5, 40).unwrap();
+    assert_eq!(session.recipe().attack_ms, 2);
+    assert_eq!(session.recipe().sustain_level, 0.5);
+
+    // Device absent: play is a typed DeviceAbsent outcome, never success;
+    // preview stays stopped and the limit is reported.
+    let absent = session.play().unwrap();
+    assert_eq!(absent.status, PreviewStatus::DeviceAbsent);
+    assert_eq!(absent.output, AudioOutputStatus::DeviceAbsent);
+    assert!(!absent.listening_verified);
+    assert_eq!(absent.limit.as_deref(), Some(DEVICE_ABSENT_LIMIT));
+    assert!(absent.report.is_some());
+    assert_eq!(session.preview(), &PreviewState::Stopped);
+
+    // Device available: play enters playing with the rendered fingerprint;
+    // stop returns to stopped. Listening is still never claimed.
+    session.set_output(AudioOutputStatus::Available);
+    session.advance_tick();
+    let playing = session.play().unwrap();
+    assert_eq!(playing.status, PreviewStatus::Playing);
+    assert_eq!(playing.output, AudioOutputStatus::Available);
+    assert!(!playing.listening_verified);
+    assert_eq!(playing.limit, None);
+    let fingerprint = playing.report.as_ref().unwrap().fingerprint.clone();
+    assert_eq!(
+        session.preview(),
+        &PreviewState::Playing {
+            tick: 1,
+            fingerprint
+        }
+    );
+    assert!(!LISTENING_STATUS.is_empty());
+    let stopped = session.stop();
+    assert_eq!(stopped.status, PreviewStatus::Stopped);
+    assert_eq!(session.preview(), &PreviewState::Stopped);
+
+    // Losing the output device stops an in-flight preview.
+    session.play().unwrap();
+    session.set_output(AudioOutputStatus::DeviceAbsent);
+    assert_eq!(session.preview(), &PreviewState::Stopped);
+}
+
+#[test]
+fn studio_pickup_registers_tick_single_emission_restart_and_absent_device() {
+    let mut session = SoundStudioSession::new(SoundRecipe::default_pickup());
+    session.set_output(AudioOutputStatus::Available);
+    session.advance_tick();
+    assert_eq!(session.advance_tick(), 2);
+
+    let first = session.test_pickup("pickup_test").unwrap();
+    let emission = match &first {
+        PickupOutcome::Emitted {
+            emission,
+            emission_count,
+        } => {
+            assert_eq!(*emission_count, 1);
+            emission
+        }
+        other => panic!("expected emitted, got {other:?}"),
+    };
+    assert_eq!(emission.event, "pickup_test");
+    assert_eq!(emission.tick, 2, "emission records the session tick");
+    assert_eq!(emission.epoch, 0);
+    assert_eq!(emission.seed, 5692);
+    assert_eq!(emission.preset, "coin");
+    assert!(emission.audible);
+    assert!(!emission.listening_verified, "synthesis is not listening");
+    assert_eq!(emission.limit, None);
+    let report = session.recipe().export().unwrap().summary;
+    assert_eq!(emission.fingerprint, report.fingerprint);
+    assert_eq!(emission.channels, report.channels);
+    assert_eq!(emission.sample_rate_hz, report.sample_rate_hz);
+    assert_eq!(emission.sample_count, report.sample_count);
+
+    // Repeating the same pickup in the same epoch records nothing.
+    let duplicate = session.test_pickup("pickup_test").unwrap();
+    match duplicate {
+        PickupOutcome::DuplicateIgnored {
+            event,
+            tick,
+            epoch,
+            first_tick,
+            emission_count,
+        } => {
+            assert_eq!(event, "pickup_test");
+            assert_eq!(tick, 2);
+            assert_eq!(epoch, 0);
+            assert_eq!(first_tick, 2);
+            assert_eq!(emission_count, 1);
+        }
+        other => panic!("expected duplicate ignored, got {other:?}"),
+    }
+    assert_eq!(session.emissions().len(), 1, "one single emission recorded");
+
+    // Restart opens a new epoch at tick 0 with preview stopped; the same
+    // pickup emits once again in the new run.
+    session.play().unwrap();
+    let restart = session.restart();
+    assert_eq!(restart.previous_epoch, 0);
+    assert_eq!(restart.epoch, 1);
+    assert_eq!(restart.tick, 0);
+    assert_eq!(restart.preview, PreviewState::Stopped);
+    assert_eq!(session.tick(), 0);
+    assert_eq!(session.preview(), &PreviewState::Stopped);
+    assert_eq!(session.advance_tick(), 1);
+    let after_restart = session.test_pickup("pickup_test").unwrap();
+    match after_restart {
+        PickupOutcome::Emitted {
+            emission,
+            emission_count,
+        } => {
+            assert_eq!(emission_count, 2);
+            assert_eq!(emission.epoch, 1);
+            assert_eq!(emission.tick, 1);
+        }
+        other => panic!("expected emitted after restart, got {other:?}"),
+    }
+    assert!(matches!(
+        session.test_pickup("pickup_test").unwrap(),
+        PickupOutcome::DuplicateIgnored { .. }
+    ));
+    assert_eq!(session.emissions().len(), 2);
+    for epoch in 0..=1 {
+        assert_eq!(
+            session.emissions().iter().filter(|e| e.epoch == epoch).count(),
+            1,
+            "one emission per epoch"
+        );
+    }
+
+    // Device absent: the pickup is still recorded with the typed limit and
+    // never counted as audible/listening.
+    session.set_output(AudioOutputStatus::DeviceAbsent);
+    session.advance_tick();
+    let silent = session.test_pickup("pickup_absent").unwrap();
+    let absent_emission = match silent {
+        PickupOutcome::Emitted { emission, .. } => emission,
+        other => panic!("expected emitted, got {other:?}"),
+    };
+    assert!(!absent_emission.audible);
+    assert!(!absent_emission.listening_verified);
+    assert_eq!(
+        absent_emission.output,
+        AudioOutputStatus::DeviceAbsent
+    );
+    assert_eq!(absent_emission.limit.as_deref(), Some(DEVICE_ABSENT_LIMIT));
+}
+
+#[test]
+fn invalid_pickup_event_id_is_loud_and_records_nothing() {
+    let mut session = SoundStudioSession::new(SoundRecipe::default_pickup());
+    assert!(session.test_pickup("").is_err());
+    assert!(session.test_pickup(&"x".repeat(65)).is_err());
+    assert!(session.emissions().is_empty());
 }
