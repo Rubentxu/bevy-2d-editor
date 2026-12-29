@@ -1127,20 +1127,17 @@ impl SceneService {
     }
 
     /// Map a model `AssetCommandError` onto the shared codes.
+    ///
+    /// TASK-796: the projection lives in `editor-model`
+    /// (`AssetCommandPublicError`) so the native services and the
+    /// graphic-session level lane share one mapping; this method only
+    /// lifts it onto the `SemanticError` vocabulary CLI/MCP wrap.
     fn from_asset_error(error: AssetCommandError) -> SemanticError {
-        match &error {
-            AssetCommandError::EntityNotFound(id) => not_found(id),
-            AssetCommandError::DuplicateLocalId(id) | AssetCommandError::DuplicateLayerId(id) => {
-                SemanticError::AlreadyExists(id.clone())
-            }
-            // TASK-506: shared cardinality rejection, carried with
-            // the domain cause message verbatim (see module docs).
-            AssetCommandError::DuplicateComponent { .. } => invalid(error.to_string()),
-            AssetCommandError::LayerNotFound(id) | AssetCommandError::SourceLayerNotFound(id) => {
-                not_found(id)
-            }
-            AssetCommandError::TileNotFound { layer_id, .. } => not_found(layer_id),
-            _ => invalid(error.to_string()),
+        use editor_model::asset_operation_log::AssetCommandPublicError;
+        match AssetCommandPublicError::from_asset_error(&error) {
+            AssetCommandPublicError::NotFound(id) => not_found(&id),
+            AssetCommandPublicError::AlreadyExists(id) => SemanticError::AlreadyExists(id),
+            AssetCommandPublicError::InvalidInput(message) => invalid(message),
         }
     }
 

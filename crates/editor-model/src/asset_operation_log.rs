@@ -48,6 +48,7 @@ pub(crate) mod json_field_path;
 use crate::ComponentInstance;
 use crate::auto_layer::{AutoLayerId, AutoRule};
 use crate::bounded_history::{BoundedHistory, HistoryView, estimated_serialized_bytes};
+use crate::error_code::ErrorCode;
 use crate::ids::{LayerId, SceneAssetLocalId, StableId};
 use crate::scene_asset::{LevelLayer, SceneAssetDocument, SceneAssetEntity};
 use crate::schema::ComponentTypeId;
@@ -266,6 +267,70 @@ pub enum AssetCommandError {
 impl From<serde_json::Error> for AssetCommandError {
     fn from(e: serde_json::Error) -> Self {
         AssetCommandError::JsonError(e.to_string())
+    }
+}
+
+/// Shared public projection of an [`AssetCommandError`] (TASK-796).
+///
+/// The single mapping from a model-level asset-command rejection onto
+/// the public `{code, message}` vocabulary every surface exposes: the
+/// native services (`SemanticError` objects built by the CLI/MCP
+/// dispatch) and the graphic-session level lane in the WASM bridge.
+/// Keeping the projection here (the root crate, cross-target) lets
+/// both surfaces share it instead of maintaining two match arms that
+/// could drift.
+///
+/// `code` is the stable wire code; `message` is byte-identical to the
+/// `SemanticError` message the native services produce for the same
+/// rejection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AssetCommandPublicError {
+    /// Target does not exist (`not_found`); carries the rejected id.
+    NotFound(String),
+    /// Target id already exists (`already_exists`); carries the id.
+    AlreadyExists(String),
+    /// Caller/state rejection (`invalid_input`); carries the domain
+    /// cause verbatim.
+    InvalidInput(String),
+}
+
+impl AssetCommandPublicError {
+    /// Map a model [`AssetCommandError`] onto the public projection.
+    pub fn from_asset_error(error: &AssetCommandError) -> Self {
+        match error {
+            AssetCommandError::EntityNotFound(id)
+            | AssetCommandError::LayerNotFound(id)
+            | AssetCommandError::SourceLayerNotFound(id) => Self::NotFound(id.clone()),
+            AssetCommandError::TileNotFound { layer_id, .. } => Self::NotFound(layer_id.clone()),
+            AssetCommandError::DuplicateLocalId(id) | AssetCommandError::DuplicateLayerId(id) => {
+                Self::AlreadyExists(id.clone())
+            }
+            _ => Self::InvalidInput(error.to_string()),
+        }
+    }
+
+    /// Stable machine-readable code.
+    pub fn code(&self) -> ErrorCode {
+        match self {
+            Self::NotFound(_) => ErrorCode::NotFound,
+            Self::AlreadyExists(_) => ErrorCode::AlreadyExists,
+            Self::InvalidInput(_) => ErrorCode::InvalidInput,
+        }
+    }
+
+    /// Human-readable message, identical to the native
+    /// `SemanticError` message for the same rejection.
+    pub fn message(&self) -> String {
+        match self {
+            Self::NotFound(id) => format!("scene not found: {id}"),
+            Self::AlreadyExists(id) => format!("scene already exists: {id}"),
+            Self::InvalidInput(message) => message.clone(),
+        }
+    }
+
+    /// Public `{code, message}` error object for surface envelopes.
+    pub fn error_object(&self) -> serde_json::Value {
+        serde_json::json!({ "code": self.code().as_str(), "message": self.message() })
     }
 }
 

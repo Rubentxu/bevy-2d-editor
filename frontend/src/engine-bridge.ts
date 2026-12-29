@@ -1771,6 +1771,88 @@ async function doInitEngine(
     y: number,
   ) => wasm.erase_tile(assetRef, layerId, x, y);
 
+  // ── TASK-796 guarded graphic-session level lane ───────────────────────────
+  // JSON-envelope exports over the same AssetCommand/Rust domain the Map
+  // studio and CLI/MCP run. Every read/mutation returns an envelope string
+  // (session identity + revision CAS enforced in Rust); the GUI emits
+  // bevy-scene-changed only when a mutation envelope reports ok:true.
+  const emitOnLevelEnvelope = (result: string): string => {
+    try {
+      if ((JSON.parse(result) as { ok?: unknown }).ok === true) {
+        emitSceneChanged();
+      }
+    } catch {
+      // Malformed envelope: no invalidation signal; the adapter reports
+      // the typed malformed_result failure.
+    }
+    return result;
+  };
+  bridgeApi.get_level_studio = () => wasm.get_level_studio();
+  bridgeApi.level_studio_open_target = (logicalPath: string) =>
+    wasm.level_studio_open_target(logicalPath);
+  bridgeApi.level_studio_create_tile_layer = (
+    assetRef: string,
+    layerId: string,
+    name: string,
+    tilesetId: string,
+    gridWidth?: number | null,
+    gridHeight?: number | null,
+    expectedRevision?: string | null,
+    includeSnapshot?: boolean,
+  ) =>
+    emitOnLevelEnvelope(
+      wasm.level_studio_create_tile_layer(
+        assetRef,
+        layerId,
+        name,
+        tilesetId,
+        gridWidth ?? null,
+        gridHeight ?? null,
+        expectedRevision ?? null,
+        includeSnapshot ?? false,
+      ),
+    );
+  bridgeApi.level_studio_paint_tile = (
+    assetRef: string,
+    layerId: string,
+    x: number,
+    y: number,
+    tilesetId: string,
+    localIndex: number,
+    expectedRevision?: string | null,
+    includeSnapshot?: boolean,
+  ) =>
+    emitOnLevelEnvelope(
+      wasm.level_studio_paint_tile(
+        assetRef,
+        layerId,
+        x,
+        y,
+        tilesetId,
+        localIndex,
+        expectedRevision ?? null,
+        includeSnapshot ?? false,
+      ),
+    );
+  bridgeApi.level_studio_erase_tile = (
+    assetRef: string,
+    layerId: string,
+    x: number,
+    y: number,
+    expectedRevision?: string | null,
+    includeSnapshot?: boolean,
+  ) =>
+    emitOnLevelEnvelope(
+      wasm.level_studio_erase_tile(
+        assetRef,
+        layerId,
+        x,
+        y,
+        expectedRevision ?? null,
+        includeSnapshot ?? false,
+      ),
+    );
+
   // ── Tileset CRUD (level-design-tools PR1) ────────────────────────────────
   bridgeApi.list_tilesets = () => wasm.list_tilesets();
   bridgeApi.load_tileset = (id: string) => wasm.load_tileset(id);

@@ -24,14 +24,14 @@ against each passport's derived `evidence` field; per-cell cause texts
 
 | Surface | available | ui-only | not-implemented |
 | --- | --- | --- | --- |
-| GUI | 63 | 28 | 39 |
-| CLI | 92 | 0 | 38 |
-| SDK server | 94 | 0 | 36 |
-| MCP | 98 | 0 | 32 |
-| WebMCP | 30 | 0 | 100 |
-| Code Mode | 99 | 0 | 31 |
+| GUI | 63 | 28 | 40 |
+| CLI | 93 | 0 | 38 |
+| SDK server | 95 | 0 | 36 |
+| MCP | 99 | 0 | 32 |
+| WebMCP | 35 | 0 | 96 |
+| Code Mode | 100 | 0 | 31 |
 
-Inventory entries: 130.
+Inventory entries: 131.
 
 ## Matrix
 
@@ -49,6 +49,7 @@ Inventory entries: 130.
 | `entity.delete` | available | editor-application | available | available | available | available | available | available | — |
 | `entity.get` | available | editor-application | available | available | available | available | available | available | — |
 | `entity.list` | available | editor-application | available | available | available | available | available | available | — |
+| `entity.templates` | available | editor-application | not-implemented | available | available | available | available | available | GUI: no GUI adapter wired for this operation (passport declares no Gui surface) |
 | `entity.reparent` | available | editor-application | available | available | available | available | available | available | — |
 | `component.add` | available | editor-application | available | available | available | available | available | available | — |
 | `component.remove` | available | editor-application | available | available | available | available | available | available | — |
@@ -60,11 +61,11 @@ Inventory entries: 130.
 | `asset.import` | available | editor-application | available | available | available | available | not-implemented | available | WebMCP: no WebMCP tool derived for this operation (passport declares no WebMcp surface) |
 | `asset.create` | available | editor-application | available | available | available | available | not-implemented | available | WebMCP: no WebMCP tool derived for this operation (passport declares no WebMcp surface) |
 | `asset.list` | available | editor-application | available | available | available | available | not-implemented | available | WebMCP: no WebMCP tool derived for this operation (passport declares no WebMcp surface) |
-| `asset.open` | available | editor-application | available | available | available | available | not-implemented | available | WebMCP: no WebMCP tool derived for this operation (passport declares no WebMcp surface) |
+| `asset.open` | available | editor-application | available | available | available | available | available | available | — |
 | `asset.add_entity` | available | editor-application | available | available | available | available | not-implemented | available | WebMCP: no WebMCP tool derived for this operation (passport declares no WebMcp surface) |
-| `asset.create_tile_layer` | available | editor-application | available | available | available | available | not-implemented | available | WebMCP: no WebMCP tool derived for this operation (passport declares no WebMcp surface) |
-| `asset.paint_tile` | available | editor-application | available | available | available | available | not-implemented | available | WebMCP: no WebMCP tool derived for this operation (passport declares no WebMcp surface) |
-| `asset.erase_tile` | available | editor-application | available | available | available | available | not-implemented | available | WebMCP: no WebMCP tool derived for this operation (passport declares no WebMcp surface) |
+| `asset.create_tile_layer` | available | editor-application | available | available | available | available | available | available | — |
+| `asset.paint_tile` | available | editor-application | available | available | available | available | available | available | — |
+| `asset.erase_tile` | available | editor-application | available | available | available | available | available | available | — |
 | `logic.create` | available | editor-application | available | available | available | available | not-implemented | available | WebMCP: no WebMCP tool derived for this operation (passport declares no WebMcp surface) |
 | `logic.open` | available | editor-application | available | available | available | available | not-implemented | available | WebMCP: no WebMCP tool derived for this operation (passport declares no WebMcp surface) |
 | `logic.list` | available | editor-application | available | available | available | available | not-implemented | available | WebMCP: no WebMCP tool derived for this operation (passport declares no WebMcp surface) |

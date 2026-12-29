@@ -33,7 +33,9 @@
  *     no WebMcp surface and therefore derive no tool (declared in
  *     `surfaces_of`): native filesystem ops (`scene.create` /
  *     `scene.save` / `scene.list` / `scene.rename`), asset-bridge
- *     ops (`instance.*`, `asset.*`), logic/animation bridge ops
+ *     ops (`instance.*` and the `asset.*` ops outside the TASK-796
+ *     lane: `asset.import` / `asset.create` / `asset.list` /
+ *     `asset.add_entity`), logic/animation bridge ops
  *     (`logic.*`, `anim.*`) and the ten remaining rig ops stay on
  *     stdio MCP / Code Mode / CLI.
  *   - TASK-794 rig lane: `rig.get`,
@@ -58,6 +60,31 @@
  *     the open local session holds full authority and
  *     `required_permission` stays advisory on this surface (MCP
  *     enforces its own `--read-only` gate).
+ *   - TASK-796 level lane: `asset.open`,
+ *     `asset.create_tile_layer`, `asset.paint_tile` and
+ *     `asset.erase_tile` carry the WebMcp surface and run on the
+ *     open graphic session through the Rust level bridge
+ *     (`level_studio_*` / `get_level_studio` over the existing
+ *     `open_scene_asset`) — the same `AssetCommand` domain as the
+ *     Map studio, CLI and MCP. `asset.open` resolves the logical
+ *     path against the in-session catalog (typed `not_found`
+ *     naming the store path, same as MCP), opens it through the
+ *     existing OPFS path and returns the focused asset summary
+ *     plus its session revision. Mutations take the revision from
+ *     `asset.open` as `expected_revision` (CAS: stale -> typed
+ *     `revision_conflict`, nothing mutated) and its
+ *     `logical_path` as the session identity (another asset
+ *     focused -> typed `session_changed`, nothing mutated). Bridge
+ *     errors keep their typed code verbatim in `error.cause`
+ *     (`not_found`, `already_exists`, `invalid_input`,
+ *     `revision_conflict`, `session_changed`, `effect_no_op`, …);
+ *     the mutation is accredited only after the envelope's own
+ *     delta, effect echo and (when requested) snapshot
+ *     (`asset_state`) confirm the requested change, and a
+ *     same-revision result surfaces as `effect_no_op`, never as a
+ *     confirmed change. Saving stays on the GUI/CLI channel
+ *     (`save_scene_asset`): `asset.save` is the remaining
+ *     unexecuted operation identified by channel.
  *
  * Response and error shapes mirror `editor-mcp-server` (TASK-176):
  * success `{ ok: true, tool, ... }`, failure
@@ -82,8 +109,11 @@
  * dumps). Each tool's passport `required_permission` / `effect` /
  * `contract` ride along in `discover` / `describe` /
  * `capabilities.list` payloads; execution itself requires the open
- * local session (the WebMCP surface holds no external-write
- * passports by construction).
+ * local session. The TASK-796 level mutations are external-write
+ * passports on this surface; `required_permission` remains advisory
+ * on WebMCP (the open local session holds full authority) and is
+ * enforced where the surface declares it (MCP `--read-only` refuses
+ * external-write tools).
  *
  * Registration lifecycle (probed on real Chromium 151, TASK-196):
  * `modelContext.registerTool(tool, { signal })` returns a promise
@@ -260,6 +290,44 @@ export interface WebMcpGatewayLike {
     // TASK-810: canonical entity creation templates resolved in
     // Rust (JSON array string, or already-parsed array).
     entity_create_templates?: () => Promise<unknown> | unknown;
+    // TASK-796 guarded level lane (graphic session, Rust domain):
+    // JSON-envelope reads/mutations over the focused Scene Asset plus
+    // the existing async `open_scene_asset` OPFS/GUI open path. Real
+    // exports return JSON strings; fakes may return objects — both are
+    // handled.
+    open_scene_asset?: (assetId: string) => Promise<unknown> | unknown;
+    get_level_studio?: () => Promise<unknown> | unknown;
+    level_studio_open_target?: (
+      logicalPath: string,
+    ) => Promise<unknown> | unknown;
+    level_studio_create_tile_layer?: (
+      assetRef: string,
+      layerId: string,
+      name: string,
+      tilesetId: string,
+      gridWidth?: number | null,
+      gridHeight?: number | null,
+      expectedRevision?: string | null,
+      includeSnapshot?: boolean,
+    ) => Promise<unknown> | unknown;
+    level_studio_paint_tile?: (
+      assetRef: string,
+      layerId: string,
+      x: number,
+      y: number,
+      tilesetId: string,
+      localIndex: number,
+      expectedRevision?: string | null,
+      includeSnapshot?: boolean,
+    ) => Promise<unknown> | unknown;
+    level_studio_erase_tile?: (
+      assetRef: string,
+      layerId: string,
+      x: number,
+      y: number,
+      expectedRevision?: string | null,
+      includeSnapshot?: boolean,
+    ) => Promise<unknown> | unknown;
   } | null;
   /**
    * Playground graphic lane (TASK-269). Optional on this
@@ -368,6 +436,8 @@ function storeError(message: string, cause?: string): ToolError {
  */
 /** TASK-794 rig reads/writes: malformed bridge payload (never ok). */
 const MALFORMED_RIG_RESULT_CODE = "malformed_rig_result";
+/** TASK-796 level reads/writes: malformed bridge payload (never ok). */
+const MALFORMED_LEVEL_RESULT_CODE = "malformed_level_result";
 /** TASK-794 rig writes: the graphic session changed under the caller. */
 const SESSION_CHANGED_CODE = "session_changed";
 const STORE_TYPED_CAUSES: ReadonlySet<string> = new Set([
@@ -375,6 +445,8 @@ const STORE_TYPED_CAUSES: ReadonlySet<string> = new Set([
   MALFORMED_DISPATCH_RESULT_CODE,
   // TASK-794: rig bridge payload that cannot be accredited.
   MALFORMED_RIG_RESULT_CODE,
+  // TASK-796: level bridge payload that cannot be accredited.
+  MALFORMED_LEVEL_RESULT_CODE,
   EFFECT_UNCONFIRMED_CODE,
   EFFECT_INDETERMINATE_CODE,
   // TASK-509: history-seam backend states, never caller blame.
@@ -467,6 +539,11 @@ function argOptBoolean(
 
 /** Required non-negative integer argument (clip key index). */
 function argKeyIndex(args: Record<string, unknown>, key: string): number {
+  return argUint(args, key);
+}
+
+/** Required non-negative integer argument (u32 range). */
+function argUint(args: Record<string, unknown>, key: string): number {
   const value = args[key];
   if (
     typeof value === "number" &&
@@ -477,6 +554,30 @@ function argKeyIndex(args: Record<string, unknown>, key: string): number {
     return value;
   }
   throw invalidInput(`argument \`${key}\` must be a non-negative integer`);
+}
+
+/** Optional non-negative integer argument (u32 range). */
+function argOptUint(
+  args: Record<string, unknown>,
+  key: string,
+): number | undefined {
+  const value = args[key];
+  if (value === undefined || value === null) return undefined;
+  return argUint(args, key);
+}
+
+/** Required signed 32-bit integer argument (tile coordinates). */
+function argInt(args: Record<string, unknown>, key: string): number {
+  const value = args[key];
+  if (
+    typeof value === "number" &&
+    Number.isInteger(value) &&
+    value >= -2147483648 &&
+    value <= 2147483647
+  ) {
+    return value;
+  }
+  throw invalidInput(`argument \`${key}\` must be an integer`);
 }
 
 /**
@@ -1919,6 +2020,570 @@ export function createWebMcpAdapter(deps: WebMcpAdapterDeps): WebMcpAdapter {
     );
   }
 
+  // ── TASK-796 guarded level lane (open graphic session, Rust domain) ────
+  // The four level tools derive from their passports' WebMcp surface
+  // and execute over the focused Scene Asset through the WASM level
+  // bridge the Map studio uses. The adapter reimplements no level
+  // logic: Rust resolves the catalog target, applies the shared
+  // `AssetCommand` on the focused document, records the operation log
+  // and answers a JSON envelope with its own delta (and `state` when
+  // requested). The adapter validates argument shapes, forwards the
+  // revision CAS token (`expected_revision`) and accredits a mutation
+  // only when the bridge envelope's own delta, effect echo and (when
+  // present) snapshot confirm the requested effect. Bridge errors keep
+  // their typed code verbatim in `error.cause` (`not_found`,
+  // `revision_conflict`, `session_changed`, `already_exists`,
+  // `invalid_input`, `effect_no_op`, …) — the same objects CLI/MCP
+  // return for the same domain rejection.
+
+  function levelBridge(tool: string) {
+    const bridge = deps.gateway.bridge;
+    if (!bridge) {
+      throw storeError(
+        `level bridge not available on this gateway (${tool})`,
+        EXPORT_NOT_AVAILABLE_CODE,
+      );
+    }
+    return bridge;
+  }
+
+  function decodeLevelResult(raw: unknown): Record<string, unknown> {
+    let value: unknown = raw;
+    if (typeof raw === "string") {
+      try {
+        value = JSON.parse(raw);
+      } catch {
+        throw storeError(
+          "level bridge returned non-JSON output",
+          MALFORMED_LEVEL_RESULT_CODE,
+        );
+      }
+    }
+    if (!isRecord(value)) {
+      throw storeError(
+        "level bridge returned a malformed result",
+        MALFORMED_LEVEL_RESULT_CODE,
+      );
+    }
+    return value;
+  }
+
+  function typedLevelError(error: unknown): ToolError {
+    if (!isRecord(error)) {
+      return storeError(
+        "level bridge failure carries no typed error",
+        MALFORMED_LEVEL_RESULT_CODE,
+      );
+    }
+    const code = error.code;
+    const message = error.message;
+    if (
+      typeof code !== "string" ||
+      code.length === 0 ||
+      typeof message !== "string"
+    ) {
+      return storeError(
+        "level bridge failure carries a malformed typed error",
+        MALFORMED_LEVEL_RESULT_CODE,
+      );
+    }
+    const extra: Record<string, unknown> = { cause: code };
+    for (const [key, value] of Object.entries(error)) {
+      if (key !== "code" && key !== "message") extra[key] = value;
+    }
+    return new ToolError(publicCodeForTypedCause(code), message, extra);
+  }
+
+  /** Focused asset summary + its session revision (or explicit nulls). */
+  async function readLevelSession(tool: string): Promise<{
+    asset: Record<string, unknown> | null;
+    levelRevision: string | null;
+  }> {
+    const bridge = levelBridge(tool);
+    if (typeof bridge.get_level_studio !== "function") {
+      throw storeError(
+        `level studio read not available on this gateway (${tool})`,
+        EXPORT_NOT_AVAILABLE_CODE,
+      );
+    }
+    const result = decodeLevelResult(await bridge.get_level_studio());
+    if (typeof result.ok !== "boolean") {
+      throw storeError(
+        "level studio read result has no `ok` flag",
+        MALFORMED_LEVEL_RESULT_CODE,
+      );
+    }
+    if (!result.ok) throw typedLevelError(result.error);
+    const rawAsset = result.asset;
+    const rawRevision = result.revision;
+    if (rawAsset === null || rawAsset === undefined) {
+      if (rawRevision !== null && rawRevision !== undefined) {
+        throw storeError(
+          "level studio read result carries a revision without an asset",
+          MALFORMED_LEVEL_RESULT_CODE,
+        );
+      }
+      return { asset: null, levelRevision: null };
+    }
+    if (
+      !isRecord(rawAsset) ||
+      typeof rawAsset.asset_id !== "string" ||
+      typeof rawAsset.logical_path !== "string" ||
+      typeof rawRevision !== "string" ||
+      rawRevision.length === 0
+    ) {
+      throw storeError(
+        "level studio read result is malformed (asset/revision)",
+        MALFORMED_LEVEL_RESULT_CODE,
+      );
+    }
+    return { asset: rawAsset, levelRevision: rawRevision };
+  }
+
+  async function assetOpen(
+    args: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const logicalPath = argString(args, "logical_path");
+    const bridge = levelBridge("asset.open");
+    if (typeof bridge.level_studio_open_target !== "function") {
+      throw storeError(
+        "level studio target lookup not available on this gateway (asset.open)",
+        EXPORT_NOT_AVAILABLE_CODE,
+      );
+    }
+    if (typeof bridge.open_scene_asset !== "function") {
+      throw storeError(
+        "asset open not available on this gateway (asset.open)",
+        EXPORT_NOT_AVAILABLE_CODE,
+      );
+    }
+    const targetEnvelope = decodeLevelResult(
+      await bridge.level_studio_open_target(logicalPath),
+    );
+    if (typeof targetEnvelope.ok !== "boolean") {
+      throw storeError(
+        "level target lookup result has no `ok` flag",
+        MALFORMED_LEVEL_RESULT_CODE,
+      );
+    }
+    if (!targetEnvelope.ok) throw typedLevelError(targetEnvelope.error);
+    const assetId = targetEnvelope.asset_id;
+    if (typeof assetId !== "string" || assetId.length === 0) {
+      throw storeError(
+        "level target lookup success carries no asset_id",
+        MALFORMED_LEVEL_RESULT_CODE,
+      );
+    }
+    // The existing OPFS/GUI open path loads the body and focuses the
+    // asset. It throws plain strings at this untyped seam ("Asset not
+    // found: …", "Parse error: …"); classify them without inventing a
+    // domain code the Rust envelope does not emit.
+    try {
+      await bridge.open_scene_asset(assetId);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (message.startsWith("Asset not found: ")) {
+        throw notFound(message);
+      }
+      throw storeError(message, "store_error");
+    }
+    const { asset, levelRevision } = await readLevelSession("asset.open");
+    if (!asset || asset.asset_id !== assetId) {
+      throw storeError(
+        "asset.open did not focus the requested asset in the graphic session",
+        MALFORMED_LEVEL_RESULT_CODE,
+      );
+    }
+    return {
+      ok: true,
+      tool: "asset.open",
+      asset,
+      revision: levelRevision,
+    };
+  }
+
+  interface LevelMutationGuards {
+    expectedRevision: string | undefined;
+    includeSnapshot: boolean;
+  }
+
+  interface LevelEffectCheck {
+    /** Verify the envelope's own effect echo; mismatch text or null. */
+    echo: (result: Record<string, unknown>) => string | null;
+    /** Verify the post-command snapshot; mismatch text or null. */
+    snapshot: (state: Record<string, unknown>) => string | null;
+  }
+
+  /** Tile layer `layerId` inside a serialized `asset_state` snapshot. */
+  function snapshotTileLayer(
+    state: Record<string, unknown>,
+    layerId: string,
+  ): Record<string, unknown> | null {
+    const layers = Array.isArray(state.layers) ? state.layers : null;
+    if (!layers) return null;
+    for (const layer of layers) {
+      if (!isRecord(layer)) continue;
+      if (layer.kind === "tile" && layer.id === layerId) return layer;
+    }
+    return null;
+  }
+
+  function snapshotTileGrid(
+    layer: Record<string, unknown>,
+  ): Record<string, unknown> {
+    return isRecord(layer.grid) ? layer.grid : {};
+  }
+
+  async function runLevelMutation(
+    tool: string,
+    args: Record<string, unknown>,
+    execute: (
+      bridge: NonNullable<WebMcpGatewayLike["bridge"]>,
+      guards: LevelMutationGuards,
+      logicalPath: string,
+    ) => unknown | Promise<unknown>,
+    verify: LevelEffectCheck,
+  ): Promise<Record<string, unknown>> {
+    const logicalPath = argString(args, "logical_path");
+    const expectedRevision = argOptString(args, "expected_revision");
+    if (expectedRevision !== undefined && expectedRevision.length === 0) {
+      throw invalidInput(
+        "argument `expected_revision` must be a non-empty string",
+      );
+    }
+    const includeSnapshot = argOptBoolean(args, "include_snapshot") ?? false;
+    const bridge = levelBridge(tool);
+    const result = decodeLevelResult(
+      await execute(bridge, { expectedRevision, includeSnapshot }, logicalPath),
+    );
+    if (typeof result.ok !== "boolean") {
+      throw storeError(
+        "level bridge result has no `ok` flag",
+        MALFORMED_LEVEL_RESULT_CODE,
+      );
+    }
+    if (!result.ok) throw typedLevelError(result.error);
+    const levelRevision = result.revision;
+    if (typeof levelRevision !== "string" || levelRevision.length === 0) {
+      throw storeError(
+        "level bridge success carries no revision",
+        MALFORMED_LEVEL_RESULT_CODE,
+      );
+    }
+    const delta = result.delta;
+    if (!isRecord(delta)) {
+      throw storeError(
+        "level bridge success carries no delta",
+        MALFORMED_LEVEL_RESULT_CODE,
+      );
+    }
+    const beforeRevision = delta.before_revision;
+    const afterRevision = delta.after_revision;
+    const changed = delta.changed;
+    if (
+      (beforeRevision !== null && typeof beforeRevision !== "string") ||
+      typeof afterRevision !== "string" ||
+      afterRevision.length === 0 ||
+      (typeof beforeRevision === "string" && beforeRevision.length === 0) ||
+      !Array.isArray(changed) ||
+      !changed.every((section) => typeof section === "string")
+    ) {
+      throw storeError(
+        "level bridge delta is malformed",
+        MALFORMED_LEVEL_RESULT_CODE,
+      );
+    }
+    if (afterRevision !== levelRevision) {
+      throw storeError(
+        "level bridge revision diverges from delta.after_revision",
+        MALFORMED_LEVEL_RESULT_CODE,
+      );
+    }
+    if (expectedRevision !== undefined && beforeRevision !== expectedRevision) {
+      throw storeError(
+        "level bridge delta.before_revision diverges from the requested expected_revision",
+        MALFORMED_LEVEL_RESULT_CODE,
+      );
+    }
+    if (beforeRevision !== null && beforeRevision === afterRevision) {
+      throw typedToolError(
+        EFFECT_NO_OP_CODE,
+        `level ${tool} made no change: the requested state already held`,
+      );
+    }
+    const responseMode = result.response_mode;
+    if (
+      responseMode !== undefined &&
+      responseMode !== "delta" &&
+      responseMode !== "snapshot"
+    ) {
+      throw storeError(
+        "level bridge response_mode is malformed",
+        MALFORMED_LEVEL_RESULT_CODE,
+      );
+    }
+    let state: Record<string, unknown> | null = null;
+    if (includeSnapshot) {
+      if (responseMode !== "snapshot" || !isRecord(result.state)) {
+        throw storeError(
+          "level bridge snapshot was requested but the full state is missing",
+          MALFORMED_LEVEL_RESULT_CODE,
+        );
+      }
+      state = result.state;
+    } else if (responseMode === "snapshot" && isRecord(result.state)) {
+      state = result.state;
+    }
+    const echoMismatch = verify.echo(result);
+    if (echoMismatch) {
+      throw typedToolError(EFFECT_UNCONFIRMED_CODE, echoMismatch);
+    }
+    if (state !== null) {
+      const snapshotMismatch = verify.snapshot(state);
+      if (snapshotMismatch) {
+        throw typedToolError(EFFECT_UNCONFIRMED_CODE, snapshotMismatch);
+      }
+    }
+    const assetId = result.asset_id;
+    const logicalPathEcho = result.logical_path;
+    if (
+      typeof assetId !== "string" ||
+      assetId.length === 0 ||
+      typeof logicalPathEcho !== "string" ||
+      logicalPathEcho.length === 0
+    ) {
+      throw storeError(
+        "level bridge success carries no asset identity",
+        MALFORMED_LEVEL_RESULT_CODE,
+      );
+    }
+    const payload: Record<string, unknown> = {
+      ok: true,
+      tool,
+      asset_id: assetId,
+      logical_path: logicalPathEcho,
+      revision: levelRevision,
+      delta: {
+        before_revision: beforeRevision,
+        after_revision: afterRevision,
+        changed: [...changed],
+      },
+      response_mode: responseMode ?? (includeSnapshot ? "snapshot" : "delta"),
+    };
+    if (result.layer_id !== undefined) payload.layer_id = result.layer_id;
+    if (result.layer !== undefined) payload.layer = result.layer;
+    if (result.cell !== undefined) payload.cell = result.cell;
+    if (state !== null) payload.asset_state = state;
+    return payload;
+  }
+
+  async function assetCreateTileLayer(
+    args: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const layerId = argString(args, "layer_id");
+    const name = argString(args, "name");
+    const tilesetId = argString(args, "tileset_id");
+    const gridWidth = argOptUint(args, "grid_width");
+    const gridHeight = argOptUint(args, "grid_height");
+    const expectedWidth = gridWidth ?? 50;
+    const expectedHeight = gridHeight ?? 50;
+    return runLevelMutation(
+      "asset.create_tile_layer",
+      args,
+      (bridge, guards, logicalPath) => {
+        if (typeof bridge.level_studio_create_tile_layer !== "function") {
+          throw storeError(
+            "level mutation not available on this gateway (level_studio_create_tile_layer)",
+            EXPORT_NOT_AVAILABLE_CODE,
+          );
+        }
+        return bridge.level_studio_create_tile_layer(
+          logicalPath,
+          layerId,
+          name,
+          tilesetId,
+          gridWidth ?? null,
+          gridHeight ?? null,
+          guards.expectedRevision ?? null,
+          guards.includeSnapshot,
+        );
+      },
+      {
+        echo: (result) => {
+          if (result.layer_id !== layerId) {
+            return `level result layer_id '${String(result.layer_id)}' does not match requested '${layerId}'`;
+          }
+          const layer = isRecord(result.layer) ? result.layer : null;
+          if (!layer) {
+            return `level result carries no layer summary for '${layerId}'`;
+          }
+          if (layer.id !== layerId) {
+            return `level result layer id '${String(layer.id)}' does not match requested '${layerId}'`;
+          }
+          if (layer.tileset_id !== tilesetId) {
+            return `level result layer '${layerId}' tileset_id does not match requested '${tilesetId}'`;
+          }
+          if (layer.name !== name) {
+            return `level result layer '${layerId}' name does not match requested '${name}'`;
+          }
+          if (
+            layer.grid_width !== expectedWidth ||
+            layer.grid_height !== expectedHeight
+          ) {
+            return `level result layer '${layerId}' grid dimensions do not match ${expectedWidth}x${expectedHeight}`;
+          }
+          if (layer.tile_count !== 0) {
+            return `level result layer '${layerId}' is not empty`;
+          }
+          return null;
+        },
+        snapshot: (state) => {
+          const layer = snapshotTileLayer(state, layerId);
+          if (!layer) {
+            return `level result snapshot has no tile layer '${layerId}'`;
+          }
+          if (layer.tileset_id !== tilesetId) {
+            return `level result snapshot layer '${layerId}' tileset_id does not match requested '${tilesetId}'`;
+          }
+          if (Object.keys(snapshotTileGrid(layer)).length !== 0) {
+            return `level result snapshot layer '${layerId}' is not empty`;
+          }
+          return null;
+        },
+      },
+    );
+  }
+
+  async function assetPaintTile(
+    args: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const layerId = argString(args, "layer_id");
+    const x = argInt(args, "x");
+    const y = argInt(args, "y");
+    const tilesetId = argString(args, "tileset_id");
+    const localIndex = argUint(args, "local_index");
+    return runLevelMutation(
+      "asset.paint_tile",
+      args,
+      (bridge, guards, logicalPath) => {
+        if (typeof bridge.level_studio_paint_tile !== "function") {
+          throw storeError(
+            "level mutation not available on this gateway (level_studio_paint_tile)",
+            EXPORT_NOT_AVAILABLE_CODE,
+          );
+        }
+        return bridge.level_studio_paint_tile(
+          logicalPath,
+          layerId,
+          x,
+          y,
+          tilesetId,
+          localIndex,
+          guards.expectedRevision ?? null,
+          guards.includeSnapshot,
+        );
+      },
+      {
+        echo: (result) => {
+          if (result.layer_id !== layerId) {
+            return `level result layer_id '${String(result.layer_id)}' does not match requested '${layerId}'`;
+          }
+          const cell = isRecord(result.cell) ? result.cell : null;
+          if (!cell) {
+            return `level result carries no painted cell echo for (${x}, ${y}) on layer '${layerId}'`;
+          }
+          if (cell.layer_id !== layerId || cell.x !== x || cell.y !== y) {
+            return `level result painted cell echo does not match (${x}, ${y}) on layer '${layerId}'`;
+          }
+          if (
+            cell.tileset_id !== tilesetId ||
+            cell.local_index !== localIndex
+          ) {
+            return `level result painted cell does not carry the requested tile ${tilesetId}#${localIndex}`;
+          }
+          return null;
+        },
+        snapshot: (state) => {
+          const layer = snapshotTileLayer(state, layerId);
+          if (!layer) {
+            return `level result snapshot has no tile layer '${layerId}'`;
+          }
+          const grid = snapshotTileGrid(layer);
+          const tile = grid[`${x},${y}`];
+          if (!isRecord(tile)) {
+            return `level result snapshot has no tile at (${x}, ${y}) on layer '${layerId}'`;
+          }
+          if (
+            tile.tileset_id !== tilesetId ||
+            tile.local_index !== localIndex
+          ) {
+            return `level result snapshot tile at (${x}, ${y}) on layer '${layerId}' does not carry the requested tile ${tilesetId}#${localIndex}`;
+          }
+          return null;
+        },
+      },
+    );
+  }
+
+  async function assetEraseTile(
+    args: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const layerId = argString(args, "layer_id");
+    const x = argInt(args, "x");
+    const y = argInt(args, "y");
+    return runLevelMutation(
+      "asset.erase_tile",
+      args,
+      (bridge, guards, logicalPath) => {
+        if (typeof bridge.level_studio_erase_tile !== "function") {
+          throw storeError(
+            "level mutation not available on this gateway (level_studio_erase_tile)",
+            EXPORT_NOT_AVAILABLE_CODE,
+          );
+        }
+        return bridge.level_studio_erase_tile(
+          logicalPath,
+          layerId,
+          x,
+          y,
+          guards.expectedRevision ?? null,
+          guards.includeSnapshot,
+        );
+      },
+      {
+        echo: (result) => {
+          if (result.layer_id !== layerId) {
+            return `level result layer_id '${String(result.layer_id)}' does not match requested '${layerId}'`;
+          }
+          const cell = isRecord(result.cell) ? result.cell : null;
+          if (!cell) {
+            return `level result carries no erased cell echo for (${x}, ${y}) on layer '${layerId}'`;
+          }
+          if (
+            cell.layer_id !== layerId ||
+            cell.x !== x ||
+            cell.y !== y ||
+            cell.erased !== true
+          ) {
+            return `level result erased cell echo does not match (${x}, ${y}) on layer '${layerId}'`;
+          }
+          return null;
+        },
+        snapshot: (state) => {
+          const layer = snapshotTileLayer(state, layerId);
+          if (!layer) {
+            return `level result snapshot has no tile layer '${layerId}'`;
+          }
+          const grid = snapshotTileGrid(layer);
+          if (Object.prototype.hasOwnProperty.call(grid, `${x},${y}`)) {
+            return `level result snapshot still has a tile at (${x}, ${y}) on layer '${layerId}'`;
+          }
+          return null;
+        },
+      },
+    );
+  }
+
   /** Graphic-session executors keyed by derived tool name. */
   const EXECUTORS: Record<string, Executor> = {
     discover,
@@ -1942,6 +2607,11 @@ export function createWebMcpAdapter(deps: WebMcpAdapterDeps): WebMcpAdapter {
     "rig.get": async (args) => rigGet(args),
     "rig.set_instance_bone_rotation": rigSetInstanceBoneRotation,
     "rig.edit_clip_rotation_key": rigEditClipRotationKey,
+    // TASK-796 guarded level lane (focused Scene Asset, Rust domain).
+    "asset.open": assetOpen,
+    "asset.create_tile_layer": assetCreateTileLayer,
+    "asset.paint_tile": assetPaintTile,
+    "asset.erase_tile": assetEraseTile,
     "scene.undo": async () => sceneUndo(),
     "playground.run": playgroundRun,
     "playground.snapshot": async () => playgroundSnapshot(),
@@ -2336,6 +3006,78 @@ const EXECUTOR_META: Record<string, ExecutorMeta> = {
         include_snapshot: { type: "boolean" },
       },
       required: ["clip_name", "bone", "key_index", "rotation_rad"],
+    },
+  },
+  // TASK-796 guarded level lane: the four level tools derived from
+  // their passports' WebMcp surface run on the open graphic session
+  // through the Rust level bridge (same AssetCommand domain as
+  // GUI/MCP).
+  "asset.open": {
+    description:
+      "Open a level asset (logical_path) in the graphic session through Rust catalog resolution and the existing OPFS open path; returns the focused asset summary (identity, layers, tile layers) and its session revision. Unknown path -> typed not_found naming the store path (same as MCP).",
+    inputSchema: {
+      type: "object",
+      properties: { logical_path: { type: "string" } },
+      required: ["logical_path"],
+    },
+  },
+  "asset.create_tile_layer": {
+    description:
+      "Create an empty TileLayer on a level asset already focused in the graphic session through the shared Rust AssetCommand domain (same contract as GUI/CLI/MCP). logical_path must name the focused asset (another asset focused -> typed session_changed, nothing mutated); expected_revision is the revision from asset.open (stale -> typed revision_conflict, nothing mutated); grid_width/grid_height default to 50x50; include_snapshot returns the full next document as asset_state; the result is accredited only when its own delta/echo/snapshot confirm the new layer.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        logical_path: { type: "string" },
+        layer_id: { type: "string" },
+        name: { type: "string" },
+        tileset_id: { type: "string" },
+        grid_width: { type: "integer", minimum: 0 },
+        grid_height: { type: "integer", minimum: 0 },
+        expected_revision: { type: "string" },
+        include_snapshot: { type: "boolean" },
+      },
+      required: ["logical_path", "layer_id", "name", "tileset_id"],
+    },
+  },
+  "asset.paint_tile": {
+    description:
+      "Paint one tile on a TileLayer of the level asset focused in the graphic session through the shared Rust AssetCommand domain (same contract as GUI/CLI/MCP). logical_path must name the focused asset (typed session_changed otherwise, nothing mutated); expected_revision is the revision from asset.open (stale -> typed revision_conflict, nothing mutated); include_snapshot returns the full next document as asset_state; the result is accredited only when its own delta/cell echo/snapshot show the requested tile at (x, y).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        logical_path: { type: "string" },
+        layer_id: { type: "string" },
+        x: { type: "integer" },
+        y: { type: "integer" },
+        tileset_id: { type: "string" },
+        local_index: { type: "integer", minimum: 0 },
+        expected_revision: { type: "string" },
+        include_snapshot: { type: "boolean" },
+      },
+      required: [
+        "logical_path",
+        "layer_id",
+        "x",
+        "y",
+        "tileset_id",
+        "local_index",
+      ],
+    },
+  },
+  "asset.erase_tile": {
+    description:
+      "Erase one tile from a TileLayer of the level asset focused in the graphic session through the shared Rust AssetCommand domain (same contract as GUI/CLI/MCP). logical_path must name the focused asset (typed session_changed otherwise, nothing mutated); expected_revision is the revision from asset.open (stale -> typed revision_conflict, nothing mutated); include_snapshot returns the full next document as asset_state; the result is accredited only when its own delta/cell echo/snapshot show the cell empty.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        logical_path: { type: "string" },
+        layer_id: { type: "string" },
+        x: { type: "integer" },
+        y: { type: "integer" },
+        expected_revision: { type: "string" },
+        include_snapshot: { type: "boolean" },
+      },
+      required: ["logical_path", "layer_id", "x", "y"],
     },
   },
   "playground.run": {

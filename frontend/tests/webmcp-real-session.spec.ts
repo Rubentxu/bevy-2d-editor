@@ -44,6 +44,15 @@
  * change and per-channel permission metadata. Focal launcher:
  * `playwright.task794.config.ts` (own vite port 53794).
  *
+ * TASK-796 adds the level lane: `asset.open`,
+ * `asset.create_tile_layer`, `asset.paint_tile` and
+ * `asset.erase_tile` over the real graphic session: open A, open
+ * B, create+paint in B with the revision CAS, read the cell back
+ * after reopening (and through the GUI-side Rust read), and prove
+ * A unchanged; session change, stale revision and per-channel
+ * permission metadata refuse without mutating. Focal launcher:
+ * `playwright.task796.config.ts` (own vite port 53796).
+ *
  * Run (from `frontend/`):
  *   npx playwright test tests/webmcp-real-session.spec.ts --workers=1
  *
@@ -108,6 +117,10 @@ const WASM_LOAD_TIMEOUT = 90_000;
 const INVOKE_TIMEOUT = 30_000;
 
 const EXPECTED_TOOL_NAMES_SORTED = [
+  "asset.create_tile_layer",
+  "asset.erase_tile",
+  "asset.open",
+  "asset.paint_tile",
   "build.cancel",
   "build.plan",
   "build.prepare",
@@ -745,6 +758,69 @@ async function setupRigScenario(page: Page): Promise<void> {
   expect(asRecord(walked.delta).changed).toEqual(RIG_GOLDEN.steps[2].changed);
 }
 
+/**
+ * TASK-796: seed one level asset in the in-session catalog through
+ * the production bridge (same helper shape as TASK-757). Duplicate
+ * creates resolve against the live catalog so a retry is harmless.
+ */
+async function ensureLevelAsset(
+  page: Page,
+  logicalPath: string,
+): Promise<void> {
+  await page.waitForFunction(
+    () =>
+      typeof (
+        window as unknown as {
+          __editorTest__?: { create_scene_asset?: unknown };
+        }
+      ).__editorTest__?.create_scene_asset === "function",
+    undefined,
+    { timeout: WASM_LOAD_TIMEOUT },
+  );
+  try {
+    const created = await bridgeCall(page, "create_scene_asset", [
+      logicalPath,
+      "level",
+    ]);
+    expect(
+      typeof created.asset_id,
+      `create_scene_asset(${logicalPath}): ${JSON.stringify(created)}`,
+    ).toBe("string");
+  } catch (error) {
+    if (!String(error).includes("Duplicate")) throw error;
+    const catalog = await bridgeCall(page, "get_scene_asset_catalog_json", []);
+    const entries = (
+      Array.isArray(catalog) ? catalog : ((catalog.entries as unknown[]) ?? [])
+    ) as Record<string, unknown>[];
+    const existing = entries.find(
+      (entry) => entry.logical_path === logicalPath,
+    );
+    expect(existing?.asset_id, `catalog holds ${logicalPath}`).toBeTruthy();
+  }
+}
+
+/**
+ * TASK-796: persist the focused asset through the GUI save channel.
+ * `save_scene_asset` answers a plain confirmation string (not JSON),
+ * so this cannot go through the JSON-parsing `bridgeCall`.
+ */
+async function saveFocusedAsset(page: Page): Promise<string> {
+  const raw: unknown = await page.evaluate(async () => {
+    const test = (
+      window as unknown as {
+        __editorTest__?: {
+          save_scene_asset?: () => Promise<unknown> | unknown;
+        };
+      }
+    ).__editorTest__;
+    if (typeof test?.save_scene_asset !== "function") {
+      throw new Error("__editorTest__.save_scene_asset is not available");
+    }
+    return test.save_scene_asset();
+  });
+  return typeof raw === "string" ? raw : JSON.stringify(raw);
+}
+
 test.describe("WebMCP rig lane (TASK-794)", { tag: ["@full"] }, () => {
   test("rig tools over the real graphic session match the GUI and MCP golden", async ({}, testInfo) => {
     test.setTimeout(300_000);
@@ -1156,6 +1232,292 @@ test.describe("WebMCP rig lane (TASK-794)", { tag: ["@full"] }, () => {
       expect(
         pageErrors,
         "no page errors during the rig WebMCP session",
+      ).toEqual([]);
+      await context.close();
+    } finally {
+      await browser.close();
+    }
+  });
+});
+
+test.describe("WebMCP level lane (TASK-796)", { tag: ["@full"] }, () => {
+  test("level tools over the real graphic session paint the focused asset only", async ({}, testInfo) => {
+    test.setTimeout(300_000);
+    const chromePath = resolveChromiumOrSkip(testInfo);
+    if (!chromePath) return;
+
+    const browser = await chromium.launch({
+      executablePath: chromePath,
+      headless: true,
+      args: WEBMCP_FLAGS,
+    });
+    try {
+      const context = await browser.newContext();
+      const page = await context.newPage();
+      const pageErrors: string[] = [];
+      page.on("pageerror", (error) => pageErrors.push(String(error)));
+
+      const client = (await context.newCDPSession(
+        page,
+      )) as unknown as WebMcpClient;
+      const discovered = new Map<string, CdpToolInfo>();
+      let frameId = "";
+      (
+        client as unknown as {
+          on: (
+            event: string,
+            handler: (e: { tools: CdpToolInfo[] }) => void,
+          ) => void;
+        }
+      ).on("WebMCP.toolsAdded", (event) => {
+        for (const tool of event.tools) {
+          discovered.set(tool.name, tool);
+          if (tool.frameId) frameId = tool.frameId;
+        }
+      });
+      await client.send("WebMCP.enable" as never, {} as never);
+
+      await page.goto("/?skip-welcome=1");
+      await expect(page.locator('[data-testid="topbar"]')).toBeVisible({
+        timeout: WASM_LOAD_TIMEOUT,
+      });
+      await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
+      await expect
+        .poll(() => discovered.size, { timeout: 30_000 })
+        .toBe(EXPECTED_TOOL_NAMES_SORTED.length);
+      expect(
+        discovered.has("asset.open") &&
+          discovered.has("asset.create_tile_layer") &&
+          discovered.has("asset.paint_tile") &&
+          discovered.has("asset.erase_tile"),
+        "four level tools announced over CDP",
+      ).toBe(true);
+      expect(frameId, "toolsAdded carries a frameId for invocation").not.toBe(
+        "",
+      );
+
+      // Seed two level assets in the OPFS-backed catalog, then walk
+      // the lane: open A first, then B, and mutate only B.
+      await ensureLevelAsset(page, "levels/a");
+      await ensureLevelAsset(page, "levels/b");
+
+      const openA = await invokeTool(client, frameId, "asset.open", {
+        logical_path: "levels/a",
+      });
+      expect(openA.ok, `asset.open A payload: ${JSON.stringify(openA)}`).toBe(
+        true,
+      );
+      expect(asRecord(openA.asset).logical_path).toBe("levels/a");
+      const revisionA = String(openA.revision);
+      expect(revisionA, "asset.open A returns a session revision").not.toBe("");
+
+      const openB = await invokeTool(client, frameId, "asset.open", {
+        logical_path: "levels/b",
+      });
+      expect(openB.ok, `asset.open B payload: ${JSON.stringify(openB)}`).toBe(
+        true,
+      );
+      const revisionB = String(openB.revision);
+      expect(revisionB).not.toBe(revisionA);
+
+      const created = await invokeTool(
+        client,
+        frameId,
+        "asset.create_tile_layer",
+        {
+          logical_path: "levels/b",
+          layer_id: "tiles",
+          name: "Ground",
+          tileset_id: "ts1",
+          expected_revision: revisionB,
+        },
+      );
+      expect(
+        created.ok,
+        `asset.create_tile_layer payload: ${JSON.stringify(created)}`,
+      ).toBe(true);
+      expect(asRecord(created.layer).id).toBe("tiles");
+      const revisionAfterCreate = String(created.revision);
+      expect(revisionAfterCreate).not.toBe(revisionB);
+
+      const painted = await invokeTool(client, frameId, "asset.paint_tile", {
+        logical_path: "levels/b",
+        layer_id: "tiles",
+        x: 2,
+        y: 3,
+        tileset_id: "ts1",
+        local_index: 7,
+        expected_revision: revisionAfterCreate,
+        include_snapshot: true,
+      });
+      expect(
+        painted.ok,
+        `asset.paint_tile payload: ${JSON.stringify(painted)}`,
+      ).toBe(true);
+      expect(asRecord(painted.cell)).toEqual({
+        layer_id: "tiles",
+        x: 2,
+        y: 3,
+        tileset_id: "ts1",
+        local_index: 7,
+      });
+      const snapshotLayers = asRecord(painted.asset_state).layers as Record<
+        string,
+        unknown
+      >[];
+      const snapshotLayer = snapshotLayers.find(
+        (layer) => layer.kind === "tile" && layer.id === "tiles",
+      );
+      expect(snapshotLayer, "snapshot carries the tiles layer").toBeTruthy();
+      expect(
+        asRecord(asRecord(snapshotLayer).grid)["2,3"],
+        "snapshot shows the painted tile at (2,3)",
+      ).toEqual({ tileset_id: "ts1", local_index: 7 });
+      const revisionAfterPaint = String(painted.revision);
+
+      // Persist through the GUI channel (`asset.save` is not a
+      // WebMCP tool): reopening reloads the OPFS body, so the
+      // painted cell must be saved before the reopen checks.
+      await saveFocusedAsset(page);
+
+      // GUI-side read of the same session (no WebMCP): the Rust
+      // lane summary reports the painted cell in B.
+      const studio = await bridgeCall(page, "get_level_studio", []);
+      expect(studio.ok, `get_level_studio: ${JSON.stringify(studio)}`).toBe(
+        true,
+      );
+      const studioAsset = asRecord(studio.asset);
+      expect(studioAsset.logical_path).toBe("levels/b");
+      const studioLayers = studioAsset.tile_layers as Record<string, unknown>[];
+      expect(
+        studioLayers.find((layer) => layer.id === "tiles")?.tile_count,
+        "GUI-side Rust read sees one tile in B",
+      ).toBe(1);
+
+      // Reopen B through WebMCP: the cell is still there. Reopen A:
+      // revision and tile layers are untouched by the B mutations.
+      const reopenedB = await invokeTool(client, frameId, "asset.open", {
+        logical_path: "levels/b",
+      });
+      expect(reopenedB.ok).toBe(true);
+      const reopenedBLayers = asRecord(reopenedB.asset).tile_layers as Record<
+        string,
+        unknown
+      >[];
+      expect(
+        reopenedBLayers.find((layer) => layer.id === "tiles")?.tile_count,
+        "reopened B still holds the painted tile",
+      ).toBe(1);
+
+      const reopenedA = await invokeTool(client, frameId, "asset.open", {
+        logical_path: "levels/a",
+      });
+      expect(reopenedA.ok).toBe(true);
+      expect(
+        String(reopenedA.revision),
+        "A revision unchanged after B mutations",
+      ).toBe(revisionA);
+      expect(
+        asRecord(reopenedA.asset).tile_layers,
+        "A gained no tile layer",
+      ).toEqual([]);
+
+      // AC3 session change: focus B again, then paint A through
+      // the lane; typed session_changed, B untouched.
+      await invokeTool(client, frameId, "asset.open", {
+        logical_path: "levels/b",
+      });
+      const wrongSession = await invokeTool(
+        client,
+        frameId,
+        "asset.paint_tile",
+        {
+          logical_path: "levels/a",
+          layer_id: "tiles",
+          x: 0,
+          y: 0,
+          tileset_id: "ts1",
+          local_index: 1,
+        },
+      );
+      expect(wrongSession.ok, "wrong-session paint refused").toBe(false);
+      expect(asRecord(wrongSession.error).cause).toBe("session_changed");
+      expect(asRecord(wrongSession.error).actual_logical_path).toBe("levels/b");
+
+      // AC3 stale revision: the pre-paint revision is caducada.
+      const stale = await invokeTool(client, frameId, "asset.paint_tile", {
+        logical_path: "levels/b",
+        layer_id: "tiles",
+        x: 5,
+        y: 5,
+        tileset_id: "ts1",
+        local_index: 2,
+        expected_revision: revisionAfterCreate,
+      });
+      expect(stale.ok, "stale-revision paint refused").toBe(false);
+      expect(asRecord(stale.error).cause).toBe("revision_conflict");
+
+      // AC3 permission, identified by channel: describe exposes
+      // the permission each level tool would require (the local
+      // graphic session holds full authority; enforcement is the
+      // MCP server's --read-only gate). `asset.save` stays on the
+      // GUI/CLI channel and is never announced here.
+      const describedOpen = await invokeTool(client, frameId, "describe", {
+        id: "asset.open",
+      });
+      expect(describedOpen.ok).toBe(true);
+      expect(describedOpen.effect).toBe("read");
+      expect(describedOpen.required_permission).toBe("project.read");
+      expect(describedOpen.webmcp_tool).toBe("asset.open");
+      for (const levelTool of [
+        "asset.create_tile_layer",
+        "asset.paint_tile",
+        "asset.erase_tile",
+      ]) {
+        const described = await invokeTool(client, frameId, "describe", {
+          id: levelTool,
+        });
+        expect(described.ok).toBe(true);
+        expect(described.effect).toBe("external-write");
+        expect(described.required_permission).toBe("project.external-write");
+        expect(described.webmcp_tool).toBe(levelTool);
+      }
+      expect(
+        discovered.has("asset.save"),
+        "asset.save stays on the GUI/CLI channel, never announced",
+      ).toBe(false);
+
+      // Erase the painted cell with the live revision; reopening B
+      // shows the layer empty again.
+      const erased = await invokeTool(client, frameId, "asset.erase_tile", {
+        logical_path: "levels/b",
+        layer_id: "tiles",
+        x: 2,
+        y: 3,
+        expected_revision: revisionAfterPaint,
+      });
+      expect(
+        erased.ok,
+        `asset.erase_tile payload: ${JSON.stringify(erased)}`,
+      ).toBe(true);
+      expect(asRecord(erased.cell).erased).toBe(true);
+      await saveFocusedAsset(page);
+      const reopenedAfterErase = await invokeTool(
+        client,
+        frameId,
+        "asset.open",
+        { logical_path: "levels/b" },
+      );
+      const afterEraseLayers = asRecord(reopenedAfterErase.asset)
+        .tile_layers as Record<string, unknown>[];
+      expect(
+        afterEraseLayers.find((layer) => layer.id === "tiles")?.tile_count,
+        "erased cell stays erased after reopen",
+      ).toBe(0);
+
+      expect(
+        pageErrors,
+        "no page errors during the level WebMCP session",
       ).toEqual([]);
       await context.close();
     } finally {

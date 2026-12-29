@@ -1243,6 +1243,40 @@ export interface WindowWithBridge {
     expectedRevision?: string | null,
     includeSnapshot?: boolean,
   ) => Promise<string> | string;
+  // ── TASK-796 guarded graphic-session level lane (WebMCP asset.*) ─────────
+  // JSON-envelope exports over the shared AssetCommand/Rust domain; the
+  // WebMCP adapter executes asset.open / asset.create_tile_layer /
+  // asset.paint_tile / asset.erase_tile through these.
+  get_level_studio?: () => Promise<string> | string;
+  level_studio_open_target?: (logicalPath: string) => Promise<string> | string;
+  level_studio_create_tile_layer?: (
+    assetRef: string,
+    layerId: string,
+    name: string,
+    tilesetId: string,
+    gridWidth?: number | null,
+    gridHeight?: number | null,
+    expectedRevision?: string | null,
+    includeSnapshot?: boolean,
+  ) => Promise<string> | string;
+  level_studio_paint_tile?: (
+    assetRef: string,
+    layerId: string,
+    x: number,
+    y: number,
+    tilesetId: string,
+    localIndex: number,
+    expectedRevision?: string | null,
+    includeSnapshot?: boolean,
+  ) => Promise<string> | string;
+  level_studio_erase_tile?: (
+    assetRef: string,
+    layerId: string,
+    x: number,
+    y: number,
+    expectedRevision?: string | null,
+    includeSnapshot?: boolean,
+  ) => Promise<string> | string;
   // ── Tilesets / AutoLayer ─────────────────────────────────────────────────
   list_tilesets?: () => Promise<string> | string;
   save_tileset?: (tilesetJson: string) => Promise<string> | string;

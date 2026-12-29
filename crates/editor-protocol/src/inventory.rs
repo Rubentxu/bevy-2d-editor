@@ -556,6 +556,14 @@ pub const CAPABILITIES: &[CapabilityEntry] = &[
         SURFACES_GUI_CLI_SDK_MCP_CODEMODE,
         &[],
     ),
+    // TASK-796 narrows the no-`WebMcp` exception for the level lane:
+    // `asset.open`,
+    // `asset.create_tile_layer`, `asset.paint_tile` and
+    // `asset.erase_tile` gain the `WebMcp` surface so the derived
+    // WebMCP catalog can open a level in the graphic session and
+    // create/paint/erase on its focused document through the Rust
+    // level bridge; `asset.import` / `asset.create` / `asset.list` /
+    // `asset.add_entity` keep the declared exception (TASK-196).
     proto(
         "editor-cli",
         "asset.open",
@@ -563,7 +571,7 @@ pub const CAPABILITIES: &[CapabilityEntry] = &[
         "editor-application",
         "editor-scene-cli asset-open",
         CapabilityEffect::Read,
-        SURFACES_GUI_CLI_SDK_MCP_CODEMODE,
+        SURFACES_GUI_CLI_SDK_MCP_WEBMCP_CODEMODE,
         &[],
     ),
     proto(
@@ -583,7 +591,7 @@ pub const CAPABILITIES: &[CapabilityEntry] = &[
         "editor-application",
         "editor-scene-cli asset-create-tile-layer",
         CapabilityEffect::ExternalWrite,
-        SURFACES_GUI_CLI_SDK_MCP_CODEMODE,
+        SURFACES_GUI_CLI_SDK_MCP_WEBMCP_CODEMODE,
         &[],
     ),
     proto(
@@ -593,7 +601,7 @@ pub const CAPABILITIES: &[CapabilityEntry] = &[
         "editor-application",
         "editor-scene-cli asset-paint-tile",
         CapabilityEffect::ExternalWrite,
-        SURFACES_GUI_CLI_SDK_MCP_CODEMODE,
+        SURFACES_GUI_CLI_SDK_MCP_WEBMCP_CODEMODE,
         &[],
     ),
     proto(
@@ -603,7 +611,7 @@ pub const CAPABILITIES: &[CapabilityEntry] = &[
         "editor-application",
         "editor-scene-cli asset-erase-tile",
         CapabilityEffect::ExternalWrite,
-        SURFACES_GUI_CLI_SDK_MCP_CODEMODE,
+        SURFACES_GUI_CLI_SDK_MCP_WEBMCP_CODEMODE,
         &[],
     ),
     // TASK-193 logic/animation authoring (`SceneService` logic and
@@ -2244,7 +2252,8 @@ pub fn derived_codemode_tools() -> Vec<(String, &'static str)> {
 //   passport surfaces include `WebMcp` (session-executable ops carry
 //   the `WebMcp` surface as a literal entry field, TASK-287;
 //   external-write, asset-bridge and logic/animation ops
-//   deliberately carry no WebMcp surface);
+//   deliberately carry no WebMcp surface, except the TASK-794 rig
+//   ops and the TASK-796 level lane);
 // - tool names deduplicate by first occurrence in inventory order,
 //   exactly as MCP does (`editor-cli` `scene.get` and
 //   `editor-mcp` `scene.get` are one tool);

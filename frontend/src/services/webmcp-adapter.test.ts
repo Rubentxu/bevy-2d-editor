@@ -1100,6 +1100,10 @@ async function loadWireContractGolden(): Promise<WireContractGolden> {
 // ── proof ───────────────────────────────────────────────────────────────────
 
 const EXPECTED_TOOL_NAMES_SORTED = [
+  "asset.create_tile_layer",
+  "asset.erase_tile",
+  "asset.open",
+  "asset.paint_tile",
   "build.cancel",
   "build.plan",
   "build.prepare",
@@ -1147,7 +1151,7 @@ async function main(): Promise<void> {
     derived,
     "catalog: generated entries equal capabilities.json derivation (order + passport ids)",
   );
-  eq(derived.length, 30, "catalog: 30 derived tools");
+  eq(derived.length, 34, "catalog: 34 derived tools");
 
   const session = makeFakeBridge();
   const gateway = createEditorGateway(session.bridge);
@@ -1211,7 +1215,7 @@ async function main(): Promise<void> {
   eq(
     [...client.tools.keys()].sort(),
     EXPECTED_TOOL_NAMES_SORTED,
-    "supported: exactly 35 tools registered (30 derived + 5 TASK-589 session build)",
+    "supported: exactly 39 tools registered (34 derived + 5 TASK-589 session build)",
   );
   eq(
     adapter.tools().length,
@@ -1220,27 +1224,27 @@ async function main(): Promise<void> {
   );
   eq(
     client.registerCalls,
-    35,
-    "supported: one registration per tool (30 derived + 5 session)",
+    39,
+    "supported: one registration per tool (34 derived + 5 session)",
   );
   eq(adapter.register(), true, "supported: second register() idempotent");
-  eq(client.tools.size, 35, "supported: still 35 tools after re-register");
+  eq(client.tools.size, 39, "supported: still 39 tools after re-register");
   eq(
     client.registerCalls,
-    35,
+    39,
     "supported: re-register made no duplicate registrations",
   );
 
   // discover / describe / capabilities.list over the derived catalog.
-  // TASK-628: 35 tools now exceed the default 20-item page; ask
+  // TASK-628: 39 tools now exceed the default 20-item page; ask
   // for one full page so the derivation checks below see every
   // derived entry (total is asserted separately).
   const discovered = await client.executeTool("discover", { limit: 100 });
   eq(discovered.ok, true, "discover: ok");
   eq(
     discovered.total,
-    35,
-    "discover: total 35 tools (30 derived + 5 session build)",
+    39,
+    "discover: total 39 tools (34 derived + 5 session build)",
   );
   check(
     (discovered.items as Array<Record<string, unknown>>).some(
@@ -1301,8 +1305,8 @@ async function main(): Promise<void> {
   eq(listed.ok, true, "capabilities.list: ok");
   eq(
     listed.total,
-    35,
-    "capabilities.list: total 35 (30 derived + 5 session build)",
+    39,
+    "capabilities.list: total 39 (34 derived + 5 session build)",
   );
   eq(
     (listed.items as Array<Record<string, unknown>>)[0].id,
@@ -2532,7 +2536,7 @@ async function main(): Promise<void> {
     "dispose: client tool registry empty (signal abort)",
   );
   eq(adapter.register(), true, "re-register after dispose: true");
-  eq(client.tools.size, 35, "re-register after dispose: 35 tools again");
+  eq(client.tools.size, 39, "re-register after dispose: 39 tools again");
   const rediscovered = await client.executeTool("discover", {});
   eq(rediscovered.ok, true, "re-register: tools callable again");
   adapter.dispose();
@@ -2624,7 +2628,7 @@ async function main(): Promise<void> {
   );
   eq(
     deferredCtx.tools.size,
-    35,
+    39,
     "TASK-499: generation 1 tools present while its promise is pending",
   );
   eq(
@@ -2634,14 +2638,14 @@ async function main(): Promise<void> {
   );
   eq(
     deferredCtx.registerCalls,
-    35,
+    39,
     "TASK-499: pending re-register made no duplicate registrations",
   );
   genAdapter.dispose();
   eq(deferredCtx.tools.size, 0, "TASK-499: dispose empties generation 1");
   eq(genAdapter.register(), true, "TASK-499: generation 2 register() true");
-  eq(deferredCtx.tools.size, 35, "TASK-499: generation 2 registers 35 tools");
-  const gen2Signals = deferredCtx.signals.slice(35);
+  eq(deferredCtx.tools.size, 39, "TASK-499: generation 2 registers 39 tools");
+  const gen2Signals = deferredCtx.signals.slice(39);
   deferredCtx.deferred[0].reject(
     new Error("late generation-1 registration failure"),
   );
@@ -2653,7 +2657,7 @@ async function main(): Promise<void> {
   );
   eq(
     deferredCtx.tools.size,
-    35,
+    39,
     "TASK-499: current generation tools survive a superseded rejection",
   );
   const gen2Discover = await deferredCtx.executeTool("discover", {});
@@ -2674,7 +2678,7 @@ async function main(): Promise<void> {
   genAdapter.dispose();
   const signalsBeforeGen4 = deferredCtx.signals.length;
   eq(genAdapter.register(), true, "TASK-499: generation 4 register() true");
-  eq(deferredCtx.tools.size, 35, "TASK-499: generation 4 registers 35 tools");
+  eq(deferredCtx.tools.size, 39, "TASK-499: generation 4 registers 39 tools");
   const gen4Signals = deferredCtx.signals.slice(signalsBeforeGen4);
   deferredCtx.deferred[1].resolve();
   await flushMicrotasks();
@@ -2684,7 +2688,7 @@ async function main(): Promise<void> {
   );
   eq(
     deferredCtx.tools.size,
-    35,
+    39,
     "TASK-499: current generation tools survive a superseded resolution",
   );
   genAdapter.dispose();
@@ -2705,7 +2709,7 @@ async function main(): Promise<void> {
   );
   eq(
     failingCtx.tools.size,
-    35,
+    39,
     "TASK-499: tools present before the current generation failure",
   );
   failingCtx.deferred[0].reject(
@@ -2729,8 +2733,8 @@ async function main(): Promise<void> {
   );
   eq(
     failingCtx.tools.size,
-    35,
-    "TASK-499: recovered generation registers 35 tools",
+    39,
+    "TASK-499: recovered generation registers 39 tools",
   );
   const recovered = await failingCtx.executeTool("discover", {});
   eq(recovered.ok, true, "TASK-499: recovered tools are callable");
@@ -2762,8 +2766,8 @@ async function main(): Promise<void> {
   );
   eq(
     syncCtx.tools.size,
-    35,
-    "TASK-499: recovered generation registers 35 tools after synchronous failure",
+    39,
+    "TASK-499: recovered generation registers 39 tools after synchronous failure",
   );
   syncAdapter.dispose();
 
@@ -4955,6 +4959,640 @@ async function main(): Promise<void> {
     emptyRigAdapter.dispose();
 
     rigAdapter.dispose();
+  }
+
+  // ── TASK-796: level lane (asset.open / asset.create_tile_layer /
+  // asset.paint_tile / asset.erase_tile) over the open graphic
+  // session. The fake bridge below mirrors the Rust level lane
+  // semantics (`wasm_tile` `level_studio_*_inner`): catalog target
+  // resolution, focused-asset session identity, revision CAS,
+  // paint-time generation bump, snapshot state shape, and the
+  // shared typed error projection. Real-browser evidence lives in
+  // tests/webmcp-real-session.spec.ts; this node proof pins the
+  // adapter accreditation logic against Rust-shaped envelopes.
+  {
+    const assetCatalog = WEBMCP_CATALOG.filter((entry) =>
+      entry.toolName.startsWith("asset."),
+    ).map((entry) => entry.toolName);
+    eq(
+      assetCatalog,
+      [
+        "asset.open",
+        "asset.create_tile_layer",
+        "asset.paint_tile",
+        "asset.erase_tile",
+      ],
+      "796 catalog: exactly the four level WebMCP tools (inventory order)",
+    );
+    eq(
+      WEBMCP_CATALOG.find((entry) => entry.toolName === "asset.open")
+        ?.requiredPermission,
+      "project.read",
+      "796 catalog: asset.open is project.read",
+    );
+    eq(
+      WEBMCP_CATALOG.find((entry) => entry.toolName === "asset.paint_tile")
+        ?.requiredPermission,
+      "project.external-write",
+      "796 catalog: asset.paint_tile requires external-write",
+    );
+
+    interface FakeLevelCell {
+      tileset_id: string;
+      local_index: number;
+    }
+    interface FakeLevelLayer {
+      id: string;
+      name: string;
+      tileset_id: string;
+      order: number;
+      generation: number;
+      grid_width: number;
+      grid_height: number;
+      grid: Map<string, FakeLevelCell>;
+    }
+    interface FakeLevelDoc {
+      asset_id: string;
+      logical_path: string;
+      mutations: number;
+      layers: FakeLevelLayer[];
+    }
+    const levelDocs = new Map<string, FakeLevelDoc>();
+    const seedLevelDoc = (path: string, assetId: string): void => {
+      levelDocs.set(path, {
+        asset_id: assetId,
+        logical_path: path,
+        mutations: 0,
+        layers: [
+          {
+            id: "tiles",
+            name: "Ground",
+            tileset_id: "ts1",
+            order: 0,
+            generation: 0,
+            grid_width: 50,
+            grid_height: 50,
+            grid: new Map<string, FakeLevelCell>(),
+          },
+        ],
+      });
+    };
+    seedLevelDoc("levels/a", "level-a");
+    seedLevelDoc("levels/b", "level-b");
+    let focusedLevelPath: string | null = null;
+    const levelRevisionOf = (doc: FakeLevelDoc): string =>
+      `${doc.asset_id}@${doc.mutations}`;
+    const normalizeLevelPath = (path: string): string =>
+      path
+        .trim()
+        .toLowerCase()
+        .replace(/\\/g, "/")
+        .replace(/\/{2,}/g, "/")
+        .replace(/^\/+|\/+$/g, "");
+    const levelLayerSummary = (
+      layer: FakeLevelLayer,
+    ): Record<string, unknown> => ({
+      id: layer.id,
+      name: layer.name,
+      order: layer.order,
+      tileset_id: layer.tileset_id,
+      grid_width: layer.grid_width,
+      grid_height: layer.grid_height,
+      generation: layer.generation,
+      tile_count: layer.grid.size,
+    });
+    const levelAssetSummary = (doc: FakeLevelDoc): Record<string, unknown> => ({
+      asset_id: doc.asset_id,
+      logical_path: doc.logical_path,
+      role: "level",
+      version: 1,
+      entity_count: 0,
+      layer_ids: doc.layers.map((layer) => layer.id),
+      tile_layers: doc.layers.map(levelLayerSummary),
+    });
+    const levelDocState = (doc: FakeLevelDoc): Record<string, unknown> => ({
+      asset_id: doc.asset_id,
+      logical_path: doc.logical_path,
+      role: "level",
+      version: 1,
+      entities: [],
+      layers: doc.layers.map((layer) => ({
+        kind: "tile",
+        id: layer.id,
+        name: layer.name,
+        tileset_id: layer.tileset_id,
+        grid: Object.fromEntries(
+          [...layer.grid.entries()].map(([key, cell]) => [key, { ...cell }]),
+        ),
+        order: layer.order,
+        generation: layer.generation,
+        grid_width: layer.grid_width,
+        grid_height: layer.grid_height,
+      })),
+    });
+    const levelError = (error: Record<string, unknown>): string =>
+      JSON.stringify({ ok: false, error });
+    type LevelGuard =
+      { doc: FakeLevelDoc; before: string } | { refused: string };
+    const levelGuard = (
+      assetRef: string,
+      expectedRevision: string | null | undefined,
+    ): LevelGuard => {
+      const requested = normalizeLevelPath(assetRef);
+      const focused =
+        focusedLevelPath === null ? undefined : levelDocs.get(focusedLevelPath);
+      if (
+        !focused ||
+        (focused.logical_path !== requested && focused.asset_id !== assetRef)
+      ) {
+        return {
+          refused: levelError({
+            code: "session_changed",
+            message:
+              "graphic session changed: focused asset differs; nothing was mutated",
+            expected_logical_path: requested,
+            actual_logical_path: focused?.logical_path ?? null,
+            actual_asset_id: focused?.asset_id ?? null,
+          }),
+        };
+      }
+      const before = levelRevisionOf(focused);
+      if (expectedRevision != null && expectedRevision !== before) {
+        return {
+          refused: levelError({
+            code: "revision_conflict",
+            message: "level studio revision conflict; refusing to overwrite",
+            expected_revision: expectedRevision,
+            actual_revision: before,
+          }),
+        };
+      }
+      return { doc: focused, before };
+    };
+    const levelSuccess = (
+      doc: FakeLevelDoc,
+      before: string,
+      changedSection: string,
+      includeSnapshot: boolean,
+      extra: Record<string, unknown>,
+    ): string => {
+      const after = levelRevisionOf(doc);
+      return JSON.stringify({
+        ok: true,
+        revision: after,
+        asset_id: doc.asset_id,
+        logical_path: doc.logical_path,
+        delta: {
+          before_revision: before,
+          after_revision: after,
+          changed: [changedSection],
+        },
+        response_mode: includeSnapshot ? "snapshot" : "delta",
+        ...extra,
+        ...(includeSnapshot ? { state: levelDocState(doc) } : {}),
+      });
+    };
+    const levelBridge: WindowWithBridge = {
+      open_scene_asset: (assetId: string) => {
+        const doc = [...levelDocs.values()].find(
+          (candidate) => candidate.asset_id === assetId,
+        );
+        if (!doc) throw new Error(`Asset not found: ${assetId}`);
+        focusedLevelPath = doc.logical_path;
+        return JSON.stringify(levelDocState(doc));
+      },
+      get_level_studio: () => {
+        const doc =
+          focusedLevelPath === null
+            ? undefined
+            : levelDocs.get(focusedLevelPath);
+        if (!doc) {
+          return JSON.stringify({ ok: true, asset: null, revision: null });
+        }
+        return JSON.stringify({
+          ok: true,
+          asset: levelAssetSummary(doc),
+          revision: levelRevisionOf(doc),
+        });
+      },
+      level_studio_open_target: (logicalPath: string) => {
+        const normalized = normalizeLevelPath(logicalPath);
+        const doc = levelDocs.get(normalized);
+        if (!doc) {
+          return levelError({
+            code: "not_found",
+            message: `scene not found: assets/${normalized}.asset.json`,
+          });
+        }
+        return JSON.stringify({
+          ok: true,
+          asset_id: doc.asset_id,
+          logical_path: doc.logical_path,
+          role: "level",
+          current_version: 1,
+        });
+      },
+      level_studio_create_tile_layer: (
+        assetRef: string,
+        layerId: string,
+        name: string,
+        tilesetId: string,
+        gridWidth?: number | null,
+        gridHeight?: number | null,
+        expectedRevision?: string | null,
+        includeSnapshot?: boolean,
+      ) => {
+        const guard = levelGuard(assetRef, expectedRevision);
+        if ("refused" in guard) return guard.refused;
+        const { doc, before } = guard;
+        if (doc.layers.some((layer) => layer.id === layerId)) {
+          return levelError({
+            code: "already_exists",
+            message: `scene already exists: ${layerId}`,
+          });
+        }
+        const layer: FakeLevelLayer = {
+          id: layerId,
+          name,
+          tileset_id: tilesetId,
+          order: doc.layers.reduce(
+            (max, candidate) => Math.max(max, candidate.order + 1),
+            0,
+          ),
+          generation: 0,
+          grid_width: gridWidth ?? 50,
+          grid_height: gridHeight ?? 50,
+          grid: new Map<string, FakeLevelCell>(),
+        };
+        doc.layers.push(layer);
+        doc.mutations += 1;
+        return levelSuccess(doc, before, "layers", includeSnapshot ?? false, {
+          layer_id: layerId,
+          layer: levelLayerSummary(layer),
+        });
+      },
+      level_studio_paint_tile: (
+        assetRef: string,
+        layerId: string,
+        x: number,
+        y: number,
+        tilesetId: string,
+        localIndex: number,
+        expectedRevision?: string | null,
+        includeSnapshot?: boolean,
+      ) => {
+        const guard = levelGuard(assetRef, expectedRevision);
+        if ("refused" in guard) return guard.refused;
+        const { doc, before } = guard;
+        const layer = doc.layers.find((candidate) => candidate.id === layerId);
+        if (!layer) {
+          return levelError({
+            code: "not_found",
+            message: `scene not found: ${layerId}`,
+          });
+        }
+        layer.grid.set(`${x},${y}`, {
+          tileset_id: tilesetId,
+          local_index: localIndex,
+        });
+        layer.generation += 1;
+        doc.mutations += 1;
+        return levelSuccess(doc, before, "tiles", includeSnapshot ?? false, {
+          layer_id: layerId,
+          layer: levelLayerSummary(layer),
+          cell: {
+            layer_id: layerId,
+            x,
+            y,
+            tileset_id: tilesetId,
+            local_index: localIndex,
+          },
+        });
+      },
+      level_studio_erase_tile: (
+        assetRef: string,
+        layerId: string,
+        x: number,
+        y: number,
+        expectedRevision?: string | null,
+        includeSnapshot?: boolean,
+      ) => {
+        const guard = levelGuard(assetRef, expectedRevision);
+        if ("refused" in guard) return guard.refused;
+        const { doc, before } = guard;
+        const layer = doc.layers.find((candidate) => candidate.id === layerId);
+        if (!layer) {
+          return levelError({
+            code: "not_found",
+            message: `scene not found: ${layerId}`,
+          });
+        }
+        const key = `${x},${y}`;
+        const erased = layer.grid.get(key);
+        if (!erased) {
+          return levelError({
+            code: "not_found",
+            message: `scene not found: ${layerId}`,
+          });
+        }
+        layer.grid.delete(key);
+        layer.generation += 1;
+        doc.mutations += 1;
+        return levelSuccess(doc, before, "tiles", includeSnapshot ?? false, {
+          layer_id: layerId,
+          layer: levelLayerSummary(layer),
+          cell: {
+            layer_id: layerId,
+            x,
+            y,
+            tileset_id: erased.tileset_id,
+            local_index: erased.local_index,
+            erased: true,
+          },
+        });
+      },
+    };
+
+    const levelGateway = createEditorGateway(levelBridge);
+    const levelClient = new FakeModelContext();
+    const levelAdapter = createWebMcpAdapter({
+      gateway: levelGateway,
+      modelContext: levelClient,
+    });
+    eq(levelAdapter.register(), true, "796 adapter: registration ok");
+    check(
+      levelClient.tools.has("asset.open") &&
+        levelClient.tools.has("asset.create_tile_layer") &&
+        levelClient.tools.has("asset.paint_tile") &&
+        levelClient.tools.has("asset.erase_tile"),
+      "796 adapter: four level tools registered",
+    );
+
+    // AC3 permission, identified by channel: describe exposes the
+    // passport permission each level tool requires (advisory on
+    // WebMCP; enforcement is the MCP server's --read-only gate).
+    const describedPaint = await levelClient.executeTool("describe", {
+      id: "asset.paint_tile",
+    });
+    eq(describedPaint.ok, true, "796 describe paint: ok");
+    eq(
+      describedPaint.effect,
+      "external-write",
+      "796 describe paint: external-write effect",
+    );
+    eq(
+      describedPaint.required_permission,
+      "project.external-write",
+      "796 describe paint: project.external-write permission",
+    );
+    const describedOpen = await levelClient.executeTool("describe", {
+      id: "asset.open",
+    });
+    eq(
+      describedOpen.required_permission,
+      "project.read",
+      "796 describe open: project.read permission",
+    );
+
+    // Unknown logical path: typed not_found naming the store path.
+    const missing = await levelClient.executeTool("asset.open", {
+      logical_path: "levels/missing",
+    });
+    eq(missing.ok, false, "796 open missing: refused");
+    eq(
+      (missing.error as Record<string, unknown>).code,
+      "not_found",
+      "796 open missing: not_found code",
+    );
+    eq(
+      (missing.error as Record<string, unknown>).cause,
+      "not_found",
+      "796 open missing: typed not_found cause",
+    );
+
+    // AC1 flow: open A first, then B; paint in B; reopen B and A.
+    const openedA = await levelClient.executeTool("asset.open", {
+      logical_path: "levels/a",
+    });
+    eq(openedA.ok, true, "796 open A: ok");
+    eq(openedA.revision, "level-a@0", "796 open A: session revision");
+    const openedB = await levelClient.executeTool("asset.open", {
+      logical_path: "levels/b",
+    });
+    eq(openedB.ok, true, "796 open B: ok");
+    eq(openedB.revision, "level-b@0", "796 open B: session revision");
+
+    const painted = await levelClient.executeTool("asset.paint_tile", {
+      logical_path: "levels/b",
+      layer_id: "tiles",
+      x: 2,
+      y: 3,
+      tileset_id: "ts1",
+      local_index: 7,
+      expected_revision: "level-b@0",
+      include_snapshot: true,
+    });
+    eq(painted.ok, true, "796 paint B: ok");
+    eq(
+      (painted.cell as Record<string, unknown>).local_index,
+      7,
+      "796 paint B: cell echo carries the requested tile",
+    );
+    eq(
+      (painted.delta as Record<string, unknown>).changed,
+      ["tiles"],
+      "796 paint B: delta names the tiles section",
+    );
+    const snapshotGrid = (
+      (
+        (painted.asset_state as Record<string, unknown>).layers as Record<
+          string,
+          unknown
+        >[]
+      )[0].grid as Record<string, Record<string, unknown>>
+    )["2,3"];
+    eq(
+      snapshotGrid?.local_index,
+      7,
+      "796 paint B: snapshot shows the tile at (2,3)",
+    );
+    eq(painted.revision, "level-b@1", "796 paint B: revision moved");
+
+    const reopenedB = await levelClient.executeTool("asset.open", {
+      logical_path: "levels/b",
+    });
+    eq(reopenedB.ok, true, "796 reopen B: ok");
+    eq(
+      (
+        (reopenedB.asset as Record<string, unknown>).tile_layers as Record<
+          string,
+          unknown
+        >[]
+      )[0].tile_count,
+      1,
+      "796 reopen B: painted tile persisted",
+    );
+    const reopenedA = await levelClient.executeTool("asset.open", {
+      logical_path: "levels/a",
+    });
+    eq(
+      (
+        (reopenedA.asset as Record<string, unknown>).tile_layers as Record<
+          string,
+          unknown
+        >[]
+      )[0].tile_count,
+      0,
+      "796 reopen A: A gained no tile",
+    );
+    eq(reopenedA.revision, "level-a@0", "796 reopen A: A revision unchanged");
+
+    // AC3 session change: B is focused again, painting A through
+    // the lane refuses typed session_changed and mutates nothing.
+    await levelClient.executeTool("asset.open", { logical_path: "levels/b" });
+    const wrongSession = await levelClient.executeTool("asset.paint_tile", {
+      logical_path: "levels/a",
+      layer_id: "tiles",
+      x: 0,
+      y: 0,
+      tileset_id: "ts1",
+      local_index: 1,
+    });
+    eq(wrongSession.ok, false, "796 wrong-session paint: refused");
+    eq(
+      (wrongSession.error as Record<string, unknown>).cause,
+      "session_changed",
+      "796 wrong-session paint: typed session_changed",
+    );
+    const afterWrong = await levelClient.executeTool("asset.open", {
+      logical_path: "levels/b",
+    });
+    eq(
+      afterWrong.revision,
+      "level-b@1",
+      "796 wrong-session paint: B revision unchanged",
+    );
+
+    // AC3 stale revision: the revision from before the paint is
+    // caducada; refusal mutates nothing.
+    const stale = await levelClient.executeTool("asset.paint_tile", {
+      logical_path: "levels/b",
+      layer_id: "tiles",
+      x: 5,
+      y: 5,
+      tileset_id: "ts1",
+      local_index: 2,
+      expected_revision: "level-b@0",
+    });
+    eq(stale.ok, false, "796 stale paint: refused");
+    eq(
+      (stale.error as Record<string, unknown>).cause,
+      "revision_conflict",
+      "796 stale paint: typed revision_conflict",
+    );
+
+    // create_tile_layer happy path + duplicate already_exists.
+    const created = await levelClient.executeTool("asset.create_tile_layer", {
+      logical_path: "levels/b",
+      layer_id: "new_tiles",
+      name: "New",
+      tileset_id: "ts1",
+    });
+    eq(created.ok, true, "796 create layer: ok");
+    eq(
+      (created.layer as Record<string, unknown>).id,
+      "new_tiles",
+      "796 create layer: layer echo",
+    );
+    const duplicate = await levelClient.executeTool("asset.create_tile_layer", {
+      logical_path: "levels/b",
+      layer_id: "new_tiles",
+      name: "New",
+      tileset_id: "ts1",
+    });
+    eq(duplicate.ok, false, "796 duplicate layer: refused");
+    eq(
+      (duplicate.error as Record<string, unknown>).cause,
+      "already_exists",
+      "796 duplicate layer: typed already_exists",
+    );
+
+    // Erase the painted cell; erasing the empty cell refuses typed
+    // not_found (the TileNotFound projection) and mutates nothing.
+    const erased = await levelClient.executeTool("asset.erase_tile", {
+      logical_path: "levels/b",
+      layer_id: "tiles",
+      x: 2,
+      y: 3,
+    });
+    eq(erased.ok, true, "796 erase B cell: ok");
+    eq(
+      (erased.cell as Record<string, unknown>).erased,
+      true,
+      "796 erase B cell: erased echo",
+    );
+    const erasedAgain = await levelClient.executeTool("asset.erase_tile", {
+      logical_path: "levels/b",
+      layer_id: "tiles",
+      x: 2,
+      y: 3,
+    });
+    eq(erasedAgain.ok, false, "796 erase empty cell: refused");
+    eq(
+      (erasedAgain.error as Record<string, unknown>).cause,
+      "not_found",
+      "796 erase empty cell: typed not_found",
+    );
+
+    // Missing export and malformed bridge replies are never ok.
+    const noLevelClient = new FakeModelContext();
+    const noLevelAdapter = createWebMcpAdapter({
+      gateway: createEditorGateway({} as WindowWithBridge),
+      modelContext: noLevelClient,
+    });
+    noLevelAdapter.register();
+    const missingExport = await noLevelClient.executeTool("asset.paint_tile", {
+      logical_path: "levels/b",
+      layer_id: "tiles",
+      x: 0,
+      y: 0,
+      tileset_id: "ts1",
+      local_index: 1,
+    });
+    eq(missingExport.ok, false, "796 missing export paint: refused");
+    eq(
+      (missingExport.error as Record<string, unknown>).cause,
+      "export_not_available",
+      "796 missing export paint: typed export_not_available",
+    );
+    noLevelAdapter.dispose();
+
+    const malformedClient = new FakeModelContext();
+    const malformedAdapter = createWebMcpAdapter({
+      gateway: createEditorGateway({
+        ...levelBridge,
+        level_studio_paint_tile: () => "not json",
+      }),
+      modelContext: malformedClient,
+    });
+    malformedAdapter.register();
+    const malformed = await malformedClient.executeTool("asset.paint_tile", {
+      logical_path: "levels/b",
+      layer_id: "tiles",
+      x: 9,
+      y: 9,
+      tileset_id: "ts1",
+      local_index: 1,
+    });
+    eq(malformed.ok, false, "796 malformed paint: never ok");
+    eq(
+      (malformed.error as Record<string, unknown>).cause,
+      "malformed_level_result",
+      "796 malformed paint: typed malformed_level_result",
+    );
+    malformedAdapter.dispose();
+
+    levelAdapter.dispose();
   }
 
   console.log(`WEBMCP NODE PROOF: PASS (${assertions} assertions)`);

@@ -158,6 +158,12 @@ fn derived_webmcp_tools_match_passport_surfaces() {
             "component.set_field",
             "component.set_field_multiple",
             "component.schemas",
+            // TASK-796: level lane on the graphic-session level
+            // bridge over the focused Scene Asset.
+            "asset.open",
+            "asset.create_tile_layer",
+            "asset.paint_tile",
+            "asset.erase_tile",
             // TASK-794: the three rig ops with a WebMcp surface
             // (GUI + WebMCP on the graphic-session rig bridge).
             "rig.get",
@@ -216,6 +222,7 @@ fn derived_webmcp_tools_match_passport_surfaces() {
         "scene.rename",
         "instance.place",
         "asset.import",
+        "asset.add_entity",
         "logic.create",
         "anim.clip_upsert",
         "lens.list",
