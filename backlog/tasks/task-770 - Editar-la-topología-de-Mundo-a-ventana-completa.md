@@ -1,9 +1,11 @@
 ---
 id: TASK-770
 title: Editar la topología de Mundo a ventana completa
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - mcode-goal
 created_date: '2026-12-29T10:45:58Z'
+updated_date: '2026-12-29T21:29:58Z'
 labels:
   - estudios-2d
   - mundo
@@ -36,3 +38,15 @@ Un responsable por tarea. Coordinar cambios compartidos antes de escribir. Mante
 - [ ] #2 Comparar topología serializada con la obtenida por el servicio Rust. Una arista de edición no se presenta como transición jugable comprobada.
 - [ ] #3 Eliminar el destino en otra revisión y comprobar aviso y conservación de cambios. Cancelar la salida impide la pérdida de datos.
 <!-- AC:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+created: 2026-12-29T21:29:58Z
+
+---
+
+Reserved by mcode-goal on branch mcode/task-770 (worktree /var/tmp/mcode-770) for implementation; no push.
+
+---
+<!-- COMMENTS:END -->
