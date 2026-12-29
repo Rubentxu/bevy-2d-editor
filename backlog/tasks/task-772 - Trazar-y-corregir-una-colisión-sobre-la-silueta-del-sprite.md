@@ -1,9 +1,11 @@
 ---
 id: TASK-772
 title: Trazar y corregir una colisión sobre la silueta del sprite
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - mcode-goal
 created_date: '2026-12-29T10:45:59Z'
+updated_date: '2026-12-29T22:01:18Z'
 labels:
   - estudios-2d
   - física
@@ -36,3 +38,15 @@ Un responsable por tarea. Coordinar cambios compartidos antes de escribir. Mante
 - [ ] #2 Contrastar SetPhysicsStudioState y su ruta agéntica sobre la misma revisión. Comparar geometría, is_stale y bake_hash. Convertir Y solo una vez.
 - [ ] #3 Una forma no válida conserva el último resultado válido y explica el vértice. Al reabrir coinciden pivote, escala y piezas. Excluir simulación de cuerpos rígidos.
 <!-- AC:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+created: 2026-12-29T22:01:18Z
+
+---
+
+Reserva mcode-goal en rama mcode/task-772 (worktree /var/tmp/mcode-772, base origin/main). Alcance: AC1-3 Colisiones a ventana completa sobre la silueta; paridad SetPhysicsStudioState/agéntica con Y una sola vez; forma inválida conserva último válido. Dominio Rust PhysicsStudio existente; sin simulación de cuerpos rígidos.
+
+---
+<!-- COMMENTS:END -->
