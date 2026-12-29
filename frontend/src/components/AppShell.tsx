@@ -37,7 +37,10 @@ import BottomDock from "./Dock/BottomDock";
 import { FloatingPanel } from "./FloatingPanel/FloatingPanel";
 import AssetNavigator from "./AssetNavigator";
 import { TilesetPanel } from "./TilesetPanel";
-import StudioWindow, { type StudioId } from "./StudioWindow";
+import StudioWindow, {
+  studioBackgroundReason,
+  type StudioId,
+} from "./StudioWindow";
 import WorldWorkspace from "./WorldWorkspace";
 import ExportRustModal from "./ExportRustModal";
 import SaveSceneModal from "./SaveSceneModal";
@@ -990,6 +993,12 @@ export function AppShell(props: AppShellProps) {
           commands={paletteCommands}
           onClose={() => setCommandPaletteOpen(false)}
           onSourceNavigate={setPendingNavigation}
+          // TASK-759 (AC1/AC2): behind a full-window studio every
+          // Scene destination (commands and search results alike)
+          // is unavailable with this requirement.
+          backgroundReason={
+            activeStudio ? studioBackgroundReason(activeStudio) : undefined
+          }
         />
       )}
       {cheatSheetOpen && (

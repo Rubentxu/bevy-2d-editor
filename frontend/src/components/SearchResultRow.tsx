@@ -30,6 +30,13 @@ interface SearchResultRowProps {
   /** Called when the user activates the row (Enter key / double-click). */
   onActivate?: (result: GlobalSearchResult) => void;
   testId?: string;
+  /**
+   * TASK-759 (AC1): the destination is currently unavailable. The
+   * row stays discoverable (button role, `aria-disabled`, reason
+   * carried in the path line) but activation is inert and it
+   * leaves the Tab order. Absent = available (previous behaviour).
+   */
+  unavailable?: boolean;
 }
 
 export default function SearchResultRow({
@@ -38,23 +45,29 @@ export default function SearchResultRow({
   onClick,
   onActivate,
   testId,
+  unavailable = false,
 }: SearchResultRowProps) {
   const icon = TYPE_ICONS[result.type] ?? "📌";
 
-  const handleClick = () => onClick?.(result);
+  const handleClick = () => {
+    if (unavailable) return;
+    onClick?.(result);
+  };
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === "Enter" || e.key === " ") {
       e.preventDefault();
+      if (unavailable) return;
       onActivate?.(result);
     }
   };
 
   return (
     <li
-      className={`search-result-row${isFocused ? " search-result-row--focused" : ""}`}
+      className={`search-result-row${isFocused ? " search-result-row--focused" : ""}${unavailable ? " search-result-row--unavailable" : ""}`}
       data-testid={testId ?? `search-result-row-${result.type}-${result.id}`}
-      role={onClick ? "button" : undefined}
-      tabIndex={onClick ? 0 : undefined}
+      role={onClick || unavailable ? "button" : undefined}
+      aria-disabled={unavailable || undefined}
+      tabIndex={unavailable ? -1 : onClick ? 0 : undefined}
       onClick={handleClick}
       onKeyDown={handleKeyDown}
     >

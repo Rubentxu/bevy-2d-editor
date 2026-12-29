@@ -64,6 +64,14 @@ export interface CommandPaletteInputs {
    * false every descriptor is unavailable and its run no-ops.
    */
   engineReady?: boolean;
+  /**
+   * TASK-759 (AC1/AC2): full-window studio context (`studioBackgroundReason`
+   * from App). While set, Scene destinations are unavailable with
+   * this requirement and the execute seam refuses them — a command
+   * resolved from an older session cannot mutate the background
+   * scene behind the studio.
+   */
+  backgroundReason?: string;
   handlers: SceneHandlers;
   setExportRustOpen: (open: boolean) => void;
   setCheatSheetOpen: (open: boolean) => void;
@@ -158,6 +166,7 @@ export function useAppCommandPalette({
   logState,
   assetLogState,
   engineReady,
+  backgroundReason,
   handlers,
   setExportRustOpen,
   setCheatSheetOpen,
@@ -214,8 +223,8 @@ export function useAppCommandPalette({
   // Static list of >15 commands wired to existing App handlers. Built
   // every render but only when one of the dependencies changes (the
   // handlers are useCallback-wrapped so identity is stable).
-  const paletteCommands = useMemo<PaletteCommand[]>(
-    () => [
+  const paletteCommands = useMemo<PaletteCommand[]>(() => {
+    const listed: PaletteCommand[] = [
       // File
       {
         id: "file.save",
@@ -223,6 +232,9 @@ export function useAppCommandPalette({
         // TASK-365: platform-projected display (Cmd+S on macOS).
         shortcut: formatShortcutForPlatform("Ctrl+S"),
         group: "File",
+        // TASK-759 (AC1): engine-bound like the catalog descriptors.
+        unavailableReason:
+          engineReady === false ? "Engine is not ready yet" : undefined,
         action: handlers.handleSave,
       },
       // TASK-446: migrated actions project the catalog descriptor
@@ -234,6 +246,7 @@ export function useAppCommandPalette({
           ? formatShortcutForPlatform(loadCommand.shortcut)
           : undefined,
         group: loadCommand.group,
+        unavailableReason: loadCommand.unavailableReason?.(),
         action: () => loadCommand.run(),
       },
       {
@@ -256,6 +269,7 @@ export function useAppCommandPalette({
           ? formatShortcutForPlatform(exportCommand.shortcut)
           : undefined,
         group: exportCommand.group,
+        unavailableReason: exportCommand.unavailableReason?.(),
         action: () => exportCommand.run(),
       },
       {
@@ -265,6 +279,7 @@ export function useAppCommandPalette({
           ? formatShortcutForPlatform(newSceneCommand.shortcut)
           : undefined,
         group: newSceneCommand.group,
+        unavailableReason: newSceneCommand.unavailableReason?.(),
         action: () => newSceneCommand.run(),
       },
       // Edit
@@ -276,6 +291,7 @@ export function useAppCommandPalette({
           ? formatShortcutForPlatform(undoCommand.shortcut)
           : undefined,
         group: undoCommand.group,
+        unavailableReason: undoCommand.unavailableReason?.(),
         action: () => undoCommand.run(),
       },
       {
@@ -285,6 +301,7 @@ export function useAppCommandPalette({
           ? formatShortcutForPlatform(redoCommand.shortcut)
           : undefined,
         group: redoCommand.group,
+        unavailableReason: redoCommand.unavailableReason?.(),
         action: () => redoCommand.run(),
       },
       {
@@ -294,6 +311,7 @@ export function useAppCommandPalette({
           ? formatShortcutForPlatform(deleteCommand.shortcut)
           : undefined,
         group: deleteCommand.group,
+        unavailableReason: deleteCommand.unavailableReason?.(),
         action: () => deleteCommand.run(),
       },
       {
@@ -303,6 +321,7 @@ export function useAppCommandPalette({
           ? formatShortcutForPlatform(newEntityCommand.shortcut)
           : undefined,
         group: newEntityCommand.group,
+        unavailableReason: newEntityCommand.unavailableReason?.(),
         action: () => newEntityCommand.run(),
       },
       {
@@ -310,6 +329,12 @@ export function useAppCommandPalette({
         label: "Rename Selected",
         shortcut: "F2",
         group: "Edit",
+        // TASK-759 (AC1): the F2 route no-ops without a selection;
+        // say so instead of offering an inert destination.
+        unavailableReason:
+          selectedEntityId === null && selectedIds.size === 0
+            ? "Select an entity first"
+            : undefined,
         action: () => setRenameRequestTick((t) => t + 1),
       },
       // View
@@ -320,6 +345,7 @@ export function useAppCommandPalette({
           ? formatShortcutForPlatform(aiCommand.shortcut)
           : undefined,
         group: aiCommand.group,
+        unavailableReason: aiCommand.unavailableReason?.(),
         action: () => aiCommand.run(),
       },
       {
@@ -406,25 +432,40 @@ export function useAppCommandPalette({
         group: "Help",
         action: () => setCheatSheetOpen(true),
       },
-    ],
-    [
-      editorCommands,
-      handlers.handleSave,
-      handlers.handleOpenSample,
-      handlers.handleToggleValidationCenter,
-      handlers.handleToggleTileset,
-      handlers.handleToggleAutoLayer,
-      resetViewport,
-      fitToContent,
-      handlers.handleOpenLogic,
-      handlers.handleOpenCode,
-      handlers.handleAssetCreate,
-      handlers.handleTogglePlay,
-      setRenameRequestTick,
-      setCheatSheetOpen,
-      handlers.handleActivateDocumentTab,
-    ],
-  );
+    ];
+    // TASK-759 (AC1/AC2): studio context overlay — every Scene
+    // destination inherits the requirement (its own, more specific
+    // reason wins). The cheat sheet dialog mounts above the studio
+    // (dialog z-index), so it stays available.
+    return listed.map((cmd) =>
+      cmd.id === "help.cheatsheet"
+        ? cmd
+        : {
+            ...cmd,
+            unavailableReason: cmd.unavailableReason ?? backgroundReason,
+          },
+    );
+  }, [
+    editorCommands,
+    engineReady,
+    backgroundReason,
+    selectedEntityId,
+    selectedIds,
+    handlers.handleSave,
+    handlers.handleOpenSample,
+    handlers.handleToggleValidationCenter,
+    handlers.handleToggleTileset,
+    handlers.handleToggleAutoLayer,
+    resetViewport,
+    fitToContent,
+    handlers.handleOpenLogic,
+    handlers.handleOpenCode,
+    handlers.handleAssetCreate,
+    handlers.handleTogglePlay,
+    setRenameRequestTick,
+    setCheatSheetOpen,
+    handlers.handleActivateDocumentTab,
+  ]);
 
   // ── Command palette executor for Global Search (CRITICAL ISSUE 2) ──────────
   // Expose command palette items as search results via window.
@@ -443,10 +484,14 @@ export function useAppCommandPalette({
   }, [paletteCommands]);
 
   // Command executor: looks up command by id and invokes its action.
+  // TASK-759 (AC2): the seam resolves against the *current* catalog,
+  // so a command id captured by an older session (different
+  // selection/mode/studio) refuses when its requirement is unmet now
+  // instead of mutating the destination that took its place.
   const executeCommandById = useCallback(
     (commandId: string) => {
       const cmd = paletteCommands.find((c) => c.id === commandId);
-      if (cmd) {
+      if (cmd && !cmd.unavailableReason) {
         cmd.action();
       }
     },

@@ -35,6 +35,9 @@ import { definePlaywrightConfig } from "./playwright.factory.ts";
  *   TASK-760 adds the untagged task760-rig-scope focal spec here
  *   (rig scope banner across two instances; serialized next to the
  *   rig studio specs it exercises).
+ *   TASK-759 adds the untagged task759-studio-layout focal spec here
+ *   (per-studio disposition/focus recovery; serialized next to the
+ *   studio specs it exercises).
  * - `tasks`: the former cohort-tasks default-viewport untagged specs
  *   plus the two TASK-340 specs (formerly orphaned: no pipeline line
  *   referenced them or their config). TASK-449 adds the untagged
@@ -171,6 +174,7 @@ export default definePlaywrightConfig({
         "task782-resource-definition.spec.ts",
         "task776-sound-studio-window.spec.ts",
         "task760-rig-scope.spec.ts",
+        "task759-studio-layout.spec.ts",
       ],
       workers: 1,
     },

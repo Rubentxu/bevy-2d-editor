@@ -25,6 +25,14 @@ export interface PaletteCommand {
    * offer it — its surface cannot mount where the user would run it.
    */
   paletteHidden?: boolean;
+  /**
+   * TASK-759 (AC1): requirement not met in the current destination
+   * (no selection, nothing to undo, engine boot, full-window studio
+   * active). The row stays visible with this reason but is inert:
+   * excluded from arrow/Enter navigation and from the execute seam.
+   * Undefined when the command can run now.
+   */
+  unavailableReason?: string;
 }
 
 interface Props {
@@ -32,6 +40,14 @@ interface Props {
   onClose: () => void;
   /** Source-file navigation, same channel SearchTab receives (TASK-95). */
   onSourceNavigate?: (target: NavigationTarget) => void;
+  /**
+   * TASK-759 (AC1/AC2): while a full-window studio is active, Scene
+   * destinations are behind it. Every entry without a more specific
+   * `unavailableReason` inherits this requirement and stays inert
+   * (visible with the reason, never dispatched to the background
+   * scene). Undefined in Scene.
+   */
+  backgroundReason?: string;
 }
 
 const MAX_COMMANDS = 20;
@@ -64,7 +80,14 @@ type PaletteEntry =
 
 type DisplayRow =
   | { kind: "group"; label: string }
-  | { kind: "entry"; entry: PaletteEntry; flatIdx: number };
+  | {
+      kind: "entry";
+      entry: PaletteEntry;
+      /** Keyboard index among *available* entries; -1 when unavailable. */
+      flatIdx: number;
+      /** TASK-759: effective unavailability requirement, if any. */
+      unavailableReason?: string;
+    };
 
 /**
  * Phase 3.2 — Command Palette (Ctrl/Cmd+K), TASK-95 extension.
@@ -85,6 +108,7 @@ export default function CommandPalette({
   commands,
   onClose,
   onSourceNavigate,
+  backgroundReason,
 }: Props) {
   const { addToast } = useToastsOptional();
   const [query, setQuery] = useState("");
@@ -192,10 +216,17 @@ export default function CommandPalette({
   );
 
   // Display rows: commands grouped as before, then global results
-  // grouped by kind. flatIdx is the keyboard-focus index.
+  // grouped by kind. flatIdx is the keyboard-focus index among
+  // *available* entries only (TASK-759 AC1): unavailable rows stay
+  // visible with their requirement but never receive Enter/arrows.
+  // `entries` is the keyboard list (available only); `hasRows`
+  // tracks any rendered entry so an all-unavailable list still
+  // shows its reasons instead of the empty state.
   const display = useMemo(() => {
     const rows: DisplayRow[] = [];
     let flatIdx = 0;
+    const takeFlatIdx = (reason: string | undefined): number =>
+      reason === undefined ? flatIdx++ : -1;
 
     const commandsByGroup = new Map<CommandGroup, PaletteCommand[]>();
     for (const g of GROUP_ORDER) commandsByGroup.set(g, []);
@@ -207,8 +238,13 @@ export default function CommandPalette({
       if (list.length === 0) continue;
       rows.push({ kind: "group", label: g });
       for (const cmd of list) {
-        rows.push({ kind: "entry", entry: { kind: "command", cmd }, flatIdx });
-        flatIdx += 1;
+        const unavailableReason = cmd.unavailableReason ?? backgroundReason;
+        rows.push({
+          kind: "entry",
+          entry: { kind: "command", cmd },
+          flatIdx: takeFlatIdx(unavailableReason),
+          unavailableReason,
+        });
       }
     }
 
@@ -220,19 +256,20 @@ export default function CommandPalette({
         rows.push({
           kind: "entry",
           entry: { kind: "result", result },
-          flatIdx,
+          flatIdx: takeFlatIdx(backgroundReason),
+          unavailableReason: backgroundReason,
         });
-        flatIdx += 1;
       }
     }
 
-    const entries = rows
-      .filter(
-        (r): r is Extract<DisplayRow, { kind: "entry" }> => r.kind === "entry",
-      )
+    const entryRows = rows.filter(
+      (r): r is Extract<DisplayRow, { kind: "entry" }> => r.kind === "entry",
+    );
+    const entries = entryRows
+      .filter((r) => r.unavailableReason === undefined)
       .map((r) => r.entry);
-    return { rows, entries };
-  }, [rankedCommands, visibleResults]);
+    return { rows, entries, hasRows: entryRows.length > 0 };
+  }, [rankedCommands, visibleResults, backgroundReason]);
 
   // Reset focus when the entry list shape changes under it.
   useEffect(() => {
@@ -240,6 +277,15 @@ export default function CommandPalette({
   }, [display.entries.length]);
 
   const runEntry = (entry: PaletteEntry) => {
+    // TASK-759 (AC2): re-check against the *current* destination at
+    // execution time — a command captured when the palette opened
+    // must not dispatch after focus/context moved (e.g. a studio
+    // took over). Unavailable entries never close or fire.
+    if (entry.kind === "command") {
+      if (entry.cmd.unavailableReason ?? backgroundReason) return;
+    } else if (backgroundReason) {
+      return;
+    }
     onClose();
     // Defer so the modal can unmount before the action fires.
     setTimeout(() => {
@@ -282,7 +328,7 @@ export default function CommandPalette({
     dialogOnKeyDown(e);
   };
 
-  const isEmpty = display.entries.length === 0;
+  const isEmpty = !display.hasRows;
 
   return (
     <div
@@ -355,21 +401,26 @@ export default function CommandPalette({
                 );
               }
               const { entry } = row;
-              const isFocused = row.flatIdx === focusIdx;
+              const isFocused = row.flatIdx >= 0 && row.flatIdx === focusIdx;
+              const unavailable = row.unavailableReason !== undefined;
               if (entry.kind === "command") {
+                const basePath = entry.cmd.shortcut
+                  ? `${entry.cmd.group} · ${entry.cmd.shortcut}`
+                  : entry.cmd.group;
                 const cmdAsResult: GlobalSearchResult = {
                   type: "command",
                   id: entry.cmd.id,
                   label: entry.cmd.label,
-                  path: entry.cmd.shortcut
-                    ? `${entry.cmd.group} · ${entry.cmd.shortcut}`
-                    : entry.cmd.group,
+                  path: unavailable
+                    ? `${basePath} · Unavailable: ${row.unavailableReason}`
+                    : basePath,
                 };
                 return (
                   <SearchResultRow
                     key={entry.cmd.id}
                     result={cmdAsResult}
                     isFocused={isFocused}
+                    unavailable={unavailable}
                     onClick={() => runEntry(entry)}
                     testId={`command-palette-item-${entry.cmd.id}`}
                   />
@@ -378,8 +429,16 @@ export default function CommandPalette({
               return (
                 <SearchResultRow
                   key={`${entry.result.type}:${entry.result.id}`}
-                  result={entry.result}
+                  result={
+                    unavailable
+                      ? {
+                          ...entry.result,
+                          path: `${entry.result.path} · Unavailable: ${row.unavailableReason}`,
+                        }
+                      : entry.result
+                  }
                   isFocused={isFocused}
+                  unavailable={unavailable}
                   onClick={() => runEntry(entry)}
                   testId={`command-palette-result-${entry.result.type}-${entry.result.id}`}
                 />

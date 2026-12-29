@@ -225,6 +225,7 @@ function CompactLayout({
     <div
       className="dock-layout dock-layout--compact"
       data-testid="dock-layout"
+      data-layout-scope="scene"
       data-compact="true"
       data-active-tab={activeTab}
       style={{ display: "flex", flexDirection: "column", height: "100%" }}
@@ -497,6 +498,7 @@ export default function DockLayout({
     <div
       className="dock-layout"
       data-testid="dock-layout"
+      data-layout-scope="scene"
       data-compact="false"
       style={{
         display: "grid",

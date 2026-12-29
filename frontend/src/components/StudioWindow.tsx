@@ -36,6 +36,17 @@ export const STUDIO_TITLES: Record<StudioId, string> = {
   sound: "Sonido Studio",
 };
 
+/**
+ * TASK-759 (AC1/AC2): requirement shown when a Scene destination
+ * is invoked while a full-window studio covers the scene shell.
+ * Single wording owner, shared by the palette projection
+ * (`useAppCommandPalette` / `CommandPalette` via AppShell) and the
+ * `__executeCommand` seam gate.
+ */
+export function studioBackgroundReason(studio: StudioId): string {
+  return `Close ${STUDIO_TITLES[studio]} (Volver) to use Scene destinations`;
+}
+
 interface Props {
   studio: StudioId;
   onClose: () => void;
@@ -81,13 +92,95 @@ export default function StudioWindow({ studio, onClose }: Props) {
   // (selection clear) does not run behind the full-window studio; when
   // a modal dialog is mounted (the dirty-leave confirm), propagation is
   // left alone so the dialog's own Escape contract owns the key.
+  //
+  // TASK-759 (AC2): the same capture choke point also keeps Scene
+  // chords from dispatching into the background scene while the
+  // studio covers it (the shell is display:none but its window
+  // listeners — useKeyboardShortcuts, App Ctrl+1-4/Ctrl+A — stay
+  // live). Advertised global chords (Ctrl+S/P/N/E/O, Ctrl+Shift+A)
+  // are swallowed even from studio inputs, mirroring the background
+  // hook running them before its typing guard; typing-local chords
+  // (Ctrl+Z/Y text undo, Ctrl+A text select, Delete/Backspace and
+  // bare keys from an input) pass so studio fields keep editing.
+  // Ctrl+K (palette explains unavailable destinations) and `?`
+  // (cheat-sheet dialog renders above the studio) pass; in Rigging,
+  // Ctrl+Shift+G routes through the guarded leave instead of the
+  // background toggle that would discard a dirty draft silently.
+  const studioRef = useRef(studio);
+  studioRef.current = studio;
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
-      if (document.querySelector('[role="dialog"][aria-modal="true"]')) return;
-      e.preventDefault();
-      e.stopPropagation();
-      requestExitRef.current();
+      if (e.key === "Escape") {
+        if (document.querySelector('[role="dialog"][aria-modal="true"]'))
+          return;
+        e.preventDefault();
+        e.stopPropagation();
+        requestExitRef.current();
+        return;
+      }
+      const modKey = e.ctrlKey || e.metaKey;
+      const key = e.key.toLowerCase();
+      if (modKey && !e.altKey && !e.shiftKey && key === "k") return;
+      if (e.key === "?") return;
+      if (
+        modKey &&
+        !e.altKey &&
+        e.shiftKey &&
+        key === "g" &&
+        studioRef.current === "rig"
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
+        requestExitRef.current();
+        return;
+      }
+      const target = e.target as HTMLElement | null;
+      const typing =
+        target?.closest?.('input,textarea,select,[contenteditable="true"]') !=
+        null;
+      const swallow = () => {
+        e.preventDefault();
+        e.stopPropagation();
+      };
+      if (modKey && !e.altKey) {
+        // Advertised global chords: swallow from anywhere.
+        if (
+          key === "s" ||
+          key === "p" ||
+          key === "n" ||
+          key === "e" ||
+          key === "o" ||
+          (e.shiftKey && key === "a") ||
+          (e.shiftKey && key === "g") ||
+          ["1", "2", "3", "4"].includes(key)
+        ) {
+          swallow();
+          return;
+        }
+        // Typing-local modifier chords: pass inside studio fields.
+        if (
+          !typing &&
+          (key === "z" || key === "y" || (!e.shiftKey && key === "a"))
+        ) {
+          swallow();
+          return;
+        }
+        return;
+      }
+      if (e.altKey || typing) return;
+      if (
+        e.key === "Delete" ||
+        e.key === "Backspace" ||
+        (!e.shiftKey && (key === "n" || key === "f")) ||
+        e.key === "F2" ||
+        e.key === "F6" ||
+        e.key === "F7" ||
+        e.key === "F8" ||
+        e.key === "F9" ||
+        e.key === "F10"
+      ) {
+        swallow();
+      }
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
@@ -97,6 +190,7 @@ export default function StudioWindow({ studio, onClose }: Props) {
     <div
       data-testid="studio-window"
       data-studio={studio}
+      data-layout-scope={studio}
       role="region"
       aria-label={title}
       style={{

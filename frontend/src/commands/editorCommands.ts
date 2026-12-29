@@ -64,11 +64,17 @@ export interface EditorCommandDescriptor {
   readonly alternateShortcuts?: readonly string[];
   /**
    * Availability policy for selection/history driven surfaces
-   * (menu disabled state, shortcut guard). The palette lists every
-   * command regardless and relies on `run` no-oping when the
-   * command is unavailable, matching its previous behaviour.
+   * (menu disabled state, shortcut guard).
    */
   isAvailable: () => boolean;
+  /**
+   * TASK-759 (AC1): user-visible requirement when unavailable, so
+   * the palette can explain why a destination is not offered
+   * instead of listing it silently inert. Undefined when the
+   * command is available. Must stay in parity with `isAvailable`:
+   * a reason exists exactly when `isAvailable()` is false.
+   */
+  unavailableReason?: () => string | undefined;
   /**
    * The typed use case. `targetEntityId` is only meaningful for
    * `edit.delete` when invoked from a context surface: a target
@@ -136,6 +142,20 @@ export function buildEditorCommands(
   // consults. While false (boot or failed init, TASK-443) every
   // descriptor is unavailable and its `run` no-ops.
   const engineReady = deps.engineReady ?? true;
+  // TASK-759 (AC1): one requirement wording per unavailability
+  // cause, derived from the same predicates `isAvailable` reads.
+  const engineReason = engineReady ? undefined : "Engine is not ready yet";
+  const deleteReason = (): string | undefined =>
+    engineReason ??
+    (selectedEntityId === null && selectedIds.size === 0
+      ? "Select an entity first"
+      : undefined);
+  const undoReason = (): string | undefined =>
+    engineReason ?? (activeLog.can_undo ? undefined : "Nothing to undo");
+  const redoReason = (): string | undefined =>
+    engineReason ?? (activeLog.can_redo ? undefined : "Nothing to redo");
+  const newEntityReason = (): string | undefined =>
+    engineReason ?? (sceneMode ? undefined : "Available in Scene mode only");
 
   const runDelete = (targetEntityId?: string): void => {
     if (!engineReady) return;
@@ -161,6 +181,7 @@ export function buildEditorCommands(
       alternateShortcuts: ["Backspace"],
       isAvailable: () =>
         engineReady && (selectedEntityId !== null || selectedIds.size > 0),
+      unavailableReason: deleteReason,
       run: runDelete,
     },
     {
@@ -169,6 +190,7 @@ export function buildEditorCommands(
       group: "Edit",
       shortcut: "Ctrl+Z",
       isAvailable: () => engineReady && activeLog.can_undo,
+      unavailableReason: undoReason,
       run: () => {
         if (!engineReady || !activeLog.can_undo) return;
         if (sceneMode) void handlers.handleUndo();
@@ -182,6 +204,7 @@ export function buildEditorCommands(
       shortcut: "Ctrl+Shift+Z",
       alternateShortcuts: ["Ctrl+Y"],
       isAvailable: () => engineReady && activeLog.can_redo,
+      unavailableReason: redoReason,
       run: () => {
         if (!engineReady || !activeLog.can_redo) return;
         if (sceneMode) void handlers.handleRedo();
@@ -196,6 +219,7 @@ export function buildEditorCommands(
       group: "Edit",
       shortcut: "N",
       isAvailable: () => engineReady && sceneMode,
+      unavailableReason: newEntityReason,
       run: () => {
         if (engineReady && sceneMode) void handlers.handleCreateEntity();
       },
@@ -206,6 +230,7 @@ export function buildEditorCommands(
       group: "File",
       shortcut: "Ctrl+N",
       isAvailable: () => engineReady,
+      unavailableReason: () => engineReason,
       run: () => {
         if (!engineReady) return;
         void handlers.handleNewScene(`scene_${Date.now()}`);
@@ -217,6 +242,7 @@ export function buildEditorCommands(
       group: "File",
       shortcut: "Ctrl+O",
       isAvailable: () => engineReady,
+      unavailableReason: () => engineReason,
       run: () => {
         if (!engineReady) return;
         void handlers.handleLoad();
@@ -228,6 +254,7 @@ export function buildEditorCommands(
       group: "File",
       shortcut: "Ctrl+E",
       isAvailable: () => engineReady,
+      unavailableReason: () => engineReason,
       run: () => {
         if (!engineReady) return;
         deps.onExportRust();
@@ -239,6 +266,7 @@ export function buildEditorCommands(
       group: "View",
       shortcut: "Ctrl+Shift+A",
       isAvailable: () => engineReady,
+      unavailableReason: () => engineReason,
       run: () => {
         if (!engineReady) return;
         handlers.handleToggleAI();

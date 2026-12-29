@@ -51,6 +51,48 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getBridgeFn } from "../services/EditorGateway";
 
+/**
+ * TASK-759 (AC1): Rigging's own pane disposition — fold the side
+ * panes and swap the inspector side, remembered per studio in
+ * localStorage (presentation only: never Rust domain state, never
+ * the Scene dock prefs — resetting this cannot change Escena).
+ * The viewport pane always stays (it is the FK canvas).
+ */
+type RigPaneId = "tree" | "inspector";
+
+interface RigStudioLayout {
+  hidden: RigPaneId[];
+  inspectorLeft: boolean;
+}
+
+const RIG_LAYOUT_LS_KEY = "bevy-2d-editor:rig-studio-layout:v1";
+const RIG_DEFAULT_LAYOUT: RigStudioLayout = {
+  hidden: [],
+  inspectorLeft: false,
+};
+
+function loadRigStudioLayout(): RigStudioLayout {
+  try {
+    const raw = localStorage.getItem(RIG_LAYOUT_LS_KEY);
+    if (!raw) return { ...RIG_DEFAULT_LAYOUT, hidden: [] };
+    const parsed = JSON.parse(raw) as {
+      hidden?: unknown;
+      inspectorLeft?: unknown;
+    };
+    const hidden = Array.isArray(parsed.hidden)
+      ? parsed.hidden.filter(
+          (p): p is RigPaneId => p === "tree" || p === "inspector",
+        )
+      : [];
+    return {
+      hidden: [...new Set(hidden)],
+      inspectorLeft: parsed.inspectorLeft === true,
+    };
+  } catch {
+    return { ...RIG_DEFAULT_LAYOUT, hidden: [] };
+  }
+}
+
 interface BoneView {
   id: string;
   name: string;
@@ -254,6 +296,18 @@ export default function RigStudioPanel({
   const [clipTime, setClipTime] = useState(0);
   const [playing, setPlaying] = useState(false);
   const [ghosting, setGhosting] = useState(false);
+  // TASK-759: own disposition (see loadRigStudioLayout). Hidden
+  // panes stay mounted with display:none so typed-but-unapplied
+  // inspector drafts survive a fold.
+  const [rigLayout, setRigLayout] =
+    useState<RigStudioLayout>(loadRigStudioLayout);
+  useEffect(() => {
+    try {
+      localStorage.setItem(RIG_LAYOUT_LS_KEY, JSON.stringify(rigLayout));
+    } catch {
+      // best-effort UI preference (same policy as dock prefs cache)
+    }
+  }, [rigLayout]);
   const clipTimeRef = useRef(0);
   clipTimeRef.current = clipTime;
   // TASK-260 CAS token: revision this consumer last observed
@@ -628,6 +682,35 @@ export default function RigStudioPanel({
     onDraftDirtyChange?.(draftDirty);
   }, [draftDirty, onDraftDirtyChange]);
 
+  // TASK-759: visual pane order/tracks from the studio layout.
+  // DOM order (tree → viewport → inspector) stays the reading
+  // order; `gridColumn` placement carries the swapped sides to
+  // the grid without reordering the focus sequence.
+  const rigPaneOrder: Array<"tree" | "viewport" | "inspector"> =
+    rigLayout.inspectorLeft
+      ? ["inspector", "viewport", "tree"]
+      : ["tree", "viewport", "inspector"];
+  const rigVisiblePanes = rigPaneOrder.filter(
+    (p) => !rigLayout.hidden.includes(p as RigPaneId),
+  );
+  const rigPaneTrack = (p: "tree" | "viewport" | "inspector"): string =>
+    p === "viewport"
+      ? "minmax(0, 1fr)"
+      : p === "tree"
+        ? "minmax(200px, 250px)"
+        : "minmax(250px, 320px)";
+  const rigPaneColumn = (p: "tree" | "viewport" | "inspector"): number => {
+    const idx = rigVisiblePanes.indexOf(p);
+    return idx >= 0 ? idx + 1 : 1;
+  };
+  const toggleRigPane = (pane: RigPaneId) =>
+    setRigLayout((prev) => ({
+      ...prev,
+      hidden: prev.hidden.includes(pane)
+        ? prev.hidden.filter((p) => p !== pane)
+        : [...prev.hidden, pane],
+    }));
+
   return (
     <section
       data-testid="rig-studio-panel"
@@ -680,7 +763,56 @@ export default function RigStudioPanel({
           onClick={() => void handleSave()}
         >
           Save scene
-        </button>
+        </button>{" "}
+        <span
+          data-testid="rig-layout-controls"
+          role="group"
+          aria-label="Disposición de Rigging"
+          style={{ display: "inline-flex", gap: 4, flexWrap: "wrap" }}
+        >
+          <button
+            type="button"
+            data-testid="rig-layout-toggle-tree"
+            aria-pressed={rigLayout.hidden.includes("tree")}
+            onClick={() => toggleRigPane("tree")}
+          >
+            {rigLayout.hidden.includes("tree")
+              ? "Mostrar árbol"
+              : "Plegar árbol"}
+          </button>
+          <button
+            type="button"
+            data-testid="rig-layout-toggle-inspector"
+            aria-pressed={rigLayout.hidden.includes("inspector")}
+            onClick={() => toggleRigPane("inspector")}
+          >
+            {rigLayout.hidden.includes("inspector")
+              ? "Mostrar inspector"
+              : "Plegar inspector"}
+          </button>
+          <button
+            type="button"
+            data-testid="rig-layout-swap"
+            aria-pressed={rigLayout.inspectorLeft}
+            onClick={() =>
+              setRigLayout((prev) => ({
+                ...prev,
+                inspectorLeft: !prev.inspectorLeft,
+              }))
+            }
+          >
+            {rigLayout.inspectorLeft
+              ? "Inspector a la derecha"
+              : "Inspector a la izquierda"}
+          </button>
+          <button
+            type="button"
+            data-testid="rig-layout-reset"
+            onClick={() => setRigLayout({ ...RIG_DEFAULT_LAYOUT, hidden: [] })}
+          >
+            Restablecer disposición
+          </button>
+        </span>
         <h3>Create rig from template</h3>
         <label>
           Template{" "}
@@ -779,8 +911,7 @@ export default function RigStudioPanel({
             data-testid="rig-workbench"
             style={{
               display: "grid",
-              gridTemplateColumns:
-                "minmax(200px, 250px) minmax(0, 1fr) minmax(250px, 320px)",
+              gridTemplateColumns: rigVisiblePanes.map(rigPaneTrack).join(" "),
               gap: 10,
               flex: 1,
               minHeight: 0,
@@ -796,10 +927,16 @@ export default function RigStudioPanel({
                 minHeight: 0,
                 overflowY: "auto",
                 paddingRight: 4,
+                gridColumn: rigPaneColumn("tree"),
+                display: rigLayout.hidden.includes("tree") ? "none" : undefined,
               }}
             >
               <h3>Bone tree</h3>
-              <ul data-testid="rig-bone-tree" style={{ margin: 0 }}>
+              <ul
+                data-testid="rig-bone-tree"
+                aria-label="Rig bones"
+                style={{ margin: 0 }}
+              >
                 {rig.skeleton.bones.map((bone) => {
                   const override = rig.pose?.overrides?.[bone.id];
                   const rotation =
@@ -992,6 +1129,7 @@ export default function RigStudioPanel({
                 display: "flex",
                 flexDirection: "column",
                 gap: 6,
+                gridColumn: rigPaneColumn("viewport"),
               }}
             >
               <h3>Viewport (Rust FK)</h3>
@@ -1214,8 +1352,17 @@ export default function RigStudioPanel({
                 minWidth: 0,
                 minHeight: 0,
                 overflowY: "auto",
-                paddingLeft: 8,
-                borderLeft: "1px solid #333",
+                paddingLeft: rigLayout.inspectorLeft ? undefined : 8,
+                borderLeft: rigLayout.inspectorLeft
+                  ? undefined
+                  : "1px solid #333",
+                borderRight: rigLayout.inspectorLeft
+                  ? "1px solid #333"
+                  : undefined,
+                gridColumn: rigPaneColumn("inspector"),
+                display: rigLayout.hidden.includes("inspector")
+                  ? "none"
+                  : undefined,
               }}
             >
               <h3>Pose — selected bone (local)</h3>

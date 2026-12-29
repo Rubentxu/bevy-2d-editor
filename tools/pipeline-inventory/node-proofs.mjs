@@ -122,6 +122,10 @@ export const PROFILES = {
     // discoverable only via --profile all, which no pipeline
     // invokes, so it read as a node orphan in the budget check).
     "frontend/src/services/override-revert-undo.test.ts",
+    // TASK-759: editor-command availability reasons (palette
+    // requirement wording in parity with isAvailable) pinned into
+    // quick (same criterion as the pins above).
+    "frontend/src/commands/editorCommands.availability.test.ts",
   ],
   all: null,
 };

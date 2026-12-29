@@ -41,6 +41,7 @@ import StatusBar from "./components/StatusBar";
 import PwaStatus from "./pwa/PwaStatus";
 import ViewportControls from "./components/ViewportControls";
 import CommandPalette from "./components/CommandPalette";
+import { studioBackgroundReason } from "./components/StudioWindow";
 import CheatSheet from "./components/CheatSheet";
 import type { NavigationTarget } from "./types/navigation";
 import type { CodeEditorActions } from "./components/CodeEditor";
@@ -943,6 +944,12 @@ function AppInner() {
     // TASK-464: same readiness the menu receives (TASK-443) —
     // the catalog declares it, keyboard/palette consult it.
     engineReady: ready,
+    // TASK-759 (AC1/AC2): while a full-window studio covers the
+    // scene shell, Scene destinations are unavailable with this
+    // requirement (palette explains; execute seam refuses).
+    backgroundReason: activeStudio
+      ? studioBackgroundReason(activeStudio)
+      : undefined,
     handlers,
     setExportRustOpen,
     setCheatSheetOpen,
