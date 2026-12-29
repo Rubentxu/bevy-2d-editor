@@ -1027,8 +1027,16 @@ impl RigStudioState {
         // TASK-258: weights live on the definition (shared by
         // every instance), so the canonical edit targets the
         // selected instance's definition registry entry.
+        // TASK-760: the bone is validated against the definition
+        // skeleton before any write, so a rejected edit (unknown
+        // bone) preserves the whole state (TASK-234 atomicity)
+        // instead of mutating the mesh and only failing the
+        // post-edit validation.
         self.ensure_registry();
         let def_id = self.selected_ids()?.0;
+        if self.definition(&def_id)?.skeleton.bone(bone).is_none() {
+            return Err(RigStudioError::Invalid(format!("unknown bone '{bone}'")));
+        }
         {
             let mesh = self
                 .definition_mut(&def_id)?
@@ -1338,6 +1346,129 @@ mod tests {
             .weight;
         assert!(applied > 0.5, "dominant bone renormalised up: {applied}");
         assert!(state.set_vertex_weight(0, &dominant, -1.0).is_err());
+    }
+
+    #[test]
+    fn task760_invalid_vertex_weight_preserves_state() {
+        // TASK-760 AC2: a rejected weight edit (negative, non-finite,
+        // unknown bone, out-of-range vertex) leaves the whole state
+        // byte-identical — validation happens before any write, so
+        // the caller never observes a half-applied mesh.
+        let mut state = biped();
+        let dominant = state.skinned_mesh.as_ref().unwrap().weights[0]
+            .influences
+            .iter()
+            .max_by(|a, b| a.weight.total_cmp(&b.weight))
+            .unwrap()
+            .bone
+            .clone();
+        let before = state.clone();
+        assert!(state.set_vertex_weight(0, &dominant, -1.0).is_err());
+        assert_eq!(state, before, "negative weight mutated state");
+        assert!(state.set_vertex_weight(0, &dominant, f32::NAN).is_err());
+        assert_eq!(state, before, "NaN weight mutated state");
+        // Unknown bone on a vertex with spare influence capacity:
+        // the edit must fail on the bone check, not slip past the
+        // influence cap and mutate the mesh before validation.
+        let def_id = state.definitions[0].id.clone();
+        state
+            .definition_mut(&def_id)
+            .unwrap()
+            .skinned_mesh
+            .as_mut()
+            .unwrap()
+            .weights[0] = crate::skinning::VertexWeights::rigid(dominant.clone());
+        state.refresh_compat_view();
+        state.validate().unwrap();
+        let before = state.clone();
+        assert!(
+            state
+                .set_vertex_weight(0, &StableId::new("no_such_bone"), 1.0)
+                .is_err()
+        );
+        assert_eq!(state, before, "unknown-bone weight mutated state");
+        assert!(
+            state.set_vertex_weight(9999, &dominant, 1.0).is_err(),
+            "out-of-range vertex must fail"
+        );
+        assert_eq!(state, before, "out-of-range vertex mutated state");
+    }
+
+    #[test]
+    fn task760_selection_switch_exposes_per_instance_ik_skin_and_shared_weights() {
+        // TASK-760 AC1 (domain read side): switching the selected
+        // instance re-derives the flat view from that instance —
+        // its own IK goal target and active skin — while vertex
+        // weights stay on the shared definition, visible from
+        // either selection.
+        let (mut state, def_id, first, second) = two_instances();
+        let hand = state
+            .world_positions(None)
+            .unwrap()
+            .get(&StableId::new("hand_left"))
+            .copied()
+            .unwrap();
+        // Diverge IK targets per instance (second is selected).
+        state
+            .set_ik_target((hand.x + 20.0, hand.y - 10.0))
+            .unwrap();
+        let second_target = state.ik_goals[0].target.clone();
+        state.select_instance(&first).unwrap();
+        state
+            .set_ik_target((hand.x - 15.0, hand.y + 25.0))
+            .unwrap();
+        let first_target = state.ik_goals[0].target.clone();
+        assert_ne!(first_target, second_target);
+        assert_eq!(state.ik_goals[0].effector.as_str(), "hand_left");
+        // Diverge active skins when the template carries a second.
+        let skins: Vec<StableId> = state
+            .definition(&def_id)
+            .unwrap()
+            .slot_rig
+            .skins
+            .iter()
+            .map(|s| s.id.clone())
+            .collect();
+        if skins.len() > 1 {
+            state.set_active_skin(&skins[1]).unwrap();
+            assert_eq!(state.active_skin, skins[1]);
+        }
+        let first_skin = state.active_skin.clone();
+        // Weights are definition scope: editing while `second` is
+        // selected is visible after switching back to `first`.
+        let dominant = state.skinned_mesh.as_ref().unwrap().weights[0]
+            .influences
+            .iter()
+            .max_by(|a, b| a.weight.total_cmp(&b.weight))
+            .unwrap()
+            .bone
+            .clone();
+        state.select_instance(&second).unwrap();
+        state.set_vertex_weight(0, &dominant, 3.0).unwrap();
+        let shared = state
+            .definition(&def_id)
+            .unwrap()
+            .skinned_mesh
+            .as_ref()
+            .unwrap()
+            .weights[0]
+            .clone();
+        state.select_instance(&first).unwrap();
+        // Flat view now follows `first`: own IK target + skin...
+        assert_eq!(state.ik_goals[0].target, first_target);
+        assert_eq!(state.active_skin, first_skin);
+        assert_eq!(
+            state.instance(&second).unwrap().ik_goals[0].target,
+            second_target,
+            "second instance keeps its own IK target"
+        );
+        // ...while the weight edit stays on the shared definition.
+        assert_eq!(
+            state.skinned_mesh.as_ref().unwrap().weights[0],
+            shared,
+            "definition weights visible from either instance"
+        );
+        assert_eq!(state.definitions.len(), 1);
     }
 
     #[test]
