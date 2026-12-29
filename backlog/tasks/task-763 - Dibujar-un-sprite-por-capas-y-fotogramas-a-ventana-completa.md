@@ -1,9 +1,11 @@
 ---
 id: TASK-763
 title: Dibujar un sprite por capas y fotogramas a ventana completa
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - mcode-goal
 created_date: '2026-12-29T10:45:56Z'
+updated_date: '2026-12-29T12:34:03Z'
 labels:
   - estudios-2d
   - sprite
@@ -36,3 +38,15 @@ Un responsable por tarea. Coordinar cambios compartidos antes de escribir. Mante
 - [ ] #2 Reproducir 8 × 8 a 12 FPS con dos cuadros en GUI y lote de sprite. Comparar píxeles, capas, duración, JSON exportado y estado tras Undo y Redo.
 - [ ] #3 Comprobar límites del lienzo, pérdida de captura del puntero, cambio de capa y reapertura. Proteger los cambios antes de New sprite.
 <!-- AC:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+created: 2026-12-29T12:34:03Z
+
+---
+
+Reserva mcode-goal (goal tg_lm5nlsvtramy8ngr3b): lote 2, tras TASK-758; worktree aislado /var/tmp/mcode-763; no duplicar.
+
+---
+<!-- COMMENTS:END -->
