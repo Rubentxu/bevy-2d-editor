@@ -1,11 +1,11 @@
 ---
 id: TASK-765
 title: Pasar un fotograma de Sprite a Atlas conservando su procedencia
-status: In Progress
+status: Done
 assignee:
   - mcode-goal
 created_date: '2026-12-29T10:45:57Z'
-updated_date: '2026-12-29T13:30:20Z'
+updated_date: '2026-12-29T15:19:21Z'
 labels:
   - estudios-2d
   - atlas
@@ -52,3 +52,9 @@ Reserva mcode-goal (goal tg_lm5nlsvtramy8ngr3b): lote 3; worktree aislado /var/t
 
 ---
 <!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Receipts quick+contracts valid for HEAD 1f14e0167318 tree 5f4e31d7652c; closed via scripts/backlog-close.mjs 2026-12-29. TASK-765 DONE: integ-765 rebased on origin/main cc21f57 and pushed ff to origin/main (now 1f14e01). Focal evidence at HEAD 1f14e01: cargo test editor-model atlas_packing sprite = 2 passed; editor-application sprite_cli scene_cli_sprite_to_atlas = 1 passed (crop dims/bytes, retry unchanged, stale revision_conflict exit4, removed origin exit3, outside-project exit5, last-valid preserved); playwright task765-sprite-to-atlas e2e = 3 passed (AC1 stale-after-later-change GUI, AC2 Rust+native parity dims/bytes, AC3 retry/removed/outside/delegated-write) with EDITOR_SCENE_CLI built from this HEAD. Gates: bld rust pipelinek run pipelines/ci/quick.pipeline.kts SUCCESS receipt head=1f14e01 tree=5f4e31d; contracts gate SUCCESS receipt head=1f14e01 tree=5f4e31d (opensandbox-provider-tests NOT_RUN 0/16 in receipt lane). Ajenos fixed root-cause to unblock contracts (red on origin/main since TASK-794): 3e333ab rig_parity field_reassign_with_default 2->0 + baseline entry removed (rig_parity tests 3 passed), 1f14e01 prettier format webmcp-catalog.ts. Feat commits 547a1f6 + dbba5b6 (+ inventory 83ca3e7) verified ancestors of origin/main.
+<!-- SECTION:FINAL_SUMMARY:END -->
