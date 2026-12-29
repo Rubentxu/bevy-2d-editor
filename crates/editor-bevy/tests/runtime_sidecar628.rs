@@ -21,6 +21,18 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
+/// Startup budget for the sidecar process: the debug binary is
+/// large and the host may be under contention, so this is a
+/// harness allowance, not a product latency budget.
+const STARTUP_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Bounded read timeout for each startup probe so a stalled
+/// connection can never outlive the startup deadline.
+const STARTUP_READ_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Read timeout for normal sidecar exchanges after startup.
+const REQUEST_READ_TIMEOUT: Duration = Duration::from_secs(120);
+
 struct TempDir(PathBuf);
 
 impl TempDir {
@@ -123,10 +135,20 @@ fn http_try(
     token: Option<&str>,
     body: Option<&Value>,
 ) -> Option<(u16, Value)> {
+    http_try_with_timeout(port, method, path, host, token, body, REQUEST_READ_TIMEOUT)
+}
+
+fn http_try_with_timeout(
+    port: u16,
+    method: &str,
+    path: &str,
+    host: &str,
+    token: Option<&str>,
+    body: Option<&Value>,
+    read_timeout: Duration,
+) -> Option<(u16, Value)> {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).ok()?;
-    stream
-        .set_read_timeout(Some(Duration::from_secs(120)))
-        .unwrap();
+    stream.set_read_timeout(Some(read_timeout)).unwrap();
     let payload = body.map(|b| b.to_string()).unwrap_or_default();
     let mut request = format!(
         "{method} {path} HTTP/1.1\r\nhost: {host}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n",
@@ -153,6 +175,14 @@ fn http_try(
     Some((status, parsed))
 }
 
+fn read_stderr(path: &Path) -> String {
+    match std::fs::read_to_string(path) {
+        Ok(text) if !text.trim().is_empty() => text,
+        Ok(_) => "<empty>".to_string(),
+        Err(err) => format!("<unreadable stderr log {}: {err}>", path.display()),
+    }
+}
+
 fn dispatch(port: u16, token: &str, method: &str, params: Value) -> (u16, Value) {
     http(
         port,
@@ -173,6 +203,8 @@ fn sidecar_runtime_recorrido_and_guards() {
     write_scene(&project);
     let port = free_port();
 
+    let stderr_path = tmp.0.join("sidecar.stderr");
+    let stderr_file = std::fs::File::create(&stderr_path).expect("create sidecar stderr log");
     let child = Command::new(binary())
         .arg("--project-dir")
         .arg(&project)
@@ -183,20 +215,44 @@ fn sidecar_runtime_recorrido_and_guards() {
         .arg(&out_dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
-        .stderr(Stdio::inherit())
+        .stderr(Stdio::from(stderr_file))
         .spawn()
         .expect("spawn editor-mcp-server sidecar");
-    let _guard = ChildGuard(child);
+    let mut guard = ChildGuard(child);
 
     let host = format!("127.0.0.1:{port}");
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + STARTUP_TIMEOUT;
+    let mut last_probe: Option<String> = None;
     let token = loop {
-        match http_try(port, "GET", "/v1/session", &host, None, None) {
+        if let Some(status) = guard.0.try_wait().expect("poll sidecar exit") {
+            panic!(
+                "sidecar exited before issuing a token ({status}); last HTTP probe: {}; stderr:\n{}",
+                last_probe.as_deref().unwrap_or("<none>"),
+                read_stderr(&stderr_path)
+            );
+        }
+        let probe = http_try_with_timeout(
+            port,
+            "GET",
+            "/v1/session",
+            &host,
+            None,
+            None,
+            STARTUP_READ_TIMEOUT,
+        );
+        match probe {
             Some((200, body)) => break body["token"].as_str().expect("token issued").to_string(),
-            _ if Instant::now() < deadline => {
+            other => {
+                last_probe = Some(format!("{other:?}"));
+                if Instant::now() >= deadline {
+                    panic!(
+                        "sidecar never issued a token within {STARTUP_TIMEOUT:?}; last HTTP probe: {}; stderr:\n{}",
+                        last_probe.as_deref().unwrap_or("<none>"),
+                        read_stderr(&stderr_path)
+                    );
+                }
                 std::thread::sleep(Duration::from_millis(100));
             }
-            other => panic!("sidecar never issued a token: {other:?}"),
         }
     };
 
