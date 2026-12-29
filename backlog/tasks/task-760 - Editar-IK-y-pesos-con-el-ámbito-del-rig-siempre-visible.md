@@ -1,9 +1,11 @@
 ---
 id: TASK-760
 title: Editar IK y pesos con el ámbito del rig siempre visible
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - mcode-goal
 created_date: '2026-12-29T10:45:55Z'
+updated_date: '2026-12-29T19:31:45Z'
 labels:
   - estudios-2d
   - rig
@@ -36,3 +38,15 @@ Un responsable por tarea. Coordinar cambios compartidos antes de escribir. Mante
 - [ ] #2 Contrastar rig.set_ik_target, rig.set_vertex_weight y rig.set_active_skin con rig.get. Un peso inválido conserva el estado.
 - [ ] #3 Aplicar rig.set_instance_bone_rotation en A deja B intacta. Guardar y abrir preserva la separación y el deshacer revierte solo la edición esperada.
 <!-- AC:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+created: 2026-12-29T19:31:45Z
+
+---
+
+Reserva mcode-goal: worktree /var/tmp/mcode-760 rama mcode/task-760 desde 412c020; worker paralelo TASK-759 con ficheros disjuntos (RigStudioPanel.tsx, wasm_rig_studio.rs reservados aqui). No duplicar.
+
+---
+<!-- COMMENTS:END -->
