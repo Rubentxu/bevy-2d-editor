@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "task": "TASK-736",
-  "method": "per-mode/per-file/per-lint counts from cargo clippy <mode args> --locked --message-format=json -- --cap-lints warn measured at base e03ba7c in an isolated worktree (bld rust cargo clippy, ALSA prelude). Modes and feature sets: native=--workspace --all-targets (1620 warnings in 417 file/lint pairs); wasm=-p editor-wasm -p editor-bevy -p editor-model -p editor-protocol -p editor-application -p gameplay-runtime -p editor-storage-web --lib --target wasm32-unknown-unknown (423 warnings in 206 file/lint pairs); no-bevy=-p editor-application -p gameplay-runtime -p editor-semantic-cohort --no-default-features --lib (339 warnings in 166 file/lint pairs); native uses workspace defaults (editor-application=[playtest-execution,bevy-dev], gameplay-runtime=[bevy2d]), wasm uses default features for the shipped wasm32 graph, no-bevy uses --no-default-features for editor-application/gameplay-runtime/editor-semantic-cohort. owner=quality (functional owner at TASK-736); every entry is shrink-only: new file/lint pairs and count growth fail; orphans shrink in the same change.",
+  "task": "TASK-736+TASK-746",
+  "method": "per-mode/per-file/per-lint counts from cargo clippy <mode args> --locked --message-format=json -- --cap-lints warn measured at base e03ba7c in an isolated worktree (bld rust cargo clippy, ALSA prelude). Modes and feature sets: native=--workspace --all-targets (1620 warnings in 417 file/lint pairs); wasm=-p editor-wasm -p editor-bevy -p editor-model -p editor-protocol -p editor-application -p gameplay-runtime -p editor-storage-web --lib --target wasm32-unknown-unknown (423 warnings in 206 file/lint pairs); no-bevy=-p editor-application -p gameplay-runtime -p editor-semantic-cohort --no-default-features --lib (339 warnings in 166 file/lint pairs); native uses workspace defaults (editor-application=[playtest-execution,bevy-dev], gameplay-runtime=[bevy2d]), wasm uses default features for the shipped wasm32 graph, no-bevy uses --no-default-features for editor-application/gameplay-runtime/editor-semantic-cohort. owner=quality (functional owner at TASK-736); every entry is shrink-only: new file/lint pairs and count growth fail; orphans shrink in the same change. TASK-746 re-measure on 405f96d (bld rust, alsa-shim prelude, isolated worktree): native 1619 warnings (was 1620): added preview_rebuild.rs clippy::collapsible_if max=8 and clippy::too_many_arguments max=6 (TASK-743 moved the rebuild path into the new file), removed orphaned preview_runtime.rs clippy::too_many_arguments entry; wasm 422 warnings (was 423): added preview_rebuild.rs collapsible_if max=4 and too_many_arguments max=3, removed orphaned preview_runtime.rs empty_line_after_doc_comments and too_many_arguments entries; no-bevy 339 warnings unchanged (OK, no new debt).",
   "entries": [
     {
       "mode": "native",
@@ -1485,6 +1485,22 @@
     },
     {
       "mode": "native",
+      "file": "crates/editor-bevy/src/preview_rebuild.rs",
+      "lint": "clippy::too_many_arguments",
+      "max": 6,
+      "owner": "quality",
+      "reason": "pre-existing Clippy warning in preview_rebuild.rs (TASK-743) at TASK-746 re-measure (base 405f96d); shrink-only no-new-debt ratchet"
+    },
+    {
+      "mode": "native",
+      "file": "crates/editor-bevy/src/preview_rebuild.rs",
+      "lint": "clippy::collapsible_if",
+      "max": 8,
+      "owner": "quality",
+      "reason": "pre-existing Clippy warning in preview_rebuild.rs (TASK-743) at TASK-746 re-measure (base 405f96d); shrink-only no-new-debt ratchet"
+    },
+    {
+      "mode": "native",
       "file": "crates/editor-bevy/src/preview_runtime.rs",
       "lint": "clippy::bind_instead_of_map",
       "max": 2,
@@ -1512,14 +1528,6 @@
       "file": "crates/editor-bevy/src/preview_runtime.rs",
       "lint": "clippy::field_reassign_with_default",
       "max": 1,
-      "owner": "quality",
-      "reason": "pre-existing Clippy warning at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
-    },
-    {
-      "mode": "native",
-      "file": "crates/editor-bevy/src/preview_runtime.rs",
-      "lint": "clippy::too_many_arguments",
-      "max": 6,
       "owner": "quality",
       "reason": "pre-existing Clippy warning at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
     },
@@ -3981,6 +3989,22 @@
     },
     {
       "mode": "wasm",
+      "file": "crates/editor-bevy/src/preview_rebuild.rs",
+      "lint": "clippy::too_many_arguments",
+      "max": 3,
+      "owner": "quality",
+      "reason": "pre-existing Clippy warning in preview_rebuild.rs (TASK-743) at TASK-746 re-measure (base 405f96d); shrink-only no-new-debt ratchet"
+    },
+    {
+      "mode": "wasm",
+      "file": "crates/editor-bevy/src/preview_rebuild.rs",
+      "lint": "clippy::collapsible_if",
+      "max": 4,
+      "owner": "quality",
+      "reason": "pre-existing Clippy warning in preview_rebuild.rs (TASK-743) at TASK-746 re-measure (base 405f96d); shrink-only no-new-debt ratchet"
+    },
+    {
+      "mode": "wasm",
       "file": "crates/editor-bevy/src/preview_runtime.rs",
       "lint": "clippy::bind_instead_of_map",
       "max": 1,
@@ -3992,22 +4016,6 @@
       "file": "crates/editor-bevy/src/preview_runtime.rs",
       "lint": "clippy::collapsible_if",
       "max": 8,
-      "owner": "quality",
-      "reason": "pre-existing Clippy warning at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
-    },
-    {
-      "mode": "wasm",
-      "file": "crates/editor-bevy/src/preview_runtime.rs",
-      "lint": "clippy::empty_line_after_doc_comments",
-      "max": 1,
-      "owner": "quality",
-      "reason": "pre-existing Clippy warning at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
-    },
-    {
-      "mode": "wasm",
-      "file": "crates/editor-bevy/src/preview_runtime.rs",
-      "lint": "clippy::too_many_arguments",
-      "max": 3,
       "owner": "quality",
       "reason": "pre-existing Clippy warning at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
     },

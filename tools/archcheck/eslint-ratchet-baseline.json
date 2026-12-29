@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "task": "TASK-736",
-  "method": "per-file/per-rule counts from eslint src --format json with the four re-enabled rules forced to error, plus inline eslint-disable directives naming those rules (disable:<rule>). owner=quality (functional owner at TASK-736); every entry is shrink-only: new file/rule pairs and count growth fail.",
+  "task": "TASK-736+TASK-746",
+  "method": "per-file/per-rule counts from eslint src --format json with the four re-enabled rules forced to error, plus inline eslint-disable directives naming those rules (disable:<rule>). owner=quality (functional owner at TASK-736); every entry is shrink-only: new file/rule pairs and count growth fail. TASK-746 re-measure on 405f96d (generated frontend/src/wasm tree absent, as at the TASK-736 measurement): 283 violations + 20 disables = 303 debt in 86 file/rule pairs; added panel-composition-controller.test.ts no-unused-vars max=3 (TASK-737 proof, new pair) and removed the orphaned useSceneHandlers.ts no-explicit-any entry (violations gone after the TASK-720/733/737 segregation).",
   "entries": [
     {
       "file": "frontend/src/App.tsx",
@@ -368,6 +368,13 @@
       "reason": "pre-existing @typescript-eslint/no-unused-vars violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
     },
     {
+      "file": "frontend/src/hooks/panel-composition-controller.test.ts",
+      "rule": "@typescript-eslint/no-unused-vars",
+      "max": 3,
+      "owner": "quality",
+      "reason": "pre-existing @typescript-eslint/no-unused-vars violations in the TASK-737 proof at TASK-746 re-measure (base 405f96d, measured without the generated frontend/src/wasm tree as at TASK-736); shrink-only no-new-debt ratchet"
+    },
+    {
       "file": "frontend/src/hooks/scene-state-controller.ts",
       "rule": "@typescript-eslint/no-explicit-any",
       "max": 2,
@@ -499,13 +506,6 @@
       "max": 2,
       "owner": "quality",
       "reason": "pre-existing @typescript-eslint/no-unused-vars violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
-    },
-    {
-      "file": "frontend/src/hooks/useSceneHandlers.ts",
-      "rule": "@typescript-eslint/no-explicit-any",
-      "max": 2,
-      "owner": "quality",
-      "reason": "pre-existing @typescript-eslint/no-explicit-any violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
     },
     {
       "file": "frontend/src/hooks/useSceneHandlers.ts",

@@ -468,6 +468,10 @@ test("TASK-403 profiles are explicit: quick pins the gate proofs, all discovers"
   // follow-up) after the contracts gate flagged it as the last node
   // orphan; PASS headless (40 assertions), full quick(21) profile
   // measured 5.754 s on this machine (inside the 30 s budget top).
+  // TASK-746 pin refresh: 31 -> 32. override-revert-undo (TASK-699)
+  // pinned into quick in node-proofs.mjs; it was the last node
+  // orphan (budget.mjs --check FAIL node orphans: 1). Full quick(32)
+  // profile re-measured in TASK-746 (inside the 30 s budget top).
   assert.deepEqual(profileProofs("quick", REPO), [
     "frontend/src/services/webmcp-adapter.test.ts",
     "frontend/src/hooks/useDockPrefs.migration.test.ts",
@@ -500,6 +504,7 @@ test("TASK-403 profiles are explicit: quick pins the gate proofs, all discovers"
     "frontend/src/hooks/scene-entity-actions-controller.test.ts",
     "frontend/src/hooks/asset-entity-actions-controller.test.ts",
     "frontend/src/hooks/panel-composition-controller.test.ts",
+    "frontend/src/services/override-revert-undo.test.ts",
   ]);
   assert.deepEqual(PROFILES.quick, profileProofs("quick", REPO));
   assert.equal(profileProofs("nope", REPO), null);

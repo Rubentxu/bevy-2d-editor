@@ -116,6 +116,12 @@ export const PROFILES = {
     "frontend/src/hooks/scene-entity-actions-controller.test.ts",
     "frontend/src/hooks/asset-entity-actions-controller.test.ts",
     "frontend/src/hooks/panel-composition-controller.test.ts",
+    // TASK-699: bound override-revert undo proof (attributed undo,
+    // binding-missing/conflict refusals) pinned into quick by
+    // TASK-746 (same criterion as the pins above: it was
+    // discoverable only via --profile all, which no pipeline
+    // invokes, so it read as a node orphan in the budget check).
+    "frontend/src/services/override-revert-undo.test.ts",
   ],
   all: null,
 };
