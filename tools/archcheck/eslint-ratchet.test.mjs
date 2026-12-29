@@ -83,6 +83,58 @@ test("TASK-736 gatherDebt merges eslint messages and inline disables into one fi
   assert.equal(debt.counts.get("frontend/src/a.ts|disable:@typescript-eslint/no-explicit-any"), 1);
 });
 
+test("TASK-753 generated frontend/src/wasm/ output is ignored by the ratchet (disables and eslint results)", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "eslint-ratchet-wasm-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, "frontend/src/wasm"), { recursive: true });
+  writeFileSync(
+    join(root, "frontend/src/wasm/foo.d.ts"),
+    "/* eslint-disable */\nexport type Foo = any;\n",
+  );
+  writeFileSync(
+    join(root, "frontend/src/a.ts"),
+    "// eslint-disable-next-line @typescript-eslint/no-explicit-any\nconst x = 1;\n",
+  );
+
+  const disables = scanInlineDisables(root);
+  const counts = Object.fromEntries(disables.counts);
+  assert.equal(disables.total, 1, "only authored source disable counts");
+  assert.equal(counts["frontend/src/a.ts|disable:@typescript-eslint/no-explicit-any"], 1);
+  assert.equal(
+    Object.keys(counts).some((k) => k.startsWith("frontend/src/wasm/")),
+    false,
+    "generated wasm disables must not appear",
+  );
+
+  const debt = gatherDebt(
+    [
+      eslintResult(join(root, "frontend/src/wasm/foo.d.ts"), [
+        { ruleId: "@typescript-eslint/no-explicit-any", severity: 2 },
+      ]),
+      eslintResult(join(root, "frontend/src/a.ts"), [
+        { ruleId: "@typescript-eslint/no-explicit-any", severity: 2 },
+      ]),
+    ],
+    root,
+  );
+  assert.equal(debt.lintTotal, 1, "eslint messages under generated wasm are filtered");
+  assert.equal(debt.disableTotal, 1);
+  assert.equal(
+    [...debt.counts.keys()].some((k) => k.startsWith("frontend/src/wasm/")),
+    false,
+    "no debt keys for generated wasm output",
+  );
+  assert.equal(debt.counts.get("frontend/src/a.ts|@typescript-eslint/no-explicit-any"), 1);
+  assert.equal(debt.counts.get("frontend/src/a.ts|disable:@typescript-eslint/no-explicit-any"), 1);
+
+  const parsed = parseEslintJson(
+    [eslintResult(join(root, "frontend/src/wasm/foo.d.ts"), [{ ruleId: "prefer-const", severity: 2 }])],
+    root,
+  );
+  assert.equal(parsed.total, 0);
+  assert.equal(parsed.counts.size, 0);
+});
+
 test("TASK-736 eslint ratchet: new pair/increase fail; equal or shrink passes; other eslint rules can be baselined", () => {
   const entries = [
     { file: "frontend/src/a.ts", rule: "@typescript-eslint/no-explicit-any", max: 2, owner: "quality", reason: "legacy" },

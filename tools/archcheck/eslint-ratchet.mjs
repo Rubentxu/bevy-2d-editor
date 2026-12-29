@@ -36,6 +36,17 @@ import { fileURLToPath } from "node:url";
 export const BASELINE_REL = "tools/archcheck/eslint-ratchet-baseline.json";
 export const SCHEMA_VERSION = 1;
 
+// frontend/src/wasm/ is generated output from wasm-pack/wasm-bindgen (its
+// headers carry a blanket /* eslint-disable */). It is gitignored and
+// eslint-ignored (.eslintignore), so it must never count as ratchet debt
+// (TASK-753).
+export const GENERATED_WASM_DIR = "frontend/src/wasm";
+
+export function isGeneratedWasmFile(file) {
+  const normalized = file.split("\\").join("/");
+  return normalized === GENERATED_WASM_DIR || normalized.startsWith(GENERATED_WASM_DIR + "/");
+}
+
 // The four rules disabled at base 581146a: frontend/.eslintrc.cjs:28-32.
 export const RATCHET_RULES = [
   "@typescript-eslint/no-explicit-any",
@@ -78,6 +89,7 @@ export function parseEslintJson(raw, root, frontendDir = join(root, "frontend"))
   for (const result of results) {
     if (!result || typeof result.filePath !== "string") continue;
     const file = normalizeFile(result.filePath, root, frontendDir);
+    if (isGeneratedWasmFile(file)) continue;
     for (const message of result.messages ?? []) {
       const rule = typeof message.ruleId === "string" && message.ruleId ? message.ruleId : "<fatal>";
       const key = `${file}|${rule}`;
@@ -112,6 +124,8 @@ export function scanInlineDisables(root) {
   let total = 0;
   const blockRe = /\/\*\s*eslint-disable(?:-next-line|-line)?\b([\s\S]*?)\*\//g;
   for (const rel of listSourceFiles(srcDir)) {
+    const file = `frontend/src/${rel}`;
+    if (isGeneratedWasmFile(file)) continue;
     const text = readFileSync(join(srcDir, rel), "utf8");
     const directives = [];
     for (const m of text.matchAll(/\/\/[^\n]*eslint-disable(?:-next-line|-line)?\b([^\n]*)/g)) {
@@ -123,7 +137,7 @@ export function scanInlineDisables(root) {
       const mentioned = RATCHET_RULES.filter((rule) => cleaned.includes(rule));
       const rules = mentioned.length > 0 ? mentioned : cleaned === "" ? RATCHET_RULES : [];
       for (const rule of rules) {
-        const key = `frontend/src/${rel}|disable:${rule}`;
+        const key = `${file}|disable:${rule}`;
         counts.set(key, (counts.get(key) ?? 0) + 1);
         total += 1;
       }
