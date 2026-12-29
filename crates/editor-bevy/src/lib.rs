@@ -3490,6 +3490,7 @@ mod rust_source_integration_tests {
     fn find_source_location_returns_null_for_type_without_source_location() {
         // Register a schema without source_location
         let schema = schema::ComponentSchema {
+            extra: Default::default(),
             type_id: crate::schema::ComponentTypeId::new("game.NoSource"),
             display_name: "NoSource".to_string(),
             fields: vec![],
@@ -3508,6 +3509,7 @@ mod rust_source_integration_tests {
     fn find_source_location_returns_json_for_type_with_source_location() {
         // Register a schema with source_location
         let schema = schema::ComponentSchema {
+            extra: Default::default(),
             type_id: crate::schema::ComponentTypeId::new("game.HasSource"),
             display_name: "HasSource".to_string(),
             fields: vec![],

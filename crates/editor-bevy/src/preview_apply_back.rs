@@ -405,6 +405,7 @@ mod tests {
     fn register_policy(type_id: &str, apply_back: crate::ApplyBackPolicy) {
         ensure_registry();
         let schema = editor_model::schema::ComponentSchema {
+            extra: Default::default(),
             type_id: crate::schema::ComponentTypeId::new(type_id),
             display_name: type_id.to_string(),
             apply_back,

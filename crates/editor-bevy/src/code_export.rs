@@ -1475,9 +1475,11 @@ mod tests {
     fn builtin_schema_seeds() -> Vec<ComponentSchema> {
         vec![
             ComponentSchema {
+                extra: Default::default(),
                 type_id: crate::schema::ComponentTypeId::new("editor.Name"),
                 display_name: "Name".to_string(),
                 fields: vec![FieldDef {
+                    extra: Default::default(),
                     name: "name".to_string(),
                     field_type: FieldType::String,
                     default: serde_json::json!(""),
@@ -1491,22 +1493,26 @@ mod tests {
                 apply_back: crate::schema::ApplyBackPolicy::Never,
             },
             ComponentSchema {
+                extra: Default::default(),
                 type_id: crate::schema::ComponentTypeId::new("editor.Transform2D"),
                 display_name: "Transform 2D".to_string(),
                 fields: vec![
                     FieldDef {
+                        extra: Default::default(),
                         name: "translation".to_string(),
                         field_type: FieldType::Vec2,
                         default: serde_json::json!({"x": 0.0, "y": 0.0}),
                         constraints: vec![],
                     },
                     FieldDef {
+                        extra: Default::default(),
                         name: "rotation".to_string(),
                         field_type: FieldType::F32,
                         default: serde_json::json!(0.0),
                         constraints: vec![],
                     },
                     FieldDef {
+                        extra: Default::default(),
                         name: "scale".to_string(),
                         field_type: FieldType::Vec2,
                         default: serde_json::json!({"x": 1.0, "y": 1.0}),
@@ -1521,22 +1527,26 @@ mod tests {
                 apply_back: crate::schema::ApplyBackPolicy::Never,
             },
             ComponentSchema {
+                extra: Default::default(),
                 type_id: crate::schema::ComponentTypeId::new("editor.Sprite2D"),
                 display_name: "Sprite 2D".to_string(),
                 fields: vec![
                     FieldDef {
+                        extra: Default::default(),
                         name: "asset".to_string(),
                         field_type: FieldType::AssetReference,
                         default: serde_json::json!(""),
                         constraints: vec![],
                     },
                     FieldDef {
+                        extra: Default::default(),
                         name: "color".to_string(),
                         field_type: FieldType::Color,
                         default: serde_json::json!({"r": 1.0, "g": 1.0, "b": 1.0, "a": 1.0}),
                         constraints: vec![],
                     },
                     FieldDef {
+                        extra: Default::default(),
                         name: "anchor".to_string(),
                         field_type: FieldType::Anchor,
                         default: serde_json::json!("Center"),
@@ -1551,9 +1561,11 @@ mod tests {
                 apply_back: crate::schema::ApplyBackPolicy::Never,
             },
             ComponentSchema {
+                extra: Default::default(),
                 type_id: crate::schema::ComponentTypeId::new("editor.Visible"),
                 display_name: "Visible".to_string(),
                 fields: vec![FieldDef {
+                    extra: Default::default(),
                     name: "visible".to_string(),
                     field_type: FieldType::Bool,
                     default: serde_json::json!(true),
@@ -1567,9 +1579,11 @@ mod tests {
                 apply_back: crate::schema::ApplyBackPolicy::Never,
             },
             ComponentSchema {
+                extra: Default::default(),
                 type_id: crate::schema::ComponentTypeId::new("editor.Locked"),
                 display_name: "Locked".to_string(),
                 fields: vec![FieldDef {
+                    extra: Default::default(),
                     name: "locked".to_string(),
                     field_type: FieldType::Bool,
                     default: serde_json::json!(false),
@@ -1583,16 +1597,19 @@ mod tests {
                 apply_back: crate::schema::ApplyBackPolicy::Never,
             },
             ComponentSchema {
+                extra: Default::default(),
                 type_id: crate::schema::ComponentTypeId::new("editor.LogicBinding"),
                 display_name: "Logic Binding".to_string(),
                 fields: vec![
                     FieldDef {
+                        extra: Default::default(),
                         name: "asset_id".to_string(),
                         field_type: FieldType::AssetReference,
                         default: serde_json::json!(""),
                         constraints: vec![],
                     },
                     FieldDef {
+                        extra: Default::default(),
                         name: "version".to_string(),
                         field_type: FieldType::F32,
                         default: serde_json::json!(1.0),
@@ -1904,17 +1921,20 @@ mod tests {
     fn test_codegen_user_struct() {
         let mut schemas = builtin_schema_seeds();
         schemas.push(ComponentSchema {
+            extra: Default::default(),
             // Use snake_case type_id (the correct convention)
             type_id: crate::schema::ComponentTypeId::new("game.player_health"),
             display_name: "PlayerHealth".to_string(),
             fields: vec![
                 FieldDef {
+                    extra: Default::default(),
                     name: "hp".to_string(),
                     field_type: FieldType::F32,
                     default: serde_json::json!(100.0),
                     constraints: vec![],
                 },
                 FieldDef {
+                    extra: Default::default(),
                     name: "max_hp".to_string(),
                     field_type: FieldType::F32,
                     default: serde_json::json!(100.0),
@@ -1989,10 +2009,12 @@ mod tests {
     fn test_codegen_snapshot_full_output() {
         let mut schemas = builtin_schema_seeds();
         schemas.push(ComponentSchema {
+            extra: Default::default(),
             // Use snake_case type_id (the correct convention)
             type_id: crate::schema::ComponentTypeId::new("game.player_health"),
             display_name: "PlayerHealth".to_string(),
             fields: vec![FieldDef {
+                extra: Default::default(),
                 name: "hp".to_string(),
                 field_type: FieldType::F32,
                 default: serde_json::json!(100.0),

@@ -2613,6 +2613,7 @@ mod tests {
         }
 
         let field = |name: &str, field_type: FieldType, default: serde_json::Value| FieldDef {
+            extra: Default::default(),
             name: name.to_string(),
             field_type,
             default,
@@ -2622,6 +2623,7 @@ mod tests {
         schemas.insert(
             ComponentTypeId::new("editor.Sprite2D"),
             ComponentSchema {
+                extra: Default::default(),
                 type_id: crate::schema::ComponentTypeId::new("editor.Sprite2D"),
                 display_name: "Sprite 2D".to_string(),
                 fields: vec![
@@ -2639,6 +2641,7 @@ mod tests {
         schemas.insert(
             ComponentTypeId::new("game.Task78Health"),
             ComponentSchema {
+                extra: Default::default(),
                 type_id: crate::schema::ComponentTypeId::new("game.Task78Health"),
                 display_name: "Task78 Health".to_string(),
                 fields: vec![

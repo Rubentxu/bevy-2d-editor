@@ -27,7 +27,7 @@ use std::collections::HashMap;
 use editor_model::ports::UserSchemaRegistryPort;
 use editor_model::schema::{
     ApplyBackPolicy, ComponentSchema, ComponentTypeId, Constraint, FieldDef, FieldType,
-    SchemaError, SchemaKind, is_builtin_type,
+    SchemaError, SchemaKind, is_builtin_type, validate_component_schema,
 };
 
 /// In-memory registry of component schemas (built-ins + user-defined).
@@ -62,9 +62,11 @@ impl UserSchemaRegistry {
 
         // editor.Name
         registry.insert(ComponentSchema {
+            extra: Default::default(),
             type_id: ComponentTypeId::new("editor.Name"),
             display_name: "Name".to_string(),
             fields: vec![FieldDef {
+                extra: Default::default(),
                 name: "name".to_string(),
                 field_type: FieldType::String,
                 default: serde_json::json!(""),
@@ -80,22 +82,26 @@ impl UserSchemaRegistry {
 
         // editor.Transform2D
         registry.insert(ComponentSchema {
+            extra: Default::default(),
             type_id: ComponentTypeId::new("editor.Transform2D"),
             display_name: "Transform 2D".to_string(),
             fields: vec![
                 FieldDef {
+                    extra: Default::default(),
                     name: "translation".to_string(),
                     field_type: FieldType::Vec2,
                     default: serde_json::json!({"x": 0.0, "y": 0.0}),
                     constraints: vec![],
                 },
                 FieldDef {
+                    extra: Default::default(),
                     name: "rotation".to_string(),
                     field_type: FieldType::F32,
                     default: serde_json::json!(0.0),
                     constraints: vec![],
                 },
                 FieldDef {
+                    extra: Default::default(),
                     name: "scale".to_string(),
                     field_type: FieldType::Vec2,
                     default: serde_json::json!({"x": 1.0, "y": 1.0}),
@@ -112,22 +118,26 @@ impl UserSchemaRegistry {
 
         // editor.Sprite2D
         registry.insert(ComponentSchema {
+            extra: Default::default(),
             type_id: ComponentTypeId::new("editor.Sprite2D"),
             display_name: "Sprite 2D".to_string(),
             fields: vec![
                 FieldDef {
+                    extra: Default::default(),
                     name: "asset".to_string(),
                     field_type: FieldType::AssetReference,
                     default: serde_json::json!(""),
                     constraints: vec![],
                 },
                 FieldDef {
+                    extra: Default::default(),
                     name: "color".to_string(),
                     field_type: FieldType::Color,
                     default: serde_json::json!({"r": 1.0, "g": 1.0, "b": 1.0, "a": 1.0}),
                     constraints: vec![],
                 },
                 FieldDef {
+                    extra: Default::default(),
                     name: "anchor".to_string(),
                     field_type: FieldType::Anchor,
                     default: serde_json::json!("Center"),
@@ -144,9 +154,11 @@ impl UserSchemaRegistry {
 
         // editor.Visible
         registry.insert(ComponentSchema {
+            extra: Default::default(),
             type_id: ComponentTypeId::new("editor.Visible"),
             display_name: "Visible".to_string(),
             fields: vec![FieldDef {
+                extra: Default::default(),
                 name: "visible".to_string(),
                 field_type: FieldType::Bool,
                 default: serde_json::json!(true),
@@ -162,9 +174,11 @@ impl UserSchemaRegistry {
 
         // editor.Locked
         registry.insert(ComponentSchema {
+            extra: Default::default(),
             type_id: ComponentTypeId::new("editor.Locked"),
             display_name: "Locked".to_string(),
             fields: vec![FieldDef {
+                extra: Default::default(),
                 name: "locked".to_string(),
                 field_type: FieldType::Bool,
                 default: serde_json::json!(false),
@@ -180,16 +194,19 @@ impl UserSchemaRegistry {
 
         // editor.LogicBinding
         registry.insert(ComponentSchema {
+            extra: Default::default(),
             type_id: ComponentTypeId::new("editor.LogicBinding"),
             display_name: "Logic Binding".to_string(),
             fields: vec![
                 FieldDef {
+                    extra: Default::default(),
                     name: "asset_id".to_string(),
                     field_type: FieldType::AssetReference,
                     default: serde_json::json!(""),
                     constraints: vec![],
                 },
                 FieldDef {
+                    extra: Default::default(),
                     name: "version".to_string(),
                     field_type: FieldType::F32,
                     default: serde_json::json!(1.0),
@@ -213,16 +230,19 @@ impl UserSchemaRegistry {
         // composition root and `SceneService` read) makes them
         // discoverable in an empty project with no kit installed.
         registry.insert(ComponentSchema {
+            extra: Default::default(),
             type_id: ComponentTypeId::new("game.PlayerController"),
             display_name: "Player Controller".to_string(),
             fields: vec![
                 FieldDef {
+                    extra: Default::default(),
                     name: "speed".to_string(),
                     field_type: FieldType::F32,
                     default: serde_json::json!(200.0),
                     constraints: vec![],
                 },
                 FieldDef {
+                    extra: Default::default(),
                     name: "jump_force".to_string(),
                     field_type: FieldType::F32,
                     default: serde_json::json!(400.0),
@@ -238,16 +258,19 @@ impl UserSchemaRegistry {
         })?;
 
         registry.insert(ComponentSchema {
+            extra: Default::default(),
             type_id: ComponentTypeId::new("game.EnemyPatrol"),
             display_name: "Enemy Patrol".to_string(),
             fields: vec![
                 FieldDef {
+                    extra: Default::default(),
                     name: "speed".to_string(),
                     field_type: FieldType::F32,
                     default: serde_json::json!(60.0),
                     constraints: vec![Constraint::Min(0.0)],
                 },
                 FieldDef {
+                    extra: Default::default(),
                     name: "patrol_range".to_string(),
                     field_type: FieldType::F32,
                     default: serde_json::json!(150.0),
@@ -268,6 +291,13 @@ impl UserSchemaRegistry {
     /// Direct insert helper used by `with_builtins` and tests. Public so the
     /// port-trait `register` impl can delegate to it after built-in checks.
     pub fn insert(&mut self, schema: ComponentSchema) -> Result<(), SchemaError> {
+        // TASK-784: registration and reload (load_schema registers
+        // through this same port) reject internally incompatible
+        // schemas — duplicate fields, empty Enum, Min > Max, or a
+        // default that disagrees with its declared type — so the
+        // type exposed afterwards matches what `component.set_field`
+        // enforces.
+        validate_component_schema(&schema).map_err(SchemaError::InvalidSchema)?;
         if schema.kind == SchemaKind::SceneComponent && schema.bound_scene_asset_ref.is_none() {
             return Err(SchemaError::MissingBoundSceneAsset(schema.type_id));
         }
@@ -329,9 +359,11 @@ mod tests {
 
     fn user_schema(type_id: &str) -> ComponentSchema {
         ComponentSchema {
+            extra: Default::default(),
             type_id: ComponentTypeId::new(type_id),
             display_name: type_id.to_string(),
             fields: vec![FieldDef {
+                extra: Default::default(),
                 name: "value".to_string(),
                 field_type: FieldType::F32,
                 default: serde_json::json!(0.0),
@@ -454,6 +486,7 @@ mod tests {
 
         let mut replacement = user_schema("game.EnemyAI");
         replacement.fields.push(FieldDef {
+            extra: Default::default(),
             name: "speed".to_string(),
             field_type: FieldType::F32,
             default: serde_json::json!(1.0),
@@ -511,6 +544,7 @@ mod tests {
     fn insert_scene_component_requires_bound_asset() {
         let mut registry = UserSchemaRegistry::with_builtins().unwrap();
         let schema = ComponentSchema {
+            extra: Default::default(),
             type_id: ComponentTypeId::new("game.Enemy"),
             display_name: "Enemy".to_string(),
             fields: vec![],
@@ -531,6 +565,7 @@ mod tests {
     fn insert_scene_component_with_bound_asset_succeeds() {
         let mut registry = UserSchemaRegistry::with_builtins().unwrap();
         let schema = ComponentSchema {
+            extra: Default::default(),
             type_id: ComponentTypeId::new("game.Enemy"),
             display_name: "Enemy".to_string(),
             fields: vec![],
@@ -541,5 +576,138 @@ mod tests {
             ..Default::default()
         };
         assert!(registry.register(schema).is_ok());
+    }
+
+    // ───── TASK-784: registration gate + reload parity (schemas/set_field routes) ─────
+
+    fn incompatible_schema(type_id: &str, field: FieldDef) -> ComponentSchema {
+        ComponentSchema {
+            extra: Default::default(),
+            type_id: ComponentTypeId::new(type_id),
+            display_name: type_id.to_string(),
+            fields: vec![field],
+            exports_to_bevy: true,
+            source_location: None,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn register_rejects_incompatible_schemas() {
+        let mut registry = UserSchemaRegistry::with_builtins().unwrap();
+
+        // Default disagrees with the declared type.
+        let bad_default = incompatible_schema(
+            "game.BadDefault",
+            FieldDef {
+                extra: Default::default(),
+                name: "speed".to_string(),
+                field_type: FieldType::F32,
+                default: serde_json::json!("fast"),
+                constraints: vec![],
+            },
+        );
+        let result = registry.register(bad_default);
+        assert!(
+            matches!(result, Err(SchemaError::InvalidSchema(_))),
+            "bad default must reject, got {result:?}"
+        );
+        assert!(registry.get("game.BadDefault").is_none());
+
+        // Empty Enum variants.
+        let empty_enum = incompatible_schema(
+            "game.EmptyEnum",
+            FieldDef {
+                extra: Default::default(),
+                name: "mode".to_string(),
+                field_type: FieldType::Enum { variants: vec![] },
+                default: serde_json::Value::Null,
+                constraints: vec![],
+            },
+        );
+        assert!(matches!(
+            registry.register(empty_enum),
+            Err(SchemaError::InvalidSchema(_))
+        ));
+
+        // Duplicate field names.
+        let mut dup = user_schema("game.Dup");
+        dup.fields.push(FieldDef {
+            extra: Default::default(),
+            name: "value".to_string(),
+            field_type: FieldType::Bool,
+            default: serde_json::json!(true),
+            constraints: vec![],
+        });
+        assert!(matches!(
+            registry.register(dup),
+            Err(SchemaError::InvalidSchema(_))
+        ));
+    }
+
+    #[test]
+    fn reloaded_schema_exposes_rust_type_to_field_validation() {
+        // AC2 parity: serialize a Rust-built schema, simulate the
+        // reload route (fresh JSON parse + register), then judge
+        // writes against the reloaded schema. Before the FieldType
+        // Deserialize fix the reloaded "F32" became
+        // ComponentRef("F32") and this rejected numbers / accepted
+        // strings — the opposite of the Rust-exposed type.
+        let original = ComponentSchema {
+            extra: Default::default(),
+            type_id: ComponentTypeId::new("game.Speedy"),
+            display_name: "Speedy".to_string(),
+            fields: vec![FieldDef {
+                extra: Default::default(),
+                name: "speed".to_string(),
+                field_type: FieldType::F32,
+                default: serde_json::json!(1.0),
+                constraints: vec![
+                    editor_model::schema::Constraint::Min(0.0),
+                    editor_model::schema::Constraint::Max(10.0),
+                ],
+            }],
+            exports_to_bevy: true,
+            source_location: None,
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&original).unwrap();
+        let reloaded: ComponentSchema = serde_json::from_str(&json).unwrap();
+
+        let mut registry = UserSchemaRegistry::with_builtins().unwrap();
+        registry.register(reloaded).unwrap();
+        let exposed = registry.get("game.Speedy").unwrap();
+        assert_eq!(exposed.fields[0].field_type, FieldType::F32);
+
+        assert!(
+            editor_model::schema::validate_field_value(
+                &exposed,
+                "speed",
+                &serde_json::json!("fast")
+            )
+            .is_err()
+        );
+        assert!(
+            editor_model::schema::validate_field_value(&exposed, "speed", &serde_json::json!(5))
+                .is_ok()
+        );
+        assert!(
+            editor_model::schema::validate_field_value(&exposed, "speed", &serde_json::json!(99))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn reload_rejects_unknown_field_type_names() {
+        // The reload route (component.schemas after load_schema)
+        // must reject incompatible type names instead of exposing
+        // them reinterpreted.
+        let json = r#"{
+            "type_id": "game.Bad",
+            "display_name": "Bad",
+            "exports_to_bevy": true,
+            "fields": [{"name": "q", "field_type": "Quaternion", "default": null, "constraints": []}]
+        }"#;
+        assert!(serde_json::from_str::<ComponentSchema>(json).is_err());
     }
 }

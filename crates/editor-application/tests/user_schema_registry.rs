@@ -28,9 +28,11 @@ use editor_model::time::FakeClock;
 
 fn schema_with_type_id(type_id: &str) -> ComponentSchema {
     ComponentSchema {
+        extra: Default::default(),
         type_id: editor_model::schema::ComponentTypeId::new(type_id),
         display_name: type_id.to_string(),
         fields: vec![FieldDef {
+            extra: Default::default(),
             name: "value".to_string(),
             field_type: FieldType::F32,
             default: serde_json::json!(0.0),

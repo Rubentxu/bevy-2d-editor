@@ -15,7 +15,7 @@
 //! the canonical set is narrower and matches the JSON shapes already
 //! shipped to v0.72.0+ clients.
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer, ser::SerializeMap};
 use thiserror::Error;
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -195,11 +195,28 @@ fn default_source_location_column() -> u32 {
 /// Field type enumeration for schema field definitions.
 ///
 /// Hito 4 Order 7 (`scene-component-authoring`): added `ComponentRef` and
-/// `Enum` variants. `ComponentRef` is `#[serde(untagged)]` to serialize as
-/// a plain string (the type_id) for backward compat with v0.72.0 and
-/// earlier clients.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(untagged)]
+/// `Enum` variants. `ComponentRef` serializes as a plain string (the
+/// type_id) for backward compat with v0.72.0 and earlier clients.
+///
+/// Deserialization is hand-written (TASK-784): the derived untagged form
+/// buffered every plain string and matched `ComponentRef` first, so a
+/// schema reloaded from JSON turned e.g. `"F32"` into
+/// `ComponentRef("F32")` — numeric fields then validated as strings,
+/// breaking parity between the Rust-exposed type and
+/// `component.set_field` after a reload. The manual form maps the seven
+/// known names to their variants, a dotted type-id string to
+/// `ComponentRef`, and `{"variants": [...]}` (plus the legacy
+/// `{"Enum": {"variants": [...]}}` envelope) to `Enum`; anything else is
+/// rejected instead of being silently reinterpreted.
+///
+/// Serialization is manual for the same reason (TASK-784): derived
+/// untagged unit variants serialize as `null`, so a registered
+/// schema persisted `"field_type": null` and only the in-memory
+/// Rust seeds carried the real types. The manual form emits the
+/// same shapes the manual `Deserialize` accepts — variant names as
+/// strings, `ComponentRef` as its type-id string, `Enum` as
+/// `{"variants": [...]}`.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FieldType {
     /// UTF-8 string value.
     String,
@@ -223,6 +240,101 @@ pub enum FieldType {
         /// Allowed variant names.
         variants: Vec<String>,
     },
+}
+
+/// True when `s` has the shape of a component type id
+/// (`<namespace>.<Name>`, every segment non-empty, no whitespace) —
+/// the only plain strings a `ComponentRef` may target. Single-word
+/// strings such as `"Quaternion"` are unknown field types, not refs.
+fn is_component_ref_target(s: &str) -> bool {
+    !s.chars().any(char::is_whitespace)
+        && s.split('.').count() >= 2
+        && s.split('.').all(|segment| !segment.is_empty())
+}
+
+fn field_type_parse_error<E: serde::de::Error>(value: &serde_json::Value) -> E {
+    E::custom(format!(
+        "unknown field type {value}: expected \"String\", \"F32\", \"Bool\", \
+         \"Vec2\", \"Color\", \"Anchor\" or \"AssetReference\", a component \
+         type id such as \"game.Enemy\", or {{\"variants\": [\"...\"]}}"
+    ))
+}
+
+fn enum_variants_from<E: serde::de::Error>(
+    value: &serde_json::Value,
+    variants: &serde_json::Value,
+) -> Result<FieldType, E> {
+    let Some(items) = variants.as_array() else {
+        return Err(field_type_parse_error::<E>(value));
+    };
+    let mut names = Vec::with_capacity(items.len());
+    for item in items {
+        match item.as_str() {
+            Some(name) => names.push(name.to_string()),
+            None => return Err(field_type_parse_error::<E>(value)),
+        }
+    }
+    Ok(FieldType::Enum { variants: names })
+}
+
+impl Serialize for FieldType {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        match self {
+            FieldType::String => serializer.serialize_str("String"),
+            FieldType::F32 => serializer.serialize_str("F32"),
+            FieldType::Bool => serializer.serialize_str("Bool"),
+            FieldType::Vec2 => serializer.serialize_str("Vec2"),
+            FieldType::Color => serializer.serialize_str("Color"),
+            FieldType::Anchor => serializer.serialize_str("Anchor"),
+            FieldType::AssetReference => serializer.serialize_str("AssetReference"),
+            FieldType::ComponentRef(target) => serializer.serialize_str(target.as_str()),
+            FieldType::Enum { variants } => {
+                let mut map = serializer.serialize_map(Some(1))?;
+                map.serialize_entry("variants", variants)?;
+                map.end()
+            }
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for FieldType {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        match &value {
+            serde_json::Value::String(text) => match text.as_str() {
+                "String" => Ok(FieldType::String),
+                "F32" => Ok(FieldType::F32),
+                "Bool" => Ok(FieldType::Bool),
+                "Vec2" => Ok(FieldType::Vec2),
+                "Color" => Ok(FieldType::Color),
+                "Anchor" => Ok(FieldType::Anchor),
+                "AssetReference" => Ok(FieldType::AssetReference),
+                other if is_component_ref_target(other) => {
+                    Ok(FieldType::ComponentRef(ComponentTypeId::new(other)))
+                }
+                _ => Err(field_type_parse_error::<D::Error>(&value)),
+            },
+            serde_json::Value::Object(map) if map.len() == 1 => {
+                if let Some(variants) = map.get("variants") {
+                    enum_variants_from::<D::Error>(&value, variants)
+                } else if let Some(inner) = map.get("Enum") {
+                    match inner.get("variants") {
+                        Some(variants) => enum_variants_from::<D::Error>(&value, variants),
+                        None => Err(field_type_parse_error::<D::Error>(&value)),
+                    }
+                } else {
+                    Err(field_type_parse_error::<D::Error>(&value))
+                }
+            }
+            _ => Err(field_type_parse_error::<D::Error>(&value)),
+        }
+    }
 }
 
 /// Constraint on a field value.
@@ -249,6 +361,11 @@ pub struct FieldDef {
     /// Active constraints on this field's value.
     #[serde(default)]
     pub constraints: Vec<Constraint>,
+    /// Unknown keys from older/newer schema revisions (TASK-784),
+    /// preserved verbatim on a load → save roundtrip instead of being
+    /// silently dropped.
+    #[serde(default, flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
 fn default_json_value() -> serde_json::Value {
@@ -317,6 +434,12 @@ pub struct ComponentSchema {
     /// authoring state unless the schema explicitly opts in.
     #[serde(default)]
     pub apply_back: ApplyBackPolicy,
+    /// Unknown keys from older/newer schema revisions (TASK-784, e.g.
+    /// the `version` key shipped schema files carry), preserved
+    /// verbatim on a load → save roundtrip instead of being silently
+    /// dropped. Known keys above always win on (de)serialization.
+    #[serde(default, flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
 fn default_auto_spawn() -> bool {
@@ -337,6 +460,7 @@ impl Default for ComponentSchema {
             bound_scene_asset_ref: None,
             auto_spawn: default_auto_spawn(), // true
             apply_back: ApplyBackPolicy::Never,
+            extra: serde_json::Map::new(),
         }
     }
 }
@@ -374,6 +498,15 @@ pub enum SchemaError {
     /// Hito 4 Order 7: SceneComponent schema must reference a bound scene asset.
     #[error("SceneComponent schema {0} is missing bound_scene_asset_ref")]
     MissingBoundSceneAsset(ComponentTypeId),
+
+    /// TASK-784: the schema is internally incompatible — duplicate
+    /// field names, an `Enum` without variants, `Min > Max`, or a
+    /// non-null default that does not match its declared field type
+    /// (see [`validate_component_schema`]). Registration and reload
+    /// reject it on every route instead of exposing a type that
+    /// `component.set_field` would judge differently.
+    #[error("Invalid component schema: {0}")]
+    InvalidSchema(String),
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -581,6 +714,65 @@ pub fn validate_field_value(
     problem.map_or(Ok(()), Err)
 }
 
+/// TASK-784: judge a whole schema for internal compatibility before
+/// it is exposed by the registry (`list_schemas` /
+/// `component.schemas`) or used to judge field writes
+/// (`component.set_field`). Registration and reload share this gate,
+/// so an incompatible revision is rejected on both routes with the
+/// same cause instead of registering a type whose declared fields
+/// disagree with their own defaults.
+///
+/// Rejected: duplicate field names; an `Enum` with no variants (no
+/// value could ever validate); `Min > Max` on one field; a non-null
+/// `default` that fails [`validate_field_value`] for its declared
+/// field type. A `null` default stays allowed — it is the serde
+/// "no default declared" value, not a typed value.
+pub fn validate_component_schema(schema: &ComponentSchema) -> Result<(), String> {
+    let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    for field in &schema.fields {
+        if !seen.insert(field.name.as_str()) {
+            return Err(format!(
+                "duplicate field name {:?} in schema {}",
+                field.name, schema.type_id
+            ));
+        }
+        if let FieldType::Enum { variants } = &field.field_type {
+            if variants.is_empty() {
+                return Err(format!(
+                    "field {:?} in schema {} is an Enum with no variants",
+                    field.name, schema.type_id
+                ));
+            }
+        }
+        let mut min: Option<f32> = None;
+        let mut max: Option<f32> = None;
+        for constraint in &field.constraints {
+            match constraint {
+                Constraint::Min(value) => min = Some(*value),
+                Constraint::Max(value) => max = Some(*value),
+                Constraint::NonEmpty => {}
+            }
+        }
+        if let (Some(lo), Some(hi)) = (min, max) {
+            if lo > hi {
+                return Err(format!(
+                    "field {:?} in schema {} declares Min {lo} greater than Max {hi}",
+                    field.name, schema.type_id
+                ));
+            }
+        }
+        if !field.default.is_null() {
+            validate_field_value(schema, &field.name, &field.default).map_err(|cause| {
+                format!(
+                    "invalid default for field {:?} in schema {}: {cause}",
+                    field.name, schema.type_id
+                )
+            })?;
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -652,6 +844,7 @@ mod tests {
     #[test]
     fn schema_kind_default_is_simple() {
         let schema = ComponentSchema {
+            extra: Default::default(),
             type_id: crate::schema::ComponentTypeId::new("game.Test"),
             display_name: "Test".to_string(),
             fields: vec![],
@@ -680,40 +873,47 @@ mod tests {
 
     fn policy_schema() -> ComponentSchema {
         ComponentSchema {
+            extra: Default::default(),
             type_id: ComponentTypeId::new("game.Policy"),
             display_name: "Policy".to_string(),
             fields: vec![
                 FieldDef {
+                    extra: Default::default(),
                     name: "speed".to_string(),
                     field_type: FieldType::F32,
                     default: serde_json::json!(0.0),
                     constraints: vec![Constraint::Min(0.0), Constraint::Max(10.0)],
                 },
                 FieldDef {
+                    extra: Default::default(),
                     name: "rotation".to_string(),
                     field_type: FieldType::F32,
                     default: serde_json::json!(0.0),
                     constraints: vec![],
                 },
                 FieldDef {
+                    extra: Default::default(),
                     name: "translation".to_string(),
                     field_type: FieldType::Vec2,
                     default: serde_json::json!({"x": 0.0, "y": 0.0}),
                     constraints: vec![],
                 },
                 FieldDef {
+                    extra: Default::default(),
                     name: "tint".to_string(),
                     field_type: FieldType::Color,
                     default: serde_json::json!({"r": 1.0, "g": 1.0, "b": 1.0, "a": 1.0}),
                     constraints: vec![],
                 },
                 FieldDef {
+                    extra: Default::default(),
                     name: "enabled".to_string(),
                     field_type: FieldType::Bool,
                     default: serde_json::json!(true),
                     constraints: vec![],
                 },
                 FieldDef {
+                    extra: Default::default(),
                     name: "mode".to_string(),
                     field_type: FieldType::Enum {
                         variants: vec!["idle".to_string(), "run".to_string()],
@@ -722,12 +922,14 @@ mod tests {
                     constraints: vec![],
                 },
                 FieldDef {
+                    extra: Default::default(),
                     name: "label".to_string(),
                     field_type: FieldType::String,
                     default: serde_json::json!(""),
                     constraints: vec![Constraint::NonEmpty],
                 },
                 FieldDef {
+                    extra: Default::default(),
                     name: "asset".to_string(),
                     field_type: FieldType::AssetReference,
                     default: serde_json::json!(""),
@@ -841,4 +1043,192 @@ mod tests {
         );
     }
 
+    // ───── TASK-784: FieldType reload parity, unknown-key preservation, schema gate ─────
+
+    #[test]
+    fn field_type_known_names_roundtrip_preserve_variants() {
+        // Regression: the derived untagged Deserialize matched
+        // ComponentRef for every plain string, so a schema reloaded
+        // from JSON exposed "F32" as ComponentRef("F32").
+        let cases: Vec<(FieldType, &str)> = vec![
+            (FieldType::String, "\"String\""),
+            (FieldType::F32, "\"F32\""),
+            (FieldType::Bool, "\"Bool\""),
+            (FieldType::Vec2, "\"Vec2\""),
+            (FieldType::Color, "\"Color\""),
+            (FieldType::Anchor, "\"Anchor\""),
+            (FieldType::AssetReference, "\"AssetReference\""),
+        ];
+        for (variant, json) in cases {
+            assert_eq!(serde_json::to_string(&variant).unwrap(), json);
+            let parsed: FieldType = serde_json::from_str(json).unwrap();
+            assert_eq!(parsed, variant, "roundtrip of {json}");
+        }
+        let reference: FieldType = serde_json::from_str("\"game.Enemy\"").unwrap();
+        assert_eq!(
+            reference,
+            FieldType::ComponentRef(ComponentTypeId::new("game.Enemy"))
+        );
+    }
+
+    #[test]
+    fn field_type_unknown_shapes_are_rejected() {
+        for json in [
+            "\"Quaternion\"",
+            "\"Vec3\"",
+            "\"\"",
+            "\"GameEnemy\"",
+            "\"game.\"",
+            "42",
+            "true",
+            "null",
+            "{\"foo\":1}",
+            "{\"variants\":\"idle\"}",
+            "{\"variants\":[1]}",
+            "[]",
+        ] {
+            let parsed: Result<FieldType, _> = serde_json::from_str(json);
+            assert!(
+                parsed.is_err(),
+                "expected rejection for {json}, got {parsed:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn field_type_enum_accepts_both_envelopes() {
+        let bare: FieldType = serde_json::from_str("{\"variants\":[\"idle\",\"run\"]}").unwrap();
+        assert_eq!(
+            bare,
+            FieldType::Enum {
+                variants: vec!["idle".to_string(), "run".to_string()]
+            }
+        );
+        let legacy: FieldType =
+            serde_json::from_str("{\"Enum\":{\"variants\":[\"idle\"]}}").unwrap();
+        assert_eq!(
+            legacy,
+            FieldType::Enum {
+                variants: vec!["idle".to_string()]
+            }
+        );
+    }
+
+    #[test]
+    fn schema_unknown_keys_survive_roundtrip() {
+        // AC3: an older revision carrying `version` (as shipped schema
+        // files do) and future keys must not lose them on load → save.
+        let json = r#"{
+            "version": "0.1",
+            "future_top": {"x": 1},
+            "type_id": "game.Old",
+            "display_name": "Old",
+            "exports_to_bevy": true,
+            "fields": [{
+                "name": "speed",
+                "field_type": "F32",
+                "default": 3.0,
+                "constraints": [],
+                "unit": "px"
+            }]
+        }"#;
+        let schema: ComponentSchema = serde_json::from_str(json).unwrap();
+        assert_eq!(schema.fields[0].field_type, FieldType::F32);
+        let out: serde_json::Value =
+            serde_json::from_str(&serde_json::to_string(&schema).unwrap()).unwrap();
+        assert_eq!(out["version"], serde_json::json!("0.1"));
+        assert_eq!(out["future_top"], serde_json::json!({"x": 1}));
+        assert_eq!(out["fields"][0]["unit"], serde_json::json!("px"));
+        assert_eq!(out["fields"][0]["field_type"], serde_json::json!("F32"));
+    }
+
+    fn gate_schema(fields: Vec<FieldDef>) -> ComponentSchema {
+        ComponentSchema {
+            extra: Default::default(),
+            type_id: ComponentTypeId::new("game.Gate"),
+            display_name: "Gate".to_string(),
+            fields,
+            exports_to_bevy: true,
+            source_location: None,
+            ..Default::default()
+        }
+    }
+
+    fn gate_field(
+        name: &str,
+        field_type: FieldType,
+        default: serde_json::Value,
+        constraints: Vec<Constraint>,
+    ) -> FieldDef {
+        FieldDef {
+            extra: Default::default(),
+            name: name.to_string(),
+            field_type,
+            default,
+            constraints,
+        }
+    }
+
+    #[test]
+    fn validate_component_schema_rejects_incompatible_schemas() {
+        // Duplicate field names.
+        let dup = gate_schema(vec![
+            gate_field("speed", FieldType::F32, serde_json::json!(0.0), vec![]),
+            gate_field("speed", FieldType::Bool, serde_json::json!(true), vec![]),
+        ]);
+        let err = validate_component_schema(&dup).unwrap_err();
+        assert!(err.contains("duplicate field name"), "{err}");
+
+        // Empty Enum: no value could ever validate.
+        let empty_enum = gate_schema(vec![gate_field(
+            "mode",
+            FieldType::Enum { variants: vec![] },
+            serde_json::Value::Null,
+            vec![],
+        )]);
+        let err = validate_component_schema(&empty_enum).unwrap_err();
+        assert!(err.contains("no variants"), "{err}");
+
+        // Default disagreeing with the declared type.
+        let bad_default = gate_schema(vec![gate_field(
+            "speed",
+            FieldType::F32,
+            serde_json::json!("fast"),
+            vec![],
+        )]);
+        let err = validate_component_schema(&bad_default).unwrap_err();
+        assert!(err.contains("invalid default"), "{err}");
+
+        // Min > Max.
+        let inverted = gate_schema(vec![gate_field(
+            "speed",
+            FieldType::F32,
+            serde_json::json!(5.0),
+            vec![Constraint::Min(10.0), Constraint::Max(0.0)],
+        )]);
+        let err = validate_component_schema(&inverted).unwrap_err();
+        assert!(err.contains("Min 10 greater than Max 0"), "{err}");
+    }
+
+    #[test]
+    fn validate_component_schema_accepts_valid_and_null_defaults() {
+        let valid = gate_schema(vec![
+            gate_field(
+                "speed",
+                FieldType::F32,
+                serde_json::json!(3.0),
+                vec![Constraint::Min(0.0)],
+            ),
+            gate_field("label", FieldType::String, serde_json::Value::Null, vec![]),
+            gate_field(
+                "mode",
+                FieldType::Enum {
+                    variants: vec!["idle".to_string()],
+                },
+                serde_json::json!("idle"),
+                vec![],
+            ),
+        ]);
+        assert!(validate_component_schema(&valid).is_ok());
+    }
 }

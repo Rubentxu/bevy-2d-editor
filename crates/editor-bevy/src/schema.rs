@@ -97,9 +97,11 @@ pub mod __test_only {
     fn seed() -> Vec<ComponentSchema> {
         vec![
             ComponentSchema {
+                extra: Default::default(),
                 type_id: crate::schema::ComponentTypeId::new("editor.Name"),
                 display_name: "Name".to_string(),
                 fields: vec![FieldDef {
+                    extra: Default::default(),
                     name: "name".to_string(),
                     field_type: FieldType::String,
                     default: serde_json::json!(""),
@@ -110,22 +112,26 @@ pub mod __test_only {
                 ..Default::default()
             },
             ComponentSchema {
+                extra: Default::default(),
                 type_id: crate::schema::ComponentTypeId::new("editor.Transform2D"),
                 display_name: "Transform 2D".to_string(),
                 fields: vec![
                     FieldDef {
+                        extra: Default::default(),
                         name: "translation".to_string(),
                         field_type: FieldType::Vec2,
                         default: serde_json::json!({"x": 0.0, "y": 0.0}),
                         constraints: vec![],
                     },
                     FieldDef {
+                        extra: Default::default(),
                         name: "rotation".to_string(),
                         field_type: FieldType::F32,
                         default: serde_json::json!(0.0),
                         constraints: vec![],
                     },
                     FieldDef {
+                        extra: Default::default(),
                         name: "scale".to_string(),
                         field_type: FieldType::Vec2,
                         default: serde_json::json!({"x": 1.0, "y": 1.0}),
@@ -137,22 +143,26 @@ pub mod __test_only {
                 ..Default::default()
             },
             ComponentSchema {
+                extra: Default::default(),
                 type_id: crate::schema::ComponentTypeId::new("editor.Sprite2D"),
                 display_name: "Sprite 2D".to_string(),
                 fields: vec![
                     FieldDef {
+                        extra: Default::default(),
                         name: "asset".to_string(),
                         field_type: FieldType::AssetReference,
                         default: serde_json::json!(""),
                         constraints: vec![],
                     },
                     FieldDef {
+                        extra: Default::default(),
                         name: "color".to_string(),
                         field_type: FieldType::Color,
                         default: serde_json::json!({"r": 1.0, "g": 1.0, "b": 1.0, "a": 1.0}),
                         constraints: vec![],
                     },
                     FieldDef {
+                        extra: Default::default(),
                         name: "anchor".to_string(),
                         field_type: FieldType::Anchor,
                         default: serde_json::json!("Center"),
@@ -164,9 +174,11 @@ pub mod __test_only {
                 ..Default::default()
             },
             ComponentSchema {
+                extra: Default::default(),
                 type_id: crate::schema::ComponentTypeId::new("editor.Visible"),
                 display_name: "Visible".to_string(),
                 fields: vec![FieldDef {
+                    extra: Default::default(),
                     name: "visible".to_string(),
                     field_type: FieldType::Bool,
                     default: serde_json::json!(true),
@@ -177,9 +189,11 @@ pub mod __test_only {
                 ..Default::default()
             },
             ComponentSchema {
+                extra: Default::default(),
                 type_id: crate::schema::ComponentTypeId::new("editor.Locked"),
                 display_name: "Locked".to_string(),
                 fields: vec![FieldDef {
+                    extra: Default::default(),
                     name: "locked".to_string(),
                     field_type: FieldType::Bool,
                     default: serde_json::json!(false),
@@ -190,16 +204,19 @@ pub mod __test_only {
                 ..Default::default()
             },
             ComponentSchema {
+                extra: Default::default(),
                 type_id: crate::schema::ComponentTypeId::new("editor.LogicBinding"),
                 display_name: "Logic Binding".to_string(),
                 fields: vec![
                     FieldDef {
+                        extra: Default::default(),
                         name: "asset_id".to_string(),
                         field_type: FieldType::AssetReference,
                         default: serde_json::json!(""),
                         constraints: vec![],
                     },
                     FieldDef {
+                        extra: Default::default(),
                         name: "version".to_string(),
                         field_type: FieldType::F32,
                         default: serde_json::json!(1.0),

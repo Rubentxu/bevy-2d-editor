@@ -2226,16 +2226,19 @@ mod tests {
             use crate::schema::{ComponentSchema, FieldDef, FieldType};
             use editor_model::ports::UserSchemaRegistryPort;
             let schema = ComponentSchema {
+                extra: Default::default(),
                 type_id: crate::schema::ComponentTypeId::new("game.Task78Health"),
                 display_name: "Task78 Health".to_string(),
                 fields: vec![
                     FieldDef {
+                        extra: Default::default(),
                         name: "hp".to_string(),
                         field_type: FieldType::F32,
                         default: json!(100.0),
                         constraints: vec![],
                     },
                     FieldDef {
+                        extra: Default::default(),
                         name: "label".to_string(),
                         field_type: FieldType::String,
                         default: json!("hero"),
@@ -2244,6 +2247,7 @@ mod tests {
                     // A null default declares "no default": the key must
                     // NOT be materialized.
                     FieldDef {
+                        extra: Default::default(),
                         name: "note".to_string(),
                         field_type: FieldType::String,
                         default: serde_json::Value::Null,
@@ -2382,6 +2386,110 @@ mod tests {
         };
         let result = apply(&mut doc, &cmd);
         assert!(matches!(result, Err(CommandError::FieldNotFound(_))));
+    }
+
+    // ===== TASK-784: reload parity (schemas ↔ set_field) + unknown-data preservation =====
+
+    fn register_speedy_from_json() {
+        let handle = init_user_schema_registry();
+        let json = r#"{
+            "type_id": "game.Speedy784",
+            "display_name": "Speedy784",
+            "exports_to_bevy": true,
+            "fields": [{
+                "name": "speed",
+                "field_type": "F32",
+                "default": 1.0,
+                "constraints": [{"Min": 0.0}, {"Max": 10.0}]
+            }]
+        }"#;
+        let schema: crate::schema::ComponentSchema = serde_json::from_str(json).unwrap();
+        // The reload route must expose the Rust field type, not a
+        // ComponentRef reinterpretation of the JSON string.
+        assert_eq!(
+            schema.fields[0].field_type,
+            crate::schema::FieldType::F32,
+            "reloaded field_type must stay F32"
+        );
+        let mut guard = handle.lock().unwrap();
+        guard.register(schema).unwrap();
+    }
+
+    #[test]
+    fn test_set_component_field_rejects_incompatible_after_json_reload() {
+        register_speedy_from_json();
+        let mut doc = empty_doc();
+        doc.entities.push(entity_with_components(
+            "ent_01",
+            "Foo",
+            vec![ComponentInstance {
+                type_id: crate::schema::ComponentTypeId::new("game.Speedy784"),
+                values: json!({"speed": 2.0, "future_key": {"keep": true}}),
+            }],
+        ));
+        let type_id = crate::schema::ComponentTypeId::new("game.Speedy784");
+
+        let bad = Command::SetComponentField {
+            entity_id: StableId::new("ent_01"),
+            type_id: type_id.clone(),
+            field_path: "speed".to_string(),
+            value: json!("fast"),
+        };
+        let err = validate(&doc, &bad).unwrap_err();
+        assert!(
+            matches!(err, CommandError::InvalidArgument(ref msg) if msg.contains("expected a number")),
+            "string for F32 field must reject as number-expected, got {err:?}"
+        );
+
+        let good = Command::SetComponentField {
+            entity_id: StableId::new("ent_01"),
+            type_id,
+            field_path: "speed".to_string(),
+            value: json!(5.0),
+        };
+        validate(&doc, &good).unwrap();
+        apply(&mut doc, &good).unwrap();
+        let values = &doc.entities[0].components[0].values;
+        assert_eq!(values["speed"], json!(5.0));
+        // AC3: unknown data keys in the component survive the write.
+        assert_eq!(values["future_key"], json!({"keep": true}));
+    }
+
+    #[test]
+    fn test_schema_reregister_preserves_entity_values() {
+        register_speedy_from_json();
+        let mut doc = empty_doc();
+        doc.entities.push(entity_with_components(
+            "ent_01",
+            "Foo",
+            vec![ComponentInstance {
+                type_id: crate::schema::ComponentTypeId::new("game.Speedy784"),
+                values: json!({"speed": 2.0, "future_key": {"keep": true}}),
+            }],
+        ));
+
+        // A newer schema revision drops `speed` entirely; re-registering
+        // it must not mutate existing entity values (removed-field data
+        // and unknown keys stay consultable, AC3).
+        let handle = init_user_schema_registry();
+        let v2 = crate::schema::ComponentSchema {
+            extra: Default::default(),
+            type_id: crate::schema::ComponentTypeId::new("game.Speedy784"),
+            display_name: "Speedy784 v2".to_string(),
+            fields: vec![],
+            exports_to_bevy: true,
+            source_location: None,
+            kind: crate::schema::SchemaKind::Simple,
+            bound_scene_asset_ref: None,
+            auto_spawn: true,
+            apply_back: Default::default(),
+        };
+        handle.lock().unwrap().register(v2).unwrap();
+
+        assert_eq!(
+            doc.entities[0].components[0].values,
+            json!({"speed": 2.0, "future_key": {"keep": true}})
+        );
     }
 
     // ===== TASK-486: singleton cardinality policy =====

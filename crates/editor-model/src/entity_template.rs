@@ -139,6 +139,7 @@ mod tests {
 
     fn schema(type_id: &str, fields: Vec<FieldDef>) -> ComponentSchema {
         ComponentSchema {
+            extra: Default::default(),
             type_id: ComponentTypeId::new(type_id),
             display_name: type_id.to_string(),
             fields,
@@ -148,6 +149,7 @@ mod tests {
 
     fn field(name: &str, field_type: FieldType, default: Value) -> FieldDef {
         FieldDef {
+            extra: Default::default(),
             name: name.to_string(),
             field_type,
             default,
