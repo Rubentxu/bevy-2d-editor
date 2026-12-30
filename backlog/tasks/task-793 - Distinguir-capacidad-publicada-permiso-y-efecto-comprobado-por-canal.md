@@ -1,11 +1,11 @@
 ---
 id: TASK-793
 title: Distinguir capacidad publicada, permiso y efecto comprobado por canal
-status: In Progress
+status: Done
 assignee:
   - mcode-goal
 created_date: '2026-12-29T10:46:06Z'
-updated_date: '2026-12-30T03:11:21Z'
+updated_date: '2026-12-30T09:54:09Z'
 labels:
   - estudios-2d
   - agentes
@@ -61,3 +61,9 @@ Implementation evidence (branch mcode/task-793, worktree /var/tmp/mcode-793, bas
 
 ---
 <!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Receipts quick+contracts valid for HEAD d2881bf675a0 tree 2e660370e937; closed via scripts/backlog-close.mjs 2026-12-30. head=d2881bf675a0fd2957d38ac245143059b11e168b tree=2e660370e937: rebase sobre origin/main 39610a6 (PlaygroundPanel union 786+793, node-proofs quick 36, full union 213, budget specs304/rust251/node36/configs109 medidos); focal re-verificado en arbol rebasado: capability_channels_793 4/4, editor-protocol 12+4+11+1, Playwright task793 1 passed (revision 777ecaee citada), inventory.test 126/126, budget --check PASS, capability-coverage --check PASS; fix clippy-ratchet d2881bf (bool_assert_comparison+collapsible_if en source); receipts bld rust pipelinek quick+contracts SUCCESS para HEAD+tree (NOT_RUN opensandbox-provider-tests 0/16 sin TASK189_TEST_OPENSANDBOX_URL); push ff HEAD:main verificado origin/main=d2881bf
+<!-- SECTION:FINAL_SUMMARY:END -->
