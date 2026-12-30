@@ -1,11 +1,11 @@
 ---
 id: TASK-785
 title: Instanciar un personaje reproducible desde una receta del proyecto
-status: In Progress
+status: Done
 assignee:
   - mcode-goal
 created_date: '2026-12-29T10:46:04Z'
-updated_date: '2026-12-30T05:52:51Z'
+updated_date: '2026-12-30T17:08:23Z'
 labels:
   - estudios-2d
   - procedural
@@ -51,3 +51,9 @@ Reserved by mcode-goal in worktree /var/tmp/mcode-785 on branch mcode/task-785 (
 
 ---
 <!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Receipts quick+contracts valid for HEAD 201d42a0643d tree ea4448a2db48; closed via scripts/backlog-close.mjs 2026-12-30. Integrated TASK-785: rebased onto origin/main a815908 (union EditorGateway TASK-771+TASK-785, playwright.full serial 788/793/785, inventory union 216 measured via configProjects) + fix(test) character_preview + fix(lint) collapsible_if/field_reassign; focal re-run on rebased tree: character_recipe 6/6, gallery 6/6, rig_service 3/3, editor-model character 14/14, inventory union test 1/1, browser task785 spec 1/1 on rebuilt wasm; gates quick+contracts SUCCESS receipts head=201d42a0643dc3a05aa5b0d13ad00656fe0123c0 tree=ea4448a2db48123290518c1f99cd5070d69932a920fed165d84f4f51e240f50d; opensandbox-provider-tests NOT_RUN 0/16 (TASK189_TEST_OPENSANDBOX_URL unset), declared in receipt notRun, never counted PASS
+<!-- SECTION:FINAL_SUMMARY:END -->
