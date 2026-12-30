@@ -450,12 +450,11 @@ export default function BuildExportDialog({
                 <code data-testid="build-export-pending-operation-id">
                   {pendingRequest.operationId}
                 </code>{" "}
-                — no host is linked to this page, so the native build
-                has NOT run here (status: {pendingRequest.status},
-                executed: false). The commands below are that exact
-                request, pinned to revision{" "}
-                <code>{pendingRequest.revision}</code>; run them on a
-                host to assemble the game.
+                — no host is linked to this page, so the native build has NOT
+                run here (status: {pendingRequest.status}, executed: false). The
+                commands below are that exact request, pinned to revision{" "}
+                <code>{pendingRequest.revision}</code>; run them on a host to
+                assemble the game.
               </p>
             )}
             <dl
@@ -666,9 +665,8 @@ export default function BuildExportDialog({
               <code style={{ wordBreak: "break-all" }}>
                 {state.operationId}
               </code>{" "}
-              — this preparation is tracked by this ID until it is
-              verified, cancelled or fails. Cancelling downloads
-              nothing.
+              — this preparation is tracked by this ID until it is verified,
+              cancelled or fails. Cancelling downloads nothing.
             </p>
             <div className="dialog-actions">
               <button
@@ -729,8 +727,8 @@ export default function BuildExportDialog({
                     data-testid="build-export-previous-package"
                     style={{ color: "#cbd5e0", fontSize: 13, lineHeight: 1.5 }}
                   >
-                    Previous package preserved — the failed attempt
-                    downloaded nothing new. Its SHA-256 is{" "}
+                    Previous package preserved — the failed attempt downloaded
+                    nothing new. Its SHA-256 is{" "}
                     <code
                       data-testid="build-export-previous-package-sha"
                       style={{ wordBreak: "break-all" }}
@@ -739,8 +737,8 @@ export default function BuildExportDialog({
                     </code>
                     {state.previousResult.operationId !== null &&
                       ` (operation ${state.previousResult.operationId}, revision ${state.previousResult.fingerprintBefore.slice(0, 12)}…)`}
-                    . It stays valid for the host build command from
-                    its own done screen.
+                    . It stays valid for the host build command from its own
+                    done screen.
                   </p>
                 )}
               </>

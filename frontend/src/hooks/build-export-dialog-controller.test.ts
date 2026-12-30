@@ -488,16 +488,12 @@ async function main(): Promise<void> {
       "791: error carries the FAILED flight's operation id",
     );
     eq(
-      errState.kind === "error"
-        ? errState.previousResult?.operationId
-        : null,
+      errState.kind === "error" ? errState.previousResult?.operationId : null,
       "op-test-1",
       "791: previous result preserved with its own operation id",
     );
     eq(
-      errState.kind === "error"
-        ? errState.previousResult?.packageSha256
-        : null,
+      errState.kind === "error" ? errState.previousResult?.packageSha256 : null,
       "abc",
       "791: previous package sha256 preserved after failure",
     );

@@ -788,10 +788,7 @@ async function proof791CampaignDependenciesPending(): Promise<void> {
     "campaign.json",
     enc.encode(
       JSON.stringify({
-        levels: [
-          { id: "id-beta", next: "id-alpha" },
-          { id: "id-alpha" },
-        ],
+        levels: [{ id: "id-beta", next: "id-alpha" }, { id: "id-alpha" }],
       }),
     ),
   );
@@ -848,10 +845,7 @@ async function proof791CampaignDependenciesPending(): Promise<void> {
     dec.decode(resolved.get("scenes/Alpha.scene.json")!),
   ) as Record<string, unknown>;
   alphaDoc.resources = ["hero.bin"];
-  resolved.set(
-    "scenes/Alpha.scene.json",
-    enc.encode(JSON.stringify(alphaDoc)),
-  );
+  resolved.set("scenes/Alpha.scene.json", enc.encode(JSON.stringify(alphaDoc)));
   const resolvedPlan = await planBuildExport(fakeSource(resolved));
   check(
     resolvedPlan.diagnostics.every((d) => d.code !== "missing_dependency"),
