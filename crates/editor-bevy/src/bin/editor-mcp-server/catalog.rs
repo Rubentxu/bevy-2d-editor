@@ -21,6 +21,36 @@ use serde_json::{Map, Value, json};
 /// transport's pagination helpers — one definition only).
 pub(crate) const MAX_PAGE_LIMIT: u64 = 100;
 
+/// Game-operation tools routed to `execute_game` in the parent
+/// binary's dispatch (TASK-793: single source — dispatch branches
+/// on this list, and the handler-coverage test below binds it to
+/// the native definitions, so a derived game tool can neither be
+/// announced without its dispatch branch nor branch without a
+/// definition).
+pub(crate) const GAME_TOOLS: &[&str] = &[
+    "game.plan",
+    "game.play",
+    "game.stop",
+    "game.build",
+    "game.status",
+    "game.cancel",
+    "game.export",
+    "game.verify",
+];
+
+/// Runtime-session tools routed to `execute_runtime` in the parent
+/// binary's dispatch (same single-source binding as
+/// [`GAME_TOOLS`]).
+pub(crate) const RUNTIME_TOOLS: &[&str] = &[
+    "runtime.launch",
+    "runtime.inspect",
+    "runtime.step",
+    "runtime.tape",
+    "runtime.batch",
+    "runtime.cancel",
+    "runtime.close",
+];
+
 /// Why a catalog cannot be assembled. Production wiring turns
 /// either variant into a loud startup/list failure (fail closed)
 /// instead of announcing a corrupt surface.
@@ -1524,6 +1554,82 @@ mod tests {
         assert_eq!(
             by_name("entity.get")["annotations"]["readOnlyHint"],
             json!(true)
+        );
+    }
+
+    /// TASK-793 AC2/AC3 (the `GenericOp` doc's promised parity
+    /// gate): every derived MCP tool must have a wired handler —
+    /// a native definition dispatched in the parent binary, a
+    /// `GENERIC_OPS` spec forwarding to the shared dispatch, or
+    /// the game/runtime branches bound to `GAME_TOOLS` /
+    /// `RUNTIME_TOOLS`. A published tool without a handler is
+    /// announced by `tools/list` today (permissive-schema degrade
+    /// branch) yet fails dispatch as an unknown tool; this test
+    /// makes that defect fail coverage naming the tool, instead
+    /// of crediting discovery as execution. The reverse binding
+    /// (a generic spec or const branch with no derived tool
+    /// behind it) fails here too.
+    #[test]
+    fn every_derived_tool_has_a_wired_handler() {
+        let derived = derived_mcp_tools();
+        let published: Vec<String> = derived.iter().map(|(name, _)| name.clone()).collect();
+        let assembled = assemble_catalog(
+            &derived,
+            &passports(),
+            native_tool_definitions(),
+            GENERIC_OPS,
+        )
+        .expect("production catalog assembles");
+        let discovered: Vec<String> =
+            assembled.iter().map(|tool| tool.name.to_string()).collect();
+
+        let native_names: Vec<String> = native_tool_definitions()
+            .iter()
+            .map(|tool| tool.name.to_string())
+            .collect();
+        // The dispatch consts must bind exactly the native
+        // definitions carrying their prefixes: a definition
+        // without its branch (or a branch without a definition)
+        // is a published-without-handler defect in waiting.
+        for (consts, prefix) in [(GAME_TOOLS, "game."), (RUNTIME_TOOLS, "runtime.")] {
+            let defined: std::collections::BTreeSet<&str> = native_names
+                .iter()
+                .map(String::as_str)
+                .filter(|name| name.starts_with(prefix))
+                .collect();
+            let branched: std::collections::BTreeSet<&str> = consts.iter().copied().collect();
+            assert_eq!(
+                defined, branched,
+                "{prefix} native definitions and dispatch branches must coincide"
+            );
+        }
+
+        let mut handled = native_names;
+        for op in GENERIC_OPS {
+            if !handled.iter().any(|name| name == op.operation) {
+                handled.push(op.operation.to_string());
+            }
+        }
+        // Reverse binding: no handler spec or dispatch branch may
+        // exist without a derived tool behind it.
+        for op in GENERIC_OPS {
+            assert!(
+                published.iter().any(|name| name == op.operation),
+                "GENERIC_OPS {} has no derived tool behind it",
+                op.operation
+            );
+        }
+        for name in GAME_TOOLS.iter().chain(RUNTIME_TOOLS) {
+            assert!(
+                published.iter().any(|published_name| published_name == name),
+                "dispatch branch {name} has no derived tool behind it"
+            );
+        }
+        let errors =
+            editor_protocol::channel_coverage_errors(&published, &discovered, &handled, &[]);
+        assert!(
+            errors.is_empty(),
+            "TASK-793: every derived MCP tool must be discovered and handled: {errors:?}"
         );
     }
 }

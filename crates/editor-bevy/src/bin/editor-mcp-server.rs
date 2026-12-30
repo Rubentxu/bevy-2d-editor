@@ -144,7 +144,10 @@ mod imp {
     use rmcp::service::{RequestContext, RoleServer};
     use serde_json::{Map, Value, json};
 
-    use super::catalog::{ArgKind, ArgSpec, GENERIC_OPS, GenericOp, MAX_PAGE_LIMIT, effect_label};
+    use super::catalog::{
+        ArgKind, ArgSpec, GAME_TOOLS, GENERIC_OPS, GenericOp, MAX_PAGE_LIMIT, RUNTIME_TOOLS,
+        effect_label,
+    };
 
     /// Default page size for `discover`.
     const DEFAULT_DISCOVER_LIMIT: u64 = 20;
@@ -1404,32 +1407,17 @@ mod imp {
                     "next_action": format!("restart the MCP server with {flag}"),
                 })));
             }
-            if matches!(
-                name,
-                "game.plan"
-                    | "game.play"
-                    | "game.stop"
-                    | "game.build"
-                    | "game.status"
-                    | "game.cancel"
-                    | "game.export"
-                    | "game.verify"
-            ) {
+            // TASK-793: branch membership lives in catalog.rs
+            // (`GAME_TOOLS`/`RUNTIME_TOOLS`) so the handler-coverage
+            // test binds definitions and dispatch branches to one
+            // source instead of a second hand-kept list here.
+            if GAME_TOOLS.contains(&name) {
                 return self.execute_game(name, args);
             }
             // TASK-628 runtime-session tools: permission gates
             // above already applied (catalog passport effects —
             // `--read-only` refuses every write verb fail-closed).
-            if matches!(
-                name,
-                "runtime.launch"
-                    | "runtime.inspect"
-                    | "runtime.step"
-                    | "runtime.tape"
-                    | "runtime.batch"
-                    | "runtime.cancel"
-                    | "runtime.close"
-            ) {
+            if RUNTIME_TOOLS.contains(&name) {
                 return self.execute_runtime(name, args);
             }
             let native: Result<Value, SemanticError> = match name {
