@@ -1,11 +1,11 @@
 ---
 id: TASK-790
 title: Atribuir el coste de un cambio de estudio y detectar trabajo residual
-status: In Progress
+status: Done
 assignee:
   - mcode-goal
 created_date: '2026-12-29T10:46:05Z'
-updated_date: '2026-12-30T07:16:45Z'
+updated_date: '2026-12-30T19:28:25Z'
 labels:
   - estudios-2d
   - rendimiento
@@ -50,3 +50,9 @@ Implementada en mcode/task-790 (7 commits sobre f8c3866, sin push): studio-cost.
 
 ---
 <!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Receipts quick+contracts valid for HEAD b0a582d7e9ab tree 93d30ec9e4a3; closed via scripts/backlog-close.mjs 2026-12-30. Integrada en origin/main sobre 68821d3: rebased 9 commits + recount medido inventory() (308/308, union full 217, quick 37) + fix prettier; focal re-ejecutada en arbol rebasado: studio-cost proof 48 aserciones, tsc 0, spec task790 1 passed, runtime-preview-v2 9 passed; gates bld quick SUCCESS y contracts SUCCESS con recibos validos HEAD b0a582d7e9ab tree 93d30ec9e4a3 (contracts re-mint tras retirar sello .contracts-start caducado de corrida fallida sin corrida activa); lane opensandbox-provider-tests NOT_RUN 0/16 sin TASK189_TEST_OPENSANDBOX_URL, nunca PASS.
+<!-- SECTION:FINAL_SUMMARY:END -->
