@@ -40,8 +40,9 @@ use crate::{PlayMode, PlayPhase, PlaySession, SceneEntity};
 
 use super::preview_animation::advance_animation_clips;
 use super::preview_attempt_session::{
-    MatchResetRequested, apply_match_reset_request, clear_step_request, complete_play_attempt_load,
-    play_ready, play_simulating, process_play_mode_request,
+    MatchResetRequested, apply_match_reset_request, apply_queued_play_controls,
+    clear_step_request, complete_play_attempt_load, play_ready, play_simulating,
+    process_play_mode_request, publish_play_tick_inspection,
 };
 use super::preview_movement::{
     AmbiguousMovementActors, PreviewStepAccumulator, apply_actuator_outputs_in_preview,
@@ -368,6 +369,12 @@ pub fn add_preview_gameplay_systems(app: &mut App) {
     // TASK-626: a one-step advance while paused is consumed at frame
     // end, after every system of the step frame observed it.
     app.add_systems(Last, clear_step_request);
+    // TASK-788: bridge-queued pause/step fold into the session in
+    // PreUpdate (ahead of every simulation system this frame), and
+    // the per-tick inspection snapshot publishes at frame end next
+    // to the step consumption, so the GUI reads post-tick state.
+    app.add_systems(PreUpdate, apply_queued_play_controls);
+    app.add_systems(Last, publish_play_tick_inspection);
     // TASK-600: every-frame jump-edge capture in Play, after the
     // engine keyboard system — the shared jump systems consume
     // the latch on their next run, so a brief tap between

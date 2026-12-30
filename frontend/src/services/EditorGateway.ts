@@ -1484,6 +1484,13 @@ export interface WindowWithBridge {
   // instead of a fabricated state (TASK-427 residual, no consumers).
   enter_play_mode?: () => Promise<void> | void;
   exit_play_mode?: () => Promise<void> | void;
+  // TASK-788: per-tick Play inspection + bridge-queued pause/step +
+  // apply-back discard (real WASM exports in editor-wasm).
+  set_play_paused_wasm?: (paused: boolean) => Promise<void> | void;
+  request_play_step_wasm?: () => Promise<void> | void;
+  get_play_tick_inspection_wasm?: () => Promise<string> | string;
+  get_runtime_deltas_wasm?: () => Promise<string> | string;
+  discard_runtime_deltas_wasm?: () => Promise<string> | string;
   get_preview_metrics_wasm?: () => Promise<string> | string;
   get_preview_mapping_wasm?: () => Promise<string> | string;
   get_preview_provenance_wasm?: (stableId: string) => Promise<string> | string;

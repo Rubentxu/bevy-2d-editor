@@ -1776,6 +1776,15 @@ async function doInitEngine(
   // ── Play/Stop Mode (build-and-run-loop) ──────────────────────────────────
   bridgeApi.enter_play_mode = () => wasm.enter_play_mode();
   bridgeApi.exit_play_mode = () => wasm.exit_play_mode();
+  // TASK-788: per-tick Play inspection + queued pause/step + discard.
+  bridgeApi.set_play_paused_wasm = (paused: boolean) =>
+    wasm.set_play_paused_wasm(paused);
+  bridgeApi.request_play_step_wasm = () => wasm.request_play_step_wasm();
+  bridgeApi.get_play_tick_inspection_wasm = () =>
+    wasm.get_play_tick_inspection_wasm();
+  bridgeApi.get_runtime_deltas_wasm = () => wasm.get_runtime_deltas_wasm();
+  bridgeApi.discard_runtime_deltas_wasm = () =>
+    wasm.discard_runtime_deltas_wasm();
 
   // ── BSN file export (bsn-file-export-research) ────────────────────────────
   bridgeApi.export_asset_to_bsn_wasm = (assetId: string) =>

@@ -1441,6 +1441,12 @@ pub fn enter_play_mode() -> Result<(), JsValue> {
     let baselines: BTreeMap<String, serde_json::Value> =
         serde_json::from_str(&baselines_json).unwrap_or_default();
     guard.snapshot_tunable_baselines(baselines);
+    // TASK-788 AC3: a new run starts without the previous run's
+    // pending deltas or activation events (the world-side Enter
+    // path clears the same state for non-WASM hosts).
+    use editor_model::{LogicSessionPort, RuntimeSessionPort};
+    guard.runtime_delta_buffer_mut().clear();
+    guard.logic_activation_ring_mut().clear();
 
     // Signal Bevy to enter play mode (processed on next animation frame).
     PLAY_MODE_REQUEST_FALLBACK.with(|r| *r.borrow_mut() = Some(PlayModeRequest::Enter));
@@ -1453,6 +1459,44 @@ pub fn enter_play_mode() -> Result<(), JsValue> {
 pub fn exit_play_mode() -> Result<(), JsValue> {
     PLAY_MODE_REQUEST_FALLBACK.with(|r| *r.borrow_mut() = Some(PlayModeRequest::Exit));
     Ok(())
+}
+
+/// TASK-788: queue a pause/resume for the live play attempt. The
+/// owning world folds it into its `PlaySession` next frame
+/// (`apply_queued_play_controls`); the authored document is never
+/// touched.
+#[wasm_bindgen]
+pub fn set_play_paused_wasm(paused: bool) {
+    editor_bevy::preview_runtime::queue_play_paused(paused);
+}
+
+/// TASK-788: queue exactly one simulation tick while paused. The
+/// request is consumed at frame end, so it can never duplicate a
+/// tick or a jump edge (TASK-626 stance).
+#[wasm_bindgen]
+pub fn request_play_step_wasm() {
+    editor_bevy::preview_runtime::queue_play_step();
+}
+
+/// TASK-788: read the per-tick Play inspection snapshot published
+/// by the owning world at frame end (tick, actor, camera, held
+/// input, resources + the transient/persistent split). Returns
+/// `"null"` before any attempt publishes.
+#[wasm_bindgen]
+pub fn get_play_tick_inspection_wasm() -> Result<String, JsValue> {
+    let snapshot = editor_bevy::preview_inspector::get_play_tick_inspection();
+    serde_json::to_string(&snapshot)
+        .map_err(|e| JsValue::from_str(&format!("Serialization error: {}", e)))
+}
+
+/// TASK-788 AC3: cancel the apply-back — drop every pending
+/// runtime delta without building a ChangeSet. The authored
+/// document was only read by the delta seam, so discarding the
+/// buffer preserves it verbatim. Returns the dropped count.
+#[wasm_bindgen]
+pub fn discard_runtime_deltas_wasm() -> Result<String, JsValue> {
+    let dropped = editor_bevy::preview_runtime::discard_runtime_deltas();
+    Ok(dropped.to_string())
 }
 
 /// Get the current tunable baselines stored in the session.

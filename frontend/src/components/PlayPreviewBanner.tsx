@@ -28,14 +28,66 @@
  * exactly as before.
  *
  * Text is in English, matching the rest of the visible UI.
+ *
+ * TASK-788: while previewing, the banner also carries the
+ * per-tick Play controls — pause/resume, advance exactly one
+ * tick while paused, and the live inspection line (tick, actor,
+ * camera, held input, resources) published by the preview world
+ * at frame end. All of it is transient runtime state; Stop
+ * discards it and restores the authoring scene untouched.
  */
+
+import { useEffect, useState } from "react";
+import {
+  getPlayTickInspection,
+  setPlayPaused,
+  stepPlayOnce,
+  type PlayTickInspection,
+} from "../services/scene-assets";
 
 export interface PlayPreviewBannerProps {
   /** Same handler as every Stop button (`handleTogglePlay`). */
   onStop: () => void;
 }
 
+/** Compact number for the inspection line (actor/camera pose). */
+function fmt(n: number | null | undefined): string {
+  return n === null || n === undefined ? "—" : n.toFixed(1);
+}
+
 export default function PlayPreviewBanner({ onStop }: PlayPreviewBannerProps) {
+  // TASK-788: per-tick inspection of the live attempt. The banner
+  // only mounts in Play, so the poll lives and dies with it; the
+  // snapshot is transient runtime state (tick/actor/camera/input/
+  // resources) — the authored document, selection, zoom and
+  // history stay editor-side and are restored by Stop untouched.
+  const [snap, setSnap] = useState<PlayTickInspection | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    const poll = async () => {
+      try {
+        const next = await getPlayTickInspection();
+        if (alive && next) setSnap(next);
+      } catch {
+        // Bridge not ready yet; the next poll retries.
+      }
+    };
+    void poll();
+    const id = setInterval(() => void poll(), 250);
+    return () => {
+      alive = false;
+      clearInterval(id);
+    };
+  }, []);
+
+  const paused = snap?.paused ?? false;
+  const handleTogglePause = () => {
+    void setPlayPaused(!paused).catch(() => {});
+  };
+  const handleStep = () => {
+    void stepPlayOnce().catch(() => {});
+  };
   return (
     <div
       className="play-preview-banner"
@@ -72,6 +124,84 @@ export default function PlayPreviewBanner({ onStop }: PlayPreviewBannerProps) {
         dock is hidden while previewing. Press Stop to go back to editing; your
         panels, dock layout and selection will be restored.
       </span>
+      <span
+        data-testid="play-preview-inspection"
+        style={{
+          display: "flex",
+          flexWrap: "wrap",
+          gap: "4px 12px",
+          minWidth: 0,
+        }}
+      >
+        <span data-testid="play-preview-tick">
+          Tick {snap ? snap.tick : "—"}
+          {snap ? ` (${snap.phase})` : ""}
+        </span>
+        <span data-testid="play-preview-actor">
+          {snap?.actor
+            ? `${snap.actor.name} x=${fmt(snap.actor.x)} y=${fmt(snap.actor.y)}`
+            : "Actor —"}
+        </span>
+        <span data-testid="play-preview-camera">
+          {snap?.camera
+            ? `Camera x=${fmt(snap.camera.x)} y=${fmt(snap.camera.y)}`
+            : "Camera —"}
+        </span>
+        <span data-testid="play-preview-input">
+          {snap
+            ? `Input ◀${snap.input.left ? "●" : "○"} ▶${snap.input.right ? "●" : "○"} ⤒${snap.input.jump ? "●" : "○"}`
+            : "Input —"}
+        </span>
+        <span data-testid="play-preview-resources">
+          {snap
+            ? `Score ${snap.resources.score}/${snap.resources.total_pickups} (${snap.resources.outcome})`
+            : "Resources —"}
+        </span>
+      </span>
+      <button
+        type="button"
+        onClick={handleTogglePause}
+        data-testid="play-preview-pause"
+        aria-pressed={paused}
+        style={{
+          padding: "4px 10px",
+          minHeight: "24px",
+          border: "1px solid var(--color-warning-border)",
+          borderRadius: "var(--radius-sm)",
+          background: "var(--color-bg)",
+          color: "var(--color-warning-text)",
+          fontSize: "var(--fs-xs)",
+          fontWeight: 600,
+          cursor: "pointer",
+          whiteSpace: "nowrap",
+          flexShrink: 0,
+        }}
+      >
+        {paused ? "▶ Resume" : "❚❚ Pause"}
+      </button>
+      <button
+        type="button"
+        onClick={handleStep}
+        data-testid="play-preview-step"
+        disabled={!paused}
+        title="Advance exactly one tick while paused"
+        style={{
+          padding: "4px 10px",
+          minHeight: "24px",
+          border: "1px solid var(--color-warning-border)",
+          borderRadius: "var(--radius-sm)",
+          background: "var(--color-bg)",
+          color: "var(--color-warning-text)",
+          fontSize: "var(--fs-xs)",
+          fontWeight: 600,
+          cursor: paused ? "pointer" : "not-allowed",
+          opacity: paused ? 1 : 0.5,
+          whiteSpace: "nowrap",
+          flexShrink: 0,
+        }}
+      >
+        ⏭ Step tick
+      </button>
       <button
         type="button"
         onClick={onStop}

@@ -145,6 +145,12 @@ thread_local! {
     static PREVIEW_PROVENANCE_FALLBACK: RefCell<BTreeMap<StableId, PreviewProvenance>> =
         const { RefCell::new(BTreeMap::new()) };
 
+    /// TASK-788 fallback for the per-tick Play inspection snapshot
+    /// (bare test apps without an installed session). Production
+    /// path is `EditorSession.preview_inspector.play_tick_inspection`.
+    static PLAY_TICK_INSPECTION_FALLBACK: RefCell<serde_json::Value> =
+        const { RefCell::new(serde_json::Value::Null) };
+
     // v0.90 PR2: `LAST_REBUILD_CAUSE` and `PENDING_CAUSALITY_EDGES` thread_locals
     // are removed. Both now live canonically in `EditorSession` (via the
     // `EditorSessionPort` trait), reached from `editor-bevy` Bevy systems
@@ -371,6 +377,34 @@ pub fn get_provenance(stable_id: &str) -> Option<PreviewProvenance> {
             .and_then(|v| serde_json::from_value(v.clone()).ok());
     }
     PREVIEW_PROVENANCE_FALLBACK.with(|p| p.borrow().get(&StableId::new(stable_id)).cloned())
+}
+
+/// Publish the per-tick Play inspection snapshot (TASK-788): the
+/// frame-end snapshot of the live attempt (tick, actor, camera,
+/// held input, resources). Session-first like the getters above;
+/// falls back to the thread-local for bare test apps. Transient
+/// runtime data only — the authored document is never written here.
+pub fn set_play_tick_inspection(snapshot: serde_json::Value) {
+    let written = crate::ports_bridge::with_runtime_mut(|sess| {
+        sess.preview_inspector_mut().play_tick_inspection = snapshot.clone();
+    })
+    .is_some();
+    if !written {
+        PLAY_TICK_INSPECTION_FALLBACK.with(|s| *s.borrow_mut() = snapshot);
+    }
+}
+
+/// Read the last published per-tick Play inspection snapshot
+/// (TASK-788), or `Value::Null` when no attempt has published one.
+pub fn get_play_tick_inspection() -> serde_json::Value {
+    if let Some(v) =
+        crate::ports_bridge::with_runtime_mut(|sess| sess.preview_inspector_mut().play_tick_inspection.clone())
+    {
+        if !v.is_null() {
+            return v;
+        }
+    }
+    PLAY_TICK_INSPECTION_FALLBACK.with(|s| s.borrow().clone())
 }
 
 // ─── §6 RebuildCause (v0.90 PR2: migrated to EditorSession via EditorSessionPort) ──

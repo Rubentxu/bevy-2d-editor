@@ -881,6 +881,84 @@ export async function getPreviewProvenance(
   return typeof result === "string" ? JSON.parse(result) : result;
 }
 
+/**
+ * TASK-788: per-tick Play inspection snapshot published by the
+ * preview world at frame end. All state fields are transient
+ * runtime data; `transient`/`persistent` name the split — the
+ * authored document, selection, zoom and history are editor-side
+ * and a tick never mutates them.
+ */
+export interface PlayTickInspection {
+  attempt: number;
+  phase: string;
+  paused: boolean;
+  tick: number;
+  actor: {
+    name: string;
+    x: number;
+    y: number;
+    vx: number | null;
+    vy: number | null;
+    grounded: boolean | null;
+  } | null;
+  camera: { x: number; y: number } | null;
+  input: {
+    left: boolean;
+    right: boolean;
+    jump: boolean;
+    jump_edge_pending: boolean;
+  };
+  resources: {
+    score: number;
+    total_pickups: number;
+    outcome: string;
+    inventory: Record<string, number>;
+  };
+  transient: string[];
+  persistent: string[];
+}
+
+/** TASK-788: read the latest per-tick Play inspection snapshot. */
+export async function getPlayTickInspection(): Promise<PlayTickInspection | null> {
+  await waitForEngine();
+  const result = await raw("get_play_tick_inspection_wasm");
+  if (result === null || result === undefined || result === "null") return null;
+  const parsed = typeof result === "string" ? JSON.parse(result) : result;
+  return parsed && typeof parsed === "object" ? parsed : null;
+}
+
+/** TASK-788: queue pause/resume for the live attempt (next frame). */
+export async function setPlayPaused(paused: boolean): Promise<void> {
+  await waitForEngine();
+  await raw("set_play_paused_wasm", paused);
+}
+
+/** TASK-788: queue exactly one simulation tick while paused. */
+export async function stepPlayOnce(): Promise<void> {
+  await waitForEngine();
+  await raw("request_play_step_wasm");
+}
+
+/** TASK-788 AC3: pending runtime deltas (apply-back candidates). */
+export async function getRuntimeDeltas(): Promise<unknown[]> {
+  await waitForEngine();
+  const result = await raw("get_runtime_deltas_wasm");
+  if (result === null || result === undefined) return [];
+  const parsed = typeof result === "string" ? JSON.parse(result) : result;
+  return Array.isArray(parsed) ? parsed : [];
+}
+
+/**
+ * TASK-788 AC3: cancel the apply-back — drop every pending
+ * runtime delta without applying. Returns how many were dropped.
+ */
+export async function discardRuntimeDeltas(): Promise<number> {
+  await waitForEngine();
+  const result = await raw("discard_runtime_deltas_wasm");
+  const n = typeof result === "string" ? parseInt(result, 10) : Number(result);
+  return Number.isFinite(n) ? n : 0;
+}
+
 // ── BSN file export (bsn-file-export-research) ──────────────────────────────
 
 /**

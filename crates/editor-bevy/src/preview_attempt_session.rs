@@ -113,6 +113,317 @@ pub fn play_session(world: &World) -> Option<PlaySession> {
     world.get_resource::<PlaySession>().cloned()
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// TASK-788: bridge-queued play controls + per-tick inspection.
+//
+// Free `#[wasm_bindgen]` controls cannot reach the world's ECS
+// resources, so pause/step requests from the GUI stage in the
+// session staging vec (`pending_play_controls`, the TASK-423
+// stance; thread-local fallback only for session-less bare apps)
+// and `apply_queued_play_controls` folds them into the installed
+// `PlaySession` in `PreUpdate`, ahead of every simulation system.
+// The one-step request keeps the TASK-626 end-of-frame consumption
+// (`clear_step_request` in `Last`), so a queued step can never
+// duplicate a tick or a jump edge.
+// ─────────────────────────────────────────────────────────────────────────────
+
+thread_local! {
+    /// Queued pause flag from the bridge; `Some(true)` pauses,
+    /// `Some(false)` resumes. Consumed every frame by
+    /// [`apply_queued_play_controls`] and cleared on Enter/Exit so a
+    /// stale request never leaks into the next attempt (TASK-788
+    /// AC3: a second run starts without states of the previous one).
+    static PLAY_PAUSED_REQUEST_FALLBACK: std::cell::RefCell<Option<bool>> =
+        const { std::cell::RefCell::new(None) };
+    /// Queued one-tick advance while paused. Consumed into
+    /// `PlaySession.step_requested` by [`apply_queued_play_controls`]
+    /// and cleared on Enter/Exit.
+    static PLAY_STEP_REQUEST_FALLBACK: std::cell::RefCell<bool> =
+        const { std::cell::RefCell::new(false) };
+}
+
+/// Stage one bridge play-control op (TASK-788): session-first
+/// (`pending_play_controls`, drained by the owning world whatever
+/// thread the executor lands it on), thread-local fallback when
+/// no session is installed (bare test apps). Returns false when
+/// only the fallback was written.
+fn stage_play_control(op: serde_json::Value) -> bool {
+    crate::ports_bridge::with_session_mut(|sess| {
+        sess.preview_inspector_mut().pending_play_controls.push(op);
+    })
+    .is_some()
+}
+
+/// Bridge control (TASK-788): queue a pause (`true`) / resume
+/// (`false`) for the owning world's next frame. Latest request
+/// wins; the world applies it in `PreUpdate`.
+pub fn queue_play_paused(paused: bool) {
+    if !stage_play_control(serde_json::json!({ "pause": paused })) {
+        PLAY_PAUSED_REQUEST_FALLBACK.with(|r| *r.borrow_mut() = Some(paused));
+    }
+}
+
+/// Bridge control (TASK-788): queue exactly one simulation tick
+/// while paused. Repeated queues before the next frame coalesce
+/// into the single `step_requested` flag (consumed at frame end).
+pub fn queue_play_step() {
+    if !stage_play_control(serde_json::json!({ "step": true })) {
+        PLAY_STEP_REQUEST_FALLBACK.with(|r| *r.borrow_mut() = true);
+    }
+}
+
+fn clear_queued_play_controls() {
+    PLAY_PAUSED_REQUEST_FALLBACK.with(|r| *r.borrow_mut() = None);
+    PLAY_STEP_REQUEST_FALLBACK.with(|r| *r.borrow_mut() = false);
+    let _ = crate::ports_bridge::with_session_mut(|sess| {
+        sess.preview_inspector_mut().pending_play_controls.clear();
+    });
+}
+
+/// Drain queued bridge controls: the session staging vec (in
+/// queue order) plus the thread-local fallback slots. Returns
+/// `(paused_override, step_requested)` folded in queue order.
+/// The staging vec drains through the `PortsRoot` resource when
+/// the world carries one (the `process_play_mode_request`
+/// precedent): the composition root itself is thread-local
+/// installed, so a `PreUpdate` system the multi-threaded executor
+/// lands on a pool thread could not see it — the resource view
+/// is the same root, reachable from any thread. Without the
+/// resource the bridge seam (same-thread installs) is used. A
+/// contended session lock leaves the vec staged for next frame.
+fn drain_queued_play_controls(
+    ports: Option<&editor_model::ports::CompositionRoot>,
+) -> (Option<bool>, bool) {
+    let mut paused: Option<bool> = PLAY_PAUSED_REQUEST_FALLBACK.with(|r| r.borrow_mut().take());
+    let mut step = PLAY_STEP_REQUEST_FALLBACK.with(|r| {
+        let mut slot = r.borrow_mut();
+        let was = *slot;
+        *slot = false;
+        was
+    });
+    let staged = match ports {
+        Some(root) => {
+            root.with_session_mut(|sess| {
+                std::mem::take(&mut sess.preview_inspector_mut().pending_play_controls)
+            })
+            .unwrap_or_default()
+        }
+        None => crate::ports_bridge::with_session_mut(|sess| {
+            std::mem::take(&mut sess.preview_inspector_mut().pending_play_controls)
+        })
+        .unwrap_or_default(),
+    };
+    for op in &staged {
+        if let Some(p) = op.get("pause").and_then(|v| v.as_bool()) {
+            paused = Some(p);
+            if !p {
+                step = false;
+            }
+        }
+        if op.get("step").and_then(|v| v.as_bool()) == Some(true) {
+            step = true;
+        }
+    }
+    (paused, step)
+}
+
+/// Fold queued bridge pause/step requests into the installed
+/// `PlaySession` (TASK-788). Runs in `PreUpdate` so the pause gate
+/// and the one-step advance are settled before any simulation
+/// system reads them this frame. Pause changes mirror
+/// [`set_play_paused`] semantics (resuming drops a pending step);
+/// a step request only arms when a ready attempt is paused
+/// (`request_play_step` semantics). No-op without a session.
+pub(super) fn apply_queued_play_controls(
+    mut session: Option<ResMut<PlaySession>>,
+    ports: Option<Res<crate::ports_bridge::PortsRoot>>,
+) {
+    let (paused_req, step_req) =
+        drain_queued_play_controls(ports.as_deref().map(|p| &p.0));
+    let Some(mut session) = session.as_deref_mut() else {
+        return;
+    };
+    if let Some(paused) = paused_req {
+        session.paused = paused;
+        if !paused {
+            session.step_requested = false;
+        }
+    }
+    if step_req && session.phase == PlayPhase::Ready && session.paused {
+        session.step_requested = true;
+    }
+}
+
+/// TASK-788 AC3: a fresh attempt starts without the previous run's
+/// runtime events or apply-back state — drop the pending runtime
+/// deltas and the logic-activation ring in the session. Baselines
+/// are re-captured for the new attempt by the load-completion path,
+/// so no stale comparison survives either. No-op when no session
+/// is installed (bare test apps).
+fn clear_previous_attempt_runtime_state() {
+    let _ = crate::ports_bridge::with_session_mut(|sess| {
+        sess.runtime_delta_buffer_mut().clear();
+        sess.logic_activation_ring_mut().clear();
+    });
+}
+
+/// Per-tick inspection snapshot of the live attempt (TASK-788 AC1).
+///
+/// Pure read of the world: the attempt session (phase/paused/
+/// attempt), the `MatchState` tick + score/resources, the player
+/// actor (name, pose, velocity/grounded when a velocity carrier is
+/// present), the play camera pose, and the held gameplay input.
+/// Every field is transient runtime state — the snapshot names the
+/// split explicitly (`transient` vs `persistent`): the authored
+/// document, selection, zoom and history live on the editor side
+/// and are never mutated by a tick. Returns a `phase: "edit"`
+/// skeleton (tick 0, nulls) when no attempt is installed, so the
+/// GUI probe always answers honestly instead of inventing values.
+pub fn play_tick_inspection(world: &World) -> serde_json::Value {
+    use gameplay_runtime::components::PlatformBody;
+    use gameplay_runtime::{MatchState, PlayerController};
+
+    let session = world.get_resource::<PlaySession>().cloned().unwrap_or_default();
+    let (tick, score, total_pickups, outcome) =
+        match world.get_resource::<MatchState>() {
+            Some(m) => (m.tick, m.score, m.total_pickups, m.outcome.as_str()),
+            None => (0, 0, 0, "playing"),
+        };
+
+    // Player actor: first entity carrying PlayerController.
+    let mut actor = serde_json::Value::Null;
+    let mut inventory = serde_json::Map::new();
+    for entity in world.iter_entities() {
+        let entity = entity.id();
+        if world.get::<PlayerController>(entity).is_none() {
+            continue;
+        }
+        let (x, y) = match world.get::<Transform>(entity) {
+            Some(t) => (t.translation.x, t.translation.y),
+            None => (0.0, 0.0),
+        };
+        let name = world
+            .get::<Name>(entity)
+            .map(|n| n.as_str().to_string())
+            .unwrap_or_else(|| "Player".to_string());
+        let (vx, vy, grounded) = match world.get::<super::Velocity>(entity) {
+            Some(v) => (
+                serde_json::json!(v.linvel.x),
+                serde_json::json!(v.linvel.y),
+                serde_json::json!(v.grounded),
+            ),
+            None => match world.get::<PlatformBody>(entity) {
+                Some(b) => (
+                    serde_json::json!(b.velocity[0]),
+                    serde_json::json!(b.velocity[1]),
+                    serde_json::json!(b.grounded),
+                ),
+                None => (
+                    serde_json::Value::Null,
+                    serde_json::Value::Null,
+                    serde_json::Value::Null,
+                ),
+            },
+        };
+        actor = serde_json::json!({
+            "name": name,
+            "x": x,
+            "y": y,
+            "vx": vx,
+            "vy": vy,
+            "grounded": grounded,
+        });
+        if let Some(inv) = world.get::<gameplay_runtime::Inventory>(entity) {
+            inventory = inv
+                .balances
+                .iter()
+                .map(|(k, v)| (k.clone(), serde_json::json!(v)))
+                .collect();
+        }
+        break;
+    }
+
+    // Play camera pose (first Camera2d), when one is spawned.
+    let mut camera = serde_json::Value::Null;
+    for entity in world.iter_entities() {
+        let entity = entity.id();
+        if world.get::<Camera2d>(entity).is_some() {
+            if let Some(t) = world.get::<Transform>(entity) {
+                camera = serde_json::json!({ "x": t.translation.x, "y": t.translation.y });
+            }
+            break;
+        }
+    }
+
+    let (left, right, jump) = match world.get_resource::<ButtonInput<KeyCode>>() {
+        Some(keys) => (
+            keys.pressed(KeyCode::ArrowLeft) || keys.pressed(KeyCode::KeyA),
+            keys.pressed(KeyCode::ArrowRight) || keys.pressed(KeyCode::KeyD),
+            keys.pressed(KeyCode::Space),
+        ),
+        None => (false, false, false),
+    };
+    let jump_edge_pending = world
+        .get_resource::<JumpState>()
+        .map(|j| j.pending_edge)
+        .unwrap_or(false);
+
+    serde_json::json!({
+        "attempt": session.attempt,
+        "phase": phase_name(session.phase),
+        "paused": session.paused,
+        "tick": tick,
+        "actor": actor,
+        "camera": camera,
+        "input": {
+            "left": left,
+            "right": right,
+            "jump": jump,
+            "jump_edge_pending": jump_edge_pending,
+        },
+        "resources": {
+            "score": score,
+            "total_pickups": total_pickups,
+            "outcome": outcome,
+            "inventory": inventory,
+        },
+        "transient": ["tick", "actor", "camera", "input", "resources"],
+        "persistent": ["document", "selection", "zoom", "history"],
+    })
+}
+
+fn phase_name(phase: PlayPhase) -> &'static str {
+    match phase {
+        PlayPhase::Edit => "edit",
+        PlayPhase::Loading => "loading",
+        PlayPhase::Ready => "ready",
+        PlayPhase::Failed => "failed",
+    }
+}
+
+/// Frame-end publisher (TASK-788): refresh the bridge-visible
+/// inspection snapshot after the simulation frame (and the
+/// one-step consumption) settled, so the GUI always reads the
+/// post-tick state. Exclusive because the pure snapshot reads the
+/// whole world; runs in `Last` next to `clear_step_request`.
+pub(super) fn publish_play_tick_inspection(world: &mut World) {
+    let snapshot = play_tick_inspection(world);
+    // Same cross-thread stance as the drain: prefer the world's
+    // `PortsRoot` resource view of the session; fall back to the
+    // thread-local bridge seam (bare apps, same-thread executor).
+    let published = world
+        .get_resource::<crate::ports_bridge::PortsRoot>()
+        .and_then(|root| {
+            root.0.with_session_mut(|sess| {
+                sess.preview_inspector_mut().play_tick_inspection = snapshot.clone();
+            })
+        })
+        .is_some();
+    if !published {
+        crate::preview_inspector::set_play_tick_inspection(snapshot);
+    }
+}
+
 /// Frame-end consumption of a one-step advance (TASK-626): runs in
 /// `Last` so every system of the step frame observed the request
 /// exactly once.
@@ -273,6 +584,11 @@ pub(super) fn process_play_mode_request(
 
     match request {
         Some(PlayModeRequest::Enter) => {
+            // TASK-788 AC3: every run starts clean — no queued
+            // pause/step, pending deltas or activation events from a
+            // previous attempt survive into this one.
+            clear_queued_play_controls();
+            clear_previous_attempt_runtime_state();
             // Restart semantics (TASK-626 AC1): Enter while an attempt
             // is active first tears that attempt down — restore its
             // snapshot (never re-snapshot live Play positions over the
@@ -340,6 +656,9 @@ pub(super) fn process_play_mode_request(
             clear_play_mode_request(ports.as_ref().map(|p| &p.0));
         }
         Some(PlayModeRequest::Exit) => {
+            // TASK-788: queued bridge controls belong to the ending
+            // attempt; drop them so none leaks into the next run.
+            clear_queued_play_controls();
             // Only the attempt that owns the live snapshot may end
             // through the full path (TASK-626): a duplicate/late Exit
             // after the attempt already ended (or was superseded by a

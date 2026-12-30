@@ -49,6 +49,22 @@ use super::EditorComponent;
 // Baseline capture + delta computation + eligibility (TASK-743)
 // ─────────────────────────────────────────────────────────────────────────────
 
+/// Discard every pending runtime delta without applying any of
+/// them (TASK-788 AC3: cancelling the apply-back preserves the
+/// authored document). The document is only ever read by this
+/// seam, so dropping the session-owned buffer is the whole
+/// cancel: no ChangeSet is built and nothing is mutated.
+/// Returns how many deltas were dropped.
+pub fn discard_runtime_deltas() -> usize {
+    crate::ports_bridge::with_session_mut(|sess| {
+        let buffer = sess.runtime_delta_buffer_mut();
+        let dropped = buffer.len();
+        buffer.clear();
+        dropped
+    })
+    .unwrap_or(0)
+}
+
 /// Capture tunable baselines synchronously from `SCENE_DOC`.
 ///
 /// This function reads the current scene document and uses `project_instances`

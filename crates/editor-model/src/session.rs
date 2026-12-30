@@ -281,6 +281,25 @@ pub struct PreviewInspectorState {
     /// advances and read by that probe. Same stance as
     /// `sprite_image_diagnostics` above.
     pub animation_playback_states: Vec<serde_json::Value>,
+    /// TASK-788: bridge-staged play controls (`{"pause": bool}` /
+    /// `{"step": true}` JSON ops) queued by the free WASM controls,
+    /// drained every frame by the owning world's
+    /// `apply_queued_play_controls` into its `PlaySession`. Same
+    /// staging stance as `pending_animation_requests`: free
+    /// `#[wasm_bindgen]` controls cannot reach a world's ECS
+    /// resource, and a thread-local slot does not survive the
+    /// multi-threaded executor landing the drain system on a
+    /// different thread each frame. Transient bridge staging only.
+    pub pending_play_controls: Vec<serde_json::Value>,
+    /// TASK-788: published per-tick Play inspection snapshot (tick,
+    /// actor pose/velocity, camera, held input, match resources),
+    /// written by the owning world's publish system at frame end
+    /// while a play attempt is installed and read by the
+    /// `get_play_tick_inspection_wasm` probe. Transient runtime data
+    /// only — never the authored document (the snapshot names the
+    /// transient/persistent split explicitly). Same stance as
+    /// `sprite_image_diagnostics` above.
+    pub play_tick_inspection: serde_json::Value,
 }
 
 /// In-memory cache for source file contents.

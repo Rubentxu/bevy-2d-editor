@@ -6,6 +6,8 @@ import {
   getPreviewMetrics,
   getPreviewMapping,
   getPreviewProvenance,
+  getRuntimeDeltas,
+  discardRuntimeDeltas,
 } from "../services/scene-assets";
 import { useHotReloadStatus } from "../hooks/useHotReloadStatus";
 import type { HotReloadEvent } from "../services/hot-reload";
@@ -111,6 +113,9 @@ export default function RuntimePreviewInspector({ onJumpToSource }: Props) {
   });
   const [hotReloadEvents, setHotReloadEvents] = useState<HotReloadEvent[]>([]);
   const [warnings, setWarnings] = useState<string[]>([]);
+  // TASK-788 AC3: pending runtime deltas awaiting apply-back.
+  // Discarding them (cancel) preserves the authored document.
+  const [deltaCount, setDeltaCount] = useState<number>(0);
   const [showTimeline, setShowTimeline] = useState(false);
   const eventBuffer = useRef<HotReloadEvent[]>([]);
 
@@ -122,6 +127,15 @@ export default function RuntimePreviewInspector({ onJumpToSource }: Props) {
         getPreviewMetrics(),
         getPreviewMapping(),
       ]);
+      // TASK-788: pending apply-back deltas ride the same refresh.
+      try {
+        const deltas = await getRuntimeDeltas();
+        setDeltaCount((prev) =>
+          prev === deltas.length ? prev : deltas.length,
+        );
+      } catch {
+        // Bridge seam absent (tests without WASM): keep last count.
+      }
       // Equality guards (TASK-340): unchanged payloads keep the
       // previous references so polls/events never re-render idly.
       setMetrics((prev) =>
@@ -378,6 +392,31 @@ export default function RuntimePreviewInspector({ onJumpToSource }: Props) {
           )}
         </div>
       )}
+
+      {/* TASK-788 AC3: cancel the apply-back — dropping the
+          pending runtime deltas preserves the authored document.
+          Entering Play again also starts without them. */}
+      <div className="rpi-runtime-changes" data-testid="rpi-runtime-changes">
+        <h4>Runtime changes</h4>
+        <p>
+          <span data-testid="rpi-delta-count">{deltaCount}</span> pending
+          runtime change{deltaCount === 1 ? "" : "s"} from the last Play run.
+          Discarding keeps your scene exactly as authored.
+        </p>
+        <button
+          type="button"
+          className="rpi-discard-deltas-btn"
+          data-testid="rpi-discard-deltas"
+          disabled={deltaCount === 0}
+          onClick={() => {
+            void discardRuntimeDeltas()
+              .then(() => setDeltaCount(0))
+              .catch(() => {});
+          }}
+        >
+          Discard runtime changes
+        </button>
+      </div>
 
       <h4>Projected Instances</h4>
       {mapping.length === 0 ? (

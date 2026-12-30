@@ -175,8 +175,8 @@ use preview_diagnostics::ImageProfileDiagnostics;
 mod preview_attempt_session;
 
 pub use preview_attempt_session::{
-    MatchResetRequested, play_ready, play_session, play_simulating, request_play_step,
-    set_play_paused,
+    MatchResetRequested, play_ready, play_session, play_simulating, play_tick_inspection,
+    queue_play_paused, queue_play_step, request_play_step, set_play_paused,
 };
 #[cfg(test)]
 use preview_attempt_session::{
@@ -255,7 +255,7 @@ use preview_rebuild::spawn_entity;
 mod preview_apply_back;
 
 pub use preview_apply_back::{
-    capture_baselines_from_scene_doc, compute_runtime_deltas_internal,
+    capture_baselines_from_scene_doc, compute_runtime_deltas_internal, discard_runtime_deltas,
 };
 pub(crate) use preview_apply_back::capture_tunable_baselines_internal;
 
@@ -4877,6 +4877,186 @@ mod play_session_isolation_tests {
         frame_input(&mut app, TickInput::RIGHT);
         assert_eq!(app.world().resource::<MatchState>().tick, tick0 + 2);
         assert!(player_x(&app, player) > x0, "resume moves again");
+    }
+
+    // ─── TASK-788: bridge-queued pause/step + per-tick inspection ──────
+    //
+    // AC1: the GUI path (queue_play_paused / queue_play_step) freezes
+    // and advances exactly one tick, and `play_tick_inspection`
+    // reports actor/camera/input/resources with the explicit
+    // transient-vs-persistent split. AC3: a second Enter starts
+    // without the previous run's deltas, events or held keys, and
+    // discarding pending deltas (cancel apply-back) drops them all.
+
+    #[test]
+    fn queued_pause_step_and_tick_inspection_report_live_attempt() {
+        // Same root installed thread-locally (bridge staging) and
+        // as the `PortsRoot` resource (cross-thread drain/publish),
+        // mirroring production `install_on_app`.
+        use std::sync::{Arc, Mutex};
+        let session = editor_application::EditorSession::new(
+            Arc::new(editor_application::InMemoryProjectStore::new()),
+            Arc::new(editor_model::time::FakeClock::new()),
+        );
+        let arc: Arc<Mutex<dyn editor_model::EditorSessionPort>> =
+            Arc::new(Mutex::new(session));
+        let root =
+            editor_model::ports::CompositionRoot::new().with_editor_session(arc);
+        editor_model::ports::install_composition_root(root.clone());
+        let (mut app, player) = flat_app(false);
+        app.world_mut()
+            .insert_resource(crate::ports_bridge::PortsRoot(root));
+        enter_ready(&mut app);
+        app.world_mut().spawn((
+            Camera2d,
+            Transform::from_translation(Vec3::new(40.0, 9.0, 999.0)),
+        ));
+        let x0 = player_x(&app, player);
+
+        frame_input(&mut app, TickInput::RIGHT);
+        let snap = play_tick_inspection(app.world());
+        assert_eq!(snap["phase"], "ready", "snapshot: {snap}");
+        assert_eq!(snap["paused"], false);
+        assert_eq!(snap["input"]["right"], true, "held input visible: {snap}");
+        assert_eq!(snap["actor"]["name"], "Player");
+        assert!(
+            snap["actor"]["x"].as_f64().expect("actor x") > x0 as f64,
+            "actor moved with held RIGHT: {snap}"
+        );
+        assert_eq!(snap["camera"]["x"], 40.0, "camera pose visible: {snap}");
+        assert_eq!(snap["resources"]["total_pickups"], 1);
+        assert_eq!(
+            snap["transient"],
+            serde_json::json!(["tick", "actor", "camera", "input", "resources"])
+        );
+        assert_eq!(
+            snap["persistent"],
+            serde_json::json!(["document", "selection", "zoom", "history"])
+        );
+
+        // Bridge pause: frames freeze even with RIGHT held.
+        queue_play_paused(true);
+        frame_input(&mut app, TickInput::RIGHT);
+        let tick_paused = app.world().resource::<MatchState>().tick;
+        frame_input(&mut app, TickInput::RIGHT);
+        assert_eq!(
+            app.world().resource::<MatchState>().tick,
+            tick_paused,
+            "queued pause freezes ticks"
+        );
+
+        // One queued step: exactly one tick, input held through it.
+        queue_play_step();
+        frame_input(&mut app, TickInput::RIGHT);
+        assert_eq!(
+            app.world().resource::<MatchState>().tick,
+            tick_paused + 1,
+            "one queued step = exactly one tick"
+        );
+        // The frame-end publisher refreshed the bridge snapshot.
+        let published = crate::preview_inspector::get_play_tick_inspection();
+        assert_eq!(published["tick"], tick_paused + 1, "published: {published}");
+        assert_eq!(published["paused"], true);
+        assert_eq!(published["input"]["right"], true);
+
+        // No new request: still frozen, no replayed step.
+        frame_input(&mut app, TickInput::NONE);
+        assert_eq!(app.world().resource::<MatchState>().tick, tick_paused + 1);
+
+        // Resume through the bridge queue.
+        queue_play_paused(false);
+        frame_input(&mut app, TickInput::RIGHT);
+        assert_eq!(app.world().resource::<MatchState>().tick, tick_paused + 2);
+    }
+
+    #[test]
+    fn second_enter_starts_without_previous_deltas_events_or_keys() {
+        install_test_session();
+        let (mut app, player) = flat_app(false);
+        enter_ready(&mut app);
+        frame_input(&mut app, TickInput::RIGHT);
+        frame_input(&mut app, TickInput::RIGHT);
+        assert!(player_x(&app, player) > -200.0, "attempt 1 moved");
+
+        // Residue of run 1: a pending delta, an activation event
+        // and a physically held key.
+        let pushed = crate::ports_bridge::with_session_mut(|sess| {
+            sess.runtime_delta_buffer_mut().push_back(editor_model::RuntimeDelta {
+                instance_id: "stale".to_string(),
+                target_local_id: String::new(),
+                component_type_id: crate::schema::ComponentTypeId::new("editor.Transform2D"),
+                field_path: "translation.x".to_string(),
+                baseline_value: serde_json::json!(0.0),
+                runtime_value: serde_json::json!(99.0),
+                captured_at_ms: 1,
+                apply_back_eligible: true,
+            });
+            sess.logic_activation_ring_mut().push_back(
+                editor_model::logic_activation::LogicActivationEvent {
+                    node_id: "stale-node".to_string(),
+                    triggered_at_ms: 1,
+                    payload_summary: None,
+                },
+            );
+        });
+        assert_eq!(pushed, Some(()));
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::ArrowRight);
+
+        enter_ready(&mut app);
+
+        let (deltas, events) = crate::ports_bridge::with_session_mut(|sess| {
+            (
+                sess.runtime_delta_buffer().len(),
+                sess.logic_activation_ring().len(),
+            )
+        })
+        .expect("test session installed");
+        assert_eq!(deltas, 0, "second run: no pending deltas from run 1");
+        assert_eq!(events, 0, "second run: no activation events from run 1");
+        assert!(
+            !app.world()
+                .resource::<ButtonInput<KeyCode>>()
+                .pressed(KeyCode::ArrowRight),
+            "second run: no held key survives the restart"
+        );
+        let state = app.world().resource::<MatchState>();
+        assert_eq!(state.attempt, 2, "restart is attempt 2");
+        assert_eq!(state.score, 0, "second run: fresh score");
+        assert!(
+            (player_x(&app, player) - (-200.0)).abs() < 0.001,
+            "second run: actor back at the authored spawn"
+        );
+    }
+
+    #[test]
+    fn discarding_runtime_deltas_preserves_document_and_empties_buffer() {
+        install_test_session();
+        let seeded = crate::ports_bridge::with_session_mut(|sess| {
+            for i in 0..2 {
+                sess.runtime_delta_buffer_mut().push_back(editor_model::RuntimeDelta {
+                    instance_id: format!("inst{i}"),
+                    target_local_id: String::new(),
+                    component_type_id: crate::schema::ComponentTypeId::new(
+                        "editor.Transform2D",
+                    ),
+                    field_path: "translation.x".to_string(),
+                    baseline_value: serde_json::json!(0.0),
+                    runtime_value: serde_json::json!(5.0),
+                    captured_at_ms: 7,
+                    apply_back_eligible: true,
+                });
+            }
+        });
+        assert_eq!(seeded, Some(()));
+
+        assert_eq!(discard_runtime_deltas(), 2, "both pending deltas dropped");
+        let remaining = crate::ports_bridge::with_session_mut(|sess| {
+            sess.runtime_delta_buffer().len()
+        });
+        assert_eq!(remaining, Some(0), "cancel leaves an empty buffer");
+        assert_eq!(discard_runtime_deltas(), 0, "second discard is a no-op");
     }
 
     // ─── TASK-630 (SES-02): declarative screen stack over the attempt ──
