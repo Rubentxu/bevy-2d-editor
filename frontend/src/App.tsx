@@ -45,6 +45,7 @@ import { studioBackgroundReason } from "./components/StudioWindow";
 import CheatSheet from "./components/CheatSheet";
 import type { NavigationTarget } from "./types/navigation";
 import type { CodeEditorActions } from "./components/CodeEditor";
+import type { CodeEditorReturnSession } from "./hooks/code-file-intent";
 
 const LogicGraphEditor = lazy(() => import("./components/LogicGraphEditor"));
 import { useCanvasViewport } from "./hooks/useCanvasViewport";
@@ -418,6 +419,10 @@ function AppInner() {
   const [codeDirty, setCodeDirty] = useState(false);
   const [codeFileName, setCodeFileName] = useState<string | null>(null);
   const codeActionsRef = useRef<CodeEditorActions | null>(null);
+  // TASK-781: return session (last active file + cursor) held
+  // above CodeEditor, which unmounts on every mode exit, so
+  // returning to code mode recovers the file and cursor.
+  const codeSessionRef = useRef<CodeEditorReturnSession | null>(null);
   const handleCodeDirtyChange = useCallback(
     (dirty: boolean, fileName: string | null) => {
       setCodeDirty((prev) => (prev === dirty ? prev : dirty));
@@ -870,6 +875,11 @@ function AppInner() {
       discard: async () => {
         await codeActionsRef.current?.discard();
       },
+      // TASK-781: cancelling the code-leave guard returns
+      // keyboard focus to the editor surface.
+      focusEditor: () => {
+        codeActionsRef.current?.focusEditor?.();
+      },
     },
     entities: scene?.entities ?? [],
     sceneFeature,
@@ -1097,6 +1107,7 @@ function AppInner() {
       logicGraphEntries,
       onCodeDirtyChange: handleCodeDirtyChange,
       registerCodeActions,
+      codeSessionRef,
       handlers,
       editorCommands,
     });

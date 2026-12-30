@@ -16,7 +16,12 @@ import type { SourceFile } from "../services/code-files";
 import PromptDialog from "./PromptDialog";
 import ConfirmDialog from "./ConfirmDialog";
 import CodeUnsavedChangesDialog from "./CodeUnsavedChangesDialog";
-import { PendingIntentGate } from "../hooks/code-file-intent";
+import {
+  PendingIntentGate,
+  clampSelectionOffsets,
+  decideSessionRestore,
+  type CodeEditorReturnSession,
+} from "../hooks/code-file-intent";
 import type { NavigationTarget } from "../types/navigation";
 
 /**
@@ -29,6 +34,16 @@ import type { NavigationTarget } from "../types/navigation";
 export interface CodeEditorActions {
   save: () => Promise<void>;
   discard: () => Promise<void>;
+  /**
+   * TASK-781: return keyboard focus to the editor surface.
+   * The composition root calls this after the code-leave
+   * guard settles by cancel, so cancelling a tool change
+   * lands the user back in their draft — cursor and
+   * selection intact — instead of on the tab that opened
+   * the dialog. Optional: compositions without the editor
+   * simply skip the restore.
+   */
+  focusEditor?: () => void;
   /**
    * TASK-523: live draft snapshot for project-backup export — the
    * exact text/dirty state of the active file (render-mirrored ref,
@@ -76,6 +91,15 @@ export interface CodeEditorProps {
    * current file, dropping edits by explicit user choice.
    */
   registerCodeActions?: (actions: CodeEditorActions | null) => void;
+  /**
+   * TASK-781: return-session slot held by the composition
+   * root (this editor unmounts on every mode exit). The
+   * editor mirrors the active file + cursor here on every
+   * selection change and reopens that file at that cursor
+   * on the next mount. Optional: isolated mounts fall back
+   * to a mount-local slot (no cross-mode memory).
+   */
+  codeSessionRef?: { current: CodeEditorReturnSession | null };
 }
 
 /**
@@ -95,12 +119,20 @@ export interface CodeEditorProps {
  * (`.dock-center-canvas`) exists the whole surface portals into it;
  * in compact layout (center unmounted on the Outline tab) it renders
  * in place at full width as before.
+ *
+ * TASK-781: leaving code mode and coming back recovers the
+ * active file and cursor from the return session held above
+ * this component; cancelling the unsaved-changes guard
+ * (Escape included) hands focus back to this surface; Tab
+ * and Shift+Tab traverse out of the editor to the file list
+ * and document tabs instead of trapping the keyboard user.
  */
 export default function CodeEditor({
   navigationTarget,
   onEditorReady,
   onDirtyChange,
   registerCodeActions,
+  codeSessionRef,
 }: CodeEditorProps = {}) {
   const {
     files,
@@ -119,6 +151,27 @@ export default function CodeEditor({
 
   // EditorView ref for programmatic scroll navigation
   const viewRef = useRef<EditorView | null>(null);
+
+  // TASK-781: return-session slot (see the prop doc). The
+  // internal fallback keeps isolated mounts working without
+  // cross-mode memory; the composition root supplies the
+  // durable slot so the file + cursor survive unmount.
+  const internalSessionRef = useRef<CodeEditorReturnSession | null>(null);
+  const sessionRef = codeSessionRef ?? internalSessionRef;
+
+  // TASK-781: focus back into the editor after a guard dialog
+  // settles by cancel. The dialog restores focus to its
+  // opener on unmount and re-asserts it one frame later
+  // (TASK-42 backstop in useDialogKeyboard); landing two
+  // frames out puts the editor last in that settle order,
+  // so the user resumes typing in the draft they kept.
+  const focusEditor = useCallback(() => {
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        viewRef.current?.focus();
+      });
+    });
+  }, []);
 
   // TASK-134 (F3): portal target — the center dock canvas region,
   // rendered by CenterDock next to this dock-mounted surface. This
@@ -198,9 +251,10 @@ export default function CodeEditor({
         // now protects the draft on ordinary opens.
         if (id) await openRef.current(id, { forceReload: true });
       },
+      focusEditor,
     });
     return () => registerCodeActions?.(null);
-  }, [registerCodeActions]);
+  }, [registerCodeActions, focusEditor]);
 
   // On unmount the dirty report must not linger in the composition
   // root (the guard already resolved before any guarded unmount).
@@ -230,6 +284,68 @@ export default function CodeEditor({
       // Line number out of range — ignore
     }
   }, [navigationTarget, onEditorReady]);
+
+  // TASK-781: returning to code mode recovers the file left
+  // open. A fresh mount starts with no active file; when the
+  // return session names one (and no jump-to-source for a
+  // different file owns the landing), reopen it once. The
+  // latch is per mount: a failed reopen (file removed while
+  // away) surfaces through the hook error and never retries
+  // in a loop.
+  const restoreAttemptedRef = useRef(false);
+  const pendingRestoreRef = useRef<CodeEditorReturnSession | null>(null);
+  useEffect(() => {
+    if (restoreAttemptedRef.current) return;
+    const session = sessionRef.current;
+    if (
+      decideSessionRestore({
+        sessionFileId: session?.fileId ?? null,
+        navigationFileId: navigationTarget?.fileId ?? null,
+        activeFileId: currentId,
+      }) !== "restore" ||
+      !session
+    ) {
+      return;
+    }
+    restoreAttemptedRef.current = true;
+    pendingRestoreRef.current = session;
+    void open(session.fileId).catch(() => undefined);
+  }, [currentId, navigationTarget, open, sessionRef]);
+
+  // TASK-781: land the remembered cursor on the reopened
+  // file. Runs once the open has applied (active id and text
+  // committed, view created); offsets clamp into the
+  // reopened document, which may have shrunk while away. The
+  // pending restore stays armed until the editor first gains
+  // focus (see the focus handler in the extensions below):
+  // Tabbing into the surface collapses the DOM selection
+  // before CodeMirror syncs it, so the apply-time dispatch
+  // alone does not survive a keyboard entry.
+  const restoreDispatchedRef = useRef(false);
+  useEffect(() => {
+    const pending = pendingRestoreRef.current;
+    if (!pending || restoreDispatchedRef.current) return;
+    if (currentId === null) return;
+    if (currentId !== pending.fileId) {
+      pendingRestoreRef.current = null;
+      return;
+    }
+    const view = viewRef.current;
+    if (!view) return;
+    restoreDispatchedRef.current = true;
+    const { anchor, head } = clampSelectionOffsets(
+      pending.anchor,
+      pending.head,
+      view.state.doc.length,
+    );
+    const main = view.state.selection.main;
+    if (main.anchor !== anchor || main.head !== head) {
+      view.dispatch({
+        selection: { anchor, head },
+        effects: EditorView.scrollIntoView(anchor, { y: "center" }),
+      });
+    }
+  }, [currentId, content]);
 
   // Error toast visibility
   const [errorVisible, setErrorVisible] = useState(false);
@@ -316,8 +432,75 @@ export default function CodeEditor({
     [setContent, content],
   );
 
+  // TASK-781: mirror the live cursor into the return session
+  // on every selection/text change (ref write only — no
+  // re-render), so leaving and returning to code mode lands
+  // on the same file at the same cursor.
+  const sessionListener = useMemo(
+    () =>
+      EditorView.updateListener.of((update) => {
+        if (!update.selectionSet && !update.docChanged) return;
+        const fileId = currentIdForDiscardRef.current;
+        if (!fileId) return;
+        const sel = update.state.selection.main;
+        sessionRef.current = {
+          fileId,
+          anchor: sel.anchor,
+          head: sel.head,
+        };
+      }),
+    [sessionRef],
+  );
+
+  // TASK-781 AC3: Tab/Shift+Tab leave the editor for the
+  // surrounding chrome instead of CodeMirror's default
+  // indent commands, which trap keyboard users inside the
+  // surface with no way back to the file list or the
+  // document tabs. The view enables tab-focus mode on
+  // creation (see onCreateEditor), CodeMirror's sanctioned
+  // switch: Tab bindings go away and the browser's own
+  // focus order takes over. Indentation stays available
+  // via Ctrl+[ / Ctrl+].
+  const tabTraverse = useMemo(
+    () =>
+      EditorView.domEventHandlers({
+        // TASK-781: first keyboard/programmatic focus after a
+        // return-restore re-applies the remembered selection
+        // (Tab entry collapses the DOM selection first). A
+        // pointer press wins instead: mousedown disarms the
+        // pending restore below, so a click places the caret
+        // exactly where the user clicked.
+        focus(_event, view) {
+          const pending = pendingRestoreRef.current;
+          if (!pending) return false;
+          pendingRestoreRef.current = null;
+          if (currentIdForDiscardRef.current !== pending.fileId) {
+            return false;
+          }
+          const { anchor, head } = clampSelectionOffsets(
+            pending.anchor,
+            pending.head,
+            view.state.doc.length,
+          );
+          const main = view.state.selection.main;
+          if (main.anchor !== anchor || main.head !== head) {
+            view.dispatch({ selection: { anchor, head } });
+          }
+          return false;
+        },
+        mousedown() {
+          pendingRestoreRef.current = null;
+          return false;
+        },
+      }),
+    [],
+  );
+
   // Extensions for CodeMirror: Rust language + VS Code dark theme.
-  const extensions = useMemo<Extension[]>(() => [rust()], []);
+  const extensions = useMemo<Extension[]>(
+    () => [rust(), sessionListener, tabTraverse],
+    [sessionListener, tabTraverse],
+  );
 
   const runCreate = useCallback(
     async (name: string, force: boolean) => {
@@ -433,7 +616,10 @@ export default function CodeEditor({
   const handlePendingCancel = useCallback(() => {
     pendingGateRef.current?.cancel();
     syncPendingFromGate();
-  }, [syncPendingFromGate]);
+    // TASK-781: the draft, cursor and selection never left
+    // the editor — hand keyboard focus back to it.
+    focusEditor();
+  }, [syncPendingFromGate, focusEditor]);
 
   const handleDeleteFile = useCallback(
     (id: string) => {
@@ -668,6 +854,10 @@ export default function CodeEditor({
               basicSetup={true}
               onCreateEditor={(view) => {
                 viewRef.current = view;
+                // TASK-781 AC3: never trap the keyboard user
+                // in the surface — Tab/Shift+Tab traverse to
+                // the surrounding chrome (browser order).
+                view.setTabFocusMode(true);
               }}
             />
           </div>
@@ -737,6 +927,21 @@ function FileListItem({ file, isActive, onOpen, onDelete }: FileListItemProps) {
   return (
     <div
       onClick={onOpen}
+      onKeyDown={(e) => {
+        // TASK-781 AC3: the file list is keyboard operable —
+        // Tab reaches an entry, Enter/Space opens it (same
+        // activation as the click).
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          onOpen();
+        }
+      }}
+      tabIndex={0}
+      role="button"
+      aria-label={`Open ${file.name}`}
+      aria-current={isActive || undefined}
+      data-testid="code-file-item"
+      data-file-id={file.id}
       style={{
         padding: "6px 8px",
         cursor: "pointer",

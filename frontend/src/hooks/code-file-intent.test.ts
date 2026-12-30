@@ -43,7 +43,10 @@
 
 import {
   PendingIntentGate,
+  clampSelectionOffsets,
   decideCreateAutoOpen,
+  decideSaveConflict,
+  decideSessionRestore,
   decideDeleteApply,
   decideDiagnosticPublish,
   decideDraftDiagnosticPublish,
@@ -1130,6 +1133,116 @@ async function proofStayPolicyDeferred(): Promise<void> {
   );
 }
 
+// ── TASK-781: save conflict + return-session restore ─────────────────
+
+function proofSaveConflictAndReturn(): void {
+  // Normal save: storage still holds the last-saved text.
+  eq(
+    decideSaveConflict({
+      storedContent: "saved",
+      lastSavedContent: "saved",
+      snapshot: "draft",
+    }),
+    "proceed",
+    "781 conflict: untouched storage proceeds",
+  );
+  // External writer landed exactly the snapshot being saved.
+  eq(
+    decideSaveConflict({
+      storedContent: "draft",
+      lastSavedContent: "saved",
+      snapshot: "draft",
+    }),
+    "proceed",
+    "781 conflict: storage already at the snapshot proceeds",
+  );
+  // External writer moved the file underneath the draft.
+  eq(
+    decideSaveConflict({
+      storedContent: "external",
+      lastSavedContent: "saved",
+      snapshot: "draft",
+    }),
+    "conflict",
+    "781 conflict: storage moved away from both refuses",
+  );
+  // Clean repeat save (snapshot == last-saved) still proceeds
+  // when storage matches; a moved file conflicts even clean.
+  eq(
+    decideSaveConflict({
+      storedContent: "external",
+      lastSavedContent: "saved",
+      snapshot: "saved",
+    }),
+    "conflict",
+    "781 conflict: clean save over moved storage refuses",
+  );
+
+  // Return restore: remembered file into an empty editor.
+  eq(
+    decideSessionRestore({
+      sessionFileId: "a",
+      navigationFileId: null,
+      activeFileId: null,
+    }),
+    "restore",
+    "781 restore: remembered file into empty editor restores",
+  );
+  eq(
+    decideSessionRestore({
+      sessionFileId: null,
+      navigationFileId: null,
+      activeFileId: null,
+    }),
+    "skip",
+    "781 restore: no session (first ever mount) skips",
+  );
+  eq(
+    decideSessionRestore({
+      sessionFileId: "a",
+      navigationFileId: null,
+      activeFileId: "b",
+    }),
+    "skip",
+    "781 restore: a file already active skips",
+  );
+  eq(
+    decideSessionRestore({
+      sessionFileId: "a",
+      navigationFileId: "b",
+      activeFileId: null,
+    }),
+    "skip",
+    "781 restore: jump-to-source for another file keeps ownership",
+  );
+  eq(
+    decideSessionRestore({
+      sessionFileId: "a",
+      navigationFileId: "a",
+      activeFileId: null,
+    }),
+    "restore",
+    "781 restore: jump-to-source for the same file restores",
+  );
+
+  // Cursor offsets clamp into the reopened document.
+  eq(
+    clampSelectionOffsets(3, 9, 20),
+    { anchor: 3, head: 9 },
+    "781 clamp: in-range offsets unchanged",
+  );
+  eq(
+    clampSelectionOffsets(30, 25, 20),
+    { anchor: 20, head: 20 },
+    "781 clamp: offsets past a shrunk document clamp to its end",
+  );
+  eq(
+    clampSelectionOffsets(-4, 0, 20),
+    { anchor: 0, head: 0 },
+    "781 clamp: negative offsets clamp to the start",
+  );
+}
+
 // ── main ─────────────────────────────────────────────────────────────
 
 async function main(): Promise<void> {
@@ -1143,6 +1256,7 @@ async function main(): Promise<void> {
   await proofDraftDiagnosticsAndDirty();
   await proofDeleteLandingAndOrder();
   await proofStayPolicyDeferred();
+  proofSaveConflictAndReturn();
   console.log(`CODE-FILE-INTENT NODE PROOF: PASS (${assertions} assertions)`);
 }
 

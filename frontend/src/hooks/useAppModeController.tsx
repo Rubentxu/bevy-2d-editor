@@ -26,6 +26,7 @@ import {
   type RevertHistoryBinding,
 } from "../services/override-revert-undo";
 import type { NavigationTarget } from "../types/navigation";
+import type { CodeEditorReturnSession } from "./code-file-intent";
 import type {
   SceneAssetCatalogEntry,
   SceneAssetDocument,
@@ -118,6 +119,9 @@ export interface AppModeControllerContext {
       discard: () => Promise<void>;
     } | null,
   ) => void;
+  // TASK-781: return session (last code file + cursor) held
+  // by the composition root across code-mode unmounts.
+  codeSessionRef?: { current: CodeEditorReturnSession | null };
 
   // Handlers (for editor-mode panel wiring)
   handlers: SceneHandlers;
@@ -210,6 +214,7 @@ export function useAppModeController(
     logicGraphEntries,
     onCodeDirtyChange,
     registerCodeActions,
+    codeSessionRef,
     handlers,
     onSetLogicBinding,
     onRemoveLogicBinding,
@@ -396,6 +401,7 @@ export function useAppModeController(
                 onEditorReady={() => setPendingNavigation(null)}
                 onDirtyChange={onCodeDirtyChange}
                 registerCodeActions={registerCodeActions}
+                codeSessionRef={codeSessionRef}
               />
             </Suspense>
           </ErrorBoundary>
@@ -448,6 +454,7 @@ export function useAppModeController(
       placeInstance,
       onCodeDirtyChange,
       registerCodeActions,
+      codeSessionRef,
       editorCommands,
       sceneLibraryOpen,
       onToggleSceneLibrary,

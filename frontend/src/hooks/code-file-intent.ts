@@ -28,6 +28,14 @@
  *   intention must still be the latest), save/delete ordering by
  *   `decideSaveWriteAfterDelete` over one shared mutation tail,
  *   and re-clicking the active file by `decideOpenRequest`.
+ * - TASK-781: an external write racing the draft is a save
+ *   conflict (`decideSaveConflict`): storage moved away from
+ *   both the last-saved text and the snapshot being written, so
+ *   the write must not overwrite it — the draft is kept and the
+ *   cause surfaces instead. Returning to code mode after a
+ *   save-and-leave recovers the last file and cursor
+ *   (`decideSessionRestore`, offsets clamped to the reopened
+ *   document by `clampSelectionOffsets`).
  * - The unsaved-changes dialog resolving exactly once.
  *   `PendingIntentGate` models pending → resolving → settled
  *   per intention id. Cancel/Escape settle immediately, so a
@@ -204,6 +212,76 @@ export function decideOpenRequest(args: {
   if (args.requestedId === args.activeId) return "keep-active";
   if (args.dirty) return "refuse-dirty";
   return "issue";
+}
+
+export type SaveConflictDecision = "conflict" | "proceed";
+
+/**
+ * TASK-781: may a save overwrite storage? The caller re-reads
+ * the stored text at write time and compares it against the
+ * draft's last-saved text and the snapshot about to be written.
+ * Storage still holding the last-saved text is the normal
+ * case; storage already holding the snapshot (an external
+ * writer landed the same text) loses nothing by the write.
+ * Anything else moved underneath the draft: refuse, keep the
+ * draft, and surface the conflict instead of clobbering.
+ */
+export function decideSaveConflict(args: {
+  storedContent: string;
+  lastSavedContent: string;
+  snapshot: string;
+}): SaveConflictDecision {
+  if (args.storedContent === args.lastSavedContent) return "proceed";
+  if (args.storedContent === args.snapshot) return "proceed";
+  return "conflict";
+}
+
+/**
+ * TASK-781: where code mode was left — the active file and its
+ * cursor/selection offsets. Held above the editor (which
+ * unmounts on every mode exit) so returning reopens the same
+ * file at the same cursor; null until a file was ever active.
+ */
+export interface CodeEditorReturnSession {
+  fileId: string;
+  anchor: number;
+  head: number;
+}
+
+export type SessionRestoreDecision = "restore" | "skip";
+
+/**
+ * TASK-781: may a fresh code-mode mount reopen the remembered
+ * file? Only into an empty editor (no file active yet, no
+ * navigation target for a different file in flight) — a
+ * jump-to-source landing for another file keeps ownership of
+ * the landing, exactly as before.
+ */
+export function decideSessionRestore(args: {
+  sessionFileId: string | null;
+  navigationFileId: string | null;
+  activeFileId: string | null;
+}): SessionRestoreDecision {
+  if (args.sessionFileId === null) return "skip";
+  if (args.activeFileId !== null) return "skip";
+  if (
+    args.navigationFileId !== null &&
+    args.navigationFileId !== args.sessionFileId
+  ) {
+    return "skip";
+  }
+  return "restore";
+}
+
+/** Clamp remembered cursor offsets into a reopened document. */
+export function clampSelectionOffsets(
+  anchor: number,
+  head: number,
+  docLength: number,
+): { anchor: number; head: number } {
+  const clamp = (value: number): number =>
+    Math.max(0, Math.min(value, docLength));
+  return { anchor: clamp(anchor), head: clamp(head) };
 }
 
 export function saveAttemptKey(

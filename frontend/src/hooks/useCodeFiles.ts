@@ -11,6 +11,7 @@ import { useToastsOptional } from "./useToasts";
 import {
   decideCreateAutoOpen,
   decideDeleteApply,
+  decideSaveConflict,
   decideDiagnosticPublish,
   decideDraftDiagnosticPublish,
   decideOpenApply,
@@ -105,6 +106,11 @@ import {
  *   file while another open is in flight is an explicit stay:
  *   it supersedes the pending intention and keeps the draft
  *   (`decideOpenRequest`, TASK-518 AC3).
+ * - TASK-781: the strict save re-reads storage at write time
+ *   (`decideSaveConflict`): an external write that moved the
+ *   file away from both the last-saved text and the snapshot
+ *   refuses the overwrite, keeps the draft and publishes the
+ *   conflict through the same exact-revision diagnostic rules.
  */
 /** Options for `open`: `forceReload` skips the dirty guard (explicit discard/reload). */
 export interface OpenOptions {
@@ -417,6 +423,35 @@ export function useCodeFiles() {
         const message =
           "The active source file was removed before the save could run.";
         publishDraftDiagnostic(issued.draftId, message);
+        throw new Error(message);
+      }
+      // TASK-781: external-change guard. Re-read storage at
+      // write time; if another writer moved the file away from
+      // both the last-saved text and this snapshot, refuse the
+      // overwrite — the draft stays in the editor and the
+      // conflict surfaces (the dialog, when present, re-arms
+      // through the same rejection). A failed re-read (missing
+      // file, bridge hiccup) decides nothing: the write below
+      // keeps its create/overwrite semantics and surfaces its
+      // own cause.
+      let stored: Awaited<ReturnType<typeof readSourceFile>> | null = null;
+      try {
+        stored = await readSourceFile(id);
+      } catch {
+        stored = null;
+      }
+      if (
+        stored?.ok &&
+        decideSaveConflict({
+          storedContent: stored.value,
+          lastSavedContent: snap.lastSavedContent,
+          snapshot,
+        }) === "conflict"
+      ) {
+        const message =
+          "The file changed on disk while you were editing. " +
+          "Your draft was kept; review the editor content before saving again.";
+        publishDiagnostic(issued, message);
         throw new Error(message);
       }
       let result: Awaited<ReturnType<typeof writeSourceFile>>;

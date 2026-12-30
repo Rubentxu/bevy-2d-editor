@@ -265,6 +265,12 @@ export interface CodeEditorApi {
   fileName?: string | null;
   save: () => Promise<void>;
   discard: () => Promise<void>;
+  /**
+   * TASK-781: return keyboard focus to the code editor after
+   * the leave guard settles by cancel. Optional: compositions
+   * without a mounted editor skip the restore.
+   */
+  focusEditor?: () => void;
 }
 
 /**
@@ -2650,7 +2656,12 @@ export function useSceneHandlers(ctx: SceneHandlersContext): SceneHandlers {
     // any save/discard flight still pending then finds its
     // continuation unclaimable when it completes (TASK-510).
     clearDocumentGuard();
-  }, [clearDocumentGuard]);
+    // TASK-781: the user stayed in code mode on purpose —
+    // put keyboard focus back in the editor draft (cursor
+    // and selection intact) instead of stranding it on the
+    // control that opened the dialog.
+    code.focusEditor?.();
+  }, [clearDocumentGuard, code]);
 
   // TASK-27 spike: document-tab activation. TASK-28: this is the
   // single guarded request — tabs, Ctrl+1..4, menus, palette and
