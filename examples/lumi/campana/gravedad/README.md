@@ -11,12 +11,12 @@ player empaquetado.
 
 ## Qué hay aquí
 
-| Parte | Ruta |
-|---|---|
-| Proyecto construible | `project/` (`project.json`, escenas, scripts, `resources/lumi.png`, `schemas/`, catálogo `campana.json`) |
-| Generador de escenas (byte-idéntico, `--check`) | `generar.py` |
-| Evidencia de la pasada de validación | `resultados-590.json` |
-| Validador (4 rutas + sondas AC3) | `scripts/validar-campana-590.mjs` (raíz del repo) |
+| Parte                                           | Ruta                                                                                                     |
+| ----------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| Proyecto construible                            | `project/` (`project.json`, escenas, scripts, `resources/lumi.png`, `schemas/`, catálogo `campana.json`) |
+| Generador de escenas (byte-idéntico, `--check`) | `generar.py`                                                                                             |
+| Evidencia de la pasada de validación            | `resultados-590.json`                                                                                    |
+| Validador (4 rutas + sondas AC3)                | `scripts/validar-campana-590.mjs` (raíz del repo)                                                        |
 
 Controller fijado por nivel (idéntico en los 8, declarado en el
 catálogo): `game.PlayerController` {speed 200, jump_force 400} +
@@ -40,16 +40,16 @@ Las cuatro rutas ganan los ocho niveles con resultado normalizado
 idéntico y trazas sin divergencia (sdk↔replay comparadas tick a
 tick; paquete contra sdk por RESULT):
 
-| Nivel | Seed | sdk (=replay) | paquete | Ápex salto |
-|---|---|---|---|---|
-| nivel-1 | 17 | win 3/3 · 37 ticks | win 3/3 · 37 | 10,2 |
-| nivel-2 | 23 | win 3/3 · 36 | win 3/3 · 36 | −9,8 |
-| nivel-3 | 31 | win 4/4 · 73 | win 4/4 · 73 | 10,2 |
-| nivel-4 | 41 | win 3/3 · 36 | win 3/3 · 36 | −99,8 |
-| nivel-5 | 53 | win 5/5 · 35 | win 5/5 · 35 | −99,8 |
-| nivel-6 | 62 | win 2/2 · 29 | win 2/2 · 29 | −99,8 |
-| nivel-7 | 71 | win 2/2 · 35 | win 2/2 · 35 | −99,8 |
-| nivel-8 | 83 | win 4/4 · 45 | win 4/4 · 45 | −99,8 |
+| Nivel   | Seed | sdk (=replay)      | paquete      | Ápex salto |
+| ------- | ---- | ------------------ | ------------ | ---------- |
+| nivel-1 | 17   | win 3/3 · 37 ticks | win 3/3 · 37 | 10,2       |
+| nivel-2 | 23   | win 3/3 · 36       | win 3/3 · 36 | −9,8       |
+| nivel-3 | 31   | win 4/4 · 73       | win 4/4 · 73 | 10,2       |
+| nivel-4 | 41   | win 3/3 · 36       | win 3/3 · 36 | −99,8      |
+| nivel-5 | 53   | win 5/5 · 35       | win 5/5 · 35 | −99,8      |
+| nivel-6 | 62   | win 2/2 · 29       | win 2/2 · 29 | −99,8      |
+| nivel-7 | 71   | win 2/2 · 35       | win 2/2 · 35 | −99,8      |
+| nivel-8 | 83   | win 4/4 · 45       | win 4/4 · 45 | −99,8      |
 
 Cadena in-engine en paquete: 8 RESULT + 7 `CAMPAIGN_ADVANCE` +
 `CAMPAIGN_COMPLETE campaign=lumi-gravedad completed=8/8`, progreso

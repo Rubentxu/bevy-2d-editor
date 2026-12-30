@@ -258,11 +258,7 @@ test("gravedad nivel-1 pickup_1 translation.x edited via GUI Inspector and expor
 
   // The GUI edit itself: hierarchy selection + Inspector field.
   await selectEntity(page, EDIT.entity);
-  await typeFieldEnter(
-    page,
-    "field-translation-x",
-    String(EDIT.to),
-  );
+  await typeFieldEnter(page, "field-translation-x", String(EDIT.to));
   await expect
     .poll(async () => transformX(await snapshot(page), EDIT.entity), {
       timeout: 15_000,
@@ -311,9 +307,7 @@ test("gravedad nivel-1 pickup_1 translation.x edited via GUI Inspector and expor
   for (const rel of exportedFiles) {
     if (!rel.endsWith(".json")) continue;
     try {
-      const doc = JSON.parse(
-        fs.readFileSync(path.join(guiCopy, rel), "utf8"),
-      );
+      const doc = JSON.parse(fs.readFileSync(path.join(guiCopy, rel), "utf8"));
       for (const e of doc.entities ?? []) {
         if (e.id !== EDIT.entity) continue;
         const comp = (e.components ?? []).find(
