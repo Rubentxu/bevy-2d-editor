@@ -1,9 +1,11 @@
 ---
 id: TASK-781
 title: Conservar el archivo y el cursor al volver del editor de código
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - mcode-goal
 created_date: '2026-12-29T10:46:02Z'
+updated_date: '2026-12-30T10:34:12Z'
 labels:
   - estudios-2d
   - código
@@ -35,3 +37,15 @@ Un responsable por tarea. Coordinar cambios compartidos antes de escribir. Mante
 - [ ] #2 La lectura por el agente tras guardar coincide con el contenido y la revisión persistidos. Cambiar la vista no concede ejecución de código.
 - [ ] #3 Simular conflicto externo y fallo de escritura. Mantener el borrador y devolver foco al editor. Probar Escape y navegación solo por teclado.
 <!-- AC:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+created: 2026-12-30T10:34:12Z
+
+---
+
+Reserved by mcode-goal on branch mcode/task-781 (worktree /var/tmp/mcode-781) for TASK-781 implementation. Base origin/main 6d0fb71.
+
+---
+<!-- COMMENTS:END -->
