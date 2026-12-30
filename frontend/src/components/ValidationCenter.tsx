@@ -1,8 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import {
   consumeValidationFocus,
+  formatValidationDiagnosticCopy,
   getAllValidationIssues,
   peekValidationFocus,
+  rememberValidationFocus,
+  resolveValidationIssueTarget,
   VALIDATION_FOCUS_EVENT,
   VALIDATION_NAVIGATE_EVENT,
   type ValidationFocusDetail,
@@ -328,6 +331,26 @@ function IssueDetail({
   onNavigate?: (issue: ValidationIssue) => void;
   onClose: () => void;
 }) {
+  const [copied, setCopied] = useState(false);
+  // TASK-787 AC3: "go to source" exists only when a resource
+  // actually resolves; otherwise the copiable diagnostic below is
+  // the whole deliverable and nothing gets opened.
+  const target = resolveValidationIssueTarget(issue);
+  const canNavigate = !!onNavigate && target.kind !== "none";
+
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(formatValidationDiagnosticCopy(issue));
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 2000);
+    } catch {
+      // Clipboard unavailable (permissions/insecure context): the
+      // diagnostic stays readable in the detail pane; never fake
+      // a copy success.
+      setCopied(false);
+    }
+  };
+
   return (
     <aside
       className="vc-detail"
@@ -388,13 +411,56 @@ function IssueDetail({
             </dd>
           </>
         )}
+        {issue.resource_ref && (
+          <>
+            <dt>Resource</dt>
+            <dd
+              className="vc-detail__ref-value"
+              data-testid="vc-detail-resource"
+            >
+              {issue.resource_ref}
+            </dd>
+          </>
+        )}
+        {issue.holder_ref && (
+          <>
+            <dt>Holder</dt>
+            <dd className="vc-detail__ref-value">{issue.holder_ref}</dd>
+          </>
+        )}
+        {issue.revision && (
+          <>
+            <dt>Revision</dt>
+            <dd
+              className="vc-detail__ref-value"
+              data-testid="vc-detail-revision"
+            >
+              {issue.revision}
+            </dd>
+          </>
+        )}
+        {issue.cause && (
+          <>
+            <dt>Cause</dt>
+            <dd className="vc-detail__ref-value" data-testid="vc-detail-cause">
+              {issue.cause}
+            </dd>
+          </>
+        )}
       </dl>
 
-      {onNavigate && (
-        <div className="vc-detail__actions">
+      <div className="vc-detail__actions">
+        {canNavigate && (
           <button
             className="vc-btn vc-btn--primary"
             onClick={() => {
+              // TASK-787 AC1: silently remember this diagnostic as
+              // the pending focus — after opening its resource and
+              // coming back (panel closed/reopened), the same
+              // issue is selected again instead of the first error.
+              // Silent (no focus event): the mounted center would
+              // consume an event-path request immediately.
+              rememberValidationFocus(issue);
               // Notify the already-mounted Inspector so it can focus the
               // affected field in place (TASK-31 AC3). Dispatched before
               // onNavigate selects the entity; the Inspector keeps the
@@ -403,18 +469,29 @@ function IssueDetail({
                 entityId: issue.affected_entity_id,
                 typeId: issue.affected_component_type_id,
                 fieldPath: issue.affected_field_path,
+                assetId: issue.affected_asset_id,
+                sceneId: issue.affected_scene_id,
+                resourceRef: issue.resource_ref,
+                holderRef: issue.holder_ref,
               };
               window.dispatchEvent(
                 new CustomEvent(VALIDATION_NAVIGATE_EVENT, { detail }),
               );
-              onNavigate(issue);
+              onNavigate?.(issue);
             }}
             data-testid="vc-detail-navigate"
           >
             Go to source
           </button>
-        </div>
-      )}
+        )}
+        <button
+          className="vc-btn"
+          onClick={() => void handleCopy()}
+          data-testid="vc-detail-copy"
+        >
+          {copied ? "Copied" : "Copy diagnostic"}
+        </button>
+      </div>
     </aside>
   );
 }
@@ -460,13 +537,30 @@ export default function ValidationCenter({ onClose, onNavigate }: Props) {
     return true;
   };
 
+  // TASK-787 AC3: per-fetch sequence. A fetch that finishes after
+  // a newer one started is dropped wholesale — its (older) issue
+  // list must never overwrite the newer one and resurrect an
+  // alert the newer pass already retired.
+  const fetchSeqRef = useRef(0);
+
   const fetchIssues = async () => {
+    const mySeq = ++fetchSeqRef.current;
     setLoading(true);
     setError(null);
     try {
       const result = await getAllValidationIssues();
+      if (mySeq !== fetchSeqRef.current) return;
       setIssues(result);
       issuesRef.current = result;
+      // TASK-787 AC2/AC3: reconcile the selection with this pass —
+      // refresh the selected issue object when it survives (same
+      // id, fresh revision/cause), retire the detail when the
+      // corrected alert is gone instead of resurrecting it from
+      // the stale snapshot.
+      if (selectedIssue) {
+        const fresh = result.find((i) => i.id === selectedIssue.id);
+        setSelectedIssue(fresh ?? null);
+      }
       const globalFocus = (window as unknown as Record<string, unknown>)
         .__focusedValidationIssueId;
       const pendingFocus = peekValidationFocus();
@@ -482,7 +576,14 @@ export default function ValidationCenter({ onClose, onNavigate }: Props) {
         if (
           !focused &&
           pendingFocus?.issue &&
-          pendingFocus.issue.id === wantedFocusId
+          pendingFocus.issue.id === wantedFocusId &&
+          // TASK-787 AC3: the snapshot fallback exists for one-shot
+          // local-registry issues (schema/AI) that a fetch can never
+          // re-read. A re-fetchable issue absent from this fresh
+          // pass was retired (e.g. corrected while away) — an older
+          // snapshot must not resurrect it.
+          (pendingFocus.issue.category === "schema" ||
+            pendingFocus.issue.category === "ai")
         ) {
           // One-shot registry issue already drained by the requesting
           // surface: open its detail from the event snapshot (the row
@@ -504,9 +605,12 @@ export default function ValidationCenter({ onClose, onNavigate }: Props) {
         setSelectedIssue(firstError);
       }
     } catch (e) {
+      if (mySeq !== fetchSeqRef.current) return;
       setError(e instanceof Error ? e.message : String(e));
     } finally {
-      setLoading(false);
+      if (mySeq === fetchSeqRef.current) {
+        setLoading(false);
+      }
     }
   };
 
@@ -524,7 +628,12 @@ export default function ValidationCenter({ onClose, onNavigate }: Props) {
       if (focusIssueById(detail.issueId, issuesRef.current)) {
         consumeValidationFocus(detail.issueId);
         consumedGlobalFocusRef.current = detail.issueId;
-      } else if (detail.issue) {
+      } else if (
+        detail.issue &&
+        (detail.issue.category === "schema" || detail.issue.category === "ai")
+      ) {
+        // TASK-787 AC3: same anti-resurrection rule as the mount
+        // fetch — snapshots only for one-shot local issues.
         selectIssue(detail.issue);
         consumeValidationFocus(detail.issueId);
         consumedGlobalFocusRef.current = detail.issueId;

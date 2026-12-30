@@ -34,11 +34,14 @@ import { __resetEditorGatewayForTests } from "./EditorGateway";
 import {
   decodeDiagnosticList,
   fetchSpriteIssues,
+  formatValidationDiagnosticCopy,
   getAllValidationIssues,
   getAllValidationIssuesResult,
   getValidationIssues,
   mapSpriteDiagnostics,
   registerSchemaIssue,
+  resolveValidationIssueTarget,
+  type ValidationIssue,
 } from "./validation-center";
 
 // ── tiny assertion helpers (same pattern as the other proofs) ───────
@@ -593,6 +596,92 @@ async function proofSourceGenerationsIncrease(): Promise<void> {
   );
 }
 
+// ── TASK-787 navigation target + copiable diagnostic ─────────────────
+
+function proofNavigation787(): void {
+  // Missing texture WITH the referencing entity (Rust producer now
+  // records it): the resolvable holder wins over the missing asset.
+  const withEntity = mapSpriteDiagnostics(
+    [{ asset: "ghost787.png", error: "entry not found", entity: "entity ent787" }],
+    [],
+    [],
+  );
+  eq(withEntity.length, 1, "787: one sprite-image issue mapped");
+  eq(
+    withEntity[0].affected_entity_id,
+    "ent787",
+    "787: sprite diagnostic carries the referencing entity",
+  );
+  eq(
+    resolveValidationIssueTarget(withEntity[0]),
+    { kind: "entity", entityId: "ent787" },
+    "787: missing texture resolves to its holder entity, not the missing asset",
+  );
+
+  // Legacy payload without entity: falls back to the asset itself.
+  const legacy = mapSpriteDiagnostics(
+    [{ asset: "ghost787.png", error: "entry not found" }],
+    [],
+    [],
+  );
+  eq(
+    resolveValidationIssueTarget(legacy[0]),
+    { kind: "asset", assetId: "ghost787.png" },
+    "787: entity-less sprite diagnostic resolves to its asset",
+  );
+
+  // Broken motion bond (doctor projection shape): rig wins over scene.
+  const motion: ValidationIssue = {
+    id: "doctor-dangling_reference-clip:walk_787[ghost_bone_787]->bone:ghost_bone_787",
+    severity: "error",
+    category: "other",
+    domain: "runtime",
+    code: "dangling_reference",
+    message: "clip track references a bone that does not exist in the skeleton",
+    affected_scene_id: "task787-scene",
+    resource_ref: "bone:ghost_bone_787",
+    holder_ref: "clip:walk_787",
+    revision: "rev-0123456789abcdef",
+    cause: "clip 'walk_787' track bone 'ghost_bone_787' scanned against skeleton bones",
+  };
+  eq(
+    resolveValidationIssueTarget(motion),
+    { kind: "rig", resourceRef: "bone:ghost_bone_787" },
+    "787: broken motion bond resolves to the Rig Studio",
+  );
+  const motionCopy = formatValidationDiagnosticCopy(motion);
+  check(
+    motionCopy.includes("code: dangling_reference") &&
+      motionCopy.includes("resource: bone:ghost_bone_787") &&
+      motionCopy.includes("holder: clip:walk_787") &&
+      motionCopy.includes("revision: rev-0123456789abcdef") &&
+      motionCopy.includes("cause: clip 'walk_787' track bone 'ghost_bone_787'"),
+    "787: copiable diagnostic carries code/resource/holder/revision/cause verbatim",
+  );
+
+  // No resolvable resource: target none, copy still complete.
+  const orphan: ValidationIssue = {
+    id: "schema-1",
+    severity: "error",
+    category: "schema",
+    domain: "code",
+    code: "task787_unresolvable",
+    message: "no reference anywhere",
+  };
+  eq(
+    resolveValidationIssueTarget(orphan),
+    { kind: "none" },
+    "787: issue without any reference resolves to none (opens nothing)",
+  );
+  const orphanCopy = formatValidationDiagnosticCopy(orphan);
+  check(
+    orphanCopy.includes("code: task787_unresolvable") &&
+      orphanCopy.includes("resource: (unresolved)") &&
+      orphanCopy.includes("message: no reference anywhere"),
+    "787: unresolvable diagnostic stays copiable with its code and message",
+  );
+}
+
 // ── main ─────────────────────────────────────────────────────────────
 
 async function main(): Promise<void> {
@@ -605,6 +694,7 @@ async function main(): Promise<void> {
   await proofPerSourcePartialFailures();
   await proofPrimaryFailureCarriesSecondaries();
   await proofSourceGenerationsIncrease();
+  proofNavigation787();
   console.log(
     `VALIDATION-CENTER NODE PROOF (TASK-675): PASS (${assertions} assertions)`,
   );

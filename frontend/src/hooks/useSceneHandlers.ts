@@ -23,6 +23,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { PendingIntentGate } from "./code-file-intent";
+import { resolveValidationIssueTarget } from "../services/validation-center";
 import type { EditorMode } from "../components/MenuBar";
 import type { DispatchResult } from "./useSceneState";
 import type { TilesetMetadata } from "../services/tilesets";
@@ -2817,36 +2818,49 @@ export function useSceneHandlers(ctx: SceneHandlersContext): SceneHandlers {
 
   const handleValidationCenterNavigate = useCallback(
     async (issue: import("../services/validation-center").ValidationIssue) => {
-      if (issue.affected_entity_id) {
-        workspace.setSelectedEntityId(issue.affected_entity_id);
-      } else if (issue.affected_asset_id) {
-        // TASK-28: through the guarded open-asset handler — the raw
-        // `__openSceneAssetFromSearch` bridge replaced a dirty
-        // asset in the slot with no prompt.
-        try {
-          await handleOpenAsset(issue.affected_asset_id);
-        } catch (e) {
-          console.warn("[App] open asset failed:", e);
-        }
-      } else if (issue.affected_scene_id) {
-        // TASK-28: scene navigation defers behind a dirty
-        // asset/code guard like a scene-tab activation, and goes
-        // through switchSceneNow so the backend dirty-scene prompt
-        // applies instead of a raw switch.
-        if (guardDialogOpen) return;
-        if (
-          deferSceneTarget({ type: "scene", sceneId: issue.affected_scene_id })
-        ) {
+      // TASK-787: resolve the owning surface by reference first.
+      // An issue whose resource does not resolve (`none`) opens
+      // nothing — the view keeps its copiable diagnostic instead
+      // of landing on an unrelated entity (previously the code
+      // mode fallback).
+      const target = resolveValidationIssueTarget(issue);
+      switch (target.kind) {
+        case "entity":
+          workspace.setSelectedEntityId(target.entityId);
           return;
-        }
-        try {
-          const switched = await switchSceneNow(issue.affected_scene_id);
-          if (switched) requestMode("scene");
-        } catch (e) {
-          console.warn("[App] scene switch failed:", e);
-        }
-      } else {
-        requestMode("code");
+        case "rig":
+          // TASK-787 AC1: a broken motion bond (clip track → missing
+          // bone) opens the Rig Studio that owns the clip, idempotently.
+          latestCtxRef.current.dialogs.setRigStudioOpen(true);
+          return;
+        case "asset":
+          // TASK-28: through the guarded open-asset handler — the raw
+          // `__openSceneAssetFromSearch` bridge replaced a dirty
+          // asset in the slot with no prompt.
+          try {
+            await handleOpenAsset(target.assetId);
+          } catch (e) {
+            console.warn("[App] open asset failed:", e);
+          }
+          return;
+        case "scene":
+          // TASK-28: scene navigation defers behind a dirty
+          // asset/code guard like a scene-tab activation, and goes
+          // through switchSceneNow so the backend dirty-scene prompt
+          // applies instead of a raw switch.
+          if (guardDialogOpen) return;
+          if (deferSceneTarget({ type: "scene", sceneId: target.sceneId })) {
+            return;
+          }
+          try {
+            const switched = await switchSceneNow(target.sceneId);
+            if (switched) requestMode("scene");
+          } catch (e) {
+            console.warn("[App] scene switch failed:", e);
+          }
+          return;
+        case "none":
+          return;
       }
     },
     [

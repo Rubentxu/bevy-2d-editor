@@ -28,7 +28,14 @@ export interface ValidationIssue {
   severity: "error" | "warning" | "info";
   /** Granular category as reported by the source. */
   category:
-    "catalog" | "override" | "export" | "schema" | "dirty" | "logic" | "ai";
+    | "catalog"
+    | "override"
+    | "export"
+    | "schema"
+    | "dirty"
+    | "logic"
+    | "ai"
+    | "other";
   /** Spec grouping dimension (scene / asset / logic / code / runtime / ai). */
   domain: "scene" | "asset" | "logic" | "code" | "runtime" | "ai";
   /** Machine-readable issue code (e.g. "orphaned_index", "missing_entity"). */
@@ -45,6 +52,19 @@ export interface ValidationIssue {
   affected_component_type_id?: string;
   /** Dotted field path of the affected field, e.g. "translation.x" (TASK-31 AC3). */
   affected_field_path?: string;
+  /**
+   * Typed `kind:id` reference of the resource this diagnostic
+   * points at (TASK-787): the missing target of a dangling
+   * reference, else the holder. Mirrors the Rust
+   * `ValidationIssue.resource_ref` the doctor projection emits.
+   */
+  resource_ref?: string;
+  /** Typed `kind:id` reference of the artifact holding the defect (TASK-787). */
+  holder_ref?: string;
+  /** Revision token of the diagnosed state (TASK-787); the same token the agentic doctor query reports. */
+  revision?: string;
+  /** Measured cause trail, verbatim from the producer (TASK-787). */
+  cause?: string;
 }
 
 /**
@@ -59,6 +79,93 @@ export interface ValidationNavigateDetail {
   entityId?: string;
   typeId?: string;
   fieldPath?: string;
+  /** Asset the diagnostic points at, when the target is an asset (TASK-787). */
+  assetId?: string;
+  /** Scene the diagnostic belongs to (TASK-787). */
+  sceneId?: string;
+  /** Typed `kind:id` resource reference (TASK-787). */
+  resourceRef?: string;
+  /** Typed `kind:id` holder reference (TASK-787). */
+  holderRef?: string;
+}
+
+/**
+ * Where an issue's "go to source" may land (TASK-787). `none` is
+ * the honest no-target outcome: the view offers the copiable
+ * diagnostic and navigates nowhere — never to some other entity.
+ */
+export type ValidationIssueTarget =
+  | { kind: "entity"; entityId: string }
+  | { kind: "rig"; resourceRef: string }
+  | { kind: "asset"; assetId: string }
+  | { kind: "scene"; sceneId: string }
+  | { kind: "none" };
+
+const RIG_ARTIFACT_KINDS = new Set([
+  "bone",
+  "clip",
+  "skeleton",
+  "slot",
+  "skin",
+  "attachment",
+]);
+
+/**
+ * Resolve the surface that owns an issue, by reference priority:
+ * the holder entity first (a missing-texture sprite opens the
+ * entity whose Sprite2D references it, with the asset field
+ * focused), then rig artifacts (bone/clip/… open the Rig Studio),
+ * then the asset itself, then the scene. An issue with no
+ * resolvable reference resolves to `none`.
+ */
+export function resolveValidationIssueTarget(
+  issue: ValidationIssue,
+): ValidationIssueTarget {
+  if (issue.affected_entity_id) {
+    return { kind: "entity", entityId: issue.affected_entity_id };
+  }
+  const ref = issue.resource_ref ?? issue.holder_ref;
+  if (ref) {
+    const kind = ref.slice(0, ref.indexOf(":"));
+    if (RIG_ARTIFACT_KINDS.has(kind)) {
+      return { kind: "rig", resourceRef: ref };
+    }
+  }
+  if (issue.affected_asset_id) {
+    return { kind: "asset", assetId: issue.affected_asset_id };
+  }
+  if (issue.affected_scene_id) {
+    return { kind: "scene", sceneId: issue.affected_scene_id };
+  }
+  return { kind: "none" };
+}
+
+/**
+ * The copiable form of a diagnostic (TASK-787 AC3): one line per
+ * fact, in the same vocabulary the agentic doctor query reports —
+ * code, resource, holder, revision, cause — so the text pasted
+ * into a report carries exactly what the view showed, including
+ * when no resource resolves and nothing can be opened.
+ */
+export function formatValidationDiagnosticCopy(issue: ValidationIssue): string {
+  const resource =
+    issue.resource_ref ??
+    issue.affected_asset_id ??
+    issue.affected_entity_id ??
+    issue.affected_scene_id ??
+    "(unresolved)";
+  const lines = [
+    `code: ${issue.code}`,
+    `resource: ${resource}`,
+    `message: ${issue.message}`,
+  ];
+  if (issue.holder_ref) lines.push(`holder: ${issue.holder_ref}`);
+  if (issue.affected_entity_id && issue.holder_ref !== issue.affected_entity_id) {
+    lines.push(`entity: ${issue.affected_entity_id}`);
+  }
+  if (issue.revision) lines.push(`revision: ${issue.revision}`);
+  if (issue.cause) lines.push(`cause: ${issue.cause}`);
+  return lines.join("\n");
 }
 
 /**
@@ -90,6 +197,18 @@ export interface ValidationFocusDetail {
  * lost, but the mount-time read (`peekValidationFocus`) still finds it.
  */
 let _pendingFocus: ValidationFocusDetail | null = null;
+
+/**
+ * Silently remember `issue` as the pending focus (TASK-787):
+ * unlike `requestValidationFocus` this dispatches no event, so a
+ * mounted center does not consume it immediately. Used by the
+ * center's own "go to source": after the user opens the resource
+ * and comes back (center closed/reopened), the mount fetch
+ * applies this pending focus and reselects the same diagnostic.
+ */
+export function rememberValidationFocus(issue: ValidationIssue): void {
+  _pendingFocus = { issueId: issue.id, issue };
+}
 
 /** Ask the Validation Center to focus `issue` (no-op when it is closed). */
 export function requestValidationFocus(issue: ValidationIssue): void {
@@ -144,6 +263,10 @@ interface WasmValidationIssue {
   affected_scene_id?: string;
   affected_component_type_id?: string;
   affected_field_path?: string;
+  resource_ref?: string;
+  holder_ref?: string;
+  revision?: string;
+  cause?: string;
 }
 
 /**
@@ -482,6 +605,14 @@ export function mapSpriteDiagnostics(
   for (const d of images) {
     const asset = String(d.asset ?? "");
     if (!asset) continue;
+    // TASK-787: the diagnostic now names the referencing entity
+    // (Rust producer records it; older payloads omit it). With it,
+    // "go to source" opens that entity — the resolvable holder —
+    // instead of trying to open the missing asset itself.
+    const entity = String(d.entity ?? "");
+    const entityId = entity.startsWith("entity ")
+      ? entity.slice("entity ".length)
+      : entity;
     issues.push({
       id: `sprite-image-${asset}`,
       severity: "error",
@@ -489,6 +620,7 @@ export function mapSpriteDiagnostics(
       domain: "asset",
       code: "sprite_image_not_found",
       message: `Sprite image "${asset}" not found — showing magenta fallback. ${String(d.error ?? "")}`,
+      affected_entity_id: entityId || undefined,
       affected_asset_id: asset,
       affected_component_type_id: "editor.Sprite2D",
       affected_field_path: "asset",

@@ -102,6 +102,21 @@ export default function ConsoleTab() {
                 {LEVEL_ICONS[entry.level]}
               </span>
               <span className="console-entry-message">{entry.message}</span>
+              {/* TASK-787 AC3: every console line is a copiable
+                  diagnostic, even one with no resolvable resource. */}
+              <button
+                className="bottom-dock-clear"
+                type="button"
+                data-testid="console-entry-copy"
+                aria-label={`Copy console entry: ${entry.message}`}
+                onClick={() => {
+                  void navigator.clipboard
+                    ?.writeText(entry.message)
+                    .catch(() => undefined);
+                }}
+              >
+                Copy
+              </button>
             </div>
           ))
         )}
