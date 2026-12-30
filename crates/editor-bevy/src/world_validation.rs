@@ -62,6 +62,28 @@ pub fn validate_topology(world: &WorldDocument, catalog: &SceneAssetCatalog) -> 
     issues
 }
 
+/// Inspect one Mundo-selected level's victory route
+/// (TASK-779): the spatial destination comes from the first
+/// world link departing `level_id` (document order), while the
+/// win condition and effective campaign destination come from
+/// the gameplay-runtime catalog. The two relations are
+/// independent — a spatial edge is never presented as a proven
+/// playable transition — so the report flags when they differ
+/// (`SpatialDivergence`), e.g. a campaign whose project
+/// declares no world links at all (`worlds: []`).
+pub fn inspect_campaign_level(
+    world: &WorldDocument,
+    catalog: &gameplay_runtime::CampaignCatalog,
+    level_id: &str,
+) -> Result<gameplay_runtime::LevelInspection, gameplay_runtime::CampaignError> {
+    let spatial_next = world
+        .links
+        .iter()
+        .find(|link| link.from == level_id)
+        .map(|link| link.to.as_str());
+    catalog.inspect_level(level_id, spatial_next)
+}
+
 /// Check that each WorldLevelRef.asset_ref resolves in the catalog.
 fn validate_asset_refs(world: &WorldDocument, catalog: &SceneAssetCatalog) -> Vec<TopologyIssue> {
     let mut issues = Vec::new();
@@ -741,5 +763,68 @@ mod tests {
             entrance: None,
             exit: None,
         }
+    }
+
+    #[test]
+    fn campaign_inspection_contrasts_spatial_link_with_playable_destination() {
+        use gameplay_runtime::{CampaignCatalog, CampaignDestination, SpatialDivergence};
+        let catalog = CampaignCatalog::parse(
+            r#"{"campaign":"lumi","levels":[
+                {"id":"nivel-1","next":"nivel-2","parameters":{"pickup_count":3}},
+                {"id":"nivel-2","next":"nivel-3","parameters":{"pickup_count":3}},
+                {"id":"nivel-3","next":null,"parameters":{"pickup_count":4}}]}"#,
+            None,
+        )
+        .unwrap();
+        // Mundo with no links at all (the Lumi gravity project
+        // declares `worlds: []`): every playable advance
+        // diverges from the spatial topology.
+        let bare = world_with_levels(vec![
+            lvl("nivel-1", "scenes/nivel-1"),
+            lvl("nivel-2", "scenes/nivel-2"),
+            lvl("nivel-3", "scenes/nivel-3"),
+        ]);
+        let report = inspect_campaign_level(&bare, &catalog, "nivel-1").unwrap();
+        assert_eq!(
+            report.destination,
+            CampaignDestination::Advance("nivel-2".into())
+        );
+        assert_eq!(report.divergence, SpatialDivergence::NoSpatialLink);
+        assert!(report.diverges());
+        assert_eq!(report.win.expected_pickups, Some(3));
+
+        // A matching spatial link agrees; a serialized round-trip
+        // (the TASK-770 contrast pattern) keeps the verdict.
+        let mut linked = bare.clone();
+        linked.links = vec![
+            lnk("l1", "nivel-1", "nivel-2"),
+            lnk("l2", "nivel-2", "nivel-3"),
+        ];
+        let agree = inspect_campaign_level(&linked, &catalog, "nivel-2").unwrap();
+        assert_eq!(agree.divergence, SpatialDivergence::Agree);
+        let restored: WorldDocument =
+            serde_json::from_str(&serde_json::to_string(&linked).unwrap()).unwrap();
+        assert_eq!(
+            inspect_campaign_level(&restored, &catalog, "nivel-2").unwrap(),
+            agree
+        );
+
+        // A spatial shortcut diverges from the playable chain.
+        let mut shortcut = linked.clone();
+        shortcut.links = vec![lnk("lx", "nivel-1", "nivel-3")];
+        let mismatch = inspect_campaign_level(&shortcut, &catalog, "nivel-1").unwrap();
+        assert_eq!(
+            mismatch.divergence,
+            SpatialDivergence::SpatialMismatch {
+                spatial: "nivel-3".into(),
+                campaign: "nivel-2".into()
+            }
+        );
+
+        // Unknown Mundo selection is the typed origin error.
+        assert!(matches!(
+            inspect_campaign_level(&linked, &catalog, "nivel-9"),
+            Err(gameplay_runtime::CampaignError::UnknownLevel { level }) if level == "nivel-9"
+        ));
     }
 }

@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - mcode-goal
 created_date: '2026-12-29T10:46:01Z'
-updated_date: '2026-12-30T05:26:15Z'
+updated_date: '2026-12-30T05:51:57Z'
 labels:
   - estudios-2d
   - juego
@@ -47,6 +47,14 @@ created: 2026-12-30T05:26:15Z
 ---
 
 Reserved by implementador for TASK-779 in isolated worktree /var/tmp/mcode-779 (branch mcode/task-779). Scope: Rust campaign victory routing + agent-read progress contrast over examples/lumi 8 levels; no push/close here.
+
+---
+
+created: 2026-12-30T05:51:57Z
+
+---
+
+Worker evidence (branch mcode/task-779, no push): domain inspection in gameplay-runtime campaign.rs (CampaignError typed with origin, LevelWinCondition from catalog parameters.pickup_count + match_state goal rule, CampaignCatalog::inspect_level with CampaignDestination/SpatialDivergence, parse_typed; String parse API preserved). Mundo glue inspect_campaign_level in editor-bevy world_validation.rs (first departing spatial link vs playable destination; serialized round-trip). Durable tests: campaign lib 12 passed (1 new), tests/campaign_inspection_779.rs 7 passed (both real 8-level catalogs, divergence matrix, defeat x4 outcomes x8 levels never unlocks, full chain Finished+AlreadyApplied, restarted-reader SaveStore reload incl. final win, invalid next typed with progreso.json byte-identical, committed TASK-569 v1 progreso.json reads back MigratedV1 8/8); gameplay-runtime full package green; editor-bevy world_validation 10 passed. Agent/process contrast (bld-built bins, shared target): play-window --campaign gravedad --headless -> 8 RESULT win + 7 CAMPAIGN_ADVANCE + CAMPAIGN_COMPLETE exit0; rerun new process source=primary complete from disk; broken catalog nivel-3->ghost-level exit3 naming origin, save sha256 unchanged 9a42263a; walk-right play-scene lose_enemy exit1 and campaign CAMPAIGN_DEFEAT progress-preserved 0/8 no advance. Limits NOT_RUN: browser/Mundo panel UI (inspection delivered as Rust service+CLI contrast per delegation; frontend presentation is follow-up), PipelineK quick/contracts receipts and task close (integration gate). Real-process restart covered by play-window reruns + SaveStore drop/reload tests; editor-scene-cli has no campaign read command (existing agent surfaces used: play-window/play-scene).
 
 ---
 <!-- COMMENTS:END -->

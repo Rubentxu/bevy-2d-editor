@@ -47,9 +47,10 @@ pub mod replay;
 pub mod runtime;
 
 pub use campaign::{
-    CampaignCatalog, CampaignLevel, CampaignProgress, CampaignRunner, HudSnapshot, LevelRecord,
-    LoadedSave, OutcomeAction, SAVE_APP_DIR, SAVE_BACKUP_FILE_NAME, SAVE_FILE_NAME,
-    SAVE_FORMAT_VERSION, SaveOutcome, SaveSource, SaveStore, default_save_dir, resolve_save_dir,
+    CampaignCatalog, CampaignDestination, CampaignError, CampaignLevel, CampaignProgress,
+    CampaignRunner, HudSnapshot, LevelInspection, LevelRecord, LevelWinCondition, LoadedSave,
+    OutcomeAction, SAVE_APP_DIR, SAVE_BACKUP_FILE_NAME, SAVE_FILE_NAME, SAVE_FORMAT_VERSION,
+    SaveOutcome, SaveSource, SaveStore, SpatialDivergence, default_save_dir, resolve_save_dir,
     sanitize_game_id,
 };
 pub use collision::PICKUP_HITBOX_HALF;
