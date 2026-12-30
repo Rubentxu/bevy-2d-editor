@@ -68,7 +68,7 @@ impl ScreenPhase {
 }
 
 /// How a declared transition changes the stack.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NavKind {
     /// Push the target screen over the current one.
@@ -84,14 +84,14 @@ pub enum NavKind {
 /// One focusable entry of a screen. `action` is the navigation DSL:
 /// `pop`, `pop_to_root`, `push:<screen-id>`, or `host:<name>` for an
 /// action the host consumes (the stack never executes it).
-#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ScreenItem {
     pub id: String,
     pub action: String,
 }
 
 /// One declaratively declared screen.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ScreenDef {
     pub id: String,
     /// Stable phase name (`Playing` / `Paused` / `Settings`).
@@ -101,7 +101,7 @@ pub struct ScreenDef {
 }
 
 /// One event-driven navigation edge.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TransitionDef {
     pub from: String,
     /// Event name (`escape` in the default flow).
@@ -113,7 +113,7 @@ pub struct TransitionDef {
 /// One eventless edge: whenever `from` becomes the top screen, the
 /// flow immediately continues to `to`. Chains must be acyclic —
 /// validation rejects cycles, which would spin without input.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AutoEdge {
     pub from: String,
     pub to: String,
@@ -126,7 +126,7 @@ fn default_auto_kind() -> NavKind {
 }
 
 /// The whole declarative flow document.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ScreenFlowConfig {
     /// Root screen id (the gameplay surface; phase `Playing`).
     pub root: String,
@@ -362,7 +362,11 @@ pub fn validate_config(config: &ScreenFlowConfig) -> Result<(), ScreenFlowError>
     }
     let mut seen_edges = std::collections::HashSet::new();
     for tr in &config.transitions {
-        for (id, role) in [(&tr.from, "transition from"), (&tr.to, "transition to")] {
+        // The broken-link context names the origin edge (from + event)
+        // so a dangling destination can be located without a search
+        // (TASK-778 AC3).
+        let to_role = format!("transition from '{}' on '{}' to", tr.from, tr.event);
+        for (id, role) in [(&tr.from, "transition from".to_string()), (&tr.to, to_role)] {
             if !by_id.contains_key(id.as_str()) {
                 return Err(ScreenFlowError::UnknownScreen {
                     id: id.clone(),
@@ -409,9 +413,10 @@ pub fn validate_config(config: &ScreenFlowConfig) -> Result<(), ScreenFlowError>
         }
     }
     for edge in &config.automatic {
+        let edge_to_role = format!("automatic edge from '{}' to", edge.from);
         for (id, role) in [
-            (&edge.from, "automatic edge from"),
-            (&edge.to, "automatic edge to"),
+            (&edge.from, "automatic edge from".to_string()),
+            (&edge.to, edge_to_role),
         ] {
             if !by_id.contains_key(id.as_str()) {
                 return Err(ScreenFlowError::UnknownScreen {

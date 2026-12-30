@@ -56,6 +56,7 @@ pub mod runtime_inspect;
 pub mod runtime_service;
 pub mod scene_asset;
 pub mod screen_flow;
+pub mod screen_flow_session;
 pub mod sprite_materials;
 pub use editor_model::scene_asset_catalog::{
     CatalogError, CatalogWarning, SceneAssetCatalog, SceneAssetCatalogEntry, mint_asset_id,
@@ -215,6 +216,7 @@ pub use screen_flow::{
     NavKind, ScreenFlowConfig, ScreenFlowError, ScreenPhase, ScreenStack, default_config,
     validate_config,
 };
+pub use screen_flow_session::ScreenFlowSession;
 pub use skinning::{SkinningBevyError, apply_skinned_pose, spawn_skinned_mesh};
 pub use slots::{
     RigSlot, RigSlotBevyError, SLOT_PATH_FLATTEN_TOLERANCE, SLOT_PATH_STROKE_WIDTH,
