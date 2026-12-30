@@ -82,10 +82,10 @@ impl Drop for TempDir {
 /// contracts prelude builds `editor-bevy` first so siblings are
 /// fresh; `editor-code-mode` belongs to this crate).
 fn sibling_binary(name: &str) -> PathBuf {
-    if let Some(p) = option_env!("CARGO_BIN_EXE_editor-code-mode") {
-        if name == "editor-code-mode" {
-            return PathBuf::from(p);
-        }
+    if let Some(p) = option_env!("CARGO_BIN_EXE_editor-code-mode")
+        && name == "editor-code-mode"
+    {
+        return PathBuf::from(p);
     }
     let exe = std::env::current_exe().expect("test exe path");
     let candidate = exe
@@ -192,7 +192,7 @@ fn assert_discovery_matches_inventory(payload: &Value) {
     assert_eq!(caps.len(), editor_protocol::CAPABILITIES.len());
     for (real, entry) in caps.iter().zip(editor_protocol::CAPABILITIES.iter()) {
         assert_eq!(real["id"], json!(entry.id), "discovery id order");
-        assert_eq!(real["status"].as_str().is_some(), true, "status present");
+        assert!(real["status"].as_str().is_some(), "status present");
     }
     let passports = payload["passports"].as_array().expect("passports array");
     assert_eq!(passports.len(), caps.len());
