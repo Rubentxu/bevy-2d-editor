@@ -1640,6 +1640,16 @@ export interface WindowWithBridge {
     assetRef: string,
     layerId: string,
   ) => Promise<string> | string;
+  // TASK-769: read-only terrain-rule preview + revision-checked apply.
+  preview_auto_layer_wasm?: (
+    assetRef: string,
+    layerId: string,
+  ) => Promise<string> | string;
+  regenerate_auto_layer_checked_wasm?: (
+    assetRef: string,
+    layerId: string,
+    expectedSourceGeneration: number,
+  ) => Promise<string> | string;
   // Real WASM export returns a JS boolean (TASK-80), not a string.
   is_auto_layer_stale_wasm?: (
     assetRef: string,

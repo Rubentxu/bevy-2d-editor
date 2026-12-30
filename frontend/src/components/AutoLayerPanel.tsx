@@ -1,10 +1,13 @@
 import React, { useState, useEffect, useCallback } from "react";
 import {
+  type AutoLayerPreview,
   type AutoRule,
   type Pattern3x3,
   type PatternCell,
   type TileRefPayload,
   regenerateAutoLayer,
+  previewAutoLayer,
+  applyAutoLayerPreview,
   addAutoRule,
   updateAutoRule,
   removeAutoRule,
@@ -64,6 +67,14 @@ export const AutoLayerPanel: React.FC<Props> = ({
   const [tilesets, setTilesets] = useState<TilesetMetadata[]>([]);
   const [regenerating, setRegenerating] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // TASK-769: read-only terrain-rule preview. `preview` is pure frontend
+  // state until Apply — computing or cancelling it never writes.
+  const [preview, setPreview] = useState<AutoLayerPreview | null>(null);
+  const [previewView, setPreviewView] = useState<"input" | "result">(
+    "result",
+  );
+  const [previewing, setPreviewing] = useState(false);
+  const [applyingPreview, setApplyingPreview] = useState(false);
   const [stale, setStale, refreshStale] = useAutoLayerStale(assetRef, layer.id);
 
   // Current rule being edited
@@ -101,6 +112,7 @@ export const AutoLayerPanel: React.FC<Props> = ({
       const updated = [...rules];
       updated[selectedRuleIndex] = { ...currentRule, pattern: newPattern };
       setRules(updated);
+      setPreview(null);
       persistRuleUpdate(selectedRuleIndex, updated[selectedRuleIndex]);
     },
     [currentRule, rules, selectedRuleIndex],
@@ -114,6 +126,7 @@ export const AutoLayerPanel: React.FC<Props> = ({
       const updated = [...rules];
       updated[selectedRuleIndex] = { ...currentRule, output: newOutput };
       setRules(updated);
+      setPreview(null);
       persistRuleUpdate(selectedRuleIndex, updated[selectedRuleIndex]);
     },
     [currentRule, rules, selectedRuleIndex],
@@ -127,6 +140,7 @@ export const AutoLayerPanel: React.FC<Props> = ({
         chance: value === 100 ? undefined : value / 100,
       };
       setRules(updated);
+      setPreview(null);
       persistRuleUpdate(selectedRuleIndex, updated[selectedRuleIndex]);
     },
     [currentRule, rules, selectedRuleIndex],
@@ -142,6 +156,7 @@ export const AutoLayerPanel: React.FC<Props> = ({
       await addAutoRule(assetRef, layer.id, newRule);
       const updated = [...rules, newRule];
       setRules(updated);
+      setPreview(null);
       setSelectedRuleIndex(updated.length - 1);
     } catch (e) {
       setError(`Failed to add rule: ${e}`);
@@ -154,6 +169,7 @@ export const AutoLayerPanel: React.FC<Props> = ({
       await removeAutoRule(assetRef, layer.id, selectedRuleIndex);
       const updated = rules.filter((_, i) => i !== selectedRuleIndex);
       setRules(updated);
+      setPreview(null);
       setSelectedRuleIndex(Math.min(selectedRuleIndex, updated.length - 1));
     } catch (e) {
       setError(`Failed to remove rule: ${e}`);
@@ -173,6 +189,59 @@ export const AutoLayerPanel: React.FC<Props> = ({
       setRegenerating(false);
     }
   }, [assetRef, layer.id, onRegenerate]);
+
+  // TASK-769 (AC1): preview is read-only — only Apply writes, through
+  // the revision-checked regeneration. Cancel just drops the state.
+  const handlePreview = useCallback(async () => {
+    setPreviewing(true);
+    setError(null);
+    try {
+      const p = await previewAutoLayer(assetRef, layer.id);
+      setPreview(p);
+      setPreviewView("result");
+    } catch (e) {
+      setError(`Preview failed: ${e}`);
+    } finally {
+      setPreviewing(false);
+    }
+  }, [assetRef, layer.id]);
+
+  const handleApplyPreview = useCallback(async () => {
+    if (!preview || applyingPreview) return;
+    setApplyingPreview(true);
+    setError(null);
+    try {
+      await applyAutoLayerPreview(
+        assetRef,
+        layer.id,
+        preview.source_generation,
+      );
+      setPreview(null);
+      setStale(false);
+      refreshStale();
+      onRegenerate?.();
+    } catch (e) {
+      // Revision conflict (AC3) or stale preview: discard the preview so
+      // the user re-previews against current state instead of retrying
+      // the same token blindly.
+      setPreview(null);
+      setError(`Apply preview failed: ${e}`);
+    } finally {
+      setApplyingPreview(false);
+    }
+  }, [
+    assetRef,
+    layer.id,
+    preview,
+    applyingPreview,
+    onRegenerate,
+    refreshStale,
+    setStale,
+  ]);
+
+  const handleCancelPreview = useCallback(() => {
+    setPreview(null);
+  }, []);
 
   const persistRuleUpdate = async (index: number, rule: AutoRule) => {
     try {
@@ -202,6 +271,48 @@ export const AutoLayerPanel: React.FC<Props> = ({
         (_, i) => i,
       )
     : [];
+
+  // TASK-769 (AC1): preview framing. Input and result render in the same
+  // container/grid (same encuadre — only cell contents change); bounds
+  // cover the declared grid plus any sparse cell outside it.
+  const previewCells: Array<{
+    x: number;
+    y: number;
+    label: string;
+    affected: boolean;
+  }> = [];
+  let previewColumns = 0;
+  if (preview) {
+    const coordOf = (key: string): { x: number; y: number } => {
+      const [x, y] = key.split(",").map((n) => parseInt(n, 10));
+      return { x, y };
+    };
+    const coords = [
+      ...Object.keys(preview.input),
+      ...Object.keys(preview.result),
+      ...preview.affected.map((a) => `${a.coord.x},${a.coord.y}`),
+    ].map(coordOf);
+    const minX = Math.min(0, ...coords.map((c) => c.x));
+    const minY = Math.min(0, ...coords.map((c) => c.y));
+    const maxX = Math.max(preview.grid_width - 1, ...coords.map((c) => c.x));
+    const maxY = Math.max(preview.grid_height - 1, ...coords.map((c) => c.y));
+    previewColumns = maxX - minX + 1;
+    const affectedKeys = new Set(
+      preview.affected.map((a) => `${a.coord.x},${a.coord.y}`),
+    );
+    const grid = previewView === "input" ? preview.input : preview.result;
+    for (let y = minY; y <= maxY; y++) {
+      for (let x = minX; x <= maxX; x++) {
+        const key = `${x},${y}`;
+        previewCells.push({
+          x,
+          y,
+          label: grid[key] ? String(grid[key].local_index) : "",
+          affected: affectedKeys.has(key),
+        });
+      }
+    }
+  }
 
   return (
     <div className="auto-layer-panel">
@@ -354,7 +465,84 @@ export const AutoLayerPanel: React.FC<Props> = ({
         >
           {regenerating ? "Regenerating…" : "Regenerate"}
         </button>
+        <button
+          onClick={handlePreview}
+          disabled={previewing || applyingPreview}
+          title="Preview which cells regeneration would change (writes nothing)"
+          data-testid="auto-layer-preview-btn"
+        >
+          {previewing ? "Previewing…" : "Preview"}
+        </button>
       </div>
+
+      {/* TASK-769 terrain-rule preview: input/result in the same framing,
+          only affected cells highlighted; Apply writes through the
+          revision-checked regeneration, Cancel discards without writing. */}
+      {preview && (
+        <div
+          className="auto-layer-preview"
+          data-testid="auto-layer-preview"
+          data-view={previewView}
+        >
+          <div className="preview-controls">
+            <button
+              type="button"
+              onClick={() => setPreviewView("input")}
+              aria-pressed={previewView === "input"}
+              data-testid="auto-layer-preview-view-input"
+            >
+              Input
+            </button>
+            <button
+              type="button"
+              onClick={() => setPreviewView("result")}
+              aria-pressed={previewView === "result"}
+              data-testid="auto-layer-preview-view-result"
+            >
+              Result
+            </button>
+            <span data-testid="auto-layer-preview-affected-count">
+              {preview.affected.length} affected cells
+            </span>
+          </div>
+          <div
+            className="preview-grid"
+            style={{
+              gridTemplateColumns: `repeat(${previewColumns}, 1fr)`,
+            }}
+          >
+            {previewCells.map((cell) => (
+              <div
+                key={`${cell.x},${cell.y}`}
+                className={`preview-cell${cell.affected ? " affected" : ""}`}
+                data-testid={`preview-cell-${cell.x}-${cell.y}`}
+                data-affected={cell.affected ? "true" : "false"}
+                title={`${cell.x},${cell.y}`}
+              >
+                {cell.label}
+              </div>
+            ))}
+          </div>
+          <div className="preview-actions">
+            <button
+              type="button"
+              onClick={handleApplyPreview}
+              disabled={applyingPreview}
+              data-testid="auto-layer-preview-apply"
+            >
+              {applyingPreview ? "Applying…" : "Apply preview"}
+            </button>
+            <button
+              type="button"
+              onClick={handleCancelPreview}
+              disabled={applyingPreview}
+              data-testid="auto-layer-preview-cancel"
+            >
+              Cancel preview
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

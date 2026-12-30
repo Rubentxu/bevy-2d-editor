@@ -2109,6 +2109,20 @@ async function doInitEngine(
     wasm.is_auto_layer_stale_wasm(assetRef, layerId);
   bridgeApi.regenerate_auto_layer_wasm = (assetRef: string, layerId: string) =>
     wasm.regenerate_auto_layer_wasm(assetRef, layerId);
+  // TASK-769: read-only preview + revision-checked apply, same pattern.
+  bridgeApi.preview_auto_layer_wasm = (assetRef: string, layerId: string) =>
+    wasm.preview_auto_layer_wasm(assetRef, layerId);
+  bridgeApi.regenerate_auto_layer_checked_wasm = (
+    assetRef: string,
+    layerId: string,
+    expectedSourceGeneration: number,
+  ) =>
+    // u64 wasm-bindgen parameters arrive as BigInt (audio_studio_set_seed precedent).
+    wasm.regenerate_auto_layer_checked_wasm(
+      assetRef,
+      layerId,
+      BigInt(Math.max(0, Math.trunc(expectedSourceGeneration))),
+    );
   bridgeApi.add_auto_rule_wasm = (
     assetRef: string,
     layerId: string,

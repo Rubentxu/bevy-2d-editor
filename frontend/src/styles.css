@@ -3785,6 +3785,94 @@
   background: #6cb6ff;
 }
 
+/* Terrain-rule preview (TASK-769): input/result share one framing;
+   only affected cells carry the highlight. */
+.auto-layer-panel .auto-layer-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 12px;
+  padding: 8px;
+  border: 1px solid #313244;
+  border-radius: 4px;
+  background: #181825;
+}
+
+.auto-layer-panel .preview-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: #cdd6f4;
+}
+
+.auto-layer-panel .preview-controls button {
+  background: #1e1e2e;
+  color: #cdd6f4;
+  border: 1px solid #313244;
+  border-radius: 4px;
+  padding: 3px 8px;
+  font-size: 12px;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.auto-layer-panel .preview-controls button[aria-pressed="true"] {
+  background: #0f3460;
+  color: #fff;
+}
+
+.auto-layer-panel .preview-grid {
+  display: grid;
+  gap: 1px;
+}
+
+.auto-layer-panel .preview-cell {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 18px;
+  font-size: 10px;
+  font-family: monospace;
+  color: #cdd6f4;
+  background: #1e1e2e;
+  border: 1px solid #313244;
+  border-radius: 2px;
+}
+
+.auto-layer-panel .preview-cell.affected {
+  background: #f9e2af;
+  border-color: #f9e2af;
+  color: #1a1a2e;
+  font-weight: 700;
+}
+
+.auto-layer-panel .preview-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.auto-layer-panel .preview-actions button {
+  background: #1a1a2e;
+  color: #eee;
+  border: 1px solid #444;
+  padding: 5px 10px;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 12px;
+  font-family: inherit;
+}
+
+.auto-layer-panel .preview-actions button:hover:not(:disabled) {
+  background: #0f3460;
+  border-color: #666;
+}
+
+.auto-layer-panel .preview-actions button:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
 /* ContextDebugSection (Hito 4 Order 6 PR3) */
 .context-debug-section {
   margin: 8px 0;

@@ -58,6 +58,34 @@ export interface TileRefPayload {
   local_index: number;
 }
 
+/**
+ * One cell whose regeneration result differs from the current cached grid
+ * (TASK-769). `before` is the tile currently cached (`null` = absent);
+ * `after` is the tile regeneration would write (`null` = removal);
+ * `rule_index` is the winning rule when the cell is produced.
+ */
+export interface AutoLayerPreviewAffected {
+  coord: { x: number; y: number };
+  before: TileRefPayload | null;
+  after: TileRefPayload | null;
+  rule_index: number | null;
+}
+
+/**
+ * Read-only preview of regenerating an AutoLayer (TASK-769), computed by
+ * the Rust engine — the same cells `regenerateAutoLayer` would write.
+ * `result` and `input` are sparse grids keyed by `"x,y"`;
+ * `source_generation` is the revision token for the checked apply.
+ */
+export interface AutoLayerPreview {
+  source_generation: number;
+  result: Record<string, TileRefPayload>;
+  input: Record<string, TileRefPayload>;
+  grid_width: number;
+  grid_height: number;
+  affected: AutoLayerPreviewAffected[];
+}
+
 // ── Engine-ready guard ───────────────────────────────────────────────────────
 
 async function waitForEngine(): Promise<void> {
@@ -102,6 +130,55 @@ export async function regenerateAutoLayer(
   await waitForEngine();
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   return await callBridge("regenerate_auto_layer_wasm", assetRef, layerId);
+}
+
+/**
+ * Preview regenerating an AutoLayer without mutating anything (TASK-769).
+ *
+ * Read-only bridge call: the Rust engine computes the would-be cached
+ * grid and the affected-cell diff. Cancelling a preview needs no bridge
+ * call at all — nothing was written.
+ *
+ * @param assetRef - Logical path of the scene asset
+ * @param layerId  - The AutoLayer's stable id string
+ * @returns The parsed preview payload (result/input grids, affected
+ *          cells and the source-generation revision token)
+ */
+export async function previewAutoLayer(
+  assetRef: string,
+  layerId: string,
+): Promise<AutoLayerPreview> {
+  await waitForEngine();
+  const json = await callBridge("preview_auto_layer_wasm", assetRef, layerId);
+  return JSON.parse(json as string) as AutoLayerPreview;
+}
+
+/**
+ * Apply a previously computed preview (TASK-769, AC3).
+ *
+ * Routes through the checked regeneration export: when the source layer
+ * generation moved since the preview, the bridge rejects with a
+ * preview-conflict error and nothing is written. On success the
+ * operation is recorded in the asset operation log (undoable), exactly
+ * like `regenerateAutoLayer`.
+ *
+ * @param assetRef                  - Logical path of the scene asset
+ * @param layerId                   - The AutoLayer's stable id string
+ * @param expectedSourceGeneration  - Revision token from the preview
+ * @returns The updated SceneAssetDocument JSON string
+ */
+export async function applyAutoLayerPreview(
+  assetRef: string,
+  layerId: string,
+  expectedSourceGeneration: number,
+): Promise<string> {
+  await waitForEngine();
+  return await callBridge(
+    "regenerate_auto_layer_checked_wasm",
+    assetRef,
+    layerId,
+    expectedSourceGeneration,
+  );
 }
 
 /**
