@@ -100,6 +100,13 @@ fn apply_rig_op_core(
             params.size = *size;
             RigStudioState::from_template(kind, &params, *seed)?
         }
+        // TASK-785: one high-level recipe → generated blueprint →
+        // origin-stamped editable instance, merged atomically
+        // (the pure model fn borrows `current`; a rejection
+        // produces no outcome, so the document stays untouched).
+        RigOp::InstantiateCharacterRecipe { recipe } => {
+            editor_model::instantiate_character_from_recipe(current.as_ref(), recipe)?.state
+        }
         edit => {
             let mut state = current.clone().ok_or(RigContractError::NoRigState)?;
             match edit {
@@ -157,7 +164,9 @@ fn apply_rig_op_core(
                 } => {
                     state.set_instance_bone_rotation(instance_id, bone, *rotation_rad, *snap_rad)?
                 }
-                RigOp::CreateFromTemplate { .. } | RigOp::CreateFromTemplateSlug { .. } => {
+                RigOp::CreateFromTemplate { .. }
+                | RigOp::CreateFromTemplateSlug { .. }
+                | RigOp::InstantiateCharacterRecipe { .. } => {
                     unreachable!("create ops are handled above")
                 }
             }

@@ -481,6 +481,7 @@ fn build_state() -> RigStudioState {
         clips: vec![rotor_clip()],
         active_clip: Some("rotor".to_string()),
         remix_provenance: None,
+        character_origin: None,
     });
     let _ = guardian_def_id;
     state.refresh_compat_view();

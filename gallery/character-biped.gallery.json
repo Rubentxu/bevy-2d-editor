@@ -1,0 +1,35 @@
+{
+  "format_version": 1,
+  "id": "gallery.character-biped",
+  "title": "Biped character generator (seeded rig candidates)",
+  "description": "Native-class C09 generator producing a seeded biped character candidate (skeleton, appearance slots, skins, baked idle/walk clips and composed colliders) from one high-level recipe: template, proportional size/segments and a mandatory seed. Previewing executes the Rust blueprint generator and reports the verifiable output fingerprint; generating instantiates an editable, origin-stamped rig instance in the open document (TASK-785). The same seed and parameters reproduce byte-identical candidates.",
+  "kind": "generator",
+  "version": "1.0.0",
+  "license": "MIT OR Apache-2.0",
+  "source": { "path": "kits/generators/character-biped", "expected_id": "gen.character.biped" },
+  "parameters_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "size": { "type": "integer", "minimum": 1, "maximum": 100000, "default": 180 },
+      "segments": { "type": "integer", "minimum": 1, "maximum": 4, "default": 2 }
+    },
+    "required": []
+  },
+  "dependencies": [],
+  "recipe": { "kind": "generator", "ids": ["gen.character.biped"] },
+  "preview": {
+    "summary": "Executing the generator with a seed produces a biped blueprint candidate (TASK-219) bound to recipe gen.character.biped; preview reports bones, slots, skins, clips, colliders and the output fingerprint, and generating stamps kit, version, seed, inputs and fingerprint on the new Rigging instance.",
+    "artifacts": [
+      "kits/generators/character-biped/generator.json",
+      "kits/generators/README.md"
+    ]
+  },
+  "test_ref": {
+    "file": "crates/editor-application/tests/character_recipe.rs",
+    "name": "gallery.describe parity with the Rust character generator, kit-collision isolation and atomic refusal without partial entities (TASK-785)",
+    "command": "bld rust cargo test -p editor-application --test character_recipe"
+  },
+  "example": "editor-scene-cli gallery-instantiate --project-dir <proj> --id gallery.character-biped --seed 42",
+  "tags": ["character", "generator", "rig", "seeded"]
+}

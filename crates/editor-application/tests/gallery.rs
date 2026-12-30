@@ -172,6 +172,7 @@ fn project_snapshot(dir: &Path) -> BTreeMap<String, Vec<u8>> {
 const KIT_ENTRY: &str = "gallery.platformer-kit";
 const LAB_ENTRY: &str = "gallery.composition-lab";
 const CREATURE_ENTRY: &str = "gallery.character-creature";
+const BIPED_ENTRY: &str = "gallery.character-biped";
 const FRAGMENT_ENTRY: &str = "gallery.platformer-fragment";
 const NIVEL_ENTRY: &str = "gallery.nivel-editable";
 
@@ -186,12 +187,13 @@ fn sdk_discovers_previews_instantiates_and_remixes_two_compositions() {
     let listed = service
         .gallery_list(&root, &GalleryQuery::default())
         .expect("gallery list");
-    assert_eq!(listed.total, 5, "entries: {:?}", listed.entries);
+    assert_eq!(listed.total, 6, "entries: {:?}", listed.entries);
     assert!(listed.entries.iter().all(|e| e.resolves), "{listed:?}");
     for expected in [
         KIT_ENTRY,
         LAB_ENTRY,
         CREATURE_ENTRY,
+        BIPED_ENTRY,
         FRAGMENT_ENTRY,
         NIVEL_ENTRY,
     ] {
@@ -644,7 +646,7 @@ fn cli_and_mcp_match_sdk_for_gallery_operations() {
     // CLI list/describe/preview over the staged root (the
     // default root is the project dir itself).
     let cli_list = ok(&["gallery-list", "--project-dir", &project]);
-    assert_eq!(cli_list["result"]["total"], json!(5));
+    assert_eq!(cli_list["result"]["total"], json!(6));
     let ids: Vec<&str> = cli_list["result"]["entries"]
         .as_array()
         .unwrap()
@@ -655,6 +657,7 @@ fn cli_and_mcp_match_sdk_for_gallery_operations() {
         KIT_ENTRY,
         LAB_ENTRY,
         CREATURE_ENTRY,
+        BIPED_ENTRY,
         FRAGMENT_ENTRY,
         NIVEL_ENTRY,
     ] {
@@ -842,7 +845,7 @@ fn wasm_bytes_lane_resolves_every_shipped_entry() {
         })
         .collect();
     files.sort();
-    assert_eq!(files.len(), 5, "shipped gallery corpus: {files:?}");
+    assert_eq!(files.len(), 6, "shipped gallery corpus: {files:?}");
 
     let mut manifests: Vec<GalleryManifest> = Vec::new();
     let mut sources: BTreeMap<String, Vec<u8>> = BTreeMap::new();
@@ -884,7 +887,7 @@ fn wasm_bytes_lane_resolves_every_shipped_entry() {
         entries.iter().map(|e| &e.notes).collect::<Vec<_>>()
     );
     let page = list_gallery(&entries, &GalleryQuery::default());
-    assert_eq!(page.total, 5);
+    assert_eq!(page.total, 6);
 
     let creature = entries
         .iter()

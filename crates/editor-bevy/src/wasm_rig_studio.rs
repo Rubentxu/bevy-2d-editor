@@ -426,6 +426,38 @@ pub fn rig_studio_add_instance(
     )
 }
 
+/// Instantiate one high-level character recipe (TASK-785):
+/// `recipe_json` is the exact [`CharacterRecipe`] the gallery
+/// preview executed and returned (installed kit + version,
+/// template, effective parameters, seed, gallery entry). The
+/// shared rig service generates the blueprint and merges an
+/// origin-stamped editable instance into the active document
+/// (starting the rig when none exists), committed through the
+/// usual undoable envelope. One call per character — never per
+/// bone. A recipe/generation rejection leaves the document
+/// untouched. CAS + snapshot params per
+/// `rig_studio_create_template`.
+#[wasm_bindgen]
+pub fn rig_studio_instantiate_character(
+    recipe_json: &str,
+    expected_revision: Option<String>,
+    include_snapshot: bool,
+) -> String {
+    let recipe: editor_model::CharacterRecipe = match serde_json::from_str(recipe_json) {
+        Ok(recipe) => recipe,
+        Err(e) => {
+            return service_err_response(&RigContractError::InvalidInput(format!(
+                "invalid character recipe JSON: {e}"
+            )));
+        }
+    };
+    run_op(
+        RigOp::InstantiateCharacterRecipe { recipe },
+        expected_revision.as_deref(),
+        include_snapshot,
+    )
+}
+
 /// Select an instance (the derived compatibility view follows
 /// the canonical selection). TASK-351 instance surface.
 /// CAS + snapshot params per `rig_studio_create_template`.

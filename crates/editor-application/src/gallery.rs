@@ -105,13 +105,20 @@
 //! a typed `CreateGallerySceneFile` ChangeSet op (destination +
 //! exact document, fingerprint-guarded inverse) and the
 //! Workbench approves it through the same processor/CAS path as
-//! every other op. Kit/generator entries stay native-only from
-//! the panel: installing them registers C09 packages in the
-//! extension/generator registries (conflict detection,
-//! permission grants, native-entry dispatch), session state a
-//! document ChangeSet cannot invert safely — their instantiate
-//! path remains [`instantiate_gallery_entry`] here (CLI/SDK/MCP),
-//! and the panel declares that limit instead of a fake button.
+//! every other op. Kit/generator *installation* stays
+//! native-only from the panel: installing them registers C09
+//! packages in the extension/generator registries (conflict
+//! detection, permission grants, native-entry dispatch),
+//! session state a document ChangeSet cannot invert safely —
+//! their install path remains [`instantiate_gallery_entry`]
+//! here (CLI/SDK/MCP), and the panel declares that limit
+//! instead of a fake button. TASK-785 adds the distinct
+//! *generation* step for character kits: preview EXECUTES the
+//! Rust blueprint generator and returns the recipe plus output
+//! fingerprint, and the panel generates an origin-stamped
+//! editable instance into the open document through the rig
+//! bridge (`RigOp::InstantiateCharacterRecipe`) — a document
+//! write with the usual undo envelope, not a registry install.
 //! grant escalation at instantiate time (installs use
 //! deny-all default grants; an entry whose package declares
 //! permissions fails typed at install and is reported, not
@@ -125,15 +132,20 @@
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 
+use editor_model::character_blueprint::{
+    CHARACTER_GENERATOR_ID, CREATURE_GENERATOR_ID, CharacterRecipe, generate_character_blueprint,
+};
 use editor_model::remix::{
     LICENSE_EXTENSION_KEY, REMIX_PROVENANCE_KEY, RemixKind, RemixProvenance, fingerprint_json,
 };
+use editor_model::rig_templates::RigTemplateKind;
 use editor_protocol::lenses::{DEFAULT_LENS_LIMIT, MAX_LENS_LIMIT};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::design_lens::{ComposeError, find_kit_conflicts, install_kit_checked};
 use crate::extension::ExtensionRegistry;
+use crate::extension::generator::rig_templates::parse_rig_template_params;
 use crate::extension::generator::{
     GeneratorError, GeneratorRegistry, parse_generator_manifest, read_installed_generators,
     validate_and_apply_defaults,
@@ -1136,8 +1148,99 @@ pub struct GalleryPreview {
     /// Resolved scene target path, when applicable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_path: Option<String>,
+    /// Character blueprint execution facts (TASK-785): present
+    /// only for ready character-generator previews, where the
+    /// preview actually ran the Rust blueprint generator (pure,
+    /// writes nothing) and carries the exact
+    /// [`CharacterRecipe`] the generate step must forward.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub character_preview: Option<CharacterPreviewInfo>,
     /// Limits and drift declared instead of hidden.
     pub notes: Vec<String>,
+}
+
+/// Executed character-blueprint facts for one ready generator
+/// preview (TASK-785): the high-level recipe plus derived counts
+/// from the generated candidate and its verifiable output
+/// fingerprint (canonical-JSON SHA-256 of the standalone
+/// blueprint state — regenerating the recipe must reproduce it).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CharacterPreviewInfo {
+    /// The one high-level recipe (installed kit + version,
+    /// template, effective parameters, seed, gallery entry).
+    /// Forwarded unchanged into
+    /// `RigOp::InstantiateCharacterRecipe`.
+    pub recipe: CharacterRecipe,
+    /// Template slug (`biped` / `quadruped`).
+    pub template: String,
+    /// Skeleton bone count of the generated candidate.
+    pub bones: usize,
+    /// Appearance slot count of the generated candidate.
+    pub slots: usize,
+    /// Skin ids carried by the generated slot rig.
+    pub skins: Vec<String>,
+    /// Baked clip names on the generated instance.
+    pub clips: Vec<String>,
+    /// Composed physics colliders bound to the candidate bones.
+    pub colliders: usize,
+    /// Seeded palette index the generator chose.
+    pub palette_index: usize,
+    /// `rig_revision` of the standalone generated candidate.
+    pub output_fingerprint: String,
+}
+
+/// Template a character generator kit provides, by kit id.
+/// Identity is the id alone — display names/titles never
+/// resolve a template (TASK-785 AC3).
+pub fn character_template_for_kit(kit_id: &str) -> Option<RigTemplateKind> {
+    match kit_id {
+        CHARACTER_GENERATOR_ID => Some(RigTemplateKind::Biped),
+        CREATURE_GENERATOR_ID => Some(RigTemplateKind::Quadruped),
+        _ => None,
+    }
+}
+
+/// Build the [`CharacterRecipe`] for one resolved character
+/// generator entry from its describe facts (source kit id +
+/// observed version), the preview's effective parameters and
+/// the mandatory seed. This is the single construction site:
+/// preview, native instantiation tests and the browser bridge
+/// all consume recipes built here, so the kit/version/seed/
+/// inputs recorded in the origin always match the validated
+/// preview. Non-character entries fail typed.
+pub fn character_recipe_for_entry(
+    entry: &GalleryEntry,
+    effective_parameters: &Value,
+    seed: u64,
+) -> Result<CharacterRecipe, GalleryError> {
+    let manifest = &entry.manifest;
+    let template = character_template_for_kit(&manifest.source.expected_id).ok_or_else(|| {
+        GalleryError::Invalid(format!(
+            "gallery entry '{}' source kit '{}' is not a character generator kit",
+            manifest.id, manifest.source.expected_id
+        ))
+    })?;
+    let kit_version = entry
+        .source_version
+        .clone()
+        .unwrap_or_else(|| manifest.version.clone());
+    let rig_params = parse_rig_template_params(template, effective_parameters);
+    let mut recipe = match template {
+        RigTemplateKind::Biped => CharacterRecipe::biped(&kit_version, seed, rig_params),
+        RigTemplateKind::Quadruped => CharacterRecipe::creature(&kit_version, seed, rig_params),
+        other => {
+            return Err(GalleryError::Invalid(format!(
+                "character kit '{}' provides unsupported template '{}'",
+                manifest.source.expected_id,
+                other.slug()
+            )));
+        }
+    };
+    recipe.gallery_entry_id = Some(manifest.id.clone());
+    recipe
+        .validate()
+        .map_err(|e| GalleryError::Invalid(e.to_string()))?;
+    Ok(recipe)
 }
 
 fn version_satisfies(available: &str, minimum: &str) -> Option<bool> {
@@ -1315,6 +1418,64 @@ pub fn preview_gallery_entry(
         _ => request.target_path.clone(),
     };
 
+    // TASK-785: a ready character-generator preview EXECUTES the
+    // Rust blueprint generator (pure — writes nothing) so the
+    // caller sees real bones/slots/skins/clips and the verifiable
+    // output fingerprint before generating. A generation
+    // rejection blocks the preview by name; `character_preview`
+    // stays absent whenever the preview is not ready.
+    let character_preview = if manifest.kind == GalleryKind::Generator
+        && blockers.is_empty()
+        && character_template_for_kit(&manifest.source.expected_id).is_some()
+    {
+        match request.seed {
+            Some(seed) => match character_recipe_for_entry(entry, &effective_parameters, seed) {
+                Ok(recipe) => match generate_character_blueprint(&recipe.blueprint_params()) {
+                    Ok(outcome) => {
+                        let definition = outcome.state.definitions.first();
+                        let instance = outcome.state.instances.first();
+                        Some(CharacterPreviewInfo {
+                            bones: definition
+                                .map(|d| d.skeleton.bones.len())
+                                .unwrap_or_default(),
+                            slots: definition
+                                .map(|d| d.slot_rig.slots.len())
+                                .unwrap_or_default(),
+                            skins: definition
+                                .map(|d| {
+                                    d.slot_rig
+                                        .skins
+                                        .iter()
+                                        .map(|skin| skin.id.as_str().to_string())
+                                        .collect()
+                                })
+                                .unwrap_or_default(),
+                            clips: instance
+                                .map(|i| i.clips.iter().map(|clip| clip.name.clone()).collect())
+                                .unwrap_or_default(),
+                            colliders: outcome.colliders.len(),
+                            palette_index: outcome.report.palette_index,
+                            output_fingerprint: editor_model::rig_revision(&outcome.state),
+                            template: recipe.template.slug().to_string(),
+                            recipe,
+                        })
+                    }
+                    Err(error) => {
+                        blockers.push(format!("character generation failed: {error}"));
+                        None
+                    }
+                },
+                Err(error) => {
+                    blockers.push(format!("character recipe invalid: {error}"));
+                    None
+                }
+            },
+            None => None,
+        }
+    } else {
+        None
+    };
+
     notes.push(
         "preview writes nothing; instantiate re-validates with this same check before writing"
             .to_string(),
@@ -1327,6 +1488,7 @@ pub fn preview_gallery_entry(
         effective_parameters,
         seed: request.seed,
         target_path,
+        character_preview,
         notes,
     }
 }

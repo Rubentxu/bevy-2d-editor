@@ -505,6 +505,7 @@ fn fk_errors_are_typed_and_structured() {
         clips: Vec::new(),
         active_clip: None,
         remix_provenance: None,
+        character_origin: None,
     });
     let mut orphan_doc = empty_doc();
     orphan_doc.set_rig_studio(Some(forged.clone()));

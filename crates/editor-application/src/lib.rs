@@ -76,9 +76,10 @@ pub use experiments::{
     StepSummary, VariantSpec, VariantSummary,
 };
 pub use gallery::{
-    GalleryEntry, GalleryError, GalleryInstantiateOutcome, GalleryInstantiateRequest, GalleryKind,
-    GalleryListResult, GalleryManifest, GalleryPreview, GalleryPreviewRequest, GalleryQuery,
-    GalleryRemixOutcome, GalleryRemixRequest, GallerySource, GallerySummary, list_gallery,
+    CharacterPreviewInfo, GalleryEntry, GalleryError, GalleryInstantiateOutcome,
+    GalleryInstantiateRequest, GalleryKind, GalleryListResult, GalleryManifest, GalleryPreview,
+    GalleryPreviewRequest, GalleryQuery, GalleryRemixOutcome, GalleryRemixRequest, GallerySource,
+    GallerySummary, character_recipe_for_entry, character_template_for_kit, list_gallery,
     parse_gallery_manifest, preview_gallery_entry,
 };
 #[cfg(not(target_arch = "wasm32"))]
