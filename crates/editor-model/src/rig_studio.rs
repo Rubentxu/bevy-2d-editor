@@ -1666,6 +1666,135 @@ mod tests {
         assert_eq!(pose.name, "walk");
     }
 
+    // ── TASK-762: chosen rotation key by identity, not cursor ──
+
+    fn walk_chest_keys(state: &RigStudioState, clip_name: &str) -> Vec<(f32, f32)> {
+        let clip = state
+            .clips
+            .iter()
+            .find(|c| c.name == clip_name)
+            .unwrap_or_else(|| panic!("clip {clip_name}"));
+        let track = clip
+            .tracks
+            .iter()
+            .find(|t| t.bone.as_str() == "chest")
+            .expect("chest track");
+        track
+            .rotation
+            .iter()
+            .map(|k| (k.time_ms, k.rotation_rad))
+            .collect()
+    }
+
+    #[test]
+    fn task762_chest_key3_identity_is_index_not_cursor_time() {
+        // AC1/AC3 (domain): the 10 ms scrub slider rounds key
+        // times, so editing must address the chosen key by
+        // (clip, bone, index) — never by the cursor instant.
+        // Fractional ascending times prove the point: only key
+        // 3 changes; every time and every neighbour value is
+        // byte-identical afterwards.
+        let mut state = biped();
+        state.generate_walk_clip("walk").unwrap();
+        {
+            let inst = &mut state.instances[0];
+            let clip = inst.clips.iter_mut().find(|c| c.name == "walk").unwrap();
+            let track = clip
+                .tracks
+                .iter_mut()
+                .find(|t| t.bone.as_str() == "chest")
+                .expect("chest track");
+            assert!(track.rotation.len() > 4, "chest lane needs keys past 3");
+            let n = track.rotation.len() as f32;
+            let span = clip.duration_ms * 0.9;
+            for (i, key) in track.rotation.iter_mut().enumerate() {
+                key.time_ms = span * (i as f32) / (n - 1.0) + 0.391;
+            }
+        }
+        state.refresh_compat_view();
+        let before = walk_chest_keys(&state, "walk");
+        assert!(
+            before.iter().any(|(t, _)| t.fract().abs() > 1e-4),
+            "fixture times must be fractional: {before:?}"
+        );
+        state
+            .edit_clip_rotation_key("walk", &StableId::new("chest"), 3, 0.37)
+            .unwrap();
+        let after = walk_chest_keys(&state, "walk");
+        assert_eq!(after.len(), before.len(), "key count unchanged");
+        for (i, (b, a)) in before.iter().zip(&after).enumerate() {
+            assert_eq!(a.0, b.0, "key {i} time must not move");
+            if i == 3 {
+                assert!((a.1 - 0.37).abs() < 1e-6, "key 3 takes 0.37 rad");
+            } else {
+                assert_eq!(a.1, b.1, "neighbour key {i} untouched");
+            }
+        }
+    }
+
+    #[test]
+    fn task762_invalid_index_unknown_clip_and_nonfinite_write_nothing() {
+        // AC3 (domain): every rejected edit leaves the whole
+        // studio state untouched — no partial writes.
+        let mut state = biped();
+        state.generate_walk_clip("walk").unwrap();
+        let snapshot = state.clone();
+        let chest = StableId::new("chest");
+        assert!(
+            state
+                .edit_clip_rotation_key("walk", &chest, 999, 0.37)
+                .is_err(),
+            "index past the lane end must fail"
+        );
+        assert!(
+            state
+                .edit_clip_rotation_key("no-such-clip", &chest, 3, 0.37)
+                .is_err(),
+            "unknown clip must fail"
+        );
+        assert!(
+            state
+                .edit_clip_rotation_key("walk", &chest, 3, f32::NAN)
+                .is_err(),
+            "non-finite value must fail"
+        );
+        assert_eq!(state, snapshot, "rejected key edits mutate nothing");
+    }
+
+    #[test]
+    fn task762_expired_reference_writes_named_clip_never_the_next() {
+        // AC3 (domain): a reference captured for clip "walk"
+        // (clip, bone, index) applied after the active clip
+        // switched to "walk_b" edits "walk" only — the next
+        // clip's chest lane stays byte-identical.
+        let mut state = biped();
+        state.generate_walk_clip("walk").unwrap();
+        state.generate_walk_clip("walk_b").unwrap();
+        assert_eq!(state.active_clip.as_deref(), Some("walk_b"));
+        let walk_b_before: Vec<f32> = walk_chest_keys(&state, "walk_b")
+            .iter()
+            .map(|(_, v)| *v)
+            .collect();
+        state
+            .edit_clip_rotation_key("walk", &StableId::new("chest"), 3, 0.37)
+            .unwrap();
+        let walk = walk_chest_keys(&state, "walk");
+        assert!(
+            (walk[3].1 - 0.37).abs() < 1e-6,
+            "the named clip received the edit"
+        );
+        let walk_b_after: Vec<f32> = walk_chest_keys(&state, "walk_b")
+            .iter()
+            .map(|(_, v)| *v)
+            .collect();
+        assert_eq!(walk_b_before, walk_b_after, "next clip untouched");
+        assert_eq!(
+            state.active_clip.as_deref(),
+            Some("walk_b"),
+            "editing a non-active named clip does not move the playhead clip"
+        );
+    }
+
     // ── TASK-235 (R02): definition / instance / selection ──
 
     fn two_instances() -> (RigStudioState, StableId, StableId, StableId) {
