@@ -10,7 +10,7 @@ import { waitForEditorReady } from "./helpers/waitForEditorReady";
  *
  * Proves against the real dev server:
  *   - the WASM gallery exports are registered on window;
- *   - the panel lists the 4 shipped entries by literal id/title;
+ *   - the panel lists the 6 shipped entries by literal id/title;
  *   - selecting an entry renders its describe + preview with
  *     the bridge honesty notes verbatim (SceneDocument full
  *     validation NOT_RUN, test_ref/artifacts NOT_RUN);
@@ -28,6 +28,10 @@ import { waitForEditorReady } from "./helpers/waitForEditorReady";
 
 const ENTRIES = [
   {
+    id: "gallery.character-biped",
+    title: "Biped character generator (seeded rig candidates)",
+  },
+  {
     id: "gallery.character-creature",
     title: "Creature character generator (seeded rig candidates)",
   },
@@ -43,6 +47,10 @@ const ENTRIES = [
     id: "gallery.platformer-kit",
     title: "Platformer kit (player, patrol enemy, pickups)",
   },
+  {
+    id: "gallery.nivel-editable",
+    title: "Nivel editable KIT-03 (héroe, tres semillas y salida)",
+  },
 ] as const;
 
 async function openGalleryTab(page: Page): Promise<void> {
@@ -53,7 +61,7 @@ async function openGalleryTab(page: Page): Promise<void> {
 }
 
 test.describe("TASK-373 gallery panel", { tag: ["@full"] }, () => {
-  test("bridge exports exist and the 4 real entries are listed by literal name", async ({
+  test("bridge exports exist and the 6 real entries are listed by literal name", async ({
     page,
   }) => {
     await page.goto("/?skip-welcome=1");
@@ -84,7 +92,7 @@ test.describe("TASK-373 gallery panel", { tag: ["@full"] }, () => {
       await expect(row).toContainText(entry.id);
     }
 
-    await expect(page.getByTestId("bottom-dock-badge-gallery")).toHaveText("4");
+    await expect(page.getByTestId("bottom-dock-badge-gallery")).toHaveText("6");
     await expect(page.getByTestId("gallery-instantiate-note")).toContainText(
       "Example-scene entries can be proposed as a ChangeSet",
     );

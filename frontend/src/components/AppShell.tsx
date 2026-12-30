@@ -820,6 +820,7 @@ export function AppShell(props: AppShellProps) {
                 floating={false}
                 onSourceNavigate={setPendingNavigation}
                 onJumpToEntity={onSelectEntityByStableId}
+                onOpenRigging={() => setRigStudioOpen(true)}
               />
             )
           }

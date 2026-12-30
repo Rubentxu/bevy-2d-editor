@@ -787,7 +787,67 @@ export interface GalleryPreview {
   effective_parameters: unknown;
   seed?: number;
   target_path?: string;
+  /** TASK-785 executed character blueprint facts (ready character previews only). */
+  character_preview?: CharacterPreviewInfo;
   notes: string[];
+}
+
+/**
+ * TASK-785 high-level character recipe, mirroring the Rust
+ * `editor_model::CharacterRecipe` serde shape verbatim. Built
+ * once in Rust (`character_recipe_for_entry`) and forwarded
+ * unchanged into the rig bridge — the panel never assembles a
+ * character bone by bone.
+ */
+export interface CharacterRecipeData {
+  kit_id: string;
+  kit_version: string;
+  gallery_entry_id?: string;
+  template: string;
+  rig_params: {
+    size: number;
+    segments: number;
+    limb_pairs: number;
+    limb_segments: number;
+  };
+  build: number;
+  palette?: number;
+  seed: number;
+}
+
+/** TASK-785 verifiable origin stamped on generated instances. */
+export interface CharacterOriginData {
+  gallery_entry_id?: string;
+  kit_id: string;
+  kit_version: string;
+  template: string;
+  seed: number;
+  size: number;
+  segments: number;
+  build: number;
+  palette?: number;
+  output_fingerprint: string;
+}
+
+/** TASK-785 executed preview facts for a character generator entry. */
+export interface CharacterPreviewInfo {
+  recipe: CharacterRecipeData;
+  template: string;
+  bones: number;
+  slots: number;
+  skins: string[];
+  clips: string[];
+  colliders: number;
+  palette_index: number;
+  output_fingerprint: string;
+}
+
+/** TASK-785 result of generating one character into the document. */
+export interface CharacterInstantiationResult {
+  instance_id: string;
+  definition_id: string;
+  origin: CharacterOriginData;
+  revision: string | null;
 }
 
 export interface GalleryQuery {
@@ -1229,6 +1289,17 @@ export interface EditorGateway {
     candidate: WorldGenParamsInput,
     previewJson: string | null,
   ): Promise<ReadResult<WorldAdoptResult>>;
+  /** TASK-785: generate one character from a Rust-built gallery
+   * recipe into the active document's rig (the
+   * `rig_studio_instantiate_character` bridge over
+   * `RigOp::InstantiateCharacterRecipe`). Forwards the recipe
+   * unchanged, threads the observed rig revision as the CAS
+   * token and returns the new instance identity plus its
+   * stamped origin. This is generation, not C09 kit
+   * installation. */
+  instantiateCharacterRecipe(
+    recipe: CharacterRecipeData,
+  ): Promise<ReadResult<CharacterInstantiationResult>>;
   /** World Workspace (ADR-0037). */
   world: WorldApi;
   /**
@@ -1419,6 +1490,12 @@ export interface WindowWithBridge {
     bone: string,
     keyIndex: number,
     rotationRad: number,
+    expectedRevision?: string | null,
+    includeSnapshot?: boolean,
+  ) => Promise<string> | string;
+  /** TASK-785: generate one recipe character into the active document. */
+  rig_studio_instantiate_character?: (
+    recipeJson: string,
     expectedRevision?: string | null,
     includeSnapshot?: boolean,
   ) => Promise<string> | string;
@@ -3209,6 +3286,84 @@ export function createEditorGateway(bridge?: WindowWithBridge): EditorGateway {
           "text",
           "scene_submit_change_set",
         );
+      } catch (e) {
+        return { ok: false, error: bridgeErrorMessage(e) };
+      }
+    },
+    // TASK-785: generate one recipe character through the rig
+    // bridge. The CAS token is the revision observed from
+    // `get_rig_studio` in this call (`""` = expect no rig yet);
+    // a conflict surfaces as the bridge's typed error, never a
+    // silent overwrite.
+    instantiateCharacterRecipe: async (recipe) => {
+      await ensureReady();
+      const w = bridgeRef();
+      const instantiate = w?.rig_studio_instantiate_character;
+      if (!instantiate) {
+        return {
+          ok: false,
+          error: "rig_studio_instantiate_character export not available",
+        };
+      }
+      let expectedRevision: string | null = null;
+      try {
+        if (w?.get_rig_studio) {
+          const rawObserved = await w.get_rig_studio();
+          const observed =
+            typeof rawObserved === "string"
+              ? JSON.parse(rawObserved)
+              : rawObserved;
+          if (observed && observed.ok) {
+            expectedRevision =
+              typeof observed.revision === "string" ? observed.revision : "";
+          }
+        }
+      } catch {
+        expectedRevision = null;
+      }
+      try {
+        const raw = await instantiate(
+          JSON.stringify(recipe),
+          expectedRevision,
+          true,
+        );
+        const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
+        const message =
+          parsed?.error?.message ??
+          (typeof parsed?.error === "string" ? parsed.error : undefined);
+        if (!parsed?.ok || !parsed?.state) {
+          return {
+            ok: false,
+            error: message ?? "character generation failed",
+          };
+        }
+        const state = parsed.state as {
+          selected_instance?: string | null;
+          instances?: Array<{
+            id: string;
+            definition_id: string;
+            character_origin?: CharacterOriginData | null;
+          }>;
+        };
+        const selected =
+          state.instances?.find((i) => i.id === state.selected_instance) ??
+          state.instances?.[state.instances.length - 1];
+        if (!selected?.character_origin) {
+          return {
+            ok: false,
+            error: "character generation returned no origin-stamped instance",
+          };
+        }
+        return {
+          ok: true,
+          value: {
+            instance_id: selected.id,
+            definition_id: selected.definition_id,
+            origin: selected.character_origin,
+            revision:
+              typeof parsed.revision === "string" ? parsed.revision : null,
+          },
+        };
       } catch (e) {
         return { ok: false, error: bridgeErrorMessage(e) };
       }

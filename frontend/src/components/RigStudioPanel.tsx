@@ -243,6 +243,20 @@ interface RigState {
     pose?: {
       overrides?: Record<string, { rotation_rad?: number }>;
     };
+    // TASK-785: origin stamped when this instance was generated
+    // from a high-level character recipe.
+    character_origin?: {
+      gallery_entry_id?: string;
+      kit_id: string;
+      kit_version: string;
+      template: string;
+      seed: number;
+      size: number;
+      segments: number;
+      build: number;
+      palette?: number;
+      output_fingerprint: string;
+    } | null;
   }>;
   selected_instance?: string | null;
 }
@@ -819,6 +833,10 @@ export default function RigStudioPanel({
   // legacy states without registries.
   const selectedInstanceEntry =
     rigInstances.find((i) => i.id === selectedInstanceId) ?? null;
+  // TASK-785: the selected instance's recipe origin, when it was
+  // generated from a character recipe (absent on template rigs).
+  const selectedCharacterOrigin =
+    selectedInstanceEntry?.character_origin ?? null;
   const selectedDefinitionId = selectedInstanceEntry?.definition_id ?? "";
   const scopeEffector =
     selectedInstanceEntry?.ik_goals?.[0]?.effector ??
@@ -1120,6 +1138,27 @@ export default function RigStudioPanel({
                     .join(", ")
                 : "(none)"}
             </span>
+            {selectedCharacterOrigin && (
+              <span
+                data-testid="rig-character-origin"
+                data-kit-id={selectedCharacterOrigin.kit_id}
+                data-kit-version={selectedCharacterOrigin.kit_version}
+                data-template={selectedCharacterOrigin.template}
+                data-seed={String(selectedCharacterOrigin.seed)}
+                data-fingerprint={selectedCharacterOrigin.output_fingerprint}
+                data-gallery-entry={
+                  selectedCharacterOrigin.gallery_entry_id ?? ""
+                }
+              >
+                Character origin: {selectedCharacterOrigin.kit_id} v
+                {selectedCharacterOrigin.kit_version} ·{" "}
+                {selectedCharacterOrigin.template} · seed{" "}
+                {selectedCharacterOrigin.seed} · size{" "}
+                {selectedCharacterOrigin.size} · segments{" "}
+                {selectedCharacterOrigin.segments} · fingerprint{" "}
+                {selectedCharacterOrigin.output_fingerprint.slice(0, 12)}…
+              </span>
+            )}
           </div>
           <div
             data-testid="rig-workbench"

@@ -1458,6 +1458,22 @@ async function doInitEngine(
     emitSceneChanged();
     return result;
   };
+  // TASK-785: generate one high-level character recipe (the exact
+  // recipe the gallery preview executed) into the active
+  // document's rig; same CAS + snapshot contract as above.
+  bridgeApi.rig_studio_instantiate_character = (
+    recipeJson: string,
+    expectedRevision?: string | null,
+    includeSnapshot?: boolean,
+  ) => {
+    const result = wasm.rig_studio_instantiate_character(
+      recipeJson,
+      expectedRevision ?? null,
+      includeSnapshot ?? false,
+    );
+    emitSceneChanged();
+    return result;
+  };
   bridgeApi.rig_studio_set_instance_bone_rotation = (
     instanceId: string,
     bone: string,

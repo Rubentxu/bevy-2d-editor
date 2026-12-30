@@ -23,6 +23,15 @@
  * registries, which a document ChangeSet cannot invert safely,
  * so they stay on the native gallery-instantiate path.
  *
+ * TASK-785 character generation is the distinct second step
+ * for `gen.character.*` entries: preview EXECUTES the Rust
+ * blueprint generator (pure, writes nothing) and shows the
+ * executed facts plus the exact high-level recipe; Generate
+ * forwards that recipe unchanged into the rig bridge, which
+ * stamps kit/version/seed/inputs/fingerprint on the new
+ * editable instance and offers Open in Rigging. Installing
+ * the kit package remains native-only, above.
+ *
  * Failure honesty mirrors ProblemsTab/PlaygroundPanel: a failed
  * manifest fetch is a visible error with its cause (raw detail
  * in a collapsed expander) plus a retry — never a fake empty
@@ -33,9 +42,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   getEditorGateway,
+  type CharacterInstantiationResult,
   type GalleryEntry,
   type GalleryKindName,
+  type GalleryManifest,
   type GalleryPreview,
+  type GalleryPreviewRequest,
   type GallerySummary,
 } from "../services/EditorGateway";
 
@@ -89,6 +101,25 @@ function rawText(error: unknown): string {
 function parseSeed(text: string): number | undefined {
   const n = Number(text.trim());
   return Number.isInteger(n) && n >= 0 ? n : undefined;
+}
+
+/** TASK-785: character generator entries generate (never merely
+ * install) from the panel — identity is the source kit id. */
+function isCharacterManifest(manifest: GalleryManifest): boolean {
+  return (
+    manifest.kind === "generator" &&
+    manifest.source.expected_id.startsWith("gen.character.")
+  );
+}
+
+function schemaDefault(schema: unknown, key: string): string | null {
+  if (typeof schema !== "object" || schema === null) return null;
+  const properties = (schema as { properties?: unknown }).properties;
+  if (typeof properties !== "object" || properties === null) return null;
+  const field = (properties as Record<string, unknown>)[key] as
+    { default?: unknown } | undefined;
+  const value = field?.default;
+  return typeof value === "number" ? String(value) : null;
 }
 
 /** Bridge honesty notes, verbatim and in order, inside a
@@ -157,14 +188,21 @@ function ErrorBox({
 interface Props {
   /** TASK-341-style live badge source: the loaded entry total. */
   onEntriesLoaded?: (total: number) => void;
+  /** TASK-785: open the generated character in Rigging. Wired by
+   * AppShell to the shared full-window studio route. */
+  onOpenRigging?: () => void;
 }
 
 type ListPhase = "loading" | "ready" | "error";
 type DetailPhase = "idle" | "loading" | "ready" | "error";
 type PreviewPhase = "idle" | "loading" | "ready" | "error";
 type InstantiatePhase = "idle" | "proposing" | "proposed" | "error";
+type CharacterPhase = "idle" | "generating" | "generated" | "error";
 
-export default function GalleryPanel({ onEntriesLoaded }: Props) {
+export default function GalleryPanel({
+  onEntriesLoaded,
+  onOpenRigging,
+}: Props) {
   const [listPhase, setListPhase] = useState<ListPhase>("loading");
   const [entries, setEntries] = useState<GallerySummary[]>([]);
   const [listNotes, setListNotes] = useState<string[]>([]);
@@ -179,6 +217,12 @@ export default function GalleryPanel({ onEntriesLoaded }: Props) {
   const [previewPhase, setPreviewPhase] = useState<PreviewPhase>("idle");
   const [previewError, setPreviewError] = useState<PanelError | null>(null);
   const [seedText, setSeedText] = useState("42");
+  const [sizeText, setSizeText] = useState("180");
+  const [segmentsText, setSegmentsText] = useState("2");
+  const [characterPhase, setCharacterPhase] = useState<CharacterPhase>("idle");
+  const [generatedCharacter, setGeneratedCharacter] =
+    useState<CharacterInstantiationResult | null>(null);
+  const [characterError, setCharacterError] = useState<PanelError | null>(null);
   const [instantiatePhase, setInstantiatePhase] =
     useState<InstantiatePhase>("idle");
   const [proposedId, setProposedId] = useState<string | null>(null);
@@ -192,6 +236,14 @@ export default function GalleryPanel({ onEntriesLoaded }: Props) {
   useEffect(() => {
     seedTextRef.current = seedText;
   }, [seedText]);
+  const sizeTextRef = useRef(sizeText);
+  useEffect(() => {
+    sizeTextRef.current = sizeText;
+  }, [sizeText]);
+  const segmentsTextRef = useRef(segmentsText);
+  useEffect(() => {
+    segmentsTextRef.current = segmentsText;
+  }, [segmentsText]);
 
   const loadList = useCallback(async () => {
     setListPhase("loading");
@@ -228,19 +280,39 @@ export default function GalleryPanel({ onEntriesLoaded }: Props) {
     }
   }, [loadList]);
 
-  const previewRequestFor = useCallback((kind: GalleryKindName) => {
-    return kind === "generator" ? { seed: parseSeed(seedTextRef.current) } : {};
-  }, []);
+  // TASK-785: character previews carry template parameters
+  // (size/segments drafts) alongside the mandatory seed; other
+  // generator previews keep the seed-only request.
+  const previewRequestFor = useCallback(
+    (kind: GalleryKindName, character: boolean): GalleryPreviewRequest => {
+      if (kind !== "generator") return {};
+      const request: GalleryPreviewRequest = {
+        seed: parseSeed(seedTextRef.current),
+      };
+      if (character) {
+        const size = Number(sizeTextRef.current.trim());
+        const segments = Number(segmentsTextRef.current.trim());
+        const params: Record<string, number> = {};
+        if (Number.isFinite(size) && size > 0) params.size = Math.trunc(size);
+        if (Number.isInteger(segments) && segments > 0) {
+          params.segments = segments;
+        }
+        if (Object.keys(params).length > 0) request.params = params;
+      }
+      return request;
+    },
+    [],
+  );
 
   const runPreview = useCallback(
-    async (id: string, kind: GalleryKindName, seq: number) => {
+    async (id: string, request: GalleryPreviewRequest, seq: number) => {
       setPreviewPhase("loading");
       setPreviewError(null);
+      setCharacterPhase("idle");
+      setGeneratedCharacter(null);
+      setCharacterError(null);
       try {
-        const result = await getEditorGateway().previewGallery(
-          id,
-          previewRequestFor(kind),
-        );
+        const result = await getEditorGateway().previewGallery(id, request);
         if (seq !== previewSeqRef.current) return;
         if (result.ok) {
           setPreview(result.value);
@@ -257,7 +329,7 @@ export default function GalleryPanel({ onEntriesLoaded }: Props) {
         setPreviewError(humanizeGalleryError(rawText(e)));
       }
     },
-    [previewRequestFor],
+    [],
   );
 
   const selectEntry = useCallback(
@@ -272,14 +344,34 @@ export default function GalleryPanel({ onEntriesLoaded }: Props) {
       setInstantiatePhase("idle");
       setProposedId(null);
       setInstantiateError(null);
+      setCharacterPhase("idle");
+      setGeneratedCharacter(null);
+      setCharacterError(null);
       setDetailPhase("loading");
       setPreviewPhase("idle");
+      let character = false;
       try {
         const result = await getEditorGateway().describeGallery(summary.id);
         if (seq !== selectSeqRef.current) return;
         if (result.ok) {
           setDetail(result.value);
           setDetailPhase("ready");
+          character = isCharacterManifest(result.value.manifest);
+          if (character) {
+            const schema =
+              result.value.source_parameters_schema ??
+              result.value.manifest.parameters_schema;
+            const sizeDefault = schemaDefault(schema, "size");
+            if (sizeDefault !== null) {
+              setSizeText(sizeDefault);
+              sizeTextRef.current = sizeDefault;
+            }
+            const segmentsDefault = schemaDefault(schema, "segments");
+            if (segmentsDefault !== null) {
+              setSegmentsText(segmentsDefault);
+              segmentsTextRef.current = segmentsDefault;
+            }
+          }
         } else {
           setDetailPhase("error");
           setDetailError(humanizeGalleryError(result.error));
@@ -290,16 +382,27 @@ export default function GalleryPanel({ onEntriesLoaded }: Props) {
         setDetailError(humanizeGalleryError(rawText(e)));
       }
       const previewSeq = previewSeqRef.current;
-      void runPreview(summary.id, summary.kind, previewSeq);
+      void runPreview(
+        summary.id,
+        previewRequestFor(summary.kind, character),
+        previewSeq,
+      );
     },
-    [runPreview],
+    [runPreview, previewRequestFor],
   );
 
   const repreview = useCallback(() => {
     if (!selectedId || !detail) return;
     const seq = ++previewSeqRef.current;
-    void runPreview(selectedId, detail.manifest.kind, seq);
-  }, [selectedId, detail, runPreview]);
+    void runPreview(
+      selectedId,
+      previewRequestFor(
+        detail.manifest.kind,
+        isCharacterManifest(detail.manifest),
+      ),
+      seq,
+    );
+  }, [selectedId, detail, runPreview, previewRequestFor]);
 
   // TASK-375: propose (never apply) the instantiation ChangeSet.
   // The Workbench owns approval; on success the panel names the
@@ -323,6 +426,34 @@ export default function GalleryPanel({ onEntriesLoaded }: Props) {
       setInstantiateError(humanizeGalleryError(rawText(e)));
     }
   }, [selectedId]);
+
+  // TASK-785: generate (apply) the previewed character recipe
+  // into the active document's rig through the rig bridge. The
+  // recipe is forwarded exactly as Rust preview built it; the
+  // bridge stamps the origin and commits undoably. Success
+  // names the new instance and its origin here, with Rigging
+  // one click away.
+  const generateCharacter = useCallback(async () => {
+    const facts = preview?.character_preview;
+    if (!facts) return;
+    setCharacterPhase("generating");
+    setCharacterError(null);
+    try {
+      const result = await getEditorGateway().instantiateCharacterRecipe(
+        facts.recipe,
+      );
+      if (result.ok) {
+        setGeneratedCharacter(result.value);
+        setCharacterPhase("generated");
+      } else {
+        setCharacterPhase("error");
+        setCharacterError(humanizeGalleryError(result.error));
+      }
+    } catch (e) {
+      setCharacterPhase("error");
+      setCharacterError(humanizeGalleryError(rawText(e)));
+    }
+  }, [preview]);
 
   const retryDetail = useCallback(() => {
     const summary = entries.find((e) => e.id === selectedId);
@@ -366,6 +497,8 @@ export default function GalleryPanel({ onEntriesLoaded }: Props) {
         Example-scene entries can be proposed as a ChangeSet from the preview
         below and approved in the Workbench. Kit and generator entries install
         C09 packages, so they stay on the native gallery-instantiate path.
+        Character generator entries can also generate an editable rig instance
+        from their recipe below (TASK-785) without installing.
       </p>
 
       {listPhase === "loading" && (
@@ -516,7 +649,9 @@ export default function GalleryPanel({ onEntriesLoaded }: Props) {
                     <p data-testid="gallery-instantiate-unsupported">
                       {manifest.kind === "kit"
                         ? "This entry installs a C09 kit package (extension registry registration plus conflict checks). A document ChangeSet cannot safely undo that registration, so instantiation stays on the native gallery-instantiate CLI/SDK — the panel offers no button it cannot honour."
-                        : "This entry installs a C09 generator package (extension and generator registries, permission grants, native dispatch entry). A document ChangeSet cannot safely undo that registration, so instantiation stays on the native gallery-instantiate CLI/SDK — the panel offers no button it cannot honour."}
+                        : isCharacterManifest(manifest)
+                          ? "Installing this C09 generator package stays on the native gallery-instantiate CLI/SDK. Generating a character from its recipe (preview below) is the separate TASK-785 step: it writes an editable, origin-stamped rig instance into the open document."
+                          : "This entry installs a C09 generator package (extension and generator registries, permission grants, native dispatch entry). A document ChangeSet cannot safely undo that registration, so instantiation stays on the native gallery-instantiate CLI/SDK — the panel offers no button it cannot honour."}
                     </p>
                   )}
                 </div>
@@ -665,6 +800,35 @@ export default function GalleryPanel({ onEntriesLoaded }: Props) {
                       />
                     </label>
                   )}
+                  {isCharacterManifest(manifest) && (
+                    <>
+                      <p data-testid="gallery-character-template">
+                        Template:{" "}
+                        {preview?.character_preview?.template ??
+                          (manifest.source.expected_id === "gen.character.biped"
+                            ? "biped"
+                            : "quadruped")}
+                      </p>
+                      <label className="gallery-seed-label">
+                        Size{" "}
+                        <input
+                          aria-label="Character size"
+                          data-testid="gallery-character-size"
+                          value={sizeText}
+                          onChange={(e) => setSizeText(e.target.value)}
+                        />
+                      </label>{" "}
+                      <label className="gallery-seed-label">
+                        Segments{" "}
+                        <input
+                          aria-label="Character segments"
+                          data-testid="gallery-character-segments"
+                          value={segmentsText}
+                          onChange={(e) => setSegmentsText(e.target.value)}
+                        />
+                      </label>
+                    </>
+                  )}
                   <button
                     type="button"
                     data-testid="gallery-repreview"
@@ -730,6 +894,87 @@ export default function GalleryPanel({ onEntriesLoaded }: Props) {
                         notes={preview.notes}
                         testId="gallery-preview-notes"
                       />
+                    </div>
+                  )}
+                  {previewPhase === "ready" && preview?.character_preview && (
+                    <div data-testid="gallery-character-preview">
+                      <h4>Character blueprint (executed)</h4>
+                      <p data-testid="gallery-character-facts">
+                        {preview.character_preview.bones} bones ·{" "}
+                        {preview.character_preview.slots} slots · skins{" "}
+                        {preview.character_preview.skins.join(", ")} · clips{" "}
+                        {preview.character_preview.clips.join(", ")} ·{" "}
+                        {preview.character_preview.colliders} colliders ·
+                        palette {preview.character_preview.palette_index}
+                      </p>
+                      <p data-testid="gallery-character-fingerprint">
+                        Output fingerprint:{" "}
+                        <code>
+                          {preview.character_preview.output_fingerprint}
+                        </code>
+                      </p>
+                      <p data-testid="gallery-character-recipe">
+                        Recipe: {preview.character_preview.recipe.kit_id} v
+                        {preview.character_preview.recipe.kit_version} ·{" "}
+                        {preview.character_preview.recipe.template} · seed{" "}
+                        {preview.character_preview.recipe.seed} · size{" "}
+                        {preview.character_preview.recipe.rig_params.size} ·
+                        segments{" "}
+                        {preview.character_preview.recipe.rig_params.segments}
+                      </p>
+                      <button
+                        type="button"
+                        className="cw-btn cw-btn--primary"
+                        data-testid="gallery-generate-character"
+                        disabled={
+                          characterPhase === "generating" ||
+                          characterPhase === "generated"
+                        }
+                        onClick={() => void generateCharacter()}
+                      >
+                        {characterPhase === "generating"
+                          ? "Generating…"
+                          : "Generate character"}
+                      </button>
+                      {characterPhase === "generated" && generatedCharacter && (
+                        <div data-testid="gallery-character-generated">
+                          <p>
+                            Generated instance{" "}
+                            <code>{generatedCharacter.instance_id}</code> from{" "}
+                            {generatedCharacter.origin.kit_id} v
+                            {generatedCharacter.origin.kit_version} · seed{" "}
+                            {generatedCharacter.origin.seed} · fingerprint{" "}
+                            <code>
+                              {generatedCharacter.origin.output_fingerprint}
+                            </code>
+                          </p>
+                          {onOpenRigging ? (
+                            <button
+                              type="button"
+                              className="cw-btn cw-btn--primary"
+                              data-testid="gallery-open-rigging"
+                              onClick={onOpenRigging}
+                            >
+                              Open in Rigging
+                            </button>
+                          ) : (
+                            <p>
+                              Open Rigging from the Tools menu to edit the
+                              generated instance.
+                            </p>
+                          )}
+                        </div>
+                      )}
+                      {characterPhase === "error" && characterError && (
+                        <ErrorBox
+                          error={characterError}
+                          testId="gallery-character-error"
+                          detailTestId="gallery-character-error-detail"
+                          retryTestId="gallery-character-retry"
+                          onRetry={() => void generateCharacter()}
+                          retrying={false}
+                        />
+                      )}
                     </div>
                   )}
                 </section>

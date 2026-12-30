@@ -62,6 +62,9 @@ interface Props {
   /** TASK-786 AC1: jump from a proposal diff to the affected entity
    * (app selection, wired by AppShell). */
   onJumpToEntity?: (entityId: string) => void;
+  /** TASK-785: open a Gallery-generated character in Rigging
+   * (shared full-window studio route, wired by AppShell). */
+  onOpenRigging?: () => void;
 }
 
 type BottomDockTab =
@@ -96,6 +99,7 @@ export default function BottomDock({
   floating,
   onSourceNavigate,
   onJumpToEntity,
+  onOpenRigging,
 }: Props) {
   const [activeTab, setActiveTab] = useState<BottomDockTab>("console");
   const tabsRef = useRef<HTMLDivElement>(null);
@@ -324,7 +328,10 @@ export default function BottomDock({
           <PlaygroundPanel onJumpToEntity={onJumpToEntity} />
         )}
         {activeTab === "gallery" && (
-          <GalleryPanel onEntriesLoaded={setGalleryCount} />
+          <GalleryPanel
+            onEntriesLoaded={setGalleryCount}
+            onOpenRigging={onOpenRigging}
+          />
         )}
       </div>
     </aside>
