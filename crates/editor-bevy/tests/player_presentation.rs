@@ -22,8 +22,9 @@ use std::path::PathBuf;
 
 use editor_bevy::player_presentation::{
     AudioCue, AudioCueBus, CueFire, MatchObservation, PresentationDecl, PresentationSupport,
-    clip_sample_instants, cues_for_transition, decl_from_values, default_cue_bank,
-    diagnose_presentation, pickup_effect_for, resolve_font, resolve_sprite, verify_package,
+    clip_sample_instants, compare_sprite_material, cues_for_transition, decl_from_values,
+    default_cue_bank, diagnose_presentation, pickup_effect_for, resolve_font, resolve_sprite,
+    verify_package,
 };
 use editor_model::animation_clip::{AnimationClip, AtlasRect};
 use serde_json::{Value, json};
@@ -113,6 +114,67 @@ fn two_clip_instants_move() {
         wrapped.rect, at0.rect,
         "looping clip wraps deterministically"
     );
+}
+
+// TASK-775 AC2/AC3: the authored preset survives Player resolution
+// at two frame instants, with serialized parameters (preset, shader
+// resource, uniform lanes) identical to the scene/GUI description.
+#[test]
+fn material_survives_player_resolution_at_two_instants() {
+    let clip = walk_clip();
+    let [t0, t1] = clip_sample_instants(&clip);
+    for (preset, extra, lanes) in [
+        (
+            "Flash",
+            json!({"material_intensity": 0.3}),
+            json!([0.3_f32, 0.0, 0.0, 0.0]),
+        ),
+        (
+            "Dissolve",
+            json!({"material_threshold": 0.7, "material_edge_width": 0.1}),
+            json!([0.7_f32, 0.1_f32, 8.0, 0.0]),
+        ),
+    ] {
+        let mut authored = json!({"material_preset": preset});
+        authored
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let values = sprite_values(authored);
+        for at_ms in [t0, t1] {
+            let comparison =
+                compare_sprite_material(&values, &[clip.clone()], Some((256, 32)), at_ms);
+            assert_eq!(comparison.time_ms, at_ms);
+            assert!(
+                comparison.equal,
+                "{preset} at {at_ms}ms: scene {:?} != player {:?}",
+                comparison.scene, comparison.player
+            );
+            assert_eq!(comparison.player["preset"], preset);
+            assert_eq!(comparison.player["params"], lanes);
+            assert_eq!(
+                comparison.player["shader"],
+                format!("shaders/sprite_{}.wesl", preset.to_ascii_lowercase())
+            );
+            let resolved = resolve_sprite(&values, &[clip.clone()], Some((256, 32)), at_ms);
+            assert_eq!(
+                resolved.material.serialized_params(),
+                comparison.scene,
+                "{preset} resolved spec is the scene serialized spec"
+            );
+        }
+    }
+    // No preset and unsupported spellings resolve to None on both
+    // sides (the raw spelling is diagnosed by decl_from_values).
+    for values in [
+        sprite_values(json!({})),
+        sprite_values(json!({"material_preset": "Sparkle"})),
+    ] {
+        let comparison = compare_sprite_material(&values, &[], None, 0);
+        assert!(comparison.equal);
+        assert_eq!(comparison.player["preset"], "None");
+        assert_eq!(comparison.player["shader"], "");
+    }
 }
 
 #[test]

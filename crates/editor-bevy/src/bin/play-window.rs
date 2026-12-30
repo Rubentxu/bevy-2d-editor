@@ -162,6 +162,10 @@ use editor_bevy::player_presentation::{
     decl_from_values, default_cue_bank, diagnose_presentation, resolve_sprite,
 };
 use editor_bevy::preview_runtime::SceneStableId;
+use editor_bevy::sprite_materials::{
+    SpriteDissolveMaterial, SpriteFlashMaterial, SpriteMaterialPresetPlugin,
+};
+use editor_model::sprite_material::{MATERIAL_DESTINATION_PLAYER, SpriteMaterialPreset};
 use editor_model::scene_asset::SceneAssetDocument;
 use examples_bevy_harness::{
     HeadlessRunner, MatchOutcome, PlayerController, TickInput, loader::spawn_scene_asset,
@@ -2307,8 +2311,37 @@ mod presentation {
                 }
             }
         }
-        let mut query = world.query::<(&Name, &mut Sprite, &mut Transform)>();
-        for (name, mut sprite, mut transform) in query.iter_mut(world) {
+        // TASK-775: collect authored materials first (independent of
+        // the sizing branches below) so the preset the preview applied
+        // is attached here too, not lost outside the preview.
+        let mut material_attach: Vec<(
+            Entity,
+            editor_model::sprite_material::SpriteMaterialSpec,
+            bool,
+            String,
+            String,
+        )> = Vec::new();
+        let mut query = world.query::<(Entity, &Name, &mut Sprite, &mut Transform)>();
+        for (entity, name, mut sprite, mut transform) in query.iter_mut(world) {
+            if let Some(values) = sprite_values.get(name.as_str()) {
+                let resolved = resolve_sprite(values, &[], None, 0);
+                if resolved.material.preset != SpriteMaterialPreset::None {
+                    let has_image = sprite.image.id() != bevy::asset::AssetId::default();
+                    let asset = values
+                        .get("asset")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    material_attach.push((
+                        entity,
+                        resolved.material,
+                        has_image,
+                        name.to_string(),
+                        asset,
+                    ));
+                }
+            }
             if sprite.custom_size.is_some() {
                 continue;
             }
@@ -2330,6 +2363,71 @@ mod presentation {
                     let tint = resolved.tint;
                     sprite.color = Color::Srgba(Srgba::new(tint[0], tint[1], tint[2], tint[3]));
                 }
+            }
+        }
+        drop(query);
+        // TASK-775: attach the preset materials collected above. Only
+        // the windowed app registers the preset plugins; in the
+        // headless app the Assets are absent and materials (pure
+        // presentation) are skipped without touching simulation.
+        let mut flash_handles: Vec<(
+            Entity,
+            bevy::sprite_render::SpriteMaterial<SpriteFlashMaterial>,
+        )> = Vec::new();
+        let mut dissolve_handles: Vec<(
+            Entity,
+            bevy::sprite_render::SpriteMaterial<SpriteDissolveMaterial>,
+        )> = Vec::new();
+        let mut missing: Vec<String> = Vec::new();
+        for (entity, spec, has_image, name, asset) in material_attach {
+            if !has_image {
+                missing.push(format!(
+                    "[play-window] Sprite2D material preset '{}' on '{name}' not applied in destination '{MATERIAL_DESTINATION_PLAYER}': texture resource '{}' is missing; rendering without a material",
+                    spec.preset.as_str(),
+                    if asset.is_empty() { "(none assigned)" } else { &asset }
+                ));
+                continue;
+            }
+            let p = spec.uniform_params();
+            match spec.preset {
+                SpriteMaterialPreset::Flash => {
+                    if let Some(mut assets) =
+                        world.get_resource_mut::<Assets<SpriteFlashMaterial>>()
+                    {
+                        let handle = assets.add(SpriteFlashMaterial {
+                            params: Vec4::new(p[0], p[1], p[2], p[3]),
+                        });
+                        flash_handles
+                            .push((entity, bevy::sprite_render::SpriteMaterial(handle)));
+                    }
+                }
+                SpriteMaterialPreset::Dissolve => {
+                    if let Some(mut assets) =
+                        world.get_resource_mut::<Assets<SpriteDissolveMaterial>>()
+                    {
+                        let handle = assets.add(SpriteDissolveMaterial {
+                            params: Vec4::new(p[0], p[1], p[2], p[3]),
+                        });
+                        dissolve_handles
+                            .push((entity, bevy::sprite_render::SpriteMaterial(handle)));
+                    }
+                }
+                SpriteMaterialPreset::None => {}
+            }
+        }
+        let windowed = flash_handles.len() + dissolve_handles.len() > 0
+            || world.get_resource::<Assets<SpriteFlashMaterial>>().is_some();
+        for (entity, material) in flash_handles {
+            world.entity_mut(entity).insert(material);
+        }
+        for (entity, material) in dissolve_handles {
+            world.entity_mut(entity).insert(material);
+        }
+        // TASK-775 AC3: name the missing resource and this destination
+        // — only where the Player actually renders (windowed app).
+        if windowed {
+            for line in missing {
+                eprintln!("{line}");
             }
         }
     }
@@ -2944,6 +3042,10 @@ fn build_windowed_app(
         }),
         ..default()
     }));
+    // TASK-775: the exported Player renders the same Flash/Dissolve
+    // preset shaders as the editor preview (attached in
+    // presentation_fixup); without this the effect dies on exit.
+    app.add_plugins(SpriteMaterialPresetPlugin);
     ensure_logic_session();
     let tick_dt = identity.simulation_rules_version.tick_dt();
     app.insert_resource(identity);
@@ -6092,6 +6194,58 @@ mod tests {
             player_sprite.expect("player sprite present").custom_size,
             Some(Vec2::splat(COLOR_QUAD_FALLBACK)),
             "resolve_sprite quad size applied at spawn"
+        );
+    }
+
+    /// TASK-775 regression: a Flash preset authored in the scene must
+    /// reach the Player sprite with the same serialized uniform lanes
+    /// the preview binds — exiting the preview must not lose it.
+    #[test]
+    fn presentation_fixup_attaches_player_flash_material() {
+        use bevy::asset::AssetPlugin;
+        use bevy::sprite_render::SpriteMaterial;
+        let value: serde_json::Value =
+            serde_json::from_str(&mini_scene_json("diag", 0.0, 0.0)).unwrap();
+        let mut value = value;
+        value["entities"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
+                "id": "hero", "name": "Hero", "components": [
+                    {"type_id": "editor.Name", "values": {"name": "Hero"}},
+                    {"type_id": "editor.Transform2D", "values": {"translation": {"x": 0.0, "y": 0.0}, "rotation": 0.0, "scale": {"x": 1.0, "y": 1.0}}},
+                    {"type_id": "editor.Sprite2D", "values": {"asset": "hero.png", "color": {"r": 1.0, "g": 1.0, "b": 1.0, "a": 1.0}, "anchor": "Center", "material_preset": "Flash", "material_intensity": 0.3}}
+                ]
+            }));
+        let doc = scene_asset_from_editor_scene_json(&value, "/tmp/diag.scene.json");
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()));
+        app.add_plugins(SpriteMaterialPresetPlugin);
+        app.world_mut().init_resource::<Assets<Image>>();
+        let image = app
+            .world_mut()
+            .resource_mut::<Assets<Image>>()
+            .add(Image::default());
+        let hero = app.world_mut().spawn((
+            Name::new("Hero"),
+            Sprite {
+                image,
+                ..default()
+            },
+            Transform::default(),
+        ));
+        let hero = hero.id();
+        presentation_fixup(app.world_mut(), Some(&doc));
+        let material = app
+            .world()
+            .get::<SpriteMaterial<SpriteFlashMaterial>>(hero)
+            .expect("Player sprite carries the Flash material");
+        let assets = app.world().resource::<Assets<SpriteFlashMaterial>>();
+        let params = assets.get(&material.0).expect("flash asset resolves").params;
+        assert_eq!(
+            params,
+            Vec4::new(0.3, 0.0, 0.0, 0.0),
+            "Player uniform lanes match the authored serialized params"
         );
     }
 

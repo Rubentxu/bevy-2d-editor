@@ -112,6 +112,12 @@ pub struct ResolvedSprite {
     pub anchor: String,
     /// Clip name bound by the sprite, when any.
     pub clip: Option<String>,
+    /// Authored Flash/Dissolve material (TASK-775): parsed from the
+    /// same `values` through the shared scene parser, so the Player
+    /// carries the preset the preview applies instead of dropping it
+    /// on exit. Unsupported spellings resolve to `None` here; the raw
+    /// spelling stays available via [`decl_from_values`] diagnostics.
+    pub material: SpriteMaterialSpec,
 }
 
 impl ResolvedSprite {
@@ -201,6 +207,10 @@ pub fn resolve_sprite(
         .and_then(|v| v.as_str())
         .filter(|s| !s.trim().is_empty())
         .map(str::to_string);
+    // TASK-775: the material is part of the resolved sprite on every
+    // branch (clip frame, colour quad, plain image) — leaving the
+    // editor preview must not lose the authored effect.
+    let material = SpriteMaterialSpec::from_values(values);
 
     if let Some(name) = &clip_name
         && let Some(clip) = clips.iter().find(|c| &c.name == name)
@@ -220,6 +230,7 @@ pub fn resolve_sprite(
             custom_size: None,
             anchor,
             clip: clip_name,
+            material,
         };
     }
 
@@ -232,6 +243,7 @@ pub fn resolve_sprite(
             custom_size: Some([COLOR_QUAD_SIZE_PX, COLOR_QUAD_SIZE_PX]),
             anchor,
             clip: clip_name,
+            material,
         };
     }
 
@@ -243,6 +255,50 @@ pub fn resolve_sprite(
         custom_size: None,
         anchor,
         clip: clip_name,
+        material,
+    }
+}
+
+/// Scene-vs-Player material comparison at one instant (TASK-775).
+///
+/// Both destinations resolve the same authored `values`: the scene
+/// side through the preview parser
+/// ([`SpriteMaterialSpec::from_values`], what the Inspector GUI edits
+/// persist) and the Player side through [`resolve_sprite`] at
+/// `at_ms`. `equal` is serialized-params equality — preset, shader
+/// resource and uniform lanes — so a preset that loses its parameters
+/// (or its shader) crossing to the Player fails here by data, at the
+/// same frame instant for both sides.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SpriteMaterialComparison {
+    /// Shared frame instant both destinations resolved at (ms).
+    pub time_ms: u64,
+    /// Serialized scene material ([`SpriteMaterialSpec::serialized_params`]).
+    pub scene: Value,
+    /// Serialized Player material (same shape, via `resolve_sprite`).
+    pub player: Value,
+    /// True when every serialized field matches.
+    pub equal: bool,
+}
+
+/// Compare the scene and Player material descriptions of one sprite
+/// at instant `at_ms`. Pure and read-only, like the rest of this
+/// module: presentation never mutates the authored values.
+pub fn compare_sprite_material(
+    values: &Value,
+    clips: &[AnimationClip],
+    sheet_size: Option<(u32, u32)>,
+    at_ms: u64,
+) -> SpriteMaterialComparison {
+    let scene = SpriteMaterialSpec::from_values(values).serialized_params();
+    let player = resolve_sprite(values, clips, sheet_size, at_ms)
+        .material
+        .serialized_params();
+    SpriteMaterialComparison {
+        equal: scene == player,
+        time_ms: at_ms,
+        scene,
+        player,
     }
 }
 

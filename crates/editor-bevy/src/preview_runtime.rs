@@ -398,10 +398,27 @@ impl SpriteDiagnostics {
     }
 
     pub(crate) fn record_material(&mut self, entity: &str, preset: &str, error: &str) {
+        self.record_material_typed(entity, preset, error, "", "");
+    }
+
+    /// TASK-775 AC3: record a material failure naming the texture
+    /// resource it needs and the destination that lost the effect
+    /// (`"scene"` / `"player"`), so the GUI can signal both instead of
+    /// a generic "needs image" line.
+    pub(crate) fn record_material_typed(
+        &mut self,
+        entity: &str,
+        preset: &str,
+        error: &str,
+        resource: &str,
+        destination: &str,
+    ) {
         let entry = SpriteMaterialDiagnostic {
             entity: entity.to_string(),
             preset: preset.to_string(),
             error: error.to_string(),
+            resource: resource.to_string(),
+            destination: destination.to_string(),
         };
         if !self.material.contains(&entry) {
             self.material.push(entry);

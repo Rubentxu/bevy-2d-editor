@@ -62,6 +62,18 @@ pub struct SpriteMaterialDiagnostic {
     pub preset: String,
     /// Why the preset was not applied.
     pub error: String,
+    /// Texture resource the preset needs (TASK-775 AC3): the authored
+    /// `asset` id, `""` when none is assigned or the producer predates
+    /// the field. Lets the GUI name the missing resource instead of a
+    /// generic "needs image" line.
+    #[serde(default)]
+    pub resource: String,
+    /// Destination that could not apply the preset (TASK-775 AC3):
+    /// `"scene"` (editor preview) or `"player"` (exported Player);
+    /// `""` for legacy entries. A missing texture must say which
+    /// destination lost the effect.
+    #[serde(default)]
+    pub destination: String,
 }
 
 #[cfg(test)]
@@ -99,11 +111,37 @@ mod tests {
             entity: "entity e1".to_string(),
             preset: "Flash".to_string(),
             error: "needs image".to_string(),
+            resource: "hero.png".to_string(),
+            destination: "scene".to_string(),
         };
         assert_eq!(
             serde_json::to_string(&material).unwrap(),
-            r#"{"entity":"entity e1","preset":"Flash","error":"needs image"}"#
+            r#"{"entity":"entity e1","preset":"Flash","error":"needs image","resource":"hero.png","destination":"scene"}"#
         );
+    }
+
+    // TASK-775 AC3: a missing texture names the resource and the
+    // affected destination; legacy entries without the fields still
+    // deserialize with empty resource/destination.
+    #[test]
+    fn material_missing_texture_names_resource_and_destination() {
+        let legacy = r#"{"entity":"entity e1","preset":"Flash","error":"needs image"}"#;
+        let parsed: SpriteMaterialDiagnostic = serde_json::from_str(legacy).unwrap();
+        assert_eq!(parsed.resource, "");
+        assert_eq!(parsed.destination, "");
+
+        let typed = SpriteMaterialDiagnostic {
+            entity: "entity e2".to_string(),
+            preset: "Dissolve".to_string(),
+            error: "missing texture".to_string(),
+            resource: "missing.png".to_string(),
+            destination: "player".to_string(),
+        };
+        let roundtrip: SpriteMaterialDiagnostic =
+            serde_json::from_str(&serde_json::to_string(&typed).unwrap()).unwrap();
+        assert_eq!(roundtrip, typed);
+        assert_eq!(roundtrip.resource, "missing.png");
+        assert_eq!(roundtrip.destination, "player");
     }
 
     // TASK-414 back-compat: snapshots published before `detail` existed

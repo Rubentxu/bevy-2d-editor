@@ -372,7 +372,9 @@ pub use sprite_illuminator::{
     srgb_u8_to_linear,
 };
 pub use sprite_material::{
-    ParsedSpriteMaterial, SpriteMaterialPreset, SpriteMaterialSpec, ensure_sprite_material_fields,
+    DISSOLVE_NOISE_SCALE, DISSOLVE_SHADER_RESOURCE, FLASH_SHADER_RESOURCE,
+    MATERIAL_DESTINATION_PLAYER, MATERIAL_DESTINATION_SCENE, ParsedSpriteMaterial,
+    SpriteMaterialPreset, SpriteMaterialSpec, ensure_sprite_material_fields,
 };
 pub use sprite::{
     BatchTransform, BrushShape, BrushSpec, PixelSelection, RgbPixel, RgbaPixel, SelectionCombine,

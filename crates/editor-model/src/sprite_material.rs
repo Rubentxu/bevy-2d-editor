@@ -37,6 +37,19 @@ pub const DEFAULT_DISSOLVE_THRESHOLD: f64 = 0.5;
 /// Default Dissolve edge band width in [0, 1].
 pub const DEFAULT_DISSOLVE_EDGE_WIDTH: f64 = 0.06;
 
+/// Flash fragment shader resource (embedded asset path, TASK-58).
+pub const FLASH_SHADER_RESOURCE: &str = "shaders/sprite_flash.wesl";
+/// Dissolve fragment shader resource (embedded asset path, TASK-58).
+pub const DISSOLVE_SHADER_RESOURCE: &str = "shaders/sprite_dissolve.wesl";
+/// Dissolve noise cells across the sprite (`z` uniform lane, TASK-58).
+pub const DISSOLVE_NOISE_SCALE: f32 = 8.0;
+
+/// Destinations a sprite material can be compared across (TASK-775):
+/// the editor scene preview and the exported Player.
+pub const MATERIAL_DESTINATION_SCENE: &str = "scene";
+/// See [`MATERIAL_DESTINATION_SCENE`].
+pub const MATERIAL_DESTINATION_PLAYER: &str = "player";
+
 /// The two supported sprite material presets plus the no-preset state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SpriteMaterialPreset {
@@ -123,6 +136,50 @@ impl SpriteMaterialSpec {
         spec.edge_width =
             clamped_param(values, MATERIAL_EDGE_WIDTH_KEY, DEFAULT_DISSOLVE_EDGE_WIDTH);
         spec
+    }
+
+    /// Built-in fragment shader resource for this preset (TASK-775):
+    /// presets are fixed shaders with authored parameters, never an
+    /// arbitrary shader editor surface. `None` for the no-preset state.
+    pub fn shader_resource(&self) -> Option<&'static str> {
+        match self.preset {
+            SpriteMaterialPreset::None => None,
+            SpriteMaterialPreset::Flash => Some(FLASH_SHADER_RESOURCE),
+            SpriteMaterialPreset::Dissolve => Some(DISSOLVE_SHADER_RESOURCE),
+        }
+    }
+
+    /// Uniform lanes the Bevy adapters bind at `@binding(20)` (TASK-775):
+    /// Flash `[intensity, 0, 0, 0]`, Dissolve
+    /// `[threshold, edge_width, DISSOLVE_NOISE_SCALE, 0]`. Single source
+    /// shared by the scene-preview adapter and the Player resolution so
+    /// the serialized parameters cannot drift between destinations.
+    pub fn uniform_params(&self) -> [f32; 4] {
+        match self.preset {
+            SpriteMaterialPreset::Flash => [self.intensity, 0.0, 0.0, 0.0],
+            SpriteMaterialPreset::Dissolve => {
+                [self.threshold, self.edge_width, DISSOLVE_NOISE_SCALE, 0.0]
+            }
+            SpriteMaterialPreset::None => [0.0, 0.0, 0.0, 0.0],
+        }
+    }
+
+    /// Serialized material description (TASK-775): preset, authored
+    /// parameters, shader resource and uniform lanes as one JSON value.
+    /// The Inspector GUI builds the identical shape from the same
+    /// document values, and the Player comparison resolves through
+    /// this function, so GUI == scene == Player is checkable by
+    /// equality instead of by eyeballing rendered pixels.
+    pub fn serialized_params(&self) -> Value {
+        let params = self.uniform_params();
+        serde_json::json!({
+            "preset": self.preset.as_str(),
+            "intensity": self.intensity,
+            "threshold": self.threshold,
+            "edge_width": self.edge_width,
+            "shader": self.shader_resource().unwrap_or(""),
+            "params": [params[0], params[1], params[2], params[3]],
+        })
     }
 
     /// Like [`Self::from_values`] but also captures an unsupported preset
@@ -273,6 +330,48 @@ mod tests {
         assert_eq!(values[MATERIAL_PRESET_KEY], "None");
         let spec = SpriteMaterialSpec::from_values(&values);
         assert_eq!(spec.preset, SpriteMaterialPreset::None);
+    }
+
+    // TASK-775 AC2: the serialized form an Inspector GUI edit lands in
+    // the document and the Player resolution are one Rust function;
+    // uniform lanes are the adapter's binding-20 lanes.
+    #[test]
+    fn serialized_params_match_gui_values_and_uniform_lanes() {
+        let gui_flash = json!({
+            "material_preset": "Flash", "material_intensity": 0.3,
+            "material_threshold": 0.5, "material_edge_width": 0.06
+        });
+        let flash = SpriteMaterialSpec::from_values(&gui_flash);
+        assert_eq!(flash.uniform_params(), [0.3, 0.0, 0.0, 0.0]);
+        assert_eq!(flash.shader_resource(), Some(FLASH_SHADER_RESOURCE));
+        assert_eq!(
+            flash.serialized_params(),
+            json!({
+                "preset": "Flash", "intensity": 0.3_f32, "threshold": 0.5_f32,
+                "edge_width": 0.06_f32, "shader": FLASH_SHADER_RESOURCE,
+                "params": [0.3_f32, 0.0, 0.0, 0.0]
+            })
+        );
+
+        let dissolve = SpriteMaterialSpec::from_values(&json!({
+            "material_preset": "Dissolve",
+            "material_threshold": 0.7, "material_edge_width": 0.1
+        }));
+        assert_eq!(
+            dissolve.uniform_params(),
+            [0.7, 0.1, DISSOLVE_NOISE_SCALE, 0.0]
+        );
+        assert_eq!(dissolve.shader_resource(), Some(DISSOLVE_SHADER_RESOURCE));
+
+        // Defaults are the GUI defaults (ComponentCard MATERIAL_DEFAULTS).
+        let defaults = SpriteMaterialSpec::from_values(&json!({
+            "material_preset": "Flash"
+        }));
+        assert_eq!(defaults.intensity, DEFAULT_FLASH_INTENSITY as f32);
+        let none = SpriteMaterialSpec::default();
+        assert_eq!(none.uniform_params(), [0.0, 0.0, 0.0, 0.0]);
+        assert_eq!(none.shader_resource(), None);
+        assert_eq!(none.serialized_params()["shader"], "");
     }
 
     #[test]

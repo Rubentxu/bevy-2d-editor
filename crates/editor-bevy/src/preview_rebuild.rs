@@ -447,7 +447,14 @@ pub(super) fn spawn_entity(
         cmd.insert(Anchor::from(bevy_anchor.0));
 
         // TASK-58: attach the authored Flash/Dissolve preset, if any.
+        // TASK-775: name the texture resource in material diagnostics.
         if let Some(parsed) = &parsed_material {
+            let asset = sprite_values
+                .as_ref()
+                .and_then(|v| v.get("asset"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
             attach_sprite_material(
                 &mut cmd,
                 &format!("entity {}", entity.id),
@@ -456,6 +463,7 @@ pub(super) fn spawn_entity(
                 flash_materials,
                 dissolve_materials,
                 diagnostics,
+                asset,
             );
         }
         if let Some(binding) = binding {
@@ -695,7 +703,14 @@ pub(super) fn spawn_preview_entity(
         cmd.insert(Anchor::from(bevy_anchor.0));
 
         // TASK-58: attach the authored Flash/Dissolve preset, if any.
+        // TASK-775: name the texture resource in material diagnostics.
         if let Some(parsed) = &parsed_material {
+            let asset = sprite_values
+                .as_ref()
+                .and_then(|v| v.get("asset"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
             attach_sprite_material(
                 &mut cmd,
                 &format!(
@@ -708,6 +723,7 @@ pub(super) fn spawn_preview_entity(
                 flash_materials,
                 dissolve_materials,
                 diagnostics,
+                asset,
             );
         }
         if let Some(binding) = binding {
