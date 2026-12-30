@@ -1180,8 +1180,8 @@ export default function LogicGraphEditor({
         <div>Scene editing remains operational.</div>
         {degradedPreserved && lastValidLogicGraph !== null && (
           <div data-testid="logic-read-health-preserved">
-            Showing the last valid graph &quot;{lastValidLogicGraph.asset_id}&quot;;
-            editing is paused until the bridge reconnects.
+            Showing the last valid graph &quot;{lastValidLogicGraph.asset_id}
+            &quot;; editing is paused until the bridge reconnects.
           </div>
         )}
         <button
@@ -1368,10 +1368,10 @@ export default function LogicGraphEditor({
             data-testid="logic-node-inspector-incompatible"
             style={{ fontSize: 12, color: "#8b1a1a" }}
           >
-            Node type &quot;{selectedNode.node_type_id}&quot; is incompatible with this
-            destination (editor): no descriptor is loaded for it. The node stays
-            on the canvas and in the saved graph; reconnect the logic reads to
-            inspect its fields.
+            Node type &quot;{selectedNode.node_type_id}&quot; is incompatible
+            with this destination (editor): no descriptor is loaded for it. The
+            node stays on the canvas and in the saved graph; reconnect the logic
+            reads to inspect its fields.
           </div>
         ) : selectedFieldSpecs.length === 0 ? (
           <div
