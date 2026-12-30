@@ -1315,7 +1315,7 @@ fn tape_contacts_match_find_contacts_per_tick_and_filters_gate() {
             "tick {} ids/kind/pieces must match find_contacts",
             report.tick
         );
-        assert_eq!(report.filters_collide, true);
+        assert!(report.filters_collide);
     }
 
     let denied = tape_probe(CollisionFilter::new(LAYER_PLAYER, LAYER_ENEMY).unwrap());
