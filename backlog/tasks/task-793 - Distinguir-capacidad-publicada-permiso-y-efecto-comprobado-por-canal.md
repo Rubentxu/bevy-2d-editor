@@ -1,9 +1,11 @@
 ---
 id: TASK-793
 title: Distinguir capacidad publicada, permiso y efecto comprobado por canal
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - mcode-goal
 created_date: '2026-12-29T10:46:06Z'
+updated_date: '2026-12-30T02:45:58Z'
 labels:
   - estudios-2d
   - agentes
@@ -37,3 +39,16 @@ Un responsable por tarea. Coordinar cambios compartidos antes de escribir. Mante
 - [ ] #3 Detectar deliberadamente un ID publicado sin handler y otro con respuesta vacía. Fallar la cobertura sin registrar éxito ni crear un catálogo manual alternativo.
 - [ ] #4 Separar servidor SDK y consumidor Rust. El adaptador web conserva el protocolo generado y no reintroduce el SDK TypeScript retirado.
 <!-- AC:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+author: mcode-goal
+created: 2026-12-30T02:45:58Z
+
+---
+
+Claimed by mcode-goal on branch mcode/task-793 in /var/tmp/mcode-793 (implementer subagent). Working only in this worktree.
+
+---
+<!-- COMMENTS:END -->
