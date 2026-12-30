@@ -1,9 +1,11 @@
 ---
 id: TASK-769
 title: Previsualizar qué celdas cambia una regla de terreno
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - mcode-goal
 created_date: '2026-12-29T10:45:58Z'
+updated_date: '2026-12-30T08:07:46Z'
 labels:
   - estudios-2d
   - mapa
@@ -37,3 +39,15 @@ Un responsable por tarea. Coordinar cambios compartidos antes de escribir. Mante
 - [ ] #2 Una misma entrada y regla por Rust y GUI generan idénticas celdas. Repetir no acumula objetos ni modifica la capa manual.
 - [ ] #3 Verificar bordes y conflicto de revisión. Deshacer restaura la regla anterior y su resultado tras reabrir.
 <!-- AC:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+created: 2026-12-30T08:07:46Z
+
+---
+
+Reserva mcode-goal: worktree /var/tmp/mcode-769 rama mcode/task-769 desde origin/main; implementacion focal Rust+GUI preview terreno.
+
+---
+<!-- COMMENTS:END -->
