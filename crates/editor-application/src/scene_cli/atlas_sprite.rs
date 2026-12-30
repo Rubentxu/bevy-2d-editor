@@ -415,6 +415,10 @@ pub(super) fn run_atlas_sprite_command(command: AtlasSpriteCommand) -> Result<Ou
                 "kind": outcome.plan.slug(),
                 "frames": outcome.plan.frame_count(),
                 "maps": map_dirs.iter().map(|(k, _)| k.slug()).collect::<Vec<_>>(),
+                "variants": variant_specs.iter().map(|v| json!({
+                    "name": v.name,
+                    "scale": v.scale,
+                })).collect::<Vec<_>>(),
                 "sheets": outcome.plan.sheets().iter().map(|s| json!({
                     "index": s.index,
                     "width": s.width,

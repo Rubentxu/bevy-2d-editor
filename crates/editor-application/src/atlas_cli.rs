@@ -595,9 +595,14 @@ pub fn pack_texture_set_directory(
                 None => dims = Some(d),
                 Some(prev) if prev != d => {
                     return Err(AtlasCliError::SetMismatch(format!(
-                        "frame {stem} is {prev:?} in map {} but {d:?} in map {}",
+                        "frame {stem}: map {} is {}x{} but map {} is {}x{} \
+                         (associated maps must share dimensions per frame)",
                         listings[0].0.slug(),
-                        kind.slug()
+                        prev.0,
+                        prev.1,
+                        kind.slug(),
+                        d.0,
+                        d.1
                     )));
                 }
                 _ => {}
@@ -663,9 +668,6 @@ pub fn pack_texture_set_directory(
         }
         images_by_map.insert(kind.clone(), per_frame);
     }
-    std::fs::create_dir_all(output_dir).map_err(|e| {
-        AtlasCliError::Compose(format!("cannot create {}: {e}", output_dir.display()))
-    })?;
     let bitmap_mode = options.algorithm == PackAlgorithm::BitmapOccupancy;
     if bitmap_mode && options.extrude > 0 {
         return Err(AtlasCliError::Compose(
@@ -712,13 +714,15 @@ pub fn pack_texture_set_directory(
             .map_err(|e| AtlasCliError::Compose(format!("plan serialization failed: {e}")))?;
         (TextureSetPackPlanKind::Rect(packed), json)
     };
-    let mut sheet_paths: BTreeMap<MapKind, Vec<PathBuf>> = BTreeMap::new();
+    // Compose every sheet of every map in memory BEFORE writing
+    // anything (TASK-766): a failure at any earlier stage — stems,
+    // dimensions, limits, packing or composition — leaves the
+    // previous delivery in `output_dir` byte-identical. `plan.json`
+    // is written last, as the marker of a complete delivery.
+    let mut composed_sheets: Vec<(MapKind, Vec<(PathBuf, RgbaImage)>)> = Vec::new();
     for (kind, _) in map_dirs {
         let map_dir = output_dir.join(kind.slug());
-        std::fs::create_dir_all(&map_dir).map_err(|e| {
-            AtlasCliError::Compose(format!("cannot create {}: {e}", map_dir.display()))
-        })?;
-        let mut paths = Vec::with_capacity(kind_plan.sheets().len());
+        let mut per_map: Vec<(PathBuf, RgbaImage)> = Vec::with_capacity(kind_plan.sheets().len());
         for sheet in kind_plan.sheets() {
             let composed = match &kind_plan {
                 TextureSetPackPlanKind::Rect(packed) => {
@@ -729,10 +733,25 @@ pub fn pack_texture_set_directory(
                 }
             };
             let path = map_dir.join(format!("atlas_{}.png", sheet.index));
-            composed.save(&path).map_err(|e| {
+            per_map.push((path, composed));
+        }
+        composed_sheets.push((kind.clone(), per_map));
+    }
+    std::fs::create_dir_all(output_dir).map_err(|e| {
+        AtlasCliError::Compose(format!("cannot create {}: {e}", output_dir.display()))
+    })?;
+    let mut sheet_paths: BTreeMap<MapKind, Vec<PathBuf>> = BTreeMap::new();
+    for (kind, per_map) in &composed_sheets {
+        let map_dir = output_dir.join(kind.slug());
+        std::fs::create_dir_all(&map_dir).map_err(|e| {
+            AtlasCliError::Compose(format!("cannot create {}: {e}", map_dir.display()))
+        })?;
+        let mut paths = Vec::with_capacity(per_map.len());
+        for (path, composed) in per_map {
+            composed.save(path).map_err(|e| {
                 AtlasCliError::Compose(format!("cannot write {}: {e}", path.display()))
             })?;
-            paths.push(path);
+            paths.push(path.clone());
         }
         sheet_paths.insert(kind.clone(), paths);
     }
