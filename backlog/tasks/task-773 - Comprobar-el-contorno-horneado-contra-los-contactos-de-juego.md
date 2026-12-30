@@ -1,9 +1,11 @@
 ---
 id: TASK-773
 title: Comprobar el contorno horneado contra los contactos de juego
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - mcode-goal
 created_date: '2026-12-29T10:45:59Z'
+updated_date: '2026-12-30T04:57:42Z'
 labels:
   - estudios-2d
   - física
@@ -36,3 +38,15 @@ Un responsable por tarea. Coordinar cambios compartidos antes de escribir. Mante
 - [ ] #2 Repetir una cinta por runtime Rust y Player con una entrada en el hueco y otra sobre la pieza. Coinciden IDs, filtros y ticks de contacto.
 - [ ] #3 Si el destino no consume la geometría, bloquear la afirmación de compatibilidad y mostrar el motivo. Demostrar al menos una forma compatible sin sustituir el contorno por su caja.
 <!-- AC:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+created: 2026-12-30T04:57:42Z
+
+---
+
+Reserva mcode-goal en rama mcode/task-773 (worktree /var/tmp/mcode-773, base origin/main 968f989). Alcance AC1-3: contacto observado vs contorno horneado en mismo tick para pieza cóncava; cinta runtime Rust vs Player (hueco sin contacto, pieza con contacto, IDs/filtros/ticks iguales); bloqueo de compatibilidad si el destino no consume geometría, con al menos una forma compatible sin AABB. Dominio Rust: editor-model physics + gameplay-runtime collision; adaptadores existentes.
+
+---
+<!-- COMMENTS:END -->
