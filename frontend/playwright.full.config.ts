@@ -96,6 +96,10 @@ import { definePlaywrightConfig } from "./playwright.factory.ts";
  *   TASK-781 adds the untagged task781-code-editor-return focal spec
  *   here (file/draft/cursor kept across tool-change cancel, save-and-
  *   return recovery, external-conflict and write-failure focus).
+ *   TASK-787 adds the untagged task787-diagnostic-navigation focal
+ *   spec here (diagnostic → resource by reference and back, doctor
+ *   identity parity fields, scoped fix retirement without
+ *   resurrection, copiable unresolvable diagnostic).
  * - `tasks`: the former cohort-tasks default-viewport untagged specs
  *   plus the two TASK-340 specs (formerly orphaned: no pipeline line
  *   referenced them or their config). TASK-449 adds the untagged
@@ -249,6 +253,7 @@ export default definePlaywrightConfig({
         "task790-studio-cost.spec.ts",
         "task778-screen-flow-window.spec.ts",
         "task781-code-editor-return.spec.ts",
+        "task787-diagnostic-navigation.spec.ts",
       ],
       workers: 1,
     },
