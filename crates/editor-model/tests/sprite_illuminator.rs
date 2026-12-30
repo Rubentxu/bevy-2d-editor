@@ -923,8 +923,8 @@ fn task774_moving_test_light_inverts_lit_side_and_mutates_nothing() {
 
     let at = |map: &RgbaMap, x: u32, y: u32| map.pixels[(y * w + x) as usize][0];
     // Slope normals face opposite ways (fixture sanity, OpenGL).
-    assert!(generated.normal.pixels[1 * 9 + 2][0] < 128, "left slope faces left");
-    assert!(generated.normal.pixels[1 * 9 + 6][0] > 128, "right slope faces right");
+    assert!(at(&generated.normal, 2, 1) < 128, "left slope faces left");
+    assert!(at(&generated.normal, 6, 1) > 128, "right slope faces right");
 
     let from_left =
         TestLight::new([-0.8, 0.0, 0.6], [1.0, 1.0, 1.0], 0.05, 1.0).unwrap();

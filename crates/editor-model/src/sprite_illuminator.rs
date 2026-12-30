@@ -1281,12 +1281,12 @@ pub fn shade_maps(
         let dot =
             ((n[0] / nlen) * dir[0] + (n[1] / nlen) * dir[1] + (n[2] / nlen) * dir[2]).max(0.0);
         let mut out = [0u8; 4];
-        for c in 0..3 {
+        for (c, out_c) in out.iter_mut().enumerate().take(3) {
             let alb = srgb_u8_to_linear(albedo.pixels[i][c]);
             let emi = emissive.pixels[i][c] as f32 / 255.0;
             let shaded =
                 alb * (light.ambient + light.color[c] * dot) + emi * light.emissive_intensity;
-            out[c] = linear_to_srgb_u8(shaded);
+            *out_c = linear_to_srgb_u8(shaded);
         }
         out[3] = albedo.pixels[i][3];
         pixels.push(out);
@@ -1606,8 +1606,8 @@ fn blend_emissive(
             }
             let w = strength * fall;
             let idx = (y as u32 * layer.width + x as u32) as usize;
-            for c in 0..4 {
-                layer.pixels[idx][c] += (target[c] - layer.pixels[idx][c]) * w;
+            for (cur, tgt) in layer.pixels[idx].iter_mut().zip(target.iter()) {
+                *cur += (*tgt - *cur) * w;
             }
         }
     }
