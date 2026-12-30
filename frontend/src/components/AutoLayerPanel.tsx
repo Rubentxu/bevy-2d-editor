@@ -70,9 +70,7 @@ export const AutoLayerPanel: React.FC<Props> = ({
   // TASK-769: read-only terrain-rule preview. `preview` is pure frontend
   // state until Apply — computing or cancelling it never writes.
   const [preview, setPreview] = useState<AutoLayerPreview | null>(null);
-  const [previewView, setPreviewView] = useState<"input" | "result">(
-    "result",
-  );
+  const [previewView, setPreviewView] = useState<"input" | "result">("result");
   const [previewing, setPreviewing] = useState(false);
   const [applyingPreview, setApplyingPreview] = useState(false);
   const [stale, setStale, refreshStale] = useAutoLayerStale(assetRef, layer.id);
