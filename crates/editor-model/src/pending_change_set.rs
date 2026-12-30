@@ -266,6 +266,28 @@ impl PendingChangeSet {
         Ok(())
     }
 
+    /// The stored-base-revision CAS alone (TASK-786): a guarded
+    /// proposal whose observed revision no longer matches `doc` is
+    /// expired and fails typed; an unguarded legacy proposal passes
+    /// (nothing to check — its lanes keep their documented behaviour).
+    /// The GUI approval lane (`editor-wasm`) calls this before any
+    /// dispatch so a stale proposal can never write through that lane
+    /// either; the transactional core calls it via
+    /// [`Self::validate_against`]. The stored revision is compared,
+    /// never re-stamped.
+    pub fn check_base_revision(&self, doc: &SceneDocument) -> Result<(), ProposalError> {
+        if let Some(base) = &self.base_revision {
+            let actual = document_revision(doc);
+            if base.as_option().as_deref() != Some(actual.as_str()) {
+                return Err(ProposalError::RevisionConflict {
+                    expected: base.as_str().to_string(),
+                    actual,
+                });
+            }
+        }
+        Ok(())
+    }
+
     /// Validate this proposal against `doc` (plus `ctx` for asset-typed
     /// selection refs): shape first, then the stored base revision CAS
     /// (`expected` is the proposer's observed revision, `actual` the
@@ -278,19 +300,186 @@ impl PendingChangeSet {
         ctx: &ResolutionContext,
     ) -> Result<(), ProposalError> {
         self.validate_shape()?;
-        if let Some(base) = &self.base_revision {
-            let actual = document_revision(doc);
-            if base.as_option().as_deref() != Some(actual.as_str()) {
-                return Err(ProposalError::RevisionConflict {
-                    expected: base.as_str().to_string(),
-                    actual,
-                });
-            }
-        }
+        self.check_base_revision(doc)?;
         if let Some(selection) = &self.selection {
             resolve_selection(doc, ctx, selection).map_err(ProposalError::Selection)?;
         }
         Ok(())
+    }
+
+    /// The scope this proposal itself declares, derived from its typed
+    /// ops (TASK-786 AC4): the surfaces it touches plus every entity,
+    /// instance and component type id its ops name, in first-mention
+    /// order without duplicates. Derived, never invented: the ops are
+    /// the proposal content, so the declaration cannot drift from what
+    /// an apply would actually touch. Surfaces: `scene` (entity ops),
+    /// `instance` (placed-instance ops), `schema` (scene-component
+    /// definitions), `world`, `rig`, `atlas`, `physics`, `sprite`,
+    /// `world-studio`, `gallery`. A malformed op fails typed via
+    /// [`Self::typed_ops`] instead of producing a guessed scope.
+    pub fn declared_scope(&self) -> Result<ProposalScope, ProposalError> {
+        fn push_unique<T: PartialEq>(list: &mut Vec<T>, value: T) {
+            if !list.contains(&value) {
+                list.push(value);
+            }
+        }
+        fn visit(cmd: &Command, scope: &mut ProposalScope) {
+            match cmd {
+                Command::Noop {} => {}
+                Command::CreateEntity { id, components, .. } => {
+                    push_unique(&mut scope.surfaces, "scene".to_string());
+                    push_unique(&mut scope.entity_ids, id.clone());
+                    for c in components {
+                        push_unique(
+                            &mut scope.component_type_ids,
+                            c.type_id.to_string(),
+                        );
+                    }
+                }
+                Command::DeleteEntity { id } => {
+                    push_unique(&mut scope.surfaces, "scene".to_string());
+                    push_unique(&mut scope.entity_ids, id.clone());
+                }
+                Command::RestoreEntity {
+                    entity,
+                    reparented_children,
+                    ..
+                } => {
+                    push_unique(&mut scope.surfaces, "scene".to_string());
+                    push_unique(&mut scope.entity_ids, entity.id.clone());
+                    for child in reparented_children {
+                        push_unique(&mut scope.entity_ids, child.clone());
+                    }
+                    for c in &entity.components {
+                        push_unique(
+                            &mut scope.component_type_ids,
+                            c.type_id.to_string(),
+                        );
+                    }
+                }
+                Command::RestoreComponent {
+                    entity_id,
+                    type_id,
+                    ..
+                }
+                | Command::RemoveComponent { entity_id, type_id }
+                | Command::AddComponent {
+                    entity_id, type_id, ..
+                }
+                | Command::SetComponentField {
+                    entity_id, type_id, ..
+                } => {
+                    push_unique(&mut scope.surfaces, "scene".to_string());
+                    push_unique(&mut scope.entity_ids, entity_id.clone());
+                    push_unique(&mut scope.component_type_ids, type_id.to_string());
+                }
+                Command::RemoveComponentAt { entity_id, .. } => {
+                    push_unique(&mut scope.surfaces, "scene".to_string());
+                    push_unique(&mut scope.entity_ids, entity_id.clone());
+                }
+                Command::SetComponentFieldOnMultiple {
+                    entity_ids, type_id, ..
+                } => {
+                    push_unique(&mut scope.surfaces, "scene".to_string());
+                    for id in entity_ids {
+                        push_unique(&mut scope.entity_ids, id.clone());
+                    }
+                    push_unique(&mut scope.component_type_ids, type_id.to_string());
+                }
+                Command::ReparentEntity { entity_id, .. }
+                | Command::RenameEntity { entity_id, .. } => {
+                    push_unique(&mut scope.surfaces, "scene".to_string());
+                    push_unique(&mut scope.entity_ids, entity_id.clone());
+                }
+                Command::Batch { commands, .. } => {
+                    for inner in commands {
+                        visit(inner, scope);
+                    }
+                }
+                Command::PlaceInstance {
+                    instance_id,
+                    instance_components,
+                    component_overrides,
+                    ..
+                } => {
+                    push_unique(&mut scope.surfaces, "instance".to_string());
+                    push_unique(&mut scope.instance_ids, instance_id.clone());
+                    for c in instance_components {
+                        push_unique(
+                            &mut scope.component_type_ids,
+                            c.type_id.to_string(),
+                        );
+                    }
+                    for o in component_overrides {
+                        push_unique(
+                            &mut scope.component_type_ids,
+                            o.component_type_id.to_string(),
+                        );
+                    }
+                }
+                Command::RemoveInstance { instance_id }
+                | Command::ReplaceInstanceAsset { instance_id, .. } => {
+                    push_unique(&mut scope.surfaces, "instance".to_string());
+                    push_unique(&mut scope.instance_ids, instance_id.clone());
+                }
+                Command::UpsertOverride {
+                    instance_id,
+                    component_type_id,
+                    ..
+                }
+                | Command::RevertOverride {
+                    instance_id,
+                    component_type_id,
+                    ..
+                } => {
+                    push_unique(&mut scope.surfaces, "instance".to_string());
+                    push_unique(&mut scope.instance_ids, instance_id.clone());
+                    push_unique(
+                        &mut scope.component_type_ids,
+                        component_type_id.to_string(),
+                    );
+                }
+                Command::CreateSceneComponent { schema } => {
+                    push_unique(&mut scope.surfaces, "schema".to_string());
+                    push_unique(
+                        &mut scope.component_type_ids,
+                        schema.type_id.to_string(),
+                    );
+                }
+                Command::UpdateSceneComponentFields { type_id, .. }
+                | Command::BindSceneToSchema { type_id, .. } => {
+                    push_unique(&mut scope.surfaces, "schema".to_string());
+                    push_unique(&mut scope.component_type_ids, type_id.to_string());
+                }
+                Command::World(_) => {
+                    push_unique(&mut scope.surfaces, "world".to_string());
+                }
+                Command::SetRigStudioState { .. } => {
+                    push_unique(&mut scope.surfaces, "rig".to_string());
+                }
+                Command::SetAtlasStudioState { .. } => {
+                    push_unique(&mut scope.surfaces, "atlas".to_string());
+                }
+                Command::SetPhysicsStudioState { .. } => {
+                    push_unique(&mut scope.surfaces, "physics".to_string());
+                }
+                Command::SetSpriteStudioState { .. } => {
+                    push_unique(&mut scope.surfaces, "sprite".to_string());
+                }
+                Command::SetWorldStudioState { .. } => {
+                    push_unique(&mut scope.surfaces, "world-studio".to_string());
+                }
+                Command::CreateGallerySceneFile { .. }
+                | Command::RemoveGallerySceneFile { .. } => {
+                    push_unique(&mut scope.surfaces, "gallery".to_string());
+                }
+            }
+        }
+        let mut scope = ProposalScope::default();
+        for op in self.typed_ops()? {
+            visit(&op, &mut scope);
+        }
+        Ok(scope)
     }
 }
 
@@ -532,13 +721,76 @@ impl ProposalError {
     }
 }
 
+/// The scope a proposal declares (TASK-786 AC4), derived by
+/// [`PendingChangeSet::declared_scope`] from its typed ops: surfaces
+/// touched plus every entity, instance and component type id named,
+/// in first-mention order without duplicates.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ProposalScope {
+    /// Surfaces touched (e.g. `scene`, `instance`, `schema`, `gallery`).
+    pub surfaces: Vec<String>,
+    /// Entity stable ids named by the ops.
+    pub entity_ids: Vec<StableId>,
+    /// Scene-instance stable ids named by the ops.
+    pub instance_ids: Vec<StableId>,
+    /// Component type ids named by the ops.
+    pub component_type_ids: Vec<String>,
+}
+
+/// Whether a [`ComponentDiff`] describes a component (or entity record)
+/// that was added, removed, or modified.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ComponentDiffKind {
+    /// Present only in the preview.
+    Added,
+    /// Present only in the base.
+    Removed,
+    /// Present in both with different content.
+    Modified,
+}
+
+/// One changed leaf field inside a [`ComponentDiff`]: dot-separated
+/// `path` within the component `values` (or `name`/`parent` on the
+/// entity record) with the base and preview JSON values. For `added`
+/// diffs `before` is JSON null (absent); for `removed`, `after` is.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ComponentFieldDiff {
+    /// Dot-separated field path (e.g. `translation.x`).
+    pub path: String,
+    /// Base value (null when added).
+    pub before: Value,
+    /// Preview value (null when removed).
+    pub after: Value,
+}
+
+/// Per-component difference for one entity (TASK-786 AC1): which
+/// component changed and at which fields, so a reviewer can see the
+/// change without opening raw JSON. `component_type_id` is the empty
+/// string for changes to the entity record itself (`name`/`parent`).
+/// Components are matched by type id with occurrence index (entities
+/// normally carry at most one instance per type).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ComponentDiff {
+    /// Entity the component belongs to.
+    pub entity_id: StableId,
+    /// Component type id, or `""` for the entity record.
+    pub component_type_id: String,
+    /// Added, removed or modified.
+    pub kind: ComponentDiffKind,
+    /// Changed leaf fields, in document order.
+    pub fields: Vec<ComponentFieldDiff>,
+}
+
 /// Inspectable diff between a base document and its preview/applied
 /// result, by stable identity: entities and scene instances present only
 /// in the preview are `added`, only in the base are `removed`, and
 /// present in both with different serialized content are `modified`.
-/// Order follows document order (base order for removed/modified,
-/// preview order for added) so responses are deterministic.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+/// `component_diffs` (TASK-786) breaks entity changes down per
+/// component and per field. Order follows document order (base order
+/// for removed/modified, preview order for added) so responses are
+/// deterministic.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct ChangeSetDiff {
     /// Entities created by the proposal.
     pub added_entities: Vec<StableId>,
@@ -552,6 +804,9 @@ pub struct ChangeSetDiff {
     pub removed_instances: Vec<StableId>,
     /// Scene instances whose content changed.
     pub modified_instances: Vec<StableId>,
+    /// Per-component, per-field breakdown for entity changes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub component_diffs: Vec<ComponentDiff>,
 }
 
 impl ChangeSetDiff {
@@ -563,6 +818,234 @@ impl ChangeSetDiff {
             && self.added_instances.is_empty()
             && self.removed_instances.is_empty()
             && self.modified_instances.is_empty()
+            && self.component_diffs.is_empty()
+    }
+}
+
+/// Flatten `before` vs `after` JSON into leaf field diffs under
+/// `prefix`: objects recurse key by key (keys in `before` order, then
+/// after-only keys), everything else (including arrays) compares as a
+/// whole at its path. A key present on one side only reports the other
+/// side as null — except a present JSON null, which is indistinguishable
+/// on the wire and treated as absent (documented simplification).
+fn flatten_field_diffs(
+    prefix: &str,
+    before: &Value,
+    after: &Value,
+    out: &mut Vec<ComponentFieldDiff>,
+) {
+    if before == after {
+        return;
+    }
+    // A null side against an object (whole-component added/removed)
+    // walks the present side leaf by leaf instead of one whole-value
+    // field at the empty path.
+    let empty = Value::Object(Default::default());
+    let (before_eff, after_eff) = match (before, after) {
+        (Value::Null, Value::Object(_)) => (&empty, after),
+        (Value::Object(_), Value::Null) => (before, &empty),
+        _ => (before, after),
+    };
+    if let (Value::Object(b), Value::Object(a)) = (before_eff, after_eff) {
+        for (key, bval) in b {
+            let path = if prefix.is_empty() {
+                key.clone()
+            } else {
+                format!("{prefix}.{key}")
+            };
+            match a.get(key) {
+                Some(aval) => flatten_field_diffs(&path, bval, aval, out),
+                None => out.push(ComponentFieldDiff {
+                    path,
+                    before: bval.clone(),
+                    after: Value::Null,
+                }),
+            }
+        }
+        for (key, aval) in a {
+            if !b.contains_key(key) {
+                let path = if prefix.is_empty() {
+                    key.clone()
+                } else {
+                    format!("{prefix}.{key}")
+                };
+                out.push(ComponentFieldDiff {
+                    path,
+                    before: Value::Null,
+                    after: aval.clone(),
+                });
+            }
+        }
+        return;
+    }
+    out.push(ComponentFieldDiff {
+        path: prefix.to_string(),
+        before: before.clone(),
+        after: after.clone(),
+    });
+}
+
+/// Leaf field diffs of one component's `values` payload (added side
+/// passes null as `before`, removed passes null as `after`).
+fn component_value_diffs(before: &Value, after: &Value) -> Vec<ComponentFieldDiff> {
+    let mut out = Vec::new();
+    flatten_field_diffs("", before, after, &mut out);
+    out
+}
+
+/// Per-component breakdown for one entity pair (TASK-786): entity-record
+/// fields (`name`, `parent`) first, then matched component diffs in
+/// preview order, then removed components in base order. Added/removed
+/// whole entities pass `None` for the missing side.
+fn entity_component_diffs(
+    before: Option<&crate::document::Entity>,
+    after: Option<&crate::document::Entity>,
+    out: &mut Vec<ComponentDiff>,
+) {
+    let entity_id = after
+        .map(|e| e.id.clone())
+        .or_else(|| before.map(|e| e.id.clone()))
+        .expect("entity diff needs one side");
+    match (before, after) {
+        (Some(b), Some(a)) => {
+            let mut record_fields = Vec::new();
+            if b.name != a.name {
+                record_fields.push(ComponentFieldDiff {
+                    path: "name".to_string(),
+                    before: json!(b.name),
+                    after: json!(a.name),
+                });
+            }
+            if b.parent != a.parent {
+                record_fields.push(ComponentFieldDiff {
+                    path: "parent".to_string(),
+                    before: b.parent.as_ref().map_or(Value::Null, |p| json!(p.as_str())),
+                    after: a.parent.as_ref().map_or(Value::Null, |p| json!(p.as_str())),
+                });
+            }
+            if !record_fields.is_empty() {
+                out.push(ComponentDiff {
+                    entity_id: entity_id.clone(),
+                    component_type_id: String::new(),
+                    kind: ComponentDiffKind::Modified,
+                    fields: record_fields,
+                });
+            }
+            // Match components by (type_id, occurrence index).
+            let mut used: Vec<bool> = vec![false; b.components.len()];
+            for comp in &a.components {
+                let type_id = comp.type_id.to_string();
+                let occurrence = a
+                    .components
+                    .iter()
+                    .filter(|c| c.type_id == comp.type_id)
+                    .take_while(|c| !std::ptr::eq(*c, comp))
+                    .count();
+                let mut seen = 0usize;
+                let mut matched = None;
+                for (idx, bcomp) in b.components.iter().enumerate() {
+                    if bcomp.type_id != comp.type_id {
+                        continue;
+                    }
+                    if seen == occurrence {
+                        if !used[idx] {
+                            matched = Some(idx);
+                        }
+                        break;
+                    }
+                    seen += 1;
+                }
+                match matched {
+                    Some(idx) => {
+                        used[idx] = true;
+                        let fields = component_value_diffs(&b.components[idx].values, &comp.values);
+                        if !fields.is_empty() {
+                            out.push(ComponentDiff {
+                                entity_id: entity_id.clone(),
+                                component_type_id: type_id,
+                                kind: ComponentDiffKind::Modified,
+                                fields,
+                            });
+                        }
+                    }
+                    None => {
+                        out.push(ComponentDiff {
+                            entity_id: entity_id.clone(),
+                            component_type_id: type_id,
+                            kind: ComponentDiffKind::Added,
+                            fields: component_value_diffs(&Value::Null, &comp.values),
+                        });
+                    }
+                }
+            }
+            for (idx, bcomp) in b.components.iter().enumerate() {
+                if !used[idx] {
+                    out.push(ComponentDiff {
+                        entity_id: entity_id.clone(),
+                        component_type_id: bcomp.type_id.to_string(),
+                        kind: ComponentDiffKind::Removed,
+                        fields: component_value_diffs(&bcomp.values, &Value::Null),
+                    });
+                }
+            }
+        }
+        (None, Some(a)) => {
+            let mut record_fields = vec![ComponentFieldDiff {
+                path: "name".to_string(),
+                before: Value::Null,
+                after: json!(a.name),
+            }];
+            if let Some(parent) = &a.parent {
+                record_fields.push(ComponentFieldDiff {
+                    path: "parent".to_string(),
+                    before: Value::Null,
+                    after: json!(parent.as_str()),
+                });
+            }
+            out.push(ComponentDiff {
+                entity_id: entity_id.clone(),
+                component_type_id: String::new(),
+                kind: ComponentDiffKind::Added,
+                fields: record_fields,
+            });
+            for comp in &a.components {
+                out.push(ComponentDiff {
+                    entity_id: entity_id.clone(),
+                    component_type_id: comp.type_id.to_string(),
+                    kind: ComponentDiffKind::Added,
+                    fields: component_value_diffs(&Value::Null, &comp.values),
+                });
+            }
+        }
+        (Some(b), None) => {
+            let mut record_fields = vec![ComponentFieldDiff {
+                path: "name".to_string(),
+                before: json!(b.name),
+                after: Value::Null,
+            }];
+            if let Some(parent) = &b.parent {
+                record_fields.push(ComponentFieldDiff {
+                    path: "parent".to_string(),
+                    before: json!(parent.as_str()),
+                    after: Value::Null,
+                });
+            }
+            out.push(ComponentDiff {
+                entity_id: entity_id.clone(),
+                component_type_id: String::new(),
+                kind: ComponentDiffKind::Removed,
+                fields: record_fields,
+            });
+            for comp in &b.components {
+                out.push(ComponentDiff {
+                    entity_id: entity_id.clone(),
+                    component_type_id: comp.type_id.to_string(),
+                    kind: ComponentDiffKind::Removed,
+                    fields: component_value_diffs(&comp.values, &Value::Null),
+                });
+            }
+        }
+        (None, None) => {}
     }
 }
 
@@ -576,12 +1059,21 @@ pub fn diff_documents(base: &SceneDocument, preview: &SceneDocument) -> ChangeSe
     }
     let mut diff = ChangeSetDiff::default();
     for entity in &preview.entities {
-        match entity_value(base, &entity.id) {
-            None => diff.added_entities.push(entity.id.clone()),
-            Some(before) => {
+        match base.entities.iter().find(|e| e.id == entity.id) {
+            None => {
+                diff.added_entities.push(entity.id.clone());
+                entity_component_diffs(None, Some(entity), &mut diff.component_diffs);
+            }
+            Some(before_entity) => {
+                let before = serde_json::to_value(before_entity).unwrap_or(Value::Null);
                 let after = serde_json::to_value(entity).unwrap_or(Value::Null);
                 if before != after {
                     diff.modified_entities.push(entity.id.clone());
+                    entity_component_diffs(
+                        Some(before_entity),
+                        Some(entity),
+                        &mut diff.component_diffs,
+                    );
                 }
             }
         }
@@ -589,6 +1081,7 @@ pub fn diff_documents(base: &SceneDocument, preview: &SceneDocument) -> ChangeSe
     for entity in &base.entities {
         if entity_value(preview, &entity.id).is_none() {
             diff.removed_entities.push(entity.id.clone());
+            entity_component_diffs(Some(entity), None, &mut diff.component_diffs);
         }
     }
     for (id, instance) in &preview.instances {
@@ -1581,5 +2074,150 @@ mod tests {
                 "actor wire preserved for {actor_wire}"
             );
         }
+    }
+
+    // ── TASK-786: per-component diffs, declared scope, CAS guard ──
+
+    fn entity_from_json(v: Value) -> Entity {
+        serde_json::from_value(v).expect("entity json parses")
+    }
+
+    #[test]
+    fn component_diffs_break_down_rename_and_field_change() {
+        let base = {
+            let mut doc = SceneDocument::default();
+            doc.entities.push(entity_from_json(json!({
+                "id": "hero",
+                "name": "Hero",
+                "components": [
+                    {"type_id": "editor.Transform2D", "values": {"translation": {"x": 100, "y": 200}, "rotation": 0}},
+                ],
+            })));
+            doc
+        };
+        let preview = {
+            let mut doc = base.clone();
+            doc.entities[0] = entity_from_json(json!({
+                "id": "hero",
+                "name": "HeroMoved",
+                "components": [
+                    {"type_id": "editor.Transform2D", "values": {"translation": {"x": 160, "y": 200}, "rotation": 0}},
+                    {"type_id": "editor.Name", "values": {"name": "HeroMoved"}},
+                ],
+            }));
+            doc
+        };
+        let diff = diff_documents(&base, &preview);
+        assert_eq!(diff.modified_entities, vec![StableId::new("hero")]);
+        assert_eq!(diff.component_diffs.len(), 3, "{diff:?}");
+        let record = &diff.component_diffs[0];
+        assert_eq!(record.component_type_id, "");
+        assert_eq!(record.kind, ComponentDiffKind::Modified);
+        assert_eq!(record.fields.len(), 1);
+        assert_eq!(record.fields[0].path, "name");
+        assert_eq!(record.fields[0].before, json!("Hero"));
+        assert_eq!(record.fields[0].after, json!("HeroMoved"));
+        let transform = &diff.component_diffs[1];
+        assert_eq!(transform.component_type_id, "editor.Transform2D");
+        assert_eq!(transform.kind, ComponentDiffKind::Modified);
+        assert_eq!(transform.fields.len(), 1);
+        assert_eq!(transform.fields[0].path, "translation.x");
+        assert_eq!(transform.fields[0].before, json!(100));
+        assert_eq!(transform.fields[0].after, json!(160));
+        let added = &diff.component_diffs[2];
+        assert_eq!(added.component_type_id, "editor.Name");
+        assert_eq!(added.kind, ComponentDiffKind::Added);
+        assert_eq!(added.fields[0].before, Value::Null);
+        assert_eq!(added.fields[0].after, json!("HeroMoved"));
+    }
+
+    #[test]
+    fn component_diffs_cover_added_and_removed_entities() {
+        let base = {
+            let mut doc = SceneDocument::default();
+            doc.entities.push(entity_from_json(json!({
+                "id": "gone",
+                "name": "Gone",
+                "components": [{"type_id": "editor.Name", "values": {"name": "Gone"}}],
+            })));
+            doc
+        };
+        let preview = {
+            let mut doc = SceneDocument::default();
+            doc.entities.push(entity_from_json(json!({
+                "id": "fresh",
+                "name": "Fresh",
+                "components": [{"type_id": "editor.Name", "values": {"name": "Fresh"}}],
+            })));
+            doc
+        };
+        let diff = diff_documents(&base, &preview);
+        assert_eq!(diff.added_entities, vec![StableId::new("fresh")]);
+        assert_eq!(diff.removed_entities, vec![StableId::new("gone")]);
+        // Added entity first (preview order), then removed (base order).
+        assert_eq!(diff.component_diffs[0].entity_id, StableId::new("fresh"));
+        assert_eq!(diff.component_diffs[0].kind, ComponentDiffKind::Added);
+        assert_eq!(diff.component_diffs[0].fields[0].after, json!("Fresh"));
+        let removed_record = diff
+            .component_diffs
+            .iter()
+            .find(|d| d.entity_id.as_str() == "gone" && d.component_type_id.is_empty())
+            .expect("removed record diff");
+        assert_eq!(removed_record.kind, ComponentDiffKind::Removed);
+        assert_eq!(removed_record.fields[0].after, Value::Null);
+    }
+
+    #[test]
+    fn declared_scope_derives_surfaces_and_ids_from_typed_ops() {
+        let doc = doc_with_hero();
+        let cs = proposal(
+            &doc,
+            vec![
+                rename_op("hero", "Moved"),
+                Command::SetComponentField {
+                    entity_id: StableId::new("hero"),
+                    type_id: crate::schema::ComponentTypeId::new("editor.Transform2D"),
+                    field_path: "translation.x".to_string(),
+                    value: json!(160),
+                },
+                Command::Batch {
+                    label: "spawn".to_string(),
+                    commands: vec![Command::CreateEntity {
+                        id: StableId::new("minion"),
+                        name: "Minion".to_string(),
+                        components: vec![],
+                    }],
+                },
+            ],
+        );
+        let scope = cs.declared_scope().expect("scope derives");
+        assert_eq!(scope.surfaces, vec!["scene".to_string()]);
+        assert_eq!(
+            scope.entity_ids,
+            vec![StableId::new("hero"), StableId::new("minion")]
+        );
+        assert_eq!(scope.component_type_ids, vec!["editor.Transform2D".to_string()]);
+        assert!(scope.instance_ids.is_empty());
+
+        let mut bad = proposal(&doc, vec![rename_op("hero", "X")]);
+        bad.ops = vec![json!({"type": "NoSuchCommand"})];
+        assert!(bad.declared_scope().is_err(), "malformed op fails typed");
+    }
+
+    #[test]
+    fn check_base_revision_passes_fresh_conflicts_stale_skips_unguarded() {
+        let mut doc = doc_with_hero();
+        let cs = proposal(&doc, vec![rename_op("hero", "Moved")]);
+        cs.check_base_revision(&doc).expect("fresh passes");
+        doc.entities[0].name = "SomeoneElse".to_string();
+        let err = cs.check_base_revision(&doc).expect_err("stale conflicts");
+        assert_eq!(err.code().as_str(), "revision_conflict");
+        let obj = err.error_object();
+        assert_eq!(obj["expected_revision"], json!(document_revision(&doc_with_hero())));
+        assert_eq!(obj["actual_revision"], json!(document_revision(&doc)));
+
+        let mut legacy = proposal(&doc, vec![rename_op("hero", "Moved")]);
+        legacy.base_revision = None;
+        legacy.check_base_revision(&doc).expect("unguarded passes");
     }
 }

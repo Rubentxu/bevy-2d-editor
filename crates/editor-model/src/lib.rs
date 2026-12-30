@@ -165,9 +165,9 @@ pub use localization::{
 };
 pub use logic_validation::{LogicValidationIssue, LogicValidationIssueCode, validate_logic_graph};
 pub use pending_change_set::{
-    AppliedChangeSet, ChangeSetDiff, ChangeSetHistoryReceipt, ChangeSetPreview, PendingChangeSet,
-    PendingChangeSetSummary,
-    ProposalError, apply_change_set, diff_documents, preview_change_set,
+    AppliedChangeSet, ChangeSetDiff, ChangeSetHistoryReceipt, ChangeSetPreview, ComponentDiff,
+    ComponentDiffKind, ComponentFieldDiff, PendingChangeSet, PendingChangeSetSummary,
+    ProposalError, ProposalScope, apply_change_set, diff_documents, preview_change_set,
 };
 pub use plan_diagnostic::{PlanDiagnostic, PlanDiagnosticKind, PlanDiagnosticSeverity};
 pub use gallery_journal::GalleryRollbackFailure;
