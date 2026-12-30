@@ -2718,6 +2718,89 @@ mod export_verify_tests {
         std::fs::remove_dir_all(&root).ok();
     }
 
+    /// TASK-791 AC2/AC3 at the CLI route: an incompatible
+    /// template (pinned digest mismatch) and an output inside
+    /// the project tree are both refused by name, and the
+    /// previously built folder stays byte-identical — the same
+    /// preservation the web dialog promises when its rebuild
+    /// fails. The expected-revision sibling case is pinned by
+    /// `game_op_expected_revision_conflict_preserves_previous_build`.
+    #[test]
+    fn game_op_incompatible_template_and_inside_out_preserve_previous_build() {
+        let root = temp_root("op-791-preserve");
+        let project = write_real_project(&root, "Test Game");
+        let template = fake_template_sleep(&root);
+        let ops = root.join("ops");
+        let pd = project.display().to_string();
+        let tpl = template.display().to_string();
+        let out = root.join("dist/game");
+        let first = execute(vec![
+            "build".into(),
+            "--project-dir".into(),
+            pd.clone(),
+            "--out".into(),
+            out.display().to_string(),
+            "--template".into(),
+            tpl.clone(),
+            "--ops-dir".into(),
+            ops.display().to_string(),
+        ]);
+        assert_eq!(first.exit_code, 0, "{}", first.stderr);
+        let info_before = std::fs::read(out.join("BUILD-INFO.json")).unwrap();
+
+        // Incompatible template: digest pin does not match.
+        let bad_tpl = execute(vec![
+            "build".into(),
+            "--project-dir".into(),
+            pd.clone(),
+            "--out".into(),
+            out.display().to_string(),
+            "--template".into(),
+            tpl.clone(),
+            "--expected-template-digest".into(),
+            "0".repeat(64),
+            "--ops-dir".into(),
+            ops.display().to_string(),
+        ]);
+        // `build_err` maps template failures to exit class 2
+        // (usage/IO) with phase `failed` / next `provide_template`.
+        assert_eq!(bad_tpl.exit_code, 2, "{}", bad_tpl.stdout);
+        let err = stderr_json(&bad_tpl);
+        assert_eq!(err["ok"], false);
+        assert_eq!(err["operation"], "build");
+        assert_eq!(err["phase"], "failed");
+        assert_eq!(err["error"]["code"], "incompatible_template");
+        assert_eq!(
+            std::fs::read(out.join("BUILD-INFO.json")).unwrap(),
+            info_before,
+            "incompatible template must preserve the previous build"
+        );
+
+        // Output inside the project tree: path collision.
+        let inside = project.join("dist/game");
+        let colliding = execute(vec![
+            "build".into(),
+            "--project-dir".into(),
+            pd.clone(),
+            "--out".into(),
+            inside.display().to_string(),
+            "--template".into(),
+            tpl.clone(),
+            "--ops-dir".into(),
+            ops.display().to_string(),
+        ]);
+        assert_eq!(colliding.exit_code, 2, "{}", colliding.stdout);
+        let err = stderr_json(&colliding);
+        assert_eq!(err["error"]["code"], "path_collision");
+        assert!(!inside.exists(), "colliding build creates nothing");
+        assert_eq!(
+            std::fs::read(out.join("BUILD-INFO.json")).unwrap(),
+            info_before,
+            "path collision must preserve the previous build"
+        );
+        std::fs::remove_dir_all(&root).ok();
+    }
+
     fn build_sleep_game(root: &Path, name: &str) -> (PathBuf, PathBuf, PathBuf) {
         let project = write_real_project(root, name);
         let template = fake_template_sleep(root);
