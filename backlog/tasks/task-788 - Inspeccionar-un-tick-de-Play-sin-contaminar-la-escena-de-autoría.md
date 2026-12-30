@@ -1,11 +1,11 @@
 ---
 id: TASK-788
 title: Inspeccionar un tick de Play sin contaminar la escena de autoría
-status: In Progress
+status: Done
 assignee:
   - mcode-goal
 created_date: '2026-12-29T10:46:04Z'
-updated_date: '2026-12-30T01:07:12Z'
+updated_date: '2026-12-30T06:19:09Z'
 labels:
   - estudios-2d
   - juego
@@ -50,3 +50,9 @@ Claim: mcode-goal reserved /var/tmp/mcode-788 branch mcode/task-788 for TASK-788
 
 ---
 <!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Receipts quick+contracts valid for HEAD b5f3f24b9a85 tree 1ab0e42aa778; closed via scripts/backlog-close.mjs 2026-12-30. Rebased onto origin/main 968f989, ff-pushed as b5f3f24 (claim+feat+tests+lint-fix). Measured on rebased tree: budget --check PASS (specs 302/302, configs 107/91, rust 250, full union 211), inventory.test.mjs 126/126, replay_preview_differential 3/3, editor-bevy preview lib focal 98/98, Playwright task788 focal 1 passed (27.3s) with fresh dev WASM. Receipts minted this run for HEAD b5f3f24 tree 1ab0e42a: quick SUCCESS (editor-model-lib 832), contracts SUCCESS all stages (opensandbox-provider-tests NOT_RUN 0/16, no TASK189_TEST_OPENSANDBOX_URL). Clippy-ratchet NEW lints and 3 thread_local globals fixed in b5f3f24.
+<!-- SECTION:FINAL_SUMMARY:END -->
