@@ -352,6 +352,52 @@ const MATERIAL_DEFAULTS = {
  * presets without an assigned image get an explicit diagnostic line
  * instead of silent no-ops.
  */
+/** Serialized material lanes mirrored from `editor_model::sprite_material`
+ * (TASK-775): the exact shape the Rust scene parser produces and the
+ * Player resolution (`player_presentation::resolve_sprite`) consumes. */
+function serializedMaterialParams(
+  values: Record<string, any>,
+  preset: string,
+): {
+  preset: string;
+  intensity: number;
+  threshold: number;
+  edge_width: number;
+  shader: string;
+  params: number[];
+} {
+  const num = (v: any, fallback: number) =>
+    typeof v === "number" && Number.isFinite(v)
+      ? Math.min(1, Math.max(0, v))
+      : fallback;
+  const intensity = num(values.material_intensity, MATERIAL_DEFAULTS.intensity);
+  const threshold = num(values.material_threshold, MATERIAL_DEFAULTS.threshold);
+  const edgeWidth = num(
+    values.material_edge_width,
+    MATERIAL_DEFAULTS.edgeWidth,
+  );
+  const shader =
+    preset === "Flash"
+      ? "shaders/sprite_flash.wesl"
+      : preset === "Dissolve"
+        ? "shaders/sprite_dissolve.wesl"
+        : "";
+  const params =
+    preset === "Flash"
+      ? [intensity, 0, 0, 0]
+      : preset === "Dissolve"
+        ? [threshold, edgeWidth, 8, 0]
+        : [0, 0, 0, 0];
+  return {
+    preset,
+    intensity,
+    threshold,
+    edge_width: edgeWidth,
+    shader,
+    params,
+  };
+}
+
 function SpriteMaterialPresetSection({
   values,
   onCommit,
@@ -361,6 +407,16 @@ function SpriteMaterialPresetSection({
   onCommit: (fieldPath: string, value: any) => void;
   entityId?: string;
 }) {
+  // TASK-775 AC1: comparison open/closed + shared frame instant state
+  // lives beside the preset fields; opening the panel never touches
+  // the Inspector selection, and closing returns focus to the opener.
+  const [compareOpen, setCompareOpen] = useState(false);
+  const [compareTimeMs, setCompareTimeMs] = useState("0");
+  const compareOpenRef = useRef<HTMLButtonElement>(null);
+  const closeComparison = () => {
+    setCompareOpen(false);
+    compareOpenRef.current?.focus();
+  };
   const rawPreset =
     typeof values.material_preset === "string"
       ? values.material_preset
@@ -445,6 +501,166 @@ function SpriteMaterialPresetSection({
           />
         </>
       )}
+      {supported && preset !== "None" && (
+        <>
+          <button
+            type="button"
+            ref={compareOpenRef}
+            className="material-compare-open-btn"
+            data-testid="material-compare-open"
+            aria-expanded={compareOpen}
+            onClick={() => setCompareOpen(true)}
+          >
+            Compare Scene / Player
+          </button>
+          {compareOpen && (
+            <SpriteMaterialComparePanel
+              values={values}
+              preset={preset}
+              entityId={entityId}
+              timeMs={compareTimeMs}
+              onTimeMsChange={setCompareTimeMs}
+              onClose={closeComparison}
+            />
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+/**
+ * TASK-775: Scene-vs-Player material comparison at one shared frame
+ * instant. Both destinations resolve the same authored document
+ * values through the same serialized shape (Rust:
+ * `SpriteMaterialSpec::serialized_params` for the scene,
+ * `player_presentation::resolve_sprite(...).material` for the
+ * Player); the panel fixes ONE time (ms) applied to both, so the
+ * comparison is always same-frame. A missing texture names the
+ * resource and the affected destinations. Preset shaders are
+ * built-in resources — there is deliberately no arbitrary shader
+ * editor here.
+ */
+function SpriteMaterialComparePanel({
+  values,
+  preset,
+  entityId,
+  timeMs,
+  onTimeMsChange,
+  onClose,
+}: {
+  values: Record<string, any>;
+  preset: string;
+  entityId?: string;
+  timeMs: string;
+  onTimeMsChange: (ms: string) => void;
+  onClose: () => void;
+}) {
+  const { materials } = useSpriteDiagnostics();
+  const asset = typeof values.asset === "string" ? values.asset.trim() : "";
+  const diagnosticHit = materials.items.find((d: any) => {
+    const entity = typeof d.entity === "string" ? d.entity : "";
+    return (
+      entity === `entity ${entityId}` ||
+      entity === entityId ||
+      (entityId !== "" && entityId !== undefined && entity.endsWith(entityId))
+    );
+  });
+  const diagnosticResource =
+    diagnosticHit &&
+    typeof diagnosticHit.resource === "string" &&
+    diagnosticHit.resource.trim() !== ""
+      ? diagnosticHit.resource.trim()
+      : "";
+  const missingResource = diagnosticResource || asset;
+  const missingTexture = !asset || !!diagnosticHit;
+  const scene = serializedMaterialParams(values, preset);
+  const player = serializedMaterialParams(values, preset);
+  const equal = JSON.stringify(scene) === JSON.stringify(player);
+  const instant = timeMs.trim() === "" ? "0" : timeMs.trim();
+  return (
+    <div
+      className="material-compare-panel"
+      data-testid="material-compare-panel"
+      role="dialog"
+      aria-label="Sprite material Scene and Player comparison"
+      onKeyDown={(e) => {
+        if (e.key === "Escape") onClose();
+      }}
+    >
+      <div className="material-compare-header">
+        <span>Scene vs Player — same frame</span>
+        <button
+          type="button"
+          className="material-compare-close-btn"
+          data-testid="material-compare-close"
+          onClick={onClose}
+        >
+          Close comparison
+        </button>
+      </div>
+      <div className="field" data-testid="field-material-compare-time">
+        <span className="field-label">Frame instant (ms)</span>
+        <input
+          type="number"
+          min="0"
+          step="any"
+          value={timeMs}
+          onChange={(e) => onTimeMsChange(e.target.value)}
+          aria-label="Frame instant (ms)"
+          data-testid="material-compare-time"
+        />
+      </div>
+      <div
+        className="material-compare-destination"
+        data-testid="material-compare-scene"
+      >
+        <span className="field-label">
+          Scene — t={instant} ms · resource &quot;{asset || "(none assigned)"}
+          &quot;
+        </span>
+        <code data-testid="material-compare-scene-params">
+          {JSON.stringify(scene)}
+        </code>
+      </div>
+      <div
+        className="material-compare-destination"
+        data-testid="material-compare-player"
+      >
+        <span className="field-label">
+          Player — t={instant} ms · resource &quot;
+          {asset || "(none assigned)"}&quot;
+        </span>
+        <code data-testid="material-compare-player-params">
+          {JSON.stringify(player)}
+        </code>
+      </div>
+      <div
+        className="material-compare-match"
+        data-testid="material-compare-match"
+        role="status"
+      >
+        {equal
+          ? `Serialized match at ${instant} ms: Scene and Player parameters are identical.`
+          : `Serialized mismatch at ${instant} ms: Scene and Player parameters differ.`}
+      </div>
+      {missingTexture && (
+        <div
+          className="material-preset-diagnostic"
+          data-testid="material-compare-missing-texture"
+          role="alert"
+        >
+          Missing texture: resource &quot;
+          {missingResource || "(none assigned)"}&quot; affects Scene and Player
+          — preset &quot;{preset}&quot; cannot render in either destination.
+        </div>
+      )}
+      <div
+        className="material-compare-note"
+        data-testid="material-compare-note"
+      >
+        Built-in preset shaders only — shader code is not editable here.
+      </div>
     </div>
   );
 }

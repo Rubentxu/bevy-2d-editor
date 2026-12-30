@@ -855,6 +855,55 @@
   color: var(--color-on-error);
 }
 
+/* TASK-775: Scene-vs-Player sprite material comparison panel. */
+.material-compare-open-btn {
+  margin-top: 6px;
+  cursor: pointer;
+}
+
+.material-compare-panel {
+  border: 1px solid var(--color-border, #888);
+  border-radius: 6px;
+  padding: 8px;
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.material-compare-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-weight: bold;
+  font-size: 13px;
+}
+
+.material-compare-close-btn {
+  cursor: pointer;
+}
+
+.material-compare-destination {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.material-compare-destination code {
+  font-family: monospace;
+  font-size: 11px;
+  word-break: break-word;
+}
+
+.material-compare-match {
+  font-size: 12px;
+}
+
+.material-compare-note {
+  font-size: 11px;
+  opacity: 0.8;
+}
+
 .field {
   display: flex;
   align-items: center;
