@@ -1,9 +1,11 @@
 ---
 id: TASK-779
 title: Inspeccionar la ruta de victoria y reanudación de LUMI
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - mcode-goal
 created_date: '2026-12-29T10:46:01Z'
+updated_date: '2026-12-30T05:26:15Z'
 labels:
   - estudios-2d
   - juego
@@ -36,3 +38,15 @@ Un responsable por tarea. Coordinar cambios compartidos antes de escribir. Mante
 - [ ] #2 Comparar en los ocho niveles el destino resuelto en Rust y el progreso leído por un agente, incluyendo reinicio del proceso y victoria final.
 - [ ] #3 La derrota no desbloquea el siguiente nivel. Una referencia inválida lleva al origen del error sin borrar progreso. Separar el runner externo de la transición interna.
 <!-- AC:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+created: 2026-12-30T05:26:15Z
+
+---
+
+Reserved by implementador for TASK-779 in isolated worktree /var/tmp/mcode-779 (branch mcode/task-779). Scope: Rust campaign victory routing + agent-read progress contrast over examples/lumi 8 levels; no push/close here.
+
+---
+<!-- COMMENTS:END -->
