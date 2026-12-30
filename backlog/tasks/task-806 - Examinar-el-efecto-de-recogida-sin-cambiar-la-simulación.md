@@ -1,9 +1,11 @@
 ---
 id: TASK-806
 title: Examinar el efecto de recogida sin cambiar la simulación
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - mcode-goal
 created_date: '2026-12-29T10:46:09Z'
+updated_date: '2026-12-30T07:20:41Z'
 labels:
   - estudios-2d
   - efectos
@@ -36,3 +38,15 @@ Un responsable por tarea. Coordinar cambios compartidos antes de escribir. Mante
 - [ ] #2 Comparar con la misma cinta y semilla la simulación con y sin presentación de las partículas. Coinciden puntuación, tick, estado y consumo del objeto.
 - [ ] #3 Reiniciar limpia restos del efecto. Documentar lo que no se puede parametrizar sin inventar un sistema de emisores.
 <!-- AC:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+created: 2026-12-30T07:20:40Z
+
+---
+
+Reserved on branch mcode/task-806 (worktree /var/tmp/mcode-806) from origin/main f8c3866. Building on TASK-788 tick/replay inspection; PickupBurst as minimal probe, no invented particle/emitter system.
+
+---
+<!-- COMMENTS:END -->
