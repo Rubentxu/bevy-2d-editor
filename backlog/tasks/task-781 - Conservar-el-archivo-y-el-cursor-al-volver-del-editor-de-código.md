@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - mcode-goal
 created_date: '2026-12-29T10:46:02Z'
-updated_date: '2026-12-30T10:34:12Z'
+updated_date: '2026-12-30T11:18:40Z'
 labels:
   - estudios-2d
   - código
@@ -46,6 +46,14 @@ created: 2026-12-30T10:34:12Z
 ---
 
 Reserved by mcode-goal on branch mcode/task-781 (worktree /var/tmp/mcode-781) for TASK-781 implementation. Base origin/main 6d0fb71.
+
+---
+
+created: 2026-12-30T11:18:40Z
+
+---
+
+Implementation evidence (branch mcode/task-781 on origin/main 6d0fb71, no push): fca9536 claim, 3084c31 feat(code) keep file/draft/cursor, 1e52922 focal spec (port 53781), 16f8dd9 full-serial wiring. AC1: return session held above the unmounting editor (App codeSessionRef via controller) reopens the last file at its cursor on return; cancel on both guard dialogs refocuses the editor keeping draft+selection+dirty. AC2: strict save re-reads storage before writing; post-save read_source_file (agent path) verified byte-exact; hot_reload_source_wasm spy counts zero across open/mode view changes and fires only on save. AC3: decideSaveConflict refuses external overwrites (draft kept, storage untouched, dialog re-arms, Escape returns focus); simulated write failure keeps the draft and retry saves; file list Tab+Enter operable, CodeMirror tab-focus mode ends the Tab trap, dialog Tab trap + Escape proven keyboard-only. Verification: tsc 0; node proofs --profile quick PASS (code-file-intent 127 assertions incl. 12 new); Playwright task781 6/6 (was 1/6 RED), regressions task492 3/3 + task510 4/4 + code-editor 8/8; eslint-ratchet OK no new debt; inventory cohort-union pin and budget --check PASS (specs 305/305, configs 110). Limits: conflict guard is read-then-write (TOCTOU window remains between check and write); no PipelineK gates run in this lane per delegation; task left In Progress for integrator close.
 
 ---
 <!-- COMMENTS:END -->
