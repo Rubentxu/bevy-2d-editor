@@ -383,6 +383,9 @@ export default definePlaywrightConfig({
         // (1280x800 group next to task770).
         "task771-world-region-regen.spec.ts",
         "task768-map-studio.spec.ts",
+        // TASK-769: terrain-rule preview (input/result same framing,
+        // affected-only highlight, cancel/apply) next to task768.
+        "task769-auto-layer-preview.spec.ts",
         "task88-panel-density.spec.ts",
         "task92-menu-undo.spec.ts",
         "task93-menubar-honesty.spec.ts",
