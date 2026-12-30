@@ -77,6 +77,13 @@ import { definePlaywrightConfig } from "./playwright.factory.ts";
  *   with p50/p95 cost artifact, zero residual after close and
  *   hidden-view sampling pause; serialized next to the studio specs
  *   it exercises).
+ *   TASK-775 adds the untagged task775-sprite-material-compare focal
+ *   spec to the `wide` project below instead (its TASK-58 pixel
+ *   probes need the pinned 1600x1000 canvas; Scene-vs-Player
+ *   Flash/Dissolve comparison at one shared instant from the
+ *   Inspector; serialized params by GUI and Rust routes;
+ *   two-instant pixel accreditation; selection recovery; missing
+ *   texture names resource + destinations).
  * - `tasks`: the former cohort-tasks default-viewport untagged specs
  *   plus the two TASK-340 specs (formerly orphaned: no pipeline line
  *   referenced them or their config). TASK-449 adds the untagged
@@ -339,6 +346,7 @@ export default definePlaywrightConfig({
       testMatch: [
         "task57-sprite-image.spec.ts",
         "task58-sprite-material.spec.ts",
+        "task775-sprite-material-compare.spec.ts",
         "task59-animation-clips.spec.ts",
         "task60-animation-logic.spec.ts",
         "task63-texture-profiles.spec.ts",
