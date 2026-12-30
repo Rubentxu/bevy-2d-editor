@@ -9,8 +9,9 @@
 //! the canonical inventory.
 
 use editor_protocol::{
-    CAPABILITIES, CapabilitySurface, EvidenceStatus, derived_codemode_tools, derived_mcp_tools,
-    derived_webmcp_tools, passports, validate_passports,
+    CAPABILITIES, CapabilitySurface, CheckedEffect, CheckedOutcome, EvidenceStatus,
+    SessionAvailability, channel_coverage_errors, channel_view, derived_codemode_tools,
+    derived_mcp_tools, derived_webmcp_tools, passport_by_id, passports, validate_passports,
 };
 
 #[test]
@@ -325,6 +326,167 @@ fn gate_fails_on_missing_passport() {
     assert!(
         errors.iter().any(|e| e.contains("entity.create")),
         "error must name the missing capability: {errors:?}"
+    );
+}
+
+/// TASK-793 AC1 (Rust axis): the channel view keeps the published
+/// contract, session availability and last checked effect separate
+/// on real inventory entries. `rig.get` carries static `pass`
+/// evidence in its passport, yet without a supplied session effect
+/// the last-effect axis must read not-run — static evidence never
+/// upgrades into a checked effect, and the required permission is
+/// reported without ever being granted.
+#[test]
+fn channel_view_separates_published_session_and_checked_effect() {
+    let derived = passports();
+    let rig_get = passport_by_id(&derived, "rig.get").expect("rig.get passport");
+    assert_eq!(rig_get.evidence, EvidenceStatus::Pass);
+    assert!(rig_get.verified);
+
+    let view = channel_view(rig_get, Some(CapabilitySurface::WebMcp), true, None);
+    assert_eq!(view.id, "rig.get");
+    assert_eq!(view.contract, "editor-scene-cli rig-get");
+    assert_eq!(view.required_permission, "project.read");
+    assert!(!view.permission_granted, "the inventory grants nothing");
+    assert_eq!(view.published_evidence, EvidenceStatus::Pass);
+    assert!(view.verified_static);
+    assert_eq!(view.session_availability, SessionAvailability::Available);
+    assert!(!view.is_visual_only());
+    assert_eq!(
+        view.last_effect_outcome(),
+        CheckedOutcome::NotRun,
+        "static pass evidence must not become a session-checked effect"
+    );
+    assert!(view.last_effect_cause().contains("no checked effect"));
+
+    let checked = channel_view(
+        rig_get,
+        Some(CapabilitySurface::WebMcp),
+        true,
+        Some(CheckedEffect {
+            surface: CapabilitySurface::WebMcp,
+            revision: Some("rig-rev-1".to_string()),
+            outcome: CheckedOutcome::Pass,
+            cause: "rig.get read-back returned the mutated rig_revision".to_string(),
+        }),
+    );
+    assert_eq!(checked.last_effect_outcome(), CheckedOutcome::Pass);
+    assert_eq!(
+        checked.last_effect.as_ref().unwrap().revision.as_deref(),
+        Some("rig-rev-1")
+    );
+    assert!(checked.last_effect_cause().contains("read-back"));
+
+    // A denial is its own outcome with its cause, never a pass.
+    let denied = channel_view(
+        rig_get,
+        Some(CapabilitySurface::Mcp),
+        true,
+        Some(CheckedEffect {
+            surface: CapabilitySurface::Mcp,
+            revision: None,
+            outcome: CheckedOutcome::Denied,
+            cause: "tool `rig.set_bone_rotation` requires project.write; \
+                    server is --read-only"
+                .to_string(),
+        }),
+    );
+    assert_eq!(denied.last_effect_outcome(), CheckedOutcome::Denied);
+    assert!(denied.last_effect_cause().contains("--read-only"));
+}
+
+/// TASK-793 AC1: UI-only entries are published but visual-only —
+/// no session (Gui included) can dispatch them, and the cause says
+/// so instead of letting the published contract imply availability.
+#[test]
+fn channel_view_marks_ui_only_entries_visual_only() {
+    let derived = passports();
+    let select = passport_by_id(&derived, "editor.selectEntity").expect("ui-only passport");
+    assert_eq!(select.evidence, EvidenceStatus::UiOnly);
+    for surface in [CapabilitySurface::Gui, CapabilitySurface::WebMcp] {
+        let view = channel_view(select, Some(surface), true, None);
+        assert_eq!(
+            view.session_availability,
+            SessionAvailability::VisualOnly,
+            "{surface:?} must stay visual-only for ui-only entries"
+        );
+        assert!(view.is_visual_only());
+        assert_eq!(view.last_effect_outcome(), CheckedOutcome::NotRun);
+    }
+    // Declared MCP-not-applicable entries name that cause, ahead of
+    // the generic not-on-surface reading (scene.open, TASK-195).
+    let open = passport_by_id(&derived, "scene.open").expect("scene.open passport");
+    let view = channel_view(open, Some(CapabilitySurface::Mcp), true, None);
+    assert_eq!(
+        view.session_availability,
+        SessionAvailability::McpNotApplicable
+    );
+    assert!(view.session_cause.contains("not applicable"));
+}
+
+/// TASK-793 AC3 (deliberate negatives): a published ID with no
+/// wired handler, and a handler whose exercised response is empty,
+/// must each fail channel coverage naming the tool — and neither
+/// may be recorded as success. The positive control (the full
+/// derived MCP surface discovered, handled and exercised) passes
+/// with zero errors, so the failures above are the defects' doing,
+/// not the validator's. Inputs are the real derived MCP tool list;
+/// no synthetic catalog is credited anywhere.
+#[test]
+fn channel_coverage_fails_on_missing_handler_and_empty_response() {
+    let published: Vec<String> = derived_mcp_tools()
+        .iter()
+        .map(|(name, _)| name.clone())
+        .collect();
+    assert!(
+        published.iter().any(|n| n == "rig.get"),
+        "rig.get must be in the derived MCP surface"
+    );
+    assert!(
+        published.iter().any(|n| n == "component.set_field"),
+        "component.set_field must be in the derived MCP surface"
+    );
+
+    // Positive control.
+    let exercised_ok: Vec<(String, bool)> =
+        published.iter().map(|name| (name.clone(), true)).collect();
+    assert!(
+        channel_coverage_errors(&published, &published, &published, &exercised_ok).is_empty(),
+        "fully discovered+handled+exercised surface must pass coverage"
+    );
+
+    // Deliberate defect 1: rig.get published and discovered, but
+    // its handler removed from the channel's dispatch set.
+    let handled: Vec<String> = published
+        .iter()
+        .filter(|n| n.as_str() != "rig.get")
+        .cloned()
+        .collect();
+    let errors = channel_coverage_errors(&published, &published, &handled, &[]);
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.contains("rig.get") && e.contains("without a wired handler")),
+        "coverage must fail naming the handler-less rig.get: {errors:?}"
+    );
+
+    // Deliberate defect 2: component.set_field handled, but its
+    // exercised response is empty — no success may be recorded.
+    let exercised_empty: Vec<(String, bool)> = published
+        .iter()
+        .map(|name| (name.clone(), name.as_str() != "component.set_field"))
+        .collect();
+    let errors = channel_coverage_errors(&published, &published, &published, &exercised_empty);
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.contains("component.set_field") && e.contains("empty response")),
+        "coverage must fail naming the empty component.set_field: {errors:?}"
+    );
+    assert_eq!(
+        errors.len(),
+        1,
+        "only the deliberately emptied tool may fail: {errors:?}"
     );
 }
 

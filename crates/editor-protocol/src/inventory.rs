@@ -2397,6 +2397,381 @@ pub fn validate_passports(passports: &[CapabilityPassport]) -> Result<(), Vec<St
     }
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// Channel view (TASK-793)
+//
+// A derived passport is a *published contract*: it names the entry
+// point and the surfaces that may expose it, but inventory presence
+// alone credits neither reachability in a concrete session nor an
+// executed effect. This projection keeps the three axes separate so
+// no consumer has to guess which one a `pass` came from:
+//
+// - published: the passport fields verbatim (contract, effect,
+//   required permission, surfaces, static evidence). The required
+//   permission is *reported, never granted* here — appearing in the
+//   inventory attributes no permission to any session.
+// - session availability: whether the operation is reachable in
+//   this session, from [`capability_absence`] plus the caller's
+//   `surface_reachable` evidence (real discovery / a wired handler
+//   in the running session). UI-only entries stay `visual-only`
+//   even though their contract text is published: there is no
+//   protocol operation to dispatch.
+// - last checked effect: an explicit caller-supplied record of the
+//   last execution observed in this session, with its document
+//   revision and cause. Absent means `not-run` — never upgraded by
+//   the static passport evidence.
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// Session reachability of one capability, derived by
+/// [`channel_view`] from its passport plus caller-supplied session
+/// evidence. Distinct from the passport's static predicates: a
+/// `verified` passport can still be absent, visual-only or simply
+/// unreachable in the session being consulted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SessionAvailability {
+    /// Declared on the consulted surface and reachable in this
+    /// session (discovery/handler evidence supplied by the caller).
+    Available,
+    /// Frontend widget layer only; no protocol operation backs it
+    /// in any session (visual-only action).
+    VisualOnly,
+    /// Declared in the inventory; no working adapter exists yet.
+    NotImplemented,
+    /// Implemented and authorized, but not on the consulted surface.
+    NotOnSurface,
+    /// Declared not applicable to MCP/Code Mode by passport exception.
+    McpNotApplicable,
+    /// No applicable surface can authorize the operation.
+    NotAuthorized,
+    /// Declared on the consulted surface, but the caller supplied
+    /// no discovery/handler evidence that this session reaches it.
+    SurfaceAbsent,
+}
+
+impl SessionAvailability {
+    /// Kebab-case wire name — the spelling channel views cite.
+    pub const fn wire_name(self) -> &'static str {
+        match self {
+            Self::Available => "available",
+            Self::VisualOnly => "visual-only",
+            Self::NotImplemented => "not-implemented",
+            Self::NotOnSurface => "not-on-surface",
+            Self::McpNotApplicable => "mcp-not-applicable",
+            Self::NotAuthorized => "not-authorized",
+            Self::SurfaceAbsent => "surface-absent",
+        }
+    }
+}
+
+/// Outcome of the last effect a session actually checked for one
+/// capability (see [`CheckedEffect`]). Execution-evidence axis of
+/// [`EvidenceStatus`] with the denial outcome spelled out; an
+/// absent record reads as `NotRun`, never as `Pass`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CheckedOutcome {
+    /// The operation executed and its effect was read back.
+    Pass,
+    /// The operation executed and failed; `cause` names why.
+    Failed,
+    /// The exposing surface refused the operation (permission);
+    /// `cause` names the required permission/flag.
+    Denied,
+    /// Not executed (or not supplied) in this session.
+    NotRun,
+}
+
+impl CheckedOutcome {
+    /// Kebab-case wire name.
+    pub const fn wire_name(self) -> &'static str {
+        match self {
+            Self::Pass => "pass",
+            Self::Failed => "failed",
+            Self::Denied => "denied",
+            Self::NotRun => "not-run",
+        }
+    }
+}
+
+/// The last effect one session checked for a capability, supplied
+/// by the caller from real execution (a dispatch response read
+/// back against the stored document, a step outcome, ...). The
+/// inventory never fabricates this record: `None` in
+/// [`channel_view`] means no effect was checked.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CheckedEffect {
+    /// Surface the effect was observed on.
+    pub surface: CapabilitySurface,
+    /// Document revision the effect was checked against/after,
+    /// when the channel reports one.
+    pub revision: Option<String>,
+    /// What happened.
+    pub outcome: CheckedOutcome,
+    /// Human-readable cause: read-back proof on pass, typed
+    /// failure/denial reason otherwise.
+    pub cause: String,
+}
+
+/// Three-axis view of one capability for one consultation
+/// (TASK-793): published contract, session availability and last
+/// checked effect, kept separate by construction.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct CapabilityChannelView {
+    /// Inventory id ([`CapabilityPassport::id`]).
+    pub id: &'static str,
+    /// Published contract source, verbatim from the passport.
+    pub contract: &'static str,
+    /// Published side-effect class.
+    pub effect: CapabilityEffect,
+    /// Permission an authorizing surface must hold. Reported,
+    /// never granted by this view.
+    pub required_permission: &'static str,
+    /// Surfaces the passport declares applicable.
+    pub surfaces: &'static [CapabilitySurface],
+    /// Static passport evidence (declaration signal from the
+    /// adapter crate's contract gate) — *not* a session effect.
+    pub published_evidence: EvidenceStatus,
+    /// Passport predicates, verbatim.
+    pub declared: bool,
+    pub implemented: bool,
+    pub authorized: bool,
+    /// Static verified predicate; see [`Self::published_evidence`].
+    pub verified_static: bool,
+    /// Always `false`: inventory derivation cannot grant a
+    /// permission to any session. Surfaces authorize separately.
+    pub permission_granted: bool,
+    /// Session reachability (see [`SessionAvailability`]).
+    pub session_availability: SessionAvailability,
+    /// Cause naming why the session axis reads as it does.
+    pub session_cause: String,
+    /// Last effect this session checked, when the caller supplied
+    /// one. `None` reads as not-run (see [`Self::last_effect_outcome`]).
+    pub last_effect: Option<CheckedEffect>,
+}
+
+impl CapabilityChannelView {
+    /// Whether this consultation is a visual-only action: published
+    /// in the inventory, but backed by no protocol operation in any
+    /// session.
+    pub const fn is_visual_only(&self) -> bool {
+        matches!(self.session_availability, SessionAvailability::VisualOnly)
+    }
+
+    /// Outcome of the last checked effect; `NotRun` when the caller
+    /// supplied none. Static passport evidence never substitutes.
+    pub const fn last_effect_outcome(&self) -> CheckedOutcome {
+        match &self.last_effect {
+            Some(effect) => effect.outcome,
+            None => CheckedOutcome::NotRun,
+        }
+    }
+
+    /// Cause of the last checked effect, or the standing not-run
+    /// explanation when none was supplied.
+    pub fn last_effect_cause(&self) -> String {
+        match &self.last_effect {
+            Some(effect) => effect.cause.clone(),
+            None => "no checked effect supplied for this session; inventory \
+                     presence and static passport evidence are not execution \
+                     evidence (not-run)"
+                .to_string(),
+        }
+    }
+}
+
+/// Project one passport onto the three TASK-793 axes for a single
+/// consultation. `surface` names the consulted surface (`None`
+/// asks about any surface); `surface_reachable` is the caller's
+/// real discovery/handler evidence for this session and is only
+/// consulted when the passport declares the surface applicable;
+/// `last_effect` is the caller's record of the last execution it
+/// actually observed, if any. Pure: registers nothing, grants
+/// nothing, and never upgrades inventory presence into an effect.
+pub fn channel_view(
+    passport: &CapabilityPassport,
+    surface: Option<CapabilitySurface>,
+    surface_reachable: bool,
+    last_effect: Option<CheckedEffect>,
+) -> CapabilityChannelView {
+    let (session_availability, session_cause) = match capability_absence(Some(passport), surface) {
+        Some(CapabilityAbsence::UiOnly) => (
+            SessionAvailability::VisualOnly,
+            format!(
+                "ui-only: '{}' lives in the frontend widget layer; no protocol \
+                 operation backs it in this or any session (visual-only action){}",
+                passport.id,
+                passport
+                    .exception
+                    .map(|e| format!(" — declared exception: {e}"))
+                    .unwrap_or_default(),
+            ),
+        ),
+        Some(CapabilityAbsence::NotImplemented) => (
+            SessionAvailability::NotImplemented,
+            format!(
+                "'{}' is declared in the inventory but not implemented; no \
+                 session can dispatch it",
+                passport.id
+            ),
+        ),
+        Some(CapabilityAbsence::McpNotApplicable) => (
+            SessionAvailability::McpNotApplicable,
+            format!(
+                "'{}' declares itself not applicable to MCP/Code Mode{}",
+                passport.id,
+                passport
+                    .exception
+                    .map(|e| format!(": {e}"))
+                    .unwrap_or_default(),
+            ),
+        ),
+        Some(CapabilityAbsence::NotAuthorized) => (
+            SessionAvailability::NotAuthorized,
+            format!(
+                "'{}' is implemented nowhere a surface permission model can \
+                 authorize it (no applicable surface)",
+                passport.id
+            ),
+        ),
+        Some(CapabilityAbsence::NotOnSurface) => (
+            SessionAvailability::NotOnSurface,
+            format!(
+                "passport '{}' does not expose surface {:?} (surfaces: {:?}); \
+                 the published contract applies on its declared surfaces only",
+                passport.id, surface, passport.surfaces
+            ),
+        ),
+        Some(CapabilityAbsence::NotInInventory) => (
+            SessionAvailability::SurfaceAbsent,
+            format!(
+                "'{}' has no passport in the derived set; nothing is published \
+                 for this consultation",
+                passport.id
+            ),
+        ),
+        None if surface_reachable => (
+            SessionAvailability::Available,
+            match surface {
+                Some(surface) => format!(
+                    "declared on surface {surface:?} and reachable in this \
+                     session (caller-supplied discovery/handler evidence)"
+                ),
+                None => "declared on at least one surface and reachable in this \
+                         session (caller-supplied discovery/handler evidence)"
+                    .to_string(),
+            },
+        ),
+        None => (
+            SessionAvailability::SurfaceAbsent,
+            match surface {
+                Some(surface) => format!(
+                    "declared on surface {surface:?}, but no discovery/handler \
+                     evidence for this session was supplied; inventory presence \
+                     alone does not make '{}' reachable here",
+                    passport.id
+                ),
+                None => format!(
+                    "declared on surfaces {:?}, but no discovery/handler \
+                     evidence for this session was supplied; inventory presence \
+                     alone does not make '{}' reachable here",
+                    passport.surfaces, passport.id
+                ),
+            },
+        ),
+    };
+    CapabilityChannelView {
+        id: passport.id,
+        contract: passport.contract,
+        effect: passport.effect,
+        required_permission: passport.required_permission,
+        surfaces: passport.surfaces,
+        published_evidence: passport.evidence,
+        declared: passport.declared,
+        implemented: passport.implemented,
+        authorized: passport.authorized,
+        verified_static: passport.verified,
+        permission_granted: false,
+        session_availability,
+        session_cause,
+        last_effect,
+    }
+}
+
+/// Contrast one channel's derived (published) tool surface with
+/// what the real channel actually does (TASK-793 AC2/AC3). Pure
+/// validator over caller-supplied lists; an empty result is the
+/// only success, and every defect is named explicitly:
+///
+/// - published but absent from real discovery;
+/// - announced by real discovery but never published (uncontracted
+///   surface — no derived catalog may silently grow one);
+/// - published/discovered with no wired handler (announced tools
+///   whose dispatch cannot execute them);
+/// - exercised tools whose handler returned an empty response
+///   (`exercised` pairs carry `nonempty_effect == false`): an empty
+///   success credits no effect.
+///
+/// `exercised` claims an effect for exactly the listed tools, so
+/// claiming one for a tool with no handler is itself an error.
+/// No success is recorded anywhere else: producing zero errors
+/// here is the whole verdict, and no manual catalog stands in for
+/// the derived lists the callers pass in.
+pub fn channel_coverage_errors(
+    published: &[String],
+    discovered: &[String],
+    handled: &[String],
+    exercised: &[(String, bool)],
+) -> Vec<String> {
+    let mut errors: Vec<String> = Vec::new();
+    let mut seen_discovered: Vec<&str> = Vec::new();
+    for tool in discovered {
+        if seen_discovered.contains(&tool.as_str()) {
+            errors.push(format!(
+                "{tool}: duplicate entry in real discovery on this channel"
+            ));
+        }
+        seen_discovered.push(tool.as_str());
+    }
+    for tool in published {
+        if !discovered.iter().any(|d| d == tool) {
+            errors.push(format!(
+                "{tool}: published by the derived passport surface but absent \
+                 from real discovery on this channel"
+            ));
+            continue;
+        }
+        if !handled.iter().any(|h| h == tool) {
+            errors.push(format!(
+                "{tool}: published/discovered without a wired handler on this \
+                 channel; dispatch cannot execute it"
+            ));
+        }
+    }
+    for tool in discovered {
+        if !published.iter().any(|p| p == tool) {
+            errors.push(format!(
+                "{tool}: announced by real discovery but not published by any \
+                 derived passport (uncontracted surface)"
+            ));
+        }
+    }
+    for (tool, nonempty_effect) in exercised {
+        if !handled.iter().any(|h| h == tool) {
+            errors.push(format!(
+                "{tool}: an exercised effect is claimed for a tool with no \
+                 wired handler on this channel"
+            ));
+        } else if !nonempty_effect {
+            errors.push(format!(
+                "{tool}: handler exercised but returned an empty response; no \
+                 effect can be credited (empty success is not coverage)"
+            ));
+        }
+    }
+    errors
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2583,6 +2958,140 @@ mod tests {
                 "not-authorized",
                 "not-on-surface"
             ]
+        );
+    }
+
+    #[test]
+    fn channel_view_keeps_the_three_axes_separate() {
+        let entry = synthetic_entry(
+            "entity.create",
+            "editor-cli",
+            EvidenceStatus::Available,
+            SURFACES_ALL,
+        );
+        let passport = passport_for(&entry);
+        // No session effect supplied: static evidence must not
+        // upgrade the last-effect axis, and no permission is granted.
+        let view = channel_view(&passport, Some(CapabilitySurface::Mcp), true, None);
+        assert_eq!(view.session_availability, SessionAvailability::Available);
+        assert_eq!(view.last_effect_outcome(), CheckedOutcome::NotRun);
+        assert!(
+            view.last_effect_cause().contains("no checked effect"),
+            "not-run cause must be explicit: {}",
+            view.last_effect_cause()
+        );
+        assert!(!view.permission_granted, "inventory grants no permission");
+        assert_eq!(view.required_permission, passport.required_permission);
+        assert_eq!(view.contract, passport.contract);
+        // Declared but unreachable in this session: surface-absent,
+        // cause named — never silently available.
+        let absent = channel_view(&passport, Some(CapabilitySurface::Mcp), false, None);
+        assert_eq!(
+            absent.session_availability,
+            SessionAvailability::SurfaceAbsent
+        );
+        assert!(
+            absent.session_cause.contains("no discovery/handler"),
+            "absent cause: {}",
+            absent.session_cause
+        );
+        // A supplied checked effect passes through with revision+cause.
+        let checked = channel_view(
+            &passport,
+            Some(CapabilitySurface::Mcp),
+            true,
+            Some(CheckedEffect {
+                surface: CapabilitySurface::Mcp,
+                revision: Some("rev-1".to_string()),
+                outcome: CheckedOutcome::Pass,
+                cause: "tools/call read-back matched the stored revision".to_string(),
+            }),
+        );
+        assert_eq!(checked.last_effect_outcome(), CheckedOutcome::Pass);
+        assert_eq!(
+            checked.last_effect.as_ref().unwrap().revision.as_deref(),
+            Some("rev-1")
+        );
+    }
+
+    #[test]
+    fn channel_view_marks_ui_only_as_visual_only() {
+        let entry = synthetic_entry(
+            "editor.selectEntity",
+            "frontend-editor-commands",
+            EvidenceStatus::UiOnly,
+            SURFACES_GUI_ONLY,
+        );
+        let passport = passport_for(&entry);
+        let view = channel_view(&passport, Some(CapabilitySurface::Gui), true, None);
+        assert_eq!(view.session_availability, SessionAvailability::VisualOnly);
+        assert!(view.is_visual_only());
+        assert!(
+            view.session_cause.contains("visual-only"),
+            "visual-only cause: {}",
+            view.session_cause
+        );
+        assert_eq!(view.last_effect_outcome(), CheckedOutcome::NotRun);
+    }
+
+    #[test]
+    fn channel_coverage_names_missing_handlers_and_empty_effects() {
+        let strings = |xs: &[&str]| xs.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let published = strings(&["entity.create", "rig.get"]);
+        let discovered = published.clone();
+        // Positive control: everything published is discovered,
+        // handled and exercised with a non-empty effect.
+        let exercised_ok = vec![
+            ("entity.create".to_string(), true),
+            ("rig.get".to_string(), true),
+        ];
+        assert!(
+            channel_coverage_errors(&published, &discovered, &published, &exercised_ok).is_empty(),
+            "fully covered channel must produce no errors"
+        );
+        // AC3 deliberate defect 1: rig.get published+discovered but
+        // with no wired handler — coverage must fail naming it.
+        let handled = strings(&["entity.create"]);
+        let errors = channel_coverage_errors(&published, &discovered, &handled, &[]);
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.contains("rig.get") && e.contains("without a wired handler")),
+            "missing-handler error must name rig.get: {errors:?}"
+        );
+        // AC3 deliberate defect 2: handler wired but exercised with
+        // an empty response — coverage must fail naming it, and
+        // must never record that empty success as coverage.
+        let exercised_empty = vec![
+            ("entity.create".to_string(), true),
+            ("rig.get".to_string(), false),
+        ];
+        let errors = channel_coverage_errors(&published, &discovered, &published, &exercised_empty);
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.contains("rig.get") && e.contains("empty response")),
+            "empty-response error must name rig.get: {errors:?}"
+        );
+        // Published but absent from discovery, and an uncontracted
+        // discovery extra, each fail naming the tool.
+        let errors = channel_coverage_errors(
+            &published,
+            &strings(&["entity.create", "scene.teleport"]),
+            &published,
+            &[],
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.contains("rig.get") && e.contains("absent")),
+            "undiscovered published tool must be named: {errors:?}"
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.contains("scene.teleport") && e.contains("uncontracted")),
+            "unpublished discovered tool must be named: {errors:?}"
         );
     }
 }
