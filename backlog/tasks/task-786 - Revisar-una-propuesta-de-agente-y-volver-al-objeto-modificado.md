@@ -1,9 +1,11 @@
 ---
 id: TASK-786
 title: Revisar una propuesta de agente y volver al objeto modificado
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - mcode-goal
 created_date: '2026-12-29T10:46:04Z'
+updated_date: '2026-12-30T00:29:53Z'
 labels:
   - estudios-2d
   - agentes
