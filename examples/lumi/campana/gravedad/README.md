@@ -145,3 +145,64 @@ byte a byte y restaurar reproduce `HEAD` idéntico byte a byte.
   caída y dejaba una semilla fuera de la ventana de aterrizaje).
   Ningún nivel quedó inganable: no se tocaron expectativas de
   TASK-555/578.
+
+## Verificación del paquete tras editar un recurso (TASK-792)
+
+Pasada nueva y separada de la de arriba: edita un recurso de
+nivel-1 (`pickup_1.editor.Transform2D.translation.x` −180 → −172,
+sigue ganable con el script commiteado) por dos rutas sobre
+copias equivalentes y verifica los ocho niveles en el paquete
+Linux construido desde la copia editada, extraído en una ruta
+nueva sin editor. El dominio del veredicto es Rust
+(`crates/gameplay-runtime/src/package_verification.rs`, binario
+`package-verification`); el arnés es el adaptador que ejecuta el
+paquete (`scripts/validar-campana-792.mjs`) y la evidencia legible
+por agente queda en `resultados-792.json`.
+
+```sh
+# GUI (Playwright): Inspector + Ctrl+S + export de backup
+cd frontend && npx playwright test tests/task792-gravedad-edit.spec.ts --config=playwright.task792.config.ts --reporter=line
+# Paquete (build+export+extracción+runs+restore+fallo deliberado)
+node scripts/validar-campana-792.mjs        # evidencia en resultados-792.json
+node scripts/validar-campana-792.mjs --skip-package   # solo rutas dev, sin paquete
+```
+
+Resultado de la pasada registrada: edición agente por
+`editor-scene-cli component-set-field` con guardián de revisión
+(56b298b3… → 18c42d17…); edición GUI equivalente (snapshot de
+carga idéntico; semánticamente idéntico salvo los defaults
+`material_*` de Sprite2D que el guardado GUI materializa); la
+revisión editada está en el paquete (`data/scenes/nivel-1` sha =
+18c42d17…); los 8 scripts de victoria viajan en el paquete.
+En el player extraído: victoria observada 8/8 (traza consumida),
+salto, aterrizajes en plataforma (nivel-7 ausente por diseño),
+contactos de coleccionables completos, derrota por enemigo 8/8
+(sonda: caminar a la derecha), reinicio con restauración de
+posición 8/8, cadena in-engine 8 RESULT + 7 `CAMPAIGN_ADVANCE` +
+`CAMPAIGN_COMPLETE 8/8`, y restauración tras reiniciar el proceso
+(nuevo proceso `--from nivel-5` sobre el mismo guardado:
+checkpoint de campaña y checkpoint de nivel-5 idénticos por
+identidad vía el comparador Rust; las completaciones 1–4 se
+conservan sin rejugarlas). Fallo deliberado ejecutado (nivel-3
+con `pickup_1` fuera de su plataforma → `playing 3/4`): el
+evaluador Rust declara el global `fail` aunque la cadena intacta
+registró victoria local en ese mismo nivel.
+
+Conteos del informe Rust (8 niveles × 14 aspectos = 112):
+`pass=71 fail=0 not_run=24 absent=17`, veredicto global
+`partial` (exit 1, nunca un PASS fingido). Ausencias por nivel:
+animación y sonido `absent` en los 8 (ninguna escena autora
+componentes/activos de ese tipo; la escucha real es TASK-640,
+aparte); plataformas `absent` solo en nivel-7. `not_run` en los
+8: cámara, HUD renderizado y pausa — la ruta empaquetada
+headless no los publica y la interacción de ventana pertenece a
+la prueba humana de TASK-638, que permanece separada y no se
+suplanta. Límites: el guardado GUI de Ctrl+S crea un fichero de
+escena nuevo con el nombre visible («El despertar
+(gravedad).scene.json») en vez de sobrescribir
+`scenes/nivel-1.scene.json`; la equivalencia se acredita sobre
+ese documento exportado y el paquete se construye desde la
+copia agente (misma identidad de carga). El comparador de
+primera divergencia tick a tick entre perfiles es dominio de
+TASK-789 (se integra antes que esta pasada); aquí el contraste
+es por aspecto/nivel sobre el paquete, sin duplicarlo.

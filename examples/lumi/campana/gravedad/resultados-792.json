@@ -1,0 +1,1264 @@
+{
+  "tool": "scripts/validar-campana-792.mjs",
+  "task": "TASK-792",
+  "started_at": "2026-12-30T12:18:10.301Z",
+  "git_head": "69a211b",
+  "source_project": "/var/tmp/mcode-792/examples/lumi/campana/gravedad/project",
+  "binaries": {
+    "play_scene": {
+      "path": "/var/tmp/mcode-792/target/debug/play-scene",
+      "sha256": "93bb2f4175965197bb5d9b15c901ce3e22de0f5a459d38241c8989b01acc83bc"
+    },
+    "play_window": {
+      "path": "/var/tmp/mcode-792/target/debug/play-window",
+      "sha256": "aafd2a1b6e9c0d3698b226b0f2640fe71cc0da992066b09540b2f89e5772607f"
+    },
+    "scene_cli": {
+      "path": "/var/tmp/mcode-792/target/debug/editor-scene-cli",
+      "sha256": "0e8bee46aff8fcfd4656bb2b59248bd27073f494439a81e93967913a2ed11a36"
+    },
+    "package_verification": {
+      "path": "/var/tmp/mcode-792/target/debug/package-verification",
+      "sha256": "73e9dc5b87bfd9012d6fd3f2c7a78bbac28ee30d6825dad7ebc435209180e0ce"
+    },
+    "editor_build_cli": {
+      "path": "/var/tmp/mcode-792/target/debug/editor-build-cli",
+      "sha256": "dea0db8b02412807d53756402b885832a098fb749117eaac1b2bae3b159086f7"
+    }
+  },
+  "edit": {
+    "scene": "nivel-1",
+    "entity": "pickup_1",
+    "component": "editor.Transform2D",
+    "field": "translation.x",
+    "from": -180,
+    "to": -172
+  },
+  "agent_edit": {
+    "route": "agent (editor-scene-cli component-set-field, SceneService)",
+    "copy": "/var/tmp/mcode-792/target/task792-ngfO87/agentcopy",
+    "revision_before": "56b298b37a2a0bec9f4f3b1193138bd865785af21a5573f9316e7f2ec57ecb8c",
+    "revision_after": "18c42d17a58cd13cc7829f26904f588967180446bd2c29a86191003cfe57f559",
+    "old_value": -180,
+    "value_after": -172,
+    "scene_sha256_before": "56b298b37a2a0bec9f4f3b1193138bd865785af21a5573f9316e7f2ec57ecb8c",
+    "scene_sha256_after": "18c42d17a58cd13cc7829f26904f588967180446bd2c29a86191003cfe57f559",
+    "get_exit": 0,
+    "set_exit": 0,
+    "status": "pass",
+    "detail": "revisión 56b298b37a2a -> 18c42d17a58c; pickup_1.translation.x -180 -> -172"
+  },
+  "gui_edit": {
+    "route": "gui (Playwright Inspector spec: hierarchy select + field-translation-x + Ctrl+S + backup export)",
+    "status": "pass",
+    "evidence_file": "/var/tmp/mcode-792/target/task792-gui/task792-gui-evidence.json",
+    "exported_scene_file": "scenes/El despertar (gravedad).scene.json",
+    "exported_scene_sha256": "0e2cb09ed2c36a0ad49866ff9dd78647d864b3ae4260543dd4bcd713fc86eedb",
+    "exported_scene_sha256_recomputed": "0e2cb09ed2c36a0ad49866ff9dd78647d864b3ae4260543dd4bcd713fc86eedb",
+    "agent_scene_sha256": "18c42d17a58cd13cc7829f26904f588967180446bd2c29a86191003cfe57f559",
+    "snapshot_x_before": -180,
+    "snapshot_x_after": -172,
+    "load_snapshot_sha256_agent": "5a4f640e17e149bb591e87daa086707ad3cada3ebcc90ef975e9c8ff5392da2b",
+    "load_snapshot_sha256_gui": "5a4f640e17e149bb591e87daa086707ad3cada3ebcc90ef975e9c8ff5392da2b",
+    "load_snapshot_diff_entities": [],
+    "semantic_diff_entities": [
+      "enemy",
+      "goal",
+      "ground",
+      "pickup_0",
+      "pickup_1",
+      "pickup_2",
+      "platform_0",
+      "platform_1",
+      "platform_2",
+      "player"
+    ],
+    "semantic_diff_beyond_material_defaults": [],
+    "detail": "GUI y agente editan el mismo campo al mismo valor; snapshots de carga idénticos; documentos semánticamente idénticos salvo defaults material_* de Sprite2D que el guardado GUI materializa (diff crudo=enemy,goal,ground,pickup_0,pickup_1,pickup_2,platform_0,platform_1,platform_2,player)"
+  },
+  "package": {
+    "status": "extracted",
+    "template": "/var/tmp/mcode-792/target/debug/play-window",
+    "template_sha256": "aafd2a1b6e9c0d3698b226b0f2640fe71cc0da992066b09540b2f89e5772607f",
+    "slug": "lumi-gravedad",
+    "build_info_sha256": "4cc08c883ab011288a8125c7c9b1bbf1903cebeaa5e3154a826e05cd194c45f3",
+    "build_exit": 0,
+    "export_exit": 0,
+    "verify_exit": 0,
+    "tar_sha256": "2d67592404f02d6723be931d786f6aac56f458f1054f54fea6a8b2ec3bfae01d",
+    "player_sha256": "aafd2a1b6e9c0d3698b226b0f2640fe71cc0da992066b09540b2f89e5772607f",
+    "start_scene": "scenes/nivel-1.scene.json",
+    "build_info": {
+      "campaign": "campana.json",
+      "executable": "lumi-gravedad",
+      "files": [
+        {
+          "bytes": 326,
+          "path": "LICENSES.txt",
+          "sha256": "c9618aa579df51ec83d9d2c8e6b66cefedf38285ba29963e7894dc9f1d5dc9d6"
+        },
+        {
+          "bytes": 633,
+          "path": "README.txt",
+          "sha256": "795117972018f22263e6dbfc3c1dea449b64d9124ae4af898375f5c40ca57cbc"
+        },
+        {
+          "bytes": 443,
+          "path": "SYSTEM-REQUIREMENTS.txt",
+          "sha256": "136cd63bad3f761ce98da0aed7e333b3fab6c91fb2e90b6c2b57c9e944a74b19"
+        },
+        {
+          "bytes": 6920,
+          "path": "data/campana.json",
+          "sha256": "29fee811f5ac4258cc68d45cfccecbc2d2df6faf8b72224b3c2bd20d485996bb"
+        },
+        {
+          "bytes": 1249,
+          "path": "data/project.json",
+          "sha256": "409a7c7036567b55f00e83f89464484eefdd78e9e5e9c5e7d5d104e5683643ad"
+        },
+        {
+          "bytes": 1331,
+          "path": "data/resources/lumi.png",
+          "sha256": "3918f59eccd0ba5efac78b13f072d9fd49b954939a10f245209d2895c53ff336"
+        },
+        {
+          "bytes": 53,
+          "path": "data/resources/lumi.png.meta.json",
+          "sha256": "12853914cbb0d108fbbaf3a4b334e2a64916a2cdce8879ada938c73ba7689583"
+        },
+        {
+          "bytes": 10414,
+          "path": "data/scenes/nivel-1.scene.json",
+          "sha256": "18c42d17a58cd13cc7829f26904f588967180446bd2c29a86191003cfe57f559"
+        },
+        {
+          "bytes": 12704,
+          "path": "data/scenes/nivel-2.scene.json",
+          "sha256": "f03df23dca57ea4dc71013d01f3bd3a854a4bedda6d8d1ab23ebd7152b2a4171"
+        },
+        {
+          "bytes": 12333,
+          "path": "data/scenes/nivel-3.scene.json",
+          "sha256": "d7aca9d446116bdb908914d4c5cf08d3e8dfd6f2b14d47f83daa365be0a237ba"
+        },
+        {
+          "bytes": 10422,
+          "path": "data/scenes/nivel-4.scene.json",
+          "sha256": "25f139f03fc46e70f7849ab7d95cb3b58999720d668d3d51093cb5117cafbbfb"
+        },
+        {
+          "bytes": 10797,
+          "path": "data/scenes/nivel-5.scene.json",
+          "sha256": "194cece1831dbcabd3579656054b1e541b74c2490a2a2ba7cd9df6a260c471da"
+        },
+        {
+          "bytes": 8508,
+          "path": "data/scenes/nivel-6.scene.json",
+          "sha256": "52a8676e4c048ebdc8fc058c8ef4ce69786326637cabc8afe2db047b398c3971"
+        },
+        {
+          "bytes": 6216,
+          "path": "data/scenes/nivel-7.scene.json",
+          "sha256": "7633c18743c00ed840392b6a0d52e3f67188b19ff257a454d4762a85ebc1f2d3"
+        },
+        {
+          "bytes": 14614,
+          "path": "data/scenes/nivel-8.scene.json",
+          "sha256": "d399fb1eab7d185e0dd7b450c2b66798b6f0c0d0f2cd0d14c5cc7170afb4e041"
+        },
+        {
+          "bytes": 433,
+          "path": "data/schemas/game.EnemyPatrol.schema.json",
+          "sha256": "ff4ef78f4168c6534a75842debaa75d2abe95f276fba0d98d1b59e848af16f8c"
+        },
+        {
+          "bytes": 644,
+          "path": "data/schemas/game.PlatformCollider.schema.json",
+          "sha256": "99108e9934a052a465bdc804cdf9667ab41f9d7cc4e65ba6f191e260c1bf8e90"
+        },
+        {
+          "bytes": 496,
+          "path": "data/schemas/game.PlatformProfile.schema.json",
+          "sha256": "145d3f5cf2a84a5829ca1efb7d7982ccc11dd787e167285d9588d36edb83cc48"
+        },
+        {
+          "bytes": 414,
+          "path": "data/schemas/game.PlayerController.schema.json",
+          "sha256": "a8dd97fb520d23fa9c7febe46f72692c370f0530b11104414e5e6944c6881778"
+        },
+        {
+          "bytes": 77,
+          "path": "data/scripts/nivel-1.win.txt",
+          "sha256": "33a27a4fb2e4939c1546fae80c1a70700b14e924911f02a57e82b64ef52540ee"
+        },
+        {
+          "bytes": 74,
+          "path": "data/scripts/nivel-2.win.txt",
+          "sha256": "d0a3af16ec3b0e3fe5a520973eebaaf3055dd8a27ccc46edb0025a72ba79ce9d"
+        },
+        {
+          "bytes": 155,
+          "path": "data/scripts/nivel-3.win.txt",
+          "sha256": "0bda300c6ed5333ea22d470e591421b6e144c4bcdb26a0bf40b661b4fea9de06"
+        },
+        {
+          "bytes": 74,
+          "path": "data/scripts/nivel-4.win.txt",
+          "sha256": "401646744196443c4a5b1bdb4ca8b918b13c125df3439b76bf9abfd01218ee57"
+        },
+        {
+          "bytes": 73,
+          "path": "data/scripts/nivel-5.win.txt",
+          "sha256": "46d9e64c3d93ab47a02524e4f49a90984a1ef4478f36fdc2b5d5b73388b6fd9d"
+        },
+        {
+          "bytes": 60,
+          "path": "data/scripts/nivel-6.win.txt",
+          "sha256": "233346a3f6ed273a8430481651db58f7fc56fb114e4a0607d2078361b92c4a40"
+        },
+        {
+          "bytes": 71,
+          "path": "data/scripts/nivel-7.win.txt",
+          "sha256": "414ddeba5f096591fe19057389431e19b5f2656162617a4647c27a76ddd718a7"
+        },
+        {
+          "bytes": 91,
+          "path": "data/scripts/nivel-8.win.txt",
+          "sha256": "5f94e690cc8842bf2ec18cc0ba936fc248b080f36d43675b07437bddf181692d"
+        },
+        {
+          "bytes": 268,
+          "path": "lumi-gravedad",
+          "sha256": "57469ff21f2dd52e4b683de2db68491ccd91e0906042f302fd88d39c01aa3781"
+        },
+        {
+          "bytes": 684218344,
+          "path": "player",
+          "sha256": "aafd2a1b6e9c0d3698b226b0f2640fe71cc0da992066b09540b2f89e5772607f"
+        }
+      ],
+      "format_version": "1",
+      "plan_fingerprint": "846535201bdca29ae006b95d7470fda81a3a671f93c825000527a1c6cb8eb8d1",
+      "profile": "desktop",
+      "project_name": "lumi-gravedad",
+      "scene_source": "saved",
+      "start_scene": "scenes/nivel-1.scene.json",
+      "target": "linux",
+      "task": "TASK-580",
+      "template": {
+        "bytes": 684218344,
+        "capabilities": [
+          "play-window",
+          "profile=legacy",
+          "window",
+          "headless-script"
+        ],
+        "sha256": "aafd2a1b6e9c0d3698b226b0f2640fe71cc0da992066b09540b2f89e5772607f",
+        "source_name": "play-window"
+      },
+      "total_bytes_excluding_build_info": 684318237
+    },
+    "extracted_root": "/var/tmp/mcode-792/target/task792-ngfO87/extract pkg (792)/lumi-gravedad",
+    "extracted_player_sha256": "aafd2a1b6e9c0d3698b226b0f2640fe71cc0da992066b09540b2f89e5772607f",
+    "packaged_scene_sha256": {
+      "nivel-1": "18c42d17a58cd13cc7829f26904f588967180446bd2c29a86191003cfe57f559",
+      "nivel-2": "f03df23dca57ea4dc71013d01f3bd3a854a4bedda6d8d1ab23ebd7152b2a4171",
+      "nivel-3": "d7aca9d446116bdb908914d4c5cf08d3e8dfd6f2b14d47f83daa365be0a237ba",
+      "nivel-4": "25f139f03fc46e70f7849ab7d95cb3b58999720d668d3d51093cb5117cafbbfb",
+      "nivel-5": "194cece1831dbcabd3579656054b1e541b74c2490a2a2ba7cd9df6a260c471da",
+      "nivel-6": "52a8676e4c048ebdc8fc058c8ef4ce69786326637cabc8afe2db047b398c3971",
+      "nivel-7": "7633c18743c00ed840392b6a0d52e3f67188b19ff257a454d4762a85ebc1f2d3",
+      "nivel-8": "d399fb1eab7d185e0dd7b450c2b66798b6f0c0d0f2cd0d14c5cc7170afb4e041"
+    },
+    "modified_revision_in_package": true,
+    "scripts_shipped": [
+      "nivel-1.win.txt",
+      "nivel-2.win.txt",
+      "nivel-3.win.txt",
+      "nivel-4.win.txt",
+      "nivel-5.win.txt",
+      "nivel-6.win.txt",
+      "nivel-7.win.txt",
+      "nivel-8.win.txt"
+    ],
+    "scripts_copied": []
+  },
+  "levels": {
+    "nivel-1": {
+      "route": "paquete extraído (sin editor)",
+      "scene_path": "/var/tmp/mcode-792/target/task792-ngfO87/extract pkg (792)/lumi-gravedad/data/scenes/nivel-1.scene.json",
+      "scene_sha256": "18c42d17a58cd13cc7829f26904f588967180446bd2c29a86191003cfe57f559",
+      "load_snapshot_sha256": "5a4f640e17e149bb591e87daa086707ad3cada3ebcc90ef975e9c8ff5392da2b",
+      "load_snapshot_entities": 10,
+      "win": {
+        "exit": 0,
+        "result": "outcome=win score=3/3 ticks=37",
+        "victory_observed": true,
+        "apex_y": 10.166696,
+        "pickup_contact_events": 3
+      },
+      "defeat_probe": {
+        "exit": 1,
+        "outcome": "lose_enemy",
+        "ticks": 28
+      },
+      "restart_probe": {
+        "exit": 2,
+        "restart_seen": true,
+        "post_x": -339.99994,
+        "spawn_x": -360,
+        "post_score": "0/3"
+      },
+      "authored": {
+        "type_ids": [
+          "editor.Name",
+          "editor.Sprite2D",
+          "editor.Transform2D",
+          "editor.Visible",
+          "game.EnemyPatrol",
+          "game.PlatformCollider",
+          "game.PlatformProfile",
+          "game.PlayerController"
+        ],
+        "pickup_count": 3,
+        "has_platforms": true,
+        "enemy_present": true,
+        "has_animation_components": false,
+        "has_audio_components": false
+      },
+      "facts": {
+        "victory": {
+          "status": "pass",
+          "detail": "paquete extraído (sin editor): exit=0 declared=win/3/3 ticks=37 trace_lines=37 trace_consumed=true"
+        },
+        "collectibles": {
+          "status": "pass",
+          "detail": "contactos por incrementos de score en traza=3 de 3 autorados (score declarado 3/3)"
+        },
+        "jump": {
+          "status": "pass",
+          "detail": "apex_y=10.166696 (spawn y=-240; umbral spawn+80)"
+        },
+        "platforms": {
+          "status": "pass",
+          "detail": "ticks en origen de pie de plataforma=1 (orígenes=[-174,-134,-184])"
+        },
+        "enemy_contact": {
+          "status": "pass",
+          "detail": "enemy game.EnemyPatrol presente; sonda R*160: exit=1 lose_enemy ticks=28"
+        },
+        "defeat": {
+          "status": "pass",
+          "detail": "outcome=lose_enemy por contacto tras caminar a la derecha (exit=1, ticks=28)"
+        },
+        "restart": {
+          "status": "pass",
+          "detail": "línea restart=true post_x=-339.99994 spawn_x=-360 post_score=0/3 exit=2"
+        },
+        "transition": {
+          "status": "pass",
+          "detail": "CAMPAIGN_ADVANCE tras la victoria de nivel-1 en la cadena empaquetada"
+        },
+        "save": {
+          "status": "pass",
+          "detail": "checkpoint Rust tras la cadena: source=primary contiene nivel-1=true; comparación tras reiniciar proceso=pass"
+        },
+        "camera": {
+          "status": "not_run",
+          "detail": "la traza headless del paquete no publica cámara; su observación es de ventana (TASK-638, separada)"
+        },
+        "hud": {
+          "status": "not_run",
+          "detail": "el marcador score de la traza es el dato, no el HUD renderizado; ventana no ejercitada (TASK-638)"
+        },
+        "pause": {
+          "status": "not_run",
+          "detail": "la pausa (P, Time<Virtual>) es de ventana; los tokens headless no incluyen PAUSE y la interacción de ventana es NOT_RUN en este host/ruta"
+        },
+        "animation": {
+          "status": "absent",
+          "detail": "sin componentes de animación en la escena (tipos autorados: editor.Name,editor.Sprite2D,editor.Transform2D,editor.Visible,game.EnemyPatrol,game.PlatformCollider,game.PlatformProfile,game.PlayerController)"
+        },
+        "sound": {
+          "status": "absent",
+          "detail": "sin activos de audio en el proyecto y sin componentes de audio en la escena (la campaña gravedad no embarca WAVs)"
+        }
+      }
+    },
+    "nivel-2": {
+      "route": "paquete extraído (sin editor)",
+      "scene_path": "/var/tmp/mcode-792/target/task792-ngfO87/extract pkg (792)/lumi-gravedad/data/scenes/nivel-2.scene.json",
+      "scene_sha256": "f03df23dca57ea4dc71013d01f3bd3a854a4bedda6d8d1ab23ebd7152b2a4171",
+      "load_snapshot_sha256": "afe6fca80700111f80f6a4ae497ca540ef276f8945b4d0b1f50a8d34922497cd",
+      "load_snapshot_entities": 12,
+      "win": {
+        "exit": 0,
+        "result": "outcome=win score=3/3 ticks=36",
+        "victory_observed": true,
+        "apex_y": -9.833314,
+        "pickup_contact_events": 3
+      },
+      "defeat_probe": {
+        "exit": 1,
+        "outcome": "lose_enemy",
+        "ticks": 26
+      },
+      "restart_probe": {
+        "exit": 2,
+        "restart_seen": true,
+        "post_x": -339.99994,
+        "spawn_x": -360,
+        "post_score": "0/3"
+      },
+      "authored": {
+        "type_ids": [
+          "editor.Name",
+          "editor.Sprite2D",
+          "editor.Transform2D",
+          "editor.Visible",
+          "game.EnemyPatrol",
+          "game.PlatformCollider",
+          "game.PlatformProfile",
+          "game.PlayerController"
+        ],
+        "pickup_count": 3,
+        "has_platforms": true,
+        "enemy_present": true,
+        "has_animation_components": false,
+        "has_audio_components": false
+      },
+      "facts": {
+        "victory": {
+          "status": "pass",
+          "detail": "paquete extraído (sin editor): exit=0 declared=win/3/3 ticks=36 trace_lines=36 trace_consumed=true"
+        },
+        "collectibles": {
+          "status": "pass",
+          "detail": "contactos por incrementos de score en traza=3 de 3 autorados (score declarado 3/3)"
+        },
+        "jump": {
+          "status": "pass",
+          "detail": "apex_y=-9.833314 (spawn y=-240; umbral spawn+80)"
+        },
+        "platforms": {
+          "status": "pass",
+          "detail": "ticks en origen de pie de plataforma=8 (orígenes=[-184,-154,-124,-154,-184])"
+        },
+        "enemy_contact": {
+          "status": "pass",
+          "detail": "enemy game.EnemyPatrol presente; sonda R*160: exit=1 lose_enemy ticks=26"
+        },
+        "defeat": {
+          "status": "pass",
+          "detail": "outcome=lose_enemy por contacto tras caminar a la derecha (exit=1, ticks=26)"
+        },
+        "restart": {
+          "status": "pass",
+          "detail": "línea restart=true post_x=-339.99994 spawn_x=-360 post_score=0/3 exit=2"
+        },
+        "transition": {
+          "status": "pass",
+          "detail": "CAMPAIGN_ADVANCE tras la victoria de nivel-2 en la cadena empaquetada"
+        },
+        "save": {
+          "status": "pass",
+          "detail": "checkpoint Rust tras la cadena: source=primary contiene nivel-2=true; comparación tras reiniciar proceso=pass"
+        },
+        "camera": {
+          "status": "not_run",
+          "detail": "la traza headless del paquete no publica cámara; su observación es de ventana (TASK-638, separada)"
+        },
+        "hud": {
+          "status": "not_run",
+          "detail": "el marcador score de la traza es el dato, no el HUD renderizado; ventana no ejercitada (TASK-638)"
+        },
+        "pause": {
+          "status": "not_run",
+          "detail": "la pausa (P, Time<Virtual>) es de ventana; los tokens headless no incluyen PAUSE y la interacción de ventana es NOT_RUN en este host/ruta"
+        },
+        "animation": {
+          "status": "absent",
+          "detail": "sin componentes de animación en la escena (tipos autorados: editor.Name,editor.Sprite2D,editor.Transform2D,editor.Visible,game.EnemyPatrol,game.PlatformCollider,game.PlatformProfile,game.PlayerController)"
+        },
+        "sound": {
+          "status": "absent",
+          "detail": "sin activos de audio en el proyecto y sin componentes de audio en la escena (la campaña gravedad no embarca WAVs)"
+        }
+      }
+    },
+    "nivel-3": {
+      "route": "paquete extraído (sin editor)",
+      "scene_path": "/var/tmp/mcode-792/target/task792-ngfO87/extract pkg (792)/lumi-gravedad/data/scenes/nivel-3.scene.json",
+      "scene_sha256": "d7aca9d446116bdb908914d4c5cf08d3e8dfd6f2b14d47f83daa365be0a237ba",
+      "load_snapshot_sha256": "dca73e169ebfbc95961a5918e32c5d50fec39dc5a679f7ee84befd44142dc577",
+      "load_snapshot_entities": 12,
+      "win": {
+        "exit": 0,
+        "result": "outcome=win score=4/4 ticks=76",
+        "victory_observed": true,
+        "apex_y": 10.166696,
+        "pickup_contact_events": 4
+      },
+      "defeat_probe": {
+        "exit": 1,
+        "outcome": "lose_enemy",
+        "ticks": 37
+      },
+      "restart_probe": {
+        "exit": 2,
+        "restart_seen": true,
+        "post_x": -540.0001,
+        "spawn_x": -560,
+        "post_score": "0/4"
+      },
+      "authored": {
+        "type_ids": [
+          "editor.Name",
+          "editor.Sprite2D",
+          "editor.Transform2D",
+          "editor.Visible",
+          "game.EnemyPatrol",
+          "game.PlatformCollider",
+          "game.PlatformProfile",
+          "game.PlayerController"
+        ],
+        "pickup_count": 4,
+        "has_platforms": true,
+        "enemy_present": true,
+        "has_animation_components": false,
+        "has_audio_components": false
+      },
+      "facts": {
+        "victory": {
+          "status": "pass",
+          "detail": "paquete extraído (sin editor): exit=0 declared=win/4/4 ticks=76 trace_lines=76 trace_consumed=true"
+        },
+        "collectibles": {
+          "status": "pass",
+          "detail": "contactos por incrementos de score en traza=4 de 4 autorados (score declarado 4/4)"
+        },
+        "jump": {
+          "status": "pass",
+          "detail": "apex_y=10.166696 (spawn y=-240; umbral spawn+80)"
+        },
+        "platforms": {
+          "status": "pass",
+          "detail": "ticks en origen de pie de plataforma=24 (orígenes=[-174,-134,-164,-194])"
+        },
+        "enemy_contact": {
+          "status": "pass",
+          "detail": "enemy game.EnemyPatrol presente; sonda R*160: exit=1 lose_enemy ticks=37"
+        },
+        "defeat": {
+          "status": "pass",
+          "detail": "outcome=lose_enemy por contacto tras caminar a la derecha (exit=1, ticks=37)"
+        },
+        "restart": {
+          "status": "pass",
+          "detail": "línea restart=true post_x=-540.0001 spawn_x=-560 post_score=0/4 exit=2"
+        },
+        "transition": {
+          "status": "pass",
+          "detail": "CAMPAIGN_ADVANCE tras la victoria de nivel-3 en la cadena empaquetada"
+        },
+        "save": {
+          "status": "pass",
+          "detail": "checkpoint Rust tras la cadena: source=primary contiene nivel-3=true; comparación tras reiniciar proceso=pass"
+        },
+        "camera": {
+          "status": "not_run",
+          "detail": "la traza headless del paquete no publica cámara; su observación es de ventana (TASK-638, separada)"
+        },
+        "hud": {
+          "status": "not_run",
+          "detail": "el marcador score de la traza es el dato, no el HUD renderizado; ventana no ejercitada (TASK-638)"
+        },
+        "pause": {
+          "status": "not_run",
+          "detail": "la pausa (P, Time<Virtual>) es de ventana; los tokens headless no incluyen PAUSE y la interacción de ventana es NOT_RUN en este host/ruta"
+        },
+        "animation": {
+          "status": "absent",
+          "detail": "sin componentes de animación en la escena (tipos autorados: editor.Name,editor.Sprite2D,editor.Transform2D,editor.Visible,game.EnemyPatrol,game.PlatformCollider,game.PlatformProfile,game.PlayerController)"
+        },
+        "sound": {
+          "status": "absent",
+          "detail": "sin activos de audio en el proyecto y sin componentes de audio en la escena (la campaña gravedad no embarca WAVs)"
+        }
+      }
+    },
+    "nivel-4": {
+      "route": "paquete extraído (sin editor)",
+      "scene_path": "/var/tmp/mcode-792/target/task792-ngfO87/extract pkg (792)/lumi-gravedad/data/scenes/nivel-4.scene.json",
+      "scene_sha256": "25f139f03fc46e70f7849ab7d95cb3b58999720d668d3d51093cb5117cafbbfb",
+      "load_snapshot_sha256": "407116174551eb914306167327c46ea7afb34114499adb8fa8313ad9458d1cdd",
+      "load_snapshot_entities": 10,
+      "win": {
+        "exit": 0,
+        "result": "outcome=win score=3/3 ticks=36",
+        "victory_observed": true,
+        "apex_y": -99.83332,
+        "pickup_contact_events": 3
+      },
+      "defeat_probe": {
+        "exit": 1,
+        "outcome": "lose_enemy",
+        "ticks": 26
+      },
+      "restart_probe": {
+        "exit": 2,
+        "restart_seen": true,
+        "post_x": -339.99994,
+        "spawn_x": -360,
+        "post_score": "0/3"
+      },
+      "authored": {
+        "type_ids": [
+          "editor.Name",
+          "editor.Sprite2D",
+          "editor.Transform2D",
+          "editor.Visible",
+          "game.EnemyPatrol",
+          "game.PlatformCollider",
+          "game.PlatformProfile",
+          "game.PlayerController"
+        ],
+        "pickup_count": 3,
+        "has_platforms": true,
+        "enemy_present": true,
+        "has_animation_components": false,
+        "has_audio_components": false
+      },
+      "facts": {
+        "victory": {
+          "status": "pass",
+          "detail": "paquete extraído (sin editor): exit=0 declared=win/3/3 ticks=36 trace_lines=36 trace_consumed=true"
+        },
+        "collectibles": {
+          "status": "pass",
+          "detail": "contactos por incrementos de score en traza=3 de 3 autorados (score declarado 3/3)"
+        },
+        "jump": {
+          "status": "pass",
+          "detail": "apex_y=-99.83332 (spawn y=-240; umbral spawn+80)"
+        },
+        "platforms": {
+          "status": "pass",
+          "detail": "ticks en origen de pie de plataforma=1 (orígenes=[-174,-134,-174])"
+        },
+        "enemy_contact": {
+          "status": "pass",
+          "detail": "enemy game.EnemyPatrol presente; sonda R*160: exit=1 lose_enemy ticks=26"
+        },
+        "defeat": {
+          "status": "pass",
+          "detail": "outcome=lose_enemy por contacto tras caminar a la derecha (exit=1, ticks=26)"
+        },
+        "restart": {
+          "status": "pass",
+          "detail": "línea restart=true post_x=-339.99994 spawn_x=-360 post_score=0/3 exit=2"
+        },
+        "transition": {
+          "status": "pass",
+          "detail": "CAMPAIGN_ADVANCE tras la victoria de nivel-4 en la cadena empaquetada"
+        },
+        "save": {
+          "status": "pass",
+          "detail": "checkpoint Rust tras la cadena: source=primary contiene nivel-4=true; comparación tras reiniciar proceso=pass"
+        },
+        "camera": {
+          "status": "not_run",
+          "detail": "la traza headless del paquete no publica cámara; su observación es de ventana (TASK-638, separada)"
+        },
+        "hud": {
+          "status": "not_run",
+          "detail": "el marcador score de la traza es el dato, no el HUD renderizado; ventana no ejercitada (TASK-638)"
+        },
+        "pause": {
+          "status": "not_run",
+          "detail": "la pausa (P, Time<Virtual>) es de ventana; los tokens headless no incluyen PAUSE y la interacción de ventana es NOT_RUN en este host/ruta"
+        },
+        "animation": {
+          "status": "absent",
+          "detail": "sin componentes de animación en la escena (tipos autorados: editor.Name,editor.Sprite2D,editor.Transform2D,editor.Visible,game.EnemyPatrol,game.PlatformCollider,game.PlatformProfile,game.PlayerController)"
+        },
+        "sound": {
+          "status": "absent",
+          "detail": "sin activos de audio en el proyecto y sin componentes de audio en la escena (la campaña gravedad no embarca WAVs)"
+        }
+      }
+    },
+    "nivel-5": {
+      "route": "paquete extraído (sin editor)",
+      "scene_path": "/var/tmp/mcode-792/target/task792-ngfO87/extract pkg (792)/lumi-gravedad/data/scenes/nivel-5.scene.json",
+      "scene_sha256": "194cece1831dbcabd3579656054b1e541b74c2490a2a2ba7cd9df6a260c471da",
+      "load_snapshot_sha256": "00406b3b2cbbe296c4d42914b64e6027d19aec215ee599106b196c05b1b8207b",
+      "load_snapshot_entities": 11,
+      "win": {
+        "exit": 0,
+        "result": "outcome=win score=5/5 ticks=35",
+        "victory_observed": true,
+        "apex_y": -99.83332,
+        "pickup_contact_events": 5
+      },
+      "defeat_probe": {
+        "exit": 1,
+        "outcome": "lose_enemy",
+        "ticks": 22
+      },
+      "restart_probe": {
+        "exit": 2,
+        "restart_seen": true,
+        "post_x": -339.99994,
+        "spawn_x": -360,
+        "post_score": "0/5"
+      },
+      "authored": {
+        "type_ids": [
+          "editor.Name",
+          "editor.Sprite2D",
+          "editor.Transform2D",
+          "editor.Visible",
+          "game.EnemyPatrol",
+          "game.PlatformCollider",
+          "game.PlatformProfile",
+          "game.PlayerController"
+        ],
+        "pickup_count": 5,
+        "has_platforms": true,
+        "enemy_present": true,
+        "has_animation_components": false,
+        "has_audio_components": false
+      },
+      "facts": {
+        "victory": {
+          "status": "pass",
+          "detail": "paquete extraído (sin editor): exit=0 declared=win/5/5 ticks=35 trace_lines=35 trace_consumed=true"
+        },
+        "collectibles": {
+          "status": "pass",
+          "detail": "contactos por incrementos de score en traza=5 de 5 autorados (score declarado 5/5)"
+        },
+        "jump": {
+          "status": "pass",
+          "detail": "apex_y=-99.83332 (spawn y=-240; umbral spawn+80)"
+        },
+        "platforms": {
+          "status": "pass",
+          "detail": "ticks en origen de pie de plataforma=2 (orígenes=[-174,-134])"
+        },
+        "enemy_contact": {
+          "status": "pass",
+          "detail": "enemy game.EnemyPatrol presente; sonda R*160: exit=1 lose_enemy ticks=22"
+        },
+        "defeat": {
+          "status": "pass",
+          "detail": "outcome=lose_enemy por contacto tras caminar a la derecha (exit=1, ticks=22)"
+        },
+        "restart": {
+          "status": "pass",
+          "detail": "línea restart=true post_x=-339.99994 spawn_x=-360 post_score=0/5 exit=2"
+        },
+        "transition": {
+          "status": "pass",
+          "detail": "CAMPAIGN_ADVANCE tras la victoria de nivel-5 en la cadena empaquetada"
+        },
+        "save": {
+          "status": "pass",
+          "detail": "checkpoint Rust tras la cadena: source=primary contiene nivel-5=true; comparación tras reiniciar proceso=pass"
+        },
+        "camera": {
+          "status": "not_run",
+          "detail": "la traza headless del paquete no publica cámara; su observación es de ventana (TASK-638, separada)"
+        },
+        "hud": {
+          "status": "not_run",
+          "detail": "el marcador score de la traza es el dato, no el HUD renderizado; ventana no ejercitada (TASK-638)"
+        },
+        "pause": {
+          "status": "not_run",
+          "detail": "la pausa (P, Time<Virtual>) es de ventana; los tokens headless no incluyen PAUSE y la interacción de ventana es NOT_RUN en este host/ruta"
+        },
+        "animation": {
+          "status": "absent",
+          "detail": "sin componentes de animación en la escena (tipos autorados: editor.Name,editor.Sprite2D,editor.Transform2D,editor.Visible,game.EnemyPatrol,game.PlatformCollider,game.PlatformProfile,game.PlayerController)"
+        },
+        "sound": {
+          "status": "absent",
+          "detail": "sin activos de audio en el proyecto y sin componentes de audio en la escena (la campaña gravedad no embarca WAVs)"
+        }
+      }
+    },
+    "nivel-6": {
+      "route": "paquete extraído (sin editor)",
+      "scene_path": "/var/tmp/mcode-792/target/task792-ngfO87/extract pkg (792)/lumi-gravedad/data/scenes/nivel-6.scene.json",
+      "scene_sha256": "52a8676e4c048ebdc8fc058c8ef4ce69786326637cabc8afe2db047b398c3971",
+      "load_snapshot_sha256": "a84938c368754929ad0c045bbb286e3fbe3e7605a95f0650c9de2cc580ad8248",
+      "load_snapshot_entities": 8,
+      "win": {
+        "exit": 0,
+        "result": "outcome=win score=2/2 ticks=29",
+        "victory_observed": true,
+        "apex_y": -99.83332,
+        "pickup_contact_events": 2
+      },
+      "defeat_probe": {
+        "exit": 1,
+        "outcome": "lose_enemy",
+        "ticks": 20
+      },
+      "restart_probe": {
+        "exit": 2,
+        "restart_seen": true,
+        "post_x": -259.99994,
+        "spawn_x": -280,
+        "post_score": "0/2"
+      },
+      "authored": {
+        "type_ids": [
+          "editor.Name",
+          "editor.Sprite2D",
+          "editor.Transform2D",
+          "editor.Visible",
+          "game.EnemyPatrol",
+          "game.PlatformCollider",
+          "game.PlatformProfile",
+          "game.PlayerController"
+        ],
+        "pickup_count": 2,
+        "has_platforms": true,
+        "enemy_present": true,
+        "has_animation_components": false,
+        "has_audio_components": false
+      },
+      "facts": {
+        "victory": {
+          "status": "pass",
+          "detail": "paquete extraído (sin editor): exit=0 declared=win/2/2 ticks=29 trace_lines=29 trace_consumed=true"
+        },
+        "collectibles": {
+          "status": "pass",
+          "detail": "contactos por incrementos de score en traza=2 de 2 autorados (score declarado 2/2)"
+        },
+        "jump": {
+          "status": "pass",
+          "detail": "apex_y=-99.83332 (spawn y=-240; umbral spawn+80)"
+        },
+        "platforms": {
+          "status": "pass",
+          "detail": "ticks en origen de pie de plataforma=5 (orígenes=[-174,-144])"
+        },
+        "enemy_contact": {
+          "status": "pass",
+          "detail": "enemy game.EnemyPatrol presente; sonda R*160: exit=1 lose_enemy ticks=20"
+        },
+        "defeat": {
+          "status": "pass",
+          "detail": "outcome=lose_enemy por contacto tras caminar a la derecha (exit=1, ticks=20)"
+        },
+        "restart": {
+          "status": "pass",
+          "detail": "línea restart=true post_x=-259.99994 spawn_x=-280 post_score=0/2 exit=2"
+        },
+        "transition": {
+          "status": "pass",
+          "detail": "CAMPAIGN_ADVANCE tras la victoria de nivel-6 en la cadena empaquetada"
+        },
+        "save": {
+          "status": "pass",
+          "detail": "checkpoint Rust tras la cadena: source=primary contiene nivel-6=true; comparación tras reiniciar proceso=pass"
+        },
+        "camera": {
+          "status": "not_run",
+          "detail": "la traza headless del paquete no publica cámara; su observación es de ventana (TASK-638, separada)"
+        },
+        "hud": {
+          "status": "not_run",
+          "detail": "el marcador score de la traza es el dato, no el HUD renderizado; ventana no ejercitada (TASK-638)"
+        },
+        "pause": {
+          "status": "not_run",
+          "detail": "la pausa (P, Time<Virtual>) es de ventana; los tokens headless no incluyen PAUSE y la interacción de ventana es NOT_RUN en este host/ruta"
+        },
+        "animation": {
+          "status": "absent",
+          "detail": "sin componentes de animación en la escena (tipos autorados: editor.Name,editor.Sprite2D,editor.Transform2D,editor.Visible,game.EnemyPatrol,game.PlatformCollider,game.PlatformProfile,game.PlayerController)"
+        },
+        "sound": {
+          "status": "absent",
+          "detail": "sin activos de audio en el proyecto y sin componentes de audio en la escena (la campaña gravedad no embarca WAVs)"
+        }
+      }
+    },
+    "nivel-7": {
+      "route": "paquete extraído (sin editor)",
+      "scene_path": "/var/tmp/mcode-792/target/task792-ngfO87/extract pkg (792)/lumi-gravedad/data/scenes/nivel-7.scene.json",
+      "scene_sha256": "7633c18743c00ed840392b6a0d52e3f67188b19ff257a454d4762a85ebc1f2d3",
+      "load_snapshot_sha256": "9bedde49cf2fa81d20aed521b8f7d463e4efbf959ea52739fffffb5a53c04350",
+      "load_snapshot_entities": 6,
+      "win": {
+        "exit": 0,
+        "result": "outcome=win score=2/2 ticks=35",
+        "victory_observed": true,
+        "apex_y": -99.83332,
+        "pickup_contact_events": 2
+      },
+      "defeat_probe": {
+        "exit": 1,
+        "outcome": "lose_enemy",
+        "ticks": 25
+      },
+      "restart_probe": {
+        "exit": 2,
+        "restart_seen": true,
+        "post_x": -339.99994,
+        "spawn_x": -360,
+        "post_score": "0/2"
+      },
+      "authored": {
+        "type_ids": [
+          "editor.Name",
+          "editor.Sprite2D",
+          "editor.Transform2D",
+          "editor.Visible",
+          "game.EnemyPatrol",
+          "game.PlatformCollider",
+          "game.PlatformProfile",
+          "game.PlayerController"
+        ],
+        "pickup_count": 2,
+        "has_platforms": false,
+        "enemy_present": true,
+        "has_animation_components": false,
+        "has_audio_components": false
+      },
+      "facts": {
+        "victory": {
+          "status": "pass",
+          "detail": "paquete extraído (sin editor): exit=0 declared=win/2/2 ticks=35 trace_lines=35 trace_consumed=true"
+        },
+        "collectibles": {
+          "status": "pass",
+          "detail": "contactos por incrementos de score en traza=2 de 2 autorados (score declarado 2/2)"
+        },
+        "jump": {
+          "status": "pass",
+          "detail": "apex_y=-99.83332 (spawn y=-240; umbral spawn+80)"
+        },
+        "platforms": {
+          "status": "absent",
+          "detail": "sin plataformas flotantes autoradas en la escena (hipótesis solo-suelo del nivel)"
+        },
+        "enemy_contact": {
+          "status": "pass",
+          "detail": "enemy game.EnemyPatrol presente; sonda R*160: exit=1 lose_enemy ticks=25"
+        },
+        "defeat": {
+          "status": "pass",
+          "detail": "outcome=lose_enemy por contacto tras caminar a la derecha (exit=1, ticks=25)"
+        },
+        "restart": {
+          "status": "pass",
+          "detail": "línea restart=true post_x=-339.99994 spawn_x=-360 post_score=0/2 exit=2"
+        },
+        "transition": {
+          "status": "pass",
+          "detail": "CAMPAIGN_ADVANCE tras la victoria de nivel-7 en la cadena empaquetada"
+        },
+        "save": {
+          "status": "pass",
+          "detail": "checkpoint Rust tras la cadena: source=primary contiene nivel-7=true; comparación tras reiniciar proceso=pass"
+        },
+        "camera": {
+          "status": "not_run",
+          "detail": "la traza headless del paquete no publica cámara; su observación es de ventana (TASK-638, separada)"
+        },
+        "hud": {
+          "status": "not_run",
+          "detail": "el marcador score de la traza es el dato, no el HUD renderizado; ventana no ejercitada (TASK-638)"
+        },
+        "pause": {
+          "status": "not_run",
+          "detail": "la pausa (P, Time<Virtual>) es de ventana; los tokens headless no incluyen PAUSE y la interacción de ventana es NOT_RUN en este host/ruta"
+        },
+        "animation": {
+          "status": "absent",
+          "detail": "sin componentes de animación en la escena (tipos autorados: editor.Name,editor.Sprite2D,editor.Transform2D,editor.Visible,game.EnemyPatrol,game.PlatformCollider,game.PlatformProfile,game.PlayerController)"
+        },
+        "sound": {
+          "status": "absent",
+          "detail": "sin activos de audio en el proyecto y sin componentes de audio en la escena (la campaña gravedad no embarca WAVs)"
+        }
+      }
+    },
+    "nivel-8": {
+      "route": "paquete extraído (sin editor)",
+      "scene_path": "/var/tmp/mcode-792/target/task792-ngfO87/extract pkg (792)/lumi-gravedad/data/scenes/nivel-8.scene.json",
+      "scene_sha256": "d399fb1eab7d185e0dd7b450c2b66798b6f0c0d0f2cd0d14c5cc7170afb4e041",
+      "load_snapshot_sha256": "8c240f730042b9bd0d3bab12cd9adceff9525b05d7b95c82713d214108a07c38",
+      "load_snapshot_entities": 14,
+      "win": {
+        "exit": 0,
+        "result": "outcome=win score=4/4 ticks=45",
+        "victory_observed": true,
+        "apex_y": -99.83332,
+        "pickup_contact_events": 4
+      },
+      "defeat_probe": {
+        "exit": 1,
+        "outcome": "lose_enemy",
+        "ticks": 28
+      },
+      "restart_probe": {
+        "exit": 2,
+        "restart_seen": true,
+        "post_x": -439.99994,
+        "spawn_x": -460,
+        "post_score": "0/4"
+      },
+      "authored": {
+        "type_ids": [
+          "editor.Name",
+          "editor.Sprite2D",
+          "editor.Transform2D",
+          "editor.Visible",
+          "game.EnemyPatrol",
+          "game.PlatformCollider",
+          "game.PlatformProfile",
+          "game.PlayerController"
+        ],
+        "pickup_count": 4,
+        "has_platforms": true,
+        "enemy_present": true,
+        "has_animation_components": false,
+        "has_audio_components": false
+      },
+      "facts": {
+        "victory": {
+          "status": "pass",
+          "detail": "paquete extraído (sin editor): exit=0 declared=win/4/4 ticks=45 trace_lines=45 trace_consumed=true"
+        },
+        "collectibles": {
+          "status": "pass",
+          "detail": "contactos por incrementos de score en traza=4 de 4 autorados (score declarado 4/4)"
+        },
+        "jump": {
+          "status": "pass",
+          "detail": "apex_y=-99.83332 (spawn y=-240; umbral spawn+80)"
+        },
+        "platforms": {
+          "status": "pass",
+          "detail": "ticks en origen de pie de plataforma=14 (orígenes=[-184,-154,-124,-154,-134,-174])"
+        },
+        "enemy_contact": {
+          "status": "pass",
+          "detail": "enemy game.EnemyPatrol presente; sonda R*160: exit=1 lose_enemy ticks=28"
+        },
+        "defeat": {
+          "status": "pass",
+          "detail": "outcome=lose_enemy por contacto tras caminar a la derecha (exit=1, ticks=28)"
+        },
+        "restart": {
+          "status": "pass",
+          "detail": "línea restart=true post_x=-439.99994 spawn_x=-460 post_score=0/4 exit=2"
+        },
+        "transition": {
+          "status": "pass",
+          "detail": "CAMPAIGN_COMPLETE=8/8 tras la victoria de nivel-8 (último nivel)"
+        },
+        "save": {
+          "status": "pass",
+          "detail": "checkpoint Rust tras la cadena: source=primary contiene nivel-8=true; comparación tras reiniciar proceso=pass"
+        },
+        "camera": {
+          "status": "not_run",
+          "detail": "la traza headless del paquete no publica cámara; su observación es de ventana (TASK-638, separada)"
+        },
+        "hud": {
+          "status": "not_run",
+          "detail": "el marcador score de la traza es el dato, no el HUD renderizado; ventana no ejercitada (TASK-638)"
+        },
+        "pause": {
+          "status": "not_run",
+          "detail": "la pausa (P, Time<Virtual>) es de ventana; los tokens headless no incluyen PAUSE y la interacción de ventana es NOT_RUN en este host/ruta"
+        },
+        "animation": {
+          "status": "absent",
+          "detail": "sin componentes de animación en la escena (tipos autorados: editor.Name,editor.Sprite2D,editor.Transform2D,editor.Visible,game.EnemyPatrol,game.PlatformCollider,game.PlatformProfile,game.PlayerController)"
+        },
+        "sound": {
+          "status": "absent",
+          "detail": "sin activos de audio en el proyecto y sin componentes de audio en la escena (la campaña gravedad no embarca WAVs)"
+        }
+      }
+    }
+  },
+  "chain": {
+    "exit": 0,
+    "results": [
+      "RESULT outcome=win score=3/3 ticks=37 player=(366.66702,-221.83331) scene=/var/tmp/mcode-792/target/task792-ngfO87/extract pkg (792)/lumi-gravedad/data/scenes/nivel-1.scene.json",
+      "RESULT outcome=win score=3/3 ticks=36 player=(360.00034,-215.66666) scene=/var/tmp/mcode-792/target/task792-ngfO87/extract pkg (792)/lumi-gravedad/data/scenes/nivel-2.scene.json",
+      "RESULT outcome=win score=4/4 ticks=76 player=(530.00085,-244) scene=/var/tmp/mcode-792/target/task792-ngfO87/extract pkg (792)/lumi-gravedad/data/scenes/nivel-3.scene.json",
+      "RESULT outcome=win score=3/3 ticks=36 player=(330.00024,-244) scene=/var/tmp/mcode-792/target/task792-ngfO87/extract pkg (792)/lumi-gravedad/data/scenes/nivel-4.scene.json",
+      "RESULT outcome=win score=5/5 ticks=35 player=(330.00024,-244) scene=/var/tmp/mcode-792/target/task792-ngfO87/extract pkg (792)/lumi-gravedad/data/scenes/nivel-5.scene.json",
+      "RESULT outcome=win score=2/2 ticks=29 player=(253.3331,-216.55554) scene=/var/tmp/mcode-792/target/task792-ngfO87/extract pkg (792)/lumi-gravedad/data/scenes/nivel-6.scene.json",
+      "RESULT outcome=win score=2/2 ticks=35 player=(330.00024,-244) scene=/var/tmp/mcode-792/target/task792-ngfO87/extract pkg (792)/lumi-gravedad/data/scenes/nivel-7.scene.json",
+      "RESULT outcome=win score=4/4 ticks=45 player=(430.00085,-244) scene=/var/tmp/mcode-792/target/task792-ngfO87/extract pkg (792)/lumi-gravedad/data/scenes/nivel-8.scene.json"
+    ],
+    "advances": 7,
+    "complete": "CAMPAIGN_COMPLETE campaign=lumi-gravedad completed=8/8 new-game=--new-game",
+    "ok": true,
+    "saveBase": "/var/tmp/mcode-792/target/task792-ngfO87/save-chain",
+    "perLevelMatchesProbe": true
+  },
+  "restore": {
+    "route": "nuevo proceso packaged --from nivel-5 sobre el mismo --save-dir (sin --new-game)",
+    "save_checkpoint_after_chain": {
+      "checkpoint": {
+        "campaign": "lumi-gravedad",
+        "completed_level_ids": [
+          "nivel-1",
+          "nivel-2",
+          "nivel-3",
+          "nivel-4",
+          "nivel-5",
+          "nivel-6",
+          "nivel-7",
+          "nivel-8"
+        ]
+      },
+      "diagnostic": null,
+      "source": "primary"
+    },
+    "save_checkpoint_after_resume": {
+      "checkpoint": {
+        "campaign": "lumi-gravedad",
+        "completed_level_ids": [
+          "nivel-1",
+          "nivel-2",
+          "nivel-3",
+          "nivel-4",
+          "nivel-5",
+          "nivel-6",
+          "nivel-7",
+          "nivel-8"
+        ]
+      },
+      "diagnostic": null,
+      "source": "primary"
+    },
+    "save_compare": {
+      "status": "pass",
+      "differing_fields": []
+    },
+    "resume": {
+      "exit": 0,
+      "results": [
+        "RESULT outcome=win score=5/5 ticks=35 player=(330.00024,-244) scene=/var/tmp/mcode-792/target/task792-ngfO87/extract pkg (792)/lumi-gravedad/data/scenes/nivel-5.scene.json"
+      ],
+      "advances": 0,
+      "complete": "CAMPAIGN_COMPLETE campaign=lumi-gravedad completed=8/8 new-game=--new-game",
+      "mechanics_ok": true
+    },
+    "nivel5_checkpoint_chain": {
+      "level_id": "nivel-5",
+      "scene_sha256": "194cece1831dbcabd3579656054b1e541b74c2490a2a2ba7cd9df6a260c471da",
+      "load_snapshot_sha256": "00406b3b2cbbe296c4d42914b64e6027d19aec215ee599106b196c05b1b8207b",
+      "score": "5/5",
+      "outcome": "win"
+    },
+    "nivel5_checkpoint_resume": {
+      "level_id": "nivel-5",
+      "scene_sha256": "194cece1831dbcabd3579656054b1e541b74c2490a2a2ba7cd9df6a260c471da",
+      "load_snapshot_sha256": "00406b3b2cbbe296c4d42914b64e6027d19aec215ee599106b196c05b1b8207b",
+      "score": "5/5",
+      "outcome": "win"
+    },
+    "nivel5_compare": {
+      "status": "pass",
+      "differing_fields": []
+    },
+    "status": "pass"
+  },
+  "deliberate_failure": {
+    "mutated": "nivel-3 pickup_1 editor.Transform2D.translation.x -> -500 (fuera de su plataforma)",
+    "route": "paquete extraído (sin editor)",
+    "mutated_exit": 2,
+    "mutated_result": "outcome=playing score=3/4 ticks=76",
+    "mutated_executed": true,
+    "nivel3_victory_in_main_run": "pass",
+    "counterfactual_verdict": "fail",
+    "counterfactual_counts": {
+      "pass": 69,
+      "fail": 2,
+      "not_run": 24,
+      "absent": 17
+    },
+    "blocks_global": true,
+    "status": "pass",
+    "detail": "fallo deliberado ejecutado (paquete extraído (sin editor)): pickup_1 x=-500 fuera de su plataforma; exit=2 resultado=outcome=playing score=3/4 ticks=76"
+  },
+  "rust_report": {
+    "verdict": "partial",
+    "counts": {
+      "pass": 71,
+      "fail": 0,
+      "not_run": 24,
+      "absent": 17
+    },
+    "aspect_verdicts": {
+      "animation": "partial",
+      "camera": "partial",
+      "collectibles": "pass",
+      "defeat": "pass",
+      "enemy_contact": "pass",
+      "hud": "partial",
+      "jump": "pass",
+      "pause": "partial",
+      "platforms": "partial",
+      "restart": "pass",
+      "save": "pass",
+      "sound": "partial",
+      "transition": "pass",
+      "victory": "pass"
+    },
+    "levels": [
+      {
+        "level_id": "nivel-1",
+        "verdict": "partial"
+      },
+      {
+        "level_id": "nivel-2",
+        "verdict": "partial"
+      },
+      {
+        "level_id": "nivel-3",
+        "verdict": "partial"
+      },
+      {
+        "level_id": "nivel-4",
+        "verdict": "partial"
+      },
+      {
+        "level_id": "nivel-5",
+        "verdict": "partial"
+      },
+      {
+        "level_id": "nivel-6",
+        "verdict": "partial"
+      },
+      {
+        "level_id": "nivel-7",
+        "verdict": "partial"
+      },
+      {
+        "level_id": "nivel-8",
+        "verdict": "partial"
+      }
+    ]
+  },
+  "verdict": "partial",
+  "hard_failures": [],
+  "duration_ms": 66334
+}
