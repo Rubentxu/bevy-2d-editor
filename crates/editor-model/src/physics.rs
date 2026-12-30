@@ -65,6 +65,13 @@
 //!   level — the same level the existing positional sensors and the
 //!   gameplay-runtime hazard/pickup contacts already operate at —
 //!   not body dynamics (see the backend evaluation below).
+//! - **Baked-contour contact tape** ([`run_baked_contact_tape`],
+//!   TASK-773): replays one probe centre per tick against a baked
+//!   collider and records, per tick, the exact contact beside the
+//!   visible-contour and bounds verdicts; [`assess_contact_destination`]
+//!   blocks any destination that consumes only bounds from claiming
+//!   contour compatibility (the AABB-validity gap TASK-223's sensor
+//!   witness only compared at bounds level).
 //! - **Material combining** (preview rule, declared): friction and
 //!   density combine by geometric mean, restitution by maximum. A
 //!   dynamics backend may override with its own combine rule; the
@@ -123,8 +130,8 @@ use thiserror::Error;
 
 use crate::document::{SceneDocument, Vec2};
 use crate::geometry::{
-    ColliderPolygon, FillRule, GeometryError, Silhouette, Winding, normalize_winding, signed_area,
-    winding_of,
+    Bounds, ColliderPolygon, FillRule, GeometryError, Silhouette, Winding, normalize_winding,
+    signed_area, winding_of,
 };
 use crate::ids::StableId;
 
@@ -1719,6 +1726,392 @@ pub fn find_contacts(colliders: &[AuthoredCollider]) -> Vec<Contact> {
         }
     }
     out
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// Baked-contour contact tape (TASK-773)
+//
+// A visible baked contour proves nothing about gameplay contacts
+// until a ticked probe observes them. The tape below replays one
+// deterministic probe position per tick against one baked world
+// collider and records, in the same per-tick report, the exact
+// contact (ids, kind, piece indices, filters), the bounds verdict a
+// box-only destination would produce, and whether the probe centre
+// lies inside the *visible* source contour at that tick. A concave
+// notch therefore reads differently from a solid piece inside one
+// report: notch centre inside the bounds but outside the visible
+// contour, no contact; piece centre inside both, contact on the
+// overlapping baked piece. [`assess_contact_destination`] turns the
+// tape into the compatibility claim AC3 gates: a destination that
+// consumes only bounds is blocked with the first divergent tick
+// named, never silently compatible.
+// ─────────────────────────────────────────────────────────────────────────
+
+/// Square probe swept over a baked collider, one centre per tick.
+/// Identity, role, material and filter are its own (caller-minted,
+/// repo pattern); the shape is the axis-aligned square of
+/// `half_extents` around `centre`, baked fresh at every tick so each
+/// report's contact carries the same `bake_hash` discipline as any
+/// authored collider.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BakedContactProbe {
+    /// Probe collider id (caller-minted).
+    pub id: StableId,
+    /// Optional owner entity the probe stands for (e.g. the Player).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_entity: Option<StableId>,
+    /// Interaction role of the probe.
+    #[serde(default)]
+    pub role: ColliderRole,
+    /// Authored physical material of the probe.
+    #[serde(default)]
+    pub material: PhysicsMaterial,
+    /// Layer membership/mask filter of the probe.
+    #[serde(default)]
+    pub filter: CollisionFilter,
+    /// Half-extents of the square probe; both must be finite and > 0.
+    pub half_extents: Vec2,
+}
+
+impl BakedContactProbe {
+    /// Validated constructor: material/filter in range and positive
+    /// finite half-extents, else the typed physics error.
+    pub fn new(
+        id: StableId,
+        owner_entity: Option<StableId>,
+        role: ColliderRole,
+        material: PhysicsMaterial,
+        filter: CollisionFilter,
+        half_extents: Vec2,
+    ) -> Result<Self, PhysicsError> {
+        material.validate()?;
+        filter.validate()?;
+        if !vfinite(half_extents) || half_extents.x <= 0.0 || half_extents.y <= 0.0 {
+            return Err(PhysicsError::InvalidShape(format!(
+                "probe {} half-extents must be finite and positive, got {half_extents:?}",
+                id
+            )));
+        }
+        Ok(Self {
+            id,
+            owner_entity,
+            role,
+            material,
+            filter,
+            half_extents,
+        })
+    }
+
+    /// The probe baked as an authored collider centred at `centre`
+    /// (CCW square source, no decomposition — a square is convex).
+    pub fn at(&self, centre: Vec2) -> Result<AuthoredCollider, PhysicsError> {
+        if !vfinite(centre) {
+            return Err(PhysicsError::InvalidShape(format!(
+                "probe {} centre must be finite, got {centre:?}",
+                self.id
+            )));
+        }
+        let (hx, hy) = (self.half_extents.x, self.half_extents.y);
+        AuthoredCollider::bake(
+            self.id.clone(),
+            self.owner_entity.clone(),
+            self.role,
+            self.material,
+            self.filter,
+            ColliderSource::Polygon(ColliderPolygon {
+                points: vec![
+                    Vec2::new(centre.x - hx, centre.y - hy),
+                    Vec2::new(centre.x + hx, centre.y - hy),
+                    Vec2::new(centre.x + hx, centre.y + hy),
+                    Vec2::new(centre.x - hx, centre.y + hy),
+                ],
+            }),
+            BakeOptions::default(),
+        )
+    }
+
+    /// Axis-aligned bounds of the probe at `centre`.
+    pub fn bounds_at(&self, centre: Vec2) -> Bounds {
+        Bounds {
+            min: Vec2::new(
+                centre.x - self.half_extents.x,
+                centre.y - self.half_extents.y,
+            ),
+            max: Vec2::new(
+                centre.x + self.half_extents.x,
+                centre.y + self.half_extents.y,
+            ),
+        }
+    }
+}
+
+/// One tick of [`run_baked_contact_tape`]: the observed contact and
+/// the visible-contour contrast for the same tick, side by side.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TapeTickReport {
+    /// 0-based tape index (the tick the probe centre was applied).
+    pub tick: u64,
+    /// Probe centre applied at this tick.
+    pub probe_center: Vec2,
+    /// Probe centre inside the world's visible source contour
+    /// (even-odd over the source contours; on-edge counts inside).
+    /// Parametric sources fall back to the baked pieces.
+    pub probe_inside_visible_contour: bool,
+    /// Probe centre inside the world's baked bounds (inclusive).
+    pub probe_inside_bounds: bool,
+    /// Whether the pair's filters admit each other at this tick.
+    pub filters_collide: bool,
+    /// The verdict a bounds-only destination would report at this
+    /// tick: inclusive bounds overlap (touching counts, the
+    /// positional-sensor tie-break).
+    pub bounds_contact: bool,
+    /// Exact baked-geometry contact, when filters/roles admit the
+    /// pair and a baked piece pair overlaps at this tick.
+    pub contact: Option<Contact>,
+}
+
+/// Centre inside the visible (source) contour: even-odd over the
+/// editable source contours via the C03 silhouette test; parametric
+/// sources (no editable contours) fall back to their baked pieces.
+fn centre_inside_visible_contour(world: &AuthoredCollider, centre: Vec2) -> bool {
+    let contours = world.source_contours();
+    if contours.is_empty() {
+        return world
+            .baked_polygons
+            .iter()
+            .any(|piece| piece.contains_point(centre));
+    }
+    Silhouette {
+        contours,
+        fill_rule: FillRule::NonZero,
+    }
+    .contains_point(centre)
+}
+
+/// Inclusive bounds overlap: touching bounds count as contact (the
+/// `aabb_overlap` tie-break of the positional sensors).
+fn bounds_overlap(a: &Bounds, b: &Bounds) -> bool {
+    a.min.x <= b.max.x && b.min.x <= a.max.x && a.min.y <= b.max.y && b.min.y <= a.max.y
+}
+
+/// Replay `centres` (one probe centre per tick, in order) against
+/// `world` and report the per-tick contrast. The world snapshot is
+/// validated first — a tampered `bake_hash` or invalid baked piece
+/// fails typed before any tick runs, so a tape can never certify
+/// geometry that does not match its hash.
+pub fn run_baked_contact_tape(
+    world: &AuthoredCollider,
+    probe: &BakedContactProbe,
+    centres: &[Vec2],
+) -> Result<Vec<TapeTickReport>, PhysicsError> {
+    world.validate()?;
+    BakedContactProbe::new(
+        probe.id.clone(),
+        probe.owner_entity.clone(),
+        probe.role,
+        probe.material,
+        probe.filter,
+        probe.half_extents,
+    )?;
+    let world_bounds = world.bounds().ok_or_else(|| {
+        PhysicsError::InvalidState(format!("collider {} has no baked bounds", world.id))
+    })?;
+    let mut reports = Vec::with_capacity(centres.len());
+    for (index, centre) in centres.iter().enumerate() {
+        let probe_at = probe.at(*centre)?;
+        reports.push(TapeTickReport {
+            tick: index as u64,
+            probe_center: *centre,
+            probe_inside_visible_contour: centre_inside_visible_contour(world, *centre),
+            probe_inside_bounds: centre.x >= world_bounds.min.x
+                && centre.x <= world_bounds.max.x
+                && centre.y >= world_bounds.min.y
+                && centre.y <= world_bounds.max.y,
+            filters_collide: world.filter.collides_with(&probe.filter),
+            bounds_contact: bounds_overlap(&world_bounds, &probe.bounds_at(*centre)),
+            contact: contact_between(world, &probe_at),
+        });
+    }
+    Ok(reports)
+}
+
+/// Where baked geometry is consumed (TASK-773 AC3): the two
+/// destination classes a contact tape can certify or block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContactDestination {
+    /// Consumes the baked polygons themselves (exact piece overlap,
+    /// [`contact_between`]): the visible contour decides contacts.
+    BakedPolygons,
+    /// Consumes only each collider's axis-aligned bounds (the
+    /// positional-sensor / pickup-hitbox class): the contour is
+    /// replaced by its box, so notch false positives are inherent
+    /// and compatibility with the visible contour cannot be claimed.
+    BoundsOnly,
+}
+
+impl ContactDestination {
+    /// True only for [`Self::BakedPolygons`]: the destination
+    /// actually reads the baked geometry.
+    pub fn consumes_baked_geometry(self) -> bool {
+        matches!(self, ContactDestination::BakedPolygons)
+    }
+}
+
+/// Compatibility verdict of one destination over one tape (AC3).
+/// `Blocked` always carries the reason — and the first divergent
+/// tick when the tape exhibits one — so a blocked claim is
+/// explainable from the verdict alone.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "verdict", rename_all = "snake_case")]
+pub enum CompatibilityVerdict {
+    /// The destination consumes the baked geometry and the tape
+    /// demonstrates contour discrimination (a contact on a piece and
+    /// a no-contact inside the bounds).
+    Compatible {
+        /// Destination that was assessed.
+        destination: ContactDestination,
+        /// Ticks with an exact contact.
+        contact_ticks: Vec<u64>,
+        /// Ticks inside the bounds with no exact contact (notch
+        /// discrimination: the contour, not its box, decided).
+        discriminating_ticks: Vec<u64>,
+    },
+    /// Compatibility must not be claimed: geometry not consumed, or
+    /// the tape does not demonstrate it, or a report names foreign
+    /// collider ids.
+    Blocked {
+        /// Destination that was assessed.
+        destination: ContactDestination,
+        /// First divergent/foreign tick, when one exists.
+        tick: Option<u64>,
+        /// Why compatibility is blocked, verbatim for surfaces.
+        reason: String,
+    },
+}
+
+/// Assess one destination against one tape (AC3).
+///
+/// * [`ContactDestination::BoundsOnly`] is **always blocked**: it
+///   does not consume the baked geometry, so contour compatibility
+///   is not demonstrated — with the tape's first tick where the
+///   bounds verdict and the exact verdict disagree named in the
+///   reason when the tape exhibits one (the notch false positive).
+/// * [`ContactDestination::BakedPolygons`] is compatible only when
+///   the tape demonstrates discrimination without any box
+///   substitution: at least one contact tick and at least one
+///   inside-bounds no-contact tick, with every contact naming
+///   exactly `world`/`probe`. Anything less is blocked with the
+///   missing evidence named.
+pub fn assess_contact_destination(
+    destination: ContactDestination,
+    world: &AuthoredCollider,
+    probe: &BakedContactProbe,
+    reports: &[TapeTickReport],
+) -> CompatibilityVerdict {
+    if destination == ContactDestination::BoundsOnly {
+        let divergence = reports
+            .iter()
+            .find(|r| r.bounds_contact != r.contact.is_some());
+        let reason = match divergence {
+            Some(r) => format!(
+                "destination BoundsOnly consumes only the bounds of collider {world_id} and \
+                 probe {probe_id}; at tick {tick} the bounds verdict ({bounds}) contradicts \
+                 the baked-geometry verdict ({exact}) with filters_collide={filters}: the \
+                 visible contour is replaced by its box, so compatibility is blocked",
+                world_id = world.id,
+                probe_id = probe.id,
+                tick = r.tick,
+                bounds = if r.bounds_contact {
+                    "contact"
+                } else {
+                    "no contact"
+                },
+                exact = if r.contact.is_some() {
+                    "contact"
+                } else {
+                    "no contact"
+                },
+                filters = r.filters_collide,
+            ),
+            None => format!(
+                "destination BoundsOnly consumes only the bounds of collider {world_id} and \
+                 probe {probe_id}; the baked contour pieces are never read, so compatibility \
+                 with the visible contour is not demonstrated on this tape and is blocked",
+                world_id = world.id,
+                probe_id = probe.id,
+            ),
+        };
+        return CompatibilityVerdict::Blocked {
+            destination,
+            tick: divergence.map(|r| r.tick),
+            reason,
+        };
+    }
+    if reports.is_empty() {
+        return CompatibilityVerdict::Blocked {
+            destination,
+            tick: None,
+            reason: format!(
+                "tape executed no ticks against collider {} / probe {}; \
+                 baked-geometry compatibility is not demonstrated",
+                world.id, probe.id
+            ),
+        };
+    }
+    for r in reports {
+        if let Some(contact) = &r.contact
+            && (contact.a != world.id || contact.b != probe.id)
+        {
+            return CompatibilityVerdict::Blocked {
+                destination,
+                tick: Some(r.tick),
+                reason: format!(
+                    "report at tick {} names colliders {} / {} instead of {} / {}; \
+                     refusing to certify foreign reports",
+                    r.tick, contact.a, contact.b, world.id, probe.id
+                ),
+            };
+        }
+    }
+    let contact_ticks: Vec<u64> = reports
+        .iter()
+        .filter(|r| r.contact.is_some())
+        .map(|r| r.tick)
+        .collect();
+    let discriminating_ticks: Vec<u64> = reports
+        .iter()
+        .filter(|r| r.probe_inside_bounds && r.contact.is_none())
+        .map(|r| r.tick)
+        .collect();
+    if contact_ticks.is_empty() {
+        return CompatibilityVerdict::Blocked {
+            destination,
+            tick: None,
+            reason: format!(
+                "tape against collider {} / probe {} never produced a contact; \
+                 baked-geometry compatibility is not demonstrated",
+                world.id, probe.id
+            ),
+        };
+    }
+    if discriminating_ticks.is_empty() {
+        return CompatibilityVerdict::Blocked {
+            destination,
+            tick: None,
+            reason: format!(
+                "tape against collider {} / probe {} never placed the probe inside the \
+                 bounds without contact (notch); contour-vs-box discrimination is not \
+                 demonstrated, so compatibility is blocked",
+                world.id, probe.id
+            ),
+        };
+    }
+    CompatibilityVerdict::Compatible {
+        destination,
+        contact_ticks,
+        discriminating_ticks,
+    }
 }
 
 // ─────────────────────────────────────────────────────────────────────────

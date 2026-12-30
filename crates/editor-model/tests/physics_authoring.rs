@@ -10,6 +10,10 @@
 //! vertex-move operation and the studio overlay used by the
 //! Colisiones GUI/CLI surfaces.
 //!
+//! TASK-773 adds the baked-contour contact tape fixtures (AC1
+//! same-tick contour contrast on a concave L, AC2 tape vs
+//! `find_contacts` + filter gating, AC3 destination blocking).
+//!
 //! Run: `CARGO_TARGET_DIR=$PWD/target bld rust cargo test -p editor-model --test physics_authoring`
 
 use editor_model::document::Vec2;
@@ -18,11 +22,13 @@ use editor_model::geometry::{
 };
 use editor_model::ids::StableId;
 use editor_model::physics::{
-    AlphaImage, AuthoredCollider, BakeOptions, ColliderRole, ColliderSource, CollisionFilter,
-    ContactKind, LAYER_ALL, LAYER_ENEMY, LAYER_HITBOX, LAYER_HURTBOX, LAYER_PLAYER, LAYER_SENSOR,
-    LAYER_WORLD, PhysicsError, PhysicsMaterial, PhysicsStudioState, TraceOptions, capsule_polygon,
+    AlphaImage, AuthoredCollider, BakeOptions, BakedContactProbe, ColliderRole, ColliderSource,
+    CollisionFilter, CompatibilityVerdict, ContactDestination, ContactKind, LAYER_ALL, LAYER_ENEMY,
+    LAYER_HITBOX, LAYER_HURTBOX, LAYER_PLAYER, LAYER_SENSOR, LAYER_WORLD, PhysicsError,
+    PhysicsMaterial, PhysicsStudioState, TraceOptions, assess_contact_destination, capsule_polygon,
     circle_polygon, contact_between, convex_decompose, convex_decompose_polygon, find_contacts,
-    is_convex, polygons_overlap, simplify_polyline, simplify_silhouette, trace_alpha,
+    is_convex, polygons_overlap, run_baked_contact_tape, simplify_polyline, simplify_silhouette,
+    trace_alpha,
 };
 
 fn v(x: f32, y: f32) -> Vec2 {
@@ -1186,4 +1192,226 @@ fn vertex_move_on_traced_silhouette_updates_overlay_verbatim() {
     assert_eq!(overlay.contour[0][0], v(0.5, 0.0));
     assert!(c.area() < 20.0, "corner cut shrinks the bake: {}", c.area());
     assert!(approx(c.area(), 18.5, 1e-4), "area {}", c.area());
+}
+
+// ── Baked-contour contact tape (TASK-773) ──────────────────────────────────
+
+/// Concave L world (6×6 bounds, notch x∈(2,6] × y∈(2,6]) baked to
+/// convex pieces: the visible contour, not its box, must decide.
+fn l_world_collider() -> AuthoredCollider {
+    AuthoredCollider::bake(
+        StableId::new("l-world"),
+        Some(StableId::new("level")),
+        ColliderRole::Solid,
+        PhysicsMaterial::default(),
+        CollisionFilter::permissive(LAYER_WORLD).unwrap(),
+        ColliderSource::Polygon(ColliderPolygon {
+            points: vec![
+                v(0.0, 0.0),
+                v(6.0, 0.0),
+                v(6.0, 2.0),
+                v(2.0, 2.0),
+                v(2.0, 6.0),
+                v(0.0, 6.0),
+            ],
+        }),
+        BakeOptions {
+            decompose_convex: true,
+            ..BakeOptions::default()
+        },
+    )
+    .unwrap()
+}
+
+fn tape_probe(filter: CollisionFilter) -> BakedContactProbe {
+    BakedContactProbe::new(
+        StableId::new("player-body"),
+        Some(StableId::new("Player")),
+        ColliderRole::Solid,
+        PhysicsMaterial::default(),
+        filter,
+        v(0.5, 0.5),
+    )
+    .unwrap()
+}
+
+/// Tape: tick 0 outside / tick 1 in the notch / tick 2 on the piece.
+fn tape_centres() -> [Vec2; 3] {
+    [v(10.0, 10.0), v(4.0, 4.0), v(1.5, 1.0)]
+}
+
+#[test]
+fn tape_concave_notch_and_piece_contrast_visible_contour_same_tick() {
+    // AC1: same tick report carries the observed contact beside the
+    // visible-contour classification.
+    let world = l_world_collider();
+    assert!(
+        world.baked_polygons.iter().all(|p| is_convex(&p.points)),
+        "L must bake to convex pieces"
+    );
+    let probe = tape_probe(CollisionFilter::permissive(LAYER_PLAYER).unwrap());
+    let reports = run_baked_contact_tape(&world, &probe, &tape_centres()).unwrap();
+    assert_eq!(reports.len(), 3);
+
+    let outside = &reports[0];
+    assert_eq!(outside.tick, 0);
+    assert!(!outside.probe_inside_visible_contour);
+    assert!(!outside.probe_inside_bounds);
+    assert!(!outside.bounds_contact);
+    assert!(outside.contact.is_none());
+
+    let notch = &reports[1];
+    assert_eq!(notch.tick, 1);
+    assert!(
+        !notch.probe_inside_visible_contour,
+        "notch is outside the visible L"
+    );
+    assert!(
+        notch.probe_inside_bounds,
+        "notch centre is inside the 6x6 bounds"
+    );
+    assert!(
+        notch.bounds_contact,
+        "a box-only destination fires in the notch"
+    );
+    assert!(notch.filters_collide);
+    assert!(
+        notch.contact.is_none(),
+        "baked pieces must not cover the notch"
+    );
+
+    let piece = &reports[2];
+    assert_eq!(piece.tick, 2);
+    assert!(piece.probe_inside_visible_contour);
+    assert!(piece.bounds_contact);
+    let contact = piece.contact.as_ref().expect("piece tick contacts");
+    assert_eq!(contact.kind, ContactKind::Blocking);
+    assert_eq!(contact.a, world.id);
+    assert_eq!(contact.b, probe.id);
+    // The contacting piece is one of the visible contour's baked
+    // decomposition pieces and contains the probe centre.
+    let overlay = world.overlay(None).unwrap();
+    assert_eq!(overlay.contour.len(), 1);
+    assert_eq!(overlay.contour[0].len(), 6, "visible contour is the L ring");
+    let hit_piece = &overlay.pieces[contact.polygon_a];
+    assert!(hit_piece.contains_point(piece.probe_center));
+    assert!(is_convex(&hit_piece.points));
+}
+
+#[test]
+fn tape_contacts_match_find_contacts_per_tick_and_filters_gate() {
+    // AC2 (exact side): the tape runner and find_contacts over the
+    // same per-tick colliders agree on ids, kind and tick; a denied
+    // filter produces no contact even on the piece.
+    let world = l_world_collider();
+    let probe = tape_probe(CollisionFilter::permissive(LAYER_PLAYER).unwrap());
+    let reports = run_baked_contact_tape(&world, &probe, &tape_centres()).unwrap();
+    for report in &reports {
+        let at = probe.at(report.probe_center).unwrap();
+        let expected = find_contacts(&[world.clone(), at]);
+        assert_eq!(
+            report.contact.as_ref(),
+            expected.first(),
+            "tick {} ids/kind/pieces must match find_contacts",
+            report.tick
+        );
+        assert_eq!(report.filters_collide, true);
+    }
+
+    let denied = tape_probe(CollisionFilter::new(LAYER_PLAYER, LAYER_ENEMY).unwrap());
+    let denied_reports = run_baked_contact_tape(&world, &denied, &tape_centres()).unwrap();
+    assert!(denied_reports.iter().all(|r| !r.filters_collide));
+    assert!(denied_reports.iter().all(|r| r.contact.is_none()));
+    assert!(
+        denied_reports[2].probe_inside_visible_contour,
+        "piece overlap exists geometrically but the filter denies it"
+    );
+}
+
+#[test]
+fn bounds_only_destination_is_blocked_but_baked_polygons_discriminates() {
+    // AC3: BoundsOnly never claims compatibility (reason names the
+    // notch tick); BakedPolygons is demonstrated compatible by the
+    // same tape without substituting the contour by its box.
+    let world = l_world_collider();
+    let probe = tape_probe(CollisionFilter::permissive(LAYER_PLAYER).unwrap());
+    let reports = run_baked_contact_tape(&world, &probe, &tape_centres()).unwrap();
+
+    match assess_contact_destination(ContactDestination::BoundsOnly, &world, &probe, &reports) {
+        CompatibilityVerdict::Blocked {
+            destination,
+            tick,
+            reason,
+        } => {
+            assert_eq!(destination, ContactDestination::BoundsOnly);
+            assert_eq!(
+                tick,
+                Some(1),
+                "first divergence is the notch tick: {reason}"
+            );
+            assert!(reason.contains("BoundsOnly"), "{reason}");
+            assert!(reason.contains("tick 1"), "{reason}");
+        }
+        other => panic!("BoundsOnly must be blocked, got {other:?}"),
+    }
+
+    match assess_contact_destination(ContactDestination::BakedPolygons, &world, &probe, &reports) {
+        CompatibilityVerdict::Compatible {
+            destination,
+            contact_ticks,
+            discriminating_ticks,
+        } => {
+            assert_eq!(destination, ContactDestination::BakedPolygons);
+            assert_eq!(contact_ticks, vec![2]);
+            assert_eq!(discriminating_ticks, vec![1]);
+        }
+        other => panic!("BakedPolygons must be compatible, got {other:?}"),
+    }
+
+    // Even without a divergent tick, BoundsOnly is blocked: geometry
+    // is not consumed, so nothing is demonstrated.
+    let piece_only = run_baked_contact_tape(&world, &probe, &[v(1.5, 1.0)]).unwrap();
+    match assess_contact_destination(ContactDestination::BoundsOnly, &world, &probe, &piece_only) {
+        CompatibilityVerdict::Blocked { tick, reason, .. } => {
+            assert_eq!(tick, None, "{reason}");
+            assert!(reason.contains("never read"), "{reason}");
+        }
+        other => panic!("BoundsOnly on piece-only tape must be blocked, got {other:?}"),
+    }
+    // And BakedPolygons without a notch tick demonstrates nothing.
+    match assess_contact_destination(
+        ContactDestination::BakedPolygons,
+        &world,
+        &probe,
+        &piece_only,
+    ) {
+        CompatibilityVerdict::Blocked { reason, .. } => {
+            assert!(reason.contains("notch"), "{reason}");
+        }
+        other => panic!("piece-only tape must not certify BakedPolygons, got {other:?}"),
+    }
+}
+
+#[test]
+fn tape_refuses_tampered_bake_and_invalid_probe() {
+    // AC3 guard rails: geometry whose hash no longer matches cannot
+    // be certified by a tape, and a degenerate probe fails typed.
+    let mut world = l_world_collider();
+    world.baked_polygons[0].points.push(v(3.0, 1.0));
+    let probe = tape_probe(CollisionFilter::permissive(LAYER_PLAYER).unwrap());
+    match run_baked_contact_tape(&world, &probe, &tape_centres()) {
+        Err(PhysicsError::InvalidState(_)) => {}
+        other => panic!("tampered bake must fail InvalidState, got {other:?}"),
+    }
+    assert!(matches!(
+        BakedContactProbe::new(
+            StableId::new("bad"),
+            None,
+            ColliderRole::Solid,
+            PhysicsMaterial::default(),
+            CollisionFilter::permissive(LAYER_PLAYER).unwrap(),
+            v(0.0, 1.0),
+        ),
+        Err(PhysicsError::InvalidShape(_))
+    ));
 }
