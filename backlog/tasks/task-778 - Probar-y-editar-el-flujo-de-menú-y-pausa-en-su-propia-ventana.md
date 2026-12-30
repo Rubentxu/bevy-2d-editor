@@ -1,9 +1,11 @@
 ---
 id: TASK-778
 title: Probar y editar el flujo de menú y pausa en su propia ventana
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - mcode-goal
 created_date: '2026-12-29T10:46:01Z'
+updated_date: '2026-12-30T10:12:54Z'
 labels:
   - estudios-2d
   - interfaz
@@ -36,3 +38,15 @@ Un responsable por tarea. Coordinar cambios compartidos antes de escribir. Mante
 - [ ] #2 Leer, validar y guardar ScreenFlowConfig mediante el mismo contrato Rust que consume el agente. Reabrir conserva orden y destino.
 - [ ] #3 Un enlace roto identifica su origen y bloquea la escritura. Pausar, abrir ajustes, volver y reanudar conserva nivel y selección. No introducir otro sistema de UI.
 <!-- AC:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+created: 2026-12-30T10:12:54Z
+
+---
+
+Reserved by mcode-goal in worktree /var/tmp/mcode-778 (branch mcode/task-778). Implementing screen-flow graph validation, Rust contract roundtrip, and Playwright preview navigation.
+
+---
+<!-- COMMENTS:END -->
