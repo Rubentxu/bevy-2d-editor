@@ -55,6 +55,9 @@ import { definePlaywrightConfig } from "./playwright.factory.ts";
  *   spec here (full-screen logic graph round trip from an actor +
  *   degraded-bridge preservation; serialized next to the studio
  *   specs it exercises GUI state beside).
+ *   TASK-785 adds the untagged task785-character-recipe focal spec here
+ *   (Gallery recipe preview/generate into Rigging with origin identity;
+ *   serialized next to the studio specs it exercises).
  *   TASK-783 adds the untagged task783-scene-return focal spec here
  *   (selection/transforms/camera survive the studio round-trip;
  *   serialized next to the studio specs it exercises).
@@ -211,6 +214,7 @@ export default definePlaywrightConfig({
         "task783-scene-return.spec.ts",
         "task788-play-tick-inspection.spec.ts",
         "task793-capability-consultation.spec.ts",
+        "task785-character-recipe.spec.ts",
       ],
       workers: 1,
     },
