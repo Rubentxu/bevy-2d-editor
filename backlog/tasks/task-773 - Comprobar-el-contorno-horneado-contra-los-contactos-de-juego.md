@@ -1,11 +1,11 @@
 ---
 id: TASK-773
 title: Comprobar el contorno horneado contra los contactos de juego
-status: In Progress
+status: Done
 assignee:
   - mcode-goal
 created_date: '2026-12-29T10:45:59Z'
-updated_date: '2026-12-30T04:57:42Z'
+updated_date: '2026-12-30T14:51:50Z'
 labels:
   - estudios-2d
   - física
@@ -50,3 +50,9 @@ Reserva mcode-goal en rama mcode/task-773 (worktree /var/tmp/mcode-773, base ori
 
 ---
 <!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Receipts quick+contracts valid for HEAD 88c9bc1c23bf tree 4bb0f72a1978; closed via scripts/backlog-close.mjs 2026-12-30. Integrada en origin/main: rebase limpio sobre e3281ac (d1694dd claim, ca9af4b feat physics baked-contour contact tape, 88c9bc1 fix clippy bool-assert); evidencia focal re-ejecutada sobre arbol rebasado: editor-model physics_authoring tape 3/3 + bounds_only 1/1 + fichero completo 44/44, editor-bevy physics_sensor_witness player_tape 1/1; gates bld quick SUCCESS y contracts SUCCESS con recibos validos para HEAD 88c9bc1c23bf09dfe65bbaa2f5e0db95d2d9cd90 treeKey 4bb0f72a197812d7b6326b29043f6f40e54a748e3522fdff396484b98a554796; lane opensandbox-provider-tests NOT_RUN 0/16 (sin TASK189_TEST_OPENSANDBOX_URL), nunca contada PASS
+<!-- SECTION:FINAL_SUMMARY:END -->
