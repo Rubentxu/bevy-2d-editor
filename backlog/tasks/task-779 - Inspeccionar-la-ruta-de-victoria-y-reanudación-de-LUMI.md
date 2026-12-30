@@ -1,11 +1,11 @@
 ---
 id: TASK-779
 title: Inspeccionar la ruta de victoria y reanudación de LUMI
-status: In Progress
+status: Done
 assignee:
   - mcode-goal
 created_date: '2026-12-29T10:46:01Z'
-updated_date: '2026-12-30T05:51:57Z'
+updated_date: '2026-12-30T15:34:08Z'
 labels:
   - estudios-2d
   - juego
@@ -58,3 +58,9 @@ Worker evidence (branch mcode/task-779, no push): domain inspection in gameplay-
 
 ---
 <!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Receipts quick+contracts valid for HEAD 2c073f40bebf tree 4ec523f5d5e0; closed via scripts/backlog-close.mjs 2026-12-30. rebased 2 commits 3b6e40f+2c073f4 over origin/main 42d29f6 HEAD=2c073f40bebf9b8b8be8834e05a4f73d6a1e751b tree=360e6006 receiptTreeKey=4ec523f5d5e06e8507879eea059f67abfd1cba7c851cc9fcc5d94f3905734045 gates quick+contracts SUCCESS opensandbox-provider-tests NOT_RUN 0/16 no TASK189_TEST_OPENSANDBOX_URL focal campaign_inspection_779 7/7 gameplay-runtime lib86+pkg green editor-bevy world_validation 10/10 no conflicts
+<!-- SECTION:FINAL_SUMMARY:END -->
