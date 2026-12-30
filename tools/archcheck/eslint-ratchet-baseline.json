@@ -466,13 +466,6 @@
       "reason": "pre-existing disable:react-hooks/exhaustive-deps violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
     },
     {
-      "file": "frontend/src/hooks/useLogicActivation.ts",
-      "rule": "react-hooks/exhaustive-deps",
-      "max": 1,
-      "owner": "quality",
-      "reason": "pre-existing react-hooks/exhaustive-deps violation at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
-    },
-    {
       "file": "frontend/src/hooks/useLogicGraph.ts",
       "rule": "@typescript-eslint/no-unused-vars",
       "max": 2,

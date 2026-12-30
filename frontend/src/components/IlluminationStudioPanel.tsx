@@ -50,12 +50,6 @@ interface IlluminationData {
   heights: number[];
 }
 
-interface PreviewData {
-  lit: RgbaTuple[];
-  normal: RgbaTuple[];
-  relief: RgbaTuple[];
-}
-
 interface Destination {
   id: string;
   name: string;
@@ -157,8 +151,7 @@ export default function IlluminationStudioPanel({
 
   useEffect(() => {
     onDraftDirtyChange?.(dirty);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dirty]);
+  }, [dirty, onDraftDirtyChange]);
 
   const refreshPreview = useCallback(
     (nextHeights: number[], lx: number, ly: number) => {
