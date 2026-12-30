@@ -1,11 +1,11 @@
 ---
 id: TASK-795
 title: Operar clips de sprite desde WebMCP en la sesión gráfica correcta
-status: In Progress
+status: Done
 assignee:
   - mcode-goal
 created_date: '2026-12-29T10:46:06Z'
-updated_date: '2026-12-30T03:12:35Z'
+updated_date: '2026-12-30T10:55:07Z'
 labels:
   - estudios-2d
   - webmcp
@@ -52,3 +52,9 @@ Reserved by mcode-goal on branch mcode/task-795 (worktree /var/tmp/mcode-795) fr
 
 ---
 <!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Receipts quick+contracts valid for HEAD 35615a980703 tree fbbcd0b8b36c; closed via scripts/backlog-close.mjs 2026-12-30. TASK-795 integrated ff 6d0fb71..35615a9: clean rebase + capability-catalog regeneration (35615a9, web-mcp surfaces on 4 anim entries); re-verified on rebased tree: editor-protocol 12+4+11+1, anim_clip_lane_guards 4, logic_animation_cli 5, animation_clip 30; node-proofs quick PASS (webmcp-adapter 597 assertions, 43 tools registered, 38 catalog-derived; capability-consultation 2267/131); budget --check PASS (rust 252, configs 110, orphans 0), inventory.test.mjs 126 pass; WASM dev rebuilt with local target + real-session focal spec 1 passed (18.6s) on CfT 161 via CHROME_151_PATH declared substitution, fresh WASM; receipts quick+contracts SUCCESS head=35615a9 tree=fbbcd0b8 (contracts with local CARGO_TARGET_DIR due shared-target E0460 doctest poisoning; NOT_RUN opensandbox-provider-tests 0/16, TASK189_TEST_OPENSANDBOX_URL unset). AC1 real-browser rename/marker/assign/reload, AC2 Rust-inventory-derived names + generator coherence + native/GUI/MCP contrast, AC3 permission/session/stale-revision refusals without mutation: re-proven this round on integrated tree. NOT_RUN: live round-trip vs stdio MCP server in browser (native tests + identical Rust typed messages).
+<!-- SECTION:FINAL_SUMMARY:END -->
