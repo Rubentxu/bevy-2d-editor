@@ -1836,7 +1836,7 @@ async function doInitEngine(
   // studio and CLI/MCP run. Every read/mutation returns an envelope string
   // (session identity + revision CAS enforced in Rust); the GUI emits
   // bevy-scene-changed only when a mutation envelope reports ok:true.
-  const emitOnLevelEnvelope = (result: string): string => {
+  const emitOnEnvelope = (result: string): string => {
     try {
       if ((JSON.parse(result) as { ok?: unknown }).ok === true) {
         emitSceneChanged();
@@ -1860,7 +1860,7 @@ async function doInitEngine(
     expectedRevision?: string | null,
     includeSnapshot?: boolean,
   ) =>
-    emitOnLevelEnvelope(
+    emitOnEnvelope(
       wasm.level_studio_create_tile_layer(
         assetRef,
         layerId,
@@ -1882,7 +1882,7 @@ async function doInitEngine(
     expectedRevision?: string | null,
     includeSnapshot?: boolean,
   ) =>
-    emitOnLevelEnvelope(
+    emitOnEnvelope(
       wasm.level_studio_paint_tile(
         assetRef,
         layerId,
@@ -1902,12 +1902,70 @@ async function doInitEngine(
     expectedRevision?: string | null,
     includeSnapshot?: boolean,
   ) =>
-    emitOnLevelEnvelope(
+    emitOnEnvelope(
       wasm.level_studio_erase_tile(
         assetRef,
         layerId,
         x,
         y,
+        expectedRevision ?? null,
+        includeSnapshot ?? false,
+      ),
+    );
+
+  // ── TASK-795 guarded graphic-session animation lane ──────────────────────
+  // JSON-envelope exports over the same model clip operations the
+  // Inspector Animation section and CLI/MCP run. Every read/mutation
+  // returns an envelope string (session identity + revision CAS
+  // enforced in Rust); the GUI emits bevy-scene-changed only when a
+  // mutation envelope reports ok:true.
+  bridgeApi.get_anim_studio = () => wasm.get_anim_studio();
+  bridgeApi.anim_studio_upsert_clip = (
+    clipJson: string,
+    expectedSceneId?: string | null,
+    expectedRevision?: string | null,
+    includeSnapshot?: boolean,
+  ) =>
+    emitOnEnvelope(
+      wasm.anim_studio_upsert_clip(
+        clipJson,
+        expectedSceneId ?? null,
+        expectedRevision ?? null,
+        includeSnapshot ?? false,
+      ),
+    );
+  bridgeApi.anim_studio_marker_add = (
+    clipName: string,
+    markerName: string,
+    elapsedMs: number,
+    expectedSceneId?: string | null,
+    expectedRevision?: string | null,
+    includeSnapshot?: boolean,
+  ) =>
+    emitOnEnvelope(
+      wasm.anim_studio_marker_add(
+        clipName,
+        markerName,
+        elapsedMs,
+        expectedSceneId ?? null,
+        expectedRevision ?? null,
+        includeSnapshot ?? false,
+      ),
+    );
+  bridgeApi.anim_studio_assign = (
+    entityId: string,
+    clipName: string,
+    autoPlay: boolean,
+    expectedSceneId?: string | null,
+    expectedRevision?: string | null,
+    includeSnapshot?: boolean,
+  ) =>
+    emitOnEnvelope(
+      wasm.anim_studio_assign(
+        entityId,
+        clipName,
+        autoPlay,
+        expectedSceneId ?? null,
         expectedRevision ?? null,
         includeSnapshot ?? false,
       ),

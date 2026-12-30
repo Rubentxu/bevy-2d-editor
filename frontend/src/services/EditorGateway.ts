@@ -1372,6 +1372,33 @@ export interface WindowWithBridge {
     expectedRevision?: string | null,
     includeSnapshot?: boolean,
   ) => Promise<string> | string;
+  // ── TASK-795 guarded graphic-session animation lane (WebMCP anim.*) ─────
+  // JSON-envelope exports over the shared model clip operations; the
+  // WebMCP adapter executes anim.clip_list / anim.clip_upsert /
+  // anim.marker_add / anim.assign through these.
+  get_anim_studio?: () => Promise<string> | string;
+  anim_studio_upsert_clip?: (
+    clipJson: string,
+    expectedSceneId?: string | null,
+    expectedRevision?: string | null,
+    includeSnapshot?: boolean,
+  ) => Promise<string> | string;
+  anim_studio_marker_add?: (
+    clipName: string,
+    markerName: string,
+    elapsedMs: number,
+    expectedSceneId?: string | null,
+    expectedRevision?: string | null,
+    includeSnapshot?: boolean,
+  ) => Promise<string> | string;
+  anim_studio_assign?: (
+    entityId: string,
+    clipName: string,
+    autoPlay: boolean,
+    expectedSceneId?: string | null,
+    expectedRevision?: string | null,
+    includeSnapshot?: boolean,
+  ) => Promise<string> | string;
   // ── Tilesets / AutoLayer ─────────────────────────────────────────────────
   list_tilesets?: () => Promise<string> | string;
   save_tileset?: (tilesetJson: string) => Promise<string> | string;

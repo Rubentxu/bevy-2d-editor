@@ -53,6 +53,17 @@
  * permission metadata refuse without mutating. Focal launcher:
  * `playwright.task796.config.ts` (own vite port 53796).
  *
+ * TASK-795 adds the animation lane: `anim.clip_list`,
+ * `anim.clip_upsert`, `anim.marker_add` and `anim.assign` over the
+ * real graphic session: rename the clip shared by two entities
+ * (upsert under the new name, add its marker, re-assign both) with
+ * the revision CAS, read markers/bindings back through GUI-side
+ * Rust reads, persist through the GUI save channel and verify
+ * after a full reload; session change, stale revision, typed
+ * domain errors and per-channel permission metadata refuse
+ * without mutating. Focal launcher:
+ * `playwright.task795.config.ts` (own vite port 53795).
+ *
  * Run (from `frontend/`):
  *   npx playwright test tests/webmcp-real-session.spec.ts --workers=1
  *
@@ -117,6 +128,10 @@ const WASM_LOAD_TIMEOUT = 90_000;
 const INVOKE_TIMEOUT = 30_000;
 
 const EXPECTED_TOOL_NAMES_SORTED = [
+  "anim.assign",
+  "anim.clip_list",
+  "anim.clip_upsert",
+  "anim.marker_add",
   "asset.create_tile_layer",
   "asset.erase_tile",
   "asset.open",
@@ -1518,6 +1533,528 @@ test.describe("WebMCP level lane (TASK-796)", { tag: ["@full"] }, () => {
       expect(
         pageErrors,
         "no page errors during the level WebMCP session",
+      ).toEqual([]);
+      await context.close();
+    } finally {
+      await browser.close();
+    }
+  });
+});
+
+/**
+ * TASK-795: shared-clip scene — two sprite entities bound to the
+ * same `walk` clip definition (one marker), mirroring the GUI
+ * clip-rename spec's initial entry (TASK-94).
+ */
+const ANIM_SCENE = {
+  version: "0.1",
+  scene_id: "t795-scene",
+  name: "t795-scene",
+  entities: [
+    {
+      id: "t795-a",
+      name: "ClipA",
+      components: [
+        { type_id: "editor.Name", values: { name: "ClipA" } },
+        {
+          type_id: "editor.Transform2D",
+          values: {
+            translation: { x: -170, y: 80 },
+            rotation: 0,
+            scale: { x: 1, y: 1 },
+          },
+        },
+        {
+          type_id: "editor.Sprite2D",
+          values: {
+            asset: "t795-atlas.png",
+            color: { r: 1, g: 1, b: 1, a: 1 },
+            anchor: "Center",
+            clip: "walk",
+            clip_auto_play: true,
+          },
+        },
+      ],
+    },
+    {
+      id: "t795-b",
+      name: "ClipB",
+      components: [
+        { type_id: "editor.Name", values: { name: "ClipB" } },
+        {
+          type_id: "editor.Transform2D",
+          values: {
+            translation: { x: 170, y: 80 },
+            rotation: 0,
+            scale: { x: 1, y: 1 },
+          },
+        },
+        {
+          type_id: "editor.Sprite2D",
+          values: {
+            asset: "t795-atlas.png",
+            color: { r: 1, g: 1, b: 1, a: 1 },
+            anchor: "Center",
+            clip: "walk",
+            clip_auto_play: false,
+          },
+        },
+      ],
+    },
+  ],
+  animation_clips: [
+    {
+      name: "walk",
+      atlas: "t795-atlas.png",
+      frames: [
+        { x: 0, y: 0, w: 64, h: 64 },
+        { x: 64, y: 0, w: 64, h: 64 },
+        { x: 128, y: 0, w: 64, h: 64 },
+        { x: 192, y: 0, w: 64, h: 64 },
+      ],
+      frame_duration_ms: 400,
+      loop: true,
+      markers: [{ name: "step", elapsed_ms: 400 }],
+    },
+  ],
+};
+
+async function loadAnimScene(page: Page): Promise<void> {
+  await page.waitForFunction(
+    () =>
+      typeof (
+        window as unknown as {
+          __editorTest__?: { load_scene_json?: unknown };
+        }
+      ).__editorTest__?.load_scene_json === "function",
+    undefined,
+    { timeout: WASM_LOAD_TIMEOUT },
+  );
+  await page.evaluate((scene) => {
+    const test = (
+      window as unknown as {
+        __editorTest__?: { load_scene_json?: (json: string) => unknown };
+      }
+    ).__editorTest__;
+    test?.load_scene_json?.(JSON.stringify(scene));
+  }, ANIM_SCENE);
+  await expect(page.locator("text=ClipA").first()).toBeVisible({
+    timeout: 30_000,
+  });
+}
+
+/** GUI-side Rust read: clip definitions of the active scene. */
+async function bridgeAnimClips(page: Page): Promise<Record<string, unknown>[]> {
+  return page.evaluate(() => {
+    const test = (
+      window as unknown as {
+        __editorTest__?: { get_animation_clips?: () => unknown };
+      }
+    ).__editorTest__;
+    const raw = test?.get_animation_clips?.();
+    const clips = typeof raw === "string" ? JSON.parse(raw) : raw;
+    return (clips ?? []) as Record<string, unknown>[];
+  });
+}
+
+/** GUI-side Rust read: entity id -> bound Sprite2D clip name. */
+async function snapshotAnimBindings(
+  page: Page,
+): Promise<Record<string, unknown>> {
+  return page.evaluate(() => {
+    const test = (
+      window as unknown as {
+        __editorTest__?: { get_scene_snapshot?: () => unknown };
+      }
+    ).__editorTest__;
+    const raw = test?.get_scene_snapshot?.();
+    const snap = (typeof raw === "string" ? JSON.parse(raw) : raw) as Record<
+      string,
+      unknown
+    > | null;
+    const bindings: Record<string, unknown> = {};
+    const entities = (snap?.entities ?? []) as Record<string, unknown>[];
+    for (const entity of entities) {
+      const components = (entity.components ?? []) as Record<string, unknown>[];
+      const sprite = components.find((c) => c.type_id === "editor.Sprite2D");
+      const values = (sprite?.values ?? {}) as Record<string, unknown>;
+      bindings[String(entity.id)] = values.clip ?? null;
+    }
+    return bindings;
+  });
+}
+
+test.describe("WebMCP animation lane (TASK-795)", { tag: ["@full"] }, () => {
+  test("sprite clip tools over the real graphic session rename the shared clip only", async ({}, testInfo) => {
+    test.setTimeout(600_000);
+    const chromePath = resolveChromiumOrSkip(testInfo);
+    if (!chromePath) return;
+
+    const browser = await chromium.launch({
+      executablePath: chromePath,
+      headless: true,
+      args: WEBMCP_FLAGS,
+    });
+    try {
+      const context = await browser.newContext();
+      const page = await context.newPage();
+      const pageErrors: string[] = [];
+      page.on("pageerror", (error) => pageErrors.push(String(error)));
+
+      const client = (await context.newCDPSession(
+        page,
+      )) as unknown as WebMcpClient;
+      const discovered = new Map<string, CdpToolInfo>();
+      let frameId = "";
+      let toolRegistrations = 0;
+      (
+        client as unknown as {
+          on: (
+            event: string,
+            handler: (e: { tools: CdpToolInfo[] }) => void,
+          ) => void;
+        }
+      ).on("WebMCP.toolsAdded", (event) => {
+        toolRegistrations += 1;
+        for (const tool of event.tools) {
+          discovered.set(tool.name, tool);
+          if (tool.frameId) frameId = tool.frameId;
+        }
+      });
+      await client.send("WebMCP.enable" as never, {} as never);
+
+      await page.goto("/?skip-welcome=1");
+      await expect(page.locator('[data-testid="topbar"]')).toBeVisible({
+        timeout: WASM_LOAD_TIMEOUT,
+      });
+      await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
+      await expect
+        .poll(() => discovered.size, { timeout: 30_000 })
+        .toBe(EXPECTED_TOOL_NAMES_SORTED.length);
+      expect(
+        discovered.has("anim.clip_list") &&
+          discovered.has("anim.clip_upsert") &&
+          discovered.has("anim.marker_add") &&
+          discovered.has("anim.assign"),
+        "four animation tools announced over CDP",
+      ).toBe(true);
+      expect(frameId, "toolsAdded carries a frameId for invocation").not.toBe(
+        "",
+      );
+      const registrationsBeforeReload = toolRegistrations;
+
+      // Initial entry shared by every channel: the shared-clip
+      // scene loaded through the GUI bridge, read back through the
+      // same Rust definitions the Inspector section renders.
+      await loadAnimScene(page);
+      const guiClipsWalk = await bridgeAnimClips(page);
+      expect(
+        guiClipsWalk.map((clip) => clip.name),
+        "GUI bridge holds the shared walk clip",
+      ).toEqual(["walk"]);
+      expect(await snapshotAnimBindings(page)).toEqual({
+        "t795-a": "walk",
+        "t795-b": "walk",
+      });
+
+      // ── WebMCP lane (AC1): rename the shared clip ─────────────
+      const listed = await invokeTool(client, frameId, "anim.clip_list", {});
+      expect(
+        listed.ok,
+        `anim.clip_list payload: ${JSON.stringify(listed)}`,
+      ).toBe(true);
+      expect(listed.tool).toBe("anim.clip_list");
+      expect(listed.scene_id).toBe("t795-scene");
+      const revisionWalk = String(listed.revision);
+      expect(
+        revisionWalk,
+        "anim.clip_list returns a session revision",
+      ).not.toBe("");
+      const listedClips = listed.clips as Record<string, unknown>[];
+      expect(listedClips).toHaveLength(1);
+      expect(listedClips[0].name).toBe("walk");
+      expect(listedClips[0].markers).toEqual([
+        { name: "step", elapsed_ms: 400 },
+      ]);
+      const walkDefinition = listedClips[0];
+
+      const upserted = await invokeTool(client, frameId, "anim.clip_upsert", {
+        clip: { ...walkDefinition, name: "run" },
+        expected_scene_id: "t795-scene",
+        expected_revision: revisionWalk,
+        include_snapshot: true,
+      });
+      expect(
+        upserted.ok,
+        `anim.clip_upsert run payload: ${JSON.stringify(upserted)}`,
+      ).toBe(true);
+      expect(asRecord(upserted.clip).name).toBe("run");
+      expect(upserted.previous_clip).toBeNull();
+      expect(asRecord(upserted.delta).changed).toEqual(["animation_clips"]);
+      expect(upserted.response_mode).toBe("snapshot");
+      const snapshotClips = asRecord(upserted.scene_state)
+        .animation_clips as Record<string, unknown>[];
+      expect(
+        snapshotClips.find((clip) => clip.name === "run")?.markers,
+        "snapshot shows run with the inherited step marker",
+      ).toEqual([{ name: "step", elapsed_ms: 400 }]);
+      const revisionRun = String(upserted.revision);
+      expect(revisionRun).not.toBe(revisionWalk);
+
+      const marked = await invokeTool(client, frameId, "anim.marker_add", {
+        clip_name: "run",
+        name: "beat",
+        elapsed_ms: 1200,
+        expected_scene_id: "t795-scene",
+        expected_revision: revisionRun,
+      });
+      expect(
+        marked.ok,
+        `anim.marker_add payload: ${JSON.stringify(marked)}`,
+      ).toBe(true);
+      expect(asRecord(marked.marker)).toEqual({
+        name: "beat",
+        elapsed_ms: 1200,
+      });
+      const revisionMarked = String(marked.revision);
+
+      const assignedA = await invokeTool(client, frameId, "anim.assign", {
+        entity_id: "t795-a",
+        clip_name: "run",
+        auto_play: true,
+        expected_scene_id: "t795-scene",
+        expected_revision: revisionMarked,
+      });
+      expect(
+        assignedA.ok,
+        `anim.assign a payload: ${JSON.stringify(assignedA)}`,
+      ).toBe(true);
+      expect(assignedA.clip).toBe("run");
+      expect(assignedA.previous_clip).toBe("walk");
+      const revisionA = String(assignedA.revision);
+
+      const assignedB = await invokeTool(client, frameId, "anim.assign", {
+        entity_id: "t795-b",
+        clip_name: "run",
+        auto_play: false,
+        expected_scene_id: "t795-scene",
+        expected_revision: revisionA,
+        include_snapshot: true,
+      });
+      expect(
+        assignedB.ok,
+        `anim.assign b payload: ${JSON.stringify(assignedB)}`,
+      ).toBe(true);
+      expect(assignedB.clip).toBe("run");
+      const revisionFinal = String(assignedB.revision);
+      expect(revisionFinal).not.toBe(revisionA);
+
+      // GUI-side reads of the same session (no WebMCP): the Rust
+      // bridge definitions and snapshot bindings show the rename.
+      const guiClipsAfter = await bridgeAnimClips(page);
+      const guiRun = guiClipsAfter.find((clip) => clip.name === "run");
+      expect(guiRun?.markers, "GUI read sees run with both markers").toEqual([
+        { name: "step", elapsed_ms: 400 },
+        { name: "beat", elapsed_ms: 1200 },
+      ]);
+      await expect
+        .poll(() => snapshotAnimBindings(page), { timeout: 15_000 })
+        .toEqual({ "t795-a": "run", "t795-b": "run" });
+
+      // ── AC2/AC3: typed errors confront GUI/MCP vocabulary ─────
+      const stale = await invokeTool(client, frameId, "anim.marker_add", {
+        clip_name: "run",
+        name: "late",
+        elapsed_ms: 100,
+        expected_scene_id: "t795-scene",
+        expected_revision: revisionRun,
+      });
+      expect(stale.ok, "stale-revision marker_add refused").toBe(false);
+      expect(asRecord(stale.error).cause).toBe("revision_conflict");
+      expect(asRecord(stale.error).expected_revision).toBe(revisionRun);
+      expect(asRecord(stale.error).actual_revision).toBe(revisionFinal);
+
+      const wrongSession = await invokeTool(client, frameId, "anim.assign", {
+        entity_id: "t795-a",
+        clip_name: "walk",
+        expected_scene_id: "other-scene",
+        expected_revision: revisionFinal,
+      });
+      expect(wrongSession.ok, "wrong-session assign refused").toBe(false);
+      expect(asRecord(wrongSession.error).cause).toBe("session_changed");
+      expect(asRecord(wrongSession.error).actual_scene_id).toBe("t795-scene");
+
+      const unknownClip = await invokeTool(client, frameId, "anim.marker_add", {
+        clip_name: "ghost",
+        name: "beat",
+        elapsed_ms: 100,
+        expected_scene_id: "t795-scene",
+        expected_revision: revisionFinal,
+      });
+      expect(unknownClip.ok, "unknown-clip marker_add refused").toBe(false);
+      expect(asRecord(unknownClip.error).cause).toBe("not_found");
+      expect(asRecord(unknownClip.error).message).toBe(
+        "scene not found: ghost",
+      );
+
+      const outsideCycle = await invokeTool(
+        client,
+        frameId,
+        "anim.marker_add",
+        {
+          clip_name: "run",
+          name: "late",
+          elapsed_ms: 1600,
+          expected_scene_id: "t795-scene",
+          expected_revision: revisionFinal,
+        },
+      );
+      expect(outsideCycle.ok, "outside-cycle marker_add refused").toBe(false);
+      expect(asRecord(outsideCycle.error).cause).toBe("invalid_input");
+      expect(String(asRecord(outsideCycle.error).message)).toContain(
+        "outside the clip cycle (1600 ms)",
+      );
+
+      // Nothing refused above mutated the document.
+      const afterRefusals = await invokeTool(
+        client,
+        frameId,
+        "anim.clip_list",
+        {},
+      );
+      expect(afterRefusals.ok).toBe(true);
+      expect(
+        String(afterRefusals.revision),
+        "revision unchanged after refusals",
+      ).toBe(revisionFinal);
+      expect(await snapshotAnimBindings(page)).toEqual({
+        "t795-a": "run",
+        "t795-b": "run",
+      });
+
+      // AC3 permission, identified by channel: describe exposes
+      // the permission each animation tool would require (the
+      // local graphic session holds full authority; enforcement
+      // is the MCP server's --read-only gate). clip_remove,
+      // clip_rename and marker_remove stay on the GUI/CLI/MCP
+      // channel and are never announced here.
+      const describedList = await invokeTool(client, frameId, "describe", {
+        id: "anim.clip_list",
+      });
+      expect(describedList.ok).toBe(true);
+      expect(describedList.effect).toBe("read");
+      expect(describedList.required_permission).toBe("project.read");
+      expect(describedList.webmcp_tool).toBe("anim.clip_list");
+      for (const animTool of [
+        "anim.clip_upsert",
+        "anim.marker_add",
+        "anim.assign",
+      ]) {
+        const described = await invokeTool(client, frameId, "describe", {
+          id: animTool,
+        });
+        expect(described.ok).toBe(true);
+        expect(described.effect).toBe("external-write");
+        expect(described.required_permission).toBe("project.external-write");
+        expect(described.webmcp_tool).toBe(animTool);
+      }
+      expect(
+        discovered.has("anim.clip_remove") ||
+          discovered.has("anim.clip_rename") ||
+          discovered.has("anim.marker_remove"),
+        "clip_remove/clip_rename/marker_remove stay on GUI/CLI/MCP channels",
+      ).toBe(false);
+
+      // ── AC1 persistence: GUI save channel + full reload ───────
+      await page.evaluate(async () => {
+        await (
+          window as unknown as {
+            __editorTest__: { save_scene: (name: string) => Promise<unknown> };
+          }
+        ).__editorTest__.save_scene("t795-scene");
+      });
+      await page.reload();
+      await expect(page.locator('[data-testid="topbar"]')).toBeVisible({
+        timeout: WASM_LOAD_TIMEOUT,
+      });
+      await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
+      await page.waitForFunction(
+        () =>
+          typeof (
+            window as unknown as {
+              __editorTest__?: {
+                load_scene?: unknown;
+                load_project?: unknown;
+                get_animation_clips?: unknown;
+              };
+            }
+          ).__editorTest__?.load_scene === "function" &&
+          typeof (
+            window as unknown as {
+              __editorTest__?: { load_project?: unknown };
+            }
+          ).__editorTest__?.load_project === "function" &&
+          typeof (
+            window as unknown as {
+              __editorTest__?: { get_animation_clips?: unknown };
+            }
+          ).__editorTest__?.get_animation_clips === "function",
+        undefined,
+        { timeout: WASM_LOAD_TIMEOUT },
+      );
+      await page.evaluate(async () => {
+        await (
+          window as unknown as {
+            __editorTest__: { load_project: () => Promise<unknown> };
+          }
+        ).__editorTest__.load_project();
+      });
+      await page.evaluate(async () => {
+        await (
+          window as unknown as {
+            __editorTest__: { load_scene: (name: string) => Promise<unknown> };
+          }
+        ).__editorTest__.load_scene("t795-scene");
+      });
+      await page.waitForTimeout(2500);
+
+      const guiClipsReloaded = await bridgeAnimClips(page);
+      const reloadedRun = guiClipsReloaded.find((clip) => clip.name === "run");
+      expect(
+        reloadedRun?.markers,
+        "run markers survive save + reload (GUI read)",
+      ).toEqual([
+        { name: "step", elapsed_ms: 400 },
+        { name: "beat", elapsed_ms: 1200 },
+      ]);
+      await expect
+        .poll(() => snapshotAnimBindings(page), { timeout: 15_000 })
+        .toEqual({ "t795-a": "run", "t795-b": "run" });
+
+      // The re-registered adapter answers on the reloaded frame.
+      await expect
+        .poll(() => toolRegistrations, { timeout: 30_000 })
+        .toBeGreaterThan(registrationsBeforeReload);
+      const relisted = await invokeTool(client, frameId, "anim.clip_list", {});
+      expect(
+        relisted.ok,
+        `anim.clip_list after reload payload: ${JSON.stringify(relisted)}`,
+      ).toBe(true);
+      expect(relisted.scene_id).toBe("t795-scene");
+      const relistedRun = (relisted.clips as Record<string, unknown>[]).find(
+        (clip) => clip.name === "run",
+      );
+      expect(
+        relistedRun?.markers,
+        "run markers survive save + reload (WebMCP read)",
+      ).toEqual([
+        { name: "step", elapsed_ms: 400 },
+        { name: "beat", elapsed_ms: 1200 },
+      ]);
+
+      expect(
+        pageErrors,
+        "no page errors during the animation WebMCP session",
       ).toEqual([]);
       await context.close();
     } finally {

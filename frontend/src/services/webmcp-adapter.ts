@@ -35,9 +35,10 @@
  *     `scene.save` / `scene.list` / `scene.rename`), asset-bridge
  *     ops (`instance.*` and the `asset.*` ops outside the TASK-796
  *     lane: `asset.import` / `asset.create` / `asset.list` /
- *     `asset.add_entity`), logic/animation bridge ops
- *     (`logic.*`, `anim.*`) and the ten remaining rig ops stay on
- *     stdio MCP / Code Mode / CLI.
+ *     `asset.add_entity`), logic bridge ops (`logic.*`), the
+ *     animation ops outside the TASK-795 lane (`anim.clip_remove` /
+ *     `anim.clip_rename` / `anim.marker_remove`) and the ten
+ *     remaining rig ops stay on stdio MCP / Code Mode / CLI.
  *   - TASK-794 rig lane: `rig.get`,
  *     `rig.set_instance_bone_rotation` and
  *     `rig.edit_clip_rotation_key` carry the WebMcp surface and run
@@ -85,6 +86,32 @@
  *     confirmed change. Saving stays on the GUI/CLI channel
  *     (`save_scene_asset`): `asset.save` is the remaining
  *     unexecuted operation identified by channel.
+ *   - TASK-795 animation lane: `anim.clip_list`,
+ *     `anim.clip_upsert`, `anim.assign` and `anim.marker_add`
+ *     carry the WebMcp surface and run on the open graphic session
+ *     through the Rust animation bridge (`anim_studio_*` /
+ *     `get_anim_studio` over the focused `SceneDocument`) — the
+ *     same model clip operations as the Inspector Animation
+ *     section, CLI and MCP. The open session is the scope (no
+ *     `path` argument, as on the rig lane): `anim.clip_list`
+ *     returns the scene identity, the document revision and the
+ *     full clip definitions. Mutations take that revision as
+ *     `expected_revision` (CAS: stale -> typed
+ *     `revision_conflict`, nothing mutated) and the scene id as
+ *     `expected_scene_id` (another scene focused -> typed
+ *     `session_changed`, nothing mutated). Bridge errors keep
+ *     their typed code verbatim in `error.cause` (`not_found`,
+ *     `invalid_input`, `revision_conflict`, `session_changed`,
+ *     `effect_no_op`, …) through the shared
+ *     `AnimClipPublicError` projection the native `SceneService`
+ *     emits; the mutation is accredited only after the envelope's
+ *     own delta, effect echo and (when requested) snapshot
+ *     (`scene_state`) confirm the requested change, and a
+ *     same-revision result surfaces as `effect_no_op`. Saving
+ *     stays on the GUI/CLI channel (`save_scene`):
+ *     `anim.clip_remove`, `anim.clip_rename` and
+ *     `anim.marker_remove` are the remaining unexecuted
+ *     operations identified by channel.
  *
  * Response and error shapes mirror `editor-mcp-server` (TASK-176):
  * success `{ ok: true, tool, ... }`, failure
@@ -109,11 +136,12 @@
  * dumps). Each tool's passport `required_permission` / `effect` /
  * `contract` ride along in `discover` / `describe` /
  * `capabilities.list` payloads; execution itself requires the open
- * local session. The TASK-796 level mutations are external-write
- * passports on this surface; `required_permission` remains advisory
- * on WebMCP (the open local session holds full authority) and is
- * enforced where the surface declares it (MCP `--read-only` refuses
- * external-write tools).
+ * local session. The TASK-796 level and TASK-795 animation
+ * mutations are external-write passports on this surface;
+ * `required_permission` remains advisory on WebMCP (the open
+ * local session holds full authority) and is enforced where the
+ * surface declares it (MCP `--read-only` refuses external-write
+ * tools).
  *
  * Registration lifecycle (probed on real Chromium 151, TASK-196):
  * `modelContext.registerTool(tool, { signal })` returns a promise
@@ -328,6 +356,33 @@ export interface WebMcpGatewayLike {
       expectedRevision?: string | null,
       includeSnapshot?: boolean,
     ) => Promise<unknown> | unknown;
+    // TASK-795 guarded animation lane (graphic session, Rust
+    // domain): JSON-envelope reads/mutations over the focused
+    // SceneDocument. Real exports return JSON strings; fakes may
+    // return objects — both are handled.
+    get_anim_studio?: () => Promise<unknown> | unknown;
+    anim_studio_upsert_clip?: (
+      clipJson: string,
+      expectedSceneId?: string | null,
+      expectedRevision?: string | null,
+      includeSnapshot?: boolean,
+    ) => Promise<unknown> | unknown;
+    anim_studio_marker_add?: (
+      clipName: string,
+      markerName: string,
+      elapsedMs: number,
+      expectedSceneId?: string | null,
+      expectedRevision?: string | null,
+      includeSnapshot?: boolean,
+    ) => Promise<unknown> | unknown;
+    anim_studio_assign?: (
+      entityId: string,
+      clipName: string,
+      autoPlay: boolean,
+      expectedSceneId?: string | null,
+      expectedRevision?: string | null,
+      includeSnapshot?: boolean,
+    ) => Promise<unknown> | unknown;
   } | null;
   /**
    * Playground graphic lane (TASK-269). Optional on this
@@ -438,6 +493,8 @@ function storeError(message: string, cause?: string): ToolError {
 const MALFORMED_RIG_RESULT_CODE = "malformed_rig_result";
 /** TASK-796 level reads/writes: malformed bridge payload (never ok). */
 const MALFORMED_LEVEL_RESULT_CODE = "malformed_level_result";
+/** TASK-795 anim reads/writes: malformed bridge payload (never ok). */
+const MALFORMED_ANIM_RESULT_CODE = "malformed_anim_result";
 /** TASK-794 rig writes: the graphic session changed under the caller. */
 const SESSION_CHANGED_CODE = "session_changed";
 const STORE_TYPED_CAUSES: ReadonlySet<string> = new Set([
@@ -447,6 +504,8 @@ const STORE_TYPED_CAUSES: ReadonlySet<string> = new Set([
   MALFORMED_RIG_RESULT_CODE,
   // TASK-796: level bridge payload that cannot be accredited.
   MALFORMED_LEVEL_RESULT_CODE,
+  // TASK-795: anim bridge payload that cannot be accredited.
+  MALFORMED_ANIM_RESULT_CODE,
   EFFECT_UNCONFIRMED_CODE,
   EFFECT_INDETERMINATE_CODE,
   // TASK-509: history-seam backend states, never caller blame.
@@ -2584,6 +2643,696 @@ export function createWebMcpAdapter(deps: WebMcpAdapterDeps): WebMcpAdapter {
     );
   }
 
+  // ── TASK-795 guarded animation lane (open graphic session, Rust domain) ──
+  // The four animation tools derive from their passports' WebMcp
+  // surface and execute over the focused SceneDocument through the
+  // WASM animation bridge the Inspector Animation section uses.
+  // The adapter reimplements no clip logic: Rust applies the shared
+  // model clip operations on the focused document and answers a
+  // JSON envelope with its own delta (and `state` when requested).
+  // The adapter validates argument shapes, forwards the session
+  // identity (`expected_scene_id`) and revision CAS token
+  // (`expected_revision`), and accredits a mutation only when the
+  // bridge envelope's own delta, effect echo and (when present)
+  // snapshot confirm the requested effect. Bridge errors keep
+  // their typed code verbatim in `error.cause` (`not_found`,
+  // `invalid_input`, `revision_conflict`, `session_changed`,
+  // `effect_no_op`, …) — the shared `AnimClipPublicError` objects
+  // the native SceneService emits for the same rejection.
+
+  function rejectAnimPath(tool: string, args: Record<string, unknown>): void {
+    const path = argOptString(args, "path");
+    if (path !== undefined) {
+      throw invalidInput(
+        `the graphic-session \`${tool}\` has no \`path\` argument; it operates on the open session`,
+      );
+    }
+  }
+
+  function animBridge(tool: string) {
+    const bridge = deps.gateway.bridge;
+    if (!bridge) {
+      throw storeError(
+        `animation bridge not available on this gateway (${tool})`,
+        EXPORT_NOT_AVAILABLE_CODE,
+      );
+    }
+    return bridge;
+  }
+
+  function decodeAnimResult(raw: unknown): Record<string, unknown> {
+    let value: unknown = raw;
+    if (typeof raw === "string") {
+      try {
+        value = JSON.parse(raw);
+      } catch {
+        throw storeError(
+          "animation bridge returned non-JSON output",
+          MALFORMED_ANIM_RESULT_CODE,
+        );
+      }
+    }
+    if (!isRecord(value)) {
+      throw storeError(
+        "animation bridge returned a malformed result",
+        MALFORMED_ANIM_RESULT_CODE,
+      );
+    }
+    return value;
+  }
+
+  function typedAnimError(error: unknown): ToolError {
+    if (!isRecord(error)) {
+      return storeError(
+        "animation bridge failure carries no typed error",
+        MALFORMED_ANIM_RESULT_CODE,
+      );
+    }
+    const code = error.code;
+    const message = error.message;
+    if (
+      typeof code !== "string" ||
+      code.length === 0 ||
+      typeof message !== "string"
+    ) {
+      return storeError(
+        "animation bridge failure carries a malformed typed error",
+        MALFORMED_ANIM_RESULT_CODE,
+      );
+    }
+    const extra: Record<string, unknown> = { cause: code };
+    for (const [key, value] of Object.entries(error)) {
+      if (key !== "code" && key !== "message") extra[key] = value;
+    }
+    return new ToolError(publicCodeForTypedCause(code), message, extra);
+  }
+
+  /** Focused scene identity + revision + clip definitions (or nulls). */
+  async function readAnimSession(tool: string): Promise<{
+    sceneId: string | null;
+    animRevision: string | null;
+    clips: Record<string, unknown>[];
+  }> {
+    const bridge = animBridge(tool);
+    if (typeof bridge.get_anim_studio !== "function") {
+      throw storeError(
+        `animation studio read not available on this gateway (${tool})`,
+        EXPORT_NOT_AVAILABLE_CODE,
+      );
+    }
+    const result = decodeAnimResult(await bridge.get_anim_studio());
+    if (typeof result.ok !== "boolean") {
+      throw storeError(
+        "animation studio read result has no `ok` flag",
+        MALFORMED_ANIM_RESULT_CODE,
+      );
+    }
+    if (!result.ok) throw typedAnimError(result.error);
+    const rawSceneId = result.scene_id;
+    const rawRevision = result.revision;
+    const rawClips = result.clips;
+    if (rawSceneId === null || rawSceneId === undefined) {
+      if (
+        (rawRevision !== null && rawRevision !== undefined) ||
+        !Array.isArray(rawClips) ||
+        rawClips.length !== 0
+      ) {
+        throw storeError(
+          "animation studio read result is malformed (scene null with revision/clips)",
+          MALFORMED_ANIM_RESULT_CODE,
+        );
+      }
+      return { sceneId: null, animRevision: null, clips: [] };
+    }
+    if (
+      typeof rawSceneId !== "string" ||
+      rawSceneId.length === 0 ||
+      typeof rawRevision !== "string" ||
+      rawRevision.length === 0 ||
+      !Array.isArray(rawClips) ||
+      !rawClips.every((clip) => isRecord(clip))
+    ) {
+      throw storeError(
+        "animation studio read result is malformed (scene/revision/clips)",
+        MALFORMED_ANIM_RESULT_CODE,
+      );
+    }
+    return {
+      sceneId: rawSceneId,
+      animRevision: rawRevision,
+      clips: rawClips as Record<string, unknown>[],
+    };
+  }
+
+  function animSessionChanged(
+    expectedSceneId: string | undefined,
+    actualSceneId: string | null,
+  ): ToolError {
+    return new ToolError(
+      publicCodeForTypedCause(SESSION_CHANGED_CODE),
+      actualSceneId === null
+        ? "no scene is open in the graphic session; nothing was mutated"
+        : `graphic session changed: expected scene ${expectedSceneId ?? "<any>"}, actual ${actualSceneId}; nothing was mutated`,
+      {
+        cause: SESSION_CHANGED_CODE,
+        expected_scene_id: expectedSceneId ?? null,
+        actual_scene_id: actualSceneId,
+      },
+    );
+  }
+
+  async function animClipList(
+    args: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    rejectAnimPath("anim.clip_list", args);
+    const expectedSceneId = argOptString(args, "expected_scene_id");
+    if (expectedSceneId !== undefined && expectedSceneId.length === 0) {
+      throw invalidInput(
+        "argument `expected_scene_id` must be a non-empty string",
+      );
+    }
+    const { sceneId, animRevision, clips } =
+      await readAnimSession("anim.clip_list");
+    if (sceneId === null) throw animSessionChanged(expectedSceneId, null);
+    if (expectedSceneId !== undefined && expectedSceneId !== sceneId) {
+      throw animSessionChanged(expectedSceneId, sceneId);
+    }
+    return {
+      ok: true,
+      tool: "anim.clip_list",
+      scene_id: sceneId,
+      revision: animRevision,
+      clips,
+      count: clips.length,
+    };
+  }
+
+  interface AnimMutationGuards {
+    expectedSceneId: string | undefined;
+    expectedRevision: string | undefined;
+    includeSnapshot: boolean;
+  }
+
+  interface AnimEffectCheck {
+    /** Verify the envelope's own effect echo; mismatch text or null. */
+    echo: (result: Record<string, unknown>) => string | null;
+    /** Verify the post-command snapshot; mismatch text or null. */
+    snapshot: (state: Record<string, unknown>) => string | null;
+  }
+
+  async function runAnimMutation(
+    tool: string,
+    args: Record<string, unknown>,
+    execute: (
+      bridge: NonNullable<WebMcpGatewayLike["bridge"]>,
+      guards: AnimMutationGuards,
+    ) => unknown | Promise<unknown>,
+    verify: AnimEffectCheck,
+  ): Promise<Record<string, unknown>> {
+    rejectAnimPath(tool, args);
+    const expectedSceneId = argOptString(args, "expected_scene_id");
+    if (expectedSceneId !== undefined && expectedSceneId.length === 0) {
+      throw invalidInput(
+        "argument `expected_scene_id` must be a non-empty string",
+      );
+    }
+    const expectedRevision = argOptString(args, "expected_revision");
+    if (expectedRevision !== undefined && expectedRevision.length === 0) {
+      throw invalidInput(
+        "argument `expected_revision` must be a non-empty string",
+      );
+    }
+    const includeSnapshot = argOptBoolean(args, "include_snapshot") ?? false;
+    const bridge = animBridge(tool);
+    const result = decodeAnimResult(
+      await execute(bridge, {
+        expectedSceneId,
+        expectedRevision,
+        includeSnapshot,
+      }),
+    );
+    if (typeof result.ok !== "boolean") {
+      throw storeError(
+        "animation bridge result has no `ok` flag",
+        MALFORMED_ANIM_RESULT_CODE,
+      );
+    }
+    if (!result.ok) throw typedAnimError(result.error);
+    const animRevision = result.revision;
+    if (typeof animRevision !== "string" || animRevision.length === 0) {
+      throw storeError(
+        "animation bridge success carries no revision",
+        MALFORMED_ANIM_RESULT_CODE,
+      );
+    }
+    const delta = result.delta;
+    if (!isRecord(delta)) {
+      throw storeError(
+        "animation bridge success carries no delta",
+        MALFORMED_ANIM_RESULT_CODE,
+      );
+    }
+    const beforeRevision = delta.before_revision;
+    const afterRevision = delta.after_revision;
+    const changed = delta.changed;
+    if (
+      (beforeRevision !== null && typeof beforeRevision !== "string") ||
+      typeof afterRevision !== "string" ||
+      afterRevision.length === 0 ||
+      (typeof beforeRevision === "string" && beforeRevision.length === 0) ||
+      !Array.isArray(changed) ||
+      !changed.every((section) => typeof section === "string")
+    ) {
+      throw storeError(
+        "animation bridge delta is malformed",
+        MALFORMED_ANIM_RESULT_CODE,
+      );
+    }
+    if (afterRevision !== animRevision) {
+      throw storeError(
+        "animation bridge revision diverges from delta.after_revision",
+        MALFORMED_ANIM_RESULT_CODE,
+      );
+    }
+    if (expectedRevision !== undefined && beforeRevision !== expectedRevision) {
+      throw storeError(
+        "animation bridge delta.before_revision diverges from the requested expected_revision",
+        MALFORMED_ANIM_RESULT_CODE,
+      );
+    }
+    if (beforeRevision !== null && beforeRevision === afterRevision) {
+      throw typedToolError(
+        EFFECT_NO_OP_CODE,
+        `animation ${tool} made no change: the requested state already held`,
+      );
+    }
+    const responseMode = result.response_mode;
+    if (
+      responseMode !== undefined &&
+      responseMode !== "delta" &&
+      responseMode !== "snapshot"
+    ) {
+      throw storeError(
+        "animation bridge response_mode is malformed",
+        MALFORMED_ANIM_RESULT_CODE,
+      );
+    }
+    let state: Record<string, unknown> | null = null;
+    if (includeSnapshot) {
+      if (responseMode !== "snapshot" || !isRecord(result.state)) {
+        throw storeError(
+          "animation bridge snapshot was requested but the full state is missing",
+          MALFORMED_ANIM_RESULT_CODE,
+        );
+      }
+      state = result.state;
+    } else if (responseMode === "snapshot" && isRecord(result.state)) {
+      state = result.state;
+    }
+    const echoMismatch = verify.echo(result);
+    if (echoMismatch) {
+      throw typedToolError(EFFECT_UNCONFIRMED_CODE, echoMismatch);
+    }
+    if (state !== null) {
+      const snapshotMismatch = verify.snapshot(state);
+      if (snapshotMismatch) {
+        throw typedToolError(EFFECT_UNCONFIRMED_CODE, snapshotMismatch);
+      }
+    }
+    const sceneId = result.scene_id;
+    if (typeof sceneId !== "string" || sceneId.length === 0) {
+      throw storeError(
+        "animation bridge success carries no scene identity",
+        MALFORMED_ANIM_RESULT_CODE,
+      );
+    }
+    const payload: Record<string, unknown> = {
+      ok: true,
+      tool,
+      scene_id: sceneId,
+      revision: animRevision,
+      delta: {
+        before_revision: beforeRevision,
+        after_revision: afterRevision,
+        changed: [...changed],
+      },
+      response_mode: responseMode ?? (includeSnapshot ? "snapshot" : "delta"),
+    };
+    for (const key of [
+      "clip",
+      "previous_clip",
+      "marker",
+      "entity_id",
+      "clip_auto_play",
+      "previous_clip_auto_play",
+    ]) {
+      if (result[key] !== undefined) payload[key] = result[key];
+    }
+    if (state !== null) payload.scene_state = state;
+    return payload;
+  }
+
+  interface NormalizedAnimClip {
+    name: string;
+    atlas: string;
+    frames: Array<{ x: number; y: number; w: number; h: number }>;
+    frameDurationMs: number;
+    loop: boolean;
+    markers: Array<{ name: string; elapsed_ms: number }>;
+  }
+
+  /** Shallow shape validation of the requested clip (Rust validates). */
+  function normalizeRequestedClip(
+    args: Record<string, unknown>,
+  ): NormalizedAnimClip {
+    const clip = args.clip;
+    if (!isRecord(clip)) {
+      throw invalidInput("argument `clip` must be an AnimationClip object");
+    }
+    if (typeof clip.name !== "string" || clip.name.length === 0) {
+      throw invalidInput("argument `clip.name` must be a non-empty string");
+    }
+    if (!Array.isArray(clip.frames)) {
+      throw invalidInput("argument `clip.frames` must be an array");
+    }
+    const frames = clip.frames.map((frame, index) => {
+      if (
+        !isRecord(frame) ||
+        typeof frame.x !== "number" ||
+        typeof frame.y !== "number" ||
+        typeof frame.w !== "number" ||
+        typeof frame.h !== "number"
+      ) {
+        throw invalidInput(
+          `argument \`clip.frames[${index}]\` must carry numeric x/y/w/h`,
+        );
+      }
+      return { x: frame.x, y: frame.y, w: frame.w, h: frame.h };
+    });
+    if (
+      typeof clip.frame_duration_ms !== "number" ||
+      !Number.isFinite(clip.frame_duration_ms)
+    ) {
+      throw invalidInput(
+        "argument `clip.frame_duration_ms` must be a finite number",
+      );
+    }
+    if (clip.atlas !== undefined && typeof clip.atlas !== "string") {
+      throw invalidInput("argument `clip.atlas` must be a string");
+    }
+    if (clip.loop !== undefined && typeof clip.loop !== "boolean") {
+      throw invalidInput("argument `clip.loop` must be a boolean");
+    }
+    const rawMarkers = clip.markers === undefined ? [] : clip.markers;
+    if (!Array.isArray(rawMarkers)) {
+      throw invalidInput("argument `clip.markers` must be an array");
+    }
+    const markers = rawMarkers.map((marker, index) => {
+      if (
+        !isRecord(marker) ||
+        typeof marker.name !== "string" ||
+        typeof marker.elapsed_ms !== "number"
+      ) {
+        throw invalidInput(
+          `argument \`clip.markers[${index}]\` must carry name and elapsed_ms`,
+        );
+      }
+      return { name: marker.name, elapsed_ms: marker.elapsed_ms };
+    });
+    return {
+      name: clip.name,
+      atlas: typeof clip.atlas === "string" ? clip.atlas : "",
+      frames,
+      frameDurationMs: clip.frame_duration_ms,
+      loop: clip.loop === true,
+      markers,
+    };
+  }
+
+  /** Field-by-field clip accreditation; mismatch text or null. */
+  function animClipMismatch(
+    candidate: unknown,
+    expected: NormalizedAnimClip,
+    where: string,
+  ): string | null {
+    if (!isRecord(candidate)) {
+      return `${where} carries no clip object for '${expected.name}'`;
+    }
+    if (candidate.name !== expected.name) {
+      return `${where} clip name '${String(candidate.name)}' does not match requested '${expected.name}'`;
+    }
+    const atlas = typeof candidate.atlas === "string" ? candidate.atlas : "";
+    if (atlas !== expected.atlas) {
+      return `${where} clip '${expected.name}' atlas does not match requested '${expected.atlas}'`;
+    }
+    if (candidate.frame_duration_ms !== expected.frameDurationMs) {
+      return `${where} clip '${expected.name}' frame_duration_ms does not match requested ${expected.frameDurationMs}`;
+    }
+    const loopValue = candidate.loop === undefined ? false : candidate.loop;
+    if (loopValue !== expected.loop) {
+      return `${where} clip '${expected.name}' loop does not match requested ${expected.loop}`;
+    }
+    const frames = Array.isArray(candidate.frames) ? candidate.frames : [];
+    if (frames.length !== expected.frames.length) {
+      return `${where} clip '${expected.name}' has ${frames.length} frames, expected ${expected.frames.length}`;
+    }
+    for (let i = 0; i < frames.length; i += 1) {
+      const frame = frames[i];
+      const wanted = expected.frames[i];
+      if (
+        !isRecord(frame) ||
+        frame.x !== wanted.x ||
+        frame.y !== wanted.y ||
+        frame.w !== wanted.w ||
+        frame.h !== wanted.h
+      ) {
+        return `${where} clip '${expected.name}' frame ${i} does not match the requested rectangle`;
+      }
+    }
+    const markers = Array.isArray(candidate.markers) ? candidate.markers : [];
+    if (markers.length !== expected.markers.length) {
+      return `${where} clip '${expected.name}' has ${markers.length} markers, expected ${expected.markers.length}`;
+    }
+    for (let i = 0; i < markers.length; i += 1) {
+      const marker = markers[i];
+      const wanted = expected.markers[i];
+      if (
+        !isRecord(marker) ||
+        marker.name !== wanted.name ||
+        marker.elapsed_ms !== wanted.elapsed_ms
+      ) {
+        return `${where} clip '${expected.name}' marker ${i} does not match the requested '${wanted.name}'`;
+      }
+    }
+    return null;
+  }
+
+  /** Clip named `clipName` inside a serialized `scene_state` snapshot. */
+  function snapshotAnimClip(
+    state: Record<string, unknown>,
+    clipName: string,
+  ): Record<string, unknown> | null {
+    const clips = Array.isArray(state.animation_clips)
+      ? state.animation_clips
+      : null;
+    if (!clips) return null;
+    for (const clip of clips) {
+      if (isRecord(clip) && clip.name === clipName) return clip;
+    }
+    return null;
+  }
+
+  /** `editor.Sprite2D` values of `entityId` in a snapshot, or null. */
+  function snapshotSpriteValues(
+    state: Record<string, unknown>,
+    entityId: string,
+  ): Record<string, unknown> | null {
+    const entities = Array.isArray(state.entities) ? state.entities : null;
+    if (!entities) return null;
+    for (const entity of entities) {
+      if (!isRecord(entity) || entity.id !== entityId) continue;
+      const components = Array.isArray(entity.components)
+        ? entity.components
+        : [];
+      for (const component of components) {
+        if (
+          isRecord(component) &&
+          component.type_id === "editor.Sprite2D" &&
+          isRecord(component.values)
+        ) {
+          return component.values;
+        }
+      }
+      return null;
+    }
+    return null;
+  }
+
+  function animClipUpsert(
+    args: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const requested = normalizeRequestedClip(args);
+    return runAnimMutation(
+      "anim.clip_upsert",
+      args,
+      (bridge, guards) => {
+        if (typeof bridge.anim_studio_upsert_clip !== "function") {
+          throw storeError(
+            "animation mutation not available on this gateway (anim_studio_upsert_clip)",
+            EXPORT_NOT_AVAILABLE_CODE,
+          );
+        }
+        return bridge.anim_studio_upsert_clip(
+          JSON.stringify(args.clip),
+          guards.expectedSceneId ?? null,
+          guards.expectedRevision ?? null,
+          guards.includeSnapshot,
+        );
+      },
+      {
+        echo: (result) =>
+          animClipMismatch(result.clip, requested, "anim result"),
+        snapshot: (state) => {
+          const clip = snapshotAnimClip(state, requested.name);
+          if (!clip) {
+            return `anim result snapshot has no clip '${requested.name}'`;
+          }
+          return animClipMismatch(clip, requested, "anim result snapshot");
+        },
+      },
+    );
+  }
+
+  function animMarkerAdd(
+    args: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const clipName = argString(args, "clip_name");
+    const markerName = argString(args, "name");
+    const elapsedMs = argUint(args, "elapsed_ms");
+    const markerMismatch = (clip: unknown, where: string): string | null => {
+      if (!isRecord(clip) || clip.name !== clipName) {
+        return `${where} carries no clip '${clipName}'`;
+      }
+      const markers = Array.isArray(clip.markers) ? clip.markers : [];
+      const found = markers.some(
+        (marker) =>
+          isRecord(marker) &&
+          marker.name === markerName &&
+          marker.elapsed_ms === elapsedMs,
+      );
+      if (!found) {
+        return `${where} clip '${clipName}' has no marker '${markerName}' at ${elapsedMs} ms`;
+      }
+      return null;
+    };
+    return runAnimMutation(
+      "anim.marker_add",
+      args,
+      (bridge, guards) => {
+        if (typeof bridge.anim_studio_marker_add !== "function") {
+          throw storeError(
+            "animation mutation not available on this gateway (anim_studio_marker_add)",
+            EXPORT_NOT_AVAILABLE_CODE,
+          );
+        }
+        return bridge.anim_studio_marker_add(
+          clipName,
+          markerName,
+          elapsedMs,
+          guards.expectedSceneId ?? null,
+          guards.expectedRevision ?? null,
+          guards.includeSnapshot,
+        );
+      },
+      {
+        echo: (result) => {
+          const marker = isRecord(result.marker) ? result.marker : null;
+          if (
+            !marker ||
+            marker.name !== markerName ||
+            marker.elapsed_ms !== elapsedMs
+          ) {
+            return `anim result marker echo does not match '${markerName}' at ${elapsedMs} ms on clip '${clipName}'`;
+          }
+          return markerMismatch(result.clip, "anim result");
+        },
+        snapshot: (state) =>
+          markerMismatch(
+            snapshotAnimClip(state, clipName),
+            "anim result snapshot",
+          ),
+      },
+    );
+  }
+
+  function animAssign(
+    args: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const entityId = argString(args, "entity_id");
+    const rawClipName = argOptString(args, "clip_name");
+    const requestedClip =
+      rawClipName !== undefined && rawClipName.trim().length > 0
+        ? rawClipName.trim()
+        : null;
+    const autoPlay = argOptBoolean(args, "auto_play") ?? true;
+    return runAnimMutation(
+      "anim.assign",
+      args,
+      (bridge, guards) => {
+        if (typeof bridge.anim_studio_assign !== "function") {
+          throw storeError(
+            "animation mutation not available on this gateway (anim_studio_assign)",
+            EXPORT_NOT_AVAILABLE_CODE,
+          );
+        }
+        return bridge.anim_studio_assign(
+          entityId,
+          requestedClip ?? "",
+          autoPlay,
+          guards.expectedSceneId ?? null,
+          guards.expectedRevision ?? null,
+          guards.includeSnapshot,
+        );
+      },
+      {
+        echo: (result) => {
+          if (result.entity_id !== entityId) {
+            return `anim result entity_id '${String(result.entity_id)}' does not match requested '${entityId}'`;
+          }
+          if (result.clip !== requestedClip) {
+            return `anim result clip does not match requested '${requestedClip ?? "<clear>"}' for entity '${entityId}'`;
+          }
+          if (requestedClip !== null && result.clip_auto_play !== autoPlay) {
+            return `anim result clip_auto_play does not match requested ${autoPlay} for entity '${entityId}'`;
+          }
+          if (requestedClip === null && result.clip_auto_play !== null) {
+            return `anim result clip_auto_play must be null on clear for entity '${entityId}'`;
+          }
+          return null;
+        },
+        snapshot: (state) => {
+          const values = snapshotSpriteValues(state, entityId);
+          if (!values) {
+            return `anim result snapshot has no editor.Sprite2D binding for entity '${entityId}'`;
+          }
+          if (requestedClip !== null) {
+            if (values.clip !== requestedClip) {
+              return `anim result snapshot entity '${entityId}' clip does not match requested '${requestedClip}'`;
+            }
+            if (values.clip_auto_play !== autoPlay) {
+              return `anim result snapshot entity '${entityId}' clip_auto_play does not match requested ${autoPlay}`;
+            }
+            return null;
+          }
+          if ("clip" in values || "clip_auto_play" in values) {
+            return `anim result snapshot entity '${entityId}' binding keys survive a clear`;
+          }
+          return null;
+        },
+      },
+    );
+  }
+
   /** Graphic-session executors keyed by derived tool name. */
   const EXECUTORS: Record<string, Executor> = {
     discover,
@@ -2612,6 +3361,11 @@ export function createWebMcpAdapter(deps: WebMcpAdapterDeps): WebMcpAdapter {
     "asset.create_tile_layer": assetCreateTileLayer,
     "asset.paint_tile": assetPaintTile,
     "asset.erase_tile": assetEraseTile,
+    // TASK-795 guarded animation lane (open graphic session, Rust domain).
+    "anim.clip_list": animClipList,
+    "anim.clip_upsert": animClipUpsert,
+    "anim.marker_add": animMarkerAdd,
+    "anim.assign": animAssign,
     "scene.undo": async () => sceneUndo(),
     "playground.run": playgroundRun,
     "playground.snapshot": async () => playgroundSnapshot(),
@@ -3078,6 +3832,65 @@ const EXECUTOR_META: Record<string, ExecutorMeta> = {
         include_snapshot: { type: "boolean" },
       },
       required: ["logical_path", "layer_id", "x", "y"],
+    },
+  },
+  // TASK-795 guarded animation lane: the four animation tools
+  // derived from their passports' WebMcp surface run on the open
+  // graphic session through the Rust animation bridge (same model
+  // clip operations as GUI/CLI/MCP). No `path` argument — the open
+  // session is the scope, as on the rig lane.
+  "anim.clip_list": {
+    description:
+      "List the sprite animation clips of the open graphic session (TASK-795): scene identity, document revision and full clip definitions (frames, duration, loop, markers), same shapes CLI/MCP return. No path argument — the open session is the scope; pass its scene_id as expected_scene_id and revision as expected_revision to guarded anim mutations. clip_remove, clip_rename and marker_remove stay on the GUI/CLI/MCP channel.",
+    inputSchema: {
+      type: "object",
+      properties: { expected_scene_id: { type: "string" } },
+    },
+  },
+  "anim.clip_upsert": {
+    description:
+      "Create or replace one sprite animation clip in the open graphic session through the shared Rust model clip domain (same contract as GUI/CLI/MCP; `clip` is a full AnimationClip object). expected_scene_id is the scene_id from anim.clip_list (changed session -> typed session_changed, nothing mutated); expected_revision is its revision (stale -> typed revision_conflict, nothing mutated); include_snapshot returns the full next document as scene_state; the result is accredited only when its own delta/clip echo/snapshot confirm the stored definition. Renaming a shared clip is upserting its definition under the new name and re-assigning its entities with anim.assign.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        clip: { type: "object" },
+        expected_scene_id: { type: "string" },
+        expected_revision: { type: "string" },
+        include_snapshot: { type: "boolean" },
+      },
+      required: ["clip"],
+    },
+  },
+  "anim.marker_add": {
+    description:
+      "Add one timed marker to a sprite animation clip in the open graphic session through the shared Rust model clip domain (same contract as GUI/CLI/MCP). expected_scene_id is the scene_id from anim.clip_list (typed session_changed otherwise, nothing mutated); expected_revision is its revision (stale -> typed revision_conflict, nothing mutated); the marker must sit inside the clip cycle (typed invalid_input otherwise); include_snapshot returns the full next document as scene_state; the result is accredited only when its own delta/marker echo/snapshot confirm the added marker.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        clip_name: { type: "string" },
+        name: { type: "string" },
+        elapsed_ms: { type: "integer", minimum: 0 },
+        expected_scene_id: { type: "string" },
+        expected_revision: { type: "string" },
+        include_snapshot: { type: "boolean" },
+      },
+      required: ["clip_name", "name", "elapsed_ms"],
+    },
+  },
+  "anim.assign": {
+    description:
+      "Assign a sprite animation clip to an entity's editor.Sprite2D binding in the open graphic session through the shared Rust model domain (same contract as GUI/CLI/MCP); omit clip_name to clear the binding. auto_play defaults to true and is written with the clip (cleared with it). expected_scene_id is the scene_id from anim.clip_list (typed session_changed otherwise, nothing mutated); expected_revision is its revision (stale -> typed revision_conflict, nothing mutated); include_snapshot returns the full next document as scene_state; the result is accredited only when its own delta/binding echo/snapshot confirm the written binding.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        entity_id: { type: "string" },
+        clip_name: { type: "string" },
+        auto_play: { type: "boolean" },
+        expected_scene_id: { type: "string" },
+        expected_revision: { type: "string" },
+        include_snapshot: { type: "boolean" },
+      },
+      required: ["entity_id"],
     },
   },
   "playground.run": {

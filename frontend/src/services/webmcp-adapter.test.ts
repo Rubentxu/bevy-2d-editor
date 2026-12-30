@@ -1100,6 +1100,10 @@ async function loadWireContractGolden(): Promise<WireContractGolden> {
 // ── proof ───────────────────────────────────────────────────────────────────
 
 const EXPECTED_TOOL_NAMES_SORTED = [
+  "anim.assign",
+  "anim.clip_list",
+  "anim.clip_upsert",
+  "anim.marker_add",
   "asset.create_tile_layer",
   "asset.erase_tile",
   "asset.open",
@@ -1151,7 +1155,7 @@ async function main(): Promise<void> {
     derived,
     "catalog: generated entries equal capabilities.json derivation (order + passport ids)",
   );
-  eq(derived.length, 34, "catalog: 34 derived tools");
+  eq(derived.length, 38, "catalog: 38 derived tools");
 
   const session = makeFakeBridge();
   const gateway = createEditorGateway(session.bridge);
@@ -1215,7 +1219,7 @@ async function main(): Promise<void> {
   eq(
     [...client.tools.keys()].sort(),
     EXPECTED_TOOL_NAMES_SORTED,
-    "supported: exactly 39 tools registered (34 derived + 5 TASK-589 session build)",
+    "supported: exactly 43 tools registered (38 derived + 5 TASK-589 session build)",
   );
   eq(
     adapter.tools().length,
@@ -1224,27 +1228,27 @@ async function main(): Promise<void> {
   );
   eq(
     client.registerCalls,
-    39,
-    "supported: one registration per tool (34 derived + 5 session)",
+    43,
+    "supported: one registration per tool (38 derived + 5 session)",
   );
   eq(adapter.register(), true, "supported: second register() idempotent");
-  eq(client.tools.size, 39, "supported: still 39 tools after re-register");
+  eq(client.tools.size, 43, "supported: still 43 tools after re-register");
   eq(
     client.registerCalls,
-    39,
+    43,
     "supported: re-register made no duplicate registrations",
   );
 
   // discover / describe / capabilities.list over the derived catalog.
-  // TASK-628: 39 tools now exceed the default 20-item page; ask
+  // TASK-628: 43 tools now exceed the default 20-item page; ask
   // for one full page so the derivation checks below see every
   // derived entry (total is asserted separately).
   const discovered = await client.executeTool("discover", { limit: 100 });
   eq(discovered.ok, true, "discover: ok");
   eq(
     discovered.total,
-    39,
-    "discover: total 39 tools (34 derived + 5 session build)",
+    43,
+    "discover: total 43 tools (38 derived + 5 session build)",
   );
   check(
     (discovered.items as Array<Record<string, unknown>>).some(
@@ -1305,8 +1309,8 @@ async function main(): Promise<void> {
   eq(listed.ok, true, "capabilities.list: ok");
   eq(
     listed.total,
-    39,
-    "capabilities.list: total 39 (34 derived + 5 session build)",
+    43,
+    "capabilities.list: total 43 (38 derived + 5 session build)",
   );
   eq(
     (listed.items as Array<Record<string, unknown>>)[0].id,
@@ -2536,7 +2540,7 @@ async function main(): Promise<void> {
     "dispose: client tool registry empty (signal abort)",
   );
   eq(adapter.register(), true, "re-register after dispose: true");
-  eq(client.tools.size, 39, "re-register after dispose: 39 tools again");
+  eq(client.tools.size, 43, "re-register after dispose: 43 tools again");
   const rediscovered = await client.executeTool("discover", {});
   eq(rediscovered.ok, true, "re-register: tools callable again");
   adapter.dispose();
@@ -2628,7 +2632,7 @@ async function main(): Promise<void> {
   );
   eq(
     deferredCtx.tools.size,
-    39,
+    43,
     "TASK-499: generation 1 tools present while its promise is pending",
   );
   eq(
@@ -2638,14 +2642,14 @@ async function main(): Promise<void> {
   );
   eq(
     deferredCtx.registerCalls,
-    39,
+    43,
     "TASK-499: pending re-register made no duplicate registrations",
   );
   genAdapter.dispose();
   eq(deferredCtx.tools.size, 0, "TASK-499: dispose empties generation 1");
   eq(genAdapter.register(), true, "TASK-499: generation 2 register() true");
-  eq(deferredCtx.tools.size, 39, "TASK-499: generation 2 registers 39 tools");
-  const gen2Signals = deferredCtx.signals.slice(39);
+  eq(deferredCtx.tools.size, 43, "TASK-499: generation 2 registers 43 tools");
+  const gen2Signals = deferredCtx.signals.slice(43);
   deferredCtx.deferred[0].reject(
     new Error("late generation-1 registration failure"),
   );
@@ -2657,7 +2661,7 @@ async function main(): Promise<void> {
   );
   eq(
     deferredCtx.tools.size,
-    39,
+    43,
     "TASK-499: current generation tools survive a superseded rejection",
   );
   const gen2Discover = await deferredCtx.executeTool("discover", {});
@@ -2678,7 +2682,7 @@ async function main(): Promise<void> {
   genAdapter.dispose();
   const signalsBeforeGen4 = deferredCtx.signals.length;
   eq(genAdapter.register(), true, "TASK-499: generation 4 register() true");
-  eq(deferredCtx.tools.size, 39, "TASK-499: generation 4 registers 39 tools");
+  eq(deferredCtx.tools.size, 43, "TASK-499: generation 4 registers 43 tools");
   const gen4Signals = deferredCtx.signals.slice(signalsBeforeGen4);
   deferredCtx.deferred[1].resolve();
   await flushMicrotasks();
@@ -2688,7 +2692,7 @@ async function main(): Promise<void> {
   );
   eq(
     deferredCtx.tools.size,
-    39,
+    43,
     "TASK-499: current generation tools survive a superseded resolution",
   );
   genAdapter.dispose();
@@ -2709,7 +2713,7 @@ async function main(): Promise<void> {
   );
   eq(
     failingCtx.tools.size,
-    39,
+    43,
     "TASK-499: tools present before the current generation failure",
   );
   failingCtx.deferred[0].reject(
@@ -2733,8 +2737,8 @@ async function main(): Promise<void> {
   );
   eq(
     failingCtx.tools.size,
-    39,
-    "TASK-499: recovered generation registers 39 tools",
+    43,
+    "TASK-499: recovered generation registers 43 tools",
   );
   const recovered = await failingCtx.executeTool("discover", {});
   eq(recovered.ok, true, "TASK-499: recovered tools are callable");
@@ -2766,8 +2770,8 @@ async function main(): Promise<void> {
   );
   eq(
     syncCtx.tools.size,
-    39,
-    "TASK-499: recovered generation registers 39 tools after synchronous failure",
+    43,
+    "TASK-499: recovered generation registers 43 tools after synchronous failure",
   );
   syncAdapter.dispose();
 
@@ -5593,6 +5597,714 @@ async function main(): Promise<void> {
     malformedAdapter.dispose();
 
     levelAdapter.dispose();
+  }
+
+  // ── TASK-795: animation lane (anim.clip_list / anim.clip_upsert /
+  // anim.marker_add / anim.assign) over the open graphic session.
+  // The fake bridge below mirrors the Rust animation lane semantics
+  // (`preview_animation` `anim_studio_*_inner`): focused-scene
+  // session identity, revision CAS, clip validation messages, the
+  // shared typed error projection, snapshot state shape. Real-
+  // browser evidence lives in tests/webmcp-real-session.spec.ts;
+  // this node proof pins the adapter accreditation logic against
+  // Rust-shaped envelopes.
+  {
+    const animCatalog = WEBMCP_CATALOG.filter((entry) =>
+      entry.toolName.startsWith("anim."),
+    ).map((entry) => entry.toolName);
+    eq(
+      animCatalog,
+      ["anim.clip_upsert", "anim.clip_list", "anim.marker_add", "anim.assign"],
+      "795 catalog: exactly the four animation WebMCP tools (inventory order)",
+    );
+    eq(
+      WEBMCP_CATALOG.find((entry) => entry.toolName === "anim.clip_list")
+        ?.requiredPermission,
+      "project.read",
+      "795 catalog: anim.clip_list is project.read",
+    );
+    eq(
+      WEBMCP_CATALOG.find((entry) => entry.toolName === "anim.clip_upsert")
+        ?.requiredPermission,
+      "project.external-write",
+      "795 catalog: anim.clip_upsert requires external-write",
+    );
+
+    type FakeAnimClip = Record<string, unknown> & {
+      name: string;
+      frames: Array<Record<string, unknown>>;
+      frame_duration_ms: number;
+      markers: Array<{ name: string; elapsed_ms: number }>;
+    };
+    interface FakeAnimEntity {
+      id: string;
+      values: Record<string, unknown> | null;
+    }
+    const cloneAnim = <T>(value: T): T =>
+      JSON.parse(JSON.stringify(value)) as T;
+    const animSceneId = "t795-scene";
+    let animMutations = 0;
+    let animFocused = true;
+    const animClips = new Map<string, FakeAnimClip>();
+    const walkClip: FakeAnimClip = {
+      name: "walk",
+      atlas: "t795-atlas.png",
+      frames: [
+        { x: 0, y: 0, w: 64, h: 64 },
+        { x: 64, y: 0, w: 64, h: 64 },
+        { x: 128, y: 0, w: 64, h: 64 },
+        { x: 192, y: 0, w: 64, h: 64 },
+      ],
+      frame_duration_ms: 400,
+      loop: true,
+      markers: [{ name: "step", elapsed_ms: 400 }],
+    };
+    animClips.set("walk", cloneAnim(walkClip));
+    const animEntities: FakeAnimEntity[] = [
+      {
+        id: "t795-a",
+        values: { asset: "t795-atlas.png", clip: "walk", clip_auto_play: true },
+      },
+      {
+        id: "t795-b",
+        values: {
+          asset: "t795-atlas.png",
+          clip: "walk",
+          clip_auto_play: false,
+        },
+      },
+      { id: "sign", values: null },
+    ];
+    const animRevisionOf = (): string => `${animSceneId}@${animMutations}`;
+    const animDocState = (): Record<string, unknown> => ({
+      version: "0.1",
+      scene_id: animSceneId,
+      name: animSceneId,
+      entities: animEntities.map((entity) => ({
+        id: entity.id,
+        components:
+          entity.values === null
+            ? [{ type_id: "editor.Transform2D", values: {} }]
+            : [
+                {
+                  type_id: "editor.Sprite2D",
+                  values: cloneAnim(entity.values),
+                },
+              ],
+      })),
+      animation_clips: [...animClips.values()].map((clip) => cloneAnim(clip)),
+    });
+    const animError = (error: Record<string, unknown>): string =>
+      JSON.stringify({ ok: false, error });
+    const validateFakeClip = (clip: FakeAnimClip): string | null => {
+      if (clip.name.trim().length === 0) {
+        return "animation clip name must not be empty";
+      }
+      if (clip.frames.length === 0) {
+        return `animation clip '${clip.name}' must define at least one frame`;
+      }
+      if (clip.frame_duration_ms === 0) {
+        return `animation clip '${clip.name}' frame duration must be greater than zero`;
+      }
+      const cycle = clip.frame_duration_ms * clip.frames.length;
+      const seen = new Set<string>();
+      for (const marker of clip.markers) {
+        if (marker.name.trim().length === 0) {
+          return `animation clip '${clip.name}' has a marker with an empty name`;
+        }
+        if (seen.has(marker.name.trim())) {
+          return `animation clip '${clip.name}' has duplicate marker '${marker.name.trim()}'`;
+        }
+        seen.add(marker.name.trim());
+        if (marker.elapsed_ms >= cycle) {
+          return `animation clip '${clip.name}' marker '${marker.name.trim()}' at ${marker.elapsed_ms} ms is outside the clip cycle (${cycle} ms)`;
+        }
+      }
+      return null;
+    };
+    type AnimGuard = { before: string } | { refused: string };
+    const animGuard = (
+      expectedSceneId: string | null | undefined,
+      expectedRevision: string | null | undefined,
+    ): AnimGuard => {
+      if (!animFocused) {
+        return {
+          refused: animError({
+            code: "session_changed",
+            message:
+              "no scene is open in the graphic session; nothing was mutated",
+            expected_scene_id: expectedSceneId ?? null,
+            actual_scene_id: null,
+          }),
+        };
+      }
+      if (expectedSceneId != null && expectedSceneId !== animSceneId) {
+        return {
+          refused: animError({
+            code: "session_changed",
+            message:
+              "graphic session changed: expected scene differs; nothing was mutated",
+            expected_scene_id: expectedSceneId,
+            actual_scene_id: animSceneId,
+          }),
+        };
+      }
+      const before = animRevisionOf();
+      if (expectedRevision != null && expectedRevision !== before) {
+        return {
+          refused: animError({
+            code: "revision_conflict",
+            message:
+              "animation studio revision conflict; refusing to overwrite",
+            expected_revision: expectedRevision,
+            actual_revision: before,
+          }),
+        };
+      }
+      return { before };
+    };
+    const animSuccess = (
+      before: string,
+      changedSection: string,
+      includeSnapshot: boolean,
+      extra: Record<string, unknown>,
+    ): string => {
+      animMutations += 1;
+      const after = animRevisionOf();
+      return JSON.stringify({
+        ok: true,
+        revision: after,
+        scene_id: animSceneId,
+        delta: {
+          before_revision: before,
+          after_revision: after,
+          changed: [changedSection],
+        },
+        response_mode: includeSnapshot ? "snapshot" : "delta",
+        ...extra,
+        ...(includeSnapshot ? { state: animDocState() } : {}),
+      });
+    };
+    const animBridge: WindowWithBridge = {
+      get_anim_studio: () => {
+        if (!animFocused) {
+          return JSON.stringify({
+            ok: true,
+            scene_id: null,
+            revision: null,
+            clips: [],
+          });
+        }
+        return JSON.stringify({
+          ok: true,
+          scene_id: animSceneId,
+          revision: animRevisionOf(),
+          clips: [...animClips.values()].map((clip) => cloneAnim(clip)),
+        });
+      },
+      anim_studio_upsert_clip: (
+        clipJson: string,
+        expectedSceneId?: string | null,
+        expectedRevision?: string | null,
+        includeSnapshot?: boolean,
+      ) => {
+        const guard = animGuard(expectedSceneId, expectedRevision);
+        if ("refused" in guard) return guard.refused;
+        let clip: FakeAnimClip;
+        try {
+          clip = JSON.parse(clipJson) as FakeAnimClip;
+        } catch (error) {
+          return animError({
+            code: "invalid_input",
+            message: `--clip is not an AnimationClip: ${String(error)}`,
+          });
+        }
+        const problem = validateFakeClip(clip);
+        if (problem !== null) {
+          return animError({ code: "invalid_input", message: problem });
+        }
+        const previous = animClips.get(clip.name) ?? null;
+        if (
+          previous !== null &&
+          JSON.stringify(previous) === JSON.stringify(clip)
+        ) {
+          return animError({
+            code: "effect_no_op",
+            message:
+              "anim.clip_upsert made no change: the document is unchanged; nothing was committed",
+          });
+        }
+        animClips.set(clip.name, cloneAnim(clip));
+        return animSuccess(
+          guard.before,
+          "animation_clips",
+          includeSnapshot ?? false,
+          {
+            clip: cloneAnim(clip),
+            previous_clip: previous === null ? null : cloneAnim(previous),
+          },
+        );
+      },
+      anim_studio_marker_add: (
+        clipName: string,
+        markerName: string,
+        elapsedMs: number,
+        expectedSceneId?: string | null,
+        expectedRevision?: string | null,
+        includeSnapshot?: boolean,
+      ) => {
+        const guard = animGuard(expectedSceneId, expectedRevision);
+        if ("refused" in guard) return guard.refused;
+        const existing = animClips.get(clipName);
+        if (!existing) {
+          return animError({
+            code: "not_found",
+            message: `scene not found: ${clipName}`,
+          });
+        }
+        const updated = cloneAnim(existing);
+        updated.markers.push({ name: markerName, elapsed_ms: elapsedMs });
+        const problem = validateFakeClip(updated);
+        if (problem !== null) {
+          return animError({ code: "invalid_input", message: problem });
+        }
+        animClips.set(clipName, updated);
+        return animSuccess(
+          guard.before,
+          "animation_clips",
+          includeSnapshot ?? false,
+          {
+            clip: cloneAnim(updated),
+            marker: { name: markerName, elapsed_ms: elapsedMs },
+          },
+        );
+      },
+      anim_studio_assign: (
+        entityId: string,
+        clipName: string,
+        autoPlay: boolean,
+        expectedSceneId?: string | null,
+        expectedRevision?: string | null,
+        includeSnapshot?: boolean,
+      ) => {
+        const guard = animGuard(expectedSceneId, expectedRevision);
+        if ("refused" in guard) return guard.refused;
+        const trimmed = clipName.trim();
+        const target = trimmed.length === 0 ? null : trimmed;
+        if (target !== null && !animClips.has(target)) {
+          return animError({
+            code: "not_found",
+            message: `scene not found: ${target}`,
+          });
+        }
+        const entity = animEntities.find((c) => c.id === entityId);
+        if (!entity) {
+          return animError({
+            code: "not_found",
+            message: `scene not found: ${entityId}`,
+          });
+        }
+        if (entity.values === null) {
+          return animError({
+            code: "invalid_input",
+            message: `entity '${entityId}' has no editor.Sprite2D component`,
+          });
+        }
+        const previousClip = (entity.values.clip as string | undefined) ?? null;
+        const previousAutoPlay =
+          (entity.values.clip_auto_play as boolean | undefined) ?? null;
+        if (
+          previousClip === target &&
+          (target === null || previousAutoPlay === autoPlay)
+        ) {
+          return animError({
+            code: "effect_no_op",
+            message:
+              "anim.assign made no change: the document is unchanged; nothing was committed",
+          });
+        }
+        if (target === null) {
+          delete entity.values.clip;
+          delete entity.values.clip_auto_play;
+        } else {
+          entity.values.clip = target;
+          entity.values.clip_auto_play = autoPlay;
+        }
+        return animSuccess(guard.before, "entities", includeSnapshot ?? false, {
+          entity_id: entityId,
+          clip: target,
+          clip_auto_play: target === null ? null : autoPlay,
+          previous_clip: previousClip,
+          previous_clip_auto_play: previousAutoPlay,
+        });
+      },
+    };
+
+    const animGateway = createEditorGateway(animBridge);
+    const animClient = new FakeModelContext();
+    const animAdapter = createWebMcpAdapter({
+      gateway: animGateway,
+      modelContext: animClient,
+    });
+    eq(animAdapter.register(), true, "795 adapter: registration ok");
+    check(
+      animClient.tools.has("anim.clip_list") &&
+        animClient.tools.has("anim.clip_upsert") &&
+        animClient.tools.has("anim.marker_add") &&
+        animClient.tools.has("anim.assign"),
+      "795 adapter: four animation tools registered",
+    );
+    // AC3 permission, identified by channel: describe exposes the
+    // passport permission each animation tool requires (advisory on
+    // WebMCP; enforcement is the MCP server's --read-only gate).
+    const describedList = await animClient.executeTool("describe", {
+      id: "anim.clip_list",
+    });
+    eq(describedList.ok, true, "795 describe list: ok");
+    eq(describedList.effect, "read", "795 describe list: read effect");
+    eq(
+      describedList.required_permission,
+      "project.read",
+      "795 describe list: project.read permission",
+    );
+    const describedAssign = await animClient.executeTool("describe", {
+      id: "anim.assign",
+    });
+    eq(
+      describedAssign.required_permission,
+      "project.external-write",
+      "795 describe assign: project.external-write permission",
+    );
+    check(
+      !animClient.tools.has("anim.clip_remove") &&
+        !animClient.tools.has("anim.clip_rename") &&
+        !animClient.tools.has("anim.marker_remove"),
+      "795 adapter: clip_remove/clip_rename/marker_remove stay on GUI/CLI/MCP channels",
+    );
+
+    // Initial read: the shared clip both entities are bound to.
+    const listed = await animClient.executeTool("anim.clip_list", {});
+    eq(listed.ok, true, "795 clip_list: ok");
+    eq(listed.scene_id, animSceneId, "795 clip_list: scene identity");
+    eq(listed.revision, "t795-scene@0", "795 clip_list: session revision");
+    const listedClips = listed.clips as Record<string, unknown>[];
+    eq(listedClips.length, 1, "795 clip_list: one clip");
+    eq(listedClips[0].name, "walk", "795 clip_list: shared clip name");
+    const walkFromList = cloneAnim(listedClips[0]) as FakeAnimClip;
+
+    // clip_list session guard: another scene identity refuses typed.
+    const wrongListSession = await animClient.executeTool("anim.clip_list", {
+      expected_scene_id: "other-scene",
+    });
+    eq(wrongListSession.ok, false, "795 clip_list wrong session: refused");
+    eq(
+      (wrongListSession.error as Record<string, unknown>).cause,
+      "session_changed",
+      "795 clip_list wrong session: typed session_changed",
+    );
+    eq(
+      (wrongListSession.error as Record<string, unknown>).actual_scene_id,
+      animSceneId,
+      "795 clip_list wrong session: actual scene named",
+    );
+
+    // AC1 rename flow: upsert the shared clip under its new name,
+    // add its second marker, and re-assign both entities — each
+    // step chained on the revision the previous envelope returned.
+    const runClip: FakeAnimClip = { ...walkFromList, name: "run" };
+    const upserted = await animClient.executeTool("anim.clip_upsert", {
+      clip: runClip,
+      expected_scene_id: animSceneId,
+      expected_revision: "t795-scene@0",
+      include_snapshot: true,
+    });
+    eq(upserted.ok, true, "795 upsert run: ok");
+    eq(
+      (upserted.clip as Record<string, unknown>).name,
+      "run",
+      "795 upsert run: clip echo names the renamed clip",
+    );
+    eq(upserted.previous_clip, null, "795 upsert run: no previous clip");
+    eq(
+      (upserted.delta as Record<string, unknown>).changed,
+      ["animation_clips"],
+      "795 upsert run: delta names the animation_clips section",
+    );
+    const upsertSnapshotClips = (
+      upserted.scene_state as Record<string, unknown>
+    ).animation_clips as Record<string, unknown>[];
+    check(
+      upsertSnapshotClips.some((clip) => clip.name === "run"),
+      "795 upsert run: snapshot shows the renamed clip",
+    );
+    eq(upserted.revision, "t795-scene@1", "795 upsert run: revision moved");
+
+    const marked = await animClient.executeTool("anim.marker_add", {
+      clip_name: "run",
+      name: "beat",
+      elapsed_ms: 1200,
+      expected_scene_id: animSceneId,
+      expected_revision: "t795-scene@1",
+      include_snapshot: true,
+    });
+    eq(marked.ok, true, "795 marker_add beat: ok");
+    eq(
+      (marked.marker as Record<string, unknown>).name,
+      "beat",
+      "795 marker_add beat: marker echo",
+    );
+    eq(marked.revision, "t795-scene@2", "795 marker_add beat: revision moved");
+
+    const assignedA = await animClient.executeTool("anim.assign", {
+      entity_id: "t795-a",
+      clip_name: "run",
+      auto_play: true,
+      expected_scene_id: animSceneId,
+      expected_revision: "t795-scene@2",
+    });
+    eq(assignedA.ok, true, "795 assign a: ok");
+    eq(assignedA.clip, "run", "795 assign a: binding echo");
+    eq(assignedA.previous_clip, "walk", "795 assign a: previous binding named");
+    eq(
+      (assignedA.delta as Record<string, unknown>).changed,
+      ["entities"],
+      "795 assign a: delta names the entities section",
+    );
+    const assignedB = await animClient.executeTool("anim.assign", {
+      entity_id: "t795-b",
+      clip_name: "run",
+      auto_play: false,
+      expected_scene_id: animSceneId,
+      expected_revision: "t795-scene@3",
+      include_snapshot: true,
+    });
+    eq(assignedB.ok, true, "795 assign b: ok");
+    const snapshotEntities = (assignedB.scene_state as Record<string, unknown>)
+      .entities as Record<string, unknown>[];
+    const snapshotValues = (id: string): Record<string, unknown> => {
+      const entity = snapshotEntities.find((c) => c.id === id);
+      const components = entity?.components as Record<string, unknown>[];
+      return (components[0].values as Record<string, unknown>) ?? {};
+    };
+    eq(
+      snapshotValues("t795-a").clip,
+      "run",
+      "795 assign b snapshot: a bound to run",
+    );
+    eq(
+      snapshotValues("t795-b").clip_auto_play,
+      false,
+      "795 assign b snapshot: b auto_play written",
+    );
+    eq(assignedB.revision, "t795-scene@4", "795 assign b: revision moved");
+
+    const relisted = await animClient.executeTool("anim.clip_list", {});
+    const relistedClips = relisted.clips as Record<string, unknown>[];
+    const relistedRun = relistedClips.find((clip) => clip.name === "run");
+    eq(
+      relistedRun?.markers,
+      [
+        { name: "step", elapsed_ms: 400 },
+        { name: "beat", elapsed_ms: 1200 },
+      ],
+      "795 relist: run carries both markers in authored order",
+    );
+
+    // AC3 stale revision: the pre-rename revision is caducada.
+    const stale = await animClient.executeTool("anim.marker_add", {
+      clip_name: "run",
+      name: "late",
+      elapsed_ms: 100,
+      expected_scene_id: animSceneId,
+      expected_revision: "t795-scene@0",
+    });
+    eq(stale.ok, false, "795 stale marker_add: refused");
+    eq(
+      (stale.error as Record<string, unknown>).cause,
+      "revision_conflict",
+      "795 stale marker_add: typed revision_conflict",
+    );
+
+    // AC3 session change: another scene identity refuses typed
+    // session_changed and mutates nothing.
+    const wrongSession = await animClient.executeTool("anim.assign", {
+      entity_id: "t795-a",
+      clip_name: "walk",
+      expected_scene_id: "other-scene",
+      expected_revision: "t795-scene@4",
+    });
+    eq(wrongSession.ok, false, "795 wrong-session assign: refused");
+    eq(
+      (wrongSession.error as Record<string, unknown>).cause,
+      "session_changed",
+      "795 wrong-session assign: typed session_changed",
+    );
+    const afterWrong = await animClient.executeTool("anim.clip_list", {});
+    eq(
+      afterWrong.revision,
+      "t795-scene@4",
+      "795 wrong-session assign: revision unchanged",
+    );
+
+    // Domain rejections keep the native typed causes/messages.
+    const unknownClip = await animClient.executeTool("anim.marker_add", {
+      clip_name: "ghost",
+      name: "beat",
+      elapsed_ms: 100,
+      expected_scene_id: animSceneId,
+      expected_revision: "t795-scene@4",
+    });
+    eq(unknownClip.ok, false, "795 marker_add unknown clip: refused");
+    eq(
+      (unknownClip.error as Record<string, unknown>).cause,
+      "not_found",
+      "795 marker_add unknown clip: typed not_found",
+    );
+    eq(
+      (unknownClip.error as Record<string, unknown>).message,
+      "scene not found: ghost",
+      "795 marker_add unknown clip: native message",
+    );
+    const outsideCycle = await animClient.executeTool("anim.marker_add", {
+      clip_name: "run",
+      name: "late",
+      elapsed_ms: 1600,
+      expected_scene_id: animSceneId,
+      expected_revision: "t795-scene@4",
+    });
+    eq(outsideCycle.ok, false, "795 marker_add outside cycle: refused");
+    eq(
+      (outsideCycle.error as Record<string, unknown>).cause,
+      "invalid_input",
+      "795 marker_add outside cycle: typed invalid_input",
+    );
+    check(
+      String((outsideCycle.error as Record<string, unknown>).message).includes(
+        "outside the clip cycle (1600 ms)",
+      ),
+      "795 marker_add outside cycle: validate message names the cycle",
+    );
+    const unknownAssign = await animClient.executeTool("anim.assign", {
+      entity_id: "t795-a",
+      clip_name: "ghost",
+      expected_scene_id: animSceneId,
+      expected_revision: "t795-scene@4",
+    });
+    eq(unknownAssign.ok, false, "795 assign unknown clip: refused");
+    eq(
+      (unknownAssign.error as Record<string, unknown>).cause,
+      "not_found",
+      "795 assign unknown clip: typed not_found",
+    );
+    const invalidUpsert = await animClient.executeTool("anim.clip_upsert", {
+      clip: { ...runClip, frames: [] },
+      expected_scene_id: animSceneId,
+      expected_revision: "t795-scene@4",
+    });
+    eq(invalidUpsert.ok, false, "795 upsert invalid clip: refused");
+    eq(
+      (invalidUpsert.error as Record<string, unknown>).code,
+      "invalid_input",
+      "795 upsert invalid clip: invalid_input code",
+    );
+
+    // Identical upsert: effect_no_op, never a confirmed change.
+    const noopRun = (
+      (await animClient.executeTool("anim.clip_list", {})).clips as Record<
+        string,
+        unknown
+      >[]
+    ).find((clip) => clip.name === "run");
+    const noop = await animClient.executeTool("anim.clip_upsert", {
+      clip: noopRun,
+      expected_scene_id: animSceneId,
+      expected_revision: "t795-scene@4",
+    });
+    eq(noop.ok, false, "795 identical upsert: refused");
+    eq(
+      (noop.error as Record<string, unknown>).cause,
+      "effect_no_op",
+      "795 identical upsert: typed effect_no_op",
+    );
+
+    // Clear: omitting clip_name removes both binding keys.
+    const cleared = await animClient.executeTool("anim.assign", {
+      entity_id: "t795-a",
+      expected_scene_id: animSceneId,
+      expected_revision: "t795-scene@4",
+      include_snapshot: true,
+    });
+    eq(cleared.ok, true, "795 assign clear: ok");
+    eq(cleared.clip, null, "795 assign clear: clip echo null");
+    eq(cleared.clip_auto_play, null, "795 assign clear: auto_play echo null");
+    const clearedEntities = (cleared.scene_state as Record<string, unknown>)
+      .entities as Record<string, unknown>[];
+    const clearedA = clearedEntities.find((c) => c.id === "t795-a");
+    const clearedValues = (clearedA?.components as Record<string, unknown>[])[0]
+      .values as Record<string, unknown>;
+    check(
+      !("clip" in clearedValues) && !("clip_auto_play" in clearedValues),
+      "795 assign clear: snapshot binding keys removed",
+    );
+
+    // Missing export and malformed bridge replies are never ok.
+    const noAnimClient = new FakeModelContext();
+    const noAnimAdapter = createWebMcpAdapter({
+      gateway: createEditorGateway({} as WindowWithBridge),
+      modelContext: noAnimClient,
+    });
+    noAnimAdapter.register();
+    const missingExport = await noAnimClient.executeTool("anim.assign", {
+      entity_id: "t795-a",
+      clip_name: "run",
+    });
+    eq(missingExport.ok, false, "795 missing export assign: refused");
+    eq(
+      (missingExport.error as Record<string, unknown>).cause,
+      "export_not_available",
+      "795 missing export assign: typed export_not_available",
+    );
+    noAnimAdapter.dispose();
+
+    const malformedAnimClient = new FakeModelContext();
+    const malformedAnimAdapter = createWebMcpAdapter({
+      gateway: createEditorGateway({
+        ...animBridge,
+        anim_studio_marker_add: () => "not json",
+      }),
+      modelContext: malformedAnimClient,
+    });
+    malformedAnimAdapter.register();
+    const malformedAnim = await malformedAnimClient.executeTool(
+      "anim.marker_add",
+      { clip_name: "run", name: "x", elapsed_ms: 1 },
+    );
+    eq(malformedAnim.ok, false, "795 malformed marker_add: never ok");
+    eq(
+      (malformedAnim.error as Record<string, unknown>).cause,
+      "malformed_anim_result",
+      "795 malformed marker_add: typed malformed_anim_result",
+    );
+    malformedAnimAdapter.dispose();
+
+    // No scene focused: clip_list refuses typed session_changed
+    // with an explicit null actual scene (never an empty success).
+    animFocused = false;
+    const noScene = await animClient.executeTool("anim.clip_list", {});
+    eq(noScene.ok, false, "795 clip_list no scene: refused");
+    eq(
+      (noScene.error as Record<string, unknown>).cause,
+      "session_changed",
+      "795 clip_list no scene: typed session_changed",
+    );
+    eq(
+      (noScene.error as Record<string, unknown>).actual_scene_id,
+      null,
+      "795 clip_list no scene: actual scene null",
+    );
+    animFocused = true;
+
+    animAdapter.dispose();
   }
 
   console.log(`WEBMCP NODE PROOF: PASS (${assertions} assertions)`);

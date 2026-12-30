@@ -1119,8 +1119,7 @@ pub fn anim_studio_marker_add_inner(
                 name: marker_name_owned.clone(),
                 elapsed_ms,
             });
-            clip.validate()
-                .map_err(|message| AnimClipPublicError::invalid_input(message))?;
+            clip.validate().map_err(AnimClipPublicError::invalid_input)?;
             let updated = clip.clone();
             doc.set_animation_clips(clips);
             Ok(serde_json::json!({
