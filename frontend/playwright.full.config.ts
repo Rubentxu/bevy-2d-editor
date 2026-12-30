@@ -89,6 +89,10 @@ import { definePlaywrightConfig } from "./playwright.factory.ts";
  *   parallel languages, pseudo HUD estimate vs real, Volver preserves
  *   key/screen, PO batch roundtrip; serialized next to the studio
  *   specs it exercises).
+ *   TASK-778 adds the untagged task778-screen-flow-window focal spec
+ *   here (menu/pause flow studio: graph selection, valid transition
+ *   edit, save/reopen roundtrip, broken-link save gate, keyboard
+ *   preview; serialized next to the studio specs).
  * - `tasks`: the former cohort-tasks default-viewport untagged specs
  *   plus the two TASK-340 specs (formerly orphaned: no pipeline line
  *   referenced them or their config). TASK-449 adds the untagged
@@ -240,6 +244,7 @@ export default definePlaywrightConfig({
         "task793-capability-consultation.spec.ts",
         "task785-character-recipe.spec.ts",
         "task790-studio-cost.spec.ts",
+        "task778-screen-flow-window.spec.ts",
       ],
       workers: 1,
     },
