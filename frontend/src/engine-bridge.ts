@@ -1824,6 +1824,57 @@ async function doInitEngine(
   bridgeApi.illumination_destinations = () => wasm.illumination_destinations();
   bridgeApi.illumination_apply = (destinationId: string) =>
     wasm.illumination_apply(destinationId);
+  // ── HUD Localization window (TASK-777) ────────────────────────────────
+  // Thin wrappers over the wasm_localization_hud exports. Every catalog
+  // decision (key tree, parallel resolve + fallback, placeholder gaps,
+  // pseudolocalized HUD layout, batch import/export, revision-guarded
+  // writes) lives in Rust (`LocalizationService`); the panel only
+  // forwards search/selection/params and renders. The session is not
+  // document state, so no scene-changed signal is emitted. A missing
+  // WASM export answers the structured unavailable error instead of
+  // throwing (TASK-459 registered-means-callable pattern).
+  const localizationHudCall =
+    (name: string) =>
+    (...args: unknown[]) => {
+      const fn = wasm?.[name];
+      if (typeof fn !== "function") {
+        return JSON.stringify({
+          ok: false,
+          error: {
+            code: "bridge_unavailable",
+            message: `localization HUD bridge export ${name} unavailable`,
+          },
+        });
+      }
+      return fn(...args);
+    };
+  registerBridgeBinding(
+    "localization_hud_get",
+    localizationHudCall("localization_hud_get"),
+  );
+  registerBridgeBinding(
+    "localization_hud_set_translation",
+    (key: string, locale: string, text: string, expectedRevision: number) =>
+      localizationHudCall("localization_hud_set_translation")(
+        key,
+        locale,
+        text,
+        BigInt(Math.max(0, Math.trunc(expectedRevision))),
+      ),
+  );
+  registerBridgeBinding(
+    "localization_hud_export",
+    localizationHudCall("localization_hud_export"),
+  );
+  registerBridgeBinding(
+    "localization_hud_import",
+    (text: string, format: string, expectedRevision: number) =>
+      localizationHudCall("localization_hud_import")(
+        text,
+        format,
+        BigInt(Math.max(0, Math.trunc(expectedRevision))),
+      ),
+  );
 
   // ── Play/Stop Mode (build-and-run-loop) ──────────────────────────────────
   bridgeApi.enter_play_mode = () => wasm.enter_play_mode();

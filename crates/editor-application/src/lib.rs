@@ -126,4 +126,8 @@ pub use transaction::{ChangeSetSummary, KernelError, TransactionKernel};
 
 // v0.93 PR1: Importer registry
 pub use importer_registry::ImporterRegistry;
-pub use localization_service::{LocalizationService, LocalizationServiceError, PseudoHudPreview};
+pub use localization_service::{
+    HudLayoutView, ImportOutcome, LocaleComparison, LocalePseudoPreview, LocalizationService,
+    LocalizationServiceError, LocalizationWindowRequest, LocalizationWindowView, MeasurementKind,
+    PseudoHudPreview, PseudoPreviewView, SelectedKeyView, WindowKeyRow, hud_review_catalog,
+};

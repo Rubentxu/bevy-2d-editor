@@ -92,6 +92,7 @@ mod wasm_layer;
 pub mod wasm_physics_studio;
 mod wasm_preview;
 mod wasm_recipes;
+pub mod wasm_localization_hud;
 pub mod wasm_rig_studio;
 mod wasm_scene_instance;
 pub mod wasm_sprite_studio;
