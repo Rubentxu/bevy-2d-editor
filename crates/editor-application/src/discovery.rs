@@ -3005,6 +3005,7 @@ mod tests {
             effective_parameters: json!({}),
             seed: Some(42),
             target_path: None,
+            character_preview: None,
             notes: Vec::new(),
         }
     }
