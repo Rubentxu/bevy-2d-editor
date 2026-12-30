@@ -1,41 +1,42 @@
 {
+  "hostLoadNote": "host load during measurement is recorded by the operator in the task evidence; external (Playwright) timings include driver round-trips and host contention, the in-app recorder lane (mount to first frame) is the phase metric",
   "task": "TASK-790",
-  "candidateRevision": "24c7e7763c230842f7013bbc454bb447155c18ea",
+  "candidateRevision": "2da64898d1af7487349c01c7bea8c7c10bbb1c3f",
   "baselineRevision": "f8c3866",
   "scene": "task790-studio-cost (hero790)",
   "alternations": 30,
-  "measuredAt": "2026-12-30T06:54:23.983Z",
+  "measuredAt": "2026-12-30T07:05:24.750Z",
   "machine": "same machine for baseline and candidate lanes",
   "candidate": {
     "openMsExternal": {
       "initial": {
         "n": 1,
-        "min": 1142,
-        "p50": 1142,
-        "p95": 1142,
-        "max": 1142
+        "min": 760,
+        "p50": 760,
+        "p95": 760,
+        "max": 760
       },
       "hot": {
         "n": 29,
-        "min": 390,
-        "p50": 627,
-        "p95": 940,
-        "max": 1030
+        "min": 403,
+        "p50": 611,
+        "p95": 1163,
+        "max": 1229
       },
       "all": {
         "n": 30,
-        "min": 390,
-        "p50": 627,
-        "p95": 1030,
-        "max": 1142
+        "min": 403,
+        "p50": 611,
+        "p95": 1163,
+        "max": 1229
       }
     },
-    "initialOpenDiag": "p50 13.1 ms · p95 13.1 ms (n=1)",
-    "hotOpenDiag": "p50 8.0 ms · p95 12.1 ms (n=30)",
-    "bridgeCallsPerOpenDiag": "p50 3.0 calls · p95 3.0 calls (n=31)",
-    "bridgeCallsSessionDiag": "275",
-    "responseBytesDiag": "p50 168.0 bytes · p95 169.0 bytes (n=67)",
-    "slowFramesDiag": "60 / 67",
+    "initialOpenDiag": "p50 7.6 ms · p95 7.6 ms (n=1)",
+    "hotOpenDiag": "p50 8.0 ms · p95 8.9 ms (n=29)",
+    "bridgeCallsPerOpenDiag": "p50 3.0 calls · p95 6.0 calls (n=30)",
+    "bridgeCallsSessionDiag": "265",
+    "responseBytesDiag": "p50 168.0 bytes · p95 169.0 bytes (n=66)",
+    "slowFramesDiag": "61 / 66",
     "residualAfterClose": 0,
     "samplingStateAfterClose": "active",
     "gpuTimeMs": null,
@@ -49,41 +50,41 @@
     "openMsExternal": {
       "initial": {
         "n": 1,
-        "min": 308,
-        "p50": 308,
-        "p95": 308,
-        "max": 308
+        "min": 803,
+        "p50": 803,
+        "p95": 803,
+        "max": 803
       },
       "hot": {
         "n": 29,
-        "min": 130,
-        "p50": 227,
-        "p95": 347,
-        "max": 353
+        "min": 318,
+        "p50": 475,
+        "p95": 747,
+        "max": 809
       },
       "all": {
         "n": 30,
-        "min": 130,
-        "p50": 227,
-        "p95": 347,
-        "max": 353
+        "min": 318,
+        "p50": 475,
+        "p95": 803,
+        "max": 809
       }
     },
     "previewMetricsPayloadBytes": {
       "n": 30,
       "min": 162,
-      "p50": 166,
-      "p95": 167,
-      "max": 167
+      "p50": 167,
+      "p95": 168,
+      "max": 168
     },
     "frameTimesMs": {
       "n": 30,
-      "min": 50.200005,
-      "p50": 55.588886,
-      "p95": 87.63334,
-      "max": 87.75
+      "min": 49.32727,
+      "p50": 56.936363,
+      "p95": 91.833336,
+      "max": 94.31666
     },
-    "slowFrames": 30,
+    "slowFrames": 29,
     "sampledFrames": 30,
     "bridgeCallsPerOpen": null
   }
