@@ -1,9 +1,11 @@
 ---
 id: TASK-762
 title: Seleccionar y corregir una clave de rotación desde la pista
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - mcode-goal
 created_date: '2026-12-29T10:45:56Z'
+updated_date: '2026-12-30T04:22:23Z'
 labels:
   - estudios-2d
   - animación
