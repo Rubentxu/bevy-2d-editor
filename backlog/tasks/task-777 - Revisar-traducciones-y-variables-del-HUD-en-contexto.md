@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - mcode-goal
 created_date: '2026-12-29T10:46:00Z'
-updated_date: '2026-12-30T09:53:11Z'
+updated_date: '2026-12-30T10:12:15Z'
 labels:
   - estudios-2d
   - localización
@@ -47,6 +47,14 @@ created: 2026-12-30T09:53:11Z
 ---
 
 Claim mcode-777: reserved by mcode-goal on branch mcode/task-777 (worktree /var/tmp/mcode-777) from origin/main 39610a6. Implementing AC1-3: dedicated HUD localization window + public Rust adapter roundtrip.
+
+---
+
+created: 2026-12-30T10:12:15Z
+
+---
+
+Implementation evidence (branch mcode/task-777, base origin/main 39610a6): claim 5c8c658; Rust adapter+WASM bridge 1cc2ef7; HUD window UI 83f2968; spec wiring+inventory 2d47cec. Focal verification: bld rust cargo test -p editor-semantic-cohort --test localization_service = 8 passed (3 TASK-227 + 5 TASK-777: two-language roundtrip import/resolve/report/export, lost variable names key, stale revision no-overwrite, idempotent reimport, window view tree/search/pseudo estimate); editor-model localization 13 passed; wasm32 lib check editor-bevy passed; bld e2e playwright.task777 = 2 passed (24.0s on committed tree); tsc/prettier/node-proofs quick/budget --check/inventory union pin PASS. NOT_RUN: full PipelineK/workspace battery, SDK/MCP/DSL/WebMCP dispatch, Bevy-shaped HUD measurement (canvas real measure labelled), browser stale-write lane (proven in Rust tests). No push/merge/close by implementer.
 
 ---
 <!-- COMMENTS:END -->
