@@ -7619,3 +7619,55 @@ input[type="checkbox"][data-testid="clip-loop-input"] {
     max-width: none;
   }
 }
+
+/* TASK-786: shared ChangeSet review diff (ChangeSetDiffView). */
+.csdiff {
+  margin: 6px 0;
+  font-size: 12px;
+}
+.csdiff-route {
+  margin: 2px 0;
+  opacity: 0.85;
+}
+.csdiff-entity {
+  margin: 4px 0;
+}
+.csdiff-entity-head {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.csdiff-jump {
+  font-size: 11px;
+  padding: 1px 8px;
+  cursor: pointer;
+}
+.csdiff-fields {
+  margin: 2px 0 2px 14px;
+  padding: 0;
+}
+.csdiff-component {
+  font-family: monospace;
+}
+.csdiff-kind--added {
+  color: #1a7f37;
+}
+.csdiff-kind--removed {
+  color: #b42318;
+}
+.csdiff-kind--modified {
+  color: #9a6700;
+}
+.cw-verify-receipt {
+  margin: 6px 0;
+  padding: 6px 8px;
+  border: 1px solid currentColor;
+  border-radius: 4px;
+  font-size: 12px;
+}
+.cw-preview-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin: 6px 0 2px;
+}

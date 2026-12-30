@@ -56,6 +56,8 @@ import {
   type PlaygroundSnapshotGraphic,
   type PlaygroundStepOutcome,
 } from "../services/EditorGateway";
+import { diffDetailFromReportDetail } from "../services/changeset-verification";
+import ChangeSetDiffView from "./ChangeSetDiffView";
 
 type StepJson = Record<string, unknown>;
 
@@ -438,6 +440,31 @@ function PlaytestDetailSections({
   );
 }
 
+/** TASK-786 AC1: structured per-component diff for preview/apply step
+ * outcomes, rendered from the Rust core's detail (the raw JSON stays
+ * available in the diagnostics expander below). */
+function StepDiffDetail({
+  detail,
+  index,
+  onJumpToEntity,
+}: {
+  detail: unknown;
+  index: number;
+  onJumpToEntity?: (entityId: string) => void;
+}) {
+  const parsed = diffDetailFromReportDetail(detail);
+  if (!parsed) return null;
+  return (
+    <ChangeSetDiffView
+      diff={parsed.diff}
+      scope={parsed.scope}
+      capability={parsed.capability}
+      onJumpToEntity={onJumpToEntity}
+      testIdPrefix={`pg-diff-${index}`}
+    />
+  );
+}
+
 function publishedIdFrom(report: PlaygroundReport): string | null {
   for (let i = report.steps.length - 1; i >= 0; i--) {
     const outcome = report.steps[i];
@@ -448,7 +475,12 @@ function publishedIdFrom(report: PlaygroundReport): string | null {
   return null;
 }
 
-export default function PlaygroundPanel() {
+export default function PlaygroundPanel({
+  onJumpToEntity,
+}: {
+  /** TASK-786 AC1: jump from a previewed diff to the affected entity. */
+  onJumpToEntity?: (entityId: string) => void;
+}) {
   const [flowId, setFlowId] = useState("gui-flow-1");
   const [steps, setSteps] = useState<StepJson[]>([]);
   const [report, setReport] = useState<PlaygroundReport | null>(null);
@@ -1308,6 +1340,15 @@ export default function PlaygroundPanel() {
                     index={outcome.index}
                   />
                 )}
+                {(outcome.kind === "preview_change" ||
+                  outcome.kind === "apply_change") &&
+                  outcome.detail != null && (
+                    <StepDiffDetail
+                      detail={outcome.detail}
+                      index={outcome.index}
+                      onJumpToEntity={onJumpToEntity}
+                    />
+                  )}
                 {outcome.detail != null && (
                   <details data-testid={`pg-step-detail-${outcome.index}`}>
                     <summary>Technical details for diagnostics</summary>

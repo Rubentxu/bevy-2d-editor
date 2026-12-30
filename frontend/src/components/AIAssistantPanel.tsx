@@ -40,6 +40,8 @@ interface Props {
   // v2: context source toggles — each source can be enabled/disabled
   enabledSources?: Set<string>;
   onContextToggle?: (sourceName: string, enabled: boolean) => void;
+  // TASK-786 AC1: jump from a proposal to its affected entity.
+  onJumpToEntity?: (entityId: string) => void;
 }
 
 const TASK_MODES: { value: TaskMode; label: string }[] = [
@@ -65,6 +67,7 @@ export default function AIAssistantPanel({
   onTaskModeChange,
   enabledSources = new Set<string>(),
   onContextToggle,
+  onJumpToEntity,
 }: Props) {
   const [showContextControls, setShowContextControls] = useState(false);
 
@@ -328,6 +331,8 @@ export default function AIAssistantPanel({
                 onDiscard={() => onDiscard(proposal.id)}
                 applying={applyingIds.has(proposal.id)}
                 taskMode={taskMode}
+                onJumpToEntity={onJumpToEntity}
+                baseRevision={proposal.baseRevision}
               />
             ))}
           </div>

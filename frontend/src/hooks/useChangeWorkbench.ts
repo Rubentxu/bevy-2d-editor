@@ -19,7 +19,10 @@ import {
   type PendingChangeSetSummary,
   type ChangeSetSummary,
   type ApproveSelectedOpsResult,
+  type ChangeSetDiff,
+  type ChangeSetPreviewReceipt,
 } from "../services/EditorGateway";
+import { confirmAppliedEffect } from "../services/changeset-verification";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -41,6 +44,42 @@ export interface ChangeSetQueueState {
   error: string | null;
   /** ID of the ChangeSet currently being reviewed (or null). */
   activeId: string | null;
+  /** TASK-786 AC2: receipt of the last approval attempt, contrasted
+   * with an independent post-apply read. Survives background polls
+   * (it describes a finished operation, not pending state). */
+  lastVerification: ApplyVerification | null;
+}
+
+/** TASK-786 AC2 approval receipt: capability route, revisions,
+ * bridge-call cost, and whether an independent read confirmed the
+ * previewed effect. `confirmed: false` after a successful apply
+ * means the effect was NOT observed — never a success claim. */
+export interface ApplyVerification {
+  changeId: string;
+  /** Authorized capability route that performed the apply. */
+  capability: string;
+  /** Revision the proposal was previewed/validated against. */
+  baseRevision: string | null;
+  /** Revision from the independent post-apply observation. */
+  confirmedRevision: string | null;
+  /** Gateway lane invocations spent (preview + apply + read). */
+  calls: number;
+  confirmed: boolean;
+  detail: string;
+  /** Typed refusal code when the apply itself was refused. */
+  errorCode: string | null;
+}
+
+function diffIsEmpty(diff: ChangeSetDiff): boolean {
+  return (
+    diff.added_entities.length === 0 &&
+    diff.removed_entities.length === 0 &&
+    diff.modified_entities.length === 0 &&
+    diff.added_instances.length === 0 &&
+    diff.removed_instances.length === 0 &&
+    diff.modified_instances.length === 0 &&
+    (diff.component_diffs ?? []).length === 0
+  );
 }
 
 // ─── Actions ─────────────────────────────────────────────────────────────────
@@ -55,7 +94,8 @@ type Action =
   | { type: "TOGGLE_OP"; id: string; index: number }
   | { type: "SELECT_ALL"; id: string }
   | { type: "DESELECT_ALL"; id: string }
-  | { type: "REMOVE_PENDING"; id: string };
+  | { type: "REMOVE_PENDING"; id: string }
+  | { type: "SET_VERIFICATION"; verification: ApplyVerification };
 
 function reducer(
   state: ChangeSetQueueState,
@@ -129,6 +169,9 @@ function reducer(
         activeId: state.activeId === action.id ? null : state.activeId,
       };
 
+    case "SET_VERIFICATION":
+      return { ...state, lastVerification: action.verification };
+
     default:
       return state;
   }
@@ -140,6 +183,7 @@ const initialState: ChangeSetQueueState = {
   loading: false,
   error: null,
   activeId: null,
+  lastVerification: null,
 };
 
 // ─── Hook ─────────────────────────────────────────────────────────────────────
@@ -190,27 +234,131 @@ export function useChangeWorkbench() {
     [refreshPending, refreshHistory],
   );
 
-  /** Approve all ops in a ChangeSet. */
+  /**
+   * TASK-786 AC2: contrast a successful apply with a fresh coherent
+   * observation. Full approvals spot-check every previewed field
+   * (`confirmAppliedEffect`); subset approvals and preview-less
+   * lanes (importer/gallery) confirm by revision advance only and
+   * say so. An unavailable observation never confirms.
+   */
+  const observeAndConfirm = useCallback(
+    async (
+      id: string,
+      preview: ChangeSetPreviewReceipt | null,
+      calls: number,
+      partial: boolean,
+    ): Promise<ApplyVerification> => {
+      const base = {
+        changeId: id,
+        capability: "change_set.apply",
+        baseRevision: preview?.base_revision ?? null,
+        errorCode: null,
+      };
+      const obs = await getEditorGateway().observeSceneSnapshot();
+      if (obs.status !== "ok") {
+        return {
+          ...base,
+          confirmedRevision: null,
+          calls,
+          confirmed: false,
+          detail: `Applied, but the independent read was unavailable (observation: ${obs.status}); the effect is NOT confirmed. ${calls} bridge calls (preview, apply, read attempt).`,
+        };
+      }
+      const revision = obs.revision;
+      if (preview && diffIsEmpty(preview.diff)) {
+        return {
+          ...base,
+          confirmedRevision: revision,
+          calls,
+          confirmed: true,
+          detail: `Preview declared no changes and the independent read agrees (revision ${revision ?? "unknown"}); nothing to spot-check. ${calls} bridge calls (preview, apply, independent read).`,
+        };
+      }
+      if (preview && !partial) {
+        const c = confirmAppliedEffect(preview.diff, obs.snapshot);
+        return {
+          ...base,
+          confirmedRevision: revision,
+          calls,
+          confirmed: c.confirmed,
+          detail: c.confirmed
+            ? `Confirmed by independent read: ${c.detail}. ${calls} bridge calls (preview, apply, independent read).`
+            : `NOT confirmed by independent read: ${c.detail}. ${calls} bridge calls (preview, apply, independent read).`,
+        };
+      }
+      if (revision && base.baseRevision && revision !== base.baseRevision) {
+        return {
+          ...base,
+          confirmedRevision: revision,
+          calls,
+          confirmed: true,
+          detail: `Independent read revision advanced ${base.baseRevision} → ${revision}${partial ? "; subset approval — per-field spot-check skipped for partial applies" : "; preview unavailable for spot-check"} (${calls} bridge calls).`,
+        };
+      }
+      return {
+        ...base,
+        confirmedRevision: revision,
+        calls,
+        confirmed: false,
+        detail: `Applied, but the independent read does not show a revision advance past ${base.baseRevision ?? "an unknown base"}; the effect is NOT confirmed (${calls} bridge calls).`,
+      };
+    },
+    [],
+  );
+
+  /** Shared refusal bookkeeping (TASK-786): receipt + restored book. */
+  const recordRefusal = useCallback(
+    async (
+      id: string,
+      error: string | null,
+      code: string | null,
+      preview: ChangeSetPreviewReceipt | null,
+    ) => {
+      dispatch({
+        type: "SET_VERIFICATION",
+        verification: {
+          changeId: id,
+          capability: "change_set.apply",
+          baseRevision: preview?.base_revision ?? null,
+          confirmedRevision: null,
+          calls: 2,
+          confirmed: false,
+          detail: `Apply refused: ${error ?? "Approve failed"} — recoverable error: the proposal stays pending for re-review (2 bridge calls: preview, apply).`,
+          errorCode: code,
+        },
+      });
+      await refreshPending(true);
+      dispatch({ type: "SET_ERROR", error: error ?? "Approve failed" });
+    },
+    [refreshPending],
+  );
+
+  /** Approve all ops in a ChangeSet (preview → apply → independent read). */
   const approveChangeSet = useCallback(
     async (id: string) => {
       const gateway = getEditorGateway();
+      const previewResult = await gateway.previewChangeSet(id);
+      const preview = previewResult.ok ? previewResult.value : null;
       const result = await gateway.approveChangeSet(id);
       if (!result.ok) {
         // Explicit-partial: a mid-apply failure applied a prefix and
         // restored the tail as pending — refresh it instead of leaving
         // the stale card, then surface the cause.
-        await refreshPending(true);
-        dispatch({
-          type: "SET_ERROR",
-          error: result.error ?? "Approve failed",
-        });
+        await recordRefusal(
+          id,
+          result.error ?? null,
+          result.code ?? null,
+          preview,
+        );
         return false;
       }
+      const verification = await observeAndConfirm(id, preview, 3, false);
+      dispatch({ type: "SET_VERIFICATION", verification });
       dispatch({ type: "REMOVE_PENDING", id });
       await refreshHistory();
       return true;
     },
-    [refreshHistory, refreshPending],
+    [observeAndConfirm, recordRefusal, refreshHistory],
   );
 
   /** Approve only the selected op indices in a ChangeSet. */
@@ -218,15 +366,20 @@ export function useChangeWorkbench() {
     async (id: string, indices: number[]) => {
       if (indices.length === 0) return false;
       const gateway = getEditorGateway();
+      const previewResult = await gateway.previewChangeSet(id);
+      const preview = previewResult.ok ? previewResult.value : null;
       const result = await gateway.approveSelectedOps(id, indices);
       if (!result.ok) {
-        await refreshPending(true);
-        dispatch({
-          type: "SET_ERROR",
-          error: result.error ?? "Approve failed",
-        });
+        await recordRefusal(
+          id,
+          result.error ?? null,
+          result.code ?? null,
+          preview,
+        );
         return false;
       }
+      const verification = await observeAndConfirm(id, preview, 3, true);
+      dispatch({ type: "SET_VERIFICATION", verification });
       if (result.value?.remaining) {
         // Partial success: unselected ops stayed pending in WASM.
         // Refresh from the registry instead of consuming the card.
@@ -237,7 +390,7 @@ export function useChangeWorkbench() {
       await refreshHistory();
       return true;
     },
-    [refreshHistory, refreshPending],
+    [observeAndConfirm, recordRefusal, refreshHistory, refreshPending],
   );
 
   /** Reject and discard a ChangeSet. */

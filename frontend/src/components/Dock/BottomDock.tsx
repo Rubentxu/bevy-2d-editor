@@ -59,6 +59,9 @@ interface Props {
   floating?: boolean;
   /** Wired to SearchTab → CodeEditor navigation. */
   onSourceNavigate?: (target: NavigationTarget) => void;
+  /** TASK-786 AC1: jump from a proposal diff to the affected entity
+   * (app selection, wired by AppShell). */
+  onJumpToEntity?: (entityId: string) => void;
 }
 
 type BottomDockTab =
@@ -92,6 +95,7 @@ export default function BottomDock({
   onFloatToggle,
   floating,
   onSourceNavigate,
+  onJumpToEntity,
 }: Props) {
   const [activeTab, setActiveTab] = useState<BottomDockTab>("console");
   const tabsRef = useRef<HTMLDivElement>(null);
@@ -311,9 +315,14 @@ export default function BottomDock({
         {activeTab === "output" && <OutputTab />}
         {activeTab === "problems" && <ProblemsTab />}
         {activeTab === "workbench" && (
-          <ChangeWorkbenchPanel workbench={workbench} />
+          <ChangeWorkbenchPanel
+            workbench={workbench}
+            onJumpToEntity={onJumpToEntity}
+          />
         )}
-        {activeTab === "playground" && <PlaygroundPanel />}
+        {activeTab === "playground" && (
+          <PlaygroundPanel onJumpToEntity={onJumpToEntity} />
+        )}
         {activeTab === "gallery" && (
           <GalleryPanel onEntriesLoaded={setGalleryCount} />
         )}

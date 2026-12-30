@@ -41,9 +41,7 @@ function stringArray(v: unknown): string[] {
 function jsonEqual(a: unknown, b: unknown): boolean {
   if (a === b) return true;
   if (Array.isArray(a) && Array.isArray(b)) {
-    return (
-      a.length === b.length && a.every((v, i) => jsonEqual(v, b[i]))
-    );
+    return a.length === b.length && a.every((v, i) => jsonEqual(v, b[i]));
   }
   const ra = asRecord(a);
   const rb = asRecord(b);
@@ -248,9 +246,7 @@ export interface DiffDetail {
   capability: string | null;
 }
 
-export function diffDetailFromReportDetail(
-  detail: unknown,
-): DiffDetail | null {
+export function diffDetailFromReportDetail(detail: unknown): DiffDetail | null {
   const root = asRecord(detail);
   const rawDiff = root ? asRecord(root.diff) : null;
   if (!rawDiff) return null;
@@ -308,7 +304,6 @@ export function diffDetailFromReportDetail(
       component_diffs,
     },
     scope,
-    capability:
-      typeof root?.capability === "string" ? root.capability : null,
+    capability: typeof root?.capability === "string" ? root.capability : null,
   };
 }

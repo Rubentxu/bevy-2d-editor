@@ -9,11 +9,16 @@
  * The panel is rendered as an internal tab in BottomDock.
  */
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import type { useChangeWorkbench } from "../hooks/useChangeWorkbench";
 import type { PendingChangeSet } from "../hooks/useChangeWorkbench";
-import type { ChangeSetSummary } from "../services/EditorGateway";
+import {
+  getEditorGateway,
+  type ChangeSetPreviewReceipt,
+  type ChangeSetSummary,
+} from "../services/EditorGateway";
 import { callBridge } from "../services/bridge-call";
+import ChangeSetDiffView from "./ChangeSetDiffView";
 
 // TASK-84 AC2: derive a human label from the real op payload returned
 // by `get_pending_change_set_ops` (serde_json::Value per op). Prefers
@@ -97,6 +102,8 @@ interface PendingCardProps {
   onReject: () => void;
   isActive: boolean;
   onSetActive: () => void;
+  /** TASK-786 AC1: jump from a previewed diff to the affected entity. */
+  onJumpToEntity?: (entityId: string) => void;
 }
 
 function PendingCard({
@@ -109,6 +116,7 @@ function PendingCard({
   onReject,
   isActive,
   onSetActive,
+  onJumpToEntity,
 }: PendingCardProps) {
   const selectedCount = cs.selectedIndices.size;
   const allSelected = selectedCount === cs.op_count && cs.op_count > 0;
@@ -167,6 +175,26 @@ function PendingCard({
     // (opsRetryNonce); cs.id is stable across 5s polls.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [expanded, cs.id, opsRetryNonce]);
+
+  // TASK-786 AC1/AC2: discardable preview over a clone (per-component
+  // diffs + declared scope). Independent of the ops gate above: the
+  // approval lane re-previews internally before applying; this button
+  // is the review surface. A typed failure (expired proposal,
+  // importer lane) shows its cause instead of an empty diff.
+  const [preview, setPreview] = useState<ChangeSetPreviewReceipt | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  const loadPreview = useCallback(async () => {
+    setPreviewLoading(true);
+    setPreviewError(null);
+    const result = await getEditorGateway().previewChangeSet(cs.id);
+    setPreviewLoading(false);
+    if (result.ok) {
+      setPreview(result.value);
+    } else {
+      setPreviewError(result.error ?? "Preview failed");
+    }
+  }, [cs.id]);
 
   return (
     <article
@@ -260,6 +288,39 @@ function PendingCard({
             </div>
           )}
 
+          <div className="cw-preview-row">
+            <button
+              type="button"
+              className="cw-btn cw-btn--text"
+              data-testid={`cw-preview-${cs.id}`}
+              disabled={previewLoading}
+              onClick={() => void loadPreview()}
+            >
+              {previewLoading ? "Previewing…" : "Preview changes"}
+            </button>
+            <span className="cw-selection-count">
+              Discardable preview over a clone — nothing is written yet.
+            </span>
+          </div>
+          {previewError && (
+            <p
+              className="cw-empty cw-error"
+              role="alert"
+              data-testid={`cw-preview-error-${cs.id}`}
+            >
+              Could not preview: {previewError}
+            </p>
+          )}
+          {preview && (
+            <ChangeSetDiffView
+              diff={preview.diff}
+              scope={preview.scope}
+              capability={preview.capability}
+              onJumpToEntity={onJumpToEntity}
+              testIdPrefix={`cw-${cs.id}`}
+            />
+          )}
+
           <div className="cw-card-footer">
             <div className="cw-selection-controls">
               <button
@@ -347,8 +408,11 @@ export type ChangeWorkbench = ReturnType<typeof useChangeWorkbench>;
 
 export default function ChangeWorkbenchPanel({
   workbench,
+  onJumpToEntity,
 }: {
   workbench: ChangeWorkbench;
+  /** TASK-786 AC1: jump from a previewed diff to the affected entity. */
+  onJumpToEntity?: (entityId: string) => void;
 }) {
   const {
     state,
@@ -399,6 +463,30 @@ export default function ChangeWorkbenchPanel({
               <p className="cw-empty">Loading pending proposals…</p>
             )}
             {state.error && <p className="cw-empty cw-error">{state.error}</p>}
+            {state.lastVerification && (
+              <div
+                className="cw-verify-receipt"
+                role="status"
+                data-testid="cw-verify-receipt"
+              >
+                <strong>
+                  {state.lastVerification.confirmed
+                    ? "Confirmed by independent read"
+                    : "Not confirmed by independent read"}
+                </strong>
+                <span>
+                  {" "}
+                  · route <code>
+                    {state.lastVerification.capability}
+                  </code> · {state.lastVerification.calls} bridge calls · base{" "}
+                  {state.lastVerification.baseRevision ?? "unknown"} → read{" "}
+                  {state.lastVerification.confirmedRevision ?? "unknown"}
+                </span>
+                <p data-testid="cw-verify-detail">
+                  {state.lastVerification.detail}
+                </p>
+              </div>
+            )}
             {pendingEmpty && !state.loading && (
               <p className="cw-empty">
                 No pending proposals. Changes from agents will appear here for
@@ -424,6 +512,7 @@ export default function ChangeWorkbenchPanel({
                     onReject={() => void rejectChangeSet(cs.id)}
                     isActive={state.activeId === cs.id}
                     onSetActive={() => setActive(cs.id)}
+                    onJumpToEntity={onJumpToEntity}
                   />
                 ))}
               </div>

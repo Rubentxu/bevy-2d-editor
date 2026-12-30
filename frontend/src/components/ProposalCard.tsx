@@ -23,6 +23,11 @@ interface Props {
   applying?: boolean;
   /** v2: task mode the proposal was generated under */
   taskMode?: TaskMode;
+  /** TASK-786 AC1: jump from this proposal to an affected entity. */
+  onJumpToEntity?: (entityId: string) => void;
+  /** TASK-786 AC3: document revision the proposal was reviewed
+   * against; applying after the document moves is refused. */
+  baseRevision?: string | null;
 }
 
 /** Estimate risk level from command types present in the batch. */
@@ -96,6 +101,8 @@ export default function ProposalCard({
   onDiscard,
   applying = false,
   taskMode,
+  onJumpToEntity,
+  baseRevision,
 }: Props) {
   // Hito 5 followups (v0.77.1): expose data-command-type for tests.
   // When commands have 1 element, use that type; when Batch, use "Batch".
@@ -110,6 +117,31 @@ export default function ProposalCard({
   const risk = estimateRisk(commands);
   const surfaces = affectedSurfaces(commands);
   const hasValidationErrors = validationErrors.length > 0;
+
+  // TASK-786 AC1: entities this proposal targets (jump-to-object).
+  const targetEntityIds = [
+    ...new Set(
+      commands.flatMap((e) => {
+        const c = e.command as any;
+        const ids: string[] = [];
+        if (typeof c.entity_id === "string") ids.push(c.entity_id);
+        if (Array.isArray(c.entity_ids)) {
+          ids.push(
+            ...c.entity_ids.filter(
+              (x: unknown): x is string => typeof x === "string",
+            ),
+          );
+        }
+        if (
+          (c.type === "CreateEntity" || c.type === "DeleteEntity") &&
+          typeof c.id === "string"
+        ) {
+          ids.push(c.id);
+        }
+        return ids;
+      }),
+    ),
+  ];
 
   return (
     <div className="proposal-card" data-command-type={commandType}>
@@ -160,6 +192,34 @@ export default function ProposalCard({
           </li>
         ))}
       </ul>
+
+      {baseRevision && (
+        <p
+          className="proposal-base-revision"
+          data-testid="proposal-base-revision"
+        >
+          Reviewed against revision <code>{baseRevision}</code> — if the
+          document changes before you apply, this proposal expires without
+          writing.
+        </p>
+      )}
+
+      {onJumpToEntity && targetEntityIds.length > 0 && (
+        <div className="proposal-jumps">
+          {targetEntityIds.map((entityId) => (
+            <button
+              key={entityId}
+              type="button"
+              className="proposal-jump-btn"
+              data-testid={`proposal-jump-${entityId}`}
+              onClick={() => onJumpToEntity(entityId)}
+              title={`Select entity ${entityId} in the editor`}
+            >
+              Jump to entity {entityId.slice(0, 8)}
+            </button>
+          ))}
+        </div>
+      )}
 
       {validationErrors.length > 0 && (
         <div className="ai-error">

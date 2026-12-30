@@ -22,6 +22,7 @@ import { listSourceFiles, readSourceFile } from "../services/code-files";
 import { subscribe } from "../services/hot-reload";
 import { waitForEditorReady } from "../editor-ready/wait";
 import { callBridge, callBridgeSync } from "../services/bridge-call";
+import { getEditorGateway } from "../services/EditorGateway";
 
 /** A batch of proposed commands with associated metadata */
 export interface Proposal {
@@ -30,6 +31,11 @@ export interface Proposal {
   model?: string;
   commands: CommandEnvelope[];
   validationErrors: string[];
+  /** TASK-786 AC3: document revision observed when this proposal was
+   * produced/reviewed. Applying after the document (or session)
+   * moved past it is refused without writing; `null` when the
+   * revision binding was unavailable (legacy degrade, declared). */
+  baseRevision: string | null;
 }
 
 /** AI assistant state shape */
@@ -101,6 +107,16 @@ export function useAIAssistant({
     };
   }, []);
 
+  /** TASK-786 AC3: current document revision, or null when the
+   * binding is unavailable (never guessed). */
+  const readRevision = useCallback(async (): Promise<string | null> => {
+    try {
+      return await getEditorGateway().getSceneRevision();
+    } catch {
+      return null;
+    }
+  }, []);
+
   /**
    * Submit a prompt to the AI proxy and append the returned proposals.
    * Dispatches nothing — proposals are held in state for user review.
@@ -116,6 +132,10 @@ export function useAIAssistant({
 
       try {
         await waitForEditorReady();
+
+        // TASK-786 AC3: stamp with the revision this proposal is
+        // reviewed against; applyProposal refuses if it moves.
+        const baseRevision = await readRevision();
 
         const [sceneSnapshot, schemasJson] = await Promise.all([
           getSceneSnapshot(),
@@ -255,6 +275,7 @@ export function useAIAssistant({
               model: (envelope.metadata as any).model,
               commands,
               validationErrors: [],
+              baseRevision,
             };
           },
         );
@@ -292,7 +313,7 @@ export function useAIAssistant({
         setLoading(false);
       }
     },
-    [prompt],
+    [prompt, readRevision],
   );
 
   /**
@@ -306,6 +327,29 @@ export function useAIAssistant({
     ) => {
       const proposal = proposals.find((p) => p.id === proposalId);
       if (!proposal) return;
+
+      // TASK-786 AC3: an expired proposal never writes. If the
+      // document/session moved past the reviewed revision, refuse
+      // recoverably (proposal kept, cause shown) instead of
+      // dispatching stale commands over newer state.
+      if (proposal.baseRevision) {
+        const current = await readRevision();
+        if (current && current !== proposal.baseRevision) {
+          const message = `Expired proposal: the document changed since this proposal was reviewed (base revision ${proposal.baseRevision} ≠ current ${current}). Nothing was applied — re-review against the current scene.`;
+          setProposals((prev) =>
+            prev.map((p) =>
+              p.id === proposalId ? { ...p, validationErrors: [message] } : p,
+            ),
+          );
+          if (typeof (window as any).__recordAIProposalFailure === "function") {
+            (window as any).__recordAIProposalFailure({
+              code: "ai_proposal_expired",
+              message,
+            });
+          }
+          return;
+        }
+      }
 
       const errors: string[] = [];
 
@@ -348,7 +392,7 @@ export function useAIAssistant({
         }
       }
     },
-    [proposals, onApplied],
+    [proposals, onApplied, readRevision],
   );
 
   /**

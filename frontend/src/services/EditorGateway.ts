@@ -1086,9 +1086,7 @@ export interface EditorGateway {
   /** Discardable preview of a pending ChangeSet over a clone
    * (TASK-786, `change_set.preview`): per-component diffs, revisions
    * and declared scope. A stale proposal returns its typed cause. */
-  previewChangeSet(
-    id: string,
-  ): Promise<ReadResult<ChangeSetPreviewReceipt>>;
+  previewChangeSet(id: string): Promise<ReadResult<ChangeSetPreviewReceipt>>;
   /** Approve all ops in a pending ChangeSet and apply them. */
   approveChangeSet(id: string): Promise<ReadResult<void>>;
   /** Approve only the selected op indices in a pending ChangeSet. */

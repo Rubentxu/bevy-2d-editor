@@ -276,6 +276,7 @@ export function useAppModeController(
                 onTaskModeChange={setTaskMode}
                 enabledSources={enabledSources}
                 onContextToggle={handlers.handleContextToggle}
+                onJumpToEntity={setSelectedEntityId}
               />
             )}
             {validationCenterOpen && (

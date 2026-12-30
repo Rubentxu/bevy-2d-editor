@@ -819,6 +819,7 @@ export function AppShell(props: AppShellProps) {
                 onFloatToggle={() => handlers.handleFloatPanel("bottom")}
                 floating={false}
                 onSourceNavigate={setPendingNavigation}
+                onJumpToEntity={onSelectEntityByStableId}
               />
             )
           }
