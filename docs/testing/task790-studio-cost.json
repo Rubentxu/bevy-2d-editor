@@ -1,0 +1,90 @@
+{
+  "task": "TASK-790",
+  "candidateRevision": "24c7e7763c230842f7013bbc454bb447155c18ea",
+  "baselineRevision": "f8c3866",
+  "scene": "task790-studio-cost (hero790)",
+  "alternations": 30,
+  "measuredAt": "2026-12-30T06:54:23.983Z",
+  "machine": "same machine for baseline and candidate lanes",
+  "candidate": {
+    "openMsExternal": {
+      "initial": {
+        "n": 1,
+        "min": 1142,
+        "p50": 1142,
+        "p95": 1142,
+        "max": 1142
+      },
+      "hot": {
+        "n": 29,
+        "min": 390,
+        "p50": 627,
+        "p95": 940,
+        "max": 1030
+      },
+      "all": {
+        "n": 30,
+        "min": 390,
+        "p50": 627,
+        "p95": 1030,
+        "max": 1142
+      }
+    },
+    "initialOpenDiag": "p50 13.1 ms · p95 13.1 ms (n=1)",
+    "hotOpenDiag": "p50 8.0 ms · p95 12.1 ms (n=30)",
+    "bridgeCallsPerOpenDiag": "p50 3.0 calls · p95 3.0 calls (n=31)",
+    "bridgeCallsSessionDiag": "275",
+    "responseBytesDiag": "p50 168.0 bytes · p95 169.0 bytes (n=67)",
+    "slowFramesDiag": "60 / 67",
+    "residualAfterClose": 0,
+    "samplingStateAfterClose": "active",
+    "gpuTimeMs": null,
+    "gpuTimeNote": "not measured: no GPU timing is claimed anywhere (TASK-790 AC3)"
+  },
+  "baseline": {
+    "task": "TASK-790",
+    "lane": "baseline-external",
+    "note": "External Playwright timing (menu click to studio-visible) at the base revision; bridge-call counter did not exist at this revision (null).",
+    "alternations": 30,
+    "openMsExternal": {
+      "initial": {
+        "n": 1,
+        "min": 308,
+        "p50": 308,
+        "p95": 308,
+        "max": 308
+      },
+      "hot": {
+        "n": 29,
+        "min": 130,
+        "p50": 227,
+        "p95": 347,
+        "max": 353
+      },
+      "all": {
+        "n": 30,
+        "min": 130,
+        "p50": 227,
+        "p95": 347,
+        "max": 353
+      }
+    },
+    "previewMetricsPayloadBytes": {
+      "n": 30,
+      "min": 162,
+      "p50": 166,
+      "p95": 167,
+      "max": 167
+    },
+    "frameTimesMs": {
+      "n": 30,
+      "min": 50.200005,
+      "p50": 55.588886,
+      "p95": 87.63334,
+      "max": 87.75
+    },
+    "slowFrames": 30,
+    "sampledFrames": 30,
+    "bridgeCallsPerOpen": null
+  }
+}

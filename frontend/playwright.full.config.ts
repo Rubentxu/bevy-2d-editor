@@ -68,6 +68,11 @@ import { definePlaywrightConfig } from "./playwright.factory.ts";
  *   TASK-791 adds the untagged task791-build-track focal spec here
  *   (Entrega tracked by operation id: opening facts, pending host
  *   request, stale refusal, previous preserved, native plan parity).
+ *   TASK-790 adds the untagged task790-studio-cost focal spec here
+ *   (Diagnóstico unit/interval/origin rows, 30 studio alternations
+ *   with p50/p95 cost artifact, zero residual after close and
+ *   hidden-view sampling pause; serialized next to the studio specs
+ *   it exercises).
  * - `tasks`: the former cohort-tasks default-viewport untagged specs
  *   plus the two TASK-340 specs (formerly orphaned: no pipeline line
  *   referenced them or their config). TASK-449 adds the untagged
@@ -215,6 +220,7 @@ export default definePlaywrightConfig({
         "task788-play-tick-inspection.spec.ts",
         "task793-capability-consultation.spec.ts",
         "task785-character-recipe.spec.ts",
+        "task790-studio-cost.spec.ts",
       ],
       workers: 1,
     },
