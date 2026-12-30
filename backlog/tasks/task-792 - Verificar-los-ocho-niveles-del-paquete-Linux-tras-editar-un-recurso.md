@@ -1,9 +1,11 @@
 ---
 id: TASK-792
 title: Verificar los ocho niveles del paquete Linux tras editar un recurso
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - mcode-goal
 created_date: '2026-12-29T10:46:05Z'
+updated_date: '2026-12-30T11:52:01Z'
 labels:
   - estudios-2d
   - lumi
@@ -40,3 +42,15 @@ Un responsable por tarea. Coordinar cambios compartidos antes de escribir. Mante
 - [ ] #3 Probar restauración tras reiniciar proceso y comparar checkpoints por identidad. Un caso sin evidencia no pasa. La prueba humana de TASK-638 permanece separada.
 - [ ] #4 Una comprobación deliberadamente fallida en un nivel debe impedir declarar éxito global aunque exista una victoria local anterior.
 <!-- AC:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+created: 2026-12-30T11:52:01Z
+
+---
+
+Claim: mcode/task-792 worktree /var/tmp/mcode-792 reserved by mcode-goal implementer; base origin/main 18a1b1e
+
+---
+<!-- COMMENTS:END -->
