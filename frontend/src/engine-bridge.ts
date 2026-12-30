@@ -1744,6 +1744,26 @@ async function doInitEngine(
   bridgeApi.audio_studio_restart = () => wasm.audio_studio_restart();
   bridgeApi.audio_studio_export = () => wasm.audio_studio_export();
 
+  // ── Screen-flow studio (TASK-778) ─────────────────────────────────────
+  // Thin wrappers over the wasm_screen_flow exports. Draft editing,
+  // validation (broken-link origin), the save gate and the preview
+  // stack all decide in Rust (screen_flow + screen_flow_session);
+  // the panel only forwards graph selection, transition fields and
+  // preview keys.
+  bridgeApi.screen_flow_get = () => wasm.screen_flow_get();
+  bridgeApi.screen_flow_select = (screenId: string) =>
+    wasm.screen_flow_select(screenId);
+  bridgeApi.screen_flow_set_transition = (
+    from: string,
+    event: string,
+    to: string,
+    kind: string,
+  ) => wasm.screen_flow_set_transition(from, event, to, kind);
+  bridgeApi.screen_flow_save = () => wasm.screen_flow_save();
+  bridgeApi.screen_flow_reopen = () => wasm.screen_flow_reopen();
+  bridgeApi.screen_flow_preview = (event: string) =>
+    wasm.screen_flow_preview(event);
+
   // ── Colisiones Studio (TASK-772) ──────────────────────────────────────
   // Thin wrappers over the wasm_physics_studio exports. Every geometry
   // decision (trace, bake, vertex move, overlay) lives in Rust; the panel

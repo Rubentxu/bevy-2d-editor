@@ -100,6 +100,7 @@ export interface PanelCompositionDeps {
   setPhysicsStudioOpen: (updater: (prev: boolean) => boolean) => void;
   setIlluminationStudioOpen: (updater: (prev: boolean) => boolean) => void;
   setLocalizationStudioOpen: (updater: (prev: boolean) => boolean) => void;
+  setScreenFlowStudioOpen: (updater: (prev: boolean) => boolean) => void;
   setEnabledSources: (updater: (prev: Set<string>) => Set<string>) => void;
   setApplyingIds: (updater: (prev: Set<string>) => Set<string>) => void;
   setIsDragOverCanvas: (over: boolean) => void;
@@ -313,6 +314,10 @@ export class PanelCompositionController {
 
   toggleLocalizationStudio = (): void => {
     this.deps.setLocalizationStudioOpen((prev: boolean) => !prev);
+  };
+
+  toggleScreenFlowStudio = (): void => {
+    this.deps.setScreenFlowStudioOpen((prev: boolean) => !prev);
   };
 
   submitAI = async (): Promise<void> => {

@@ -64,6 +64,9 @@ export interface MenuBarProps {
   /** TASK-777: optional toggle for the HUD localization window. */
   onToggleLocalizationStudio?: () => void;
   localizationStudioOpen?: boolean;
+  /** TASK-778: optional toggle for the screen-flow studio. */
+  onToggleScreenFlowStudio?: () => void;
+  screenFlowStudioOpen?: boolean;
   onTogglePlay?: () => void;
   /** TASK-581: native-window handoff opener (Run menu). */
   onOpenPlayWindow?: (mode: "current-scene" | "project-start") => void;
@@ -130,6 +133,7 @@ export default function MenuBar({
   onTogglePhysicsStudio,
   onToggleIlluminationStudio,
   onToggleLocalizationStudio,
+  onToggleScreenFlowStudio,
   onTogglePlay,
   onOpenPlayWindow,
   onOpenBuildExport,
@@ -251,6 +255,7 @@ export default function MenuBar({
         handleTogglePhysicsStudio: onTogglePhysicsStudio,
         handleToggleIlluminationStudio: onToggleIlluminationStudio,
         handleToggleLocalizationStudio: onToggleLocalizationStudio,
+        handleToggleScreenFlowStudio: onToggleScreenFlowStudio,
         handleOpenLogic: onOpenLogic ?? (() => {}),
         handleOpenCode: onOpenCode ?? (() => {}),
         handleOpenWorldWorkspace: onOpenWorldWorkspace ?? (() => {}),
@@ -301,6 +306,7 @@ export default function MenuBar({
       onTogglePhysicsStudio,
       onToggleIlluminationStudio,
       onToggleLocalizationStudio,
+      onToggleScreenFlowStudio,
       onTogglePlay,
       onOpenPlayWindow,
       onOpenBuildExport,

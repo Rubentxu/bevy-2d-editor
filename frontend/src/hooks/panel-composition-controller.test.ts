@@ -159,6 +159,7 @@ function makeHarness(tweak: Partial<PanelCompositionDeps> = {}): Harness {
     setPhysicsStudioOpen: recordUpdater("physics"),
     setIlluminationStudioOpen: recordUpdater("illumination"),
     setLocalizationStudioOpen: recordUpdater("localization"),
+    setScreenFlowStudioOpen: recordUpdater("screenflow"),
     setEnabledSources: recordUpdater("sources"),
     setApplyingIds: (updater) => {
       applying = updater(applying);
@@ -407,6 +408,7 @@ async function main(): Promise<void> {
     h.controller.toggleSoundStudio();
     h.controller.togglePhysicsStudio();
     h.controller.toggleIlluminationStudio();
+    h.controller.toggleScreenFlowStudio();
     const flipped = Object.values(h.updaters).map((list) =>
       list.map((fn) => (fn as unknown as (p: boolean) => boolean)(true)),
     );

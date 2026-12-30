@@ -308,6 +308,8 @@ export interface DialogFlagsApi {
   setLocalizationStudioOpen: (
     open: boolean | ((prev: boolean) => boolean),
   ) => void;
+  /** TASK-778: screen-flow studio visibility. */
+  setScreenFlowStudioOpen: (open: boolean | ((prev: boolean) => boolean)) => void;
   setIsDragOverCanvas: (over: boolean) => void;
   setActiveAssetLogicalPath: (path: string | null) => void;
   setRenameRequestTick: (updater: (prev: number) => number) => void;
@@ -720,6 +722,7 @@ export interface SceneHandlers {
   handleTogglePhysicsStudio: () => void;
   handleToggleIlluminationStudio: () => void;
   handleToggleLocalizationStudio: () => void;
+  handleToggleScreenFlowStudio: () => void;
   handleSubmitAI: () => Promise<void>;
   handleApplyProposal: (proposalId: string) => Promise<void>;
 
@@ -1229,6 +1232,8 @@ export function useSceneHandlers(ctx: SceneHandlersContext): SceneHandlers {
         latestCtxRef.current.dialogs.setIlluminationStudioOpen(updater),
       setLocalizationStudioOpen: (updater) =>
         latestCtxRef.current.dialogs.setLocalizationStudioOpen(updater),
+      setScreenFlowStudioOpen: (updater) =>
+        latestCtxRef.current.dialogs.setScreenFlowStudioOpen(updater),
       setEnabledSources: (updater) =>
         latestCtxRef.current.dialogs.setEnabledSources(updater),
       setApplyingIds: (updater) =>
@@ -2964,6 +2969,7 @@ export function useSceneHandlers(ctx: SceneHandlersContext): SceneHandlers {
     handleTogglePhysicsStudio: panelController.togglePhysicsStudio,
     handleToggleIlluminationStudio: panelController.toggleIlluminationStudio,
     handleToggleLocalizationStudio: panelController.toggleLocalizationStudio,
+    handleToggleScreenFlowStudio: panelController.toggleScreenFlowStudio,
     handleSubmitAI: panelController.submitAI,
     handleApplyProposal: panelController.applyProposal,
     handleResetViewport: panelController.resetViewport,

@@ -313,6 +313,7 @@ function AppInner() {
     | "physics"
     | "illumination"
     | "localization"
+    | "screenflow"
     | null
   >(null);
   const setStudioOpen = useCallback(
@@ -324,7 +325,8 @@ function AppInner() {
         | "sound"
         | "physics"
         | "illumination"
-        | "localization",
+        | "localization"
+        | "screenflow",
       open: boolean | ((prev: boolean) => boolean),
     ) => {
       setActiveStudio((prev) => {
@@ -372,6 +374,11 @@ function AppInner() {
       setStudioOpen("localization", open),
     [setStudioOpen],
   );
+  const setScreenFlowStudioOpen = useCallback(
+    (open: boolean | ((prev: boolean) => boolean)) =>
+      setStudioOpen("screenflow", open),
+    [setStudioOpen],
+  );
   const rigStudioOpen = activeStudio === "rig";
   const atlasStudioOpen = activeStudio === "atlas";
   const spriteStudioOpen = activeStudio === "sprite";
@@ -379,6 +386,7 @@ function AppInner() {
   const physicsStudioOpen = activeStudio === "physics";
   const illuminationStudioOpen = activeStudio === "illumination";
   const localizationStudioOpen = activeStudio === "localization";
+  const screenFlowStudioOpen = activeStudio === "screenflow";
   const [selectedAutoLayerId, setSelectedAutoLayerId] = useState<string | null>(
     null,
   );
@@ -828,6 +836,7 @@ function AppInner() {
       setPhysicsStudioOpen,
       setIlluminationStudioOpen,
       setLocalizationStudioOpen,
+      setScreenFlowStudioOpen,
       setIsDragOverCanvas,
       setActiveAssetLogicalPath,
       setRenameRequestTick,
@@ -1174,6 +1183,8 @@ function AppInner() {
         setIlluminationStudioOpen={setIlluminationStudioOpen}
         localizationStudioOpen={localizationStudioOpen}
         setLocalizationStudioOpen={setLocalizationStudioOpen}
+        screenFlowStudioOpen={screenFlowStudioOpen}
+        setScreenFlowStudioOpen={setScreenFlowStudioOpen}
         exportRustOpen={exportRustOpen}
         saveModalOpen={saveModalOpen}
         noSavedProjectOpen={noSavedProjectOpen}

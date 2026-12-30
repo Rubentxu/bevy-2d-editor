@@ -28,6 +28,7 @@ import SoundStudioPanel from "./SoundStudioPanel";
 import PhysicsStudioPanel from "./PhysicsStudioPanel";
 import IlluminationStudioPanel from "./IlluminationStudioPanel";
 import LocalizationHudPanel from "./LocalizationHudPanel";
+import ScreenFlowPanel from "./ScreenFlowPanel";
 import ConfirmDialog from "./ConfirmDialog";
 import { studioCost } from "../services/studio-cost";
 import { getTypedBridgeCallCount } from "../services/bridge-call";
@@ -39,7 +40,8 @@ export type StudioId =
   | "sound"
   | "physics"
   | "illumination"
-  | "localization";
+  | "localization"
+  | "screenflow";
 
 export const STUDIO_TITLES: Record<StudioId, string> = {
   rig: "Rigging & Animation Studio",
@@ -49,6 +51,7 @@ export const STUDIO_TITLES: Record<StudioId, string> = {
   physics: "Colisiones Studio",
   illumination: "Iluminación Studio",
   localization: "Localización HUD",
+  screenflow: "Menú y pausa Studio",
 };
 
 /**
@@ -312,6 +315,7 @@ export default function StudioWindow({ studio, onClose }: Props) {
           />
         )}
         {studio === "localization" && <LocalizationHudPanel />}
+        {studio === "screenflow" && <ScreenFlowPanel onClose={requestExit} />}
       </div>
       {confirmOpen && (
         <ConfirmDialog

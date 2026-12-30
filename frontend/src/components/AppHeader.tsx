@@ -67,6 +67,9 @@ export interface AppHeaderProps {
   illuminationStudioOpen?: boolean;
   onToggleLocalizationStudio?: () => void;
   localizationStudioOpen?: boolean;
+  /** TASK-778: screen-flow studio toggle (optional). */
+  onToggleScreenFlowStudio?: () => void;
+  screenFlowStudioOpen?: boolean;
   onTogglePlay?: () => void;
   /** TASK-581: native-window handoff opener (Run menu). */
   onOpenPlayWindow?: (mode: "current-scene" | "project-start") => void;
@@ -159,6 +162,8 @@ export default function AppHeader(props: AppHeaderProps) {
     onToggleIlluminationStudio,
     illuminationStudioOpen,
     localizationStudioOpen,
+    onToggleScreenFlowStudio,
+    screenFlowStudioOpen,
     onTogglePlay,
     onOpenPlayWindow,
     onOpenBuildExport,
@@ -240,6 +245,8 @@ export default function AppHeader(props: AppHeaderProps) {
         illuminationStudioOpen={illuminationStudioOpen}
         onToggleLocalizationStudio={onToggleLocalizationStudio}
         localizationStudioOpen={localizationStudioOpen}
+        onToggleScreenFlowStudio={onToggleScreenFlowStudio}
+        screenFlowStudioOpen={screenFlowStudioOpen}
         onTogglePlay={onTogglePlay}
         onOpenPlayWindow={onOpenPlayWindow}
         onOpenBuildExport={onOpenBuildExport}

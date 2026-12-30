@@ -175,6 +175,9 @@ export interface AppShellProps {
   /** TASK-777: HUD localization window visibility + closer. */
   localizationStudioOpen: boolean;
   setLocalizationStudioOpen: (open: boolean) => void;
+  /** TASK-778: screen-flow studio visibility + closer. */
+  screenFlowStudioOpen: boolean;
+  setScreenFlowStudioOpen: (open: boolean) => void;
   exportRustOpen: boolean;
   saveModalOpen: boolean;
   /** TASK-542: Load-before-first-save empty-state dialog. */
@@ -299,6 +302,8 @@ export function AppShell(props: AppShellProps) {
     setIlluminationStudioOpen,
     localizationStudioOpen,
     setLocalizationStudioOpen,
+    screenFlowStudioOpen,
+    setScreenFlowStudioOpen,
     exportRustOpen,
     saveModalOpen,
     noSavedProjectOpen,
@@ -403,7 +408,9 @@ export function AppShell(props: AppShellProps) {
               ? "illumination"
               : localizationStudioOpen
                 ? "localization"
-                : null;
+                : screenFlowStudioOpen
+                  ? "screenflow"
+                  : null;
   const closeActiveStudio = () => {
     if (activeStudio === "rig") setRigStudioOpen(false);
     else if (activeStudio === "atlas") setAtlasStudioOpen(false);
@@ -412,6 +419,7 @@ export function AppShell(props: AppShellProps) {
     else if (activeStudio === "physics") setPhysicsStudioOpen(false);
     else if (activeStudio === "illumination") setIlluminationStudioOpen(false);
     else if (activeStudio === "localization") setLocalizationStudioOpen(false);
+    else if (activeStudio === "screenflow") setScreenFlowStudioOpen(false);
   };
   // TASK-758: remember the invoking control before the studio commits
   // (captured during render while it is still focused) and restore
@@ -570,6 +578,8 @@ export function AppShell(props: AppShellProps) {
                   handlers.handleToggleLocalizationStudio
                 }
                 localizationStudioOpen={localizationStudioOpen}
+                onToggleScreenFlowStudio={handlers.handleToggleScreenFlowStudio}
+                screenFlowStudioOpen={screenFlowStudioOpen}
                 rigStudioOpen={rigStudioOpen}
                 onTogglePlay={handlers.handleTogglePlay}
                 onOpenPlayWindow={handlers.handleOpenPlayWindow}

@@ -63,6 +63,8 @@ export interface MenuHandlers {
   handleToggleIlluminationStudio?: () => void;
   /** TASK-777: dedicated HUD localization window. */
   handleToggleLocalizationStudio?: () => void;
+  /** TASK-778: full-window screen-flow (menu/pause) studio. */
+  handleToggleScreenFlowStudio?: () => void;
   handleOpenLogic: () => void;
   handleOpenCode: () => void;
   handleTogglePlay: () => void;
@@ -660,6 +662,11 @@ export function createMenuConfig(
         "Localización HUD",
         handlers.handleToggleLocalizationStudio,
         "menu-item-localization-studio",
+      ),
+      studioMenuItem(
+        "Flujo de menú y pausa",
+        handlers.handleToggleScreenFlowStudio,
+        "menu-item-screen-flow-studio",
       ),
       separator(),
       {
