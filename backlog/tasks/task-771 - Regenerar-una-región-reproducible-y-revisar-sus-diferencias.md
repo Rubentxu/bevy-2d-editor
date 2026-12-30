@@ -1,11 +1,11 @@
 ---
 id: TASK-771
 title: Regenerar una región reproducible y revisar sus diferencias
-status: In Progress
+status: Done
 assignee:
   - mcode-goal
 created_date: '2026-12-29T10:45:59Z'
-updated_date: '2026-12-30T04:36:16Z'
+updated_date: '2026-12-30T14:09:41Z'
 labels:
   - estudios-2d
   - mundo
@@ -52,3 +52,9 @@ Claim: mcode/task-771 worktree /var/tmp/mcode-771 from origin/main 968f989. Impl
 
 ---
 <!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Receipts quick+contracts valid for HEAD e34f8db9f15b tree df89f3bd665d; closed via scripts/backlog-close.mjs 2026-12-30. Integrated over origin/main 4fa2f26 (rebase e3af7cc..641884d + fix(lint) 73df610 + fix(quality) e34f8db); inventory conflicts resolved by measurement (configProjects full union=215 domain=66, currentCounts specs 306/306 rust 255 configs 113/97); focal re-run on rebased tree: editor-model world_studio 32 passed, editor-bevy world_region_bridge 1 passed, playwright task771-world-region-regen 1 passed, orphans/budget PASS, TASK-478 union test PASS; gates via bld: quick SUCCESS + contracts SUCCESS (22 stages; clippy-ratchet native/wasm/no-bevy OK, eslint-ratchet OK, prettier OK), receipts quick+contracts head=e34f8db tree=df89f3b; opensandbox-provider-tests NOT_RUN 0/16 (TASK189_TEST_OPENSANDBOX_URL unset), declared, not counted PASS.
+<!-- SECTION:FINAL_SUMMARY:END -->
