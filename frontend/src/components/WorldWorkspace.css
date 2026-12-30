@@ -402,3 +402,51 @@
 .world-workspace__issue--error {
   color: #fecaca;
 }
+
+/* ── TASK-771: region regeneration review panel ── */
+
+.world-workspace__region-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 12px;
+  background: #18181b;
+  border-bottom: 1px solid #3f3f46;
+  color: #e4e4e7;
+  font-size: 12px;
+  flex-shrink: 0;
+}
+
+.world-workspace__region-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+}
+
+.world-workspace__region-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+}
+
+.world-workspace__region-form input {
+  width: 64px;
+}
+
+.world-workspace__region-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.world-workspace__region-error {
+  color: #fecaca;
+}
+
+.world-workspace__region-diff {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}

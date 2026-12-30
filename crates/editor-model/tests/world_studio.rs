@@ -1482,6 +1482,27 @@ fn new_seed_requires_reviewed_diff_before_replacing_manual_changes() {
     assert_eq!(direct, generate(&candidate).unwrap());
 }
 
+/// TASK-771 AC2 golden witness: the canonical hashes for the exact
+/// manifest the Playwright journey drives through the GUI
+/// (seed 42 saved, seed 43 candidate, 40x24 defaults elsewhere).
+/// The browser spec asserts the GUI displays these same hashes,
+/// proving GUI manifest → Rust generator equality across processes.
+#[test]
+fn golden_hashes_for_gui_witness() {
+    let saved = generate(&params(42, 40, 24)).unwrap();
+    let candidate = generate(&params(43, 40, 24)).unwrap();
+    assert_eq!(
+        saved.world_hash(),
+        "2d1f104e623ab7869d9eb6b96d50132338af6f944f79a21c5ee4134e5da5353b"
+    );
+    assert_eq!(
+        candidate.world_hash(),
+        "21f69d99b24834c686666222e14bdf547084a7145bc8353bbfb73d5ce66e840a"
+    );
+    assert_eq!(saved.manifest.world_hash, saved.world_hash());
+    assert_eq!(candidate.manifest.world_hash, candidate.world_hash());
+}
+
 /// TASK-771: region shape/size failures are typed, never panics or
 /// silent clamping; a state without a saved manifest cannot preview.
 #[test]

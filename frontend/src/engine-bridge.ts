@@ -2170,6 +2170,25 @@ async function doInitEngine(
   // focused asset slot nor the scene).
   bridgeApi.scene_asset_definition_wasm = (assetRef: string) =>
     wasm.scene_asset_definition_wasm(assetRef);
+  // TASK-771: reproducible region regeneration review over the level
+  // asset's saved world manifest. Preview never mutates the document;
+  // save/adopt persist the focused asset through the Rust core.
+  bridgeApi.world_studio_save_manifest = (
+    assetRef: string,
+    paramsJson: string,
+  ) => wasm.world_studio_save_manifest(assetRef, paramsJson);
+  bridgeApi.world_studio_preview_region = (
+    assetRef: string,
+    candidateParamsJson: string,
+    regionJson: string,
+  ) =>
+    wasm.world_studio_preview_region(assetRef, candidateParamsJson, regionJson);
+  bridgeApi.world_studio_adopt_region = (
+    assetRef: string,
+    candidateParamsJson: string,
+    previewJson: string,
+  ) =>
+    wasm.world_studio_adopt_region(assetRef, candidateParamsJson, previewJson);
   bridgeApi.close_scene_asset = () => wasm.close_scene_asset();
   bridgeApi.get_asset_document_json = () => wasm.get_asset_document_json();
   bridgeApi.get_scene_asset_catalog_json = () =>

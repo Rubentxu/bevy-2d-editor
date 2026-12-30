@@ -27,6 +27,7 @@ import {
   type WorldLink,
 } from "../services/EditorGateway";
 import ConfirmDialog from "./ConfirmDialog";
+import WorldRegionRegenerationPanel from "./WorldRegionRegenerationPanel";
 import "./WorldWorkspace.css";
 
 const LEVEL_SQUARE_SIZE = 80;
@@ -685,6 +686,21 @@ export default function WorldWorkspace({ onOpenLevel, onBackToScene }: Props) {
       </div>
 
       {renderErrorBanner()}
+
+      {/* TASK-771: reproducible region regeneration review for the
+          selected level (compare + discard never mutates its
+          document; adoption is gated in Rust on a reviewed diff). */}
+      {(() => {
+        const selected = worldDoc.levels.find(
+          (l) => l.level_id === selectedLevelId,
+        );
+        return selected ? (
+          <WorldRegionRegenerationPanel
+            levelId={selected.level_id}
+            assetRef={selected.asset_ref}
+          />
+        ) : null;
+      })()}
 
       {/* Level + link actions */}
       <div className="world-workspace__actions">

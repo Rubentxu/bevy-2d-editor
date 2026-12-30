@@ -1007,6 +1007,56 @@ export interface WorldApi {
   openLevel(levelId: string): Promise<ReadResult<string>>;
 }
 
+/** TASK-771: generation manifest sent to the Rust world generator.
+ * `seed` omitted/null surfaces the typed missing-seed error. */
+export interface WorldGenParamsInput {
+  seed?: number | null;
+  width: number;
+  height: number;
+}
+
+/** TASK-771: rectangular cell region chosen in Mundo. */
+export interface WorldRegionInput {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/** TASK-771: one placement as carried in a region diff. */
+export interface WorldRegionPlacement {
+  prefab_id: string;
+  cell: [number, number];
+  source: string;
+}
+
+/** TASK-771: discardable regeneration review from the Rust core. */
+export interface WorldRegionPreview {
+  region: WorldRegionInput;
+  current_hash: string;
+  candidate_hash: string;
+  seed_changed: boolean;
+  manual_cells: [number, number][];
+  review_hash: string;
+  diff: {
+    region: WorldRegionInput;
+    int_grid: { cell: [number, number]; before: number; after: number }[];
+    tiles: {
+      cell: [number, number];
+      before: { tileset_id: string; local_index: number } | null;
+      after: { tileset_id: string; local_index: number } | null;
+    }[];
+    placements_added: WorldRegionPlacement[];
+    placements_removed: WorldRegionPlacement[];
+  };
+}
+
+/** TASK-771: adoption result (persisted state + effective hash). */
+export interface WorldAdoptResult {
+  state: unknown;
+  world_hash: string;
+}
+
 export interface EditorGateway {
   /** Whether the gateway has been wired to a live WASM bridge. */
   isReady(): boolean;
@@ -1160,6 +1210,25 @@ export interface EditorGateway {
    * entries fail typed: their C09 registry installs have no safe
    * document-ChangeSet inverse and stay on the native path. */
   proposeGalleryInstantiate(id: string): Promise<ReadResult<string>>;
+  /** TASK-771: save a generation manifest on a level asset (Rust-validated). */
+  saveWorldManifest(
+    assetRef: string,
+    params: WorldGenParamsInput,
+  ): Promise<ReadResult<unknown>>;
+  /** TASK-771: pure region preview (never mutates the document). */
+  previewWorldRegion(
+    assetRef: string,
+    candidate: WorldGenParamsInput,
+    region: WorldRegionInput,
+  ): Promise<ReadResult<WorldRegionPreview>>;
+  /** TASK-771: adopt a candidate manifest; `previewJson` is the reviewed
+   * preview JSON or null (the Rust gate refuses unreviewed seed changes
+   * over manual overrides). */
+  adoptWorldRegion(
+    assetRef: string,
+    candidate: WorldGenParamsInput,
+    previewJson: string | null,
+  ): Promise<ReadResult<WorldAdoptResult>>;
   /** World Workspace (ADR-0037). */
   world: WorldApi;
   /**
@@ -1222,6 +1291,21 @@ export interface WindowWithBridge {
   open_scene_asset?: (assetId: string) => Promise<string> | string;
   /** TASK-782: read-only resource definition read-model (slot untouched). */
   scene_asset_definition_wasm?: (assetRef: string) => Promise<string> | string;
+  /** TASK-771: world region regeneration bridge (JSON strings). */
+  world_studio_save_manifest?: (
+    assetRef: string,
+    paramsJson: string,
+  ) => Promise<string> | string;
+  world_studio_preview_region?: (
+    assetRef: string,
+    candidateParamsJson: string,
+    regionJson: string,
+  ) => Promise<string> | string;
+  world_studio_adopt_region?: (
+    assetRef: string,
+    candidateParamsJson: string,
+    previewJson: string,
+  ) => Promise<string> | string;
   close_scene_asset?: () => Promise<string> | string;
   save_scene_asset?: () => Promise<string> | string;
   list_scene_instance_layers_wasm?: (
@@ -3130,6 +3214,102 @@ export function createEditorGateway(bridge?: WindowWithBridge): EditorGateway {
       }
     },
     // ─── World Workspace (ADR-0037) ─────────────────────────────────────────
+    saveWorldManifest: async (assetRef, params) => {
+      await ensureReady();
+      const w = bridgeRef();
+      if (!w?.world_studio_save_manifest) {
+        return { ok: false, error: "world_studio_save_manifest not available" };
+      }
+      try {
+        const payload: Record<string, unknown> = { ...params };
+        if (payload.seed == null) delete payload.seed;
+        const result = await w.world_studio_save_manifest(
+          assetRef,
+          JSON.stringify(payload),
+        );
+        return decodeBridgeResult<unknown>(
+          result,
+          "json",
+          "world_studio_save_manifest",
+        );
+      } catch (e) {
+        return {
+          ok: false,
+          error: e instanceof Error ? e.message : String(e),
+        };
+      }
+    },
+    previewWorldRegion: async (assetRef, candidate, region) => {
+      await ensureReady();
+      const w = bridgeRef();
+      if (!w?.world_studio_preview_region) {
+        return {
+          ok: false,
+          error: "world_studio_preview_region not available",
+        };
+      }
+      try {
+        const payload: Record<string, unknown> = { ...candidate };
+        if (payload.seed == null) delete payload.seed;
+        const result = await w.world_studio_preview_region(
+          assetRef,
+          JSON.stringify(payload),
+          JSON.stringify(region),
+        );
+        return decodeBridgeResult<WorldRegionPreview>(
+          result,
+          "json",
+          "world_studio_preview_region",
+          {
+            shape: (v) =>
+              typeof v === "object" &&
+              v !== null &&
+              typeof (v as { candidate_hash?: unknown }).candidate_hash ===
+                "string" &&
+              typeof (v as { review_hash?: unknown }).review_hash === "string",
+            shapeLabel: "world regeneration preview",
+          },
+        );
+      } catch (e) {
+        return {
+          ok: false,
+          error: e instanceof Error ? e.message : String(e),
+        };
+      }
+    },
+    adoptWorldRegion: async (assetRef, candidate, previewJson) => {
+      await ensureReady();
+      const w = bridgeRef();
+      if (!w?.world_studio_adopt_region) {
+        return { ok: false, error: "world_studio_adopt_region not available" };
+      }
+      try {
+        const payload: Record<string, unknown> = { ...candidate };
+        if (payload.seed == null) delete payload.seed;
+        const result = await w.world_studio_adopt_region(
+          assetRef,
+          JSON.stringify(payload),
+          previewJson ?? "",
+        );
+        return decodeBridgeResult<WorldAdoptResult>(
+          result,
+          "json",
+          "world_studio_adopt_region",
+          {
+            shape: (v) =>
+              typeof v === "object" &&
+              v !== null &&
+              typeof (v as { world_hash?: unknown }).world_hash === "string",
+            shapeLabel: "world adoption result",
+          },
+        );
+      } catch (e) {
+        return {
+          ok: false,
+          error: e instanceof Error ? e.message : String(e),
+        };
+      }
+    },
     world: {
       createWorld: async (name) => {
         await ensureReady();
