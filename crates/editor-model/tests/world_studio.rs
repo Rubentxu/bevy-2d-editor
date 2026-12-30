@@ -263,8 +263,10 @@ fn spline_carve_cells_exist() {
 /// exactly the deterministic generation; clearing restores the cell.
 #[test]
 fn overrides_survive_regeneration() {
-    let mut state = WorldStudioState::default();
-    state.params = Some(params(42, 40, 24));
+    let mut state = WorldStudioState {
+        params: Some(params(42, 40, 24)),
+        ..Default::default()
+    };
     let base = regenerate_from_state(&state).unwrap();
 
     let cell = (10, 20);
@@ -1032,8 +1034,10 @@ fn recipe_candidate_publication() {
 /// exactly like the C12/C14/C17 studio states.
 #[test]
 fn studio_state_document_roundtrip() {
-    let mut state = WorldStudioState::default();
-    state.params = Some(params(3, 20, 12));
+    let mut state = WorldStudioState {
+        params: Some(params(3, 20, 12)),
+        ..Default::default()
+    };
     state
         .paint_override(
             (1, 1),
@@ -1289,8 +1293,8 @@ fn region_diff_reports_layers_inside_region_only() {
                 .get_tile(&TileCoord::new(change.cell.0, change.cell.1))
                 .map(|t| (t.tileset_id.clone(), t.local_index))
         };
-        let before = lookup(&current).map(|(ts, idx)| (ts, idx));
-        let after = lookup(&candidate).map(|(ts, idx)| (ts, idx));
+        let before = lookup(&current);
+        let after = lookup(&candidate);
         assert_eq!(
             change.before.as_ref().map(|v| (v.tileset_id.clone(), v.local_index)),
             before
@@ -1331,8 +1335,10 @@ fn region_diff_reports_layers_inside_region_only() {
 /// mutates neither the state nor a document holding it.
 #[test]
 fn preview_and_discard_leave_state_and_document_untouched() {
-    let mut state = WorldStudioState::default();
-    state.params = Some(params(42, 40, 24));
+    let mut state = WorldStudioState {
+        params: Some(params(42, 40, 24)),
+        ..Default::default()
+    };
     state
         .paint_override((10, 20), BIOME_WATER, Principal::User, Timestamp(7), "pond")
         .unwrap();
@@ -1362,8 +1368,10 @@ fn preview_and_discard_leave_state_and_document_untouched() {
 /// manifest (state JSON roundtrip) alone repeats the result.
 #[test]
 fn preview_hash_equals_generator_hash_and_manifest_roundtrip_repeats() {
-    let mut state = WorldStudioState::default();
-    state.params = Some(params(42, 40, 24));
+    let state = WorldStudioState {
+        params: Some(params(42, 40, 24)),
+        ..Default::default()
+    };
     let candidate_params = params(99, 40, 24);
     let reg = region(4, 4, 16, 12);
 
@@ -1395,8 +1403,10 @@ fn preview_hash_equals_generator_hash_and_manifest_roundtrip_repeats() {
 /// the preview and adoption paths, and neither mutates the state.
 #[test]
 fn missing_seed_is_typed_in_preview_and_adopt() {
-    let mut state = WorldStudioState::default();
-    state.params = Some(params(42, 32, 20));
+    let mut state = WorldStudioState {
+        params: Some(params(42, 32, 20)),
+        ..Default::default()
+    };
     let state_before = state.clone();
     let mut no_seed = params(42, 32, 20);
     no_seed.seed = None;
@@ -1417,8 +1427,10 @@ fn missing_seed_is_typed_in_preview_and_adopt() {
 /// after the state moves (stale preview), and succeeds with review.
 #[test]
 fn new_seed_requires_reviewed_diff_before_replacing_manual_changes() {
-    let mut state = WorldStudioState::default();
-    state.params = Some(params(42, 40, 24));
+    let mut state = WorldStudioState {
+        params: Some(params(42, 40, 24)),
+        ..Default::default()
+    };
     let base = regenerate_from_state(&state).unwrap();
     let cell = (10, 20);
     let hand_value = if base.value_at(cell.0, cell.1) == BIOME_WATER {
@@ -1475,8 +1487,10 @@ fn new_seed_requires_reviewed_diff_before_replacing_manual_changes() {
 
     // With no overrides at all, a seed change adopts directly: there
     // is no manual change for it to replace.
-    let mut clean = WorldStudioState::default();
-    clean.params = Some(params(42, 40, 24));
+    let mut clean = WorldStudioState {
+        params: Some(params(42, 40, 24)),
+        ..Default::default()
+    };
     let direct = adopt_regeneration(&mut clean, &candidate, None).unwrap();
     assert_eq!(clean.params.as_ref().unwrap().seed, Some(43));
     assert_eq!(direct, generate(&candidate).unwrap());
