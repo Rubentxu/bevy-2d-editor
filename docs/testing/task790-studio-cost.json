@@ -1,42 +1,42 @@
 {
   "hostLoadNote": "host load during measurement is recorded by the operator in the task evidence; external (Playwright) timings include driver round-trips and host contention, the in-app recorder lane (mount to first frame) is the phase metric",
   "task": "TASK-790",
-  "candidateRevision": "2da64898d1af7487349c01c7bea8c7c10bbb1c3f",
+  "candidateRevision": "1d15e3c9bd7cac515d7a7a425fbd688c79219e27",
   "baselineRevision": "f8c3866",
   "scene": "task790-studio-cost (hero790)",
   "alternations": 30,
-  "measuredAt": "2026-12-30T07:05:24.750Z",
+  "measuredAt": "2026-12-30T07:08:53.331Z",
   "machine": "same machine for baseline and candidate lanes",
   "candidate": {
     "openMsExternal": {
       "initial": {
         "n": 1,
-        "min": 760,
-        "p50": 760,
-        "p95": 760,
-        "max": 760
+        "min": 677,
+        "p50": 677,
+        "p95": 677,
+        "max": 677
       },
       "hot": {
         "n": 29,
-        "min": 403,
-        "p50": 611,
-        "p95": 1163,
-        "max": 1229
+        "min": 377,
+        "p50": 557,
+        "p95": 845,
+        "max": 886
       },
       "all": {
         "n": 30,
-        "min": 403,
-        "p50": 611,
-        "p95": 1163,
-        "max": 1229
+        "min": 377,
+        "p50": 557,
+        "p95": 845,
+        "max": 886
       }
     },
-    "initialOpenDiag": "p50 7.6 ms · p95 7.6 ms (n=1)",
-    "hotOpenDiag": "p50 8.0 ms · p95 8.9 ms (n=29)",
-    "bridgeCallsPerOpenDiag": "p50 3.0 calls · p95 6.0 calls (n=30)",
-    "bridgeCallsSessionDiag": "265",
-    "responseBytesDiag": "p50 168.0 bytes · p95 169.0 bytes (n=66)",
-    "slowFramesDiag": "61 / 66",
+    "initialOpenDiag": "p50 7.0 ms · p95 7.0 ms (n=1)",
+    "hotOpenDiag": "p50 7.4 ms · p95 8.6 ms (n=29)",
+    "bridgeCallsPerOpenDiag": "p50 3.0 calls · p95 3.0 calls (n=30)",
+    "bridgeCallsSessionDiag": "259",
+    "responseBytesDiag": "p50 168.0 bytes · p95 169.0 bytes (n=64)",
+    "slowFramesDiag": "55 / 64",
     "residualAfterClose": 0,
     "samplingStateAfterClose": "active",
     "gpuTimeMs": null,
