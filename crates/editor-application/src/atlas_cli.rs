@@ -948,15 +948,9 @@ fn pack_illuminated_inner(
         // TASK-774: the ONE generation service, shared with the
         // in-editor illuminated view — same pixels + parameters
         // produce byte-identical maps on both surfaces.
-        let generated = generate_illuminated_maps(
-            &px,
-            w,
-            h,
-            &batch.normal,
-            batch.height_source,
-            batch.tile,
-        )
-        .map_err(|e| AtlasCliError::Illuminator(e.to_string()))?;
+        let generated =
+            generate_illuminated_maps(&px, w, h, &batch.normal, batch.height_source, batch.tile)
+                .map_err(|e| AtlasCliError::Illuminator(e.to_string()))?;
         let normal_img = rgba_image_from_map(&generated.normal)?;
         normal_img.save(normal_dir.join(format!("{stem}.png"))).map_err(|e| {
             AtlasCliError::Compose(format!("cannot write generated normal for {stem}: {e}"))

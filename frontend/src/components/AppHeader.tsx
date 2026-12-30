@@ -62,6 +62,9 @@ export interface AppHeaderProps {
   /** TASK-772: Colisiones Studio toggle (optional). */
   onTogglePhysicsStudio?: () => void;
   physicsStudioOpen?: boolean;
+  /** TASK-774: Illumination Studio toggle (optional). */
+  onToggleIlluminationStudio?: () => void;
+  illuminationStudioOpen?: boolean;
   onTogglePlay?: () => void;
   /** TASK-581: native-window handoff opener (Run menu). */
   onOpenPlayWindow?: (mode: "current-scene" | "project-start") => void;
@@ -150,6 +153,8 @@ export default function AppHeader(props: AppHeaderProps) {
     soundStudioOpen,
     onTogglePhysicsStudio,
     physicsStudioOpen,
+    onToggleIlluminationStudio,
+    illuminationStudioOpen,
     onTogglePlay,
     onOpenPlayWindow,
     onOpenBuildExport,
@@ -227,6 +232,8 @@ export default function AppHeader(props: AppHeaderProps) {
         soundStudioOpen={soundStudioOpen}
         onTogglePhysicsStudio={onTogglePhysicsStudio}
         physicsStudioOpen={physicsStudioOpen}
+        onToggleIlluminationStudio={onToggleIlluminationStudio}
+        illuminationStudioOpen={illuminationStudioOpen}
         onTogglePlay={onTogglePlay}
         onOpenPlayWindow={onOpenPlayWindow}
         onOpenBuildExport={onOpenBuildExport}

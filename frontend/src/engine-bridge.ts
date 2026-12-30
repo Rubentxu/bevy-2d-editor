@@ -1789,6 +1789,42 @@ async function doInitEngine(
     simplifyTolerance: number | null,
   ) => wasm.physics_studio_overlay(collider, simplifyTolerance);
 
+  // ── Illumination Studio (TASK-774) ───────────────────────────────────────
+  // Read-mostly wrappers over wasm_illumination: maps are generated
+  // in Rust by the shared service; the test light and the relief
+  // draft never commit to the document, so no scene-changed event.
+  bridgeApi.get_illumination_studio = (frame: number) =>
+    wasm.get_illumination_studio(frame);
+  bridgeApi.illumination_preview = (
+    frame: number,
+    heightsJson: string,
+    lightX: number,
+    lightY: number,
+  ) => wasm.illumination_preview(frame, heightsJson, lightX, lightY);
+  bridgeApi.illumination_paint_height = (
+    width: number,
+    height: number,
+    heightsJson: string,
+    x: number,
+    y: number,
+    radius: number,
+    strength: number,
+    kind: string,
+  ) =>
+    wasm.illumination_paint_height(
+      width,
+      height,
+      heightsJson,
+      x,
+      y,
+      radius,
+      strength,
+      kind,
+    );
+  bridgeApi.illumination_destinations = () => wasm.illumination_destinations();
+  bridgeApi.illumination_apply = (destinationId: string) =>
+    wasm.illumination_apply(destinationId);
+
   // ── Play/Stop Mode (build-and-run-loop) ──────────────────────────────────
   bridgeApi.enter_play_mode = () => wasm.enter_play_mode();
   bridgeApi.exit_play_mode = () => wasm.exit_play_mode();

@@ -26,11 +26,13 @@ import AtlasStudioPanel from "./AtlasStudioPanel";
 import SpriteStudioPanel from "./SpriteStudioPanel";
 import SoundStudioPanel from "./SoundStudioPanel";
 import PhysicsStudioPanel from "./PhysicsStudioPanel";
+import IlluminationStudioPanel from "./IlluminationStudioPanel";
 import ConfirmDialog from "./ConfirmDialog";
 import { studioCost } from "../services/studio-cost";
 import { getTypedBridgeCallCount } from "../services/bridge-call";
 
-export type StudioId = "rig" | "atlas" | "sprite" | "sound" | "physics";
+export type StudioId =
+  "rig" | "atlas" | "sprite" | "sound" | "physics" | "illumination";
 
 export const STUDIO_TITLES: Record<StudioId, string> = {
   rig: "Rigging & Animation Studio",
@@ -38,6 +40,7 @@ export const STUDIO_TITLES: Record<StudioId, string> = {
   sprite: "Sprite Studio",
   sound: "Sonido Studio",
   physics: "Colisiones Studio",
+  illumination: "Iluminación Studio",
 };
 
 /**
@@ -294,6 +297,12 @@ export default function StudioWindow({ studio, onClose }: Props) {
         {studio === "sprite" && <SpriteStudioPanel onClose={requestExit} />}
         {studio === "sound" && <SoundStudioPanel onClose={requestExit} />}
         {studio === "physics" && <PhysicsStudioPanel onClose={requestExit} />}
+        {studio === "illumination" && (
+          <IlluminationStudioPanel
+            onClose={requestExit}
+            onDraftDirtyChange={setDraftDirty}
+          />
+        )}
       </div>
       {confirmOpen && (
         <ConfirmDialog

@@ -77,15 +77,24 @@
 //! sprite-extension pattern) with an ignored GPU integration test
 //! in `editor-application`.
 //!
-//! **NOT_RUN (declared, not passed):**
-//! - **GUI painting panel**: no panel is delivered in C18. The C12
-//!   studio pattern requires a WASM binding module in `editor-bevy`
-//!   (`wasm_<studio>.rs`), frontend registration (App shell /
-//!   menus / engine bridge, cf. `AtlasStudioPanel.tsx`) and a
-//!   Playwright spec; landing that stack here would collide with
-//!   the parallel C16 raster-studio frontend work in the same
-//!   registration files. The document model below is serde-complete
-//!   so the panel can bind to it verbatim later. Playwright: NOT_RUN.
+//! **Gui panel (TASK-774) and remaining NOT_RUN boundaries:**
+//! - **GUI panel delivered (TASK-774)**: the full-window
+//!   Iluminación studio (`wasm_illumination` bridge +
+//!   `IlluminationStudioPanel.tsx`) binds to this model over the
+//!   Sprite Studio frame: colour/relief/normal/emissive views,
+//!   draft relief painting and a test light that never commits.
+//!   Its Playwright focal spec is
+//!   `frontend/tests/task774-illumination-studio.spec.ts`.
+//! - **Emissive painting in the GUI**: NOT_RUN — the panel shows
+//!   the service-generated (black) emissive map; painting emission
+//!   stays a model/CLI capability (`paint_emissive`), unwired in
+//!   the panel.
+//! - **Scene-preview attach**: NOT_RUN — applying the illuminated
+//!   material inside the scene preview is not registered there
+//!   (see `editor-bevy::sprite_illuminator`); the panel surfaces
+//!   the limit (`illuminated_attach_not_run`) and the typed
+//!   `destination_without_material` error for material-less
+//!   destinations.
 //! - **Mesh2d lit pipeline**: Bevy's 2D sprite stack has no lit
 //!   `Mesh2d` pipeline in this workspace; the delivered witness
 //!   uses a `MaterialExtension2d` sprite material (the existing C07
@@ -1175,11 +1184,7 @@ impl TestLight {
             }
         }
         Ok(Self {
-            direction: [
-                direction[0] / len,
-                direction[1] / len,
-                direction[2] / len,
-            ],
+            direction: [direction[0] / len, direction[1] / len, direction[2] / len],
             color,
             ambient,
             emissive_intensity,
@@ -1246,7 +1251,11 @@ pub fn shade_maps(
     {
         return Err(IlluminatorError::SizeMismatch(format!(
             "shade inputs must share dimensions: color {}x{}, normal {}x{}, emissive {}x{}",
-            albedo.width, albedo.height, normal.width, normal.height, emissive.width,
+            albedo.width,
+            albedo.height,
+            normal.width,
+            normal.height,
+            emissive.width,
             emissive.height
         )));
     }
@@ -1269,20 +1278,26 @@ pub fn shade_maps(
             decode(normal.pixels[i][2]),
         ];
         let nlen = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt().max(1e-6);
-        let dot = ((n[0] / nlen) * dir[0] + (n[1] / nlen) * dir[1] + (n[2] / nlen) * dir[2])
-            .max(0.0);
+        let dot =
+            ((n[0] / nlen) * dir[0] + (n[1] / nlen) * dir[1] + (n[2] / nlen) * dir[2]).max(0.0);
         let mut out = [0u8; 4];
         for c in 0..3 {
             let alb = srgb_u8_to_linear(albedo.pixels[i][c]);
             let emi = emissive.pixels[i][c] as f32 / 255.0;
-            let shaded = alb * (light.ambient + light.color[c] * dot)
-                + emi * light.emissive_intensity;
+            let shaded =
+                alb * (light.ambient + light.color[c] * dot) + emi * light.emissive_intensity;
             out[c] = linear_to_srgb_u8(shaded);
         }
         out[3] = albedo.pixels[i][3];
         pixels.push(out);
     }
-    RgbaMap::new(MapKind::Color, MapSpace::Srgb, albedo.width, albedo.height, pixels)
+    RgbaMap::new(
+        MapKind::Color,
+        MapSpace::Srgb,
+        albedo.width,
+        albedo.height,
+        pixels,
+    )
 }
 
 /// Gate for applying illuminated maps onto a destination: a

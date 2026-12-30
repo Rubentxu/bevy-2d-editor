@@ -59,6 +59,8 @@ export interface MenuHandlers {
   handleToggleSoundStudio?: () => void;
   /** TASK-772: full-window Colisiones Studio. */
   handleTogglePhysicsStudio?: () => void;
+  /** TASK-774: full-window Illumination Studio. */
+  handleToggleIlluminationStudio?: () => void;
   handleOpenLogic: () => void;
   handleOpenCode: () => void;
   handleTogglePlay: () => void;
@@ -646,6 +648,11 @@ export function createMenuConfig(
         "Colisiones Studio",
         handlers.handleTogglePhysicsStudio,
         "menu-item-physics-studio",
+      ),
+      studioMenuItem(
+        "Iluminación Studio",
+        handlers.handleToggleIlluminationStudio,
+        "menu-item-illumination-studio",
       ),
       separator(),
       {

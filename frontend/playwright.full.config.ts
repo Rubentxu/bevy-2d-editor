@@ -27,6 +27,8 @@ import { definePlaywrightConfig } from "./playwright.factory.ts";
  *   review; serialized next to the atlas studio specs it exercises).
  *   TASK-763 adds the untagged task763-sprite-studio-window focal spec
  *   here (full-window Sprite Studio; serialized next to sprite-studio).
+ *   TASK-774 adds the untagged task774-illumination-studio focal spec here
+ *   (full-window Iluminación studio; serialized next to the studio specs).
  *   TASK-765 adds the untagged task765-sprite-to-atlas focal spec here
  *   (Sprite Studio → Atlas provenance transfer; serialized next to
  *   atlas-studio and sprite-studio). TASK-766 adds
@@ -217,6 +219,7 @@ export default definePlaywrightConfig({
         "task762-rig-rotation-key.spec.ts",
         "task767-sprite-clips.spec.ts",
         "task791-build-track.spec.ts",
+        "task774-illumination-studio.spec.ts",
         "task772-physics-studio.spec.ts",
         "task780-logic-graph-fullscreen.spec.ts",
         "task783-scene-return.spec.ts",

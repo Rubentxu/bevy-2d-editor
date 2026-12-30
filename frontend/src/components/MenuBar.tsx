@@ -58,6 +58,9 @@ export interface MenuBarProps {
   /** TASK-772: optional toggle for the Colisiones Studio. */
   onTogglePhysicsStudio?: () => void;
   physicsStudioOpen?: boolean;
+  /** TASK-774: optional toggle for the Illumination Studio. */
+  onToggleIlluminationStudio?: () => void;
+  illuminationStudioOpen?: boolean;
   onTogglePlay?: () => void;
   /** TASK-581: native-window handoff opener (Run menu). */
   onOpenPlayWindow?: (mode: "current-scene" | "project-start") => void;
@@ -122,6 +125,7 @@ export default function MenuBar({
   onToggleSpriteStudio,
   onToggleSoundStudio,
   onTogglePhysicsStudio,
+  onToggleIlluminationStudio,
   onTogglePlay,
   onOpenPlayWindow,
   onOpenBuildExport,
@@ -241,6 +245,7 @@ export default function MenuBar({
         handleToggleSpriteStudio: onToggleSpriteStudio,
         handleToggleSoundStudio: onToggleSoundStudio,
         handleTogglePhysicsStudio: onTogglePhysicsStudio,
+        handleToggleIlluminationStudio: onToggleIlluminationStudio,
         handleOpenLogic: onOpenLogic ?? (() => {}),
         handleOpenCode: onOpenCode ?? (() => {}),
         handleOpenWorldWorkspace: onOpenWorldWorkspace ?? (() => {}),
@@ -289,6 +294,7 @@ export default function MenuBar({
       onToggleSpriteStudio,
       onToggleSoundStudio,
       onTogglePhysicsStudio,
+      onToggleIlluminationStudio,
       onTogglePlay,
       onOpenPlayWindow,
       onOpenBuildExport,

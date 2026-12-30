@@ -169,6 +169,9 @@ export interface AppShellProps {
   /** TASK-772: Colisiones Studio visibility + closer. */
   physicsStudioOpen: boolean;
   setPhysicsStudioOpen: (open: boolean) => void;
+  /** TASK-774: Illumination Studio visibility + closer. */
+  illuminationStudioOpen: boolean;
+  setIlluminationStudioOpen: (open: boolean) => void;
   exportRustOpen: boolean;
   saveModalOpen: boolean;
   /** TASK-542: Load-before-first-save empty-state dialog. */
@@ -289,6 +292,8 @@ export function AppShell(props: AppShellProps) {
     setSoundStudioOpen,
     physicsStudioOpen,
     setPhysicsStudioOpen,
+    illuminationStudioOpen,
+    setIlluminationStudioOpen,
     exportRustOpen,
     saveModalOpen,
     noSavedProjectOpen,
@@ -389,13 +394,16 @@ export function AppShell(props: AppShellProps) {
           ? "sound"
           : physicsStudioOpen
             ? "physics"
-            : null;
+            : illuminationStudioOpen
+              ? "illumination"
+              : null;
   const closeActiveStudio = () => {
     if (activeStudio === "rig") setRigStudioOpen(false);
     else if (activeStudio === "atlas") setAtlasStudioOpen(false);
     else if (activeStudio === "sprite") setSpriteStudioOpen(false);
     else if (activeStudio === "sound") setSoundStudioOpen(false);
     else if (activeStudio === "physics") setPhysicsStudioOpen(false);
+    else if (activeStudio === "illumination") setIlluminationStudioOpen(false);
   };
   // TASK-758: remember the invoking control before the studio commits
   // (captured during render while it is still focused) and restore
@@ -546,6 +554,10 @@ export function AppShell(props: AppShellProps) {
                 soundStudioOpen={soundStudioOpen}
                 onTogglePhysicsStudio={handlers.handleTogglePhysicsStudio}
                 physicsStudioOpen={physicsStudioOpen}
+                onToggleIlluminationStudio={
+                  handlers.handleToggleIlluminationStudio
+                }
+                illuminationStudioOpen={illuminationStudioOpen}
                 rigStudioOpen={rigStudioOpen}
                 onTogglePlay={handlers.handleTogglePlay}
                 onOpenPlayWindow={handlers.handleOpenPlayWindow}

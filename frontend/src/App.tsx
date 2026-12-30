@@ -306,11 +306,11 @@ function AppInner() {
   // preserving the existing boolean/updater setter contract consumed
   // by the panel handlers and their tests.
   const [activeStudio, setActiveStudio] = useState<
-    "rig" | "atlas" | "sprite" | "sound" | "physics" | null
+    "rig" | "atlas" | "sprite" | "sound" | "physics" | "illumination" | null
   >(null);
   const setStudioOpen = useCallback(
     (
-      studio: "rig" | "atlas" | "sprite" | "sound" | "physics",
+      studio: "rig" | "atlas" | "sprite" | "sound" | "physics" | "illumination",
       open: boolean | ((prev: boolean) => boolean),
     ) => {
       setActiveStudio((prev) => {
@@ -347,11 +347,18 @@ function AppInner() {
       setStudioOpen("physics", open),
     [setStudioOpen],
   );
+  // TASK-774: Illumination Studio — full-window illuminated sprite view.
+  const setIlluminationStudioOpen = useCallback(
+    (open: boolean | ((prev: boolean) => boolean)) =>
+      setStudioOpen("illumination", open),
+    [setStudioOpen],
+  );
   const rigStudioOpen = activeStudio === "rig";
   const atlasStudioOpen = activeStudio === "atlas";
   const spriteStudioOpen = activeStudio === "sprite";
   const soundStudioOpen = activeStudio === "sound";
   const physicsStudioOpen = activeStudio === "physics";
+  const illuminationStudioOpen = activeStudio === "illumination";
   const [selectedAutoLayerId, setSelectedAutoLayerId] = useState<string | null>(
     null,
   );
@@ -799,6 +806,7 @@ function AppInner() {
       setSpriteStudioOpen,
       setSoundStudioOpen,
       setPhysicsStudioOpen,
+      setIlluminationStudioOpen,
       setIsDragOverCanvas,
       setActiveAssetLogicalPath,
       setRenameRequestTick,
@@ -1141,6 +1149,8 @@ function AppInner() {
         setSoundStudioOpen={setSoundStudioOpen}
         physicsStudioOpen={physicsStudioOpen}
         setPhysicsStudioOpen={setPhysicsStudioOpen}
+        illuminationStudioOpen={illuminationStudioOpen}
+        setIlluminationStudioOpen={setIlluminationStudioOpen}
         exportRustOpen={exportRustOpen}
         saveModalOpen={saveModalOpen}
         noSavedProjectOpen={noSavedProjectOpen}

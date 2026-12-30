@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - mcode-goal
 created_date: '2026-12-29T10:46:00Z'
-updated_date: '2026-12-30T08:49:33Z'
+updated_date: '2026-12-30T09:13:11Z'
 labels:
   - estudios-2d
   - materiales
@@ -49,6 +49,15 @@ created: 2026-12-30T08:49:33Z
 ---
 
 Claim: mcode-goal on mcode/task-774 (/var/tmp/mcode-774) from origin/main. Implementing AC1-3 reusing TASK-224 illuminator; no push.
+
+---
+
+author: mcode-goal
+created: 2026-12-30T09:13:11Z
+
+---
+
+Implementation evidence (branch mcode/task-774, not pushed): AC1 full-window Iluminación studio toggles color/relief/normals/emission and test light inverts lit side without moving sprite revision (Playwright task774 AC1 PASS). AC2 shared generate_illuminated_maps service == illuminator-pack-set per pixel incl. Y-down/OpenGL note (Rust sprite_illuminator_cli task774 test PASS; editor-scene-cli binary run PASS, sheet mid G=157). AC3 draft relief edit -> guarded leave cancel keeps edit -> discard/reopen restores document, revision unchanged; destination without material returns typed destination_without_material (Playwright AC3 PASS). Declared NOT_RUN: emissive painting in GUI (black generated map shown), illuminated material attach in scene preview. Rust focal: editor-model task774 4 passed; editor-application sprite_illuminator_cli 5 passed; editor-bevy check PASS; tsc PASS; node-proofs quick PASS (panel-composition 32 assertions).
 
 ---
 <!-- COMMENTS:END -->

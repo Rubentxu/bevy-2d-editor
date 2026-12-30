@@ -87,6 +87,7 @@ mod wasm_auto_layer;
 mod wasm_bsn;
 mod wasm_export;
 pub mod wasm_hot_reload;
+pub mod wasm_illumination;
 mod wasm_layer;
 pub mod wasm_physics_studio;
 mod wasm_preview;
