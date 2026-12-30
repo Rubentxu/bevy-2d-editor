@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - mcode-goal
 created_date: '2026-12-29T10:46:09Z'
-updated_date: '2026-12-30T07:20:41Z'
+updated_date: '2026-12-30T07:31:28Z'
 labels:
   - estudios-2d
   - efectos
@@ -47,6 +47,14 @@ created: 2026-12-30T07:20:40Z
 ---
 
 Reserved on branch mcode/task-806 (worktree /var/tmp/mcode-806) from origin/main f8c3866. Building on TASK-788 tick/replay inspection; PickupBurst as minimal probe, no invented particle/emitter system.
+
+---
+
+created: 2026-12-30T07:31:28Z
+
+---
+
+Evidence on mcode/task-806 (HEAD e43a73a, from origin/main f8c3866): AC1 replay::observe_pickup_effects isolates pickup (tick 1, origin [0,0,0], fragments ticks 1-3, disappeared tick 4) with declared scope PICKUP_EFFECT_OBSERVATION_SCOPE; AC2 same tape+construction with/without PickupBurstEnabled: per-tick digests/snapshots/summaries identical, cross-verified both ways, score=1 consumed tick 1 both; AC3 restore_match_state/reset_match_state now despawn PickupBurst remnants (was 6 surviving, red-then-green). Focal: pickup_effect_replay 3/3; gameplay-runtime crate 151 passed/1 ignored (85 lib + integration). Clippy: no new warnings on touched lines (16 pre-existing elsewhere). NOT_RUN: editor-bevy player_presentation/task569_campaign (alsa-sys pkg-config absent in this env), Playwright (no new GUI surface), PipelineK gates (per delegation). Not parameterizable documented in collision.rs module docs; no emitter invented. Awaiting integration; task left In Progress.
 
 ---
 <!-- COMMENTS:END -->
