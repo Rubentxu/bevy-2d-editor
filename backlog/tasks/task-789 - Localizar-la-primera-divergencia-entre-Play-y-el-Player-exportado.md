@@ -1,11 +1,11 @@
 ---
 id: TASK-789
 title: Localizar la primera divergencia entre Play y el Player exportado
-status: In Progress
+status: Done
 assignee:
   - mcode-goal
 created_date: '2026-12-29T10:46:05Z'
-updated_date: '2026-12-30T06:44:20Z'
+updated_date: '2026-12-30T18:12:59Z'
 labels:
   - estudios-2d
   - depuración
@@ -61,3 +61,9 @@ Implementation on mcode/task-789 (ca9ec52 domain comparator + declared tolerance
 
 ---
 <!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Receipts quick+contracts valid for HEAD a2df0d1ce1d0 tree 1cb68957a79f; closed via scripts/backlog-close.mjs 2026-12-30. Integrator rebase onto origin/main 699010c clean additive (gameplay lib.rs campaign+first_divergence, preview_runtime anim_studio+capture_tick) plus fix(lint) a2df0d1 collapsible_if; focal re-run rebased tree: gameplay-runtime first_divergence 8/8, first_divergence_profiles 4/4, replay_preview_differential 3/3, play_window_headless 3/3, queued_pause+second_enter 2/2; gates quick PASS contracts PASS (clippy/eslint/prettier ratchets ok); opensandbox-provider-tests NOT_RUN 0/16 TASK189_TEST_OPENSANDBOX_URL unset declared notRun never PASS; task NOT_RUN limits in implementer comment stand.
+<!-- SECTION:FINAL_SUMMARY:END -->
