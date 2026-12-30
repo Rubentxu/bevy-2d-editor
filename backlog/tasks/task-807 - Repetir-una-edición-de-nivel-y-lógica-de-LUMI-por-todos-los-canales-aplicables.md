@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - mcode-goal
 created_date: '2026-12-29T10:46:09Z'
-updated_date: '2026-12-30T12:14:50Z'
+updated_date: '2026-12-30T12:47:12Z'
 labels:
   - estudios-2d
   - agentes
@@ -51,6 +51,14 @@ created: 2026-12-30T12:14:50Z
 ---
 
 Reserved by mcode-goal child agent (worktree /var/tmp/mcode-807, branch mcode/task-807). Implementing cross-channel repeat-edit comparison per AC 1-3.
+
+---
+
+created: 2026-12-30T12:47:12Z
+
+---
+
+Implementation on branch mcode/task-807 (claim ded146d, probes 9a441b4, harness+evidence 83c9442; base origin/main 52c3b25). compare-807.mjs: same edit (paint cell (2,0) + sensor/actuator rule bound to guardian) executed cold+hot via Rust service (in-process, 0 trips), CLI (11 spawns), SDK (11 req), MCP (11 tools/call), Code Mode --plan (11 bridge calls); independent disk read byte-identical across the 5 native lanes; evaluator probe velocity_x=220 held / 0 idle on all copies; headless replay divergence null on all (user graphs unregistered in playback — declared limit, see comparativa-807.md); batch==step-by-step; AC3 stale revision_conflict, closed session not_found, run cancelled at 112/60000 ticks quiesced, no agent dispatch in FixedUpdate. Browser: WebMCP PASS (796+797 focal, chromium-1260 explicit override), GUI PARTIAL (780 PASS; 768 paint FAIL x2 tile-layer-name timeout on this machine). Code Mode --program NOT_RUN (no OpenSandbox provider, fail-closed exit 9 observed). 50 harness assertions PASS, exit 0. Not closed: awaiting integration review.
 
 ---
 <!-- COMMENTS:END -->
