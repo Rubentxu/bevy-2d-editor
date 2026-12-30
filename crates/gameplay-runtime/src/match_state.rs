@@ -47,6 +47,9 @@
 //! - **Restart** — [`restore_match_state`] respawns the captured
 //!   initial entity set and zeroes score/tick/outcome (the test's
 //!   old "fresh runner" workaround is now a product operation).
+//!   Restart and begin also despawn pickup-burst remnants
+//!   (TASK-806): burst fragments are unnamed presentation, so
+//!   the named-entity sweep alone left a live burst behind.
 //!
 //! ## Ordering and observable ticks
 //!
@@ -82,6 +85,7 @@
 use bevy::prelude::*;
 use bevy::sprite::Anchor;
 
+use crate::collision::PickupBurst;
 use crate::components::{
     EditorSpriteAsset, EnemyDirection, EnemyOrigin, EnemyPatrol, Goal, Hazard, Health,
     LogicBindingData, MovementOwner, Pickup, PlatformBody, PlatformCollider, PlatformProfile,
@@ -465,6 +469,25 @@ fn derive_fall_limit(initial: &[InitialEntity]) -> Option<f32> {
         .map(|bottom| bottom - FALL_MARGIN_BELOW_SURFACE)
 }
 
+/// Despawn every live pickup-burst fragment (TASK-806).
+/// Fragments are unnamed presentation entities, so neither
+/// the named-entity capture nor the restore sweep ever
+/// touches them: without this, a burst spawned just before a
+/// restart/begin survived into the next attempt for the rest
+/// of its life. Presentation-only: no gameplay query reads
+/// fragments, so clearing them cannot change score, tick or
+/// outcome.
+fn clear_pickup_burst_remnants(world: &mut World) {
+    let remnants: Vec<Entity> = world
+        .iter_entities()
+        .map(|e| e.id())
+        .filter(|e| world.get::<PickupBurst>(*e).is_some())
+        .collect();
+    for entity in remnants {
+        world.despawn(entity);
+    }
+}
+
 fn reset_jump_edge(world: &mut World) {
     // TASK-576: restart clears the shared action inputs and the
     // fixed-step accumulator together with the jump edge memory.
@@ -473,10 +496,14 @@ fn reset_jump_edge(world: &mut World) {
 
 /// Begin (or restart) a match over the world's current named
 /// entities: capture them as the initial state, count the pickups
-/// and zero score/tick/outcome. Call once after spawning a
-/// session (markers must already be attached — loader /
-/// [`crate::components::insert_missing_gameplay_markers`]).
+/// and zero score/tick/outcome. Any live pickup-burst remnants
+/// from a previous attempt are despawned (TASK-806). Call once
+/// after spawning a session (markers must already be attached —
+/// loader / [`crate::components::insert_missing_gameplay_markers`]).
 pub fn reset_match_state(world: &mut World) {
+    // TASK-806: a (re)begin starts with no presentation
+    // remnants from the previous attempt.
+    clear_pickup_burst_remnants(world);
     let initial = capture_initial(world);
     let total_pickups = initial.iter().filter(|e| e.pickup).count() as u32;
     let fall_limit_y = derive_fall_limit(&initial);
@@ -496,8 +523,10 @@ pub fn reset_match_state(world: &mut World) {
 /// Restore the initial match state captured by
 /// [`reset_match_state`]: despawn every named entity, respawn the
 /// capture at its initial transforms/components, and zero
-/// score/tick/outcome. If no capture exists yet, the current state
-/// becomes the capture (a no-op restore).
+/// score/tick/outcome. Live pickup-burst remnants are despawned
+/// too (TASK-806) — fragments are unnamed, so the named sweep
+/// alone never reached them. If no capture exists yet, the
+/// current state becomes the capture (a no-op restore).
 pub fn restore_match_state(world: &mut World) {
     let needs_capture = world
         .get_resource::<MatchState>()
@@ -516,6 +545,9 @@ pub fn restore_match_state(world: &mut World) {
     for entity in current {
         world.despawn(entity);
     }
+    // TASK-806: unnamed burst fragments are not part of the
+    // named sweep above; a restart leaves no remnants behind.
+    clear_pickup_burst_remnants(world);
     for init in &initial {
         let mut entity = world.spawn((Name::new(init.name.clone()), init.transform));
         if let Some(sprite) = &init.sprite {
