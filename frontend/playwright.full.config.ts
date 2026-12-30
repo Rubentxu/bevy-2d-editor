@@ -51,6 +51,9 @@ import { definePlaywrightConfig } from "./playwright.factory.ts";
  *   spec here (full-screen logic graph round trip from an actor +
  *   degraded-bridge preservation; serialized next to the studio
  *   specs it exercises GUI state beside).
+ *   TASK-783 adds the untagged task783-scene-return focal spec here
+ *   (selection/transforms/camera survive the studio round-trip;
+ *   serialized next to the studio specs it exercises).
  * - `tasks`: the former cohort-tasks default-viewport untagged specs
  *   plus the two TASK-340 specs (formerly orphaned: no pipeline line
  *   referenced them or their config). TASK-449 adds the untagged
@@ -192,6 +195,7 @@ export default definePlaywrightConfig({
         "task767-sprite-clips.spec.ts",
         "task772-physics-studio.spec.ts",
         "task780-logic-graph-fullscreen.spec.ts",
+        "task783-scene-return.spec.ts",
       ],
       workers: 1,
     },

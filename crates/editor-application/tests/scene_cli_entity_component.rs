@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -69,7 +69,10 @@ fn binary() -> PathBuf {
 }
 
 fn run(args: &[&str]) -> Output {
-    Command::new(binary()).args(args).output().expect("spawn cli")
+    Command::new(binary())
+        .args(args)
+        .output()
+        .expect("spawn cli")
 }
 
 /// Run expecting success; returns the parsed stdout envelope.
@@ -177,7 +180,10 @@ fn parent_child(pd: &str, path: &str) -> String {
         "parent783",
     ]);
     assert_eq!(reparented["entity"]["parent"], json!("parent783"));
-    reparented["revision"].as_str().expect("revision").to_string()
+    reparented["revision"]
+        .as_str()
+        .expect("revision")
+        .to_string()
 }
 
 #[test]

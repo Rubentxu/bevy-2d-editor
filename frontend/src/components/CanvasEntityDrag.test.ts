@@ -44,11 +44,7 @@ function check(label: string, condition: boolean): void {
     throw new Error(`assertion failed: ${label}`);
   }
 }
-function close(
-  label: string,
-  actual: number,
-  expected: number,
-): void {
+function close(label: string, actual: number, expected: number): void {
   assertions += 1;
   if (!(Math.abs(actual - expected) < 1e-9)) {
     throw new Error(
@@ -112,12 +108,7 @@ function byId(
   const parent = entity("parent", { x: 10, y: 20 });
   const child = entity("child", { x: 1, y: 2 }, "parent");
   const map = byId([parent, child]);
-  point(
-    "translation-only parent sums",
-    worldPositionOf(child, map),
-    11,
-    22,
-  );
+  point("translation-only parent sums", worldPositionOf(child, map), 11, 22);
   const pa = parentAffineOf(child, map);
   point(
     "translation-only parent affine maps own to world",
@@ -161,11 +152,7 @@ function byId(
     scaleY: 3,
     sprite: true,
   });
-  const child = entity(
-    "child",
-    { x: 20, y: 0, sprite: true },
-    "parent",
-  );
+  const child = entity("child", { x: 20, y: 0, sprite: true }, "parent");
   const map = byId([parent, child]);
   point(
     "rotated+scaled parent (π, ×3) composes, not sums",
@@ -320,6 +307,4 @@ function byId(
 }
 
 // eslint-disable-next-line no-console
-console.log(
-  `CanvasEntityDrag TASK-783 proof: ${assertions} assertions passed`,
-);
+console.log(`CanvasEntityDrag TASK-783 proof: ${assertions} assertions passed`);
