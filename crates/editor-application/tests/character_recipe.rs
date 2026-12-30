@@ -272,9 +272,11 @@ fn recipe_instantiation_stamps_origin_and_stays_editable() {
     // through the production processor onto a document with no
     // rig yet, and the document's instance carries the origin.
     let rig_service = RigService::new(Principal::Agent("character-recipe-ac1".to_string()));
-    let mut doc = SceneDocument::default();
-    doc.scene_id = "character-recipe-ac1".to_string();
-    doc.name = "Character Recipe AC1".to_string();
+    let mut doc = SceneDocument {
+        scene_id: "character-recipe-ac1".to_string(),
+        name: "Character Recipe AC1".to_string(),
+        ..SceneDocument::default()
+    };
     let outcome = rig_service
         .apply_op(
             &doc,
@@ -461,9 +463,11 @@ fn refusals_are_atomic_without_partial_entities() {
     // Through the rig service the same refusals surface typed
     // and still mutate nothing in the document.
     let rig_service = RigService::new(Principal::Agent("character-recipe-ac3".to_string()));
-    let mut doc = SceneDocument::default();
-    doc.scene_id = "character-recipe-ac3".to_string();
-    doc.name = "Character Recipe AC3".to_string();
+    let mut doc = SceneDocument {
+        scene_id: "character-recipe-ac3".to_string(),
+        name: "Character Recipe AC3".to_string(),
+        ..SceneDocument::default()
+    };
     doc.set_rig_studio(Some(made.state.clone()));
     let doc_before = state_bytes(&doc.rig_studio().expect("rig present"));
     let err = rig_service

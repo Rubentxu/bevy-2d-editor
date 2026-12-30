@@ -2526,10 +2526,10 @@ pub fn instantiate_character_from_recipe(
             merged
         }
     };
-    if current.is_none() {
-        if let Some(inst) = next.instances.first_mut() {
-            inst.character_origin = Some(origin.clone());
-        }
+    if current.is_none()
+        && let Some(inst) = next.instances.first_mut()
+    {
+        inst.character_origin = Some(origin.clone());
     }
     next.refresh_compat_view();
     next.validate()?;
