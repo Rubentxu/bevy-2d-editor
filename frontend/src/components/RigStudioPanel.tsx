@@ -60,6 +60,19 @@
  * identity is the bone id, so renaming a bone or switching
  * language cannot retarget a lane; transport controls carry
  * stable accessible names independent of their visible text.
+ *
+ * TASK-762: a rotation key in the tracks window is selected
+ * by identity (clip + bone StableId + key index, with its
+ * exact time/value read from the typed projection) — never
+ * from the 10 ms scrub cursor, which rounds fractional key
+ * times. Rotation keys are real buttons: Tab reaches them,
+ * ArrowLeft/ArrowRight move between keys of the lane and
+ * ArrowUp/ArrowDown nudge the editor draft; the editor then
+ * applies through `rig_studio_edit_key` with the stored
+ * identity. The selection expires when the active clip
+ * changes (the editor disappears instead of writing the next
+ * clip), and query-only lanes (translation/scale) keep plain
+ * non-focusable markers with no rotation editor.
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -174,6 +187,19 @@ interface AnimationTracksView {
   duration_ms: number;
   loop_mode: string;
   tracks: AnimationTrackRowView[];
+}
+
+// TASK-762: identity of the rotation key chosen in the
+// tracks window. Addressing is (clipName, bone, keyIndex) —
+// the same triple `rig_studio_edit_key` consumes — so the
+// 10 ms scrub cursor can never retarget the edit to a
+// neighbouring key when the chosen key time is fractional.
+interface SelectedRigKey {
+  clipName: string;
+  bone: string;
+  keyIndex: number;
+  timeMs: number;
+  rotationRad: number;
 }
 
 interface RigState {
@@ -364,6 +390,11 @@ export default function RigStudioPanel({
   const [tracksView, setTracksView] = useState<AnimationTracksView | null>(
     null,
   );
+  // TASK-762: chosen rotation key by identity + its editor
+  // draft (see SelectedRigKey). View state only — the clip
+  // itself lives in Rust and is edited through the bridge.
+  const [selectedKey, setSelectedKey] = useState<SelectedRigKey | null>(null);
+  const [selectedKeyDraft, setSelectedKeyDraft] = useState("");
   const clipTimeRef = useRef(0);
   clipTimeRef.current = clipTime;
   // TASK-260 CAS token: revision this consumer last observed
@@ -537,6 +568,74 @@ export default function RigStudioPanel({
     setTransY(
       String(override?.translation?.y ?? bone?.rest?.translation?.y ?? 0),
     );
+  };
+
+  // TASK-762: fix the chosen rotation key's identity (clip +
+  // bone + index) and seed the editor draft from its typed
+  // projection value. Bone selection follows the lane so the
+  // pose inspector keeps naming the same bone.
+  const selectRotationKey = (
+    row: AnimationTrackRowView,
+    keyIndex: number,
+    key: AnimationTrackKeyView,
+  ) => {
+    if (row.channel !== "rotation" || key.rotation_rad === undefined) return;
+    setSelectedKey({
+      clipName: tracksView?.clip_name ?? rig?.active_clip ?? "",
+      bone: row.bone,
+      keyIndex,
+      timeMs: key.time_ms,
+      rotationRad: key.rotation_rad,
+    });
+    setSelectedKeyDraft(String(key.rotation_rad));
+    selectBone(row.bone);
+  };
+
+  // TASK-762 AC3: the selection expires with its clip. When
+  // the active clip changes the editor disappears (see
+  // selectedKeyLive below) instead of retargeting the same
+  // bone/index at the next clip.
+  useEffect(() => {
+    setSelectedKey((prev) =>
+      prev && prev.clipName !== (rig?.active_clip ?? "") ? null : prev,
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rig?.active_clip]);
+
+  const applySelectedKey = () => {
+    if (!selectedKey) return;
+    const activeName = rig?.active_clip ?? "";
+    if (
+      selectedKey.clipName !== activeName ||
+      tracksView?.clip_name !== selectedKey.clipName
+    ) {
+      setStatus(
+        "Selected key expired: the active clip changed; select the key again (nothing written)",
+      );
+      setSelectedKey(null);
+      return;
+    }
+    const value = Number(selectedKeyDraft);
+    if (!Number.isFinite(value)) {
+      setStatus("Rotation key value must be a finite number (nothing written)");
+      return;
+    }
+    const result = mutate(
+      "rig_studio_edit_key",
+      selectedKey.clipName,
+      selectedKey.bone,
+      selectedKey.keyIndex,
+      value,
+    );
+    applyResult(
+      result,
+      `Rotation key ${selectedKey.bone}#${selectedKey.keyIndex} set to ${value} rad`,
+    );
+    if (result.ok) {
+      setSelectedKey({ ...selectedKey, rotationRad: value });
+      setSelectedKeyDraft(String(value));
+      fetchTracks();
+    }
   };
 
   // TASK-351: seed the instance-rotation draft from the target
@@ -727,6 +826,26 @@ export default function RigStudioPanel({
     "(none)";
   const scopeSkin =
     selectedInstanceEntry?.active_skin ?? rig?.active_skin ?? "(none)";
+  // TASK-762: the editor reads the selected key's live
+  // time/value from the typed tracks projection, so a re-read
+  // or undo can never leave a stale value on screen; a row or
+  // key that no longer resolves (clip switch) means expired.
+  const selectedKeyLive: SelectedRigKey | null =
+    selectedKey && tracksView?.clip_name === selectedKey.clipName
+      ? (() => {
+          const row = tracksView.tracks.find(
+            (t) => t.bone === selectedKey.bone && t.channel === "rotation",
+          );
+          const key = row?.keys[selectedKey.keyIndex];
+          return key && key.rotation_rad !== undefined
+            ? {
+                ...selectedKey,
+                timeMs: key.time_ms,
+                rotationRad: key.rotation_rad,
+              }
+            : null;
+        })()
+      : null;
 
   // TASK-758: an unapplied inspector draft (typed number differing from
   // the committed Rust pose) is reported upwards so StudioWindow can
@@ -1529,22 +1648,77 @@ export default function RigStudioPanel({
                             {row.query_only ? " (query only)" : ""} ·{" "}
                             {row.keys.length} keys
                           </button>{" "}
-                          {row.keys.map((key, idx) => (
-                            <span
-                              key={idx}
-                              data-testid={`rig-track-key-${row.bone}-${row.channel}-${idx}`}
-                              data-time-ms={key.time_ms}
-                              title={`${Math.round(key.time_ms)}ms${
-                                key.rotation_rad !== undefined
-                                  ? ` rot ${key.rotation_rad.toFixed(3)}`
-                                  : key.translation
+                          {row.keys.map((key, idx) =>
+                            row.channel === "rotation" && !row.query_only ? (
+                              <button
+                                key={idx}
+                                type="button"
+                                data-testid={`rig-track-key-${row.bone}-${row.channel}-${idx}`}
+                                data-time-ms={key.time_ms}
+                                aria-label={`Select ${row.bone} rotation key ${idx}`}
+                                aria-pressed={
+                                  selectedKeyLive?.bone === row.bone &&
+                                  selectedKeyLive?.keyIndex === idx
+                                }
+                                title={`${Math.round(key.time_ms)}ms rot ${(key.rotation_rad ?? 0).toFixed(3)}`}
+                                onFocus={() => selectRotationKey(row, idx, key)}
+                                onClick={() => selectRotationKey(row, idx, key)}
+                                onKeyDown={(e) => {
+                                  if (
+                                    e.key === "ArrowRight" ||
+                                    e.key === "ArrowLeft"
+                                  ) {
+                                    e.preventDefault();
+                                    const next =
+                                      idx + (e.key === "ArrowRight" ? 1 : -1);
+                                    document
+                                      .querySelector<HTMLButtonElement>(
+                                        `[data-testid="rig-track-key-${row.bone}-rotation-${next}"]`,
+                                      )
+                                      ?.focus();
+                                  } else if (
+                                    e.key === "ArrowUp" ||
+                                    e.key === "ArrowDown"
+                                  ) {
+                                    e.preventDefault();
+                                    const base = Number(selectedKeyDraft);
+                                    const step =
+                                      0.05 * (e.key === "ArrowUp" ? 1 : -1);
+                                    setSelectedKeyDraft(
+                                      String(
+                                        Number.isFinite(base)
+                                          ? base + step
+                                          : step,
+                                      ),
+                                    );
+                                  }
+                                }}
+                                style={
+                                  selectedKeyLive?.bone === row.bone &&
+                                  selectedKeyLive?.keyIndex === idx
+                                    ? { fontWeight: "bold" }
+                                    : undefined
+                                }
+                              >
+                                {"◆"}
+                              </button>
+                            ) : (
+                              <span
+                                key={idx}
+                                data-testid={`rig-track-key-${row.bone}-${row.channel}-${idx}`}
+                                data-time-ms={key.time_ms}
+                                title={`${Math.round(key.time_ms)}ms${
+                                  key.translation
                                     ? ` x ${key.translation.x.toFixed(1)} y ${key.translation.y.toFixed(1)}`
-                                    : ""
-                              }`}
-                            >
-                              {"◆"}
-                            </span>
-                          ))}
+                                    : key.scale
+                                      ? ` sx ${key.scale.x.toFixed(2)} sy ${key.scale.y.toFixed(2)}`
+                                      : ""
+                                }`}
+                              >
+                                {"◆"}
+                              </span>
+                            ),
+                          )}
                         </div>
                       ))}
                     </div>
@@ -1553,6 +1727,35 @@ export default function RigStudioPanel({
                       No active clip loaded. Generate or select a clip above,
                       then open the animation tracks again.
                     </p>
+                  )}
+                  {selectedKeyLive && (
+                    <div data-testid="rig-selected-key-editor">
+                      <span data-testid="rig-selected-key-identity">
+                        {selectedKeyLive.bone} key {selectedKeyLive.keyIndex} @{" "}
+                        {selectedKeyLive.timeMs.toFixed(3)}ms ={" "}
+                        {selectedKeyLive.rotationRad.toFixed(3)} rad (clip{" "}
+                        {selectedKeyLive.clipName})
+                      </span>{" "}
+                      <label>
+                        Rotation (rad){" "}
+                        <input
+                          type="number"
+                          step="0.05"
+                          data-testid="rig-selected-key-value"
+                          aria-label={`Rotation value for selected key ${selectedKeyLive.bone} ${selectedKeyLive.keyIndex}`}
+                          value={selectedKeyDraft}
+                          onChange={(e) => setSelectedKeyDraft(e.target.value)}
+                        />
+                      </label>{" "}
+                      <button
+                        type="button"
+                        data-testid="rig-selected-key-apply"
+                        aria-label="Apply selected rotation key"
+                        onClick={applySelectedKey}
+                      >
+                        Apply rotation key
+                      </button>
+                    </div>
                   )}
                 </section>
               )}
