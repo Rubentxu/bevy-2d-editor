@@ -49,6 +49,7 @@ fn pattern(seed: u32, x: u32, y: u32) -> Rgba<u8> {
     ])
 }
 
+#[allow(clippy::too_many_arguments)]
 fn write_content_png(path: &Path, w: u32, h: u32, ox: u32, oy: u32, cw: u32, ch: u32, seed: u32) {
     let mut img = RgbaImage::new(w, h);
     for y in oy..oy + ch {
@@ -67,6 +68,7 @@ fn map_dirs(root: &Path) -> Vec<(MapKind, PathBuf)> {
     ]
 }
 
+#[allow(clippy::too_many_arguments)]
 fn write_frame_all_maps(
     root: &Path,
     stem: &str,
