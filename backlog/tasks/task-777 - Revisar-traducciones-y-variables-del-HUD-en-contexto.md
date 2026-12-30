@@ -1,9 +1,11 @@
 ---
 id: TASK-777
 title: Revisar traducciones y variables del HUD en contexto
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - mcode-goal
 created_date: '2026-12-29T10:46:00Z'
+updated_date: '2026-12-30T09:53:11Z'
 labels:
   - estudios-2d
   - localización
@@ -36,3 +38,15 @@ Un responsable por tarea. Coordinar cambios compartidos antes de escribir. Mante
 - [ ] #2 Repetir import_batch, resolve, placeholder_report y export_batch mediante un adaptador Rust público. Comparar valores, fallback y variables en dos idiomas.
 - [ ] #3 Una variable perdida señala la clave. Una revisión obsoleta no sobrescribe la traducción. Reimportar sin cambios conserva el contenido.
 <!-- AC:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+created: 2026-12-30T09:53:11Z
+
+---
+
+Claim mcode-777: reserved by mcode-goal on branch mcode/task-777 (worktree /var/tmp/mcode-777) from origin/main 39610a6. Implementing AC1-3: dedicated HUD localization window + public Rust adapter roundtrip.
+
+---
+<!-- COMMENTS:END -->
