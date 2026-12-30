@@ -1,9 +1,11 @@
 ---
 id: TASK-785
 title: Instanciar un personaje reproducible desde una receta del proyecto
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - mcode-goal
 created_date: '2026-12-29T10:46:04Z'
+updated_date: '2026-12-30T05:52:51Z'
 labels:
   - estudios-2d
   - procedural
@@ -37,3 +39,15 @@ Un responsable por tarea. Coordinar cambios compartidos antes de escribir. Mante
 - [ ] #2 Comparar gallery.describe y la instanciación aplicable con el generador Rust. Registrar kit, versión, semilla, entradas y salida verificable. Usar una receta de alto nivel en vez de una llamada por hueso.
 - [ ] #3 Dos kits con nombres coincidentes no intercambian definiciones. Un proveedor opcional ausente no deja entidades parciales.
 <!-- AC:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+created: 2026-12-30T05:52:51Z
+
+---
+
+Reserved by mcode-goal in worktree /var/tmp/mcode-785 on branch mcode/task-785 (from origin/main 968f989). Implementing AC1-3: Gallery preview+generate from recipe, open in Rigging with origin identity; gallery.describe vs Rust generator parity with kit/version/seed/input/output record and single high-level recipe; kit name-collision isolation and atomicity when optional provider is absent.
+
+---
+<!-- COMMENTS:END -->
