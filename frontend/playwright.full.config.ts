@@ -93,6 +93,9 @@ import { definePlaywrightConfig } from "./playwright.factory.ts";
  *   here (menu/pause flow studio: graph selection, valid transition
  *   edit, save/reopen roundtrip, broken-link save gate, keyboard
  *   preview; serialized next to the studio specs).
+ *   TASK-781 adds the untagged task781-code-editor-return focal spec
+ *   here (file/draft/cursor kept across tool-change cancel, save-and-
+ *   return recovery, external-conflict and write-failure focus).
  * - `tasks`: the former cohort-tasks default-viewport untagged specs
  *   plus the two TASK-340 specs (formerly orphaned: no pipeline line
  *   referenced them or their config). TASK-449 adds the untagged
@@ -245,6 +248,7 @@ export default definePlaywrightConfig({
         "task785-character-recipe.spec.ts",
         "task790-studio-cost.spec.ts",
         "task778-screen-flow-window.spec.ts",
+        "task781-code-editor-return.spec.ts",
       ],
       workers: 1,
     },
