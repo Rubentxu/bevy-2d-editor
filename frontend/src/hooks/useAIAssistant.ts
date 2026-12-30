@@ -24,6 +24,23 @@ import { waitForEditorReady } from "../editor-ready/wait";
 import { callBridge, callBridgeSync } from "../services/bridge-call";
 import { getEditorGateway } from "../services/EditorGateway";
 
+/** Record an AI proposal failure on the host Validation Center lane
+ * when the app shell wired one; no-op otherwise. */
+function recordAIProposalFailure(failure: {
+  code: string;
+  message: string;
+}): void {
+  const host = window as {
+    __recordAIProposalFailure?: (failure: {
+      code: string;
+      message: string;
+    }) => void;
+  };
+  if (typeof host.__recordAIProposalFailure === "function") {
+    host.__recordAIProposalFailure(failure);
+  }
+}
+
 /** A batch of proposed commands with associated metadata */
 export interface Proposal {
   id: string;
@@ -303,12 +320,10 @@ export function useAIAssistant({
         const msg = err instanceof Error ? err.message : String(err);
         setError(msg);
         // CRITICAL ISSUE 2: wire network/request failures to Validation Center.
-        if (typeof (window as any).__recordAIProposalFailure === "function") {
-          (window as any).__recordAIProposalFailure({
-            code: "ai_proposal_request_failed",
-            message: `AI proposal request failed: ${msg}`,
-          });
-        }
+        recordAIProposalFailure({
+          code: "ai_proposal_request_failed",
+          message: `AI proposal request failed: ${msg}`,
+        });
       } finally {
         setLoading(false);
       }
@@ -341,12 +356,10 @@ export function useAIAssistant({
               p.id === proposalId ? { ...p, validationErrors: [message] } : p,
             ),
           );
-          if (typeof (window as any).__recordAIProposalFailure === "function") {
-            (window as any).__recordAIProposalFailure({
-              code: "ai_proposal_expired",
-              message,
-            });
-          }
+          recordAIProposalFailure({
+            code: "ai_proposal_expired",
+            message,
+          });
           return;
         }
       }
@@ -357,19 +370,17 @@ export function useAIAssistant({
         try {
           const result = await dispatchFn(envelope);
           if (result.error) {
-            errors.push(`${(envelope.command as any).type}: ${result.error}`);
+            errors.push(`${envelope.command.type}: ${result.error}`);
           }
         } catch (thrown) {
           const thrownMsg =
             thrown instanceof Error ? thrown.message : String(thrown);
-          errors.push(`${(envelope.command as any).type}: ${thrownMsg}`);
+          errors.push(`${envelope.command.type}: ${thrownMsg}`);
           // CRITICAL ISSUE 2: wire thrown errors in applyProposal to Validation Center.
-          if (typeof (window as any).__recordAIProposalFailure === "function") {
-            (window as any).__recordAIProposalFailure({
-              code: "ai_proposal_apply_threw",
-              message: `AI proposal apply threw: ${thrownMsg}`,
-            });
-          }
+          recordAIProposalFailure({
+            code: "ai_proposal_apply_threw",
+            message: `AI proposal apply threw: ${thrownMsg}`,
+          });
         }
       }
 
@@ -384,12 +395,10 @@ export function useAIAssistant({
         );
         // CRITICAL ISSUE 1: wire AI proposal failure to Validation Center channel.
         // Record the first error for the Validation Center's AI issue inbox.
-        if (typeof (window as any).__recordAIProposalFailure === "function") {
-          (window as any).__recordAIProposalFailure({
-            code: "ai_proposal_rejected",
-            message: errors.join("; "),
-          });
-        }
+        recordAIProposalFailure({
+          code: "ai_proposal_rejected",
+          message: errors.join("; "),
+        });
       }
     },
     [proposals, onApplied, readRevision],

@@ -30,9 +30,31 @@ interface Props {
   baseRevision?: string | null;
 }
 
+/**
+ * Typed read-only view over a command payload. `Command` is a
+ * discriminated union, but these display helpers read cross-variant
+ * fields (entity_id, type_id, ...); reading through `unknown` at
+ * this single boundary keeps the narrowing honest without casts
+ * to `any` at every site.
+ */
+type CommandView = Record<string, unknown>;
+
+function commandView(command: CommandEnvelope["command"]): CommandView {
+  return command && typeof command === "object" ? (command as CommandView) : {};
+}
+
+function textOf(value: unknown): string {
+  if (value == null) return "";
+  return typeof value === "string" ? value : String(value);
+}
+
+function listLength(value: unknown): number {
+  return Array.isArray(value) ? value.length : 0;
+}
+
 /** Estimate risk level from command types present in the batch. */
 function estimateRisk(commands: CommandEnvelope[]): "low" | "medium" | "high" {
-  const types = commands.map((e) => (e.command as any).type);
+  const types = commands.map((e) => textOf(commandView(e.command).type));
   if (
     types.some((t) =>
       ["DeleteEntity", "RemoveComponent", "ReparentEntity"].includes(t),
@@ -48,7 +70,7 @@ function estimateRisk(commands: CommandEnvelope[]): "low" | "medium" | "high" {
 function affectedSurfaces(commands: CommandEnvelope[]): string[] {
   const surfaces = new Set<string>();
   for (const { command } of commands) {
-    const c = command as any;
+    const c = commandView(command);
     if (c.entity_id) surfaces.add("scene");
     if (c.type_id) surfaces.add("schema");
     if (c.asset_id || c.logical_path) surfaces.add("asset");
@@ -59,34 +81,34 @@ function affectedSurfaces(commands: CommandEnvelope[]): string[] {
 }
 
 function formatCommand(envelope: CommandEnvelope): string {
-  const cmd = envelope.command;
-  const t = (cmd as any).type ?? "Unknown";
+  const view = commandView(envelope.command);
+  const t = view.type == null ? "Unknown" : textOf(view.type);
   switch (t) {
     case "CreateEntity":
-      return `CreateEntity "${(cmd as any).name}"`;
+      return `CreateEntity "${view.name}"`;
     case "DeleteEntity":
-      return `DeleteEntity ${((cmd as any).id ?? "").slice(0, 8)}`;
+      return `DeleteEntity ${textOf(view.id).slice(0, 8)}`;
     case "AddComponent":
-      return `AddComponent ${(cmd as any).type_id} → ${((cmd as any).entity_id ?? "").slice(0, 8)}`;
+      return `AddComponent ${view.type_id} → ${textOf(view.entity_id).slice(0, 8)}`;
     case "RemoveComponent":
-      return `RemoveComponent ${(cmd as any).type_id} from ${((cmd as any).entity_id ?? "").slice(0, 8)}`;
+      return `RemoveComponent ${view.type_id} from ${textOf(view.entity_id).slice(0, 8)}`;
     case "SetComponentField": {
-      const fp = (cmd as any).field_path ?? "";
-      const val = JSON.stringify((cmd as any).value ?? "");
-      return `SetComponentField ${(cmd as any).type_id}.${fp} = ${val}`;
+      const fp = textOf(view.field_path);
+      const val = JSON.stringify(view.value ?? "");
+      return `SetComponentField ${view.type_id}.${fp} = ${val}`;
     }
     case "SetComponentFieldOnMultiple": {
-      const fp = (cmd as any).field_path ?? "";
-      const val = JSON.stringify((cmd as any).value ?? "");
-      const n = ((cmd as any).entity_ids ?? []).length;
-      return `SetComponentFieldOnMultiple ${(cmd as any).type_id}.${fp} = ${val} (×${n})`;
+      const fp = textOf(view.field_path);
+      const val = JSON.stringify(view.value ?? "");
+      const n = listLength(view.entity_ids);
+      return `SetComponentFieldOnMultiple ${view.type_id}.${fp} = ${val} (×${n})`;
     }
     case "ReparentEntity":
-      return `ReparentEntity ${((cmd as any).entity_id ?? "").slice(0, 8)}`;
+      return `ReparentEntity ${textOf(view.entity_id).slice(0, 8)}`;
     case "RenameEntity":
-      return `RenameEntity → "${(cmd as any).new_name ?? ""}"`;
+      return `RenameEntity → "${textOf(view.new_name)}"`;
     case "Batch":
-      return `Batch: ${(cmd as any).label ?? "nested"} (${((cmd as any).commands ?? []).length} commands)`;
+      return `Batch: ${view.label ?? "nested"} (${listLength(view.commands)} commands)`;
     default:
       return t;
   }
@@ -108,7 +130,7 @@ export default function ProposalCard({
   // When commands have 1 element, use that type; when Batch, use "Batch".
   const commandType =
     commands.length === 1
-      ? ((commands[0].command as any)?.type ?? "")
+      ? textOf(commandView(commands[0].command).type)
       : commands.length > 1
         ? "Batch"
         : "";
@@ -122,7 +144,7 @@ export default function ProposalCard({
   const targetEntityIds = [
     ...new Set(
       commands.flatMap((e) => {
-        const c = e.command as any;
+        const c = commandView(e.command);
         const ids: string[] = [];
         if (typeof c.entity_id === "string") ids.push(c.entity_id);
         if (Array.isArray(c.entity_ids)) {
