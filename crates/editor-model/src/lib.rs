@@ -229,11 +229,12 @@ pub use character_blueprint::{
     BLUEPRINT_SKIN_A_ID, BLUEPRINT_SKIN_B_ID, CHARACTER_GENERATOR_ID, CHARACTER_NATIVE_ENTRY,
     CREATURE_GENERATOR_ID, CREATURE_NATIVE_ENTRY,
     CharacterBlueprintError, CharacterBlueprintOutcome, CharacterBlueprintParams,
-    CharacterBlueprintReport, HEAD_ORNAMENT_SLOT_ID, HEADWEAR_SLOT_ID,
+    CharacterBlueprintReport, CharacterInstantiation, CharacterOrigin, CharacterRecipe,
+    HEAD_ORNAMENT_SLOT_ID, HEADWEAR_SLOT_ID,
     BlueprintColliderBinding, PALETTE_COUNT, RasterPlaceholderContract, RasterUvContract,
     TORSO_GARMENT_SLOT_ID, add_blueprint_variant, apply_blueprint_to_document, blueprint_colliders,
-    generate_character_blueprint, palette_at, raster_placeholder_contract,
-    raster_texture_for_attachment, substitute_slot_attachment,
+    generate_character_blueprint, instantiate_character_from_recipe, palette_at,
+    raster_placeholder_contract, raster_texture_for_attachment, substitute_slot_attachment,
 };
 pub use rig_contract::{
     RigDelta, RigOp, RigOutcome, RigResponseMode, RigContractError, current_rig_revision,

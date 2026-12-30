@@ -207,6 +207,15 @@ pub struct RigInstance {
     /// itself. Absent in pre-remix JSON, which still loads.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remix_provenance: Option<crate::remix::RemixProvenance>,
+    /// Character-recipe origin (TASK-785): stamped when this
+    /// instance was generated from a high-level
+    /// [`CharacterRecipe`](crate::character_blueprint::CharacterRecipe)
+    /// (installed kit + version, template, parameters, seed and
+    /// the verifiable blueprint output fingerprint). Absent on
+    /// template/remix/hand-authored instances; pre-TASK-785 JSON
+    /// still loads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub character_origin: Option<crate::character_blueprint::CharacterOrigin>,
 }
 
 /// The whole persisted studio aggregate for one scene document.
@@ -524,6 +533,7 @@ impl RigStudioState {
             clips: self.clips.clone(),
             active_clip: self.active_clip.clone(),
             remix_provenance: None,
+            character_origin: None,
         }];
         self.selected_instance = Some(instance_id);
         self.format_version = RIG_STUDIO_FORMAT_VERSION;
@@ -713,6 +723,7 @@ impl RigStudioState {
             clips: Vec::new(),
             active_clip: None,
             remix_provenance: None,
+            character_origin: None,
         });
         self.select_instance(&instance_id)?;
         Ok(instance_id)
@@ -2003,6 +2014,7 @@ mod tests {
             clips: Vec::new(),
             active_clip: None,
             remix_provenance: None,
+            character_origin: None,
         });
         let resolved = state.resolve_instance(&StableId::new("orphan"));
         assert!(matches!(

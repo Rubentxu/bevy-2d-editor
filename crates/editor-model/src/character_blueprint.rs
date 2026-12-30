@@ -49,7 +49,18 @@
 //! no character model, physics model or registry of its own.
 //! Variants share the one rig *definition* (TASK-235):
 //! [`add_blueprint_variant`] registers a new instance of the
-//! generated definition with its own skin/clips/pose. Registration
+//! generated definition with its own skin/clips/pose.
+//!
+//! TASK-785 adds the high-level recipe path on top: a
+//! [`CharacterRecipe`] (installed kit id + version, template,
+//! parameters, seed) is the one authoring unit —
+//! [`instantiate_character_from_recipe`] generates the blueprint
+//! and merges it into a document state atomically, stamping a
+//! [`CharacterOrigin`] (kit, version, seed, effective inputs,
+//! output fingerprint) on the new editable instance. Installed
+//! kit, recipe, blueprint candidate and instance stay distinct
+//! artifacts; identity is the kit id, never a display name.
+//! Registration
 //! as the C09 native generators `gen.character.biped` and
 //! `gen.character.creature` lives in `editor-application`; the
 //! generated state is edited through the ordinary Rig Studio /
@@ -152,6 +163,12 @@ pub enum CharacterBlueprintError {
     /// A substitution names a slot/attachment the state lacks.
     #[error("invalid character blueprint edit: {0}")]
     Invalid(String),
+    /// The high-level recipe is internally inconsistent (kit /
+    /// template mismatch, empty kit version). Identity is always
+    /// the kit id, never a display name, so two kits sharing a
+    /// display name can never silently swap definitions.
+    #[error("invalid character recipe: {0}")]
+    InvalidRecipe(String),
 }
 
 /// Appearance parameters for [`generate_character_blueprint`]:
@@ -207,6 +224,192 @@ impl CharacterBlueprintParams {
             seed: Some(seed),
             build: 1.0,
             palette: None,
+        }
+    }
+}
+
+fn default_blueprint_build() -> f32 {
+    1.0
+}
+
+/// One high-level character recipe (TASK-785): the single
+/// authoring unit a Gallery entry, SDK caller or bridge hands to
+/// [`instantiate_character_from_recipe`] — installed kit identity
+/// plus template, proportional parameters and seed. Callers never
+/// assemble a character bone by bone; the recipe either generates
+/// a complete blueprint or fails typed with nothing written.
+///
+/// The four artifacts stay distinct: the *installed kit* is the
+/// C09 generator package (`gen.character.biped`, …), published
+/// through the gallery/generator registries; the *recipe* is this
+/// value (kit + version + template + parameters + seed); the
+/// *blueprint* is the pure generated candidate
+/// ([`CharacterBlueprintOutcome`]); the *instance* is the
+/// editable rig instance stamped with [`CharacterOrigin`] inside
+/// a document's [`RigStudioState`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CharacterRecipe {
+    /// Installed generator kit id providing the template
+    /// (`gen.character.biped` / `gen.character.creature`).
+    /// Identity is this id alone — never a display name.
+    pub kit_id: String,
+    /// Installed kit version observed at recipe build time.
+    pub kit_version: String,
+    /// Gallery entry the recipe was built from, when any
+    /// (`gallery.character-biped`, …).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gallery_entry_id: Option<String>,
+    /// Rig template the kit provides (biped or quadruped).
+    pub template: RigTemplateKind,
+    /// Proportional rig parameters (C10): size, segments, …
+    pub rig_params: RigTemplateParams,
+    /// Piece-width multiplier (finite, 0.5..=2.0; see
+    /// [`CharacterBlueprintParams::build`]).
+    #[serde(default = "default_blueprint_build")]
+    pub build: f32,
+    /// Palette override; `None` lets the seed pick the palette.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub palette: Option<usize>,
+    /// Mandatory generation seed (always present in a recipe;
+    /// seedless preview attempts fail before one is built).
+    pub seed: u64,
+}
+
+impl CharacterRecipe {
+    /// Biped recipe for the installed
+    /// [`CHARACTER_GENERATOR_ID`] kit at `kit_version`.
+    pub fn biped(kit_version: &str, seed: u64, rig_params: RigTemplateParams) -> Self {
+        Self {
+            kit_id: CHARACTER_GENERATOR_ID.to_string(),
+            kit_version: kit_version.to_string(),
+            gallery_entry_id: None,
+            template: RigTemplateKind::Biped,
+            rig_params,
+            build: 1.0,
+            palette: None,
+            seed,
+        }
+    }
+
+    /// Creature (quadruped) recipe for the installed
+    /// [`CREATURE_GENERATOR_ID`] kit at `kit_version`.
+    pub fn creature(kit_version: &str, seed: u64, rig_params: RigTemplateParams) -> Self {
+        Self {
+            kit_id: CREATURE_GENERATOR_ID.to_string(),
+            kit_version: kit_version.to_string(),
+            gallery_entry_id: None,
+            template: RigTemplateKind::Quadruped,
+            rig_params,
+            build: 1.0,
+            palette: None,
+            seed,
+        }
+    }
+
+    /// Kit id that must provide `template`, or `None` when the
+    /// template carries no character blueprint today.
+    pub fn kit_for_template(template: RigTemplateKind) -> Option<&'static str> {
+        match template {
+            RigTemplateKind::Biped => Some(CHARACTER_GENERATOR_ID),
+            RigTemplateKind::Quadruped => Some(CREATURE_GENERATOR_ID),
+            _ => None,
+        }
+    }
+
+    /// Reject a recipe whose kit does not provide its template
+    /// (or whose kit version is empty) before anything is
+    /// generated. A same-named kit under a different id is a
+    /// different kit: the mismatch fails loud instead of
+    /// generating with the wrong definition.
+    pub fn validate(&self) -> Result<(), CharacterBlueprintError> {
+        let Some(expected) = Self::kit_for_template(self.template) else {
+            return Err(CharacterBlueprintError::UnsupportedTemplate(self.template));
+        };
+        if self.kit_id != expected {
+            return Err(CharacterBlueprintError::InvalidRecipe(format!(
+                "kit '{}' does not provide template '{}' (expected '{expected}')",
+                self.kit_id,
+                self.template.slug()
+            )));
+        }
+        if self.kit_version.trim().is_empty() {
+            return Err(CharacterBlueprintError::InvalidRecipe(format!(
+                "kit '{expected}' recipe carries an empty kit version"
+            )));
+        }
+        if self
+            .gallery_entry_id
+            .as_ref()
+            .is_some_and(|id| id.trim().is_empty())
+        {
+            return Err(CharacterBlueprintError::InvalidRecipe(
+                "gallery entry id must be non-empty when present".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// The pure-model parameters this recipe generates with.
+    pub fn blueprint_params(&self) -> CharacterBlueprintParams {
+        CharacterBlueprintParams {
+            template: self.template,
+            rig_params: self.rig_params,
+            seed: Some(self.seed),
+            build: self.build,
+            palette: self.palette,
+        }
+    }
+}
+
+/// Verifiable origin record stamped on every instance generated
+/// from a [`CharacterRecipe`] (TASK-785): kit, version, template,
+/// seed, effective inputs and the blueprint output fingerprint
+/// (the canonical-JSON SHA-256 [`rig_revision`] of the standalone
+/// generated candidate). Regenerating the recipe must reproduce
+/// the same fingerprint; a different fingerprint means different
+/// inputs or a different generator — never a silent swap.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CharacterOrigin {
+    /// Gallery entry the recipe came from, when any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gallery_entry_id: Option<String>,
+    /// Installed kit id that provided the template.
+    pub kit_id: String,
+    /// Installed kit version at generation time.
+    pub kit_version: String,
+    /// Template slug (`biped` / `quadruped`).
+    pub template: String,
+    /// Generation seed.
+    pub seed: u64,
+    /// Effective rig size the blueprint was generated with.
+    pub size: f32,
+    /// Effective segment count the blueprint was generated with.
+    pub segments: u32,
+    /// Effective build multiplier.
+    pub build: f32,
+    /// Palette override in effect, when any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub palette: Option<usize>,
+    /// `rig_revision` of the standalone generated blueprint
+    /// candidate (SHA-256 of its canonical JSON).
+    pub output_fingerprint: String,
+}
+
+impl CharacterOrigin {
+    /// The origin record a recipe produces for a generated
+    /// candidate with the given output fingerprint.
+    pub fn from_recipe(recipe: &CharacterRecipe, output_fingerprint: &str) -> Self {
+        Self {
+            gallery_entry_id: recipe.gallery_entry_id.clone(),
+            kit_id: recipe.kit_id.clone(),
+            kit_version: recipe.kit_version.clone(),
+            template: recipe.template.slug().to_string(),
+            seed: recipe.seed,
+            size: recipe.rig_params.size,
+            segments: recipe.rig_params.segments,
+            build: recipe.build,
+            palette: recipe.palette,
+            output_fingerprint: output_fingerprint.to_string(),
         }
     }
 }
@@ -2150,6 +2353,9 @@ fn add_blueprint_variant_inner(
         let inst = state.instance_mut(instance_id)?;
         inst.clips.extend(source.clips.iter().cloned());
         inst.active_clip = source.active_clip.clone();
+        // TASK-785: a variant of a recipe-generated instance keeps
+        // the same verifiable origin (same definition, same output).
+        inst.character_origin = source.character_origin.clone();
     }
     state.refresh_compat_view();
     state.validate()?;
@@ -2177,6 +2383,170 @@ pub fn apply_blueprint_to_document(doc: &mut SceneDocument, outcome: &CharacterB
             .expect("blueprint colliders validated at composition");
     }
     doc.set_physics_studio(Some(physics));
+}
+
+/// Outcome of [`instantiate_character_from_recipe`]: the next
+/// validated studio state plus the identities it created.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CharacterInstantiation {
+    /// Next studio state (generated instance selected, origin
+    /// stamped). The caller commits it (e.g. through the
+    /// `SetRigStudioState` envelope); this function writes
+    /// nothing itself.
+    pub state: RigStudioState,
+    /// Definition the new instance references (reused when an
+    /// identical blueprint definition is already registered,
+    /// fingerprint-suffixed otherwise — never overwritten).
+    pub definition_id: StableId,
+    /// New instance identity (derived from the output
+    /// fingerprint, uniquified against the current state).
+    pub instance_id: StableId,
+    /// Origin record stamped on the new instance.
+    pub origin: CharacterOrigin,
+}
+
+/// Place a generated definition into `next` without ever
+/// overwriting a different definition registered under the same
+/// id: an equal definition is reused; a colliding id gains the
+/// output-fingerprint suffix (then a counter). Returns the id
+/// the instance must reference.
+fn place_generated_definition(
+    next: &mut RigStudioState,
+    generated: &crate::rig_studio::RigDefinition,
+    fingerprint: &str,
+) -> StableId {
+    let base = generated.id.as_str().to_string();
+    let short: String = fingerprint.chars().take(8).collect();
+    let mut candidate = base.clone();
+    let mut suffix = 1u32;
+    // Definition equality ignores the id itself: a suffixed
+    // placement of the same generated content must be recognized
+    // as reusable on a later instantiation of the same recipe.
+    let same_content = |existing: &crate::rig_studio::RigDefinition| {
+        existing.skeleton == generated.skeleton
+            && existing.slot_rig == generated.slot_rig
+            && existing.joint_limits == generated.joint_limits
+            && existing.skinned_mesh == generated.skinned_mesh
+    };
+    loop {
+        match next
+            .definitions
+            .iter()
+            .find(|existing| existing.id.as_str() == candidate)
+        {
+            Some(existing) if same_content(existing) => return existing.id.clone(),
+            Some(_) => {
+                suffix += 1;
+                candidate = if suffix == 2 {
+                    format!("{base}_r{short}")
+                } else {
+                    format!("{base}_r{short}_{suffix}")
+                };
+            }
+            None => {
+                let mut placed = generated.clone();
+                placed.id = StableId::new(candidate.clone());
+                next.definitions.push(placed);
+                return StableId::new(candidate);
+            }
+        }
+    }
+}
+
+/// Derive a fresh instance id for a generated blueprint:
+/// `character_<fingerprint-prefix>`, uniquified with a numeric
+/// suffix against the instances already registered.
+fn derive_character_instance_id(state: &RigStudioState, fingerprint: &str) -> StableId {
+    let short: String = fingerprint.chars().take(8).collect();
+    let base = format!("character_{short}");
+    let mut candidate = base.clone();
+    let mut suffix = 1u32;
+    while state
+        .instances
+        .iter()
+        .any(|inst| inst.id.as_str() == candidate)
+    {
+        suffix += 1;
+        candidate = format!("{base}_{suffix}");
+    }
+    StableId::new(candidate)
+}
+
+/// Instantiate one high-level [`CharacterRecipe`] into a studio
+/// state (TASK-785): generate the blueprint candidate, then
+/// merge its definition + instance into `current` (or start from
+/// the candidate when `current` is `None`), stamp the
+/// [`CharacterOrigin`] on the new instance and select it.
+///
+/// Pure and atomic: `current` is borrowed, every failure
+/// (recipe mismatch, generation rejection, final validation)
+/// returns `Err` before any state is handed back, so a refused
+/// instantiation — including one whose optional inputs are
+/// absent (seedless palette override, unknown kit) — leaves the
+/// caller's state byte-identical with no partial definition or
+/// instance. Re-instantiating the same recipe reuses the equal
+/// definition (TASK-235 sharing) and adds an independent
+/// instance; a different recipe never replaces an existing
+/// definition, even under a colliding skeleton-derived id.
+///
+/// The composed physics colliders of the candidate are not
+/// applied here (the rig envelope commits rig state only);
+/// headless callers use [`apply_blueprint_to_document`] for the
+/// combined rig + Physics Studio write.
+pub fn instantiate_character_from_recipe(
+    current: Option<&RigStudioState>,
+    recipe: &CharacterRecipe,
+) -> Result<CharacterInstantiation, CharacterBlueprintError> {
+    recipe.validate()?;
+    let outcome = generate_character_blueprint(&recipe.blueprint_params())?;
+    let fingerprint = crate::rig_contract::rig_revision(&outcome.state);
+    let origin = CharacterOrigin::from_recipe(recipe, &fingerprint);
+    let generated_def = outcome.state.definitions.first().cloned().ok_or_else(|| {
+        CharacterBlueprintError::Invalid(
+            "generated blueprint carries no rig definition".to_string(),
+        )
+    })?;
+    let generated_inst = outcome.state.instances.first().cloned().ok_or_else(|| {
+        CharacterBlueprintError::Invalid("generated blueprint carries no rig instance".to_string())
+    })?;
+
+    let mut next = match current {
+        None => outcome.state.clone(),
+        Some(existing) => {
+            let mut merged = existing.clone().normalized();
+            let definition_id =
+                place_generated_definition(&mut merged, &generated_def, &fingerprint);
+            let instance_id = derive_character_instance_id(&merged, &fingerprint);
+            let mut inst = generated_inst.clone();
+            inst.id = instance_id.clone();
+            inst.definition_id = definition_id.clone();
+            inst.character_origin = Some(origin.clone());
+            merged.instances.push(inst);
+            merged.selected_instance = Some(instance_id.clone());
+            merged
+        }
+    };
+    if current.is_none() {
+        if let Some(inst) = next.instances.first_mut() {
+            inst.character_origin = Some(origin.clone());
+        }
+    }
+    next.refresh_compat_view();
+    next.validate()?;
+    let (definition_id, instance_id) = match next.selected_pair() {
+        Some((def, inst)) => (def.id.clone(), inst.id.clone()),
+        None => {
+            return Err(CharacterBlueprintError::Invalid(
+                "instantiated character state carries no selected instance".to_string(),
+            ));
+        }
+    };
+    Ok(CharacterInstantiation {
+        state: next,
+        definition_id,
+        instance_id,
+        origin,
+    })
 }
 
 #[cfg(test)]

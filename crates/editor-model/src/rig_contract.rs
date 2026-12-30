@@ -41,6 +41,7 @@
 use serde_json::{Value, json};
 use thiserror::Error;
 
+use crate::character_blueprint::{CharacterBlueprintError, CharacterRecipe};
 use crate::command::{Command, CommandEnvelope};
 use crate::document::SceneDocument;
 use crate::error_code::ErrorCode;
@@ -86,6 +87,18 @@ pub enum RigOp {
         size: f32,
         /// Deterministic generation seed.
         seed: u64,
+    },
+    /// Instantiate one high-level character recipe (TASK-785):
+    /// generates the blueprint for `recipe.template` under its
+    /// installed kit identity and merges a new origin-stamped
+    /// editable instance into the current rig (starting one when
+    /// the document carries none). One call per character —
+    /// never per bone. Atomic: any recipe/generation/validation
+    /// failure produces no outcome and mutates nothing.
+    InstantiateCharacterRecipe {
+        /// Installed-kit recipe (kit id + version, template,
+        /// parameters, seed).
+        recipe: CharacterRecipe,
     },
     /// Set a bone's pose rotation override (radians, snapped).
     SetBoneRotation {
@@ -290,6 +303,11 @@ pub enum RigContractError {
     /// A pure-model edit/validation rejection, kinds preserved.
     #[error("{0}")]
     Model(#[from] RigStudioError),
+    /// A character recipe/blueprint rejection (TASK-785):
+    /// missing seed, kit/template mismatch, invalid build or
+    /// palette, template parameter validation. Nothing mutated.
+    #[error("{0}")]
+    CharacterBlueprint(#[from] CharacterBlueprintError),
 }
 
 impl RigContractError {
@@ -300,6 +318,7 @@ impl RigContractError {
             RigContractError::ServiceUnavailable => ErrorCode::ServiceUnavailable,
             RigContractError::RevisionConflict { .. } => ErrorCode::RevisionConflict,
             RigContractError::InvalidInput(_) => ErrorCode::InvalidInput,
+            RigContractError::CharacterBlueprint(_) => ErrorCode::InvalidInput,
             RigContractError::Model(inner) => match inner {
                 RigStudioError::UnknownDefinition(_) => ErrorCode::UnknownDefinition,
                 RigStudioError::UnknownInstance(_) => ErrorCode::UnknownInstance,
