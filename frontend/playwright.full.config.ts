@@ -275,6 +275,9 @@ export default definePlaywrightConfig({
         "task570-discovery.spec.ts",
         "task571-play-match-surface.spec.ts",
         "task573-create-activates.spec.ts",
+        // TASK-786: agent proposal review (preview diffs, jump,
+        // verified apply, expiry) — untagged focal, tasks project.
+        "task786-agent-proposal-review.spec.ts",
       ],
     },
     {
