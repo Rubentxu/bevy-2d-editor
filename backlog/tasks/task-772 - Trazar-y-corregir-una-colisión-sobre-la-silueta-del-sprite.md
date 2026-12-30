@@ -1,11 +1,11 @@
 ---
 id: TASK-772
 title: Trazar y corregir una colisión sobre la silueta del sprite
-status: In Progress
+status: Done
 assignee:
   - mcode-goal
 created_date: '2026-12-29T10:45:59Z'
-updated_date: '2026-12-29T22:01:18Z'
+updated_date: '2026-12-30T00:56:01Z'
 labels:
   - estudios-2d
   - física
@@ -50,3 +50,9 @@ Reserva mcode-goal en rama mcode/task-772 (worktree /var/tmp/mcode-772, base ori
 
 ---
 <!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Receipts quick+contracts valid for HEAD cc5eaadba0f9 tree 6ae3b45965e8; closed via scripts/backlog-close.mjs 2026-12-30. TASK-772 rebased on origin/main af0fabe05d2 (HEAD cc5eaadba0f9b1eaf41cecedded9a6ed4e59fe4b pushed ff to main): measured inventory specs 298/298 rust 249 configs 103/87 unreferenced, full union 207, budget --check PASS, inventory.test.mjs 126/126; Rust focals on rebased tree physics_authoring 40 passed, physics_cli 1 passed, physics_studio_command 3 passed (physics_cli re-passed after clippy enum rename); Playwright focal task772-physics-studio 1 passed with fresh dev WASM rebuilt on final tree; editor-scene-cli built from this tree; quick+contracts pipelines SUCCESS, receipts minted for HEAD+tree 6ae3b45965e8 (contracts lane NOT_RUN: opensandbox-provider-tests 0/16, TASK189_TEST_OPENSANDBOX_URL unset). AC1 covered by focal spec (full-window trace/overlay/drag-as-one-op/undo), AC2 by physics_cli SetPhysicsStudioState vs CLI parity + physics_studio_command + model overlay tests (Y converts once at GUI/display boundary), AC3 by invalid-drag refusal in model CLI/studio tests + spec last-valid preservation and reopen parity; no rigid-body simulation added.
+<!-- SECTION:FINAL_SUMMARY:END -->
