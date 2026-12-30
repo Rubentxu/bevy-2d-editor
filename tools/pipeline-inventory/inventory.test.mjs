@@ -476,6 +476,10 @@ test("TASK-403 profiles are explicit: quick pins the gate proofs, all discovers"
   // pinned into quick in node-proofs.mjs; PASS headless (52
   // assertions). Full quick(33) profile re-measured 6.137 s in
   // TASK-759 (inside the 30 s budget top).
+  // TASK-783 pin refresh: 33 -> 34. CanvasEntityDrag.test.ts
+  // (composed ancestor-transform pick/drag proof, 45 assertions)
+  // pinned into quick in node-proofs.mjs. Full quick(34) profile
+  // re-measured 6.167 s in TASK-783 (inside the 30 s budget top).
   assert.deepEqual(profileProofs("quick", REPO), [
     "frontend/src/services/webmcp-adapter.test.ts",
     "frontend/src/hooks/useDockPrefs.migration.test.ts",
@@ -510,6 +514,7 @@ test("TASK-403 profiles are explicit: quick pins the gate proofs, all discovers"
     "frontend/src/hooks/panel-composition-controller.test.ts",
     "frontend/src/services/override-revert-undo.test.ts",
     "frontend/src/commands/editorCommands.availability.test.ts",
+    "frontend/src/components/CanvasEntityDrag.test.ts",
   ]);
   assert.deepEqual(PROFILES.quick, profileProofs("quick", REPO));
   assert.equal(profileProofs("nope", REPO), null);
@@ -1737,7 +1742,8 @@ test("TASK-478 real configs derive the cohort union from per-project declaration
   assert.ok(w800.testMatch.includes("task770-world-fullscreen.spec.ts"), "task770 wired into full w800");
   assert.ok(serial.testMatch.includes("task772-physics-studio.spec.ts"), "task772 wired into full serial");
   assert.ok(serial.testMatch.includes("task780-logic-graph-fullscreen.spec.ts"), "task780 wired into full serial");
-  assert.equal(full.union.length, 208, "160 pre-existing + 2 TASK-478 wave specs + 4 TASK-489 wave specs + 2 TASK-503 wave specs + 3 TASK-519 wave specs + 12 TASK-554 wave specs + 9 TASK-574 wave specs + 1 TASK-758 wave spec + 1 TASK-768 wave spec + 1 TASK-764 wave spec + 1 TASK-763 wave spec + 1 TASK-810 wave spec + 1 TASK-757 wave spec + 1 TASK-765 wave spec + 1 TASK-782 wave spec + 1 TASK-776 wave spec + 1 TASK-760 wave spec + 1 TASK-759 wave spec + 1 TASK-761 wave spec + 1 TASK-767 wave spec + 1 TASK-770 wave spec + 1 TASK-772 wave spec + 1 TASK-780 wave spec");
+  assert.ok(serial.testMatch.includes("task783-scene-return.spec.ts"), "task783 wired into full serial");
+  assert.equal(full.union.length, 209, "160 pre-existing + 2 TASK-478 wave specs + 4 TASK-489 wave specs + 2 TASK-503 wave specs + 3 TASK-519 wave specs + 12 TASK-554 wave specs + 9 TASK-574 wave specs + 1 TASK-758 wave spec + 1 TASK-768 wave spec + 1 TASK-764 wave spec + 1 TASK-763 wave spec + 1 TASK-810 wave spec + 1 TASK-757 wave spec + 1 TASK-765 wave spec + 1 TASK-782 wave spec + 1 TASK-776 wave spec + 1 TASK-760 wave spec + 1 TASK-759 wave spec + 1 TASK-761 wave spec + 1 TASK-767 wave spec + 1 TASK-770 wave spec + 1 TASK-772 wave spec + 1 TASK-780 wave spec + 1 TASK-783 wave spec");
   // The six intentional cross-project duplicate executions survive:
   const counts = {};
   for (const p of projectDeclarations(REPO, "playwright.full.config.ts")) {
