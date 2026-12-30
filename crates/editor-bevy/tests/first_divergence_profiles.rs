@@ -145,13 +145,13 @@ fn run_headless(
     let player = player_entity(&app);
     let mut frames = Vec::with_capacity(tape.len());
     for (index, input) in tape.iter().enumerate() {
-        if let Some((at, gravity)) = inject {
-            if at == index as u64 {
-                app.world_mut()
-                    .get_mut::<PlatformProfile>(player)
-                    .expect("player profile")
-                    .gravity = gravity;
-            }
+        if let Some((at, gravity)) = inject
+            && at == index as u64
+        {
+            app.world_mut()
+                .get_mut::<PlatformProfile>(player)
+                .expect("player profile")
+                .gravity = gravity;
         }
         apply_tick_input(app.world_mut(), input);
         set_manual_clock(app.world_mut(), tick_dt());
