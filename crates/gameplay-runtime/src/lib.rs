@@ -43,6 +43,7 @@ pub mod lab;
 pub mod match_state;
 #[cfg(feature = "bevy2d")]
 pub mod movement;
+pub mod package_verification;
 pub mod reachability;
 pub mod replay;
 pub mod runtime;
@@ -96,6 +97,12 @@ pub use match_state::{
 #[cfg(feature = "bevy2d")]
 pub use movement::{
     MOVEMENT_FIXED_DT_SECS, MovementClock, PlayerMovementPlugin, player_movement_system,
+};
+pub use package_verification::{
+    Aspect, AspectEvidence, AspectStatus, Checkpoint, CheckpointComparison, LevelReport,
+    LevelVerificationInput, ReportCounts, SaveCheckpoint, Verdict, VerificationReport,
+    compare_checkpoint_identity, compare_save_checkpoint_identity, evaluate_report,
+    load_save_checkpoint,
 };
 #[cfg(feature = "bevy2d")]
 pub use reachability::execute_route;
