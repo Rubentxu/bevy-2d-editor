@@ -399,10 +399,9 @@ pub fn set_play_tick_inspection(snapshot: serde_json::Value) {
 pub fn get_play_tick_inspection() -> serde_json::Value {
     if let Some(v) =
         crate::ports_bridge::with_runtime_mut(|sess| sess.preview_inspector_mut().play_tick_inspection.clone())
+        && !v.is_null()
     {
-        if !v.is_null() {
-            return v;
-        }
+        return v;
     }
     PLAY_TICK_INSPECTION_FALLBACK.with(|s| s.borrow().clone())
 }

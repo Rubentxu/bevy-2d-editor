@@ -249,9 +249,9 @@ fn short_jump_tape_coincides_headless_and_stepped_preview_and_focus_loss_repeats
         },
         TickInput::RIGHT,
     ];
-    tape.extend(std::iter::repeat(TickInput::NONE).take(34));
-    assert_eq!(tape[jump_at].jump, true);
-    assert!(tape.iter().filter(|i| i.jump).count() == 1, "short jump: one tap");
+    tape.extend(std::iter::repeat_n(TickInput::NONE, 34));
+    assert!(tape[jump_at].jump);
+    assert_eq!(tape.iter().filter(|i| i.jump).count(), 1, "short jump: one tap");
 
     // Reference digests: record the tape on the headless profile.
     let mut rec_app = build_headless_jump();
@@ -317,7 +317,6 @@ fn short_jump_tape_coincides_headless_and_stepped_preview_and_focus_loss_repeats
         for key in [KeyCode::ArrowLeft, KeyCode::ArrowRight, KeyCode::Space] {
             keys.release(key);
         }
-        drop(keys);
         let mut jump = world.resource_mut::<JumpState>();
         jump.space_was_pressed = false;
         jump.pending_edge = false;

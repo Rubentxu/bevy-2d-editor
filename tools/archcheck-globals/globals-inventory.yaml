@@ -31,6 +31,18 @@ entries:
     owner: H2.5
     reason: "play-mode request flag dual-write fallback; production code uses EditorSession.runtime.play_mode_request via with_session_mut. Kept for tests/non-session entrypoints; will close after parity tests prove full coverage. OPEN until §S-G parity tests pass without it."
 
+  - name: PLAY_PAUSED_REQUEST_FALLBACK
+    kind: thread_local
+    declared_at: crates/editor-bevy/src/preview_attempt_session.rs:136
+    owner: TASK-788
+    reason: "queued pause/resume request fallback for the live play attempt when no EditorSession is installed (bare test apps); production path stages into the session pending_play_controls drained by apply_queued_play_controls. Consumed every frame and cleared on Enter/Exit so no stale request leaks into the next attempt."
+
+  - name: PLAY_STEP_REQUEST_FALLBACK
+    kind: thread_local
+    declared_at: crates/editor-bevy/src/preview_attempt_session.rs:141
+    owner: TASK-788
+    reason: "queued one-tick advance while paused fallback when no EditorSession is installed (bare test apps); production path stages into the session pending_play_controls and is consumed into PlaySession.step_requested by apply_queued_play_controls with end-of-frame clear. Cleared on Enter/Exit."
+
 
 
 
@@ -64,6 +76,12 @@ entries:
     declared_at: crates/editor-bevy/src/preview_inspector.rs:86
     owner: H2.5
     reason: "fallback thread_local for EditorSession.preview_inspector.provenance when no session is installed; legacy test path"
+
+  - name: PLAY_TICK_INSPECTION_FALLBACK
+    kind: thread_local
+    declared_at: crates/editor-bevy/src/preview_inspector.rs:151
+    owner: TASK-788
+    reason: "fallback thread_local for EditorSession.preview_inspector.play_tick_inspection (per-tick Play inspection snapshot) when no session is installed; bare test app path"
 
   - name: KEYBOARD_STATE_FALLBACK
     kind: thread_local
