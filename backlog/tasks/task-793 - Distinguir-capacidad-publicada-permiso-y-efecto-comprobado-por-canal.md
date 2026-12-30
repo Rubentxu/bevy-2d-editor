@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - mcode-goal
 created_date: '2026-12-29T10:46:06Z'
-updated_date: '2026-12-30T02:45:58Z'
+updated_date: '2026-12-30T03:11:21Z'
 labels:
   - estudios-2d
   - agentes
@@ -49,6 +49,15 @@ created: 2026-12-30T02:45:58Z
 ---
 
 Claimed by mcode-goal on branch mcode/task-793 in /var/tmp/mcode-793 (implementer subagent). Working only in this worktree.
+
+---
+
+author: mcode-goal
+created: 2026-12-30T03:11:21Z
+
+---
+
+Implementation evidence (branch mcode/task-793, worktree /var/tmp/mcode-793, base fcb2065): commits 7bc98b1 claim, 7013cdf protocol channel view+coverage validator, 0ab81cf MCP handler coverage, 5b7c318 channel tests CLI/MCP/SDK/CodeMode, 0cef715 SDK rig case, bacb294 Playground consultation+generated catalog+node proof, bcf640a focal Playwright wiring. Focal verification green: editor-protocol 28 tests, capability_channels_793 4/4, MCP catalog 7/7, mcp_stdio 2/2, code_mode allowlist 3/3, authoring_cli 1/1, node quick(34) PASS incl webmcp-adapter rig lane + capability-consultation 2267 assertions, Playwright task793 1 passed (14.9s, real revision cited), inventory.test 126/126, budget --check PASS, capability-coverage --check PASS, tsc+prettier+eslint-ratchet OK. NOT_RUN honest: CodeMode sandbox execution (no OpenSandbox provider; fail-closed discovery contrasted), real-browser CDP WebMCP (Chromium 1234 absent; adapter node proof exercised instead). Task left In Progress for supervisor verification/closure.
 
 ---
 <!-- COMMENTS:END -->
