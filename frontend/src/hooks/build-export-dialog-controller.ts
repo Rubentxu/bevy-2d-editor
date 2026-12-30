@@ -7,6 +7,7 @@ import {
   type BuildExportMode,
   type BuildExportPackage,
   type BuildExportPlan,
+  type BuildExportResultInfo,
 } from "../services/build-export-handoff";
 
 /**
@@ -43,6 +44,11 @@ import {
  * and toasts are injected deps, so this logic is proven headless
  * by `build-export-dialog-controller.test.ts` (the repo has no
  * hook-rendering harness) against the exact object the hook wires.
+ *
+ * TASK-791: every confirm flight carries one generated
+ * `operationId` (working → done/error), and the last successful
+ * result is retained as `previousResult` on later errors, so a
+ * failed rebuild cannot erase the previous package's identity.
  */
 
 export type BuildExportToastSeverity = "success" | "warning" | "error" | "info";
@@ -59,6 +65,17 @@ export interface BuildExportDialogDeps {
   addToast: (message: string, severity?: BuildExportToastSeverity) => unknown;
   /** Test seam (`__be586PhaseDelayMs`), read fresh per confirm. */
   getPhaseDelayMs?: () => number;
+  /**
+   * Operation-id generator for one preparation flight
+   * (TASK-791 AC1: the dialog tracks preparation → cancellation
+   * → verification by this id). Defaults to the webmcp-build
+   * session shape (`op_<time>_<rand>`); injectable for proofs.
+   */
+  generateOperationId?: () => string;
+}
+
+function defaultOperationId(): string {
+  return `op_${Date.now()}_${Math.floor(Math.random() * 1e6).toString(36)}`;
 }
 
 /** Dialog title for a mode — the one place the label is decided. */
@@ -78,6 +95,8 @@ export class BuildExportDialogController {
   private mode: BuildExportMode = "build";
   private lastPlan: BuildExportPlan | null = null;
   private lastArgs: BuildExportConfirmArgs | null = null;
+  /** TASK-791 AC3: last downloaded package, kept across failures. */
+  private lastResult: BuildExportResultInfo | null = null;
 
   constructor(deps: BuildExportDialogDeps) {
     this.deps = deps;
@@ -125,6 +144,8 @@ export class BuildExportDialogController {
           mode,
           message: errorMessage(e),
           args: null,
+          operationId: null,
+          previousResult: this.lastResult,
         });
       }
     })();
@@ -135,12 +156,18 @@ export class BuildExportDialogController {
     const token = ++this.token;
     const mode = this.mode;
     this.lastArgs = args;
+    // TASK-791 AC1: one operation id names this whole flight —
+    // working phases, cancellation, done and error all carry
+    // it, so the dialog (and a log quoting it) follows the same
+    // build end to end.
+    const operationId = (this.deps.generateOperationId ?? defaultOperationId)();
     this.publish({
       kind: "working",
       mode,
       phase: "collect",
       phaseIndex: 0,
       args,
+      operationId,
     });
     try {
       const pkg = await this.deps.buildPackage({
@@ -154,13 +181,22 @@ export class BuildExportDialogController {
         isCancelled: () => !this.isCurrent(token),
         onPhase: (phase, phaseIndex) => {
           if (this.isCurrent(token)) {
-            this.publish({ kind: "working", mode, phase, phaseIndex, args });
+            this.publish({
+              kind: "working",
+              mode,
+              phase,
+              phaseIndex,
+              args,
+              operationId,
+            });
           }
         },
       });
       if (!this.isCurrent(token)) return;
       this.deps.downloadPackage(pkg);
-      this.publish({ kind: "done", result: buildExportResultInfo(pkg) });
+      const result = buildExportResultInfo(pkg, operationId);
+      this.lastResult = result;
+      this.publish({ kind: "done", result });
       this.deps.addToast(
         `${buildExportDialogTitle(mode)} package downloaded (${pkg.manifest.files.length} file(s), start ${pkg.startScenePath ?? "?"}) — run the build command to create and launch the game yourself. Nothing was built or launched here.`,
         "success",
@@ -174,7 +210,18 @@ export class BuildExportDialogController {
         return;
       }
       const message = errorMessage(e);
-      this.publish({ kind: "error", mode, message, args });
+      // TASK-791 AC3: the failed flight's id rides the error,
+      // and the last successful package stays referenced —
+      // a failed rebuild downloads nothing new and must not
+      // erase the previous package's identity.
+      this.publish({
+        kind: "error",
+        mode,
+        message,
+        args,
+        operationId,
+        previousResult: this.lastResult,
+      });
       this.deps.addToast(
         `${buildExportDialogTitle(mode)} failed: ${message}`,
         "error",
@@ -215,6 +262,8 @@ export class BuildExportDialogController {
         mode,
         message: errorMessage(e),
         args: this.lastArgs,
+        operationId: null,
+        previousResult: this.lastResult,
       });
     }
   };

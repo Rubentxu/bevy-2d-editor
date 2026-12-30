@@ -366,6 +366,15 @@ function planPayload(plan: BuildExportPlan): Record<string, unknown> {
     icon_path: plan.iconPath,
     start_scene_path: plan.startScenePath,
     start_resolution: plan.startResolution,
+    // TASK-791 AC2: the campaign entry rides the web plan the
+    // same way the native `game.plan` summary reports it.
+    campaign: plan.campaign
+      ? {
+          path: plan.campaign.path,
+          entry_level_id: plan.campaign.entryLevelId,
+          level_ids: [...plan.campaign.levelIds],
+        }
+      : null,
     estimate_bytes: plan.estimateBytes,
     file_count: plan.fileCount,
     fingerprint: plan.fingerprint,

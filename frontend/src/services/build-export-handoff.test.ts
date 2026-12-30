@@ -20,6 +20,7 @@
 import {
   buildBuildExportPackage,
   buildExportCommand,
+  buildExportPendingHostRequest,
   BuildExportCancelledError,
   planBuildExport,
   validateBuildDestination,
@@ -290,9 +291,23 @@ async function proofPackage(): Promise<void> {
   );
   check(
     pkg.commands.buildRun.includes(
-      "--start-scene 'scenes/Alpha.scene.json' --run",
+      `--start-scene 'scenes/Alpha.scene.json' --expected-revision '${pkg.plan.fingerprint}' --run`,
     ),
-    "package: build&run command carries --run",
+    "package: build&run command carries --run after the revision pin",
+  );
+  // TASK-791 AC2/AC3: both native spellings pin the packed
+  // revision, so a stale extracted folder is refused by the
+  // host build instead of being assembled silently.
+  check(
+    pkg.commands.build.includes(
+      `--expected-revision '${pkg.plan.fingerprint}'`,
+    ),
+    "791 package: build command pins the packed revision (plan fingerprint)",
+  );
+  eq(
+    pkg.manifest.fingerprintBefore,
+    pkg.plan.fingerprint,
+    "791 package: pinned revision is the manifest fingerprintBefore",
   );
   check(
     pkg.commands.build.includes(pkg.packageSha256),
@@ -762,10 +777,115 @@ function proofSceneResolver672(): void {
   );
 }
 
+async function proof791CampaignDependenciesPending(): Promise<void> {
+  // AC1 opening facts: no campaign in the base fixture.
+  const base = await planBuildExport(fakeSource(baseFiles()));
+  eq(base.campaign, null, "791 plan: fixture without campaign reports null");
+
+  // Campaign manifest: root-level levels[].id (Rust snapshot rule).
+  const withCampaign = baseFiles();
+  withCampaign.set(
+    "campaign.json",
+    enc.encode(
+      JSON.stringify({
+        levels: [
+          { id: "id-beta", next: "id-alpha" },
+          { id: "id-alpha" },
+        ],
+      }),
+    ),
+  );
+  const campaignPlan = await planBuildExport(fakeSource(withCampaign));
+  eq(
+    campaignPlan.campaign,
+    {
+      path: "campaign.json",
+      entryLevelId: "id-beta",
+      levelIds: ["id-beta", "id-alpha"],
+    },
+    "791 plan: campaign detected with entry level (first id)",
+  );
+
+  // Dependency diagnostics: an unresolved dynamic-resource
+  // reference blocks, naming the attempted resources/<ref>.
+  const broken = baseFiles();
+  const betaDoc = JSON.parse(
+    dec.decode(broken.get("scenes/Beta.scene.json")!),
+  ) as Record<string, unknown>;
+  betaDoc.resources = ["ghost-791.png"];
+  broken.set("scenes/Beta.scene.json", enc.encode(JSON.stringify(betaDoc)));
+  const brokenPlan = await planBuildExport(fakeSource(broken));
+  const diag = brokenPlan.diagnostics.find(
+    (d) => d.code === "missing_dependency",
+  );
+  check(diag !== undefined, "791 plan: missing dynamic resource diagnosed");
+  eq(
+    diag!.originPath,
+    "scenes/Beta.scene.json",
+    "791 plan: missing dependency origin is the declaring scene",
+  );
+  check(diag!.blocking, "791 plan: missing dependency blocks");
+  check(
+    diag!.message.includes(`attempted "resources/ghost-791.png"`),
+    "791 plan: missing dependency names the attempted resources/ path",
+  );
+  await rejects(
+    () =>
+      buildBuildExportPackage(fakeSource(broken), {
+        mode: "build",
+        profile: "desktop",
+        target: "linux",
+        destination: "dist/games/broken791",
+      }),
+    "791 package: missing dependency refused at packaging too",
+    "Cannot build yet",
+  );
+
+  // A resolvable dynamic reference (resources/hero.bin exists)
+  // produces no dependency diagnostic.
+  const resolved = baseFiles();
+  const alphaDoc = JSON.parse(
+    dec.decode(resolved.get("scenes/Alpha.scene.json")!),
+  ) as Record<string, unknown>;
+  alphaDoc.resources = ["hero.bin"];
+  resolved.set(
+    "scenes/Alpha.scene.json",
+    enc.encode(JSON.stringify(alphaDoc)),
+  );
+  const resolvedPlan = await planBuildExport(fakeSource(resolved));
+  check(
+    resolvedPlan.diagnostics.every((d) => d.code !== "missing_dependency"),
+    "791 plan: resolvable resources/ reference is not diagnosed",
+  );
+
+  // AC3: the pending host request is structured, explicitly
+  // unexecuted, and echoes the tracked identity verbatim.
+  const pending = buildExportPendingHostRequest({
+    operationId: "op-791-proof",
+    revision: "f".repeat(64),
+    destination: "dist/games/handoff586",
+    profile: "desktop",
+    target: "linux",
+    startScenePath: "scenes/Beta.scene.json",
+    packageSha256: "a".repeat(64),
+  });
+  eq(pending.status, "pending_host", "791 pending: status pending_host");
+  eq(pending.executed, false, "791 pending: executed stays false");
+  eq(
+    pending.nativeBuildExecuted,
+    false,
+    "791 pending: nativeBuildExecuted stays false",
+  );
+  eq(pending.operationId, "op-791-proof", "791 pending: operation id echoed");
+  eq(pending.revision, "f".repeat(64), "791 pending: revision echoed");
+  eq(pending.target, "linux", "791 pending: linux target echoed");
+}
+
 async function main(): Promise<void> {
   proofSceneResolver672();
   await proofOrderIndependent672();
   await proofPlan();
+  await proof791CampaignDependenciesPending();
   await proofFingerprintParity641();
   await proofMissingListedScene();
   proofValidation();

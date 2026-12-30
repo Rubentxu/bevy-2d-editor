@@ -135,11 +135,15 @@ interface Harness {
 function makeController(overrides: {
   planFromOpfs?: () => Promise<BuildExportPlan>;
   buildPackage?: (d: Deferred<BuildExportPackage>) => void;
+  generateOperationId?: () => string;
 }): Harness {
   const toasts: Harness["toasts"] = [];
   const downloads: BuildExportPackage[] = [];
   let plans = 0;
+  let opSeq = 0;
   const controller = new BuildExportDialogController({
+    generateOperationId:
+      overrides.generateOperationId ?? (() => `op-test-${++opSeq}`),
     planFromOpfs: () => {
       plans += 1;
       return overrides.planFromOpfs
@@ -433,6 +437,74 @@ async function main(): Promise<void> {
       modeOf(h.controller.getSnapshot()),
       "export",
       "retry recovery keeps export mode",
+    );
+  }
+
+  // TASK-791 AC1/AC3: one operation id per flight, visible in
+  // working and done; a later failure keeps that flight's id
+  // AND preserves the previous successful package reference.
+  {
+    let attempt = 0;
+    const h = makeController({
+      buildPackage: (pkg) => {
+        attempt += 1;
+        if (attempt === 1) {
+          queueMicrotask(() => pkg.resolve(fakePackage("build")));
+        } else {
+          queueMicrotask(() => pkg.reject(new Error("controlled 791 failure")));
+        }
+      },
+    });
+    h.controller.open("build");
+    await flush();
+    const flight = h.controller.confirm(ARGS);
+    const working = h.controller.getSnapshot();
+    eq(
+      working.kind === "working" ? working.operationId : null,
+      "op-test-1",
+      "791: working flight carries its operation id",
+    );
+    await flight;
+    const doneState = h.controller.getSnapshot();
+    eq(
+      doneState.kind === "done" ? doneState.result.operationId : null,
+      "op-test-1",
+      "791: done result carries the same operation id",
+    );
+    eq(
+      doneState.kind === "done" ? doneState.result.packageSha256 : null,
+      "abc",
+      "791: done result kept for preservation",
+    ); // fakePackage sha
+    h.controller.cancel();
+    h.controller.open("build");
+    await flush();
+    await h.controller.confirm(ARGS);
+    const errState = h.controller.getSnapshot();
+    eq(kind(errState), "error", "791: second flight fails to error");
+    eq(
+      errState.kind === "error" ? errState.operationId : null,
+      "op-test-2",
+      "791: error carries the FAILED flight's operation id",
+    );
+    eq(
+      errState.kind === "error"
+        ? errState.previousResult?.operationId
+        : null,
+      "op-test-1",
+      "791: previous result preserved with its own operation id",
+    );
+    eq(
+      errState.kind === "error"
+        ? errState.previousResult?.packageSha256
+        : null,
+      "abc",
+      "791: previous package sha256 preserved after failure",
+    );
+    eq(
+      h.downloads.length,
+      1,
+      "791: failed flight downloaded nothing new (previous kept)",
     );
   }
 

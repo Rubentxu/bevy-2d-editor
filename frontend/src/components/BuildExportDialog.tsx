@@ -16,6 +16,16 @@
  * while the package was prepared, the done screen says so and
  * offers a rebuild instead of hiding the drift.
  *
+ * TASK-791: the dialog tracks ONE build by its operation ID
+ * from opening (start scene or campaign entry, dependency
+ * diagnostics, Linux target) through preparation phases,
+ * cancellation, the verification re-check and the done/error
+ * screens. Without a linked host the native assembly stays a
+ * visible PENDING request (operation id + packed revision +
+ * exact commands pinned with `--expected-revision`); nothing
+ * claims a native build ran. A failed flight keeps the
+ * previous package's identity on screen.
+ *
  * Keyboard contract (AC3): Escape closes (during preparation it
  * cancels the preparation and returns to the choice screen),
  * Tab cycles inside the modal, focus returns to the opener on
@@ -30,6 +40,7 @@ import { useEffect, useRef, useState } from "react";
 import { useDialogKeyboard } from "../hooks/useDialogKeyboard";
 import {
   buildExportCommand,
+  buildExportPendingHostRequest,
   BUILD_EXPORT_PHASES,
   BUILD_EXPORT_PHASE_LABELS,
   BUILD_EXPORT_PROFILES,
@@ -185,6 +196,22 @@ export default function BuildExportDialog({
 
   const mode = state.kind === "done" ? state.result.mode : state.mode;
   const title = mode === "export" ? "Export Game" : "Build Game";
+
+  // TASK-791 AC3: the still-pending native assembly, named by
+  // the operation id that produced the package. Rendered (not
+  // executed) whenever a done result carries an operation id.
+  const pendingRequest =
+    state.kind === "done" && state.result.operationId !== null
+      ? buildExportPendingHostRequest({
+          operationId: state.result.operationId,
+          revision: state.result.fingerprintBefore,
+          destination: state.result.destination,
+          profile: state.result.profile,
+          target: state.result.target,
+          startScenePath: state.result.startScenePath,
+          packageSha256: state.result.packageSha256,
+        })
+      : null;
 
   const confirmArgs = (): BuildExportConfirmArgs => ({
     profile,
@@ -413,10 +440,52 @@ export default function BuildExportDialog({
                 package the current version.
               </p>
             )}
+            {pendingRequest !== null && (
+              <p
+                data-testid="build-export-pending-host-request"
+                role="status"
+                style={{ color: "#cbd5e0", fontSize: 13, lineHeight: 1.5 }}
+              >
+                Pending host build request{" "}
+                <code data-testid="build-export-pending-operation-id">
+                  {pendingRequest.operationId}
+                </code>{" "}
+                — no host is linked to this page, so the native build
+                has NOT run here (status: {pendingRequest.status},
+                executed: false). The commands below are that exact
+                request, pinned to revision{" "}
+                <code>{pendingRequest.revision}</code>; run them on a
+                host to assemble the game.
+              </p>
+            )}
             <dl
               data-testid="build-export-result"
               style={{ fontSize: 13, lineHeight: 1.6, color: "#cbd5e0" }}
             >
+              {state.result.operationId !== null && (
+                <div>
+                  <dt style={{ display: "inline", fontWeight: 600 }}>
+                    Operation ID:{" "}
+                  </dt>
+                  <dd
+                    style={{ display: "inline", wordBreak: "break-all" }}
+                    data-testid="build-export-result-operation-id"
+                  >
+                    {state.result.operationId}
+                  </dd>
+                </div>
+              )}
+              <div>
+                <dt style={{ display: "inline", fontWeight: 600 }}>
+                  Revision (plan fingerprint):{" "}
+                </dt>
+                <dd
+                  style={{ display: "inline", wordBreak: "break-all" }}
+                  data-testid="build-export-result-revision"
+                >
+                  {state.result.fingerprintBefore}
+                </dd>
+              </div>
               <div>
                 <dt style={{ display: "inline", fontWeight: 600 }}>
                   Destination:{" "}
@@ -589,6 +658,18 @@ export default function BuildExportDialog({
               Phase {state.phaseIndex + 1} of {BUILD_EXPORT_PHASES.length}:{" "}
               {BUILD_EXPORT_PHASE_LABELS[state.phase]}
             </p>
+            <p
+              data-testid="build-export-operation-id"
+              style={{ fontSize: 13, color: "#cbd5e0" }}
+            >
+              Operation ID:{" "}
+              <code style={{ wordBreak: "break-all" }}>
+                {state.operationId}
+              </code>{" "}
+              — this preparation is tracked by this ID until it is
+              verified, cancelled or fails. Cancelling downloads
+              nothing.
+            </p>
             <div className="dialog-actions">
               <button
                 type="button"
@@ -623,13 +704,46 @@ export default function BuildExportDialog({
             </p>
 
             {state.kind === "error" && (
-              <p
-                role="alert"
-                data-testid="build-export-error"
-                style={{ color: "#fbd38d", fontSize: 14, lineHeight: 1.5 }}
-              >
-                {state.message}
-              </p>
+              <>
+                <p
+                  role="alert"
+                  data-testid="build-export-error"
+                  style={{ color: "#fbd38d", fontSize: 14, lineHeight: 1.5 }}
+                >
+                  {state.message}
+                </p>
+                {state.operationId !== null && (
+                  <p
+                    data-testid="build-export-error-operation-id"
+                    style={{ color: "#cbd5e0", fontSize: 13 }}
+                  >
+                    Failed operation ID:{" "}
+                    <code style={{ wordBreak: "break-all" }}>
+                      {state.operationId}
+                    </code>
+                  </p>
+                )}
+                {state.previousResult !== null && (
+                  <p
+                    role="status"
+                    data-testid="build-export-previous-package"
+                    style={{ color: "#cbd5e0", fontSize: 13, lineHeight: 1.5 }}
+                  >
+                    Previous package preserved — the failed attempt
+                    downloaded nothing new. Its SHA-256 is{" "}
+                    <code
+                      data-testid="build-export-previous-package-sha"
+                      style={{ wordBreak: "break-all" }}
+                    >
+                      {state.previousResult.packageSha256}
+                    </code>
+                    {state.previousResult.operationId !== null &&
+                      ` (operation ${state.previousResult.operationId}, revision ${state.previousResult.fingerprintBefore.slice(0, 12)}…)`}
+                    . It stays valid for the host build command from
+                    its own done screen.
+                  </p>
+                )}
+              </>
             )}
 
             {plan !== null && (
@@ -654,6 +768,23 @@ export default function BuildExportDialog({
                       {plan.iconPath ?? "none in project"}
                     </dd>
                   </div>
+                  {plan.campaign !== null && (
+                    <div>
+                      <dt style={{ display: "inline", fontWeight: 600 }}>
+                        Campaign:{" "}
+                      </dt>
+                      <dd
+                        style={{ display: "inline" }}
+                        data-testid="build-export-campaign"
+                      >
+                        {plan.campaign.path} — entry level{" "}
+                        {plan.campaign.entryLevelId} (
+                        {plan.campaign.levelIds.length} level
+                        {plan.campaign.levelIds.length === 1 ? "" : "s"}:{" "}
+                        {plan.campaign.levelIds.join(", ")})
+                      </dd>
+                    </div>
+                  )}
                   <div>
                     <dt style={{ display: "inline", fontWeight: 600 }}>
                       Estimated size:{" "}

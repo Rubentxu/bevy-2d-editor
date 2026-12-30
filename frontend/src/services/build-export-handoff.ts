@@ -62,6 +62,25 @@
  * alias, same-category collisions rejected), never by the
  * first candidate in input order — see that module for the
  * documented order and its Rust `game.plan` parity.
+ *
+ * TASK-791: the Entrega (Build/Export) dialog tracks ONE build
+ * by ID from preparation to export. The plan now also carries
+ * the two opening facts the Rust `game.plan` derives but the
+ * web plan used to omit: the campaign manifest (root-level
+ * JSON with `levels[].id`; entry = first level, mirroring the
+ * Rust snapshot detection) and dependency diagnostics for the
+ * dynamic-resource channel (`assets`/`resources`/`files`/
+ * `dynamic_resources` string payloads — Rust
+ * `collect_dynamic_refs` + `resolve_resource` candidate order;
+ * unresolved references are blocking `missing_dependency`
+ * diagnostics, exactly the channel the native plan blocks
+ * on). The exact native build commands pin
+ * `--expected-revision <plan fingerprint>` so a host build of
+ * an extracted package refuses a stale revision instead of
+ * silently building whatever moved (TASK-587 optimistic
+ * concurrency, TASK-791 AC2/AC3). `buildExportPendingHostRequest`
+ * names the still-pending native assembly while no host is
+ * linked: `executed: false`, never a success claim.
  */
 
 import {
@@ -176,11 +195,31 @@ export interface BuildExportDiagnostic {
   readonly blocking: boolean;
 }
 
+/**
+ * Campaign manifest detected in the collected files (TASK-791):
+ * a root-level JSON object whose `levels` array carries
+ * `{id, …}` entries — the Rust `game.plan` snapshot rule. The
+ * native launcher starts at `entryLevelId` when the manifest
+ * ships (it is collected as ordinary project data); the web
+ * plan only reports it, it does not reorder scenes by the
+ * campaign `next` chain.
+ */
+export interface BuildExportCampaignInfo {
+  /** Store path of the campaign manifest. */
+  readonly path: string;
+  /** First level id — the campaign entry the player starts at. */
+  readonly entryLevelId: string;
+  /** Every level id in manifest order. */
+  readonly levelIds: readonly string[];
+}
+
 export interface BuildExportPlan {
   readonly projectName: string;
   readonly projectVersion: string;
   /** Project icon shipped in the package, when one exists. */
   readonly iconPath: string | null;
+  /** Campaign manifest, when the project carries one (TASK-791). */
+  readonly campaign: BuildExportCampaignInfo | null;
   /** Scenes in distribution order: `project.json scenes[]` first, then the rest by path. */
   readonly scenes: readonly BuildExportSceneRow[];
   readonly startScenePath: string | null;
@@ -532,6 +571,143 @@ function collectReferencedPaths(
 }
 
 /**
+ * Dynamic-resource container keys (TASK-791): string payloads
+ * under these keys are file references the Rust plan resolves
+ * through `resolve_resource` (`resources/<ref>`, `<ref>`, then
+ * a `/<ref>` suffix) and blocks on when missing. Mirrors the
+ * Rust `DYNAMIC_RESOURCE_KEYS` + `collect_dynamic_refs` walk
+ * exactly: objects recurse key by key; a matched key
+ * contributes its string or string-array payload and is not
+ * recursed into further (objects under a matched key recurse).
+ */
+const DYNAMIC_RESOURCE_KEYS: readonly string[] = [
+  "assets",
+  "resources",
+  "files",
+  "dynamic_resources",
+];
+
+function collectDynamicRefs(
+  value: unknown,
+  baseRef: string,
+  out: { reference: string; originRef: string }[],
+): void {
+  if (Array.isArray(value)) {
+    value.forEach((item, index) =>
+      collectDynamicRefs(item, `${baseRef}[${index}]`, out),
+    );
+    return;
+  }
+  if (value === null || typeof value !== "object") return;
+  for (const [key, inner] of Object.entries(value)) {
+    const innerRef = baseRef ? `${baseRef}.${key}` : key;
+    if (!DYNAMIC_RESOURCE_KEYS.includes(key)) {
+      collectDynamicRefs(inner, innerRef, out);
+      continue;
+    }
+    if (typeof inner === "string") {
+      if (inner.length > 0) out.push({ reference: inner, originRef: innerRef });
+    } else if (Array.isArray(inner)) {
+      inner.forEach((item, index) => {
+        if (typeof item === "string" && item.length > 0) {
+          out.push({ reference: item, originRef: `${innerRef}[${index}]` });
+        }
+      });
+    } else {
+      collectDynamicRefs(inner, innerRef, out);
+    }
+  }
+}
+
+/**
+ * Dependency diagnostics for the dynamic-resource channel
+ * (TASK-791 AC1): every collected JSON document is walked the
+ * Rust way; a reference that `resolveReference` cannot resolve
+ * is a blocking `missing_dependency` diagnostic naming the
+ * attempted first candidate (`resources/<ref>` for bare
+ * references, the reference itself when it contains `/`).
+ * Identical (path, reference, originRef) triples are reported
+ * once, in bytewise path order.
+ */
+function dependencyDiagnostics(
+  files: ReadonlyMap<string, Uint8Array>,
+): BuildExportDiagnostic[] {
+  const sortedPaths = [...files.keys()].sort(comparePaths);
+  const present = new Set(sortedPaths);
+  const diagnostics: BuildExportDiagnostic[] = [];
+  const reported = new Set<string>();
+  for (const path of sortedPaths) {
+    if (!path.endsWith(".json")) continue;
+    let doc: unknown;
+    try {
+      doc = JSON.parse(textDecoder.decode(files.get(path)!)) as unknown;
+    } catch {
+      continue;
+    }
+    const refs: { reference: string; originRef: string }[] = [];
+    collectDynamicRefs(doc, "", refs);
+    for (const { reference, originRef } of refs) {
+      if (resolveReference(reference, present, sortedPaths) !== null) {
+        continue;
+      }
+      const key = `${path}\n${reference}\n${originRef}`;
+      if (reported.has(key)) continue;
+      reported.add(key);
+      const attempted = reference.includes("/")
+        ? reference
+        : `resources/${reference}`;
+      diagnostics.push({
+        code: "missing_dependency",
+        message: `resource "${reference}" referenced from ${path} (${originRef}) does not exist in the project (attempted "${attempted}") — import the file into the project or fix the reference.`,
+        originPath: path,
+        originRef,
+        blocking: true,
+      });
+    }
+  }
+  return diagnostics;
+}
+
+/**
+ * Campaign manifest detection (TASK-791 AC1), mirroring the
+ * Rust snapshot rule: the first root-level (no `/`) JSON
+ * document, in bytewise path order, whose `levels` array
+ * carries an entry with a string `id`.
+ */
+function detectCampaign(
+  files: ReadonlyMap<string, Uint8Array>,
+): BuildExportCampaignInfo | null {
+  for (const path of [...files.keys()].sort(comparePaths)) {
+    if (path.includes("/") || !path.endsWith(".json")) continue;
+    let doc: unknown;
+    try {
+      doc = JSON.parse(textDecoder.decode(files.get(path)!)) as unknown;
+    } catch {
+      continue;
+    }
+    if (doc === null || typeof doc !== "object" || Array.isArray(doc)) {
+      continue;
+    }
+    const levels = (doc as { levels?: unknown }).levels;
+    if (!Array.isArray(levels)) continue;
+    const levelIds = levels
+      .map((level) =>
+        level !== null &&
+        typeof level === "object" &&
+        !Array.isArray(level) &&
+        typeof (level as { id?: unknown }).id === "string"
+          ? ((level as { id: string }).id as string)
+          : null,
+      )
+      .filter((id): id is string => id !== null && id.length > 0);
+    if (levelIds.length > 0) {
+      return { path, entryLevelId: levelIds[0], levelIds };
+    }
+  }
+  return null;
+}
+
+/**
  * The one build fingerprint (TASK-641): SHA-256 of the
  * canonical JSON encoding of the playable-input map — compact
  * object, keys sorted bytewise, `path → sha256-hex`, exactly
@@ -693,6 +869,7 @@ async function buildPlanFromCollected(
     projectName,
     projectVersion,
     iconPath,
+    campaign: detectCampaign(files),
     scenes: rows.map((c) => ({
       path: c.path,
       sceneId: c.sceneId,
@@ -708,7 +885,10 @@ async function buildPlanFromCollected(
     fileCount: files.size,
     fingerprint,
     topLevelEntries: [...topLevel].sort((a, b) => a.localeCompare(b)),
-    diagnostics,
+    // TASK-791: scene-order diagnostics first, then the
+    // dynamic-resource dependency channel (both blocking sets
+    // gate the dialog confirm and the package builder alike).
+    diagnostics: [...diagnostics, ...dependencyDiagnostics(files)],
   };
 }
 
@@ -848,12 +1028,20 @@ function buildCommandLines(args: {
   startScenePath: string;
   run: boolean;
   packageSha256: string;
+  /** Packed revision the host build is pinned to (TASK-791). */
+  expectedRevision: string;
 }): string {
   const runFlag = args.run ? " --run" : "";
+  // TASK-791 (AC2/AC3): pin the packed revision so the host
+  // rejects a stale checkout with `revision_conflict` instead
+  // of assembling whatever the extracted folder became after
+  // download. The fingerprint is hex; shellQuote keeps the
+  // line copy-safe regardless.
+  const pinFlag = ` --expected-revision ${shellQuote(args.expectedRevision)}`;
   return [
     `sha256sum ${BUILD_EXPORT_PACKAGE_NAME}   # must print ${args.packageSha256}`,
     `rm -rf ${BUILD_EXPORT_EXTRACT_DIR} && mkdir ${BUILD_EXPORT_EXTRACT_DIR} && unzip -o ${BUILD_EXPORT_PACKAGE_NAME} -d ${BUILD_EXPORT_EXTRACT_DIR}`,
-    `./scripts/build-game.sh build --project-dir ${BUILD_EXPORT_EXTRACT_DIR} --out ${shellQuote(args.destination)} --profile ${shellQuote(args.profile)} --target ${shellQuote(args.target)} --start-scene ${shellQuote(args.startScenePath)}${runFlag}`,
+    `./scripts/build-game.sh build --project-dir ${BUILD_EXPORT_EXTRACT_DIR} --out ${shellQuote(args.destination)} --profile ${shellQuote(args.profile)} --target ${shellQuote(args.target)} --start-scene ${shellQuote(args.startScenePath)}${pinFlag}${runFlag}`,
   ].join("\n");
 }
 
@@ -1155,6 +1343,7 @@ async function buildPackageFromCollected(
       startScenePath: startScenePath ?? "",
       run: false,
       packageSha256: finalPackageSha256,
+      expectedRevision: plan.fingerprint,
     }),
     buildRun: buildCommandLines({
       destination,
@@ -1163,6 +1352,7 @@ async function buildPackageFromCollected(
       startScenePath: startScenePath ?? "",
       run: true,
       packageSha256: finalPackageSha256,
+      expectedRevision: plan.fingerprint,
     }),
     openFolder: `xdg-open ${shellQuote(destination)}`,
   };
@@ -1262,8 +1452,62 @@ export interface BuildExportConfirmArgs {
   readonly startScenePath: string | null;
 }
 
+/**
+ * The pending native-assembly request (TASK-791 AC3): what the
+ * browser asks a linked host to run, shown while no host is
+ * linked. Structured on purpose — the dialog renders it
+ * verbatim, so "no host" is a visible pending request with a
+ * checkable identity, never a simulated success.
+ * `executed`/`nativeBuildExecuted` are always false here: this
+ * page assembled no native folder.
+ */
+export interface BuildExportPendingHostRequest {
+  /** Browser operation id tracking this preparation (AC1). */
+  readonly operationId: string;
+  readonly status: "pending_host";
+  readonly executed: false;
+  readonly nativeBuildExecuted: false;
+  /** Plan fingerprint of the packed revision (host pin). */
+  readonly revision: string;
+  readonly destination: string;
+  readonly profile: string;
+  readonly target: string;
+  readonly startScenePath: string | null;
+  /** Package SHA-256 once packed; null while preparing. */
+  readonly packageSha256: string | null;
+}
+
+export function buildExportPendingHostRequest(args: {
+  operationId: string;
+  revision: string;
+  destination: string;
+  profile: string;
+  target: string;
+  startScenePath: string | null;
+  packageSha256: string | null;
+}): BuildExportPendingHostRequest {
+  return {
+    operationId: args.operationId,
+    status: "pending_host",
+    executed: false,
+    nativeBuildExecuted: false,
+    revision: args.revision,
+    destination: args.destination,
+    profile: args.profile,
+    target: args.target,
+    startScenePath: args.startScenePath,
+    packageSha256: args.packageSha256,
+  };
+}
+
 /** Everything the GUI shows after a package was downloaded. */
 export interface BuildExportResultInfo {
+  /**
+   * Browser operation id of the preparation that produced this
+   * package (TASK-791 AC1 tracking); null only for results
+   * built outside the dialog controller.
+   */
+  readonly operationId: string | null;
   readonly mode: BuildExportMode;
   readonly profile: string;
   readonly target: string;
@@ -1286,8 +1530,10 @@ export interface BuildExportResultInfo {
 
 export function buildExportResultInfo(
   pkg: BuildExportPackage,
+  operationId: string | null = null,
 ): BuildExportResultInfo {
   return {
+    operationId,
     mode: pkg.manifest.mode,
     profile: pkg.profile,
     target: pkg.target,
@@ -1323,6 +1569,8 @@ export type BuildExportDialogState =
       readonly phase: BuildExportPhase;
       readonly phaseIndex: number;
       readonly args: BuildExportConfirmArgs;
+      /** Preparation operation id visible for the whole flight (TASK-791 AC1). */
+      readonly operationId: string;
     }
   | { readonly kind: "done"; readonly result: BuildExportResultInfo }
   | {
@@ -1330,4 +1578,13 @@ export type BuildExportDialogState =
       readonly mode: BuildExportMode;
       readonly message: string;
       readonly args: BuildExportConfirmArgs | null;
+      /** Failed flight's operation id, when the failure came from a confirm (TASK-791). */
+      readonly operationId: string | null;
+      /**
+       * Last successful package of this controller, preserved
+       * across a later failure (TASK-791 AC3): the failed
+       * attempt downloaded nothing new, and its reference stays
+       * visible instead of being overwritten by the error.
+       */
+      readonly previousResult: BuildExportResultInfo | null;
     };
