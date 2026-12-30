@@ -898,16 +898,27 @@ pub fn apply_with_user_schemas(
                 _ => return Err(AssetCommandError::LayerNotFound(layer_id.0.clone())),
             };
 
-            // Differentiate undo vs redo/forward using length comparison:
-            // - If old_cached.len() != current cached.len() → UNDO (restore saved values)
-            // - If lengths match → FORWARD or REDO (regenerate)
-            if old_cached.len() != al_mut.cached.len() {
-                // UNDO: restore saved values directly, do NOT regenerate
+            // Differentiate undo vs redo/forward by content equality
+            // (TASK-769, AC3): the command carries the pre-apply cache in
+            // `old_cached`. Applying a forward command when the current
+            // cache still equals `old_cached` regenerates; applying an
+            // undo/redo command whose `old_cached` differs from the
+            // current cache restores `old_cached` verbatim. Comparing
+            // content (not length) keeps undo exact when a rule change
+            // swaps tiles on the same cells — the previous length
+            // heuristic regenerated instead of restoring in that case.
+            if *old_cached != al_mut.cached {
+                // UNDO/REDO: restore saved values directly, do NOT regenerate
                 al_mut.cached = old_cached.clone();
                 al_mut.source_generation = *old_source_generation;
             } else {
-                // FORWARD or REDO: regenerate from source
-                let mut rng = rand::rngs::StdRng::seed_from_u64(42);
+                // FORWARD: regenerate from source. The seed is the shared
+                // PREVIEW_RNG_SEED so the applied cells match `preview()`
+                // (TASK-769, AC2); sorted cell traversal inside the engine
+                // keeps the stream identical on every run.
+                let mut rng = rand::rngs::StdRng::seed_from_u64(
+                    crate::auto_layer::PREVIEW_RNG_SEED,
+                );
                 auto_regenerate(al_mut, &source_clone, &mut rng);
             }
 
@@ -1060,11 +1071,17 @@ pub fn apply_with_user_schemas(
             }
             let captured = old_rule.clone().unwrap_or_else(|| al.rules[*index].clone());
             al.rules[*index] = new_rule.clone();
+            // TASK-769 (AC3): the inverse must restore the captured
+            // pre-update rule when applied by undo, so its `new_rule` is
+            // the captured rule and its `old_rule` is the rule just
+            // written. The previous shape (`old: captured, new: new_rule`)
+            // re-applied the new rule on undo — a no-op that never
+            // restored the previous rule.
             Ok(AssetCommand::UpdateAutoRule {
                 layer_id: layer_id.clone(),
                 index: *index,
-                old_rule: Some(captured),
-                new_rule: new_rule.clone(),
+                old_rule: Some(new_rule.clone()),
+                new_rule: captured,
             })
         }
 
@@ -2381,15 +2398,50 @@ mod tests {
             },
         )
         .unwrap();
+        // TASK-769: the inverse carries old/new swapped relative to the
+        // forward command — applying it (undo) must restore the original
+        // rule. The previous expectation pinned the buggy shape whose
+        // `new_rule` re-applied the replacement on undo.
         assert_eq!(
             inv2,
             AssetCommand::UpdateAutoRule {
                 layer_id: LayerId::new("auto"),
                 index: 0,
-                old_rule: Some(rule.clone()),
-                new_rule: replacement,
+                old_rule: Some(replacement),
+                new_rule: rule.clone(),
             }
         );
+        assert_eq!(auto_rules_len(&doc, "auto"), 1);
+        // Applying the inverse (undo) restores the original rule (7).
+        apply(&mut doc, &inv2).unwrap();
+        let restored = doc
+            .layers
+            .iter()
+            .find_map(|l| match l {
+                LevelLayer::Auto(al) if al.id.as_str() == "auto" => {
+                    Some(al.rules[0].output[0].local_index)
+                }
+                _ => None,
+            })
+            .expect("auto layer rule");
+        assert_eq!(restored, 7);
+        // Re-apply the replacement so the RemoveAutoRule segment below
+        // starts from the same state as before this undo check.
+        let replacement2 = {
+            let mut r = sample_rule();
+            r.output[0].local_index = 8;
+            r
+        };
+        apply(
+            &mut doc,
+            &AssetCommand::UpdateAutoRule {
+                layer_id: LayerId::new("auto"),
+                index: 0,
+                old_rule: None,
+                new_rule: replacement2,
+            },
+        )
+        .unwrap();
 
         let inv3 = apply(
             &mut doc,
