@@ -41,6 +41,10 @@ import { definePlaywrightConfig } from "./playwright.factory.ts";
  *   TASK-761 adds the untagged task761-rig-animation-tracks focal
  *   spec here (animation tracks & poses window over the active
  *   clip; serialized next to the rig studio specs it exercises).
+ *   TASK-762 adds the untagged task762-rig-rotation-key focal
+ *   spec here (keyboard selection of chest rotation key 3 by
+ *   identity in the tracks window; serialized next to the rig
+ *   studio specs it exercises).
  *   TASK-767 adds the untagged task767-sprite-clips focal spec here
  *   (Sprite2D clip editing from the Inspector, separated from the
  *   skeleton tracks; serialized next to the rig studio specs).
@@ -199,6 +203,7 @@ export default definePlaywrightConfig({
         "task760-rig-scope.spec.ts",
         "task759-studio-layout.spec.ts",
         "task761-rig-animation-tracks.spec.ts",
+        "task762-rig-rotation-key.spec.ts",
         "task767-sprite-clips.spec.ts",
         "task791-build-track.spec.ts",
         "task772-physics-studio.spec.ts",
