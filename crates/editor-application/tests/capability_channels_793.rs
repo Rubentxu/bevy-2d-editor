@@ -756,6 +756,58 @@ fn sdk_server_discovery_component_effects_and_clean_close() {
         "SDK-server component mutation read back"
     );
 
+    // Rig case over the same SDK transport: structured empty
+    // read, create, pose, read-back revision.
+    let (code, empty) = sdk_args(&mut client, &pd, &["rig-get", "--path", SCENE]);
+    assert_eq!(code, 0, "sdk rig-get empty: {empty}");
+    assert_eq!(empty["rig"]["rig_revision"], Value::Null);
+    assert_eq!(empty["rig"]["bone_count"], json!(0));
+    let (code, created_rig) = sdk_args(
+        &mut client,
+        &pd,
+        &[
+            "rig-create",
+            "--path",
+            SCENE,
+            "--slug",
+            "biped",
+            "--size",
+            "180",
+            "--expected-revision",
+            "",
+        ],
+    );
+    assert_eq!(code, 0, "sdk rig-create: {created_rig}");
+    let rig_rev1 = created_rig["rig_revision"]
+        .as_str()
+        .expect("sdk rig revision")
+        .to_string();
+    assert_eq!(rig_rev1.len(), 64);
+    let (code, posed) = sdk_args(
+        &mut client,
+        &pd,
+        &[
+            "rig-set-bone-rotation",
+            "--path",
+            SCENE,
+            "--bone",
+            "forearm_left",
+            "--rotation-rad",
+            "0.3",
+            "--expected-revision",
+            &rig_rev1,
+        ],
+    );
+    assert_eq!(code, 0, "sdk rig-set-bone-rotation: {posed}");
+    let rig_rev2 = posed["rig_revision"]
+        .as_str()
+        .expect("sdk posed revision")
+        .to_string();
+    assert_ne!(rig_rev2, rig_rev1);
+    let (code, got_rig) = sdk_args(&mut client, &pd, &["rig-get", "--path", SCENE]);
+    assert_eq!(code, 0, "sdk rig-get read-back: {got_rig}");
+    assert_eq!(got_rig["rig"]["rig_revision"], json!(rig_rev2));
+
     // Denial: stale expected revision over the SDK transport.
     let (code, envelope) = sdk_args(
         &mut client,
