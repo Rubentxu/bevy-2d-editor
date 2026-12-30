@@ -74,6 +74,21 @@ export function bridge(): WindowWithBridge | null {
   return getEditorGateway().bridge;
 }
 
+/**
+ * TASK-790: typed-lane bridge-call counter. Every `callBridge` /
+ * `callBridgeSync` invocation bumps it (including calls that then
+ * throw unavailable — the attempt is observable work). This counts
+ * ONLY the typed lane above; lanes that read the gateway bridge
+ * directly (e.g. `useLogicActivation`) are not counted here and the
+ * Diagnóstico origin column says so. Deltas between two snapshots
+ * attribute calls to a window (e.g. one studio open).
+ */
+let typedBridgeCallCount = 0;
+
+export function getTypedBridgeCallCount(): number {
+  return typedBridgeCallCount;
+}
+
 export async function bridgeReady(): Promise<void> {
   await getEditorGateway().whenReady();
 }
@@ -102,6 +117,7 @@ export async function callBridge<K extends BridgeCallableNameT>(
   name: K,
   ...args: BridgeArgsT<K>
 ): Promise<BridgeAwaitedReturnT<K>> {
+  typedBridgeCallCount += 1;
   const fn = getBridgeFnTyped(name);
   if (fn === undefined) {
     throw new BridgeExportUnavailableError(String(name));
@@ -120,6 +136,7 @@ export function callBridgeSync<K extends BridgeCallableNameT>(
   name: K,
   ...args: BridgeArgsT<K>
 ): BridgeSyncReturnT<K> {
+  typedBridgeCallCount += 1;
   const fn = getBridgeFnTyped(name);
   if (fn === undefined) {
     throw new BridgeExportUnavailableError(String(name));

@@ -15,8 +15,25 @@ import {
   useLogicActivation,
   type RebuildCause,
 } from "../hooks/useLogicActivation";
-import { callBridge, callBridgeSync } from "../services/bridge-call";
+import {
+  callBridge,
+  callBridgeSync,
+  getTypedBridgeCallCount,
+} from "../services/bridge-call";
 import { SCENE_CHANGED_EVENT } from "../services/EditorGateway";
+import {
+  studioCost,
+  responseBytes,
+  SLOW_FRAME_MS,
+  type SampleSummary,
+  type StudioCostSnapshot,
+} from "../services/studio-cost";
+
+/** TASK-790 Diagnóstico formatting: p50/p95 pair with its sample count. */
+function formatSummary(s: SampleSummary, unit: string): string {
+  if (s.n === 0) return `— (n=0)`;
+  return `p50 ${s.p50.toFixed(1)} ${unit} · p95 ${s.p95.toFixed(1)} ${unit} (n=${s.n})`;
+}
 
 interface Props {
   /** Optional callback to jump back to the source scene/asset for a given stable ID. */
@@ -102,6 +119,35 @@ export default function RuntimePreviewInspector({ onJumpToSource }: Props) {
   // TASK-356: this inspector is the single causality home — it also
   // consumes `events` (the activation ring the orphan
   // RuntimeCausalityPanel used to render).
+  // TASK-790: hidden-view pause. While a studio covers the scene
+  // shell (display:none) or this panel is otherwise not intersecting
+  // the viewport, the 1 s sampler and the logic poll must not keep
+  // querying the bridge from a hidden view. IntersectionObserver is
+  // absent only in non-DOM test envs, where sampling stays on.
+  const rootRef = useRef<HTMLDivElement>(null);
+  const [viewVisible, setViewVisible] = useState(true);
+  const viewVisibleRef = useRef(true);
+  useEffect(() => {
+    const el = rootRef.current;
+    if (!el || typeof IntersectionObserver === "undefined") return;
+    const io = new IntersectionObserver(
+      (entries) => {
+        const visible = entries.some((e) => e.isIntersecting);
+        viewVisibleRef.current = visible;
+        setViewVisible(visible);
+      },
+      { threshold: 0 },
+    );
+    io.observe(el);
+    const untrack = studioCost.ledger.track("inspector:intersection-observer", () =>
+      io.disconnect(),
+    );
+    return () => {
+      untrack();
+      io.disconnect();
+    };
+  }, []);
+
   const {
     events,
     legacy: logicLog,
@@ -110,12 +156,19 @@ export default function RuntimePreviewInspector({ onJumpToSource }: Props) {
   } = useLogicActivation({
     // TASK-340: ≥1 s (was 500 ms; the hook also clamps to a 1 s floor).
     pollIntervalMs: 1000,
+    enabled: viewVisible,
   });
   const [hotReloadEvents, setHotReloadEvents] = useState<HotReloadEvent[]>([]);
   const [warnings, setWarnings] = useState<string[]>([]);
   // TASK-788 AC3: pending runtime deltas awaiting apply-back.
   // Discarding them (cancel) preserves the authored document.
   const [deltaCount, setDeltaCount] = useState<number>(0);
+  // TASK-790 Diagnóstico snapshot, refreshed with every inspector
+  // refresh so the rows below always show measured session values.
+  const [diagSnap, setDiagSnap] = useState<StudioCostSnapshot>(() =>
+    studioCost.snapshot(),
+  );
+  const [typedBridgeCalls, setTypedBridgeCalls] = useState<number>(0);
   const [showTimeline, setShowTimeline] = useState(false);
   const eventBuffer = useRef<HotReloadEvent[]>([]);
 
@@ -153,6 +206,17 @@ export default function RuntimePreviewInspector({ onJumpToSource }: Props) {
       );
       setError(null);
 
+      // TASK-790: observable-cost sample for Diagnóstico — payload
+      // sizes as decoded here, the preview frame time as reported,
+      // and the typed-lane bridge counter as of this refresh.
+      studioCost.recordInspectorRefresh({
+        responseBytes: responseBytes(m) + responseBytes(mp),
+        frameTimeMs: m.frame_time_ms,
+        nowMs: Date.now(),
+      });
+      setDiagSnap(studioCost.snapshot());
+      setTypedBridgeCalls(getTypedBridgeCallCount());
+
       // Runtime-facing warnings from metrics (demoted from errors)
       if (m && m.warnings && m.warnings.length > 0) {
         setWarnings((prev) =>
@@ -168,41 +232,76 @@ export default function RuntimePreviewInspector({ onJumpToSource }: Props) {
 
   // TASK-340: immediate refresh on scene changes (mapping moves with
   // edits) + justified ≥1 s degraded poll for live FPS telemetry.
+  // TASK-790: the degraded poll pauses while the view is hidden
+  // (studio covering the scene, panel off-screen); scene-changed
+  // still refreshes immediately so a change made visible-side is
+  // never missed, and becoming visible again refreshes via the
+  // effect re-run below.
   useEffect(() => {
     void refresh();
     const onSceneChanged = () => void refresh();
     window.addEventListener(SCENE_CHANGED_EVENT, onSceneChanged);
-    const id = setInterval(() => void refresh(), 1000);
+    const untrackListener = studioCost.ledger.track(
+      "inspector:scene-changed-listener",
+      () => window.removeEventListener(SCENE_CHANGED_EVENT, onSceneChanged),
+    );
+    if (!viewVisible) {
+      return () => {
+        untrackListener();
+        window.removeEventListener(SCENE_CHANGED_EVENT, onSceneChanged);
+      };
+    }
+    const id = setInterval(() => {
+      if (viewVisibleRef.current) void refresh();
+    }, 1000);
+    const untrackTimer = studioCost.ledger.track("inspector:poll-timer", () =>
+      clearInterval(id),
+    );
     return () => {
+      untrackListener();
+      untrackTimer();
       window.removeEventListener(SCENE_CHANGED_EVENT, onSceneChanged);
       clearInterval(id);
     };
-  }, [refresh]);
+  }, [refresh, viewVisible]);
 
-  // Subscribe to hot-reload events for the timeline
+  // Subscribe to hot-reload events for the timeline.
+  // TASK-790: the async import can resolve after unmount; the
+  // cancelled flag unsubscribes immediately in that case instead of
+  // leaking a subscription the cleanup already missed.
   useEffect(() => {
-    let sourceUnsub = () => {};
-    let assetUnsub = () => {};
+    let cancelled = false;
+    let sourceUnsub: (() => void) | null = null;
+    let assetUnsub: (() => void) | null = null;
+    let untrackSource: (() => void) | null = null;
+    let untrackAsset: (() => void) | null = null;
     (async () => {
       const { subscribe } = await import("../services/hot-reload");
-      sourceUnsub = subscribe("hot-reload-source", (event) => {
+      const onEvent = (event: HotReloadEvent) => {
         eventBuffer.current = [
           ...eventBuffer.current.slice(-MAX_EVENTS + 1),
           event,
         ];
         setHotReloadEvents([...eventBuffer.current]);
-      });
-      assetUnsub = subscribe("hot-reload-asset", (event) => {
-        eventBuffer.current = [
-          ...eventBuffer.current.slice(-MAX_EVENTS + 1),
-          event,
-        ];
-        setHotReloadEvents([...eventBuffer.current]);
-      });
+      };
+      const s = subscribe("hot-reload-source", onEvent);
+      const a = subscribe("hot-reload-asset", onEvent);
+      if (cancelled) {
+        s();
+        a();
+        return;
+      }
+      sourceUnsub = s;
+      assetUnsub = a;
+      untrackSource = studioCost.ledger.track("inspector:hot-reload-source", s);
+      untrackAsset = studioCost.ledger.track("inspector:hot-reload-asset", a);
     })();
     return () => {
-      sourceUnsub();
-      assetUnsub();
+      cancelled = true;
+      untrackSource?.();
+      untrackAsset?.();
+      sourceUnsub?.();
+      assetUnsub?.();
     };
   }, []);
 
@@ -219,8 +318,13 @@ export default function RuntimePreviewInspector({ onJumpToSource }: Props) {
     }
   }, []);
 
+  const studioResidual = Object.entries(diagSnap.residualByLabel)
+    .filter(([label]) => label.startsWith("studio:"))
+    .reduce((sum, [, count]) => sum + count, 0);
+
   return (
     <div
+      ref={rootRef}
       className="runtime-preview-inspector"
       data-testid="runtime-preview-inspector"
     >
@@ -251,6 +355,117 @@ export default function RuntimePreviewInspector({ onJumpToSource }: Props) {
           </div>
         </dl>
       )}
+
+      {/* TASK-790 AC1/AC3: Diagnóstico — only observable metrics, each
+          with unit, interval/window and origin. Initial load (first
+          studio open of the session) is separated from hot swap
+          (later opens). GPU time is never shown: it is not measured. */}
+      <div className="rpi-diagnostics" data-testid="rpi-diagnostics">
+        <h4>Diagnostics</h4>
+        <table className="rpi-diag-table">
+          <thead>
+            <tr>
+              <th>Metric</th>
+              <th>Value</th>
+              <th>Unit</th>
+              <th>Interval</th>
+              <th>Origin</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>Frame rate</td>
+              <td data-testid="rpi-diag-fps">
+                {metrics ? metrics.fps.toFixed(1) : "—"}
+              </td>
+              <td>frames/s</td>
+              <td>last refresh (1 s poll)</td>
+              <td>get_preview_metrics_wasm</td>
+            </tr>
+            <tr>
+              <td>Frame time</td>
+              <td data-testid="rpi-diag-frame-time">
+                {metrics ? metrics.frame_time_ms.toFixed(2) : "—"}
+              </td>
+              <td>ms</td>
+              <td>last refresh (1 s poll)</td>
+              <td>get_preview_metrics_wasm</td>
+            </tr>
+            <tr>
+              <td>Studio open — initial load</td>
+              <td data-testid="rpi-diag-initial-open">
+                {formatSummary(diagSnap.initialOpenMs, "ms")}
+              </td>
+              <td>ms</td>
+              <td>first open of session</td>
+              <td>StudioWindow mount → first frame</td>
+            </tr>
+            <tr>
+              <td>Studio open — hot swap</td>
+              <td data-testid="rpi-diag-hot-open">
+                {formatSummary(diagSnap.hotOpenMs, "ms")}
+              </td>
+              <td>ms</td>
+              <td>later opens of session</td>
+              <td>StudioWindow mount → first frame</td>
+            </tr>
+            <tr>
+              <td>Bridge calls per studio open</td>
+              <td data-testid="rpi-diag-bridge-per-open">
+                {formatSummary(diagSnap.bridgeCallsPerOpen, "calls")}
+              </td>
+              <td>calls</td>
+              <td>studio open window</td>
+              <td>callBridge/callBridgeSync counter</td>
+            </tr>
+            <tr>
+              <td>Bridge calls (typed lane, session)</td>
+              <td data-testid="rpi-diag-bridge-calls">{typedBridgeCalls}</td>
+              <td>calls</td>
+              <td>session</td>
+              <td>callBridge/callBridgeSync counter</td>
+            </tr>
+            <tr>
+              <td>Response size per refresh</td>
+              <td data-testid="rpi-diag-response-bytes">
+                {formatSummary(diagSnap.responseBytes, "bytes")}
+              </td>
+              <td>bytes</td>
+              <td>per inspector refresh</td>
+              <td>JSON length of metrics+mapping payloads</td>
+            </tr>
+            <tr>
+              <td>Slow frames</td>
+              <td data-testid="rpi-diag-slow-frames">
+                {diagSnap.slowFrameCount} / {diagSnap.frameTimeSamples}
+              </td>
+              <td>frames</td>
+              <td>session (last 600 samples)</td>
+              <td>frame_time_ms &gt; {SLOW_FRAME_MS} ms, preview metrics</td>
+            </tr>
+            <tr>
+              <td>Residual studio work after close</td>
+              <td data-testid="rpi-diag-residual">{studioResidual}</td>
+              <td>active sessions</td>
+              <td>at last refresh</td>
+              <td>StudioWorkLedger (studio-cost.ts)</td>
+            </tr>
+            <tr>
+              <td>Hidden-view sampling</td>
+              <td data-testid="rpi-diag-sampling-state">
+                {viewVisible ? "active" : "paused (hidden)"}
+              </td>
+              <td>state</td>
+              <td>live</td>
+              <td>IntersectionObserver on this inspector</td>
+            </tr>
+          </tbody>
+        </table>
+        <p className="rpi-diag-gpu-note" data-testid="rpi-diag-gpu-note">
+          GPU time: not measured — no GPU figure is shown without a
+          measurement.
+        </p>
+      </div>
 
       {/* Last rebuild cause — TASK-366: readable main line, exact
           bridge kind preserved in the collapsed diagnostic details. */}

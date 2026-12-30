@@ -109,6 +109,13 @@ const INITIAL_META: LogicTelemetryMeta = {
 interface UseLogicActivationOptions {
   /** Polling interval in milliseconds (default: 1000, minimum: 1000 — TASK-340: no sub-second bridge polls). */
   pollIntervalMs?: number;
+  /**
+   * TASK-790: when false, no polling cycle runs (hidden-view pause).
+   * The effect stops its timer chain and invalidates in-flight
+   * cycles; flipping back to true resumes from a tick. Default true
+   * keeps every existing consumer unchanged.
+   */
+  enabled?: boolean;
 }
 
 interface UseLogicActivationResult {
@@ -224,6 +231,7 @@ export function useLogicActivation(
   // carries no activation payload), so a ≥1 s degraded poll is the
   // honest cadence for this inspector telemetry.
   const pollIntervalMs = Math.max(1000, options.pollIntervalMs ?? 1000);
+  const enabled = options.enabled ?? true;
 
   const [events, setEvents] = useState<LogicActivationEvent[]>(EMPTY_EVENTS);
   const [rebuildCause, setRebuildCause] = useState<RebuildCause | null>(null);
@@ -390,6 +398,13 @@ export function useLogicActivation(
   }, [runCycle]);
 
   useEffect(() => {
+    // TASK-790: hidden-view pause — invalidate in-flight cycles and
+    // start no timer chain while disabled.
+    if (!enabled) {
+      genRef.current += 1;
+      inFlightRef.current = null;
+      return;
+    }
     const gen = ++genRef.current;
     let timer: number | undefined;
     let stopped = false;
@@ -421,7 +436,7 @@ export function useLogicActivation(
       inFlightRef.current = null;
       if (timer !== undefined) window.clearTimeout(timer);
     };
-  }, [pollIntervalMs, refresh]);
+  }, [pollIntervalMs, refresh, enabled]);
 
   return { events, rebuildCause, legacy, meta, refresh };
 }

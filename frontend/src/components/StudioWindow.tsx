@@ -27,6 +27,8 @@ import SpriteStudioPanel from "./SpriteStudioPanel";
 import SoundStudioPanel from "./SoundStudioPanel";
 import PhysicsStudioPanel from "./PhysicsStudioPanel";
 import ConfirmDialog from "./ConfirmDialog";
+import { studioCost } from "../services/studio-cost";
+import { getTypedBridgeCallCount } from "../services/bridge-call";
 
 export type StudioId = "rig" | "atlas" | "sprite" | "sound" | "physics";
 
@@ -73,10 +75,37 @@ export default function StudioWindow({ studio, onClose }: Props) {
   // Focus lands on the named window heading on entry, so keyboard and
   // screen-reader users know which studio opened instead of landing on
   // <body> when the invoking menu item unmounts (TASK-551 pattern).
+  // TASK-790: studio-open cost sample. Mount timestamp → first frame
+  // (the rAF below) is the observable open cost; typed-lane bridge
+  // calls between mount and unmount attribute bridge work to this
+  // studio session. The ledger entry exists only while the studio is
+  // mounted, so "no studio work remains after close" is the counted
+  // residual (Diagnóstico in the Runtime Preview inspector).
+  const mountAtRef = useRef<number | null>(null);
+  const openMsRef = useRef<number | null>(null);
+  const bridgeAtMountRef = useRef(0);
+  useEffect(() => {
+    mountAtRef.current = performance.now();
+    bridgeAtMountRef.current = getTypedBridgeCallCount();
+    const untrack = studioCost.ledger.track(`studio:${studio}`, () => {});
+    return () => {
+      untrack();
+      studioCost.recordStudioOpen({
+        studio,
+        openMs: openMsRef.current ?? 0,
+        bridgeCallsDuringOpen:
+          getTypedBridgeCallCount() - bridgeAtMountRef.current,
+      });
+    };
+  }, [studio]);
+
   useEffect(() => {
     const heading = headingRef.current;
     heading?.focus({ preventScroll: true });
     const raf = requestAnimationFrame(() => {
+      if (mountAtRef.current !== null && openMsRef.current === null) {
+        openMsRef.current = performance.now() - mountAtRef.current;
+      }
       if (
         heading?.isConnected &&
         !document.querySelector('[role="dialog"][aria-modal="true"]') &&

@@ -3349,6 +3349,35 @@
   margin: 0 0 12px 0;
 }
 
+/* TASK-790 Diagnóstico table: observable metrics only, each row
+   carrying unit, interval and origin columns. */
+.rpi-diag-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11px;
+  margin: 0 0 6px 0;
+}
+
+.rpi-diag-table th,
+.rpi-diag-table td {
+  border: 1px solid var(--color-border);
+  padding: 3px 6px;
+  text-align: left;
+  vertical-align: top;
+}
+
+.rpi-diag-table th {
+  color: var(--color-ink-muted);
+  font-weight: 600;
+}
+
+.rpi-diag-gpu-note {
+  color: var(--color-ink-muted);
+  font-size: 11px;
+  font-style: italic;
+  margin: 4px 0 8px 0;
+}
+
 .rpi-metric {
   background: var(--color-surface-hi);
   border: 1px solid var(--color-border);
