@@ -327,7 +327,8 @@ export const WEBMCP_CATALOG: WebMcpCatalogEntry[] = [
     adapter: "editor-application",
     effect: "external-write",
     requiredPermission: "project.external-write",
-    contract: "RigOp::EditClipRotationKey via editor-scene-cli rig-edit-clip-rotation-key",
+    contract:
+      "RigOp::EditClipRotationKey via editor-scene-cli rig-edit-clip-rotation-key",
   },
   {
     passportId: "rig.set_instance_bone_rotation",
@@ -338,7 +339,8 @@ export const WEBMCP_CATALOG: WebMcpCatalogEntry[] = [
     adapter: "editor-application",
     effect: "external-write",
     requiredPermission: "project.external-write",
-    contract: "RigOp::SetInstanceBoneRotation via editor-scene-cli rig-set-instance-bone-rotation",
+    contract:
+      "RigOp::SetInstanceBoneRotation via editor-scene-cli rig-set-instance-bone-rotation",
   },
   {
     passportId: "playground.run",
