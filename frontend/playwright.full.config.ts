@@ -205,6 +205,7 @@ export default definePlaywrightConfig({
         "task780-logic-graph-fullscreen.spec.ts",
         "task783-scene-return.spec.ts",
         "task788-play-tick-inspection.spec.ts",
+        "task793-capability-consultation.spec.ts",
       ],
       workers: 1,
     },
