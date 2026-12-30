@@ -57,7 +57,7 @@ use editor_model::ids::StableId;
 use editor_model::logic_graph::{
     LogicGraphAsset, LogicNode, LogicNodeRole, NodeId, NodeTypeId, PortId,
 };
-use editor_model::logic_operation_log::{LogicCommand, LogicCommandError};
+use editor_model::logic_operation_log::{LogicCommand, LogicCommandError, LogicPublicError};
 use editor_model::logic_registry::{
     LogicNodeRegistry, NodeDescriptor, NodeEvaluator, PortSpec, PortValueType,
 };
@@ -313,14 +313,21 @@ fn validation_registry() -> LogicNodeRegistry {
     registry
 }
 
-fn from_logic_error(error: LogicCommandError) -> SemanticError {
+/// Lift the shared logic public projection (TASK-797,
+/// `editor_model::LogicPublicError`) onto the `SemanticError`
+/// vocabulary CLI/MCP wrap — the same single mapping the
+/// graphic-session logic lane emits, so both surfaces name the
+/// same cause with byte-identical messages.
+fn logic_public_error(error: LogicPublicError) -> SemanticError {
     match error {
-        LogicCommandError::NodeNotFound(id) => not_found(id.as_str()),
-        LogicCommandError::DuplicateNodeId(id) => {
-            SemanticError::AlreadyExists(id.as_str().to_string())
-        }
-        other => invalid(other.to_string()),
+        LogicPublicError::NotFound(id) => not_found(&id),
+        LogicPublicError::AlreadyExists(id) => SemanticError::AlreadyExists(id),
+        LogicPublicError::InvalidInput(message) => invalid(message),
     }
+}
+
+fn from_logic_error(error: LogicCommandError) -> SemanticError {
+    logic_public_error(LogicPublicError::from_logic_command_error(&error))
 }
 
 /// Issues introduced by a candidate document relative to `before`,
@@ -650,10 +657,11 @@ impl SceneService {
     }
 
     fn from_logic_field_error(error: LogicCommandError) -> SemanticError {
-        match error {
-            LogicCommandError::NodeNotFound(id) => not_found(id.as_str()),
-            other => invalid(other.to_string()),
-        }
+        // TASK-797: same shared projection. `SetNodeField` apply
+        // only ever yields `NodeNotFound` / `JsonError`, so the
+        // projection's `AlreadyExists` arm is unreachable here and
+        // every reachable mapping stays byte-identical.
+        logic_public_error(LogicPublicError::from_logic_command_error(&error))
     }
 
     /// Connect two ports (GUI `ConnectPorts`), with the model's

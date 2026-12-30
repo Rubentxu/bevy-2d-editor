@@ -9,6 +9,7 @@ use wasm_bindgen_futures::JsFuture;
 // Re-export BindingRecord for integration tests (StableId is already re-exported from document)
 use crate::state::BindingRecord;
 
+pub mod actor_reading;
 pub mod actuator_bus;
 pub mod adapter_impls;
 pub mod asset_command;
@@ -35,27 +36,27 @@ pub mod logic_command;
 pub mod logic_dispatch;
 pub mod logic_evaluator;
 pub mod logic_graph;
+pub mod logic_lane;
 pub mod logic_recipes;
 pub mod logic_state;
 pub mod logic_validation;
 pub mod operation_log;
 mod persistence;
-pub mod positional_sensors;
-pub mod ports_bridge;
-pub mod preview_inspector;
-pub mod actor_reading;
-pub mod player_presentation;
 pub mod play_script;
-pub mod runtime_inspect;
-#[cfg(not(target_arch = "wasm32"))]
-pub mod runtime_service;
+pub mod player_presentation;
+pub mod ports_bridge;
+pub mod positional_sensors;
+pub mod preview_inspector;
 pub mod preview_runtime;
-pub mod screen_flow;
-pub mod sprite_materials;
 pub mod processor;
 pub mod rig;
 pub mod rig_runtime;
+pub mod runtime_inspect;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod runtime_service;
 pub mod scene_asset;
+pub mod screen_flow;
+pub mod sprite_materials;
 pub use editor_model::scene_asset_catalog::{
     CatalogError, CatalogWarning, SceneAssetCatalog, SceneAssetCatalogEntry, mint_asset_id,
     normalize_logical_path,
@@ -80,18 +81,18 @@ pub mod transaction_bridge;
 pub mod visual_interpolation;
 #[cfg(target_arch = "wasm32")]
 pub mod wasm;
+pub mod wasm_atlas_studio;
+pub mod wasm_audio_studio;
 mod wasm_auto_layer;
 mod wasm_bsn;
 mod wasm_export;
 pub mod wasm_hot_reload;
 mod wasm_layer;
+pub mod wasm_physics_studio;
 mod wasm_preview;
 mod wasm_recipes;
-mod wasm_scene_instance;
-pub mod wasm_atlas_studio;
-pub mod wasm_audio_studio;
-pub mod wasm_physics_studio;
 pub mod wasm_rig_studio;
+mod wasm_scene_instance;
 pub mod wasm_sprite_studio;
 pub mod wasm_tile;
 pub mod world_recipes;
@@ -132,10 +133,10 @@ pub mod world_validation;
 // ─────────────────────────────────────────────────────────────────────────────
 
 pub use asset_command::{AssetCommand, AssetCommandError, AssetOperationLog};
+pub use asset_files::{AssetFile, AssetFileId, AssetFileKind, RESOURCE_DIR};
 pub use asset_state::{
     attach_imported_component, dispatch_asset_command_via_kernel, materialize_imported_scene_asset,
 };
-pub use asset_files::{AssetFile, AssetFileId, AssetFileKind, RESOURCE_DIR};
 pub use auto_layer::{
     AutoLayer, AutoLayerId, AutoRule, Pattern3x3, PatternCell, is_auto_layer_stale, regenerate,
 };
@@ -164,7 +165,6 @@ pub use instance_projection::{
     project_instances_with_diagnostics, root_local_ids,
 };
 pub use logic_command::{LogicCommand, LogicCommandError, LogicOperationLog};
-pub use logic_state::dispatch_logic_command_via_kernel;
 pub use logic_evaluator::{
     LogicNodeRegistry, NodeDescriptor, NodeEvaluator, ParamSpec, PortSpec, PortValue,
     PortValueType, global_node_registry,
@@ -175,6 +175,7 @@ pub use logic_graph::{
     find_duplicate_node_id,
 };
 pub use logic_recipes::{is_builtin_recipe, list_builtin_recipes, seed_builtin_recipes};
+pub use logic_state::dispatch_logic_command_via_kernel;
 pub use logic_validation::{LogicValidationIssue, LogicValidationIssueCode, validate_logic_graph};
 pub use operation_log::{LogEntry, OperationLog, OperationLogError};
 pub use persistence::{
@@ -186,21 +187,12 @@ pub use preview_inspector::{PreviewMappingEntry, PreviewMetrics, PreviewProvenan
 pub use editor_model::RebuildCause;
 pub use editor_model::causality::{CausalityEdge, CausalityEdgeKind};
 pub use preview_runtime::in_play_mode;
-pub use screen_flow::{
-    NavKind, ScreenFlowConfig, ScreenFlowError, ScreenPhase, ScreenStack, default_config,
-    validate_config,
-};
 pub use rig::{RigBevyError, RigBone, RigRoot, RigSpawn, apply_rig_pose, spawn_rig};
 pub use rig_runtime::{
     RIG_RUNTIME_TOLERANCE, RigInstanceRuntime, RigPreviewState, RigRuntime, RigRuntimeError,
     RigSyncReport, apply_instance_clip, apply_instance_pose, apply_instance_skin,
     default_instance_transform, despawn_rig_instance, despawn_rig_studio, spawn_rig_studio,
     sync_rig_studio, sync_rig_studio_preview,
-};
-pub use skinning::{SkinningBevyError, apply_skinned_pose, spawn_skinned_mesh};
-pub use slots::{
-    RigSlot, RigSlotBevyError, SLOT_PATH_FLATTEN_TOLERANCE, SLOT_PATH_STROKE_WIDTH,
-    SLOT_POINT_MARKER_HALF_SIZE, SLOT_Z_STEP, SlotSpawn, apply_slot_skin, spawn_slots,
 };
 pub use scene_asset::{
     AssetReference, ExposedProperty, LayerId, LevelLayer, LocalId, RelationshipKind, RoleWarning,
@@ -214,6 +206,15 @@ pub use scene_instance::{
 pub use scene_instance_overrides::{OverrideIssue, ResyncReport};
 pub use scenes::{SceneInfo, SceneRegistry, SwitchResult};
 pub use schema::{ApplyBackPolicy, ComponentTypeId};
+pub use screen_flow::{
+    NavKind, ScreenFlowConfig, ScreenFlowError, ScreenPhase, ScreenStack, default_config,
+    validate_config,
+};
+pub use skinning::{SkinningBevyError, apply_skinned_pose, spawn_skinned_mesh};
+pub use slots::{
+    RigSlot, RigSlotBevyError, SLOT_PATH_FLATTEN_TOLERANCE, SLOT_PATH_STROKE_WIDTH,
+    SLOT_POINT_MARKER_HALF_SIZE, SLOT_Z_STEP, SlotSpawn, apply_slot_skin, spawn_slots,
+};
 pub use source_files::{SOURCES_DIR, SourceFile, SourceFileId};
 pub use tile_layer::{TileLayer, TileLayerId};
 pub use tileset::{
@@ -605,9 +606,7 @@ pub fn dispatch_command_via_kernel(
         editor_model::Principal::User => (ChangeOrigin::Human, None),
         editor_model::Principal::Agent(_) => (ChangeOrigin::Agent, None),
         editor_model::Principal::System => (ChangeOrigin::Migration, None),
-        editor_model::Principal::Extension(id) => {
-            (ChangeOrigin::Plugin, Some(id.clone()))
-        }
+        editor_model::Principal::Extension(id) => (ChangeOrigin::Plugin, Some(id.clone())),
         editor_model::Principal::Importer(_) => (ChangeOrigin::Human, None),
         editor_model::Principal::Unknown(raw)
             if editor_model::Principal::is_privileged_lookalike(raw) =>
@@ -669,7 +668,9 @@ pub fn dispatch_command_via_kernel(
         } = match crate::scene_session::take_focused_detached() {
             Ok(d) => d,
             Err(crate::scene_session::TakeFocusError::NoActiveDocument) => {
-                return Err(DispatchError::ExecutionFailed("No active scene".to_string()));
+                return Err(DispatchError::ExecutionFailed(
+                    "No active scene".to_string(),
+                ));
             }
             Err(crate::scene_session::TakeFocusError::SessionUnavailable { access }) => {
                 return Err(DispatchError::ExecutionFailed(format!(
@@ -682,7 +683,10 @@ pub fn dispatch_command_via_kernel(
                 return Err(DispatchError::ExecutionFailed(format!(
                     "command rejected before applying: detached custody pending for origin '{}'; \
                      restore pending custody first (restore_pending_detached_focus) — command did not run",
-                    origin_path.as_ref().map(|p| p.as_str()).unwrap_or("<unknown>")
+                    origin_path
+                        .as_ref()
+                        .map(|p| p.as_str())
+                        .unwrap_or("<unknown>")
                 )));
             }
         };
@@ -715,15 +719,13 @@ pub fn dispatch_command_via_kernel(
                             .map_err(|e| e.to_string())?;
                         // Extract the inverse (kernel returns inverses in
                         // reverse order).
-                        Ok(receipt
-                            .inverses
-                            .into_iter()
-                            .next()
-                            .unwrap_or_else(|| Command::CreateEntity {
+                        Ok(receipt.inverses.into_iter().next().unwrap_or_else(|| {
+                            Command::CreateEntity {
                                 id: StableId::new("__no_inverse__"),
                                 name: String::new(),
                                 components: vec![],
-                            }))
+                            }
+                        }))
                     },
                 )
                 .map_err(|e| match e {
@@ -733,14 +735,15 @@ pub fn dispatch_command_via_kernel(
                     other => DispatchError::ExecutionFailed(other.to_string()),
                 })?;
 
-            let inverse = outcome
-                .inverse
-                .map(|e| e.command)
-                .unwrap_or_else(|| Command::CreateEntity {
-                    id: StableId::new("__no_inverse__"),
-                    name: String::new(),
-                    components: vec![],
-                });
+            let inverse =
+                outcome
+                    .inverse
+                    .map(|e| e.command)
+                    .unwrap_or_else(|| Command::CreateEntity {
+                        id: StableId::new("__no_inverse__"),
+                        name: String::new(),
+                        components: vec![],
+                    });
             Ok((inverse, outcome.snapshot))
         })();
 
@@ -754,18 +757,14 @@ pub fn dispatch_command_via_kernel(
         // stashed as pending custody and the error names both the
         // kernel outcome and the write-back failure. Success and
         // `mark_dirty` happen only after the write-back lands.
-        match crate::scene_session::write_back_detached(
-            crate::scene_session::DetachedFocus {
-                focus,
-                origin_path: origin_path.clone(),
-            },
-        ) {
+        match crate::scene_session::write_back_detached(crate::scene_session::DetachedFocus {
+            focus,
+            origin_path: origin_path.clone(),
+        }) {
             Ok(()) => outcome?,
             Err(failure) => {
                 let kernel_outcome = match &outcome {
-                    Ok(_) => {
-                        "command WAS applied and recorded in the detached focus".to_string()
-                    }
+                    Ok(_) => "command WAS applied and recorded in the detached focus".to_string(),
                     Err(e) => format!("command was rejected: {e}"),
                 };
                 // TASK-490: centralized custody with explicit report.
@@ -889,7 +888,9 @@ pub fn place_scene_instance(
     // TASK-782: role gate. A non-composable role (logic) is refused with the
     // domain's explanation before any body/dispatch work; scene unchanged.
     if !entry.role.is_instance_composable() {
-        return Err(JsValue::from_str(&entry.role.incompatible_instance_reason()));
+        return Err(JsValue::from_str(
+            &entry.role.incompatible_instance_reason(),
+        ));
     }
 
     // Step 2: Look up asset body in cache (keyed by logical_path)
@@ -1312,9 +1313,7 @@ pub fn set_asset_document_wasm(asset_json: &str) -> Result<(), JsValue> {
 /// log unconditionally wiped the just-recorded entry, so the asset
 /// never went dirty and undo had nothing to revert. Replacing a
 /// different asset (or focusing from Empty) still starts a fresh log.
-pub fn set_asset_document(
-    doc: SceneAssetDocument,
-) -> Result<(), scene_session::SceneSessionError> {
+pub fn set_asset_document(doc: SceneAssetDocument) -> Result<(), scene_session::SceneSessionError> {
     crate::ports_bridge::with_asset_mut(|s| {
         let same_asset = !doc.asset_id.is_empty()
             && matches!(s.focused_asset(), Some(editor_model::AssetFocus::Focused { doc: cur, .. }) if cur.asset_id == doc.asset_id);
@@ -1346,10 +1345,9 @@ pub fn undo() -> Result<String, JsValue> {
     match scene_session::undo_typed() {
         Ok(snapshot) => serde_json::to_string(&snapshot)
             .map_err(|e| JsValue::from_str(&format!("Failed to serialize snapshot: {}", e))),
-        Err(e) => Err(JsValue::from_str(&scene_session::undo_redo_failure_message(
-            e,
-            scene_session::UndoRedoOp::Undo,
-        ))),
+        Err(e) => Err(JsValue::from_str(
+            &scene_session::undo_redo_failure_message(e, scene_session::UndoRedoOp::Undo),
+        )),
     }
 }
 
@@ -1360,10 +1358,9 @@ pub fn redo() -> Result<String, JsValue> {
     match scene_session::redo_typed() {
         Ok(snapshot) => serde_json::to_string(&snapshot)
             .map_err(|e| JsValue::from_str(&format!("Failed to serialize snapshot: {}", e))),
-        Err(e) => Err(JsValue::from_str(&scene_session::undo_redo_failure_message(
-            e,
-            scene_session::UndoRedoOp::Redo,
-        ))),
+        Err(e) => Err(JsValue::from_str(
+            &scene_session::undo_redo_failure_message(e, scene_session::UndoRedoOp::Redo),
+        )),
     }
 }
 
@@ -1610,7 +1607,8 @@ use std::sync::Arc;
 /// Save a text file to OPFS and flush (durability-preserving).
 #[cfg(target_arch = "wasm32")]
 pub(crate) async fn js_save_file(path: &str, contents: &str) -> Result<(), String> {
-    let store = crate::ports_bridge::with_project_store().ok_or_else(|| "project store not initialized")?;
+    let store =
+        crate::ports_bridge::with_project_store().ok_or_else(|| "project store not initialized")?;
     store
         .write(path, contents.as_bytes(), false)
         .map_err(|e| e.to_string())?;
@@ -1648,7 +1646,8 @@ pub(crate) async fn js_list_files(path: &str) -> Result<Vec<String>, String> {
 /// Delete a file from OPFS and flush (durability-preserving).
 #[cfg(target_arch = "wasm32")]
 pub(crate) async fn js_delete_file(path: &str) -> Result<(), String> {
-    let store = crate::ports_bridge::with_project_store().ok_or_else(|| "project store not initialized")?;
+    let store =
+        crate::ports_bridge::with_project_store().ok_or_else(|| "project store not initialized")?;
     store.delete(path).map_err(|e| e.to_string())?;
     store.flush().await.map_err(|e| e.to_string())
 }
@@ -1656,7 +1655,8 @@ pub(crate) async fn js_delete_file(path: &str) -> Result<(), String> {
 /// Save binary bytes to OPFS and flush (durability-preserving).
 #[cfg(target_arch = "wasm32")]
 pub(crate) async fn js_save_binary(path: &str, contents: &[u8]) -> Result<(), String> {
-    let store = crate::ports_bridge::with_project_store().ok_or_else(|| "project store not initialized")?;
+    let store =
+        crate::ports_bridge::with_project_store().ok_or_else(|| "project store not initialized")?;
     store
         .write(path, contents, false)
         .map_err(|e| e.to_string())?;
@@ -2253,7 +2253,8 @@ pub fn get_scene_observation() -> JsValue {
         _ => {
             return JsValue::from_str(&format!(
                 "{{\"revision\":null,\"snapshot\":null,\"access\":{}}}",
-                serde_json::to_string(outcome.access_str()).unwrap_or_else(|_| "\"absent\"".to_string())
+                serde_json::to_string(outcome.access_str())
+                    .unwrap_or_else(|_| "\"absent\"".to_string())
             ));
         }
     };
@@ -2273,10 +2274,10 @@ pub fn get_scene_observation() -> JsValue {
         },
         None => "null".to_string(),
     };
-    let revision_json = serde_json::to_string(&observation.revision_token)
-        .unwrap_or_else(|_| "\"0:\"".to_string());
-    let access_json = serde_json::to_string(outcome.access_str())
-        .unwrap_or_else(|_| "\"present\"".to_string());
+    let revision_json =
+        serde_json::to_string(&observation.revision_token).unwrap_or_else(|_| "\"0:\"".to_string());
+    let access_json =
+        serde_json::to_string(outcome.access_str()).unwrap_or_else(|_| "\"present\"".to_string());
     JsValue::from_str(&format!(
         "{{\"revision\":{revision_json},\"snapshot\":{snapshot_json},\"access\":{access_json}}}"
     ))
@@ -2376,9 +2377,8 @@ pub fn entity_create_templates() -> Result<String, JsValue> {
             "schema registry not initialised; entity templates unavailable",
         ));
     }
-    let templates =
-        editor_model::entity_template::entity_templates(crate::schema::get_schema)
-            .map_err(|e| JsValue::from_str(&e.to_string()))?;
+    let templates = editor_model::entity_template::entity_templates(crate::schema::get_schema)
+        .map_err(|e| JsValue::from_str(&e.to_string()))?;
     serde_json::to_string(&templates).map_err(|e| JsValue::from_str(&e.to_string()))
 }
 
@@ -2825,8 +2825,11 @@ pub async fn scene_asset_definition_wasm(asset_ref: &str) -> Result<String, JsVa
         }
         _ => None,
     };
-    let view =
-        editor_model::scene_asset::scene_asset_definition_view(asset_ref, entry.as_ref(), body.as_ref());
+    let view = editor_model::scene_asset::scene_asset_definition_view(
+        asset_ref,
+        entry.as_ref(),
+        body.as_ref(),
+    );
     serde_json::to_string(&view).map_err(|e| JsValue::from_str(&e.to_string()))
 }
 
@@ -3055,8 +3058,10 @@ mod validation_center_tests {
     pub(crate) fn set_logic_graph_for_test(asset: Option<LogicGraphAsset>) {
         crate::logic_state::test_session::fresh_session();
         let _ = crate::ports_bridge::with_session_mut(|sess| {
-            sess.logic_state_mut(&editor_model::ids::DocumentPath::new(crate::logic_state::ACTIVE_LOGIC_GRAPH_PATH))
-                .active_doc = Some(asset.unwrap_or_else(LogicGraphAsset::default));
+            sess.logic_state_mut(&editor_model::ids::DocumentPath::new(
+                crate::logic_state::ACTIVE_LOGIC_GRAPH_PATH,
+            ))
+            .active_doc = Some(asset.unwrap_or_else(LogicGraphAsset::default));
         });
     }
 
@@ -3305,7 +3310,8 @@ mod validation_center_tests {
         set_logic_graph_for_test(None);
 
         // Asset assigned (valid sprite): no export issues at all.
-        crate::scene_session::replace_active_doc(sprite_doc("player.png")).expect("session installed");
+        crate::scene_session::replace_active_doc(sprite_doc("player.png"))
+            .expect("session installed");
         assert_eq!(export_issues().len(), 0);
 
         // Asset cleared by the user: the advisory returns (Info).
@@ -3365,15 +3371,13 @@ mod rust_source_integration_tests {
     /// Test helper: set the focused scene for testing (H2.3 — uses the
     /// `SceneSessionState::focus` map slot, not the removed thread_local).
     fn set_scene_doc_for_test(doc: Option<SceneDocument>) {
-        crate::ports_bridge::with_scene_mut(|s| {
-            match doc {
-                Some(d) => {
-                    let mut focus = s.take_focused_scene().unwrap_or_default();
-                    focus.focus(d);
-                    s.focus_scene(focus);
-                }
-                None => s.unfocus_scene(),
+        crate::ports_bridge::with_scene_mut(|s| match doc {
+            Some(d) => {
+                let mut focus = s.take_focused_scene().unwrap_or_default();
+                focus.focus(d);
+                s.focus_scene(focus);
             }
+            None => s.unfocus_scene(),
         });
     }
 
@@ -3566,7 +3570,8 @@ mod dispatch_focus_tests {
         world_states: BTreeMap<editor_model::ids::DocumentPath, editor_model::WorldSessionState>,
         preview_inspector: editor_model::PreviewInspectorState,
         source_files: editor_model::SourceFilesCache,
-        recent_change_sets: BTreeMap<editor_model::ids::DocumentPath, Vec<editor_model::ChangeSetSummary>>,
+        recent_change_sets:
+            BTreeMap<editor_model::ids::DocumentPath, Vec<editor_model::ChangeSetSummary>>,
         logic_activation_ring: std::collections::VecDeque<editor_model::LogicActivationEvent>,
         tunable_baselines: BTreeMap<String, serde_json::Value>,
         runtime_delta_buffer: std::collections::VecDeque<editor_model::RuntimeDelta>,
@@ -3580,18 +3585,28 @@ mod dispatch_focus_tests {
     }
 
     impl editor_model::SceneSessionPort for DispatchFakeSession {
-        fn scene_state_mut(&mut self, path: &editor_model::ids::DocumentPath) -> &mut editor_model::SceneSessionState {
+        fn scene_state_mut(
+            &mut self,
+            path: &editor_model::ids::DocumentPath,
+        ) -> &mut editor_model::SceneSessionState {
             self.scene_states
                 .entry(path.clone())
                 .or_insert_with(editor_model::SceneSessionState::default)
         }
-        fn scene_state(&self, path: &editor_model::ids::DocumentPath) -> Option<&editor_model::SceneSessionState> {
+        fn scene_state(
+            &self,
+            path: &editor_model::ids::DocumentPath,
+        ) -> Option<&editor_model::SceneSessionState> {
             self.scene_states.get(path)
         }
         fn focused_scene_path(&self) -> Option<editor_model::ids::DocumentPath> {
             self.focused_scene_path.clone()
         }
-        fn focus_scene_at(&mut self, path: &editor_model::ids::DocumentPath, focus: editor_model::SceneFocus) {
+        fn focus_scene_at(
+            &mut self,
+            path: &editor_model::ids::DocumentPath,
+            focus: editor_model::SceneFocus,
+        ) {
             self.scene_states.entry(path.to_owned()).or_default().focus = focus;
             self.focused_scene_path = Some(path.to_owned());
         }
@@ -3602,7 +3617,10 @@ mod dispatch_focus_tests {
                 }
             }
         }
-        fn recent_change_sets_for(&self, scene_path: &editor_model::ids::DocumentPath) -> Vec<editor_model::ChangeSetSummary> {
+        fn recent_change_sets_for(
+            &self,
+            scene_path: &editor_model::ids::DocumentPath,
+        ) -> Vec<editor_model::ChangeSetSummary> {
             self.recent_change_sets
                 .get(scene_path)
                 .cloned()
@@ -3628,29 +3646,45 @@ mod dispatch_focus_tests {
                 .or_insert_with(Vec::new)
                 .push(summary);
         }
-        fn world_state_mut(&mut self, path: &editor_model::ids::DocumentPath) -> &mut editor_model::WorldSessionState {
+        fn world_state_mut(
+            &mut self,
+            path: &editor_model::ids::DocumentPath,
+        ) -> &mut editor_model::WorldSessionState {
             self.world_states
                 .entry(path.clone())
                 .or_insert_with(editor_model::WorldSessionState::default)
         }
-        fn world_state(&self, path: &editor_model::ids::DocumentPath) -> Option<&editor_model::WorldSessionState> {
+        fn world_state(
+            &self,
+            path: &editor_model::ids::DocumentPath,
+        ) -> Option<&editor_model::WorldSessionState> {
             self.world_states.get(path)
         }
     }
 
     impl editor_model::AssetSessionPort for DispatchFakeSession {
-        fn asset_state_mut(&mut self, path: &editor_model::ids::DocumentPath) -> &mut editor_model::AssetSessionState {
+        fn asset_state_mut(
+            &mut self,
+            path: &editor_model::ids::DocumentPath,
+        ) -> &mut editor_model::AssetSessionState {
             self.asset_states
                 .entry(path.clone())
                 .or_insert_with(editor_model::AssetSessionState::default)
         }
-        fn asset_state(&self, path: &editor_model::ids::DocumentPath) -> Option<&editor_model::AssetSessionState> {
+        fn asset_state(
+            &self,
+            path: &editor_model::ids::DocumentPath,
+        ) -> Option<&editor_model::AssetSessionState> {
             self.asset_states.get(path)
         }
         fn focused_asset_path(&self) -> Option<editor_model::ids::DocumentPath> {
             self.focused_asset_path.clone()
         }
-        fn focus_asset_at(&mut self, path: &editor_model::ids::DocumentPath, focus: editor_model::AssetFocus) {
+        fn focus_asset_at(
+            &mut self,
+            path: &editor_model::ids::DocumentPath,
+            focus: editor_model::AssetFocus,
+        ) {
             self.asset_states.entry(path.to_owned()).or_default().focus = focus;
             self.focused_asset_path = Some(path.to_owned());
         }
@@ -3666,12 +3700,18 @@ mod dispatch_focus_tests {
     }
 
     impl editor_model::LogicSessionPort for DispatchFakeSession {
-        fn logic_state_mut(&mut self, path: &editor_model::ids::DocumentPath) -> &mut editor_model::LogicSessionState {
+        fn logic_state_mut(
+            &mut self,
+            path: &editor_model::ids::DocumentPath,
+        ) -> &mut editor_model::LogicSessionState {
             self.logic_states
                 .entry(path.clone())
                 .or_insert_with(editor_model::LogicSessionState::default)
         }
-        fn logic_state(&self, path: &editor_model::ids::DocumentPath) -> Option<&editor_model::LogicSessionState> {
+        fn logic_state(
+            &self,
+            path: &editor_model::ids::DocumentPath,
+        ) -> Option<&editor_model::LogicSessionState> {
             self.logic_states.get(path)
         }
         fn logic_activation_ring_mut(
@@ -3721,9 +3761,7 @@ mod dispatch_focus_tests {
         ) -> &mut std::collections::VecDeque<editor_model::RuntimeDelta> {
             &mut self.runtime_delta_buffer
         }
-        fn runtime_delta_buffer(
-            &self,
-        ) -> &std::collections::VecDeque<editor_model::RuntimeDelta> {
+        fn runtime_delta_buffer(&self) -> &std::collections::VecDeque<editor_model::RuntimeDelta> {
             &self.runtime_delta_buffer
         }
         fn runtime_command_bus_mut(&mut self) -> &mut editor_model::runtime::LinearBus {
@@ -3759,7 +3797,9 @@ mod dispatch_focus_tests {
 
         let arc: Arc<Mutex<dyn editor_model::EditorSessionPort>> =
             Arc::new(Mutex::new(DispatchFakeSession::default()));
-        editor_model::ports::install_composition_root(editor_model::ports::CompositionRoot::new().with_editor_session(arc));
+        editor_model::ports::install_composition_root(
+            editor_model::ports::CompositionRoot::new().with_editor_session(arc),
+        );
 
         let mut doc = SceneDocument::default();
         doc.scene_id = "task3-test".to_string();
@@ -3789,7 +3829,9 @@ mod dispatch_focus_tests {
         assert!(err.is_err(), "ghost dispatch must fail");
 
         let still_alive = crate::ports_bridge::with_scene(|s| {
-            s.focused_scene().and_then(|f| f.doc()).map(|d| d.entities.len())
+            s.focused_scene()
+                .and_then(|f| f.doc())
+                .map(|d| d.entities.len())
         })
         .flatten();
         assert_eq!(still_alive, Some(1), "focus must survive a failed dispatch");
@@ -3946,7 +3988,9 @@ mod dispatch_focus_tests {
 
         let arc: Arc<Mutex<dyn editor_model::EditorSessionPort>> =
             Arc::new(Mutex::new(DispatchFakeSession::default()));
-        editor_model::ports::install_composition_root(editor_model::ports::CompositionRoot::new().with_editor_session(arc));
+        editor_model::ports::install_composition_root(
+            editor_model::ports::CompositionRoot::new().with_editor_session(arc),
+        );
 
         let mut doc = SceneDocument::default();
         doc.scene_id = "task21-test".to_string();
@@ -4209,7 +4253,10 @@ mod dispatch_focus_tests {
             }
             let err = result.expect_err("poisoned write-back must never emit success");
             let msg = err.to_string();
-            assert!(msg.contains("write-back"), "error must name the write-back: {msg}");
+            assert!(
+                msg.contains("write-back"),
+                "error must name the write-back: {msg}"
+            );
             assert!(
                 msg.contains("WAS applied"),
                 "error must say the command WAS applied detached: {msg}"
@@ -4231,7 +4278,10 @@ mod dispatch_focus_tests {
             let snap = crate::scene_session::snapshot_active_doc().expect("restored");
             assert_eq!(snap.entities.len(), N + 1);
             assert_eq!(
-                snap.entities.iter().filter(|e| e.id.as_str() == "ent-new").count(),
+                snap.entities
+                    .iter()
+                    .filter(|e| e.id.as_str() == "ent-new")
+                    .count(),
                 1,
                 "command applied exactly once"
             );
@@ -4292,7 +4342,10 @@ mod dispatch_focus_tests {
             }
             let err = result.expect_err("refused write-back must be an error");
             let msg = err.to_string();
-            assert!(msg.contains("write-back"), "error must name the write-back: {msg}");
+            assert!(
+                msg.contains("write-back"),
+                "error must name the write-back: {msg}"
+            );
             assert!(
                 msg.contains("rejected"),
                 "error must name the kernel rejection too: {msg}"

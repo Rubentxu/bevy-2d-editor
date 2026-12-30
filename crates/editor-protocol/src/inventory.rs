@@ -634,6 +634,14 @@ pub const CAPABILITIES: &[CapabilityEntry] = &[
         SURFACES_GUI_CLI_SDK_MCP_CODEMODE,
         &[],
     ),
+    // TASK-797 narrows the no-`WebMcp` exception for the logic
+    // lane: `logic.open`, `logic.validate`, `logic.apply_command`
+    // and `logic.bind` gain the `WebMcp` surface so the derived
+    // WebMCP catalog can operate logic graphs on the open graphic
+    // session through the Rust logic bridge; the remaining
+    // `logic.*` ops (`create` / `list` / `node_types` / `add_node` /
+    // `remove_node` / `set_node_field` / `connect` / `disconnect` /
+    // `unbind`) keep the declared exception (TASK-196).
     proto(
         "editor-cli",
         "logic.open",
@@ -641,7 +649,7 @@ pub const CAPABILITIES: &[CapabilityEntry] = &[
         "editor-application",
         "editor-scene-cli logic-open",
         CapabilityEffect::Read,
-        SURFACES_GUI_CLI_SDK_MCP_CODEMODE,
+        SURFACES_GUI_CLI_SDK_MCP_WEBMCP_CODEMODE,
         &[],
     ),
     proto(
@@ -671,7 +679,7 @@ pub const CAPABILITIES: &[CapabilityEntry] = &[
         "editor-application",
         "editor-scene-cli logic-validate",
         CapabilityEffect::Read,
-        SURFACES_GUI_CLI_SDK_MCP_CODEMODE,
+        SURFACES_GUI_CLI_SDK_MCP_WEBMCP_CODEMODE,
         &[],
     ),
     proto(
@@ -731,7 +739,7 @@ pub const CAPABILITIES: &[CapabilityEntry] = &[
         "editor-application",
         "editor-scene-cli logic-apply",
         CapabilityEffect::ExternalWrite,
-        SURFACES_GUI_CLI_SDK_MCP_CODEMODE,
+        SURFACES_GUI_CLI_SDK_MCP_WEBMCP_CODEMODE,
         &[],
     ),
     proto(
@@ -741,7 +749,7 @@ pub const CAPABILITIES: &[CapabilityEntry] = &[
         "editor-application",
         "editor-scene-cli logic-bind",
         CapabilityEffect::ExternalWrite,
-        SURFACES_GUI_CLI_SDK_MCP_CODEMODE,
+        SURFACES_GUI_CLI_SDK_MCP_WEBMCP_CODEMODE,
         &[],
     ),
     proto(
@@ -2260,7 +2268,8 @@ pub fn derived_codemode_tools() -> Vec<(String, &'static str)> {
 //   the `WebMcp` surface as a literal entry field, TASK-287;
 //   external-write, asset-bridge and logic/animation ops
 //   deliberately carry no WebMcp surface, except the TASK-794 rig
-//   ops, the TASK-796 level lane and the TASK-795 animation lane);
+//   ops, the TASK-796 level lane, the TASK-795 animation lane and
+//   the TASK-797 logic lane);
 // - tool names deduplicate by first occurrence in inventory order,
 //   exactly as MCP does (`editor-cli` `scene.get` and
 //   `editor-mcp` `scene.get` are one tool);

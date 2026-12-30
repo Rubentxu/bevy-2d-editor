@@ -28,7 +28,7 @@ against each passport's derived `evidence` field; per-cell cause texts
 | CLI | 93 | 0 | 38 |
 | SDK server | 95 | 0 | 36 |
 | MCP | 99 | 0 | 32 |
-| WebMCP | 39 | 0 | 92 |
+| WebMCP | 43 | 0 | 88 |
 | Code Mode | 100 | 0 | 31 |
 
 Inventory entries: 131.
@@ -67,17 +67,17 @@ Inventory entries: 131.
 | `asset.paint_tile` | available | editor-application | available | available | available | available | available | available | — |
 | `asset.erase_tile` | available | editor-application | available | available | available | available | available | available | — |
 | `logic.create` | available | editor-application | available | available | available | available | not-implemented | available | WebMCP: no WebMCP tool derived for this operation (passport declares no WebMcp surface) |
-| `logic.open` | available | editor-application | available | available | available | available | not-implemented | available | WebMCP: no WebMCP tool derived for this operation (passport declares no WebMcp surface) |
+| `logic.open` | available | editor-application | available | available | available | available | available | available | — |
 | `logic.list` | available | editor-application | available | available | available | available | not-implemented | available | WebMCP: no WebMCP tool derived for this operation (passport declares no WebMcp surface) |
 | `logic.node_types` | available | editor-application | available | available | available | available | not-implemented | available | WebMCP: no WebMCP tool derived for this operation (passport declares no WebMcp surface) |
-| `logic.validate` | available | editor-application | available | available | available | available | not-implemented | available | WebMCP: no WebMCP tool derived for this operation (passport declares no WebMcp surface) |
+| `logic.validate` | available | editor-application | available | available | available | available | available | available | — |
 | `logic.add_node` | available | editor-application | available | available | available | available | not-implemented | available | WebMCP: no WebMCP tool derived for this operation (passport declares no WebMcp surface) |
 | `logic.remove_node` | available | editor-application | available | available | available | available | not-implemented | available | WebMCP: no WebMCP tool derived for this operation (passport declares no WebMcp surface) |
 | `logic.set_node_field` | available | editor-application | available | available | available | available | not-implemented | available | WebMCP: no WebMCP tool derived for this operation (passport declares no WebMcp surface) |
 | `logic.connect` | available | editor-application | available | available | available | available | not-implemented | available | WebMCP: no WebMCP tool derived for this operation (passport declares no WebMcp surface) |
 | `logic.disconnect` | available | editor-application | available | available | available | available | not-implemented | available | WebMCP: no WebMCP tool derived for this operation (passport declares no WebMcp surface) |
-| `logic.apply_command` | available | editor-application | available | available | available | available | not-implemented | available | WebMCP: no WebMCP tool derived for this operation (passport declares no WebMcp surface) |
-| `logic.bind` | available | editor-application | available | available | available | available | not-implemented | available | WebMCP: no WebMCP tool derived for this operation (passport declares no WebMcp surface) |
+| `logic.apply_command` | available | editor-application | available | available | available | available | available | available | — |
+| `logic.bind` | available | editor-application | available | available | available | available | available | available | — |
 | `logic.unbind` | available | editor-application | available | available | available | available | not-implemented | available | WebMCP: no WebMCP tool derived for this operation (passport declares no WebMcp surface) |
 | `anim.clip_upsert` | available | editor-application | available | available | available | available | available | available | — |
 | `anim.clip_remove` | available | editor-application | available | available | available | available | not-implemented | available | WebMCP: no WebMCP tool derived for this operation (passport declares no WebMcp surface) |

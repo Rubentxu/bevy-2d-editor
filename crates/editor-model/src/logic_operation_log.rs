@@ -130,6 +130,85 @@ impl From<serde_json::Error> for LogicCommandError {
     }
 }
 
+/// Shared public projection of a logic-graph rejection (TASK-797).
+///
+/// The single mapping from a model-level rejection onto the public
+/// `{code, message}` vocabulary every surface exposes: the native
+/// `SceneService` (the `SemanticError` objects CLI/MCP/SDK wrap)
+/// and the graphic-session logic lane in the WASM bridge
+/// (`logic_lane`, TASK-797), following the TASK-795
+/// `AnimClipPublicError` / TASK-796 `AssetCommandPublicError`
+/// pattern. Keeping the projection here (the root crate,
+/// cross-target) lets both surfaces share it instead of maintaining
+/// two match arms that could drift.
+///
+/// `message` is byte-identical to the `SemanticError` message the
+/// native service produces for the same rejection: `not_found`
+/// carries `scene not found: {id}`, `already_exists` carries
+/// `scene already exists: {id}`, and `invalid_input` carries the
+/// model error's `Display` verbatim.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LogicPublicError {
+    /// Target graph/node/entity does not exist (native
+    /// `not_found` id).
+    NotFound(String),
+    /// Creation targeted an id that already exists (native
+    /// `already_exists` id).
+    AlreadyExists(String),
+    /// Caller/state rejection (`invalid_input`); carries the
+    /// domain cause verbatim.
+    InvalidInput(String),
+}
+
+impl LogicPublicError {
+    /// `not_found` rejection naming the missing graph/node/entity.
+    pub fn not_found(id: impl Into<String>) -> Self {
+        Self::NotFound(id.into())
+    }
+
+    /// `invalid_input` rejection carrying the domain cause verbatim.
+    pub fn invalid_input(message: impl Into<String>) -> Self {
+        Self::InvalidInput(message.into())
+    }
+
+    /// Map a model [`LogicCommandError`] onto the public
+    /// projection, in the native service's order (node existence
+    /// and duplication first, every other rejection verbatim as
+    /// `invalid_input`, including a `BatchFailed` wrapper's full
+    /// `Display`).
+    pub fn from_logic_command_error(error: &LogicCommandError) -> Self {
+        match error {
+            LogicCommandError::NodeNotFound(id) => Self::NotFound(id.as_str().to_string()),
+            LogicCommandError::DuplicateNodeId(id) => Self::AlreadyExists(id.as_str().to_string()),
+            other => Self::InvalidInput(other.to_string()),
+        }
+    }
+
+    /// Stable machine-readable code.
+    pub fn code(&self) -> crate::error_code::ErrorCode {
+        match self {
+            Self::NotFound(_) => crate::error_code::ErrorCode::NotFound,
+            Self::AlreadyExists(_) => crate::error_code::ErrorCode::AlreadyExists,
+            Self::InvalidInput(_) => crate::error_code::ErrorCode::InvalidInput,
+        }
+    }
+
+    /// Human-readable message, identical to the native
+    /// `SemanticError` message for the same rejection.
+    pub fn message(&self) -> String {
+        match self {
+            Self::NotFound(id) => format!("scene not found: {id}"),
+            Self::AlreadyExists(id) => format!("scene already exists: {id}"),
+            Self::InvalidInput(message) => message.clone(),
+        }
+    }
+
+    /// Public `{code, message}` error object for surface envelopes.
+    pub fn error_object(&self) -> serde_json::Value {
+        serde_json::json!({ "code": self.code().as_str(), "message": self.message() })
+    }
+}
+
 // ─────────────────────────────────────────────────────────────────────────
 // BindingId and BindError — for LogicOperation (binding lifecycle)
 // ─────────────────────────────────────────────────────────────────────────
@@ -1643,5 +1722,52 @@ mod tests {
         // Batch is atomic — document must be unchanged
         assert_eq!(doc.nodes.len(), 1);
         assert_eq!(doc.nodes[0].node_id.as_str(), "sensor_1");
+    }
+
+    #[test]
+    fn public_projection_matches_native_service_messages() {
+        // TASK-797: the shared projection the graphic-session lane
+        // and the native SceneService both emit. Messages are
+        // byte-identical to `SemanticError::NotFound` /
+        // `AlreadyExists` / `InvalidInput` for the same rejection.
+        let missing = LogicPublicError::from_logic_command_error(&LogicCommandError::NodeNotFound(
+            NodeId::new("ghost"),
+        ));
+        assert_eq!(missing.code(), crate::error_code::ErrorCode::NotFound);
+        assert_eq!(missing.message(), "scene not found: ghost");
+        assert_eq!(
+            missing.error_object(),
+            serde_json::json!({ "code": "not_found", "message": "scene not found: ghost" })
+        );
+        let duplicate = LogicPublicError::from_logic_command_error(
+            &LogicCommandError::DuplicateNodeId(NodeId::new("sensor_move_right")),
+        );
+        assert_eq!(
+            duplicate.code(),
+            crate::error_code::ErrorCode::AlreadyExists
+        );
+        assert_eq!(
+            duplicate.message(),
+            "scene already exists: sensor_move_right"
+        );
+        // A wrapped batch failure keeps the full Display verbatim,
+        // exactly like the native invalid_input mapping.
+        let batched = LogicPublicError::from_logic_command_error(&LogicCommandError::BatchFailed {
+            index: 1,
+            source: Box::new(LogicCommandError::DuplicateNodeId(NodeId::new("n2"))),
+        });
+        assert_eq!(batched.code(), crate::error_code::ErrorCode::InvalidInput);
+        assert_eq!(
+            batched.message(),
+            "batch failed at 1: duplicate node_id: NodeId(\"n2\")"
+        );
+        let invalid = LogicPublicError::invalid_input("bad command");
+        assert_eq!(invalid.code(), crate::error_code::ErrorCode::InvalidInput);
+        assert_eq!(invalid.message(), "bad command");
+        let absent = LogicPublicError::not_found("logic_graphs/x.logic.json");
+        assert_eq!(
+            absent.message(),
+            "scene not found: logic_graphs/x.logic.json"
+        );
     }
 }

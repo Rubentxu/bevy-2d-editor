@@ -165,6 +165,13 @@ fn derived_webmcp_tools_match_passport_surfaces() {
             "asset.create_tile_layer",
             "asset.paint_tile",
             "asset.erase_tile",
+            // TASK-797: logic lane on the graphic-session logic
+            // bridge over the focused graph + scene (inventory
+            // order: logic entries precede the anim entries).
+            "logic.open",
+            "logic.validate",
+            "logic.apply_command",
+            "logic.bind",
             // TASK-795: animation lane on the graphic-session
             // animation bridge over the focused SceneDocument
             // (inventory order).
@@ -232,6 +239,14 @@ fn derived_webmcp_tools_match_passport_surfaces() {
         "asset.import",
         "asset.add_entity",
         "logic.create",
+        "logic.list",
+        "logic.node_types",
+        "logic.add_node",
+        "logic.remove_node",
+        "logic.set_node_field",
+        "logic.connect",
+        "logic.disconnect",
+        "logic.unbind",
         "anim.clip_remove",
         "anim.clip_rename",
         "anim.marker_remove",
