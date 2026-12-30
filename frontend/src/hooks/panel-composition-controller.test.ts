@@ -158,6 +158,7 @@ function makeHarness(tweak: Partial<PanelCompositionDeps> = {}): Harness {
     setSoundStudioOpen: recordUpdater("sound"),
     setPhysicsStudioOpen: recordUpdater("physics"),
     setIlluminationStudioOpen: recordUpdater("illumination"),
+    setLocalizationStudioOpen: recordUpdater("localization"),
     setEnabledSources: recordUpdater("sources"),
     setApplyingIds: (updater) => {
       applying = updater(applying);

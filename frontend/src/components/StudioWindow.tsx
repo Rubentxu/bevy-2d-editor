@@ -27,12 +27,13 @@ import SpriteStudioPanel from "./SpriteStudioPanel";
 import SoundStudioPanel from "./SoundStudioPanel";
 import PhysicsStudioPanel from "./PhysicsStudioPanel";
 import IlluminationStudioPanel from "./IlluminationStudioPanel";
+import LocalizationHudPanel from "./LocalizationHudPanel";
 import ConfirmDialog from "./ConfirmDialog";
 import { studioCost } from "../services/studio-cost";
 import { getTypedBridgeCallCount } from "../services/bridge-call";
 
 export type StudioId =
-  "rig" | "atlas" | "sprite" | "sound" | "physics" | "illumination";
+  "rig" | "atlas" | "sprite" | "sound" | "physics" | "illumination" | "localization";
 
 export const STUDIO_TITLES: Record<StudioId, string> = {
   rig: "Rigging & Animation Studio",
@@ -41,6 +42,7 @@ export const STUDIO_TITLES: Record<StudioId, string> = {
   sound: "Sonido Studio",
   physics: "Colisiones Studio",
   illumination: "Iluminación Studio",
+  localization: "Localización HUD",
 };
 
 /**
@@ -303,6 +305,7 @@ export default function StudioWindow({ studio, onClose }: Props) {
             onDraftDirtyChange={setDraftDirty}
           />
         )}
+        {studio === "localization" && <LocalizationHudPanel />}
       </div>
       {confirmOpen && (
         <ConfirmDialog

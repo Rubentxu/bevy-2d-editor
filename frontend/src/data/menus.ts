@@ -61,6 +61,8 @@ export interface MenuHandlers {
   handleTogglePhysicsStudio?: () => void;
   /** TASK-774: full-window Illumination Studio. */
   handleToggleIlluminationStudio?: () => void;
+  /** TASK-777: dedicated HUD localization window. */
+  handleToggleLocalizationStudio?: () => void;
   handleOpenLogic: () => void;
   handleOpenCode: () => void;
   handleTogglePlay: () => void;
@@ -653,6 +655,11 @@ export function createMenuConfig(
         "Iluminación Studio",
         handlers.handleToggleIlluminationStudio,
         "menu-item-illumination-studio",
+      ),
+      studioMenuItem(
+        "Localización HUD",
+        handlers.handleToggleLocalizationStudio,
+        "menu-item-localization-studio",
       ),
       separator(),
       {

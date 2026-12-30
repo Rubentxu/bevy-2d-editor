@@ -306,11 +306,11 @@ function AppInner() {
   // preserving the existing boolean/updater setter contract consumed
   // by the panel handlers and their tests.
   const [activeStudio, setActiveStudio] = useState<
-    "rig" | "atlas" | "sprite" | "sound" | "physics" | "illumination" | null
+    "rig" | "atlas" | "sprite" | "sound" | "physics" | "illumination" | "localization" | null
   >(null);
   const setStudioOpen = useCallback(
     (
-      studio: "rig" | "atlas" | "sprite" | "sound" | "physics" | "illumination",
+      studio: "rig" | "atlas" | "sprite" | "sound" | "physics" | "illumination" | "localization",
       open: boolean | ((prev: boolean) => boolean),
     ) => {
       setActiveStudio((prev) => {
@@ -353,12 +353,18 @@ function AppInner() {
       setStudioOpen("illumination", open),
     [setStudioOpen],
   );
+  const setLocalizationStudioOpen = useCallback(
+    (open: boolean | ((prev: boolean) => boolean)) =>
+      setStudioOpen("localization", open),
+    [setStudioOpen],
+  );
   const rigStudioOpen = activeStudio === "rig";
   const atlasStudioOpen = activeStudio === "atlas";
   const spriteStudioOpen = activeStudio === "sprite";
   const soundStudioOpen = activeStudio === "sound";
   const physicsStudioOpen = activeStudio === "physics";
   const illuminationStudioOpen = activeStudio === "illumination";
+  const localizationStudioOpen = activeStudio === "localization";
   const [selectedAutoLayerId, setSelectedAutoLayerId] = useState<string | null>(
     null,
   );
@@ -807,6 +813,7 @@ function AppInner() {
       setSoundStudioOpen,
       setPhysicsStudioOpen,
       setIlluminationStudioOpen,
+      setLocalizationStudioOpen,
       setIsDragOverCanvas,
       setActiveAssetLogicalPath,
       setRenameRequestTick,
@@ -1151,6 +1158,8 @@ function AppInner() {
         setPhysicsStudioOpen={setPhysicsStudioOpen}
         illuminationStudioOpen={illuminationStudioOpen}
         setIlluminationStudioOpen={setIlluminationStudioOpen}
+        localizationStudioOpen={localizationStudioOpen}
+        setLocalizationStudioOpen={setLocalizationStudioOpen}
         exportRustOpen={exportRustOpen}
         saveModalOpen={saveModalOpen}
         noSavedProjectOpen={noSavedProjectOpen}
