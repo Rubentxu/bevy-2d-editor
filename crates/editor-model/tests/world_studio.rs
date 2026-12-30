@@ -28,9 +28,10 @@ use editor_model::tileset::{TileCoord, TileRef};
 use editor_model::time::Timestamp;
 use editor_model::world_studio::{
     BIOME_EMPTY, BIOME_WATER, LSystemParams, PlacementSource, Portal, SplineCarve, WorldGenParams,
-    WorldRecipeExecutor, WorldStudioError, WorldStudioState, apply_portal_transition, export_ldtk,
-    export_tiled, generate, import_ldtk, import_tiled, is_solid_biome, lsystem_expand,
-    poisson_disc, regenerate_from_state, terrain_colliders, wang_mask, world_recipe_definition,
+    WorldRecipeExecutor, WorldRegion, WorldStudioError, WorldStudioState, adopt_regeneration,
+    apply_portal_transition, diff_world_region, export_ldtk, export_tiled, generate, import_ldtk,
+    import_tiled, is_solid_biome, lsystem_expand, poisson_disc, preview_regeneration,
+    regenerate_from_state, terrain_colliders, wang_mask, world_recipe_definition,
 };
 
 fn params(seed: u64, width: u32, height: u32) -> WorldGenParams {
@@ -1244,4 +1245,270 @@ fn ldtk_export_representability_check_on_large_map() {
         best < std::time::Duration::from_secs(5),
         "representability check too slow on 256x256: {best:?}"
     );
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// TASK-771: reproducible region regeneration + diff review
+// ─────────────────────────────────────────────────────────────────────────
+
+fn region(x: i32, y: i32, width: u32, height: u32) -> WorldRegion {
+    WorldRegion {
+        x,
+        y,
+        width,
+        height,
+    }
+}
+
+/// TASK-771 AC1 (domain half): the region diff reports IntGrid, tile
+/// and placement differences, confined to the chosen region; equal
+/// worlds diff empty.
+#[test]
+fn region_diff_reports_layers_inside_region_only() {
+    let current = generate(&params(42, 48, 32)).unwrap();
+    let candidate = generate(&params(43, 48, 32)).unwrap();
+    assert_ne!(current.world_hash(), candidate.world_hash());
+
+    let whole = region(0, 0, 48, 32);
+    let diff = diff_world_region(&current, &candidate, &whole).unwrap();
+    assert!(!diff.int_grid.is_empty(), "IntGrid differences expected");
+    assert!(!diff.tiles.is_empty(), "tile differences expected");
+    assert!(
+        !diff.placements_added.is_empty() || !diff.placements_removed.is_empty(),
+        "placement differences expected"
+    );
+    // Every reported change matches the two worlds exactly.
+    for change in &diff.int_grid {
+        assert_eq!(change.before, current.value_at(change.cell.0, change.cell.1));
+        assert_eq!(change.after, candidate.value_at(change.cell.0, change.cell.1));
+        assert_ne!(change.before, change.after);
+    }
+    for change in &diff.tiles {
+        let lookup = |w: &editor_model::world_studio::GeneratedWorld| {
+            w.tile_layer
+                .get_tile(&TileCoord::new(change.cell.0, change.cell.1))
+                .map(|t| (t.tileset_id.clone(), t.local_index))
+        };
+        let before = lookup(&current).map(|(ts, idx)| (ts, idx));
+        let after = lookup(&candidate).map(|(ts, idx)| (ts, idx));
+        assert_eq!(
+            change.before.as_ref().map(|v| (v.tileset_id.clone(), v.local_index)),
+            before
+        );
+        assert_eq!(
+            change.after.as_ref().map(|v| (v.tileset_id.clone(), v.local_index)),
+            after
+        );
+    }
+    for added in &diff.placements_added {
+        assert!(candidate.objects.contains(added));
+        assert!(!current.objects.contains(added));
+    }
+    for removed in &diff.placements_removed {
+        assert!(current.objects.contains(removed));
+        assert!(!candidate.objects.contains(removed));
+    }
+
+    // A sub-region confines every reported change to it.
+    let sub = region(10, 5, 12, 8);
+    let sub_diff = diff_world_region(&current, &candidate, &sub).unwrap();
+    for change in &sub_diff.int_grid {
+        assert!(sub.contains(change.cell), "change outside region");
+    }
+    for change in &sub_diff.tiles {
+        assert!(sub.contains(change.cell), "tile change outside region");
+    }
+    for p in sub_diff.placements_added.iter().chain(&sub_diff.placements_removed) {
+        assert!(sub.contains(p.cell), "placement outside region");
+    }
+
+    // Identical worlds (same manifest) diff empty everywhere.
+    let again = generate(&params(42, 48, 32)).unwrap();
+    assert!(diff_world_region(&current, &again, &whole).unwrap().is_empty());
+}
+
+/// TASK-771 AC1 (domain half): computing and discarding a preview
+/// mutates neither the state nor a document holding it.
+#[test]
+fn preview_and_discard_leave_state_and_document_untouched() {
+    let mut state = WorldStudioState::default();
+    state.params = Some(params(42, 40, 24));
+    state
+        .paint_override((10, 20), BIOME_WATER, Principal::User, Timestamp(7), "pond")
+        .unwrap();
+    let mut doc = SceneDocument::default();
+    doc.set_world_studio(Some(state.clone()));
+    let state_before = state.clone();
+    let doc_before = serde_json::to_string(&doc).unwrap();
+
+    let preview = preview_regeneration(&state, &params(43, 40, 24), &region(0, 0, 40, 24)).unwrap();
+    assert!(!preview.diff.is_empty(), "a new seed must show differences");
+    assert!(preview.seed_changed);
+    // The candidate may agree or disagree with the hand value at the
+    // override cell; either way discarding (dropping the preview)
+    // changes nothing.
+    drop(preview);
+    assert_eq!(state, state_before);
+    assert_eq!(
+        serde_json::to_string(&doc).unwrap(),
+        doc_before,
+        "discarding a preview must not modify the document"
+    );
+    assert_eq!(doc.world_studio(), Some(state_before));
+}
+
+/// TASK-771 AC2: the GUI preview path and the Rust generator produce
+/// the same canonical hash for the same manifest, and saving the
+/// manifest (state JSON roundtrip) alone repeats the result.
+#[test]
+fn preview_hash_equals_generator_hash_and_manifest_roundtrip_repeats() {
+    let mut state = WorldStudioState::default();
+    state.params = Some(params(42, 40, 24));
+    let candidate_params = params(99, 40, 24);
+    let reg = region(4, 4, 16, 12);
+
+    let preview = preview_regeneration(&state, &candidate_params, &reg).unwrap();
+    let direct = generate(&candidate_params).unwrap();
+    assert_eq!(
+        preview.candidate_hash,
+        direct.world_hash(),
+        "preview (GUI path) hash must equal the generator hash"
+    );
+    assert_eq!(preview.candidate_hash, direct.manifest.world_hash);
+    assert_eq!(preview.current_hash, regenerate_from_state(&state).unwrap().world_hash());
+
+    // Saving the manifest (serializing the state) suffices to repeat:
+    // a restored state previews and regenerates identically.
+    let saved = serde_json::to_string(&state).unwrap();
+    let restored: WorldStudioState = serde_json::from_str(&saved).unwrap();
+    assert_eq!(restored, state);
+    let preview2 = preview_regeneration(&restored, &candidate_params, &reg).unwrap();
+    assert_eq!(preview2.candidate_hash, preview.candidate_hash);
+    assert_eq!(preview2.review_hash, preview.review_hash);
+    assert_eq!(
+        regenerate_from_state(&restored).unwrap(),
+        regenerate_from_state(&state).unwrap()
+    );
+}
+
+/// TASK-771 AC3 first half: a missing seed is a typed error on both
+/// the preview and adoption paths, and neither mutates the state.
+#[test]
+fn missing_seed_is_typed_in_preview_and_adopt() {
+    let mut state = WorldStudioState::default();
+    state.params = Some(params(42, 32, 20));
+    let state_before = state.clone();
+    let mut no_seed = params(42, 32, 20);
+    no_seed.seed = None;
+
+    assert!(matches!(
+        preview_regeneration(&state, &no_seed, &region(0, 0, 8, 8)),
+        Err(WorldStudioError::MissingSeed)
+    ));
+    assert!(matches!(
+        adopt_regeneration(&mut state, &no_seed, None),
+        Err(WorldStudioError::MissingSeed)
+    ));
+    assert_eq!(state, state_before, "failed adoption must not mutate");
+}
+
+/// TASK-771 AC3 second half: a new seed cannot replace manual
+/// overrides without a current reviewed diff; adoption stays gated
+/// after the state moves (stale preview), and succeeds with review.
+#[test]
+fn new_seed_requires_reviewed_diff_before_replacing_manual_changes() {
+    let mut state = WorldStudioState::default();
+    state.params = Some(params(42, 40, 24));
+    let base = regenerate_from_state(&state).unwrap();
+    let cell = (10, 20);
+    let hand_value = if base.value_at(cell.0, cell.1) == BIOME_WATER {
+        BIOME_EMPTY
+    } else {
+        BIOME_WATER
+    };
+    state
+        .paint_override(cell, hand_value, Principal::User, Timestamp(5), "hand edit")
+        .unwrap();
+    let state_before = state.clone();
+    let candidate = params(43, 40, 24);
+    let reg = region(0, 0, 40, 24);
+
+    // Without any review the seed change is refused, state untouched.
+    assert!(matches!(
+        adopt_regeneration(&mut state, &candidate, None),
+        Err(WorldStudioError::UnreviewedChanges(_))
+    ));
+    assert_eq!(state, state_before);
+
+    // A preview computed for a *different* candidate does not unlock.
+    let foreign = preview_regeneration(&state, &params(44, 40, 24), &reg).unwrap();
+    assert!(matches!(
+        adopt_regeneration(&mut state, &candidate, Some(&foreign)),
+        Err(WorldStudioError::UnreviewedChanges(_))
+    ));
+    assert_eq!(state, state_before);
+
+    // The reviewed preview surfaces the manual cell at risk, and
+    // adopting with it succeeds while the hand value survives per the
+    // declared override policy.
+    let reviewed = preview_regeneration(&state, &candidate, &reg).unwrap();
+    let would_replace = generate(&{ let mut p = candidate.clone(); p.portals = state.portals.clone(); p }).unwrap();
+    if would_replace.value_at(cell.0, cell.1) != hand_value {
+        assert!(
+            reviewed.manual_cells.contains(&cell),
+            "manual cell at risk must be named in the review"
+        );
+    }
+    let adopted = adopt_regeneration(&mut state, &candidate, Some(&reviewed)).unwrap();
+    assert_eq!(state.params.as_ref().unwrap().seed, Some(43));
+    assert_eq!(adopted.value_at(cell.0, cell.1), hand_value);
+    assert_eq!(adopted, regenerate_from_state(&state).unwrap());
+
+    // Once the state moved, the old review is stale and cannot unlock
+    // a further seed change.
+    let before_second = state.clone();
+    assert!(matches!(
+        adopt_regeneration(&mut state, &params(45, 40, 24), Some(&reviewed)),
+        Err(WorldStudioError::UnreviewedChanges(_))
+    ));
+    assert_eq!(state, before_second);
+
+    // With no overrides at all, a seed change adopts directly: there
+    // is no manual change for it to replace.
+    let mut clean = WorldStudioState::default();
+    clean.params = Some(params(42, 40, 24));
+    let direct = adopt_regeneration(&mut clean, &candidate, None).unwrap();
+    assert_eq!(clean.params.as_ref().unwrap().seed, Some(43));
+    assert_eq!(direct, generate(&candidate).unwrap());
+}
+
+/// TASK-771: region shape/size failures are typed, never panics or
+/// silent clamping; a state without a saved manifest cannot preview.
+#[test]
+fn region_validation_is_typed() {
+    let a = generate(&params(1, 24, 16)).unwrap();
+    let b = generate(&params(2, 24, 16)).unwrap();
+    assert!(matches!(
+        diff_world_region(&a, &b, &region(0, 0, 0, 4)),
+        Err(WorldStudioError::InvalidParam(_))
+    ));
+    assert!(matches!(
+        diff_world_region(&a, &b, &region(20, 0, 8, 4)),
+        Err(WorldStudioError::InvalidParam(_))
+    ));
+    assert!(matches!(
+        diff_world_region(&a, &b, &region(-1, 0, 4, 4)),
+        Err(WorldStudioError::InvalidParam(_))
+    ));
+    let other_size = generate(&params(2, 32, 16)).unwrap();
+    assert!(matches!(
+        diff_world_region(&a, &other_size, &region(0, 0, 4, 4)),
+        Err(WorldStudioError::InvalidParam(_))
+    ));
+
+    let empty = WorldStudioState::default();
+    assert!(matches!(
+        preview_regeneration(&empty, &params(1, 24, 16), &region(0, 0, 4, 4)),
+        Err(WorldStudioError::InvalidState(_))
+    ));
 }

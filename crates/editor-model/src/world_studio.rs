@@ -73,6 +73,20 @@
 //! Overrides move only cells: scattered objects are re-scattered
 //! deterministically and portals come from the state verbatim.
 //!
+//! ## Region regeneration review (TASK-771)
+//!
+//! [`preview_regeneration`] compares the current effective world with
+//! a candidate regeneration over one [`WorldRegion`] — IntGrid cells,
+//! derived tiles and placements — without mutating anything, so a
+//! preview can simply be discarded (dropping it leaves the document
+//! byte-identical). The preview carries a `review_hash` binding the
+//! exact reviewed diff to the state it was computed from.
+//! [`adopt_regeneration`] refuses a seed change that would replace
+//! recorded overrides unless a current reviewed preview backs it
+//! ([`WorldStudioError::UnreviewedChanges`]); with no overrides a seed
+//! change adopts directly. The saved [`WorldStudioState`] (the
+//! manifest) alone reproduces the world and its canonical hash.
+//!
 //! ## Collisions and portals (reused seams, no new engine)
 //!
 //! Terrain colliders are baked through C17 ([`AuthoredCollider::bake`])
@@ -235,6 +249,12 @@ pub enum WorldStudioError {
     /// override, unsupported format version, …).
     #[error("invalid world studio state: {0}")]
     InvalidState(String),
+    /// A new seed would replace hand edits, but no current reviewed
+    /// region diff backs the change (TASK-771 AC3). The state is left
+    /// untouched; compute [`preview_regeneration`] for the region,
+    /// review its diff, and adopt with that preview.
+    #[error("unreviewed seed change: {0}")]
+    UnreviewedChanges(String),
     /// Underlying C17 physics error while baking terrain colliders.
     #[error(transparent)]
     Physics(#[from] crate::physics::PhysicsError),
@@ -1727,6 +1747,361 @@ pub fn regenerate_from_state(state: &WorldStudioState) -> Result<GeneratedWorld,
         apply_overrides(&mut world, &state.overrides);
     }
     Ok(world)
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// Region regeneration review (TASK-771): pure diff + reviewed adoption
+// ─────────────────────────────────────────────────────────────────────────
+
+/// A rectangular cell region of a generated world (top-left `x`/`y`
+/// plus `width`×`height` in cells). The unit a user picks in Mundo to
+/// compare a candidate regeneration against the current world.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorldRegion {
+    /// Left column of the region.
+    pub x: i32,
+    /// Top row of the region.
+    pub y: i32,
+    /// Region width in cells (must be ≥ 1 and stay in bounds).
+    pub width: u32,
+    /// Region height in cells (must be ≥ 1 and stay in bounds).
+    pub height: u32,
+}
+
+impl WorldRegion {
+    /// True when `cell` lies inside the region.
+    pub fn contains(&self, cell: (i32, i32)) -> bool {
+        cell.0 >= self.x
+            && cell.1 >= self.y
+            && (cell.0 as i64) < self.x as i64 + self.width as i64
+            && (cell.1 as i64) < self.y as i64 + self.height as i64
+    }
+
+    /// Region cells in row-major order (top row first, left to right).
+    pub fn cells(&self) -> Vec<(i32, i32)> {
+        let mut cells = Vec::with_capacity((self.width as usize) * (self.height as usize));
+        for dy in 0..self.height as i32 {
+            for dx in 0..self.width as i32 {
+                cells.push((self.x + dx, self.y + dy));
+            }
+        }
+        cells
+    }
+
+    fn validate_in(&self, width: u32, height: u32) -> Result<(), WorldStudioError> {
+        let bad = |msg: String| WorldStudioError::InvalidParam(msg);
+        if self.width == 0 || self.height == 0 {
+            return Err(bad("region must cover at least one cell".to_string()));
+        }
+        if self.x < 0
+            || self.y < 0
+            || self.x as i64 + self.width as i64 > width as i64
+            || self.y as i64 + self.height as i64 > height as i64
+        {
+            return Err(bad(format!(
+                "region ({}, {}) {}x{} outside the {}x{} grid",
+                self.x, self.y, self.width, self.height, width, height
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// One IntGrid cell whose biome value differs between two worlds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IntGridCellChange {
+    /// Cell `(x, y)` in grid coordinates.
+    pub cell: (i32, i32),
+    /// Value in the current world (0 = empty).
+    pub before: i32,
+    /// Value in the candidate world (0 = empty).
+    pub after: i32,
+}
+
+/// The tile identity at one cell (tileset + local index).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TileChangeValue {
+    /// Tileset id carrying the tile.
+    pub tileset_id: String,
+    /// Tileset-local tile index.
+    pub local_index: u32,
+}
+
+/// One cell whose derived/imported tile differs between two worlds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TileCellChange {
+    /// Cell `(x, y)` in grid coordinates.
+    pub cell: (i32, i32),
+    /// Tile in the current world (`None` = no tile painted).
+    pub before: Option<TileChangeValue>,
+    /// Tile in the candidate world (`None` = no tile painted).
+    pub after: Option<TileChangeValue>,
+}
+
+/// The per-layer differences between two equal-sized worlds over one
+/// region. Portals are authored data carried verbatim by both worlds,
+/// so they are deliberately not part of the diff.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorldRegionDiff {
+    /// Region the diff was computed over.
+    pub region: WorldRegion,
+    /// IntGrid cells with different biome values, row-major.
+    pub int_grid: Vec<IntGridCellChange>,
+    /// Cells whose tile differs, row-major.
+    pub tiles: Vec<TileCellChange>,
+    /// Placements present only in the candidate (canonically sorted).
+    pub placements_added: Vec<PrefabPlacement>,
+    /// Placements present only in the current world (canonically sorted).
+    pub placements_removed: Vec<PrefabPlacement>,
+}
+
+impl WorldRegionDiff {
+    /// True when the two worlds agree everywhere in the region.
+    pub fn is_empty(&self) -> bool {
+        self.int_grid.is_empty()
+            && self.tiles.is_empty()
+            && self.placements_added.is_empty()
+            && self.placements_removed.is_empty()
+    }
+}
+
+/// Compare `current` against `candidate` over `region`: pure read, no
+/// mutation of either world. Both worlds must share dimensions and the
+/// region must lie inside them; every failure is a typed error.
+pub fn diff_world_region(
+    current: &GeneratedWorld,
+    candidate: &GeneratedWorld,
+    region: &WorldRegion,
+) -> Result<WorldRegionDiff, WorldStudioError> {
+    if current.manifest.width != candidate.manifest.width
+        || current.manifest.height != candidate.manifest.height
+    {
+        return Err(WorldStudioError::InvalidParam(format!(
+            "cannot diff worlds of different sizes: {}x{} vs {}x{}",
+            current.manifest.width,
+            current.manifest.height,
+            candidate.manifest.width,
+            candidate.manifest.height
+        )));
+    }
+    region.validate_in(current.manifest.width, current.manifest.height)?;
+
+    let tile_at = |world: &GeneratedWorld, x: i32, y: i32| -> Option<TileChangeValue> {
+        world.tile_layer.get_tile(&TileCoord::new(x, y)).map(|t| {
+            TileChangeValue {
+                tileset_id: t.tileset_id.clone(),
+                local_index: t.local_index,
+            }
+        })
+    };
+
+    let mut int_grid = Vec::new();
+    let mut tiles = Vec::new();
+    for (x, y) in region.cells() {
+        let before_v = current.value_at(x, y);
+        let after_v = candidate.value_at(x, y);
+        if before_v != after_v {
+            int_grid.push(IntGridCellChange {
+                cell: (x, y),
+                before: before_v,
+                after: after_v,
+            });
+        }
+        let before_t = tile_at(current, x, y);
+        let after_t = tile_at(candidate, x, y);
+        if before_t != after_t {
+            tiles.push(TileCellChange {
+                cell: (x, y),
+                before: before_t,
+                after: after_t,
+            });
+        }
+    }
+
+    // Placements compare as (cell, prefab, source) sets inside the
+    // region; a moved placement therefore reads as one removal plus
+    // one addition.
+    let in_region = |world: &GeneratedWorld| -> Vec<PrefabPlacement> {
+        let mut objs: Vec<PrefabPlacement> = world
+            .objects
+            .iter()
+            .filter(|o| region.contains(o.cell))
+            .cloned()
+            .collect();
+        objs.sort_by(|a, b| a.cell.cmp(&b.cell).then(a.prefab_id.cmp(&b.prefab_id)));
+        objs.dedup();
+        objs
+    };
+    let current_objs = in_region(current);
+    let candidate_objs = in_region(candidate);
+    let placements_added: Vec<PrefabPlacement> = candidate_objs
+        .iter()
+        .filter(|o| !current_objs.contains(o))
+        .cloned()
+        .collect();
+    let placements_removed: Vec<PrefabPlacement> = current_objs
+        .iter()
+        .filter(|o| !candidate_objs.contains(o))
+        .cloned()
+        .collect();
+
+    Ok(WorldRegionDiff {
+        region: *region,
+        int_grid,
+        tiles,
+        placements_added,
+        placements_removed,
+    })
+}
+
+/// A discardable regeneration review for one region (TASK-771): the
+/// diff between the current effective world and a candidate
+/// regeneration, the manual override cells the candidate would
+/// replace, and a `review_hash` binding this exact review to the
+/// state and candidate it was computed from. Computing or dropping a
+/// preview never mutates the state or any document.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorldRegenerationPreview {
+    /// Region that was reviewed.
+    pub region: WorldRegion,
+    /// Canonical hash of the current effective world.
+    pub current_hash: String,
+    /// Canonical hash of the raw candidate world (no overrides applied).
+    pub candidate_hash: String,
+    /// True when the candidate seed differs from the saved manifest.
+    pub seed_changed: bool,
+    /// IntGrid/tile/placement differences inside the region.
+    pub diff: WorldRegionDiff,
+    /// Override cells inside the region whose hand value the raw
+    /// candidate differs from — the manual changes a seed change
+    /// would replace and the review exists to surface.
+    pub manual_cells: Vec<(i32, i32)>,
+    /// SHA-256 binding (current hash, candidate hash, region, seed
+    /// change flag, manual cells). Adoption recomputes it; a stale or
+    /// foreign preview never matches.
+    pub review_hash: String,
+}
+
+fn review_hash_of(
+    current_hash: &str,
+    candidate_hash: &str,
+    region: &WorldRegion,
+    seed_changed: bool,
+    manual_cells: &[(i32, i32)],
+) -> String {
+    fn frame(hasher: &mut Sha256, bytes: &[u8]) {
+        hasher.update((bytes.len() as u64).to_le_bytes());
+        hasher.update(bytes);
+    }
+    let mut hasher = Sha256::new();
+    frame(&mut hasher, current_hash.as_bytes());
+    frame(&mut hasher, candidate_hash.as_bytes());
+    frame(&mut hasher, &region.x.to_le_bytes());
+    frame(&mut hasher, &region.y.to_le_bytes());
+    frame(&mut hasher, &region.width.to_le_bytes());
+    frame(&mut hasher, &region.height.to_le_bytes());
+    frame(&mut hasher, &[u8::from(seed_changed)]);
+    frame(&mut hasher, &(manual_cells.len() as u64).to_le_bytes());
+    for &(x, y) in manual_cells {
+        frame(&mut hasher, &x.to_le_bytes());
+        frame(&mut hasher, &y.to_le_bytes());
+    }
+    hex::encode(hasher.finalize())
+}
+
+/// Preview a candidate regeneration over `region` without mutating
+/// `state`: the current world is [`regenerate_from_state`] (overrides
+/// applied); the candidate is the raw [`generate`] of
+/// `candidate_params` with the state's portals. A missing candidate
+/// seed fails typed ([`WorldStudioError::MissingSeed`]) before any
+/// generation, and a state with no saved manifest cannot preview.
+pub fn preview_regeneration(
+    state: &WorldStudioState,
+    candidate_params: &WorldGenParams,
+    region: &WorldRegion,
+) -> Result<WorldRegenerationPreview, WorldStudioError> {
+    state.validate()?;
+    let stored = state.params.as_ref().ok_or_else(|| {
+        WorldStudioError::InvalidState(
+            "cannot preview: the state holds no saved generation manifest".to_string(),
+        )
+    })?;
+    candidate_params.validate()?;
+    let current = regenerate_from_state(state)?;
+    let mut effective = candidate_params.clone();
+    effective.portals = state.portals.clone();
+    let candidate = generate(&effective)?;
+    let diff = diff_world_region(&current, &candidate, region)?;
+    let manual_cells: Vec<(i32, i32)> = state
+        .overrides
+        .iter()
+        .filter(|ov| {
+            region.contains(ov.cell)
+                && candidate.value_at(ov.cell.0, ov.cell.1) != ov.value
+        })
+        .map(|ov| ov.cell)
+        .collect();
+    let seed_changed = effective.seed != stored.seed;
+    let review_hash = review_hash_of(
+        &current.world_hash(),
+        &candidate.world_hash(),
+        region,
+        seed_changed,
+        &manual_cells,
+    );
+    Ok(WorldRegenerationPreview {
+        region: *region,
+        current_hash: current.world_hash(),
+        candidate_hash: candidate.world_hash(),
+        seed_changed,
+        diff,
+        manual_cells,
+        review_hash,
+    })
+}
+
+/// Adopt `candidate_params` as the state's manifest and regenerate.
+///
+/// Seed-change gate (TASK-771 AC3): when the candidate seed differs
+/// from the saved one **and** hand overrides exist, `reviewed` must be
+/// a preview regenerated from the current state whose `review_hash`
+/// still matches — otherwise [`WorldStudioError::UnreviewedChanges`]
+/// and the state is left untouched. With no overrides (or no seed
+/// change) adoption proceeds directly. On success the parameters are
+/// replaced and the world regenerated per the declared override
+/// policy (overrides reapplied, everything else exactly the new
+/// deterministic generation). A missing seed fails typed
+/// ([`WorldStudioError::MissingSeed`]) via parameter validation.
+pub fn adopt_regeneration(
+    state: &mut WorldStudioState,
+    candidate_params: &WorldGenParams,
+    reviewed: Option<&WorldRegenerationPreview>,
+) -> Result<GeneratedWorld, WorldStudioError> {
+    candidate_params.validate()?;
+    state.validate()?;
+    let seed_changed = match &state.params {
+        Some(stored) => stored.seed != candidate_params.seed,
+        None => false,
+    };
+    if seed_changed && !state.overrides.is_empty() {
+        let preview = reviewed.ok_or_else(|| {
+            WorldStudioError::UnreviewedChanges(
+                "a new seed would replace manual overrides without a reviewed region diff"
+                    .to_string(),
+            )
+        })?;
+        let expected = preview_regeneration(state, candidate_params, &preview.region)?;
+        if expected.review_hash != preview.review_hash {
+            return Err(WorldStudioError::UnreviewedChanges(
+                "the reviewed preview no longer matches the current state and candidate"
+                    .to_string(),
+            ));
+        }
+    }
+    let mut effective = candidate_params.clone();
+    effective.portals = state.portals.clone();
+    state.params = Some(effective);
+    regenerate_from_state(state)
 }
 
 impl SceneDocument {
