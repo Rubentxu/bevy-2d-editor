@@ -1,9 +1,11 @@
 ---
 id: TASK-791
 title: Seguir el mismo build desde preparación hasta exportación
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - mcode-goal
 created_date: '2026-12-29T10:46:05Z'
+updated_date: '2026-12-30T02:02:03Z'
 labels:
   - estudios-2d
   - entrega
@@ -37,3 +39,15 @@ Un responsable por tarea. Coordinar cambios compartidos antes de escribir. Mante
 - [ ] #2 Comparar game.plan, game.build, game.status, game.verify y game.export con la solicitud web build.prepare y la respuesta del host autorizado. Recuperar la misma revisión, huella y artefacto.
 - [ ] #3 Sin host mostrar la solicitud pendiente. Rechazar revisión antigua, rutas fuera del proyecto y plantilla incompatible. Tras fallo conservar el paquete previo.
 <!-- AC:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+created: 2026-12-30T02:02:03Z
+
+---
+
+Claim: mcode/task-791 worktree /var/tmp/mcode-791 reserved by mcode-goal implementer; base origin/main 7e333c2
+
+---
+<!-- COMMENTS:END -->
