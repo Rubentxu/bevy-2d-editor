@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - mcode-goal
 created_date: '2026-12-29T10:46:05Z'
-updated_date: '2026-12-30T06:44:59Z'
+updated_date: '2026-12-30T07:16:45Z'
 labels:
   - estudios-2d
   - rendimiento
@@ -38,3 +38,15 @@ Un responsable por tarea. Coordinar cambios compartidos antes de escribir. Mante
 - [ ] #2 Medir sobre el mismo equipo y escena en dos revisiones el p50 y p95 de apertura, llamadas al puente, tamaño de respuesta y fotogramas lentos durante 30 alternancias. Adjuntar datos legibles por agente.
 - [ ] #3 Tras cerrar no quedan suscripciones o muestreos del estudio. Una regresión reproducible se atribuye a una fase antes de aceptar. No afirmar tiempo GPU sin medición.
 <!-- AC:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+created: 2026-12-30T07:16:45Z
+
+---
+
+Implementada en mcode/task-790 (7 commits sobre f8c3866, sin push): studio-cost.ts (percentiles p50/p95, fotogramas lentos >50ms, atribucion por fase open/bridge/bytes/slowFrames, ledger de trabajo residual, split inicial/hot), contador typed-lane en bridge-call.ts, pausa de muestreo oculta (display:none) en RuntimePreviewInspector + useLogicActivation.enabled, fix race async hot-reload, tabla Diagnostico (unidad/intervalo/origen, GPU no medida). Medicion real 30 alternancias en dos revisiones: docs/testing/task790-studio-cost.json (base f8c3866 externa hot p50 475/p95 747 ms metodo espejo; candidato 1d15e3c externa hot p50 557/p95 845 ms bajo carga 18-21, in-app hot p50 7.4/p95 8.6 ms n=29, inicial 7.0 ms n=1, bridge/open p50 3 p95 3 n=30, bytes p50 168, lentos 55/64, residual 0; lane puente base NOT_MEASURED por inexistencia del contador). Verificacion: node proof studio-cost 48 aserciones (quick 36, 6.689s), tsc 0, spec focal task790 1 passed, runtime-preview-v2 9 passed, inventory.test 126/126, budget PASS. Sin gates PipelineK ni bateria workspace (fuera de alcance aqui); tarea no cerrada.
+
+---
+<!-- COMMENTS:END -->
