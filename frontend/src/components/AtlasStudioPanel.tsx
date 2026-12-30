@@ -250,6 +250,63 @@ export default function AtlasStudioPanel({ onClose }: { onClose: () => void }) {
   const framesWithoutPixels = canonicalFrames.filter(
     (f) => !f.content_hash,
   ).length;
+  // Texture-set delivery review (TASK-766, AC1/AC3): presentation
+  // only — the authoritative validation/packing stays in Rust
+  // (`atlas_studio_set_texture_set` + native `atlas-pack-set`).
+  // This block surfaces, BEFORE any write is delegated: chosen-map
+  // and variant absences, draft-vs-applied differences, logical
+  // frames without declared map pixels, and the effective
+  // destination of every sheet under the APPLIED set. In web
+  // without a host nothing is generated here.
+  const draftMapSlugs = [
+    ...(mapColor ? ["color"] : []),
+    ...(mapNormal ? ["normal"] : []),
+    ...(mapEmissive ? ["emissive"] : []),
+  ];
+  const appliedSet = state?.texture_set ?? null;
+  const appliedMapSlugs = appliedSet ? appliedSet.maps.map(mapSlug) : [];
+  const appliedVariantEntries = (appliedSet?.variants ?? []).map(
+    (v) => `${v.name}:${v.scale}`,
+  );
+  const variantEntries = variantsText
+    .split(",")
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0);
+  const malformedVariants = variantEntries.filter((entry) => {
+    const sep = entry.indexOf(":");
+    if (sep <= 0) return true;
+    const scale = Number(entry.slice(sep + 1));
+    return !Number.isFinite(scale) || scale <= 0;
+  });
+  const setDraftDiffers =
+    appliedSet !== null &&
+    (draftMapSlugs.join(",") !== appliedMapSlugs.join(",") ||
+      variantEntries.join(",") !== appliedVariantEntries.join(","));
+  const sourcesWithoutPixels = sources.filter((s) => !s.content_hash);
+  const setReviewIssues: string[] = [
+    ...(draftMapSlugs.length === 0
+      ? ["Ningún mapa elegido — elige al menos uno antes de aplicar."]
+      : []),
+    ...(malformedVariants.length > 0
+      ? [
+          `Variantes con formato inválido (esperado nombre:escala): ${malformedVariants.join(", ")}`,
+        ]
+      : []),
+    ...(setDraftDiffers
+      ? [
+          "Cambios de mapas/variantes sin aplicar — pulsa Apply texture set antes de Repack.",
+        ]
+      : []),
+    ...(sourcesWithoutPixels.length > 0
+      ? [
+          `${sourcesWithoutPixels.length} frame(s) sin píxeles de mapa declarados (${sourcesWithoutPixels
+            .map((s) => s.id)
+            .join(
+              ", ",
+            )}): la entrega nativa los leerá de <salida>/<mapa>/ por frame.`,
+        ]
+      : []),
+  ];
   const applied = state?.options ?? null;
   const draftOptionsDiffer =
     applied !== null &&
@@ -526,6 +583,17 @@ export default function AtlasStudioPanel({ onClose }: { onClose: () => void }) {
               &lt;proyecto&gt;/atlas-sources
             </code>{" "}
             y <code>editor-scene-cli atlas-pack ...</code>.
+            {state?.texture_set && (
+              <>
+                {" "}
+                Conjunto de texturas activo:{" "}
+                <code>
+                  editor-scene-cli atlas-pack-set --set-dir &lt;conjunto&gt;
+                  --output-dir &lt;salida&gt;
+                </code>{" "}
+                escribe el mismo plan geométrico por mapa (ver revisión previa).
+              </>
+            )}
           </section>
 
           {plan ? (
@@ -960,6 +1028,103 @@ export default function AtlasStudioPanel({ onClose }: { onClose: () => void }) {
               </button>
             </>
           )}
+          <section
+            data-testid="atlas-set-delivery-review"
+            aria-label="Revisión previa de la entrega del conjunto"
+            style={{
+              marginTop: 10,
+              padding: "6px 8px",
+              border: "1px solid #44445a",
+              background: "#232330",
+              fontSize: 11,
+              lineHeight: 1.45,
+            }}
+          >
+            <strong>Revisión previa (antes de escribir)</strong>
+            {setReviewIssues.length > 0 ? (
+              <ul
+                data-testid="atlas-set-review-issues"
+                style={{ margin: "4px 0", paddingLeft: 16 }}
+              >
+                {draftMapSlugs.length === 0 && (
+                  <li data-testid="atlas-set-review-no-maps">
+                    Ningún mapa elegido — elige al menos uno antes de aplicar.
+                  </li>
+                )}
+                {malformedVariants.length > 0 && (
+                  <li data-testid="atlas-set-review-malformed-variants">
+                    Variantes con formato inválido (esperado nombre:escala):{" "}
+                    {malformedVariants.join(", ")}
+                  </li>
+                )}
+                {setDraftDiffers && (
+                  <li data-testid="atlas-set-review-draft-differs">
+                    Cambios de mapas/variantes sin aplicar — pulsa Apply texture
+                    set antes de Repack.
+                  </li>
+                )}
+                {sourcesWithoutPixels.length > 0 && (
+                  <li data-testid="atlas-set-review-missing-pixels">
+                    {sourcesWithoutPixels.length} frame(s) sin píxeles de mapa
+                    declarados (
+                    {sourcesWithoutPixels.map((s) => s.id).join(", ")}): la
+                    entrega nativa los leerá de &lt;salida&gt;/&lt;mapa&gt;/ por
+                    frame.
+                  </li>
+                )}
+              </ul>
+            ) : (
+              <p data-testid="atlas-set-review-ok" style={{ margin: "4px 0" }}>
+                Sin ausencias: mapas y variantes elegidos, píxeles declarados
+                para cada frame.
+              </p>
+            )}
+            {variantEntries.length === 0 && (
+              <p
+                data-testid="atlas-set-review-base-only"
+                style={{ margin: "4px 0" }}
+              >
+                Sin variantes declaradas: solo se expanden los frames base.
+              </p>
+            )}
+            {appliedSet && plan ? (
+              <div data-testid="atlas-set-destinations">
+                <strong>Destino efectivo por hoja (conjunto aplicado):</strong>
+                <ul style={{ margin: "4px 0", paddingLeft: 16 }}>
+                  {plan.sheets.map((sheet) =>
+                    appliedMapSlugs.map((slug) => (
+                      <li
+                        key={`${sheet.index}-${slug}`}
+                        data-testid={`atlas-set-sheet-destination-${sheet.index}-${slug}`}
+                      >
+                        hoja {sheet.index} → {slug}/atlas_{sheet.index}.png (
+                        {sheet.width}×{sheet.height})
+                      </li>
+                    )),
+                  )}
+                  <li data-testid="atlas-set-plan-destination">
+                    manifiesto → plan.json (raíz de salida)
+                  </li>
+                </ul>
+              </div>
+            ) : appliedSet ? (
+              <p data-testid="atlas-set-destinations-pending">
+                Destinos por hoja pendientes: el conjunto está aplicado pero aún
+                no hay plan — pulsa Repack para fijarlos.
+              </p>
+            ) : null}
+            <p data-testid="atlas-set-nohost-note" style={{ margin: "4px 0" }}>
+              En web sin host no se genera ningún archivo: esta vista solo
+              calcula el plan en Rust. La escritura efectiva la hace el host con{" "}
+              <code>
+                editor-scene-cli atlas-pack-set --set-dir &lt;conjunto&gt;
+                --output-dir &lt;salida&gt;
+              </code>{" "}
+              (o --map slug=dir por mapa), que escribe plan.json y
+              &lt;mapa&gt;/atlas_&lt;n&gt;.png por hoja bajo el mismo plan
+              geométrico.
+            </p>
+          </section>
         </aside>
       </div>
     </div>
