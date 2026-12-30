@@ -58,6 +58,9 @@ import { definePlaywrightConfig } from "./playwright.factory.ts";
  *   here (per-tick Play inspection: pause/step/land, Stop restores
  *   authoring state, second run clean; serialized next to the studio
  *   specs it exercises).
+ *   TASK-791 adds the untagged task791-build-track focal spec here
+ *   (Entrega tracked by operation id: opening facts, pending host
+ *   request, stale refusal, previous preserved, native plan parity).
  * - `tasks`: the former cohort-tasks default-viewport untagged specs
  *   plus the two TASK-340 specs (formerly orphaned: no pipeline line
  *   referenced them or their config). TASK-449 adds the untagged
@@ -197,6 +200,7 @@ export default definePlaywrightConfig({
         "task759-studio-layout.spec.ts",
         "task761-rig-animation-tracks.spec.ts",
         "task767-sprite-clips.spec.ts",
+        "task791-build-track.spec.ts",
         "task772-physics-studio.spec.ts",
         "task780-logic-graph-fullscreen.spec.ts",
         "task783-scene-return.spec.ts",
