@@ -245,6 +245,7 @@ export function useChangeWorkbench() {
     async (
       id: string,
       preview: ChangeSetPreviewReceipt | null,
+      beforeToken: string | null,
       calls: number,
       partial: boolean,
     ): Promise<ApplyVerification> => {
@@ -286,13 +287,16 @@ export function useChangeWorkbench() {
             : `NOT confirmed by independent read: ${c.detail}. ${calls} bridge calls (preview, apply, independent read).`,
         };
       }
-      if (revision && base.baseRevision && revision !== base.baseRevision) {
+      // Counter-token lane (like-with-like): the observation token
+      // is compared against the pre-apply token, never against the
+      // preview's content hash.
+      if (revision && beforeToken && revision !== beforeToken) {
         return {
           ...base,
           confirmedRevision: revision,
           calls,
           confirmed: true,
-          detail: `Independent read revision advanced ${base.baseRevision} → ${revision}${partial ? "; subset approval — per-field spot-check skipped for partial applies" : "; preview unavailable for spot-check"} (${calls} bridge calls).`,
+          detail: `Independent read revision advanced ${beforeToken} → ${revision}${partial ? "; subset approval — per-field spot-check skipped for partial applies" : "; preview unavailable for spot-check"} (${calls} bridge calls).`,
         };
       }
       return {
@@ -300,7 +304,7 @@ export function useChangeWorkbench() {
         confirmedRevision: revision,
         calls,
         confirmed: false,
-        detail: `Applied, but the independent read does not show a revision advance past ${base.baseRevision ?? "an unknown base"}; the effect is NOT confirmed (${calls} bridge calls).`,
+        detail: `Applied, but the independent read does not show a revision advance past ${beforeToken ?? "an unknown base token"}; the effect is NOT confirmed (${calls} bridge calls).`,
       };
     },
     [],
@@ -321,9 +325,9 @@ export function useChangeWorkbench() {
           capability: "change_set.apply",
           baseRevision: preview?.base_revision ?? null,
           confirmedRevision: null,
-          calls: 2,
+          calls: 3,
           confirmed: false,
-          detail: `Apply refused: ${error ?? "Approve failed"} — recoverable error: the proposal stays pending for re-review (2 bridge calls: preview, apply).`,
+          detail: `Apply refused: ${error ?? "Approve failed"} — recoverable error: the proposal stays pending for re-review (3 bridge calls: preview, revision read, apply).`,
           errorCode: code,
         },
       });
@@ -339,6 +343,7 @@ export function useChangeWorkbench() {
       const gateway = getEditorGateway();
       const previewResult = await gateway.previewChangeSet(id);
       const preview = previewResult.ok ? previewResult.value : null;
+      const beforeToken = await gateway.getSceneRevision();
       const result = await gateway.approveChangeSet(id);
       if (!result.ok) {
         // Explicit-partial: a mid-apply failure applied a prefix and
@@ -352,7 +357,13 @@ export function useChangeWorkbench() {
         );
         return false;
       }
-      const verification = await observeAndConfirm(id, preview, 3, false);
+      const verification = await observeAndConfirm(
+        id,
+        preview,
+        beforeToken,
+        4,
+        false,
+      );
       dispatch({ type: "SET_VERIFICATION", verification });
       dispatch({ type: "REMOVE_PENDING", id });
       await refreshHistory();
@@ -368,6 +379,7 @@ export function useChangeWorkbench() {
       const gateway = getEditorGateway();
       const previewResult = await gateway.previewChangeSet(id);
       const preview = previewResult.ok ? previewResult.value : null;
+      const beforeToken = await gateway.getSceneRevision();
       const result = await gateway.approveSelectedOps(id, indices);
       if (!result.ok) {
         await recordRefusal(
@@ -378,7 +390,13 @@ export function useChangeWorkbench() {
         );
         return false;
       }
-      const verification = await observeAndConfirm(id, preview, 3, true);
+      const verification = await observeAndConfirm(
+        id,
+        preview,
+        beforeToken,
+        4,
+        true,
+      );
       dispatch({ type: "SET_VERIFICATION", verification });
       if (result.value?.remaining) {
         // Partial success: unselected ops stayed pending in WASM.

@@ -1136,6 +1136,7 @@ async function doInitEngine(
   // Expose scene snapshot read for UI panels
   bridgeApi.get_scene_snapshot = () => wasm.get_scene_snapshot();
   bridgeApi.get_scene_revision = () => wasm.get_scene_revision();
+  bridgeApi.get_document_revision = () => wasm.get_document_revision();
   // TASK-438: coherent snapshot+revision from one Rust read.
   bridgeApi.get_scene_observation = () => wasm.get_scene_observation();
   // Expose DynamicScene export (Hito 0 §9.5) for UI/tests

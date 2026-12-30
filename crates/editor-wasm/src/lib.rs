@@ -558,6 +558,19 @@ pub fn get_pending_change_set_ops(change_id: &str) -> Result<JsValue, JsValue> {
         .map_err(|e| JsValue::from_str(&format!("Serialization error: {}", e)))
 }
 
+/// Current focused document's model revision (TASK-786): the SHA-256
+/// content hash [`PendingChangeSet::base_revision`] guards on —
+/// distinct from the UI counter token of `get_scene_revision`.
+/// Submitters stamp guarded proposals with this value so the GUI
+/// approval lane's expiry check compares like with like.
+#[wasm_bindgen]
+pub fn get_document_revision() -> Result<String, JsValue> {
+    let doc = with_session(|s| s.focused_scene().and_then(|f| f.doc().cloned()))
+        .flatten()
+        .ok_or_else(|| JsValue::from_str("No active scene"))?;
+    Ok(editor_model::semantic_selection::document_revision(&doc))
+}
+
 /// Preview a pending ChangeSet against the active scene (TASK-248).
 ///
 /// Runs the one transactional core shared with the native SDK/CLI

@@ -1025,6 +1025,10 @@ export interface EditorGateway {
    * (legacy degrade, never a silently stale scene).
    */
   getSceneRevision(): Promise<string | null>;
+  /** Model content-hash revision (TASK-786) — the token
+   * `PendingChangeSet.base_revision` guards on, unlike the
+   * counter token above. Null when unavailable. */
+  getDocumentRevision(): Promise<string | null>;
   /**
    * ONE coherent observation of the active scene (TASK-428/438):
    * a single Rust read (snapshot + revision token atomically),
@@ -1178,6 +1182,7 @@ export interface WindowWithBridge {
   dispatch_command?: (json: string) => Promise<string> | string;
   get_scene_snapshot?: () => Promise<string> | string;
   get_scene_revision?: () => Promise<string> | string;
+  get_document_revision?: () => Promise<string> | string;
   get_scene_observation?: () => Promise<string> | string;
   undo?: () => Promise<string> | string;
   redo?: () => Promise<string> | string;
@@ -2321,6 +2326,17 @@ export function createEditorGateway(bridge?: WindowWithBridge): EditorGateway {
     whenReady: ensureReady,
     getSceneSnapshot: readSceneSnapshot,
     getSceneRevision: readSceneRevision,
+    getDocumentRevision: async () => {
+      await ensureReady();
+      const w = bridgeRef();
+      if (!w?.get_document_revision) return null;
+      try {
+        const raw = await w.get_document_revision();
+        return typeof raw === "string" && raw.length > 0 ? raw : null;
+      } catch {
+        return null;
+      }
+    },
     observeSceneSnapshot: async (
       maxAttempts = 3,
     ): Promise<SceneObservation> => {
