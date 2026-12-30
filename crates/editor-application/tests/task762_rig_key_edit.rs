@@ -17,10 +17,11 @@ use editor_model::ids::StableId;
 use editor_model::rig_contract::{RigContractError, RigOp, current_rig_revision};
 
 fn empty_doc() -> SceneDocument {
-    let mut doc = SceneDocument::default();
-    doc.scene_id = "task762-rig-key-edit".to_string();
-    doc.name = "Task762 Rig Key Edit".to_string();
-    doc
+    SceneDocument {
+        scene_id: "task762-rig-key-edit".to_string(),
+        name: "Task762 Rig Key Edit".to_string(),
+        ..SceneDocument::default()
+    }
 }
 
 /// Commit an outcome through the production processor and
