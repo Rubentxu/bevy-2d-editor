@@ -136,6 +136,10 @@ export const PROFILES = {
     // read (change_set preview/apply contrast) pinned into quick
     // (same criterion as the pins above).
     "frontend/src/services/changeset-verification.test.ts",
+    // TASK-793: capability consultation (generated catalog ==
+    // golden v4 recompute; published/session/last-effect axes)
+    // pinned into quick (same criterion as the pins above).
+    "frontend/src/services/capability-consultation.test.ts",
   ],
   all: null,
 };

@@ -45,6 +45,15 @@
  * approved with the existing workbench UI); the Apply /
  * Reject buttons below are one-step playground flows over
  * the same ChangeSet book, not a second approval surface.
+ *
+ * TASK-793 capability consultation: asking for a capability id
+ * answers three separate questions from the generated inventory
+ * catalog plus this session's own facts — the published contract
+ * (with its required permission reported, never granted), whether
+ * this browser session can reach it (ui-only entries are labelled
+ * visual-only actions), and the last effect this panel actually
+ * checked (with document revision and cause; absent is not-run,
+ * never upgraded from the static passport evidence).
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -58,6 +67,11 @@ import {
 } from "../services/EditorGateway";
 import { diffDetailFromReportDetail } from "../services/changeset-verification";
 import ChangeSetDiffView from "./ChangeSetDiffView";
+import {
+  consultCapability,
+  lastEffectsFromSteps,
+  type CheckedEffect,
+} from "../services/capability-consultation";
 
 type StepJson = Record<string, unknown>;
 
@@ -490,6 +504,14 @@ export default function PlaygroundPanel({
   const [error, setError] = useState<PanelError | null>(null);
   const [busy, setBusy] = useState(false);
   const [lastPublishedId, setLastPublishedId] = useState<string | null>(null);
+  // TASK-793: capability consultation query + consulted id. The
+  // answer is recomputed per render from the generated catalog and
+  // this session's report/snapshot, so a later run updates the
+  // last-effect axis without re-asking.
+  const [capabilityQuery, setCapabilityQuery] = useState("rig.get");
+  const [consultedCapabilityId, setConsultedCapabilityId] = useState<
+    string | null
+  >(null);
 
   // Experiment builder fields (defaults mirror the proven
   // platformer fixture the native lane tests use).
@@ -801,6 +823,35 @@ export default function PlaygroundPanel({
     name?: string;
   } | null;
 
+  // TASK-793: last checked effects from this session's latest
+  // report, keyed by capability id (step kinds without an exact
+  // inventoried counterpart stay unmapped). Revision cited is the
+  // document revision observed in the snapshot after the run.
+  const sessionLastEffects: Record<string, CheckedEffect> = report
+    ? lastEffectsFromSteps(
+        report.steps.map((outcome) => {
+          const code = asRecord(outcome.failure?.error)?.code;
+          return {
+            kind: outcome.kind,
+            status: outcome.status,
+            errorCode: typeof code === "string" ? code : null,
+            cause: outcome.failure
+              ? stepFailureMessage(outcome)
+              : `step "${outcome.kind}" completed in this panel run`,
+          };
+        }),
+        snapshot?.document_revision ?? null,
+      )
+    : {};
+  const capabilityConsultation =
+    consultedCapabilityId !== null
+      ? consultCapability(consultedCapabilityId, {
+          hasSnapshot: snapshot !== null,
+          documentRevision: snapshot?.document_revision ?? null,
+          lastEffects: sessionLastEffects,
+        })
+      : null;
+
   return (
     <section
       className="pg-panel"
@@ -819,6 +870,117 @@ export default function PlaygroundPanel({
           what it finds.
         </p>
       </header>
+
+      <section
+        className="pg-capability-consultation"
+        data-testid="pg-capability-consultation"
+        aria-label="Capability consultation"
+      >
+        <h3>Capability consultation</h3>
+        <p className="pg-hint">
+          Ask what an operation is <strong>published</strong> as (inventory v4
+          contract), whether <strong>this session</strong> can reach it, and
+          what this panel <strong>last actually checked</strong> — three
+          separate answers. Published evidence is not a checked effect, and
+          appearing in the inventory grants no permission. Actions that only
+          exist as widgets are labelled visual-only.
+        </p>
+        <div className="pg-row">
+          <label>
+            Capability id
+            <input
+              aria-label="Capability id"
+              data-testid="pg-capability-query"
+              placeholder="rig.get"
+              value={capabilityQuery}
+              onChange={(e) => setCapabilityQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  setConsultedCapabilityId(capabilityQuery.trim());
+                }
+              }}
+            />
+          </label>
+          <button
+            type="button"
+            data-testid="pg-capability-consult"
+            onClick={() => setConsultedCapabilityId(capabilityQuery.trim())}
+          >
+            Consult capability
+          </button>
+        </div>
+        {capabilityConsultation && !capabilityConsultation.found && (
+          <div
+            className="pg-error"
+            role="alert"
+            data-testid="pg-capability-notfound"
+          >
+            <p>
+              Not in the published inventory:{" "}
+              <strong>{capabilityConsultation.queriedId || "(empty)"}</strong> —{" "}
+              {capabilityConsultation.notFoundCause}
+            </p>
+          </div>
+        )}
+        {capabilityConsultation && capabilityConsultation.found && (
+          <div data-testid="pg-capability-result">
+            <div
+              className="pg-capability-published"
+              data-testid="pg-capability-published"
+            >
+              <h4>Published contract (inventory v4)</h4>
+              <p>
+                {capabilityConsultation.entry.id} —{" "}
+                {capabilityConsultation.entry.contract} · effect{" "}
+                {capabilityConsultation.entry.effect} · status{" "}
+                {capabilityConsultation.entry.status} · surfaces{" "}
+                {capabilityConsultation.entry.surfaces.join(", ")}
+              </p>
+              <p>
+                Required permission:{" "}
+                <strong>{capabilityConsultation.requiredPermission}</strong> —
+                reported only; the inventory and this panel grant nothing.
+                Static passport evidence:{" "}
+                {capabilityConsultation.publishedEvidence}
+                {capabilityConsultation.verifiedStatic
+                  ? " (verified by the adapter crate's contract gate — a declaration signal, not an effect checked in this session)"
+                  : " (not verified by the adapter crate's contract gate)"}
+                .
+              </p>
+            </div>
+            <div
+              className="pg-capability-session"
+              data-testid="pg-capability-session"
+            >
+              <h4>Session availability</h4>
+              <p>
+                <strong>{capabilityConsultation.sessionAvailability}</strong>
+                {capabilityConsultation.isVisualOnly
+                  ? " — visual-only action (no protocol operation)"
+                  : ""}
+                {capabilityConsultation.webmcpRegistered
+                  ? " · registered as a WebMCP tool in this session"
+                  : ""}
+              </p>
+              <p className="pg-hint">{capabilityConsultation.sessionCause}</p>
+            </div>
+            <div
+              className="pg-capability-last-effect"
+              data-testid="pg-capability-last-effect"
+            >
+              <h4>Last checked effect</h4>
+              <p>
+                <strong>{capabilityConsultation.lastEffectOutcome}</strong>
+                {" · revision: "}
+                {capabilityConsultation.lastEffect?.revision ?? "—"}
+              </p>
+              <p className="pg-hint">
+                {capabilityConsultation.lastEffectCause}
+              </p>
+            </div>
+          </div>
+        )}
+      </section>
 
       <div className="pg-row">
         <label>
