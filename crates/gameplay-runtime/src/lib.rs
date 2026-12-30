@@ -36,6 +36,7 @@ pub mod collision;
 pub mod components;
 #[cfg(feature = "bevy2d")]
 pub mod enemy_patrol;
+pub mod first_divergence;
 pub mod jump;
 pub mod lab;
 #[cfg(feature = "bevy2d")]
@@ -70,6 +71,10 @@ pub use components::{
 };
 #[cfg(feature = "bevy2d")]
 pub use enemy_patrol::{EnemyPatrolPlugin, enemy_patrol_system};
+pub use first_divergence::{
+    ActorFrame, AnimationFrame, DECLARED_TOLERANCES, DivergenceVerdict, FieldTolerance,
+    FirstDivergence, NotRunField, RunDeclaration, TickFrame, compare_runs, tolerance_for,
+};
 pub use jump::{JUMP_FRAME_DT, JumpState};
 #[cfg(feature = "bevy2d")]
 pub use jump::{JumpPlugin, jump_system};
