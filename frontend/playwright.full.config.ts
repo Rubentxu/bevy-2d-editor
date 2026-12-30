@@ -366,6 +366,9 @@ export default definePlaywrightConfig({
         // TASK-770: full-window World topology editing (1280x800
         // group next to task757).
         "task770-world-fullscreen.spec.ts",
+        // TASK-771: reproducible region regeneration review in Mundo
+        // (1280x800 group next to task770).
+        "task771-world-region-regen.spec.ts",
         "task768-map-studio.spec.ts",
         "task88-panel-density.spec.ts",
         "task92-menu-undo.spec.ts",

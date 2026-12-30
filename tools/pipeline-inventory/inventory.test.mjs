@@ -1749,6 +1749,7 @@ test("TASK-478 real configs derive the cohort union from per-project declaration
   assert.ok(serial.testMatch.includes("task762-rig-rotation-key.spec.ts"), "task762 wired into full serial");
   assert.ok(serial.testMatch.includes("task767-sprite-clips.spec.ts"), "task767 wired into full serial");
   assert.ok(w800.testMatch.includes("task770-world-fullscreen.spec.ts"), "task770 wired into full w800");
+  assert.ok(w800.testMatch.includes("task771-world-region-regen.spec.ts"), "task771 wired into full w800");
   assert.ok(serial.testMatch.includes("task772-physics-studio.spec.ts"), "task772 wired into full serial");
   assert.ok(serial.testMatch.includes("task780-logic-graph-fullscreen.spec.ts"), "task780 wired into full serial");
   assert.ok(serial.testMatch.includes("task783-scene-return.spec.ts"), "task783 wired into full serial");
@@ -1756,7 +1757,7 @@ test("TASK-478 real configs derive the cohort union from per-project declaration
   assert.ok(serial.testMatch.includes("task791-build-track.spec.ts"), "task791 wired into full serial");
   assert.ok(full.projects.find((p) => p.name === "tasks").testMatch.includes("task786-agent-proposal-review.spec.ts"), "task786 wired into full tasks");
   assert.ok(serial.testMatch.includes("task793-capability-consultation.spec.ts"), "task793 wired into full serial");
-  assert.equal(full.union.length, 214, "160 pre-existing + 2 TASK-478 wave specs + 4 TASK-489 wave specs + 2 TASK-503 wave specs + 3 TASK-519 wave specs + 12 TASK-554 wave specs + 9 TASK-574 wave specs + 1 TASK-758 wave spec + 1 TASK-768 wave spec + 1 TASK-764 wave spec + 1 TASK-763 wave spec + 1 TASK-810 wave spec + 1 TASK-757 wave spec + 1 TASK-765 wave spec + 1 TASK-782 wave spec + 1 TASK-776 wave spec + 1 TASK-760 wave spec + 1 TASK-759 wave spec + 1 TASK-761 wave spec + 1 TASK-762 wave spec + 1 TASK-767 wave spec + 1 TASK-770 wave spec + 1 TASK-772 wave spec + 1 TASK-780 wave spec + 1 TASK-783 wave spec + 1 TASK-786 wave spec + 1 TASK-788 wave spec + 1 TASK-791 wave spec + 1 TASK-793 wave spec");
+  assert.equal(full.union.length, 215, "160 pre-existing + 2 TASK-478 wave specs + 4 TASK-489 wave specs + 2 TASK-503 wave specs + 3 TASK-519 wave specs + 12 TASK-554 wave specs + 9 TASK-574 wave specs + 1 TASK-758 wave spec + 1 TASK-768 wave spec + 1 TASK-764 wave spec + 1 TASK-763 wave spec + 1 TASK-810 wave spec + 1 TASK-757 wave spec + 1 TASK-765 wave spec + 1 TASK-782 wave spec + 1 TASK-776 wave spec + 1 TASK-760 wave spec + 1 TASK-759 wave spec + 1 TASK-761 wave spec + 1 TASK-762 wave spec + 1 TASK-767 wave spec + 1 TASK-770 wave spec + 1 TASK-772 wave spec + 1 TASK-780 wave spec + 1 TASK-783 wave spec + 1 TASK-786 wave spec + 1 TASK-788 wave spec + 1 TASK-791 wave spec + 1 TASK-793 wave spec + 1 TASK-771 wave spec");
   // The six intentional cross-project duplicate executions survive:
   const counts = {};
   for (const p of projectDeclarations(REPO, "playwright.full.config.ts")) {
