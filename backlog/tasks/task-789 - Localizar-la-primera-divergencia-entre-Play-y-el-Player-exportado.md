@@ -1,9 +1,11 @@
 ---
 id: TASK-789
 title: Localizar la primera divergencia entre Play y el Player exportado
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - mcode-goal
 created_date: '2026-12-29T10:46:05Z'
+updated_date: '2026-12-30T06:33:34Z'
 labels:
   - estudios-2d
   - depuración
@@ -37,3 +39,16 @@ Un responsable por tarea. Coordinar cambios compartidos antes de escribir. Mante
 - [ ] #2 En el mismo proyecto y semilla ejecutar Play, headless y binario exportado con entrada por tick y paso fijo declarado. Comparar posición, velocidad, colisión, gravedad, cámara, animación, eventos, estados, transiciones, recursos y orden observable de sistemas.
 - [ ] #3 Igualdad exacta de eventos, conteos y estado discreto. Justificar por campo tolerancias float con precisión y unidades antes de la corrida. Un ejecutable ausente queda NOT_RUN.
 <!-- AC:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+author: mcode-goal
+created: 2026-12-30T06:33:34Z
+
+---
+
+Reserved by mcode-goal on branch mcode/task-789 (worktree /var/tmp/mcode-789) at f8c3866; building on TASK-788 tick-inspection/replay without duplicating systems.
+
+---
+<!-- COMMENTS:END -->
