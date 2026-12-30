@@ -154,7 +154,7 @@ pub fn erase_tile(asset_ref: &str, layer_id: &str, x: i32, y: i32) -> Result<JsV
 /// document, so the body cache can lag behind them and must not be
 /// used as the base for the next paint. Falls back to the body cache
 /// (keyed by `asset_ref`, as before).
-fn load_doc(asset_ref: &str) -> Option<SceneAssetDocument> {
+pub(crate) fn load_doc(asset_ref: &str) -> Option<SceneAssetDocument> {
     let focused = with_asset_doc(|d| d.map(|doc| doc.clone()));
     if let Some(doc) = focused {
         if doc.asset_id == asset_ref || doc.logical_path == asset_ref {

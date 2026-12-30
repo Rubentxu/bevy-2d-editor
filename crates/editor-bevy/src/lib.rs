@@ -95,6 +95,7 @@ pub mod wasm_rig_studio;
 mod wasm_scene_instance;
 pub mod wasm_sprite_studio;
 pub mod wasm_tile;
+pub mod wasm_world_region;
 pub mod world_recipes;
 pub mod world_recipes_registry;
 pub mod world_state;
