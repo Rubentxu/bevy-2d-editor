@@ -175,8 +175,8 @@ use preview_diagnostics::ImageProfileDiagnostics;
 mod preview_attempt_session;
 
 pub use preview_attempt_session::{
-    MatchResetRequested, play_ready, play_session, play_simulating, play_tick_inspection,
-    queue_play_paused, queue_play_step, request_play_step, set_play_paused,
+    MatchResetRequested, capture_tick_frame, play_ready, play_session, play_simulating,
+    play_tick_inspection, queue_play_paused, queue_play_step, request_play_step, set_play_paused,
 };
 #[cfg(test)]
 use preview_attempt_session::{

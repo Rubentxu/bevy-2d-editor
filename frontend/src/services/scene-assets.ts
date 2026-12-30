@@ -900,6 +900,9 @@ export interface PlayTickInspection {
     vx: number | null;
     vy: number | null;
     grounded: boolean | null;
+    /** TASK-789: authored gravity (world units/s²), synced with
+     * `tick` in the same snapshot; null without a profile. */
+    gravity?: number | null;
   } | null;
   camera: { x: number; y: number } | null;
   input: {

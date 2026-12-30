@@ -537,16 +537,8 @@ fn compare_tick(
             if e_events != a_events {
                 let (expected, observed) = if e_events.len() != a_events.len() {
                     (
-                        format!(
-                            "{} event(s) {:?}",
-                            e_events.len(),
-                            e_events
-                        ),
-                        format!(
-                            "{} event(s) {:?}",
-                            a_events.len(),
-                            a_events
-                        ),
+                        format!("{} event(s) {:?}", e_events.len(), e_events),
+                        format!("{} event(s) {:?}", a_events.len(), a_events),
                     )
                 } else {
                     let index = e_events
@@ -589,7 +581,13 @@ fn compare_tick(
         ));
     }
     if e.outcome != a.outcome {
-        return Some(diverged(tick, None, "outcome", e.outcome.clone(), a.outcome.clone()));
+        return Some(diverged(
+            tick,
+            None,
+            "outcome",
+            e.outcome.clone(),
+            a.outcome.clone(),
+        ));
     }
 
     // Inventory balances: exact when both legs observe them.
@@ -655,7 +653,11 @@ fn compare_actor(
     }
 
     // Translation (float, declared tolerance per axis).
-    for (axis, field) in [(0, "translation.x"), (1, "translation.y"), (2, "translation.z")] {
+    for (axis, field) in [
+        (0, "translation.x"),
+        (1, "translation.y"),
+        (2, "translation.z"),
+    ] {
         if float_diverges(field, e.translation[axis], a.translation[axis]) {
             return Some(diverged(
                 tick,

@@ -256,6 +256,122 @@ pub fn format_trace_line(
     format!("tick={tokens_run} player={player} score={score}/{total_pickups} outcome={outcome}")
 }
 
+/// Parse `--trace` output (TASK-789) into export-leg tape
+/// frames for [`gameplay_runtime::first_divergence::compare_runs`].
+///
+/// The trace is the only per-tick surface the distributed
+/// player binary (`play-window --headless --trace`, the export
+/// template) publishes, so a frame carries exactly what a trace
+/// line states — `tick` (1-based token count, mapped to the
+/// 0-based tape index), the projected player position (actor
+/// `Player`; `none` = no player projected that tick), score /
+/// total pickups and outcome — and `None` for everything the
+/// trace does not emit (velocity, gravity, grounded, camera,
+/// animation, inventory, events). Those fields then compare
+/// as NOT_RUN for the exported leg, never as equal.
+///
+/// A `restart …` line restarts the attempt: frames collected
+/// before it are dropped (the comparison is per attempt; a
+/// multi-attempt tape must be compared per segment). Other
+/// lines (identity banner, `RESULT …`) are ignored. A malformed
+/// `tick=` line fails typed with the offending line.
+pub fn parse_trace_frames(
+    text: &str,
+) -> Result<Vec<gameplay_runtime::first_divergence::TickFrame>, String> {
+    use std::collections::BTreeMap;
+
+    use gameplay_runtime::first_divergence::{ActorFrame, TickFrame};
+
+    let mut frames: Vec<TickFrame> = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with("restart ") {
+            frames.clear();
+            continue;
+        }
+        if !line.starts_with("tick=") {
+            continue;
+        }
+        let malformed = || format!("malformed trace line `{line}`");
+        let mut tick: Option<u64> = None;
+        let mut player: Option<Option<[f32; 2]>> = None;
+        let mut score: Option<u32> = None;
+        let mut total_pickups: Option<u32> = None;
+        let mut outcome: Option<String> = None;
+        for field in line.split_whitespace() {
+            if let Some(v) = field.strip_prefix("tick=") {
+                tick = Some(v.parse().map_err(|_| malformed())?);
+            } else if let Some(v) = field.strip_prefix("player=") {
+                let parsed = if v == "none" {
+                    None
+                } else {
+                    let inner = v
+                        .strip_prefix('(')
+                        .and_then(|s| s.strip_suffix(')'))
+                        .ok_or_else(malformed)?;
+                    let (x, y) = inner.split_once(',').ok_or_else(malformed)?;
+                    Some([
+                        x.trim().parse().map_err(|_| malformed())?,
+                        y.trim().parse().map_err(|_| malformed())?,
+                    ])
+                };
+                player = Some(parsed);
+            } else if let Some(v) = field.strip_prefix("score=") {
+                let mut halves = v.split('/');
+                score = Some(
+                    halves
+                        .next()
+                        .ok_or_else(malformed)?
+                        .parse()
+                        .map_err(|_| malformed())?,
+                );
+                total_pickups = Some(
+                    halves
+                        .next()
+                        .ok_or_else(malformed)?
+                        .parse()
+                        .map_err(|_| malformed())?,
+                );
+            } else if let Some(v) = field.strip_prefix("outcome=") {
+                outcome = Some(v.to_string());
+            }
+        }
+        let (tick, player, score, total_pickups, outcome) =
+            match (tick, player, score, total_pickups, outcome) {
+                (Some(t), Some(p), Some(s), Some(tp), Some(o)) => (t, p, s, tp, o),
+                _ => return Err(malformed()),
+            };
+        if tick == 0 {
+            return Err(malformed());
+        }
+        let mut actors: BTreeMap<String, ActorFrame> = BTreeMap::new();
+        if let Some([x, y]) = player {
+            actors.insert(
+                "Player".to_string(),
+                ActorFrame {
+                    translation: [x, y, 0.0],
+                    velocity: None,
+                    grounded: None,
+                    gravity: None,
+                    enemy_direction: None,
+                    animation: None,
+                },
+            );
+        }
+        frames.push(TickFrame {
+            tick: tick - 1,
+            actors,
+            camera: None,
+            score,
+            total_pickups,
+            outcome,
+            inventory: None,
+            events: None,
+        });
+    }
+    Ok(frames)
+}
+
 /// The headless close line (TASK-741), shared by `play-scene`,
 /// the `play-window` headless twin and each level of the
 /// campaign headless chain: `player` is the already-projected
@@ -385,6 +501,54 @@ mod tests {
         assert_eq!(
             parse_script("L BOGUS").unwrap_err(),
             "unknown script token `BOGUS`"
+        );
+    }
+
+    #[test]
+    fn trace_frames_parse_exported_lines_and_restart_segments() {
+        // TASK-789: identity/RESULT lines are ignored, tick is
+        // 1-based in the trace and 0-based on the tape, and a
+        // restart drops the previous attempt's frames.
+        let text = "\
+play-window project=\"x\" profile=legacy
+tick=1 player=(0,26) score=0/3 outcome=playing
+tick=2 player=(20.5,-4) score=1/3 outcome=playing
+restart score=0 outcome=playing
+tick=1 player=none score=0/3 outcome=playing
+RESULT outcome=playing score=0/3 ticks=1 player=none scene=x
+";
+        let frames = parse_trace_frames(text).expect("trace parses");
+        assert_eq!(frames.len(), 1, "restart keeps only the new attempt");
+        let frame = &frames[0];
+        assert_eq!(frame.tick, 0);
+        assert!(frame.actors.is_empty(), "player=none projects no actor");
+        assert_eq!((frame.score, frame.total_pickups), (0, 3));
+        assert_eq!(frame.outcome, "playing");
+        // Everything the trace does not emit stays unobserved.
+        assert_eq!(frame.camera, None);
+        assert_eq!(frame.events, None);
+        assert_eq!(frame.inventory, None);
+
+        let frames = parse_trace_frames(
+            "tick=1 player=(0,26) score=0/3 outcome=playing\n\
+             tick=2 player=(20.5,-4) score=1/3 outcome=playing\n",
+        )
+        .expect("trace parses");
+        assert_eq!(frames.len(), 2);
+        assert_eq!(frames[1].tick, 1);
+        let player = &frames[1].actors["Player"];
+        assert_eq!(player.translation, [20.5, -4.0, 0.0]);
+        assert_eq!(player.velocity, None);
+        assert_eq!(player.gravity, None);
+        assert_eq!(player.grounded, None);
+
+        assert!(
+            parse_trace_frames("tick=x player=(0,0) score=0/0 outcome=playing\n").is_err(),
+            "malformed tick lines fail typed"
+        );
+        assert!(
+            parse_trace_frames("tick=1 player=(0) score=0/0 outcome=playing\n").is_err(),
+            "malformed player projection fails typed"
         );
     }
 

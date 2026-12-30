@@ -280,7 +280,7 @@ fn clear_previous_attempt_runtime_state() {
 /// skeleton (tick 0, nulls) when no attempt is installed, so the
 /// GUI probe always answers honestly instead of inventing values.
 pub fn play_tick_inspection(world: &World) -> serde_json::Value {
-    use gameplay_runtime::components::PlatformBody;
+    use gameplay_runtime::components::{PlatformBody, PlatformProfile};
     use gameplay_runtime::{MatchState, PlayerController};
 
     let session = world.get_resource::<PlaySession>().cloned().unwrap_or_default();
@@ -325,6 +325,10 @@ pub fn play_tick_inspection(world: &World) -> serde_json::Value {
                 ),
             },
         };
+        // TASK-789: authored gravity rides the same snapshot so
+        // the debug view (cinta/tick/estado) shows it synced
+        // with the tick; `null` when the actor has no profile.
+        let gravity = world.get::<PlatformProfile>(entity).map(|p| p.gravity);
         actor = serde_json::json!({
             "name": name,
             "x": x,
@@ -332,6 +336,7 @@ pub fn play_tick_inspection(world: &World) -> serde_json::Value {
             "vx": vx,
             "vy": vy,
             "grounded": grounded,
+            "gravity": gravity,
         });
         if let Some(inv) = world.get::<gameplay_runtime::Inventory>(entity) {
             inventory = inv
@@ -390,6 +395,123 @@ pub fn play_tick_inspection(world: &World) -> serde_json::Value {
         "transient": ["tick", "actor", "camera", "input", "resources"],
         "persistent": ["document", "selection", "zoom", "history"],
     })
+}
+
+/// Typed per-tick tape frame for cross-profile first-divergence
+/// comparison (TASK-789 AC1/AC2).
+///
+/// Pure read of the world at tape index `tick` (the caller owns
+/// the index: replay-relative, so warm-up frames never fork the
+/// tape — the same stance as the replay digest). Actors are
+/// every named transform; velocity/grounded come from the
+/// preview `Velocity` carrier when present, else the platform
+/// `PlatformBody`; gravity from `PlatformProfile`; animation
+/// from the world's `AnimationPlayback` states keyed by actor
+/// name (absent state = not observed, never invented). Events
+/// are the Lab events stamped with the current Lab tick, in
+/// log order — the observable system order for the tick.
+/// Worlds without a `LabState` report `events: None` (the leg
+/// does not observe the stream). The authored document is
+/// never mutated.
+pub fn capture_tick_frame(
+    world: &World,
+    tick: u64,
+) -> gameplay_runtime::first_divergence::TickFrame {
+    use std::collections::BTreeMap;
+
+    use gameplay_runtime::components::{PlatformBody, PlatformProfile};
+    use gameplay_runtime::first_divergence::{ActorFrame, AnimationFrame, TickFrame};
+    use gameplay_runtime::{EnemyDirection, Inventory, LabState, MatchState};
+
+    // Animation states first (owned copy): the resource borrow
+    // must not span the entity walk below.
+    let animations: std::collections::HashMap<String, AnimationFrame> = world
+        .get_resource::<AnimationPlayback>()
+        .map(|playback| {
+            playback
+                .states
+                .iter()
+                .map(|(name, state)| {
+                    (
+                        name.clone(),
+                        AnimationFrame {
+                            playing: state.playing,
+                            frame_index: state.frame_index.map(|i| i as u32),
+                        },
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let mut actors: BTreeMap<String, ActorFrame> = BTreeMap::new();
+    let mut inventory: BTreeMap<String, BTreeMap<String, i32>> = BTreeMap::new();
+    for entity in world.iter_entities() {
+        let entity = entity.id();
+        let (Some(name), Some(transform)) =
+            (world.get::<Name>(entity), world.get::<Transform>(entity))
+        else {
+            continue;
+        };
+        let name = name.as_str().to_string();
+        let (velocity, grounded) = match world.get::<super::Velocity>(entity) {
+            Some(v) => (Some([v.linvel.x, v.linvel.y]), Some(v.grounded)),
+            None => match world.get::<PlatformBody>(entity) {
+                Some(b) => (Some(b.velocity), Some(b.grounded)),
+                None => (None, None),
+            },
+        };
+        actors.insert(
+            name.clone(),
+            ActorFrame {
+                translation: transform.translation.to_array(),
+                velocity,
+                grounded,
+                gravity: world.get::<PlatformProfile>(entity).map(|p| p.gravity),
+                enemy_direction: world.get::<EnemyDirection>(entity).map(|d| d.0),
+                animation: animations.get(&name).copied(),
+            },
+        );
+        if let Some(inv) = world.get::<Inventory>(entity) {
+            inventory.insert(name, inv.balances.clone());
+        }
+    }
+
+    let mut camera = None;
+    for entity in world.iter_entities() {
+        let entity = entity.id();
+        if world.get::<Camera2d>(entity).is_some() {
+            if let Some(t) = world.get::<Transform>(entity) {
+                camera = Some([t.translation.x, t.translation.y]);
+            }
+            break;
+        }
+    }
+
+    let (score, total_pickups, outcome) = match world.get_resource::<MatchState>() {
+        Some(m) => (m.score, m.total_pickups, m.outcome.as_str().to_string()),
+        None => (0, 0, "playing".to_string()),
+    };
+
+    let events = world.get_resource::<LabState>().map(|lab| {
+        let current = lab.tick();
+        lab.events()
+            .iter()
+            .filter(|e| e.tick == current)
+            .map(|e| format!("{} {:?}", e.behavior, e.kind))
+            .collect()
+    });
+
+    TickFrame {
+        tick,
+        actors,
+        camera,
+        score,
+        total_pickups,
+        outcome,
+        inventory: Some(inventory),
+        events,
+    }
 }
 
 fn phase_name(phase: PlayPhase) -> &'static str {

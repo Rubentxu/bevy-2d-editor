@@ -139,7 +139,11 @@ export default function PlayPreviewBanner({ onStop }: PlayPreviewBannerProps) {
         </span>
         <span data-testid="play-preview-actor">
           {snap?.actor
-            ? `${snap.actor.name} x=${fmt(snap.actor.x)} y=${fmt(snap.actor.y)}`
+            ? `${snap.actor.name} x=${fmt(snap.actor.x)} y=${fmt(snap.actor.y)}${
+                snap.actor.gravity != null
+                  ? ` g=${fmt(snap.actor.gravity)}`
+                  : ""
+              }`
             : "Actor —"}
         </span>
         <span data-testid="play-preview-camera">
