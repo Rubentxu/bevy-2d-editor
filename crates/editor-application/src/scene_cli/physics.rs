@@ -28,7 +28,8 @@ pub(super) enum PhysicsCommand {
     /// full state plus, per collider, its bake hash, staleness and
     /// baked geometry — the fields the GUI/CLI parity contrast
     /// compares on the same revision.
-    PhysicsGet {
+    #[command(name = "physics-get")]
+    Get {
         /// Project directory holding the scene layout.
         #[arg(long)]
         project_dir: PathBuf,
@@ -41,7 +42,8 @@ pub(super) enum PhysicsCommand {
     /// the same validation gate as the document processor; an
     /// invalid state is refused (exit 5) and the scene is left
     /// untouched. `--state` takes the `PhysicsStudioState` JSON.
-    PhysicsSet {
+    #[command(name = "physics-set")]
+    Set {
         /// Project directory holding the scene layout.
         #[arg(long)]
         project_dir: PathBuf,
@@ -63,7 +65,8 @@ pub(super) enum PhysicsCommand {
     /// Coordinates are model y-up source units. A shape that no
     /// longer bakes is refused with the vertex named and the scene
     /// left byte-for-byte intact.
-    PhysicsMoveVertex {
+    #[command(name = "physics-move-vertex")]
+    MoveVertex {
         /// Project directory holding the scene layout.
         #[arg(long)]
         project_dir: PathBuf,
@@ -94,9 +97,9 @@ pub(super) enum PhysicsCommand {
 impl PhysicsCommand {
     pub(super) fn name(&self) -> &'static str {
         match self {
-            PhysicsCommand::PhysicsGet { .. } => "physics-get",
-            PhysicsCommand::PhysicsSet { .. } => "physics-set",
-            PhysicsCommand::PhysicsMoveVertex { .. } => "physics-move-vertex",
+            PhysicsCommand::Get { .. } => "physics-get",
+            PhysicsCommand::Set { .. } => "physics-set",
+            PhysicsCommand::MoveVertex { .. } => "physics-move-vertex",
         }
     }
 }
@@ -138,7 +141,7 @@ fn physics_envelope(
 #[allow(clippy::result_large_err)] // shared CliError: same dispatch signature as every scene_cli command
 pub(super) fn run_physics_command(command: PhysicsCommand) -> Result<Outcome, CliError> {
     match command {
-        PhysicsCommand::PhysicsGet { project_dir, path } => {
+        PhysicsCommand::Get { project_dir, path } => {
             let service = authoring_service(&project_dir)?;
             let (info, doc) = service.open(&path)?;
             let state = doc.physics_studio();
@@ -148,7 +151,7 @@ pub(super) fn run_physics_command(command: PhysicsCommand) -> Result<Outcome, Cl
                 state.as_ref(),
             )))
         }
-        PhysicsCommand::PhysicsSet {
+        PhysicsCommand::Set {
             project_dir,
             path,
             state: raw_state,
@@ -190,7 +193,7 @@ pub(super) fn run_physics_command(command: PhysicsCommand) -> Result<Outcome, Cl
                 next.as_ref(),
             )))
         }
-        PhysicsCommand::PhysicsMoveVertex {
+        PhysicsCommand::MoveVertex {
             project_dir,
             path,
             collider,

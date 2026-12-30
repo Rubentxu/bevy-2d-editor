@@ -225,7 +225,7 @@ pub fn physics_studio_trace(
         simplify_tolerance: tolerance,
         decompose_convex,
     };
-    let collider_id = StableId::new(&format!("physics-{owner_entity}"));
+    let collider_id = StableId::new(format!("physics-{owner_entity}"));
     let collider = match AuthoredCollider::bake(
         collider_id.clone(),
         Some(owner),
