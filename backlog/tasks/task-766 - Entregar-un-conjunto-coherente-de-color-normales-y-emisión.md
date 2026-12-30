@@ -1,9 +1,11 @@
 ---
 id: TASK-766
 title: Entregar un conjunto coherente de color, normales y emisión
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - mcode-goal
 created_date: '2026-12-29T10:45:57Z'
+updated_date: '2026-12-30T07:32:15Z'
 labels:
   - estudios-2d
   - atlas
@@ -36,3 +38,15 @@ Un responsable por tarea. Coordinar cambios compartidos antes de escribir. Mante
 - [ ] #2 Con atlas-pack-set comprobar coordenadas, pivotes, rotación y correspondencia entre mapas mediante lectura del manifiesto y píxeles de prueba asimétricos.
 - [ ] #3 Una dimensión incompatible produce diagnóstico por fuente y conserva la entrega anterior. En web sin host no anunciar archivos generados.
 <!-- AC:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+created: 2026-12-30T07:32:15Z
+
+---
+
+Reserva mcode-goal: implementa conjunto coherente color/normales/emisión (atlas-pack-set) sobre TASK-765, worktree /var/tmp/mcode-766 rama mcode/task-766.
+
+---
+<!-- COMMENTS:END -->
