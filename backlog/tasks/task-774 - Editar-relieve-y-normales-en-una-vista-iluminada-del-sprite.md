@@ -1,9 +1,11 @@
 ---
 id: TASK-774
 title: Editar relieve y normales en una vista iluminada del sprite
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - mcode-goal
 created_date: '2026-12-29T10:46:00Z'
+updated_date: '2026-12-30T08:49:33Z'
 labels:
   - estudios-2d
   - materiales
@@ -37,3 +39,16 @@ Un responsable por tarea. Coordinar cambios compartidos antes de escribir. Mante
 - [ ] #2 Misma entrada y parámetros en el servicio y en illuminator-pack-set generan mapas equivalentes por píxel. Documentar la orientación del eje vertical.
 - [ ] #3 Editar, cancelar y volver a abrir. Verificar que cambiar la luz de prueba no modifica el hash y que un destino sin material informa el límite.
 <!-- AC:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+author: mcode-goal
+created: 2026-12-30T08:49:33Z
+
+---
+
+Claim: mcode-goal on mcode/task-774 (/var/tmp/mcode-774) from origin/main. Implementing AC1-3 reusing TASK-224 illuminator; no push.
+
+---
+<!-- COMMENTS:END -->
