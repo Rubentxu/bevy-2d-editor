@@ -480,6 +480,9 @@ test("TASK-403 profiles are explicit: quick pins the gate proofs, all discovers"
   // (composed ancestor-transform pick/drag proof, 45 assertions)
   // pinned into quick in node-proofs.mjs. Full quick(34) profile
   // re-measured 6.167 s in TASK-783 (inside the 30 s budget top).
+  // TASK-786 pin refresh (rebased union): 34 -> 35.
+  // changeset-verification pinned into quick in node-proofs.mjs;
+  // PASS headless (applied-effect confirmation matrix).
   assert.deepEqual(profileProofs("quick", REPO), [
     "frontend/src/services/webmcp-adapter.test.ts",
     "frontend/src/hooks/useDockPrefs.migration.test.ts",
@@ -515,6 +518,7 @@ test("TASK-403 profiles are explicit: quick pins the gate proofs, all discovers"
     "frontend/src/services/override-revert-undo.test.ts",
     "frontend/src/commands/editorCommands.availability.test.ts",
     "frontend/src/components/CanvasEntityDrag.test.ts",
+    "frontend/src/services/changeset-verification.test.ts",
   ]);
   assert.deepEqual(PROFILES.quick, profileProofs("quick", REPO));
   assert.equal(profileProofs("nope", REPO), null);

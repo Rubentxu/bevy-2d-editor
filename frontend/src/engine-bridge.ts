@@ -2199,6 +2199,8 @@ async function doInitEngine(
   bridgeApi.get_pending_change_sets = () => wasm.get_pending_change_sets();
   bridgeApi.get_pending_change_set_ops = (id: string) =>
     wasm.get_pending_change_set_ops(id);
+  bridgeApi.preview_pending_change_set = (id: string) =>
+    wasm.preview_pending_change_set(id);
   bridgeApi.approve_change_set = (id: string) => wasm.approve_change_set(id);
   bridgeApi.approve_selected_ops = (id: string, indicesJson: string) =>
     wasm.approve_selected_ops(id, indicesJson);

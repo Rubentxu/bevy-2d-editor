@@ -132,6 +132,10 @@ export const PROFILES = {
     // cycle lanes) pinned into quick (same criterion as the pins
     // above: discoverable only via --profile all otherwise).
     "frontend/src/components/CanvasEntityDrag.test.ts",
+    // TASK-786: applied-effect confirmation against an independent
+    // read (change_set preview/apply contrast) pinned into quick
+    // (same criterion as the pins above).
+    "frontend/src/services/changeset-verification.test.ts",
   ],
   all: null,
 };

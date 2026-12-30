@@ -597,6 +597,62 @@ export interface PendingChangeSetSummary {
   base_revision?: string;
 }
 
+/** Per-component breakdown kind (TASK-786), mirroring the Rust
+ * `ComponentDiffKind` wire (`added`/`removed`/`modified`). */
+export type ComponentDiffKind = "added" | "removed" | "modified";
+
+/** One changed leaf field inside a component diff (TASK-786). */
+export interface ComponentFieldDiff {
+  path: string;
+  before: unknown;
+  after: unknown;
+}
+
+/** Per-component difference for one entity (TASK-786 AC1):
+ * `component_type_id` is `""` for entity-record changes
+ * (`name`/`parent`). */
+export interface ComponentDiff {
+  entity_id: string;
+  component_type_id: string;
+  kind: ComponentDiffKind;
+  fields: ComponentFieldDiff[];
+}
+
+/** Inspectable base-vs-preview diff (TASK-786): entity/instance
+ * identity lists plus the per-component breakdown. */
+export interface ChangeSetDiff {
+  added_entities: string[];
+  removed_entities: string[];
+  modified_entities: string[];
+  added_instances: string[];
+  removed_instances: string[];
+  modified_instances: string[];
+  component_diffs?: ComponentDiff[];
+}
+
+/** Scope a proposal itself declares, derived in Rust from its typed
+ * ops (TASK-786 AC4): surfaces plus every named entity, instance and
+ * component type id, in first-mention order. */
+export interface ProposalScope {
+  surfaces: string[];
+  entity_ids: string[];
+  instance_ids: string[];
+  component_type_ids: string[];
+}
+
+/** Discardable preview receipt (TASK-786 AC2): the transactional
+ * core's verdict over a clone — nothing was written to produce it. */
+export interface ChangeSetPreviewReceipt {
+  change_id: string;
+  base_revision: string;
+  preview_revision: string;
+  diff: ChangeSetDiff;
+  /** Declared scope; absent on older cores. */
+  scope?: ProposalScope | null;
+  /** Authorized capability route (`change_set.preview`). */
+  capability?: string;
+}
+
 /** One executed playground flow step (TASK-269 graphic lane). */
 export interface PlaygroundStepOutcome {
   index: number;
@@ -1027,6 +1083,12 @@ export interface EditorGateway {
   submitPendingChangeSet(cs: unknown): Promise<ReadResult<string>>;
   /** Get all pending ChangeSets awaiting approval. */
   getPendingChangeSets(): Promise<ReadResult<PendingChangeSetSummary[]>>;
+  /** Discardable preview of a pending ChangeSet over a clone
+   * (TASK-786, `change_set.preview`): per-component diffs, revisions
+   * and declared scope. A stale proposal returns its typed cause. */
+  previewChangeSet(
+    id: string,
+  ): Promise<ReadResult<ChangeSetPreviewReceipt>>;
   /** Approve all ops in a pending ChangeSet and apply them. */
   approveChangeSet(id: string): Promise<ReadResult<void>>;
   /** Approve only the selected op indices in a pending ChangeSet. */
@@ -1448,6 +1510,7 @@ export interface WindowWithBridge {
   get_pending_change_sets?: () => Promise<unknown> | unknown;
   get_pending_change_set_ops?: (id: string) => Promise<string> | string;
   approve_change_set?: (id: string) => Promise<string> | string;
+  preview_pending_change_set?: (id: string) => Promise<unknown> | unknown;
   approve_selected_ops?: (
     id: string,
     indicesJson: string,
@@ -2596,6 +2659,30 @@ export function createEditorGateway(bridge?: WindowWithBridge): EditorGateway {
         w?.scene_get_pending ?? w?.get_pending_change_sets,
         "json-or-js",
         { shape: (v) => Array.isArray(v), shapeLabel: "pending summary array" },
+      );
+    },
+    previewChangeSet: async (id) => {
+      await ensureReady();
+      const w = bridgeRef();
+      // TASK-786: the WASM export returns a JsValue receipt object
+      // (json-or-js lane, shape-guarded). Typed preview failures
+      // (revision_conflict on an expired proposal, invalid op, …)
+      // surface verbatim — never an empty preview dressed as success.
+      return callBridgeExport<ChangeSetPreviewReceipt>(
+        "preview_pending_change_set",
+        w?.preview_pending_change_set
+          ? () => w.preview_pending_change_set!(id)
+          : undefined,
+        "json-or-js",
+        {
+          shape: (v) =>
+            typeof v === "object" &&
+            v !== null &&
+            typeof (v as { change_id?: unknown }).change_id === "string" &&
+            typeof (v as { diff?: unknown }).diff === "object" &&
+            (v as { diff?: unknown }).diff !== null,
+          shapeLabel: "preview receipt object with change_id and diff",
+        },
       );
     },
     approveChangeSet: async (id) => {
