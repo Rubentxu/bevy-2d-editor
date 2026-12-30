@@ -1,9 +1,11 @@
 ---
 id: TASK-790
 title: Atribuir el coste de un cambio de estudio y detectar trabajo residual
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - mcode-goal
 created_date: '2026-12-29T10:46:05Z'
+updated_date: '2026-12-30T06:44:59Z'
 labels:
   - estudios-2d
   - rendimiento
