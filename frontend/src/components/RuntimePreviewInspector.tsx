@@ -120,31 +120,33 @@ export default function RuntimePreviewInspector({ onJumpToSource }: Props) {
   // consumes `events` (the activation ring the orphan
   // RuntimeCausalityPanel used to render).
   // TASK-790: hidden-view pause. While a studio covers the scene
-  // shell (display:none) or this panel is otherwise not intersecting
-  // the viewport, the 1 s sampler and the logic poll must not keep
-  // querying the bridge from a hidden view. IntersectionObserver is
-  // absent only in non-DOM test envs, where sampling stays on.
+  // shell (display:none chain — the root has no client rects), the
+  // 1 s sampler and the logic poll must not keep querying the bridge
+  // from a covered view. Merely below the fold inside its own scroll
+  // container still counts as visible: the rects exist, and pausing
+  // there would strand warnings/metrics until the user scrolls.
+  // ResizeObserver is absent only in non-DOM test envs, where
+  // sampling stays on.
   const rootRef = useRef<HTMLDivElement>(null);
   const [viewVisible, setViewVisible] = useState(true);
   const viewVisibleRef = useRef(true);
   useEffect(() => {
     const el = rootRef.current;
-    if (!el || typeof IntersectionObserver === "undefined") return;
-    const io = new IntersectionObserver(
-      (entries) => {
-        const visible = entries.some((e) => e.isIntersecting);
-        viewVisibleRef.current = visible;
-        setViewVisible(visible);
-      },
-      { threshold: 0 },
-    );
-    io.observe(el);
-    const untrack = studioCost.ledger.track("inspector:intersection-observer", () =>
-      io.disconnect(),
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const update = () => {
+      const visible = el.getClientRects().length > 0;
+      viewVisibleRef.current = visible;
+      setViewVisible(visible);
+    };
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    const untrack = studioCost.ledger.track("inspector:resize-observer", () =>
+      ro.disconnect(),
     );
     return () => {
       untrack();
-      io.disconnect();
+      ro.disconnect();
     };
   }, []);
 
@@ -457,7 +459,7 @@ export default function RuntimePreviewInspector({ onJumpToSource }: Props) {
               </td>
               <td>state</td>
               <td>live</td>
-              <td>IntersectionObserver on this inspector</td>
+              <td>client rects of this inspector (display:none chain)</td>
             </tr>
           </tbody>
         </table>
