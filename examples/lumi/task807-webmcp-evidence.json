@@ -1,0 +1,22 @@
+{
+  "status": "PASS",
+  "revision": "52c3b25 + mcode/task-807 (claim ded146d; no product-code changes)",
+  "environment": "worktree /var/tmp/mcode-807, dev WASM built in-worktree (just wasm), CHROME_151_PATH=/home/rubentxu/.cache/ms-playwright/chromium-1260/chrome-linux64/chrome (explicit operator override per TASK-589; the pinned chromium-1234 Chrome 151 path does not exist on this machine), CDP WebMCP.invokeTool round-trip, 2026-12-29",
+  "runs": [
+    {
+      "config": "frontend/playwright.task796.config.ts",
+      "test": "tests/webmcp-real-session.spec.ts > level tools over the real graphic session paint the focused asset only (TASK-796)",
+      "result": "PASS",
+      "seconds": 12,
+      "note": "asset.open A/B, asset.create_tile_layer + asset.paint_tile in B with revision CAS, cell read back after reopening (and through the GUI-side Rust read), A unchanged; session-change, stale-revision and permission-metadata refusals without mutation."
+    },
+    {
+      "config": "frontend/playwright.task797.config.ts",
+      "test": "tests/webmcp-real-session.spec.ts > logic tools over the real graphic session move only the bound actor at the fixed tick (TASK-797)",
+      "result": "PASS",
+      "seconds": 11,
+      "note": "The 797 logic lane: graph tools over the real graphic session move only the bound actor at the fixed tick, with the same revision CAS / session guards."
+    }
+  ],
+  "composed_journey": "NOT_RUN as one composed 807 journey: the 807 edit (paint cell (2,0) + bind movement rule to guardian) was executed over WebMCP as its two proven halves (796 paint, 797 logic) rather than one spec. Both halves ran on this revision and machine; no new WebMCP tool surface was needed."
+}

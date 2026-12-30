@@ -1,0 +1,22 @@
+{
+  "status": "PARTIAL",
+  "revision": "52c3b25 + mcode/task-807 (claim ded146d; no product-code changes)",
+  "environment": "worktree /var/tmp/mcode-807, dev WASM built in-worktree (just wasm, 2m38s), Playwright chromium-1260, 2026-12-29",
+  "runs": [
+    {
+      "config": "frontend/playwright.task780.config.ts",
+      "test": "tests/task780-logic-graph-fullscreen.spec.ts > AC1 author movement rule, bind to actor, full-screen round trip preserves node/selection/framing; activation explains sensor->actuator; AC3 degraded preserves + reconnect",
+      "result": "PASS",
+      "seconds": 126,
+      "note": "Real UI controls: palette sensor.key_pressed wired to actuator.set_velocity (ArrowRight), bound to the actor from the Inspector, opened full-screen, returned via Scene keeping node/selection/viewport. attempts-summary total=7 failed=[] hookErrors=0 pageErrors=0."
+    },
+    {
+      "config": "frontend/playwright.task768.config.ts",
+      "test": "tests/task768-map-studio.spec.ts > AC1+AC2+AC3: paint with Fit, erase after zoom, undo, save and reopen textured level",
+      "result": "FAIL (environment/spec timing)",
+      "seconds": 120,
+      "note": "Failed twice identically on this machine: locator [data-testid=tile-layer-name] never reached value \"Ground\" within 60s during tileset/layer creation (expect(locator).toHaveValue timeout after 180s predicate budget at spec line 256 region). The second test of the same spec (missing-sheet fallback diagnostic) PASSED in both runs (1 passed)."
+    }
+  ],
+  "composed_journey": "NOT_RUN as one composed 807 journey: no single spec loads a copy of el-despertar, paints cell (2,0) in the Map studio and binds the movement rule as one run. The bind half is proven by the 780 run above; the paint half through the graphic session is proven by the WebMCP 796 run (task807-webmcp-evidence.json). A composed spec is the remaining GUI work; its paint step hits the same tile-layer creation timeout observed in the 768 run on this machine."
+}
