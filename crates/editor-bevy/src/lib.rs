@@ -139,7 +139,9 @@ pub use asset_state::{
     attach_imported_component, dispatch_asset_command_via_kernel, materialize_imported_scene_asset,
 };
 pub use auto_layer::{
-    AutoLayer, AutoLayerId, AutoRule, Pattern3x3, PatternCell, is_auto_layer_stale, regenerate,
+    AutoLayer, AutoLayerId, AutoLayerPreview, AutoLayerPreviewError, AutoRule, PREVIEW_RNG_SEED,
+    Pattern3x3, PatternCell, PreviewAffectedCell, apply_preview, is_auto_layer_stale, preview,
+    regenerate,
 };
 pub use bevy_anchor::anchor_str_to_bevy_anchor;
 pub use bsn_export::{
