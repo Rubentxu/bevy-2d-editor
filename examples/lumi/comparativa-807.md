@@ -69,7 +69,7 @@ asset  72216d13ff96…   graph 95472c8868b6…   scene 3ea864a21752…
 | Code Mode `--plan` | 11 internas | 1 invocación (11 bridge) | 7 422 | 70 ms | 66 ms |
 | Code Mode `--program` | — | — | — | NOT_RUN | NOT_RUN |
 | WebMCP (navegador, CDP) | ver evidencia | — | — | PASS (796: 12 s, 797: 11 s) | — |
-| GUI (navegador, UI real) | ver evidencia | — | — | PARTIAL (780 PASS 126 s; 768 FAIL ×2) | — |
+| GUI (navegador, UI real) | ver evidencia | — | — | PARTIAL (780 PASS 126 s; 768 flake de carrera temprana, ver abajo) | — |
 
 Bytes = payload medido por transporte (CLI: stdout+stderr; SDK:
 líneas NDJSON; MCP: líneas JSON-RPC; Code Mode: informe stdout;
@@ -157,13 +157,28 @@ este tamaño el muro es indistinguible (mismo núcleo Rust detrás).
 - **GUI: PARTIAL.** La focal TASK-780 (autoría de la regla de
   movimiento, bind desde el Inspector, fullscreen round-trip,
   explicación sensor→actuator) **pasó** (126 s, 7/7 intentos).
-  La focal TASK-768 (pintar en Map studio) **falló dos veces igual**
-  en esta máquina: el campo `tile-layer-name` nunca alcanzó
-  `"Ground"` (timeout de 60 s en la creación de capa; su segundo
-  test, el de diagnóstico sin hoja, pasó en ambas). Artefacto:
-  `examples/lumi/task807-gui-evidence.json`. La causa raíz del
-  timeout de 768 no se diagnosticó más allá del paso exacto; no es
-  de esta tarea, pero bloquea declarar la mitad de pintura GUI.
+  La focal TASK-768 (pintar en Map studio) es **flaky en la fase
+  temprana de creación** (diagnóstico 2026-12-30, WASM fresco
+  `bld rust just wasm`, loadavg 15–36 con agentes en paralelo):
+  su test 1 pasó en solitario (56,1 s, todos los marcadores hasta
+  `reopened-verified`) y su test 2 pasó siempre (×4); el test 1
+  falló en intentos distintos en dos pasos. Paso B (el reportado
+  originalmente, reproducido exacto): `tile-layer-name` nunca
+  vale `"Ground"` (expect de 60 s, 112 resoluciones con `""`).
+  Causa raíz aislada con muestreo tras el fill: el valor se
+  sostiene ~0,2–0,6 s y vuelve a `""` — el reset del formulario
+  de la creación IntGrid previa (`setNewLayerName("")` tras
+  `await saveSceneAsset()`, `TilesetPanel.tsx:393-395`) aterriza
+  después de que la lista ya muestra la capa vía el poll de
+  `refreshDoc` (:167-173) y borra el `"Ground"` recién tecleado
+  por el spec (:391-393). No es regresión determinista de
+  795/797 (no tocan esta ruta) ni WASM stale; la contención
+  ensancha la ventana. Paso A (×2 a load ~30–33, no reproducido
+  después): poll de 180 s en el prompt de rol de creación de
+  nivel. Artefacto:
+  `examples/lumi/task807-gui-evidence.json`. No se corrigió el
+  spec ni el producto (dominio de TASK-768); bloquea declarar
+  la mitad de pintura GUI como PASS estable.
 
 ## No verificado
 
