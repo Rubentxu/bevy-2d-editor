@@ -1,9 +1,11 @@
 ---
 id: TASK-775
 title: Comparar el material de un sprite en la escena y el Player
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - mcode-goal
 created_date: '2026-12-29T10:46:00Z'
+updated_date: '2026-12-30T09:13:54Z'
 labels:
   - estudios-2d
   - materiales
