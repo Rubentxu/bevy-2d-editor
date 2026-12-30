@@ -1,9 +1,11 @@
 ---
 id: TASK-788
 title: Inspeccionar un tick de Play sin contaminar la escena de autoría
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - mcode-goal
 created_date: '2026-12-29T10:46:04Z'
+updated_date: '2026-12-30T01:07:12Z'
 labels:
   - estudios-2d
   - juego
@@ -36,3 +38,15 @@ Un responsable por tarea. Coordinar cambios compartidos antes de escribir. Mante
 - [ ] #2 La cinta reproducida por la sesión de runtime y la interfaz coincide por tick para salto breve y aterrizaje. El cambio de foco no repite input.
 - [ ] #3 Cancelar la aplicación de cambios conserva el documento original. Una segunda ejecución arranca sin eventos ni estados de la anterior.
 <!-- AC:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+created: 2026-12-30T01:07:12Z
+
+---
+
+Claim: mcode-goal reserved /var/tmp/mcode-788 branch mcode/task-788 for TASK-788 single-tick Play inspection.
+
+---
+<!-- COMMENTS:END -->
