@@ -1,9 +1,11 @@
 ---
 id: TASK-795
 title: Operar clips de sprite desde WebMCP en la sesión gráfica correcta
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - mcode-goal
 created_date: '2026-12-29T10:46:06Z'
+updated_date: '2026-12-30T03:12:35Z'
 labels:
   - estudios-2d
   - webmcp
@@ -38,3 +40,15 @@ Un responsable por tarea. Coordinar cambios compartidos antes de escribir. Mante
 - [ ] #2 Confrontar efecto y error tipado con GUI y MCP desde la misma entrada inicial. Derivar nombres del inventario Rust y verificar coherencia con el generador.
 - [ ] #3 Probar permiso insuficiente, cambio de sesión y revisión caducada. Ninguna afecta al documento. Una operación restante sin ejecutar se identifica por canal.
 <!-- AC:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+created: 2026-12-30T03:12:35Z
+
+---
+
+Reserved by mcode-goal on branch mcode/task-795 (worktree /var/tmp/mcode-795) from origin/main 9a2f53c. Sister lane to TASK-796: anim.clip_list/clip_upsert/assign/marker_add over the graphic session.
+
+---
+<!-- COMMENTS:END -->
