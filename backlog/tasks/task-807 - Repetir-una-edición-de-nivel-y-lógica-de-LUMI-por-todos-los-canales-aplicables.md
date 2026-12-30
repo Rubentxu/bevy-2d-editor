@@ -1,9 +1,11 @@
 ---
 id: TASK-807
 title: Repetir una edición de nivel y lógica de LUMI por todos los canales aplicables
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - mcode-goal
 created_date: '2026-12-29T10:46:09Z'
+updated_date: '2026-12-30T12:14:50Z'
 labels:
   - estudios-2d
   - agentes
@@ -40,3 +42,15 @@ Un responsable por tarea. Coordinar cambios compartidos antes de escribir. Mante
 - [ ] #2 Comparar celda, grafo, identidad, revisión y primer efecto en replay con lectura independiente. Registrar operaciones semánticas, viajes por transporte, bytes y tiempo por canal en frío y caliente. Comparar lote y paso a paso.
 - [ ] #3 Una sesión caducada y la cancelación de un lote conservan el estado acordado. Ninguna ejecución de agente entra en FixedUpdate. Sin host o sandbox registrar NOT_RUN y mantener el hueco visible.
 <!-- AC:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+created: 2026-12-30T12:14:50Z
+
+---
+
+Reserved by mcode-goal child agent (worktree /var/tmp/mcode-807, branch mcode/task-807). Implementing cross-channel repeat-edit comparison per AC 1-3.
+
+---
+<!-- COMMENTS:END -->
