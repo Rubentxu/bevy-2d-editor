@@ -1,11 +1,11 @@
 ---
 id: TASK-774
 title: Editar relieve y normales en una vista iluminada del sprite
-status: In Progress
+status: Done
 assignee:
   - mcode-goal
 created_date: '2026-12-29T10:46:00Z'
-updated_date: '2026-12-30T09:13:11Z'
+updated_date: '2026-12-30T23:50:40Z'
 labels:
   - estudios-2d
   - materiales
@@ -61,3 +61,9 @@ Implementation evidence (branch mcode/task-774, not pushed): AC1 full-window Ilu
 
 ---
 <!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Receipts quick+contracts valid for HEAD b44d9c25b1d3 tree 2a6add4799f0; closed via scripts/backlog-close.mjs 2026-12-30. Integrated onto origin/main 899f171 (clean rebase + fixes f5f51f8 inventory union 219->220 budgets measured specs311/configs118, 4cbd863 clippy debt fixed in code baseline untouched, b44d9c2 eslint debt fixed + orphan entry removed shrink-only). Focal re-executed on rebased tree: editor-model task774 4 passed; editor-application sprite_illuminator_cli 5 passed; editor-bevy check PASS; tsc PASS; Playwright task774 AC1+AC3 2 passed. Gates via bld CARGO_TARGET_DIR=target: quick SUCCESS, contracts SUCCESS; opensandbox-provider-tests NOT_RUN 0/16 (TASK189_TEST_OPENSANDBOX_URL unset) declared never PASS. Implementation-declared limits remain NOT_RUN: emissive painting in GUI, illuminated material attach in scene preview.
+<!-- SECTION:FINAL_SUMMARY:END -->
