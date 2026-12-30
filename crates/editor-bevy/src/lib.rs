@@ -96,6 +96,7 @@ mod wasm_preview;
 mod wasm_recipes;
 pub mod wasm_rig_studio;
 mod wasm_scene_instance;
+pub mod wasm_screen_flow;
 pub mod wasm_sprite_studio;
 pub mod wasm_tile;
 pub mod wasm_world_region;

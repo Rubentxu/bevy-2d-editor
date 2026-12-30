@@ -232,6 +232,13 @@ entries:
     owner: TASK-777
     reason: "OnceLock<Mutex<LocalizationService>> holding the single HUD localization review session (seeded hud_review_catalog) for the editor instance; revision-guarded writes and idempotent batch import are decided in the pure LocalizationService. WASM bridge state only — reviewing HUD strings never mutates the scene document."
 
+  # TASK-778 (Screen-flow studio) — process-local WASM editing session.
+  - name: SCREEN_FLOW_SESSION
+    kind: static
+    declared_at: crates/editor-bevy/src/wasm_screen_flow.rs:19
+    owner: TASK-778
+    reason: "OnceLock<Mutex<ScreenFlowSession>> holding the single screen-flow editing session (draft vs saved ScreenFlowConfig, graph selection, preview stack) for the editor instance; reopening the studio window reads the same saved config back. WASM bridge state only — every validation, save-gate and navigation decision lives in the pure editor_bevy screen_flow/screen_flow_session Rust code."
+
 retired:
 
   # TASK-20 (dual-dispatch toggle) — kernel-only dispatch per ADR-0059.
