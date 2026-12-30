@@ -140,6 +140,10 @@ export const PROFILES = {
     // golden v4 recompute; published/session/last-effect axes)
     // pinned into quick (same criterion as the pins above).
     "frontend/src/services/capability-consultation.test.ts",
+    // TASK-790: studio-cost percentile/attribution/residual-ledger
+    // proof pinned into quick (same criterion as the pins above:
+    // discoverable only via --profile all otherwise).
+    "frontend/src/services/studio-cost.test.ts",
   ],
   all: null,
 };

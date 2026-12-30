@@ -486,6 +486,10 @@ test("TASK-403 profiles are explicit: quick pins the gate proofs, all discovers"
   // TASK-793 pin refresh (rebased union): 35 -> 36.
   // capability-consultation pinned into quick in node-proofs.mjs;
   // PASS headless (2267 assertions).
+  // TASK-790 pin refresh (rebased union): 36 -> 37. studio-cost pinned
+  // into quick in node-proofs.mjs; PASS headless (48 assertions).
+  // Full quick(36) profile re-measured 6.689 s on this machine in
+  // TASK-790 (inside the 30 s budget top).
   assert.deepEqual(profileProofs("quick", REPO), [
     "frontend/src/services/webmcp-adapter.test.ts",
     "frontend/src/hooks/useDockPrefs.migration.test.ts",
@@ -523,6 +527,7 @@ test("TASK-403 profiles are explicit: quick pins the gate proofs, all discovers"
     "frontend/src/components/CanvasEntityDrag.test.ts",
     "frontend/src/services/changeset-verification.test.ts",
     "frontend/src/services/capability-consultation.test.ts",
+    "frontend/src/services/studio-cost.test.ts",
   ]);
   assert.deepEqual(PROFILES.quick, profileProofs("quick", REPO));
   assert.equal(profileProofs("nope", REPO), null);
