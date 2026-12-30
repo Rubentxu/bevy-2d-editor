@@ -21,8 +21,7 @@ use editor_model::error_code::ErrorCode;
 use editor_model::localization::{
     FallbackSource, HudBox, HudPreview, LocaleTag, LocalizationCatalog, LocalizationEntry,
     LocalizationError, LocalizationFormat, Message, PlaceholderIssue, PlaceholderReport,
-    PluralCategory, PseudoOptions, ResolvedMessage, Scope, SearchHit, preview_hud,
-    pseudolocalize,
+    PluralCategory, PseudoOptions, ResolvedMessage, Scope, SearchHit, preview_hud, pseudolocalize,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -619,12 +618,8 @@ impl LocalizationService {
         }
         let selected = match &request.selected_key {
             Some(key) => self.catalog.get_entry(key).map(|entry| {
-                let comparisons = self.compare_locales(
-                    key,
-                    &request.locales,
-                    request.count,
-                    &request.params,
-                );
+                let comparisons =
+                    self.compare_locales(key, &request.locales, request.count, &request.params);
                 let pseudo_previews = request
                     .locales
                     .iter()
@@ -732,10 +727,7 @@ pub fn hud_review_catalog() -> LocalizationCatalog {
                         ]),
                     },
                 ),
-                (
-                    "es",
-                    Message::Simple("Tienes {count} objetos".into()),
-                ),
+                ("es", Message::Simple("Tienes {count} objetos".into())),
             ],
         ),
         entry(
@@ -759,7 +751,9 @@ pub fn hud_review_catalog() -> LocalizationCatalog {
     ];
     for e in entries {
         let revision = catalog.revision;
-        catalog.upsert_entry(revision, e).expect("seed entry is valid");
+        catalog
+            .upsert_entry(revision, e)
+            .expect("seed entry is valid");
     }
     catalog
 }

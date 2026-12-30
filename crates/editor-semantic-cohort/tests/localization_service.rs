@@ -198,7 +198,10 @@ fn adapter_roundtrip_two_languages_values_fallback_and_variables() {
     let es_po = source
         .export_batch(&tag("es"), LocalizationFormat::Po)
         .unwrap();
-    assert!(es_po.contains("msgctxt \"hud.items\""), "PO slice:\n{es_po}");
+    assert!(
+        es_po.contains("msgctxt \"hud.items\""),
+        "PO slice:\n{es_po}"
+    );
 
     // import_batch through the adapter into an empty same-scope catalog.
     let mut target = LocalizationService::new(LocalizationCatalog::new(Scope::Game, tag("en")));
@@ -238,18 +241,11 @@ fn adapter_roundtrip_two_languages_values_fallback_and_variables() {
 
     // Full seed: en plural resolves exactly, es-MX falls back to es.
     let full = LocalizationService::hud_review_seed();
-    let comparisons = full.compare_locales(
-        "hud.items",
-        &[tag("en"), tag("es-MX")],
-        Some(5),
-        &params,
-    );
+    let comparisons =
+        full.compare_locales("hud.items", &[tag("en"), tag("es-MX")], Some(5), &params);
     assert_eq!(comparisons[0].text.as_deref(), Some("You have 5 items"));
     assert_eq!(comparisons[0].source, Some(FallbackSource::Exact));
-    assert_eq!(
-        comparisons[0].plural_category,
-        Some(PluralCategory::Other)
-    );
+    assert_eq!(comparisons[0].plural_category, Some(PluralCategory::Other));
     assert_eq!(comparisons[1].text.as_deref(), Some("Tienes 5 objetos"));
     assert_eq!(comparisons[1].source, Some(FallbackSource::BaseLanguage));
 
@@ -277,24 +273,23 @@ fn adapter_roundtrip_two_languages_values_fallback_and_variables() {
 #[test]
 fn lost_variable_signals_key_in_report_and_comparison() {
     let service = LocalizationService::hud_review_seed();
-    let params: BTreeMap<String, String> =
-        [("score".into(), "1200".into())].into_iter().collect();
+    let params: BTreeMap<String, String> = [("score".into(), "1200".into())].into_iter().collect();
 
     // No {lives} value supplied: en fails naming hud.lives + lives,
     // while es (whose text dropped the variable) still resolves.
-    let comparisons = service.compare_locales(
-        "hud.lives",
-        &[tag("en"), tag("es")],
-        Some(5),
-        &params,
-    );
+    let comparisons =
+        service.compare_locales("hud.lives", &[tag("en"), tag("es")], Some(5), &params);
     assert!(!comparisons[0].ok, "{:?}", comparisons[0]);
     assert_eq!(comparisons[0].key, "hud.lives");
     assert_eq!(comparisons[0].missing_variable.as_deref(), Some("lives"));
     let error = comparisons[0].error.as_deref().expect("error message");
     assert!(error.contains("hud.lives"), "names the key: {error}");
     assert!(error.contains("lives"), "names the variable: {error}");
-    assert!(comparisons[1].ok, "es text needs no variable: {:?}", comparisons[1]);
+    assert!(
+        comparisons[1].ok,
+        "es text needs no variable: {:?}",
+        comparisons[1]
+    );
     assert_eq!(comparisons[1].text.as_deref(), Some("Vidas"));
 
     // The report against the en source flags the same key/locale/name.
@@ -382,8 +377,7 @@ fn reimport_without_changes_preserves_content() {
         .unwrap();
     assert!(outcome.changed);
     assert_eq!(outcome.revision, revision + 1);
-    let params: BTreeMap<String, String> =
-        [("score".into(), "1200".into())].into_iter().collect();
+    let params: BTreeMap<String, String> = [("score".into(), "1200".into())].into_iter().collect();
     let resolved = service
         .resolve("hud.score", &tag("es"), None, &params)
         .unwrap();
@@ -403,12 +397,7 @@ fn reimport_without_changes_preserves_content() {
 #[test]
 fn window_view_tree_search_parallel_and_pseudo_estimate() {
     let service = LocalizationService::hud_review_seed();
-    let request = window_request(
-        "",
-        &["en", "es"],
-        Some("hud.items"),
-        &[("count", "5")],
-    );
+    let request = window_request("", &["en", "es"], Some("hud.items"), &[("count", "5")]);
     let view = service.window_view(&request).unwrap();
     assert_eq!(view.scope, Scope::Game);
     assert_eq!(view.default_locale, tag("en"));
@@ -416,17 +405,31 @@ fn window_view_tree_search_parallel_and_pseudo_estimate() {
     assert_eq!(view.locales_in_use, vec![tag("en"), tag("es")]);
 
     let keys: Vec<&str> = view.keys.iter().map(|r| r.key.as_str()).collect();
-    assert_eq!(keys, vec!["hud.items", "hud.lives", "hud.score", "hud.welcome"]);
+    assert_eq!(
+        keys,
+        vec!["hud.items", "hud.lives", "hud.score", "hud.welcome"]
+    );
     let items = view.keys.iter().find(|r| r.key == "hud.items").unwrap();
-    assert_eq!(items.tree_path, vec!["hud".to_string(), "items".to_string()]);
+    assert_eq!(
+        items.tree_path,
+        vec!["hud".to_string(), "items".to_string()]
+    );
     assert_eq!(items.locales_present, vec![tag("en"), tag("es")]);
     assert_eq!(
         items.placeholders[&tag("en")],
         vec!["count".to_string()],
         "plural en carries {{count}}"
     );
-    assert!(items.usage.contains("inventory"), "context: {}", items.usage);
-    assert!(items.issues.is_empty(), "hud.items is clean: {:?}", items.issues);
+    assert!(
+        items.usage.contains("inventory"),
+        "context: {}",
+        items.usage
+    );
+    assert!(
+        items.issues.is_empty(),
+        "hud.items is clean: {:?}",
+        items.issues
+    );
 
     let lives = view.keys.iter().find(|r| r.key == "hud.lives").unwrap();
     assert_eq!(lives.issues.len(), 1, "{:?}", lives.issues);
@@ -436,9 +439,15 @@ fn window_view_tree_search_parallel_and_pseudo_estimate() {
     let selected = view.selected.as_ref().expect("hud.items selected");
     assert_eq!(selected.key, "hud.items");
     assert_eq!(selected.comparisons.len(), 2, "parallel languages");
-    assert_eq!(selected.comparisons[0].text.as_deref(), Some("You have 5 items"));
+    assert_eq!(
+        selected.comparisons[0].text.as_deref(),
+        Some("You have 5 items")
+    );
     assert_eq!(selected.comparisons[0].source, Some(FallbackSource::Exact));
-    assert_eq!(selected.comparisons[1].text.as_deref(), Some("Tienes 5 objetos"));
+    assert_eq!(
+        selected.comparisons[1].text.as_deref(),
+        Some("Tienes 5 objetos")
+    );
     assert_eq!(selected.pseudo_previews.len(), 2);
     for preview in &selected.pseudo_previews {
         assert!(preview.ok, "{preview:?}");
@@ -449,13 +458,23 @@ fn window_view_tree_search_parallel_and_pseudo_estimate() {
     }
 
     // Search narrows the tree by key/text (service search semantics).
-    let request = window_request("puntuación", &["en", "es"], Some("hud.score"), &[("score", "1200")]);
+    let request = window_request(
+        "puntuación",
+        &["en", "es"],
+        Some("hud.score"),
+        &[("score", "1200")],
+    );
     let view = service.window_view(&request).unwrap();
     let keys: Vec<&str> = view.keys.iter().map(|r| r.key.as_str()).collect();
     assert_eq!(keys, vec!["hud.score"]);
 
     // A query with no hits yields an empty tree, selected key intact.
-    let request = window_request("no-existe", &["en"], Some("hud.score"), &[("score", "1200")]);
+    let request = window_request(
+        "no-existe",
+        &["en"],
+        Some("hud.score"),
+        &[("score", "1200")],
+    );
     let view = service.window_view(&request).unwrap();
     assert!(view.keys.is_empty());
     assert_eq!(view.selected.as_ref().unwrap().key, "hud.score");

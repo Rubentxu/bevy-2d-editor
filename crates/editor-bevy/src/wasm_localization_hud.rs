@@ -24,9 +24,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
-use editor_application::{
-    LocalizationService, LocalizationWindowRequest, hud_review_catalog,
-};
+use editor_application::{LocalizationService, LocalizationWindowRequest, hud_review_catalog};
 use editor_model::localization::{HudBox, LocaleTag, LocalizationFormat, Message, PseudoOptions};
 use serde_json::{Value, json};
 use wasm_bindgen::prelude::*;

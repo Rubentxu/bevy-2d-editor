@@ -84,6 +84,11 @@ import { definePlaywrightConfig } from "./playwright.factory.ts";
  *   Inspector; serialized params by GUI and Rust routes;
  *   two-instant pixel accreditation; selection recovery; missing
  *   texture names resource + destinations).
+ *   TASK-777 adds the untagged task777-localization-hud focal spec
+ *   here (dedicated HUD localization window: key tree/search,
+ *   parallel languages, pseudo HUD estimate vs real, Volver preserves
+ *   key/screen, PO batch roundtrip; serialized next to the studio
+ *   specs it exercises).
  * - `tasks`: the former cohort-tasks default-viewport untagged specs
  *   plus the two TASK-340 specs (formerly orphaned: no pipeline line
  *   referenced them or their config). TASK-449 adds the untagged
@@ -227,6 +232,7 @@ export default definePlaywrightConfig({
         "task767-sprite-clips.spec.ts",
         "task791-build-track.spec.ts",
         "task774-illumination-studio.spec.ts",
+        "task777-localization-hud.spec.ts",
         "task772-physics-studio.spec.ts",
         "task780-logic-graph-fullscreen.spec.ts",
         "task783-scene-return.spec.ts",

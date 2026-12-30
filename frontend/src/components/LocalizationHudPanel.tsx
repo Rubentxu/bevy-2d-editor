@@ -266,14 +266,20 @@ export default function LocalizationHudPanel() {
   const refetch = useCallback(() => setRefreshTick((t) => t + 1), []);
 
   useEffect(() => {
+    // A blanked param field means "no value supplied" (the review
+    // gesture that exposes a lost variable), so empty strings are
+    // omitted instead of interpolating an empty value.
+    const sentParams = Object.fromEntries(
+      Object.entries(params).filter(([, value]) => value !== ""),
+    );
     const res = bridgeCall(
       "localization_hud_get",
       search,
       localeA,
       localeB,
       selectedKey,
-      params.count ?? "",
-      JSON.stringify(params),
+      sentParams.count ?? "",
+      JSON.stringify(sentParams),
     );
     if (res.ok && res.view) {
       setView(res.view);
