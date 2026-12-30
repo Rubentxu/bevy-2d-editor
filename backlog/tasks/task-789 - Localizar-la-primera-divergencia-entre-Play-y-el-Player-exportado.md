@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - mcode-goal
 created_date: '2026-12-29T10:46:05Z'
-updated_date: '2026-12-30T06:33:34Z'
+updated_date: '2026-12-30T06:44:20Z'
 labels:
   - estudios-2d
   - depuración
@@ -49,6 +49,15 @@ created: 2026-12-30T06:33:34Z
 ---
 
 Reserved by mcode-goal on branch mcode/task-789 (worktree /var/tmp/mcode-789) at f8c3866; building on TASK-788 tick-inspection/replay without duplicating systems.
+
+---
+
+author: mcode-goal
+created: 2026-12-30T06:44:20Z
+
+---
+
+Implementation on mcode/task-789 (ca9ec52 domain comparator + declared tolerances, fd23799 capture/trace parser/triple-profile tests). Evidence: gameplay-runtime first_divergence 8/8 unit; editor-bevy first_divergence_profiles 4/4 (Play stepped vs headless equal incl. gravity/velocity/camera/events; injected gravity 1400->1540 localised tick 4 actor Player field gravity; exported play-window --headless --trace vs play-scene on lumi-derivado nivel-1 equal on trace fields); regressions queued_pause/second_enter (TASK-788), replay_preview_differential 3/3, play_window_headless 3/3. NOT_RUN declared: animation on jump fixture (neither leg publishes), velocity/gravity/camera/animation/events/inventory on exported trace surface, browser spec/tsc for the additive gravity readout (Rust JSON pinned), rich Lab event-order in profile legs (comparator unit level only; digest parity already in replay_preview_differential). Task left In Progress for integrator close.
 
 ---
 <!-- COMMENTS:END -->
