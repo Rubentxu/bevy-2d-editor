@@ -595,12 +595,12 @@ export default function RigStudioPanel({
   // the active clip changes the editor disappears (see
   // selectedKeyLive below) instead of retargeting the same
   // bone/index at the next clip.
+  const activeClipName = rig?.active_clip ?? "";
   useEffect(() => {
     setSelectedKey((prev) =>
-      prev && prev.clipName !== (rig?.active_clip ?? "") ? null : prev,
+      prev && prev.clipName !== activeClipName ? null : prev,
     );
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rig?.active_clip]);
+  }, [activeClipName]);
 
   const applySelectedKey = () => {
     if (!selectedKey) return;
