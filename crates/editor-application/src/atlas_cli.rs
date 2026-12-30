@@ -924,7 +924,7 @@ fn pack_illuminated_inner(
     batch: &IlluminatorBatchOptions,
     staging: &Path,
 ) -> Result<IlluminatedPackOutcome, AtlasCliError> {
-    use editor_model::sprite_illuminator::{height_from_rgba8, height_to_normal_map};
+    use editor_model::sprite_illuminator::generate_illuminated_maps;
     let listing = list_pngs(color_dir)?;
     if listing.is_empty() {
         return Err(AtlasCliError::NoImages(color_dir.to_path_buf()));
@@ -945,19 +945,32 @@ fn pack_illuminated_inner(
         let (color_img, _bytes) = decode_png(&listing[stem])?;
         let (w, h) = color_img.dimensions();
         let px: Vec<[u8; 4]> = color_img.pixels().map(|p| p.0).collect();
-        let field = height_from_rgba8(&px, w, h, batch.height_source, batch.tile)
-            .map_err(|e| AtlasCliError::Illuminator(e.to_string()))?;
-        let normal_map = height_to_normal_map(&field, &batch.normal)
-            .map_err(|e| AtlasCliError::Illuminator(e.to_string()))?;
-        let normal_img = rgba_image_from_map(&normal_map)?;
+        // TASK-774: the ONE generation service, shared with the
+        // in-editor illuminated view — same pixels + parameters
+        // produce byte-identical maps on both surfaces.
+        let generated = generate_illuminated_maps(
+            &px,
+            w,
+            h,
+            &batch.normal,
+            batch.height_source,
+            batch.tile,
+        )
+        .map_err(|e| AtlasCliError::Illuminator(e.to_string()))?;
+        let normal_img = rgba_image_from_map(&generated.normal)?;
         normal_img.save(normal_dir.join(format!("{stem}.png"))).map_err(|e| {
             AtlasCliError::Compose(format!("cannot write generated normal for {stem}: {e}"))
         })?;
         match emissive_dir {
             None => {
-                RgbaImage::new(w, h).save(staging_emissive.join(format!("{stem}.png"))).map_err(|e| {
-                    AtlasCliError::Compose(format!("cannot write generated emissive for {stem}: {e}"))
-                })?;
+                let emissive_img = rgba_image_from_map(&generated.emissive)?;
+                emissive_img
+                    .save(staging_emissive.join(format!("{stem}.png")))
+                    .map_err(|e| {
+                        AtlasCliError::Compose(format!(
+                            "cannot write generated emissive for {stem}: {e}"
+                        ))
+                    })?;
             }
             Some(dir) => {
                 let path = dir.join(format!("{stem}.png"));

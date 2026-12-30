@@ -182,6 +182,19 @@ pub enum IlluminatorError {
         /// Kind the map actually is.
         actual: MapKind,
     },
+    /// TASK-774: an illuminated result was directed at a
+    /// destination (scene sprite / entity) that carries no
+    /// material preset. This is a declared limit, not a silent
+    /// no-op: the maps were generated, but there is no material
+    /// to apply them through.
+    #[error(
+        "destination {destination:?} has no material: illuminated maps cannot be applied there (limit: assign a material preset to the destination first)"
+    )]
+    DestinationWithoutMaterial {
+        /// Destination that lacks a material (entity id/name or
+        /// the scene destination label).
+        destination: String,
+    },
 }
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -1013,6 +1026,280 @@ pub fn height_from_rgba8(
         });
     }
     HeightField::from_data(width, height, data, tile)
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// TASK-774: the one generation service + test-light preview
+//
+// `generate_illuminated_maps` is THE service both surfaces share:
+// the native `illuminator-pack-set` batch (via
+// `editor_application::atlas_cli::pack_illuminated_inner`) and the
+// in-editor illuminated view (the `wasm_illumination` bridge over
+// the Sprite Studio frame). Same input pixels + same parameters
+// therefore produce byte-identical maps on both surfaces — the
+// equivalence is by construction and is additionally pinned
+// per-pixel by the TASK-774 focal tests.
+//
+// Vertical axis (declared once, relied on everywhere): image
+// space `y` grows **down** in PNG row order. Normals use the
+// OpenGL convention of the module docs (`+gy` encoded in green),
+// so a slope whose height grows toward `+y` (downward on screen)
+// encodes `G > 128`. No surface flips rows: service output row
+// `r` is sheet row `r`.
+// ─────────────────────────────────────────────────────────────────────────
+
+/// Declared vertical-axis orientation shared by the service, the
+/// batch CLI and the illuminated view (see the section docs
+/// above). Surfaced verbatim by adapters so the GUI can show the
+/// same wording the tests pin.
+pub const ILLUMINATION_Y_AXIS_NOTE: &str =
+    "Eje vertical: y crece hacia abajo (orden de filas PNG); convencion OpenGL: una pendiente que crece hacia +y codifica G>128. Ninguna superficie voltea las filas.";
+
+/// The four maps one generation produces from a colour input:
+/// the colour map itself (typed, untouched bytes), the seeded
+/// height field relief is sculpted on, the derived normal map
+/// and a black emissive map (emission is painted separately via
+/// [`EmissiveLayer`]; batch generation starts from black).
+#[derive(Debug, Clone, PartialEq)]
+pub struct GeneratedMaps {
+    /// Colour map (`Color`, sRGB) — the input bytes verbatim.
+    pub color: RgbaMap,
+    /// Height field seeded from the colour pixels.
+    pub height: HeightField,
+    /// Normal map derived from `height` under `normal` params.
+    pub normal: RgbaMap,
+    /// Black emissive map (`Emissive`, linear data).
+    pub emissive: RgbaMap,
+}
+
+/// Generate the aligned illuminated map set for one colour image:
+/// seed heights by `source`, derive normals by `normal` params,
+/// black emissive. This is the single implementation behind the
+/// batch packer and the illuminated preview view (TASK-774 AC2).
+pub fn generate_illuminated_maps(
+    color_pixels: &[[u8; 4]],
+    width: u32,
+    height: u32,
+    normal: &NormalParams,
+    source: HeightSource,
+    tile: bool,
+) -> Result<GeneratedMaps, IlluminatorError> {
+    let color = RgbaMap::new(
+        MapKind::Color,
+        MapSpace::Srgb,
+        width,
+        height,
+        color_pixels.to_vec(),
+    )?;
+    let field = height_from_rgba8(color_pixels, width, height, source, tile)?;
+    let normal = height_to_normal_map(&field, normal)?;
+    let emissive = emissive_layer_to_map(&EmissiveLayer::new(width, height)?)?;
+    Ok(GeneratedMaps {
+        color,
+        height: field,
+        normal,
+        emissive,
+    })
+}
+
+/// Display encoding of a height field as a grayscale relief map
+/// (`Custom("relief")`, linear data): each height is clamped to
+/// [0, 1] and stored as a grey byte. Display only — the field
+/// itself keeps its unclamped values.
+pub fn height_to_relief_map(field: &HeightField) -> Result<RgbaMap, IlluminatorError> {
+    field.validate()?;
+    let pixels = field
+        .data
+        .iter()
+        .map(|h| {
+            let g = (h.clamp(0.0, 1.0) * 255.0).round() as u8;
+            [g, g, g, 255]
+        })
+        .collect();
+    RgbaMap::new(
+        MapKind::Custom("relief".to_string()),
+        MapSpace::LinearData,
+        field.width,
+        field.height,
+        pixels,
+    )
+}
+
+/// A *test light*: preview-only lighting parameters. A test light
+/// is never document state — shading with it reads maps and
+/// returns new bytes, so moving it cannot dirty the document
+/// (TASK-774 AC1/AC3).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TestLight {
+    /// Unit tangent-space direction **to** the light
+    /// (`x` right, `y` down in image space, `z` out of the
+    /// surface), normalized at construction.
+    pub direction: [f32; 3],
+    /// Linear light colour multiplier per channel.
+    pub color: [f32; 3],
+    /// Ambient term added before the lambert term.
+    pub ambient: f32,
+    /// Emissive intensity multiplier.
+    pub emissive_intensity: f32,
+}
+
+impl TestLight {
+    /// Build from a direction-to-light (normalized here; a zero or
+    /// non-finite direction is rejected, never silently replaced
+    /// in the model — the Bevy material has its own documented
+    /// fallback), a linear colour, ambient and emissive terms.
+    pub fn new(
+        direction: [f32; 3],
+        color: [f32; 3],
+        ambient: f32,
+        emissive_intensity: f32,
+    ) -> Result<Self, IlluminatorError> {
+        let len = (direction[0] * direction[0]
+            + direction[1] * direction[1]
+            + direction[2] * direction[2])
+            .sqrt();
+        if !len.is_finite() || len <= 1e-6 {
+            return Err(IlluminatorError::InvalidArgument(format!(
+                "test light direction must be finite and non-zero, got {direction:?}"
+            )));
+        }
+        for (label, value) in [
+            ("color", color.iter().all(|c| c.is_finite())),
+            ("ambient", ambient.is_finite()),
+            ("emissive_intensity", emissive_intensity.is_finite()),
+        ] {
+            if !value {
+                return Err(IlluminatorError::InvalidArgument(format!(
+                    "test light {label} must be finite"
+                )));
+            }
+        }
+        Ok(Self {
+            direction: [
+                direction[0] / len,
+                direction[1] / len,
+                direction[2] / len,
+            ],
+            color,
+            ambient,
+            emissive_intensity,
+        })
+    }
+
+    /// Straight-on default test light (white, ambient 0.15,
+    /// emissive ×1) — mirrors the witness defaults.
+    pub fn straight_on() -> Self {
+        Self {
+            direction: [0.0, 0.0, 1.0],
+            color: [1.0, 1.0, 1.0],
+            ambient: 0.15,
+            emissive_intensity: 1.0,
+        }
+    }
+
+    /// Direction from planar light-plane coordinates `(x, y)` in
+    /// `[-1, 1]²` (image space, `y` down): `z = sqrt(1 − x² − y²)`
+    /// clamped at 0, then normalized. Coordinates outside the unit
+    /// disc are scaled back onto it rather than rejected, because
+    /// GUI sliders can overshoot diagonally; the declared result
+    /// is the normalized clamped vector.
+    pub fn direction_from_xy(x: f32, y: f32) -> Result<[f32; 3], IlluminatorError> {
+        if !x.is_finite() || !y.is_finite() {
+            return Err(IlluminatorError::InvalidArgument(format!(
+                "test light plane coordinates must be finite, got ({x}, {y})"
+            )));
+        }
+        let r2 = x * x + y * y;
+        let (x, y) = if r2 > 1.0 {
+            let r = r2.sqrt();
+            (x / r, y / r)
+        } else {
+            (x, y)
+        };
+        let z = (1.0 - x * x - y * y).max(0.0).sqrt();
+        Ok([x, y, z])
+    }
+}
+
+/// Shade typed maps under a [`TestLight`] into a new colour map:
+/// the CPU mirror of `sprite_illuminated.wesl` /
+/// `editor_bevy::shade_illuminated` over byte maps —
+/// `srgb(albedo_linear · (ambient + color · max(dot(N, L), 0)) +
+/// emissive_linear · intensity)`, alpha copied from the albedo.
+/// Kinds are verified through the identity [`RgbaMap::export_as`]
+/// so a normal map passed as colour (or any cross-kind call)
+/// fails typed instead of shading nonsense. The inputs are only
+/// read: the test light never mutates the document (AC3).
+pub fn shade_maps(
+    albedo: &RgbaMap,
+    normal: &RgbaMap,
+    emissive: &RgbaMap,
+    light: &TestLight,
+) -> Result<RgbaMap, IlluminatorError> {
+    let albedo = albedo.export_as(MapKind::Color)?;
+    let normal = normal.export_as(MapKind::Normal)?;
+    let emissive = emissive.export_as(MapKind::Emissive)?;
+    if albedo.width != normal.width
+        || albedo.height != normal.height
+        || albedo.width != emissive.width
+        || albedo.height != emissive.height
+    {
+        return Err(IlluminatorError::SizeMismatch(format!(
+            "shade inputs must share dimensions: color {}x{}, normal {}x{}, emissive {}x{}",
+            albedo.width, albedo.height, normal.width, normal.height, emissive.width,
+            emissive.height
+        )));
+    }
+    // Re-normalize defensively: a deserialized TestLight may carry
+    // an unnormalized direction; a zero direction degrades to
+    // straight-on (documented preview behaviour, not data loss).
+    let l = light.direction;
+    let llen = (l[0] * l[0] + l[1] * l[1] + l[2] * l[2]).sqrt();
+    let dir = if llen.is_finite() && llen > 1e-6 {
+        [l[0] / llen, l[1] / llen, l[2] / llen]
+    } else {
+        [0.0, 0.0, 1.0]
+    };
+    let decode = |b: u8| b as f32 / 255.0 * 2.0 - 1.0;
+    let mut pixels = Vec::with_capacity(albedo.pixels.len());
+    for i in 0..albedo.pixels.len() {
+        let n = [
+            decode(normal.pixels[i][0]),
+            decode(normal.pixels[i][1]),
+            decode(normal.pixels[i][2]),
+        ];
+        let nlen = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt().max(1e-6);
+        let dot = ((n[0] / nlen) * dir[0] + (n[1] / nlen) * dir[1] + (n[2] / nlen) * dir[2])
+            .max(0.0);
+        let mut out = [0u8; 4];
+        for c in 0..3 {
+            let alb = srgb_u8_to_linear(albedo.pixels[i][c]);
+            let emi = emissive.pixels[i][c] as f32 / 255.0;
+            let shaded = alb * (light.ambient + light.color[c] * dot)
+                + emi * light.emissive_intensity;
+            out[c] = linear_to_srgb_u8(shaded);
+        }
+        out[3] = albedo.pixels[i][3];
+        pixels.push(out);
+    }
+    RgbaMap::new(MapKind::Color, MapSpace::Srgb, albedo.width, albedo.height, pixels)
+}
+
+/// Gate for applying illuminated maps onto a destination: a
+/// destination without a material is the declared TASK-774 limit
+/// (typed [`IlluminatorError::DestinationWithoutMaterial`]), so
+/// adapters surface it instead of pretending to apply.
+pub fn require_destination_material(
+    destination: &str,
+    has_material: bool,
+) -> Result<(), IlluminatorError> {
+    if has_material {
+        Ok(())
+    } else {
+        Err(IlluminatorError::DestinationWithoutMaterial {
+            destination: destination.to_string(),
+        })
+    }
 }
 
 // ─────────────────────────────────────────────────────────────────────────

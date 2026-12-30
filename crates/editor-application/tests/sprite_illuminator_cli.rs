@@ -307,3 +307,137 @@ fn scene_cli_illuminator_arg_decoding_rejections_are_exact() {
     );
     let _ = std::fs::remove_dir_all(&root);
 }
+
+// ─────────────────────────────────────────────────────────────────────────
+// TASK-774 AC2 — service == illuminator-pack-set, per pixel
+// ─────────────────────────────────────────────────────────────────────────
+
+/// TASK-774 AC2: the same input pixels and parameters fed to the
+/// generation service (`generate_illuminated_maps`, the function
+/// the in-editor illuminated view calls) and to the native
+/// `illuminator-pack-set` CLI dispatch produce byte-identical
+/// color/normal/emissive maps, pixel for pixel, sheet row =
+/// service row (declared Y orientation: y down, OpenGL green).
+#[test]
+fn task774_service_maps_equal_cli_pack_per_pixel_with_y_orientation() {
+    use editor_model::sprite_illuminator::{
+        GradientMethod, NormalConvention, generate_illuminated_maps,
+    };
+    use editor_model::texture_set::TextureSetPlan;
+
+    let root = temp_dir("ac2equiv");
+    let color_dir = root.join("color");
+    std::fs::create_dir_all(&color_dir).unwrap();
+
+    // Two frames with deliberately different slopes: a ridge
+    // (x slopes both ways) and horizontal bands growing downward
+    // (+y slope, the orientation witness).
+    let (w, h) = (16u32, 12u32);
+    let write_frame = |stem: &str, px: &dyn Fn(u32, u32) -> u8| {
+        let mut img = RgbaImage::new(w, h);
+        for y in 0..h {
+            for x in 0..w {
+                let v = px(x, y);
+                img.put_pixel(x, y, Rgba([v, v, v, 255]));
+            }
+        }
+        img.save(color_dir.join(format!("{stem}.png"))).expect("png writes");
+        img
+    };
+    let ridge = write_frame("ridge", &|x: u32, _y: u32| {
+        if x < w / 2 { (x * 32) as u8 } else { ((w - 1 - x) * 32) as u8 }
+    });
+    let bands = write_frame("bands", &|_x: u32, y: u32| (y * 22) as u8);
+
+    // Non-default parameters on BOTH surfaces.
+    let params = NormalParams {
+        strength: 3.5,
+        method: GradientMethod::Central,
+        convention: NormalConvention::OpenGl,
+    };
+    let service = |img: &RgbaImage| {
+        let px: Vec<[u8; 4]> = img.pixels().map(|p| p.0).collect();
+        generate_illuminated_maps(&px, w, h, &params, HeightSource::Luminance, false)
+            .expect("service generates")
+    };
+    let expected_ridge = service(&ridge);
+    let expected_bands = service(&bands);
+
+    let out = root.join("out");
+    let ok = editor_application::scene_cli::execute(vec![
+        "illuminator-pack-set".to_string(),
+        "--color-dir".to_string(),
+        color_dir.display().to_string(),
+        "--output-dir".to_string(),
+        out.display().to_string(),
+        "--normal-strength".to_string(),
+        "3.5".to_string(),
+        "--gradient".to_string(),
+        "central".to_string(),
+        "--convention".to_string(),
+        "opengl".to_string(),
+        "--height-source".to_string(),
+        "luminance".to_string(),
+        "--no-trim".to_string(),
+        "--rotation".to_string(),
+        "never".to_string(),
+        "--padding".to_string(),
+        "0".to_string(),
+    ], ProcessorApply);
+    assert_eq!(ok.exit_code, 0, "stderr: {}", ok.stderr);
+    let envelope: serde_json::Value = serde_json::from_str(&ok.stdout).expect("envelope parses");
+    assert_eq!(envelope["command"], "illuminator-pack-set");
+
+    let plan: TextureSetPlan =
+        serde_json::from_str(&std::fs::read_to_string(out.join("plan.json")).unwrap())
+            .expect("plan parses");
+    let kind_slug = [
+        (MapKind::Color, "color"),
+        (MapKind::Normal, "normal"),
+        (MapKind::Emissive, "emissive"),
+    ];
+    for (stem, expected) in [("ridge", &expected_ridge), ("bands", &expected_bands)] {
+        let frame = plan
+            .plan
+            .frames
+            .iter()
+            .find(|f| f.id.as_str() == stem)
+            .unwrap_or_else(|| panic!("frame {stem} in plan"));
+        assert_eq!(frame.rotation, QuarterTurn::None, "rotation never: identity crop");
+        let r = frame.atlas_rect;
+        assert_eq!((r.w, r.h), (w, h), "no-trim rect is the full frame");
+        for (kind, slug) in &kind_slug {
+            let sheet = image::open(
+                out.join(slug)
+                    .join(format!("atlas_{}.png", frame.atlas_index)),
+            )
+            .expect("sheet opens")
+            .to_rgba8();
+            let crop = image::imageops::crop_imm(&sheet, r.x, r.y, r.w, r.h).to_image();
+            let want = match kind {
+                MapKind::Color => &expected.color.pixels,
+                MapKind::Normal => &expected.normal.pixels,
+                MapKind::Emissive => &expected.emissive.pixels,
+                MapKind::Custom(_) => unreachable!(),
+            };
+            let want_bytes: Vec<u8> = want.iter().flatten().copied().collect();
+            assert_eq!(
+                crop.as_raw().as_slice(),
+                want_bytes.as_slice(),
+                "{slug} map for {stem} must equal the service map per pixel (row r = row r)"
+            );
+        }
+    }
+
+    // Y orientation, pinned on BOTH surfaces at the same pixel:
+    // bands grow toward +y (down), so OpenGL encodes G > 128 at
+    // the middle pixel — in the service map and in the packed
+    // sheet crop alike (no row flip anywhere).
+    let mid = (6 * w + 8) as usize;
+    assert!(
+        expected_bands.normal.pixels[mid][1] > 128,
+        "service: downward growth encodes G>128, got {:?}",
+        expected_bands.normal.pixels[mid]
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}

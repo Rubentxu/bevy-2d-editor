@@ -9,11 +9,12 @@
 
 use editor_model::sprite_illuminator::{
     BevelMode, BevelSelection, BrushKind, BrushStroke, EmissiveLayer, GradientMethod, HeightField,
-    HeightSource, IlluminatorCommand, IlluminatorDocument, IlluminatorError, IlluminatorLog,
-    IlluminatorProcessorApply, MapSpace, NormalConvention, NormalParams, PixelMask, RectSelection,
-    RgbaMap, apply_bevel, apply_brush, apply_illuminator_command, emissive_layer_to_map,
-    height_from_rgba8, height_to_normals, linear_to_srgb, paint_emissive, srgb_to_linear,
-    srgb_u8_to_linear,
+    HeightSource, ILLUMINATION_Y_AXIS_NOTE, IlluminatorCommand, IlluminatorDocument,
+    IlluminatorError, IlluminatorLog, IlluminatorProcessorApply, MapSpace, NormalConvention,
+    NormalParams, PixelMask, RectSelection, RgbaMap, TestLight, apply_bevel, apply_brush,
+    apply_illuminator_command, emissive_layer_to_map, generate_illuminated_maps,
+    height_from_rgba8, height_to_normal_map, height_to_normals, linear_to_srgb, paint_emissive,
+    require_destination_material, shade_maps, srgb_to_linear, srgb_u8_to_linear,
 };
 use editor_model::texture_set::MapKind;
 
@@ -871,4 +872,169 @@ fn document_serde_roundtrip_and_mask_selection_commands() {
         Err(IlluminatorError::SelectionOutOfRange { .. })
     ));
     assert_eq!(doc.revision, rev);
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// TASK-774 — illuminated view: test light, Y axis, destination limit
+// ─────────────────────────────────────────────────────────────────────────
+
+/// Ridge fixture: greyscale columns rise to a crest then fall, so
+/// the left slope faces left (normal x < 0) and the right slope
+/// faces right (normal x > 0) at the same row.
+fn ridge_color(w: u32, h: u32) -> Vec<[u8; 4]> {
+    let mut px = Vec::with_capacity((w * h) as usize);
+    for _y in 0..h {
+        for x in 0..w {
+            let v = if x <= w / 2 {
+                (x * 255 / (w / 2).max(1)) as u8
+            } else {
+                ((w - 1 - x) * 255 / (w / 2).max(1)) as u8
+            };
+            px.push([v, v, v, 255]);
+        }
+    }
+    px
+}
+
+#[test]
+fn task774_moving_test_light_inverts_lit_side_and_mutates_nothing() {
+    let (w, h) = (9u32, 3u32);
+    let color = ridge_color(w, h);
+    let generated =
+        generate_illuminated_maps(&color, w, h, &NormalParams::default(), HeightSource::Luminance, false)
+            .unwrap();
+    // Uniform albedo: brightness differences come only from normals.
+    let albedo = RgbaMap::new(
+        MapKind::Color,
+        MapSpace::Srgb,
+        w,
+        h,
+        vec![[200, 200, 200, 255]; (w * h) as usize],
+    )
+    .unwrap();
+    let before = generated.clone();
+    // Document snapshot for the AC3 "hash" claim at model level:
+    // serialized bytes + revision must be identical after shading.
+    let mut doc = IlluminatorDocument::new(w, h, false).unwrap();
+    doc.height = generated.height.clone();
+    doc.emissive = EmissiveLayer::new(w, h).unwrap();
+    let doc_bytes_before = serde_json::to_vec(&doc).unwrap();
+    let revision_before = doc.revision;
+
+    let at = |map: &RgbaMap, x: u32, y: u32| map.pixels[(y * w + x) as usize][0];
+    // Slope normals face opposite ways (fixture sanity, OpenGL).
+    assert!(generated.normal.pixels[1 * 9 + 2][0] < 128, "left slope faces left");
+    assert!(generated.normal.pixels[1 * 9 + 6][0] > 128, "right slope faces right");
+
+    let from_left =
+        TestLight::new([-0.8, 0.0, 0.6], [1.0, 1.0, 1.0], 0.05, 1.0).unwrap();
+    let lit_left = shade_maps(&albedo, &generated.normal, &generated.emissive, &from_left).unwrap();
+    assert!(
+        at(&lit_left, 2, 1) > at(&lit_left, 6, 1),
+        "light from the left lights the left slope: {} vs {}",
+        at(&lit_left, 2, 1),
+        at(&lit_left, 6, 1)
+    );
+
+    let from_right =
+        TestLight::new([0.8, 0.0, 0.6], [1.0, 1.0, 1.0], 0.05, 1.0).unwrap();
+    let lit_right =
+        shade_maps(&albedo, &generated.normal, &generated.emissive, &from_right).unwrap();
+    assert!(
+        at(&lit_right, 6, 1) > at(&lit_right, 2, 1),
+        "light from the right inverts the lit side: {} vs {}",
+        at(&lit_right, 6, 1),
+        at(&lit_right, 2, 1)
+    );
+
+    // The test light is not document state: nothing moved.
+    assert_eq!(generated, before);
+    assert_eq!(doc.revision, revision_before);
+    assert_eq!(serde_json::to_vec(&doc).unwrap(), doc_bytes_before);
+}
+
+#[test]
+fn task774_vertical_axis_growth_downward_encodes_green_above_128() {
+    // Heights grow toward +y (downward, PNG row order).
+    let field_rows: Vec<f32> = (0..5).flat_map(|y| vec![y as f32 * 0.25; 3]).collect();
+    let field = HeightField::from_data(3, 5, field_rows, false).unwrap();
+    let normal = height_to_normal_map(&field, &NormalParams::default()).unwrap();
+    let mid = normal.pixels[2 * 3 + 1];
+    assert!(mid[1] > 128, "OpenGL +gy: G must exceed 128 downward-growing slope, got {mid:?}");
+
+    // Same claim through the shared generation service.
+    let mut px = Vec::new();
+    for y in 0..5u32 {
+        for _x in 0..3u32 {
+            let v = (y * 64) as u8;
+            px.push([v, v, v, 255]);
+        }
+    }
+    let generated = generate_illuminated_maps(
+        &px,
+        3,
+        5,
+        &NormalParams::default(),
+        HeightSource::Luminance,
+        false,
+    )
+    .unwrap();
+    assert!(generated.normal.pixels[2 * 3 + 1][1] > 128);
+    assert!(
+        ILLUMINATION_Y_AXIS_NOTE.contains("y crece hacia abajo")
+            && ILLUMINATION_Y_AXIS_NOTE.contains("G>128"),
+        "declared axis note: {ILLUMINATION_Y_AXIS_NOTE}"
+    );
+}
+
+#[test]
+fn task774_destination_without_material_is_typed_limit() {
+    let err = require_destination_material("hero-entity", false).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            IlluminatorError::DestinationWithoutMaterial { ref destination } if destination == "hero-entity"
+        ),
+        "got {err:?}"
+    );
+    assert!(err.to_string().contains("has no material"), "{err}");
+    assert!(require_destination_material("hero-entity", true).is_ok());
+}
+
+#[test]
+fn task774_test_light_validation_and_shade_kind_discipline() {
+    assert!(matches!(
+        TestLight::new([0.0, 0.0, 0.0], [1.0; 3], 0.1, 1.0),
+        Err(IlluminatorError::InvalidArgument(_))
+    ));
+    assert!(matches!(
+        TestLight::new([f32::NAN, 0.0, 1.0], [1.0; 3], 0.1, 1.0),
+        Err(IlluminatorError::InvalidArgument(_))
+    ));
+    // Outside the unit disc: scaled back onto it, still unit length.
+    let dir = TestLight::direction_from_xy(3.0, 4.0).unwrap();
+    let len = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]).sqrt();
+    assert!(near(len, 1.0), "unit: {dir:?}");
+    assert!(near(dir[0], 0.6) && near(dir[1], 0.8) && near(dir[2], 0.0), "{dir:?}");
+    assert!(TestLight::direction_from_xy(f32::INFINITY, 0.0).is_err());
+
+    // Cross-kind shading is refused typed, never silently shaded.
+    let color = ridge_color(3, 3);
+    let generated = generate_illuminated_maps(
+        &color,
+        3,
+        3,
+        &NormalParams::default(),
+        HeightSource::Luminance,
+        false,
+    )
+    .unwrap();
+    let err = shade_maps(
+        &generated.normal,
+        &generated.normal,
+        &generated.emissive,
+        &TestLight::straight_on(),
+    )
+    .unwrap_err();
+    assert!(matches!(err, IlluminatorError::MapKindMismatch { .. }), "got {err:?}");
 }

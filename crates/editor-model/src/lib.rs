@@ -360,14 +360,16 @@ pub use session_port::{
     RuntimeSessionPort, SceneSessionPort,
 };
 pub use sprite_illuminator::{
-    BevelMode, BevelSelection, BrushKind, BrushStroke, EmissiveLayer, ExportedMap, GradientMethod,
-    HeightField, HeightSource, ILLUMINATOR_FORMAT_VERSION, IlluminatorApplyFn, IlluminatorCommand,
-    IlluminatorDocument, IlluminatorError, IlluminatorLog, IlluminatorLogEntry,
-    IlluminatorProcessorApply, MapSpace, NormalConvention, NormalParams, PixelMask, RectSelection,
-    RgbaMap, apply_bevel, apply_brush, apply_illuminator_command, brush_falloff,
-    emissive_layer_to_map, encode_normal_map, erase_emissive, height_from_rgba8, height_gradient,
-    height_to_normals, height_to_normal_map, linear_to_srgb, linear_to_srgb_u8, paint_emissive,
-    srgb_to_linear, srgb_u8_to_linear,
+    BevelMode, BevelSelection, BrushKind, BrushStroke, EmissiveLayer, ExportedMap, GeneratedMaps,
+    GradientMethod, HeightField, HeightSource, ILLUMINATION_Y_AXIS_NOTE,
+    ILLUMINATOR_FORMAT_VERSION, IlluminatorApplyFn, IlluminatorCommand, IlluminatorDocument,
+    IlluminatorError, IlluminatorLog, IlluminatorLogEntry, IlluminatorProcessorApply, MapSpace,
+    NormalConvention, NormalParams, PixelMask, RectSelection, RgbaMap, TestLight, apply_bevel,
+    apply_brush, apply_illuminator_command, brush_falloff, emissive_layer_to_map,
+    encode_normal_map, erase_emissive, generate_illuminated_maps, height_from_rgba8,
+    height_gradient, height_to_normals, height_to_normal_map, height_to_relief_map, linear_to_srgb,
+    linear_to_srgb_u8, paint_emissive, require_destination_material, shade_maps, srgb_to_linear,
+    srgb_u8_to_linear,
 };
 pub use sprite_material::{
     ParsedSpriteMaterial, SpriteMaterialPreset, SpriteMaterialSpec, ensure_sprite_material_fields,
