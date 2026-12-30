@@ -1,11 +1,11 @@
 ---
 id: TASK-806
 title: Examinar el efecto de recogida sin cambiar la simulación
-status: In Progress
+status: Done
 assignee:
   - mcode-goal
 created_date: '2026-12-29T10:46:09Z'
-updated_date: '2026-12-30T07:31:28Z'
+updated_date: '2026-12-30T20:07:50Z'
 labels:
   - estudios-2d
   - efectos
@@ -58,3 +58,9 @@ Evidence on mcode/task-806 (HEAD e43a73a, from origin/main f8c3866): AC1 replay:
 
 ---
 <!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Receipts quick+contracts valid for HEAD 1a92af59e387 tree e0c9282d62e6; closed via scripts/backlog-close.mjs 2026-12-30. Integrado en origin/main dd669eb: rebasado a 1a92af59e38757516f2cc2890bd3b18367a73324 tree e0c9282d62e62c76a462d7403c882d61c6617eea6a45ddc7d43a85691ea2907a; quick+contracts PASS (bld); opensandbox-provider-tests NOT_RUN 16 tests (TASK189_TEST_OPENSANDBOX_URL not set), nunca PASS; focal re-ejecutada: pickup_effect_replay 3/3, gameplay-runtime 167 passed/1 ignored.
+<!-- SECTION:FINAL_SUMMARY:END -->
