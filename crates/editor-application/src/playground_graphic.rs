@@ -684,6 +684,13 @@ impl GraphicPlaygroundSession {
                 submitted_at_ms,
             } => self.run_publish(doc, experiment_id, variant_id, origin, actor, *submitted_at_ms),
             GraphicPlaygroundStep::PreviewChange { change_id } => {
+                // TASK-786 AC4: declared scope + authorized route.
+                let scope = self
+                    .change_sets
+                    .inspect(change_id)
+                    .and_then(|cs| cs.declared_scope().ok())
+                    .map(|s| serde_json::to_value(&s).expect("scope serializes"))
+                    .unwrap_or(serde_json::Value::Null);
                 let preview = self.change_sets.preview(doc, None, change_id, apply)?;
                 Ok(json!({
                     "change_id": preview.change_id,
@@ -691,6 +698,8 @@ impl GraphicPlaygroundSession {
                     "preview_revision": preview.preview_revision,
                     "diff": serde_json::to_value(&preview.diff).expect("diff serializes"),
                     "op_count": preview.inverses.len(),
+                    "scope": scope,
+                    "capability": "change_set.preview",
                 }))
             }
             GraphicPlaygroundStep::AnnotateEntity {
@@ -716,6 +725,13 @@ impl GraphicPlaygroundSession {
                 Ok(serde_json::to_value(&annotation).expect("annotation serializes"))
             }
             GraphicPlaygroundStep::ApplyChange { change_id } => {
+                // TASK-786 AC4: declared scope + authorized route.
+                let scope = self
+                    .change_sets
+                    .inspect(change_id)
+                    .and_then(|cs| cs.declared_scope().ok())
+                    .map(|s| serde_json::to_value(&s).expect("scope serializes"))
+                    .unwrap_or(serde_json::Value::Null);
                 let applied = self.change_sets.apply(doc, None, change_id, apply)?;
                 self.consumed.push(change_id.clone());
                 Ok(json!({
@@ -726,6 +742,8 @@ impl GraphicPlaygroundSession {
                     "op_count": applied.ops.len(),
                     "apply_lane": "graphic-port-apply",
                     "scene": scene_summary(doc),
+                    "scope": scope,
+                    "capability": "change_set.apply",
                 }))
             }
             GraphicPlaygroundStep::RejectChange { change_id } => {

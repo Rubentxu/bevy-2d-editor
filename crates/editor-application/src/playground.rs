@@ -644,6 +644,14 @@ impl PlaygroundSession {
             PlaygroundStep::PreviewChange { change_id } => {
                 let (_, doc) = service.open(path)?;
                 let catalog = service.load_catalog()?;
+                // TASK-786 AC4: the proposal's declared scope rides the
+                // receipt beside the capability route that produced it.
+                let scope = self
+                    .change_sets
+                    .inspect(change_id)
+                    .and_then(|cs| cs.declared_scope().ok())
+                    .map(|s| serde_json::to_value(&s).expect("scope serializes"))
+                    .unwrap_or(serde_json::Value::Null);
                 let preview =
                     self.change_sets
                         .preview(&doc, catalog.as_ref(), change_id, apply)?;
@@ -653,6 +661,8 @@ impl PlaygroundSession {
                     "preview_revision": preview.preview_revision,
                     "diff": serde_json::to_value(&preview.diff).expect("diff serializes"),
                     "op_count": preview.inverses.len(),
+                    "scope": scope,
+                    "capability": "change_set.preview",
                 }))
             }
             PlaygroundStep::AnnotateEntity {
@@ -691,6 +701,11 @@ impl PlaygroundSession {
                 // it is applied, so it must not apply twice.
                 // (Book removal cannot write the scene.)
                 self.change_sets.reject(change_id);
+                // TASK-786 AC4: declared scope + authorized route.
+                let scope = cs
+                    .declared_scope()
+                    .map(|s| serde_json::to_value(&s).expect("scope serializes"))
+                    .unwrap_or(serde_json::Value::Null);
                 Ok(json!({
                     "change_id": applied.change_id,
                     "base_revision": applied.base_revision,
@@ -698,6 +713,8 @@ impl PlaygroundSession {
                     "diff": serde_json::to_value(&applied.diff).expect("diff serializes"),
                     "op_count": applied.ops.len(),
                     "scene": info.to_json(),
+                    "scope": scope,
+                    "capability": "change_set.apply",
                 }))
             }
             PlaygroundStep::RejectChange { change_id } => {

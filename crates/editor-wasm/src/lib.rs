@@ -570,7 +570,10 @@ pub fn get_pending_change_set_ops(change_id: &str) -> Result<JsValue, JsValue> {
 /// stale proposal fails with the typed `ProposalError` JSON
 /// (`revision_conflict`, …) instead of previewing against moved state.
 ///
-/// Returns `{change_id, base_revision, preview_revision, diff}`.
+/// Returns `{change_id, base_revision, preview_revision, diff, scope,
+/// capability}` (TASK-786: `diff` carries per-component breakdowns;
+/// `scope` is the proposal's declared scope; `capability` names the
+/// authorized route, `change_set.preview`).
 /// Scene-command proposals only: importer asset ops keep their existing
 /// approval lane and fail the typed parse here, by design.
 ///
@@ -596,11 +599,18 @@ pub fn preview_pending_change_set(change_id: &str) -> Result<JsValue, JsValue> {
     let preview = service
         .preview_change_set(&doc, None, &cs, &apply)
         .map_err(|e| JsValue::from_str(&e.error_object().to_string()))?;
+    let scope = cs
+        .declared_scope()
+        .map(|s| serde_json::to_value(&s).unwrap_or(serde_json::Value::Null))
+        .unwrap_or(serde_json::Value::Null);
     let receipt = serde_json::json!({
         "change_id": preview.change_id,
         "base_revision": preview.base_revision,
         "preview_revision": preview.preview_revision,
         "diff": serde_json::to_value(&preview.diff).unwrap_or(serde_json::Value::Null),
+        // TASK-786 AC4: declared scope + authorized capability route.
+        "scope": scope,
+        "capability": "change_set.preview",
     });
     use serde::Serialize as _;
     receipt
@@ -874,6 +884,50 @@ fn approve_selected_ops_impl(change_id: &str, indices: &[usize]) -> Result<Strin
             )));
         }
     };
+
+    // TASK-786 AC3: a guarded proposal (stored base revision) whose
+    // observed document has moved — edited, or replaced by another
+    // scene/session — is expired: restore it untouched and refuse
+    // typed instead of writing over the newer state. Unguarded legacy
+    // proposals keep this lane's documented behaviour (nothing to
+    // compare). The check runs before any parse/dispatch decision so
+    // an expired approval applies nothing at all. The full-selection
+    // `approve_change_set` routes through this same impl, so both
+    // approval buttons inherit the guard.
+    if cs.base_revision.is_some() {
+        let doc =
+            with_session(|s| s.focused_scene().and_then(|f| f.doc().cloned())).flatten();
+        match doc {
+            Some(doc) => {
+                if let Err(e) = cs.check_base_revision(&doc) {
+                    restore_full_pending_change_set(change_id, &cs)?;
+                    return Err(JsValue::from_str(&approve_receipt_json(
+                        change_id,
+                        &[],
+                        Some((
+                            None,
+                            format!("Proposal expired: {}", e.message()),
+                            Some(e.code()),
+                        )),
+                        &cs.ops,
+                    )));
+                }
+            }
+            None => {
+                restore_full_pending_change_set(change_id, &cs)?;
+                return Err(JsValue::from_str(&approve_receipt_json(
+                    change_id,
+                    &[],
+                    Some((
+                        None,
+                        "Proposal expired: no active scene to verify the observed revision against; nothing was applied".to_string(),
+                        Some(ErrorCode::ServiceUnavailable),
+                    )),
+                    &cs.ops,
+                )));
+            }
+        }
+    }
 
     // Canonicalize the selection: kernel `partial_apply` sorts + dedups, so
     // this path must not double-apply duplicated indices; an empty approval
