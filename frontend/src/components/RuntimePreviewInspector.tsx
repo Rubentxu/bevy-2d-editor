@@ -464,8 +464,7 @@ export default function RuntimePreviewInspector({ onJumpToSource }: Props) {
           </tbody>
         </table>
         <p className="rpi-diag-gpu-note" data-testid="rpi-diag-gpu-note">
-          GPU time: not measured — no GPU figure is shown without a
-          measurement.
+          GPU time: not measured — no GPU figure is shown without a measurement.
         </p>
       </div>
 

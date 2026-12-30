@@ -60,7 +60,11 @@ eq(percentile([10, 1, 5, 3], 95), 10, "p95 of unsorted picks max rank");
 eq(percentile([10, 1, 5, 3], 50), 3, "p50 nearest-rank of 4 picks 2nd");
 const hundred = Array.from({ length: 100 }, (_, i) => i + 1);
 eq(percentile(hundred, 95), 95, "p95 of 1..100");
-eq(summarizeSamples([]), { n: 0, min: 0, p50: 0, p95: 0, max: 0 }, "empty summary");
+eq(
+  summarizeSamples([]),
+  { n: 0, min: 0, p50: 0, p95: 0, max: 0 },
+  "empty summary",
+);
 eq(
   summarizeSamples([5, 1, 9]),
   { n: 3, min: 1, p50: 5, p95: 9, max: 9 },
@@ -70,7 +74,11 @@ eq(
 // ── slow frames + response bytes ────────────────────────────────────
 
 eq(SLOW_FRAME_MS, 50, "slow-frame threshold is 50 ms");
-eq(countSlowFrames([10, 50, 50.01, 120, 16]), 2, "slow frames are strictly >50ms");
+eq(
+  countSlowFrames([10, 50, 50.01, 120, 16]),
+  2,
+  "slow frames are strictly >50ms",
+);
 eq(countSlowFrames([]), 0, "no frames, no slow frames");
 eq(responseBytes('{"a":1}'), 7, "string payload bytes = length");
 eq(responseBytes({ a: 1 }), 7, "object payload bytes = JSON length");
@@ -88,19 +96,32 @@ function phases(overrides: Partial<PhaseSnapshots> = {}): PhaseSnapshots {
   };
 }
 const base = phases();
-eq(attributeRegression(base, phases()), null, "identical windows: no attribution");
 eq(
-  attributeRegression(base, phases({ openMs: summarizeSamples([200, 220, 240]) }))?.phase,
+  attributeRegression(base, phases()),
+  null,
+  "identical windows: no attribution",
+);
+eq(
+  attributeRegression(
+    base,
+    phases({ openMs: summarizeSamples([200, 220, 240]) }),
+  )?.phase,
   "open",
   "open-cost doubling attributes to open",
 );
 eq(
-  attributeRegression(base, phases({ bridgeCalls: summarizeSamples([40, 50, 60]) }))?.phase,
+  attributeRegression(
+    base,
+    phases({ bridgeCalls: summarizeSamples([40, 50, 60]) }),
+  )?.phase,
   "bridge",
   "bridge-call explosion attributes to bridge",
 );
 eq(
-  attributeRegression(base, phases({ responseBytes: summarizeSamples([9000, 10000, 11000]) }))?.phase,
+  attributeRegression(
+    base,
+    phases({ responseBytes: summarizeSamples([9000, 10000, 11000]) }),
+  )?.phase,
   "bytes",
   "payload growth attributes to bytes",
 );
@@ -110,7 +131,10 @@ eq(
   "slow-frame growth attributes to slowFrames",
 );
 eq(
-  attributeRegression(base, phases({ openMs: summarizeSamples([102, 112, 122]) })),
+  attributeRegression(
+    base,
+    phases({ openMs: summarizeSamples([102, 112, 122]) }),
+  ),
   null,
   "sub-5% wobble is noise, not attributed",
 );
@@ -141,7 +165,11 @@ eq(
   });
   untrack();
   untrack();
-  eq(ledger.activeCount("inspector:poll-timer"), 1, "double untrack is a no-op");
+  eq(
+    ledger.activeCount("inspector:poll-timer"),
+    1,
+    "double untrack is a no-op",
+  );
   eq(runs, 11, "untrack does not run the teardown");
 
   ledger.track("inspector:poll-timer", () => {
@@ -189,8 +217,16 @@ eq(
     "no studio labels remain in the ledger",
   );
 
-  rec.recordInspectorRefresh({ responseBytes: 1234, frameTimeMs: 16, nowMs: 1000 });
-  rec.recordInspectorRefresh({ responseBytes: 1250, frameTimeMs: 80, nowMs: 2000 });
+  rec.recordInspectorRefresh({
+    responseBytes: 1234,
+    frameTimeMs: 16,
+    nowMs: 1000,
+  });
+  rec.recordInspectorRefresh({
+    responseBytes: 1250,
+    frameTimeMs: 80,
+    nowMs: 2000,
+  });
   const snap2 = rec.snapshot();
   eq(snap2.inspectorRefreshCount, 2, "inspector refreshes counted");
   eq(snap2.responseBytes.p95, 1250, "response bytes summarized");

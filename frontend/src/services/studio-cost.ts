@@ -52,9 +52,7 @@ export function percentile(values: readonly number[], p: number): number {
   return sorted[rank - 1] as number;
 }
 
-export function summarizeSamples(
-  values: readonly number[],
-): SampleSummary {
+export function summarizeSamples(values: readonly number[]): SampleSummary {
   if (values.length === 0) {
     return { n: 0, min: 0, p50: 0, p95: 0, max: 0 };
   }
@@ -116,11 +114,7 @@ export function attributeRegression(
   candidate: PhaseSnapshots,
 ): RegressionAttribution | null {
   const candidates: RegressionAttribution[] = [];
-  const consider = (
-    phase: CostPhase,
-    base: number,
-    cand: number,
-  ): void => {
+  const consider = (phase: CostPhase, base: number, cand: number): void => {
     if (base <= 0 && cand <= 0) return;
     const relativeIncrease = base > 0 ? (cand - base) / base : cand;
     if (relativeIncrease <= REGRESSION_EPSILON) return;
@@ -135,11 +129,7 @@ export function attributeRegression(
   consider("open", baseline.openMs.p95, candidate.openMs.p95);
   consider("bridge", baseline.bridgeCalls.p95, candidate.bridgeCalls.p95);
   consider("bytes", baseline.responseBytes.p95, candidate.responseBytes.p95);
-  consider(
-    "slowFrames",
-    baseline.slowFrames,
-    candidate.slowFrames,
-  );
+  consider("slowFrames", baseline.slowFrames, candidate.slowFrames);
   if (candidates.length === 0) return null;
   candidates.sort((a, b) => b.relativeIncrease - a.relativeIncrease);
   return candidates[0] as RegressionAttribution;
@@ -305,10 +295,14 @@ export class StudioCostRecorder {
       alternations: input.alternations,
       measuredAt: input.measuredAtIso,
       unit: {
-        openMs: "milliseconds from studio invocation to first painted frame (requestAnimationFrame in StudioWindow)",
-        bridgeCalls: "typed bridge-lane calls (callBridge/callBridgeSync in bridge-call.ts) issued between studio open and close",
-        responseBytes: "bytes of JSON.stringify length of the inspector metrics+mapping payloads per refresh",
-        frameTimeMs: "preview frame time reported by get_preview_metrics_wasm; slow frame = frameTimeMs > 50",
+        openMs:
+          "milliseconds from studio invocation to first painted frame (requestAnimationFrame in StudioWindow)",
+        bridgeCalls:
+          "typed bridge-lane calls (callBridge/callBridgeSync in bridge-call.ts) issued between studio open and close",
+        responseBytes:
+          "bytes of JSON.stringify length of the inspector metrics+mapping payloads per refresh",
+        frameTimeMs:
+          "preview frame time reported by get_preview_metrics_wasm; slow frame = frameTimeMs > 50",
       },
       initialOpenMs: snap.initialOpenMs,
       hotOpenMs: snap.hotOpenMs,
