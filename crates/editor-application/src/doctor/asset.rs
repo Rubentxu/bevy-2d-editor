@@ -58,7 +58,7 @@ pub fn check_all(
     let _ = config;
 }
 
-fn check_document_references(snapshot: &DoctorSnapshot, measured: &mut Vec<Finding>) {
+pub(super) fn check_document_references(snapshot: &DoctorSnapshot, measured: &mut Vec<Finding>) {
     let Some(document) = &snapshot.document else {
         return;
     };

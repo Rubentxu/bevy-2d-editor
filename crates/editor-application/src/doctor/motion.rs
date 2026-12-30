@@ -39,36 +39,7 @@ pub fn check_rig_studio(
         return;
     };
     let skeleton = &def.skeleton;
-    // Dangling clip tracks (measured reference integrity).
-    let bone_ids: BTreeSet<&str> = skeleton.bones.iter().map(|b| b.id.as_str()).collect();
-    for clip in &inst.clips {
-        for track in &clip.tracks {
-            if !bone_ids.contains(track.bone.as_str()) {
-                measured.push(
-                    Finding::measured(
-                        DoctorCategory::DanglingReference,
-                        clip_artifact(clip),
-                        Some(Measurement {
-                            value: 1.0,
-                            unit: "missing_refs".to_string(),
-                            threshold: Some(0.0),
-                        }),
-                        format!(
-                            "clip '{}' track bone '{bone}' scanned against skeleton bones",
-                            clip.name,
-                            bone = track.bone
-                        ),
-                        "clip track references a bone that does not exist in the skeleton",
-                    )
-                    .with_subkey(track.bone.as_str())
-                    .with_related(vec![ArtifactRef::new(
-                        ArtifactKind::Bone,
-                        track.bone.as_str(),
-                    )]),
-                );
-            }
-        }
-    }
+    check_clip_references(rig, measured);
     for clip in &inst.clips {
         check_clip(
             skeleton,
@@ -100,6 +71,51 @@ pub fn check_rig_studio(
             foot_contacts(skeleton, &inst.pose, &terrain, config.contact_tolerance)
         {
             push_penetration(measured, &contacts, config, "studio current pose");
+        }
+    }
+}
+
+/// Dangling clip tracks only (TASK-787): every clip track whose
+/// bone is absent from the selected skeleton, as a measured
+/// `DanglingReference` finding whose related ref is the missing
+/// bone. Factored out of [`check_rig_studio`] so the scoped
+/// reference-integrity revalidation can run it without sampling.
+pub fn check_clip_references(rig: &RigStudioState, measured: &mut Vec<Finding>) {
+    let Some((def, inst)) = rig.selected_pair() else {
+        return;
+    };
+    let bone_ids: BTreeSet<&str> = def
+        .skeleton
+        .bones
+        .iter()
+        .map(|b| b.id.as_str())
+        .collect();
+    for clip in &inst.clips {
+        for track in &clip.tracks {
+            if !bone_ids.contains(track.bone.as_str()) {
+                measured.push(
+                    Finding::measured(
+                        DoctorCategory::DanglingReference,
+                        clip_artifact(clip),
+                        Some(Measurement {
+                            value: 1.0,
+                            unit: "missing_refs".to_string(),
+                            threshold: Some(0.0),
+                        }),
+                        format!(
+                            "clip '{}' track bone '{bone}' scanned against skeleton bones",
+                            clip.name,
+                            bone = track.bone
+                        ),
+                        "clip track references a bone that does not exist in the skeleton",
+                    )
+                    .with_subkey(track.bone.as_str())
+                    .with_related(vec![ArtifactRef::new(
+                        ArtifactKind::Bone,
+                        track.bone.as_str(),
+                    )]),
+                );
+            }
         }
     }
 }

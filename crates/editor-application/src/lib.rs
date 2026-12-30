@@ -66,9 +66,11 @@ pub use discovery::{
 };
 pub use doctor::{
     ArtifactKind, ArtifactRef, CorrectionAuthorization, CorrectionKind, CorrectionOutcome,
-    CorrectionRecord, DoctorCategory, DoctorConfig, DoctorError, DoctorImpact, DoctorMethod,
-    DoctorQuery, DoctorReport, DoctorSnapshot, Finding, FindingClass, FindingSeverity, Measurement,
-    apply_corrections, apply_doctor_command, diagnose, diagnose_document, impact_of,
+    CorrectionRecord, DiagnosticIdentity, DoctorCategory, DoctorConfig, DoctorError, DoctorImpact,
+    DoctorMethod, DoctorQuery, DoctorReport, DoctorSnapshot, Finding, FindingClass,
+    FindingSeverity, Measurement, apply_corrections, apply_doctor_command, diagnose,
+    diagnose_dangling_references, diagnose_document, document_revision, finding_to_validation_issue,
+    impact_of,
 };
 pub use experiments::{
     CancelOutcome, ExperimentBudget, ExperimentError, ExperimentService, ExperimentSpec,

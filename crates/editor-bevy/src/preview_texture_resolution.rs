@@ -384,14 +384,14 @@ pub(super) fn resolve_sprite_image_with(
         // unreferenced and the sprite later references it again.
         // `SpriteDiagnostics::record_image` dedupes by asset.
         let error = error.clone();
-        diagnostics.record_image(asset, &error);
+        diagnostics.record_image_with_entity(entity_label, asset, &error);
         return None;
     }
     let bytes = match read_bytes(asset) {
         Ok(bytes) => bytes,
         Err(error) => {
             warn_sprite_image_failure(asset, entity_label, &error);
-            diagnostics.record_image(asset, &error);
+            diagnostics.record_image_with_entity(entity_label, asset, &error);
             cache.failures.insert(asset.to_string(), error);
             return None;
         }
@@ -415,7 +415,7 @@ pub(super) fn resolve_sprite_image_with(
         }
         Err(error) => {
             warn_sprite_image_failure(asset, entity_label, &error);
-            diagnostics.record_image(asset, &error);
+            diagnostics.record_image_with_entity(entity_label, asset, &error);
             cache.failures.insert(asset.to_string(), error);
             None
         }

@@ -1142,6 +1142,12 @@ pub fn get_validation_issues_wasm() -> Result<String, JsValue> {
             affected_entity_id: None,
             affected_asset_id: cw.asset_id,
             affected_scene_id: None,
+            affected_component_type_id: None,
+            affected_field_path: None,
+            resource_ref: None,
+            holder_ref: None,
+            revision: None,
+            cause: None,
         });
     }
 
@@ -1200,12 +1206,39 @@ pub fn get_validation_issues_wasm() -> Result<String, JsValue> {
                         affected_entity_id: ew.entity_stable_id,
                         affected_asset_id: None,
                         affected_scene_id: Some(doc.scene_id.clone()),
+                        affected_component_type_id: None,
+                        affected_field_path: None,
+                        resource_ref: None,
+                        holder_ref: None,
+                        revision: None,
+                        cause: None,
                     });
                 }
             }
             Err(_) => {
                 // Export failed — skip export warnings for this poll
             }
+        }
+
+        // 2b. Doctor dangling references (TASK-787): reference
+        // integrity only — entity parents/collider owners from the
+        // Asset Doctor and clip-track bonds from the Motion Doctor
+        // — projected through the shared diagnostic identity, so
+        // the view and the agentic `editor-doctor-cli check` show
+        // the same code, resource, revision and cause. Re-running
+        // this scope after a fix retires exactly the corrected
+        // reference; ids are stable across polls so the view can
+        // return to the same diagnostic after opening its resource.
+        let doctor_revision = editor_application::doctor::document_revision(&doc);
+        let snapshot =
+            editor_application::doctor::DoctorSnapshot::from_document(doc.clone());
+        let dangling = editor_application::doctor::diagnose_dangling_references(&snapshot);
+        for finding in &dangling.measured {
+            issues.push(editor_application::doctor::finding_to_validation_issue(
+                finding,
+                &doctor_revision,
+                Some(&doc.scene_id),
+            ));
         }
     }
 
@@ -1226,6 +1259,12 @@ pub fn get_validation_issues_wasm() -> Result<String, JsValue> {
                     affected_entity_id: None,
                     affected_asset_id: Some(asset.asset_id.clone()),
                     affected_scene_id: None,
+                    affected_component_type_id: None,
+                    affected_field_path: None,
+                    resource_ref: None,
+                    holder_ref: None,
+                    revision: None,
+                    cause: None,
                 });
             }
         }

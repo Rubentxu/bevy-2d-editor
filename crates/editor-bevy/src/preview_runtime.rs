@@ -373,6 +373,13 @@ impl SpriteDiagnostics {
         self.registry.record_image(asset, error);
     }
 
+    /// TASK-787: like [`Self::record_image`] but naming the
+    /// referencing entity, so the validation view can open the
+    /// holder entity by reference instead of the missing asset.
+    pub(crate) fn record_image_with_entity(&mut self, entity: &str, asset: &str, error: &str) {
+        self.registry.record_image_with_entity(entity, asset, error);
+    }
+
     pub(crate) fn clear_image(&mut self, asset: &str) {
         self.registry.clear_image(asset);
     }

@@ -24,6 +24,13 @@ pub struct SpriteImageDiagnostic {
     pub asset: String,
     /// Underlying resolution error (e.g. store entry-not-found).
     pub error: String,
+    /// Entity label whose Sprite2D referenced the asset when the
+    /// failure was first recorded (TASK-787): the resolvable holder
+    /// the validation view opens by reference. Empty for records
+    /// published before the field existed (serde default keeps the
+    /// pre-TASK-787 JSON byte-identical in that case).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub entity: String,
 }
 
 /// Effective texture-profile outcome for one asset, surfaced to JS probes.
@@ -87,6 +94,7 @@ mod tests {
         let image = SpriteImageDiagnostic {
             asset: "hero.png".to_string(),
             error: "entry not found: resources/hero.png".to_string(),
+            entity: String::new(),
         };
         assert_eq!(
             serde_json::to_string(&image).unwrap(),

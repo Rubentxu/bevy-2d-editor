@@ -58,10 +58,23 @@ impl ImageProfileDiagnostics {
     /// Record one failed resolution. Deduplicated by asset: a second
     /// failure of the same image leaves the existing entry untouched.
     pub(crate) fn record_image(&mut self, asset: &str, error: &str) {
-        if !self.image.iter().any(|x| x.asset == asset) {
+        self.record_image_with_entity("", asset, error);
+    }
+
+    /// Record one failed resolution naming the referencing entity
+    /// (TASK-787). Deduplicated by asset like [`Self::record_image`];
+    /// a later record fills the entity of an entry that has none yet,
+    /// so the view keeps a resolvable holder to open by reference.
+    pub(crate) fn record_image_with_entity(&mut self, entity: &str, asset: &str, error: &str) {
+        if let Some(existing) = self.image.iter_mut().find(|x| x.asset == asset) {
+            if existing.entity.is_empty() && !entity.is_empty() {
+                existing.entity = entity.to_string();
+            }
+        } else {
             self.image.push(SpriteImageDiagnostic {
                 asset: asset.to_string(),
                 error: error.to_string(),
+                entity: entity.to_string(),
             });
         }
     }
@@ -137,6 +150,7 @@ mod tests {
             SpriteImageDiagnostic {
                 asset: "hero.png".to_string(),
                 error: "entry not found: resources/hero.png".to_string(),
+                entity: String::new(),
             }
         );
     }
@@ -157,6 +171,7 @@ mod tests {
             vec![SpriteImageDiagnostic {
                 asset: "broken.png".to_string(),
                 error: "entry not found: resources/broken.png".to_string(),
+                entity: String::new(),
             }]
         );
         // Clearing the image warning must not touch profile outcomes.

@@ -207,14 +207,32 @@ fn run_check(opts: &HashMap<String, String>) -> DoctorExecResult {
         Ok(full_report) => {
             let report = full_report.query(&query);
             let code = if report.is_clean_measured() { 0 } else { 1 };
+            // TASK-787: the agentic identity of each finding in the
+            // filtered report (measured section then judgment
+            // section, the order the report itself lists), stamped
+            // with the diagnosed document's revision — the same
+            // derivation and token the editor view presents.
+            let revision = snapshot
+                .document
+                .as_ref()
+                .map(crate::doctor::document_revision)
+                .unwrap_or_default();
+            let diagnostics: Vec<_> = report
+                .measured
+                .iter()
+                .chain(report.judgment.iter())
+                .map(|f| f.diagnostic_identity(&revision))
+                .collect();
             ok(
                 json!({
                     "ok": true,
                     "command": "check",
                     "filtered": !query.is_empty(),
+                    "revision": revision,
                     "measured_count": report.measured_count(),
                     "judgment_count": report.judgment_count(),
                     "report": serde_json::to_value(&report).expect("report serializes"),
+                    "diagnostics": serde_json::to_value(&diagnostics).expect("diagnostics serialize"),
                 }),
                 code,
             )

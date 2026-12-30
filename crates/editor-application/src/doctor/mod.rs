@@ -68,6 +68,7 @@ use editor_model::document::SceneDocument;
 use editor_model::recipes::RecipeRegistry;
 use editor_model::rig_motion::{DEFAULT_CONTACT_TOLERANCE, Terrain};
 use editor_model::texture_set::TextureSet;
+use editor_model::validation::{ValidationCategory, ValidationIssue, ValidationSeverity};
 use serde::{Deserialize, Serialize};
 
 use crate::extension::asset_factory::CandidateRecord;
@@ -553,6 +554,63 @@ impl Finding {
         self.related = related;
         self
     }
+
+    /// The shared diagnostic identity of this finding (TASK-787):
+    /// the one derivation both the agentic doctor query
+    /// (`doctor_cli`) and the editor view (Validation Center via
+    /// [`finding_to_validation_issue`]) read, so code, resource,
+    /// revision and cause cannot drift between surfaces.
+    pub fn diagnostic_identity(&self, revision: &str) -> DiagnosticIdentity {
+        let resource = self.related.first().cloned();
+        let mut issue_id = format!(
+            "doctor-{}-{}",
+            self.category.as_str(),
+            self.artifact.describe()
+        );
+        if !self.subkey.is_empty() {
+            issue_id.push('[');
+            issue_id.push_str(&self.subkey);
+            issue_id.push(']');
+        }
+        if let Some(resource) = &resource {
+            issue_id.push_str("->");
+            issue_id.push_str(&resource.describe());
+        }
+        DiagnosticIdentity {
+            issue_id,
+            code: self.category.as_str().to_string(),
+            resource,
+            holder: self.artifact.clone(),
+            revision: revision.to_string(),
+            cause: self.evidence.clone(),
+        }
+    }
+}
+
+/// One finding's identity as the agentic query and the view both
+/// present it (TASK-787): stable issue id, machine code, the
+/// resource the diagnostic points at (the missing target of a
+/// dangling reference, else the holder), the holder artifact, the
+/// diagnosed revision, and the measured cause (the finding's
+/// evidence, verbatim).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiagnosticIdentity {
+    /// Stable across polls/re-diagnoses of equal inputs, so a view
+    /// can return to the same diagnostic after opening its resource.
+    pub issue_id: String,
+    /// Machine-readable category token (`DoctorCategory::as_str`).
+    pub code: String,
+    /// Resource to open by reference; `None` when the finding
+    /// implicates only its holder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resource: Option<ArtifactRef>,
+    /// Artifact holding the defect / broken reference.
+    pub holder: ArtifactRef,
+    /// Revision token of the diagnosed document (see
+    /// [`document_revision`]).
+    pub revision: String,
+    /// Measured cause trail (the finding's evidence).
+    pub cause: String,
 }
 
 /// The full diagnostic report: Measured and Judgment findings in
@@ -918,6 +976,134 @@ pub fn diagnose(
 pub fn diagnose_document(document: &SceneDocument) -> DoctorReport {
     let snapshot = DoctorSnapshot::from_document(document.clone());
     diagnose(&snapshot, &DoctorConfig::default()).expect("default doctor config is valid")
+}
+
+/// Revision token of a document (TASK-787): a stable fingerprint
+/// of its normalized JSON value (object keys sorted recursively).
+/// The agentic CLI re-reads the document from its stored JSON
+/// file while the view diagnoses the in-memory session document;
+/// normalizing through the JSON value makes both representations
+/// hash identically. Equal documents yield equal tokens on every
+/// surface, and any edit — including the fix for a diagnosed
+/// defect — yields a new token, so a stale observation is
+/// recognizable as such.
+pub fn document_revision(document: &SceneDocument) -> String {
+    use std::hash::{Hash, Hasher as _};
+    fn normalized(value: &serde_json::Value, out: &mut String) {
+        match value {
+            serde_json::Value::Object(map) => {
+                let mut keys: Vec<&String> = map.keys().collect();
+                keys.sort();
+                out.push('{');
+                for (i, key) in keys.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    out.push_str(
+                        &serde_json::to_string(key).expect("object key serializes"),
+                    );
+                    out.push(':');
+                    normalized(&map[*key], out);
+                }
+                out.push('}');
+            }
+            serde_json::Value::Array(items) => {
+                out.push('[');
+                for (i, item) in items.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    normalized(item, out);
+                }
+                out.push(']');
+            }
+            serde_json::Value::Number(number) => {
+                if let Some(int) = number.as_i64() {
+                    out.push_str(&int.to_string());
+                } else if let Some(float) = number.as_f64() {
+                    // Quantize: an f32 authored value held in memory
+                    // as f64 (...727) and the same value re-read from
+                    // JSON text (...728) differ in the last ulp;
+                    // 7-decimal quantization makes the two
+                    // representations hash identically while any
+                    // real edit still moves the token.
+                    let mut text = format!("{float:.7}");
+                    while text.contains('.') && text.ends_with('0') {
+                        text.pop();
+                    }
+                    if text.ends_with('.') {
+                        text.pop();
+                    }
+                    out.push_str(&text);
+                } else {
+                    out.push_str(&number.to_string());
+                }
+            }
+            other => out.push_str(
+                &serde_json::to_string(other).expect("json value serializes"),
+            ),
+        }
+    }
+    let value = serde_json::to_value(document).expect("document serializes to JSON");
+    let mut text = String::new();
+    normalized(&value, &mut text);
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut hasher);
+    format!("rev-{:016x}", hasher.finish())
+}
+
+/// Reference-integrity diagnosis only (TASK-787): document
+/// references (entity parents, collider owners) and motion clip
+/// track bonds, without the sampling checks. This is the scoped
+/// revalidation unit the editor view polls: re-running it after a
+/// fix reports exactly the still-broken references — the corrected
+/// one is retired, unrelated ones remain.
+pub fn diagnose_dangling_references(snapshot: &DoctorSnapshot) -> DoctorReport {
+    let mut measured = Vec::new();
+    asset::check_document_references(snapshot, &mut measured);
+    if let Some(document) = &snapshot.document {
+        if let Some(rig) = document.rig_studio() {
+            motion::check_clip_references(&rig, &mut measured);
+        }
+    }
+    DoctorReport::new(measured, Vec::new())
+}
+
+/// Project one finding onto the shared validation-issue shape the
+/// editor view consumes (TASK-787). Code, resource, revision and
+/// cause come from the same [`Finding::diagnostic_identity`] the
+/// agentic query emits; the message is the finding's own.
+pub fn finding_to_validation_issue(
+    finding: &Finding,
+    revision: &str,
+    scene_id: Option<&str>,
+) -> ValidationIssue {
+    let identity = finding.diagnostic_identity(revision);
+    let holder = &finding.artifact;
+    ValidationIssue {
+        id: identity.issue_id.clone(),
+        severity: match finding.class {
+            FindingClass::Measured => ValidationSeverity::Error,
+            FindingClass::Judgment => ValidationSeverity::Warning,
+        },
+        category: ValidationCategory::Other,
+        code: identity.code.clone(),
+        message: finding.message.clone(),
+        affected_entity_id: (holder.kind == ArtifactKind::Entity).then(|| holder.id.clone()),
+        affected_asset_id: match holder.kind {
+            ArtifactKind::AssetInput | ArtifactKind::Candidate | ArtifactKind::Derivative => {
+                Some(holder.id.clone())
+            }
+            _ => None,
+        },
+        affected_scene_id: scene_id.map(str::to_string),
+        affected_component_type_id: None,
+        affected_field_path: None,
+        resource_ref: identity.resource.as_ref().map(|r| r.describe()),
+        holder_ref: Some(holder.describe()),
+        revision: Some(revision.to_string()),
+        cause: Some(finding.evidence.clone()),
+    }
 }
 
 /// Declared snake_case style for names (Judgment checks): lowercase
