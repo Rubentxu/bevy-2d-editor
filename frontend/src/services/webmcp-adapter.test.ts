@@ -1129,6 +1129,10 @@ const EXPECTED_TOOL_NAMES_SORTED = [
   "entity.reparent",
   "entity.templates",
   "inspect",
+  "logic.apply_command",
+  "logic.bind",
+  "logic.open",
+  "logic.validate",
   "playground.run",
   "playground.snapshot",
   "rig.edit_clip_rotation_key",
@@ -1155,7 +1159,7 @@ async function main(): Promise<void> {
     derived,
     "catalog: generated entries equal capabilities.json derivation (order + passport ids)",
   );
-  eq(derived.length, 38, "catalog: 38 derived tools");
+  eq(derived.length, 42, "catalog: 42 derived tools");
 
   const session = makeFakeBridge();
   const gateway = createEditorGateway(session.bridge);
@@ -1219,7 +1223,7 @@ async function main(): Promise<void> {
   eq(
     [...client.tools.keys()].sort(),
     EXPECTED_TOOL_NAMES_SORTED,
-    "supported: exactly 43 tools registered (38 derived + 5 TASK-589 session build)",
+    "supported: exactly 47 tools registered (42 derived + 5 TASK-589 session build)",
   );
   eq(
     adapter.tools().length,
@@ -1228,27 +1232,27 @@ async function main(): Promise<void> {
   );
   eq(
     client.registerCalls,
-    43,
-    "supported: one registration per tool (38 derived + 5 session)",
+    47,
+    "supported: one registration per tool (42 derived + 5 session)",
   );
   eq(adapter.register(), true, "supported: second register() idempotent");
-  eq(client.tools.size, 43, "supported: still 43 tools after re-register");
+  eq(client.tools.size, 47, "supported: still 47 tools after re-register");
   eq(
     client.registerCalls,
-    43,
+    47,
     "supported: re-register made no duplicate registrations",
   );
 
   // discover / describe / capabilities.list over the derived catalog.
-  // TASK-628: 43 tools now exceed the default 20-item page; ask
+  // TASK-628: 47 tools now exceed the default 20-item page; ask
   // for one full page so the derivation checks below see every
   // derived entry (total is asserted separately).
   const discovered = await client.executeTool("discover", { limit: 100 });
   eq(discovered.ok, true, "discover: ok");
   eq(
     discovered.total,
-    43,
-    "discover: total 43 tools (38 derived + 5 session build)",
+    47,
+    "discover: total 47 tools (42 derived + 5 session build)",
   );
   check(
     (discovered.items as Array<Record<string, unknown>>).some(
@@ -1309,8 +1313,8 @@ async function main(): Promise<void> {
   eq(listed.ok, true, "capabilities.list: ok");
   eq(
     listed.total,
-    43,
-    "capabilities.list: total 43 (38 derived + 5 session build)",
+    47,
+    "capabilities.list: total 47 (42 derived + 5 session build)",
   );
   eq(
     (listed.items as Array<Record<string, unknown>>)[0].id,
@@ -2540,7 +2544,7 @@ async function main(): Promise<void> {
     "dispose: client tool registry empty (signal abort)",
   );
   eq(adapter.register(), true, "re-register after dispose: true");
-  eq(client.tools.size, 43, "re-register after dispose: 43 tools again");
+  eq(client.tools.size, 47, "re-register after dispose: 47 tools again");
   const rediscovered = await client.executeTool("discover", {});
   eq(rediscovered.ok, true, "re-register: tools callable again");
   adapter.dispose();
@@ -2632,7 +2636,7 @@ async function main(): Promise<void> {
   );
   eq(
     deferredCtx.tools.size,
-    43,
+    47,
     "TASK-499: generation 1 tools present while its promise is pending",
   );
   eq(
@@ -2642,14 +2646,14 @@ async function main(): Promise<void> {
   );
   eq(
     deferredCtx.registerCalls,
-    43,
+    47,
     "TASK-499: pending re-register made no duplicate registrations",
   );
   genAdapter.dispose();
   eq(deferredCtx.tools.size, 0, "TASK-499: dispose empties generation 1");
   eq(genAdapter.register(), true, "TASK-499: generation 2 register() true");
-  eq(deferredCtx.tools.size, 43, "TASK-499: generation 2 registers 43 tools");
-  const gen2Signals = deferredCtx.signals.slice(43);
+  eq(deferredCtx.tools.size, 47, "TASK-499: generation 2 registers 47 tools");
+  const gen2Signals = deferredCtx.signals.slice(47);
   deferredCtx.deferred[0].reject(
     new Error("late generation-1 registration failure"),
   );
@@ -2661,7 +2665,7 @@ async function main(): Promise<void> {
   );
   eq(
     deferredCtx.tools.size,
-    43,
+    47,
     "TASK-499: current generation tools survive a superseded rejection",
   );
   const gen2Discover = await deferredCtx.executeTool("discover", {});
@@ -2682,7 +2686,7 @@ async function main(): Promise<void> {
   genAdapter.dispose();
   const signalsBeforeGen4 = deferredCtx.signals.length;
   eq(genAdapter.register(), true, "TASK-499: generation 4 register() true");
-  eq(deferredCtx.tools.size, 43, "TASK-499: generation 4 registers 43 tools");
+  eq(deferredCtx.tools.size, 47, "TASK-499: generation 4 registers 47 tools");
   const gen4Signals = deferredCtx.signals.slice(signalsBeforeGen4);
   deferredCtx.deferred[1].resolve();
   await flushMicrotasks();
@@ -2692,7 +2696,7 @@ async function main(): Promise<void> {
   );
   eq(
     deferredCtx.tools.size,
-    43,
+    47,
     "TASK-499: current generation tools survive a superseded resolution",
   );
   genAdapter.dispose();
@@ -2713,7 +2717,7 @@ async function main(): Promise<void> {
   );
   eq(
     failingCtx.tools.size,
-    43,
+    47,
     "TASK-499: tools present before the current generation failure",
   );
   failingCtx.deferred[0].reject(
@@ -2737,8 +2741,8 @@ async function main(): Promise<void> {
   );
   eq(
     failingCtx.tools.size,
-    43,
-    "TASK-499: recovered generation registers 43 tools",
+    47,
+    "TASK-499: recovered generation registers 47 tools",
   );
   const recovered = await failingCtx.executeTool("discover", {});
   eq(recovered.ok, true, "TASK-499: recovered tools are callable");
@@ -2770,8 +2774,8 @@ async function main(): Promise<void> {
   );
   eq(
     syncCtx.tools.size,
-    43,
-    "TASK-499: recovered generation registers 43 tools after synchronous failure",
+    47,
+    "TASK-499: recovered generation registers 47 tools after synchronous failure",
   );
   syncAdapter.dispose();
 
@@ -6305,6 +6309,844 @@ async function main(): Promise<void> {
     animFocused = true;
 
     animAdapter.dispose();
+  }
+
+  // ── TASK-797: logic lane (logic.open / logic.validate /
+  // logic.apply_command / logic.bind) over the open graphic
+  // session. The fake bridge below mirrors the Rust logic lane
+  // semantics (`logic_lane`): catalog target resolution,
+  // focused-graph session identity, graph + scene revision CAS,
+  // the shared LogicPublicError projection messages, and the
+  // editor.LogicBinding write. Real-browser evidence lives in
+  // tests/webmcp-real-session.spec.ts; this node proof pins the
+  // adapter accreditation logic against Rust-shaped envelopes.
+  {
+    const logicCatalog = WEBMCP_CATALOG.filter((entry) =>
+      entry.toolName.startsWith("logic."),
+    ).map((entry) => entry.toolName);
+    eq(
+      logicCatalog,
+      ["logic.open", "logic.validate", "logic.apply_command", "logic.bind"],
+      "797 catalog: exactly the four logic WebMCP tools (inventory order)",
+    );
+    eq(
+      WEBMCP_CATALOG.find((entry) => entry.toolName === "logic.open")
+        ?.requiredPermission,
+      "project.read",
+      "797 catalog: logic.open is project.read",
+    );
+    eq(
+      WEBMCP_CATALOG.find((entry) => entry.toolName === "logic.apply_command")
+        ?.requiredPermission,
+      "project.external-write",
+      "797 catalog: logic.apply_command requires external-write",
+    );
+    check(
+      !WEBMCP_CATALOG.some((entry) =>
+        [
+          "logic.create",
+          "logic.list",
+          "logic.node_types",
+          "logic.add_node",
+          "logic.remove_node",
+          "logic.set_node_field",
+          "logic.connect",
+          "logic.disconnect",
+          "logic.unbind",
+        ].includes(entry.toolName),
+      ),
+      "797 catalog: remaining logic ops stay off the WebMCP surface",
+    );
+
+    interface FakeLogicNode {
+      node_id: string;
+      role: string;
+      node_type_id: string;
+      field_values: Record<string, unknown>;
+    }
+    interface FakeLogicEdge {
+      from_node: string;
+      from_port: string;
+      to_node: string;
+      to_port: string;
+    }
+    interface FakeLogicDoc {
+      asset_id: string;
+      logical_path: string;
+      version: number;
+      mutations: number;
+      nodes: FakeLogicNode[];
+      edges: FakeLogicEdge[];
+    }
+    interface FakeLogicComponent {
+      type_id: string;
+      values: Record<string, unknown>;
+    }
+    interface FakeLogicEntity {
+      id: string;
+      components: FakeLogicComponent[];
+    }
+    const logicDocs = new Map<string, FakeLogicDoc>();
+    const seedLogicDoc = (path: string, assetId: string): void => {
+      logicDocs.set(path, {
+        asset_id: assetId,
+        logical_path: path,
+        version: 1,
+        mutations: 0,
+        nodes: [],
+        edges: [],
+      });
+    };
+    seedLogicDoc("logic/a797", "lga_a797");
+    seedLogicDoc("logic/b797", "lga_b797");
+    let focusedLogicPath: string | null = null;
+    const logicScene = {
+      scene_id: "t797-scene",
+      mutations: 0,
+      entities: [
+        { id: "t797-actor", components: [] as FakeLogicComponent[] },
+        { id: "t797-bystander", components: [] as FakeLogicComponent[] },
+      ] as FakeLogicEntity[],
+    };
+    const logicGraphRevisionOf = (doc: FakeLogicDoc): string =>
+      `${doc.asset_id}@${doc.mutations}`;
+    const logicSceneRevisionOf = (): string =>
+      `${logicScene.scene_id}@${logicScene.mutations}`;
+    const normalizeLogicPath = (path: string): string =>
+      path
+        .trim()
+        .toLowerCase()
+        .replace(/\\/g, "/")
+        .replace(/\/{2,}/g, "/")
+        .replace(/^\/+|\/+$/g, "");
+    const logicGraphSummary = (doc: FakeLogicDoc): Record<string, unknown> => ({
+      asset_id: doc.asset_id,
+      logical_path: doc.logical_path,
+      version: doc.version,
+      builtin: false,
+      node_count: doc.nodes.length,
+      edge_count: doc.edges.length,
+    });
+    const logicGraphState = (doc: FakeLogicDoc): Record<string, unknown> => ({
+      asset_id: doc.asset_id,
+      logical_path: doc.logical_path,
+      version: doc.version,
+      builtin: false,
+      nodes: doc.nodes.map((node) => ({ ...node })),
+      edges: doc.edges.map((edge) => ({ ...edge })),
+    });
+    const logicSceneState = (): Record<string, unknown> => ({
+      scene_id: logicScene.scene_id,
+      entities: logicScene.entities.map((entity) => ({
+        id: entity.id,
+        components: entity.components.map((component) => ({
+          ...component,
+          values: { ...component.values },
+        })),
+      })),
+    });
+    const logicError = (error: Record<string, unknown>): string =>
+      JSON.stringify({ ok: false, error });
+    const logicFocused = (): FakeLogicDoc | undefined =>
+      focusedLogicPath === null ? undefined : logicDocs.get(focusedLogicPath);
+    const logicGraphGuard = (
+      logicalPath: string,
+      expectedRevision: string | null | undefined,
+    ): { doc: FakeLogicDoc; before: string } | { refused: string } => {
+      const requested = normalizeLogicPath(logicalPath);
+      const focused = logicFocused();
+      if (!focused || focused.logical_path !== requested) {
+        return {
+          refused: logicError({
+            code: "session_changed",
+            message:
+              "graphic session changed: focused graph differs; nothing was mutated",
+            expected_logical_path: requested,
+            actual_logical_path: focused?.logical_path ?? null,
+            actual_asset_id: focused?.asset_id ?? null,
+          }),
+        };
+      }
+      const before = logicGraphRevisionOf(focused);
+      if (expectedRevision != null && expectedRevision !== before) {
+        return {
+          refused: logicError({
+            code: "revision_conflict",
+            message: "logic graph revision conflict; refusing to overwrite",
+            expected_revision: expectedRevision,
+            actual_revision: before,
+          }),
+        };
+      }
+      return { doc: focused, before };
+    };
+
+    const logicBridge: WindowWithBridge = {
+      open_logic_graph_asset: (assetId: string) => {
+        const doc = [...logicDocs.values()].find(
+          (candidate) => candidate.asset_id === assetId,
+        );
+        if (!doc) throw new Error(`Logic graph not found: ${assetId}`);
+        focusedLogicPath = doc.logical_path;
+        return JSON.stringify(logicGraphState(doc));
+      },
+      get_logic_studio: () => {
+        const doc = logicFocused();
+        return JSON.stringify({
+          ok: true,
+          scene_id: logicScene.scene_id,
+          scene_revision: logicSceneRevisionOf(),
+          graph: doc ? logicGraphSummary(doc) : null,
+          graph_revision: doc ? logicGraphRevisionOf(doc) : null,
+        });
+      },
+      logic_studio_open_target: (logicalPath: string) => {
+        const normalized = normalizeLogicPath(logicalPath);
+        const doc = logicDocs.get(normalized);
+        if (!doc) {
+          return logicError({
+            code: "not_found",
+            message: `scene not found: logic_graphs/${normalized}.logic.json`,
+          });
+        }
+        return JSON.stringify({
+          ok: true,
+          asset_id: doc.asset_id,
+          logical_path: doc.logical_path,
+          builtin: false,
+        });
+      },
+      logic_studio_apply_command: (
+        logicalPath: string,
+        commandJson: string,
+        expectedRevision?: string | null,
+        includeSnapshot?: boolean,
+      ) => {
+        const guard = logicGraphGuard(logicalPath, expectedRevision);
+        if ("refused" in guard) return guard.refused;
+        const { doc, before } = guard;
+        let command: Record<string, unknown>;
+        try {
+          command = JSON.parse(commandJson) as Record<string, unknown>;
+        } catch {
+          return logicError({
+            code: "invalid_input",
+            message: "--command-json is not a LogicCommand: snork",
+          });
+        }
+        let inverse: Record<string, unknown> = { type: "Batch" };
+        if (command.type === "AddNode") {
+          const nodeId = String(command.node_id);
+          if (doc.nodes.some((node) => node.node_id === nodeId)) {
+            return logicError({
+              code: "already_exists",
+              message: `scene already exists: ${nodeId}`,
+            });
+          }
+          doc.nodes.push({
+            node_id: nodeId,
+            role: String(command.role ?? "sensor"),
+            node_type_id: String(command.node_type_id ?? ""),
+            field_values: (command.field_values ?? {}) as Record<
+              string,
+              unknown
+            >,
+          });
+          inverse = { type: "RemoveNode", node_id: nodeId };
+        } else if (command.type === "RemoveNode") {
+          const nodeId = String(command.node_id);
+          const index = doc.nodes.findIndex((node) => node.node_id === nodeId);
+          if (index < 0) {
+            return logicError({
+              code: "not_found",
+              message: `scene not found: ${nodeId}`,
+            });
+          }
+          doc.nodes.splice(index, 1);
+          inverse = { type: "AddNode", node_id: nodeId };
+        } else if (command.type === "SetNodeField") {
+          const node = doc.nodes.find(
+            (candidate) => candidate.node_id === command.node_id,
+          );
+          if (!node) {
+            return logicError({
+              code: "not_found",
+              message: `scene not found: ${String(command.node_id)}`,
+            });
+          }
+          const fieldPath = Array.isArray(command.field_path)
+            ? (command.field_path as string[])
+            : [];
+          const key = fieldPath[fieldPath.length - 1] ?? "";
+          const oldValue = node.field_values[key];
+          if (JSON.stringify(oldValue) === JSON.stringify(command.value)) {
+            return logicError({
+              code: "effect_no_op",
+              message:
+                "logic.apply_command made no change: the logic graph is unchanged; nothing was committed",
+            });
+          }
+          node.field_values[key] = command.value;
+          inverse = {
+            type: "SetNodeField",
+            node_id: node.node_id,
+            field_path: fieldPath,
+            value: oldValue ?? null,
+          };
+        } else if (command.type === "ConnectPorts") {
+          const hasNode = (nodeId: unknown): boolean =>
+            doc.nodes.some((node) => node.node_id === nodeId);
+          if (!hasNode(command.from_node)) {
+            return logicError({
+              code: "not_found",
+              message: `scene not found: ${String(command.from_node)}`,
+            });
+          }
+          if (!hasNode(command.to_node)) {
+            return logicError({
+              code: "not_found",
+              message: `scene not found: ${String(command.to_node)}`,
+            });
+          }
+          const edge = {
+            from_node: String(command.from_node),
+            from_port: String(command.from_port),
+            to_node: String(command.to_node),
+            to_port: String(command.to_port),
+          };
+          if (
+            !doc.edges.some(
+              (candidate) =>
+                candidate.from_node === edge.from_node &&
+                candidate.from_port === edge.from_port &&
+                candidate.to_node === edge.to_node &&
+                candidate.to_port === edge.to_port,
+            )
+          ) {
+            doc.edges.push(edge);
+          }
+          inverse = { type: "DisconnectPorts", ...edge };
+        } else {
+          return logicError({
+            code: "invalid_input",
+            message: "--command-json is not a LogicCommand: unknown type",
+          });
+        }
+        doc.mutations += 1;
+        const after = logicGraphRevisionOf(doc);
+        return JSON.stringify({
+          ok: true,
+          revision: after,
+          asset_id: doc.asset_id,
+          logical_path: doc.logical_path,
+          version: doc.version,
+          node_count: doc.nodes.length,
+          edge_count: doc.edges.length,
+          delta: {
+            before_revision: before,
+            after_revision: after,
+            changed: ["logic_graph"],
+          },
+          response_mode: includeSnapshot ? "snapshot" : "delta",
+          inverse,
+          ...(includeSnapshot ? { state: logicGraphState(doc) } : {}),
+        });
+      },
+      logic_studio_validate: (logicalPath: string) => {
+        const guard = logicGraphGuard(logicalPath, null);
+        if ("refused" in guard) return guard.refused;
+        return JSON.stringify({
+          ok: true,
+          logical_path: guard.doc.logical_path,
+          asset_id: guard.doc.asset_id,
+          valid: true,
+          issues: [],
+        });
+      },
+      logic_studio_bind: (
+        entityId: string,
+        logicalPath: string,
+        expectedSceneId?: string | null,
+        expectedRevision?: string | null,
+        includeSnapshot?: boolean,
+      ) => {
+        const guard = logicGraphGuard(logicalPath, null);
+        if ("refused" in guard) return guard.refused;
+        const { doc } = guard;
+        if (
+          expectedSceneId != null &&
+          expectedSceneId !== logicScene.scene_id
+        ) {
+          return logicError({
+            code: "session_changed",
+            message:
+              "graphic session changed: expected scene differs; nothing was mutated",
+            expected_scene_id: expectedSceneId,
+            actual_scene_id: logicScene.scene_id,
+          });
+        }
+        const before = logicSceneRevisionOf();
+        if (expectedRevision != null && expectedRevision !== before) {
+          return logicError({
+            code: "revision_conflict",
+            message: "scene revision conflict; refusing to overwrite",
+            expected_revision: expectedRevision,
+            actual_revision: before,
+          });
+        }
+        const entity = logicScene.entities.find(
+          (candidate) => candidate.id === entityId,
+        );
+        if (!entity) {
+          return logicError({
+            code: "not_found",
+            message: `scene not found: ${entityId}`,
+          });
+        }
+        const existing = entity.components.find(
+          (component) => component.type_id === "editor.LogicBinding",
+        );
+        const component: FakeLogicComponent = {
+          type_id: "editor.LogicBinding",
+          values: { asset_id: doc.asset_id, version: doc.version },
+        };
+        if (
+          existing &&
+          existing.values.asset_id === component.values.asset_id &&
+          existing.values.version === component.values.version
+        ) {
+          return logicError({
+            code: "effect_no_op",
+            message:
+              "logic.bind made no change: the entity already binds this graph at this version; nothing was committed",
+          });
+        }
+        const previous = existing ?? null;
+        if (existing) {
+          existing.values = { ...component.values };
+        } else {
+          entity.components.push(component);
+        }
+        logicScene.mutations += 1;
+        const after = logicSceneRevisionOf();
+        return JSON.stringify({
+          ok: true,
+          revision: after,
+          scene_id: logicScene.scene_id,
+          entity_id: entityId,
+          delta: {
+            before_revision: before,
+            after_revision: after,
+            changed: ["entities"],
+          },
+          response_mode: includeSnapshot ? "snapshot" : "delta",
+          component,
+          previous_component: previous,
+          ...(includeSnapshot ? { state: logicSceneState() } : {}),
+        });
+      },
+    };
+
+    const logicGateway = createEditorGateway(logicBridge);
+    const logicClient = new FakeModelContext();
+    const logicAdapter = createWebMcpAdapter({
+      gateway: logicGateway,
+      modelContext: logicClient,
+    });
+    eq(logicAdapter.register(), true, "797 adapter: registration ok");
+    check(
+      logicClient.tools.has("logic.open") &&
+        logicClient.tools.has("logic.validate") &&
+        logicClient.tools.has("logic.apply_command") &&
+        logicClient.tools.has("logic.bind"),
+      "797 adapter: four logic tools registered",
+    );
+
+    // AC3 permission, identified by channel: describe exposes the
+    // passport permission each logic tool requires (advisory on
+    // WebMCP; enforcement is the MCP server's --read-only gate).
+    const describedOpenTool = await logicClient.executeTool("describe", {
+      id: "logic.open",
+    });
+    eq(describedOpenTool.ok, true, "797 describe open: ok");
+    eq(describedOpenTool.effect, "read", "797 describe open: read effect");
+    eq(
+      describedOpenTool.required_permission,
+      "project.read",
+      "797 describe open: project.read permission",
+    );
+    eq(
+      describedOpenTool.webmcp_tool,
+      "logic.open",
+      "797 describe open: webmcp tool name",
+    );
+    for (const logicTool of ["logic.apply_command", "logic.bind"]) {
+      const described = await logicClient.executeTool("describe", {
+        id: logicTool,
+      });
+      eq(described.ok, true, `797 describe ${logicTool}: ok`);
+      eq(
+        described.effect,
+        "external-write",
+        `797 describe ${logicTool}: external-write effect`,
+      );
+      eq(
+        described.required_permission,
+        "project.external-write",
+        `797 describe ${logicTool}: project.external-write permission`,
+      );
+      eq(
+        described.webmcp_tool,
+        logicTool,
+        `797 describe ${logicTool}: webmcp tool name`,
+      );
+    }
+
+    // Unknown logical path: typed not_found naming the store path.
+    const missingOpen = await logicClient.executeTool("logic.open", {
+      logical_path: "logic/missing797",
+    });
+    eq(missingOpen.ok, false, "797 open missing: refused");
+    eq(
+      (missingOpen.error as Record<string, unknown>).code,
+      "not_found",
+      "797 open missing: not_found code",
+    );
+    eq(
+      (missingOpen.error as Record<string, unknown>).cause,
+      "not_found",
+      "797 open missing: typed not_found cause",
+    );
+    eq(
+      (missingOpen.error as Record<string, unknown>).message,
+      "scene not found: logic_graphs/logic/missing797.logic.json",
+      "797 open missing: native store-path message",
+    );
+
+    // AC1 flow: open A, author the movement rule through three
+    // guarded applies, validate, then bind to the actor only.
+    const opened = await logicClient.executeTool("logic.open", {
+      logical_path: "logic/a797",
+    });
+    eq(opened.ok, true, "797 open A: ok");
+    eq(opened.revision, "lga_a797@0", "797 open A: graph revision");
+    eq(opened.scene_id, "t797-scene", "797 open A: scene identity");
+    eq(opened.scene_revision, "t797-scene@0", "797 open A: scene revision");
+    eq(
+      (opened.graph as Record<string, unknown>).node_count,
+      0,
+      "797 open A: empty graph summary",
+    );
+
+    const addSensor = JSON.stringify({
+      type: "AddNode",
+      node_id: "sensor_move_right",
+      role: "sensor",
+      node_type_id: "sensor.key_pressed",
+      field_values: { key: "ArrowRight" },
+      controller_id: null,
+    });
+    const appliedSensor = await logicClient.executeTool("logic.apply_command", {
+      logical_path: "logic/a797",
+      command_json: addSensor,
+      expected_revision: "lga_a797@0",
+      include_snapshot: true,
+    });
+    eq(appliedSensor.ok, true, "797 apply sensor: ok");
+    eq(appliedSensor.revision, "lga_a797@1", "797 apply sensor: revision");
+    eq(
+      (appliedSensor.inverse as Record<string, unknown>).type,
+      "RemoveNode",
+      "797 apply sensor: inverse echo",
+    );
+    eq(
+      (
+        (appliedSensor.graph_state as Record<string, unknown>).nodes as Record<
+          string,
+          unknown
+        >[]
+      ).length,
+      1,
+      "797 apply sensor: snapshot carries the node",
+    );
+
+    const duplicate = await logicClient.executeTool("logic.apply_command", {
+      logical_path: "logic/a797",
+      command_json: addSensor,
+      expected_revision: "lga_a797@1",
+    });
+    eq(duplicate.ok, false, "797 duplicate node: refused");
+    eq(
+      (duplicate.error as Record<string, unknown>).cause,
+      "already_exists",
+      "797 duplicate node: typed already_exists",
+    );
+    eq(
+      (duplicate.error as Record<string, unknown>).message,
+      "scene already exists: sensor_move_right",
+      "797 duplicate node: native message",
+    );
+
+    const staleApply = await logicClient.executeTool("logic.apply_command", {
+      logical_path: "logic/a797",
+      command_json: addSensor,
+      expected_revision: "lga_a797@0",
+    });
+    eq(staleApply.ok, false, "797 stale apply: refused");
+    eq(
+      (staleApply.error as Record<string, unknown>).cause,
+      "revision_conflict",
+      "797 stale apply: typed revision_conflict",
+    );
+    eq(
+      (staleApply.error as Record<string, unknown>).actual_revision,
+      "lga_a797@1",
+      "797 stale apply: actual revision carried",
+    );
+
+    const appliedActuator = await logicClient.executeTool(
+      "logic.apply_command",
+      {
+        logical_path: "logic/a797",
+        command_json: JSON.stringify({
+          type: "AddNode",
+          node_id: "actuator_move_right",
+          role: "actuator",
+          node_type_id: "actuator.set_velocity",
+          field_values: { direction: "right", speed: 220 },
+          controller_id: null,
+        }),
+        expected_revision: "lga_a797@1",
+      },
+    );
+    eq(appliedActuator.ok, true, "797 apply actuator: ok");
+    eq(appliedActuator.revision, "lga_a797@2", "797 apply actuator: revision");
+
+    const appliedEdge = await logicClient.executeTool("logic.apply_command", {
+      logical_path: "logic/a797",
+      command_json: JSON.stringify({
+        type: "ConnectPorts",
+        from_node: "sensor_move_right",
+        from_port: "pressed",
+        to_node: "actuator_move_right",
+        to_port: "trigger",
+      }),
+      expected_revision: "lga_a797@2",
+      include_snapshot: true,
+    });
+    eq(appliedEdge.ok, true, "797 apply edge: ok");
+    eq(
+      (
+        (appliedEdge.graph_state as Record<string, unknown>).edges as Record<
+          string,
+          unknown
+        >[]
+      ).length,
+      1,
+      "797 apply edge: snapshot carries the edge",
+    );
+
+    const validated = await logicClient.executeTool("logic.validate", {
+      logical_path: "logic/a797",
+    });
+    eq(validated.ok, true, "797 validate: ok");
+    eq(validated.valid, true, "797 validate: movement rule is valid");
+    eq(validated.issues, [], "797 validate: no issues");
+
+    const wrongGraphValidate = await logicClient.executeTool("logic.validate", {
+      logical_path: "logic/b797",
+    });
+    eq(wrongGraphValidate.ok, false, "797 validate wrong graph: refused");
+    eq(
+      (wrongGraphValidate.error as Record<string, unknown>).cause,
+      "session_changed",
+      "797 validate wrong graph: typed session_changed",
+    );
+
+    // AC3 bind refusals mutate nothing: wrong scene, stale scene
+    // revision and unknown entity all refuse before the real bind.
+    const wrongSceneBind = await logicClient.executeTool("logic.bind", {
+      entity_id: "t797-actor",
+      logical_path: "logic/a797",
+      expected_scene_id: "other-scene",
+      expected_revision: "t797-scene@0",
+    });
+    eq(wrongSceneBind.ok, false, "797 bind wrong scene: refused");
+    eq(
+      (wrongSceneBind.error as Record<string, unknown>).cause,
+      "session_changed",
+      "797 bind wrong scene: typed session_changed",
+    );
+    eq(
+      (wrongSceneBind.error as Record<string, unknown>).actual_scene_id,
+      "t797-scene",
+      "797 bind wrong scene: actual scene carried",
+    );
+
+    const staleBind = await logicClient.executeTool("logic.bind", {
+      entity_id: "t797-actor",
+      logical_path: "logic/a797",
+      expected_scene_id: "t797-scene",
+      expected_revision: "t797-scene@9",
+    });
+    eq(staleBind.ok, false, "797 bind stale scene revision: refused");
+    eq(
+      (staleBind.error as Record<string, unknown>).cause,
+      "revision_conflict",
+      "797 bind stale scene revision: typed revision_conflict",
+    );
+
+    const unknownEntityBind = await logicClient.executeTool("logic.bind", {
+      entity_id: "no_such_actor",
+      logical_path: "logic/a797",
+      expected_scene_id: "t797-scene",
+      expected_revision: "t797-scene@0",
+    });
+    eq(unknownEntityBind.ok, false, "797 bind unknown entity: refused");
+    eq(
+      (unknownEntityBind.error as Record<string, unknown>).cause,
+      "not_found",
+      "797 bind unknown entity: typed not_found",
+    );
+    eq(
+      (unknownEntityBind.error as Record<string, unknown>).message,
+      "scene not found: no_such_actor",
+      "797 bind unknown entity: native message",
+    );
+
+    // The real bind: previous_component null proves the refusals
+    // above bound nothing; the snapshot shows the binding on the
+    // actor only.
+    const bound = await logicClient.executeTool("logic.bind", {
+      entity_id: "t797-actor",
+      logical_path: "logic/a797",
+      expected_scene_id: "t797-scene",
+      expected_revision: "t797-scene@0",
+      include_snapshot: true,
+    });
+    eq(bound.ok, true, "797 bind actor: ok");
+    eq(bound.previous_component, null, "797 bind actor: nothing bound before");
+    eq(
+      (
+        (bound.component as Record<string, unknown>).values as Record<
+          string,
+          unknown
+        >
+      ).asset_id,
+      "lga_a797",
+      "797 bind actor: component names the graph",
+    );
+    eq(bound.revision, "t797-scene@1", "797 bind actor: scene revision moved");
+    const boundEntities = (bound.scene_state as Record<string, unknown>)
+      .entities as Record<string, unknown>[];
+    const actorAfter = boundEntities.find(
+      (entity) => entity.id === "t797-actor",
+    ) as Record<string, unknown>;
+    const bystanderAfter = boundEntities.find(
+      (entity) => entity.id === "t797-bystander",
+    ) as Record<string, unknown>;
+    eq(
+      (
+        (actorAfter.components as Record<string, unknown>[])[0]
+          .values as Record<string, unknown>
+      ).asset_id,
+      "lga_a797",
+      "797 bind actor: snapshot binding on the actor",
+    );
+    eq(
+      (bystanderAfter.components as unknown[]).length,
+      0,
+      "797 bind actor: bystander untouched",
+    );
+
+    // Rebinding the same graph+version is an honest no-op.
+    const rebound = await logicClient.executeTool("logic.bind", {
+      entity_id: "t797-actor",
+      logical_path: "logic/a797",
+      expected_scene_id: "t797-scene",
+      expected_revision: "t797-scene@1",
+    });
+    eq(rebound.ok, false, "797 rebind same: refused as no-op");
+    eq(
+      (rebound.error as Record<string, unknown>).cause,
+      "effect_no_op",
+      "797 rebind same: typed effect_no_op",
+    );
+
+    // AC3 session change: focus B, then apply to A through the
+    // lane; typed session_changed, B untouched.
+    const openedB = await logicClient.executeTool("logic.open", {
+      logical_path: "logic/b797",
+    });
+    eq(openedB.ok, true, "797 open B: ok");
+    const wrongSessionApply = await logicClient.executeTool(
+      "logic.apply_command",
+      {
+        logical_path: "logic/a797",
+        command_json: addSensor,
+      },
+    );
+    eq(wrongSessionApply.ok, false, "797 wrong-session apply: refused");
+    eq(
+      (wrongSessionApply.error as Record<string, unknown>).cause,
+      "session_changed",
+      "797 wrong-session apply: typed session_changed",
+    );
+    eq(
+      (wrongSessionApply.error as Record<string, unknown>).actual_logical_path,
+      "logic/b797",
+      "797 wrong-session apply: actual graph carried",
+    );
+    const reopenedB = await logicClient.executeTool("logic.open", {
+      logical_path: "logic/b797",
+    });
+    eq(
+      reopenedB.revision,
+      "lga_b797@0",
+      "797 wrong-session apply: B revision unchanged",
+    );
+
+    // Missing export and malformed bridge replies are never ok.
+    const noLogicClient = new FakeModelContext();
+    const noLogicAdapter = createWebMcpAdapter({
+      gateway: createEditorGateway({} as WindowWithBridge),
+      modelContext: noLogicClient,
+    });
+    noLogicAdapter.register();
+    const missingExport = await noLogicClient.executeTool(
+      "logic.apply_command",
+      { logical_path: "logic/a797", command_json: addSensor },
+    );
+    eq(missingExport.ok, false, "797 missing export apply: refused");
+    eq(
+      (missingExport.error as Record<string, unknown>).cause,
+      "export_not_available",
+      "797 missing export apply: typed export_not_available",
+    );
+    noLogicAdapter.dispose();
+
+    const malformedLogicClient = new FakeModelContext();
+    const malformedLogicAdapter = createWebMcpAdapter({
+      gateway: createEditorGateway({
+        ...logicBridge,
+        logic_studio_apply_command: () => "not json",
+      }),
+      modelContext: malformedLogicClient,
+    });
+    malformedLogicAdapter.register();
+    const malformedLogic = await malformedLogicClient.executeTool(
+      "logic.apply_command",
+      { logical_path: "logic/a797", command_json: addSensor },
+    );
+    eq(malformedLogic.ok, false, "797 malformed apply: never ok");
+    eq(
+      (malformedLogic.error as Record<string, unknown>).cause,
+      "malformed_logic_result",
+      "797 malformed apply: typed malformed_logic_result",
+    );
+    malformedLogicAdapter.dispose();
+
+    logicAdapter.dispose();
   }
 
   console.log(`WEBMCP NODE PROOF: PASS (${assertions} assertions)`);

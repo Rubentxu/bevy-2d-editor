@@ -1971,6 +1971,64 @@ async function doInitEngine(
       ),
     );
 
+  // ── TASK-797 guarded graphic-session logic lane ───────────────────────────
+  // JSON-envelope exports over the same logic domain the Logic Graph
+  // editor and CLI/MCP run (model apply, validation registry,
+  // editor.LogicBinding projection). Reads/mutations return envelope
+  // strings (graph + scene session identity and revision CAS enforced
+  // in Rust); the GUI emits bevy-scene-changed only when a mutation
+  // envelope reports ok:true. logic.open resolves its target through
+  // logic_studio_open_target and focuses it through the existing
+  // open_logic_graph_asset OPFS/GUI open binding below.
+  const emitOnLogicEnvelope = (result: string): string => {
+    try {
+      if ((JSON.parse(result) as { ok?: unknown }).ok === true) {
+        emitSceneChanged();
+      }
+    } catch {
+      // Malformed envelope: no invalidation signal; the adapter reports
+      // the typed malformed_result failure.
+    }
+    return result;
+  };
+  bridgeApi.get_logic_studio = () => wasm.get_logic_studio();
+  bridgeApi.logic_studio_open_target = (logicalPath: string) =>
+    wasm.logic_studio_open_target(logicalPath);
+  bridgeApi.logic_studio_apply_command = (
+    logicalPath: string,
+    commandJson: string,
+    expectedRevision?: string | null,
+    includeSnapshot?: boolean,
+  ) =>
+    emitOnLogicEnvelope(
+      wasm.logic_studio_apply_command(
+        logicalPath,
+        commandJson,
+        expectedRevision ?? null,
+        includeSnapshot ?? false,
+      ),
+    );
+  bridgeApi.logic_studio_validate = (logicalPath: string) =>
+    wasm.logic_studio_validate(logicalPath);
+  bridgeApi.logic_studio_bind = (
+    entityId: string,
+    logicalPath: string,
+    expectedSceneId?: string | null,
+    expectedRevision?: string | null,
+    includeSnapshot?: boolean,
+  ) =>
+    emitOnLogicEnvelope(
+      wasm.logic_studio_bind(
+        entityId,
+        logicalPath,
+        expectedSceneId ?? null,
+        expectedRevision ?? null,
+        includeSnapshot ?? false,
+      ),
+    );
+  bridgeApi.logic_studio_tick = (entityId: string, heldKeysJson: string) =>
+    wasm.logic_studio_tick(entityId, heldKeysJson);
+
   // ── Tileset CRUD (level-design-tools PR1) ────────────────────────────────
   bridgeApi.list_tilesets = () => wasm.list_tilesets();
   bridgeApi.load_tileset = (id: string) => wasm.load_tileset(id);

@@ -1399,6 +1399,32 @@ export interface WindowWithBridge {
     expectedRevision?: string | null,
     includeSnapshot?: boolean,
   ) => Promise<string> | string;
+  // ── TASK-797 guarded graphic-session logic lane (WebMCP logic.*) ─────────
+  // JSON-envelope exports over the shared logic domain (model apply +
+  // validation registry + editor.LogicBinding projection); the WebMCP
+  // adapter executes logic.open / logic.validate / logic.apply_command /
+  // logic.bind through these, plus the existing async
+  // open_logic_graph_asset OPFS/GUI open path.
+  get_logic_studio?: () => Promise<string> | string;
+  logic_studio_open_target?: (logicalPath: string) => Promise<string> | string;
+  logic_studio_apply_command?: (
+    logicalPath: string,
+    commandJson: string,
+    expectedRevision?: string | null,
+    includeSnapshot?: boolean,
+  ) => Promise<string> | string;
+  logic_studio_validate?: (logicalPath: string) => Promise<string> | string;
+  logic_studio_bind?: (
+    entityId: string,
+    logicalPath: string,
+    expectedSceneId?: string | null,
+    expectedRevision?: string | null,
+    includeSnapshot?: boolean,
+  ) => Promise<string> | string;
+  logic_studio_tick?: (
+    entityId: string,
+    heldKeysJson: string,
+  ) => Promise<string> | string;
   // ── Tilesets / AutoLayer ─────────────────────────────────────────────────
   list_tilesets?: () => Promise<string> | string;
   save_tileset?: (tilesetJson: string) => Promise<string> | string;

@@ -64,6 +64,20 @@
  * without mutating. Focal launcher:
  * `playwright.task795.config.ts` (own vite port 53795).
  *
+ * TASK-797 adds the logic lane: `logic.open`, `logic.validate`,
+ * `logic.apply_command` and `logic.bind` over the real graphic
+ * session: author the TASK-780 movement rule (sensor.key_pressed
+ * ArrowRight -> actuator.set_velocity right 220) through guarded
+ * applies, validate it, bind it to one actor, and prove with one
+ * fixed headless tick (the Rust `logic_studio_tick` read) that
+ * only the bound actor receives the velocity action while the
+ * bystander evaluates nothing; session change, stale graph/scene
+ * revisions and per-channel permission metadata refuse without
+ * mutating. Focal launcher: `playwright.task797.config.ts` (own
+ * vite port 53797). Declared limit: lane edits live in the
+ * graphic session's live graph copy; the OPFS body sync stays on
+ * the GUI dispatch channel, so no save+reload leg is claimed.
+ *
  * Run (from `frontend/`):
  *   npx playwright test tests/webmcp-real-session.spec.ts --workers=1
  *
@@ -157,6 +171,10 @@ const EXPECTED_TOOL_NAMES_SORTED = [
   "entity.reparent",
   "entity.templates",
   "inspect",
+  "logic.apply_command",
+  "logic.bind",
+  "logic.open",
+  "logic.validate",
   "playground.run",
   "playground.snapshot",
   "rig.edit_clip_rotation_key",
@@ -2055,6 +2073,540 @@ test.describe("WebMCP animation lane (TASK-795)", { tag: ["@full"] }, () => {
       expect(
         pageErrors,
         "no page errors during the animation WebMCP session",
+      ).toEqual([]);
+      await context.close();
+    } finally {
+      await browser.close();
+    }
+  });
+});
+/**
+ * TASK-797: two-actor scene for the bound-rule tick proof — the
+ * actor receives the binding, the bystander must stay untouched.
+ */
+const LOGIC_SCENE = {
+  version: "0.1",
+  scene_id: "t797-scene",
+  name: "WebMCP Logic Scene",
+  entities: [
+    {
+      id: "t797-actor",
+      name: "MoveActor",
+      components: [
+        { type_id: "editor.Name", values: { name: "MoveActor" } },
+        {
+          type_id: "editor.Transform2D",
+          values: {
+            translation: { x: 0, y: 0 },
+            rotation: 0,
+            scale: { x: 1, y: 1 },
+          },
+        },
+      ],
+    },
+    {
+      id: "t797-bystander",
+      name: "Bystander",
+      components: [
+        { type_id: "editor.Name", values: { name: "Bystander" } },
+        {
+          type_id: "editor.Transform2D",
+          values: {
+            translation: { x: 50, y: 0 },
+            rotation: 0,
+            scale: { x: 1, y: 1 },
+          },
+        },
+      ],
+    },
+  ],
+};
+
+const LOGIC_ACTOR = "t797-actor";
+const LOGIC_BYSTANDER = "t797-bystander";
+const LOGIC_GRAPH_PATH = "logic/move797";
+const LOGIC_GRAPH_ASSET = "lga_t797_move";
+const LOGIC_OTHER_PATH = "logic/other797";
+const LOGIC_OTHER_ASSET = "lga_t797_other";
+
+const ADD_SENSOR_CMD = JSON.stringify({
+  type: "AddNode",
+  node_id: "sensor_move_right",
+  role: "sensor",
+  node_type_id: "sensor.key_pressed",
+  field_values: { key: "ArrowRight" },
+  controller_id: null,
+});
+const ADD_ACTUATOR_CMD = JSON.stringify({
+  type: "AddNode",
+  node_id: "actuator_move_right",
+  role: "actuator",
+  node_type_id: "actuator.set_velocity",
+  field_values: { direction: "right", speed: 220 },
+  controller_id: null,
+});
+const CONNECT_CMD = JSON.stringify({
+  type: "ConnectPorts",
+  from_node: "sensor_move_right",
+  from_port: "pressed",
+  to_node: "actuator_move_right",
+  to_port: "trigger",
+});
+
+async function loadLogicScene(page: Page): Promise<void> {
+  await page.waitForFunction(
+    () => typeof (window as any).__editorTest__?.load_scene_json === "function",
+    undefined,
+    { timeout: WASM_LOAD_TIMEOUT },
+  );
+  await page.evaluate((scene) => {
+    const test = (
+      window as unknown as {
+        __editorTest__?: { load_scene_json?: (json: string) => unknown };
+      }
+    ).__editorTest__;
+    test?.load_scene_json?.(JSON.stringify(scene));
+  }, LOGIC_SCENE);
+  await expect(page.locator("text=MoveActor").first()).toBeVisible({
+    timeout: 30_000,
+  });
+}
+
+/**
+ * TASK-797: GUI-side snapshot read — entity id -> its
+ * editor.LogicBinding values (or null when unbound).
+ */
+async function snapshotLogicBindings(
+  page: Page,
+): Promise<Record<string, unknown>> {
+  return page.evaluate(() => {
+    const test = (
+      window as unknown as {
+        __editorTest__?: { get_scene_snapshot?: () => unknown };
+      }
+    ).__editorTest__;
+    const raw = test?.get_scene_snapshot?.();
+    const snap = (typeof raw === "string" ? JSON.parse(raw) : raw) as Record<
+      string,
+      unknown
+    > | null;
+    const bindings: Record<string, unknown> = {};
+    const entities = (snap?.entities ?? []) as Record<string, unknown>[];
+    for (const entity of entities) {
+      const components = (entity.components ?? []) as Record<string, unknown>[];
+      const binding = components.find(
+        (c) => c.type_id === "editor.LogicBinding",
+      );
+      bindings[String(entity.id)] = binding?.values ?? null;
+    }
+    return bindings;
+  });
+}
+
+test.describe("WebMCP logic lane (TASK-797)", { tag: ["@full"] }, () => {
+  test("logic tools over the real graphic session move only the bound actor at the fixed tick", async ({}, testInfo) => {
+    test.setTimeout(600_000);
+    const chromePath = resolveChromiumOrSkip(testInfo);
+    if (!chromePath) return;
+
+    const browser = await chromium.launch({
+      executablePath: chromePath,
+      headless: true,
+      args: WEBMCP_FLAGS,
+    });
+    try {
+      const context = await browser.newContext();
+      const page = await context.newPage();
+      const pageErrors: string[] = [];
+      page.on("pageerror", (error) => pageErrors.push(String(error)));
+
+      const client = (await context.newCDPSession(
+        page,
+      )) as unknown as WebMcpClient;
+      const discovered = new Map<string, CdpToolInfo>();
+      let frameId = "";
+      (
+        client as unknown as {
+          on: (
+            event: string,
+            handler: (e: { tools: CdpToolInfo[] }) => void,
+          ) => void;
+        }
+      ).on("WebMCP.toolsAdded", (event) => {
+        for (const tool of event.tools) {
+          discovered.set(tool.name, tool);
+          if (tool.frameId) frameId = tool.frameId;
+        }
+      });
+      await client.send("WebMCP.enable" as never, {} as never);
+
+      await page.goto("/?skip-welcome=1");
+      await expect(page.locator('[data-testid="topbar"]')).toBeVisible({
+        timeout: WASM_LOAD_TIMEOUT,
+      });
+      await waitForEditorReady(page, WASM_LOAD_TIMEOUT);
+      await expect
+        .poll(() => discovered.size, { timeout: 30_000 })
+        .toBe(EXPECTED_TOOL_NAMES_SORTED.length);
+      expect(
+        discovered.has("logic.open") &&
+          discovered.has("logic.validate") &&
+          discovered.has("logic.apply_command") &&
+          discovered.has("logic.bind"),
+        "four logic tools announced over CDP",
+      ).toBe(true);
+      expect(frameId, "toolsAdded carries a frameId for invocation").not.toBe(
+        "",
+      );
+
+      // Initial entry shared by every channel: the two-actor
+      // scene plus one empty user graph created through the GUI
+      // bridge (the production create channel).
+      await loadLogicScene(page);
+      const createdGraph = await bridgeCall(page, "create_logic_graph_asset", [
+        LOGIC_GRAPH_ASSET,
+        LOGIC_GRAPH_PATH,
+      ]);
+      expect(
+        createdGraph.asset_id,
+        `GUI create graph: ${JSON.stringify(createdGraph)}`,
+      ).toBe(LOGIC_GRAPH_ASSET);
+      expect(await snapshotLogicBindings(page)).toEqual({
+        [LOGIC_ACTOR]: null,
+        [LOGIC_BYSTANDER]: null,
+      });
+
+      // ── WebMCP lane (AC1): open, author, validate, bind ─────
+      const opened = await invokeTool(client, frameId, "logic.open", {
+        logical_path: LOGIC_GRAPH_PATH,
+      });
+      expect(opened.ok, `logic.open payload: ${JSON.stringify(opened)}`).toBe(
+        true,
+      );
+      expect(opened.tool).toBe("logic.open");
+      expect(asRecord(opened.graph).asset_id).toBe(LOGIC_GRAPH_ASSET);
+      expect(asRecord(opened.graph).logical_path).toBe(LOGIC_GRAPH_PATH);
+      expect(asRecord(opened.graph).node_count).toBe(0);
+      const graphRev0 = String(opened.graph_revision);
+      expect(graphRev0, "logic.open returns a graph revision").not.toBe("");
+      expect(opened.scene_id).toBe("t797-scene");
+      const sceneRev0 = String(opened.scene_revision);
+      expect(sceneRev0, "logic.open returns a scene revision").not.toBe("");
+
+      const missingOpen = await invokeTool(client, frameId, "logic.open", {
+        logical_path: "logic/nope797",
+      });
+      expect(missingOpen.ok, "logic.open missing path refused").toBe(false);
+      expect(asRecord(missingOpen.error).cause).toBe("not_found");
+      expect(asRecord(missingOpen.error).message).toBe(
+        "scene not found: logic_graphs/logic/nope797.logic.json",
+      );
+
+      // AC3 session change (before any edit lands): focus another
+      // graph through the GUI bridge, then apply to the first —
+      // typed session_changed, nothing mutated. Reopen A (still
+      // the empty OPFS body) to continue the flow.
+      await bridgeCall(page, "create_logic_graph_asset", [
+        LOGIC_OTHER_ASSET,
+        LOGIC_OTHER_PATH,
+      ]);
+      const wrongSession = await invokeTool(
+        client,
+        frameId,
+        "logic.apply_command",
+        { logical_path: LOGIC_GRAPH_PATH, command_json: ADD_SENSOR_CMD },
+      );
+      expect(wrongSession.ok, "wrong-session apply refused").toBe(false);
+      expect(asRecord(wrongSession.error).cause).toBe("session_changed");
+      expect(asRecord(wrongSession.error).actual_logical_path).toBe(
+        LOGIC_OTHER_PATH,
+      );
+      const reopened = await invokeTool(client, frameId, "logic.open", {
+        logical_path: LOGIC_GRAPH_PATH,
+      });
+      expect(reopened.ok, "reopen A after switch ok").toBe(true);
+      expect(String(reopened.graph_revision)).toBe(graphRev0);
+
+      const appliedSensor = await invokeTool(
+        client,
+        frameId,
+        "logic.apply_command",
+        {
+          logical_path: LOGIC_GRAPH_PATH,
+          command_json: ADD_SENSOR_CMD,
+          expected_revision: graphRev0,
+          include_snapshot: true,
+        },
+      );
+      expect(
+        appliedSensor.ok,
+        `apply sensor payload: ${JSON.stringify(appliedSensor)}`,
+      ).toBe(true);
+      expect(appliedSensor.tool).toBe("logic.apply_command");
+      expect(appliedSensor.logical_path).toBe(LOGIC_GRAPH_PATH);
+      expect(asRecord(appliedSensor.inverse).type).toBe("RemoveNode");
+      const sensorNodes = asRecord(appliedSensor.graph_state).nodes as Record<
+        string,
+        unknown
+      >[];
+      expect(
+        sensorNodes.find((node) => node.node_id === "sensor_move_right"),
+        "snapshot carries the sensor node",
+      ).toBeTruthy();
+      const graphRev1 = String(appliedSensor.revision);
+      expect(graphRev1).not.toBe(graphRev0);
+
+      // Duplicate node: typed already_exists with the native
+      // service message (AC2 shared projection).
+      const duplicate = await invokeTool(
+        client,
+        frameId,
+        "logic.apply_command",
+        {
+          logical_path: LOGIC_GRAPH_PATH,
+          command_json: ADD_SENSOR_CMD,
+          expected_revision: graphRev1,
+        },
+      );
+      expect(duplicate.ok, "duplicate apply refused").toBe(false);
+      expect(asRecord(duplicate.error).cause).toBe("already_exists");
+      expect(asRecord(duplicate.error).message).toBe(
+        "scene already exists: sensor_move_right",
+      );
+
+      const appliedActuator = await invokeTool(
+        client,
+        frameId,
+        "logic.apply_command",
+        {
+          logical_path: LOGIC_GRAPH_PATH,
+          command_json: ADD_ACTUATOR_CMD,
+          expected_revision: graphRev1,
+        },
+      );
+      expect(appliedActuator.ok, "apply actuator ok").toBe(true);
+      const graphRev2 = String(appliedActuator.revision);
+
+      const appliedEdge = await invokeTool(
+        client,
+        frameId,
+        "logic.apply_command",
+        {
+          logical_path: LOGIC_GRAPH_PATH,
+          command_json: CONNECT_CMD,
+          expected_revision: graphRev2,
+          include_snapshot: true,
+        },
+      );
+      expect(appliedEdge.ok, "apply edge ok").toBe(true);
+      const graphRev3 = String(appliedEdge.revision);
+      expect(
+        asRecord(appliedEdge.graph_state).edges,
+        "snapshot carries the pressed->trigger edge",
+      ).toHaveLength(1);
+
+      const validated = await invokeTool(client, frameId, "logic.validate", {
+        logical_path: LOGIC_GRAPH_PATH,
+      });
+      expect(
+        validated.ok,
+        `validate payload: ${JSON.stringify(validated)}`,
+      ).toBe(true);
+      expect(validated.valid).toBe(true);
+      expect(validated.issues).toEqual([]);
+      expect(validated.asset_id).toBe(LOGIC_GRAPH_ASSET);
+
+      // GUI-side read of the same session (no WebMCP): the Logic
+      // Graph editor's own bridge read shows the authored rule.
+      const guiGraph = await bridgeCall(page, "get_logic_graph", []);
+      const guiNodes = guiGraph.nodes as Record<string, unknown>[];
+      const guiEdges = guiGraph.edges as Record<string, unknown>[];
+      expect(guiNodes.map((node) => node.node_id)).toEqual([
+        "sensor_move_right",
+        "actuator_move_right",
+      ]);
+      expect(guiEdges).toHaveLength(1);
+
+      // AC3 stale graph revision: caducada, nothing applied.
+      const staleApply = await invokeTool(
+        client,
+        frameId,
+        "logic.apply_command",
+        {
+          logical_path: LOGIC_GRAPH_PATH,
+          command_json: ADD_SENSOR_CMD,
+          expected_revision: graphRev1,
+        },
+      );
+      expect(staleApply.ok, "stale apply refused").toBe(false);
+      expect(asRecord(staleApply.error).cause).toBe("revision_conflict");
+      expect(asRecord(staleApply.error).expected_revision).toBe(graphRev1);
+      expect(asRecord(staleApply.error).actual_revision).toBe(graphRev3);
+      const studioAfterStale = await bridgeCall(page, "get_logic_studio", []);
+      expect(asRecord(studioAfterStale.graph).node_count).toBe(2);
+      expect(asRecord(studioAfterStale.graph).edge_count).toBe(1);
+      expect(String(studioAfterStale.graph_revision)).toBe(graphRev3);
+
+      // AC3 bind guards: wrong scene session and stale scene
+      // revision refuse without binding anything.
+      const wrongSceneBind = await invokeTool(client, frameId, "logic.bind", {
+        entity_id: LOGIC_ACTOR,
+        logical_path: LOGIC_GRAPH_PATH,
+        expected_scene_id: "other-scene",
+        expected_revision: sceneRev0,
+      });
+      expect(wrongSceneBind.ok, "wrong-scene bind refused").toBe(false);
+      expect(asRecord(wrongSceneBind.error).cause).toBe("session_changed");
+      expect(asRecord(wrongSceneBind.error).actual_scene_id).toBe("t797-scene");
+
+      const staleBind = await invokeTool(client, frameId, "logic.bind", {
+        entity_id: LOGIC_ACTOR,
+        logical_path: LOGIC_GRAPH_PATH,
+        expected_scene_id: "t797-scene",
+        expected_revision: "rev-stale",
+      });
+      expect(staleBind.ok, "stale-scene bind refused").toBe(false);
+      expect(asRecord(staleBind.error).cause).toBe("revision_conflict");
+      expect(await snapshotLogicBindings(page)).toEqual({
+        [LOGIC_ACTOR]: null,
+        [LOGIC_BYSTANDER]: null,
+      });
+
+      // AC1 bind: the rule lands on the actor only.
+      const bound = await invokeTool(client, frameId, "logic.bind", {
+        entity_id: LOGIC_ACTOR,
+        logical_path: LOGIC_GRAPH_PATH,
+        expected_scene_id: "t797-scene",
+        expected_revision: sceneRev0,
+        include_snapshot: true,
+      });
+      expect(bound.ok, `bind payload: ${JSON.stringify(bound)}`).toBe(true);
+      expect(bound.tool).toBe("logic.bind");
+      expect(bound.scene_id).toBe("t797-scene");
+      const boundValues = asRecord(asRecord(bound.component).values);
+      expect(boundValues.asset_id).toBe(LOGIC_GRAPH_ASSET);
+      expect(boundValues.version).toBe(1);
+      expect(bound.previous_component).toBeNull();
+      const boundSceneRevision = String(bound.revision);
+      expect(boundSceneRevision).not.toBe(sceneRev0);
+      const boundEntities = asRecord(bound.scene_state).entities as Record<
+        string,
+        unknown
+      >[];
+      const boundActor = boundEntities.find(
+        (entity) => entity.id === LOGIC_ACTOR,
+      );
+      const boundBystander = boundEntities.find(
+        (entity) => entity.id === LOGIC_BYSTANDER,
+      );
+      expect(
+        (asRecord(boundActor).components as Record<string, unknown>[]).some(
+          (c) => c.type_id === "editor.LogicBinding",
+        ),
+        "snapshot shows the binding on the actor",
+      ).toBe(true);
+      expect(
+        (asRecord(boundBystander).components as Record<string, unknown>[]).some(
+          (c) => c.type_id === "editor.LogicBinding",
+        ),
+        "snapshot shows no binding on the bystander",
+      ).toBe(false);
+
+      // GUI-side snapshot read agrees: actor bound, bystander not.
+      await expect
+        .poll(() => snapshotLogicBindings(page), { timeout: 15_000 })
+        .toEqual({
+          [LOGIC_ACTOR]: { asset_id: LOGIC_GRAPH_ASSET, version: 1 },
+          [LOGIC_BYSTANDER]: null,
+        });
+
+      // AC1 fixed tick (GUI-side Rust read, same interpreter and
+      // bus as Play): held ArrowRight decides velocity_x=220 for
+      // the bound actor only; idle decides nothing; the
+      // bystander's tick evaluates nothing at all.
+      const tickHeld = await bridgeCall(page, "logic_studio_tick", [
+        LOGIC_ACTOR,
+        JSON.stringify(["ArrowRight"]),
+      ]);
+      expect(tickHeld.ok, `tick held: ${JSON.stringify(tickHeld)}`).toBe(true);
+      expect(tickHeld.bound).toBe(true);
+      expect(tickHeld.asset_id).toBe(LOGIC_GRAPH_ASSET);
+      const heldOutputs = tickHeld.outputs as Record<string, unknown>[];
+      expect(
+        heldOutputs.some(
+          (output) => output.field === "velocity_x" && output.value === 220,
+        ),
+        "held ArrowRight decides velocity_x=220 at the fixed tick",
+      ).toBe(true);
+
+      const tickIdle = await bridgeCall(page, "logic_studio_tick", [
+        LOGIC_ACTOR,
+        "[]",
+      ]);
+      expect(tickIdle.ok).toBe(true);
+      expect(
+        (tickIdle.outputs as Record<string, unknown>[]).some(
+          (output) => output.field === "velocity_x" && output.value === 220,
+        ),
+        "idle tick decides no rightward motion",
+      ).toBe(false);
+
+      const tickBystander = await bridgeCall(page, "logic_studio_tick", [
+        LOGIC_BYSTANDER,
+        JSON.stringify(["ArrowRight"]),
+      ]);
+      expect(tickBystander.ok).toBe(true);
+      expect(tickBystander.bound).toBe(false);
+      expect(tickBystander.outputs).toEqual([]);
+
+      // AC3 permission, identified by channel: describe exposes
+      // the permission each logic tool would require (the local
+      // graphic session holds full authority; enforcement is the
+      // MCP server's --read-only gate). The remaining logic ops
+      // stay on the GUI/CLI/MCP channels and are never announced.
+      const describedOpen = await invokeTool(client, frameId, "describe", {
+        id: "logic.open",
+      });
+      expect(describedOpen.ok).toBe(true);
+      expect(describedOpen.effect).toBe("read");
+      expect(describedOpen.required_permission).toBe("project.read");
+      expect(describedOpen.webmcp_tool).toBe("logic.open");
+      const describedValidate = await invokeTool(client, frameId, "describe", {
+        id: "logic.validate",
+      });
+      expect(describedValidate.ok).toBe(true);
+      expect(describedValidate.effect).toBe("read");
+      expect(describedValidate.required_permission).toBe("project.read");
+      expect(describedValidate.webmcp_tool).toBe("logic.validate");
+      for (const logicTool of ["logic.apply_command", "logic.bind"]) {
+        const described = await invokeTool(client, frameId, "describe", {
+          id: logicTool,
+        });
+        expect(described.ok).toBe(true);
+        expect(described.effect).toBe("external-write");
+        expect(described.required_permission).toBe("project.external-write");
+        expect(described.webmcp_tool).toBe(logicTool);
+      }
+      for (const absent of [
+        "logic.create",
+        "logic.list",
+        "logic.node_types",
+        "logic.add_node",
+        "logic.remove_node",
+        "logic.set_node_field",
+        "logic.connect",
+        "logic.disconnect",
+        "logic.unbind",
+      ]) {
+        expect(
+          discovered.has(absent),
+          `${absent} stays on GUI/CLI/MCP channels`,
+        ).toBe(false);
+      }
+
+      expect(
+        pageErrors,
+        "no page errors during the logic WebMCP session",
       ).toEqual([]);
       await context.close();
     } finally {

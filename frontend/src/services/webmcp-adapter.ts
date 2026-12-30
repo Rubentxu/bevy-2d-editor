@@ -35,9 +35,9 @@
  *     `scene.save` / `scene.list` / `scene.rename`), asset-bridge
  *     ops (`instance.*` and the `asset.*` ops outside the TASK-796
  *     lane: `asset.import` / `asset.create` / `asset.list` /
- *     `asset.add_entity`), logic bridge ops (`logic.*`), the
- *     animation ops outside the TASK-795 lane (`anim.clip_remove` /
- *     `anim.clip_rename` / `anim.marker_remove`) and the ten
+ *     `asset.add_entity`), the remaining logic/animation bridge
+ *     ops (the `logic.*` ops outside the TASK-797 lane and the
+ *     `anim.*` ops outside the TASK-795 lane) and the ten
  *     remaining rig ops stay on stdio MCP / Code Mode / CLI.
  *   - TASK-794 rig lane: `rig.get`,
  *     `rig.set_instance_bone_rotation` and
@@ -112,6 +112,34 @@
  *     `anim.clip_remove`, `anim.clip_rename` and
  *     `anim.marker_remove` are the remaining unexecuted
  *     operations identified by channel.
+ *   - TASK-797 logic lane: `logic.open`, `logic.validate`,
+ *     `logic.apply_command` and `logic.bind` carry the WebMcp
+ *     surface and run on the open graphic session through the
+ *     Rust logic bridge (`logic_studio_*` / `get_logic_studio`
+ *     over the focused graph plus the existing async
+ *     `open_logic_graph_asset` OPFS/GUI open path) — the same
+ *     model `LogicCommand` apply, validation registry and
+ *     `editor.LogicBinding` projection as the Logic Graph
+ *     editor, CLI and MCP. `logic.open` resolves the logical
+ *     path against the in-session catalog (typed `not_found`
+ *     naming the store path, same as MCP), focuses the graph
+ *     and returns its summary plus graph and scene revisions.
+ *     Mutations take the graph identity (`logical_path` must
+ *     name the focused graph, else typed `session_changed`)
+ *     and the revision from `logic.open` as `expected_revision`
+ *     (CAS: stale -> typed `revision_conflict`, nothing
+ *     mutated); `logic.bind` additionally takes the scene
+ *     identity (`expected_scene_id`) and writes the binding
+ *     under the scene revision CAS. Bridge errors keep their
+ *     typed code verbatim in `error.cause` (`not_found`,
+ *     `already_exists`, `invalid_input`, `revision_conflict`,
+ *     `session_changed`, `effect_no_op`, …) — the same shared
+ *     `LogicPublicError` objects CLI/MCP return; the mutation
+ *     is accredited only after the envelope's own delta, effect
+ *     echo and (when requested) snapshot confirm the requested
+ *     change, and a same-revision result surfaces as
+ *     `effect_no_op`, never as a confirmed change. The
+ *     remaining `logic.*` ops stay on the GUI/CLI/MCP channels.
  *
  * Response and error shapes mirror `editor-mcp-server` (TASK-176):
  * success `{ ok: true, tool, ... }`, failure
@@ -136,8 +164,9 @@
  * dumps). Each tool's passport `required_permission` / `effect` /
  * `contract` ride along in `discover` / `describe` /
  * `capabilities.list` payloads; execution itself requires the open
- * local session. The TASK-796 level and TASK-795 animation
- * mutations are external-write passports on this surface;
+ * local session. The TASK-796 level, TASK-795 animation and
+ * TASK-797 logic mutations are external-write passports on this
+ * surface;
  * `required_permission` remains advisory on WebMCP (the open
  * local session holds full authority) and is enforced where the
  * surface declares it (MCP `--read-only` refuses external-write
@@ -383,6 +412,31 @@ export interface WebMcpGatewayLike {
       expectedRevision?: string | null,
       includeSnapshot?: boolean,
     ) => Promise<unknown> | unknown;
+    // TASK-797 guarded logic lane (graphic session, Rust domain):
+    // JSON-envelope reads/mutations over the focused logic graph
+    // plus the focused scene, and the existing async
+    // `open_logic_graph_asset` OPFS/GUI open path. Real exports
+    // return JSON strings; fakes may return objects — both are
+    // handled.
+    open_logic_graph_asset?: (assetId: string) => Promise<unknown> | unknown;
+    get_logic_studio?: () => Promise<unknown> | unknown;
+    logic_studio_open_target?: (
+      logicalPath: string,
+    ) => Promise<unknown> | unknown;
+    logic_studio_apply_command?: (
+      logicalPath: string,
+      commandJson: string,
+      expectedRevision?: string | null,
+      includeSnapshot?: boolean,
+    ) => Promise<unknown> | unknown;
+    logic_studio_validate?: (logicalPath: string) => Promise<unknown> | unknown;
+    logic_studio_bind?: (
+      entityId: string,
+      logicalPath: string,
+      expectedSceneId?: string | null,
+      expectedRevision?: string | null,
+      includeSnapshot?: boolean,
+    ) => Promise<unknown> | unknown;
   } | null;
   /**
    * Playground graphic lane (TASK-269). Optional on this
@@ -495,6 +549,8 @@ const MALFORMED_RIG_RESULT_CODE = "malformed_rig_result";
 const MALFORMED_LEVEL_RESULT_CODE = "malformed_level_result";
 /** TASK-795 anim reads/writes: malformed bridge payload (never ok). */
 const MALFORMED_ANIM_RESULT_CODE = "malformed_anim_result";
+/** TASK-797 logic reads/writes: malformed bridge payload (never ok). */
+const MALFORMED_LOGIC_RESULT_CODE = "malformed_logic_result";
 /** TASK-794 rig writes: the graphic session changed under the caller. */
 const SESSION_CHANGED_CODE = "session_changed";
 const STORE_TYPED_CAUSES: ReadonlySet<string> = new Set([
@@ -506,6 +562,8 @@ const STORE_TYPED_CAUSES: ReadonlySet<string> = new Set([
   MALFORMED_LEVEL_RESULT_CODE,
   // TASK-795: anim bridge payload that cannot be accredited.
   MALFORMED_ANIM_RESULT_CODE,
+  // TASK-797: logic bridge payload that cannot be accredited.
+  MALFORMED_LOGIC_RESULT_CODE,
   EFFECT_UNCONFIRMED_CODE,
   EFFECT_INDETERMINATE_CODE,
   // TASK-509: history-seam backend states, never caller blame.
@@ -3333,6 +3391,672 @@ export function createWebMcpAdapter(deps: WebMcpAdapterDeps): WebMcpAdapter {
     );
   }
 
+  // ── TASK-797 guarded logic lane (open graphic session, Rust domain) ────
+  // The four logic tools derive from their passports' WebMcp surface
+  // and execute over the focused logic graph (plus the focused scene
+  // for binds) through the WASM logic bridge the Logic Graph editor
+  // uses. The adapter reimplements no logic: Rust resolves the
+  // catalog target, applies the shared model `LogicCommand` on the
+  // focused graph, records the session operation log and answers a
+  // JSON envelope with its own delta (and `state` when requested).
+  // The adapter validates argument shapes, forwards the graph
+  // identity + revision CAS tokens and accredits a mutation only
+  // when the bridge envelope's own delta, effect echo and (when
+  // present) snapshot confirm the requested effect. Bridge errors
+  // keep their typed code verbatim in `error.cause` (`not_found`,
+  // `already_exists`, `invalid_input`, `revision_conflict`,
+  // `session_changed`, `effect_no_op`, …) — the same shared
+  // `LogicPublicError` objects CLI/MCP return.
+
+  function logicBridge(tool: string) {
+    const bridge = deps.gateway.bridge;
+    if (!bridge) {
+      throw storeError(
+        `logic bridge not available on this gateway (${tool})`,
+        EXPORT_NOT_AVAILABLE_CODE,
+      );
+    }
+    return bridge;
+  }
+
+  function decodeLogicResult(raw: unknown): Record<string, unknown> {
+    let value: unknown = raw;
+    if (typeof raw === "string") {
+      try {
+        value = JSON.parse(raw);
+      } catch {
+        throw storeError(
+          "logic bridge returned non-JSON output",
+          MALFORMED_LOGIC_RESULT_CODE,
+        );
+      }
+    }
+    if (!isRecord(value)) {
+      throw storeError(
+        "logic bridge returned a malformed result",
+        MALFORMED_LOGIC_RESULT_CODE,
+      );
+    }
+    return value;
+  }
+
+  function typedLogicError(error: unknown): ToolError {
+    if (!isRecord(error)) {
+      return storeError(
+        "logic bridge failure carries no typed error",
+        MALFORMED_LOGIC_RESULT_CODE,
+      );
+    }
+    const code = error.code;
+    const message = error.message;
+    if (
+      typeof code !== "string" ||
+      code.length === 0 ||
+      typeof message !== "string"
+    ) {
+      return storeError(
+        "logic bridge failure carries a malformed typed error",
+        MALFORMED_LOGIC_RESULT_CODE,
+      );
+    }
+    const extra: Record<string, unknown> = { cause: code };
+    for (const [key, value] of Object.entries(error)) {
+      if (key !== "code" && key !== "message") extra[key] = value;
+    }
+    return new ToolError(publicCodeForTypedCause(code), message, extra);
+  }
+
+  interface LogicSessionRead {
+    graph: Record<string, unknown> | null;
+    graphRevision: string | null;
+    sceneId: string | null;
+    sceneRevision: string | null;
+  }
+
+  /** Focused graph + scene summary with their revisions (or nulls). */
+  async function readLogicSession(tool: string): Promise<LogicSessionRead> {
+    const bridge = logicBridge(tool);
+    if (typeof bridge.get_logic_studio !== "function") {
+      throw storeError(
+        `logic studio read not available on this gateway (${tool})`,
+        EXPORT_NOT_AVAILABLE_CODE,
+      );
+    }
+    const result = decodeLogicResult(await bridge.get_logic_studio());
+    if (typeof result.ok !== "boolean") {
+      throw storeError(
+        "logic studio read result has no `ok` flag",
+        MALFORMED_LOGIC_RESULT_CODE,
+      );
+    }
+    if (!result.ok) throw typedLogicError(result.error);
+    const readSide = (
+      rawIdentity: unknown,
+      rawRevision: unknown,
+      label: string,
+    ): [Record<string, unknown> | null, string | null] => {
+      if (rawIdentity === null || rawIdentity === undefined) {
+        if (rawRevision !== null && rawRevision !== undefined) {
+          throw storeError(
+            `logic studio read result carries a ${label} revision without an identity`,
+            MALFORMED_LOGIC_RESULT_CODE,
+          );
+        }
+        return [null, null];
+      }
+      if (
+        !isRecord(rawIdentity) ||
+        typeof rawRevision !== "string" ||
+        rawRevision.length === 0
+      ) {
+        throw storeError(
+          `logic studio read result is malformed (${label}/revision)`,
+          MALFORMED_LOGIC_RESULT_CODE,
+        );
+      }
+      return [rawIdentity, rawRevision];
+    };
+    const [graphRaw, graphRevision] = readSide(
+      result.graph,
+      result.graph_revision,
+      "graph",
+    );
+    let graph: Record<string, unknown> | null = null;
+    if (graphRaw !== null) {
+      if (
+        typeof graphRaw.asset_id !== "string" ||
+        graphRaw.asset_id.length === 0 ||
+        typeof graphRaw.logical_path !== "string" ||
+        graphRaw.logical_path.length === 0 ||
+        typeof graphRaw.version !== "number" ||
+        typeof graphRaw.node_count !== "number" ||
+        typeof graphRaw.edge_count !== "number"
+      ) {
+        throw storeError(
+          "logic studio read result is malformed (graph summary)",
+          MALFORMED_LOGIC_RESULT_CODE,
+        );
+      }
+      graph = graphRaw;
+    }
+    const [sceneRaw, sceneRevision] = readSide(
+      result.scene_id === null || result.scene_id === undefined
+        ? null
+        : { scene_id: result.scene_id },
+      result.scene_revision,
+      "scene",
+    );
+    const sceneId =
+      sceneRaw !== null && typeof sceneRaw.scene_id === "string"
+        ? sceneRaw.scene_id
+        : null;
+    if ((sceneRaw === null) !== (sceneId === null)) {
+      throw storeError(
+        "logic studio read result is malformed (scene identity)",
+        MALFORMED_LOGIC_RESULT_CODE,
+      );
+    }
+    return { graph, graphRevision, sceneId, sceneRevision };
+  }
+
+  async function logicOpen(
+    args: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const logicalPath = argString(args, "logical_path");
+    const bridge = logicBridge("logic.open");
+    if (typeof bridge.logic_studio_open_target !== "function") {
+      throw storeError(
+        "logic studio target lookup not available on this gateway (logic.open)",
+        EXPORT_NOT_AVAILABLE_CODE,
+      );
+    }
+    if (typeof bridge.open_logic_graph_asset !== "function") {
+      throw storeError(
+        "logic graph open not available on this gateway (logic.open)",
+        EXPORT_NOT_AVAILABLE_CODE,
+      );
+    }
+    const targetEnvelope = decodeLogicResult(
+      await bridge.logic_studio_open_target(logicalPath),
+    );
+    if (typeof targetEnvelope.ok !== "boolean") {
+      throw storeError(
+        "logic target lookup result has no `ok` flag",
+        MALFORMED_LOGIC_RESULT_CODE,
+      );
+    }
+    if (!targetEnvelope.ok) throw typedLogicError(targetEnvelope.error);
+    const assetId = targetEnvelope.asset_id;
+    const targetPath = targetEnvelope.logical_path;
+    if (
+      typeof assetId !== "string" ||
+      assetId.length === 0 ||
+      typeof targetPath !== "string" ||
+      targetPath.length === 0
+    ) {
+      throw storeError(
+        "logic target lookup success carries no asset identity",
+        MALFORMED_LOGIC_RESULT_CODE,
+      );
+    }
+    // The existing OPFS/GUI open path loads the body and focuses
+    // the graph (returning the live copy when it is already
+    // focused, TASK-780). It throws plain strings at this
+    // untyped seam ("Logic graph not found: …"); classify them
+    // without inventing a domain code the envelope does not emit.
+    try {
+      await bridge.open_logic_graph_asset(assetId);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (message.startsWith("Logic graph not found: ")) {
+        throw notFound(message);
+      }
+      throw storeError(message, "store_error");
+    }
+    const { graph, graphRevision, sceneId, sceneRevision } =
+      await readLogicSession("logic.open");
+    if (
+      !graph ||
+      graph.asset_id !== assetId ||
+      graph.logical_path !== targetPath
+    ) {
+      throw storeError(
+        "logic.open did not focus the requested graph in the graphic session",
+        MALFORMED_LOGIC_RESULT_CODE,
+      );
+    }
+    return {
+      ok: true,
+      tool: "logic.open",
+      graph,
+      revision: graphRevision,
+      graph_revision: graphRevision,
+      scene_id: sceneId,
+      scene_revision: sceneRevision,
+    };
+  }
+
+  interface LogicAccredited {
+    revision: string;
+    beforeRevision: string | null;
+    changed: string[];
+    responseMode: string;
+    state: Record<string, unknown> | null;
+  }
+
+  /**
+   * Accredit one logic mutation envelope: revision/delta
+   * coherence, the requested CAS token, the no-op rule and the
+   * snapshot-presence rule — the same checks the level lane
+   * applies, over the logic envelope. Effect-echo and snapshot
+   * content verification stay with each executor.
+   */
+  function accreditLogicEnvelope(
+    tool: string,
+    result: Record<string, unknown>,
+    expectedRevision: string | undefined,
+    includeSnapshot: boolean,
+  ): LogicAccredited {
+    if (typeof result.ok !== "boolean") {
+      throw storeError(
+        "logic bridge result has no `ok` flag",
+        MALFORMED_LOGIC_RESULT_CODE,
+      );
+    }
+    if (!result.ok) throw typedLogicError(result.error);
+    const revision = result.revision;
+    if (typeof revision !== "string" || revision.length === 0) {
+      throw storeError(
+        "logic bridge success carries no revision",
+        MALFORMED_LOGIC_RESULT_CODE,
+      );
+    }
+    const delta = result.delta;
+    if (!isRecord(delta)) {
+      throw storeError(
+        "logic bridge success carries no delta",
+        MALFORMED_LOGIC_RESULT_CODE,
+      );
+    }
+    const beforeRevision = delta.before_revision;
+    const afterRevision = delta.after_revision;
+    const changed = delta.changed;
+    if (
+      typeof afterRevision !== "string" ||
+      afterRevision.length === 0 ||
+      (beforeRevision !== null && typeof beforeRevision !== "string") ||
+      (typeof beforeRevision === "string" && beforeRevision.length === 0) ||
+      !Array.isArray(changed) ||
+      !changed.every((section) => typeof section === "string")
+    ) {
+      throw storeError(
+        "logic bridge delta is malformed",
+        MALFORMED_LOGIC_RESULT_CODE,
+      );
+    }
+    if (afterRevision !== revision) {
+      throw storeError(
+        "logic bridge revision diverges from delta.after_revision",
+        MALFORMED_LOGIC_RESULT_CODE,
+      );
+    }
+    if (expectedRevision !== undefined && beforeRevision !== expectedRevision) {
+      throw storeError(
+        "logic bridge delta.before_revision diverges from the requested expected_revision",
+        MALFORMED_LOGIC_RESULT_CODE,
+      );
+    }
+    if (beforeRevision !== null && beforeRevision === afterRevision) {
+      throw typedToolError(
+        EFFECT_NO_OP_CODE,
+        `logic ${tool} made no change: the requested state already held`,
+      );
+    }
+    const responseMode = result.response_mode;
+    if (
+      responseMode !== undefined &&
+      responseMode !== "delta" &&
+      responseMode !== "snapshot"
+    ) {
+      throw storeError(
+        "logic bridge response_mode is malformed",
+        MALFORMED_LOGIC_RESULT_CODE,
+      );
+    }
+    let state: Record<string, unknown> | null = null;
+    if (includeSnapshot) {
+      if (responseMode !== "snapshot" || !isRecord(result.state)) {
+        throw storeError(
+          "logic bridge snapshot was requested but the full state is missing",
+          MALFORMED_LOGIC_RESULT_CODE,
+        );
+      }
+      state = result.state;
+    } else if (responseMode === "snapshot" && isRecord(result.state)) {
+      state = result.state;
+    }
+    return {
+      revision,
+      beforeRevision:
+        typeof beforeRevision === "string" ? beforeRevision : null,
+      changed: [...changed],
+      responseMode: responseMode ?? (includeSnapshot ? "snapshot" : "delta"),
+      state,
+    };
+  }
+
+  function logicMutationGuards(args: Record<string, unknown>): {
+    expectedRevision: string | undefined;
+    includeSnapshot: boolean;
+  } {
+    const expectedRevision = argOptString(args, "expected_revision");
+    if (expectedRevision !== undefined && expectedRevision.length === 0) {
+      throw invalidInput(
+        "argument `expected_revision` must be a non-empty string",
+      );
+    }
+    return {
+      expectedRevision,
+      includeSnapshot: argOptBoolean(args, "include_snapshot") ?? false,
+    };
+  }
+
+  async function logicApplyCommand(
+    args: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const logicalPath = argString(args, "logical_path");
+    const commandJson = argString(args, "command_json");
+    const { expectedRevision, includeSnapshot } = logicMutationGuards(args);
+    const bridge = logicBridge("logic.apply_command");
+    if (typeof bridge.logic_studio_apply_command !== "function") {
+      throw storeError(
+        "logic mutation not available on this gateway (logic_studio_apply_command)",
+        EXPORT_NOT_AVAILABLE_CODE,
+      );
+    }
+    const result = decodeLogicResult(
+      await bridge.logic_studio_apply_command(
+        logicalPath,
+        commandJson,
+        expectedRevision ?? null,
+        includeSnapshot,
+      ),
+    );
+    const accredited = accreditLogicEnvelope(
+      "logic.apply_command",
+      result,
+      expectedRevision,
+      includeSnapshot,
+    );
+    const assetId = result.asset_id;
+    const logicalPathEcho = result.logical_path;
+    if (
+      typeof assetId !== "string" ||
+      assetId.length === 0 ||
+      typeof logicalPathEcho !== "string" ||
+      logicalPathEcho.length === 0 ||
+      typeof result.version !== "number" ||
+      typeof result.node_count !== "number" ||
+      typeof result.edge_count !== "number" ||
+      !isRecord(result.inverse)
+    ) {
+      throw storeError(
+        "logic bridge success carries no graph identity or inverse echo",
+        MALFORMED_LOGIC_RESULT_CODE,
+      );
+    }
+    if (accredited.state !== null) {
+      const mismatch = logicSnapshotCommandMismatch(
+        accredited.state,
+        commandJson,
+      );
+      if (mismatch) {
+        throw typedToolError(EFFECT_UNCONFIRMED_CODE, mismatch);
+      }
+      const nodes = accredited.state.nodes;
+      const edges = accredited.state.edges;
+      if (
+        Array.isArray(nodes) &&
+        Array.isArray(edges) &&
+        (nodes.length !== result.node_count ||
+          edges.length !== result.edge_count)
+      ) {
+        throw typedToolError(
+          EFFECT_UNCONFIRMED_CODE,
+          "logic result snapshot node/edge counts diverge from the effect echo",
+        );
+      }
+    }
+    const payload: Record<string, unknown> = {
+      ok: true,
+      tool: "logic.apply_command",
+      asset_id: assetId,
+      logical_path: logicalPathEcho,
+      version: result.version,
+      node_count: result.node_count,
+      edge_count: result.edge_count,
+      revision: accredited.revision,
+      delta: {
+        before_revision: accredited.beforeRevision,
+        after_revision: accredited.revision,
+        changed: accredited.changed,
+      },
+      response_mode: accredited.responseMode,
+      inverse: result.inverse,
+    };
+    if (accredited.state !== null) payload.graph_state = accredited.state;
+    return payload;
+  }
+
+  /**
+   * Verify the post-command graph snapshot carries the applied
+   * command's effect (AddNode present / RemoveNode absent /
+   * ConnectPorts edge present); other commands are confirmed by
+   * the revision delta alone. Unparseable command JSON cannot
+   * reach here (Rust rejects it typed before any snapshot).
+   */
+  function logicSnapshotCommandMismatch(
+    state: Record<string, unknown>,
+    commandJson: string,
+  ): string | null {
+    let command: unknown;
+    try {
+      command = JSON.parse(commandJson);
+    } catch {
+      return null;
+    }
+    if (!isRecord(command)) return null;
+    const nodes = Array.isArray(state.nodes) ? state.nodes : [];
+    const edges = Array.isArray(state.edges) ? state.edges : [];
+    const hasNode = (nodeId: unknown): boolean =>
+      nodes.some((node) => isRecord(node) && node.node_id === nodeId);
+    if (command.type === "AddNode") {
+      if (!hasNode(command.node_id)) {
+        return `logic result snapshot has no node '${String(command.node_id)}'`;
+      }
+    } else if (command.type === "RemoveNode") {
+      if (hasNode(command.node_id)) {
+        return `logic result snapshot still has node '${String(command.node_id)}'`;
+      }
+    } else if (command.type === "ConnectPorts") {
+      const connected = edges.some(
+        (edge) =>
+          isRecord(edge) &&
+          edge.from_node === command.from_node &&
+          edge.from_port === command.from_port &&
+          edge.to_node === command.to_node &&
+          edge.to_port === command.to_port,
+      );
+      if (!connected) {
+        return "logic result snapshot has no edge for the requested connection";
+      }
+    }
+    return null;
+  }
+
+  async function logicValidate(
+    args: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const logicalPath = argString(args, "logical_path");
+    const bridge = logicBridge("logic.validate");
+    if (typeof bridge.logic_studio_validate !== "function") {
+      throw storeError(
+        "logic validation not available on this gateway (logic_studio_validate)",
+        EXPORT_NOT_AVAILABLE_CODE,
+      );
+    }
+    const result = decodeLogicResult(
+      await bridge.logic_studio_validate(logicalPath),
+    );
+    if (typeof result.ok !== "boolean") {
+      throw storeError(
+        "logic bridge result has no `ok` flag",
+        MALFORMED_LOGIC_RESULT_CODE,
+      );
+    }
+    if (!result.ok) throw typedLogicError(result.error);
+    if (
+      typeof result.logical_path !== "string" ||
+      result.logical_path.length === 0 ||
+      typeof result.asset_id !== "string" ||
+      result.asset_id.length === 0 ||
+      typeof result.valid !== "boolean" ||
+      !Array.isArray(result.issues) ||
+      !result.issues.every(
+        (issue) =>
+          isRecord(issue) &&
+          typeof issue.code === "string" &&
+          typeof issue.message === "string",
+      )
+    ) {
+      throw storeError(
+        "logic validation result is malformed",
+        MALFORMED_LOGIC_RESULT_CODE,
+      );
+    }
+    if (result.valid !== (result.issues.length === 0)) {
+      throw storeError(
+        "logic validation valid flag diverges from its issues list",
+        MALFORMED_LOGIC_RESULT_CODE,
+      );
+    }
+    return {
+      ok: true,
+      tool: "logic.validate",
+      logical_path: result.logical_path,
+      asset_id: result.asset_id,
+      valid: result.valid,
+      issues: result.issues,
+    };
+  }
+
+  async function logicBind(
+    args: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const entityId = argString(args, "entity_id");
+    const logicalPath = argString(args, "logical_path");
+    const expectedSceneId = argOptString(args, "expected_scene_id");
+    if (expectedSceneId !== undefined && expectedSceneId.length === 0) {
+      throw invalidInput(
+        "argument `expected_scene_id` must be a non-empty string",
+      );
+    }
+    const { expectedRevision, includeSnapshot } = logicMutationGuards(args);
+    const bridge = logicBridge("logic.bind");
+    if (typeof bridge.logic_studio_bind !== "function") {
+      throw storeError(
+        "logic bind not available on this gateway (logic_studio_bind)",
+        EXPORT_NOT_AVAILABLE_CODE,
+      );
+    }
+    const result = decodeLogicResult(
+      await bridge.logic_studio_bind(
+        entityId,
+        logicalPath,
+        expectedSceneId ?? null,
+        expectedRevision ?? null,
+        includeSnapshot,
+      ),
+    );
+    const accredited = accreditLogicEnvelope(
+      "logic.bind",
+      result,
+      expectedRevision,
+      includeSnapshot,
+    );
+    const sceneId = result.scene_id;
+    const component = isRecord(result.component) ? result.component : null;
+    const values =
+      component && isRecord(component.values) ? component.values : null;
+    if (
+      typeof sceneId !== "string" ||
+      sceneId.length === 0 ||
+      result.entity_id !== entityId ||
+      !component ||
+      component.type_id !== "editor.LogicBinding" ||
+      !values ||
+      typeof values.asset_id !== "string" ||
+      values.asset_id.length === 0 ||
+      typeof values.version !== "number" ||
+      (result.previous_component !== null &&
+        result.previous_component !== undefined &&
+        !isRecord(result.previous_component))
+    ) {
+      throw storeError(
+        "logic bridge success carries no binding echo",
+        MALFORMED_LOGIC_RESULT_CODE,
+      );
+    }
+    if (accredited.state !== null) {
+      const entities = Array.isArray(accredited.state.entities)
+        ? accredited.state.entities
+        : [];
+      const entity = entities.find(
+        (candidate) => isRecord(candidate) && candidate.id === entityId,
+      );
+      const components =
+        isRecord(entity) && Array.isArray(entity.components)
+          ? entity.components
+          : [];
+      const binding = components.find(
+        (candidate) =>
+          isRecord(candidate) && candidate.type_id === "editor.LogicBinding",
+      );
+      const bindingValues =
+        isRecord(binding) && isRecord(binding.values) ? binding.values : null;
+      if (
+        !bindingValues ||
+        bindingValues.asset_id !== values.asset_id ||
+        bindingValues.version !== values.version
+      ) {
+        throw typedToolError(
+          EFFECT_UNCONFIRMED_CODE,
+          `logic result snapshot entity '${entityId}' does not carry the requested binding`,
+        );
+      }
+    }
+    const payload: Record<string, unknown> = {
+      ok: true,
+      tool: "logic.bind",
+      scene_id: sceneId,
+      entity_id: entityId,
+      revision: accredited.revision,
+      delta: {
+        before_revision: accredited.beforeRevision,
+        after_revision: accredited.revision,
+        changed: accredited.changed,
+      },
+      response_mode: accredited.responseMode,
+      component,
+      previous_component:
+        result.previous_component === undefined
+          ? null
+          : result.previous_component,
+    };
+    if (accredited.state !== null) payload.scene_state = accredited.state;
+    return payload;
+  }
+
   /** Graphic-session executors keyed by derived tool name. */
   const EXECUTORS: Record<string, Executor> = {
     discover,
@@ -3366,6 +4090,11 @@ export function createWebMcpAdapter(deps: WebMcpAdapterDeps): WebMcpAdapter {
     "anim.clip_upsert": animClipUpsert,
     "anim.marker_add": animMarkerAdd,
     "anim.assign": animAssign,
+    // TASK-797 guarded logic lane (focused graph + scene, Rust domain).
+    "logic.open": logicOpen,
+    "logic.validate": logicValidate,
+    "logic.apply_command": logicApplyCommand,
+    "logic.bind": logicBind,
     "scene.undo": async () => sceneUndo(),
     "playground.run": playgroundRun,
     "playground.snapshot": async () => playgroundSnapshot(),
@@ -3891,6 +4620,57 @@ const EXECUTOR_META: Record<string, ExecutorMeta> = {
         include_snapshot: { type: "boolean" },
       },
       required: ["entity_id"],
+    },
+  },
+  // TASK-797 guarded logic lane: the four logic tools derived from
+  // their passports' WebMcp surface run on the open graphic session
+  // through the Rust logic bridge (same LogicCommand domain as
+  // GUI/MCP).
+  "logic.open": {
+    description:
+      "Open a logic graph (logical_path) in the graphic session through Rust catalog resolution and the existing OPFS open path; returns the focused graph summary (identity, version, node/edge counts), its graph revision, and the open scene identity + scene revision. Unknown path -> typed not_found naming the store path (same as MCP).",
+    inputSchema: {
+      type: "object",
+      properties: { logical_path: { type: "string" } },
+      required: ["logical_path"],
+    },
+  },
+  "logic.validate": {
+    description:
+      "Validate the logic graph focused in the graphic session (logical_path must name it, else typed session_changed) with the model's validation registry — the same issues the Logic Graph editor and CLI/MCP report. Read-only; valid is true exactly when issues is empty.",
+    inputSchema: {
+      type: "object",
+      properties: { logical_path: { type: "string" } },
+      required: ["logical_path"],
+    },
+  },
+  "logic.apply_command": {
+    description:
+      'Apply one model LogicCommand JSON (command_json, e.g. {"type":"AddNode",...}) to the logic graph focused in the graphic session through the shared Rust domain (same contract as GUI/CLI/MCP; the inverse is recorded in the session log). logical_path must name the focused graph (typed session_changed otherwise, nothing mutated); expected_revision is the graph revision from logic.open (stale -> typed revision_conflict, nothing mutated); include_snapshot returns the full next graph as graph_state; the result is accredited only when its own delta/inverse/snapshot confirm the command\'s effect.',
+    inputSchema: {
+      type: "object",
+      properties: {
+        logical_path: { type: "string" },
+        command_json: { type: "string" },
+        expected_revision: { type: "string" },
+        include_snapshot: { type: "boolean" },
+      },
+      required: ["logical_path", "command_json"],
+    },
+  },
+  "logic.bind": {
+    description:
+      "Bind the logic graph focused in the graphic session (logical_path must name it, else typed session_changed) to one entity of the open scene through the shared Rust domain (writes editor.LogicBinding {asset_id, version}, same projection as GUI/CLI/MCP). expected_scene_id is the scene_id from logic.open (changed session -> typed session_changed, nothing mutated); expected_revision is that call's scene_revision (stale -> typed revision_conflict, nothing mutated); include_snapshot returns the full next scene as scene_state; the result is accredited only when its own delta/component echo/snapshot confirm the binding on the requested entity.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        entity_id: { type: "string" },
+        logical_path: { type: "string" },
+        expected_scene_id: { type: "string" },
+        expected_revision: { type: "string" },
+        include_snapshot: { type: "boolean" },
+      },
+      required: ["entity_id", "logical_path"],
     },
   },
   "playground.run": {
