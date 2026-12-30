@@ -31,7 +31,8 @@ use editor_model::world_studio::{
 };
 use gameplay_runtime::{
     ControllerConfig, DEFAULT_TICK_DT_SECS, Door, EnemyDirection, EnemyOrigin, EnemyPatrol,
-    GridWorld, ImpactTarget, Inventory, MovingPlatform, PlayerController, ReachabilityError,
+    GridWorld, ImpactTarget, Inventory, MatchState, MovingPlatform, PlayerController,
+    ReachabilityError,
     ReachabilityParams, ReplayRecorder, ShotRequest, TickInput, add_manual_update_stack,
     assert_no_teleport, execute_route, plan_route, reset_match_state, set_manual_clock,
     verify_replay,
@@ -173,6 +174,175 @@ fn same_replay_verifies_identically_on_headless_and_preview() {
         "preview digests equal headless digests tick by tick (B14 differential)"
     );
     assert_eq!(v_headless.final_digest, v_preview.final_digest);
+}
+
+/// TASK-788 AC2: the tape replayed through the runtime session
+/// (headless verify) and the tape stepped through the preview UI
+/// path (paused, one `request_play_step` per tick — the exact
+/// route the Play banner drives) coincide digest-by-digest for a
+/// short jump and its landing. A focus-loss/input-clear between
+/// stepped ticks repeats no input: the actor stays grounded.
+#[test]
+fn short_jump_tape_coincides_headless_and_stepped_preview_and_focus_loss_repeats_nothing() {
+    use editor_bevy::preview_runtime::{play_tick_inspection, request_play_step};
+    use editor_bevy::{PlayPhase, PlaySession};
+    use gameplay_runtime::JumpState;
+    use gameplay_runtime::components::{PlatformBody, PlatformCollider, PlatformProfile};
+
+    // Platform-profile world (the jump.rs fixture shape): static
+    // floor top at y=-224, player resting at y=-200. Both profiles
+    // spawn the identical world — the differential premise.
+    const REST_Y: f64 = -200.0;
+    fn spawn_jump_world(app: &mut App) {
+        let collider = |half: [f32; 2]| PlatformCollider::new(half, [0.0, 0.0], false).unwrap();
+        let world = app.world_mut();
+        world.spawn((
+            Name::new("Floor"),
+            Transform::from_translation(Vec3::new(0.0, -244.0, 0.0)),
+            collider([448.0, 20.0]),
+        ));
+        world.spawn((
+            Name::new("Player"),
+            Transform::from_translation(Vec3::new(0.0, REST_Y as f32, 0.0)),
+            PlayerController::default(),
+            PlatformProfile::default(),
+            PlatformBody {
+                grounded: true,
+                ..PlatformBody::default()
+            },
+            collider([24.0, 24.0]),
+            Inventory::default(),
+        ));
+        reset_match_state(app.world_mut());
+    }
+    fn build_headless_jump() -> App {
+        let mut app = App::new();
+        add_manual_update_stack(&mut app, tick_dt(), true);
+        app.update();
+        spawn_jump_world(&mut app);
+        app
+    }
+    fn build_preview_jump() -> App {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins);
+        app.add_plugins(InputPlugin);
+        app.world_mut().insert_resource(PlayMode::Playing);
+        add_preview_gameplay_systems(&mut app);
+        set_manual_clock(app.world_mut(), tick_dt());
+        app.update();
+        spawn_jump_world(&mut app);
+        app
+    }
+
+    // Settle, run right, one-tick jump tap, then let it land
+    // (the jump.rs arc lands within 40 ticks at this dt).
+    let jump_at = 4;
+    let mut tape: Vec<TickInput> = vec![
+        TickInput::NONE,
+        TickInput::NONE,
+        TickInput::RIGHT,
+        TickInput::RIGHT,
+        TickInput {
+            left: false,
+            right: true,
+            jump: true,
+        },
+        TickInput::RIGHT,
+    ];
+    tape.extend(std::iter::repeat(TickInput::NONE).take(34));
+    assert_eq!(tape[jump_at].jump, true);
+    assert!(tape.iter().filter(|i| i.jump).count() == 1, "short jump: one tap");
+
+    // Reference digests: record the tape on the headless profile.
+    let mut rec_app = build_headless_jump();
+    let mut recorder = ReplayRecorder::new(FINGERPRINT, tick_dt());
+    for input in &tape {
+        recorder.record_tick(&mut rec_app, *input);
+    }
+    let replay = recorder.finish_with_app(&rec_app).expect("clean headless record");
+    let recorded: Vec<String> = replay.ticks.iter().map(|t| t.digest.clone()).collect();
+
+    // Preview stepped through the paused UI route: pause first,
+    // then exactly one step request per recorded tick.
+    let mut preview = build_preview_jump();
+    preview.world_mut().insert_resource(PlaySession {
+        attempt: 1,
+        phase: PlayPhase::Ready,
+        paused: true,
+        ..PlaySession::default()
+    });
+    let mut stepper = ReplayRecorder::new(FINGERPRINT, tick_dt());
+    let mut ys: Vec<f64> = Vec::new();
+    let mut grounded_final = false;
+    for input in &tape {
+        request_play_step(preview.world_mut());
+        stepper.record_tick(&mut preview, *input);
+        let snap = play_tick_inspection(preview.world());
+        assert_eq!(snap["paused"], true, "stepped preview stays paused: {snap}");
+        ys.push(snap["actor"]["y"].as_f64().expect("actor y in snapshot"));
+        grounded_final = snap["actor"]["grounded"] == serde_json::json!(true);
+    }
+    let stepped = stepper.finish_with_app(&preview).expect("clean stepped record");
+    let stepped_digests: Vec<String> = stepped.ticks.iter().map(|t| t.digest.clone()).collect();
+    assert_eq!(
+        stepped_digests, recorded,
+        "stepped-preview tape coincides with the headless tape tick by tick"
+    );
+
+    // The runtime session verifies the stepped preview's own tape.
+    let mut verify_app = build_headless_jump();
+    let verdict = verify_replay(&mut verify_app, &stepped, FINGERPRINT)
+        .expect("headless session verifies the stepped preview tape");
+    assert_eq!(verdict.digests, recorded);
+
+    // Short jump arc: rises after the tap and lands back on the
+    // floor, grounded, by the end of the tape.
+    let ground_y = ys[jump_at - 1];
+    let apex_y = ys.iter().copied().fold(f64::MIN, f64::max);
+    let final_y = *ys.last().expect("tape non-empty");
+    assert!((ground_y - REST_Y).abs() <= 1.0, "settled at rest: {ground_y}");
+    assert!(apex_y > ground_y + 50.0, "jump rises: ground={ground_y} apex={apex_y}");
+    assert!(
+        (final_y - REST_Y).abs() <= 1.0 && grounded_final,
+        "landing returns grounded to rest: final={final_y} grounded={grounded_final} ys={ys:?}"
+    );
+
+    // Focus loss between stepped ticks repeats no input: the
+    // clearing mirrors `screen_focus_loss` (release gameplay keys,
+    // drop jump edge memory), then three stepped NONE ticks keep
+    // the actor grounded at the landing spot.
+    {
+        let world = preview.world_mut();
+        let mut keys = world.resource_mut::<ButtonInput<KeyCode>>();
+        for key in [KeyCode::ArrowLeft, KeyCode::ArrowRight, KeyCode::Space] {
+            keys.release(key);
+        }
+        drop(keys);
+        let mut jump = world.resource_mut::<JumpState>();
+        jump.space_was_pressed = false;
+        jump.pending_edge = false;
+    }
+    let tick_before = preview.world().resource::<MatchState>().tick;
+    for _ in 0..3 {
+        request_play_step(preview.world_mut());
+        gameplay_runtime::apply_tick_input(preview.world_mut(), &TickInput::NONE);
+        gameplay_runtime::set_manual_clock(preview.world_mut(), tick_dt());
+        preview.update();
+    }
+    assert_eq!(
+        preview.world().resource::<MatchState>().tick,
+        tick_before + 3,
+        "three step requests after focus loss = exactly three ticks"
+    );
+    let after = play_tick_inspection(preview.world());
+    assert_eq!(after["input"]["jump"], false, "no jump input after focus loss: {after}");
+    assert_eq!(after["input"]["jump_edge_pending"], false);
+    assert_eq!(after["actor"]["grounded"], serde_json::json!(true));
+    let settled_y = after["actor"]["y"].as_f64().expect("actor y after focus loss");
+    assert!(
+        (settled_y - final_y).abs() <= 1.0,
+        "focus loss repeats no jump: final={final_y} settled={settled_y}"
+    );
 }
 
 // ─────────────────────────────────────────────────────────────────────────
