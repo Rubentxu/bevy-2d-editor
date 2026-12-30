@@ -90,7 +90,9 @@ use super::preview_texture_resolution::{SpriteImageCache, resolve_sprite_image};
 // clip binding from the same Sprite2D values. Playback swaps image/rect and
 // leaves any attached SpriteMaterial component untouched.
 
-use editor_model::animation_clip::{AnimationClip, AtlasRect};
+use editor_model::animation_clip::{
+    AnimClipPublicError, AnimationClip, AnimationMarker, AtlasRect,
+};
 
 /// Stable-id key of a preview entity that carries an animation binding
 /// (authored entities: the entity id; instance children: `stable/local`).
@@ -831,6 +833,406 @@ pub fn set_sprite_animation_clip(entity_id: &str, clip_name: &str, auto_play: bo
         Some(Err(error)) => serde_json::json!({ "ok": false, "error": error }).to_string(),
         None => serde_json::json!({ "ok": false, "error": "no active scene loaded" }).to_string(),
     }
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// TASK-795: guarded graphic-session animation lane (WebMCP
+// `anim.clip_list` / `anim.clip_upsert` / `anim.marker_add` /
+// `anim.assign`)
+//
+// The four animation tools derived from the clip passports execute
+// on the open graphic session (the focused `SceneDocument`) through
+// this JSON envelope API. The domain is the same one the Inspector
+// Animation section and the CLI/MCP dispatch run: the model's own
+// clip operations (`upsert_animation_clip`, the marker
+// push + `AnimationClip::validate` rule from
+// `SceneService::add_animation_marker`, and `assign_animation_clip`
+// TASK-419) over the active document, with the shared
+// `AnimClipPublicError` projection for the typed `{code, message}`
+// error objects — no per-surface reimplementation.
+//
+// Unlike the historical GUI bridge above (string errors, kept
+// unchanged), every mutation is guarded by the session identity
+// (the caller's `expected_scene_id` must name the focused scene,
+// else typed `session_changed` and nothing mutates) and by the
+// focused document revision (`expected_revision` CAS over the
+// TASK-285 canonical JSON digest, else typed `revision_conflict`);
+// it applies on a clone so a rejected operation leaves the focused
+// document untouched. Success returns `{ok, scene_id, revision,
+// delta{before_revision, after_revision, changed}, response_mode,
+// ...effect}` plus, when requested, the full post-command document
+// as `state`. Commit marks the document dirty and, for `anim.assign`,
+// queues the same live-playback invalidation the GUI bridge queues.
+// ─────────────────────────────────────────────────────────────────────────
+
+/// TASK-795: typed error envelope (never `ok`).
+fn anim_error_json(error: serde_json::Value) -> String {
+    serde_json::json!({ "ok": false, "error": error }).to_string()
+}
+
+/// TASK-795: shared public error object (code/message), the exact
+/// shape CLI/MCP return for the same domain rejection.
+fn anim_public_error_json(error: &AnimClipPublicError) -> String {
+    anim_error_json(error.error_object())
+}
+
+fn anim_store_error(message: String) -> String {
+    anim_error_json(serde_json::json!({ "code": "store_error", "message": message }))
+}
+
+/// TASK-795: the focused document's revision under the single
+/// revision rule (TASK-285 canonical JSON digest).
+fn anim_revision(doc: &crate::document::SceneDocument) -> Result<String, String> {
+    editor_model::revision::try_revision_of_json(doc)
+        .map_err(|e| format!("scene document revision failed: {e}"))
+}
+
+/// TASK-795: session-identity refusal (nothing mutated).
+fn anim_session_changed_error(
+    expected: Option<&str>,
+    actual: Option<&crate::document::SceneDocument>,
+) -> String {
+    match actual {
+        Some(doc) => anim_error_json(serde_json::json!({
+            "code": "session_changed",
+            "message": format!(
+                "graphic session changed: expected scene {}, actual {}; nothing was mutated",
+                expected.unwrap_or("<any>"),
+                doc.scene_id
+            ),
+            "expected_scene_id": expected,
+            "actual_scene_id": doc.scene_id,
+        })),
+        None => anim_error_json(serde_json::json!({
+            "code": "session_changed",
+            "message": format!(
+                "no scene is open in the graphic session; expected scene {}; nothing was mutated",
+                expected.unwrap_or("<any>")
+            ),
+            "expected_scene_id": expected,
+            "actual_scene_id": null,
+        })),
+    }
+}
+
+/// TASK-795: revision CAS refusal carrying expected/actual tokens.
+fn anim_revision_conflict_error(expected: &str, actual: &str) -> String {
+    anim_error_json(serde_json::json!({
+        "code": "revision_conflict",
+        "message": format!(
+            "animation studio revision conflict: expected {expected}, actual {actual}; refusing to overwrite"
+        ),
+        "expected_revision": expected,
+        "actual_revision": actual,
+    }))
+}
+
+/// TASK-795 native core of `get_anim_studio`: the focused scene
+/// identity plus its revision and full clip definitions, or explicit
+/// nulls / empty clips when no scene is open.
+pub fn get_anim_studio_inner() -> String {
+    match crate::scene_session::snapshot_active_doc() {
+        None => serde_json::json!({
+            "ok": true, "scene_id": null, "revision": null, "clips": []
+        })
+        .to_string(),
+        Some(doc) => match anim_revision(&doc) {
+            Ok(revision) => serde_json::json!({
+                "ok": true,
+                "scene_id": doc.scene_id,
+                "revision": revision,
+                "clips": doc.animation_clips(),
+            })
+            .to_string(),
+            Err(message) => anim_store_error(message),
+        },
+    }
+}
+
+/// TASK-795: shared guarded mutation flow for the animation tools.
+fn run_anim_mutation(
+    tool: &'static str,
+    expected_scene_id: Option<&str>,
+    expected_revision: Option<&str>,
+    include_snapshot: bool,
+    changed: &[&str],
+    forget_entity: Option<String>,
+    apply: impl FnOnce(
+        &mut crate::document::SceneDocument,
+    ) -> Result<serde_json::Value, AnimClipPublicError>,
+) -> String {
+    let Some(mut next) = crate::scene_session::snapshot_active_doc() else {
+        return anim_session_changed_error(expected_scene_id, None);
+    };
+    if let Some(expected) = expected_scene_id
+        && expected != next.scene_id
+    {
+        return anim_session_changed_error(expected_scene_id, Some(&next));
+    }
+    let before_revision = match anim_revision(&next) {
+        Ok(revision) => revision,
+        Err(message) => return anim_store_error(message),
+    };
+    if let Some(expected) = expected_revision
+        && expected != before_revision
+    {
+        return anim_revision_conflict_error(expected, &before_revision);
+    }
+    let effect = match apply(&mut next) {
+        Ok(effect) => effect,
+        Err(error) => return anim_public_error_json(&error),
+    };
+    let after_revision = match anim_revision(&next) {
+        Ok(revision) => revision,
+        Err(message) => return anim_store_error(message),
+    };
+    if after_revision == before_revision {
+        return anim_error_json(serde_json::json!({
+            "code": "effect_no_op",
+            "message": format!(
+                "{tool} made no change: the document is unchanged; nothing was committed"
+            ),
+        }));
+    }
+    let snapshot = if include_snapshot {
+        match serde_json::to_value(&next) {
+            Ok(state) => Some(state),
+            Err(error) => {
+                return anim_store_error(format!("animation state snapshot failed: {error}"));
+            }
+        }
+    } else {
+        None
+    };
+    let scene_id = next.scene_id.clone();
+    let committed = crate::scene_session::with_active_doc_mut(|doc| {
+        *doc = next.clone();
+    });
+    if committed.is_none() {
+        return anim_session_changed_error(expected_scene_id, None);
+    }
+    mark_dirty();
+    if let Some(entity) = forget_entity {
+        queue_bridge_animation_request(AnimRequest::ForgetStates {
+            entities: vec![entity],
+        });
+    }
+    let response_mode = if include_snapshot {
+        "snapshot"
+    } else {
+        "delta"
+    };
+    let mut payload = serde_json::json!({
+        "ok": true,
+        "revision": after_revision,
+        "scene_id": scene_id,
+        "delta": {
+            "before_revision": before_revision,
+            "after_revision": after_revision,
+            "changed": changed,
+        },
+        "response_mode": response_mode,
+    });
+    if let (Some(map), Some(extra)) = (payload.as_object_mut(), effect.as_object()) {
+        for (key, value) in extra {
+            map.insert(key.clone(), value.clone());
+        }
+    }
+    if let Some(state) = snapshot {
+        payload["state"] = state;
+    }
+    payload.to_string()
+}
+
+/// TASK-795 native core of `anim_studio_upsert_clip`: the public
+/// `anim.clip_upsert` contract on the focused scene with the
+/// session + revision guards. Validation matches the service
+/// (`AnimationClip::validate` first, nothing written on failure);
+/// the effect echoes the stored clip and the clip it replaced.
+pub fn anim_studio_upsert_clip_inner(
+    clip_json: &str,
+    expected_scene_id: Option<&str>,
+    expected_revision: Option<&str>,
+    include_snapshot: bool,
+) -> String {
+    let clip: AnimationClip = match serde_json::from_str(clip_json) {
+        Ok(clip) => clip,
+        Err(error) => {
+            return anim_public_error_json(&AnimClipPublicError::invalid_input(format!(
+                "--clip is not an AnimationClip: {error}"
+            )));
+        }
+    };
+    if let Err(message) = clip.validate() {
+        return anim_public_error_json(&AnimClipPublicError::invalid_input(message));
+    }
+    let name = clip.name.clone();
+    run_anim_mutation(
+        "anim.clip_upsert",
+        expected_scene_id,
+        expected_revision,
+        include_snapshot,
+        &["animation_clips"],
+        None,
+        move |doc| {
+            let previous = doc.animation_clip(&name);
+            doc.upsert_animation_clip(clip.clone());
+            let stored = doc
+                .animation_clip(&name)
+                .expect("upserted clip is stored under its name");
+            Ok(serde_json::json!({
+                "clip": stored,
+                "previous_clip": previous,
+            }))
+        },
+    )
+}
+
+/// TASK-795 native core of `anim_studio_marker_add`: the public
+/// `anim.marker_add` contract on the focused scene with the
+/// session + revision guards; the effect is the updated clip and
+/// the added marker.
+pub fn anim_studio_marker_add_inner(
+    clip_name: &str,
+    marker_name: &str,
+    elapsed_ms: u32,
+    expected_scene_id: Option<&str>,
+    expected_revision: Option<&str>,
+    include_snapshot: bool,
+) -> String {
+    let clip_name_owned = clip_name.to_string();
+    let marker_name_owned = marker_name.to_string();
+    run_anim_mutation(
+        "anim.marker_add",
+        expected_scene_id,
+        expected_revision,
+        include_snapshot,
+        &["animation_clips"],
+        None,
+        move |doc| {
+            let mut clips = doc.animation_clips();
+            let clip = clips
+                .iter_mut()
+                .find(|candidate| candidate.name == clip_name_owned)
+                .ok_or_else(|| AnimClipPublicError::not_found(clip_name_owned.clone()))?;
+            clip.markers.push(AnimationMarker {
+                name: marker_name_owned.clone(),
+                elapsed_ms,
+            });
+            clip.validate()
+                .map_err(|message| AnimClipPublicError::invalid_input(message))?;
+            let updated = clip.clone();
+            doc.set_animation_clips(clips);
+            Ok(serde_json::json!({
+                "clip": updated,
+                "marker": { "name": marker_name_owned, "elapsed_ms": elapsed_ms },
+            }))
+        },
+    )
+}
+
+/// TASK-795 native core of `anim_studio_assign`: the public
+/// `anim.assign` contract on the focused scene with the session +
+/// revision guards; an empty `clip_name` clears the binding. The
+/// effect echoes the written binding and the previous one.
+pub fn anim_studio_assign_inner(
+    entity_id: &str,
+    clip_name: &str,
+    auto_play: bool,
+    expected_scene_id: Option<&str>,
+    expected_revision: Option<&str>,
+    include_snapshot: bool,
+) -> String {
+    let entity_id_owned = entity_id.to_string();
+    let target = if clip_name.trim().is_empty() {
+        None
+    } else {
+        Some(clip_name.to_string())
+    };
+    run_anim_mutation(
+        "anim.assign",
+        expected_scene_id,
+        expected_revision,
+        include_snapshot,
+        &["entities"],
+        Some(entity_id_owned.clone()),
+        move |doc| {
+            let report = doc
+                .assign_animation_clip(&entity_id_owned, target.as_deref(), auto_play)
+                .map_err(|error| AnimClipPublicError::from_clip_assign_error(&error))?;
+            Ok(serde_json::json!({
+                "entity_id": entity_id_owned,
+                "clip": report.clip,
+                "clip_auto_play": report.auto_play,
+                "previous_clip": report.previous_clip,
+                "previous_clip_auto_play": report.previous_auto_play,
+            }))
+        },
+    )
+}
+
+/// TASK-795: read the focused graphic-session scene identity,
+/// revision and clip definitions.
+#[wasm_bindgen]
+pub fn get_anim_studio() -> String {
+    get_anim_studio_inner()
+}
+
+/// TASK-795: guarded `anim.clip_upsert` on the focused scene.
+#[wasm_bindgen]
+pub fn anim_studio_upsert_clip(
+    clip_json: &str,
+    expected_scene_id: Option<String>,
+    expected_revision: Option<String>,
+    include_snapshot: bool,
+) -> String {
+    anim_studio_upsert_clip_inner(
+        clip_json,
+        expected_scene_id.as_deref(),
+        expected_revision.as_deref(),
+        include_snapshot,
+    )
+}
+
+/// TASK-795: guarded `anim.marker_add` on the focused scene.
+#[wasm_bindgen]
+pub fn anim_studio_marker_add(
+    clip_name: &str,
+    marker_name: &str,
+    elapsed_ms: u32,
+    expected_scene_id: Option<String>,
+    expected_revision: Option<String>,
+    include_snapshot: bool,
+) -> String {
+    anim_studio_marker_add_inner(
+        clip_name,
+        marker_name,
+        elapsed_ms,
+        expected_scene_id.as_deref(),
+        expected_revision.as_deref(),
+        include_snapshot,
+    )
+}
+
+/// TASK-795: guarded `anim.assign` on the focused scene (empty
+/// `clip_name` clears the binding).
+#[wasm_bindgen]
+pub fn anim_studio_assign(
+    entity_id: &str,
+    clip_name: &str,
+    auto_play: bool,
+    expected_scene_id: Option<String>,
+    expected_revision: Option<String>,
+    include_snapshot: bool,
+) -> String {
+    anim_studio_assign_inner(
+        entity_id,
+        clip_name,
+        auto_play,
+        expected_scene_id.as_deref(),
+        expected_revision.as_deref(),
+        include_snapshot,
+    )
 }
 
 /// Reproduction owner (TASK-738): drain this entity's queued

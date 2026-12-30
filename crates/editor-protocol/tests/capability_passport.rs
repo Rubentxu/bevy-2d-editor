@@ -165,6 +165,13 @@ fn derived_webmcp_tools_match_passport_surfaces() {
             "asset.create_tile_layer",
             "asset.paint_tile",
             "asset.erase_tile",
+            // TASK-795: animation lane on the graphic-session
+            // animation bridge over the focused SceneDocument
+            // (inventory order).
+            "anim.clip_upsert",
+            "anim.clip_list",
+            "anim.marker_add",
+            "anim.assign",
             // TASK-794: the three rig ops with a WebMcp surface
             // (GUI + WebMCP on the graphic-session rig bridge).
             "rig.get",
@@ -225,7 +232,9 @@ fn derived_webmcp_tools_match_passport_surfaces() {
         "asset.import",
         "asset.add_entity",
         "logic.create",
-        "anim.clip_upsert",
+        "anim.clip_remove",
+        "anim.clip_rename",
+        "anim.marker_remove",
         "lens.list",
     ] {
         assert!(

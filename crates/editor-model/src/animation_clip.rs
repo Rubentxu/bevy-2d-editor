@@ -14,6 +14,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::document::SceneDocument;
+use crate::error_code::ErrorCode;
 
 /// Extension-bag key under which the scene-level clip list is stored.
 pub const ANIMATION_CLIPS_KEY: &str = "animation_clips";
@@ -384,6 +385,78 @@ impl std::fmt::Display for ClipAssignError {
 }
 
 impl std::error::Error for ClipAssignError {}
+
+/// Shared public projection of an animation-clip rejection
+/// (TASK-795).
+///
+/// The single mapping from a model-level clip rejection onto the
+/// public `{code, message}` vocabulary every surface exposes: the
+/// native `SceneService` (the `SemanticError` objects CLI/MCP/SDK
+/// wrap) and the graphic-session animation lane in the WASM bridge
+/// (`preview_animation` TASK-795 lane), following the TASK-796
+/// `AssetCommandPublicError` pattern. Keeping the projection here
+/// (the root crate, cross-target) lets both surfaces share it
+/// instead of maintaining two match arms that could drift.
+///
+/// `message` is byte-identical to the `SemanticError` message the
+/// native service produces for the same rejection: `not_found`
+/// carries `scene not found: {id}` and `invalid_input` carries the
+/// domain cause verbatim.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AnimClipPublicError {
+    /// Target clip/entity/marker does not exist aligned with the
+    /// native `not_found` id.
+    NotFound(String),
+    /// Caller/state rejection (`invalid_input`); carries the domain
+    /// cause verbatim.
+    InvalidInput(String),
+}
+
+impl AnimClipPublicError {
+    /// `not_found` rejection naming the missing clip/entity/marker.
+    pub fn not_found(id: impl Into<String>) -> Self {
+        Self::NotFound(id.into())
+    }
+
+    /// `invalid_input` rejection carrying the domain cause verbatim.
+    pub fn invalid_input(message: impl Into<String>) -> Self {
+        Self::InvalidInput(message.into())
+    }
+
+    /// Map a model [`ClipAssignError`] onto the public projection,
+    /// in the native service's order (clip/entity existence first,
+    /// then shape rejections as `invalid_input`).
+    pub fn from_clip_assign_error(error: &ClipAssignError) -> Self {
+        match error {
+            ClipAssignError::ClipNotFound(id) | ClipAssignError::EntityNotFound(id) => {
+                Self::NotFound(id.clone())
+            }
+            other => Self::InvalidInput(other.to_string()),
+        }
+    }
+
+    /// Stable machine-readable code.
+    pub fn code(&self) -> ErrorCode {
+        match self {
+            Self::NotFound(_) => ErrorCode::NotFound,
+            Self::InvalidInput(_) => ErrorCode::InvalidInput,
+        }
+    }
+
+    /// Human-readable message, identical to the native
+    /// `SemanticError` message for the same rejection.
+    pub fn message(&self) -> String {
+        match self {
+            Self::NotFound(id) => format!("scene not found: {id}"),
+            Self::InvalidInput(message) => message.clone(),
+        }
+    }
+
+    /// Public `{code, message}` error object for surface envelopes.
+    pub fn error_object(&self) -> serde_json::Value {
+        serde_json::json!({ "code": self.code().as_str(), "message": self.message() })
+    }
+}
 
 impl SceneDocument {
     /// All animation clips stored with this scene (empty when the optional
@@ -1652,5 +1725,37 @@ mod tests {
             ClipAssignError::NoSprite2d("sign".to_string()).to_string(),
             "entity 'sign' has no editor.Sprite2D component"
         );
+    }
+
+    #[test]
+    fn public_projection_matches_native_service_messages() {
+        // TASK-795: the shared projection the graphic-session lane
+        // and the native SceneService both emit. Messages are
+        // byte-identical to `SemanticError::NotFound` /
+        // `InvalidInput` for the same rejection.
+        let missing = AnimClipPublicError::from_clip_assign_error(&ClipAssignError::ClipNotFound(
+            "ghost".to_string(),
+        ));
+        assert_eq!(missing.code(), ErrorCode::NotFound);
+        assert_eq!(missing.message(), "scene not found: ghost");
+        assert_eq!(
+            missing.error_object(),
+            serde_json::json!({ "code": "not_found", "message": "scene not found: ghost" })
+        );
+        let missing_entity = AnimClipPublicError::from_clip_assign_error(
+            &ClipAssignError::EntityNotFound("nope".to_string()),
+        );
+        assert_eq!(missing_entity.message(), "scene not found: nope");
+        let shape = AnimClipPublicError::from_clip_assign_error(&ClipAssignError::NoSprite2d(
+            "sign".to_string(),
+        ));
+        assert_eq!(shape.code(), ErrorCode::InvalidInput);
+        assert_eq!(
+            shape.message(),
+            "entity 'sign' has no editor.Sprite2D component"
+        );
+        let invalid = AnimClipPublicError::invalid_input("bad clip");
+        assert_eq!(invalid.code(), ErrorCode::InvalidInput);
+        assert_eq!(invalid.message(), "bad clip");
     }
 }

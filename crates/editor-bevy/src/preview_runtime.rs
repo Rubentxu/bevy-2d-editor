@@ -202,9 +202,12 @@ mod preview_animation;
 
 pub use preview_animation::{
     AnimPlaybackState, AnimRequest, AnimationPlayback, AnimationBinding, SceneStableId,
-    delete_animation_clip, get_animation_clips, get_animation_state, pause_animation_clip,
-    rename_animation_clip, resume_animation_clip, seek_animation_clip, set_animation_clip,
-    set_sprite_animation_clip, start_animation_clip, stop_animation_clip, upsert_animation_clip,
+    anim_studio_assign, anim_studio_assign_inner, anim_studio_marker_add,
+    anim_studio_marker_add_inner, anim_studio_upsert_clip, anim_studio_upsert_clip_inner,
+    delete_animation_clip, get_anim_studio, get_anim_studio_inner, get_animation_clips,
+    get_animation_state, pause_animation_clip, rename_animation_clip, resume_animation_clip,
+    seek_animation_clip, set_animation_clip, set_sprite_animation_clip, start_animation_clip,
+    stop_animation_clip, upsert_animation_clip,
 };
 use editor_model::animation_clip::AnimationClip;
 #[cfg(test)]

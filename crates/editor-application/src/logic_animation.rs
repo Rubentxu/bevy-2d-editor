@@ -49,7 +49,7 @@
 //! as command/validation errors).
 
 use editor_model::animation_clip::{
-    AnimationClip, AnimationMarker, ClipAssignError, ClipAssignReport, ClipDeleteError,
+    AnimClipPublicError, AnimationClip, AnimationMarker, ClipAssignReport, ClipDeleteError,
     ClipDeleteReport, ClipRenameError, ClipRenameReport,
 };
 use editor_model::component::ComponentInstance;
@@ -121,6 +121,18 @@ fn not_found(id: &str) -> SemanticError {
 
 fn invalid(message: String) -> SemanticError {
     SemanticError::InvalidInput(message)
+}
+
+/// Lift the shared anim-clip public projection (TASK-795,
+/// `editor_model::AnimClipPublicError`) onto the `SemanticError`
+/// vocabulary CLI/MCP wrap — the same single mapping the
+/// graphic-session animation lane emits, so both surfaces name
+/// the same cause with byte-identical messages.
+fn anim_public_error(error: AnimClipPublicError) -> SemanticError {
+    match error {
+        AnimClipPublicError::NotFound(id) => not_found(&id),
+        AnimClipPublicError::InvalidInput(message) => invalid(message),
+    }
 }
 
 /// Canonical stored form of a Logic Graph body: pretty JSON plus a
@@ -826,7 +838,8 @@ impl SceneService {
         clip: AnimationClip,
         expected_revision: Option<&str>,
     ) -> Result<(SceneInfo, AnimationClip, Option<AnimationClip>), SemanticError> {
-        clip.validate().map_err(invalid)?;
+        clip.validate()
+            .map_err(|e| anim_public_error(AnimClipPublicError::invalid_input(e)))?;
         self.mutate_scene(path, expected_revision, |doc| {
             let previous = doc.animation_clip(&clip.name);
             doc.upsert_animation_clip(clip.clone());
@@ -906,7 +919,8 @@ impl SceneService {
                 .find(|c| c.name == clip_name)
                 .ok_or_else(|| not_found(clip_name))?;
             clip.markers.push(marker);
-            clip.validate().map_err(invalid)?;
+            clip.validate()
+                .map_err(|e| anim_public_error(AnimClipPublicError::invalid_input(e)))?;
             let updated = clip.clone();
             doc.set_animation_clips(clips);
             Ok(updated)
@@ -959,10 +973,8 @@ impl SceneService {
     ) -> Result<(SceneInfo, ClipAssignReport), SemanticError> {
         self.mutate_scene(path, expected_revision, |doc| {
             doc.assign_animation_clip(entity_id, clip_name, auto_play)
-                .map_err(|error| match error {
-                    ClipAssignError::ClipNotFound(name) => not_found(&name),
-                    ClipAssignError::EntityNotFound(id) => not_found(&id),
-                    other => invalid(other.to_string()),
+                .map_err(|error| {
+                    anim_public_error(AnimClipPublicError::from_clip_assign_error(&error))
                 })
         })
     }

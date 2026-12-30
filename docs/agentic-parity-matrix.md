@@ -28,7 +28,7 @@ against each passport's derived `evidence` field; per-cell cause texts
 | CLI | 93 | 0 | 38 |
 | SDK server | 95 | 0 | 36 |
 | MCP | 99 | 0 | 32 |
-| WebMCP | 35 | 0 | 96 |
+| WebMCP | 39 | 0 | 92 |
 | Code Mode | 100 | 0 | 31 |
 
 Inventory entries: 131.
@@ -79,13 +79,13 @@ Inventory entries: 131.
 | `logic.apply_command` | available | editor-application | available | available | available | available | not-implemented | available | WebMCP: no WebMCP tool derived for this operation (passport declares no WebMcp surface) |
 | `logic.bind` | available | editor-application | available | available | available | available | not-implemented | available | WebMCP: no WebMCP tool derived for this operation (passport declares no WebMcp surface) |
 | `logic.unbind` | available | editor-application | available | available | available | available | not-implemented | available | WebMCP: no WebMCP tool derived for this operation (passport declares no WebMcp surface) |
-| `anim.clip_upsert` | available | editor-application | available | available | available | available | not-implemented | available | WebMCP: no WebMCP tool derived for this operation (passport declares no WebMcp surface) |
+| `anim.clip_upsert` | available | editor-application | available | available | available | available | available | available | — |
 | `anim.clip_remove` | available | editor-application | available | available | available | available | not-implemented | available | WebMCP: no WebMCP tool derived for this operation (passport declares no WebMcp surface) |
 | `anim.clip_rename` | available | editor-application | available | available | available | available | not-implemented | available | WebMCP: no WebMCP tool derived for this operation (passport declares no WebMcp surface) |
-| `anim.clip_list` | available | editor-application | available | available | available | available | not-implemented | available | WebMCP: no WebMCP tool derived for this operation (passport declares no WebMcp surface) |
-| `anim.marker_add` | available | editor-application | available | available | available | available | not-implemented | available | WebMCP: no WebMCP tool derived for this operation (passport declares no WebMcp surface) |
+| `anim.clip_list` | available | editor-application | available | available | available | available | available | available | — |
+| `anim.marker_add` | available | editor-application | available | available | available | available | available | available | — |
 | `anim.marker_remove` | available | editor-application | available | available | available | available | not-implemented | available | WebMCP: no WebMCP tool derived for this operation (passport declares no WebMcp surface) |
-| `anim.assign` | available | editor-application | available | available | available | available | not-implemented | available | WebMCP: no WebMCP tool derived for this operation (passport declares no WebMcp surface) |
+| `anim.assign` | available | editor-application | available | available | available | available | available | available | — |
 | `generator.list` | available | editor-application | not-implemented | available | available | available | not-implemented | available | GUI: no GUI adapter wired for this operation (passport declares no Gui surface); WebMCP: no WebMCP tool derived for this operation (passport declares no WebMcp surface) |
 | `generator.describe` | available | editor-application | not-implemented | available | available | available | not-implemented | available | GUI: no GUI adapter wired for this operation (passport declares no Gui surface); WebMCP: no WebMCP tool derived for this operation (passport declares no WebMcp surface) |
 | `rig.get` | available | editor-application | available | available | available | available | available | available | — |
