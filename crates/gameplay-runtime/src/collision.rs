@@ -26,6 +26,28 @@
 //! pickups are removed as they are collected, and stale
 //! entries are pruned by run generation — no per-tick set,
 //! no second traversal after ordering a withdrawal.
+//!
+//! TASK-806 examines this effect without changing the
+//! simulation: the replay core observes one collection's
+//! instant, exact origin and live disappearance tick during
+//! verified playback (`replay::observe_pickup_effects`, scope
+//! declared in `replay::PICKUP_EFFECT_OBSERVATION_SCOPE`),
+//! and restart/begin despawn burst remnants
+//! (`match_state::restore_match_state` /
+//! `reset_match_state`). What an author can parameterise
+//! today ends at code: fragment count, lifetime and initial
+//! size are the `BURST_*` constants above; the radial fan
+//! speed, the gold tint and the linear shrink/fade curves
+//! are literals in `burst_velocities` /
+//! `spawn_pickup_burst` / `pickup_burst_system`. Nothing is
+//! authorable per document, scene or pickup — there is no
+//! emitter component or resource, no per-pickup override and
+//! no editor surface, deliberately: inventing an emitter or
+//! particle system to parameterise a six-fragment probe
+//! would pre-empt the tool decision this effect exists to
+//! inform. Changing the constants above is a code change;
+//! because fragments never enter snapshots or digests it
+//! cannot fork a replay or a score.
 
 // TASK-392: the hitbox constant stays pure; plugin/system are
 // `bevy2d` execution.

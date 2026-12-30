@@ -105,7 +105,8 @@ pub use reachability::{
 };
 pub use replay::{
     DEFAULT_DIVERGENCE_WINDOW_RADIUS, DivergenceReport, FirstDifference, InspectionOutcome,
-    PackageContrast, REFERENCE_LAB_FINGERPRINT, REPLAY_DETERMINISM_LIMITS, REPLAY_DIGEST_ALGO,
+    PICKUP_EFFECT_OBSERVATION_SCOPE, PackageContrast, PickupEffectObservation, PickupEffectReport,
+    REFERENCE_LAB_FINGERPRINT, REPLAY_DETERMINISM_LIMITS, REPLAY_DIGEST_ALGO,
     REPLAY_FORMAT_VERSION, REPLAY_RUNTIME_VERSION, RenderWindow, RenderWindowTick, Replay,
     ReplayError, ReplayHeader, ReplayTick, ReplayVerdict, WindowStatus, WindowTick,
     reference_tick_dt, render_window,
@@ -113,7 +114,7 @@ pub use replay::{
 #[cfg(feature = "bevy2d")]
 pub use replay::{
     ReplayRecorder, build_reference_lab_app, inspect_replay, inspect_replay_with_window,
-    verify_replay,
+    observe_pickup_effects, verify_replay,
 };
 pub use runtime::{
     ANALYTIC_TOLERANCE, DEFAULT_SIMULATION_RULES_VERSION, DEFAULT_TICK_DT_SECS, EntitySnapshot,

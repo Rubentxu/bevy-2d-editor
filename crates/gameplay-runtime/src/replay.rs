@@ -70,6 +70,20 @@
 //! requires re-declaring the limits and bumping
 //! [`REPLAY_RUNTIME_VERSION`].
 //!
+//! ## Pickup effect observation (TASK-806)
+//!
+//! [`observe_pickup_effects`] replays a verified tape and,
+//! per collected pickup, reports the collection tick
+//! (instant), the pickup's exact pre-tick position (origin)
+//! and the observed fragment presence window (first/last
+//! present tick, disappearance tick) read live from
+//! `PickupBurst` entities during playback. The declared
+//! scope of this visualisation is
+//! [`PICKUP_EFFECT_OBSERVATION_SCOPE`]: fragments are
+//! unnamed presentation and never enter snapshots or
+//! digests, so verification stays presentation-blind while
+//! the observation still isolates one pickup's effect.
+//!
 //! ## Reachability seam
 //!
 //! [`crate::reachability`] plans routes over a grid with declared
@@ -116,7 +130,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 #[cfg(feature = "bevy2d")]
-use crate::components::{EnemyDirection, EnemyOrigin, EnemyPatrol, PlayerController};
+use crate::collision::PickupBurst;
+#[cfg(feature = "bevy2d")]
+use crate::components::{EnemyDirection, EnemyOrigin, EnemyPatrol, Pickup, PlayerController};
 use crate::lab::LabEvent;
 #[cfg(not(feature = "bevy2d"))]
 use crate::lab::ShotRequest;
@@ -1147,8 +1163,175 @@ pub fn render_window(replay: &Replay, center_tick: u64, radius: u64) -> RenderWi
     }
 }
 
-/// Shared playback core behind [`verify_replay`] and
-/// [`inspect_replay_with_window`]. Fail-closed order: structural
+/// Declared scope of [`PickupEffectReport`] (TASK-806),
+/// printed verbatim by surfaces next to the observation: what
+/// the pickup-effect visualisation in the replay does and
+/// does not claim.
+pub const PICKUP_EFFECT_OBSERVATION_SCOPE: &[&str] = &[
+    "observation runs over a verified replay playback (every tick digest-checked); a divergent tape fails typed and reports no effect",
+    "a collection's instant is the replay tick whose update despawned the pickup (present in the named snapshot before the tick, absent after) and its origin is the pickup's exact pre-tick transform",
+    "burst fragments are unnamed presentation entities: they never enter the SceneSnapshot, the tick digest or the match summary, whether or not presentation systems are registered",
+    "fragment presence and disappearance are read live from PickupBurst entities during playback and require the presentation systems; with effects off every fragment count is 0 while instant and origin still observe",
+    "per-collection fragment counts and disappearance ticks are exact for an isolated pickup; overlapping bursts share the global per-tick fragment count series",
+    "scope is one continuous recorded match: no restart/restore inside the tape (restart cleanup itself is pinned by the match-state tests)",
+];
+
+/// One collected pickup isolated in a replay (TASK-806): the
+/// instant its collection tick ran, where it happened, and
+/// the live fragment window observed for its burst. See
+/// [`PICKUP_EFFECT_OBSERVATION_SCOPE`] for what each field
+/// does and does not claim.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct PickupEffectObservation {
+    /// Snapshot name of the collected pickup (e.g. `"Pickup"`).
+    pub pickup_name: String,
+    /// Replay tick whose update collected (despawned) it.
+    pub collected_tick: u64,
+    /// Exact pickup position before that tick (`[x, y, z]`).
+    pub origin: [f32; 3],
+    /// Live fragments spawned by that tick
+    /// (`fragments_after - fragments_before` on the collection
+    /// tick; exactly `BURST_FRAGMENTS` for an isolated pickup
+    /// with presentation on, 0 with presentation off).
+    pub fragments_at_collection_tick: usize,
+    /// First tick at/after collection whose post-tick live
+    /// fragment count exceeded the pre-collection baseline;
+    /// `None` when presentation is off.
+    pub first_present_tick: Option<u64>,
+    /// Last tick in the tape whose post-tick live fragment
+    /// count exceeded the baseline; `None` when presentation
+    /// is off.
+    pub last_present_tick: Option<u64>,
+    /// First tick after presence whose post-tick live
+    /// fragment count returned to the pre-collection
+    /// baseline — the observed disappearance. `None` when
+    /// presentation is off or the tape ends before the burst
+    /// expires (truncation is reported, never invented).
+    pub disappeared_tick: Option<u64>,
+}
+
+/// Post-hoc pickup-effect reading of one verified replay
+/// (TASK-806), produced by [`observe_pickup_effects`]: the
+/// verification verdict plus, per collection, the isolated
+/// origin/instant/fragment window, and the global per-tick
+/// live fragment counts in tape order.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct PickupEffectReport {
+    /// Ticks verified (== header tick count on success).
+    pub ticks_verified: u64,
+    /// Digest of the final tick.
+    pub final_digest: String,
+    /// Live `PickupBurst` fragment count after each tick, in
+    /// tape order (all zeros with presentation off).
+    pub fragment_count_by_tick: Vec<usize>,
+    /// One entry per collected pickup, in collection order.
+    pub observations: Vec<PickupEffectObservation>,
+}
+
+/// Per-tick raw readings behind [`PickupEffectReport`]
+/// (TASK-806), collected inside the shared playback core
+/// when observation is requested: named pickups present
+/// before the tick (exact transforms) and live fragment
+/// counts bracketing the tick's update.
+#[cfg(feature = "bevy2d")]
+struct EffectTickReading {
+    tick: u64,
+    pickups_before: BTreeMap<String, [f32; 3]>,
+    fragments_before: usize,
+    fragments_after: usize,
+}
+
+/// Live named pickups before a tick (TASK-806): name →
+/// exact transform, the origin source for a collection on
+/// that tick. Same-named pickups keep the last transform
+/// seen (snapshots collapse them the same way; see
+/// `match_state` score counting for the component-query
+/// counterpart).
+#[cfg(feature = "bevy2d")]
+fn named_pickups_before(world: &World) -> BTreeMap<String, [f32; 3]> {
+    let mut out = BTreeMap::new();
+    for entity in world.iter_entities() {
+        let entity = entity.id();
+        let (Some(name), Some(transform)) =
+            (world.get::<Name>(entity), world.get::<Transform>(entity))
+        else {
+            continue;
+        };
+        if world.get::<Pickup>(entity).is_some() {
+            out.insert(name.as_str().to_string(), transform.translation.to_array());
+        }
+    }
+    out
+}
+
+/// Live burst-fragment count (TASK-806 observation): the
+/// presentation entities a snapshot can never see.
+#[cfg(feature = "bevy2d")]
+fn burst_fragment_count(world: &World) -> usize {
+    world
+        .iter_entities()
+        .filter(|e| world.get::<PickupBurst>(e.id()).is_some())
+        .count()
+}
+
+/// Build the [`PickupEffectReport`] from a verified playback:
+/// a collection is a named pickup present before its tick
+/// and absent from that tick's verified snapshot; its
+/// fragment window is read from the live counts around the
+/// pre-collection baseline (TASK-806).
+#[cfg(feature = "bevy2d")]
+fn pickup_effect_report(
+    replay: &Replay,
+    readings: &[EffectTickReading],
+    verdict: &ReplayVerdict,
+) -> PickupEffectReport {
+    let fragment_count_by_tick: Vec<usize> = readings.iter().map(|r| r.fragments_after).collect();
+    let mut observations = Vec::new();
+    for reading in readings {
+        let after = &replay.ticks[reading.tick as usize].snapshot;
+        for (name, origin) in &reading.pickups_before {
+            if after.entities.contains_key(name) {
+                continue;
+            }
+            let baseline = reading.fragments_before;
+            let mut first_present = None;
+            let mut last_present = None;
+            let mut disappeared = None;
+            for later in readings.iter().filter(|r| r.tick >= reading.tick) {
+                if later.fragments_after > baseline {
+                    if first_present.is_none() {
+                        first_present = Some(later.tick);
+                    }
+                    last_present = Some(later.tick);
+                } else if first_present.is_some() {
+                    disappeared = Some(later.tick);
+                    break;
+                }
+            }
+            observations.push(PickupEffectObservation {
+                pickup_name: name.clone(),
+                collected_tick: reading.tick,
+                origin: *origin,
+                fragments_at_collection_tick: reading
+                    .fragments_after
+                    .saturating_sub(reading.fragments_before),
+                first_present_tick: first_present,
+                last_present_tick: last_present,
+                disappeared_tick: disappeared,
+            });
+        }
+    }
+    PickupEffectReport {
+        ticks_verified: verdict.ticks_verified,
+        final_digest: verdict.final_digest.clone(),
+        fragment_count_by_tick,
+        observations,
+    }
+}
+
+/// Shared playback core behind [`verify_replay`],
+/// [`inspect_replay_with_window`] and [`observe_pickup_effects`].
+/// Fail-closed order: structural
 /// validation, world-fingerprint equality (tick-0 divergence),
 /// then per tick re-queue shots, apply the recorded input,
 /// install the *recorded* tick duration, run one update and
@@ -1160,7 +1343,8 @@ fn run_inspection(
     replay: &Replay,
     actual_world_fingerprint: &str,
     window_radius: u64,
-) -> Result<InspectionOutcome, ReplayError> {
+    collect_effect_readings: bool,
+) -> Result<(InspectionOutcome, Vec<EffectTickReading>), ReplayError> {
     replay.validate()?;
     if replay.header.world_fingerprint != actual_world_fingerprint {
         return Err(ReplayError::WorldMismatch {
@@ -1170,7 +1354,17 @@ fn run_inspection(
     }
     let tick_dt = Duration::from_nanos(replay.header.tick_dt_nanos);
     let mut digests: Vec<String> = Vec::with_capacity(replay.ticks.len());
+    let mut readings: Vec<EffectTickReading> = Vec::new();
     for expected_tick in &replay.ticks {
+        // TASK-806: bracket the update with the pre-tick
+        // pickup presence and fragment baseline when the
+        // caller requested the effect observation.
+        let effect_before = collect_effect_readings.then(|| {
+            (
+                named_pickups_before(app.world()),
+                burst_fragment_count(app.world()),
+            )
+        });
         // Re-queue this tick's shots on the real Lab resource.
         match app.world_mut().get_resource_mut::<LabState>() {
             Some(mut lab) => {
@@ -1216,27 +1410,41 @@ fn run_inspection(
                     },
                 })
                 .collect();
-            return Ok(InspectionOutcome::Diverged(DivergenceReport {
-                tick,
-                expected_digest: expected_tick.digest.clone(),
-                actual_digest,
-                detail,
-                first_difference,
-                ticks_verified_before: digests.len() as u64,
-                expected_tick: expected_tick.clone(),
-                actual_snapshot: snapshot,
-                actual_lab_events: lab_events,
-                actual_summary: summary,
-                window,
-            }));
+            return Ok((
+                InspectionOutcome::Diverged(DivergenceReport {
+                    tick,
+                    expected_digest: expected_tick.digest.clone(),
+                    actual_digest,
+                    detail,
+                    first_difference,
+                    ticks_verified_before: digests.len() as u64,
+                    expected_tick: expected_tick.clone(),
+                    actual_snapshot: snapshot,
+                    actual_lab_events: lab_events,
+                    actual_summary: summary,
+                    window,
+                }),
+                readings,
+            ));
+        }
+        if let Some((pickups_before, fragments_before)) = effect_before {
+            readings.push(EffectTickReading {
+                tick: expected_tick.tick,
+                pickups_before,
+                fragments_before,
+                fragments_after: burst_fragment_count(app.world()),
+            });
         }
         digests.push(actual_digest);
     }
-    Ok(InspectionOutcome::Verified(ReplayVerdict {
-        ticks_verified: digests.len() as u64,
-        final_digest: digests.last().cloned().unwrap_or_default(),
-        digests,
-    }))
+    Ok((
+        InspectionOutcome::Verified(ReplayVerdict {
+            ticks_verified: digests.len() as u64,
+            final_digest: digests.last().cloned().unwrap_or_default(),
+            digests,
+        }),
+        readings,
+    ))
 }
 
 /// Verify `replay` against a freshly built profile `app` whose
@@ -1250,9 +1458,9 @@ pub fn verify_replay(
     replay: &Replay,
     actual_world_fingerprint: &str,
 ) -> Result<ReplayVerdict, ReplayError> {
-    match run_inspection(app, replay, actual_world_fingerprint, 0)? {
-        InspectionOutcome::Verified(verdict) => Ok(verdict),
-        InspectionOutcome::Diverged(report) => Err(ReplayError::Divergence {
+    match run_inspection(app, replay, actual_world_fingerprint, 0, false)? {
+        (InspectionOutcome::Verified(verdict), _) => Ok(verdict),
+        (InspectionOutcome::Diverged(report), _) => Err(ReplayError::Divergence {
             tick: report.tick,
             expected_digest: report.expected_digest,
             actual_digest: report.actual_digest,
@@ -1289,7 +1497,39 @@ pub fn inspect_replay_with_window(
     actual_world_fingerprint: &str,
     window_radius: u64,
 ) -> Result<InspectionOutcome, ReplayError> {
-    run_inspection(app, replay, actual_world_fingerprint, window_radius)
+    let (outcome, _) = run_inspection(app, replay, actual_world_fingerprint, window_radius, false)?;
+    Ok(outcome)
+}
+
+/// Replay `replay` on `app` and isolate every collected
+/// pickup's burst (TASK-806, AC1): like [`verify_replay`]
+/// (a divergent tape fails with the same typed
+/// [`ReplayError::Divergence`]), plus a
+/// [`PickupEffectReport`] naming each collection's instant,
+/// exact origin and observed fragment-disappearance tick.
+/// The observation is presentation-side only — fragments
+/// never enter snapshots/digests — and its declared limits
+/// are [`PICKUP_EFFECT_OBSERVATION_SCOPE`]. Playback with
+/// presentation off still verifies and still reports
+/// instant/origin, with every fragment count at zero.
+#[cfg(feature = "bevy2d")]
+pub fn observe_pickup_effects(
+    app: &mut App,
+    replay: &Replay,
+    actual_world_fingerprint: &str,
+) -> Result<PickupEffectReport, ReplayError> {
+    let (outcome, readings) = run_inspection(app, replay, actual_world_fingerprint, 0, true)?;
+    match outcome {
+        InspectionOutcome::Verified(verdict) => {
+            Ok(pickup_effect_report(replay, &readings, &verdict))
+        }
+        InspectionOutcome::Diverged(report) => Err(ReplayError::Divergence {
+            tick: report.tick,
+            expected_digest: report.expected_digest,
+            actual_digest: report.actual_digest,
+            detail: report.detail,
+        }),
+    }
 }
 
 // ─────────────────────────────────────────────────────────────────────────
