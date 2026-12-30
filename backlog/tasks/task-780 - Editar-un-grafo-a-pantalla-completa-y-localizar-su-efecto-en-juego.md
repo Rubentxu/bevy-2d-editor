@@ -1,11 +1,11 @@
 ---
 id: TASK-780
 title: Editar un grafo a pantalla completa y localizar su efecto en juego
-status: In Progress
+status: Done
 assignee:
   - mcode-goal
 created_date: '2026-12-29T10:46:02Z'
-updated_date: '2026-12-29T22:45:29Z'
+updated_date: '2026-12-30T02:24:55Z'
 labels:
   - estudios-2d
   - lógica
@@ -50,3 +50,9 @@ Claim: mcode/task-780 en /var/tmp/mcode-780 (origin/main e1674df). Implementador
 
 ---
 <!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Receipts quick+contracts valid for HEAD 8fd89cb07865 tree 0e12adc7441c; closed via scripts/backlog-close.mjs 2026-12-30. rebased ff on origin/main 7e333c2; focal playwright.task780 1 passed 7/7 attempts; rust logic_recipes 7/7 logic_state 18/18 logic_graph 18/18 play-window parity 2/2; budget --check PASS specs299 rust249 configs104; inventory.test 126/126; bld rust pipelinek quick+contracts SUCCESS receipts head=8fd89cb tree=0e12adc (opensandbox NOT_RUN 0/16); pushed ff HEAD:main=8fd89cb
+<!-- SECTION:FINAL_SUMMARY:END -->
