@@ -1,11 +1,11 @@
 ---
 id: TASK-802
 title: Ejecutar un caso de traducciones mediante una operación Rust verificable
-status: In Progress
+status: Done
 assignee:
   - mcode-goal
 created_date: '2026-12-29T10:46:08Z'
-updated_date: '2026-12-31T07:46:55Z'
+updated_date: '2026-12-31T20:29:00Z'
 labels:
   - estudios-2d
   - agentes
@@ -58,3 +58,9 @@ Implementation evidence (branch mcode/task-802, base origin/main 97fe0df): claim
 
 ---
 <!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Receipts quick+contracts valid for HEAD 982d6f6dc5ab tree 7384a90d0b8c; closed via scripts/backlog-close.mjs 2026-12-31. Integrated on origin/main 8d0fd3e as 982d6f6 (tree 7384a90d...): gates quick PASS + contracts PASS (attempt 3, RUST_TEST_THREADS=1 after lane timing flake; clippy debt fixed in 982d6f6), real OpenSandbox lane 16/16 inside contracts; pin union measured with fresh editor-scene-cli: passport 137, editor-cli 84 (six season ops in GENERIC_OPS, 74 total); focal rerun on united tree: localization_case_802 5/5, scene_cli 8/8, passport 12/12 + inventory 4/4, semantic-cohort localization_service 8/8, MCP catalog 7/7, capability_channels_793 4/4, mcp_stdio 18/18, sdk_persistent_server 7/7, code_mode data_plan 10/10; real provider smoke --program --allow-external-write PASS (execution 846d1541c1404c5b8159f4dcb8976b89, mcp_calls 1, touched 2 revision 1, posterior catalog byte-identical to CLI channel via cmp). Limits: WebMCP host-delivery NOT_RUN (no browser FS; passport declares no WebMcp surface), DSL NOT_RUN (no dispatch). Receipts quick+contracts valid for HEAD 982d6f6+tree 7384a90d at close time.
+<!-- SECTION:FINAL_SUMMARY:END -->
