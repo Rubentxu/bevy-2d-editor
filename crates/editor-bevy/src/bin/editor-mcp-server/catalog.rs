@@ -956,6 +956,25 @@ pub(crate) const GENERIC_OPS: &[GenericOp] = &[
             arg("tile", "tile", ArgKind::Bool, false),
         ],
     ),
+    // TASK-803: procedural sound-effect render through the shared
+    // dispatch (no `--project-dir`: the `audio-render` subcommand
+    // resolves its `--out` path as given by the host caller).
+    // File/exporting and `ExternalWrite`, so `--read-only` servers
+    // deny it with `permission_denied` before dispatch.
+    op(
+        "audio.render",
+        "audio-render",
+        false,
+        &[
+            arg("preset", "preset", ArgKind::Str, true),
+            arg("seed", "seed", ArgKind::UInt, true),
+            arg("attack_ms", "attack-ms", ArgKind::UInt, false),
+            arg("decay_ms", "decay-ms", ArgKind::UInt, false),
+            arg("sustain_level", "sustain-level", ArgKind::Float, false),
+            arg("release_ms", "release-ms", ArgKind::UInt, false),
+            arg("out", "out", ArgKind::Str, false),
+        ],
+    ),
 ];
 
 /// Passport-derived effect label for descriptions/discovery.

@@ -139,7 +139,11 @@ fn passport_evidence_derives_from_predicates() {
     // (no new domain operation; host-delivered, no WebMcp surface).
     // TASK-800 adds `physics.simplify_rebake` (135): the collision
     // contour simplify+rebake case as one Rust operation.
-    assert_eq!(CAPABILITIES.len(), 135);
+    // TASK-803 adds `audio.render` (136): the existing
+    // `SoundRecipe::export` / `audio-render` dispatch as the
+    // inventoried contract (no new domain operation; host-delivered,
+    // no WebMcp surface).
+    assert_eq!(CAPABILITIES.len(), 136);
 }
 
 /// TASK-196: the WebMCP tool list is derived from the passports

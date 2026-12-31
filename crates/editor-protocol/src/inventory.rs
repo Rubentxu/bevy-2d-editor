@@ -1887,6 +1887,25 @@ pub const CAPABILITIES: &[CapabilityEntry] = &[
         SURFACES_CLI_SDK_MCP_CODEMODE,
         &[],
     ),
+    // TASK-803: procedural sound-effect render (`SoundRecipe::export`
+    // over the pure `render_audio` synth, TASK-226/776) as the single
+    // inventoried contract behind the existing `audio-render`
+    // subcommand — no new domain operation. The contract exports the
+    // canonical PCM16 mono WAV to the host `--out` path, so it is
+    // `ExternalWrite` (`project.external-write`) and carries no
+    // WebMcp surface: in the browser the case is delivered to the
+    // host instead of gaining filesystem access. Synthesis is never
+    // listening (declared `NOT_RUN` audible).
+    proto(
+        "editor-cli",
+        "audio.render",
+        CapabilityStatus::Available,
+        "editor-application",
+        "editor-scene-cli audio-render",
+        CapabilityEffect::ExternalWrite,
+        SURFACES_CLI_SDK_MCP_CODEMODE,
+        &[],
+    ),
 ];
 
 /// JSON envelope rendered by [`inventory_json`].
