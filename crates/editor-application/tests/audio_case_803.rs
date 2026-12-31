@@ -35,9 +35,14 @@
 //!   file (env stripped; the `#[ignore]`d provider tests in
 //!   `tests/code_mode.rs` own that lane) and
 //!   `provider_unavailable` is asserted, never counted
-//!   success. Any manual provider smoke on this revision is
-//!   recorded in the TASK-803 backlog evidence, not credited
-//!   by this file.
+//!   success. A manual provider smoke on this revision
+//!   (local OpenSandbox at 127.0.0.1:18089,
+//!   `mcp.call('audio.render', …)` with a project-relative
+//!   `out`, 2026-12-31) completed with `mcp_calls=1` and a
+//!   byte-identical WAV vs the CLI channel (fingerprint
+//!   `c17ba00e315038f5`, sha256 `47faeb40…`); recorded in
+//!   the TASK-803 backlog evidence, not credited by this
+//!   file.
 //! - WebMCP: host delivery. The render exports a WAV file to
 //!   the host `--out` path, so the passport declares no
 //!   `WebMcp` surface and the derived WebMCP tool list
