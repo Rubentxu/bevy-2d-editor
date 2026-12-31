@@ -1,11 +1,11 @@
 ---
 id: TASK-781
 title: Conservar el archivo y el cursor al volver del editor de código
-status: In Progress
+status: Done
 assignee:
   - mcode-goal
 created_date: '2026-12-29T10:46:02Z'
-updated_date: '2026-12-30T11:18:40Z'
+updated_date: '2026-12-31T05:30:52Z'
 labels:
   - estudios-2d
   - código
@@ -57,3 +57,9 @@ Implementation evidence (branch mcode/task-781 on origin/main 6d0fb71, no push):
 
 ---
 <!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Receipts quick+contracts valid for HEAD 7d8e7c7a0512 tree a265f56292d6; closed via scripts/backlog-close.mjs 2026-12-31. Integration close on rebased tree over origin/main 163e429: quick+contracts PipelineK SUCCESS receipts valid for HEAD 7d8e7c7a0512 tree a265f56292d6; opensandbox-provider-tests NOT_RUN (0/16 executed, no TASK189_TEST_OPENSANDBOX_URL) declared, never PASS; focal evidence re-executed on the rebased tree: task781-code-editor-return 6/6, task492 3/3 in own lane (one combined-invocation flake observed, green isolated twice), task510 4/4, code-editor 8/8, node-proofs quick PASS incl code-file-intent 127 assertions, inventory.test PASS and budget --check PASS with measured counts specs 315/315 configs 122/106 full-union 224.
+<!-- SECTION:FINAL_SUMMARY:END -->
