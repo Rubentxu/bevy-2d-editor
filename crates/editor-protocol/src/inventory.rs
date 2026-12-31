@@ -1845,6 +1845,25 @@ pub const CAPABILITIES: &[CapabilityEntry] = &[
         SURFACES_CLI_SDK_MCP_CODEMODE,
         &[],
     ),
+    // TASK-801: batch illumination maps (`pack_illuminated_set_directory`
+    // over the pure `generate_illuminated_maps` service, TASK-224/774)
+    // as the single inventoried contract behind the existing
+    // `illuminator-pack-set` subcommand — no new domain operation.
+    // The batch reads colour PNG files and writes `plan.json` plus
+    // color/normal/emissive sheets on the native host, so it is
+    // `ExternalWrite` (`project.external-write`) and carries no
+    // WebMcp surface: in the browser the case is delivered to the
+    // host instead of gaining filesystem access.
+    proto(
+        "editor-cli",
+        "illuminator.pack_set",
+        CapabilityStatus::Available,
+        "editor-application",
+        "editor-scene-cli illuminator-pack-set",
+        CapabilityEffect::ExternalWrite,
+        SURFACES_CLI_SDK_MCP_CODEMODE,
+        &[],
+    ),
 ];
 
 /// JSON envelope rendered by [`inventory_json`].

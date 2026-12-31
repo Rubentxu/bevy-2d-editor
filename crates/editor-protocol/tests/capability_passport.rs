@@ -134,7 +134,10 @@ fn passport_evidence_derives_from_predicates() {
     // domain operation; host-delivered, no WebMcp surface).
     // TASK-798 adds `sprite.compose_export` (133): the composed
     // sprite batch+export case as one Rust operation.
-    assert_eq!(CAPABILITIES.len(), 133);
+    // TASK-801 adds `illuminator.pack_set` (134): the existing batch
+    // `illuminator-pack-set` dispatch as the inventoried contract
+    // (no new domain operation; host-delivered, no WebMcp surface).
+    assert_eq!(CAPABILITIES.len(), 134);
 }
 
 /// TASK-196: the WebMCP tool list is derived from the passports

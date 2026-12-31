@@ -911,6 +911,36 @@ pub(crate) const GENERIC_OPS: &[GenericOp] = &[
             arg("no_trim", "no-trim", ArgKind::Bool, false),
         ],
     ),
+    // TASK-801: batch illumination maps through the shared
+    // dispatch (no `--project-dir`: the `illuminator-pack-set`
+    // subcommand resolves its colour/output directories as given
+    // by the host caller). File-requiring and `ExternalWrite`, so
+    // `--read-only` servers deny it with `permission_denied`
+    // before dispatch.
+    op(
+        "illuminator.pack_set",
+        "illuminator-pack-set",
+        false,
+        &[
+            arg("color_dir", "color-dir", ArgKind::Str, true),
+            arg("emissive_dir", "emissive-dir", ArgKind::Str, false),
+            arg("output_dir", "output-dir", ArgKind::Str, true),
+            arg("name", "name", ArgKind::Str, false),
+            arg("algorithm", "algorithm", ArgKind::Str, false),
+            arg("rotation", "rotation", ArgKind::Str, false),
+            arg("max_width", "max-width", ArgKind::UInt, false),
+            arg("max_height", "max-height", ArgKind::UInt, false),
+            arg("padding", "padding", ArgKind::UInt, false),
+            arg("extrude", "extrude", ArgKind::UInt, false),
+            arg("power_of_two", "power-of-two", ArgKind::Bool, false),
+            arg("no_trim", "no-trim", ArgKind::Bool, false),
+            arg("normal_strength", "normal-strength", ArgKind::Float, false),
+            arg("gradient", "gradient", ArgKind::Str, false),
+            arg("convention", "convention", ArgKind::Str, false),
+            arg("height_source", "height-source", ArgKind::Str, false),
+            arg("tile", "tile", ArgKind::Bool, false),
+        ],
+    ),
 ];
 
 /// Passport-derived effect label for descriptions/discovery.
