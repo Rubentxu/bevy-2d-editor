@@ -160,7 +160,10 @@ export function formatValidationDiagnosticCopy(issue: ValidationIssue): string {
     `message: ${issue.message}`,
   ];
   if (issue.holder_ref) lines.push(`holder: ${issue.holder_ref}`);
-  if (issue.affected_entity_id && issue.holder_ref !== issue.affected_entity_id) {
+  if (
+    issue.affected_entity_id &&
+    issue.holder_ref !== issue.affected_entity_id
+  ) {
     lines.push(`entity: ${issue.affected_entity_id}`);
   }
   if (issue.revision) lines.push(`revision: ${issue.revision}`);

@@ -340,7 +340,9 @@ function IssueDetail({
 
   const handleCopy = async () => {
     try {
-      await navigator.clipboard.writeText(formatValidationDiagnosticCopy(issue));
+      await navigator.clipboard.writeText(
+        formatValidationDiagnosticCopy(issue),
+      );
       setCopied(true);
       window.setTimeout(() => setCopied(false), 2000);
     } catch {

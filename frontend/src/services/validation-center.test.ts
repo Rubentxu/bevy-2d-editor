@@ -602,7 +602,13 @@ function proofNavigation787(): void {
   // Missing texture WITH the referencing entity (Rust producer now
   // records it): the resolvable holder wins over the missing asset.
   const withEntity = mapSpriteDiagnostics(
-    [{ asset: "ghost787.png", error: "entry not found", entity: "entity ent787" }],
+    [
+      {
+        asset: "ghost787.png",
+        error: "entry not found",
+        entity: "entity ent787",
+      },
+    ],
     [],
     [],
   );
@@ -642,7 +648,8 @@ function proofNavigation787(): void {
     resource_ref: "bone:ghost_bone_787",
     holder_ref: "clip:walk_787",
     revision: "rev-0123456789abcdef",
-    cause: "clip 'walk_787' track bone 'ghost_bone_787' scanned against skeleton bones",
+    cause:
+      "clip 'walk_787' track bone 'ghost_bone_787' scanned against skeleton bones",
   };
   eq(
     resolveValidationIssueTarget(motion),
