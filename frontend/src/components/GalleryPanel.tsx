@@ -32,6 +32,17 @@
  * editable instance and offers Open in Rigging. Installing
  * the kit package remains native-only, above.
  *
+ * TASK-808 provenance: the generated result names its full
+ * chain (instance, definition, kit+version, template, seed,
+ * inputs, fingerprint) beside the source gallery entry when
+ * the recipe recorded one. Opening that source reuses the
+ * read-only select path (describe + preview, writes
+ * nothing) and never replaces instance overrides; viewing
+ * provenance never regenerates. The domain read-model and
+ * its receipt/artifact contrast live in
+ * `editor_model::provenance` (native-tested); the browser
+ * leg shows the stamped origin chain.
+ *
  * Failure honesty mirrors ProblemsTab/PlaygroundPanel: a failed
  * manifest fetch is a visible error with its cause (raw detail
  * in a collapsed expander) plus a retry — never a fake empty
@@ -462,6 +473,17 @@ export default function GalleryPanel({
 
   const manifest = detail?.manifest ?? null;
   const isGenerator = manifest?.kind === "generator";
+  // TASK-808: gallery source of the generated instance's
+  // provenance chain, resolved by identity against the loaded
+  // entries. Opening it reuses the read-only select path
+  // (describe + preview writes nothing); a recorded entry that
+  // is not loaded is named, never invented.
+  const provenanceSourceEntry =
+    generatedCharacter?.origin.gallery_entry_id != null
+      ? (entries.find(
+          (e) => e.id === generatedCharacter.origin.gallery_entry_id,
+        ) ?? null)
+      : null;
   const schema = detail
     ? (detail.source_parameters_schema ?? detail.manifest.parameters_schema)
     : null;
@@ -948,6 +970,73 @@ export default function GalleryPanel({
                               {generatedCharacter.origin.output_fingerprint}
                             </code>
                           </p>
+                          <div data-testid="gallery-character-provenance">
+                            <h4>Provenance</h4>
+                            <p data-testid="gallery-provenance-chain">
+                              Instance{" "}
+                              <code>{generatedCharacter.instance_id}</code> ·
+                              definition{" "}
+                              <code>{generatedCharacter.definition_id}</code>{" "}
+                              · kit {generatedCharacter.origin.kit_id} v
+                              {generatedCharacter.origin.kit_version} ·{" "}
+                              {generatedCharacter.origin.template} · seed{" "}
+                              {generatedCharacter.origin.seed} · size{" "}
+                              {generatedCharacter.origin.size} · segments{" "}
+                              {generatedCharacter.origin.segments} ·
+                              fingerprint{" "}
+                              <code>
+                                {
+                                  generatedCharacter.origin
+                                    .output_fingerprint
+                                }
+                              </code>
+                            </p>
+                            {generatedCharacter.origin.gallery_entry_id ? (
+                              provenanceSourceEntry ? (
+                                <button
+                                  type="button"
+                                  className="cw-btn cw-btn--secondary"
+                                  data-testid="gallery-provenance-open-source"
+                                  onClick={() =>
+                                    void selectEntry(provenanceSourceEntry)
+                                  }
+                                >
+                                  Open source entry (
+                                  {
+                                    generatedCharacter.origin
+                                      .gallery_entry_id
+                                  }
+                                  )
+                                </button>
+                              ) : (
+                                <p
+                                  data-testid="gallery-provenance-source-missing"
+                                >
+                                  Gallery source{" "}
+                                  {
+                                    generatedCharacter.origin
+                                      .gallery_entry_id
+                                  }{" "}
+                                  is not in the loaded gallery list — nothing
+                                  was changed.
+                                </p>
+                              )
+                            ) : (
+                              <p data-testid="gallery-provenance-no-source">
+                                No gallery source recorded for this recipe —
+                                provenance is recipe-only (kit{" "}
+                                {generatedCharacter.origin.kit_id} v
+                                {generatedCharacter.origin.kit_version}).
+                              </p>
+                            )}
+                            <p data-testid="gallery-provenance-note">
+                              Viewing provenance never regenerates or
+                              writes. Opening the source does not replace
+                              instance overrides, and manual edits in
+                              Rigging stay yours — they are not attributed
+                              to the generator.
+                            </p>
+                          </div>
                           {onOpenRigging ? (
                             <button
                               type="button"
