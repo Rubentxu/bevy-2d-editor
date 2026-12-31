@@ -24,14 +24,14 @@ against each passport's derived `evidence` field; per-cell cause texts
 
 | Surface | available | ui-only | not-implemented |
 | --- | --- | --- | --- |
-| GUI | 63 | 28 | 47 |
-| CLI | 100 | 0 | 38 |
-| SDK server | 102 | 0 | 36 |
-| MCP | 106 | 0 | 32 |
-| WebMCP | 43 | 0 | 95 |
-| Code Mode | 107 | 0 | 31 |
+| GUI | 63 | 28 | 48 |
+| CLI | 101 | 0 | 38 |
+| SDK server | 103 | 0 | 36 |
+| MCP | 107 | 0 | 32 |
+| WebMCP | 43 | 0 | 96 |
+| Code Mode | 108 | 0 | 31 |
 
-Inventory entries: 138.
+Inventory entries: 139.
 
 ## Matrix
 
@@ -175,6 +175,7 @@ Inventory entries: 138.
 | `audio.render` | available | editor-application | not-implemented | available | available | available | not-implemented | available | GUI: no GUI adapter wired for this operation (passport declares no Gui surface); WebMCP: no WebMCP tool derived for this operation (passport declares no WebMcp surface) |
 | `localization.apply_batch` | available | editor-application | not-implemented | available | available | available | not-implemented | available | GUI: no GUI adapter wired for this operation (passport declares no Gui surface); WebMCP: no WebMCP tool derived for this operation (passport declares no WebMcp surface) |
 | `world.generate` | available | editor-application | not-implemented | available | available | available | not-implemented | available | GUI: no GUI adapter wired for this operation (passport declares no Gui surface); WebMCP: no WebMCP tool derived for this operation (passport declares no WebMcp surface) |
+| `screen_flow.set_transition` | available | editor-application | not-implemented | available | available | available | not-implemented | available | GUI: no GUI adapter wired for this operation (passport declares no Gui surface); WebMCP: no WebMCP tool derived for this operation (passport declares no WebMcp surface) |
 
 ## TASK-238 rigging evidence (capability x profile x interface)
 

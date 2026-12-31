@@ -2261,6 +2261,22 @@
         "code-mode"
       ],
       "ui_only_surfaces": []
+    },
+    {
+      "id": "screen_flow.set_transition",
+      "api": "editor-cli",
+      "operation": "screen_flow.set_transition",
+      "status": "available",
+      "adapter": "editor-application",
+      "contract": "editor-scene-cli screen-flow-set-transition",
+      "effect": "external-write",
+      "surfaces": [
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
     }
   ],
   "passports": [
@@ -4730,6 +4746,24 @@
     {
       "id": "world.generate",
       "contract": "editor-scene-cli world-generate",
+      "effect": "external-write",
+      "required_permission": "project.external-write",
+      "surfaces": [
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "exception": null,
+      "evidence": "pass",
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "screen_flow.set_transition",
+      "contract": "editor-scene-cli screen-flow-set-transition",
       "effect": "external-write",
       "required_permission": "project.external-write",
       "surfaces": [
