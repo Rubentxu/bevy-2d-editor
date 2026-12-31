@@ -306,11 +306,25 @@ function AppInner() {
   // preserving the existing boolean/updater setter contract consumed
   // by the panel handlers and their tests.
   const [activeStudio, setActiveStudio] = useState<
-    "rig" | "atlas" | "sprite" | "sound" | "physics" | "illumination" | "localization" | null
+    | "rig"
+    | "atlas"
+    | "sprite"
+    | "sound"
+    | "physics"
+    | "illumination"
+    | "localization"
+    | null
   >(null);
   const setStudioOpen = useCallback(
     (
-      studio: "rig" | "atlas" | "sprite" | "sound" | "physics" | "illumination" | "localization",
+      studio:
+        | "rig"
+        | "atlas"
+        | "sprite"
+        | "sound"
+        | "physics"
+        | "illumination"
+        | "localization",
       open: boolean | ((prev: boolean) => boolean),
     ) => {
       setActiveStudio((prev) => {

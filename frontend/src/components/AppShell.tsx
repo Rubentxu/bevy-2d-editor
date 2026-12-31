@@ -401,9 +401,9 @@ export function AppShell(props: AppShellProps) {
             ? "physics"
             : illuminationStudioOpen
               ? "illumination"
-            : localizationStudioOpen
-              ? "localization"
-              : null;
+              : localizationStudioOpen
+                ? "localization"
+                : null;
   const closeActiveStudio = () => {
     if (activeStudio === "rig") setRigStudioOpen(false);
     else if (activeStudio === "atlas") setAtlasStudioOpen(false);

@@ -33,7 +33,13 @@ import { studioCost } from "../services/studio-cost";
 import { getTypedBridgeCallCount } from "../services/bridge-call";
 
 export type StudioId =
-  "rig" | "atlas" | "sprite" | "sound" | "physics" | "illumination" | "localization";
+  | "rig"
+  | "atlas"
+  | "sprite"
+  | "sound"
+  | "physics"
+  | "illumination"
+  | "localization";
 
 export const STUDIO_TITLES: Record<StudioId, string> = {
   rig: "Rigging & Animation Studio",
