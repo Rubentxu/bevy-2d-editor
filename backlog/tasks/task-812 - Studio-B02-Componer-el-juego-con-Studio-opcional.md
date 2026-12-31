@@ -1,9 +1,11 @@
 ---
 id: TASK-812
 title: Studio B02 | Componer el juego con Studio opcional
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - mcode-goal
 created_date: '2026-12-31T17:18:00Z'
+updated_date: '2026-12-31T23:46:50Z'
 labels:
   - studio-nativo
   - studio-b02
@@ -43,3 +45,15 @@ Entregar el cambio acotado y binario nativo y trazas con y sin plugin. Devolver 
 - [ ] #1 Reproducir el caso real y su control sobre la misma revisión. Adjuntar binario nativo y trazas con y sin plugin y distinguir PASS, FAIL y NOT_RUN.
 - [ ] #2 Comprobar regresiones de consumidores afectados según AGENTS.md, conservar originales y documentar cómo revertir. Verificar de forma independiente el destino y los recibos aplicables antes del cierre.
 <!-- DOD:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+created: 2026-12-31T23:46:50Z
+
+---
+
+Claim on branch mcode/task-812 (base bb792a3) in isolated worktree /var/tmp/mcode-812. Reserved files: play-window.rs + bin modules except Studio save/history route (B03). No push, no close.
+
+---
+<!-- COMMENTS:END -->
