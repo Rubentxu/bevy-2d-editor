@@ -145,7 +145,7 @@ pub fn localization_hud_get(
     match guard.window_view(&request) {
         Ok(view) => json!({
             "ok": true,
-            "view": serde_json::to_value(&view).unwrap_or(Value::Null),
+            "view": serde_json::to_value(view).unwrap_or(Value::Null),
         })
         .to_string(),
         Err(error) => service_err(&error, guard.catalog().revision),
@@ -213,12 +213,15 @@ pub fn localization_hud_import(text: &str, format: &str, expected_revision: u64)
     };
     let mut guard = session();
     match guard.import_batch_idempotent(text, fmt, expected_revision) {
-        Ok(outcome) => json!({
-            "ok": true,
-            "outcome": serde_json::to_value(&outcome).unwrap_or(Value::Null),
-            "revision": outcome.revision,
-        })
-        .to_string(),
+        Ok(outcome) => {
+            let revision = outcome.revision;
+            json!({
+                "ok": true,
+                "outcome": serde_json::to_value(outcome).unwrap_or(Value::Null),
+                "revision": revision,
+            })
+            .to_string()
+        }
         Err(error) => service_err(&error, guard.catalog().revision),
     }
 }

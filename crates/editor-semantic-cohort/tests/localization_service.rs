@@ -168,7 +168,7 @@ fn window_request(
 ) -> LocalizationWindowRequest {
     LocalizationWindowRequest {
         query: query.to_string(),
-        locales: locales.iter().map(|l| tag(l)).collect(),
+        locales: locales.iter().copied().map(tag).collect(),
         selected_key: selected.map(|s| s.to_string()),
         count: Some(5),
         params: params
