@@ -3,11 +3,11 @@ id: TASK-804
 title: >-
   Ejecutar un caso de regiones procedurales mediante una operación Rust
   verificable
-status: In Progress
+status: Done
 assignee:
   - mcode-goal
 created_date: '2026-12-29T10:46:08Z'
-updated_date: '2026-12-31T08:26:26Z'
+updated_date: '2026-12-31T21:43:16Z'
 labels:
   - estudios-2d
   - agentes
@@ -60,3 +60,9 @@ Implementation evidence (branch mcode/task-804, not pushed): inventoried world.g
 
 ---
 <!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Receipts quick+contracts valid for HEAD fa0e7bc2a399 tree 8c297bf5b884; closed via scripts/backlog-close.mjs 2026-12-31. Integrated on origin/main: gates quick+contracts PASS receipts HEAD fa0e7bc tree 8c297bf; lane OpenSandbox REAL 16/16 executed PASS; pin union measured fresh binaries passport 138 editor-cli 85 (golden/TS/matrix regenerated once, GENERIC_OPS 7 season ops); provider smoke --program mcp.call world.generate PASS in calm (world_hash 5261acaa, 450 cells, 12 objects) superseding implementer EAGAIN NOT_RUN; limits: WebMCP host-delivery NOT_RUN (no WebMcp surface, no browser FS), real-browser CDP NOT_RUN
+<!-- SECTION:FINAL_SUMMARY:END -->
