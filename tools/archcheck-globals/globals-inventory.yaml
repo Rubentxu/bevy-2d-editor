@@ -225,6 +225,13 @@ entries:
     owner: TASK-776
     reason: "OnceLock<Mutex<SoundStudioSession>> holding the single Sound Studio session (recipe, preview transport and emission trace) for the editor instance; audio_studio_restart opens a new epoch in place without discarding the recipe. WASM bridge state only — every decision lives in the pure editor_model::audio_synth session."
 
+  # TASK-777 (HUD localization) — process-local WASM studio session.
+  - name: LOCALIZATION_HUD_SESSION
+    kind: static
+    declared_at: crates/editor-bevy/src/wasm_localization_hud.rs:32
+    owner: TASK-777
+    reason: "OnceLock<Mutex<LocalizationService>> holding the single HUD localization review session (seeded hud_review_catalog) for the editor instance; revision-guarded writes and idempotent batch import are decided in the pure LocalizationService. WASM bridge state only — reviewing HUD strings never mutates the scene document."
+
 retired:
 
   # TASK-20 (dual-dispatch toggle) — kernel-only dispatch per ADR-0059.
