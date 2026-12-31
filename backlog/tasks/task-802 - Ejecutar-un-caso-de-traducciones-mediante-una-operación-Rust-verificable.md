@@ -1,9 +1,11 @@
 ---
 id: TASK-802
 title: Ejecutar un caso de traducciones mediante una operación Rust verificable
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - mcode-goal
 created_date: '2026-12-29T10:46:08Z'
+updated_date: '2026-12-31T07:15:14Z'
 labels:
   - estudios-2d
   - agentes
@@ -36,3 +38,15 @@ Un responsable por tarea. Coordinar cambios compartidos antes de escribir. Mante
 - [ ] #2 Con el mismo caso comparar claves, variables y fallback entre servicio Rust, CLI, servidor SDK, MCP y Code Mode. En WebMCP verificar la sesión compatible o la entrega al host cuando requiere archivos. Acreditar por separado cada canal aplicable.
 - [ ] #3 Repetir con entrada inválida, revisión caducada cuando proceda y permisos insuficientes. Sin escrituras parciales ni nuevas capacidades de filesystem en navegador. Rechazos equivalentes y lectura posterior independiente.
 <!-- AC:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+created: 2026-12-31T07:15:14Z
+
+---
+
+Claim mcode-goal in worktree /var/tmp/mcode-802 branch mcode/task-802 from origin/main 97fe0df; implementing AC1-3 (bilingual batch with variables, multi-channel comparison, equivalent rejections) in Rust domain; no push/close by implementer.
+
+---
+<!-- COMMENTS:END -->
