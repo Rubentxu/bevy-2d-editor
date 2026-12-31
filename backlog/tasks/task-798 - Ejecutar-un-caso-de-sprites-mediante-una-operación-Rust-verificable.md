@@ -1,9 +1,11 @@
 ---
 id: TASK-798
 title: Ejecutar un caso de sprites mediante una operación Rust verificable
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - mcode-goal
 created_date: '2026-12-29T10:46:07Z'
+updated_date: '2026-12-31T06:18:04Z'
 labels:
   - estudios-2d
   - agentes
@@ -37,3 +39,16 @@ Un responsable por tarea. Coordinar cambios compartidos antes de escribir. Mante
 - [ ] #2 Con el mismo caso comparar píxeles y duraciones entre servicio Rust, CLI, servidor SDK, MCP y Code Mode. En WebMCP verificar la sesión compatible o la entrega al host cuando requiere archivos. Acreditar por separado cada canal aplicable.
 - [ ] #3 Repetir con entrada inválida, revisión caducada cuando proceda y permisos insuficientes. Sin escrituras parciales ni nuevas capacidades de filesystem en navegador. Rechazos equivalentes y lectura posterior independiente.
 <!-- AC:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+author: mcode-goal
+created: 2026-12-31T06:18:04Z
+
+---
+
+Claimed by mcode-goal in worktree /var/tmp/mcode-798 on branch mcode/task-798 for TASK-798 implementation (AC1-3).
+
+---
+<!-- COMMENTS:END -->
