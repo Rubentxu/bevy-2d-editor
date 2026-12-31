@@ -430,8 +430,10 @@ fn capabilities_command_serves_task171_inventory() {
     // TASK-798 adds `sprite.compose_export` (80). TASK-801 adds
     // `illuminator.pack_set` (81): the existing batch
     // `illuminator-pack-set` dispatch inventoried. TASK-800 adds
-    // `physics.simplify_rebake` (82).
-    assert_eq!(cli_entries.len(), 82);
+    // `physics.simplify_rebake` (82). TASK-803 adds
+    // `audio.render` (83): the existing `audio-render` dispatch
+    // inventoried.
+    assert_eq!(cli_entries.len(), 83);
     assert!(
         cli_entries
             .iter()
