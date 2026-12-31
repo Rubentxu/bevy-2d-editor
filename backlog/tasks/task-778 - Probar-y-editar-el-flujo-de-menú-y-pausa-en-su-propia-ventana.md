@@ -1,11 +1,11 @@
 ---
 id: TASK-778
 title: Probar y editar el flujo de menú y pausa en su propia ventana
-status: In Progress
+status: Done
 assignee:
   - mcode-goal
 created_date: '2026-12-29T10:46:01Z'
-updated_date: '2026-12-30T10:12:54Z'
+updated_date: '2026-12-31T04:28:02Z'
 labels:
   - estudios-2d
   - interfaz
@@ -50,3 +50,9 @@ Reserved by mcode-goal in worktree /var/tmp/mcode-778 (branch mcode/task-778). I
 
 ---
 <!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Receipts quick+contracts valid for HEAD d8a657bf4f5a tree 6d4be476de66; closed via scripts/backlog-close.mjs 2026-12-31. TASK-778 integrated: rebased onto origin/main 0585f9c, HEAD d8a657bf4f5a3fa495bd2712170767e29cddff25 tree 6d4be476de6622caa120b2ce24f49e5fe80d1dee9f2d299a09208b06d8949851; focal re-executed on rebased tree (rust screen_flow 11/11, playwright task778 2/2, inventory.test 126/126, measured specs314/rust261/configs121-105/full-union223); gates quick SUCCESS + contracts SUCCESS via bld (receipts target/pipeline-receipts/quick.json+contracts.json for that HEAD/tree); opensandbox-provider-tests NOT_RUN 0/16 (TASK189_TEST_OPENSANDBOX_URL not set), not counted PASS
+<!-- SECTION:FINAL_SUMMARY:END -->
