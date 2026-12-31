@@ -3,9 +3,11 @@ id: TASK-801
 title: >-
   Ejecutar un caso de mapas de iluminación mediante una operación Rust
   verificable
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - mcode-goal
 created_date: '2026-12-29T10:46:08Z'
+updated_date: '2026-12-31T06:52:12Z'
 labels:
   - estudios-2d
   - agentes
