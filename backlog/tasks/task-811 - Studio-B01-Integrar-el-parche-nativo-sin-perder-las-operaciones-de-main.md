@@ -1,9 +1,11 @@
 ---
 id: TASK-811
 title: Studio B01 | Integrar el parche nativo sin perder las operaciones de main
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - mcode-goal
 created_date: '2026-12-31T17:17:43Z'
+updated_date: '2026-12-31T22:42:15Z'
 labels:
   - studio-nativo
   - studio-b01
@@ -43,3 +45,16 @@ Entregar el cambio acotado y comparativa de ramas, arranque y resultados Rust. D
 - [ ] #1 Reproducir el caso real y su control sobre la misma revisión. Adjuntar comparativa de ramas, arranque y resultados Rust y distinguir PASS, FAIL y NOT_RUN.
 - [ ] #2 Comprobar regresiones de consumidores afectados según AGENTS.md, conservar originales y documentar cómo revertir. Verificar de forma independiente el destino y los recibos aplicables antes del cierre.
 <!-- DOD:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+author: mcode-goal
+created: 2026-12-31T22:42:15Z
+
+---
+
+Claim mcode-goal: reconciliar parche nativo 0038a7e (native-studio.patch, base 89acb0a) sobre origin/main vigente 6e303c4 en rama mcode/task-811, sin perder operaciones de main (139 capacidades). Verificacion focal: comparativa, compile/test superficies tocadas, arranque binario, control negativo AC2/AC3.
+
+---
+<!-- COMMENTS:END -->
