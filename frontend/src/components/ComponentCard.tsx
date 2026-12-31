@@ -356,7 +356,7 @@ const MATERIAL_DEFAULTS = {
  * (TASK-775): the exact shape the Rust scene parser produces and the
  * Player resolution (`player_presentation::resolve_sprite`) consumes. */
 function serializedMaterialParams(
-  values: Record<string, any>,
+  values: Record<string, unknown>,
   preset: string,
 ): {
   preset: string;
@@ -366,7 +366,7 @@ function serializedMaterialParams(
   shader: string;
   params: number[];
 } {
-  const num = (v: any, fallback: number) =>
+  const num = (v: unknown, fallback: number) =>
     typeof v === "number" && Number.isFinite(v)
       ? Math.min(1, Math.max(0, v))
       : fallback;
@@ -549,7 +549,7 @@ function SpriteMaterialComparePanel({
   onTimeMsChange,
   onClose,
 }: {
-  values: Record<string, any>;
+  values: Record<string, unknown>;
   preset: string;
   entityId?: string;
   timeMs: string;
@@ -558,7 +558,7 @@ function SpriteMaterialComparePanel({
 }) {
   const { materials } = useSpriteDiagnostics();
   const asset = typeof values.asset === "string" ? values.asset.trim() : "";
-  const diagnosticHit = materials.items.find((d: any) => {
+  const diagnosticHit = materials.items.find((d) => {
     const entity = typeof d.entity === "string" ? d.entity : "";
     return (
       entity === `entity ${entityId}` ||
@@ -566,11 +566,11 @@ function SpriteMaterialComparePanel({
       (entityId !== "" && entityId !== undefined && entity.endsWith(entityId))
     );
   });
+  const rawDiagnosticResource = diagnosticHit?.resource;
   const diagnosticResource =
-    diagnosticHit &&
-    typeof diagnosticHit.resource === "string" &&
-    diagnosticHit.resource.trim() !== ""
-      ? diagnosticHit.resource.trim()
+    typeof rawDiagnosticResource === "string" &&
+    rawDiagnosticResource.trim() !== ""
+      ? rawDiagnosticResource.trim()
       : "";
   const missingResource = diagnosticResource || asset;
   const missingTexture = !asset || !!diagnosticHit;
