@@ -157,9 +157,16 @@ fn kind_wire(kind: &NavKind) -> &'static str {
 /// the resolved drive (escape → focus_next → activate → escape)
 /// over a fresh stack built from the read-back config.
 #[derive(Debug, PartialEq)]
+struct CanonScreen {
+    id: String,
+    phase: String,
+    items: Vec<(String, String)>,
+}
+
+#[derive(Debug, PartialEq)]
 struct Canon {
     root: String,
-    screens: Vec<(String, String, Vec<(String, String)>)>,
+    screens: Vec<CanonScreen>,
     destinations: Vec<(String, String, String, String)>,
     drive_stack: Vec<String>,
     drive_phase: String,
@@ -187,15 +194,14 @@ fn canon_of_config(config: &ScreenFlowConfig) -> Canon {
         screens: config
             .screens
             .iter()
-            .map(|s| {
-                (
-                    s.id.clone(),
-                    s.phase.clone(),
-                    s.items
-                        .iter()
-                        .map(|i| (i.id.clone(), i.action.clone()))
-                        .collect(),
-                )
+            .map(|s| CanonScreen {
+                id: s.id.clone(),
+                phase: s.phase.clone(),
+                items: s
+                    .items
+                    .iter()
+                    .map(|i| (i.id.clone(), i.action.clone()))
+                    .collect(),
             })
             .collect(),
         destinations: config
@@ -225,21 +231,25 @@ fn expected_canon() -> Canon {
     Canon {
         root: "playing".to_string(),
         screens: vec![
-            ("playing".to_string(), "Playing".to_string(), vec![]),
-            (
-                "pause".to_string(),
-                "Paused".to_string(),
-                vec![
+            CanonScreen {
+                id: "playing".to_string(),
+                phase: "Playing".to_string(),
+                items: vec![],
+            },
+            CanonScreen {
+                id: "pause".to_string(),
+                phase: "Paused".to_string(),
+                items: vec![
                     item("resume", "pop_to_root"),
                     item("settings", "push:settings"),
                     item("quit", "host:quit"),
                 ],
-            ),
-            (
-                "settings".to_string(),
-                "Settings".to_string(),
-                vec![item("back", "pop"), item("volume", "host:setting:volume")],
-            ),
+            },
+            CanonScreen {
+                id: "settings".to_string(),
+                phase: "Settings".to_string(),
+                items: vec![item("back", "pop"), item("volume", "host:setting:volume")],
+            },
         ],
         destinations: vec![
             (

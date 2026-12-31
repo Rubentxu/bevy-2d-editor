@@ -137,6 +137,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
 
+#[allow(clippy::result_large_err)] // shared CliError: same dispatch signature as every scene_cli command
 fn parse_kind(raw: &str) -> Result<NavKind, CliError> {
     match raw {
         "push" => Ok(NavKind::Push),
@@ -151,6 +152,7 @@ fn parse_kind(raw: &str) -> Result<NavKind, CliError> {
 
 /// Write `text` to `out` via a sibling temp file + rename, so a
 /// failed write never leaves a torn config behind.
+#[allow(clippy::result_large_err)] // shared CliError: same dispatch signature as every scene_cli command
 fn write_config(out: &Path, text: &str) -> Result<(), CliError> {
     let mut tmp_os = out.as_os_str().to_owned();
     tmp_os.push(format!(".tmp{}", std::process::id()));
