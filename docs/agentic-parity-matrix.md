@@ -24,14 +24,14 @@ against each passport's derived `evidence` field; per-cell cause texts
 
 | Surface | available | ui-only | not-implemented |
 | --- | --- | --- | --- |
-| GUI | 63 | 28 | 45 |
-| CLI | 98 | 0 | 38 |
-| SDK server | 100 | 0 | 36 |
-| MCP | 104 | 0 | 32 |
-| WebMCP | 43 | 0 | 93 |
-| Code Mode | 105 | 0 | 31 |
+| GUI | 63 | 28 | 46 |
+| CLI | 99 | 0 | 38 |
+| SDK server | 101 | 0 | 36 |
+| MCP | 105 | 0 | 32 |
+| WebMCP | 43 | 0 | 94 |
+| Code Mode | 106 | 0 | 31 |
 
-Inventory entries: 136.
+Inventory entries: 137.
 
 ## Matrix
 
@@ -173,6 +173,7 @@ Inventory entries: 136.
 | `atlas.pack` | available | editor-application | not-implemented | available | available | available | not-implemented | available | GUI: no GUI adapter wired for this operation (passport declares no Gui surface); WebMCP: no WebMCP tool derived for this operation (passport declares no WebMcp surface) |
 | `illuminator.pack_set` | available | editor-application | not-implemented | available | available | available | not-implemented | available | GUI: no GUI adapter wired for this operation (passport declares no Gui surface); WebMCP: no WebMCP tool derived for this operation (passport declares no WebMcp surface) |
 | `audio.render` | available | editor-application | not-implemented | available | available | available | not-implemented | available | GUI: no GUI adapter wired for this operation (passport declares no Gui surface); WebMCP: no WebMCP tool derived for this operation (passport declares no WebMcp surface) |
+| `localization.apply_batch` | available | editor-application | not-implemented | available | available | available | not-implemented | available | GUI: no GUI adapter wired for this operation (passport declares no Gui surface); WebMCP: no WebMCP tool derived for this operation (passport declares no WebMcp surface) |
 
 ## TASK-238 rigging evidence (capability x profile x interface)
 

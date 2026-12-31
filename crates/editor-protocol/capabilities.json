@@ -2229,6 +2229,22 @@
         "code-mode"
       ],
       "ui_only_surfaces": []
+    },
+    {
+      "id": "localization.apply_batch",
+      "api": "editor-cli",
+      "operation": "localization.apply_batch",
+      "status": "available",
+      "adapter": "editor-application",
+      "contract": "editor-scene-cli localization-apply-batch",
+      "effect": "external-write",
+      "surfaces": [
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
     }
   ],
   "passports": [
@@ -4662,6 +4678,24 @@
     {
       "id": "audio.render",
       "contract": "editor-scene-cli audio-render",
+      "effect": "external-write",
+      "required_permission": "project.external-write",
+      "surfaces": [
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "exception": null,
+      "evidence": "pass",
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "localization.apply_batch",
+      "contract": "editor-scene-cli localization-apply-batch",
       "effect": "external-write",
       "required_permission": "project.external-write",
       "surfaces": [
