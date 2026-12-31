@@ -45,6 +45,7 @@ pub mod plan_diagnostic;
 pub mod ports;
 pub mod principal;
 pub mod project_metadata;
+pub mod provenance;
 pub mod rebuild_cause;
 pub mod recipes;
 pub mod remix;
@@ -281,6 +282,11 @@ pub use scene_asset_catalog::{
     normalize_logical_path,
 };
 pub use scene_focus::{ApplyOutcome, SceneFocus, SceneFocusError};
+pub use provenance::{
+    EffectiveAttribution, KitInstallation, MissingDependency, OpenSourceTarget,
+    ProvenanceConflict, ProvenanceReceiptSummary, ProvenanceSubjectKind, ReusableProvenance,
+    provenance_from_derivative, provenance_from_rig_instance, provenance_from_scene_instance,
+};
 pub use scene_instance::{
     ComponentOverride, ComponentOverrideStatus, SceneInstance,
     component_override_status_after_field_rename, mint_instance_id,
