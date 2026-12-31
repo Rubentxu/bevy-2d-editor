@@ -7,7 +7,7 @@ status: In Progress
 assignee:
   - mcode-goal
 created_date: '2026-12-29T10:46:08Z'
-updated_date: '2026-12-31T06:52:12Z'
+updated_date: '2026-12-31T07:14:20Z'
 labels:
   - estudios-2d
   - agentes
@@ -41,3 +41,15 @@ Un responsable por tarea. Coordinar cambios compartidos antes de escribir. Mante
 - [ ] #2 Con el mismo caso comparar canales y orientación de normales entre servicio Rust, CLI, servidor SDK, MCP y Code Mode. En WebMCP verificar la sesión compatible o la entrega al host cuando requiere archivos. Acreditar por separado cada canal aplicable.
 - [ ] #3 Repetir con entrada inválida, revisión caducada cuando proceda y permisos insuficientes. Sin escrituras parciales ni nuevas capacidades de filesystem en navegador. Rechazos equivalentes y lectura posterior independiente.
 <!-- AC:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+created: 2026-12-31T07:14:20Z
+
+---
+
+Implementation evidence (branch mcode/task-801, not pushed): invented illuminator.pack_set (132) over existing illuminator-pack-set batch (TASK-224 pack_illuminated_set_directory + TASK-774 generate_illuminated_maps), ExternalWrite/project.external-write, surfaces CLI/SDK/MCP/CodeMode, no WebMcp (host files). AC1: Rust consumer batches two asymmetric ramps (ramp_x grows +x, ramp_y grows +y) with explicit NormalParams strength 3.0/Sobel/OpenGL/luminance_times_alpha via one library request + one plan/normal-sheet read; passport + real capabilities discovery name entry point, effect, permission, surfaces (illuminator_case_801.rs rust_service_cli_and_model_agree_on_the_case PASS). AC2 per channel with posterior read (plan.json validate + normal crop at shared rect == generate_illuminated_maps oracle + centre orientation R<128 for ramp_x, G>128 for ramp_y): Rust service PASS, CLI PASS, SDK server PASS, MCP generic op PASS, Code Mode data-plan execution PASS + allowlist discovery boundary (provider_unavailable asserted, never success); manual OpenSandbox provider smoke (env loaded, mcp.call) completed mcp_calls=1 with byte-equal normal sheet and equal fingerprint 260e73b8... vs CLI (scratch /var/tmp/mcode-801-tmpdir/provider801, not credited by committed test). WebMCP: host delivery declared (no surface/tool, NotOnSurface, channel_view NotRun); real-browser CDP NOT_RUN (no Chromium). AC3: corrupt PNG + bogus --gradient rejected invalid_input exit 5 on CLI and MCP with equivalent codes, sentinel byte-identical no partial/staging writes; negative strength rejected at service before output creation; stale expected_revision at document service -> typed RevisionConflict zero mutation then current-revision applies (batch itself carries no revision input, declared); MCP --read-only permission_denied and CodeMode allowlist denial (exit 4 denied, zero writes); browser gains no filesystem capability. Focal on final tree (bld, CARGO_TARGET_DIR=target): illuminator_case_801 7 passed; editor-protocol 28 passed (12+4+11+1); editor-mcp-server real_catalog_matches_the_derivation 1 passed; sprite_illuminator_cli regression 5 passed. NOT_RUN: frontend node proofs (no npm ci in worktree), Bevy GPU lit witness (ignored, unchanged), JS provider lane inside committed tests (manual smoke above). Integration risk: pin 131->132 collides with TASK-798/799 same pin; at rebase union to 134 and regenerate golden/catalog/parity once.
+
+---
+<!-- COMMENTS:END -->
