@@ -1871,3 +1871,144 @@ fn mcp_runtime_read_only_refuses_session_writes() {
     );
     client.shutdown();
 }
+
+// TASK-798: the composed sprite case over the MCP channel —
+// tools/list discovery (contract/effect/permission annotation),
+// the same batch+export result as the Rust-service oracle, stale
+// revision and invalid input denials, and the --read-only
+// permission denial, all with zero writes on rejection.
+
+fn sprite798_doc() -> editor_model::sprite::SpriteDocument {
+    use editor_model::sprite::{SpriteDocument, SpriteFrame, SpriteLayer};
+    let mut doc = SpriteDocument::new(4, 2, 10);
+    doc.frames[0].duration_ms = 100;
+    doc.frames[0].layers[0].pixels[0] = [255, 0, 0, 255];
+    doc.frames[0].layers[0].pixels[7] = [0, 0, 255, 255];
+    let mut frame1 = SpriteFrame::new(250, 4, 2);
+    frame1.layers[0].pixels[0] = [0, 255, 0, 255];
+    frame1.layers[0].pixels[1] = [0, 0, 255, 255];
+    let mut fx = SpriteLayer::new("fx", 4, 2);
+    fx.pixels[1] = [255, 0, 0, 128];
+    fx.pixels[6] = [255, 255, 255, 255];
+    frame1.layers.push(fx);
+    doc.frames.push(frame1);
+    doc
+}
+
+#[test]
+fn mcp_sprite_compose_export_parity_denials_and_read_only() {
+    use editor_application::sprite_cli::{
+        apply_batch_op, load_sprite_sidecar, save_sprite_sidecar,
+    };
+    use editor_model::sprite::{BatchTransform, batch_transform_op, sprite_revision};
+
+    let tmp = TempDir::new("sprite798");
+    let project = tmp.path().join("project");
+    let sprites = project.join("sprites");
+    std::fs::create_dir_all(&sprites).unwrap();
+    let doc = sprite798_doc();
+    let sidecar = sprites.join("hero.sprite.json");
+    save_sprite_sidecar(&doc, &sidecar).expect("seed sidecar");
+    let revision = sprite_revision(&doc);
+
+    // Independent oracle for the same case.
+    let mut expected_doc = doc.clone();
+    apply_batch_op(
+        &mut expected_doc,
+        &batch_transform_op(&[0, 1], BatchTransform::FlipH),
+    )
+    .expect("oracle batch");
+    let flat = expected_doc.flatten_frame(1).unwrap();
+    let mut expected_bytes = Vec::new();
+    for px in &flat {
+        expected_bytes.extend_from_slice(px);
+    }
+    let expected_hash = editor_model::revision::revision_of_bytes(&expected_bytes);
+
+    let args = |expected_revision: &str, export_frame: u64| {
+        json!({
+            "sprite": "sprites/hero.sprite.json",
+            "op": "flip-h",
+            "all": true,
+            "export_frame": export_frame,
+            "expected_revision": expected_revision,
+            "png_out": "sprites/hero-frame1.png",
+        })
+    };
+
+    let mut client = McpClient::spawn(&project);
+    handshake(&mut client);
+
+    // Discovery: the derived tool carries its passport annotation.
+    let listed = client.request("tools/list", json!({}));
+    let tool = listed["tools"]
+        .as_array()
+        .expect("tools array")
+        .iter()
+        .find(|t| t["name"] == "sprite.compose_export")
+        .expect("sprite.compose_export is listed");
+    let description = tool["description"].as_str().unwrap();
+    assert!(
+        description.contains(
+            "[catalog: sprite.compose_export; effect: external-write; \
+             permission: project.external-write]"
+        ),
+        "discovery annotation: {description}"
+    );
+    for required in ["sprite", "op", "export_frame", "png_out"] {
+        let req = tool["inputSchema"]["required"].as_array().unwrap();
+        assert!(
+            req.iter().any(|r| r == required),
+            "inputSchema must require {required}: {tool}"
+        );
+    }
+
+    // Happy path: same pixels/durations/revisions as the oracle.
+    let result = client.call("sprite.compose_export", args(&revision, 1));
+    assert_eq!(result["ok"], true, "{result}");
+    assert_eq!(result["tool"], "sprite.compose_export");
+    assert_eq!(result["reference"], "sprites/hero.sprite.json");
+    assert_eq!(result["revision_before"], revision);
+    assert_eq!(result["revision_after"], sprite_revision(&expected_doc));
+    assert_eq!(result["frames_transformed"], 2);
+    assert_eq!(result["durations_ms"], json!([100, 250]));
+    assert_eq!(result["pixels_hash"], expected_hash);
+    let png_path = project.join("sprites/hero-frame1.png");
+    let decoded = image::open(&png_path).expect("png opens").to_rgba8();
+    assert_eq!(decoded.as_raw().as_slice(), expected_bytes.as_slice());
+    assert_eq!(load_sprite_sidecar(&sidecar).unwrap(), expected_doc);
+    let good_sidecar = std::fs::read(&sidecar).unwrap();
+    let good_png = std::fs::read(&png_path).unwrap();
+
+    // Stale revision + invalid export frame: equivalent codes,
+    // zero writes, independent re-read unchanged.
+    let stale = client.call_error("sprite.compose_export", args(&"0".repeat(64), 1));
+    assert_eq!(stale["error"]["code"], "revision_conflict", "{stale}");
+    let invalid = client.call_error(
+        "sprite.compose_export",
+        args(&sprite_revision(&expected_doc), 9),
+    );
+    assert_eq!(invalid["error"]["code"], "invalid_input", "{invalid}");
+    assert_eq!(std::fs::read(&sidecar).unwrap(), good_sidecar);
+    assert_eq!(std::fs::read(&png_path).unwrap(), good_png);
+    client.shutdown();
+
+    // Insufficient permission: a --read-only server refuses the
+    // external-write tool before dispatch, naming its permission.
+    let mut ro = McpClient::spawn_with(&project, &["--read-only"]);
+    handshake(&mut ro);
+    let denied = ro.call_error("sprite.compose_export", args(&revision, 1));
+    assert_eq!(denied["error"]["code"], "permission_denied", "{denied}");
+    let message = denied["error"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("--read-only"),
+        "denial names the gate: {message}"
+    );
+    assert!(
+        message.contains("project.external-write"),
+        "denial names the permission: {message}"
+    );
+    assert_eq!(std::fs::read(&sidecar).unwrap(), good_sidecar);
+    assert_eq!(std::fs::read(&png_path).unwrap(), good_png);
+    ro.shutdown();
+}

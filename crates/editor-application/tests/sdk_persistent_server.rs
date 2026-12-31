@@ -699,3 +699,99 @@ fn playtest_payload_caps_match_mcp() {
 
     close_and_expect_clean(&mut client);
 }
+
+/// TASK-798 (SDK channel): the composed sprite case over the
+/// persistent SDK transport runs the same in-process scene-CLI
+/// dispatch as the CLI binary — same envelope, exit codes and
+/// read-back effect; stale revision rejects with exit 4 and no
+/// writes.
+#[test]
+fn sdk_sprite_compose_export_matches_cli_and_rejects_stale() {
+    use editor_application::sprite_cli::{
+        apply_batch_op, load_sprite_sidecar, save_sprite_sidecar,
+    };
+    use editor_model::sprite::{
+        BatchTransform, SpriteDocument, SpriteFrame, SpriteLayer, batch_transform_op,
+        sprite_revision,
+    };
+
+    let project = TempDir::new("sprite798");
+    let dir = project.path().to_path_buf();
+    let sprites = dir.join("sprites");
+    std::fs::create_dir_all(&sprites).unwrap();
+
+    let mut doc = SpriteDocument::new(4, 2, 10);
+    doc.frames[0].duration_ms = 100;
+    doc.frames[0].layers[0].pixels[0] = [255, 0, 0, 255];
+    doc.frames[0].layers[0].pixels[7] = [0, 0, 255, 255];
+    let mut frame1 = SpriteFrame::new(250, 4, 2);
+    frame1.layers[0].pixels[0] = [0, 255, 0, 255];
+    frame1.layers[0].pixels[1] = [0, 0, 255, 255];
+    let mut fx = SpriteLayer::new("fx", 4, 2);
+    fx.pixels[1] = [255, 0, 0, 128];
+    fx.pixels[6] = [255, 255, 255, 255];
+    frame1.layers.push(fx);
+    doc.frames.push(frame1);
+    let sidecar = sprites.join("hero.sprite.json");
+    save_sprite_sidecar(&doc, &sidecar).expect("seed sidecar");
+    let revision = sprite_revision(&doc);
+
+    let mut expected_doc = doc.clone();
+    apply_batch_op(
+        &mut expected_doc,
+        &batch_transform_op(&[0, 1], BatchTransform::FlipH),
+    )
+    .expect("oracle batch");
+    let flat = expected_doc.flatten_frame(1).unwrap();
+    let mut expected_bytes = Vec::new();
+    for px in &flat {
+        expected_bytes.extend_from_slice(px);
+    }
+    let expected_hash = editor_model::revision::revision_of_bytes(&expected_bytes);
+
+    let dir_str = dir.to_string_lossy().to_string();
+    let argv = |expected_revision: &str| {
+        vec![
+            "sprite-compose-export".to_string(),
+            "--project-dir".to_string(),
+            dir_str.clone(),
+            "--sprite".to_string(),
+            "sprites/hero.sprite.json".to_string(),
+            "--op".to_string(),
+            "flip-h".to_string(),
+            "--all".to_string(),
+            "--export-frame".to_string(),
+            "1".to_string(),
+            "--expected-revision".to_string(),
+            expected_revision.to_string(),
+            "--png-out".to_string(),
+            "sprites/hero-frame1.png".to_string(),
+        ]
+    };
+
+    let mut client = SdkClient::spawn(&dir);
+    let env = client.args_ok(argv(&revision));
+    assert_eq!(env["command"], "sprite-compose-export");
+    assert_eq!(env["revision_before"], revision);
+    assert_eq!(env["revision_after"], sprite_revision(&expected_doc));
+    assert_eq!(env["frames_transformed"], 2);
+    assert_eq!(env["durations_ms"], json!([100, 250]));
+    assert_eq!(env["pixels_hash"], expected_hash);
+    let png_path = sprites.join("hero-frame1.png");
+    let decoded = image::open(&png_path).expect("png opens").to_rgba8();
+    assert_eq!(decoded.as_raw().as_slice(), expected_bytes.as_slice());
+    assert_eq!(load_sprite_sidecar(&sidecar).unwrap(), expected_doc);
+    let good_sidecar = std::fs::read(&sidecar).unwrap();
+    let good_png = std::fs::read(&png_path).unwrap();
+
+    // Stale revision over the same transport: exit 4, no writes.
+    let (code, stdout, stderr) = client.args(argv(&revision));
+    assert_eq!(code, 4, "stale exit: {stderr}");
+    assert!(stdout.is_empty(), "nothing on stdout on failure");
+    let err_env: Value = serde_json::from_str(&stderr).expect("error envelope");
+    assert_eq!(err_env["error"]["code"], json!("revision_conflict"));
+    assert_eq!(std::fs::read(&sidecar).unwrap(), good_sidecar);
+    assert_eq!(std::fs::read(&png_path).unwrap(), good_png);
+
+    close_and_expect_clean(&mut client);
+}

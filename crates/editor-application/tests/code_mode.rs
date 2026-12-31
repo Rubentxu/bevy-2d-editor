@@ -1872,3 +1872,125 @@ fn data_plan_runtime_session_recorrido_without_provider() {
     assert_eq!(fin["result"]["revision"], json!(3), "{fin}");
     assert_eq!(fin["result"]["tick_count"], json!(4), "{fin}");
 }
+
+/// TASK-798 (Code Mode channel): the composed sprite case as a
+/// Rust data-plan step — allowed through the catalog-derived
+/// `--allow-external-write` surface with the same pixels hash and
+/// durations as the service oracle, and denied with zero writes
+/// when the tool is not in the allowlist (insufficient permission
+/// on this channel).
+#[test]
+fn data_plan_sprite_compose_export_and_allowlist_denial() {
+    use editor_application::sprite_cli::{
+        apply_batch_op, load_sprite_sidecar, save_sprite_sidecar,
+    };
+    use editor_model::sprite::{
+        BatchTransform, SpriteDocument, SpriteFrame, SpriteLayer, batch_transform_op,
+        sprite_revision,
+    };
+
+    fn seed_project(root: &Path) -> (PathBuf, String) {
+        let sprites = root.join("sprites");
+        std::fs::create_dir_all(&sprites).unwrap();
+        let mut doc = SpriteDocument::new(4, 2, 10);
+        doc.frames[0].duration_ms = 100;
+        doc.frames[0].layers[0].pixels[0] = [255, 0, 0, 255];
+        doc.frames[0].layers[0].pixels[7] = [0, 0, 255, 255];
+        let mut frame1 = SpriteFrame::new(250, 4, 2);
+        frame1.layers[0].pixels[0] = [0, 255, 0, 255];
+        frame1.layers[0].pixels[1] = [0, 0, 255, 255];
+        let mut fx = SpriteLayer::new("fx", 4, 2);
+        fx.pixels[1] = [255, 0, 0, 128];
+        fx.pixels[6] = [255, 255, 255, 255];
+        frame1.layers.push(fx);
+        doc.frames.push(frame1);
+        let sidecar = sprites.join("hero.sprite.json");
+        save_sprite_sidecar(&doc, &sidecar).expect("seed sidecar");
+        (sidecar, sprite_revision(&doc))
+    }
+
+    fn expected_hash(doc: &SpriteDocument) -> (String, SpriteDocument) {
+        let mut expected = doc.clone();
+        apply_batch_op(
+            &mut expected,
+            &batch_transform_op(&[0, 1], BatchTransform::FlipH),
+        )
+        .expect("oracle batch");
+        let flat = expected.flatten_frame(1).unwrap();
+        let mut bytes = Vec::new();
+        for px in &flat {
+            bytes.extend_from_slice(px);
+        }
+        (editor_model::revision::revision_of_bytes(&bytes), expected)
+    }
+
+    fn fixture_doc() -> SpriteDocument {
+        let mut doc = SpriteDocument::new(4, 2, 10);
+        doc.frames[0].duration_ms = 100;
+        doc.frames[0].layers[0].pixels[0] = [255, 0, 0, 255];
+        doc.frames[0].layers[0].pixels[7] = [0, 0, 255, 255];
+        let mut frame1 = SpriteFrame::new(250, 4, 2);
+        frame1.layers[0].pixels[0] = [0, 255, 0, 255];
+        frame1.layers[0].pixels[1] = [0, 0, 255, 255];
+        let mut fx = SpriteLayer::new("fx", 4, 2);
+        fx.pixels[1] = [255, 0, 0, 128];
+        fx.pixels[6] = [255, 255, 255, 255];
+        frame1.layers.push(fx);
+        doc.frames.push(frame1);
+        doc
+    }
+
+    fn plan_value(revision: &str) -> Value {
+        json!({ "version": 1, "steps": [
+            { "id": "compose", "tool": "sprite.compose_export", "args": {
+                "sprite": "sprites/hero.sprite.json",
+                "op": "flip-h",
+                "all": true,
+                "export_frame": 1,
+                "expected_revision": revision,
+                "png_out": "sprites/hero-frame1.png" } },
+        ]})
+    }
+
+    let (expected_hash, expected_doc) = expected_hash(&fixture_doc());
+
+    // Happy path through the derived external-write allowlist.
+    let tmp = TempDir::new("plan-sprite798");
+    let project = tmp.path().join("project");
+    let (sidecar, revision) = seed_project(&project);
+    let plan = write_plan(tmp.path(), "sprite-plan.json", &plan_value(&revision));
+    let run = run_data_plan(&project, &plan, &["--allow-external-write"], None);
+    assert_eq!(run.exit_code, 0, "envelope: {}", run.envelope);
+    assert_eq!(run.envelope["outcome"], "completed");
+    assert_eq!(run.envelope["mcp_calls"], 1);
+    let steps = run.envelope["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 1);
+    assert_eq!(steps[0]["ok"], json!(true), "{steps:?}");
+    assert_eq!(steps[0]["result"]["pixels_hash"], expected_hash);
+    assert_eq!(steps[0]["result"]["durations_ms"], json!([100, 250]));
+    assert_eq!(steps[0]["result"]["frames_transformed"], 2);
+    assert_eq!(load_sprite_sidecar(&sidecar).unwrap(), expected_doc);
+    assert!(project.join("sprites/hero-frame1.png").is_file());
+
+    // Insufficient permission: tool absent from the allowlist is
+    // denied at the bridge and nothing is written.
+    let tmp2 = TempDir::new("plan-sprite798-deny");
+    let project2 = tmp2.path().join("project");
+    let (sidecar2, revision2) = seed_project(&project2);
+    let before = std::fs::read(&sidecar2).unwrap();
+    let plan2 = write_plan(tmp2.path(), "sprite-plan.json", &plan_value(&revision2));
+    let run = run_data_plan(&project2, &plan2, &["--allow-tool", "scene.get"], None);
+    assert_eq!(run.exit_code, 4, "envelope: {}", run.envelope);
+    assert_eq!(run.envelope["outcome"], "program_error");
+    assert_eq!(run.envelope["denied_calls"], 1);
+    assert_eq!(run.envelope["mcp_calls"], 0);
+    let steps = run.envelope["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 1, "plan must stop at the denied step");
+    assert_eq!(steps[0]["error"]["code"], "denied");
+    assert_eq!(std::fs::read(&sidecar2).unwrap(), before);
+    assert!(
+        !project2.join("sprites/hero-frame1.png").exists(),
+        "denied plan must write nothing"
+    );
+    assert_eq!(load_sprite_sidecar(&sidecar2).unwrap(), fixture_doc());
+}
