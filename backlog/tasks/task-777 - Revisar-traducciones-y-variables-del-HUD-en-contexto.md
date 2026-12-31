@@ -1,11 +1,11 @@
 ---
 id: TASK-777
 title: Revisar traducciones y variables del HUD en contexto
-status: In Progress
+status: Done
 assignee:
   - mcode-goal
 created_date: '2026-12-29T10:46:00Z'
-updated_date: '2026-12-30T10:12:15Z'
+updated_date: '2026-12-31T03:45:42Z'
 labels:
   - estudios-2d
   - localización
@@ -58,3 +58,9 @@ Implementation evidence (branch mcode/task-777, base origin/main 39610a6): claim
 
 ---
 <!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Receipts quick+contracts valid for HEAD 56c6a00390f8 tree 97e8ad68e65f; closed via scripts/backlog-close.mjs 2026-12-31. Integration TASK-777 rebased onto origin/main 16ad913: 5 implementation commits + 5 fix commits (prettier studio unions, clippy to_value + redundant_closure, wasm module order, LOCALIZATION_HUD_SESSION global declaration); HEAD pre-close 56c6a00390f8 tree 97e8ad68e65f. Gates with bld: quick SUCCESS and contracts SUCCESS (19 checks) with receipts in target/pipeline-receipts/{quick,contracts}.json valid for HEAD+tree; opensandbox-provider-tests NOT_RUN 0/16 (no TASK189_TEST_OPENSANDBOX_URL) declared, never counted PASS. Focal re-run on rebased tree: editor-semantic-cohort localization_service 8 passed, editor-model localization 13 passed, wasm32 editor-bevy check PASS, playwright task777 2 passed, tsc+prettier+eslint-ratchet(262=baseline,0 new)+node-proofs quick+budget --check PASS; inventory union measured 222 (specs 313, configs 120). Rebase conflicts resolved additively: TASK-774 illumination surface and TASK-777 localization surface both preserved (App/AppShell/StudioWindow/menus/panel-composition/engine-bridge/playwright.full/inventory union); no WebMCP catalog regeneration needed (no catalog files in diff).
+<!-- SECTION:FINAL_SUMMARY:END -->
