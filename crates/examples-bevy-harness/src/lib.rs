@@ -34,7 +34,10 @@ pub use headless::{
     POSITION_TOLERANCE, SceneSnapshot, TickInput,
 };
 pub use jump::{JUMP_FRAME_DT, JumpPlugin, JumpState, jump_system};
-pub use loader::{SpawnReport, scene_asset_from_editor_scene_json};
+pub use loader::{
+    FieldLoss, LOADER_SUPPORTED_TYPE_IDS, LossImpact, OriginId, SpawnReport,
+    audit_editor_scene_json_losses, audit_scene_asset_losses, scene_asset_from_editor_scene_json,
+};
 pub use movement::{PlayerMovementPlugin, player_movement_system};
 pub use observability::{
     CausalEvent, EventKind, EventKindFilter, EventPage, EventQuery, EvidenceProvenance,
