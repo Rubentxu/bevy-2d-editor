@@ -1,11 +1,11 @@
 ---
 id: TASK-787
 title: Saltar de un diagnóstico al recurso y verificar la corrección
-status: In Progress
+status: Done
 assignee:
   - mcode-goal
 created_date: '2026-12-29T10:46:04Z'
-updated_date: '2026-12-30T11:19:23Z'
+updated_date: '2026-12-31T07:01:18Z'
 labels:
   - estudios-2d
   - diagnóstico
@@ -51,3 +51,9 @@ Claim: mcode-goal implements TASK-787 on branch mcode/task-787 (worktree /var/tm
 
 ---
 <!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Receipts quick+contracts valid for HEAD f3b134330ccb tree 02b2db573f85; closed via scripts/backlog-close.mjs 2026-12-31. Integrator rebase on origin/main ebef5c5, HEAD f3b134330ccb tree 02b2db573f85: quick PASS (run-1798697795-2042880-f436a550358cafe9) + contracts PASS (run-1798699459-2774034-308962fb54133b6d), receipts valid for this HEAD+tree; focal on rebased tree: Rust doctor 30 + task787_diagnostic_identity 4 PASS, node validation-center proof 56 assertions PASS, Playwright task787 focal 2/2 PASS; opensandbox-provider-tests lane NOT_RUN (0/16 executed, TASK189_TEST_OPENSANDBOX_URL not set), never counted PASS.
+<!-- SECTION:FINAL_SUMMARY:END -->
