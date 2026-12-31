@@ -1,9 +1,11 @@
 ---
 id: TASK-805
 title: Ejecutar un caso de flujos de pantalla mediante una operación Rust verificable
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - mcode-goal
 created_date: '2026-12-29T10:46:09Z'
+updated_date: '2026-12-31T07:47:41Z'
 labels:
   - estudios-2d
   - agentes
