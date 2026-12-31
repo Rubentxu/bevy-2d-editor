@@ -105,6 +105,12 @@ import { definePlaywrightConfig } from "./playwright.factory.ts";
  *   spec here (diagnostic → resource by reference and back, doctor
  *   identity parity fields, scoped fix retirement without
  *   resurrection, copiable unresolvable diagnostic).
+ *   TASK-808 adds the untagged task808-provenance focal spec here
+ *   (Gallery generated-result provenance chain by identity; opening
+ *   the source is read-only and the persisted rig state stays
+ *   deep-equal; serialized next to the studio specs it exercises;
+ *   its playwright.task808.config.ts remains the focal launcher on
+ *   own port 53808).
  * - `tasks`: the former cohort-tasks default-viewport untagged specs
  *   plus the two TASK-340 specs (formerly orphaned: no pipeline line
  *   referenced them or their config). TASK-449 adds the untagged
@@ -260,6 +266,7 @@ export default definePlaywrightConfig({
         "task778-screen-flow-window.spec.ts",
         "task781-code-editor-return.spec.ts",
         "task787-diagnostic-navigation.spec.ts",
+        "task808-provenance.spec.ts",
       ],
       workers: 1,
     },
