@@ -2245,6 +2245,22 @@
         "code-mode"
       ],
       "ui_only_surfaces": []
+    },
+    {
+      "id": "world.generate",
+      "api": "editor-cli",
+      "operation": "world.generate",
+      "status": "available",
+      "adapter": "editor-application",
+      "contract": "editor-scene-cli world-generate",
+      "effect": "external-write",
+      "surfaces": [
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
     }
   ],
   "passports": [
@@ -4696,6 +4712,24 @@
     {
       "id": "localization.apply_batch",
       "contract": "editor-scene-cli localization-apply-batch",
+      "effect": "external-write",
+      "required_permission": "project.external-write",
+      "surfaces": [
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "exception": null,
+      "evidence": "pass",
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "world.generate",
+      "contract": "editor-scene-cli world-generate",
       "effect": "external-write",
       "required_permission": "project.external-write",
       "surfaces": [
