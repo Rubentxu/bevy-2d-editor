@@ -168,7 +168,7 @@ fn window_request(
 ) -> LocalizationWindowRequest {
     LocalizationWindowRequest {
         query: query.to_string(),
-        locales: locales.iter().copied().map(tag).collect(),
+        locales: locales.iter().map(|l| tag(l)).collect(),
         selected_key: selected.map(|s| s.to_string()),
         count: Some(5),
         params: params
@@ -339,7 +339,7 @@ fn stale_revision_does_not_overwrite_translation() {
             tag("es"),
             Message::Simple("ALTERADO {count}".into()),
         )
-        .map_err(|e| LocalizationServiceError::from(e))
+        .map_err(LocalizationServiceError::from)
         .unwrap_err();
     assert_eq!(err.code().as_str(), "revision_conflict");
     let resolved = service
