@@ -24,14 +24,14 @@ against each passport's derived `evidence` field; per-cell cause texts
 
 | Surface | available | ui-only | not-implemented |
 | --- | --- | --- | --- |
-| GUI | 63 | 28 | 44 |
-| CLI | 97 | 0 | 38 |
-| SDK server | 99 | 0 | 36 |
-| MCP | 103 | 0 | 32 |
-| WebMCP | 43 | 0 | 92 |
-| Code Mode | 104 | 0 | 31 |
+| GUI | 63 | 28 | 45 |
+| CLI | 98 | 0 | 38 |
+| SDK server | 100 | 0 | 36 |
+| MCP | 104 | 0 | 32 |
+| WebMCP | 43 | 0 | 93 |
+| Code Mode | 105 | 0 | 31 |
 
-Inventory entries: 135.
+Inventory entries: 136.
 
 ## Matrix
 
@@ -172,6 +172,7 @@ Inventory entries: 135.
 | `game.verify` | available | editor-application | not-implemented | available | available | available | not-implemented | available | GUI: no GUI adapter wired for this operation (passport declares no Gui surface); WebMCP: no WebMCP tool derived for this operation (passport declares no WebMcp surface) |
 | `atlas.pack` | available | editor-application | not-implemented | available | available | available | not-implemented | available | GUI: no GUI adapter wired for this operation (passport declares no Gui surface); WebMCP: no WebMCP tool derived for this operation (passport declares no WebMcp surface) |
 | `illuminator.pack_set` | available | editor-application | not-implemented | available | available | available | not-implemented | available | GUI: no GUI adapter wired for this operation (passport declares no Gui surface); WebMCP: no WebMCP tool derived for this operation (passport declares no WebMcp surface) |
+| `audio.render` | available | editor-application | not-implemented | available | available | available | not-implemented | available | GUI: no GUI adapter wired for this operation (passport declares no Gui surface); WebMCP: no WebMCP tool derived for this operation (passport declares no WebMcp surface) |
 
 ## TASK-238 rigging evidence (capability x profile x interface)
 
@@ -213,7 +214,7 @@ objects must be byte-equal across service, CLI and MCP.
 | World Workspace | editor-bevy WASM world bridge (create_world_wasm et al.) + WorldWorkspace GUI panel | GAP: no inventory entries — the bridge fns and the TopologyIssue/WorldSummary DTOs exist in production but no passport inventories them (TASK-277 removed the dead WorldApi trait rows) |
 | Logic Graph / Animation | SceneService logic/animation ops (TASK-193) | covered: inventoried logic.*/anim.*, CLI/SDK/MCP/CodeMode; WebMCP exception declared (TASK-196). No new gap |
 | Physics Studio | editor-model physics types; SetPhysicsStudioState processor arm (editor-bevy); physics-* scene-cli verbs | partially inventoried TASK-800: physics.simplify_rebake (1 entry) executed on CLI/SDK/MCP/CodeMode (tests/physics_simplify_rebake.rs, mcp_stdio, sdk_persistent_server, code_mode); WebMCP declared NOT_RUN (native project files delivered to host, no browser FS capability); physics-get/set/move-vertex verbs still uninventoried |
-| Audio Synth | editor-model audio_synth + editor-application audio_synth tests | GAP: synth library only; no inventory entries, no CLI/MCP surface — NOT_RUN |
+| Audio Synth | editor-model audio_synth (SoundRecipe/render_audio) + editor-application audio-render scene-cli subcommand + gen.audio.synth generator | partially inventoried TASK-803: audio.render (1 entry) executed on CLI/SDK/MCP/CodeMode (tests/audio_case_803.rs); WebMCP declared NOT_RUN (WAV export delivered to host, no browser FS capability); audible listening NOT_RUN (synthesis to WAV is not playback, LISTENING_STATUS) |
 | Localization | editor-model localization + LocalizationService (editor-application) | GAP: service only; no inventory entries, no CLI/MCP surface — NOT_RUN |
 | Character Blueprint / Gameplay Lab | editor-model character_blueprint / gameplay_lab | GAP: model types only; no inventory entries, no CLI/MCP surface — NOT_RUN |
 
