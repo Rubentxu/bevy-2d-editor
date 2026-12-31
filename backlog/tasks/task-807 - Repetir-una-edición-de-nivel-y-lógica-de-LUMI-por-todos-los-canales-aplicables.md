@@ -1,11 +1,11 @@
 ---
 id: TASK-807
 title: Repetir una edición de nivel y lógica de LUMI por todos los canales aplicables
-status: In Progress
+status: Done
 assignee:
   - mcode-goal
 created_date: '2026-12-29T10:46:09Z'
-updated_date: '2026-12-30T12:47:12Z'
+updated_date: '2026-12-31T11:30:23Z'
 labels:
   - estudios-2d
   - agentes
@@ -62,3 +62,9 @@ Implementation on branch mcode/task-807 (claim ded146d, probes 9a441b4, harness+
 
 ---
 <!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Receipts quick+contracts valid for HEAD b27901203dfa tree 5832bebb7a57; closed via scripts/backlog-close.mjs 2026-12-31. TASK-807 integrated: rebased on origin/main 686ea66, head b279012 tree 5832bebb; gates quick+contracts PASS with receipts for that head/tree (contracts attempt1 stalled under parallel sandbox creation, attempt2 with RUST_TEST_THREADS=1 PASS, opensandbox-provider-tests REAL 16/16 = 5+11 executed); harness compare-807 50/50 PASS verdict PASS on rebased tree; GUI halves PASS fresh calm (768 full config 57.4s+22.3s load1 14.0 no parallel builds + 780 108s 7/7), WebMCP 796 PASS 13.4s + 797 PASS 12.9s; Code Mode --program smoke REAL with persistent provider 127.0.0.1:18089 PASS (11 mcp.call bridge, edit verified on disk); composed single-spec journey NOT_RUN honestly declared in comparativa-807.md (halves accredited separately); 768 under load remains flaky by the diagnosed fill-vs-reset race (owner TASK-768, not fixed here)
+<!-- SECTION:FINAL_SUMMARY:END -->
