@@ -3,11 +3,11 @@ id: TASK-801
 title: >-
   Ejecutar un caso de mapas de iluminación mediante una operación Rust
   verificable
-status: In Progress
+status: Done
 assignee:
   - mcode-goal
 created_date: '2026-12-29T10:46:08Z'
-updated_date: '2026-12-31T07:14:20Z'
+updated_date: '2026-12-31T16:14:52Z'
 labels:
   - estudios-2d
   - agentes
@@ -53,3 +53,9 @@ Implementation evidence (branch mcode/task-801, not pushed): invented illuminato
 
 ---
 <!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Receipts quick+contracts valid for HEAD a36c7e7f7a57 tree 401c5a31619d; closed via scripts/backlog-close.mjs 2026-12-31. Integration on origin/main 54024fa: rebase + union measured passport 134 (atlas.pack/sprite.compose_export/illuminator.pack_set unique) and editor-cli pin 81; golden caps 134/134 passports, TS catalog + parity regenerated once. Focal re-run on united tree: illuminator_case_801 7/7, editor-protocol 28/28, real_catalog_matches_the_derivation 1/1, sprite_illuminator_cli 5/5, scene_cli 8/8, frontend node proofs PASS (catalog 134 == golden v4). Provider smoke re-run on united tree: mcp_calls=1 tools_used=illuminator.pack_set PACKED frames=2, byte-equal vs CLI in plan.json+color/emissive/normal atlas_0.png (normal sha256 cc2ec66f). Gates attempt2 RUST_TEST_THREADS=1 after attempt1 provider flake (5 orphans deleted 204x5): quick PASS, contracts PASS with REAL lane opensandbox-provider-tests 16/16 in checks[] (no notRun). Limits: WebMCP host-delivery NOT_RUN (no WebMcp surface; browser gains no filesystem capability); Bevy GPU lit witness ignored/unchanged.
+<!-- SECTION:FINAL_SUMMARY:END -->
