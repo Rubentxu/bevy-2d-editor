@@ -1,9 +1,11 @@
 ---
 id: TASK-813
 title: Studio B03 | Compartir historial y revisión entre Studio y SDK
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - mcode-goal
 created_date: '2026-12-31T17:18:14Z'
+updated_date: '2026-12-31T23:47:05Z'
 labels:
   - studio-nativo
   - studio-b03
@@ -45,3 +47,15 @@ Entregar el cambio acotado y prueba cruzada de revisiones, historial y hashes. D
 - [ ] #1 Reproducir el caso real y su control sobre la misma revisión. Adjuntar prueba cruzada de revisiones, historial y hashes y distinguir PASS, FAIL y NOT_RUN.
 - [ ] #2 Comprobar regresiones de consumidores afectados según AGENTS.md, conservar originales y documentar cómo revertir. Verificar de forma independiente el destino y los recibos aplicables antes del cierre.
 <!-- DOD:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+created: 2026-12-31T23:47:05Z
+
+---
+
+Claimed by mcode-goal in worktree /var/tmp/mcode-813 branch mcode/task-813 base bb792a3. Scope: studio.rs write/history + scene/changeset/transaction wiring.
+
+---
+<!-- COMMENTS:END -->
