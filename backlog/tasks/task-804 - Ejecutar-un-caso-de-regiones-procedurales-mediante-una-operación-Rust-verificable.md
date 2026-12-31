@@ -3,9 +3,11 @@ id: TASK-804
 title: >-
   Ejecutar un caso de regiones procedurales mediante una operación Rust
   verificable
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - mcode-goal
 created_date: '2026-12-29T10:46:08Z'
+updated_date: '2026-12-31T07:32:07Z'
 labels:
   - estudios-2d
   - agentes
@@ -38,3 +40,15 @@ Un responsable por tarea. Coordinar cambios compartidos antes de escribir. Mante
 - [ ] #2 Con el mismo caso comparar hash de mundo y celdas derivadas entre servicio Rust, CLI, servidor SDK, MCP y Code Mode. En WebMCP verificar la sesión compatible o la entrega al host cuando requiere archivos. Acreditar por separado cada canal aplicable.
 - [ ] #3 Repetir con entrada inválida, revisión caducada cuando proceda y permisos insuficientes. Sin escrituras parciales ni nuevas capacidades de filesystem en navegador. Rechazos equivalentes y lectura posterior independiente.
 <!-- AC:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+created: 2026-12-31T07:32:07Z
+
+---
+
+Claim mcode-goal: implementing TASK-804 in mcode/task-804 worktree /var/tmp/mcode-804 (no push). Procedural regions verifiable Rust operation per AC1-3.
+
+---
+<!-- COMMENTS:END -->
