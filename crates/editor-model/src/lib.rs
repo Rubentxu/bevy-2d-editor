@@ -66,6 +66,7 @@ pub mod scene_asset_catalog;
 pub mod scene_focus;
 pub mod scene_instance;
 pub mod schema;
+pub mod screen_flow;
 pub mod semantic_canvas;
 pub mod sketch_interpretation;
 pub mod semantic_selection;
