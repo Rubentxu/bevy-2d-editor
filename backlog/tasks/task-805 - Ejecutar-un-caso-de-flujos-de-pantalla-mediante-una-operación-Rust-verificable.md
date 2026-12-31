@@ -1,11 +1,11 @@
 ---
 id: TASK-805
 title: Ejecutar un caso de flujos de pantalla mediante una operación Rust verificable
-status: In Progress
+status: Done
 assignee:
   - mcode-goal
 created_date: '2026-12-29T10:46:09Z'
-updated_date: '2026-12-31T08:48:04Z'
+updated_date: '2026-12-31T22:39:40Z'
 labels:
   - estudios-2d
   - agentes
@@ -50,3 +50,9 @@ Implementation evidence (branch mcode/task-805, base origin/main 97fe0df; claim 
 
 ---
 <!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Receipts quick+contracts valid for HEAD db01ffa32d8d tree 2a9f6cec5064; closed via scripts/backlog-close.mjs 2026-12-31. Integrated onto origin/main 93a1bf4 (rebase; clippy fix db01ffa). Pins measured with fresh editor-bevy binaries: passport 139, editor-cli 86; golden+TS catalog+parity matrix regenerated once on united tree (139); GENERIC_OPS eight season ops; capability_absence re-export unique. Focal rerun on united tree: screen_flow_case_805 5/5, editor-protocol 29/29, editor-bevy --lib 656 pass/1 ignored (screen_flow filter 11/11), editor-model --lib 849 pass/1 ignored, scene_cli 8/8, code_mode 16 pass/11 ignored, mcp_stdio 18/18, node-proofs quick PASS (consultation 2403 assertions, catalog 139==golden). Provider --program smoke REAL PASS on united tree (sandbox completed, mcp_calls=1, settings/escape pop_to_root->playing rev 749be766, read-back mutated, /sandboxes empty), substituting implementer NOT_RUN (EAGAIN under load). Gates: quick PASS + contracts PASS (1st contracts attempt failed own clippy debt, fixed, stale stamp retired, full rerun PASS) both receipts HEAD db01ffa tree 2a9f6cec; contracts receipt includes REAL opensandbox-provider-tests 16/16 (no notRun). Limits: WebMCP host-delivery NOT_RUN (no WebMcp surface by design), CDP NOT_RUN (no Chromium), DSL NOT_RUN.
+<!-- SECTION:FINAL_SUMMARY:END -->
