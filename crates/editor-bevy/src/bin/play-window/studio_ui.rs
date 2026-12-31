@@ -69,6 +69,7 @@ pub(super) fn setup(mut commands: Commands) {
             button("Play   F5", Action::Toggle),
             button("Save", Action::Save),
             button("Undo", Action::Undo),
+            button("Redo", Action::Redo),
             button("Reload", Action::Reload),
             button("Build   F9", Action::Build),
             button("Prev", Action::Scene(-1)),
@@ -177,10 +178,16 @@ pub(super) fn input(
     ]);
     let key = |k| keys.just_pressed(k);
     let click = mouse.just_pressed(MouseButton::Left);
+    // History availability (UI-C14): empty directions render dimmed.
+    let (can_undo, can_redo) = (s.can_undo(), s.can_redo());
     let mut clicked = None;
     for (tool, hover, mut color) in &mut tools {
         let tint = if hover.0 {
             Color::srgb(0.18, 0.42, 0.55)
+        } else if (matches!(tool.0, Action::Undo) && !can_undo)
+            || (matches!(tool.0, Action::Redo) && !can_redo)
+        {
+            Color::srgb(0.08, 0.10, 0.13)
         } else if matches!(tool.0, Action::Toggle) {
             TEAL
         } else {
@@ -228,8 +235,38 @@ pub(super) fn input(
         Action::Build
     } else if ctrl && key(KeyCode::KeyS) {
         Action::Save
+    } else if ctrl
+        && (key(KeyCode::KeyY)
+            || (keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight])
+                && key(KeyCode::KeyZ)))
+    {
+        Action::Redo
     } else if ctrl && key(KeyCode::KeyZ) {
         Action::Undo
+    } else if key(KeyCode::Enter) && s.gesture.is_some() {
+        Action::ConfirmGesture
+    } else if s.gesture.is_some() {
+        // Pointer held after a canvas press (UI-C15): move previews
+        // the gesture; releasing the button confirms it as one
+        // transaction. Escape never reaches here (mapped to Quit
+        // above, which dispatch turns into a gesture cancel).
+        if mouse.just_released(MouseButton::Left) {
+            Action::ConfirmGesture
+        } else if mouse.pressed(MouseButton::Left) {
+            let Ok(window) = windows.single() else { return };
+            let Some(cursor) = window.cursor_position() else {
+                return;
+            };
+            let Ok((camera, transform)) = camera.single() else {
+                return;
+            };
+            let Ok(world_pos) = camera.viewport_to_world_2d(transform, cursor) else {
+                return;
+            };
+            Action::DragTo(world_pos)
+        } else {
+            return;
+        }
     } else if click {
         let Ok(window) = windows.single() else { return };
         let Some(cursor) = window.cursor_position() else {
@@ -258,7 +295,10 @@ pub(super) fn input(
         else {
             return;
         };
-        Action::Select(id.0.clone())
+        // A canvas press selects and opens a gesture: releasing
+        // without moving confirms a no-op, dragging previews and
+        // confirms as one transaction (see the gesture branch).
+        Action::BeginGesture(id.0.clone())
     } else {
         let dir = Vec2::new(
             (key(KeyCode::ArrowRight) as i32 - key(KeyCode::ArrowLeft) as i32) as f32,

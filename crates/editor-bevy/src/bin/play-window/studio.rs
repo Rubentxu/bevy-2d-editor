@@ -4,9 +4,18 @@
 use super::*;
 use bevy::picking::hover::Hovered;
 use bevy::window::{FileDragAndDrop, WindowCloseRequested};
+use editor_application::adapters::filesystem::{FilesystemProjectStore, content_revision};
+use editor_application::scene_service::SceneService;
 use editor_bevy::PlayMode;
+use editor_model::command::Command;
+use editor_model::pending_change_set::PendingChangeSet;
+use editor_model::ports::ChangeSetServicePort;
+use editor_model::schema::ComponentTypeId;
+use editor_model::semantic_selection::{ObservedRevision, document_revision};
+use editor_model::transaction::ChangeOrigin;
+use editor_model::{Principal, SceneDocument};
 use serde_json::Value;
-use std::{fs, io::Write, thread::JoinHandle};
+use std::{fs, io::Write, sync::Arc, thread::JoinHandle};
 
 #[path = "studio_ui.rs"]
 mod ui;
@@ -72,6 +81,18 @@ impl Plugin for StudioPlugin {
     }
 }
 
+/// An in-progress pointer/keyboard gesture (TASK-813): `from` is the
+/// position captured when the gesture began, `preview` the latest
+/// dragged-to position. Confirming turns the whole gesture into one
+/// ChangeSet transaction; cancelling restores `from` in the view and
+/// records nothing (no revision advance, no history entry).
+#[derive(Clone, Debug)]
+struct Gesture {
+    entity_id: String,
+    from: Vec2,
+    preview: Vec2,
+}
+
 #[derive(Resource)]
 pub(super) struct Studio {
     // The full envelope, including opaque extension fields omitted in gameplay.
@@ -83,7 +104,29 @@ pub(super) struct Studio {
     status: String,
     next: Option<Action>,
     build: Option<JoinHandle<Result<String, String>>>,
-    history: Vec<(usize, Value)>,
+    /// Shared SDK service (TASK-813): owns the one ChangeSetService
+    /// whose pending book and OperationLog are Studio's history and
+    /// the SDK surfaces' history on this instance — the private
+    /// position stack is gone. `doc` below is the typed projection
+    /// the service applies proposals to; `json` stays the
+    /// full-fidelity envelope (component-level extension keys the
+    /// typed model does not carry survive only there), and the two
+    /// are kept in sync on the one field Studio edits
+    /// (`editor.Transform2D` translation).
+    service: Arc<SceneService>,
+    /// Project root the service store is rooted at.
+    root: PathBuf,
+    /// Logical store path of this scene (`scenes/<name>.scene.json`).
+    logical_path: String,
+    /// Content revision (SHA-256 of the stored bytes, the SDK rule
+    /// in `FilesystemProjectStore::content_revision`) of `baseline`:
+    /// the identity Studio and the SDK compare on save.
+    revision: String,
+    /// Typed projection of `json` the transactions apply to.
+    doc: SceneDocument,
+    /// Monotonic counter minting unique transaction ids.
+    tx_counter: u64,
+    gesture: Option<Gesture>,
 }
 
 #[derive(Clone, Debug)]
@@ -97,7 +140,12 @@ enum Action {
     Next,
     Select(String),
     Move(Vec2),
+    BeginGesture(String),
+    DragTo(Vec2),
+    ConfirmGesture,
+    CancelGesture,
     Undo,
+    Redo,
     Quit,
 }
 
@@ -107,6 +155,65 @@ fn translation(entity: &Value) -> Option<&Value> {
         .iter()
         .find(|c| c["type_id"] == "editor.Transform2D")?
         .pointer("/values/translation")
+}
+
+/// Locate the project root and logical store path for a scene file:
+/// the nearest ancestor carrying `project.json` (the same rooting the
+/// SDK services use), else the scene's own directory. The logical
+/// path is the `/`-separated relative path the store addresses.
+fn service_locator(path: &Path) -> (PathBuf, String) {
+    let file_name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let mut dir = path.parent();
+    while let Some(d) = dir {
+        if d.join("project.json").is_file() {
+            let logical = path
+                .strip_prefix(d)
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_else(|_| file_name.clone());
+            return (d.to_path_buf(), logical);
+        }
+        dir = d.parent();
+    }
+    let root = path
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."));
+    (root, file_name)
+}
+
+/// Typed projection of the envelope for the shared services. The
+/// envelope itself is untouched (extension fields stay byte-faithful
+/// in `json`); only the projection gets the loader's headline
+/// defaults (missing version/scene_id/name) so legacy-but-valid
+/// scenes the loader tolerates also parse for the SDK services.
+fn projection(json: &Value, path: &Path) -> Result<SceneDocument, String> {
+    let mut v = json.clone();
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "scene".to_string());
+    let obj = v.as_object_mut().ok_or("Invalid scene")?;
+    if !matches!(obj.get("version"), Some(Value::String(_))) {
+        obj.insert("version".into(), Value::from("0.1"));
+    }
+    if !matches!(obj.get("scene_id"), Some(Value::String(_))) {
+        obj.insert("scene_id".into(), Value::from(stem.clone()));
+    }
+    if !matches!(obj.get("name"), Some(Value::String(_))) {
+        obj.insert("name".into(), Value::from(stem));
+    }
+    serde_json::from_value(v)
+        .map_err(|e| format!("scene is not a valid editor document: {e}"))
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or_default()
 }
 
 impl Studio {
@@ -122,16 +229,26 @@ impl Studio {
                     .is_some_and(|cs| cs.iter().any(|c| c["type_id"] == "game.PlayerController"))
             })
             .unwrap_or_default();
+        let (root, logical_path) = service_locator(path);
+        let store = FilesystemProjectStore::new(&root).map_err(|e| e.to_string())?;
+        let service = Arc::new(SceneService::new(Arc::new(store)).map_err(|e| e.to_string())?);
+        let doc = projection(&json, path)?;
         Ok(Self {
             json,
-            baseline,
+            baseline: baseline.clone(),
             selected,
             dirty: false,
             confirm_close: false,
             status: "Drop project.json or a scene to open".into(),
             next: None,
             build: None,
-            history: vec![],
+            service,
+            root,
+            logical_path,
+            revision: content_revision(&baseline),
+            doc,
+            tx_counter: 0,
+            gesture: None,
         })
     }
     fn entity(&self) -> &Value {
@@ -141,17 +258,97 @@ impl Studio {
         let t = translation(self.entity())?;
         Some(Vec2::new(t["x"].as_f64()? as f32, t["y"].as_f64()? as f32))
     }
-    fn edit(&mut self, world: &mut World, pos: Vec2) -> Result<(), String> {
-        let id = self.entity()["id"]
-            .as_str()
-            .ok_or("Select an entity")?
-            .to_owned();
+    /// Whether the shared history can undo (top entry not yet undone).
+    fn can_undo(&self) -> bool {
+        self.service.change_sets().history().can_undo()
+    }
+    /// Whether the shared history can redo (an undone unit awaits).
+    fn can_redo(&self) -> bool {
+        self.service.change_sets().history().can_redo()
+    }
+    fn refresh_dirty(&mut self) {
+        self.dirty = serde_json::from_slice::<Value>(&self.baseline)
+            .ok()
+            .as_ref()
+            != Some(&self.json);
+    }
+    /// Position of `id` in the typed projection (transaction state),
+    /// as opposed to the envelope view (preview state).
+    fn doc_position(&self, id: &str) -> Option<Vec2> {
+        let entity = self.doc.entities.iter().find(|e| e.id.as_str() == id)?;
+        let component = entity
+            .components
+            .iter()
+            .find(|c| c.type_id.as_str() == "editor.Transform2D")?;
+        let t = component.values.pointer("/translation")?;
+        Some(Vec2::new(t["x"].as_f64()? as f32, t["y"].as_f64()? as f32))
+    }
+    /// Copy every typed translation into the envelope (the one field
+    /// Studio edits), preserving all other envelope keys verbatim.
+    fn sync_translations_from_doc(&mut self) {
+        let Some(entities) = self.json["entities"].as_array_mut() else {
+            return;
+        };
+        for entity in entities {
+            let Some(id) = entity["id"].as_str().map(str::to_owned) else {
+                continue;
+            };
+            let Some(doc_entity) = self.doc.entities.iter().find(|e| e.id.as_str() == id) else {
+                continue;
+            };
+            let Some(doc_component) = doc_entity
+                .components
+                .iter()
+                .find(|c| c.type_id.as_str() == "editor.Transform2D")
+            else {
+                continue;
+            };
+            let Some(doc_translation) = doc_component.values.pointer("/translation").cloned()
+            else {
+                continue;
+            };
+            if let Some(t) = entity["components"]
+                .as_array_mut()
+                .and_then(|cs| cs.iter_mut().find(|c| c["type_id"] == "editor.Transform2D"))
+                .and_then(|c| c.pointer_mut("/values/translation"))
+            {
+                if let Some(x) = doc_translation.get("x") {
+                    t["x"] = x.clone();
+                }
+                if let Some(y) = doc_translation.get("y") {
+                    t["y"] = y.clone();
+                }
+            }
+        }
+    }
+    /// Push every typed translation into the live Bevy transforms.
+    fn sync_all_transforms(&self, world: &mut World) {
+        let mut query = world.query::<(&SceneStableId, &mut Transform)>();
+        for (id, mut transform) in query.iter_mut(world) {
+            if let Some(pos) = self.doc_position(&id.0) {
+                transform.translation.x = pos.x;
+                transform.translation.y = pos.y;
+            }
+        }
+    }
+    /// Set the envelope + live transform of one entity (preview and
+    /// restore path; never touches the typed projection or history).
+    fn set_view_translation(
+        &mut self,
+        world: &mut World,
+        entity_id: &str,
+        pos: Vec2,
+    ) -> Result<(), String> {
         let mut query = world.query::<(&SceneStableId, &mut Transform)>();
         let (_, mut transform) = query
             .iter_mut(world)
-            .find(|(k, _)| k.0 == id)
+            .find(|(k, _)| k.0 == entity_id)
             .ok_or("Entity unavailable")?;
-        let t = self.json["entities"][self.selected]["components"]
+        let entity = self.json["entities"]
+            .as_array_mut()
+            .and_then(|es| es.iter_mut().find(|e| e["id"] == entity_id))
+            .ok_or("Entity unavailable")?;
+        let t = entity["components"]
             .as_array_mut()
             .and_then(|cs| cs.iter_mut().find(|c| c["type_id"] == "editor.Transform2D"))
             .and_then(|c| c.pointer_mut("/values/translation"))
@@ -160,22 +357,131 @@ impl Studio {
         t["y"] = pos.y.into();
         transform.translation.x = pos.x;
         transform.translation.y = pos.y;
-        self.dirty = true;
-        self.status = "Unsaved   Ctrl+S to save".into();
-        println!("studio: moved {id} x={} y={}", pos.x, pos.y);
         Ok(())
     }
+    /// Confirm one move as a single shared transaction: one
+    /// ChangeSet (translation.x + translation.y ops) applied through
+    /// the shared ChangeSetService/TransactionKernel over the typed
+    /// projection, recorded once in the shared history. A no-op move
+    /// (from == to) records nothing. On failure the projection, the
+    /// history and the envelope are all untouched.
+    fn confirm_move(
+        &mut self,
+        world: &mut World,
+        entity_id: &str,
+        from: Vec2,
+        to: Vec2,
+    ) -> Result<(), String> {
+        if from == to {
+            return Ok(());
+        }
+        let field = |name: &str, value: f32| {
+            serde_json::to_value(Command::SetComponentField {
+                entity_id: editor_model::ids::StableId::new(entity_id.to_owned()),
+                type_id: ComponentTypeId::new("editor.Transform2D"),
+                field_path: format!("translation.{name}"),
+                value: serde_json::json!(value),
+            })
+            .expect("a SetComponentField command always serializes")
+        };
+        let cs = PendingChangeSet {
+            id: format!("studio-{}-{}", self.doc.scene_id, self.tx_counter + 1),
+            origin: ChangeOrigin::Human,
+            actor: Principal::User,
+            rationale: format!("Move {entity_id} to ({}, {})", to.x, to.y),
+            ops: vec![field("x", to.x), field("y", to.y)],
+            submitted_at_ms: now_ms(),
+            base_revision: Some(ObservedRevision::new(document_revision(&self.doc))),
+            selection: None,
+        };
+        let applied = ChangeSetServicePort::apply_change_set(
+            self.service.change_sets(),
+            &mut self.doc,
+            None,
+            &cs,
+            &editor_bevy::operation_log::ProcessorApply,
+        )
+        .map_err(|e| format!("{}: {e}", e.code().as_str()))?;
+        debug_assert_eq!(applied.ops.len(), 2);
+        self.tx_counter += 1;
+        self.sync_translations_from_doc();
+        self.sync_all_transforms(world);
+        self.refresh_dirty();
+        self.status = "Unsaved   Ctrl+S to save".into();
+        println!("studio: moved {entity_id} x={} y={}", to.x, to.y);
+        Ok(())
+    }
+    fn begin_gesture(&mut self, entity_id: &str) -> Result<(), String> {
+        if self.gesture.is_some() {
+            return Err("Gesture already in progress".into());
+        }
+        let index = self.json["entities"]
+            .as_array()
+            .and_then(|es| es.iter().position(|e| e["id"] == entity_id))
+            .ok_or("Entity unavailable")?;
+        self.selected = index;
+        let from = self.position().ok_or("No transform")?;
+        self.gesture = Some(Gesture {
+            entity_id: entity_id.to_owned(),
+            from,
+            preview: from,
+        });
+        Ok(())
+    }
+    fn drag_to(&mut self, world: &mut World, pos: Vec2) -> Result<(), String> {
+        let entity_id = {
+            let gesture = self.gesture.as_mut().ok_or("No gesture in progress")?;
+            gesture.preview = pos;
+            gesture.entity_id.clone()
+        };
+        self.set_view_translation(world, &entity_id, pos)?;
+        self.refresh_dirty();
+        Ok(())
+    }
+    fn cancel_gesture(&mut self, world: &mut World) -> Result<(), String> {
+        let gesture = self.gesture.take().ok_or("No gesture in progress")?;
+        self.set_view_translation(world, &gesture.entity_id, gesture.from)?;
+        self.refresh_dirty();
+        self.status = "Gesture cancelled".into();
+        Ok(())
+    }
+    fn confirm_gesture(&mut self, world: &mut World) -> Result<(), String> {
+        let gesture = self.gesture.take().ok_or("No gesture in progress")?;
+        match self.confirm_move(world, &gesture.entity_id, gesture.from, gesture.preview) {
+            Ok(()) => Ok(()),
+            Err(e) => {
+                let _ = self.set_view_translation(world, &gesture.entity_id, gesture.from);
+                self.refresh_dirty();
+                Err(e)
+            }
+        }
+    }
     fn save(&mut self, path: &Path) -> Result<(), String> {
+        if self.gesture.is_some() {
+            return Err(
+                "Finish the current gesture before saving (Enter confirms, Esc cancels)".into(),
+            );
+        }
+        self.refresh_dirty();
         if !self.dirty {
             return Ok(());
+        }
+        // Keep write_checked's guards (writable regular file,
+        // baseline-checked atomic rename); the revision identity it
+        // protects is now the shared content revision, named in the
+        // conflict error so a stale writer is identifiable (AC3).
+        let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+        if !meta.is_file() || meta.permissions().readonly() {
+            return Err("Not a writable scene file".into());
         }
         let mut bytes = serde_json::to_vec_pretty(&self.json).map_err(|e| e.to_string())?;
         bytes.push(b'\n');
         write_checked(path, &self.baseline, &bytes)?;
         self.baseline = bytes;
+        self.revision = content_revision(&self.baseline);
         self.dirty = false;
         self.status = "Saved".into();
-        println!("studio: saved {}", path.display());
+        println!("studio: saved {} rev={}", path.display(), self.revision);
         Ok(())
     }
     fn switch(&mut self, world: &mut World, path: &Path) -> Result<(), String> {
@@ -199,7 +505,7 @@ impl Studio {
             .or(version)
             .unwrap_or(SimulationRulesVersion::Historical10Hz);
         identity.profile = profile_label_for_doc(&doc).into();
-        let next = Self::read(&path)?;
+        let mut next = Self::read(&path)?;
         let store = editor_application::adapters::filesystem::FilesystemProjectStore::new(
             &identity.project_dir,
         )
@@ -217,6 +523,12 @@ impl Studio {
         world.insert_resource(identity);
         campaign::replace_level(world, &doc);
 
+        // Reloading the same scene keeps the shared service (and its
+        // history cursor) alive; switching scenes/projects starts a
+        // fresh one, as the old private stack was dropped on switch.
+        if next.root == self.root && next.logical_path == self.logical_path {
+            next.service = self.service.clone();
+        }
         *self = next;
         println!("studio: opened {}", path.display());
         Ok(())
@@ -231,8 +543,29 @@ impl Studio {
         if self.build.is_some() {
             return Err("Building game...".into());
         }
+        if self.gesture.is_some()
+            && !matches!(
+                a,
+                Action::DragTo(_)
+                    | Action::ConfirmGesture
+                    | Action::CancelGesture
+                    | Action::Quit
+            )
+        {
+            return Err(
+                "Finish the current gesture first (Enter confirms, Esc cancels)".into(),
+            );
+        }
         match a {
             Action::Quit => {
+                // Escape/close during a gesture cancels the gesture
+                // only (UI-C15): the view returns to the gesture
+                // start, no revision advances, no history is created,
+                // and Studio stays open.
+                if self.gesture.is_some() {
+                    self.cancel_gesture(world)?;
+                    return Err("Gesture cancelled".into());
+                }
                 if self.dirty && !self.confirm_close {
                     if playing {
                         self.dispatch(world, Action::Toggle)?;
@@ -293,34 +626,46 @@ impl Studio {
                 }
             }
             Action::Move(delta) => {
+                let id = self.entity()["id"]
+                    .as_str()
+                    .ok_or("Select an entity")?
+                    .to_owned();
                 let original = self.position().ok_or("No transform")?;
-                let previous = translation(self.entity()).ok_or("No transform")?.clone();
-                self.edit(world, original + delta)?;
-                self.history.push((self.selected, previous));
+                self.confirm_move(world, &id, original, original + delta)?;
             }
+            Action::BeginGesture(id) => self.begin_gesture(&id)?,
+            Action::DragTo(pos) => self.drag_to(world, pos)?,
+            Action::ConfirmGesture => self.confirm_gesture(world)?,
+            Action::CancelGesture => self.cancel_gesture(world)?,
             Action::Undo => {
-                if let Some((id, pos)) = self.history.pop() {
-                    self.selected = id;
-                    let coord = Vec2::new(
-                        pos["x"].as_f64().unwrap_or_default() as f32,
-                        pos["y"].as_f64().unwrap_or_default() as f32,
-                    );
-                    self.edit(world, coord)?;
-                    if let Some(t) = self.json["entities"][id]["components"]
-                        .as_array_mut()
-                        .and_then(|cs| cs.iter_mut().find(|c| c["type_id"] == "editor.Transform2D"))
-                        .and_then(|c| c.pointer_mut("/values/translation"))
-                    {
-                        *t = pos;
-                    }
-                    self.dirty = serde_json::from_slice::<Value>(&self.baseline)
-                        .ok()
-                        .as_ref()
-                        != Some(&self.json);
-                    if !self.dirty {
-                        self.status = "Restored".into()
-                    }
+                self.service
+                    .change_sets()
+                    .undo_change_set(
+                        &mut self.doc,
+                        &editor_bevy::operation_log::ProcessorApply,
+                    )
+                    .map_err(|e| format!("{}: {e}", e.code().as_str()))?;
+                self.sync_translations_from_doc();
+                self.sync_all_transforms(world);
+                self.refresh_dirty();
+                if !self.dirty {
+                    self.status = "Restored".into();
+                } else {
+                    self.status = "Unsaved   Ctrl+S to save".into();
                 }
+            }
+            Action::Redo => {
+                self.service
+                    .change_sets()
+                    .redo_change_set(
+                        &mut self.doc,
+                        &editor_bevy::operation_log::ProcessorApply,
+                    )
+                    .map_err(|e| format!("{}: {e}", e.code().as_str()))?;
+                self.sync_translations_from_doc();
+                self.sync_all_transforms(world);
+                self.refresh_dirty();
+                self.status = "Unsaved   Ctrl+S to save".into();
             }
             Action::Build => {
                 if self.dirty {
@@ -377,8 +722,14 @@ fn write_checked(path: &Path, baseline: &[u8], bytes: &[u8]) -> Result<(), Strin
         out.write_all(bytes)
             .and_then(|_| out.sync_all())
             .map_err(|e| e.to_string())?;
-        if fs::read(path).map_err(|e| e.to_string())? != baseline {
-            return Err("Scene changed externally. Save cancelled".into());
+        let current = fs::read(path).map_err(|e| e.to_string())?;
+        if current != baseline {
+            return Err(format!(
+                "revision_conflict: expected revision {} but the scene is at {} \
+                 (scene changed externally; save cancelled, reload to review)",
+                content_revision(baseline),
+                content_revision(&current)
+            ));
         }
         fs::rename(&tmp, path).map_err(|e| e.to_string())
     })();
