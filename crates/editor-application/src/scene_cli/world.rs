@@ -98,6 +98,7 @@ impl WorldCommand {
 
 /// Write `text` to `out` via a sibling temp file + rename, so a
 /// failed write never leaves a torn artifact behind.
+#[allow(clippy::result_large_err)] // shared CliError: same dispatch signature as every scene_cli command
 fn write_artifact(out: &Path, text: &str) -> Result<(), CliError> {
     let mut tmp_os = out.as_os_str().to_owned();
     tmp_os.push(format!(".tmp{}", std::process::id()));
