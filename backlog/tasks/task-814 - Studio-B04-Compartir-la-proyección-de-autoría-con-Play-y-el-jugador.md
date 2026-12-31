@@ -1,9 +1,11 @@
 ---
 id: TASK-814
 title: Studio B04 | Compartir la proyección de autoría con Play y el jugador
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - mcode-goal
 created_date: '2026-12-31T17:18:28Z'
+updated_date: '2026-12-31T23:47:06Z'
 labels:
   - studio-nativo
   - studio-b04
@@ -44,3 +46,16 @@ Entregar el cambio acotado y matriz documento a World por ruta con caso de pérd
 - [ ] #1 Reproducir el caso real y su control sobre la misma revisión. Adjuntar matriz documento a World por ruta con caso de pérdida y distinguir PASS, FAIL y NOT_RUN.
 - [ ] #2 Comprobar regresiones de consumidores afectados según AGENTS.md, conservar originales y documentar cómo revertir. Verificar de forma independiente el destino y los recibos aplicables antes del cierre.
 <!-- DOD:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+author: mcode-goal
+created: 2026-12-31T23:47:06Z
+
+---
+
+Claim: mcode-goal on branch mcode/task-814 from origin/main bb792a3. Scope: harness loader productive path, game_plan omission classification, document-to-World matrix. Reserve: examples-bevy-harness loader, game_plan, native_sprite_projection consumption only. No push/merge/close.
+
+---
+<!-- COMMENTS:END -->
