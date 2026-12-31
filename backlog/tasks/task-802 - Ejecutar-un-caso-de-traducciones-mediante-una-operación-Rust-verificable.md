@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - mcode-goal
 created_date: '2026-12-29T10:46:08Z'
-updated_date: '2026-12-31T07:15:14Z'
+updated_date: '2026-12-31T07:46:55Z'
 labels:
   - estudios-2d
   - agentes
@@ -34,9 +34,9 @@ Un responsable por tarea. Coordinar cambios compartidos antes de escribir. Mante
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Un consumidor Rust puede validar y aplicar un lote bilingüe con variables sin conducir la GUI. Descubrimiento describe entrada, efecto, permisos y restricciones. Una solicitud de dominio por lote y una lectura bastan en la ruta normal.
-- [ ] #2 Con el mismo caso comparar claves, variables y fallback entre servicio Rust, CLI, servidor SDK, MCP y Code Mode. En WebMCP verificar la sesión compatible o la entrega al host cuando requiere archivos. Acreditar por separado cada canal aplicable.
-- [ ] #3 Repetir con entrada inválida, revisión caducada cuando proceda y permisos insuficientes. Sin escrituras parciales ni nuevas capacidades de filesystem en navegador. Rechazos equivalentes y lectura posterior independiente.
+- [x] #1 Un consumidor Rust puede validar y aplicar un lote bilingüe con variables sin conducir la GUI. Descubrimiento describe entrada, efecto, permisos y restricciones. Una solicitud de dominio por lote y una lectura bastan en la ruta normal.
+- [x] #2 Con el mismo caso comparar claves, variables y fallback entre servicio Rust, CLI, servidor SDK, MCP y Code Mode. En WebMCP verificar la sesión compatible o la entrega al host cuando requiere archivos. Acreditar por separado cada canal aplicable.
+- [x] #3 Repetir con entrada inválida, revisión caducada cuando proceda y permisos insuficientes. Sin escrituras parciales ni nuevas capacidades de filesystem en navegador. Rechazos equivalentes y lectura posterior independiente.
 <!-- AC:END -->
 
 ## Comments
@@ -47,6 +47,14 @@ created: 2026-12-31T07:15:14Z
 ---
 
 Claim mcode-goal in worktree /var/tmp/mcode-802 branch mcode/task-802 from origin/main 97fe0df; implementing AC1-3 (bilingual batch with variables, multi-channel comparison, equivalent rejections) in Rust domain; no push/close by implementer.
+
+---
+
+created: 2026-12-31T07:46:54Z
+
+---
+
+Implementation evidence (branch mcode/task-802, base origin/main 97fe0df): claim 14fdbbd; feat 1756094 (localization-apply-batch verb over LocalizationService::import_batch_idempotent + CliError::Localization family, MCP generic op localization.apply_batch, passport/inventory 131->132, capabilities.json golden regenerated once, frontend capability-catalog + parity matrix regenerated); tests 73d5825. Focal verification (bld, CARGO_TARGET_DIR=$PWD/target, TMPDIR=/var/tmp/mcode-802-tmpdir): localization_case_802 5 passed (Rust service, CLI binary, SDK persistent server, MCP stdio + --read-only permission_denied, Code Mode --plan execution + allowlist denial; canonical texts/variables/fallback probes equal per channel with independent posterior catalog read; invalid_input/scope_mismatch/revision_conflict equivalent CLI==MCP with byte-identical catalogs); scene_cli 8 passed (editor-cli pin 78->79); capability_passport+inventory 11 passed; semantic-cohort localization_service 8 passed; editor-mcp-server catalog tests 7 passed; capability_channels_793 4, mcp_stdio 16, sdk_persistent_server 5, code_mode data_plan subset 8 passed. Real OpenSandbox smoke (--program lane, provider 127.0.0.1:18089 healthy): JS mcp.call localization.apply_batch completed (outcome completed, mcp_calls 1, touched 2 revision 1), posterior catalog byte-identical to CLI channel output (cmp equal). NOT_RUN: WebMCP browser CDP (no Chromium; host delivery asserted in tests), DSL dispatch (does not exist), frontend capability-consultation node test (no node_modules in worktree; catalog regenerated from golden by script and stable on rerun), clippy (pre-existing editor-model deny error on this toolchain blocks before touched files), PipelineK gates (out of implementer scope per delegation). No push/merge/close by implementer.
 
 ---
 <!-- COMMENTS:END -->
