@@ -234,6 +234,18 @@ pub(crate) use preview_animation::{queue_logic_set_clip, warn_animation_clip};
 #[path = "preview_rebuild.rs"]
 mod preview_rebuild;
 
+/// Hierarchy order is front to back. Use a bounded depth range independent
+/// of entity allocation, texture batching, and the number of scene objects.
+fn sprite_depth(index: usize, count: usize) -> f32 {
+    -(index as f32) / count.max(1) as f32
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "native_sprite_projection.rs"]
+mod native_sprite_projection;
+#[cfg(not(target_arch = "wasm32"))]
+pub use native_sprite_projection::{NativeSpritePlugin, project_window_sprites};
+
 // Registered only by `start_engine` (wasm32); the allow keeps native
 // `--lib` checks free of the import warning that cfg(wasm32) causes.
 #[allow(unused_imports)]
@@ -3452,10 +3464,11 @@ mod semantic_canvas_spawn_tests {
     ) {
         let mut cache = SpriteImageCache::default();
         let mut diagnostics = SpriteDiagnostics::default();
-        for entity in &doc.0.entities {
+        for (i, entity) in doc.0.entities.iter().enumerate() {
             spawn_entity(
                 &mut commands,
                 entity,
+                sprite_depth(i, doc.0.entities.len()),
                 &mut images,
                 &mut cache,
                 &mut diagnostics,

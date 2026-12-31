@@ -129,9 +129,18 @@
 //! `--headless` runs the historical-script comparison path: the
 //! same loader and simulation via `HeadlessRunner`, one `TickInput`
 //! per script token (`L R J RJ LJ . RESTART`), same `RESULT` line
-//! and exit codes as `play-scene`. There is no server, editor or
-//! npm anywhere in this binary: `DefaultPlugins` windowed, or
+//! and exit codes as `play-scene`. The optional native editor plugin
+//! needs no server or npm. It uses `DefaultPlugins` windowed, or
 //! `MinimalPlugins` headless.
+
+#[path = "play-window/export.rs"]
+mod export;
+#[path = "play-window/frame_rate.rs"]
+mod frame_rate;
+#[path = "play-window/room_camera.rs"]
+mod room_camera;
+#[path = "play-window/studio.rs"]
+mod studio;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -165,8 +174,8 @@ use editor_bevy::preview_runtime::SceneStableId;
 use editor_bevy::sprite_materials::{
     SpriteDissolveMaterial, SpriteFlashMaterial, SpriteMaterialPresetPlugin,
 };
-use editor_model::sprite_material::{MATERIAL_DESTINATION_PLAYER, SpriteMaterialPreset};
 use editor_model::scene_asset::SceneAssetDocument;
+use editor_model::sprite_material::{MATERIAL_DESTINATION_PLAYER, SpriteMaterialPreset};
 use examples_bevy_harness::{
     HeadlessRunner, MatchOutcome, PlayerController, TickInput, loader::spawn_scene_asset,
     scene_asset_from_editor_scene_json,
@@ -212,12 +221,16 @@ mod cli {
 play-window — play an editor scene in a native Bevy window (TASK-575)
 
 Usage:
+  play-window --editor --project <dir> [--scene <scene.json>]
   play-window --scene <scene.json> [--project <dir>]
   play-window --scene <scene.json> --headless (--script <file> | --inputs <tokens>) [--trace]
   play-window --campaign <campana.json> [--scene <level.scene.json>] [--from <level-id>]
   play-window --campaign <campana.json> --headless [--from <level-id>] [--trace]
 
 Options:
+  --editor           Native editor plugin. F5 Play/Stop, Tab select, arrows move,
+                     Ctrl+S save, F6 reload, PgUp/PgDn scenes, F9 build.
+                     With no arguments a sibling project/project.json opens.
   --scene <path>     Editor scene JSON to play (any project; data-loaded,
                      never compiled per scene). With --campaign in window
                      mode it selects the starting level (must be a
@@ -299,6 +312,7 @@ the window title.
         pub(super) scene: Option<PathBuf>,
         pub(super) project: Option<PathBuf>,
         pub(super) mode: Mode,
+        pub(super) editor: bool,
         pub(super) script: Option<ScriptSource>,
         /// Script text after [`Cli::resolve_script`]: the inline
         /// `--inputs` text, or the `--script` file contents once
@@ -350,6 +364,7 @@ the window title.
         let mut from: Option<String> = None;
         let mut save_dir: Option<PathBuf> = None;
         let mut game_id: Option<String> = None;
+        let mut editor = false;
         let mut headless = false;
         let mut window = false;
         let mut trace = false;
@@ -362,6 +377,7 @@ the window title.
             match arg.as_str() {
                 "--help" | "-h" => return Ok(None),
                 "--window" => window = true,
+                "--editor" => editor = true,
                 "--headless" => headless = true,
                 "--trace" => trace = true,
                 "--no-save" => no_save = true,
@@ -389,6 +405,9 @@ the window title.
         if headless && window {
             return Err("pass only one of --window / --headless".to_string());
         }
+        if editor && (headless || campaign.is_some()) {
+            return Err("--editor needs a window and a scene or project, not a campaign".into());
+        }
         let mode = if headless {
             Mode::Headless
         } else {
@@ -406,7 +425,7 @@ the window title.
                     return Err(format!("{flag} needs --campaign <campana.json>"));
                 }
             }
-            if scene.is_none() {
+            if scene.is_none() && !(editor && project.is_some()) {
                 return Err("missing required --scene <scene.json>".to_string());
             }
         }
@@ -453,6 +472,7 @@ the window title.
             return Err("--trace needs --headless".to_string());
         }
         Ok(Some(Cli {
+            editor,
             scene,
             project,
             mode,
@@ -471,10 +491,26 @@ the window title.
     /// Environment-reading entry point: pure-parse `std::env::args`,
     /// then resolve the script source (the only filesystem step).
     pub(super) fn parse_cli() -> Result<Option<Cli>, String> {
-        let args: Vec<String> = std::env::args().skip(1).collect();
+        let mut args: Vec<String> = std::env::args().skip(1).collect();
+        if args.is_empty()
+            && let Ok(exe) = std::env::current_exe()
+            && let Some(dir) = exe.parent()
+            && dir.join("project/project.json").is_file()
+        {
+            args = vec![
+                "--editor".into(),
+                "--project".into(),
+                dir.join("project").to_string_lossy().into_owned(),
+            ];
+        }
         let mut cli = parse_cli_args(&args)?;
         if let Some(cli) = cli.as_mut() {
             cli.resolve_script()?;
+            if cli.editor && cli.scene.is_none() {
+                cli.scene = Some(studio::entry(
+                    cli.project.as_deref().ok_or("missing project")?,
+                )?);
+            }
         }
         Ok(cli)
     }
@@ -669,11 +705,30 @@ fn load_scene_document(
         .map_err(|e| format!("cannot read scene {}: {e}", path.display()))?;
     let doc: serde_json::Value = serde_json::from_str(&raw)
         .map_err(|e| format!("scene {} is not JSON: {e}", path.display()))?;
+    parse_scene_document(doc, path)
+}
+
+fn parse_scene_document(
+    mut doc: serde_json::Value,
+    path: &Path,
+) -> Result<
+    (
+        SceneAssetDocument,
+        String,
+        String,
+        Option<SimulationRulesVersion>,
+    ),
+    String,
+> {
     let entities = doc
         .get("entities")
         .and_then(serde_json::Value::as_array)
         .ok_or_else(|| format!("scene {} has no entities array", path.display()))?;
     for entity in entities {
+        for component in entity["components"].as_array().into_iter().flatten() {
+            serde_json::from_value::<editor_model::component::ComponentInstance>(component.clone())
+                .map_err(|e| format!("invalid component in {}: {e}", path.display()))?;
+        }
         let ok = entity
             .get("id")
             .and_then(serde_json::Value::as_str)
@@ -708,6 +763,7 @@ fn load_scene_document(
         .unwrap_or(&stem)
         .to_string();
     let declared = declared_scene_rules_version(&doc, &format!("scene {}", path.display()))?;
+    doc["scene_id"] = scene_id.clone().into();
     let asset = scene_asset_from_editor_scene_json(&doc, &path.display().to_string());
     Ok((asset, scene_id, scene_name, declared))
 }
@@ -1191,8 +1247,17 @@ mod attempt {
             println!("play-window: CAMPAIGN_NEW_GAME requested (R)");
             return;
         }
-        restore_match_state(world);
-        restore_logic_bindings(world);
+        // Windowed sprites and animation handles are presentation data,
+        // outside the headless gameplay snapshot. Reproject the current scene.
+        if world.contains_resource::<Assets<Image>>()
+            && let Some(scene) = world.get_resource::<PendingScene>()
+        {
+            let doc = scene.0.clone();
+            campaign::replace_level(world, &doc);
+        } else {
+            restore_match_state(world);
+            restore_logic_bindings(world);
+        }
         // TASK-578/579: a logic-driven restart starts from the same
         // empty sensor/bus state as a fresh run (TASK-579 reset API).
         reset_headless_logic_state();
@@ -1243,6 +1308,79 @@ use self::attempt::restore_logic_bindings;
 /// systems.
 mod campaign {
     use super::*;
+
+    pub(super) fn replace_level(world: &mut World, doc: &SceneAssetDocument) {
+        // Apply commands queued against the finished level (the
+        // winning tick's pickup despawn/burst spawns) while its
+        // entities still exist, then queue the level despawns
+        // behind anything still pending and flush once: direct
+        // `World::despawn` flushes after each despawn, which can
+        // apply a queued command against an entity this loop just
+        // despawned. Level content = named or transformed
+        // entities (burst fragments included); window, camera and
+        // queued audio-cue players survive. Component-less bare
+        // entities (Bevy-internal artifacts of the app shell) are
+        // inert to every gameplay query and stay untouched.
+        world.flush();
+        let targets: Vec<Entity> = world
+            .iter_entities()
+            .map(|e| e.id())
+            .filter(|e| {
+                world.get::<Node>(*e).is_none()
+                    && world.get::<Window>(*e).is_none()
+                    && world.get::<Camera2d>(*e).is_none()
+                    && world.get::<Camera>(*e).is_none()
+                    && world.get::<AudioPlayer<AudioSource>>(*e).is_none()
+                    && (world.get::<Name>(*e).is_some() || world.get::<Transform>(*e).is_some())
+            })
+            .collect();
+        {
+            let mut commands = world.commands();
+            for entity in targets {
+                commands.entity(entity).despawn();
+            }
+        }
+        world.flush();
+        world.insert_resource(PendingScene(doc.clone()));
+        spawn_window_scene(world, doc);
+        presentation_fixup(world, Some(doc));
+        for problem in seed_platform_bodies_from_doc(world, doc) {
+            eprintln!("play-window: {problem}");
+        }
+        reset_match_state(world);
+        reset_headless_logic_state();
+        if let Some((px, py)) = player_position_in_world(world) {
+            let cameras: Vec<Entity> = world
+                .iter_entities()
+                .map(|e| e.id())
+                .filter(|e| world.get::<Camera2d>(*e).is_some())
+                .collect();
+            for camera in cameras {
+                if let Some(mut transform) = world.get_mut::<Transform>(camera) {
+                    transform.translation.x = px;
+                    transform.translation.y = py;
+                    transform.translation.z = 0.0;
+                }
+            }
+        }
+        if let Some(mut mirror) = world.get_resource_mut::<WasdMirrorState>() {
+            mirror.reset();
+        }
+        if let Some(mut keys) = world.get_resource_mut::<ButtonInput<KeyCode>>() {
+            for key in GAMEPLAY_KEYS {
+                keys.release(key);
+            }
+        }
+        // TASK-600: the new level starts with no latched jump edge
+        // (`reset_match_state` already reset the platform clock).
+        if let Some(mut jump) = world.get_resource_mut::<JumpState>() {
+            jump.space_was_pressed = false;
+            jump.pending_edge = false;
+        }
+        if let Some(mut observer) = world.get_resource_mut::<AudioObserverResource>() {
+            observer.reset_baseline();
+        }
+    }
 
     /// TASK-583 campaign state for the window (absent in
     /// single-scene runs). The `CampaignRunner` owns the
@@ -1492,74 +1630,7 @@ mod campaign {
             }
             return;
         }
-        // Apply commands queued against the finished level (the
-        // winning tick's pickup despawn/burst spawns) while its
-        // entities still exist, then queue the level despawns
-        // behind anything still pending and flush once: direct
-        // `World::despawn` flushes after each despawn, which can
-        // apply a queued command against an entity this loop just
-        // despawned. Level content = named or transformed
-        // entities (burst fragments included); window, camera and
-        // queued audio-cue players survive. Component-less bare
-        // entities (Bevy-internal artifacts of the app shell) are
-        // inert to every gameplay query and stay untouched.
-        world.flush();
-        let targets: Vec<Entity> = world
-            .iter_entities()
-            .map(|e| e.id())
-            .filter(|e| {
-                world.get::<Window>(*e).is_none()
-                    && world.get::<Camera2d>(*e).is_none()
-                    && world.get::<Camera>(*e).is_none()
-                    && world.get::<AudioPlayer<AudioSource>>(*e).is_none()
-                    && (world.get::<Name>(*e).is_some() || world.get::<Transform>(*e).is_some())
-            })
-            .collect();
-        {
-            let mut commands = world.commands();
-            for entity in targets {
-                commands.entity(entity).despawn();
-            }
-        }
-        world.flush();
-        spawn_scene_asset(world, &doc);
-        presentation_fixup(world, Some(&doc));
-        for problem in seed_platform_bodies_from_doc(world, &doc) {
-            eprintln!("play-window: {problem}");
-        }
-        reset_match_state(world);
-        reset_headless_logic_state();
-        if let Some((px, py)) = player_position_in_world(world) {
-            let cameras: Vec<Entity> = world
-                .iter_entities()
-                .map(|e| e.id())
-                .filter(|e| world.get::<Camera2d>(*e).is_some())
-                .collect();
-            for camera in cameras {
-                if let Some(mut transform) = world.get_mut::<Transform>(camera) {
-                    transform.translation.x = px;
-                    transform.translation.y = py;
-                    transform.translation.z = 0.0;
-                }
-            }
-        }
-        if let Some(mut mirror) = world.get_resource_mut::<WasdMirrorState>() {
-            mirror.reset();
-        }
-        if let Some(mut keys) = world.get_resource_mut::<ButtonInput<KeyCode>>() {
-            for key in GAMEPLAY_KEYS {
-                keys.release(key);
-            }
-        }
-        // TASK-600: the new level starts with no latched jump edge
-        // (`reset_match_state` already reset the platform clock).
-        if let Some(mut jump) = world.get_resource_mut::<JumpState>() {
-            jump.space_was_pressed = false;
-            jump.pending_edge = false;
-        }
-        if let Some(mut observer) = world.get_resource_mut::<AudioObserverResource>() {
-            observer.reset_baseline();
-        }
+        replace_level(world, &doc);
         world.resource_mut::<Time<Virtual>>().unpause();
         if let Some(mut state) = world.get_resource_mut::<PlayerWindowState>() {
             state.paused = false;
@@ -2155,6 +2226,7 @@ mod presentation {
     /// Keep the window title identifying the run and its live state
     /// (presentation only; the console `RESULT` line is the record).
     pub(super) fn sync_window_title(
+        rate: Option<Res<frame_rate::WindowRate>>,
         identity: Option<Res<PlayerIdentity>>,
         match_state: Res<MatchState>,
         state: Res<PlayerWindowState>,
@@ -2203,34 +2275,14 @@ mod presentation {
                 ));
             }
         }
+        if let Some(rate) = rate {
+            suffix.push_str(&rate.suffix);
+        }
         let title = format!("{}{}", identity.window_title(), suffix);
         for mut window in &mut windows {
             if window.title != title {
                 window.title = title.clone();
             }
-        }
-    }
-
-    /// Camera follows the player (presentation; mirrors the preview's
-    /// Play camera so the avatar never leaves the frame).
-    pub(super) fn follow_player_camera(
-        // TASK-635: interpolated visual position when the layer is
-        // installed; verbatim physics copy otherwise (unchanged).
-        visual: Option<Res<editor_bevy::visual_interpolation::VisualInterpolationState>>,
-        mut cameras: Query<&mut Transform, (With<Camera2d>, Without<PlayerController>)>,
-        players: Query<(Entity, &Transform), (With<PlayerController>, Without<Camera2d>)>,
-    ) {
-        let Ok((entity, player)) = players.single() else {
-            return;
-        };
-        let target = visual
-            .and_then(|state| state.visual_position(entity))
-            .unwrap_or(player.translation);
-        let (x, y) = (target.x, target.y);
-        for mut camera in &mut cameras {
-            camera.translation.x = x;
-            camera.translation.y = y;
-            camera.translation.z = 0.0;
         }
     }
 
@@ -2276,28 +2328,12 @@ mod presentation {
         }
     }
 
-    /// Presentation-only sizing for loader sprites: the harness loader
-    /// spawns colour-only sprites with no `custom_size` and the default
-    /// (texture-less) image handle. Editor scenes encode authored size
-    /// in the transform scale relative to the preview's 100×100
-    /// reference quad (ground/platforms = world size / 100; actors at
-    /// scale 1 keep the 100×100 fallback). TASK-809: folding
-    /// `scale × SPRITE_QUAD_SIZE` into `custom_size` and resetting
-    /// scale to 1 reproduces the preview/Play box exactly instead of
-    /// scaling the authored units twice (or omitting the quad factor in
-    /// the Player). Gameplay systems never read sprite size or transform
-    /// scale, and this runs before `reset_match_state` captures the
-    /// initial match, so simulation and restart are unaffected.
-    ///
-    /// TASK-584 wiring: the scale-1 fallback branch resolves the
-    /// authored `editor.Sprite2D` values through
-    /// `player_presentation::resolve_sprite` and applies its
-    /// resolved quad size and tint (identical values to the
-    /// previous hard-coded fallback for colour quads; texture and
-    /// clip-frame blitting stays with the loader/preview lane and
-    /// is diagnosed at startup, not silently approximated here).
+    /// Texture-backed sprites already have the authored transform and
+    /// intrinsic image dimensions. Keep the 100-unit reference quad
+    /// only for flat colours and for the simulation-only loader.
     pub(super) fn presentation_fixup(world: &mut World, doc: Option<&SceneAssetDocument>) {
-        let mut sprite_values: BTreeMap<String, serde_json::Value> = BTreeMap::new();
+        let mut sprite_values = BTreeMap::new();
+        let mut by_id = BTreeMap::new();
         if let Some(doc) = doc {
             for entity in &doc.entities {
                 if let Some(component) = entity
@@ -2305,9 +2341,10 @@ mod presentation {
                     .iter()
                     .find(|c| c.type_id.as_str() == "editor.Sprite2D")
                 {
+                    by_id.insert(entity.local_id.as_str(), &component.values);
                     sprite_values
-                        .entry(entity.name.clone())
-                        .or_insert_with(|| component.values.clone());
+                        .entry(entity.name.as_str())
+                        .or_insert(&component.values);
                 }
             }
         }
@@ -2321,9 +2358,19 @@ mod presentation {
             String,
             String,
         )> = Vec::new();
-        let mut query = world.query::<(Entity, &Name, &mut Sprite, &mut Transform)>();
-        for (entity, name, mut sprite, mut transform) in query.iter_mut(world) {
-            if let Some(values) = sprite_values.get(name.as_str()) {
+        let mut query = world.query::<(
+            Entity,
+            &Name,
+            Option<&SceneStableId>,
+            &mut Sprite,
+            &mut Transform,
+        )>();
+        for (entity, name, id, mut sprite, mut transform) in query.iter_mut(world) {
+            let authored_values = match id {
+                Some(id) => by_id.get(id.0.as_str()),
+                None => sprite_values.get(name.as_str()),
+            };
+            if let Some(values) = authored_values {
                 let resolved = resolve_sprite(values, &[], None, 0);
                 if resolved.material.preset != SpriteMaterialPreset::None {
                     let has_image = sprite.image.id() != bevy::asset::AssetId::default();
@@ -2342,7 +2389,8 @@ mod presentation {
                     ));
                 }
             }
-            if sprite.custom_size.is_some() {
+            if sprite.custom_size.is_some() || sprite.image.id() != bevy::asset::AssetId::default()
+            {
                 continue;
             }
             let authored = Vec2::new(transform.scale.x.abs(), transform.scale.y.abs());
@@ -2351,9 +2399,7 @@ mod presentation {
                 transform.scale =
                     Vec3::new(transform.scale.x.signum(), transform.scale.y.signum(), 1.0);
             } else {
-                let resolved = sprite_values
-                    .get(name.as_str())
-                    .map(|values| resolve_sprite(values, &[], None, 0));
+                let resolved = authored_values.map(|values| resolve_sprite(values, &[], None, 0));
                 sprite.custom_size = resolved
                     .as_ref()
                     .and_then(|r| r.custom_size)
@@ -2397,8 +2443,7 @@ mod presentation {
                         let handle = assets.add(SpriteFlashMaterial {
                             params: Vec4::new(p[0], p[1], p[2], p[3]),
                         });
-                        flash_handles
-                            .push((entity, bevy::sprite_render::SpriteMaterial(handle)));
+                        flash_handles.push((entity, bevy::sprite_render::SpriteMaterial(handle)));
                     }
                 }
                 SpriteMaterialPreset::Dissolve => {
@@ -2416,7 +2461,9 @@ mod presentation {
             }
         }
         let windowed = flash_handles.len() + dissolve_handles.len() > 0
-            || world.get_resource::<Assets<SpriteFlashMaterial>>().is_some();
+            || world
+                .get_resource::<Assets<SpriteFlashMaterial>>()
+                .is_some();
         for (entity, material) in flash_handles {
             world.entity_mut(entity).insert(material);
         }
@@ -2436,9 +2483,10 @@ mod presentation {
 #[cfg(test)]
 use self::presentation::presentation_diagnostic_lines;
 use self::presentation::{
-    AudioObserverResource, diagnose_doc_presentation, follow_player_camera,
-    observe_match_for_audio, presentation_fixup, sync_window_title,
+    AudioObserverResource, diagnose_doc_presentation, observe_match_for_audio, presentation_fixup,
+    sync_window_title,
 };
+use self::room_camera::follow_player_camera;
 
 /// Mirror the live match state out of the app every frame so the
 /// process exit code survives `App::run()` replacing the app.
@@ -2687,20 +2735,21 @@ fn seed_platform_bodies_from_doc(world: &mut World, doc: &SceneAssetDocument) ->
     if !relevant {
         return Vec::new();
     }
-    // TASK-596 (AC1): match each document entity to its spawned
-    // entity by the loader identity pair (authored name +
-    // authored translation), consuming each spawned entity once,
-    // and stamp the stable `local_id` on it. The visible name
-    // alone is not an identity: two homonymous actors previously
-    // both resolved to the first spawned entity, so the twin's
-    // binding/body/owner were silently lost. Actors sharing name
-    // AND position remain indistinguishable in the spawned world;
-    // they pair in document order.
+    // Native projection stamps stable IDs in loader order. Prefer those
+    // exact identities even for overlapping, homonymous actors. A legacy
+    // headless world has no stamps; consume each name/position pair once.
+    let mut by_id = world
+        .query::<(Entity, &SceneStableId)>()
+        .iter(world)
+        .map(|(entity, id)| (id.0.clone(), entity))
+        .collect::<BTreeMap<_, _>>();
     let mut problems = Vec::new();
-    let mut used: std::collections::HashSet<Entity> = std::collections::HashSet::new();
+    let mut used = std::collections::HashSet::new();
     for doc_entity in &doc.entities {
-        let (name, pos) = authored_name_and_pos(doc_entity);
-        let entity = find_spawned_entity(world, &name, pos, &used);
+        let entity = by_id.remove(doc_entity.local_id.as_str()).or_else(|| {
+            let (name, pos) = authored_name_and_pos(doc_entity);
+            find_spawned_entity(world, &name, pos, &used)
+        });
         let Some(entity) = entity else {
             if doc_entity
                 .components
@@ -2906,13 +2955,18 @@ fn register_player_systems(app: &mut App, audio_device_available: bool, tick_dt:
             // discard whatever it latched on their boundary frame.
             capture_jump_edge_window,
             clear_keys_on_focus_loss,
-            pause_toggle,
+            pause_toggle.run_if(studio::simulation_enabled),
             consume_jump_edge_while_paused,
         )
             .chain()
             .after(InputSystems),
     );
-    app.add_systems(PreUpdate, restart_if_requested.after(pause_toggle));
+    app.add_systems(
+        PreUpdate,
+        restart_if_requested
+            .after(pause_toggle)
+            .run_if(studio::simulation_enabled),
+    );
     app.add_systems(
         Update,
         (
@@ -2922,9 +2976,9 @@ fn register_player_systems(app: &mut App, audio_device_available: bool, tick_dt:
             // resets them (victory cue fires on the win frame).
             observe_match_for_audio,
             mirror_final_state,
-            sync_window_title,
+            sync_window_title.run_if(studio::player_only),
             follow_player_camera,
-            exit_on_quit_key,
+            exit_on_quit_key.run_if(studio::player_only),
             clear_restart_suppress,
         )
             .chain(),
@@ -3013,7 +3067,7 @@ fn drive_headless_tick(app: &mut App, input: TickInput) {
 // presentation fixup → match capture) next to the play camera.
 fn spawn_world_exclusive(world: &mut World) {
     let doc = world.resource::<PendingScene>().0.clone();
-    spawn_scene_asset(world, &doc);
+    spawn_window_scene(world, &doc);
     presentation_fixup(world, Some(&doc));
     for problem in seed_platform_bodies_from_doc(world, &doc) {
         eprintln!("play-window: {problem}");
@@ -3031,10 +3085,12 @@ fn build_windowed_app(
     doc: SceneAssetDocument,
     campaign: Option<CampaignWindowState>,
     store: Option<SaveStore>,
+    editor: bool,
 ) -> (App, Arc<Mutex<FinalReport>>) {
     let mirror = Arc::new(Mutex::new(FinalReport::default()));
     let mut app = App::new();
     app.add_plugins(DefaultPlugins.set(WindowPlugin {
+        close_when_requested: !editor,
         primary_window: Some(Window {
             title: identity.window_title(),
             resolution: (960, 640).into(),
@@ -3047,6 +3103,15 @@ fn build_windowed_app(
     // presentation_fixup); without this the effect dies on exit.
     app.add_plugins(SpriteMaterialPresetPlugin);
     ensure_logic_session();
+    match editor_application::adapters::filesystem::FilesystemProjectStore::new(
+        &identity.project_dir,
+    ) {
+        Ok(store) => editor_model::ports::register_project_store(Arc::new(store)),
+        Err(error) => eprintln!("play-window: cannot open project resources: {error}"),
+    }
+    app.add_plugins(editor_bevy::preview_runtime::NativeSpritePlugin);
+    app.init_resource::<frame_rate::WindowRate>()
+        .add_systems(PreUpdate, frame_rate::sample);
     let tick_dt = identity.simulation_rules_version.tick_dt();
     app.insert_resource(identity);
     app.insert_resource(PendingScene(doc));
@@ -3074,6 +3139,19 @@ fn build_windowed_app(
     }
     app.add_systems(Startup, spawn_world_exclusive);
     (app, mirror)
+}
+
+/// Authoring and playing enter through the same loader and sprite projection.
+/// Non-rendering (headless) apps retain the harness's simulation-only spawns.
+fn spawn_window_scene(world: &mut World, doc: &SceneAssetDocument) {
+    if !world.contains_resource::<Assets<Image>>() {
+        spawn_scene_asset(world, doc);
+        return;
+    }
+    let mut entities = Vec::with_capacity(doc.entities.len());
+    examples_bevy_harness::loader::spawn_scene_asset_observed(world, doc, |id| entities.push(id));
+    editor_bevy::preview_runtime::project_window_sprites(world, doc, &entities);
+    room_camera::capture(world, &entities);
 }
 
 // ─── Runs ────────────────────────────────────────────────────────
@@ -3161,7 +3239,7 @@ fn run_window(
     store: Option<SaveStore>,
 ) -> i32 {
     let scene_path = identity.scene_path.clone();
-    let (mut app, mirror) = build_windowed_app(identity, doc, campaign, store);
+    let (mut app, mirror) = build_windowed_app(identity, doc, campaign, store, false);
     let _exit = app.run();
     let report = mirror.lock().expect("final mirror mutex").clone();
     // TASK-617: the mirrored live scene wins over this launch
@@ -3321,6 +3399,15 @@ fn main() -> ExitCode {
             eprintln!("play-window: error: {problem}");
         }
         return ExitCode::from(3);
+    }
+    if cli.editor {
+        return match studio::open(identity, doc) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("editor: {error}");
+                ExitCode::from(3)
+            }
+        };
     }
     match cli.mode {
         Mode::Headless => match run_headless(&cli, &doc, rules_version) {

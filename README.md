@@ -4,7 +4,37 @@ _CI is local PipelineK (`pipelines/ci/*.pipeline.kts`, TASK-121/TASK-188): `carg
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 [![Version](https://img.shields.io/github/v/tag/Rubentxu/bevy-2d-editor?label=version)](https://github.com/Rubentxu/bevy-2d-editor/releases)
 
-Bevy 2D Editor is a browser-based authoring environment for building Bevy 2D scenes, reusable Scene Assets, component schemas, layers, Logic Bricks, and Rust-aware game workflows. A React and TypeScript interface drives a Rust editor core compiled to WebAssembly, while project data is stored locally in the browser with OPFS and exported to Bevy-oriented formats.
+Bevy 2D Editor offers a native Bevy editing mode and a browser workspace. Native Studio edits existing projects on disk. The browser workspace supports broader authoring workflows including reusable Scene Assets, component schemas, layers and Logic Bricks. Its React and TypeScript interface uses a Rust core compiled to WebAssembly and stores project data in OPFS.
+
+## Native Studio for Linux
+
+Extract the entire Studio archive to a writable directory and open **Bevy-2D-Studio**. It finds `project/project.json` next to the executable and opens the active scene. The native editor is an optional plugin in the game engine. Editing, Play and the exported game use the same Bevy application, scene loader, native sprite projection and camera code. The plugin pauses simulation while editing. Starting Play or returning to Edit rebuilds the scene from the current authored document, including unsaved edits. Simulation changes are discarded on Stop.
+
+| Task | Control |
+| --- | --- |
+| Open an existing project or scene | Drop its folder, `project.json` or `.scene.json` onto the window in Edit |
+| Switch scene | Page Up / Page Down |
+| Select | Click a sprite or press Tab to cycle through entities |
+| Move | Arrow keys for one unit, Shift + arrows for ten |
+| Undo a move | Ctrl+Z |
+| Save the current scene | Ctrl+S |
+| Reload a saved scene | F6 |
+| Play or stop | F5 |
+| Move, jump, pause and restart during Play | A/D or arrows, Space, P and R |
+| Build a Linux game | Save, then press F9. Open the new `build-*` directory beside the project |
+| Exit | Esc. Unsaved changes require confirmation |
+
+After a full second in the same mode, the window title shows Bevy application frames per second measured against the real clock. This measures engine updates, independently of physics ticks and virtual pause. The display driver can present fewer frames.
+
+The native route operates on **unpacked** project files. Extract a browser backup first. It currently covers scene selection, placement, testing and Linux builds. Use the browser workspace for advanced authoring such as logic graphs and rig construction. Native Studio requires a supported graphics driver and Bevy's runtime libraries. It runs locally without a browser, Node, a server or a Rust toolchain on the end user's machine.
+
+Developers can build from the repository root and optionally package an existing project. Use a fresh output directory outside the project. The packaging script includes scene and schema JSON, PNG, WAV, JSON resources and text scripts. Check its allowlist when distributing projects that use additional file types.
+
+```sh
+cargo build --release -p editor-bevy --bin play-window
+target/release/play-window --editor --project /path/to/project
+scripts/package-native-studio.sh target/release/play-window /path/to/project /tmp/Studio
+```
 
 ## Quickstart
 
@@ -74,7 +104,7 @@ python3 -m http.server 8000
 
 Open <http://localhost:8000> in Chromium or Chrome.
 
-Tested platform: `x86_64-unknown-linux-gnu` (Ubuntu 24.04 baseline, glibc 2.39). The editor is a web app (no desktop binary), and `editor-code-mode` is fail-closed: it needs a reachable OpenSandbox provider and executes nothing on the host without one.
+Tested platform: `x86_64-unknown-linux-gnu` (Ubuntu 24.04 baseline, glibc 2.39). The browser bundle is separate from the native Studio package described above, and `editor-code-mode` is fail-closed: it needs a reachable OpenSandbox provider and executes nothing on the host without one.
 
 ## Features
 
