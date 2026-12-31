@@ -425,8 +425,9 @@ fn capabilities_command_serves_task171_inventory() {
     // + 2 TASK-256 playground ops + 1 TASK-564 tile-layer op
     // (asset.create_tile_layer; pin refreshed by TASK-592 after a
     // fresh-binary served==contract count of 77). TASK-810 adds
-    // `entity.templates` (78).
-    assert_eq!(cli_entries.len(), 78);
+    // `entity.templates` (78). TASK-799 adds `atlas.pack` (79):
+    // the existing batch `atlas-pack` dispatch inventoried.
+    assert_eq!(cli_entries.len(), 79);
     assert!(
         cli_entries
             .iter()
