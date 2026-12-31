@@ -19,8 +19,9 @@
 //! `run_*` handler in a submodule of this directory (`scene`,
 //! `entity`, `component`, `scene_asset`, `logic`, `animation`,
 //! `rig`, `proposal`, `gallery`, `extension`, `asset_factory`,
-//! `atlas_sprite`, `localization` (TASK-802), `world` (TASK-804)).
-//! This module is the single remaining contract:
+//! `atlas_sprite`, `localization` (TASK-802), `world` (TASK-804),
+//! `screen_flow` (TASK-805)). This module is the single remaining
+//! contract:
 //! the flattened top-level [`Command`] enum (clap sees exactly the
 //! same flat command names/options), [`CliError`] with its
 //! code->exit table, the shared success envelopes and argument
@@ -52,6 +53,7 @@ mod proposal;
 mod rig;
 mod scene;
 mod scene_asset;
+mod screen_flow;
 mod world;
 
 use animation::{AnimationCommand, run_animation_command};
@@ -69,6 +71,7 @@ use proposal::{ProposalCommand, run_proposal_command};
 use rig::{RigCommand, run_rig_command};
 use scene::{SceneCommand, run_scene_command};
 use scene_asset::{SceneAssetCommand, run_scene_asset_command};
+use screen_flow::{ScreenFlowCliError, ScreenFlowCommand, run_screen_flow_command};
 use world::{WorldCommand, run_world_command};
 
 use crate::adapters::filesystem::{FilesystemProjectStore, SystemClock};
@@ -136,6 +139,8 @@ enum Command {
     Localization(LocalizationCommand),
     #[command(flatten)]
     World(WorldCommand),
+    #[command(flatten)]
+    ScreenFlow(ScreenFlowCommand),
 }
 
 impl Command {
@@ -157,6 +162,7 @@ impl Command {
             Command::Physics(command) => command.name(),
             Command::Localization(command) => command.name(),
             Command::World(command) => command.name(),
+            Command::ScreenFlow(command) => command.name(),
         }
     }
 }
@@ -189,6 +195,12 @@ pub(super) enum CliError {
     /// `PlaygroundError` — the same error object the SDK
     /// surface exposes.
     Playground(PlaygroundError),
+    /// Screen-flow transition rejection (TASK-805): code, message
+    /// and typed fields forwarded verbatim from
+    /// `ScreenFlowCliError` — the same object every channel
+    /// returns, so CLI, MCP and Code Mode screen-flow errors are
+    /// equivalent by construction.
+    ScreenFlow(ScreenFlowCliError),
     /// Playground flow stopped at a failed step (TASK-256):
     /// carries the full report so the caller sees exactly
     /// which steps committed before the typed failure.
@@ -260,6 +272,12 @@ impl From<editor_model::localization::LocalizationError> for CliError {
         CliError::Localization(crate::localization_service::LocalizationServiceError::from(
             error,
         ))
+    }
+}
+
+impl From<ScreenFlowCliError> for CliError {
+    fn from(error: ScreenFlowCliError) -> Self {
+        CliError::ScreenFlow(error)
     }
 }
 
@@ -361,6 +379,7 @@ enum CliErrorFamily {
     Proposal,
     Playground,
     Localization,
+    ScreenFlow,
 }
 
 impl CliErrorFamily {
@@ -434,6 +453,11 @@ const CLI_EXIT_CODES: &[(CliErrorFamily, ErrorCode, i32)] = &[
     // model rejections) is a caller-input failure (5).
     (CliErrorFamily::Localization, ErrorCode::RevisionConflict, 4),
     (CliErrorFamily::Localization, ErrorCode::NotFound, 3),
+    // Screen flow (TASK-805): revision conflicts 4, unknown
+    // transition edge 3, everything else (invalid input, model
+    // validation rejections) is a caller-input failure (5).
+    (CliErrorFamily::ScreenFlow, ErrorCode::RevisionConflict, 4),
+    (CliErrorFamily::ScreenFlow, ErrorCode::NotFound, 3),
 ];
 
 impl CliError {
@@ -448,6 +472,7 @@ impl CliError {
             CliError::Proposal(error) => (CliErrorFamily::Proposal, error.code()),
             CliError::Playground(error) => (CliErrorFamily::Playground, error.code()),
             CliError::Localization(error) => (CliErrorFamily::Localization, error.code()),
+            CliError::ScreenFlow(error) => (CliErrorFamily::ScreenFlow, error.code()),
             CliError::IncompatibleKit(_) | CliError::KitPermissionDenied(_) => return 5,
             CliError::PlaygroundIncomplete(_) => return 5,
         };
@@ -471,6 +496,7 @@ impl CliError {
             CliError::Selection(error) => error.error_object(),
             CliError::Proposal(error) => error.error_object(),
             CliError::Playground(error) => error.error_object(),
+            CliError::ScreenFlow(error) => error.error_object(),
             CliError::PlaygroundIncomplete(report) => {
                 let mut error = json!({
                     "code": ErrorCode::FlowIncomplete,
@@ -595,6 +621,7 @@ fn run(cli: Cli, apply: &dyn ApplyCommandFn) -> Result<Outcome, CliError> {
         Command::Physics(command) => run_physics_command(command),
         Command::Localization(command) => run_localization_command(command),
         Command::World(command) => run_world_command(command),
+        Command::ScreenFlow(command) => run_screen_flow_command(command),
     }
 }
 
