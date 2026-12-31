@@ -72,6 +72,11 @@ import { definePlaywrightConfig } from "./playwright.factory.ts";
  *   TASK-791 adds the untagged task791-build-track focal spec here
  *   (Entrega tracked by operation id: opening facts, pending host
  *   request, stale refusal, previous preserved, native plan parity).
+ *   TASK-792 adds the untagged task792-gravedad-edit focal spec here
+ *   (GUI Inspector edit of gravedad nivel-1 pickup_1 x -180 -> -172,
+ *   Ctrl+S, backup export read back; serialized next to the studio
+ *   specs it exercises; its playwright.task792.config.ts remains the
+ *   focal launcher on own port 53792).
  *   TASK-790 adds the untagged task790-studio-cost focal spec here
  *   (Diagnóstico unit/interval/origin rows, 30 studio alternations
  *   with p50/p95 cost artifact, zero residual after close and
@@ -242,6 +247,7 @@ export default definePlaywrightConfig({
         "task762-rig-rotation-key.spec.ts",
         "task767-sprite-clips.spec.ts",
         "task791-build-track.spec.ts",
+        "task792-gravedad-edit.spec.ts",
         "task774-illumination-studio.spec.ts",
         "task777-localization-hud.spec.ts",
         "task772-physics-studio.spec.ts",
