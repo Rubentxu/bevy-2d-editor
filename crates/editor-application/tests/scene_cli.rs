@@ -427,8 +427,10 @@ fn capabilities_command_serves_task171_inventory() {
     // fresh-binary served==contract count of 77). TASK-810 adds
     // `entity.templates` (78). TASK-799 adds `atlas.pack` (79):
     // the existing batch `atlas-pack` dispatch inventoried.
-    // TASK-798 adds `sprite.compose_export` (80).
-    assert_eq!(cli_entries.len(), 80);
+    // TASK-798 adds `sprite.compose_export` (80). TASK-801 adds
+    // `illuminator.pack_set` (81): the existing batch
+    // `illuminator-pack-set` dispatch inventoried.
+    assert_eq!(cli_entries.len(), 81);
     assert!(
         cli_entries
             .iter()
