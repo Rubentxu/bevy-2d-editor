@@ -8,12 +8,18 @@
 //! vocabulary instead of re-implementing catalog logic per binary.
 //!
 //! The dedicated HUD review window (TASK-777) renders over this
-//! service through [`LocalizationService::window_view`]; SDK, MCP, DSL
-//! and WebMCP dispatch remain **NOT_RUN**: the service is the shared
-//! contract those surfaces would call, and no existing localization
-//! dispatch exists to reuse. That is declared, not silently dropped
-//! (see the module docs of `editor_model::localization` for the
-//! model-level NOT_RUN scope).
+//! service through [`LocalizationService::window_view`]. Since
+//! TASK-802 the batch lane also dispatches headlessly:
+//! `editor-scene-cli localization-apply-batch` drives
+//! [`LocalizationService::import_batch_idempotent`] over catalog
+//! files, and the shared scene-CLI dispatch backs the CLI, SDK
+//! server, MCP generic op and Code Mode data-plan surfaces under
+//! the `localization.apply_batch` passport (effect
+//! `external-write`, no WebMcp surface: the verb reads/writes host
+//! files, so a browser session is delivered to the host). DSL and
+//! WebMCP dispatch remain **NOT_RUN**, declared here rather than
+//! silently dropped (see the module docs of
+//! `editor_model::localization` for the model-level NOT_RUN scope).
 
 use std::collections::BTreeMap;
 

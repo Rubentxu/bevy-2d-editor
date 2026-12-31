@@ -143,7 +143,10 @@ fn passport_evidence_derives_from_predicates() {
     // `SoundRecipe::export` / `audio-render` dispatch as the
     // inventoried contract (no new domain operation; host-delivered,
     // no WebMcp surface).
-    assert_eq!(CAPABILITIES.len(), 136);
+        // TASK-802 adds `localization.apply_batch` (137): the bilingual
+    // batch verb over the existing LocalizationService operation
+    // (host-delivered, no WebMcp surface).
+    assert_eq!(CAPABILITIES.len(), 137);
 }
 
 /// TASK-196: the WebMCP tool list is derived from the passports

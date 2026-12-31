@@ -19,7 +19,8 @@
 //! `run_*` handler in a submodule of this directory (`scene`,
 //! `entity`, `component`, `scene_asset`, `logic`, `animation`,
 //! `rig`, `proposal`, `gallery`, `extension`, `asset_factory`,
-//! `atlas_sprite`). This module is the single remaining contract:
+//! `atlas_sprite`, `localization` (TASK-802)). This module is the
+//! single remaining contract:
 //! the flattened top-level [`Command`] enum (clap sees exactly the
 //! same flat command names/options), [`CliError`] with its
 //! code->exit table, the shared success envelopes and argument
@@ -44,6 +45,7 @@ mod component;
 mod entity;
 mod extension;
 mod gallery;
+mod localization;
 mod logic;
 mod physics;
 mod proposal;
@@ -53,12 +55,13 @@ mod scene_asset;
 
 use animation::{AnimationCommand, run_animation_command};
 use asset_factory::{AssetFactoryCommand, run_asset_factory_command};
-use audio::{AudioCommand, run_audio_command};
 use atlas_sprite::{AtlasSpriteCommand, run_atlas_sprite_command};
+use audio::{AudioCommand, run_audio_command};
 use component::{ComponentCommand, run_component_command};
 use entity::{EntityCommand, run_entity_command};
 use extension::{ExtensionCommand, run_extension_command};
 use gallery::{GalleryPlaygroundCommand, run_gallery_command};
+use localization::{LocalizationCommand, run_localization_command};
 use logic::{LogicGraphCommand, run_logic_command};
 use physics::{PhysicsCommand, run_physics_command};
 use proposal::{ProposalCommand, run_proposal_command};
@@ -127,6 +130,8 @@ enum Command {
     Audio(AudioCommand),
     #[command(flatten)]
     Physics(PhysicsCommand),
+    #[command(flatten)]
+    Localization(LocalizationCommand),
 }
 
 impl Command {
@@ -146,6 +151,7 @@ impl Command {
             Command::AtlasSprite(command) => command.name(),
             Command::Audio(command) => command.name(),
             Command::Physics(command) => command.name(),
+            Command::Localization(command) => command.name(),
         }
     }
 }
@@ -182,6 +188,13 @@ pub(super) enum CliError {
     /// carries the full report so the caller sees exactly
     /// which steps committed before the typed failure.
     PlaygroundIncomplete(PlaygroundReport),
+    /// Localization service rejection (TASK-802): code, message
+    /// and typed fields forwarded verbatim from
+    /// `LocalizationServiceError` (`error_object`) — the same
+    /// object the Rust service lane returns, so CLI, MCP and
+    /// Code Mode localization errors are equivalent by
+    /// construction.
+    Localization(crate::localization_service::LocalizationServiceError),
 }
 
 // ---------------------------------------------------------------------------
@@ -228,6 +241,20 @@ impl From<ProposalError> for CliError {
 impl From<PlaygroundError> for CliError {
     fn from(error: PlaygroundError) -> Self {
         CliError::Playground(error)
+    }
+}
+
+impl From<crate::localization_service::LocalizationServiceError> for CliError {
+    fn from(error: crate::localization_service::LocalizationServiceError) -> Self {
+        CliError::Localization(error)
+    }
+}
+
+impl From<editor_model::localization::LocalizationError> for CliError {
+    fn from(error: editor_model::localization::LocalizationError) -> Self {
+        CliError::Localization(crate::localization_service::LocalizationServiceError::from(
+            error,
+        ))
     }
 }
 
@@ -328,6 +355,7 @@ enum CliErrorFamily {
     Selection,
     Proposal,
     Playground,
+    Localization,
 }
 
 impl CliErrorFamily {
@@ -396,6 +424,11 @@ const CLI_EXIT_CODES: &[(CliErrorFamily, ErrorCode, i32)] = &[
     (CliErrorFamily::Playground, ErrorCode::GeneratorNotFound, 3),
     (CliErrorFamily::Playground, ErrorCode::CatalogRequired, 6),
     (CliErrorFamily::Playground, ErrorCode::SandboxUnavailable, 6),
+    // Localization (TASK-802): revision conflicts 4, unknown
+    // entry 3, everything else (invalid input, scope mismatch,
+    // model rejections) is a caller-input failure (5).
+    (CliErrorFamily::Localization, ErrorCode::RevisionConflict, 4),
+    (CliErrorFamily::Localization, ErrorCode::NotFound, 3),
 ];
 
 impl CliError {
@@ -409,6 +442,7 @@ impl CliError {
             CliError::Selection(error) => (CliErrorFamily::Selection, error.code()),
             CliError::Proposal(error) => (CliErrorFamily::Proposal, error.code()),
             CliError::Playground(error) => (CliErrorFamily::Playground, error.code()),
+            CliError::Localization(error) => (CliErrorFamily::Localization, error.code()),
             CliError::IncompatibleKit(_) | CliError::KitPermissionDenied(_) => return 5,
             CliError::PlaygroundIncomplete(_) => return 5,
         };
@@ -428,6 +462,7 @@ impl CliError {
                 json!({ "code": ErrorCode::PermissionDenied, "message": message })
             }
             CliError::Rig(error) => error.error_object(),
+            CliError::Localization(error) => error.error_object(),
             CliError::Selection(error) => error.error_object(),
             CliError::Proposal(error) => error.error_object(),
             CliError::Playground(error) => error.error_object(),
@@ -553,6 +588,7 @@ fn run(cli: Cli, apply: &dyn ApplyCommandFn) -> Result<Outcome, CliError> {
         Command::AtlasSprite(command) => run_atlas_sprite_command(command),
         Command::Audio(command) => run_audio_command(command),
         Command::Physics(command) => run_physics_command(command),
+        Command::Localization(command) => run_localization_command(command),
     }
 }
 

@@ -975,6 +975,29 @@ pub(crate) const GENERIC_OPS: &[GenericOp] = &[
             arg("out", "out", ArgKind::Str, false),
         ],
     ),
+    // TASK-802: validate and apply one bilingual localization
+    // batch through the shared dispatch (no `--project-dir`: the
+    // `localization-apply-batch` verb resolves its catalog/batch
+    // paths as given by the host caller). File-requiring and
+    // `ExternalWrite`, so `--read-only` servers deny it with
+    // `permission_denied` before dispatch.
+    op(
+        "localization.apply_batch",
+        "localization-apply-batch",
+        false,
+        &[
+            arg("catalog_path", "catalog", ArgKind::Str, true),
+            arg("batch_path", "batch", ArgKind::Str, true),
+            arg("format", "format", ArgKind::Str, false),
+            arg(
+                "expected_revision",
+                "expected-revision",
+                ArgKind::UInt,
+                true,
+            ),
+            arg("out_path", "out", ArgKind::Str, false),
+        ],
+    ),
 ];
 
 /// Passport-derived effect label for descriptions/discovery.

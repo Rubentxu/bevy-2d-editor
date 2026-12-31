@@ -1906,6 +1906,25 @@ pub const CAPABILITIES: &[CapabilityEntry] = &[
         SURFACES_CLI_SDK_MCP_CODEMODE,
         &[],
     ),
+    // TASK-802: validate and apply one bilingual localization
+    // batch (variables included) as the single inventoried
+    // contract behind the `localization-apply-batch` verb, which
+    // drives the existing `LocalizationService` batch operation
+    // (TASK-227) over catalog files — no new domain operation.
+    // The verb reads/writes host files, so it is `ExternalWrite`
+    // (`project.external-write`) and carries no WebMcp surface:
+    // in the browser the case is delivered to the host instead of
+    // gaining filesystem access.
+    proto(
+        "editor-cli",
+        "localization.apply_batch",
+        CapabilityStatus::Available,
+        "editor-application",
+        "editor-scene-cli localization-apply-batch",
+        CapabilityEffect::ExternalWrite,
+        SURFACES_CLI_SDK_MCP_CODEMODE,
+        &[],
+    ),
 ];
 
 /// JSON envelope rendered by [`inventory_json`].
