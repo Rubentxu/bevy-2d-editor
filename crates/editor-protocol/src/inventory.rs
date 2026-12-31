@@ -1042,6 +1042,29 @@ pub const CAPABILITIES: &[CapabilityEntry] = &[
         SURFACES_CLI_SDK_MCP_CODEMODE,
         &[],
     ),
+    // TASK-800: simplify one collision contour and recalculate
+    // its baked geometry as ONE Rust domain operation
+    // (`PhysicsStudioState::simplify_and_rebake` in
+    // `editor-model::physics`, over the TASK-223 bake/decompose
+    // core and the TASK-773 baked-contour discipline): the
+    // simplified source is rebaked atomically and the footprint
+    // (convex piece areas + bake hash) is verified by an
+    // independent read-back. No `WebMcp` surface: the operation
+    // reads/writes native project files, so in a browser session
+    // it is delivered to the host and never gains a filesystem
+    // capability (declared NOT_RUN on that surface, verified by
+    // channel view); the GUI simplifies through the existing
+    // `wasm_physics_studio` bridge.
+    proto(
+        "editor-cli",
+        "physics.simplify_rebake",
+        CapabilityStatus::Available,
+        "editor-application",
+        "editor-scene-cli physics-simplify-rebake",
+        CapabilityEffect::ExternalWrite,
+        SURFACES_CLI_SDK_MCP_CODEMODE,
+        &[],
+    ),
     // TASK-247: semantic intent/selection contract. Resolution
     // is the pure `editor_model::semantic_selection` function;
     // the CLI spells it `selection-resolve`, and annotation

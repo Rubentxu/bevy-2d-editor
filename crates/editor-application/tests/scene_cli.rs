@@ -429,8 +429,9 @@ fn capabilities_command_serves_task171_inventory() {
     // the existing batch `atlas-pack` dispatch inventoried.
     // TASK-798 adds `sprite.compose_export` (80). TASK-801 adds
     // `illuminator.pack_set` (81): the existing batch
-    // `illuminator-pack-set` dispatch inventoried.
-    assert_eq!(cli_entries.len(), 81);
+    // `illuminator-pack-set` dispatch inventoried. TASK-800 adds
+    // `physics.simplify_rebake` (82).
+    assert_eq!(cli_entries.len(), 82);
     assert!(
         cli_entries
             .iter()

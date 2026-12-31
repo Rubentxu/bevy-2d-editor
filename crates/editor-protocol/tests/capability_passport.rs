@@ -137,7 +137,9 @@ fn passport_evidence_derives_from_predicates() {
     // TASK-801 adds `illuminator.pack_set` (134): the existing batch
     // `illuminator-pack-set` dispatch as the inventoried contract
     // (no new domain operation; host-delivered, no WebMcp surface).
-    assert_eq!(CAPABILITIES.len(), 134);
+    // TASK-800 adds `physics.simplify_rebake` (135): the collision
+    // contour simplify+rebake case as one Rust operation.
+    assert_eq!(CAPABILITIES.len(), 135);
 }
 
 /// TASK-196: the WebMCP tool list is derived from the passports
@@ -537,5 +539,39 @@ fn gate_fails_on_incoherent_predicates() {
     assert!(
         errors.iter().any(|e| e.contains("edit.delete")),
         "error must name the offending capability: {errors:?}"
+    );
+}
+
+/// TASK-800 AC2 (WebMCP axis): `physics.simplify_rebake` declares
+/// no WebMcp surface — the operation reads/writes native project
+/// files, so in a browser session it is delivered to the host and
+/// must never gain a filesystem capability. The channel view for
+/// WebMCP therefore reads not-run with no session effect, while
+/// the CLI contract and permission stay published.
+#[test]
+fn physics_simplify_rebake_webmcp_is_host_delivery_not_run() {
+    let derived = passports();
+    let passport = passport_by_id(&derived, "physics.simplify_rebake").expect("physics passport");
+    assert_eq!(passport.required_permission, "project.external-write");
+    assert!(
+        !passport
+            .surfaces
+            .contains(&editor_protocol::CapabilitySurface::WebMcp),
+        "no WebMcp surface declared: {passport:?}"
+    );
+    assert!(
+        passport
+            .surfaces
+            .contains(&editor_protocol::CapabilitySurface::Cli),
+        "CLI surface declared: {passport:?}"
+    );
+
+    let view = channel_view(passport, Some(CapabilitySurface::WebMcp), false, None);
+    assert_eq!(view.id, "physics.simplify_rebake");
+    assert_eq!(view.contract, "editor-scene-cli physics-simplify-rebake");
+    assert_eq!(view.last_effect_outcome(), CheckedOutcome::NotRun);
+    assert!(
+        view.last_effect.is_none(),
+        "no WebMCP checked effect exists"
     );
 }

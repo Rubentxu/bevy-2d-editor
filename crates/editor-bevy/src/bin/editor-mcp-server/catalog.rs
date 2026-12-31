@@ -792,6 +792,21 @@ pub(crate) const GENERIC_OPS: &[GenericOp] = &[
             arg("png_out", "png-out", ArgKind::Str, true),
         ],
     ),
+    // TASK-800 collision-contour case: ONE atomic simplify +
+    // rebake over the stored physics studio state, through the
+    // shared scene-CLI dispatch (`physics-simplify-rebake`);
+    // paths resolve inside the authorized project dir server-side.
+    op(
+        "physics.simplify_rebake",
+        "physics-simplify-rebake",
+        true,
+        &[
+            PATH,
+            arg("collider", "collider", ArgKind::Str, true),
+            arg("tolerance", "tolerance", ArgKind::Float, true),
+            EXP_REV,
+        ],
+    ),
     // TASK-215 generator discovery (read-only): list installed
     // generators and describe one's parameter schema, through
     // the shared scene-CLI dispatch like every generic op above.

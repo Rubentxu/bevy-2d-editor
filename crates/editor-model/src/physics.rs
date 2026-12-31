@@ -2149,6 +2149,40 @@ impl Default for PhysicsStudioState {
     }
 }
 
+/// Baked-geometry footprint of one collider after
+/// [`PhysicsStudioState::simplify_and_rebake`] (TASK-800): the
+/// piece areas in baked order, their sum, the total baked vertex
+/// count and the bake hash — the exact values every channel
+/// (Rust service, CLI, SDK server, MCP, Code Mode) must agree on
+/// for the same simplified contour.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ColliderFootprint {
+    /// Collider this footprint describes.
+    pub collider: StableId,
+    /// Bake hash of the rebaked snapshot.
+    pub bake_hash: String,
+    /// Area of each baked convex piece, in baked order.
+    pub piece_areas: Vec<f32>,
+    /// Sum of the piece areas (the collider's baked area).
+    pub total_area: f32,
+    /// Total baked vertices across all pieces.
+    pub vertex_count: usize,
+}
+
+impl ColliderFootprint {
+    /// Footprint of a collider's current baked snapshot.
+    pub fn of(collider: &AuthoredCollider) -> Self {
+        let piece_areas: Vec<f32> = collider.baked_polygons.iter().map(|p| p.area()).collect();
+        Self {
+            collider: collider.id.clone(),
+            bake_hash: collider.bake_hash.clone(),
+            total_area: piece_areas.iter().sum(),
+            vertex_count: collider.baked_polygons.iter().map(|p| p.points.len()).sum(),
+            piece_areas,
+        }
+    }
+}
+
 impl PhysicsStudioState {
     /// Add a collider. Duplicate id or invalid collider ⇒ error and
     /// the state is unchanged.
@@ -2236,6 +2270,68 @@ impl PhysicsStudioState {
         })?;
         self.colliders[pos] = next;
         Ok(())
+    }
+
+    /// Explicitly re-bake one stored collider from its current
+    /// source (the GUI "regenerate" action). Unknown id ⇒ error and
+    /// the state is unchanged; a failed bake leaves the previous
+    /// snapshot intact.
+    /// Simplify one stored collider's contour at `tolerance` and
+    /// recalculate its baked geometry as ONE atomic domain
+    /// operation (TASK-800): the simplified silhouette/polygon
+    /// becomes the new source, the bake-time simplification is
+    /// cleared (so the baked snapshot is exactly the simplified
+    /// source, never double-simplified), and the collider is
+    /// rebaked + revalidated before the change is committed.
+    ///
+    /// Refusals mutate nothing: unknown id =>
+    /// [`PhysicsError::UnknownCollider`]; negative or non-finite
+    /// tolerance => [`PhysicsError::InvalidTolerance`]; parametric
+    /// capsule/circle sources have no contour to simplify =>
+    /// [`PhysicsError::InvalidShape`]; a simplification that
+    /// collapses or self-intersects propagates its geometry
+    /// error. On success the returned [`ColliderFootprint`]
+    /// describes the new baked pieces so a headless consumer can
+    /// verify the effect from one request plus one later read,
+    /// without driving the GUI.
+    pub fn simplify_and_rebake(
+        &mut self,
+        id: &StableId,
+        tolerance: f32,
+    ) -> Result<ColliderFootprint, PhysicsError> {
+        check_simplify_tolerance(tolerance)?;
+        let pos = self
+            .colliders
+            .iter()
+            .position(|c| &c.id == id)
+            .ok_or_else(|| PhysicsError::UnknownCollider(id.clone()))?;
+        let mut next = self.colliders[pos].clone();
+        match &next.source {
+            ColliderSource::Silhouette(sil) => {
+                next.source = ColliderSource::Silhouette(simplify_silhouette(sil, tolerance)?);
+            }
+            ColliderSource::Polygon(poly) => {
+                let sil = Silhouette::single(poly.points.clone(), FillRule::NonZero);
+                let simplified = simplify_silhouette(&sil, tolerance)?;
+                let points = simplified.contours.into_iter().next().ok_or_else(|| {
+                    PhysicsError::Geometry(GeometryError::Degenerate(
+                        "simplified polygon lost its contour".to_string(),
+                    ))
+                })?;
+                next.source = ColliderSource::Polygon(ColliderPolygon { points });
+            }
+            ColliderSource::Capsule { .. } | ColliderSource::Circle { .. } => {
+                return Err(PhysicsError::InvalidShape(format!(
+                    "collider {id} has a parametric source with no contour to simplify"
+                )));
+            }
+        }
+        next.bake_options.simplify_tolerance = None;
+        next.rebake()?;
+        next.validate()?;
+        let footprint = ColliderFootprint::of(&next);
+        self.colliders[pos] = next;
+        Ok(footprint)
     }
 
     /// Explicitly re-bake one stored collider from its current

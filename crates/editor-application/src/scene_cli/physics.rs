@@ -92,6 +92,32 @@ pub(super) enum PhysicsCommand {
         #[arg(long)]
         expected_revision: Option<String>,
     },
+    /// Simplify one collider contour at `--tolerance` and recalculate
+    /// its baked geometry atomically (TASK-800) — the headless twin
+    /// of the Colisiones studio simplify+regenerate gestures: one
+    /// domain request (`PhysicsStudioState::simplify_and_rebake`)
+    /// plus one `physics-get` read verify the same convex pieces,
+    /// footprint and bake hash. Refusals (invalid tolerance,
+    /// parametric source, collapsing simplification, unknown
+    /// collider, stale revision) write nothing.
+    #[command(name = "physics-simplify-rebake")]
+    SimplifyRebake {
+        /// Project directory holding the scene layout.
+        #[arg(long)]
+        project_dir: PathBuf,
+        /// Logical store path of the scene.
+        #[arg(long)]
+        path: String,
+        /// Collider stable id in the physics studio state.
+        #[arg(long)]
+        collider: String,
+        /// Douglas-Peucker tolerance in model source units (>= 0).
+        #[arg(long, allow_negative_numbers = true)]
+        tolerance: f32,
+        /// Expected current scene revision (SHA-256 hex from `open`).
+        #[arg(long)]
+        expected_revision: Option<String>,
+    },
 }
 
 impl PhysicsCommand {
@@ -100,6 +126,7 @@ impl PhysicsCommand {
             PhysicsCommand::Get { .. } => "physics-get",
             PhysicsCommand::Set { .. } => "physics-set",
             PhysicsCommand::MoveVertex { .. } => "physics-move-vertex",
+            PhysicsCommand::SimplifyRebake { .. } => "physics-simplify-rebake",
         }
     }
 }
@@ -226,6 +253,35 @@ pub(super) fn run_physics_command(command: PhysicsCommand) -> Result<Outcome, Cl
                 "physics-move-vertex",
                 Some(&state),
             )))
+        }
+        PhysicsCommand::SimplifyRebake {
+            project_dir,
+            path,
+            collider,
+            tolerance,
+            expected_revision,
+        } => {
+            let service = authoring_service(&project_dir)?;
+            let (_info, mut doc) = service.open(&path)?;
+            let Some(mut state) = doc.physics_studio() else {
+                return Err(invalid_input(format!(
+                    "scene {path} has no physics studio state; trace or set one first"
+                )));
+            };
+            let id = StableId::new(&collider);
+            let footprint = state
+                .simplify_and_rebake(&id, tolerance)
+                .map_err(|e| match e {
+                    PhysicsError::UnknownCollider(_) => CliError::Semantic(
+                        crate::scene_service::SemanticError::NotFound(collider.clone()),
+                    ),
+                    other => invalid_input(other.to_string()),
+                })?;
+            doc.set_physics_studio(Some(state.clone()));
+            let info = service.save(&path, &doc, expected_revision.as_deref())?;
+            let mut envelope = physics_envelope(&info, "physics-simplify-rebake", Some(&state));
+            envelope["footprint"] = serde_json::to_value(&footprint).expect("footprint serializes");
+            Ok(Outcome::Json(envelope))
         }
     }
 }
