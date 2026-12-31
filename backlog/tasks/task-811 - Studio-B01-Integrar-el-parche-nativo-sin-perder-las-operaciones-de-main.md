@@ -1,11 +1,11 @@
 ---
 id: TASK-811
 title: Studio B01 | Integrar el parche nativo sin perder las operaciones de main
-status: In Progress
+status: Done
 assignee:
   - mcode-goal
 created_date: '2026-12-31T17:17:43Z'
-updated_date: '2026-12-31T22:59:45Z'
+updated_date: '2026-12-31T23:45:27Z'
 labels:
   - studio-nativo
   - studio-b01
@@ -84,3 +84,9 @@ Evidencia B01/INT-B01 sobre candidato mcode/task-811 (claim 924324a + integracio
 
 ---
 <!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Receipts quick+contracts valid for HEAD a48c2a689194 tree 8229fc450354; closed via scripts/backlog-close.mjs 2026-12-31. Integrated on origin/main 6e303c4 (fetch: main unchanged, rebase no-op, 0 conflicts; 89acb0a..main 51 commits touch none of the 16 patch files, 139 main capabilities intact). Focal re-run on final tree: play-window bin 55 pass incl studio dispatch, editor-bevy lib 656 pass/1 ignored, capability_inventory 4 + passport 12, sprite_compose_export 4 / atlas_case_799 5 / illuminator_case_801 7, served inventory 139/86 before+after via fresh editor-scene-cli (sprite.compose_export, atlas.pack present), golden sha256 70232277 intact, wasm32 editor-bevy lib check pass. Gates quick+contracts green on a48c2a6 (contracts attempt 2 after fixing own clippy-ratchet debt in room_camera/studio_ui + orphan baseline removal); OpenSandbox lane REAL 16/16 executed in contracts receipt. NOT_RUN declared: live keyboard gesture in Wayland/KWin window, not injectable from sandbox; dispatch-level move/undo/save verified by studio::tests. Branch comparison: mcode/task-811 vs origin/main = +4 commits (claim, patch integration, evidence, clippy fix), -0; patch base 89acb0a delta recalculated vs 6e303c4.
+<!-- SECTION:FINAL_SUMMARY:END -->
