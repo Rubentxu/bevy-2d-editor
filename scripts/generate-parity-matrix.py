@@ -198,7 +198,7 @@ STUDIO_AUDIT = [
     ("Sprite Studio", "wasm_sprite_studio bridge; sprite_cli sidecar library; scene-cli sprite-* subcommands exist",
      "partially inventoried TASK-798: sprite.compose_export (1 entry) executed on CLI/SDK/MCP/CodeMode (tests/sprite_compose_export.rs, mcp_stdio, sdk_persistent_server, code_mode); WebMCP declared NOT_RUN (native project files delivered to host, no browser FS capability); remaining sprite-* verbs still uninventoried"),
     ("Atlas Studio", "wasm_atlas_studio bridge; atlas_cli library; scene-cli atlas-* subcommands exist",
-     "GAP: zero inventory entries — no passport, no derived MCP/CodeMode/WebMCP tools"),
+     "partially inventoried TASK-799: atlas.pack (1 entry) executed on CLI/SDK/MCP/CodeMode (tests/atlas_case_799.rs); WebMCP host-delivered (no WebMcp surface, native project files); remaining atlas-* verbs still uninventoried"),
     ("World Workspace", "editor-bevy WASM world bridge (create_world_wasm et al.) + WorldWorkspace GUI panel",
      "GAP: no inventory entries — the bridge fns and the TopologyIssue/WorldSummary DTOs exist in production but no passport inventories them (TASK-277 removed the dead WorldApi trait rows)"),
     ("Logic Graph / Animation", "SceneService logic/animation ops (TASK-193)",
