@@ -1,11 +1,11 @@
 ---
 id: TASK-803
 title: Ejecutar un caso de efectos de sonido mediante una operación Rust verificable
-status: In Progress
+status: Done
 assignee:
   - mcode-goal
 created_date: '2026-12-29T10:46:08Z'
-updated_date: '2026-12-31T07:31:24Z'
+updated_date: '2026-12-31T18:06:22Z'
 labels:
   - estudios-2d
   - agentes
@@ -58,3 +58,9 @@ Implementation evidence (branch mcode/task-803, not pushed): inventoried audio.r
 
 ---
 <!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Receipts quick+contracts valid for HEAD 7c3cda3d484e tree 99b7f44d6186; closed via scripts/backlog-close.mjs 2026-12-31. Integration rebased on origin/main 07eacd1; united pins measured with fresh editor-scene-cli binary: passport 136 / editor-cli 83 (audio.render plus atlas.pack, sprite.compose_export, illuminator.pack_set, physics.simplify_rebake in GENERIC_OPS; single capability_absence re-export); golden capabilities.json + TS catalog + parity matrix regenerated once on united 136 tree. Focal re-run on united tree: audio_case_803 8/8, editor-protocol 29/29, audio_synth model 16/16 and application 7/7, scene_cli 8/8, mcp_stdio 18/18, code_mode 16 passed + 11 ignored, real_catalog 1/1. Manual OpenSandbox provider smoke re-run on united tree PASS: mcp.call audio.render explosion seed 803, mcp_calls=1 denied=0, fingerprint c17ba00e315038f5, provider WAV sha256 47faeb40d513f2bbc4a03f84adbdda451cb83b4f19841a19983208ee0ee4d6ec byte-identical to CLI (scratch /var/tmp/mcode-803-tmpdir/provider803u). Gates quick+contracts PASS on this HEAD+tree (contracts opensandbox-provider-tests REAL lane 16/16 executed=16 notRun=0; /sandboxes empty, no sandbox containers). Limits NOT_RUN honest: physical listening without host device (DeviceAbsent typed limit, listening_verified=false), real-browser WebMCP CDP; WebMCP host-delivery (no WebMcp surface, WAV delivered to host --out).
+<!-- SECTION:FINAL_SUMMARY:END -->
