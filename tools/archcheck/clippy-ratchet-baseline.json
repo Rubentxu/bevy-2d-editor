@@ -1126,14 +1126,6 @@
     {
       "mode": "native",
       "file": "crates/editor-bevy/src/bin/play-window.rs",
-      "lint": "clippy::type_complexity",
-      "max": 2,
-      "owner": "quality",
-      "reason": "pre-existing Clippy warning at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
-    },
-    {
-      "mode": "native",
-      "file": "crates/editor-bevy/src/bin/play-window.rs",
       "lint": "clippy::unnecessary_mut_passed",
       "max": 1,
       "owner": "quality",

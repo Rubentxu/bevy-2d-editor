@@ -9,6 +9,15 @@ use editor_bevy::visual_interpolation::VisualInterpolationState;
 #[derive(Resource)]
 pub(super) struct RoomBounds(Rect);
 
+type CameraQuery<'w, 's, 't, 'p> = Query<
+    'w,
+    's,
+    (&'t mut Transform, Option<&'p mut Projection>),
+    (With<Camera2d>, Without<PlayerController>),
+>;
+type PlayerQuery<'w, 's, 't> =
+    Query<'w, 's, (Entity, &'t Transform), (With<PlayerController>, Without<Camera2d>)>;
+
 pub(super) fn capture(world: &mut World, entities: &[Entity]) {
     let images = world.resource::<Assets<Image>>();
     let mut bounds = Rect::EMPTY;
@@ -52,11 +61,8 @@ pub(super) fn follow_player_camera(
     bounds: Option<Res<RoomBounds>>,
     mode: Option<Res<PlayMode>>,
     windows: Query<&Window, With<PrimaryWindow>>,
-    mut cameras: Query<
-        (&mut Transform, Option<&mut Projection>),
-        (With<Camera2d>, Without<PlayerController>),
-    >,
-    players: Query<(Entity, &Transform), (With<PlayerController>, Without<Camera2d>)>,
+    mut cameras: CameraQuery<'_, '_, '_, '_>,
+    players: PlayerQuery<'_, '_, '_>,
 ) {
     let edit = mode.is_some_and(|m| *m == PlayMode::Edit);
     let framed = bounds.and_then(|b| fit(b.0, windows.single().ok()?.size(), edit));
@@ -73,10 +79,10 @@ pub(super) fn follow_player_camera(
     let (center, scale) = framed.unwrap_or((fallback, 1.0));
     for (mut transform, mut projection) in &mut cameras {
         transform.translation = center.extend(0.0);
-        if let Some(Projection::Orthographic(p)) = projection.as_deref_mut() {
-            if p.scale != scale {
-                p.scale = scale;
-            }
+        if let Some(Projection::Orthographic(p)) = projection.as_deref_mut()
+            && p.scale != scale
+        {
+            p.scale = scale;
         }
     }
 }

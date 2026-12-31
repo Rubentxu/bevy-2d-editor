@@ -1,4 +1,5 @@
 use super::*;
+use bevy::ecs::system::SystemParam;
 
 #[derive(Component)]
 pub(super) struct Tool(Action);
@@ -143,19 +144,31 @@ pub(super) fn outline(
     }
 }
 
+#[derive(SystemParam)]
+pub(super) struct InputRes<'w> {
+    s: ResMut<'w, Studio>,
+    mode: Res<'w, PlayMode>,
+    keys: Res<'w, ButtonInput<KeyCode>>,
+    mouse: Res<'w, ButtonInput<MouseButton>>,
+    images: Res<'w, Assets<Image>>,
+}
+
 pub(super) fn input(
-    mut s: ResMut<Studio>,
-    mode: Res<PlayMode>,
-    keys: Res<ButtonInput<KeyCode>>,
-    mouse: Res<ButtonInput<MouseButton>>,
+    res: InputRes,
     mut close: MessageReader<WindowCloseRequested>,
     mut drops: MessageReader<FileDragAndDrop>,
     mut tools: Query<(&Tool, &Hovered, &mut BackgroundColor)>,
     camera: Query<(&Camera, &GlobalTransform), With<Camera2d>>,
     windows: Query<&Window, With<PrimaryWindow>>,
     sprites: Query<(&SceneStableId, &Transform, &Sprite, &Anchor, &Visibility)>,
-    images: Res<Assets<Image>>,
 ) {
+    let InputRes {
+        mut s,
+        mode,
+        keys,
+        mouse,
+        images,
+    } = res;
     let ctrl = keys.any_pressed([
         KeyCode::ControlLeft,
         KeyCode::ControlRight,
@@ -259,17 +272,30 @@ pub(super) fn input(
     s.next = Some(action);
 }
 
+#[derive(SystemParam)]
+pub(super) struct RefreshRes<'w> {
+    rate: Res<'w, frame_rate::WindowRate>,
+    s: Res<'w, Studio>,
+    mode: Res<'w, PlayMode>,
+    identity: Res<'w, PlayerIdentity>,
+    state: Res<'w, PlayerWindowState>,
+    score: Res<'w, MatchState>,
+}
+
 pub(super) fn refresh(
-    rate: Res<frame_rate::WindowRate>,
-    s: Res<Studio>,
-    mode: Res<PlayMode>,
-    identity: Res<PlayerIdentity>,
+    res: RefreshRes,
     mut labels: Query<(&Label, &mut Text)>,
     mut bars: Query<(&Chrome, &mut Node)>,
     mut windows: Query<&mut Window, With<PrimaryWindow>>,
-    state: Res<PlayerWindowState>,
-    score: Res<MatchState>,
 ) {
+    let RefreshRes {
+        rate,
+        s,
+        mode,
+        identity,
+        state,
+        score,
+    } = res;
     let playing = *mode == PlayMode::Playing;
     let suffix = if s.dirty { " *" } else { "" };
     let status = if playing {
