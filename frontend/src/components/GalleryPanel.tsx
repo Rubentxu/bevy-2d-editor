@@ -976,19 +976,15 @@ export default function GalleryPanel({
                               Instance{" "}
                               <code>{generatedCharacter.instance_id}</code> ·
                               definition{" "}
-                              <code>{generatedCharacter.definition_id}</code>{" "}
-                              · kit {generatedCharacter.origin.kit_id} v
+                              <code>{generatedCharacter.definition_id}</code> ·
+                              kit {generatedCharacter.origin.kit_id} v
                               {generatedCharacter.origin.kit_version} ·{" "}
                               {generatedCharacter.origin.template} · seed{" "}
                               {generatedCharacter.origin.seed} · size{" "}
                               {generatedCharacter.origin.size} · segments{" "}
-                              {generatedCharacter.origin.segments} ·
-                              fingerprint{" "}
+                              {generatedCharacter.origin.segments} · fingerprint{" "}
                               <code>
-                                {
-                                  generatedCharacter.origin
-                                    .output_fingerprint
-                                }
+                                {generatedCharacter.origin.output_fingerprint}
                               </code>
                             </p>
                             {generatedCharacter.origin.gallery_entry_id ? (
@@ -1002,21 +998,12 @@ export default function GalleryPanel({
                                   }
                                 >
                                   Open source entry (
-                                  {
-                                    generatedCharacter.origin
-                                      .gallery_entry_id
-                                  }
-                                  )
+                                  {generatedCharacter.origin.gallery_entry_id})
                                 </button>
                               ) : (
-                                <p
-                                  data-testid="gallery-provenance-source-missing"
-                                >
+                                <p data-testid="gallery-provenance-source-missing">
                                   Gallery source{" "}
-                                  {
-                                    generatedCharacter.origin
-                                      .gallery_entry_id
-                                  }{" "}
+                                  {generatedCharacter.origin.gallery_entry_id}{" "}
                                   is not in the loaded gallery list — nothing
                                   was changed.
                                 </p>
@@ -1030,11 +1017,10 @@ export default function GalleryPanel({
                               </p>
                             )}
                             <p data-testid="gallery-provenance-note">
-                              Viewing provenance never regenerates or
-                              writes. Opening the source does not replace
-                              instance overrides, and manual edits in
-                              Rigging stay yours — they are not attributed
-                              to the generator.
+                              Viewing provenance never regenerates or writes.
+                              Opening the source does not replace instance
+                              overrides, and manual edits in Rigging stay yours
+                              — they are not attributed to the generator.
                             </p>
                           </div>
                           {onOpenRigging ? (
