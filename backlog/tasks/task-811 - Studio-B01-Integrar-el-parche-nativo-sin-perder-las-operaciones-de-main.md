@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - mcode-goal
 created_date: '2026-12-31T17:17:43Z'
-updated_date: '2026-12-31T22:42:15Z'
+updated_date: '2026-12-31T22:59:45Z'
 labels:
   - studio-nativo
   - studio-b01
@@ -17,6 +17,23 @@ references:
   - crates/editor-application/src/scene_cli/atlas_sprite.rs
   - docs/roadmaps/MASTER_ROADMAP.md
   - docs/studio-consolidacion/paridad/B01.md
+modified_files:
+  - crates/editor-bevy/src/bin/play-window.rs
+  - crates/editor-bevy/src/bin/play-window/studio.rs
+  - crates/editor-bevy/src/bin/play-window/studio_ui.rs
+  - crates/editor-bevy/src/bin/play-window/export.rs
+  - crates/editor-bevy/src/bin/play-window/frame_rate.rs
+  - crates/editor-bevy/src/bin/play-window/room_camera.rs
+  - crates/editor-bevy/src/native_sprite_projection.rs
+  - crates/editor-bevy/src/preview_animation.rs
+  - crates/editor-bevy/src/preview_rebuild.rs
+  - crates/editor-bevy/src/preview_runtime.rs
+  - crates/examples-bevy-harness/src/loader.rs
+  - crates/editor-bevy/Cargo.toml
+  - Cargo.lock
+  - README.md
+  - scripts/check-native-parity.sh
+  - scripts/package-native-studio.sh
 priority: high
 ordinal: 811000
 ---
@@ -55,6 +72,15 @@ created: 2026-12-31T22:42:15Z
 ---
 
 Claim mcode-goal: reconciliar parche nativo 0038a7e (native-studio.patch, base 89acb0a) sobre origin/main vigente 6e303c4 en rama mcode/task-811, sin perder operaciones de main (139 capacidades). Verificacion focal: comparativa, compile/test superficies tocadas, arranque binario, control negativo AC2/AC3.
+
+---
+
+author: mcode-goal
+created: 2026-12-31T22:59:44Z
+
+---
+
+Evidencia B01/INT-B01 sobre candidato mcode/task-811 (claim 924324a + integracion c6a1ab6, base origin/main 6e303c4): AC1 PARTIAL - GUI launch on Islas copy created Vulkan window on muelle (player -270,-116) and headless binary run RESULT outcome=playing player=(-252,-116) ticks=3 file unchanged sha256 4dfc2232; live-keyboard move/undo/save in KWin Wayland window NOT_RUN (not injectable via X11 from sandbox); dispatch-level move/undo/save/reopen PASS via studio::tests::edit_undo_and_save_preserve_unknown_fields_and_integer_values + checked_save test in play-window bin (55 pass). AC2 PASS - sprite_compose_export 4 pass (rust_service_composes_two_frames_and_exports_second), atlas_case_799 5 pass (atlas.pack two pieces), same before/after patch; catalog served 139/editor-cli 86 with sprite.compose_export+atlas.pack present. AC3 PASS - negative control: removing sprite.compose_export from golden made inventory_matches_committed_json FAIL while play-window --help stayed OK; golden restored sha256 70232277; delta recalculated vs 6e303c4 (89acb0a..main 51 commits, 0 of 16 patch files touched). AC4 PASS - 8af863e/TASK-801 illuminator_case_801 7 pass before+after, TASK-798 sprite before+after; patch touches no importer file. AC5 PASS salvo tramo NOT_RUN de AC1 - INT-B01 evidence in this comment + commit bodies; editor-bevy lib 656 pass/1 ignored, capability_inventory 4 + passport 12 pass, wasm32 lib check pass, examples-bevy-harness unchanged (all suites ignored). No PipelineK gate run (deferred per delegation). Risks B02/B03/B04: Studio history is private position-only (not changeset_service), PlayMode gating in player systems, room_camera/image-assets path only in windowed runs; see supervisor report.
 
 ---
 <!-- COMMENTS:END -->
