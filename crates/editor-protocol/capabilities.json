@@ -2181,6 +2181,22 @@
         "code-mode"
       ],
       "ui_only_surfaces": []
+    },
+    {
+      "id": "illuminator.pack_set",
+      "api": "editor-cli",
+      "operation": "illuminator.pack_set",
+      "status": "available",
+      "adapter": "editor-application",
+      "contract": "editor-scene-cli illuminator-pack-set",
+      "effect": "external-write",
+      "surfaces": [
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
     }
   ],
   "passports": [
@@ -4560,6 +4576,24 @@
     {
       "id": "atlas.pack",
       "contract": "editor-scene-cli atlas-pack",
+      "effect": "external-write",
+      "required_permission": "project.external-write",
+      "surfaces": [
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "exception": null,
+      "evidence": "pass",
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "illuminator.pack_set",
+      "contract": "editor-scene-cli illuminator-pack-set",
       "effect": "external-write",
       "required_permission": "project.external-write",
       "surfaces": [

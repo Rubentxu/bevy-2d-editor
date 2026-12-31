@@ -24,14 +24,14 @@ against each passport's derived `evidence` field; per-cell cause texts
 
 | Surface | available | ui-only | not-implemented |
 | --- | --- | --- | --- |
-| GUI | 63 | 28 | 42 |
-| CLI | 95 | 0 | 38 |
-| SDK server | 97 | 0 | 36 |
-| MCP | 101 | 0 | 32 |
-| WebMCP | 43 | 0 | 90 |
-| Code Mode | 102 | 0 | 31 |
+| GUI | 63 | 28 | 43 |
+| CLI | 96 | 0 | 38 |
+| SDK server | 98 | 0 | 36 |
+| MCP | 102 | 0 | 32 |
+| WebMCP | 43 | 0 | 91 |
+| Code Mode | 103 | 0 | 31 |
 
-Inventory entries: 133.
+Inventory entries: 134.
 
 ## Matrix
 
@@ -170,6 +170,7 @@ Inventory entries: 133.
 | `game.export` | available | editor-application | not-implemented | available | available | available | not-implemented | available | GUI: no GUI adapter wired for this operation (passport declares no Gui surface); WebMCP: no WebMCP tool derived for this operation (passport declares no WebMcp surface) |
 | `game.verify` | available | editor-application | not-implemented | available | available | available | not-implemented | available | GUI: no GUI adapter wired for this operation (passport declares no Gui surface); WebMCP: no WebMCP tool derived for this operation (passport declares no WebMcp surface) |
 | `atlas.pack` | available | editor-application | not-implemented | available | available | available | not-implemented | available | GUI: no GUI adapter wired for this operation (passport declares no Gui surface); WebMCP: no WebMCP tool derived for this operation (passport declares no WebMcp surface) |
+| `illuminator.pack_set` | available | editor-application | not-implemented | available | available | available | not-implemented | available | GUI: no GUI adapter wired for this operation (passport declares no Gui surface); WebMCP: no WebMCP tool derived for this operation (passport declares no WebMcp surface) |
 
 ## TASK-238 rigging evidence (capability x profile x interface)
 
