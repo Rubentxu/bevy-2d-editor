@@ -1489,7 +1489,8 @@ pub(super) fn advance_animation_clips(
     )>,
 ) {
     let mode = *play_mode;
-    let entered_play = *prev_mode != Some(PlayMode::Playing) && mode == PlayMode::Playing;
+    let entered_play =
+        (*prev_mode != Some(PlayMode::Playing) || playback.is_added()) && mode == PlayMode::Playing;
     let exited_play = *prev_mode == Some(PlayMode::Playing) && mode == PlayMode::Edit;
     *prev_mode = Some(mode);
 

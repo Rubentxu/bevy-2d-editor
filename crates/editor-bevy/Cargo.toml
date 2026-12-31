@@ -43,6 +43,7 @@ js-sys = { version = "0.3" }
 # the harness loader and the MCP stdio transport. Native-only;
 # the WASM library above is unchanged.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+bevy = { version = "0.20.1", default-features = false, features = ["ui_bevy_render"] }
 clap = { version = "4.5", features = ["derive"] }
 examples-bevy-harness = { version = "0.110.13", path = "../examples-bevy-harness" }
 rmcp = { version = "3", default-features = false, features = ["server", "transport-io", "schemars"] }

@@ -115,10 +115,11 @@ pub(super) fn rebuild_preview_world(
     let clips = state.document.animation_clips();
 
     // Spawn authored entities from the document
-    for entity in state.document.entities.iter() {
+    for (i, entity) in state.document.entities.iter().enumerate() {
         spawn_entity(
             &mut commands,
             entity,
+            super::sprite_depth(i, state.document.entities.len()),
             &mut images,
             &mut sprite_cache,
             &mut diagnostics,
@@ -138,10 +139,11 @@ pub(super) fn rebuild_preview_world(
         diagnostics.record_instance_projection(diagnostic);
     }
 
-    for preview in &projected {
+    for (i, preview) in projected.iter().enumerate() {
         spawn_preview_entity(
             &mut commands,
             preview,
+            1.0 + super::sprite_depth(i, projected.len()),
             &mut images,
             &mut sprite_cache,
             &mut diagnostics,
@@ -238,6 +240,7 @@ fn push_preview_inspector_state(
 pub(super) fn spawn_entity(
     commands: &mut Commands,
     entity: &Entity,
+    depth: f32,
     images: &mut Assets<Image>,
     sprite_cache: &mut SpriteImageCache,
     diagnostics: &mut SpriteDiagnostics,
@@ -391,7 +394,9 @@ pub(super) fn spawn_entity(
     if let Some(n) = name {
         cmd.insert(n);
     }
-    if let Some(t) = transform {
+    if transform.is_some() || sprite.is_some() {
+        let mut t = transform.unwrap_or_default();
+        t.translation.z = depth;
         cmd.insert(t);
     }
     if let Some(mut s) = sprite {
@@ -493,6 +498,7 @@ pub(super) fn spawn_entity(
 pub(super) fn spawn_preview_entity(
     commands: &mut Commands,
     preview: &PreviewEntity,
+    depth: f32,
     images: &mut Assets<Image>,
     sprite_cache: &mut SpriteImageCache,
     diagnostics: &mut SpriteDiagnostics,
@@ -656,7 +662,9 @@ pub(super) fn spawn_preview_entity(
     if let Some(n) = name {
         cmd.insert(n);
     }
-    if let Some(t) = transform {
+    if transform.is_some() || sprite.is_some() {
+        let mut t = transform.unwrap_or_default();
+        t.translation.z = depth;
         cmd.insert(t);
     }
     if let Some(mut s) = sprite {

@@ -63,6 +63,16 @@ pub struct SpawnReport {
 /// are not traversed here. Nested descendants are instantiated via
 /// the generated-BSN route (`bsn_generated`), which emits `Children`.
 pub fn spawn_scene_asset(world: &mut World, doc: &SceneAssetDocument) -> SpawnReport {
+    spawn_scene_asset_observed(world, doc, |_| {})
+}
+
+/// Observe actual ECS identities in document order, without guessing by
+/// name and position (both can coincide for multiple sprites).
+pub fn spawn_scene_asset_observed(
+    world: &mut World,
+    doc: &SceneAssetDocument,
+    mut spawned: impl FnMut(Entity),
+) -> SpawnReport {
     let mut report = SpawnReport::default();
     for entity in &doc.entities {
         let mut bundle = SpawnFromDoc::default();
@@ -108,7 +118,7 @@ pub fn spawn_scene_asset(world: &mut World, doc: &SceneAssetDocument) -> SpawnRe
                 }
             }
         }
-        bundle.spawn_into(world, &entity.name);
+        spawned(bundle.spawn_into(world, &entity.name));
         report.entity_count += 1;
     }
     report
@@ -150,6 +160,11 @@ pub fn scene_asset_from_editor_scene_json(doc: &Value, logical_path: &str) -> Sc
             }
         })
         .collect();
+    let mut extension_data = std::collections::BTreeMap::new();
+    let key = editor_model::animation_clip::ANIMATION_CLIPS_KEY;
+    if let Some(clips) = doc.get(key) {
+        extension_data.insert(key.to_string(), clips.clone());
+    }
     SceneAssetDocument {
         asset_id: doc["scene_id"].as_str().expect("scene id").to_string(),
         logical_path: logical_path.to_string(),
@@ -160,7 +175,7 @@ pub fn scene_asset_from_editor_scene_json(doc: &Value, logical_path: &str) -> Sc
         exposed_properties: Vec::new(),
         metadata: Default::default(),
         layers: Vec::new(),
-        extension_data: Default::default(),
+        extension_data,
     }
 }
 
@@ -182,7 +197,7 @@ struct SpawnFromDoc {
 }
 
 impl SpawnFromDoc {
-    fn spawn_into(self, world: &mut World, fallback_name: &str) {
+    fn spawn_into(self, world: &mut World, fallback_name: &str) -> Entity {
         let name = self
             .name
             .unwrap_or_else(|| Name::new(fallback_name.to_string()));
@@ -235,6 +250,7 @@ impl SpawnFromDoc {
             // origin from this entity's spawn transform.
             entity.insert(EnemyOrigin(spawn_x));
         }
+        entity.id()
     }
 }
 
