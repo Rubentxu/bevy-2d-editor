@@ -149,7 +149,10 @@ fn passport_evidence_derives_from_predicates() {
     // TASK-804 adds `world.generate` (138): the existing seeded
     // `world-generate` dispatch as the inventoried contract (no new
     // domain operation; host-delivered, no WebMcp surface).
-    assert_eq!(CAPABILITIES.len(), 138);
+    // TASK-805 adds `screen_flow.set_transition` (139): the
+    // screen-flow transition verb over the pure validate_config
+    // gate (host-delivered, no WebMcp surface).
+    assert_eq!(CAPABILITIES.len(), 139);
 }
 
 /// TASK-196: the WebMCP tool list is derived from the passports

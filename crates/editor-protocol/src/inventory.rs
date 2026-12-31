@@ -1944,6 +1944,26 @@ pub const CAPABILITIES: &[CapabilityEntry] = &[
         SURFACES_CLI_SDK_MCP_CODEMODE,
         &[],
     ),
+    // TASK-805: validate and change one declared screen-flow
+    // transition (the settings-over-pause escape edge) in a flow
+    // config file as the single inventoried contract behind the
+    // `screen-flow-set-transition` verb, which drives the pure
+    // `editor_model::screen_flow::validate_config` gate
+    // (TASK-630/778) — no new domain operation. The verb
+    // reads/writes host files, so it is `ExternalWrite`
+    // (`project.external-write`) and carries no WebMcp surface:
+    // in the browser the case is delivered to the host instead of
+    // gaining filesystem access.
+    proto(
+        "editor-cli",
+        "screen_flow.set_transition",
+        CapabilityStatus::Available,
+        "editor-application",
+        "editor-scene-cli screen-flow-set-transition",
+        CapabilityEffect::ExternalWrite,
+        SURFACES_CLI_SDK_MCP_CODEMODE,
+        &[],
+    ),
 ];
 
 /// JSON envelope rendered by [`inventory_json`].

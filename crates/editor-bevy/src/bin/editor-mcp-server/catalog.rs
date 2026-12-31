@@ -1026,6 +1026,30 @@ pub(crate) const GENERIC_OPS: &[GenericOp] = &[
             arg("out", "out", ArgKind::Str, false),
         ],
     ),
+    // TASK-805: validate and change one screen-flow transition
+    // through the shared dispatch (no `--project-dir`: the
+    // `screen-flow-set-transition` verb resolves its config path
+    // as given by the host caller). File-requiring and
+    // `ExternalWrite`, so `--read-only` servers deny it with
+    // `permission_denied` before dispatch.
+    op(
+        "screen_flow.set_transition",
+        "screen-flow-set-transition",
+        false,
+        &[
+            arg("config_path", "config", ArgKind::Str, true),
+            arg("from", "from", ArgKind::Str, true),
+            arg("event", "event", ArgKind::Str, true),
+            arg("to", "to", ArgKind::Str, true),
+            arg("kind", "kind", ArgKind::Str, true),
+            arg(
+                "expected_revision",
+                "expected-revision",
+                ArgKind::Str,
+                false,
+            ),
+        ],
+    ),
 ];
 
 /// Passport-derived effect label for descriptions/discovery.

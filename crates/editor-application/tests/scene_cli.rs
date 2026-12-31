@@ -436,7 +436,8 @@ fn capabilities_command_serves_task171_inventory() {
         // TASK-802 adds `localization.apply_batch` (84).
     // TASK-804 adds `world.generate` (85): the seeded
     // `world-generate` dispatch inventoried.
-    assert_eq!(cli_entries.len(), 85);
+    // TASK-805 adds `screen_flow.set_transition` (86).
+    assert_eq!(cli_entries.len(), 86);
     assert!(
         cli_entries
             .iter()
