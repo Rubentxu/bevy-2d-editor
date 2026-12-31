@@ -1,11 +1,11 @@
 ---
 id: TASK-798
 title: Ejecutar un caso de sprites mediante una operación Rust verificable
-status: In Progress
+status: Done
 assignee:
   - mcode-goal
 created_date: '2026-12-29T10:46:07Z'
-updated_date: '2026-12-31T06:51:41Z'
+updated_date: '2026-12-31T15:13:40Z'
 labels:
   - estudios-2d
   - agentes
@@ -61,3 +61,9 @@ Implementation evidence (branch mcode/task-798, worktree /var/tmp/mcode-798): cl
 
 ---
 <!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Receipts quick+contracts valid for HEAD 6fc5eb9812e0 tree 533a65920916; closed via scripts/backlog-close.mjs 2026-12-31. Integrator close on rebased tree head=6fc5eb9812e093ca478bf521544660afac96360b tree=533a659209165b2fe3ecd1ef670c61aed81207709cfdfb39bcd72696cd6682a5 over origin/main 89acb0a: pin union measured CAPABILITIES=133 passport, editor-cli served=80 scene_cli pin, capabilities.json 133/133 regen no-op, TS catalog+parity regenerated once to 133 (incl atlas.pack row); focal sprite_compose_export 4/4, mcp_stdio sprite 1/1+catalog-surface 1/1, sdk 1/1, code_mode data_plan 1/1+allowlist 1/1, protocol inventory 4+passport 11, sprite_cli 7+studio 2, mcp catalog bin 7, capability-consultation PASS 2301 assertions catalog133==golden; gates quick PASS attempt1, contracts PASS attempt2 complete RUST_TEST_THREADS=1 (attempt1 EAGAIN os11 sandbox-create in generators lane, 5 own orphans deleted, docker ps<0.1s) lane REAL opensandbox-provider-tests PASS executed=16 notRun=0; limits: WebMCP NOT_RUN by design/host-delivery (native project files, no WebMcp surface, no browser FS capability), pinned by channel-view discovery test
+<!-- SECTION:FINAL_SUMMARY:END -->
