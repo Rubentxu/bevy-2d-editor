@@ -1,9 +1,11 @@
 ---
 id: TASK-808
 title: Abrir la procedencia de una pieza reutilizable desde el resultado
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - mcode-goal
 created_date: '2026-12-29T10:46:09Z'
+updated_date: '2026-12-31T06:18:08Z'
 labels:
   - estudios-2d
   - procedural
@@ -37,3 +39,15 @@ Un responsable por tarea. Coordinar cambios compartidos antes de escribir. Mante
 - [ ] #2 Contrastar la consulta de procedencia con el recibo del agente y el artefacto materializado. Resolver conflictos por identidad y versión, sin crear un segundo registro ni exigir todos los niveles LEGO.
 - [ ] #3 Si falta una dependencia, señalarla por identidad. Una edición manual no se atribuye al generador y cambiar de vista no regenera ni escribe.
 <!-- AC:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+created: 2026-12-31T06:18:08Z
+
+---
+
+Claim mcode-goal on mcode/task-808 (worktree /var/tmp/mcode-808) for TASK-808 AC1-3. Reusing TASK-215/219/228/232/239/597; entry GalleryPanel.tsx. No push.
+
+---
+<!-- COMMENTS:END -->
