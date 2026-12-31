@@ -3,9 +3,11 @@ id: TASK-800
 title: >-
   Ejecutar un caso de contornos de colisión mediante una operación Rust
   verificable
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - mcode-goal
 created_date: '2026-12-29T10:46:07Z'
+updated_date: '2026-12-31T06:52:05Z'
 labels:
   - estudios-2d
   - agentes
