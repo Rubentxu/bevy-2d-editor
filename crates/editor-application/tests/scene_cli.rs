@@ -433,7 +433,8 @@ fn capabilities_command_serves_task171_inventory() {
     // `physics.simplify_rebake` (82). TASK-803 adds
     // `audio.render` (83): the existing `audio-render` dispatch
     // inventoried.
-    assert_eq!(cli_entries.len(), 83);
+        // TASK-802 adds `localization.apply_batch` (84).
+    assert_eq!(cli_entries.len(), 84);
     assert!(
         cli_entries
             .iter()
