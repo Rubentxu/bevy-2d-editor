@@ -1,11 +1,11 @@
 ---
 id: TASK-792
 title: Verificar los ocho niveles del paquete Linux tras editar un recurso
-status: In Progress
+status: Done
 assignee:
   - mcode-goal
 created_date: '2026-12-29T10:46:05Z'
-updated_date: '2026-12-30T12:22:03Z'
+updated_date: '2026-12-31T10:43:54Z'
 labels:
   - estudios-2d
   - lumi
@@ -62,3 +62,9 @@ Worker evidence (not closed; supervisor integrates with PipelineK receipts): bra
 
 ---
 <!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Receipts quick+contracts valid for HEAD 0cfdd8aa3e8a tree e03f78fe5080; closed via scripts/backlog-close.mjs 2026-12-31. HEAD 0cfdd8aa3e8a9c397f93488902d88a42f0c94fe6 treeKey e03f78fe50800b3796a75c4b9defec965398ed58b6a895d5d55ebb2963d66c22; quick SUCCESS run-1798701503-3730783-5fec57271c31d745 + contracts SUCCESS intento 3 run-1798711825-3378172-c88136c5c2fca28a (RUST_TEST_THREADS=1 en reintentos por EAGAIN de carga en lane opensandbox); lane opensandbox REAL 16/16 (generators 5 + code_mode 11); partial honesto de la tarea: not_run=24/absent=17 dominio TASK-638
+<!-- SECTION:FINAL_SUMMARY:END -->
