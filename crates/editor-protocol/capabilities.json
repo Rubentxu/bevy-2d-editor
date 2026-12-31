@@ -1125,6 +1125,22 @@
       "ui_only_surfaces": []
     },
     {
+      "id": "sprite.compose_export",
+      "api": "editor-cli",
+      "operation": "sprite.compose_export",
+      "status": "available",
+      "adapter": "editor-application",
+      "contract": "editor-scene-cli sprite-compose-export",
+      "effect": "external-write",
+      "surfaces": [
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
+    },
+    {
       "id": "selection.resolve",
       "api": "editor-cli",
       "operation": "selection.resolve",
@@ -3398,6 +3414,24 @@
         "sdk",
         "mcp",
         "web-mcp",
+        "code-mode"
+      ],
+      "exception": null,
+      "evidence": "pass",
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "sprite.compose_export",
+      "contract": "editor-scene-cli sprite-compose-export",
+      "effect": "external-write",
+      "required_permission": "project.external-write",
+      "surfaces": [
+        "cli",
+        "sdk",
+        "mcp",
         "code-mode"
       ],
       "exception": null,

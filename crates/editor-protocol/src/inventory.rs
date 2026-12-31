@@ -1020,6 +1020,28 @@ pub const CAPABILITIES: &[CapabilityEntry] = &[
         SURFACES_GUI_CLI_SDK_MCP_WEBMCP_CODEMODE,
         &[],
     ),
+    // TASK-798: the composed sprite case as ONE Rust operation —
+    // a single atomic `SpriteOp::Batch` transform over a frame
+    // selector plus the flattened export of one frame, guarded by
+    // the sidecar content revision and verified by an independent
+    // read-back (`sprite_cli::compose_export_sprite_frame` in
+    // `editor-application`, the same pure sprite core the WASM
+    // studio bridge drives, here headless over project files).
+    // No `WebMcp` surface: the operation reads/writes native
+    // project files, so in a browser session it is delivered to
+    // the host and never gains a filesystem capability (declared
+    // NOT_RUN on that surface, verified by channel view); the GUI
+    // composes through the existing `wasm_sprite_studio` bridge.
+    proto(
+        "editor-cli",
+        "sprite.compose_export",
+        CapabilityStatus::Available,
+        "editor-application",
+        "editor-scene-cli sprite-compose-export",
+        CapabilityEffect::ExternalWrite,
+        SURFACES_CLI_SDK_MCP_CODEMODE,
+        &[],
+    ),
     // TASK-247: semantic intent/selection contract. Resolution
     // is the pure `editor_model::semantic_selection` function;
     // the CLI spells it `selection-resolve`, and annotation

@@ -24,14 +24,14 @@ against each passport's derived `evidence` field; per-cell cause texts
 
 | Surface | available | ui-only | not-implemented |
 | --- | --- | --- | --- |
-| GUI | 63 | 28 | 40 |
-| CLI | 93 | 0 | 38 |
-| SDK server | 95 | 0 | 36 |
-| MCP | 99 | 0 | 32 |
-| WebMCP | 43 | 0 | 88 |
-| Code Mode | 100 | 0 | 31 |
+| GUI | 63 | 28 | 41 |
+| CLI | 94 | 0 | 38 |
+| SDK server | 96 | 0 | 36 |
+| MCP | 100 | 0 | 32 |
+| WebMCP | 43 | 0 | 89 |
+| Code Mode | 101 | 0 | 31 |
 
-Inventory entries: 131.
+Inventory entries: 132.
 
 ## Matrix
 
@@ -101,6 +101,7 @@ Inventory entries: 131.
 | `rig.add_instance` | available | editor-application | available | available | available | available | not-implemented | available | WebMCP: no WebMCP tool derived for this operation (passport declares no WebMcp surface) |
 | `rig.select_instance` | available | editor-application | available | available | available | available | not-implemented | available | WebMCP: no WebMCP tool derived for this operation (passport declares no WebMcp surface) |
 | `rig.set_instance_bone_rotation` | available | editor-application | available | available | available | available | available | available | — |
+| `sprite.compose_export` | available | editor-application | not-implemented | available | available | available | not-implemented | available | GUI: no GUI adapter wired for this operation (passport declares no Gui surface); WebMCP: no WebMCP tool derived for this operation (passport declares no WebMcp surface) |
 | `selection.resolve` | available | editor-application | not-implemented | available | available | not-implemented | not-implemented | not-implemented | GUI: no GUI adapter wired for this operation (passport declares no Gui surface); MCP: MCP/CodeMode not applicable: no MCP handler is wired for this op in editor-mcp-server (TASK-271 audit); CLI and the SDK persistent transport execute the shared scene-CLI dispatch; WebMCP: MCP/CodeMode not applicable: no MCP handler is wired for this op in editor-mcp-server (TASK-271 audit); CLI and the SDK persistent transport execute the shared scene-CLI dispatch; Code Mode: MCP/CodeMode not applicable: no MCP handler is wired for this op in editor-mcp-server (TASK-271 audit); CLI and the SDK persistent transport execute the shared scene-CLI dispatch |
 | `selection.annotate` | available | editor-application | not-implemented | available | available | not-implemented | not-implemented | not-implemented | GUI: no GUI adapter wired for this operation (passport declares no Gui surface); MCP: MCP/CodeMode not applicable: no MCP handler is wired for this op in editor-mcp-server (TASK-271 audit); CLI and the SDK persistent transport execute the shared scene-CLI dispatch; WebMCP: MCP/CodeMode not applicable: no MCP handler is wired for this op in editor-mcp-server (TASK-271 audit); CLI and the SDK persistent transport execute the shared scene-CLI dispatch; Code Mode: MCP/CodeMode not applicable: no MCP handler is wired for this op in editor-mcp-server (TASK-271 audit); CLI and the SDK persistent transport execute the shared scene-CLI dispatch |
 | `change_set.preview` | available | editor-application | not-implemented | available | available | not-implemented | not-implemented | not-implemented | GUI: no GUI adapter wired for this operation (passport declares no Gui surface); MCP: MCP/CodeMode not applicable: no MCP handler is wired for this op in editor-mcp-server (TASK-271 audit); CLI and the SDK persistent transport execute the shared scene-CLI dispatch; WebMCP: MCP/CodeMode not applicable: no MCP handler is wired for this op in editor-mcp-server (TASK-271 audit); CLI and the SDK persistent transport execute the shared scene-CLI dispatch; Code Mode: MCP/CodeMode not applicable: no MCP handler is wired for this op in editor-mcp-server (TASK-271 audit); CLI and the SDK persistent transport execute the shared scene-CLI dispatch |
@@ -204,7 +205,7 @@ objects must be byte-equal across service, CLI and MCP.
 | Studio | What exists | Gap (no PASS claimed) |
 | --- | --- | --- |
 | Rigging Studio | RigService (editor-application) + RigOp contract (editor-model) + Bevy runtime (TASK-237) | inventoried TASK-238 (13 rig.* entries); CLI/MCP/CodeMode executed, GUI bridge partial; WebMCP TASK-794 on exactly 3 ops (rig.get, rig.edit_clip_rotation_key, rig.set_instance_bone_rotation) via real-browser spec + shared golden; remaining 10 ops declared exception |
-| Sprite Studio | wasm_sprite_studio bridge; sprite_cli sidecar library; scene-cli sprite-* subcommands exist | GAP: zero inventory entries — no passport, no derived MCP/CodeMode/WebMCP tools |
+| Sprite Studio | wasm_sprite_studio bridge; sprite_cli sidecar library; scene-cli sprite-* subcommands exist | partially inventoried TASK-798: sprite.compose_export (1 entry) executed on CLI/SDK/MCP/CodeMode (tests/sprite_compose_export.rs, mcp_stdio, sdk_persistent_server, code_mode); WebMCP declared NOT_RUN (native project files delivered to host, no browser FS capability); remaining sprite-* verbs still uninventoried |
 | Atlas Studio | wasm_atlas_studio bridge; atlas_cli library; scene-cli atlas-* subcommands exist | GAP: zero inventory entries — no passport, no derived MCP/CodeMode/WebMCP tools |
 | World Workspace | editor-bevy WASM world bridge (create_world_wasm et al.) + WorldWorkspace GUI panel | GAP: no inventory entries — the bridge fns and the TopologyIssue/WorldSummary DTOs exist in production but no passport inventories them (TASK-277 removed the dead WorldApi trait rows) |
 | Logic Graph / Animation | SceneService logic/animation ops (TASK-193) | covered: inventoried logic.*/anim.*, CLI/SDK/MCP/CodeMode; WebMCP exception declared (TASK-196). No new gap |

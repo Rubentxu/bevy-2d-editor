@@ -196,7 +196,7 @@ STUDIO_AUDIT = [
     ("Rigging Studio", "RigService (editor-application) + RigOp contract (editor-model) + Bevy runtime (TASK-237)",
      "inventoried TASK-238 (13 rig.* entries); CLI/MCP/CodeMode executed, GUI bridge partial; WebMCP TASK-794 on exactly 3 ops (rig.get, rig.edit_clip_rotation_key, rig.set_instance_bone_rotation) via real-browser spec + shared golden; remaining 10 ops declared exception"),
     ("Sprite Studio", "wasm_sprite_studio bridge; sprite_cli sidecar library; scene-cli sprite-* subcommands exist",
-     "GAP: zero inventory entries — no passport, no derived MCP/CodeMode/WebMCP tools"),
+     "partially inventoried TASK-798: sprite.compose_export (1 entry) executed on CLI/SDK/MCP/CodeMode (tests/sprite_compose_export.rs, mcp_stdio, sdk_persistent_server, code_mode); WebMCP declared NOT_RUN (native project files delivered to host, no browser FS capability); remaining sprite-* verbs still uninventoried"),
     ("Atlas Studio", "wasm_atlas_studio bridge; atlas_cli library; scene-cli atlas-* subcommands exist",
      "GAP: zero inventory entries — no passport, no derived MCP/CodeMode/WebMCP tools"),
     ("World Workspace", "editor-bevy WASM world bridge (create_world_wasm et al.) + WorldWorkspace GUI panel",

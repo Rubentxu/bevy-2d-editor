@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 
 use editor_model::sprite::{
     BatchTransform, RgbaPixel, SpriteDocument, SpriteError, SpriteOp, apply_op,
+    batch_transform_op, sprite_revision,
 };
 use image::{DynamicImage, RgbaImage};
 
@@ -284,4 +285,356 @@ pub fn default_sidecar_path(png_out: &Path) -> PathBuf {
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| "sprite".to_string());
     png_out.with_file_name(format!("{stem}.sprite.json"))
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// Compose + export one frame in ONE batch request (TASK-798)
+// ─────────────────────────────────────────────────────────────────────────
+
+/// Request for [`compose_export_sprite_frame`] (TASK-798): the one
+/// domain request of the composed case — a batch transform over a
+/// frame selector plus the frame to export flattened.
+pub struct SpriteComposeExportRequest<'a> {
+    /// Project root; `sprite` and `png_out` must resolve inside it.
+    pub project_dir: &'a Path,
+    /// Sprite sidecar path (absolute inside the project, or
+    /// relative to `project_dir`).
+    pub sprite: &'a Path,
+    /// Batch transform applied to the selected frames.
+    pub transform: BatchTransform,
+    /// Frame selector: inclusive range `a-b` or list `a,b,c`.
+    pub frames: Option<&'a str>,
+    /// Tag name selector (the tag's inclusive frame range).
+    pub tag: Option<&'a str>,
+    /// Apply to every frame.
+    pub all: bool,
+    /// 0-based frame exported as the flattened PNG.
+    pub export_frame: usize,
+    /// Expected content revision ([`sprite_revision`]) of the
+    /// sidecar; a mismatch rejects before any write.
+    pub expected_revision: Option<&'a str>,
+    /// Output PNG path (absolute inside the project, or relative
+    /// to `project_dir`).
+    pub png_out: &'a Path,
+}
+
+/// Outcome of [`compose_export_sprite_frame`]: the written files
+/// plus the read-back-verified effect (pixels, durations,
+/// revisions), identical on every surface that forwards it.
+#[derive(Debug, Clone)]
+pub struct SpriteComposeExportOutcome {
+    /// Project-relative sprite reference (`/`-separated).
+    pub reference: String,
+    /// Content revision of the sidecar before the batch.
+    pub revision_before: String,
+    /// Content revision re-read from disk after the writes.
+    pub revision_after: String,
+    /// Frames the batch transform touched.
+    pub frames_transformed: usize,
+    /// Exported frame index.
+    pub export_frame: usize,
+    /// Canvas width in px.
+    pub width: u32,
+    /// Canvas height in px.
+    pub height: u32,
+    /// Per-frame durations (ms) of the re-read document.
+    pub durations_ms: Vec<u32>,
+    /// `revision_of_bytes` of the exported frame's flattened RGBA
+    /// bytes, verified against the independent read-back.
+    pub pixels_hash: String,
+    /// Sidecar path rewritten in place.
+    pub sidecar_path: PathBuf,
+    /// Flattened frame PNG path written.
+    pub png_path: PathBuf,
+}
+
+/// Rejections of [`compose_export_sprite_frame`] (TASK-798). Every
+/// variant is loud and — except a read-back mismatch after the
+/// writes landed, which is reported as an error and never as
+/// success — raised before any file is touched.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SpriteComposeExportError {
+    /// `expected_revision` does not match the sidecar's current
+    /// content revision; nothing was written.
+    RevisionConflict {
+        /// Project-relative sprite reference.
+        reference: String,
+        /// Revision the caller expected.
+        expected: String,
+        /// Revision the sidecar actually has.
+        actual: String,
+    },
+    /// The sprite sidecar does not exist inside the project.
+    OriginMissing {
+        /// Requested sidecar path.
+        path: PathBuf,
+        /// Why it is missing.
+        message: String,
+    },
+    /// `sprite` or `png_out` escapes the project root.
+    OutsideProject(String),
+    /// Caller input rejected (selector, transform target frames,
+    /// export frame, malformed sidecar).
+    InvalidInput(String),
+    /// Filesystem failure while resolving or writing.
+    Io(String),
+    /// The independent read-back disagrees with what was written.
+    ReadbackMismatch(String),
+}
+
+impl std::fmt::Display for SpriteComposeExportError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SpriteComposeExportError::RevisionConflict {
+                expected,
+                actual,
+                ..
+            } => write!(
+                f,
+                "revision conflict: expected {expected}, actual {actual}"
+            ),
+            SpriteComposeExportError::OriginMissing { path, message } => {
+                write!(f, "sprite origin missing ({}): {message}", path.display())
+            }
+            SpriteComposeExportError::OutsideProject(message) => {
+                write!(f, "output outside project: {message}")
+            }
+            SpriteComposeExportError::InvalidInput(message) => {
+                write!(f, "invalid input: {message}")
+            }
+            SpriteComposeExportError::Io(message) => write!(f, "sprite io error: {message}"),
+            SpriteComposeExportError::ReadbackMismatch(message) => {
+                write!(f, "sprite read-back mismatch: {message}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for SpriteComposeExportError {}
+
+fn encode_png_bytes(
+    width: u32,
+    height: u32,
+    pixels: &[RgbaPixel],
+) -> Result<Vec<u8>, SpriteComposeExportError> {
+    let mut raw = Vec::with_capacity(pixels.len() * 4);
+    for pixel in pixels {
+        raw.extend_from_slice(pixel);
+    }
+    let image = RgbaImage::from_raw(width, height, raw).ok_or_else(|| {
+        SpriteComposeExportError::InvalidInput(format!(
+            "cannot build {width}x{height} frame image from {} pixels",
+            pixels.len()
+        ))
+    })?;
+    let mut cursor = std::io::Cursor::new(Vec::new());
+    DynamicImage::ImageRgba8(image)
+        .write_to(&mut cursor, image::ImageFormat::Png)
+        .map_err(|e| {
+            SpriteComposeExportError::InvalidInput(format!("cannot encode frame PNG: {e}"))
+        })?;
+    Ok(cursor.into_inner())
+}
+
+/// Write both files through same-directory shadows first, then
+/// rename the PNG and finally the sidecar (the document of
+/// record): a failure while writing a shadow touches neither
+/// destination, and a failure at the sidecar rename leaves the
+/// previous sidecar intact (the PNG is derived, regenerable data).
+fn write_pair_atomic(
+    png_path: &Path,
+    png_bytes: &[u8],
+    sidecar_path: &Path,
+    sidecar_bytes: &[u8],
+) -> Result<(), SpriteComposeExportError> {
+    let shadow_for = |path: &Path| -> PathBuf {
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("file");
+        path.parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join(format!(".{name}.tmp-{}", std::process::id()))
+    };
+    let png_shadow = shadow_for(png_path);
+    let sidecar_shadow = shadow_for(sidecar_path);
+    let cleanup = |png_shadow: &Path, sidecar_shadow: &Path| {
+        let _ = std::fs::remove_file(png_shadow);
+        let _ = std::fs::remove_file(sidecar_shadow);
+    };
+    for path in [png_path, sidecar_path] {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| {
+                SpriteComposeExportError::Io(format!(
+                    "cannot create {}: {e}",
+                    parent.display()
+                ))
+            })?;
+        }
+    }
+    for (shadow, bytes) in [(&png_shadow, png_bytes), (&sidecar_shadow, sidecar_bytes)] {
+        if let Err(e) = std::fs::write(shadow, bytes) {
+            cleanup(&png_shadow, &sidecar_shadow);
+            return Err(SpriteComposeExportError::Io(format!(
+                "cannot write {}: {e}",
+                shadow.display()
+            )));
+        }
+    }
+    if let Err(e) = std::fs::rename(&png_shadow, png_path) {
+        cleanup(&png_shadow, &sidecar_shadow);
+        return Err(SpriteComposeExportError::Io(format!(
+            "cannot replace {}: {e}",
+            png_path.display()
+        )));
+    }
+    if let Err(e) = std::fs::rename(&sidecar_shadow, sidecar_path) {
+        let _ = std::fs::remove_file(&sidecar_shadow);
+        return Err(SpriteComposeExportError::Io(format!(
+            "cannot replace {}: {e}",
+            sidecar_path.display()
+        )));
+    }
+    Ok(())
+}
+
+fn flattened_bytes(pixels: &[RgbaPixel]) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(pixels.len() * 4);
+    for pixel in pixels {
+        bytes.extend_from_slice(pixel);
+    }
+    bytes
+}
+
+/// Compose selected frames with ONE atomic batch request and
+/// export one frame flattened (TASK-798): load the sidecar inside
+/// the project, guard it with the expected content revision,
+/// apply [`batch_transform_op`] on a clone, flatten the export
+/// frame, write the PNG + rewritten sidecar, then re-read the
+/// sidecar independently and verify pixels/durations/revision
+/// before reporting success. Every rejection before the writes
+/// leaves both files untouched; there is no GUI anywhere in this
+/// path (the same `SpriteOp::Batch` the WASM studio bridge
+/// commits, driven headlessly).
+pub fn compose_export_sprite_frame(
+    request: &SpriteComposeExportRequest<'_>,
+) -> Result<SpriteComposeExportOutcome, SpriteComposeExportError> {
+    use SpriteComposeExportError as E;
+    validate_batch_selector(
+        request.frames.is_some(),
+        request.tag.is_some(),
+        request.all,
+    )
+    .map_err(E::InvalidInput)?;
+    let root = std::fs::canonicalize(request.project_dir).map_err(|e| {
+        E::Io(format!(
+            "cannot resolve project root {}: {e}",
+            request.project_dir.display()
+        ))
+    })?;
+    let png_path = crate::atlas_cli::resolve_project_output(request.project_dir, request.png_out)
+        .map_err(|e| match e {
+            crate::atlas_cli::AtlasCliError::OutputOutsideProject { .. } => {
+                E::OutsideProject(e.to_string())
+            }
+            crate::atlas_cli::AtlasCliError::Io(message) => E::Io(message),
+            other => E::InvalidInput(other.to_string()),
+        })?;
+    let sprite_requested = if request.sprite.is_absolute() {
+        request.sprite.to_path_buf()
+    } else {
+        root.join(request.sprite)
+    };
+    let sprite_canon = std::fs::canonicalize(&sprite_requested).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            E::OriginMissing {
+                path: sprite_requested.clone(),
+                message: "sprite sidecar not found".to_string(),
+            }
+        } else {
+            E::Io(format!(
+                "cannot resolve sprite sidecar {}: {e}",
+                sprite_requested.display()
+            ))
+        }
+    })?;
+    let reference = sprite_canon
+        .strip_prefix(&root)
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .map_err(|_| {
+            E::OutsideProject(format!(
+                "sprite {} lies outside project root {}",
+                sprite_canon.display(),
+                root.display()
+            ))
+        })?;
+    let doc = load_sprite_sidecar(&sprite_canon).map_err(|e| match e {
+        SpriteCliError::Io(message) => E::Io(message),
+        other => E::InvalidInput(other.to_string()),
+    })?;
+    let revision_before = sprite_revision(&doc);
+    if let Some(expected) = request.expected_revision
+        && expected != revision_before
+    {
+        return Err(E::RevisionConflict {
+            reference: reference.clone(),
+            expected: expected.to_string(),
+            actual: revision_before.clone(),
+        });
+    }
+    let indices = resolve_batch_indices(
+        &doc,
+        request.frames,
+        request.tag,
+        request.all,
+    )
+    .map_err(E::InvalidInput)?;
+    doc.frame(request.export_frame)
+        .map_err(|e| E::InvalidInput(e.to_string()))?;
+    let mut composed = doc.clone();
+    let batch = batch_transform_op(&indices, request.transform);
+    apply_batch_op(&mut composed, &batch)
+        .map_err(|e| E::InvalidInput(e.to_string()))?;
+    let flat = composed
+        .flatten_frame(request.export_frame)
+        .map_err(|e| E::InvalidInput(e.to_string()))?;
+    let png_bytes = encode_png_bytes(composed.width, composed.height, &flat)?;
+    let sidecar_bytes = composed
+        .to_sidecar_json()
+        .map_err(|e| E::InvalidInput(e.to_string()))?
+        .into_bytes();
+    let expected_pixels_hash =
+        editor_model::revision::revision_of_bytes(&flattened_bytes(&flat));
+    write_pair_atomic(&png_path, &png_bytes, &sprite_canon, &sidecar_bytes)?;
+
+    // Independent read-back: reload from disk and verify the
+    // effect before any success is reported.
+    let readback = load_sprite_sidecar(&sprite_canon)
+        .map_err(|e| E::ReadbackMismatch(format!("re-read failed: {e}")))?;
+    let readback_pixels = readback
+        .flatten_frame(request.export_frame)
+        .map_err(|e| E::ReadbackMismatch(format!("re-read flatten failed: {e}")))?;
+    let readback_hash =
+        editor_model::revision::revision_of_bytes(&flattened_bytes(&readback_pixels));
+    let revision_after = sprite_revision(&readback);
+    if readback_hash != expected_pixels_hash || revision_after != sprite_revision(&composed) {
+        return Err(E::ReadbackMismatch(format!(
+            "read-back disagrees: pixels {readback_hash} vs {expected_pixels_hash}, \
+             revision {revision_after} vs {}",
+            sprite_revision(&composed)
+        )));
+    }
+    Ok(SpriteComposeExportOutcome {
+        reference,
+        revision_before,
+        revision_after,
+        frames_transformed: indices.len(),
+        export_frame: request.export_frame,
+        width: readback.width,
+        height: readback.height,
+        durations_ms: readback.frames.iter().map(|f| f.duration_ms).collect(),
+        pixels_hash: readback_hash,
+        sidecar_path: sprite_canon,
+        png_path,
+    })
 }

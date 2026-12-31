@@ -773,6 +773,25 @@ pub(crate) const GENERIC_OPS: &[GenericOp] = &[
             INC_SNAP,
         ],
     ),
+    // TASK-798 composed sprite case: ONE batch transform over a
+    // frame selector plus the flattened export frame, through the
+    // shared scene-CLI dispatch (`sprite-compose-export`); paths
+    // resolve inside the authorized project dir server-side.
+    op(
+        "sprite.compose_export",
+        "sprite-compose-export",
+        true,
+        &[
+            arg("sprite", "sprite", ArgKind::Str, true),
+            arg("op", "op", ArgKind::Str, true),
+            arg("frames", "frames", ArgKind::Str, false),
+            arg("tag", "tag", ArgKind::Str, false),
+            arg("all", "all", ArgKind::Bool, false),
+            arg("export_frame", "export-frame", ArgKind::UInt, true),
+            EXP_REV,
+            arg("png_out", "png-out", ArgKind::Str, true),
+        ],
+    ),
     // TASK-215 generator discovery (read-only): list installed
     // generators and describe one's parameter schema, through
     // the shared scene-CLI dispatch like every generic op above.

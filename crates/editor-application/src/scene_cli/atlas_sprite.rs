@@ -287,6 +287,47 @@ pub(super) enum AtlasSpriteCommand {
         #[arg(long)]
         output_dir: PathBuf,
     },
+    /// Compose frames with one atomic batch and export the second
+    /// frame flattened (TASK-798): loads the sprite sidecar inside
+    /// the project, guards it with `--expected-revision`, applies
+    /// the `--op` batch transform (one of `--frames`/`--tag`/`--all`)
+    /// through the pure sprite core, writes the flattened
+    /// `--export-frame` PNG and the rewritten sidecar, then re-reads
+    /// the sidecar and verifies pixels/durations/revision before
+    /// reporting success. Rejections write nothing.
+    SpriteComposeExport {
+        /// Project directory; `--sprite` and `--png-out` must stay
+        /// inside it.
+        #[arg(long)]
+        project_dir: PathBuf,
+        /// Sprite sidecar JSON inside the project (rewritten in
+        /// place with the composed frames).
+        #[arg(long)]
+        sprite: PathBuf,
+        /// Batch transform slug: `flip-h`, `flip-v`, `rotate-cw90`,
+        /// `rotate-ccw90` or `rotate-180`.
+        #[arg(long)]
+        op: String,
+        /// Frame selector: inclusive range `a-b` or list `a,b,c`.
+        #[arg(long)]
+        frames: Option<String>,
+        /// Tag name selector (the tag's inclusive frame range).
+        #[arg(long)]
+        tag: Option<String>,
+        /// Apply to every frame.
+        #[arg(long)]
+        all: bool,
+        /// Frame index to export flattened (0-based).
+        #[arg(long)]
+        export_frame: usize,
+        /// Expected content revision of the sprite sidecar (stale
+        /// revision rejects with `revision_conflict`).
+        #[arg(long)]
+        expected_revision: Option<String>,
+        /// Output flattened frame PNG path inside the project.
+        #[arg(long)]
+        png_out: PathBuf,
+    },
 }
 
 impl AtlasSpriteCommand {
@@ -300,6 +341,7 @@ impl AtlasSpriteCommand {
             AtlasSpriteCommand::SpriteImport { .. } => "sprite-import",
             AtlasSpriteCommand::SpriteBatch { .. } => "sprite-batch",
             AtlasSpriteCommand::SpriteToAtlas { .. } => "sprite-to-atlas",
+            AtlasSpriteCommand::SpriteComposeExport { .. } => "sprite-compose-export",
         }
     }
 }
@@ -673,6 +715,75 @@ pub(super) fn run_atlas_sprite_command(command: AtlasSpriteCommand) -> Result<Ou
                 "sources": outcome.source_count,
             })))
         }
+        AtlasSpriteCommand::SpriteComposeExport {
+            project_dir,
+            sprite,
+            op,
+            frames,
+            tag,
+            all,
+            export_frame,
+            expected_revision,
+            png_out,
+        } => {
+            let transform = crate::sprite_cli::parse_batch_transform(&op).map_err(invalid_input)?;
+            let request = crate::sprite_cli::SpriteComposeExportRequest {
+                project_dir: &project_dir,
+                sprite: &sprite,
+                transform,
+                frames: frames.as_deref(),
+                tag: tag.as_deref(),
+                all,
+                export_frame,
+                expected_revision: expected_revision.as_deref(),
+                png_out: &png_out,
+            };
+            let outcome = crate::sprite_cli::compose_export_sprite_frame(&request)
+                .map_err(sprite_compose_export_error)?;
+            Ok(Outcome::Json(json!({
+                "ok": true,
+                "command": "sprite-compose-export",
+                "reference": outcome.reference,
+                "revision_before": outcome.revision_before,
+                "revision_after": outcome.revision_after,
+                "frames_transformed": outcome.frames_transformed,
+                "export_frame": outcome.export_frame,
+                "width": outcome.width,
+                "height": outcome.height,
+                "durations_ms": outcome.durations_ms,
+                "pixels_hash": outcome.pixels_hash,
+                "sidecar_path": outcome.sidecar_path.display().to_string(),
+                "png_path": outcome.png_path.display().to_string(),
+            })))
+        }
+    }
+}
+
+/// Map compose-export rejections (TASK-798) onto the same shared
+/// CLI vocabulary as sprite-to-atlas: stale expected revision ->
+/// `revision_conflict` (exit 4), removed origin -> `not_found`
+/// (exit 3), everything else -> `invalid_input` (exit 5). Nothing
+/// was written on any rejection.
+fn sprite_compose_export_error(error: crate::sprite_cli::SpriteComposeExportError) -> CliError {
+    use crate::sprite_cli::SpriteComposeExportError as E;
+    use crate::scene_service::SemanticError;
+    match error {
+        E::RevisionConflict {
+            reference,
+            expected,
+            actual,
+        } => CliError::Semantic(SemanticError::RevisionConflict {
+            path: reference,
+            expected,
+            actual: Some(actual),
+        }),
+        E::OriginMissing { path, message } => {
+            CliError::Semantic(SemanticError::NotFound(format!(
+                "{}: {message}",
+                path.display()
+            )))
+        }
+        other => invalid_input(other.to_string()),
     }
 }
 
