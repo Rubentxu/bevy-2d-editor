@@ -2012,3 +2012,216 @@ fn mcp_sprite_compose_export_parity_denials_and_read_only() {
     assert_eq!(std::fs::read(&png_path).unwrap(), good_png);
     ro.shutdown();
 }
+
+// TASK-800: the collision-contour case over the MCP channel —
+// tools/list discovery (contract/effect/permission annotation),
+// the same simplify+rebake footprint as the Rust-service oracle,
+// stale revision / invalid tolerance denials with zero writes,
+// and the --read-only permission denial.
+
+fn physics800_state() -> editor_model::physics::PhysicsStudioState {
+    use editor_model::geometry::{FillRule, Silhouette};
+    use editor_model::physics::{
+        AuthoredCollider, BakeOptions, ColliderRole, ColliderSource, CollisionFilter, LAYER_PLAYER,
+        PhysicsMaterial, PhysicsStudioState,
+    };
+    let v = editor_model::document::Vec2::new;
+    let pts = vec![
+        v(0.0, 0.0),
+        v(1.0, 0.0),
+        v(2.0, 0.0),
+        v(3.0, 0.0),
+        v(4.0, 0.0),
+        v(4.0, 1.0),
+        v(4.0, 2.0),
+        v(3.0, 2.0),
+        v(2.0, 2.0),
+        v(2.0, 3.0),
+        v(2.0, 4.0),
+        v(1.0, 4.0),
+        v(0.0, 4.0),
+        v(0.0, 2.0),
+    ];
+    let sil = Silhouette {
+        contours: vec![pts],
+        fill_rule: FillRule::NonZero,
+    };
+    let collider = AuthoredCollider::bake(
+        StableId::new("hero-collider"),
+        None,
+        ColliderRole::Solid,
+        PhysicsMaterial::default(),
+        CollisionFilter::permissive(LAYER_PLAYER).unwrap(),
+        ColliderSource::Silhouette(sil),
+        BakeOptions {
+            simplify_tolerance: None,
+            decompose_convex: true,
+        },
+    )
+    .unwrap();
+    let mut state = PhysicsStudioState::default();
+    state.add_collider(collider).unwrap();
+    state
+}
+
+fn physics800_seed(project: &Path) -> String {
+    use editor_application::scene_cli::execute;
+    use editor_bevy::operation_log::ProcessorApply;
+    let pd = project.to_str().unwrap();
+    let run = |args: &[&str]| -> Value {
+        let out = execute(args.iter().map(|x| x.to_string()).collect(), ProcessorApply);
+        assert_eq!(out.exit_code, 0, "{args:?}: {}", out.stderr);
+        serde_json::from_str(&out.stdout).unwrap()
+    };
+    run(&[
+        "create",
+        "--project-dir",
+        pd,
+        "--path",
+        "scenes/main.scene.json",
+        "--scene-id",
+        "main",
+        "--name",
+        "Main",
+    ]);
+    let set = run(&[
+        "physics-set",
+        "--project-dir",
+        pd,
+        "--path",
+        "scenes/main.scene.json",
+        "--state",
+        &serde_json::to_string(&physics800_state()).unwrap(),
+    ]);
+    set["revision"].as_str().unwrap().to_string()
+}
+
+#[test]
+fn mcp_physics_simplify_rebake_parity_denials_and_read_only() {
+    let tmp = TempDir::new("physics800");
+    let project = tmp.path().join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let revision = physics800_seed(&project);
+    let scene_file = project.join("scenes/main.scene.json");
+
+    // Independent Rust-service oracle for the same case.
+    let mut oracle_state = physics800_state();
+    let oracle_fp = oracle_state
+        .simplify_and_rebake(&StableId::new("hero-collider"), 0.1)
+        .unwrap();
+
+    let args = |expected_revision: &str, tolerance: f64| {
+        json!({
+            "path": "scenes/main.scene.json",
+            "collider": "hero-collider",
+            "tolerance": tolerance,
+            "expected_revision": expected_revision,
+        })
+    };
+
+    let mut client = McpClient::spawn(&project);
+    handshake(&mut client);
+
+    // Discovery: derived tool carries its passport annotation.
+    let listed = client.request("tools/list", json!({}));
+    let tool = listed["tools"]
+        .as_array()
+        .expect("tools array")
+        .iter()
+        .find(|t| t["name"] == "physics.simplify_rebake")
+        .expect("physics.simplify_rebake is listed");
+    let description = tool["description"].as_str().unwrap();
+    assert!(
+        description.contains(
+            "[catalog: physics.simplify_rebake; effect: external-write; \
+             permission: project.external-write]"
+        ),
+        "discovery annotation: {description}"
+    );
+    let required = tool["inputSchema"]["required"].as_array().unwrap();
+    for name in ["path", "collider", "tolerance"] {
+        assert!(
+            required.iter().any(|r| r == &json!(name)),
+            "inputSchema must require {name}: {tool}"
+        );
+    }
+
+    // Happy path: same footprint as the oracle.
+    let result = client.call("physics.simplify_rebake", args(&revision, 0.1));
+    assert_eq!(result["ok"], true, "{result}");
+    assert_eq!(result["command"], "physics-simplify-rebake");
+    assert_eq!(
+        result["footprint"]["bake_hash"], oracle_fp.bake_hash,
+        "{result}"
+    );
+    assert_eq!(
+        result["footprint"]["total_area"].as_f64().unwrap(),
+        f64::from(oracle_fp.total_area)
+    );
+    assert_eq!(
+        result["footprint"]["vertex_count"].as_u64().unwrap(),
+        oracle_fp.vertex_count as u64
+    );
+    let good_bytes = std::fs::read(&scene_file).unwrap();
+
+    // Denials: stale revision and invalid tolerance refuse with
+    // equivalent codes and zero writes.
+    let stale = client.call_error("physics.simplify_rebake", args(&"0".repeat(64), 0.1));
+    assert_eq!(stale["error"]["code"], "revision_conflict", "{stale}");
+    let invalid = client.call_error("physics.simplify_rebake", args(&revision, -1.0));
+    assert_eq!(invalid["error"]["code"], "invalid_input", "{invalid}");
+    let ghost = client.call_error(
+        "physics.simplify_rebake",
+        json!({
+            "path": "scenes/main.scene.json",
+            "collider": "ghost",
+            "tolerance": 0.1,
+            "expected_revision": revision,
+        }),
+    );
+    assert!(
+        !ghost["error"]["code"].as_str().unwrap().is_empty(),
+        "unknown collider refused: {ghost}"
+    );
+    assert_eq!(
+        std::fs::read(&scene_file).unwrap(),
+        good_bytes,
+        "denials write nothing"
+    );
+    client.shutdown();
+
+    // Independent read-back (separate in-process lane): the stored
+    // state equals the Rust-service oracle state exactly.
+    {
+        use editor_application::scene_cli::execute;
+        use editor_bevy::operation_log::ProcessorApply;
+        let pd = project.to_str().unwrap();
+        let out = execute(
+            vec![
+                "physics-get".to_string(),
+                "--project-dir".to_string(),
+                pd.to_string(),
+                "--path".to_string(),
+                "scenes/main.scene.json".to_string(),
+            ],
+            ProcessorApply,
+        );
+        assert_eq!(out.exit_code, 0, "{}", out.stderr);
+        let envelope: Value = serde_json::from_str(&out.stdout).unwrap();
+        let stored: editor_model::physics::PhysicsStudioState =
+            serde_json::from_value(envelope["state"].clone()).unwrap();
+        assert_eq!(stored, oracle_state, "MCP effect == oracle state");
+    }
+
+    // Permission denial: a --read-only server refuses the write
+    // before anything runs; the scene stays byte-identical.
+    let mut readonly = McpClient::spawn_with(&project, &["--read-only"]);
+    handshake(&mut readonly);
+    let denied = readonly.call_error("physics.simplify_rebake", args(&revision, 0.1));
+    assert_eq!(denied["error"]["code"], "permission_denied", "{denied}");
+    assert_eq!(
+        std::fs::read(&scene_file).unwrap(),
+        good_bytes,
+        "read-only denial writes nothing"
+    );
+}

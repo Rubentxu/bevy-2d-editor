@@ -1415,3 +1415,152 @@ fn tape_refuses_tampered_bake_and_invalid_probe() {
         Err(PhysicsError::InvalidShape(_))
     ));
 }
+
+// ── TASK-800: simplify one contour + recalculate geometry ──
+
+/// L-shaped contour (area 12: 4x2 foot + 2x2 post) with redundant
+/// collinear points on every edge: simplification at tolerance 0.1
+/// must drop them all, keeping exactly the 6 corners.
+fn redundant_l_state(decompose: bool) -> PhysicsStudioState {
+    let pts = vec![
+        v(0.0, 0.0),
+        v(1.0, 0.0),
+        v(2.0, 0.0),
+        v(3.0, 0.0),
+        v(4.0, 0.0),
+        v(4.0, 1.0),
+        v(4.0, 2.0),
+        v(3.0, 2.0),
+        v(2.0, 2.0),
+        v(2.0, 3.0),
+        v(2.0, 4.0),
+        v(1.0, 4.0),
+        v(0.0, 4.0),
+        v(0.0, 2.0),
+    ];
+    let sil = Silhouette {
+        contours: vec![pts],
+        fill_rule: FillRule::NonZero,
+    };
+    let collider = AuthoredCollider::bake(
+        StableId::new("hero-collider"),
+        None,
+        ColliderRole::Solid,
+        PhysicsMaterial::default(),
+        CollisionFilter::permissive(LAYER_PLAYER).unwrap(),
+        ColliderSource::Silhouette(sil),
+        BakeOptions {
+            simplify_tolerance: None,
+            decompose_convex: decompose,
+        },
+    )
+    .unwrap();
+    let mut state = PhysicsStudioState::default();
+    state.add_collider(collider).unwrap();
+    state
+}
+
+#[test]
+fn simplify_and_rebake_simplifies_contour_and_recalculates_atomically() {
+    let mut state = redundant_l_state(true);
+    let id = StableId::new("hero-collider");
+    let before_hash = state.get_collider(&id).unwrap().bake_hash.clone();
+
+    let footprint = state.simplify_and_rebake(&id, 0.1).unwrap();
+
+    // Source contour actually simplified: 14 redundant points -> 6 corners.
+    let after = state.get_collider(&id).unwrap();
+    let contours = after.source_contours();
+    assert_eq!(contours.len(), 1);
+    assert_eq!(
+        contours[0].len(),
+        6,
+        "collinear points dropped: {:?}",
+        contours[0]
+    );
+    assert!(
+        !after.is_stale(),
+        "rebaked snapshot matches simplified source"
+    );
+    // Bake-time simplification cleared: baked == simplified source.
+    assert_eq!(after.bake_options.simplify_tolerance, None);
+    // Footprint describes the committed snapshot exactly.
+    assert_eq!(footprint.collider, id);
+    assert_eq!(footprint.bake_hash, after.bake_hash);
+    // Redundant collinear points never changed the baked geometry:
+    // the hash survives while the authored contour shrinks.
+    assert_eq!(footprint.bake_hash, before_hash);
+    let mut areas = footprint.piece_areas.clone();
+    areas.sort_by(|a, b| a.total_cmp(b));
+    // Hertel-Mehlhorn's deterministic partition of this L.
+    assert_eq!(areas, vec![6.0, 6.0], "convex pieces of the L: {areas:?}");
+    assert!(approx(footprint.total_area, 12.0, 1e-4));
+    assert!(approx(after.area(), 12.0, 1e-4));
+    assert_eq!(
+        footprint.vertex_count,
+        after
+            .baked_polygons
+            .iter()
+            .map(|p| p.points.len())
+            .sum::<usize>()
+    );
+    for piece in &after.baked_polygons {
+        assert!(is_convex(&piece.points), "every baked piece is convex");
+    }
+    // One more read of the same state returns the same footprint hash:
+    // the operation is deterministic on the same revision.
+    let mut replay = redundant_l_state(true);
+    let replay_fp = replay.simplify_and_rebake(&id, 0.1).unwrap();
+    assert_eq!(replay_fp, footprint);
+    assert_eq!(replay, state);
+}
+
+#[test]
+fn simplify_and_rebake_refusals_write_nothing() {
+    let id = StableId::new("hero-collider");
+
+    // Negative tolerance: typed refusal, state byte-identical.
+    let mut state = redundant_l_state(true);
+    let before = state.clone();
+    assert!(matches!(
+        state.simplify_and_rebake(&id, -1.0),
+        Err(PhysicsError::InvalidTolerance(_))
+    ));
+    assert_eq!(state, before, "invalid tolerance mutates nothing");
+
+    // Collapsing tolerance: simplification fails loudly, state intact.
+    assert!(state.simplify_and_rebake(&id, 100.0).is_err());
+    assert_eq!(state, before, "collapsing simplification mutates nothing");
+
+    // Unknown collider.
+    assert!(matches!(
+        state.simplify_and_rebake(&StableId::new("ghost"), 0.1),
+        Err(PhysicsError::UnknownCollider(_))
+    ));
+    assert_eq!(state, before);
+
+    // Parametric sources have no contour to simplify.
+    let capsule = AuthoredCollider::bake(
+        StableId::new("capsule-1"),
+        None,
+        ColliderRole::Solid,
+        PhysicsMaterial::default(),
+        CollisionFilter::permissive(LAYER_PLAYER).unwrap(),
+        ColliderSource::Capsule {
+            a: v(0.0, 0.0),
+            b: v(2.0, 0.0),
+            radius: 0.5,
+            segments_per_cap: 4,
+        },
+        BakeOptions::default(),
+    )
+    .unwrap();
+    let mut pstate = PhysicsStudioState::default();
+    pstate.add_collider(capsule).unwrap();
+    let pbefore = pstate.clone();
+    assert!(matches!(
+        pstate.simplify_and_rebake(&StableId::new("capsule-1"), 0.1),
+        Err(PhysicsError::InvalidShape(_))
+    ));
+    assert_eq!(pstate, pbefore, "parametric refusal mutates nothing");
+}

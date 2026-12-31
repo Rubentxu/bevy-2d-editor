@@ -795,3 +795,136 @@ fn sdk_sprite_compose_export_matches_cli_and_rejects_stale() {
 
     close_and_expect_clean(&mut client);
 }
+
+/// TASK-800 (SDK channel): the collision-contour case over the
+/// persistent SDK transport runs the same in-process scene-CLI
+/// dispatch as the CLI binary — same footprint, exit codes and
+/// read-back effect; a stale revision rejects with exit 4 and
+/// no writes.
+#[test]
+fn sdk_physics_simplify_rebake_matches_cli_and_rejects_stale() {
+    use editor_model::geometry::{FillRule, Silhouette};
+    use editor_model::physics::{
+        AuthoredCollider, BakeOptions, ColliderRole, ColliderSource, CollisionFilter, LAYER_PLAYER,
+        PhysicsMaterial, PhysicsStudioState,
+    };
+
+    let project = TempDir::new("physics800");
+    let dir = project.path().to_path_buf();
+    let dir_str = dir.to_string_lossy().to_string();
+    let scene_path = "scenes/main.scene.json";
+
+    let v = editor_model::document::Vec2::new;
+    let pts = vec![
+        v(0.0, 0.0),
+        v(1.0, 0.0),
+        v(2.0, 0.0),
+        v(3.0, 0.0),
+        v(4.0, 0.0),
+        v(4.0, 1.0),
+        v(4.0, 2.0),
+        v(3.0, 2.0),
+        v(2.0, 2.0),
+        v(2.0, 3.0),
+        v(2.0, 4.0),
+        v(1.0, 4.0),
+        v(0.0, 4.0),
+        v(0.0, 2.0),
+    ];
+    let sil = Silhouette {
+        contours: vec![pts],
+        fill_rule: FillRule::NonZero,
+    };
+    let collider = AuthoredCollider::bake(
+        editor_model::ids::StableId::new("hero-collider"),
+        None,
+        ColliderRole::Solid,
+        PhysicsMaterial::default(),
+        CollisionFilter::permissive(LAYER_PLAYER).unwrap(),
+        ColliderSource::Silhouette(sil),
+        BakeOptions {
+            simplify_tolerance: None,
+            decompose_convex: true,
+        },
+    )
+    .unwrap();
+    let mut state = PhysicsStudioState::default();
+    state.add_collider(collider).unwrap();
+
+    // Independent Rust-service oracle.
+    let mut oracle_state = state.clone();
+    let oracle_fp = oracle_state
+        .simplify_and_rebake(&editor_model::ids::StableId::new("hero-collider"), 0.1)
+        .unwrap();
+
+    let mut client = SdkClient::spawn(&dir);
+    client.args_ok(vec![
+        "create".into(),
+        "--project-dir".into(),
+        dir_str.clone(),
+        "--path".into(),
+        scene_path.into(),
+        "--scene-id".into(),
+        "main".into(),
+        "--name".into(),
+        "Main".into(),
+    ]);
+    let set = client.args_ok(vec![
+        "physics-set".into(),
+        "--project-dir".into(),
+        dir_str.clone(),
+        "--path".into(),
+        scene_path.into(),
+        "--state".into(),
+        serde_json::to_string(&state).unwrap(),
+    ]);
+    let revision = set["revision"].as_str().unwrap().to_string();
+
+    let argv = |expected_revision: &str, tolerance: &str| {
+        vec![
+            "physics-simplify-rebake".to_string(),
+            "--project-dir".to_string(),
+            dir_str.clone(),
+            "--path".to_string(),
+            scene_path.to_string(),
+            "--collider".to_string(),
+            "hero-collider".to_string(),
+            "--tolerance".to_string(),
+            tolerance.to_string(),
+            "--expected-revision".to_string(),
+            expected_revision.to_string(),
+        ]
+    };
+
+    let env = client.args_ok(argv(&revision, "0.1"));
+    assert_eq!(env["command"], "physics-simplify-rebake");
+    assert_eq!(env["footprint"]["bake_hash"], oracle_fp.bake_hash, "{env}");
+    assert_eq!(
+        env["footprint"]["total_area"].as_f64().unwrap(),
+        f64::from(oracle_fp.total_area)
+    );
+    assert_eq!(
+        env["footprint"]["vertex_count"].as_u64().unwrap(),
+        oracle_fp.vertex_count as u64
+    );
+    let scene_file = dir.join(scene_path);
+    let good_bytes = std::fs::read(&scene_file).unwrap();
+
+    // Read-back over the same transport equals the oracle state.
+    let got = client.args_ok(vec![
+        "physics-get".into(),
+        "--project-dir".into(),
+        dir_str.clone(),
+        "--path".into(),
+        scene_path.into(),
+    ]);
+    let stored: PhysicsStudioState = serde_json::from_value(got["state"].clone()).unwrap();
+    assert_eq!(stored, oracle_state, "SDK read-back == oracle state");
+
+    // Stale revision + invalid tolerance: equivalent denials, no writes.
+    let (code, _, stderr) = client.args(argv(&"0".repeat(64), "0.1"));
+    assert_eq!(code, 4, "stale revision exit: {stderr}");
+    let (code, _, stderr) = client.args(argv(&revision, "-1"));
+    assert_eq!(code, 5, "invalid tolerance exit: {stderr}");
+    assert_eq!(std::fs::read(&scene_file).unwrap(), good_bytes);
+}

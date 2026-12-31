@@ -1994,3 +1994,158 @@ fn data_plan_sprite_compose_export_and_allowlist_denial() {
     );
     assert_eq!(load_sprite_sidecar(&sidecar2).unwrap(), fixture_doc());
 }
+
+/// TASK-800 (Code Mode channel): the collision-contour case as a
+/// Rust data-plan step — allowed through the catalog-derived
+/// `--allow-external-write` surface with the same footprint as
+/// the Rust-service oracle, and denied with zero writes when the
+/// tool is not in the allowlist (insufficient permission on this
+/// channel).
+#[test]
+fn data_plan_physics_simplify_rebake_and_allowlist_denial() {
+    use editor_application::scene_cli::execute;
+    use editor_bevy::operation_log::ProcessorApply;
+    use editor_model::geometry::{FillRule, Silhouette};
+    use editor_model::ids::StableId;
+    use editor_model::physics::{
+        AuthoredCollider, BakeOptions, ColliderRole, ColliderSource, CollisionFilter, LAYER_PLAYER,
+        PhysicsMaterial, PhysicsStudioState,
+    };
+
+    fn fixture_state() -> PhysicsStudioState {
+        let v = editor_model::document::Vec2::new;
+        let pts = vec![
+            v(0.0, 0.0),
+            v(1.0, 0.0),
+            v(2.0, 0.0),
+            v(3.0, 0.0),
+            v(4.0, 0.0),
+            v(4.0, 1.0),
+            v(4.0, 2.0),
+            v(3.0, 2.0),
+            v(2.0, 2.0),
+            v(2.0, 3.0),
+            v(2.0, 4.0),
+            v(1.0, 4.0),
+            v(0.0, 4.0),
+            v(0.0, 2.0),
+        ];
+        let sil = Silhouette {
+            contours: vec![pts],
+            fill_rule: FillRule::NonZero,
+        };
+        let collider = AuthoredCollider::bake(
+            StableId::new("hero-collider"),
+            None,
+            ColliderRole::Solid,
+            PhysicsMaterial::default(),
+            CollisionFilter::permissive(LAYER_PLAYER).unwrap(),
+            ColliderSource::Silhouette(sil),
+            BakeOptions {
+                simplify_tolerance: None,
+                decompose_convex: true,
+            },
+        )
+        .unwrap();
+        let mut state = PhysicsStudioState::default();
+        state.add_collider(collider).unwrap();
+        state
+    }
+
+    fn seed_project(root: &Path) -> (PathBuf, String) {
+        let pd = root.to_str().unwrap();
+        let run = |args: &[&str]| -> Value {
+            let out = execute(args.iter().map(|x| x.to_string()).collect(), ProcessorApply);
+            assert_eq!(out.exit_code, 0, "{args:?}: {}", out.stderr);
+            serde_json::from_str(&out.stdout).unwrap()
+        };
+        run(&[
+            "create",
+            "--project-dir",
+            pd,
+            "--path",
+            "scenes/main.scene.json",
+            "--scene-id",
+            "main",
+            "--name",
+            "Main",
+        ]);
+        let set = run(&[
+            "physics-set",
+            "--project-dir",
+            pd,
+            "--path",
+            "scenes/main.scene.json",
+            "--state",
+            &serde_json::to_string(&fixture_state()).unwrap(),
+        ]);
+        (
+            root.join("scenes/main.scene.json"),
+            set["revision"].as_str().unwrap().to_string(),
+        )
+    }
+
+    fn plan_value(revision: &str) -> Value {
+        json!({ "version": 1, "steps": [
+            { "id": "simplify", "tool": "physics.simplify_rebake", "args": {
+                "path": "scenes/main.scene.json",
+                "collider": "hero-collider",
+                "tolerance": 0.1,
+                "expected_revision": revision } },
+        ]})
+    }
+
+    // Independent Rust-service oracle.
+    let mut oracle_state = fixture_state();
+    let oracle_fp = oracle_state
+        .simplify_and_rebake(&StableId::new("hero-collider"), 0.1)
+        .unwrap();
+
+    // Happy path through the derived external-write allowlist.
+    let tmp = TempDir::new("plan-physics800");
+    let project = tmp.path().join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let (scene_file, revision) = seed_project(&project);
+    let plan = write_plan(tmp.path(), "physics-plan.json", &plan_value(&revision));
+    let run_res = run_data_plan(&project, &plan, &["--allow-external-write"], None);
+    assert_eq!(run_res.exit_code, 0, "envelope: {}", run_res.envelope);
+    assert_eq!(run_res.envelope["outcome"], "completed");
+    assert_eq!(run_res.envelope["mcp_calls"], 1);
+    let steps = run_res.envelope["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 1);
+    assert_eq!(steps[0]["ok"], json!(true), "{steps:?}");
+    assert_eq!(
+        steps[0]["result"]["footprint"]["bake_hash"], oracle_fp.bake_hash,
+        "Code Mode footprint == oracle: {steps:?}"
+    );
+    assert_eq!(
+        steps[0]["result"]["footprint"]["total_area"]
+            .as_f64()
+            .unwrap(),
+        f64::from(oracle_fp.total_area)
+    );
+    // Independent read-back: stored state equals the oracle state.
+    let stored_doc = std::fs::read_to_string(&scene_file).unwrap();
+    let stored_json: Value = serde_json::from_str(&stored_doc).unwrap();
+    let stored_state: PhysicsStudioState =
+        serde_json::from_value(stored_json["physics_studio"].clone()).unwrap();
+    assert_eq!(stored_state, oracle_state);
+
+    // Insufficient permission: tool absent from the allowlist is
+    // denied at the bridge and nothing is written.
+    let tmp2 = TempDir::new("plan-physics800-deny");
+    let project2 = tmp2.path().join("project");
+    std::fs::create_dir_all(&project2).unwrap();
+    let (scene_file2, revision2) = seed_project(&project2);
+    let before = std::fs::read(&scene_file2).unwrap();
+    let plan2 = write_plan(tmp2.path(), "physics-plan.json", &plan_value(&revision2));
+    let run2 = run_data_plan(&project2, &plan2, &["--allow-tool", "scene.get"], None);
+    assert_eq!(run2.exit_code, 4, "envelope: {}", run2.envelope);
+    assert_eq!(run2.envelope["outcome"], "program_error");
+    assert_eq!(run2.envelope["denied_calls"], 1);
+    assert_eq!(run2.envelope["mcp_calls"], 0);
+    let steps2 = run2.envelope["steps"].as_array().unwrap();
+    assert_eq!(steps2.len(), 1, "plan must stop at the denied step");
+    assert_eq!(steps2[0]["error"]["code"], "denied");
+    assert_eq!(std::fs::read(&scene_file2).unwrap(), before);
+}
