@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - mcode-goal
 created_date: '2026-12-29T10:46:07Z'
-updated_date: '2026-12-31T06:18:04Z'
+updated_date: '2026-12-31T06:51:41Z'
 labels:
   - estudios-2d
   - agentes
@@ -49,6 +49,15 @@ created: 2026-12-31T06:18:04Z
 ---
 
 Claimed by mcode-goal in worktree /var/tmp/mcode-798 on branch mcode/task-798 for TASK-798 implementation (AC1-3).
+
+---
+
+author: mcode-goal
+created: 2026-12-31T06:51:41Z
+
+---
+
+Implementation evidence (branch mcode/task-798, worktree /var/tmp/mcode-798): claim 4a09486, feat d7ddd42 (sprite_cli compose_export_sprite_frame + scene-cli sprite-compose-export + inventory passport sprite.compose_export + MCP generic tool + regenerated capabilities.json and parity matrix), tests 00e1a6c. Focal proof on this revision: sprite_compose_export 4 passed (Rust service + CLI happy, rejections service+CLI, discovery/WebMCP-NOT_RUN), mcp_stdio sprite test 1 passed, sdk_persistent_server sprite test 1 passed, code_mode data-plan sprite test 1 passed; regressions: editor-protocol inventory 4 + passport 11 passed, editor-mcp-server catalog 7 passed, sprite_cli 7 + sprite_studio_command 2 passed, scene_cli capabilities pin 1 passed, mcp catalog surface 1 passed. WebMCP declared NOT_RUN for this operation (native project files delivered to host; channel_view NotOnSurface/last-effect not-run pinned in tests). No PipelineK closing gates run here per delegation; task left In Progress for integrator close.
 
 ---
 <!-- COMMENTS:END -->
