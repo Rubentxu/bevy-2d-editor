@@ -50,11 +50,11 @@ use crate::principal::Principal;
 use crate::recipes::{
     DerivativeId, DerivativeRecord, OverrideCompatibility, Provenance, RecipeRegistry,
 };
+use crate::revision::revision_of_bytes;
 use crate::rig_studio::RigStudioState;
 use crate::scene_asset::{SceneAssetDefinitionStatus, SceneAssetDocument};
 use crate::scene_asset_catalog::SceneAssetCatalogEntry;
 use crate::scene_instance::SceneInstance;
-use crate::revision::revision_of_bytes;
 
 /// Which existing record a provenance view was built from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -314,9 +314,7 @@ pub fn provenance_from_scene_instance(
     view.asset_version_seen = Some(instance.asset_version_seen);
     view.override_count = instance.component_overrides.len() as u32;
     view.orphaned_override_count = instance.orphaned_component_overrides.len() as u32;
-    view.effective_attribution = if view.override_count > 0
-        || view.orphaned_override_count > 0
-    {
+    view.effective_attribution = if view.override_count > 0 || view.orphaned_override_count > 0 {
         EffectiveAttribution::HumanEdited
     } else {
         EffectiveAttribution::Authored
@@ -449,7 +447,11 @@ pub fn provenance_from_rig_instance(
     Some(view)
 }
 
-fn fill_rig_origin(view: &mut ReusableProvenance, origin: &CharacterOrigin, kit: Option<&KitInstallation>) {
+fn fill_rig_origin(
+    view: &mut ReusableProvenance,
+    origin: &CharacterOrigin,
+    kit: Option<&KitInstallation>,
+) {
     view.gallery_entry_id = origin.gallery_entry_id.clone();
     view.generator_id = Some(origin.kit_id.clone());
     view.kit_id = Some(origin.kit_id.clone());
@@ -733,8 +735,8 @@ fn contrast_receipt(
 mod tests {
     use super::*;
     use crate::character_blueprint::{
-        CharacterBlueprintParams, CharacterRecipe, generate_character_blueprint,
-        instantiate_character_from_recipe,
+        generate_character_blueprint, instantiate_character_from_recipe, CharacterBlueprintParams,
+        CharacterRecipe,
     };
     use crate::ids::{AssetId, SceneAssetLocalId};
     use crate::recipes::{
@@ -789,7 +791,10 @@ mod tests {
         assert_eq!(missing.asset_ref.as_deref(), Some("actors/hero"));
         assert_eq!(missing.missing_dependencies.len(), 1);
         assert_eq!(missing.missing_dependencies[0].identity, "actors/hero");
-        assert_eq!(missing.effective_attribution, EffectiveAttribution::HumanEdited);
+        assert_eq!(
+            missing.effective_attribution,
+            EffectiveAttribution::HumanEdited
+        );
         assert_eq!(missing.override_count, 1);
         assert_eq!(
             missing.open_source,
@@ -875,10 +880,7 @@ mod tests {
                 3,
             ))
             .unwrap();
-        registry.set_source(
-            AssetId::new("input/probe"),
-            b"input-bytes".to_vec(),
-        );
+        registry.set_source(AssetId::new("input/probe"), b"input-bytes".to_vec());
         let id = DerivativeId::new("deriv-probe");
         registry
             .register_derivative(DerivativeBinding {
@@ -936,9 +938,12 @@ mod tests {
                 "manual polish",
             )
             .unwrap();
-        let human = provenance_from_derivative(&registry, &id, None, None)
-            .expect("derivative present");
-        assert_eq!(human.effective_attribution, EffectiveAttribution::HumanEdited);
+        let human =
+            provenance_from_derivative(&registry, &id, None, None).expect("derivative present");
+        assert_eq!(
+            human.effective_attribution,
+            EffectiveAttribution::HumanEdited
+        );
         assert_eq!(human.human_author.as_deref(), Some("agent:probe-agent"));
         assert!(human.receipt.is_none());
         assert!(

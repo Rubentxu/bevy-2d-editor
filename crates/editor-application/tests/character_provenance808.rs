@@ -29,32 +29,32 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use editor_application::InMemoryProjectStore;
-use editor_application::RigService;
-use editor_application::extension::ExtensionRegistry;
-use editor_application::extension::generator::sandbox::{ArtifactReceipt, parameters_sha256_hex};
+use editor_application::extension::generator::sandbox::{parameters_sha256_hex, ArtifactReceipt};
 use editor_application::extension::generator::{
-    GenerateAndPublishRequest, GeneratorInput, GeneratorRegistry, PermissionGrants,
     derivative_receipt_asset_id, execute_and_publish, execute_candidate,
-    install_generator_from_dir, validate_derivative_receipt,
+    install_generator_from_dir, validate_derivative_receipt, GenerateAndPublishRequest,
+    GeneratorInput, GeneratorRegistry, PermissionGrants,
 };
 use editor_application::extension::kit::install_kit;
+use editor_application::extension::ExtensionRegistry;
 use editor_application::gallery::GalleryPreviewRequest;
 use editor_application::scene_service::SceneService;
-use editor_model::Principal;
-use editor_model::SceneDocument;
+use editor_application::InMemoryProjectStore;
+use editor_application::RigService;
 use editor_model::character_blueprint::CHARACTER_GENERATOR_ID;
 use editor_model::ids::AssetId;
 use editor_model::provenance::{
-    EffectiveAttribution, KitInstallation, OpenSourceTarget, ProvenanceReceiptSummary,
-    provenance_from_derivative, provenance_from_rig_instance,
+    provenance_from_derivative, provenance_from_rig_instance, EffectiveAttribution,
+    KitInstallation, OpenSourceTarget, ProvenanceReceiptSummary,
 };
 use editor_model::recipes::{
     DerivativeBinding, DerivativeId, RecipeDefinition, RecipeId, RecipeRegistry,
 };
 use editor_model::rig_contract::RigOp;
 use editor_model::time::Timestamp;
-use serde_json::{Value, json};
+use editor_model::Principal;
+use editor_model::SceneDocument;
+use serde_json::{json, Value};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -209,15 +209,12 @@ fn rig_provenance_kit_conflicts_and_missing_by_identity() {
     assert_eq!(view.conflicts[0].observed, "1.0.0");
     assert!(view.missing_dependencies.is_empty());
 
-    let unchecked = provenance_from_rig_instance(&state, &instance_id, None)
-        .expect("provenance unchecked");
+    let unchecked =
+        provenance_from_rig_instance(&state, &instance_id, None).expect("provenance unchecked");
     assert!(unchecked.conflicts.is_empty());
     assert!(unchecked.missing_dependencies.is_empty());
     assert!(
-        unchecked
-            .notes
-            .iter()
-            .any(|n| n.contains("not checked")),
+        unchecked.notes.iter().any(|n| n.contains("not checked")),
         "{:?}",
         unchecked.notes
     );
@@ -366,7 +363,10 @@ fn derivative_provenance_contrasts_receipt_and_materialized() {
     let before = serde_json::to_vec(&recipes).unwrap();
     let view = provenance_from_derivative(&recipes, &derivative, Some(&summary), Some(&kit))
         .expect("derivative provenance");
-    assert_eq!(view.generator_id.as_deref(), Some("gen.platformer.fragment"));
+    assert_eq!(
+        view.generator_id.as_deref(),
+        Some("gen.platformer.fragment")
+    );
     assert_eq!(view.effective_attribution, EffectiveAttribution::Generated);
     assert_eq!(
         view.materialized_sha256.as_deref(),
@@ -415,7 +415,10 @@ fn derivative_provenance_contrasts_receipt_and_materialized() {
         .unwrap();
     let human = provenance_from_derivative(&recipes, &derivative, None, Some(&kit))
         .expect("derivative provenance");
-    assert_eq!(human.effective_attribution, EffectiveAttribution::HumanEdited);
+    assert_eq!(
+        human.effective_attribution,
+        EffectiveAttribution::HumanEdited
+    );
     assert_eq!(human.human_author.as_deref(), Some("user"));
     assert_eq!(
         human.materialized_sha256.as_deref(),
