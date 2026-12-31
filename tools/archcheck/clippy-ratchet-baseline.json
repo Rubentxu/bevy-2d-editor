@@ -2814,14 +2814,6 @@
     {
       "mode": "native",
       "file": "crates/editor-model/src/sprite_illuminator.rs",
-      "lint": "clippy::needless_range_loop",
-      "max": 2,
-      "owner": "quality",
-      "reason": "pre-existing Clippy warning at TASK-736 baseline (base e03ba7c); shrink-only no-new-debt ratchet"
-    },
-    {
-      "mode": "native",
-      "file": "crates/editor-model/src/sprite_illuminator.rs",
       "lint": "clippy::too_many_arguments",
       "max": 2,
       "owner": "quality",

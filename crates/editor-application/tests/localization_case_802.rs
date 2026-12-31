@@ -195,11 +195,9 @@ struct Canon {
     probes: Vec<(String, String, String, String, Option<String>)>,
 }
 
-fn probe_specs() -> Vec<(
-    &'static str,
-    &'static str,
-    Vec<(&'static str, &'static str)>,
-)> {
+type ProbeSpec = (&'static str, &'static str, Vec<(&'static str, &'static str)>);
+
+fn probe_specs() -> Vec<ProbeSpec> {
     vec![
         ("hud.welcome", "es", vec![("player", "Ana")]),
         ("hud.welcome", "en-US", vec![("player", "Ana")]),

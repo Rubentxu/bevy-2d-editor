@@ -68,6 +68,7 @@ fn loc_invalid(message: String) -> CliError {
     CliError::Localization(LocalizationServiceError::InvalidInput(message))
 }
 
+#[allow(clippy::result_large_err)] // shared CliError: same dispatch signature as every scene_cli command
 fn read_file(path: &Path, label: &str) -> Result<String, CliError> {
     std::fs::read_to_string(path)
         .map_err(|e| loc_invalid(format!("cannot read {label} file {}: {e}", path.display())))
@@ -75,6 +76,7 @@ fn read_file(path: &Path, label: &str) -> Result<String, CliError> {
 
 /// Write `text` to `out` via a sibling temp file + rename, so a
 /// failed write never leaves a torn catalog behind.
+#[allow(clippy::result_large_err)] // shared CliError: same dispatch signature as every scene_cli command
 fn write_catalog(out: &Path, text: &str) -> Result<(), CliError> {
     let mut tmp_os = out.as_os_str().to_owned();
     tmp_os.push(format!(".tmp{}", std::process::id()));
