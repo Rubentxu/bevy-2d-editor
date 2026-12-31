@@ -1141,6 +1141,22 @@
       "ui_only_surfaces": []
     },
     {
+      "id": "physics.simplify_rebake",
+      "api": "editor-cli",
+      "operation": "physics.simplify_rebake",
+      "status": "available",
+      "adapter": "editor-application",
+      "contract": "editor-scene-cli physics-simplify-rebake",
+      "effect": "external-write",
+      "surfaces": [
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
+    },
+    {
       "id": "selection.resolve",
       "api": "editor-cli",
       "operation": "selection.resolve",
@@ -3442,6 +3458,24 @@
     {
       "id": "sprite.compose_export",
       "contract": "editor-scene-cli sprite-compose-export",
+      "effect": "external-write",
+      "required_permission": "project.external-write",
+      "surfaces": [
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "exception": null,
+      "evidence": "pass",
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "physics.simplify_rebake",
+      "contract": "editor-scene-cli physics-simplify-rebake",
       "effect": "external-write",
       "required_permission": "project.external-write",
       "surfaces": [
