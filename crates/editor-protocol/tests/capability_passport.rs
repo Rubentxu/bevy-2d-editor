@@ -129,7 +129,10 @@ fn passport_evidence_derives_from_predicates() {
     // RuntimeService contract (MCP+WebMCP+CodeMode surfaces).
     // TASK-810 adds `entity.templates` (131): the canonical entity
     // creation templates (composition + schema defaults) in Rust.
-    assert_eq!(CAPABILITIES.len(), 131);
+    // TASK-799 adds `atlas.pack` (132): the existing batch
+    // `atlas-pack` dispatch as the inventoried contract (no new
+    // domain operation; host-delivered, no WebMcp surface).
+    assert_eq!(CAPABILITIES.len(), 132);
 }
 
 /// TASK-196: the WebMCP tool list is derived from the passports

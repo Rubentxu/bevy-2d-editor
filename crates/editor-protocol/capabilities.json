@@ -2149,6 +2149,22 @@
         "code-mode"
       ],
       "ui_only_surfaces": []
+    },
+    {
+      "id": "atlas.pack",
+      "api": "editor-cli",
+      "operation": "atlas.pack",
+      "status": "available",
+      "adapter": "editor-application",
+      "contract": "editor-scene-cli atlas-pack",
+      "effect": "external-write",
+      "surfaces": [
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "ui_only_surfaces": []
     }
   ],
   "passports": [
@@ -4494,6 +4510,24 @@
       "contract": "editor-build-cli verify",
       "effect": "read",
       "required_permission": "project.read",
+      "surfaces": [
+        "cli",
+        "sdk",
+        "mcp",
+        "code-mode"
+      ],
+      "exception": null,
+      "evidence": "pass",
+      "declared": true,
+      "implemented": true,
+      "authorized": true,
+      "verified": true
+    },
+    {
+      "id": "atlas.pack",
+      "contract": "editor-scene-cli atlas-pack",
+      "effect": "external-write",
+      "required_permission": "project.external-write",
       "surfaces": [
         "cli",
         "sdk",

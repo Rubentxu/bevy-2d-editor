@@ -870,6 +870,28 @@ pub(crate) const GENERIC_OPS: &[GenericOp] = &[
         &[PATH, arg("flow", "flow", ArgKind::Json, true)],
     ),
     op("playground.snapshot", "playground-snapshot", true, &[PATH]),
+    // TASK-799: batch atlas packing through the shared dispatch
+    // (no `--project-dir`: the `atlas-pack` subcommand resolves
+    // its input/output directories as given by the host caller).
+    // File-requiring and `ExternalWrite`, so `--read-only` servers
+    // deny it with `permission_denied` before dispatch.
+    op(
+        "atlas.pack",
+        "atlas-pack",
+        false,
+        &[
+            arg("input_dir", "input-dir", ArgKind::Str, true),
+            arg("output_dir", "output-dir", ArgKind::Str, true),
+            arg("algorithm", "algorithm", ArgKind::Str, false),
+            arg("rotation", "rotation", ArgKind::Str, false),
+            arg("max_width", "max-width", ArgKind::UInt, false),
+            arg("max_height", "max-height", ArgKind::UInt, false),
+            arg("padding", "padding", ArgKind::UInt, false),
+            arg("extrude", "extrude", ArgKind::UInt, false),
+            arg("power_of_two", "power-of-two", ArgKind::Bool, false),
+            arg("no_trim", "no-trim", ArgKind::Bool, false),
+        ],
+    ),
 ];
 
 /// Passport-derived effect label for descriptions/discovery.

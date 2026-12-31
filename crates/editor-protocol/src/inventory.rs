@@ -1805,6 +1805,24 @@ pub const CAPABILITIES: &[CapabilityEntry] = &[
         SURFACES_CLI_SDK_MCP_CODEMODE,
         &[],
     ),
+    // TASK-799: batch atlas packing (`atlas_cli::pack_directory`
+    // over the pure `editor-model` packer, TASK-220) as the single
+    // inventoried contract behind the existing `atlas-pack`
+    // subcommand — no new domain operation. The batch reads PNG
+    // files and writes `plan.json` + sheet PNGs on the native host,
+    // so it is `ExternalWrite` (`project.external-write`) and
+    // carries no WebMcp surface: in the browser the case is
+    // delivered to the host instead of gaining filesystem access.
+    proto(
+        "editor-cli",
+        "atlas.pack",
+        CapabilityStatus::Available,
+        "editor-application",
+        "editor-scene-cli atlas-pack",
+        CapabilityEffect::ExternalWrite,
+        SURFACES_CLI_SDK_MCP_CODEMODE,
+        &[],
+    ),
 ];
 
 /// JSON envelope rendered by [`inventory_json`].
