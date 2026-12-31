@@ -38,13 +38,13 @@ pub use editor_model::plan_diagnostic::{
     PlanDiagnostic, PlanDiagnosticKind, PlanDiagnosticSeverity,
 };
 pub use inventory::{
-    CAPABILITIES, CapabilityChannelView, CapabilityEffect, CapabilityEntry,
+    CAPABILITIES, CapabilityAbsence, CapabilityChannelView, CapabilityEffect, CapabilityEntry,
     CapabilityInventoryFile, CapabilityPassport, CapabilityStatus, CapabilitySurface,
     CheckedEffect, CheckedOutcome, EvidenceStatus, INVENTORY_VERSION, MCP_NOT_APPLICABLE_PREFIX,
-    SessionAvailability, channel_coverage_errors, channel_view, derived_codemode_tools,
-    derived_mcp_tools, derived_webmcp_tools, inventory_file, inventory_json, mcp_tool_name_for,
-    passport_by_id, passport_for, passport_mcp_not_applicable, passports, validate_passports,
-    webmcp_tool_name_for,
+    SessionAvailability, capability_absence, channel_coverage_errors, channel_view,
+    derived_codemode_tools, derived_mcp_tools, derived_webmcp_tools, inventory_file,
+    inventory_json, mcp_tool_name_for, passport_by_id, passport_for, passport_mcp_not_applicable,
+    passports, validate_passports, webmcp_tool_name_for,
 };
 pub use lenses::{
     DEFAULT_LENS_LIMIT, LENS_DESCRIPTORS, LensDescriptor, LensItem, LensKind, LensQuery,
