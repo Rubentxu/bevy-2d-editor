@@ -1,12 +1,14 @@
 ---
 id: TASK-811
 title: Studio B01 | Integrar el parche nativo sin perder las operaciones de main
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-31T17:17:43Z'
+updated_date: '2026-12-31T22:26:01Z'
 labels:
-  - studio-nativo
+  - coord:claimed
   - studio-b01
+  - studio-nativo
 dependencies: []
 references:
   - docs/studio-consolidacion/DECISION.md
@@ -43,3 +45,16 @@ Entregar el cambio acotado y comparativa de ramas, arranque y resultados Rust. D
 - [ ] #1 Reproducir el caso real y su control sobre la misma revisión. Adjuntar comparativa de ramas, arranque y resultados Rust y distinguir PASS, FAIL y NOT_RUN.
 - [ ] #2 Comprobar regresiones de consumidores afectados según AGENTS.md, conservar originales y documentar cómo revertir. Verificar de forma independiente el destino y los recibos aplicables antes del cierre.
 <!-- DOD:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+author: codex-studio-16
+created: 2026-12-31T22:26:01Z
+
+---
+
+COORDINATION_EVENT_V1 {"actor":"codex-studio-16","at":"2026-12-31T22:13:04Z","claimId":"studio16-811","contractDigest":"sha256:02180ae18ca9244945ba80e2d8c966dd0f4742069fc462b1c2a1bcc328790d93","generation":1,"harness":"codex","id":"evt-eae2e31864544b678c75f9e47291c840","leaseUntil":"2027-01-01T00:03:04Z","originalStatus":"To Do","resources":["repo://Rubentxu/bevy-2d-editor/*"],"type":"CLAIM","v":1,"workingStatus":"In Progress"}
+
+---
+<!-- COMMENTS:END -->
