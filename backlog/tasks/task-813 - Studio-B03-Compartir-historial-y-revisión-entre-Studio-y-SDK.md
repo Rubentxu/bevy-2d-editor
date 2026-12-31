@@ -1,0 +1,47 @@
+---
+id: TASK-813
+title: Studio B03 | Compartir historial y revisión entre Studio y SDK
+status: To Do
+assignee: []
+created_date: '2026-12-31T17:18:14Z'
+labels:
+  - studio-nativo
+  - studio-b03
+dependencies:
+  - TASK-811
+references:
+  - docs/studio-consolidacion/DECISION.md
+  - docs/studio-consolidacion/ACEPTACION.md
+  - crates/editor-bevy/src/bin/play-window/studio.rs
+  - crates/editor-application/src/scene_service.rs
+  - crates/editor-application/src/changeset_service.rs
+  - crates/editor-model/src/transaction.rs
+  - docs/studio-consolidacion/paridad/B03.md
+priority: high
+ordinal: 813000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+Objetivo del especialista en transacciones. Sustituir la escritura y pila de posiciones privadas por SceneService, ChangeSetService y TransactionKernel. Mantener write_checked, extensiones y permisos. Sin migración de formato.
+
+Delegar solo esta tarea con base y destino acordados, permisos, presupuesto y reserva vigente de archivos y recursos. Revisar AGENTS.md y las referencias antes del primer cambio. Coordinar contratos compartidos con el supervisor. Detenerse ante conflicto de propiedad o cambio normativo. Sin publicación ni cierre delegado.
+
+Entregar el cambio acotado y prueba cruzada de revisiones, historial y hashes. Devolver al supervisor revisión, árbol, comandos, entorno, evidencias por criterio, fallos y siguiente paso. Un verificador independiente contrasta el recorrido sobre el candidato sin asumir el dictamen del autor.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 Arrastrar el suelo produce una única transacción. El SDK lee el nuevo valor, deshace y Studio refleja el anterior. Rehacer, guardar y reabrir conserva el valor y las extensiones.
+- [ ] #2 Cancelar un gesto restaura la vista sin avanzar la revisión ni crear historial. Dos recursos independientes conservan sus cambios.
+- [ ] #3 Control negativo. Un escritor con revisión obsoleta recibe conflicto identificable. Ni el archivo externo ni los derivados se sobrescriben. Recargar y repetir conscientemente funciona.
+- [ ] #4 Ensayar una corrección sobre la revisión vigente y cancelar. No cambia ningún byte. Una confirmación válida permite deshacer en otra superficie. Un segundo escritor desactualizado no modifica el estado.
+- [ ] #5 Verificar en la revisión candidata las filas activas de B03 de la matriz de paridad, incluido el control negativo. Adjuntar evidencia por ID. Una fila obligatoria no ejecutada mantiene abierto su criterio.
+<!-- AC:END -->
+
+## Definition of Done
+<!-- DOD:BEGIN -->
+- [ ] #1 Reproducir el caso real y su control sobre la misma revisión. Adjuntar prueba cruzada de revisiones, historial y hashes y distinguir PASS, FAIL y NOT_RUN.
+- [ ] #2 Comprobar regresiones de consumidores afectados según AGENTS.md, conservar originales y documentar cómo revertir. Verificar de forma independiente el destino y los recibos aplicables antes del cierre.
+<!-- DOD:END -->

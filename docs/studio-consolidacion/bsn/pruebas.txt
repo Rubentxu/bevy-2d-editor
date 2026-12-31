@@ -1,0 +1,45 @@
+Running tests/bsn_codegen_canonical_sample.rs
+test bsn_round_trip_enemy ... ok
+test bsn_round_trip_ground ... ok
+test bsn_round_trip_pickup ... ok
+test bsn_round_trip_player ... ok
+test regenerate_ground_bsn ... ok
+test regenerate_enemy_bsn ... ok
+test regenerate_player_bsn ... ok
+test regenerate_pickup_bsn ... ok
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+Running tests/bsn_roundtrip_corpus.rs
+test corpus_anchor_center_default_unknown_offset_and_known_offsets ... ok
+test corpus_duplicate_component_type_last_wins_in_ir ... ok
+test corpus_bare_identifier_value_is_rejected_not_dropped ... ok
+test corpus_external_bsn_text_imports_with_comments_and_bevy_calls ... ok
+test corpus_full_scene_roundtrip_preserves_semantics ... ok
+test corpus_ir_text_limits_kind_preserved_refs_and_patches_dropped ... ok
+test corpus_lossy_custom_relationships_orphans_and_field_path_dropped ... ok
+test corpus_string_escapes_roundtrip ... ok
+test corpus_unknown_component_non_object_values_passthrough ... ok
+test corpus_lossy_document_identity_and_overrides_dropped ... ok
+test corpus_unknown_editor_fields_preserved_in_json_and_bsn ... ok
+test corpus_lossy_editor_only_components_and_extra_fields_dropped ... ok
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+Running tests/bsn_ready.rs
+test ready_fires_for_descendants_before_root ... ok
+test generated_bsn_instantiates_and_ready_fires ... ok
+test queued_spawn_ready_after_async_image_loads ... ok
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+Running tests/rig_ik.rs
+test ik_pose_applied_in_bevy_reaches_target_and_matches_pure_fk ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+Running tests/rig_runtime.rs
+test two_instances_spawn_independently_with_distinct_poses ... ok
+test save_reopen_preserves_state_and_despawn_leaves_no_residue ... ok
+test clip_animation_matches_headless_sampling_and_events ... ok
+test preview_sync_reconciles_on_revision_advances_clips_and_keeps_last_good ... ok
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.34s
+Running tests/rig_slots.rs
+test shear_absorbed_in_bevy_global_transform ... ok
+test rejected_spawns_leave_world_untouched ... ok
+test repose_moves_slots_through_hierarchy ... ok
+test skin_swap_preserves_bone_entities_and_transforms ... ok
+test slots_spawn_under_bones_with_pure_affines_order_and_tint ... ok
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.21s

@@ -1,0 +1,135 @@
+﻿id;estado;efecto;gui;cli;sdk;mcp;web-mcp;code-mode;gui_nativa;contrato
+scene.create;available;external-write;Declarado;Declarado;Declarado;Declarado;Sin declarar;Declarado;Sin verificar;editor-scene-cli create
+scene.save;available;external-write;Declarado;Declarado;Declarado;Declarado;Sin declarar;Declarado;Sin verificar;editor-scene-cli save
+scene.open;available;read;Declarado;Declarado;Declarado;Sin declarar;Sin declarar;Sin declarar;Sin verificar;editor-scene-cli open
+scene.get;available;read;Declarado;Declarado;Declarado;Declarado;Declarado;Declarado;Sin verificar;editor-scene-cli get
+scene.list;available;read;Declarado;Declarado;Declarado;Declarado;Sin declarar;Declarado;Sin verificar;editor-scene-cli list
+capabilities.list;available;read;Sin declarar;Declarado;Declarado;Declarado;Declarado;Declarado;Sin verificar;editor-scene-cli capabilities.list
+scene.rename;available;external-write;Declarado;Declarado;Declarado;Declarado;Sin declarar;Declarado;Sin verificar;editor-scene-cli scene-rename
+entity.create;available;external-write;Declarado;Declarado;Declarado;Declarado;Declarado;Declarado;Sin verificar;editor-scene-cli entity-create
+entity.rename;available;external-write;Declarado;Declarado;Declarado;Declarado;Declarado;Declarado;Sin verificar;editor-scene-cli entity-rename
+entity.delete;available;external-write;Declarado;Declarado;Declarado;Declarado;Declarado;Declarado;Sin verificar;editor-scene-cli entity-delete
+entity.get;available;read;Declarado;Declarado;Declarado;Declarado;Declarado;Declarado;Sin verificar;editor-scene-cli entity-get
+entity.list;available;read;Declarado;Declarado;Declarado;Declarado;Declarado;Declarado;Sin verificar;editor-scene-cli entity-list
+entity.templates;available;read;Sin declarar;Declarado;Declarado;Declarado;Declarado;Declarado;Sin verificar;editor-scene-cli entity-templates
+entity.reparent;available;external-write;Declarado;Declarado;Declarado;Declarado;Declarado;Declarado;Sin verificar;editor-scene-cli entity-reparent
+component.add;available;external-write;Declarado;Declarado;Declarado;Declarado;Declarado;Declarado;Sin verificar;editor-scene-cli component-add
+component.remove;available;external-write;Declarado;Declarado;Declarado;Declarado;Declarado;Declarado;Sin verificar;editor-scene-cli component-remove
+component.set_field;available;external-write;Declarado;Declarado;Declarado;Declarado;Declarado;Declarado;Sin verificar;editor-scene-cli component-set-field
+component.set_field_multiple;available;external-write;Declarado;Declarado;Declarado;Declarado;Declarado;Declarado;Sin verificar;editor-scene-cli component-set-field-multiple
+component.schemas;available;read;Declarado;Declarado;Declarado;Declarado;Declarado;Declarado;Sin verificar;editor-scene-cli schemas-list
+instance.place;available;external-write;Declarado;Declarado;Declarado;Declarado;Sin declarar;Declarado;Sin verificar;editor-scene-cli instance-place
+instance.remove;available;external-write;Declarado;Declarado;Declarado;Declarado;Sin declarar;Declarado;Sin verificar;editor-scene-cli instance-remove
+asset.import;available;external-write;Declarado;Declarado;Declarado;Declarado;Sin declarar;Declarado;Sin verificar;editor-scene-cli asset-import
+asset.create;available;external-write;Declarado;Declarado;Declarado;Declarado;Sin declarar;Declarado;Sin verificar;editor-scene-cli asset-create
+asset.list;available;read;Declarado;Declarado;Declarado;Declarado;Sin declarar;Declarado;Sin verificar;editor-scene-cli asset-list
+asset.open;available;read;Declarado;Declarado;Declarado;Declarado;Declarado;Declarado;Sin verificar;editor-scene-cli asset-open
+asset.add_entity;available;external-write;Declarado;Declarado;Declarado;Declarado;Sin declarar;Declarado;Sin verificar;editor-scene-cli asset-add-entity
+asset.create_tile_layer;available;external-write;Declarado;Declarado;Declarado;Declarado;Declarado;Declarado;Sin verificar;editor-scene-cli asset-create-tile-layer
+asset.paint_tile;available;external-write;Declarado;Declarado;Declarado;Declarado;Declarado;Declarado;Sin verificar;editor-scene-cli asset-paint-tile
+asset.erase_tile;available;external-write;Declarado;Declarado;Declarado;Declarado;Declarado;Declarado;Sin verificar;editor-scene-cli asset-erase-tile
+logic.create;available;external-write;Declarado;Declarado;Declarado;Declarado;Sin declarar;Declarado;Sin verificar;editor-scene-cli logic-create
+logic.open;available;read;Declarado;Declarado;Declarado;Declarado;Declarado;Declarado;Sin verificar;editor-scene-cli logic-open
+logic.list;available;read;Declarado;Declarado;Declarado;Declarado;Sin declarar;Declarado;Sin verificar;editor-scene-cli logic-list
+logic.node_types;available;read;Declarado;Declarado;Declarado;Declarado;Sin declarar;Declarado;Sin verificar;editor-scene-cli logic-node-types
+logic.validate;available;read;Declarado;Declarado;Declarado;Declarado;Declarado;Declarado;Sin verificar;editor-scene-cli logic-validate
+logic.add_node;available;external-write;Declarado;Declarado;Declarado;Declarado;Sin declarar;Declarado;Sin verificar;editor-scene-cli logic-add-node
+logic.remove_node;available;external-write;Declarado;Declarado;Declarado;Declarado;Sin declarar;Declarado;Sin verificar;editor-scene-cli logic-remove-node
+logic.set_node_field;available;external-write;Declarado;Declarado;Declarado;Declarado;Sin declarar;Declarado;Sin verificar;editor-scene-cli logic-set-node-field
+logic.connect;available;external-write;Declarado;Declarado;Declarado;Declarado;Sin declarar;Declarado;Sin verificar;editor-scene-cli logic-connect
+logic.disconnect;available;external-write;Declarado;Declarado;Declarado;Declarado;Sin declarar;Declarado;Sin verificar;editor-scene-cli logic-disconnect
+logic.apply_command;available;external-write;Declarado;Declarado;Declarado;Declarado;Declarado;Declarado;Sin verificar;editor-scene-cli logic-apply
+logic.bind;available;external-write;Declarado;Declarado;Declarado;Declarado;Declarado;Declarado;Sin verificar;editor-scene-cli logic-bind
+logic.unbind;available;external-write;Declarado;Declarado;Declarado;Declarado;Sin declarar;Declarado;Sin verificar;editor-scene-cli logic-unbind
+anim.clip_upsert;available;external-write;Declarado;Declarado;Declarado;Declarado;Declarado;Declarado;Sin verificar;editor-scene-cli anim-clip-upsert
+anim.clip_remove;available;external-write;Declarado;Declarado;Declarado;Declarado;Sin declarar;Declarado;Sin verificar;editor-scene-cli anim-clip-remove
+anim.clip_rename;available;external-write;Declarado;Declarado;Declarado;Declarado;Sin declarar;Declarado;Sin verificar;editor-scene-cli anim-clip-rename
+anim.clip_list;available;read;Declarado;Declarado;Declarado;Declarado;Declarado;Declarado;Sin verificar;editor-scene-cli anim-clip-list
+anim.marker_add;available;external-write;Declarado;Declarado;Declarado;Declarado;Declarado;Declarado;Sin verificar;editor-scene-cli anim-marker-add
+anim.marker_remove;available;external-write;Declarado;Declarado;Declarado;Declarado;Sin declarar;Declarado;Sin verificar;editor-scene-cli anim-marker-remove
+anim.assign;available;external-write;Declarado;Declarado;Declarado;Declarado;Declarado;Declarado;Sin verificar;editor-scene-cli anim-assign
+generator.list;available;read;Sin declarar;Declarado;Declarado;Declarado;Sin declarar;Declarado;Sin verificar;editor-scene-cli generator-list
+generator.describe;available;read;Sin declarar;Declarado;Declarado;Declarado;Sin declarar;Declarado;Sin verificar;editor-scene-cli generator-describe
+rig.get;available;read;Declarado;Declarado;Declarado;Declarado;Declarado;Declarado;Sin verificar;editor-scene-cli rig-get
+rig.create;available;external-write;Declarado;Declarado;Declarado;Declarado;Sin declarar;Declarado;Sin verificar;RigOp::CreateFromTemplateSlug via editor-scene-cli rig-create
+rig.set_bone_rotation;available;external-write;Declarado;Declarado;Declarado;Declarado;Sin declarar;Declarado;Sin verificar;RigOp::SetBoneRotation via editor-scene-cli rig-set-bone-rotation
+rig.set_bone_translation;available;external-write;Declarado;Declarado;Declarado;Declarado;Sin declarar;Declarado;Sin verificar;RigOp::SetBoneTranslation via editor-scene-cli rig-set-bone-translation
+rig.set_ik_target;available;external-write;Declarado;Declarado;Declarado;Declarado;Sin declarar;Declarado;Sin verificar;RigOp::SetIkTarget via editor-scene-cli rig-set-ik-target
+rig.set_vertex_weight;available;external-write;Declarado;Declarado;Declarado;Declarado;Sin declarar;Declarado;Sin verificar;RigOp::SetVertexWeight via editor-scene-cli rig-set-vertex-weight
+rig.set_active_skin;available;external-write;Declarado;Declarado;Declarado;Declarado;Sin declarar;Declarado;Sin verificar;RigOp::SetActiveSkin via editor-scene-cli rig-set-active-skin
+rig.generate_walk_clip;available;external-write;Declarado;Declarado;Declarado;Declarado;Sin declarar;Declarado;Sin verificar;RigOp::GenerateWalkClip via editor-scene-cli rig-generate-walk-clip
+rig.set_active_clip;available;external-write;Declarado;Declarado;Declarado;Declarado;Sin declarar;Declarado;Sin verificar;RigOp::SetActiveClip via editor-scene-cli rig-set-active-clip
+rig.edit_clip_rotation_key;available;external-write;Declarado;Declarado;Declarado;Declarado;Declarado;Declarado;Sin verificar;RigOp::EditClipRotationKey via editor-scene-cli rig-edit-clip-rotation-key
+rig.add_instance;available;external-write;Declarado;Declarado;Declarado;Declarado;Sin declarar;Declarado;Sin verificar;RigOp::AddInstance via editor-scene-cli rig-add-instance
+rig.select_instance;available;external-write;Declarado;Declarado;Declarado;Declarado;Sin declarar;Declarado;Sin verificar;RigOp::SelectInstance via editor-scene-cli rig-select-instance
+rig.set_instance_bone_rotation;available;external-write;Declarado;Declarado;Declarado;Declarado;Declarado;Declarado;Sin verificar;RigOp::SetInstanceBoneRotation via editor-scene-cli rig-set-instance-bone-rotation
+sprite.compose_export;available;external-write;Sin declarar;Declarado;Declarado;Declarado;Sin declarar;Declarado;Sin verificar;editor-scene-cli sprite-compose-export
+selection.resolve;available;read;Sin declarar;Declarado;Declarado;Sin declarar;Sin declarar;Sin declarar;Sin verificar;editor-scene-cli subcommand
+selection.annotate;available;read;Sin declarar;Declarado;Declarado;Sin declarar;Sin declarar;Sin declarar;Sin verificar;editor-scene-cli subcommand
+change_set.preview;available;read;Sin declarar;Declarado;Declarado;Sin declarar;Sin declarar;Sin declarar;Sin verificar;editor-scene-cli subcommand
+discovery.query;available;read;Sin declarar;Declarado;Declarado;Declarado;Sin declarar;Declarado;Sin verificar;editor-scene-cli discovery-query
+change_set.apply;available;write;Sin declarar;Declarado;Declarado;Sin declarar;Sin declarar;Sin declarar;Sin verificar;editor-scene-cli subcommand
+change_set.reject;available;read;Sin declarar;Declarado;Declarado;Sin declarar;Sin declarar;Sin declarar;Sin verificar;editor-scene-cli subcommand
+discovery.plan;available;read;Sin declarar;Declarado;Declarado;Declarado;Sin declarar;Declarado;Sin verificar;editor-scene-cli discovery-plan
+gallery.list;available;read;Sin declarar;Declarado;Declarado;Declarado;Sin declarar;Declarado;Sin verificar;editor-scene-cli gallery-list
+gallery.describe;available;read;Sin declarar;Declarado;Declarado;Declarado;Sin declarar;Declarado;Sin verificar;editor-scene-cli gallery-describe
+gallery.preview;available;read;Sin declarar;Declarado;Declarado;Declarado;Sin declarar;Declarado;Sin verificar;editor-scene-cli gallery-preview
+gallery.instantiate;available;write;Sin declarar;Declarado;Declarado;Declarado;Sin declarar;Declarado;Sin verificar;editor-scene-cli gallery-instantiate
+gallery.remix;available;write;Sin declarar;Declarado;Declarado;Declarado;Sin declarar;Declarado;Sin verificar;editor-scene-cli gallery-remix
+playground.run;available;write;Declarado;Declarado;Declarado;Declarado;Declarado;Declarado;Sin verificar;editor-scene-cli playground-run
+playground.snapshot;available;read;Declarado;Declarado;Declarado;Declarado;Declarado;Declarado;Sin verificar;editor-scene-cli playground-snapshot
+editor-mcp.discover;available;read;Sin declarar;Sin declarar;Sin declarar;Declarado;Declarado;Declarado;Sin verificar;MCP tool discover
+editor-mcp.describe;available;read;Sin declarar;Sin declarar;Sin declarar;Declarado;Declarado;Declarado;Sin verificar;MCP tool describe
+editor-mcp.inspect;available;read;Sin declarar;Sin declarar;Sin declarar;Declarado;Declarado;Declarado;Sin verificar;MCP tool inspect
+editor-mcp.scene.create;available;external-write;Declarado;Declarado;Declarado;Declarado;Sin declarar;Declarado;Sin verificar;MCP tool scene.create
+editor-mcp.scene.get;available;read;Declarado;Declarado;Declarado;Declarado;Declarado;Declarado;Sin verificar;MCP tool scene.get
+editor-mcp.scene.save;available;external-write;Declarado;Declarado;Declarado;Declarado;Sin declarar;Declarado;Sin verificar;MCP tool scene.save
+editor-mcp.scene.list;available;read;Declarado;Declarado;Declarado;Declarado;Sin declarar;Declarado;Sin verificar;MCP tool scene.list
+editor-sdk.persistent-transport;available;write;Sin declarar;Sin declarar;Declarado;Sin declarar;Sin declarar;Sin declarar;Sin verificar;registered entry point
+editor-sdk.runtime-session;available;write;Sin declarar;Sin declarar;Declarado;Sin declarar;Sin declarar;Sin declarar;Sin verificar;registered entry point
+editor-mcp.runtime.launch;available;write;Sin declarar;Sin declarar;Sin declarar;Declarado;Declarado;Declarado;Sin verificar;MCP tool runtime.launch
+editor-mcp.runtime.inspect;available;read;Sin declarar;Sin declarar;Sin declarar;Declarado;Declarado;Declarado;Sin verificar;MCP tool runtime.inspect
+editor-mcp.runtime.step;available;write;Sin declarar;Sin declarar;Sin declarar;Declarado;Declarado;Declarado;Sin verificar;MCP tool runtime.step
+editor-mcp.runtime.tape;available;write;Sin declarar;Sin declarar;Sin declarar;Declarado;Declarado;Declarado;Sin verificar;MCP tool runtime.tape
+editor-mcp.runtime.batch;available;write;Sin declarar;Sin declarar;Sin declarar;Declarado;Declarado;Declarado;Sin verificar;MCP tool runtime.batch
+editor-mcp.runtime.cancel;available;write;Sin declarar;Sin declarar;Sin declarar;Declarado;Declarado;Declarado;Sin verificar;MCP tool runtime.cancel
+editor-mcp.runtime.close;available;write;Sin declarar;Sin declarar;Sin declarar;Declarado;Declarado;Declarado;Sin verificar;MCP tool runtime.close
+editor-lens.list;available;read;Sin declarar;Sin declarar;Sin declarar;Declarado;Sin declarar;Declarado;Sin verificar;MCP tool lens.list
+editor-lens.query;available;read;Sin declarar;Sin declarar;Sin declarar;Declarado;Sin declarar;Declarado;Sin verificar;MCP tool lens.query
+editor-playtest.verify;available;read;Declarado;Declarado;Declarado;Declarado;Sin declarar;Declarado;Sin verificar;editor-playtest-cli verify / SDK playtest.verify / MCP tool playtest.verify
+editor-playtest.inspect;available;read;Declarado;Declarado;Declarado;Declarado;Sin declarar;Declarado;Sin verificar;editor-playtest-cli inspect|render-window / SDK playtest.inspect / MCP tool playtest.inspect
+editor-playtest.propose_correction;available;write;Sin declarar;Declarado;Declarado;Declarado;Sin declarar;Declarado;Sin verificar;editor-playtest-cli propose-correction / SDK playtest.propose_correction / MCP tool playtest.propose_correction
+editor-codemode.run;available;external-write;Sin declarar;Sin declarar;Sin declarar;Sin declarar;Sin declarar;Declarado;Sin verificar;editor-code-mode run
+editor.openConfirmDialog;ui-only;write;Declarado;Sin declarar;Sin declarar;Sin declarar;Sin declarar;Sin declarar;Sin verificar;frontend workspace catalog command
+editor.openPromptDialog;ui-only;write;Declarado;Sin declarar;Sin declarar;Sin declarar;Sin declarar;Sin declarar;Sin verificar;frontend workspace catalog command
+editor.openSaveSceneModal;ui-only;write;Declarado;Sin declarar;Sin declarar;Sin declarar;Sin declarar;Sin declarar;Sin verificar;frontend workspace catalog command
+editor.openExportRustModal;ui-only;write;Declarado;Sin declarar;Sin declarar;Sin declarar;Sin declarar;Sin declarar;Sin verificar;frontend workspace catalog command
+editor.openValidationCenter;ui-only;write;Declarado;Sin declarar;Sin declarar;Sin declarar;Sin declarar;Sin declarar;Sin verificar;frontend workspace catalog command
+editor.closeModal;ui-only;write;Declarado;Sin declarar;Sin declarar;Sin declarar;Sin declarar;Sin declarar;Sin verificar;frontend workspace catalog command
+editor.setEditorMode;ui-only;write;Declarado;Sin declarar;Sin declarar;Sin declarar;Sin declarar;Sin declarar;Sin verificar;frontend workspace catalog command
+editor.selectEntity;ui-only;write;Declarado;Sin declarar;Sin declarar;Sin declarar;Sin declarar;Sin declarar;Sin verificar;frontend workspace catalog command
+editor.setSelection;ui-only;write;Declarado;Sin declarar;Sin declarar;Sin declarar;Sin declarar;Sin declarar;Sin verificar;frontend workspace catalog command
+editor.clearSelection;ui-only;write;Declarado;Sin declarar;Sin declarar;Sin declarar;Sin declarar;Sin declarar;Sin verificar;frontend workspace catalog command
+editor.selectAll;ui-only;write;Declarado;Sin declarar;Sin declarar;Sin declarar;Sin declarar;Sin declarar;Sin verificar;frontend workspace catalog command
+editor.markClean;ui-only;write;Declarado;Sin declarar;Sin declarar;Sin declarar;Sin declarar;Sin declarar;Sin verificar;frontend workspace catalog command
+editor.markDirty;ui-only;write;Declarado;Sin declarar;Sin declarar;Sin declarar;Sin declarar;Sin declarar;Sin verificar;frontend workspace catalog command
+editor.requestSceneSwitch;ui-only;write;Declarado;Sin declarar;Sin declarar;Sin declarar;Sin declarar;Sin declarar;Sin verificar;frontend workspace catalog command
+editor.sceneCreate;ui-only;write;Declarado;Sin declarar;Sin declarar;Sin declarar;Sin declarar;Sin declarar;Sin verificar;frontend workspace catalog command
+editor.sceneSwitch;ui-only;write;Declarado;Sin declarar;Sin declarar;Sin declarar;Sin declarar;Sin declarar;Sin verificar;frontend workspace catalog command
+editor.sceneDelete;ui-only;write;Declarado;Sin declarar;Sin declarar;Sin declarar;Sin declarar;Sin declarar;Sin verificar;frontend workspace catalog command
+editor.sceneRename;ui-only;write;Declarado;Sin declarar;Sin declarar;Sin declarar;Sin declarar;Sin declarar;Sin verificar;frontend workspace catalog command
+editor.dispatchCommand;available;write;Declarado;Sin declarar;Sin declarar;Sin declarar;Sin declarar;Sin declarar;Sin verificar;frontend workspace catalog command
+editor.getSceneSnapshot;available;read;Declarado;Sin declarar;Sin declarar;Sin declarar;Sin declarar;Sin declarar;Sin verificar;frontend workspace catalog command
+edit.delete;available;write;Declarado;Sin declarar;Sin declarar;Sin declarar;Sin declarar;Sin declarar;Sin verificar;TASK-45 semantic editor command
+edit.undo;available;write;Declarado;Sin declarar;Sin declarar;Sin declarar;Declarado;Sin declarar;Sin verificar;TASK-45 semantic editor command
+edit.redo;available;write;Declarado;Sin declarar;Sin declarar;Sin declarar;Sin declarar;Sin declarar;Sin verificar;TASK-45 semantic editor command
+game.plan;available;read;Sin declarar;Declarado;Declarado;Declarado;Sin declarar;Declarado;Sin verificar;editor-build-cli plan
+game.play;available;external-write;Sin declarar;Declarado;Declarado;Declarado;Sin declarar;Declarado;Sin verificar;editor-build-cli play
+game.stop;available;external-write;Sin declarar;Declarado;Declarado;Declarado;Sin declarar;Declarado;Sin verificar;editor-build-cli stop
+game.build;available;external-write;Sin declarar;Declarado;Declarado;Declarado;Sin declarar;Declarado;Sin verificar;editor-build-cli build
+game.status;available;read;Sin declarar;Declarado;Declarado;Declarado;Sin declarar;Declarado;Sin verificar;editor-build-cli status
+game.cancel;available;external-write;Sin declarar;Declarado;Declarado;Declarado;Sin declarar;Declarado;Sin verificar;editor-build-cli cancel
+game.export;available;external-write;Sin declarar;Declarado;Declarado;Declarado;Sin declarar;Declarado;Sin verificar;editor-build-cli export
+game.verify;available;read;Sin declarar;Declarado;Declarado;Declarado;Sin declarar;Declarado;Sin verificar;editor-build-cli verify
+atlas.pack;available;external-write;Sin declarar;Declarado;Declarado;Declarado;Sin declarar;Declarado;Sin verificar;editor-scene-cli atlas-pack
+illuminator.pack_set;available;external-write;Sin declarar;Declarado;Declarado;Declarado;Sin declarar;Declarado;Sin verificar;editor-scene-cli illuminator-pack-set
