@@ -1,11 +1,11 @@
 ---
 id: TASK-808
 title: Abrir la procedencia de una pieza reutilizable desde el resultado
-status: In Progress
+status: Done
 assignee:
   - mcode-goal
 created_date: '2026-12-29T10:46:09Z'
-updated_date: '2026-12-31T06:18:08Z'
+updated_date: '2026-12-31T14:10:58Z'
 labels:
   - estudios-2d
   - procedural
@@ -51,3 +51,9 @@ Claim mcode-goal on mcode/task-808 (worktree /var/tmp/mcode-808) for TASK-808 AC
 
 ---
 <!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Receipts quick+contracts valid for HEAD 81477c977c9c tree 5b9a131ab7d5; closed via scripts/backlog-close.mjs 2026-12-31. Integrated TASK-808 on origin/main (base 6cebd8d): editor-model provenance read-model + character_provenance808 contrast + GalleryPanel provenance block from generated result + task808 spec wired into full serial cohort (union re-measured 227 via configProjects). Focal re-execution on rebased tree: editor-model provenance 3/3, character_provenance808 4/4, GUI task808 1/1 on own port 53808 (persisted rig deep-equal after opening source; no regen/write), tsc clean. Gates: quick PASS, contracts PASS at HEAD 81477c977c9c tree 5b9a131ab7d5 (contracts attempt 4 after own prettier fix in GalleryPanel; a1 EAGAIN parallel-sandbox flake with 5 orphans cleaned, a2 code_mode data_plan timeout flake passing isolated, a3 stopped only at prettier); OpenSandbox lane REAL PASS 16/16 executed (generators 5 + code_mode 11, RUST_TEST_THREADS=1 in a4; a3 also recorded PASS executed=16 before prettier stop). Honest limits: browser leg shows the stamped origin chain from the generated result with no new WASM export; manual-edit non-attribution is declared per-field in the native rig read-model, not probed in browser; opening the source re-previews with schema-default drafts (TASK-785 behavior) while the persisted instance origin/fingerprint stays unchanged.
+<!-- SECTION:FINAL_SUMMARY:END -->
