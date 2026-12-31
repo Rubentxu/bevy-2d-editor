@@ -104,7 +104,10 @@ function parseResult(raw: unknown): BridgeResult {
   }
   return {
     ok: false,
-    error: { kind: "unparsable", message: "unparsable screen flow bridge result" },
+    error: {
+      kind: "unparsable",
+      message: "unparsable screen flow bridge result",
+    },
   };
 }
 
@@ -169,9 +172,7 @@ const labelStyle: CSSProperties = {
   fontSize: 13,
 };
 
-export default function ScreenFlowPanel({
-  onDraftDirtyChange,
-}: Props) {
+export default function ScreenFlowPanel({ onDraftDirtyChange }: Props) {
   const [state, setState] = useState<StateView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -185,19 +186,16 @@ export default function ScreenFlowPanel({
   const previewRef = useRef<HTMLDivElement>(null);
   const editorInitRef = useRef(false);
 
-  const apply = useCallback(
-    (res: BridgeResult): BridgeResult | null => {
-      if (!res.ok) {
-        setError(errorMessage(res.error));
-        if (res.state) setState(res.state);
-        return null;
-      }
-      setError(null);
+  const apply = useCallback((res: BridgeResult): BridgeResult | null => {
+    if (!res.ok) {
+      setError(errorMessage(res.error));
       if (res.state) setState(res.state);
-      return res;
-    },
-    [],
-  );
+      return null;
+    }
+    setError(null);
+    if (res.state) setState(res.state);
+    return res;
+  }, []);
 
   useEffect(() => {
     onDraftDirtyChange?.(false);
@@ -265,9 +263,7 @@ export default function ScreenFlowPanel({
     } else {
       setSaveOutcome("blocked");
       setError(errorMessage(res.error));
-      setNotice(
-        `Escritura bloqueada: ${errorMessage(res.error)}`,
-      );
+      setNotice(`Escritura bloqueada: ${errorMessage(res.error)}`);
     }
   };
 
@@ -484,11 +480,7 @@ export default function ScreenFlowPanel({
             >
               Aplicar transición
             </button>
-            <button
-              type="button"
-              data-testid="screen-flow-save"
-              onClick={save}
-            >
+            <button type="button" data-testid="screen-flow-save" onClick={save}>
               Guardar flujo
             </button>
             <button
@@ -555,9 +547,8 @@ export default function ScreenFlowPanel({
               Pila: {preview ? preview.stack.join(" → ") : "sin estado"}
             </div>
             <div>
-              Fase: {preview?.phase ?? ""} · Foco:{" "}
-              {preview?.focused ?? "—"} · Profundidad:{" "}
-              {preview?.depth ?? ""}
+              Fase: {preview?.phase ?? ""} · Foco: {preview?.focused ?? "—"} ·
+              Profundidad: {preview?.depth ?? ""}
             </div>
             <div style={{ fontSize: 12, opacity: 0.75 }}>
               Con el foco aquí: Escape · ↑ ↓ · Enter navegan con teclado.

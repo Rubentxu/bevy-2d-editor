@@ -309,7 +309,9 @@ export interface DialogFlagsApi {
     open: boolean | ((prev: boolean) => boolean),
   ) => void;
   /** TASK-778: screen-flow studio visibility. */
-  setScreenFlowStudioOpen: (open: boolean | ((prev: boolean) => boolean)) => void;
+  setScreenFlowStudioOpen: (
+    open: boolean | ((prev: boolean) => boolean),
+  ) => void;
   setIsDragOverCanvas: (over: boolean) => void;
   setActiveAssetLogicalPath: (path: string | null) => void;
   setRenameRequestTick: (updater: (prev: number) => number) => void;
