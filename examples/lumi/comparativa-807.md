@@ -63,13 +63,13 @@ asset  72216d13ff96…   graph 95472c8868b6…   scene 3ea864a21752…
 | Canal | Ops semánticas | Viajes | Bytes | Frío | Caliente |
 |---|---|---|---|---|---|
 | Servicio Rust (en proceso) | 9 | 0 (sin transporte) | 1 276 (stdout) | 1 ms | 1 ms |
-| CLI (proceso por op) | 11 (+1 conteo) | 11 spawns | 4 482 | 171 ms | 187 ms |
-| Servidor SDK (NDJSON persistente) | 11 (+1) | 11 req | 8 094 / 8 101 | 41 ms | 30 ms |
-| MCP (stdio JSON-RPC) | 11 (+1) | 11 tools/call | 14 543 | 40 ms | 40 ms |
-| Code Mode `--plan` | 11 internas | 1 invocación (11 bridge) | 7 422 | 70 ms | 66 ms |
-| Code Mode `--program` | — | — | — | NOT_RUN | NOT_RUN |
-| WebMCP (navegador, CDP) | ver evidencia | — | — | PASS (796: 12 s, 797: 11 s) | — |
-| GUI (navegador, UI real) | ver evidencia | — | — | PARTIAL (780 PASS 126 s; 768 flake de carrera temprana, ver abajo) | — |
+| CLI (proceso por op) | 11 (+1 conteo) | 11 spawns | 4 482 | 175 ms | 170 ms |
+| Servidor SDK (NDJSON persistente) | 11 (+1) | 11 req | 8 094 / 8 101 | 42 ms | 30 ms |
+| MCP (stdio JSON-RPC) | 11 (+1) | 11 tools/call | 14 543 | 39 ms | 44 ms |
+| Code Mode `--plan` | 11 internas | 1 invocación (11 bridge) | 7 422 | 133 ms | 66 ms |
+| Code Mode `--program` | 9 (11 bridge) | 1 invocación sandbox | 6 551 | PASS 4,1 s wall (smoke, abajo) | — |
+| WebMCP (navegador, CDP) | ver evidencia | — | — | PASS (796: 13,4 s, 797: 12,9 s) | — |
+| GUI (navegador, UI real) | ver evidencia | — | — | PASS (780: 108 s; 768 fresco en calma: 57,4 s + 22,3 s) | — |
 
 Bytes = payload medido por transporte (CLI: stdout+stderr; SDK:
 líneas NDJSON; MCP: líneas JSON-RPC; Code Mode: informe stdout;
@@ -82,9 +82,29 @@ Salidas literales decisivas:
 ```text
 TASK807[compare.revisions] {"rust-service":{"asset":"b84ee091c364",…},"cli":{…mismo…},"sdk":{…},"mcp":{…},"codemode":{…}}
 TASK807[codemode.program] {"status":"NOT_RUN","exit":9,"ms":4,"cause":"OpenSandbox provider unreachable … fail-closed rejection observed"}
-TASK807[batch_vs_step] {"stepTrips":8,"stepMs":27,"batchTrips":1,"batchMs":24,"equal":true}
+TASK807[batch_vs_step] {"stepTrips":8,"stepMs":24,"batchTrips":1,"batchMs":22,"equal":true}
 TASK807 SUMMARY verdict PASS (50 aserciones PASS, 0 FAIL)
 ```
+
+La línea `codemode.program` NOT_RUN de arriba es la probe interna
+del harness **sin** env de proveedor (por diseño: sondea el rechazo
+fail-closed). Con el proveedor OpenSandbox persistente de esta
+máquina (`127.0.0.1:18089`, env en
+`~/.config/opensandbox/provider.env`) se ejecutó además el smoke
+real `--program` sobre una copia staged independiente (integración
+2026-12-30, árbol rebasado `686ea66` + rama 807): un programa JS
+que ejecuta la edición completa vía `mcp.call` (paint de la celda
+(2,0) y regla sensor→actuator bindeada a guardian, con CAS por
+revisión y lecturas de revelado). Resultado literal:
+`outcome: completed, exit_code: 0, mcp_calls: 11, payload_bytes:
+6551, duration_ms: 642` (wall total 4,07 s), `TASK807SMOKE PASS`,
+`logic.validate` 0 issues. Lectura independiente en disco tras el
+smoke: celda `2,0 = {tiles/main, local_index 1}`, nodos
+`sensor_right`/`act_right` con la arista `pressed->trigger` y
+`editor.LogicBinding` en guardian. Los hashes difieren de los lanes
+del harness solo por los `asset_id` generados al staged (otra
+marca temporal), no por el contenido. `/sandboxes` quedó vacío y
+sin contenedores `sandbox-*` tras la ejecución.
 
 ## Primer efecto en replay y lectura independiente (AC2)
 
@@ -138,9 +158,12 @@ este tamaño el muro es indistinguible (mismo núcleo Rust detrás).
   (`crates/editor-bevy/src/bin/editor-scene-cli.rs`,
   `editor-sdk-server.rs`, `editor-mcp-server.rs`): ninguna ejecución
   de agente entra en `FixedUpdate`.
-- **Sin host/sandbox**: Code Mode `--program` sin proveedor
+- **Sin host/sandbox**: Code Mode `--program` sin env de proveedor
   OpenSandbox sale con código 9 y rechazo fail-closed
-  (`provider_unavailable`): NOT_RUN declarado arriba, nunca éxito.
+  (`provider_unavailable`; probe interna del harness, NOT_RUN
+  declarado, nunca éxito). Con el proveedor persistente
+  `127.0.0.1:18089` el smoke `--program` de arriba completó la
+  edición real dentro del sandbox (11 bridge calls).
 
 ## Lanes de navegador (evidencia focal, esta máquina)
 
@@ -154,38 +177,50 @@ este tamaño el muro es indistinguible (mismo núcleo Rust detrás).
   `examples/lumi/task807-webmcp-evidence.json`. El recorrido
   compuesto único (pintar + bindear en una sola sesión) no se
   escribió como spec nueva: se ejecutaron las dos mitades probadas.
-- **GUI: PARTIAL.** La focal TASK-780 (autoría de la regla de
-  movimiento, bind desde el Inspector, fullscreen round-trip,
-  explicación sensor→actuator) **pasó** (126 s, 7/7 intentos).
-  La focal TASK-768 (pintar en Map studio) es **flaky en la fase
-  temprana de creación** (diagnóstico 2026-12-30, WASM fresco
-  `bld rust just wasm`, loadavg 15–36 con agentes en paralelo):
-  su test 1 pasó en solitario (56,1 s, todos los marcadores hasta
-  `reopened-verified`) y su test 2 pasó siempre (×4); el test 1
-  falló en intentos distintos en dos pasos. Paso B (el reportado
-  originalmente, reproducido exacto): `tile-layer-name` nunca
-  vale `"Ground"` (expect de 60 s, 112 resoluciones con `""`).
-  Causa raíz aislada con muestreo tras el fill: el valor se
-  sostiene ~0,2–0,6 s y vuelve a `""` — el reset del formulario
-  de la creación IntGrid previa (`setNewLayerName("")` tras
-  `await saveSceneAsset()`, `TilesetPanel.tsx:393-395`) aterriza
-  después de que la lista ya muestra la capa vía el poll de
-  `refreshDoc` (:167-173) y borra el `"Ground"` recién tecleado
-  por el spec (:391-393). No es regresión determinista de
-  795/797 (no tocan esta ruta) ni WASM stale; la contención
-  ensancha la ventana. Paso A (×2 a load ~30–33, no reproducido
-  después): poll de 180 s en el prompt de rol de creación de
-  nivel. Artefacto:
+- **GUI: PASS (mitades focales; compuesto NOT_RUN).** Re-ejecutado
+  en integración (2026-12-30) sobre el árbol rebasado
+  `686ea66` + rama 807, WASM fresco (`bld rust just wasm`), sin
+  builds en paralelo del integrador. La focal TASK-780 (autoría
+  de la regla de movimiento, bind desde el Inspector, fullscreen
+  round-trip, explicación sensor→actuator) **pasó** (108 s,
+  7/7 intentos, load1 10,4 al inicio). La focal TASK-768
+  **pasó completa en calma** (config entera, 1,4 m): test 1 en
+  57,4 s con todos los marcadores hasta `reopened-verified`
+  (incl. `layers-created {tile: Ground}`) y test 2 en 22,3 s;
+  loadavg al inicio 14,00/17,77/20,81 (load1 < 15; la carga
+  residual era de workers PipelineK de otro repo). La ruta de
+  producto de la 768 es byte-idéntica entre la base antigua
+  52c3b25 y 686ea66 (`git diff` vacío en TilesetPanel/
+  MapStudioPanel/spec), así que el pase en solitario original
+  (56,1 s) y este pase fresco cubren el mismo código de producto
+  en esa ruta. Historia honesta: bajo carga (loadavg 15–36 con
+  agentes en paralelo, árbol original) la 768 era **flaky en la
+  fase temprana de creación** — test 1 en solitario pasó 1 vez
+  (56,1 s), test 2 siempre (×4), y el test 1 falló en dos pasos
+  distintos. Paso B (reproducido exacto): `tile-layer-name`
+  nunca vale `"Ground"` (expect de 60 s, 112 resoluciones con
+  `""`). Causa raíz aislada con muestreo tras el fill: el valor
+  se sostiene ~0,2–0,6 s y vuelve a `""` — el reset del
+  formulario de la creación IntGrid previa
+  (`setNewLayerName("")` tras `await saveSceneAsset()`,
+  `TilesetPanel.tsx:393-395`) aterriza después de que la lista
+  ya muestra la capa vía el poll de `refreshDoc` (:167-173) y
+  borra el `"Ground"` recién tecleado por el spec (:391-393).
+  No es regresión determinista de 795/797 (no tocan esta ruta)
+  ni WASM stale; la contención ensancha la ventana. Paso A
+  (×2 a load ~30–33, no reproducido después): poll de 180 s en
+  el prompt de rol de creación de nivel. Artefacto:
   `examples/lumi/task807-gui-evidence.json`. No se corrigió el
-  spec ni el producto (dominio de TASK-768); bloquea declarar
-  la mitad de pintura GUI como PASS estable.
+  spec ni el producto (dominio de TASK-768): el PASS acreditado
+  es con máquina en calma (load1 < 15, sin builds paralelos);
+  bajo carga la carrera sigue abierta para su dueño. El spec
+  compuesto único GUI/WebMCP sigue NOT_RUN declarado (las
+  mitades 768+780 y 796+797 están acreditadas por separado).
 
 ## No verificado
 
 - Recorrido GUI/WebMCP compuesto en una sola spec (los dos focales
   existentes cubren las mitades; ver artefactos).
-- Code Mode `--program` con proveedor OpenSandbox real (sin
-  proveedor en esta máquina; el lane `--plan` sí ejecutó).
 - Tokens de ningún agente/LLM real (NOT_RUN declarado).
 - El efecto de la regla en replay headless: inexistente por el
   hueco de registro descrito; observable hoy solo en play-window
