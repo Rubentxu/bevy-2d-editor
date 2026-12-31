@@ -1,29 +1,29 @@
 {
   "tool": "scripts/validar-campana-792.mjs",
   "task": "TASK-792",
-  "started_at": "2026-12-30T12:18:10.301Z",
-  "git_head": "69a211b",
+  "started_at": "2026-12-31T07:14:05.059Z",
+  "git_head": "9090def",
   "source_project": "/var/tmp/mcode-792/examples/lumi/campana/gravedad/project",
   "binaries": {
     "play_scene": {
       "path": "/var/tmp/mcode-792/target/debug/play-scene",
-      "sha256": "93bb2f4175965197bb5d9b15c901ce3e22de0f5a459d38241c8989b01acc83bc"
+      "sha256": "fc7ffa7a30a2e68de341585135ac6de7d04d4dc4abf19bbf9b54cb91b38599c7"
     },
     "play_window": {
       "path": "/var/tmp/mcode-792/target/debug/play-window",
-      "sha256": "aafd2a1b6e9c0d3698b226b0f2640fe71cc0da992066b09540b2f89e5772607f"
+      "sha256": "29acceaf4935e25718d65e3c1f7c6c7259ab36a444cb51ae98a1297057faba09"
     },
     "scene_cli": {
       "path": "/var/tmp/mcode-792/target/debug/editor-scene-cli",
-      "sha256": "0e8bee46aff8fcfd4656bb2b59248bd27073f494439a81e93967913a2ed11a36"
+      "sha256": "83d5067290a1c427aa4252ccfc5028725802341bb26912bab60f94985779819a"
     },
     "package_verification": {
       "path": "/var/tmp/mcode-792/target/debug/package-verification",
-      "sha256": "73e9dc5b87bfd9012d6fd3f2c7a78bbac28ee30d6825dad7ebc435209180e0ce"
+      "sha256": "a4297da7b18f89fb320f8e03cd0e49fadad5d5a65c0ae4cc4cea1203d19704e7"
     },
     "editor_build_cli": {
       "path": "/var/tmp/mcode-792/target/debug/editor-build-cli",
-      "sha256": "dea0db8b02412807d53756402b885832a098fb749117eaac1b2bae3b159086f7"
+      "sha256": "2ff2b2b27ea89207c5c8eade4156cc28c64a25ccc8fbb2aaf01a5727005bcd7c"
     }
   },
   "edit": {
@@ -36,7 +36,7 @@
   },
   "agent_edit": {
     "route": "agent (editor-scene-cli component-set-field, SceneService)",
-    "copy": "/var/tmp/mcode-792/target/task792-ngfO87/agentcopy",
+    "copy": "/var/tmp/mcode-792/target/task792-dHYB3R/agentcopy",
     "revision_before": "56b298b37a2a0bec9f4f3b1193138bd865785af21a5573f9316e7f2ec57ecb8c",
     "revision_after": "18c42d17a58cd13cc7829f26904f588967180446bd2c29a86191003cfe57f559",
     "old_value": -180,
@@ -79,14 +79,14 @@
   "package": {
     "status": "extracted",
     "template": "/var/tmp/mcode-792/target/debug/play-window",
-    "template_sha256": "aafd2a1b6e9c0d3698b226b0f2640fe71cc0da992066b09540b2f89e5772607f",
+    "template_sha256": "29acceaf4935e25718d65e3c1f7c6c7259ab36a444cb51ae98a1297057faba09",
     "slug": "lumi-gravedad",
-    "build_info_sha256": "4cc08c883ab011288a8125c7c9b1bbf1903cebeaa5e3154a826e05cd194c45f3",
+    "build_info_sha256": "1cd4665349220db614f979bb1fb490a47aa5281f2c6920575eebd1b6d892f5fb",
     "build_exit": 0,
     "export_exit": 0,
     "verify_exit": 0,
-    "tar_sha256": "2d67592404f02d6723be931d786f6aac56f458f1054f54fea6a8b2ec3bfae01d",
-    "player_sha256": "aafd2a1b6e9c0d3698b226b0f2640fe71cc0da992066b09540b2f89e5772607f",
+    "tar_sha256": "f4a0acb9bc49d6f8d415f0bc9e7c16d79102589a54b2f4dc5ca9e8db8950ec62",
+    "player_sha256": "29acceaf4935e25718d65e3c1f7c6c7259ab36a444cb51ae98a1297057faba09",
     "start_scene": "scenes/nivel-1.scene.json",
     "build_info": {
       "campaign": "campana.json",
@@ -95,7 +95,7 @@
         {
           "bytes": 326,
           "path": "LICENSES.txt",
-          "sha256": "c9618aa579df51ec83d9d2c8e6b66cefedf38285ba29963e7894dc9f1d5dc9d6"
+          "sha256": "dbcd557982417cc98ec89bde4d3378b376b2fd2b6af4de76bfc4478973968918"
         },
         {
           "bytes": 633,
@@ -105,7 +105,7 @@
         {
           "bytes": 443,
           "path": "SYSTEM-REQUIREMENTS.txt",
-          "sha256": "136cd63bad3f761ce98da0aed7e333b3fab6c91fb2e90b6c2b57c9e944a74b19"
+          "sha256": "a73429c5c223924f70a5577d75225cd1f8d3fb672f13c3f2ba06311c3b6f8cda"
         },
         {
           "bytes": 6920,
@@ -233,9 +233,9 @@
           "sha256": "57469ff21f2dd52e4b683de2db68491ccd91e0906042f302fd88d39c01aa3781"
         },
         {
-          "bytes": 684218344,
+          "bytes": 704960024,
           "path": "player",
-          "sha256": "aafd2a1b6e9c0d3698b226b0f2640fe71cc0da992066b09540b2f89e5772607f"
+          "sha256": "29acceaf4935e25718d65e3c1f7c6c7259ab36a444cb51ae98a1297057faba09"
         }
       ],
       "format_version": "1",
@@ -247,20 +247,20 @@
       "target": "linux",
       "task": "TASK-580",
       "template": {
-        "bytes": 684218344,
+        "bytes": 704960024,
         "capabilities": [
           "play-window",
           "profile=legacy",
           "window",
           "headless-script"
         ],
-        "sha256": "aafd2a1b6e9c0d3698b226b0f2640fe71cc0da992066b09540b2f89e5772607f",
+        "sha256": "29acceaf4935e25718d65e3c1f7c6c7259ab36a444cb51ae98a1297057faba09",
         "source_name": "play-window"
       },
-      "total_bytes_excluding_build_info": 684318237
+      "total_bytes_excluding_build_info": 705059917
     },
-    "extracted_root": "/var/tmp/mcode-792/target/task792-ngfO87/extract pkg (792)/lumi-gravedad",
-    "extracted_player_sha256": "aafd2a1b6e9c0d3698b226b0f2640fe71cc0da992066b09540b2f89e5772607f",
+    "extracted_root": "/var/tmp/mcode-792/target/task792-dHYB3R/extract pkg (792)/lumi-gravedad",
+    "extracted_player_sha256": "29acceaf4935e25718d65e3c1f7c6c7259ab36a444cb51ae98a1297057faba09",
     "packaged_scene_sha256": {
       "nivel-1": "18c42d17a58cd13cc7829f26904f588967180446bd2c29a86191003cfe57f559",
       "nivel-2": "f03df23dca57ea4dc71013d01f3bd3a854a4bedda6d8d1ab23ebd7152b2a4171",
@@ -287,7 +287,7 @@
   "levels": {
     "nivel-1": {
       "route": "paquete extraído (sin editor)",
-      "scene_path": "/var/tmp/mcode-792/target/task792-ngfO87/extract pkg (792)/lumi-gravedad/data/scenes/nivel-1.scene.json",
+      "scene_path": "/var/tmp/mcode-792/target/task792-dHYB3R/extract pkg (792)/lumi-gravedad/data/scenes/nivel-1.scene.json",
       "scene_sha256": "18c42d17a58cd13cc7829f26904f588967180446bd2c29a86191003cfe57f559",
       "load_snapshot_sha256": "5a4f640e17e149bb591e87daa086707ad3cada3ebcc90ef975e9c8ff5392da2b",
       "load_snapshot_entities": 10,
@@ -388,7 +388,7 @@
     },
     "nivel-2": {
       "route": "paquete extraído (sin editor)",
-      "scene_path": "/var/tmp/mcode-792/target/task792-ngfO87/extract pkg (792)/lumi-gravedad/data/scenes/nivel-2.scene.json",
+      "scene_path": "/var/tmp/mcode-792/target/task792-dHYB3R/extract pkg (792)/lumi-gravedad/data/scenes/nivel-2.scene.json",
       "scene_sha256": "f03df23dca57ea4dc71013d01f3bd3a854a4bedda6d8d1ab23ebd7152b2a4171",
       "load_snapshot_sha256": "afe6fca80700111f80f6a4ae497ca540ef276f8945b4d0b1f50a8d34922497cd",
       "load_snapshot_entities": 12,
@@ -489,7 +489,7 @@
     },
     "nivel-3": {
       "route": "paquete extraído (sin editor)",
-      "scene_path": "/var/tmp/mcode-792/target/task792-ngfO87/extract pkg (792)/lumi-gravedad/data/scenes/nivel-3.scene.json",
+      "scene_path": "/var/tmp/mcode-792/target/task792-dHYB3R/extract pkg (792)/lumi-gravedad/data/scenes/nivel-3.scene.json",
       "scene_sha256": "d7aca9d446116bdb908914d4c5cf08d3e8dfd6f2b14d47f83daa365be0a237ba",
       "load_snapshot_sha256": "dca73e169ebfbc95961a5918e32c5d50fec39dc5a679f7ee84befd44142dc577",
       "load_snapshot_entities": 12,
@@ -590,7 +590,7 @@
     },
     "nivel-4": {
       "route": "paquete extraído (sin editor)",
-      "scene_path": "/var/tmp/mcode-792/target/task792-ngfO87/extract pkg (792)/lumi-gravedad/data/scenes/nivel-4.scene.json",
+      "scene_path": "/var/tmp/mcode-792/target/task792-dHYB3R/extract pkg (792)/lumi-gravedad/data/scenes/nivel-4.scene.json",
       "scene_sha256": "25f139f03fc46e70f7849ab7d95cb3b58999720d668d3d51093cb5117cafbbfb",
       "load_snapshot_sha256": "407116174551eb914306167327c46ea7afb34114499adb8fa8313ad9458d1cdd",
       "load_snapshot_entities": 10,
@@ -691,7 +691,7 @@
     },
     "nivel-5": {
       "route": "paquete extraído (sin editor)",
-      "scene_path": "/var/tmp/mcode-792/target/task792-ngfO87/extract pkg (792)/lumi-gravedad/data/scenes/nivel-5.scene.json",
+      "scene_path": "/var/tmp/mcode-792/target/task792-dHYB3R/extract pkg (792)/lumi-gravedad/data/scenes/nivel-5.scene.json",
       "scene_sha256": "194cece1831dbcabd3579656054b1e541b74c2490a2a2ba7cd9df6a260c471da",
       "load_snapshot_sha256": "00406b3b2cbbe296c4d42914b64e6027d19aec215ee599106b196c05b1b8207b",
       "load_snapshot_entities": 11,
@@ -792,7 +792,7 @@
     },
     "nivel-6": {
       "route": "paquete extraído (sin editor)",
-      "scene_path": "/var/tmp/mcode-792/target/task792-ngfO87/extract pkg (792)/lumi-gravedad/data/scenes/nivel-6.scene.json",
+      "scene_path": "/var/tmp/mcode-792/target/task792-dHYB3R/extract pkg (792)/lumi-gravedad/data/scenes/nivel-6.scene.json",
       "scene_sha256": "52a8676e4c048ebdc8fc058c8ef4ce69786326637cabc8afe2db047b398c3971",
       "load_snapshot_sha256": "a84938c368754929ad0c045bbb286e3fbe3e7605a95f0650c9de2cc580ad8248",
       "load_snapshot_entities": 8,
@@ -893,7 +893,7 @@
     },
     "nivel-7": {
       "route": "paquete extraído (sin editor)",
-      "scene_path": "/var/tmp/mcode-792/target/task792-ngfO87/extract pkg (792)/lumi-gravedad/data/scenes/nivel-7.scene.json",
+      "scene_path": "/var/tmp/mcode-792/target/task792-dHYB3R/extract pkg (792)/lumi-gravedad/data/scenes/nivel-7.scene.json",
       "scene_sha256": "7633c18743c00ed840392b6a0d52e3f67188b19ff257a454d4762a85ebc1f2d3",
       "load_snapshot_sha256": "9bedde49cf2fa81d20aed521b8f7d463e4efbf959ea52739fffffb5a53c04350",
       "load_snapshot_entities": 6,
@@ -994,7 +994,7 @@
     },
     "nivel-8": {
       "route": "paquete extraído (sin editor)",
-      "scene_path": "/var/tmp/mcode-792/target/task792-ngfO87/extract pkg (792)/lumi-gravedad/data/scenes/nivel-8.scene.json",
+      "scene_path": "/var/tmp/mcode-792/target/task792-dHYB3R/extract pkg (792)/lumi-gravedad/data/scenes/nivel-8.scene.json",
       "scene_sha256": "d399fb1eab7d185e0dd7b450c2b66798b6f0c0d0f2cd0d14c5cc7170afb4e041",
       "load_snapshot_sha256": "8c240f730042b9bd0d3bab12cd9adceff9525b05d7b95c82713d214108a07c38",
       "load_snapshot_entities": 14,
@@ -1097,19 +1097,19 @@
   "chain": {
     "exit": 0,
     "results": [
-      "RESULT outcome=win score=3/3 ticks=37 player=(366.66702,-221.83331) scene=/var/tmp/mcode-792/target/task792-ngfO87/extract pkg (792)/lumi-gravedad/data/scenes/nivel-1.scene.json",
-      "RESULT outcome=win score=3/3 ticks=36 player=(360.00034,-215.66666) scene=/var/tmp/mcode-792/target/task792-ngfO87/extract pkg (792)/lumi-gravedad/data/scenes/nivel-2.scene.json",
-      "RESULT outcome=win score=4/4 ticks=76 player=(530.00085,-244) scene=/var/tmp/mcode-792/target/task792-ngfO87/extract pkg (792)/lumi-gravedad/data/scenes/nivel-3.scene.json",
-      "RESULT outcome=win score=3/3 ticks=36 player=(330.00024,-244) scene=/var/tmp/mcode-792/target/task792-ngfO87/extract pkg (792)/lumi-gravedad/data/scenes/nivel-4.scene.json",
-      "RESULT outcome=win score=5/5 ticks=35 player=(330.00024,-244) scene=/var/tmp/mcode-792/target/task792-ngfO87/extract pkg (792)/lumi-gravedad/data/scenes/nivel-5.scene.json",
-      "RESULT outcome=win score=2/2 ticks=29 player=(253.3331,-216.55554) scene=/var/tmp/mcode-792/target/task792-ngfO87/extract pkg (792)/lumi-gravedad/data/scenes/nivel-6.scene.json",
-      "RESULT outcome=win score=2/2 ticks=35 player=(330.00024,-244) scene=/var/tmp/mcode-792/target/task792-ngfO87/extract pkg (792)/lumi-gravedad/data/scenes/nivel-7.scene.json",
-      "RESULT outcome=win score=4/4 ticks=45 player=(430.00085,-244) scene=/var/tmp/mcode-792/target/task792-ngfO87/extract pkg (792)/lumi-gravedad/data/scenes/nivel-8.scene.json"
+      "RESULT outcome=win score=3/3 ticks=37 player=(366.66702,-221.83331) scene=/var/tmp/mcode-792/target/task792-dHYB3R/extract pkg (792)/lumi-gravedad/data/scenes/nivel-1.scene.json",
+      "RESULT outcome=win score=3/3 ticks=36 player=(360.00034,-215.66666) scene=/var/tmp/mcode-792/target/task792-dHYB3R/extract pkg (792)/lumi-gravedad/data/scenes/nivel-2.scene.json",
+      "RESULT outcome=win score=4/4 ticks=76 player=(530.00085,-244) scene=/var/tmp/mcode-792/target/task792-dHYB3R/extract pkg (792)/lumi-gravedad/data/scenes/nivel-3.scene.json",
+      "RESULT outcome=win score=3/3 ticks=36 player=(330.00024,-244) scene=/var/tmp/mcode-792/target/task792-dHYB3R/extract pkg (792)/lumi-gravedad/data/scenes/nivel-4.scene.json",
+      "RESULT outcome=win score=5/5 ticks=35 player=(330.00024,-244) scene=/var/tmp/mcode-792/target/task792-dHYB3R/extract pkg (792)/lumi-gravedad/data/scenes/nivel-5.scene.json",
+      "RESULT outcome=win score=2/2 ticks=29 player=(253.3331,-216.55554) scene=/var/tmp/mcode-792/target/task792-dHYB3R/extract pkg (792)/lumi-gravedad/data/scenes/nivel-6.scene.json",
+      "RESULT outcome=win score=2/2 ticks=35 player=(330.00024,-244) scene=/var/tmp/mcode-792/target/task792-dHYB3R/extract pkg (792)/lumi-gravedad/data/scenes/nivel-7.scene.json",
+      "RESULT outcome=win score=4/4 ticks=45 player=(430.00085,-244) scene=/var/tmp/mcode-792/target/task792-dHYB3R/extract pkg (792)/lumi-gravedad/data/scenes/nivel-8.scene.json"
     ],
     "advances": 7,
     "complete": "CAMPAIGN_COMPLETE campaign=lumi-gravedad completed=8/8 new-game=--new-game",
     "ok": true,
-    "saveBase": "/var/tmp/mcode-792/target/task792-ngfO87/save-chain",
+    "saveBase": "/var/tmp/mcode-792/target/task792-dHYB3R/save-chain",
     "perLevelMatchesProbe": true
   },
   "restore": {
@@ -1155,7 +1155,7 @@
     "resume": {
       "exit": 0,
       "results": [
-        "RESULT outcome=win score=5/5 ticks=35 player=(330.00024,-244) scene=/var/tmp/mcode-792/target/task792-ngfO87/extract pkg (792)/lumi-gravedad/data/scenes/nivel-5.scene.json"
+        "RESULT outcome=win score=5/5 ticks=35 player=(330.00024,-244) scene=/var/tmp/mcode-792/target/task792-dHYB3R/extract pkg (792)/lumi-gravedad/data/scenes/nivel-5.scene.json"
       ],
       "advances": 0,
       "complete": "CAMPAIGN_COMPLETE campaign=lumi-gravedad completed=8/8 new-game=--new-game",
@@ -1260,5 +1260,5 @@
   },
   "verdict": "partial",
   "hard_failures": [],
-  "duration_ms": 66334
+  "duration_ms": 72086
 }
