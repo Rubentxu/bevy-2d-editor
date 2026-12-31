@@ -97,6 +97,9 @@ pub use editor_model::sprite_diagnostics::SpriteMaterialDiagnostic;
 /// entity. Diagnoses instead of silently skipping when the preset cannot
 /// apply. `flash_materials`/`dissolve_materials` are `None` only in apps
 /// that never registered the preset plugins (not the production preview).
+// TASK-775: `asset` names the texture resource in every diagnostic;
+// the eight lanes are the spawn context, not a config bundle.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn attach_sprite_material(
     cmd: &mut EntityCommands<'_>,
     entity_label: &str,

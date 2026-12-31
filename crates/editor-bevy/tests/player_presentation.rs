@@ -142,8 +142,12 @@ fn material_survives_player_resolution_at_two_instants() {
             .extend(extra.as_object().unwrap().clone());
         let values = sprite_values(authored);
         for at_ms in [t0, t1] {
-            let comparison =
-                compare_sprite_material(&values, &[clip.clone()], Some((256, 32)), at_ms);
+            let comparison = compare_sprite_material(
+                &values,
+                std::slice::from_ref(&clip),
+                Some((256, 32)),
+                at_ms,
+            );
             assert_eq!(comparison.time_ms, at_ms);
             assert!(
                 comparison.equal,
@@ -156,7 +160,8 @@ fn material_survives_player_resolution_at_two_instants() {
                 comparison.player["shader"],
                 format!("shaders/sprite_{}.wesl", preset.to_ascii_lowercase())
             );
-            let resolved = resolve_sprite(&values, &[clip.clone()], Some((256, 32)), at_ms);
+            let resolved =
+                resolve_sprite(&values, std::slice::from_ref(&clip), Some((256, 32)), at_ms);
             assert_eq!(
                 resolved.material.serialized_params(),
                 comparison.scene,
