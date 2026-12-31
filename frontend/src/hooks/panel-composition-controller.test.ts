@@ -408,12 +408,13 @@ async function main(): Promise<void> {
     h.controller.toggleSoundStudio();
     h.controller.togglePhysicsStudio();
     h.controller.toggleIlluminationStudio();
+    h.controller.toggleLocalizationStudio();
     h.controller.toggleScreenFlowStudio();
     const flipped = Object.values(h.updaters).map((list) =>
       list.map((fn) => (fn as unknown as (p: boolean) => boolean)(true)),
     );
     check(
-      flipped.length === 10 && flipped.every((list) => list[0] === false),
+      flipped.length === 12 && flipped.every((list) => list[0] === false),
       "toggles: every panel toggle flips via a prev-updater",
     );
     h.controller.selectTileset({ id: "tileset-9" });
