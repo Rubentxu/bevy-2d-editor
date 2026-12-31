@@ -3,11 +3,11 @@ id: TASK-800
 title: >-
   Ejecutar un caso de contornos de colisión mediante una operación Rust
   verificable
-status: In Progress
+status: Done
 assignee:
   - mcode-goal
 created_date: '2026-12-29T10:46:07Z'
-updated_date: '2026-12-31T07:15:49Z'
+updated_date: '2026-12-31T17:20:40Z'
 labels:
   - estudios-2d
   - agentes
@@ -53,3 +53,9 @@ Implementada en rama mcode/task-800 (worktree /var/tmp/mcode-800, base origin/ma
 
 ---
 <!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Receipts quick+contracts valid for HEAD 89888b3c799b tree b047feb654fb; closed via scripts/backlog-close.mjs 2026-12-31. Integrada en origin/main sobre 8af863e (rebase mcode/task-800, head 89888b3 tree b047feb6). Gates PipelineK quick+contracts PASS con recibos (contracts intento 2 con RUST_TEST_THREADS=1 tras EAGAIN paralelo; lane real opensandbox-provider-tests 16/16). Union medida con binario fresco: passport 135, editor-cli 82 (main 134/81 + physics.simplify_rebake); golden, catalogo TS y matriz regenerados una vez; GENERIC_OPS atlas/sprite/illuminator/physics. Focal: physics_authoring 46/46, physics_simplify_rebake 2/2, physics_cli 1/1, mcp_stdio 1/1, sdk 1/1, code_mode data-plan 1/1, editor-protocol completo, bin editor-mcp-server 11/11; plan real con proveedor (health 200) exit 0 huella 3f2a7e6c0d0818c547a4138d25eff2985f7a458a9e76ca81c3283dc126358955 = oraculo. Limite: WebMCP host-delivery NOT_RUN (sin superficie WebMcp, verificado por channel view).
+<!-- SECTION:FINAL_SUMMARY:END -->
