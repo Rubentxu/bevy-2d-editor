@@ -146,7 +146,10 @@ fn passport_evidence_derives_from_predicates() {
         // TASK-802 adds `localization.apply_batch` (137): the bilingual
     // batch verb over the existing LocalizationService operation
     // (host-delivered, no WebMcp surface).
-    assert_eq!(CAPABILITIES.len(), 137);
+    // TASK-804 adds `world.generate` (138): the existing seeded
+    // `world-generate` dispatch as the inventoried contract (no new
+    // domain operation; host-delivered, no WebMcp surface).
+    assert_eq!(CAPABILITIES.len(), 138);
 }
 
 /// TASK-196: the WebMCP tool list is derived from the passports

@@ -434,7 +434,9 @@ fn capabilities_command_serves_task171_inventory() {
     // `audio.render` (83): the existing `audio-render` dispatch
     // inventoried.
         // TASK-802 adds `localization.apply_batch` (84).
-    assert_eq!(cli_entries.len(), 84);
+    // TASK-804 adds `world.generate` (85): the seeded
+    // `world-generate` dispatch inventoried.
+    assert_eq!(cli_entries.len(), 85);
     assert!(
         cli_entries
             .iter()

@@ -998,6 +998,34 @@ pub(crate) const GENERIC_OPS: &[GenericOp] = &[
             arg("out_path", "out", ArgKind::Str, false),
         ],
     ),
+    // TASK-804: procedural world generation through the shared
+    // dispatch (no `--project-dir`: the `world-generate` subcommand
+    // resolves its `--out` path as given by the host caller).
+    // File-writing and `ExternalWrite`, so `--read-only` servers
+    // deny it with `permission_denied` before dispatch.
+    op(
+        "world.generate",
+        "world-generate",
+        false,
+        &[
+            arg("seed", "seed", ArgKind::UInt, true),
+            arg("width", "width", ArgKind::UInt, true),
+            arg("height", "height", ArgKind::UInt, true),
+            arg("sea_level_frac", "sea-level-frac", ArgKind::Float, false),
+            arg("cave_fill_prob", "cave-fill-prob", ArgKind::Float, false),
+            arg("cave_steps", "cave-steps", ArgKind::UInt, false),
+            arg("max_props", "max-props", ArgKind::UInt, false),
+            arg("prop_min_dist", "prop-min-dist", ArgKind::Float, false),
+            arg("tileset_id", "tileset-id", ArgKind::Str, false),
+            arg("tile_width_px", "tile-width-px", ArgKind::UInt, false),
+            arg("tile_height_px", "tile-height-px", ArgKind::UInt, false),
+            arg("region_x", "region-x", ArgKind::Int, false),
+            arg("region_y", "region-y", ArgKind::Int, false),
+            arg("region_width", "region-width", ArgKind::UInt, false),
+            arg("region_height", "region-height", ArgKind::UInt, false),
+            arg("out", "out", ArgKind::Str, false),
+        ],
+    ),
 ];
 
 /// Passport-derived effect label for descriptions/discovery.

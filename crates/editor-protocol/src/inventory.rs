@@ -1925,6 +1925,25 @@ pub const CAPABILITIES: &[CapabilityEntry] = &[
         SURFACES_CLI_SDK_MCP_CODEMODE,
         &[],
     ),
+    // TASK-804: procedural world generation (`world_studio::generate`
+    // over the pure seeded generator, TASK-225; canonical artifact
+    // per the `world.generate` recipe, TASK-771 region regeneration
+    // included) as the single inventoried contract behind the
+    // `world-generate` subcommand — no new domain operation. The
+    // contract writes the canonical world JSON to the host `--out`
+    // path, so it is `ExternalWrite` (`project.external-write`) and
+    // carries no WebMcp surface: in the browser the case is
+    // delivered to the host instead of gaining filesystem access.
+    proto(
+        "editor-cli",
+        "world.generate",
+        CapabilityStatus::Available,
+        "editor-application",
+        "editor-scene-cli world-generate",
+        CapabilityEffect::ExternalWrite,
+        SURFACES_CLI_SDK_MCP_CODEMODE,
+        &[],
+    ),
 ];
 
 /// JSON envelope rendered by [`inventory_json`].

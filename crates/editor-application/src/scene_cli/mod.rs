@@ -19,8 +19,8 @@
 //! `run_*` handler in a submodule of this directory (`scene`,
 //! `entity`, `component`, `scene_asset`, `logic`, `animation`,
 //! `rig`, `proposal`, `gallery`, `extension`, `asset_factory`,
-//! `atlas_sprite`, `localization` (TASK-802)). This module is the
-//! single remaining contract:
+//! `atlas_sprite`, `localization` (TASK-802), `world` (TASK-804)).
+//! This module is the single remaining contract:
 //! the flattened top-level [`Command`] enum (clap sees exactly the
 //! same flat command names/options), [`CliError`] with its
 //! code->exit table, the shared success envelopes and argument
@@ -52,6 +52,7 @@ mod proposal;
 mod rig;
 mod scene;
 mod scene_asset;
+mod world;
 
 use animation::{AnimationCommand, run_animation_command};
 use asset_factory::{AssetFactoryCommand, run_asset_factory_command};
@@ -68,6 +69,7 @@ use proposal::{ProposalCommand, run_proposal_command};
 use rig::{RigCommand, run_rig_command};
 use scene::{SceneCommand, run_scene_command};
 use scene_asset::{SceneAssetCommand, run_scene_asset_command};
+use world::{WorldCommand, run_world_command};
 
 use crate::adapters::filesystem::{FilesystemProjectStore, SystemClock};
 use crate::changeset_service::ChangeSetStoreError;
@@ -132,6 +134,8 @@ enum Command {
     Physics(PhysicsCommand),
     #[command(flatten)]
     Localization(LocalizationCommand),
+    #[command(flatten)]
+    World(WorldCommand),
 }
 
 impl Command {
@@ -152,6 +156,7 @@ impl Command {
             Command::Audio(command) => command.name(),
             Command::Physics(command) => command.name(),
             Command::Localization(command) => command.name(),
+            Command::World(command) => command.name(),
         }
     }
 }
@@ -589,6 +594,7 @@ fn run(cli: Cli, apply: &dyn ApplyCommandFn) -> Result<Outcome, CliError> {
         Command::Audio(command) => run_audio_command(command),
         Command::Physics(command) => run_physics_command(command),
         Command::Localization(command) => run_localization_command(command),
+        Command::World(command) => run_world_command(command),
     }
 }
 
