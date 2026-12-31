@@ -75,16 +75,18 @@ fn broken_doc() -> (SceneDocument, String) {
         .expect("instance")
         .clips
         .push(ghost_clip());
-    let mut doc = SceneDocument::default();
-    doc.scene_id = "task787-scene".to_string();
-    doc.entities = vec![Entity {
-        id: sid("hero_787"),
-        local_id: LocalId::new("hero_787"),
-        name: "Hero787".to_string(),
-        parent: Some(sid(GHOST_PARENT)),
-        components: Vec::new(),
-        extension_data: BTreeMap::new(),
-    }];
+    let mut doc = SceneDocument {
+        scene_id: "task787-scene".to_string(),
+        entities: vec![Entity {
+            id: sid("hero_787"),
+            local_id: LocalId::new("hero_787"),
+            name: "Hero787".to_string(),
+            parent: Some(sid(GHOST_PARENT)),
+            components: Vec::new(),
+            extension_data: BTreeMap::new(),
+        }],
+        ..SceneDocument::default()
+    };
     doc.set_rig_studio(Some(state));
     (doc, first_bone)
 }

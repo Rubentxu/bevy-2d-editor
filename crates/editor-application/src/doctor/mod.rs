@@ -964,10 +964,12 @@ pub fn diagnose(
     let mut measured = Vec::new();
     let mut judgment = Vec::new();
     asset::check_all(snapshot, config, &mut measured, &mut judgment);
-    if let Some(document) = &snapshot.document {
-        if let Some(rig) = document.rig_studio() {
-            motion::check_rig_studio(&rig, config, &mut measured, &mut judgment);
-        }
+    if let Some(rig) = snapshot
+        .document
+        .as_ref()
+        .and_then(|document| document.rig_studio())
+    {
+        motion::check_rig_studio(&rig, config, &mut measured, &mut judgment);
     }
     Ok(DoctorReport::new(measured, judgment))
 }
@@ -1061,10 +1063,12 @@ pub fn document_revision(document: &SceneDocument) -> String {
 pub fn diagnose_dangling_references(snapshot: &DoctorSnapshot) -> DoctorReport {
     let mut measured = Vec::new();
     asset::check_document_references(snapshot, &mut measured);
-    if let Some(document) = &snapshot.document {
-        if let Some(rig) = document.rig_studio() {
-            motion::check_clip_references(&rig, &mut measured);
-        }
+    if let Some(rig) = snapshot
+        .document
+        .as_ref()
+        .and_then(|document| document.rig_studio())
+    {
+        motion::check_clip_references(&rig, &mut measured);
     }
     DoctorReport::new(measured, Vec::new())
 }
