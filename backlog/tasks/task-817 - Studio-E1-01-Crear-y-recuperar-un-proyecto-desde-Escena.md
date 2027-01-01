@@ -1,11 +1,11 @@
 ---
 id: TASK-817
 title: Studio E1-01 | Crear y recuperar un proyecto desde Escena
-status: Done
+status: In Progress
 assignee:
   - mcode-goal
 created_date: '2026-12-31T17:19:17Z'
-updated_date: '2027-01-01T04:42:42Z'
+updated_date: '2027-01-01T23:05:40Z'
 labels:
   - studio-nativo
   - studio-e1-01
@@ -48,6 +48,12 @@ Entregar el cambio acotado y grabación de primera apertura y prueba de recupera
 - [ ] #2 Comprobar regresiones de consumidores afectados según AGENTS.md, conservar originales y documentar cómo revertir. Verificar de forma independiente el destino y los recibos aplicables antes del cierre.
 - [ ] #3 Aplicar ACEPTACION.md al tramo nativo indicado, con teclado, ratón, foco y escalado. Comparar valores antes, después y tras reabrir. El HTML solo orienta el diseño.
 <!-- DOD:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Reapertura por regresión de AC2 sobre 3a99883. La recuperación leía el desplazamiento del jugador pero el lienzo seguía mostrando la posición anterior. El piloto 10 sincroniza las transformaciones y comprueba la revisión del borrador antes de escribir o descartar. Ensayo previo en Islas de Bronce con X11 virtual a 1280×800 y escala 1. Guardar llevó X de −270 a −260. La evidencia histórica de despacho se conserva. Pendientes la aceptación en ventana, la matriz E1-01 y los recibos del candidato.
+<!-- SECTION:NOTES:END -->
 
 ## Comments
 

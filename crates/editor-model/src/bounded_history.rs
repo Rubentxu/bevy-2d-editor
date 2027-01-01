@@ -199,9 +199,8 @@ impl<T> BoundedHistory<T> {
     }
 
     /// Record an entry that was just applied externally: truncate any
-    /// redo branch after the cursor, append, evict from the front
-    /// while over either budget, and leave the cursor on the newest
-    /// entry.
+    /// redo branch after the cursor, evict from the front to make room,
+    /// then append and leave the cursor on the newest entry.
     pub(crate) fn record(&mut self, entry: T, entry_bytes: usize) {
         if self.cursor < self.entries.len() as isize - 1 {
             let keep = (self.cursor + 1) as usize;
@@ -210,19 +209,22 @@ impl<T> BoundedHistory<T> {
                 self.total_bytes -= self.entry_bytes.pop_back().unwrap_or(0);
             }
         }
-        self.entries.push_back(entry);
-        self.entry_bytes.push_back(entry_bytes);
-        self.total_bytes += entry_bytes;
-        // Existing linear front-eviction policy (TASK-309's
-        // `pop_front`), extended with the byte budget (TASK-344).
+        if self.max_entries == 0 {
+            return;
+        }
+        // Make room before adding so the byte sum cannot overflow.
+        // An oversized entry is always retained on its own.
         while !self.entries.is_empty()
-            && (self.entries.len() > self.max_entries
-                || (self.entries.len() > 1 && self.total_bytes > self.max_bytes))
+            && (self.entries.len() >= self.max_entries
+                || entry_bytes > self.max_bytes
+                || self.total_bytes > self.max_bytes - entry_bytes)
         {
             self.entries.pop_front();
             self.total_bytes -= self.entry_bytes.pop_front().unwrap_or(0);
-            self.cursor -= 1;
         }
+        self.entries.push_back(entry);
+        self.entry_bytes.push_back(entry_bytes);
+        self.total_bytes += entry_bytes;
         self.cursor = self.entries.len() as isize - 1;
     }
 
@@ -490,6 +492,17 @@ mod tests {
         assert_eq!(h.len(), 2);
         assert_eq!(h.view()[0].as_str(), "b");
         assert_eq!(h.estimated_bytes(), 101);
+    }
+
+    #[test]
+    fn byte_budget_evicts_oldest_when_sum_overflows_usize() {
+        let mut h = history(3, usize::MAX);
+        h.record("giant".to_string(), usize::MAX);
+        h.record("small".to_string(), 1);
+        assert_eq!(h.len(), 1);
+        assert_eq!(h.view()[0].as_str(), "small");
+        assert_eq!(h.estimated_bytes(), 1);
+        assert_eq!(h.cursor(), 0);
     }
 
     #[test]
