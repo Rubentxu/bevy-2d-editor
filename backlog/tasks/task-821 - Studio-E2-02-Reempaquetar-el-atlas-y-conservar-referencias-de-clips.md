@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - mcode-goal
 created_date: '2026-12-31T17:20:16Z'
-updated_date: '2027-01-01T06:22:40Z'
+updated_date: '2027-01-01T07:02:26Z'
 labels:
   - studio-nativo
   - studio-e2-02
@@ -59,6 +59,15 @@ created: 2027-01-01T06:22:40Z
 ---
 
 Claimed in worktree /var/tmp/mcode-821 branch mcode/task-821 at dc238f9 (origin/main); implementing AC1-6 E2-02 atlas repack preserving clip references. E2-01/TASK-820 integrating in parallel (mcode-820); implementing against current main, rebase-ready union.
+
+---
+
+author: mcode-goal
+created: 2027-01-01T07:02:26Z
+
+---
+
+Evidence by criterion on candidate mcode/task-821 (service 12b9850 + web phase): AC1 PASS Rust+web (preview impact trim/padding/page/uses/clips, confirm keeps ids/times/events; atlas_repack_821 ac1 + Playwright test1). AC2 PASS (pixel edit + pivot +2px cell24, undo-only-relocation keeps both edits, invalid trim keeps last valid). AC3 PASS domain (single undo source/pivot/pages/references; redo+reopen same rects; recomposed texture identical pixels) + web atlas-side undo PASS; live Bevy scene texture NOT_RUN (window not injectable). AC4 PASS Rust+CLI+web (clip edited between preview/confirm -> ClipConflict naming correr, nothing applied; oversized piece reports 512 limit, no partial pages, CLI file hash intact, exit4/exit5). AC5 PASS (padding 0 vs 2 reconstruction incl pivot displacement, inflated-rect disjointness, manual occupancy, sheet bounds). AC6 OPEN/PARTIAL: matrix rows UI-T10/T11/T13/T14/T15/T16/T18/T20(domain)/REF-ASE-11/REF-TP-02..09/INT-E2-02 PASS with evidence in docs/studio-consolidacion/paridad/E2-02.md; NOT_RUN declared: UI-T12, UI-T17 native gesture, UI-T19, REF-TP-01 web-selection (pre-existing partial via TASK-764), native window keyboard/mouse/focus/scale + visible texture, web clip-reference revert via panel Undo (no clip command in log yet; Rust service transaction proves it). Counts: Rust focal 17/17, Playwright focal 2/2, regressions atlas_cli_pack 5/5 texture_set 6/6 model atlas 8+18 scene_cli pin 1/1 task764 3/3 tsc clean inventory pass. Revert: service/CLI/bridge/panel are additive; revert phase commits to return to dc238f9 behavior (existing repack button unchanged).
 
 ---
 <!-- COMMENTS:END -->
