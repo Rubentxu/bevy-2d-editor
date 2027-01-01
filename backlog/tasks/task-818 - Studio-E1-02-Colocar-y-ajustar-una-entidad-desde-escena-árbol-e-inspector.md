@@ -1,11 +1,11 @@
 ---
 id: TASK-818
 title: Studio E1-02 | Colocar y ajustar una entidad desde escena, árbol e inspector
-status: To Do
+status: In Progress
 assignee:
-  - mcode-goal
+  - '@mcode-goal'
 created_date: '2026-12-31T17:19:35Z'
-updated_date: '2027-01-01T22:23:32Z'
+updated_date: '2027-01-01T23:27:11Z'
 labels:
   - studio-nativo
   - studio-e1-02
@@ -91,6 +91,14 @@ Integración técnica: colocar/ajustar entidad probado en dispatch (una transacc
 ```delivery-obligations
 {"schemaVersion": 1, "taskId": "TASK-818", "obligations": [{"id": "UI-C09", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-C10", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-C11", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-C12", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-S01", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-S02", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-S03", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-S04", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-S05", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-S06", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-S07", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-S08", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-S09", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-S10", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-S11", "mandatory": true, "requiredSurface": "native-studio"}]}
 ```
+
+---
+
+created: 2027-01-01T23:27:11Z
+
+---
+
+Claim R07 state obligations on branch mcode/task-817 (base 029de8d=origin/main) in isolated worktree /var/tmp/mcode-817, TMPDIR=/var/tmp/mcode-817-tmpdir, builds via bld. Reserve: crates/editor-bevy/src/bin/play-window/studio.rs ONLY (shared draft/gesture coherence with TASK-817 E1-01); no studio_ui.rs/play-window.rs/domain edits. No push, no close: delivery-obligations native-studio surface remains for later verification with assessment.
 
 ---
 <!-- COMMENTS:END -->

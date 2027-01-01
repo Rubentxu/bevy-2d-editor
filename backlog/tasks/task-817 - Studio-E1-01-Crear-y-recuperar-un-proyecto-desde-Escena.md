@@ -3,9 +3,9 @@ id: TASK-817
 title: Studio E1-01 | Crear y recuperar un proyecto desde Escena
 status: In Progress
 assignee:
-  - mcode-goal
+  - '@mcode-goal'
 created_date: '2026-12-31T17:19:17Z'
-updated_date: '2027-01-01T23:22:13Z'
+updated_date: '2027-01-01T23:27:05Z'
 labels:
   - studio-nativo
   - studio-e1-01
@@ -94,6 +94,14 @@ Integración técnica: crear/recuperar proyecto probado en dispatch/headless má
 ```delivery-obligations
 {"schemaVersion": 1, "taskId": "TASK-817", "obligations": [{"id": "UI-C01", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-C02", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-C03", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-C04", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-C05", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-C06", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-C07", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-C08", "mandatory": true, "requiredSurface": "native-studio"}]}
 ```
+
+---
+
+created: 2027-01-01T23:27:05Z
+
+---
+
+Claim R07 coherence fix on branch mcode/task-817 (base 029de8d=origin/main; PR #309 already landed recover-sync, preview-no-autosave and undo-clears-own-draft) in isolated worktree /var/tmp/mcode-817, TMPDIR=/var/tmp/mcode-817-tmpdir, builds via bld. Reserve: crates/editor-bevy/src/bin/play-window/studio.rs ONLY (draft recovery/cancel/autosave coherence). Forbidden: studio_ui.rs, play-window.rs, editor-application domain, other task cards. No push, no close: native-studio acceptance remains for later verification with assessment.
 
 ---
 <!-- COMMENTS:END -->
