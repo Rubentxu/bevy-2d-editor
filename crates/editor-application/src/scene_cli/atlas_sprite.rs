@@ -364,6 +364,37 @@ pub(super) enum AtlasSpriteCommand {
         #[arg(long)]
         png_out: PathBuf,
     },
+    /// Guarded atlas repack preserving clip references (TASK-821,
+    /// E2-02): loads the scene JSON inside `--project-dir`, reads
+    /// a candidate `{sources, options}` request file, and reports
+    /// the per-piece impact (trim, padding, page, uses, affected
+    /// clips) WITHOUT writing. With `--apply` plus
+    /// `--expected-clip-revision` (the token a preview printed),
+    /// it publishes the new sources, plan pages and clip frame
+    /// rects remapped by piece identity as one unit, rewriting
+    /// the scene file atomically; a clip edited since the preview
+    /// rejects with `revision_conflict`, and an over-capacity
+    /// piece or invalid trim writes nothing at all.
+    AtlasRepack {
+        /// Project directory; `--scene` must stay inside it.
+        #[arg(long)]
+        project_dir: PathBuf,
+        /// Scene JSON file inside the project carrying the
+        /// persisted `atlas_studio` state and `animation_clips`.
+        #[arg(long)]
+        scene: PathBuf,
+        /// JSON file holding the repack candidate
+        /// (`{"sources": [...], "options": {...}}`).
+        #[arg(long)]
+        request_file: PathBuf,
+        /// Publish the repack (default: preview only, no write).
+        #[arg(long)]
+        apply: bool,
+        /// Clip-list revision from the preview this apply
+        /// confirms; required with `--apply`.
+        #[arg(long)]
+        expected_clip_revision: Option<String>,
+    },
 }
 
 impl AtlasSpriteCommand {
@@ -379,6 +410,7 @@ impl AtlasSpriteCommand {
             AtlasSpriteCommand::SpriteToAtlas { .. } => "sprite-to-atlas",
             AtlasSpriteCommand::SpriteComposeExport { .. } => "sprite-compose-export",
             AtlasSpriteCommand::SpriteRegenerate { .. } => "sprite-regenerate",
+            AtlasSpriteCommand::AtlasRepack { .. } => "atlas-repack",
         }
     }
 }
@@ -836,6 +868,190 @@ pub(super) fn run_atlas_sprite_command(command: AtlasSpriteCommand) -> Result<Ou
                 "png_path": outcome.png_path.display().to_string(),
             })))
         }
+        AtlasSpriteCommand::AtlasRepack {
+            project_dir,
+            scene,
+            request_file,
+            apply,
+            expected_clip_revision,
+        } => run_atlas_repack(
+            &project_dir,
+            &scene,
+            &request_file,
+            apply,
+            expected_clip_revision.as_deref(),
+        ),
+    }
+}
+
+/// `atlas-repack` body (TASK-821): preview is pure (the scene
+/// file is read, never written); apply confirms against the
+/// preview's clip token and only then rewrites the scene file
+/// (temp sibling + rename, content verified before publishing).
+/// Every rejection leaves the scene file byte-identical.
+fn run_atlas_repack(
+    project_dir: &std::path::Path,
+    scene: &std::path::Path,
+    request_file: &std::path::Path,
+    apply: bool,
+    expected_clip_revision: Option<&str>,
+) -> Result<Outcome, CliError> {
+    use crate::atlas_repack::{
+        RepackPreview, atlas_state_revision, clips_revision, confirm_atlas_repack,
+        preview_atlas_repack,
+    };
+    use crate::scene_service::SemanticError;
+    use editor_model::document::SceneDocument;
+
+    let project = project_dir.canonicalize().map_err(|e| {
+        invalid_input(format!(
+            "project dir {} is not accessible: {e}",
+            project_dir.display()
+        ))
+    })?;
+    let scene_path = scene.canonicalize().map_err(|e| {
+        invalid_input(format!(
+            "scene file {} is not accessible: {e}",
+            scene.display()
+        ))
+    })?;
+    if !scene_path.starts_with(&project) {
+        return Err(invalid_input(format!(
+            "scene file {} must stay inside project dir {}",
+            scene.display(),
+            project_dir.display()
+        )));
+    }
+    let scene_text = std::fs::read_to_string(&scene_path)
+        .map_err(|e| invalid_input(format!("cannot read scene file {}: {e}", scene.display())))?;
+    let mut doc: SceneDocument = serde_json::from_str(&scene_text).map_err(|e| {
+        invalid_input(format!(
+            "scene file {} is not a scene document: {e}",
+            scene.display()
+        ))
+    })?;
+    let request_text = std::fs::read_to_string(request_file).map_err(|e| {
+        invalid_input(format!(
+            "cannot read repack request file {}: {e}",
+            request_file.display()
+        ))
+    })?;
+    let request: crate::atlas_repack::RepackRequest =
+        serde_json::from_str(&request_text).map_err(|e| {
+            invalid_input(format!(
+                "repack request file {} is invalid: {e}",
+                request_file.display()
+            ))
+        })?;
+    let preview = preview_atlas_repack(&doc, request).map_err(atlas_repack_error)?;
+    let mut envelope = |mode: &str, preview: &RepackPreview| {
+        json!({
+            "ok": true,
+            "command": "atlas-repack",
+            "mode": mode,
+            "scene_path": scene_path.display().to_string(),
+            "clip_revision": preview.clip_revision,
+            "base_fingerprint": preview.base_fingerprint,
+            "old_fingerprint": preview.old_fingerprint,
+            "new_fingerprint": preview.new_fingerprint,
+            "old_stored_plan": preview.old_stored_plan,
+            "old_occupancy": preview.old_occupancy,
+            "new_occupancy": preview.new_occupancy,
+            "padding": preview.padding,
+            "pieces": serde_json::to_value(&preview.pieces).unwrap_or_default(),
+            "affected_clips": serde_json::to_value(&preview.affected_clips).unwrap_or_default(),
+            "unmapped_frames": serde_json::to_value(&preview.unmapped_frames).unwrap_or_default(),
+            "uses": serde_json::to_value(&preview.uses).unwrap_or_default(),
+            "correspondences": preview.correspondences,
+            "old_sheets": serde_json::to_value(&preview.old_sheets).unwrap_or_default(),
+            "new_sheets": serde_json::to_value(&preview.new_sheets).unwrap_or_default(),
+            "plan": serde_json::to_value(&preview.plan).unwrap_or_default(),
+            "hashes_before": {
+                "atlas": atlas_state_revision(&preview.base_state),
+                "clips": clips_revision(&preview.base_clips),
+            },
+        })
+    };
+    if !apply {
+        return Ok(Outcome::Json(envelope("preview", &preview)));
+    }
+    let Some(token) = expected_clip_revision else {
+        return Err(invalid_input(
+            "--expected-clip-revision is required to apply; run the preview first and confirm with its clip_revision token"
+                .to_string(),
+        ));
+    };
+    if token != preview.clip_revision {
+        return Err(CliError::Semantic(SemanticError::RevisionConflict {
+            path: format!("{}#animation_clips", scene.display()),
+            expected: token.to_string(),
+            actual: Some(preview.clip_revision.clone()),
+        }));
+    }
+    let outcome = confirm_atlas_repack(&mut doc, preview).map_err(atlas_repack_error)?;
+    // Serialize, re-parse and hash-verify BEFORE publishing: the
+    // bytes that reach the scene file are proven to carry exactly
+    // the confirmed atlas state and clip references.
+    let bytes = serde_json::to_string_pretty(&doc)
+        .map_err(|e| invalid_input(format!("scene does not serialize: {e}")))?;
+    let reparsed: SceneDocument = serde_json::from_str(&bytes)
+        .map_err(|e| invalid_input(format!("serialized scene does not re-read: {e}")))?;
+    let hashes_after = json!({
+        "atlas": atlas_state_revision(&outcome.transaction.after.atlas_studio),
+        "clips": clips_revision(&outcome.transaction.after.clips),
+    });
+    if atlas_state_revision(&reparsed.atlas_studio())
+        != hashes_after["atlas"].as_str().unwrap_or_default()
+        || clips_revision(&reparsed.animation_clips())
+            != hashes_after["clips"].as_str().unwrap_or_default()
+    {
+        return Err(invalid_input(
+            "post-write verification failed: re-read scene hashes differ from the confirmed repack; scene file untouched"
+                .to_string(),
+        ));
+    }
+    let tmp_path = scene_path.with_extension(format!("tmp-{}", std::process::id()));
+    std::fs::write(&tmp_path, &bytes)
+        .map_err(|e| invalid_input(format!("cannot write {}: {e}", tmp_path.display())))?;
+    std::fs::rename(&tmp_path, &scene_path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp_path);
+        invalid_input(format!("cannot publish {}: {e}", scene.display()))
+    })?;
+    let mut out = envelope("apply", &outcome.preview);
+    out["hashes_after"] = hashes_after;
+    out["transaction"] = serde_json::to_value(&outcome.transaction).unwrap_or_default();
+    Ok(Outcome::Json(out))
+}
+
+/// Map guarded-repack rejections (TASK-821) onto the shared CLI
+/// vocabulary: clip/atlas CAS conflicts -> `revision_conflict`
+/// (exit 4), missing atlas state -> `not_found` (exit 3),
+/// everything else -> `invalid_input` (exit 5). Nothing was
+/// written on any rejection.
+fn atlas_repack_error(error: crate::atlas_repack::RepackError) -> CliError {
+    use crate::atlas_repack::RepackError as R;
+    use crate::scene_service::SemanticError;
+    match error {
+        R::ClipConflict {
+            expected,
+            actual,
+            divergent_clips,
+        } => CliError::Semantic(SemanticError::RevisionConflict {
+            path: format!("animation_clips divergent: {divergent_clips:?}"),
+            expected,
+            actual: Some(actual),
+        }),
+        R::AtlasChanged {
+            expected, actual, ..
+        } => CliError::Semantic(SemanticError::RevisionConflict {
+            path: "atlas_studio".to_string(),
+            expected,
+            actual: Some(actual),
+        }),
+        R::NoAtlasStudio => CliError::Semantic(SemanticError::NotFound(
+            "scene has no atlas_studio state to repack".to_string(),
+        )),
+        other => invalid_input(other.to_string()),
     }
 }
 
@@ -845,8 +1061,8 @@ pub(super) fn run_atlas_sprite_command(command: AtlasSpriteCommand) -> Result<Ou
 /// (exit 3), everything else -> `invalid_input` (exit 5). Nothing
 /// was written on any rejection.
 fn sprite_compose_export_error(error: crate::sprite_cli::SpriteComposeExportError) -> CliError {
-    use crate::sprite_cli::SpriteComposeExportError as E;
     use crate::scene_service::SemanticError;
+    use crate::sprite_cli::SpriteComposeExportError as E;
     match error {
         E::RevisionConflict {
             reference,
@@ -857,12 +1073,10 @@ fn sprite_compose_export_error(error: crate::sprite_cli::SpriteComposeExportErro
             expected,
             actual: Some(actual),
         }),
-        E::OriginMissing { path, message } => {
-            CliError::Semantic(SemanticError::NotFound(format!(
-                "{}: {message}",
-                path.display()
-            )))
-        }
+        E::OriginMissing { path, message } => CliError::Semantic(SemanticError::NotFound(format!(
+            "{}: {message}",
+            path.display()
+        ))),
         other => invalid_input(other.to_string()),
     }
 }
@@ -885,12 +1099,10 @@ fn sprite_to_atlas_error(error: crate::atlas_cli::AtlasCliError) -> CliError {
             expected,
             actual: Some(actual),
         }),
-        A::OriginMissing { path, message } => {
-            CliError::Semantic(SemanticError::NotFound(format!(
-                "{}: {message}",
-                path.display()
-            )))
-        }
+        A::OriginMissing { path, message } => CliError::Semantic(SemanticError::NotFound(format!(
+            "{}: {message}",
+            path.display()
+        ))),
         other => invalid_input(other.to_string()),
     }
 }

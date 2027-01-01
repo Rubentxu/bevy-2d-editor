@@ -7,6 +7,7 @@
 pub mod adapters;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod atlas_cli;
+pub mod atlas_repack;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod authoring;
 pub mod changeset_service;
