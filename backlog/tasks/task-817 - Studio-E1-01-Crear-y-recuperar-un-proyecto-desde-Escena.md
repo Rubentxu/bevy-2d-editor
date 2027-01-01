@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - mcode-goal
 created_date: '2026-12-31T17:19:17Z'
-updated_date: '2027-01-01T02:11:06Z'
+updated_date: '2027-01-01T02:12:48Z'
 labels:
   - studio-nativo
   - studio-e1-01
@@ -48,3 +48,15 @@ Entregar el cambio acotado y grabación de primera apertura y prueba de recupera
 - [ ] #2 Comprobar regresiones de consumidores afectados según AGENTS.md, conservar originales y documentar cómo revertir. Verificar de forma independiente el destino y los recibos aplicables antes del cierre.
 - [ ] #3 Aplicar ACEPTACION.md al tramo nativo indicado, con teclado, ratón, foco y escalado. Comparar valores antes, después y tras reabrir. El HTML solo orienta el diseño.
 <!-- DOD:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+created: 2027-01-01T02:12:48Z
+
+---
+
+Claim on branch mcode/task-817 (base 34ef0c9=origin/main B01+B02+B03) in isolated worktree /var/tmp/mcode-817. Reserve: crates/editor-bevy/src/bin/play-window/studio.rs + studio_ui.rs (Studio project/scene session: create/clone/recents/draft recovery/pending switch). No loader/game_plan (B04 reserve), no push, no close.
+
+---
+<!-- COMMENTS:END -->
