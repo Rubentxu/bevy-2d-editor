@@ -5097,7 +5097,7 @@ mod tests {
         // The twin spawns no camera; add the minimal one the
         // follow system frames (setup, not the act tested).
         app.world_mut()
-            .spawn((Camera2d::default(), Transform::from_xyz(7., 8., 0.)));
+            .spawn((Camera2d, Transform::from_xyz(7., 8., 0.)));
         let scene_file = path.clone();
         let file_before = fs::read(&scene_file).unwrap();
 
