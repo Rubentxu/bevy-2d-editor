@@ -1,9 +1,11 @@
 ---
 id: TASK-824
 title: Studio E4-01 | Editar la pose del guardián mediante RigService
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - mcode-goal
 created_date: '2026-12-31T17:21:00Z'
+updated_date: '2027-01-01T07:54:08Z'
 labels:
   - studio-nativo
   - studio-e4-01
@@ -47,3 +49,15 @@ Entregar el cambio acotado y comparación de transformaciones locales y globales
 - [ ] #2 Comprobar regresiones de consumidores afectados según AGENTS.md, conservar originales y documentar cómo revertir. Verificar de forma independiente el destino y los recibos aplicables antes del cierre.
 - [ ] #3 Aplicar ACEPTACION.md al tramo nativo indicado, con teclado, ratón, foco y escalado. Comparar valores antes, después y tras reabrir. El HTML solo orienta el diseño.
 <!-- DOD:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+created: 2027-01-01T07:54:08Z
+
+---
+
+Claim mcode-824 (worktree /var/tmp/mcode-824, branch mcode/task-824, base origin/main ae8a69b). Terrain: RigStudio/domain rig + RigService; native studio window rows NOT_RUN until E1-03 surface integrates. Depends on E3-01 (TASK-822, pending on main; implementing against main, union on rebase).
+
+---
+<!-- COMMENTS:END -->
