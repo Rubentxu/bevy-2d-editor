@@ -14,6 +14,15 @@
 //! scene. Each diagnostic is either a blocking error or a
 //! cosmetic warning; the plan summary counts both.
 //!
+//! On top of the diagnostics, `omissions` classifies every field
+//! the productive routes cannot fully carry, per destination —
+//! Play window, headless harness, exported player — as editorial
+//! metadata, visual degradation or mandatory behaviour
+//! (TASK-814, Studio B04). The plan stays a dry run: an incomplete
+//! project still resolves into a full plan (blocking diagnostics
+//! included) and no store file is ever written, so unfinished work
+//! remains guardable without discarding data.
+//!
 //! The plan is a pure function of the snapshot files it read:
 //! `inputs` records the content revision of every file consulted
 //! and `fingerprint` hashes that map, so changing any dependency
@@ -278,6 +287,68 @@ pub struct PlanSummary {
     pub unresolved_count: usize,
 }
 
+/// How one destination route makes of a document field it cannot
+/// fully carry (TASK-814, Studio B04). The three loss classes are
+/// the report vocabulary of the acceptance criteria — editorial
+/// metadata, visual degradation, mandatory behaviour — plus
+/// `Carried` for "this destination loses nothing here" (a record
+/// exists because at least one other destination does).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OmissionImpact {
+    /// The destination carries the field fully; no loss there.
+    Carried,
+    /// Authoring-only data with no runtime effect on this route.
+    EditorialMetadata,
+    /// The game still runs; visuals differ on this route (hidden
+    /// element rendered by the BSN export, undeformed rig, tile
+    /// layer or clip playback absent).
+    VisualDegradation,
+    /// Behaviour or structure the document declares does not exist
+    /// on this route; that content is incompletely delivered.
+    MandatoryBehavior,
+}
+
+/// Component `type_id`s the shared flat loader translates
+/// (`examples_bevy_harness::loader::LOADER_SUPPORTED_TYPE_IDS`,
+/// TASK-814). Spelled here because the plan must stay
+/// target-neutral (the harness crate is Bevy-bound and cannot be
+/// imported from the wasm32 build); the loader-side tests pin the
+/// harness list against real spawn behaviour.
+const LOADER_ROUTE_TYPE_IDS: &[&str] = &[
+    "editor.Name",
+    "editor.Transform2D",
+    "editor.Sprite2D",
+    "editor.Visible",
+    "game.PlayerController",
+    "game.EnemyPatrol",
+    "game.PlatformProfile",
+    "game.PlatformCollider",
+];
+
+/// One classified omission: a field that at least one destination
+/// route cannot fully carry (TASK-814). `play`/`harness`/`player`
+/// name the Play window, the headless harness and the exported
+/// player routes respectively; `origin_ref` is the in-file field
+/// route (e.g. `entities[Player].components[editor.Visible]`,
+/// `instances[<id>].asset_ref`, `rig_studio`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanOmission {
+    /// Store path of the declaring file.
+    pub origin_path: String,
+    /// In-file field route of the omitted content.
+    pub origin_ref: String,
+    /// Declared reference (component `type_id`, asset reference,
+    /// or extension key such as `rig_studio`).
+    pub reference: String,
+    /// Impact on the Play window route.
+    pub play: OmissionImpact,
+    /// Impact on the headless harness route.
+    pub harness: OmissionImpact,
+    /// Impact on the exported player route.
+    pub player: OmissionImpact,
+}
+
 /// The complete dry-run distribution plan.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GamePlan {
@@ -307,6 +378,13 @@ pub struct GamePlan {
     pub dependencies: Vec<DepRecord>,
     /// Navigable diagnostics, deterministically ordered.
     pub diagnostics: Vec<PlanDiagnostic>,
+    /// Per-destination omission classification (TASK-814):
+    /// fields at least one route (Play / harness / player) cannot
+    /// fully carry, differentiated as editorial metadata, visual
+    /// degradation or mandatory behaviour. Empty when every route
+    /// carries everything.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub omissions: Vec<PlanOmission>,
     /// Snapshot inputs the plan was resolved from.
     pub inputs: Vec<PlanInput>,
     /// Non-playable provenance paths present in the snapshot
@@ -724,6 +802,9 @@ struct Resolver<'a> {
     /// Destination label for logic diagnostics (set by
     /// `resolve_profile`): `export (profile '…', target '…')`.
     plan_destination: String,
+    /// Per-destination omissions keyed by
+    /// (origin path, origin ref, reference) (TASK-814).
+    omissions: BTreeMap<(String, String, String), PlanOmission>,
 }
 
 impl<'a> Resolver<'a> {
@@ -772,6 +853,7 @@ impl<'a> Resolver<'a> {
             logic_done: BTreeSet::new(),
             logic_bindings: BTreeMap::new(),
             plan_destination: LogicDestination::Export.as_str().to_string(),
+            omissions: BTreeMap::new(),
         })
     }
 
@@ -801,6 +883,114 @@ impl<'a> Resolver<'a> {
             path: origin_path.to_string(),
             reference: origin_ref.to_string(),
         });
+    }
+
+    /// Record one per-destination omission (TASK-814), deduplicated
+    /// by (origin path, origin ref, reference). Records where every
+    /// destination carries the field are not omissions and are
+    /// dropped.
+    #[allow(clippy::too_many_arguments)]
+    fn add_omission(
+        &mut self,
+        origin_path: &str,
+        origin_ref: &str,
+        reference: &str,
+        play: OmissionImpact,
+        harness: OmissionImpact,
+        player: OmissionImpact,
+    ) {
+        use OmissionImpact::Carried;
+        if play == Carried && harness == Carried && player == Carried {
+            return;
+        }
+        let key = (
+            origin_path.to_string(),
+            origin_ref.to_string(),
+            reference.to_string(),
+        );
+        self.omissions.entry(key).or_insert_with(|| PlanOmission {
+            origin_path: origin_path.to_string(),
+            origin_ref: origin_ref.to_string(),
+            reference: reference.to_string(),
+            play,
+            harness,
+            player,
+        });
+    }
+
+    /// Classify one component occurrence per destination
+    /// (TASK-814) and record its omission, when any. Special cases
+    /// first (their schemas alone do not describe the routes):
+    /// `editor.Locked` is editorial everywhere; `editor.Visible` is
+    /// carried by the loader routes (hidden spawns hidden) but the
+    /// BSN export skips it, so a hidden element renders in the
+    /// player; `editor.LogicBinding` runs in Play and in the export
+    /// template (per-node support is diagnosed separately in
+    /// `scan_logic_body`) but the flat loader drops it and the
+    /// headless bundle has no logic executor. Otherwise:
+    /// schema-less components lose mandatory behaviour everywhere,
+    /// editorial-only schemas lose metadata only, and
+    /// exportable-but-loader-unsupported types lose behaviour on
+    /// the flat route (their BSN-route support is per-type and not
+    /// certified here).
+    fn add_component_omission(
+        &mut self,
+        origin_path: &str,
+        base_ref: &str,
+        type_id: &str,
+        schema: Option<&ComponentSchema>,
+    ) {
+        use OmissionImpact::{Carried, EditorialMetadata, MandatoryBehavior, VisualDegradation};
+        let (play, harness, player) = match type_id {
+            "editor.Locked" => (EditorialMetadata, EditorialMetadata, EditorialMetadata),
+            "editor.Visible" => (Carried, Carried, VisualDegradation),
+            "editor.LogicBinding" => (Carried, MandatoryBehavior, Carried),
+            _ => match schema {
+                None => (MandatoryBehavior, MandatoryBehavior, MandatoryBehavior),
+                Some(schema) if !schema.exports_to_bevy => {
+                    (EditorialMetadata, EditorialMetadata, EditorialMetadata)
+                }
+                Some(_) if !LOADER_ROUTE_TYPE_IDS.contains(&type_id) => {
+                    (MandatoryBehavior, MandatoryBehavior, MandatoryBehavior)
+                }
+                Some(_) => (Carried, Carried, Carried),
+            },
+        };
+        self.add_omission(origin_path, base_ref, type_id, play, harness, player);
+    }
+
+    /// Classify document-extension omissions shared by scenes and
+    /// scene assets (TASK-814): authored rig state is preserved in
+    /// the document but no runtime route deforms through it yet
+    /// (visual degradation everywhere); animation clips are bound
+    /// by the Play native projection but start no playback on the
+    /// flat-loader routes (carried in Play, visual elsewhere).
+    fn add_extension_omissions(
+        &mut self,
+        origin_path: &str,
+        extension_data: &BTreeMap<String, Value>,
+    ) {
+        use OmissionImpact::{Carried, VisualDegradation};
+        if extension_data.contains_key(editor_model::rig_studio::RIG_STUDIO_KEY) {
+            self.add_omission(
+                origin_path,
+                editor_model::rig_studio::RIG_STUDIO_KEY,
+                editor_model::rig_studio::RIG_STUDIO_KEY,
+                VisualDegradation,
+                VisualDegradation,
+                VisualDegradation,
+            );
+        }
+        if extension_data.contains_key(editor_model::animation_clip::ANIMATION_CLIPS_KEY) {
+            self.add_omission(
+                origin_path,
+                editor_model::animation_clip::ANIMATION_CLIPS_KEY,
+                editor_model::animation_clip::ANIMATION_CLIPS_KEY,
+                Carried,
+                VisualDegradation,
+                VisualDegradation,
+            );
+        }
     }
 
     /// Resolve a resource reference to a store destination:
@@ -1439,6 +1629,7 @@ impl<'a> Resolver<'a> {
                         "install the kit/plugin providing '{type_id}' or remove the component"
                     )),
                 ));
+                self.add_component_omission(origin_path, &base_ref, &type_id, None);
                 let mut refs: Vec<(String, String)> = Vec::new();
                 collect_unknown_resource_refs(&component.values, &base_ref, &mut refs);
                 for (reference, origin_ref) in refs {
@@ -1464,6 +1655,7 @@ impl<'a> Resolver<'a> {
                     .entry((origin_path.to_string(), type_id.clone()))
                     .or_default() += 1;
             }
+            self.add_component_omission(origin_path, &base_ref, &type_id, Some(&schema));
             if schema.kind == SchemaKind::SceneComponent
                 && let Some(bound) = &schema.bound_scene_asset_ref
             {
@@ -1516,6 +1708,43 @@ impl<'a> Resolver<'a> {
             let variant = format!("asset_version_seen={}", instance.asset_version_seen);
             match self.find_asset(instance.asset_ref.as_str()) {
                 Some((destination, asset)) => {
+                    // TASK-814 AC3 (negative control): a mandatory
+                    // instance whose asset cannot be composed blocks
+                    // execution/delivery with its route and field —
+                    // `logic`-role assets are not instance-composable
+                    // (TASK-782), so placing one is unsupported, not
+                    // merely missing.
+                    if asset.role == editor_model::scene_asset::SceneAssetRole::Logic {
+                        self.diagnostics.push(diagnostic(
+                            PlanDiagnosticKind::UnsupportedPlugin,
+                            Some(path),
+                            Some(&origin_ref),
+                            Some(instance.asset_ref.as_str().to_string()),
+                            format!(
+                                "instance {} references '{}' whose role is 'logic', which is not instance-composable; the mandatory instance cannot be executed or delivered",
+                                instance_id.as_str(),
+                                instance.asset_ref.as_str()
+                            ),
+                            Some(
+                                "place a composable scene asset (actor, fragment, level, screen, ui or effect) instead"
+                                    .into(),
+                            ),
+                        ));
+                    }
+                    // TASK-814: a resolvable placed instance is
+                    // preserved verbatim by conversion, but no
+                    // runtime route composes it today (the preview's
+                    // `effective_values` is the only composition), so
+                    // its behaviour is a mandatory omission on every
+                    // destination until runtime composition lands.
+                    self.add_omission(
+                        path,
+                        &origin_ref,
+                        instance.asset_ref.as_str(),
+                        OmissionImpact::MandatoryBehavior,
+                        OmissionImpact::MandatoryBehavior,
+                        OmissionImpact::MandatoryBehavior,
+                    );
                     if asset.version != instance.asset_version_seen {
                         self.diagnostics.push(diagnostic(
                             PlanDiagnosticKind::SemanticLoss,
@@ -1550,6 +1779,17 @@ impl<'a> Resolver<'a> {
                         path,
                         &origin_ref,
                     );
+                    // The missing-asset diagnostic above already
+                    // blocks; record the same route as a mandatory
+                    // omission so the per-destination report names it.
+                    self.add_omission(
+                        path,
+                        &origin_ref,
+                        instance.asset_ref.as_str(),
+                        OmissionImpact::MandatoryBehavior,
+                        OmissionImpact::MandatoryBehavior,
+                        OmissionImpact::MandatoryBehavior,
+                    );
                 }
             }
             if !instance.orphaned_component_overrides.is_empty() {
@@ -1570,6 +1810,24 @@ impl<'a> Resolver<'a> {
                 ));
             }
         }
+        // TASK-814 AC3: an entity list emptied by upstream data
+        // loss must not read as success — name the field route.
+        // (A project with no scenes at all already blocks via
+        // `invalid_start_scene`; this covers the per-scene case.)
+        if doc.entities.is_empty() {
+            self.diagnostics.push(diagnostic(
+                PlanDiagnosticKind::SemanticLoss,
+                Some(path),
+                Some("entities"),
+                Some(doc.scene_id.clone()),
+                format!(
+                    "scene '{}' ({path}) declares no entities; an empty entity list does not count as shipped content and may indicate upstream data loss",
+                    doc.scene_id
+                ),
+                Some("restore the scene entities or remove the scene from the distribution".into()),
+            ));
+        }
+        self.add_extension_omissions(path, &doc.extension_data);
         if let Some(Value::Array(items)) = doc.extension_data.get("dynamic_resources") {
             for (index, item) in items.iter().enumerate() {
                 if let Some(reference) = item.as_str().filter(|s| !s.is_empty()) {
@@ -1596,6 +1854,74 @@ impl<'a> Resolver<'a> {
         let Some(doc) = found else {
             return;
         };
+        // TASK-814: asset-level fields the routes cannot fully
+        // carry — layer kinds the entity loader does not spawn,
+        // placed-instance layers it does not compose, dangling or
+        // custom relationships, and rig/clip extensions.
+        {
+            use editor_model::scene_asset::{LevelLayer, RelationshipKind};
+            use OmissionImpact::{MandatoryBehavior, VisualDegradation};
+            for (index, layer) in doc.layers.iter().enumerate() {
+                let (reference, impact) = match layer {
+                    LevelLayer::SceneInstance(inner) => (
+                        format!("layers.scene_instance:{}", inner.name),
+                        MandatoryBehavior,
+                    ),
+                    LevelLayer::Tile(inner) => {
+                        (format!("layers.tile:{}", inner.name), VisualDegradation)
+                    }
+                    LevelLayer::Auto(inner) => {
+                        (format!("layers.auto:{}", inner.name), VisualDegradation)
+                    }
+                    LevelLayer::IntGrid(inner) => (
+                        format!("layers.int_grid:{}", inner.name),
+                        VisualDegradation,
+                    ),
+                };
+                let origin_ref = format!("layers[{index}]");
+                self.add_omission(
+                    path,
+                    &origin_ref,
+                    &reference,
+                    impact,
+                    impact,
+                    impact,
+                );
+            }
+            let known: BTreeSet<&str> = doc
+                .entities
+                .iter()
+                .map(|e| e.local_id.as_str())
+                .collect();
+            for relationship in &doc.relationships {
+                let from = relationship.from_local_id.as_str();
+                let to = relationship.to_local_id.as_str();
+                let (origin_ref, reference) = match &relationship.kind {
+                    RelationshipKind::Child => {
+                        if known.contains(from) && known.contains(to) {
+                            continue;
+                        }
+                        (
+                            format!("relationships.child:{from}->{to}"),
+                            format!("relationships.child.dangling:{from}->{to}"),
+                        )
+                    }
+                    RelationshipKind::Custom(name) => (
+                        format!("relationships.custom:{from}->{to}"),
+                        format!("relationships.custom:{name}:{from}->{to}"),
+                    ),
+                };
+                self.add_omission(
+                    path,
+                    &origin_ref,
+                    &reference,
+                    MandatoryBehavior,
+                    MandatoryBehavior,
+                    MandatoryBehavior,
+                );
+            }
+        }
+        self.add_extension_omissions(path, &doc.extension_data);
         for entity in &doc.entities {
             let label = entity.local_id.as_str().to_string();
             self.scan_components(&entity.components, path, &label, &doc.logical_path);
@@ -2076,6 +2402,11 @@ pub fn build_game_plan(
     excluded_non_playable.sort();
     excluded_non_playable.dedup();
 
+    // TASK-814: the omission map is keyed by
+    // (origin path, origin ref, reference), so iteration is already
+    // in the report's deterministic order.
+    let omissions: Vec<PlanOmission> = resolver.omissions.into_values().collect();
+
     let blocking_errors = diagnostics
         .iter()
         .filter(|d| matches!(d.severity, PlanDiagnosticSeverity::Error))
@@ -2105,6 +2436,7 @@ pub fn build_game_plan(
         transitions,
         dependencies,
         diagnostics,
+        omissions,
         inputs,
         excluded_non_playable,
         fingerprint,
@@ -2292,5 +2624,290 @@ mod tests {
         let after = build_game_plan(&store, &plan_request()).expect("plan after edit");
         assert_ne!(before.fingerprint, after.fingerprint);
         assert_ne!(before.scenes[0].revision, after.scenes[0].revision);
+    }
+
+    fn store_with_scene(scene_json: &str) -> InMemoryProjectStore {
+        let store = InMemoryProjectStore::new();
+        store
+            .write(
+                "project.json",
+                br#"{"version":"0.1","name":"Test","scenes":["main"],"active_scene":"main"}"#,
+                true,
+            )
+            .expect("project.json");
+        store
+            .write("scenes/main.scene.json", scene_json.as_bytes(), true)
+            .expect("scene");
+        store
+            .write("tpl/player", b"player", true)
+            .expect("template");
+        store
+    }
+
+    fn omission<'a>(plan: &'a GamePlan, reference: &str) -> Option<&'a PlanOmission> {
+        plan.omissions.iter().find(|o| o.reference == reference)
+    }
+
+    /// TASK-814 AC2: the per-destination report differentiates
+    /// editorial metadata (Locked), visual degradation (rig,
+    /// clips outside Play, Visible in the player export) and
+    /// carried fields (Visible/loader routes, clips in Play).
+    #[test]
+    fn omissions_classify_per_destination() {
+        let store = store_with_scene(
+            r#"{
+                "version": "0.1",
+                "scene_id": "main",
+                "name": "Main",
+                "rig_studio": {"skeleton": {}},
+                "animation_clips": [{"clip_id": "run"}],
+                "entities": [{
+                    "id": "p", "local_id": "p", "name": "Player",
+                    "components": [
+                        {"type_id": "editor.Name", "values": {"name": "Player"}},
+                        {"type_id": "editor.Visible", "values": {"visible": false}},
+                        {"type_id": "editor.Locked", "values": {"locked": true}}
+                    ]
+                }]
+            }"#,
+        );
+        let plan = build_game_plan(&store, &plan_request()).expect("plan");
+        assert!(!plan.is_blocked(), "editorial/visual losses do not block: {:?}", plan.diagnostics);
+
+        let locked = omission(&plan, "editor.Locked").expect("Locked omission");
+        assert_eq!(
+            (locked.play, locked.harness, locked.player),
+            (
+                OmissionImpact::EditorialMetadata,
+                OmissionImpact::EditorialMetadata,
+                OmissionImpact::EditorialMetadata
+            )
+        );
+
+        let visible = omission(&plan, "editor.Visible").expect("Visible omission");
+        assert_eq!(
+            (visible.play, visible.harness, visible.player),
+            (
+                OmissionImpact::Carried,
+                OmissionImpact::Carried,
+                OmissionImpact::VisualDegradation
+            ),
+            "loader routes carry hidden state; the BSN player export does not"
+        );
+
+        let rig = omission(&plan, "rig_studio").expect("rig omission");
+        assert_eq!(
+            (rig.play, rig.harness, rig.player),
+            (
+                OmissionImpact::VisualDegradation,
+                OmissionImpact::VisualDegradation,
+                OmissionImpact::VisualDegradation
+            )
+        );
+        assert_eq!(rig.origin_ref, "rig_studio");
+
+        let clips = omission(&plan, "animation_clips").expect("clips omission");
+        assert_eq!(
+            (clips.play, clips.harness, clips.player),
+            (
+                OmissionImpact::Carried,
+                OmissionImpact::VisualDegradation,
+                OmissionImpact::VisualDegradation
+            ),
+            "Play binds clips natively; flat routes do not start playback"
+        );
+    }
+
+    /// TASK-814 AC3 (negative control): a mandatory instance whose
+    /// asset is missing blocks with route and field, records a
+    /// mandatory omission, and leaves the store byte-identical —
+    /// the incomplete project stays guardable, data intact.
+    #[test]
+    fn missing_mandatory_instance_blocks_with_route_and_preserves_store() {
+        let scene = r#"{
+            "version": "0.1",
+            "scene_id": "main",
+            "name": "Main",
+            "instances": {
+                "inst_1": {
+                    "instance_id": "inst_1",
+                    "asset_ref": "actors/missing",
+                    "asset_version_seen": 1,
+                    "id_map": {}
+                }
+            },
+            "entities": [{
+                "id": "p", "local_id": "p", "name": "Player",
+                "components": [{"type_id": "editor.Name", "values": {"name": "Player"}}]
+            }]
+        }"#;
+        let store = store_with_scene(scene);
+        let plan = build_game_plan(&store, &plan_request()).expect("plan");
+
+        assert!(plan.is_blocked(), "missing mandatory instance must block");
+        let diagnostic = plan
+            .diagnostics
+            .iter()
+            .find(|d| d.origin_ref.as_deref() == Some("instances[inst_1].asset_ref"))
+            .expect("blocking diagnostic names the instance field route");
+        assert_eq!(diagnostic.severity, PlanDiagnosticSeverity::Error);
+        assert_eq!(diagnostic.origin_path.as_deref(), Some("scenes/main.scene.json"));
+
+        let omission = omission(&plan, "actors/missing").expect("instance omission");
+        assert_eq!(omission.play, OmissionImpact::MandatoryBehavior);
+        assert_eq!(omission.origin_ref, "instances[inst_1].asset_ref");
+
+        let preserved = store
+            .read("scenes/main.scene.json")
+            .expect("scene still readable after planning");
+        assert_eq!(preserved, scene.as_bytes(), "dry run never rewrites the project");
+    }
+
+    /// TASK-814 AC3 (negative control): an instance of a
+    /// non-composable (`logic`-role) asset is unsupported and
+    /// blocks with route and field, even though the file exists.
+    #[test]
+    fn logic_role_instance_blocks_with_route_and_field() {
+        let store = store_with_scene(
+            r#"{
+                "version": "0.1",
+                "scene_id": "main",
+                "name": "Main",
+                "instances": {
+                    "inst_2": {
+                        "instance_id": "inst_2",
+                        "asset_ref": "actors/badlogic",
+                        "asset_version_seen": 1,
+                        "id_map": {}
+                    }
+                },
+                "entities": [{
+                    "id": "p", "local_id": "p", "name": "Player",
+                    "components": [{"type_id": "editor.Name", "values": {"name": "Player"}}]
+                }]
+            }"#,
+        );
+        store
+            .write(
+                "assets/actors/badlogic.asset.json",
+                br#"{"asset_id":"badlogic","logical_path":"actors/badlogic","role":"logic","version":1,"entities":[],"relationships":[],"exposed_properties":[],"metadata":{},"layers":[]}"#,
+                true,
+            )
+            .expect("logic asset");
+        let plan = build_game_plan(&store, &plan_request()).expect("plan");
+
+        assert!(plan.is_blocked(), "non-composable mandatory instance must block");
+        let diagnostic = plan
+            .diagnostics
+            .iter()
+            .find(|d| d.code == "unsupported_plugin")
+            .expect("unsupported diagnostic for the logic-role instance");
+        assert_eq!(diagnostic.origin_ref.as_deref(), Some("instances[inst_2].asset_ref"));
+        assert!(
+            diagnostic.message.contains("not instance-composable"),
+            "message names the cause: {}",
+            diagnostic.message
+        );
+    }
+
+    /// TASK-814 AC1/AC2: a resolvable placed instance does not
+    /// block, but is reported as a mandatory omission (preserved,
+    /// not composed by runtime routes today).
+    #[test]
+    fn resolvable_instance_is_mandatory_omission_without_block() {
+        let store = store_with_scene(
+            r#"{
+                "version": "0.1",
+                "scene_id": "main",
+                "name": "Main",
+                "instances": {
+                    "inst_3": {
+                        "instance_id": "inst_3",
+                        "asset_ref": "actors/hero",
+                        "asset_version_seen": 2,
+                        "id_map": {"hero_root": "inst_3_hero_root"}
+                    }
+                },
+                "entities": [{
+                    "id": "p", "local_id": "p", "name": "Player",
+                    "components": [{"type_id": "editor.Name", "values": {"name": "Player"}}]
+                }]
+            }"#,
+        );
+        store
+            .write(
+                "assets/actors/hero.asset.json",
+                br#"{"asset_id":"hero","logical_path":"actors/hero","role":"actor","version":2,"entities":[{"local_id":"hero_root","local_path":"hero_root","name":"Hero","components":[{"type_id":"editor.Name","values":{"name":"Hero"}}],"extension_data":{}}],"relationships":[],"exposed_properties":[],"metadata":{},"layers":[]}"#,
+                true,
+            )
+            .expect("hero asset");
+        let plan = build_game_plan(&store, &plan_request()).expect("plan");
+
+        assert!(
+            !plan
+                .diagnostics
+                .iter()
+                .any(|d| d.origin_ref.as_deref() == Some("instances[inst_3].asset_ref")
+                    && d.severity == PlanDiagnosticSeverity::Error),
+            "resolvable instance must not block: {:?}",
+            plan.diagnostics
+        );
+        let omission = omission(&plan, "actors/hero").expect("instance omission");
+        assert_eq!(
+            (omission.play, omission.harness, omission.player),
+            (
+                OmissionImpact::MandatoryBehavior,
+                OmissionImpact::MandatoryBehavior,
+                OmissionImpact::MandatoryBehavior
+            )
+        );
+    }
+
+    /// TASK-814 AC3: a scene whose entity list is empty (data-loss
+    /// shape) is named at its `entities` route, never silently
+    /// counted as shipped content.
+    #[test]
+    fn empty_entity_list_is_reported_not_success() {
+        let store = store_with_scene(
+            r#"{"version": "0.1", "scene_id": "main", "name": "Main", "entities": []}"#,
+        );
+        let plan = build_game_plan(&store, &plan_request()).expect("plan");
+        let diagnostic = plan
+            .diagnostics
+            .iter()
+            .find(|d| d.origin_ref.as_deref() == Some("entities"))
+            .expect("empty entity list is diagnosed at its field route");
+        assert_eq!(diagnostic.kind, PlanDiagnosticKind::SemanticLoss);
+        assert!(
+            diagnostic.message.contains("does not count as shipped content"),
+            "{}",
+            diagnostic.message
+        );
+    }
+
+    /// TASK-814: the additive `omissions` field round-trips, and
+    /// pre-B04 plan payloads (no `omissions` key) still parse with
+    /// an empty report.
+    #[test]
+    fn omissions_field_roundtrips_and_old_payloads_parse() {
+        let store = store_with_scene(
+            r#"{
+                "version": "0.1",
+                "scene_id": "main",
+                "name": "Main",
+                "entities": [{
+                    "id": "p", "local_id": "p", "name": "Player",
+                    "components": [{"type_id": "editor.Locked", "values": {"locked": true}}]
+                }]
+            }"#,
+        );
+        let plan = build_game_plan(&store, &plan_request()).expect("plan");
+        assert_eq!(plan.omissions.len(), 1);
+
+        let mut value = serde_json::to_value(&plan).expect("plan serializes");
+        assert!(value.get("omissions").is_some(), "omissions are reported");
+        value.as_object_mut().expect("plan object").remove("omissions");
+        let legacy: GamePlan = serde_json::from_value(value).expect("legacy payload parses");
+        assert!(legacy.omissions.is_empty(), "absent omissions default to empty");
     }
 }
