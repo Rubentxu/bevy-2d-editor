@@ -42,17 +42,205 @@ use gameplay_runtime::TickInput;
 use gameplay_runtime::components::PlatformBody;
 use serde_json::{Value, json};
 
-#[path = "support/mod.rs"]
-mod support;
-
 const GRAPH_ASSET_ID: &str = "task816/movimiento816";
 const GRAPH_LOGICAL_PATH: &str = "logic/movimiento807";
 const ACTOR_ID: &str = "guardian";
 const RULE_SPEED: f32 = 220.0;
 
+/// Minimal session for this tape (pattern: `MinimalSession` in
+/// `actuator_bus.rs` test helpers): the playback evaluator delivers
+/// actuator outputs through the session bus, so the bus and the
+/// logic-activation ring are real and every other port method is
+/// `unimplemented!`. Including `support/mod.rs` instead would
+/// re-count its clippy warnings against the ratchet for this
+/// extra test target.
+struct PlaybackSession {
+    bus: editor_model::runtime::ActuatorBus,
+    logic_activation_ring: std::collections::VecDeque<editor_model::LogicActivationEvent>,
+}
+
+impl PlaybackSession {
+    fn new() -> Self {
+        Self {
+            bus: editor_model::runtime::ActuatorBus::new(),
+            logic_activation_ring: std::collections::VecDeque::new(),
+        }
+    }
+}
+
+impl editor_model::SceneSessionPort for PlaybackSession {
+    fn scene_state_mut(
+        &mut self,
+        _: &editor_model::ids::DocumentPath,
+    ) -> &mut editor_model::SceneSessionState {
+        unimplemented!("PlaybackSession: scene_state_mut not supported")
+    }
+    fn scene_state(
+        &self,
+        _: &editor_model::ids::DocumentPath,
+    ) -> Option<&editor_model::SceneSessionState> {
+        unimplemented!("PlaybackSession: scene_state not supported")
+    }
+    fn focused_scene_path(&self) -> Option<editor_model::ids::DocumentPath> {
+        unimplemented!("PlaybackSession: focused_scene_path not supported")
+    }
+    fn focus_scene_at(&mut self, _: &editor_model::ids::DocumentPath, _: editor_model::SceneFocus) {
+        unimplemented!("PlaybackSession: focus_scene_at not supported")
+    }
+    fn unfocus_scene(&mut self) {
+        unimplemented!("PlaybackSession: unfocus_scene not supported")
+    }
+    fn recent_change_sets_for(
+        &self,
+        _: &editor_model::ids::DocumentPath,
+    ) -> Vec<editor_model::ChangeSetSummary> {
+        unimplemented!("PlaybackSession: recent_change_sets_for not supported")
+    }
+    fn all_recent_change_sets(&self) -> Vec<editor_model::ChangeSetSummary> {
+        unimplemented!("PlaybackSession: all_recent_change_sets not supported")
+    }
+    fn active_document_path(&self) -> Option<&editor_model::ids::DocumentPath> {
+        unimplemented!("PlaybackSession: active_document_path not supported")
+    }
+    fn push_recent_change_set(
+        &mut self,
+        _: &editor_model::ids::DocumentPath,
+        _: editor_model::ChangeSetSummary,
+    ) {
+        unimplemented!("PlaybackSession: push_recent_change_set not supported")
+    }
+    fn world_state_mut(
+        &mut self,
+        _: &editor_model::ids::DocumentPath,
+    ) -> &mut editor_model::WorldSessionState {
+        unimplemented!("PlaybackSession: world_state_mut not supported")
+    }
+    fn world_state(
+        &self,
+        _: &editor_model::ids::DocumentPath,
+    ) -> Option<&editor_model::WorldSessionState> {
+        unimplemented!("PlaybackSession: world_state not supported")
+    }
+}
+
+impl editor_model::AssetSessionPort for PlaybackSession {
+    fn asset_state_mut(
+        &mut self,
+        _: &editor_model::ids::DocumentPath,
+    ) -> &mut editor_model::AssetSessionState {
+        unimplemented!("PlaybackSession: asset_state_mut not supported")
+    }
+    fn asset_state(
+        &self,
+        _: &editor_model::ids::DocumentPath,
+    ) -> Option<&editor_model::AssetSessionState> {
+        unimplemented!("PlaybackSession: asset_state not supported")
+    }
+    fn focused_asset_path(&self) -> Option<editor_model::ids::DocumentPath> {
+        unimplemented!("PlaybackSession: focused_asset_path not supported")
+    }
+    fn focus_asset_at(&mut self, _: &editor_model::ids::DocumentPath, _: editor_model::AssetFocus) {
+        unimplemented!("PlaybackSession: focus_asset_at not supported")
+    }
+    fn unfocus_asset(&mut self) -> Option<editor_model::AssetFocus> {
+        unimplemented!("PlaybackSession: unfocus_asset not supported")
+    }
+}
+
+impl editor_model::LogicSessionPort for PlaybackSession {
+    fn logic_state_mut(
+        &mut self,
+        _: &editor_model::ids::DocumentPath,
+    ) -> &mut editor_model::LogicSessionState {
+        unimplemented!("PlaybackSession: logic_state_mut not supported")
+    }
+    fn logic_state(
+        &self,
+        _: &editor_model::ids::DocumentPath,
+    ) -> Option<&editor_model::LogicSessionState> {
+        unimplemented!("PlaybackSession: logic_state not supported")
+    }
+    fn logic_activation_ring_mut(
+        &mut self,
+    ) -> &mut std::collections::VecDeque<editor_model::LogicActivationEvent> {
+        &mut self.logic_activation_ring
+    }
+    fn logic_activation_ring(
+        &self,
+    ) -> &std::collections::VecDeque<editor_model::LogicActivationEvent> {
+        &self.logic_activation_ring
+    }
+}
+
+impl editor_model::RuntimeSessionPort for PlaybackSession {
+    fn tunable_baselines_mut(
+        &mut self,
+    ) -> &mut std::collections::BTreeMap<String, serde_json::Value> {
+        unimplemented!("PlaybackSession: tunable_baselines_mut not supported")
+    }
+    fn tunable_baselines(&self) -> &std::collections::BTreeMap<String, serde_json::Value> {
+        unimplemented!("PlaybackSession: tunable_baselines not supported")
+    }
+    fn last_rebuild_cause_mut(&mut self) -> &mut Option<editor_model::RebuildCause> {
+        unimplemented!("PlaybackSession: last_rebuild_cause_mut not supported")
+    }
+    fn last_rebuild_cause(&self) -> Option<&editor_model::RebuildCause> {
+        unimplemented!("PlaybackSession: last_rebuild_cause not supported")
+    }
+    fn pending_causality_edges_mut(
+        &mut self,
+    ) -> &mut std::collections::BTreeMap<editor_model::StableId, Vec<editor_model::CausalityEdge>>
+    {
+        unimplemented!("PlaybackSession: pending_causality_edges_mut not supported")
+    }
+    fn runtime_delta_buffer_mut(
+        &mut self,
+    ) -> &mut std::collections::VecDeque<editor_model::RuntimeDelta> {
+        unimplemented!("PlaybackSession: runtime_delta_buffer_mut not supported")
+    }
+    fn runtime_delta_buffer(&self) -> &std::collections::VecDeque<editor_model::RuntimeDelta> {
+        unimplemented!("PlaybackSession: runtime_delta_buffer not supported")
+    }
+    fn preview_inspector_mut(&mut self) -> &mut editor_model::PreviewInspectorState {
+        unimplemented!("PlaybackSession: preview_inspector_mut not supported")
+    }
+    fn preview_inspector(&self) -> &editor_model::PreviewInspectorState {
+        unimplemented!("PlaybackSession: preview_inspector not supported")
+    }
+    fn source_files_mut(&mut self) -> &mut editor_model::SourceFilesCache {
+        unimplemented!("PlaybackSession: source_files_mut not supported")
+    }
+    fn source_files(&self) -> &editor_model::SourceFilesCache {
+        unimplemented!("PlaybackSession: source_files not supported")
+    }
+    fn runtime_command_bus_mut(&mut self) -> &mut editor_model::runtime::LinearBus {
+        unimplemented!("PlaybackSession: runtime_command_bus_mut not supported")
+    }
+    fn runtime_event_bus_mut(&mut self) -> &mut editor_model::runtime::LinearBus {
+        unimplemented!("PlaybackSession: runtime_event_bus_mut not supported")
+    }
+    fn runtime_actuator_outputs_mut(&mut self) -> &mut editor_model::runtime::ActuatorBus {
+        &mut self.bus
+    }
+    fn runtime_hot_reload_requests_mut(
+        &mut self,
+    ) -> &mut Vec<editor_model::runtime::HotReloadRequest> {
+        unimplemented!("PlaybackSession: runtime_hot_reload_requests_mut not supported")
+    }
+    fn runtime_play_mode_request_mut(
+        &mut self,
+    ) -> &mut Option<editor_model::runtime::PlayModeRequest> {
+        unimplemented!("PlaybackSession: runtime_play_mode_request_mut not supported")
+    }
+    fn runtime_play_mode_request(&self) -> Option<&editor_model::runtime::PlayModeRequest> {
+        unimplemented!("PlaybackSession: runtime_play_mode_request not supported")
+    }
+}
+
 fn fresh_session() {
+    editor_bevy::ports_bridge::clear_actuator_delivery_port();
     let session: Arc<Mutex<dyn editor_model::EditorSessionPort>> =
-        Arc::new(Mutex::new(support::FakeSessionWithDefaults::default()));
+        Arc::new(Mutex::new(PlaybackSession::new()));
     editor_model::ports::install_composition_root(
         editor_model::ports::CompositionRoot::new().with_editor_session(session),
     );
