@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - mcode-goal
 created_date: '2026-12-31T17:21:56Z'
-updated_date: '2027-01-01T09:29:31Z'
+updated_date: '2027-01-01T10:17:03Z'
 labels:
   - studio-nativo
   - studio-d02
@@ -36,8 +36,8 @@ Entregar el cambio acotado y manifiesto y trazas de arranque sin árbol fuente. 
 <!-- AC:BEGIN -->
 - [ ] #1 F9 nativo y menú construyen en carpeta nueva. El manifiesto identifica revisión, ejecutable y dependencias de ejecución. No incluye credenciales, herramientas de prueba ni rutas locales absolutas.
 - [ ] #2 Desde otra ruta con perfil limpio sin Studio, el jugador reproduce la misma escena, cámara de juego y entradas que F5. Cambiar zoom editorial no altera el juego.
-- [ ] #3 Control negativo. Un PNG ausente, clip inválido o instancia incompatible bloquea F9 con enlace al origen sin impedir guardar el borrador. Corromper un recurso invalida la verificación.
-- [ ] #4 Verificar desde otra ruta el binario sin Studio ni el árbol fuente. Un clip o material obligatorio sin proyección bloquea la exportación con identidad y motivo, sin bloquear guardar el proyecto.
+- [x] #3 Control negativo. Un PNG ausente, clip inválido o instancia incompatible bloquea F9 con enlace al origen sin impedir guardar el borrador. Corromper un recurso invalida la verificación.
+- [x] #4 Verificar desde otra ruta el binario sin Studio ni el árbol fuente. Un clip o material obligatorio sin proyección bloquea la exportación con identidad y motivo, sin bloquear guardar el proyecto.
 - [ ] #5 Verificar en la revisión candidata las filas activas de D02 de la matriz de paridad, incluido el control negativo. Adjuntar evidencia por ID. Una fila obligatoria no ejecutada mantiene abierto su criterio.
 <!-- AC:END -->
 
@@ -55,6 +55,21 @@ created: 2027-01-01T09:29:31Z
 ---
 
 Claim mcode-goal: worktree /var/tmp/mcode-828 branch mcode/task-828 from origin/main 0877070. Terrain: doctor::game_build, play-window/export.rs, package/player run. No push/merge/close.
+
+---
+
+created: 2027-01-01T10:17:03Z
+
+---
+
+Evidence by criterion (worktree /var/tmp/mcode-828, branch mcode/task-828, base origin/main 0877070; commits 8f0afef claim, 2d0bb78 gate, 2b0a99e parity):
+AC1 PARTIAL/NOT_RUN live: BUILD-INFO now names revision(=plan fingerprint)+executable+template.sha256+files inventory, no abs paths/secrets/test tools (test d02_valid_clip_builds_clean_manifest_and_verifies; e2e python abs_path_leak False). F9->Build dispatch and menu wiring proven by existing tests (e103_dialog_gesture_and_field_block_f5_without_duplication PASS; export::refuses_export PASS) and CLI e2e builds the same build_game into a new folder. Live key press/menu click in window NOT_RUN (no injection in this env) -> AC1 left open.
+AC2 PARTIAL/NOT_RUN live window: shipped folder from platformer-minimal copy run from cwd=/ with env -i HOME=empty profile, no Studio/source tree: RESULT outcome=playing ticks=4 identical to source-scene run with same inputs R,R,J,. (exit 2 both). Editorial EditorViewState inserts only in studio.rs (1904/2460/2469), never player mode. Windowed camera/zoom leg NOT_RUN -> AC2 left open.
+AC3 PASS: missing PNG blocks via plan missing_file with entities[...].values.asset route (e2e demo-plataformas copy, no folder); invalid clip blocks via new gate invalid_clip (unit test + e2e on platformer-minimal copy: blocked_plan line names scene/clip/reason, no folder, store byte-identical so save unaffected); incompatible instance (stale pin) + dangling binding gate tests PASS; corrupt shipped resource fails verify_built_folder naming data file (unit test + independent Python recompute e2e).
+AC4 PASS (folder level): clip atlas absent from shipped set blocks missing_clip_atlas; mandatory behaviour without player projection blocks mandatory_without_projection (editorial-only twin ships). Binary verified from another route without Studio/source tree (above). Windowed live run NOT_RUN recorded under AC2.
+AC5 OPEN by its own rule: INT-D02 row updated in docs/studio-consolidacion/paridad/D02.md with evidence above; NOT_RUN legs (live F9 press, live window camera) keep AC5 open until independent verifier runs them.
+Tests (bld, CARGO_TARGET_DIR=$PWD/target, TMPDIR=/var/tmp/mcode-828-tmpdir): cargo test -p editor-application -> lib 233 passed/1 ignored + all integration suites ok (atlas_case_799 5/5 after building sibling bins editor-scene-cli/editor-sdk-server/editor-mcp-server); new d02_* 6/6; play-window bin e103 + export tests PASS; rustfmt clean on edited file; clippy no game_build warnings.
+Risks: demo-plataformas does not build on this base for pre-existing reasons (scene version 1 vs 0.1, unresolved scene id, sensor.collision/actuator.emit_signal unsupported for export) - not caused nor fixed here (outside reserve). Placed-instance mandatory omissions excluded from gate (verbatim conversion route); stale pins gated. E3-02 Stanley gate (mcode-823, unintegrated) may overlap clip validation at integration - D02 gate is generic AnimationClip::validate, no dependency on it. verify_built_folder is lib API only (no CLI/F9 wiring yet).
 
 ---
 <!-- COMMENTS:END -->
