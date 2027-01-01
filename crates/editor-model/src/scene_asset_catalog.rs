@@ -198,6 +198,48 @@ impl SceneAssetCatalog {
         Ok(entry)
     }
 
+    /// Rename/move an entry by changing only its `logical_path`
+    /// (TASK-815 AC1): the persistent `asset_id`, version, tags and
+    /// timestamps are preserved, so every reference stored by
+    /// identity keeps resolving to the same entry. Returns the
+    /// previous normalized path. A rename onto another entry's path
+    /// (or onto an invalid path) is rejected before anything moves.
+    pub fn rename_logical_path(
+        &mut self,
+        asset_id: &str,
+        new_path: &str,
+    ) -> Result<String, CatalogError> {
+        validate_logical_path(new_path)?;
+        let normalized_new = normalize_logical_path(new_path);
+        let old_path = {
+            let entry = self
+                .entries
+                .get(asset_id)
+                .ok_or_else(|| CatalogError::NotFound {
+                    id: asset_id.to_string(),
+                })?;
+            entry.logical_path.clone()
+        };
+        if normalized_new == old_path {
+            return Ok(old_path);
+        }
+        if let Some(owner) = self.path_index.get(&normalized_new)
+            && owner != asset_id
+        {
+            return Err(CatalogError::DuplicateLogicalPath {
+                path: normalized_new,
+            });
+        }
+        let normalized_old = normalize_logical_path(&old_path);
+        self.path_index.remove(&normalized_old);
+        self.path_index
+            .insert(normalized_new.clone(), asset_id.to_string());
+        if let Some(entry) = self.entries.get_mut(asset_id) {
+            entry.logical_path = normalized_new;
+        }
+        Ok(old_path)
+    }
+
     pub fn update_version(
         &mut self,
         asset_id: &str,
