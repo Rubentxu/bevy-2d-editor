@@ -1,11 +1,11 @@
 ---
 id: TASK-822
 title: Studio E3-01 | Editar y reproducir un clip con eventos
-status: In Progress
+status: Done
 assignee:
   - mcode-goal
 created_date: '2026-12-31T17:20:29Z'
-updated_date: '2027-01-01T07:37:53Z'
+updated_date: '2027-01-01T11:17:35Z'
 labels:
   - studio-nativo
   - studio-e3-01
@@ -68,3 +68,9 @@ Evidence mcode-822 base dc238f9, claim 1345caf, feat 7093230 (branch mcode/task-
 
 ---
 <!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Receipts quick+contracts valid for HEAD cb289f69c050 tree fdd4daa4be17; closed via scripts/backlog-close.mjs 2027-01-01. Integrated TASK-822 E3-01 on origin/main 6f2f1ef: rebase clean (da0f9b2/a760faf/dd95f2d) + glue 2c5f14d (frame_durations_ms literals atlas_repack_821+lumi) + clippy 5149088 + golden cb289f6; HEAD=cb289f69c0501c819d88b5bb25d2cf7c98ddb0ef tree=fdd4daa4be17e0eef6a2ecca21f2b432973461ef7b676801b4f5d32733e44cd0; focal re-run PASS: animation_clip 42/42, logic_animation 4/4, lenses 5/5, logic_animation_cli 5/5, atlas_cli_pack 5/5, atlas_repack_821 17/17 (fresh scene_cli pin), scene_cli 8/8, sprite_regenerate_820 5/5, atlas_packing 18/18, sprite_studio 30/30+7/7, preview_animation 4/4, code_export 28/28, anim_clip_lane_guards 4/4, player_presentation 16/16+1ign, bone_clip_preview 3/3, rig_cli 1/1, rig_service 3/3, prettier clean; gates PASS with receipts quick+contracts valid for HEAD+tree above, opensandbox lane REAL 16/16; NOT_RUN: live native Bevy window rows UI-A01 A02 A03 A04 A06 A10 A11 A12 A13 A15 A16, DoD3 keyboard/mouse/focus/scaling, browser live beyond tsc, REF-ASE-09/REF-TH-03 onion viewer; sprite.rs from_animation_clip uniform-only risk carried from implementer report.
+<!-- SECTION:FINAL_SUMMARY:END -->
