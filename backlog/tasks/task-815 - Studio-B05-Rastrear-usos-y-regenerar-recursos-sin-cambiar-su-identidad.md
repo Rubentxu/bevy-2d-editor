@@ -1,9 +1,11 @@
 ---
 id: TASK-815
 title: Studio B05 | Rastrear usos y regenerar recursos sin cambiar su identidad
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - mcode-goal
 created_date: '2026-12-31T17:18:44Z'
+updated_date: '2027-01-01T01:46:59Z'
 labels:
   - studio-nativo
   - studio-b05
@@ -43,3 +45,9 @@ Entregar el cambio acotado y inventario de usos, hashes y eventos de carga. Devo
 - [ ] #1 Reproducir el caso real y su control sobre la misma revisión. Adjuntar inventario de usos, hashes y eventos de carga y distinguir PASS, FAIL y NOT_RUN.
 - [ ] #2 Comprobar regresiones de consumidores afectados según AGENTS.md, conservar originales y documentar cómo revertir. Verificar de forma independiente el destino y los recibos aplicables antes del cierre.
 <!-- DOD:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Claim 815: implementador mcode-goal en worktree /var/tmp/mcode-815 rama mcode/task-815 base origin/main 34ef0c9 (B01+B02+B03). Reserva B05: reimport/changeset derivados, rastreo usos, regeneracion sin cambio identidad; no tocar loader/game_plan B04 salvo consumo. Builds bld CARGO_TARGET_DIR si, TMPDIR=/var/tmp/mcode-815-tmpdir.
+<!-- SECTION:NOTES:END -->
