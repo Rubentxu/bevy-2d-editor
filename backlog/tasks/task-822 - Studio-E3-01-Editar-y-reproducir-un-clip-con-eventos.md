@@ -1,9 +1,11 @@
 ---
 id: TASK-822
 title: Studio E3-01 | Editar y reproducir un clip con eventos
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - mcode-goal
 created_date: '2026-12-31T17:20:29Z'
+updated_date: '2027-01-01T07:03:41Z'
 labels:
   - studio-nativo
   - studio-e3-01
@@ -46,3 +48,15 @@ Entregar el cambio acotado y secuencia temporal esperada y eventos observados. D
 - [ ] #2 Comprobar regresiones de consumidores afectados según AGENTS.md, conservar originales y documentar cómo revertir. Verificar de forma independiente el destino y los recibos aplicables antes del cierre.
 - [ ] #3 Aplicar ACEPTACION.md al tramo nativo indicado, con teclado, ratón, foco y escalado. Comparar valores antes, después y tras reabrir. El HTML solo orienta el diseño.
 <!-- DOD:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+created: 2027-01-01T07:03:41Z
+
+---
+
+Claim mcode-822: base dc238f9 origin/main. Terreno: dominio clips + RigStudio/animacion y proyeccion nativa; sin tocar studio.rs play-window, atlas/sprite E2 ni loader/game_plan. Objetivo AC1-5 dominio+transporte/eventos/duracion variable por cuadro con compat uniforme; ventanas Bevy vivas NOT_RUN si no inyectables.
+
+---
+<!-- COMMENTS:END -->
