@@ -1,11 +1,11 @@
 ---
 id: TASK-819
 title: Studio E1-03 | Detener Play y conservar solo el ajuste elegido
-status: In Progress
+status: Done
 assignee:
   - '@mcode-goal'
 created_date: '2026-12-31T17:19:49Z'
-updated_date: '2027-01-01T06:20:09Z'
+updated_date: '2027-01-01T08:32:32Z'
 labels:
   - studio-nativo
   - studio-e1-03
@@ -79,3 +79,9 @@ Runs: cargo test -p editor-bevy --bin play-window = 75 passed (71 base + 4 new e
 
 ---
 <!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Receipts quick+contracts valid for HEAD 2e8f7adeb176 tree 1441c325a5bf; closed via scripts/backlog-close.mjs 2027-01-01. Integrated E1-03 rebased onto origin/main ae8a69b (E1-02+E2-01): additive union in studio.rs/studio_ui.rs keeping both surfaces (confirm_commands TASK-818 + apply_authoring_fields TASK-819; Undo/Redo sync both). Measured on united tree: play-window bin 85 passed 0 failed (b02_* 4, e101_* 8, e102_* 8, e103_* 4, room_camera 4); chrome counts (35,5,3) = E1-02 (33,5,3) + Keep/Discard tweaks buttons, confirmed by the tests themselves. F7 arbitration vs E1-02 collision (F7=Edit X): contextual, F7 keeps tweak only when an eligible pending delta exists else Edit X; Shift+F7 discards first; both key branches covered (e102 twin + e103 key taps). Clippy-ratchet own-debt fix: Camera2d unit struct. Quick PASS (attempt 2; attempt 1 missing frontend esbuild, npm ci in worktree) + contracts PASS (attempt 2; attempt 1 clippy-ratchet 1 new pair fixed), provider lane REAL 16/16 executed in contracts receipt checks[]. Window smoke on united tree: real Wayland window 10s exit124, examples untouched. NOT_RUN express (nothing counted as PASS): live Wayland keyboard/pointer/focus gestures (dispatch proven with device messages, no blind injection); fullscreen action (nonexistent in native, F9=Build per DECISION.ts); 125-200% scaling. AC5 remains open per its own rule (mandatory live-window row NOT_RUN); closure records dispatch PASS + explicit NOT_RUN.
+<!-- SECTION:FINAL_SUMMARY:END -->
