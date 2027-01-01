@@ -28,12 +28,14 @@ After a full second in the same mode, the window title shows Bevy application fr
 
 The native route operates on **unpacked** project files. Extract a browser backup first. It currently covers scene selection, placement, testing and Linux builds. Use the browser workspace for advanced authoring such as logic graphs and rig construction. Native Studio requires a supported graphics driver and Bevy's runtime libraries. It runs locally without a browser, Node, a server or a Rust toolchain on the end user's machine.
 
-Developers can build from the repository root and optionally package an existing project. Use a fresh output directory outside the project. The packaging script includes scene and schema JSON, PNG, WAV, JSON resources and text scripts. Check its allowlist when distributing projects that use additional file types.
+Developers can build from the repository root and optionally package an existing project. Use a fresh output directory outside the project. The packaging script transfers every authoring source (scenes, scene assets, logic graphs, worlds, schemas, resources and win scripts), refuses incomplete copies (missing mandatory dependency or symlink) with no partial delivery, and writes copy receipts outside `project/`. It needs the dry-run plan CLI built once:
 
 ```sh
 cargo build --release -p editor-bevy --bin play-window
+cargo build -p editor-application --bin editor-game-plan-cli
 target/release/play-window --editor --project /path/to/project
 scripts/package-native-studio.sh target/release/play-window /path/to/project /tmp/Studio
+scripts/test-package-native-studio.sh  # TASK-827 transfer checks
 ```
 
 ## Quickstart
