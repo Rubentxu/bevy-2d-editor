@@ -1,11 +1,11 @@
 ---
 id: TASK-812
 title: Studio B02 | Componer el juego con Studio opcional
-status: In Progress
+status: Done
 assignee:
   - mcode-goal
 created_date: '2026-12-31T17:18:00Z'
-updated_date: '2027-01-01T00:01:32Z'
+updated_date: '2027-01-01T01:04:21Z'
 labels:
   - studio-nativo
   - studio-b02
@@ -79,3 +79,9 @@ Runs (bld rust, CARGO_TARGET_DIR=$PWD/target, TMPDIR=/var/tmp/mcode-812-tmpdir):
 
 ---
 <!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Receipts quick+contracts valid for HEAD 52f0ce71bf75 tree ad4b0ec6f2d5; closed via scripts/backlog-close.mjs 2027-01-01. Integrated on origin/main bb792a3 (fetch: main unchanged, rebase no-op, 0 conflicts). Focal re-run on final tree: play-window bin 59 pass incl 4 b02_* (parity trace player=studio tick6/score0/x60.000008; double-registration tick 4->8 detected; toggle workspace counts 9/3/3), clippy focal 0 new in touched files (only pre-existing baseline pairs in play-window.rs; studio.rs/studio_ui.rs 0), served inventory 139/86 via fresh editor-scene-cli (golden sha256 70232277 intact; sprite.compose_export+atlas.pack present), wasm32 editor-bevy lib check pass. Gates: quick green attempt2 (attempt1: missing esbuild in fresh worktree, npm ci, then green); contracts green attempt2 serial RUST_TEST_THREADS=1 (attempt1 failed only opensandbox-provider stage with EAGAIN os error 11 under load, prior stages incl clippy-ratchet green; serial focal provider lane 16/16, then full attempt2 minted receipt SUMMARY opensandbox-provider-tests=PASS 16/16 REAL; receipt runId carries attempt1 stamp over same HEAD+tree, all stages executed in attempt2). NOT_RUN express: live keyboard/mouse in Wayland window NOT_RUN (no blind injection; dispatch-level winit KeyboardInput messages verified by b02 tests). AC4/AC5 live-keyboard portion remains NOT_RUN per implementer PARTIAL verdict.
+<!-- SECTION:FINAL_SUMMARY:END -->
