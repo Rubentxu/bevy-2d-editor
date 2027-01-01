@@ -269,6 +269,12 @@ pipeline {
                 // focal config on its own vite port 53809, titular file
                 // (TASK-592/642 dedicated-step pattern; :5173 untouched).
                 sh("bld e2e npx playwright test --config=playwright.task809.config.ts tests/task809-gravedad-scale.spec.ts")
+                // TASK-820: Studio E2-01 sprite stroke/regenerate
+                // focal spec — focal config on its own vite port
+                // 53820, titular file (TASK-592/642/809 dedicated-step
+                // pattern; :5173 untouched). Wired by declaration so
+                // the suite inventory no longer reports it orphan.
+                sh("bld e2e npx playwright test --config=playwright.task820.config.ts tests/task820-sprite-stroke.spec.ts")
                 sh("bld e2e npx playwright test --config=playwright.full.config.ts")
             }
         }
