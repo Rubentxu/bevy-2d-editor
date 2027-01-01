@@ -1,9 +1,11 @@
 ---
 id: TASK-823
 title: Studio E3-02 | Vincular el clip de Stanley al atlas
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - mcode-goal
 created_date: '2026-12-31T17:20:43Z'
+updated_date: '2027-01-01T07:40:17Z'
 labels:
   - studio-nativo
   - studio-e3-02
