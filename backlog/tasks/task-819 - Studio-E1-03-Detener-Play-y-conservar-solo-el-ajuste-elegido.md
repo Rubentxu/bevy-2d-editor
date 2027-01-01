@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@mcode-goal'
 created_date: '2026-12-31T17:19:49Z'
-updated_date: '2027-01-01T06:03:34Z'
+updated_date: '2027-01-01T06:20:09Z'
 labels:
   - studio-nativo
   - studio-e1-03
@@ -57,6 +57,25 @@ created: 2027-01-01T06:03:34Z
 ---
 
 Claim on branch mcode/task-819 (base 1f55e7e=origin/main B01-B06+E1-01) in isolated worktree /var/tmp/mcode-819. Reserve: crates/editor-bevy/src/bin/play-window/studio.rs + studio_ui.rs (Stop/apply-back surface: F5 single session, Stop restore, chosen RuntimeDelta apply-back under ApplyBackPolicy, undo only authoring). No loader/game_plan (B04), no sprite/atlas (TASK-820), no playtest_app B06 registration, no push, no close. E1-02/TASK-818 integrates in parallel ahead; rebase later unions it.
+
+---
+
+created: 2027-01-01T06:20:09Z
+
+---
+
+Evidence E1-03 on branch mcode/task-819 (claim f46c9a9, feat ef837c3, docs cb83cb3, base 1f55e7e). No push, no close; AC boxes left unchecked for the independent verifier.
+
+What changed (only crates/editor-bevy/src/bin/play-window/studio.rs + studio_ui.rs; no loader/game_plan, no sprite/atlas, no playtest_app, no editor-model/schema/runtime_delta edits): Play enter captures per-entity authoring baselines (translation + PlayerController speed/jump_force) and counts exactly one session; Stop harvests field-level RuntimeDeltas (baseline vs live, capped at RUNTIME_DELTA_BUFFER_CAP=64) BEFORE the level rebuild discards the simulation — position/score/pickups always come back from the working copy, and stopping writes no file, history or draft. Pending deltas await an explicit choice: F7 / Keep tweak button applies the first policy-eligible delta as one undoable authoring ChangeSet through the shared service (RuntimeApplyBack pair is refused by the direct apply path, so the kept tweak enters as the Human edit it is; rationale records provenance); Shift+F7 / Discard tweaks drops them all; the next Play discards unchosen leftovers. Eligibility is the project ApplyBackPolicy read from schemas/<type>.schema.json (editor.* always Never; missing/garbage Never per D4) because the native window's composition root is empty and editor_bevy::schema::get_schema would panic there; apply re-checks the policy live. Undo/Redo now mirror generic component fields into the envelope (translations already did), so a kept tweak undoes coherently. Same-scene reload carries sessions/deltas; scene switch discards deltas. F9 stays Build (DECISION conflict resolution): inert in Play, refused dirty, never toggles Play.
+
+Evidence by criterion (dispatch-level headless twins on the B02 app; bld rust, CARGO_TARGET_DIR=/var/tmp/mcode-819/target, TMPDIR=/var/tmp/mcode-819-tmpdir, alsa shim generated under target/alsa-shim):
+- AC1 PASS (dispatch): e103_f5_starts_one_session_and_replays_same_tape — one F5 = sessions 0->1 with tick 0 on enter; Stop->Play replays the same 6-tick tape with identical (tick,x,y,score) trace incl. pickup score.
+- AC2 PASS (dispatch): e103_stop_restores_and_keeps_authoring_selection_draft_camera — after an authoring move (+1 dirty, draft on disk), collecting the pickup and shoving/retuning the live player mid-play, Stop restores live position (1,0), score 0, pickup alive, tick 0, and keeps selection, editor camera framing, envelope, revision, dirty flag, draft bytes and history size (2 ops) exactly; Undo reverts only the authoring move and a second Undo refuses (nothing to undo).
+- AC3 PASS (dispatch): dialog half in e103_dialog_gesture_and_field_block_f5_without_duplication (help open, armed F2/F3/F4 project switch, and in-progress gesture all refuse F5, sessions stay 0, dialog/gesture survive); mid-play modification half in AC2 test (live shove + speed=999 changed no file — bytes identical — and no history) and in e103_chosen_delta_applies_only_when_policy_eligible Part A (Never policy: F7 refuses 'not eligible', speed/position/history/file untouched, deltas remain diagnostic until discarded).
+- AC4 PARTIAL: field/dialog + canvas-focus halves PASS at dispatch in the dialog test (double press and autorepeat toggle once, release never toggles; F9 inert in Play and refused dirty as Build). Live field focus, live Wayland keyboard/pointer and the fullscreen action itself NOT_RUN: native has no text fields or fullscreen action (F9 resolved to Build per DECISION.md), and no blind Wayland injection was attempted.
+- AC5 OPEN per its own rule: INT-E1-03 dispatch PASS (recorded in docs/studio-consolidacion/parity/E1-03.md) but the live-window portion is NOT_RUN, so the criterion stays open.
+
+Runs: cargo test -p editor-bevy --bin play-window = 75 passed (71 base + 4 new e103_*), 0 failed, on final HEAD cb83cb3. rustfmt clean (edition 2024) on both files. cargo check: 0 warnings from new code in studio.rs/studio_ui.rs (remaining studio warnings pre-existing from TASK-817). Clippy focal could not reach the bin: pre-existing deny error in editor-model atlas.rs:1745 never_loop aborts the dep build (same error recorded at TASK-817 integration; file untouched). Window smoke PASS: --editor --project examples/platformer-minimal created a real Wayland window (Vulkan RTX 4060 Ti) and stayed up 10s (exit 124), example tree untouched. Integration notes: B02 tool counts updated 14->16 (4 asserts, new Keep/Discard tweak buttons); E1-02 (TASK-818) in flight changes studio.rs/studio_ui.rs heavily (own counts/camera) — expect textual conflicts in Action enum, Studio fields, dispatch arms and input chain on rebase; my additions are append-mostly (fields after help, actions after ToggleHelp, Toggle arm, post-ToggleHelp dispatch arms, input F7 branches after F6, e103 tests at module tail). NOT_RUN express: live Wayland keyboard/pointer/focus gestures, fullscreen action, 125-200% scaling captures. Revert: git revert cb83cb3 ef837c3. Tmpdirs: /var/tmp/mcode-819 (worktree+target incl. alsa-shim), /var/tmp/mcode-819-tmpdir (TMPDIR, recents.json, window-smoke.log).
 
 ---
 <!-- COMMENTS:END -->
