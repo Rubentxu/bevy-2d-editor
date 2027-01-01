@@ -1,9 +1,11 @@
 ---
 id: TASK-830
 title: Studio A02 | Contrastar las cuatro ediciones en la matriz de capacidades
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - mcode-goal
 created_date: '2026-12-31T17:22:23Z'
+updated_date: '2027-01-01T16:07:03Z'
 labels:
   - studio-nativo
   - studio-a02
@@ -47,3 +49,15 @@ Entregar el cambio acotado y matriz enlazada con casos y resultados por canal. D
 - [ ] #1 Reproducir el caso real y su control sobre la misma revisión. Adjuntar matriz enlazada con casos y resultados por canal y distinguir PASS, FAIL y NOT_RUN.
 - [ ] #2 Comprobar regresiones de consumidores afectados según AGENTS.md, conservar originales y documentar cómo revertir. Verificar de forma independiente el destino y los recibos aplicables antes del cierre.
 <!-- DOD:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+created: 2027-01-01T16:07:03Z
+
+---
+
+Claimed by mcode-goal in worktree /var/tmp/mcode-830 branch mcode/task-830 base origin/main 39c3107. Scope: contrast the four editions (entity move, sprite+atlas regenerate, marker edit, rig key edit by ID) across declared surfaces (Rust service, CLI, SDK server, MCP, WebMCP catalog, Code Mode allowlist; native/web GUI live execution NOT_RUN declared) on equivalent copies, with persisted-no-effect and denied negative controls, trips/time/bytes measurements, and INT-A02 parity evidence per ID. Consumes E1/E2/E3/E4/A01 as integrated; D02 export leg pending integration in mcode-828 stays NOT_RUN. No production atlas/clips/rig edits, no push, no close.
+
+---
+<!-- COMMENTS:END -->
