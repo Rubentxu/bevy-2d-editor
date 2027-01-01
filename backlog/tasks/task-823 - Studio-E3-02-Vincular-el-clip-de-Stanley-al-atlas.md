@@ -1,11 +1,11 @@
 ---
 id: TASK-823
 title: Studio E3-02 | Vincular el clip de Stanley al atlas
-status: In Progress
+status: Done
 assignee:
   - mcode-goal
 created_date: '2026-12-31T17:20:43Z'
-updated_date: '2027-01-01T07:52:17Z'
+updated_date: '2027-01-01T12:19:47Z'
 labels:
   - studio-nativo
   - studio-e3-02
@@ -68,3 +68,9 @@ Evidencia por criterio (candidato mcode/task-823, commits 3d5f890 feat + claim; 
 
 ---
 <!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Receipts quick+contracts valid for HEAD caab96c734f8 tree 20e2f1205faa; closed via scripts/backlog-close.mjs 2027-01-01. Integrado sobre origin/main 3cce06c (rebase 4 commits 9f4190f..aa5d3aa, 0 conflictos textuales en native_sprite_projection.rs conservando E3-01 parsing por entradas y seccion E3-02 con Anchor; glue propio caab96c anade frame_durations_ms vacio a correr_clip para el campo nuevo de E3-01/TASK-822, timing uniforme legacy intacto). Focal reejecutada en arbol unido con binario editor-scene-cli fresco (sha256 prefijo 22781db3): e302 7/7 (vinculacion clip-atlas de Stanley y puerta de exportacion solo-dominio con controles negativos), animation_clip 42/42, logic_animation_cli 5/5, atlas_cli_pack 5/5, atlas_repack_821 17/17, pin scene_cli capabilities 1/1 served 139 cli 86 intacto. Gates bld mas provider.env OpenSandbox local 127.0.0.1:18089: quick SUCCESS intento1; contracts SUCCESS intento2 serial RUST_TEST_THREADS=1 (intento1 FAIL flake EAGAIN os error 11 creando sandboxes en generators bajo carga paralela con el resto de stages verdes incl clippy-ratchet 0 deuda nueva; sello caducado retirado sin corrida activa; sandboxes huerfanos 0 en servidor), SUMMARY opensandbox-provider-tests=PASS 16/16 REAL ejecutados, nunca NOT_RUN contado como PASS. NOT_RUN declarados nunca PASS: REF-OT-02 retorno Actor/Sala vivo en studio_ui.rs mantiene AC5 abierto segun ficha (PARTIAL honesto del implementador, cierre con ese limite declarado); ventana Bevy viva teclado/raton/foco/escala/capturas; exportador real (solo puerta de dominio); invalidacion tras reempaquetar E2-02; historia Studio de clips. sprite.rs from_animation_clip uniforme-only intacto sin tocar. Revert: git revert caab96c aa5d3aa 63be31e a491f60 9f4190f (claim solo tablero).
+<!-- SECTION:FINAL_SUMMARY:END -->
