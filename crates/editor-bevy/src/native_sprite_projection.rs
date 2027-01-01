@@ -223,6 +223,9 @@ pub fn correr_clip(frame_duration_ms: u32) -> AnimationClip {
             name: RUN_STEP_MARKER.to_string(),
             elapsed_ms: 0,
         }],
+        // TASK-823 integration glue (E3-01/TASK-822): Correr is a
+        // uniform clip; empty overrides keep legacy timing exactly.
+        frame_durations_ms: Vec::new(),
     }
 }
 
