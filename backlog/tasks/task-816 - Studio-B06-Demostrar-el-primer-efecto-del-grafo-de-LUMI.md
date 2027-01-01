@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - mcode-goal
 created_date: '2026-12-31T17:18:59Z'
-updated_date: '2027-01-01T02:43:35Z'
+updated_date: '2027-01-01T02:55:58Z'
 labels:
   - studio-nativo
   - studio-b06
@@ -54,6 +54,14 @@ created: 2027-01-01T02:43:35Z
 ---
 
 Claimed by mcode-goal in worktree /var/tmp/mcode-816 branch mcode/task-816 base origin/main 34ef0c9. B04 (TASK-814) integrating in parallel in /var/tmp/mcode-814 (not touched): implementing B06 against current main, union left ready for rebase when B04 lands. Scope: shared-load registration of existing user graphs + first-effect tape with negative control; no logic editor, no TASK-807 history change.
+
+---
+
+created: 2027-01-01T02:55:58Z
+
+---
+
+Candidate mcode/task-816 @ ae4cf4d (+ evidence docs next). Shared-load registration (register_project_logic_graphs recursive + build_document_app_with_project_graphs in playtest_app.rs) and B06 tape test: first divergence tick=2 (first held ArrowRight), velocity_x=220, rest identical pre-input and 0 after release; negative control unregistered == baseline X over 10 ticks while isolated evaluator decides 220. PASS headless/evaluator; NOT_RUN live Wayland window keyboard and HeadlessRunner/player executor (no logic executor in headless bundle; play-window binary flat reader also misses nested canonical layout) — AC2/AC5 stay open for independent verification. Regressions: task816 2, task612 3, task579 3, play_window_headless 3, replay_preview_differential 4, adapter_contract 17, lib logic-filtered 147 passed. No B04 files touched; union = rebase + rerun test.
 
 ---
 <!-- COMMENTS:END -->
