@@ -1,11 +1,11 @@
 ---
 id: TASK-819
 title: Studio E1-03 | Detener Play y conservar solo el ajuste elegido
-status: To Do
+status: In Progress
 assignee:
   - '@mcode-goal'
 created_date: '2026-12-31T17:19:49Z'
-updated_date: '2027-01-01T22:23:33Z'
+updated_date: '2027-01-01T23:27:41Z'
 labels:
   - studio-nativo
   - studio-e1-03
@@ -88,6 +88,14 @@ Integración técnica: F5/Stop y delta elegido probados en dispatch/headless con
 ```delivery-obligations
 {"schemaVersion": 1, "taskId": "TASK-819", "obligations": [{"id": "INT-E103-live", "mandatory": true, "requiredSurface": "native-studio"}]}
 ```
+
+---
+
+created: 2027-01-01T23:27:41Z
+
+---
+
+Claim R07 visual-structure lane on branch mcode/task-819 (base 029de8d=origin/main tras fetch; el encargo citaba 0bc026d, ya superado por #309) in isolated worktree /var/tmp/mcode-819. Reserva: crates/editor-bevy/src/bin/play-window/studio_ui.rs (layout en flujo: pestañas de espacio 1-4 como recurso local ActiveSpace sin tocar el enum Action, barras sin solape, inspector lateral, tira de recursos acotada) y solo si es imprescindible el tamaño inicial de ventana en play-window.rs. PROHIBIDO studio.rs (lane de borradores en paralelo: se consume su API existente; si hiciera falta una Action nueva, parada y reporte). Sin cerrar: la aceptación exige superficie native-studio en ventana real (obligación INT-E103-live). Sin push. TMPDIR=/var/tmp/mcode-819-tmpdir, builds con bld, CARGO_TARGET_DIR=$PWD/target.
 
 ---
 <!-- COMMENTS:END -->

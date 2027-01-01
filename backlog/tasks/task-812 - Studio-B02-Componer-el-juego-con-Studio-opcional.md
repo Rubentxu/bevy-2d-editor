@@ -1,11 +1,11 @@
 ---
 id: TASK-812
 title: Studio B02 | Componer el juego con Studio opcional
-status: To Do
+status: In Progress
 assignee:
-  - mcode-goal
+  - '@mcode-goal'
 created_date: '2026-12-31T17:18:00Z'
-updated_date: '2027-01-01T22:23:29Z'
+updated_date: '2027-01-01T23:27:42Z'
 labels:
   - studio-nativo
   - studio-b02
@@ -88,6 +88,14 @@ Integración técnica: dispatch/headless previo válido en su superficie (b02_* 
 ```delivery-obligations
 {"schemaVersion": 1, "taskId": "TASK-812", "obligations": [{"id": "INT-B02-live", "mandatory": true, "requiredSurface": "native-studio"}]}
 ```
+
+---
+
+created: 2027-01-01T23:27:42Z
+
+---
+
+Claim R07 composición B02 en la misma rama mcode/task-819 (worktree /var/tmp/mcode-819, base 029de8d): misma reserva studio_ui.rs (+ventana en play-window.rs si imprescindible), sin tocar studio.rs ni dominio. Obligación INT-B02-live (native-studio): no se cierra sin ventana real verificada; dispatch/headless previo se conserva como evidencia de su superficie. Sin push.
 
 ---
 <!-- COMMENTS:END -->
