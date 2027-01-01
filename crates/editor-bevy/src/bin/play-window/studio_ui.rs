@@ -140,6 +140,8 @@ pub(super) fn setup(mut commands: Commands) {
             button("Recover draft", Action::RecoverDraft),
             button("Discard draft", Action::DiscardDraft),
             button("Help   F1", Action::ToggleHelp),
+            button("Keep tweak   F7", Action::ApplyChosenDelta),
+            button("Discard tweaks", Action::DiscardDeltas),
             button("Prev", Action::Scene(-1)),
             button("Next", Action::Scene(1)),
             (Label::Scene, text("", 15., INK)),
@@ -337,14 +339,20 @@ pub(super) fn input(
         KeyCode::SuperLeft,
         KeyCode::SuperRight,
     ]);
+    let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
     let key = |k| keys.just_pressed(k);
     let click = mouse.just_pressed(MouseButton::Left);
     // History availability (UI-C14): empty directions render dimmed.
     // TASK-817: draft recovery and recents dim the same way
     // when there is nothing to recover/open.
+    // TASK-819: the apply-back choice dims by policy
+    // eligibility — Keep needs an eligible pending delta,
+    // Discard needs any pending delta.
     let (can_undo, can_redo) = (s.can_undo(), s.can_redo());
     let (can_raise, can_lower) = (s.can_raise(), s.can_lower());
     let (has_draft, has_recents) = (s.pending_draft.is_some(), !s.recents.is_empty());
+    let (has_eligible_tweak, has_tweaks) =
+        (s.has_eligible_pending_delta(), !s.pending_deltas.is_empty());
     let help_open = s.help;
     let mut clicked = None;
     for (tool, hover, mut color) in &mut tools {
@@ -356,6 +364,8 @@ pub(super) fn input(
             || (matches!(tool.0, Action::LowerDraw) && !can_lower)
             || (matches!(tool.0, Action::RecoverDraft | Action::DiscardDraft) && !has_draft)
             || (matches!(tool.0, Action::OpenMostRecent) && !has_recents)
+            || (matches!(tool.0, Action::ApplyChosenDelta) && !has_eligible_tweak)
+            || (matches!(tool.0, Action::DiscardDeltas) && !has_tweaks)
         {
             Color::srgb(0.08, 0.10, 0.13)
         } else if matches!(tool.0, Action::Toggle)
@@ -450,6 +460,12 @@ pub(super) fn input(
         Action::Scene(1)
     } else if key(KeyCode::F6) {
         Action::Reload
+    } else if shift && key(KeyCode::F7) {
+        // TASK-819: the Stop-time choice — keep one eligible
+        // runtime tweak (F7), or discard them all.
+        Action::DiscardDeltas
+    } else if key(KeyCode::F7) {
+        Action::ApplyChosenDelta
     } else if key(KeyCode::F9) {
         Action::Build
     } else if key(KeyCode::F2) {

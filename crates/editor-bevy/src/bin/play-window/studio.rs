@@ -7,9 +7,12 @@ use bevy::window::{FileDragAndDrop, WindowCloseRequested};
 use editor_application::adapters::filesystem::{FilesystemProjectStore, content_revision};
 use editor_application::scene_service::SceneService;
 use editor_bevy::PlayMode;
+use editor_model::RuntimeDelta;
 use editor_model::command::Command;
 use editor_model::pending_change_set::PendingChangeSet;
 use editor_model::ports::ChangeSetServicePort;
+use editor_model::runtime_delta::RUNTIME_DELTA_BUFFER_CAP;
+use editor_model::schema::ApplyBackPolicy;
 use editor_model::schema::ComponentTypeId;
 use editor_model::semantic_selection::{ObservedRevision, document_revision};
 use editor_model::transaction::ChangeOrigin;
@@ -477,6 +480,19 @@ pub(super) struct Studio {
     /// Editorial snapshots by scene path, carried across
     /// switches like the recents bookkeeping (AC3 restore).
     view_stash: std::collections::BTreeMap<PathBuf, DocView>,
+    // ── TASK-819 (Studio E1-03) Play/Stop state ─────────────
+    /// Play sessions started in this Studio session (AC1:
+    /// one F5 in Edit starts exactly one session).
+    play_sessions: u64,
+    /// Authoring baselines captured at the last Play enter;
+    /// empty while editing.
+    play_baseline: Vec<PlayBaseline>,
+    /// Runtime deltas harvested at the last Stop, awaiting
+    /// the user's explicit choice (apply one eligible delta
+    /// or discard the rest). Unchosen deltas never touch
+    /// the document, the files or the history, and the
+    /// next Play discards them.
+    pending_deltas: Vec<RuntimeDelta>,
 }
 
 #[derive(Clone, Debug)]
@@ -527,6 +543,9 @@ enum Action {
     FitView,
     ToggleGrid,
     PanBy(Vec2),
+    // TASK-819: Stop-time apply-back choice.
+    ApplyChosenDelta,
+    DiscardDeltas,
 }
 
 fn translation(entity: &Value) -> Option<&Value> {
@@ -578,6 +597,11 @@ fn set_field_command(entity_id: &str, type_id: &str, field_path: &str, value: Va
         field_path: field_path.to_owned(),
         value,
     }
+}
+/// `(x, y)` of one envelope entity's `editor.Transform2D`.
+fn translation_of(entity: &Value) -> Option<Vec2> {
+    let t = translation(entity)?;
+    Some(Vec2::new(t["x"].as_f64()? as f32, t["y"].as_f64()? as f32))
 }
 
 /// Locate the project root and logical store path for a scene file:
@@ -636,6 +660,58 @@ fn now_ms() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or_default()
+}
+
+// ─── TASK-819 (Studio E1-03): Play/Stop apply-back ───────────
+// Stop discards the whole simulation (the level is rebuilt
+// from the authoring working copy, never serialized back).
+// What Stop *would* keep is computed as field-level
+// `RuntimeDelta`s against the baselines captured at Play
+// enter, and only an explicitly chosen delta whose
+// `ApplyBackPolicy` is not `Never` may be applied back — as
+// one ordinary, undoable authoring ChangeSet through the
+// shared service. Everything else is diagnostic only and is
+// discarded by the next Play.
+
+/// Authoring values of one entity captured at Play enter:
+/// the baseline side of the Stop-time field diff.
+#[derive(Clone, Debug)]
+struct PlayBaseline {
+    entity_id: String,
+    translation: Option<Vec2>,
+    speed: Option<f32>,
+    jump_force: Option<f32>,
+}
+
+/// The apply-back policy governing `type_id` in this project.
+///
+/// The native window installs no composition-root schema
+/// registry (its root is intentionally empty), so the
+/// project on disk is the authority: `editor.*` built-ins
+/// never apply back (every builtin schema defaults to
+/// `Never`, and built-in registrations cannot be
+/// overridden), game types read `<root>/schemas/
+/// <type_id>.schema.json`, and anything missing or
+/// unparseable falls back to the conservative `Never`
+/// default (ADR-0050/D4) — never to the preview host's
+/// unknown-type-eligible fallback, which would silently
+/// keep runtime values the policy never permitted.
+fn apply_back_policy_for(root: &Path, type_id: &str) -> ApplyBackPolicy {
+    if type_id.starts_with("editor.") {
+        return ApplyBackPolicy::Never;
+    }
+    let file = root.join("schemas").join(format!("{type_id}.schema.json"));
+    let Ok(bytes) = fs::read(&file) else {
+        return ApplyBackPolicy::Never;
+    };
+    let Ok(doc) = serde_json::from_slice::<Value>(&bytes) else {
+        return ApplyBackPolicy::Never;
+    };
+    match doc["apply_back"].as_str() {
+        Some("explicit_only") => ApplyBackPolicy::ExplicitOnly,
+        Some("tunable") => ApplyBackPolicy::Tunable,
+        _ => ApplyBackPolicy::Never,
+    }
 }
 
 impl Studio {
@@ -698,6 +774,9 @@ impl Studio {
             help: false,
             field_edit: None,
             view_stash: std::collections::BTreeMap::new(),
+            play_sessions: 0,
+            play_baseline: Vec::new(),
+            pending_deltas: Vec::new(),
         })
     }
     /// The selected entity, if the scene has any (an empty
@@ -710,8 +789,15 @@ impl Studio {
         self.selected_entity().unwrap_or(&NULL)
     }
     fn position(&self) -> Option<Vec2> {
-        let t = translation(self.selected_entity()?)?;
-        Some(Vec2::new(t["x"].as_f64()? as f32, t["y"].as_f64()? as f32))
+        translation_of(self.selected_entity()?)
+    }
+    /// Envelope position of one entity by id.
+    fn position_of(&self, entity_id: &str) -> Option<Vec2> {
+        let entity = self.json["entities"]
+            .as_array()?
+            .iter()
+            .find(|e| e["id"] == entity_id)?;
+        translation_of(entity)
     }
     /// Stable id of the selection (TASK-818): tree, canvas,
     /// inspector and restore all address entities by id, never
@@ -1184,6 +1270,61 @@ impl Studio {
         self.tx_counter += 1;
         Ok(())
     }
+    /// Apply field writes to one entity as a single shared
+    /// transaction: one ChangeSet of `SetComponentField` ops
+    /// through the shared ChangeSetService/TransactionKernel
+    /// over the typed projection, recorded once in the
+    /// shared history, then envelope/view sync. On failure
+    /// the projection, the history and the envelope are all
+    /// untouched. Callers own status/draft messaging.
+    #[allow(clippy::too_many_arguments)]
+    fn apply_authoring_fields(
+        &mut self,
+        world: &mut World,
+        entity_id: &str,
+        type_id: &str,
+        fields: &[(String, Value)],
+        origin: ChangeOrigin,
+        actor: Principal,
+        rationale: String,
+    ) -> Result<usize, String> {
+        let ops: Vec<Value> = fields
+            .iter()
+            .map(|(field_path, value)| {
+                serde_json::to_value(Command::SetComponentField {
+                    entity_id: editor_model::ids::StableId::new(entity_id.to_owned()),
+                    type_id: ComponentTypeId::new(type_id),
+                    field_path: field_path.clone(),
+                    value: value.clone(),
+                })
+                .expect("a SetComponentField command always serializes")
+            })
+            .collect();
+        let cs = PendingChangeSet {
+            id: format!("studio-{}-{}", self.doc.scene_id, self.tx_counter + 1),
+            origin,
+            actor,
+            rationale,
+            ops,
+            submitted_at_ms: now_ms(),
+            base_revision: Some(ObservedRevision::new(document_revision(&self.doc))),
+            selection: None,
+        };
+        let applied = ChangeSetServicePort::apply_change_set(
+            self.service.change_sets(),
+            &mut self.doc,
+            None,
+            &cs,
+            &editor_bevy::operation_log::ProcessorApply,
+        )
+        .map_err(|e| format!("{}: {e}", e.code().as_str()))?;
+        self.tx_counter += 1;
+        self.sync_translations_from_doc();
+        self.sync_all_transforms(world);
+        self.refresh_dirty();
+        Ok(applied.ops.len())
+    }
+
     /// Confirm one move as a single shared transaction: one
     /// ChangeSet (translation.x + translation.y ops). A no-op
     /// move (from == to) records nothing.
@@ -1913,6 +2054,318 @@ impl Studio {
         }
     }
 
+    /// Capture the authoring baselines for the next Play
+    /// session (TASK-819 AC1/AC2): one entry per entity
+    /// carrying a transform and/or a player controller, read
+    /// from the working-copy envelope — the same values the
+    /// level is about to be spawned from. Starting Play
+    /// discards any unchosen deltas from the previous Stop.
+    fn capture_play_baseline(&mut self) {
+        let mut baseline = Vec::new();
+        if let Some(entities) = self.json["entities"].as_array() {
+            for entity in entities {
+                let Some(entity_id) = entity["id"].as_str().map(str::to_owned) else {
+                    continue;
+                };
+                let translation = translation_of(entity);
+                let player = entity["components"]
+                    .as_array()
+                    .and_then(|cs| cs.iter().find(|c| c["type_id"] == "game.PlayerController"))
+                    .and_then(|c| c.get("values"));
+                let speed = player
+                    .and_then(|v| v.get("speed"))
+                    .and_then(Value::as_f64)
+                    .map(|v| v as f32);
+                let jump_force = player
+                    .and_then(|v| v.get("jump_force"))
+                    .and_then(Value::as_f64)
+                    .map(|v| v as f32);
+                if translation.is_some() || speed.is_some() || jump_force.is_some() {
+                    baseline.push(PlayBaseline {
+                        entity_id,
+                        translation,
+                        speed,
+                        jump_force,
+                    });
+                }
+            }
+        }
+        self.play_baseline = baseline;
+        self.pending_deltas.clear();
+    }
+
+    /// Harvest the runtime deltas at Stop (TASK-819 AC2):
+    /// live transform/controller values against the
+    /// Play-enter baselines, one `RuntimeDelta` per changed
+    /// field, capped at the runtime-delta buffer cap.
+    /// Entities despawned during play (collected pickups)
+    /// have no live value and emit nothing; entities spawned
+    /// mid-play (bursts) were never baselined and emit
+    /// nothing. Eligibility is the project's
+    /// `ApplyBackPolicy` at harvest time; the apply path
+    /// re-checks it, so a policy narrowed after Stop still
+    /// refuses. Pure read of the live world: Stop itself
+    /// writes no file, history or draft.
+    fn compute_stop_deltas(&self, world: &mut World) -> Vec<RuntimeDelta> {
+        let mut live: std::collections::HashMap<String, (Vec2, Option<f32>, Option<f32>)> =
+            std::collections::HashMap::new();
+        {
+            let mut query =
+                world.query::<(&SceneStableId, &Transform, Option<&PlayerController>)>();
+            for (id, transform, player) in query.iter(world) {
+                live.insert(
+                    id.0.clone(),
+                    (
+                        transform.translation.truncate(),
+                        player.map(|p| p.speed),
+                        player.map(|p| p.jump_force),
+                    ),
+                );
+            }
+        }
+        let now = now_ms();
+        let mut deltas = Vec::new();
+        let mut push = |entity_id: &str,
+                        component_type_id: &str,
+                        field_path: &str,
+                        baseline: Value,
+                        runtime: Value| {
+            deltas.push(RuntimeDelta {
+                instance_id: entity_id.to_owned(),
+                target_local_id: String::new(),
+                component_type_id: ComponentTypeId::new(component_type_id),
+                field_path: field_path.to_owned(),
+                baseline_value: baseline,
+                runtime_value: runtime,
+                captured_at_ms: now,
+                apply_back_eligible: apply_back_policy_for(&self.root, component_type_id)
+                    != ApplyBackPolicy::Never,
+            });
+        };
+        for base in &self.play_baseline {
+            let Some(&(live_pos, live_speed, live_jump)) = live.get(&base.entity_id) else {
+                continue;
+            };
+            if let Some(base_pos) = base.translation {
+                if live_pos.x != base_pos.x {
+                    push(
+                        &base.entity_id,
+                        "editor.Transform2D",
+                        "translation.x",
+                        serde_json::json!(base_pos.x),
+                        serde_json::json!(live_pos.x),
+                    );
+                }
+                if live_pos.y != base_pos.y {
+                    push(
+                        &base.entity_id,
+                        "editor.Transform2D",
+                        "translation.y",
+                        serde_json::json!(base_pos.y),
+                        serde_json::json!(live_pos.y),
+                    );
+                }
+            }
+            if let (Some(base_speed), Some(runtime_speed)) = (base.speed, live_speed)
+                && runtime_speed != base_speed
+            {
+                push(
+                    &base.entity_id,
+                    "game.PlayerController",
+                    "speed",
+                    serde_json::json!(base_speed),
+                    serde_json::json!(runtime_speed),
+                );
+            }
+            if let (Some(base_jump), Some(runtime_jump)) = (base.jump_force, live_jump)
+                && runtime_jump != base_jump
+            {
+                push(
+                    &base.entity_id,
+                    "game.PlayerController",
+                    "jump_force",
+                    serde_json::json!(base_jump),
+                    serde_json::json!(runtime_jump),
+                );
+            }
+        }
+        deltas.truncate(RUNTIME_DELTA_BUFFER_CAP);
+        deltas
+    }
+
+    /// Whether any pending delta was eligible at harvest
+    /// (TASK-819). This only drives button dimming (read
+    /// every frame, so no per-frame schema-file IO); the
+    /// apply path itself re-checks the policy live and
+    /// refuses if it narrowed after Stop.
+    fn has_eligible_pending_delta(&self) -> bool {
+        self.pending_deltas.iter().any(|d| d.apply_back_eligible)
+    }
+
+    /// Mirror every typed component field (except the
+    /// already-synced `translation`) into the envelope, so
+    /// generic apply-back fields stay consistent across
+    /// apply, undo and redo. Envelope-only keys survive:
+    /// only keys the typed projection carries are copied.
+    fn sync_component_fields_from_doc(&mut self) {
+        let Some(entities) = self.json["entities"].as_array_mut() else {
+            return;
+        };
+        for entity in entities.iter_mut() {
+            let Some(entity_id) = entity["id"].as_str().map(str::to_owned) else {
+                continue;
+            };
+            let Some(doc_entity) = self
+                .doc
+                .entities
+                .iter()
+                .find(|e| e.id.as_str() == entity_id)
+            else {
+                continue;
+            };
+            let Some(components) = entity["components"].as_array_mut() else {
+                continue;
+            };
+            for doc_component in &doc_entity.components {
+                let Some(values) = components
+                    .iter_mut()
+                    .find(|c| c["type_id"] == doc_component.type_id.as_str())
+                    .and_then(|c| c.get_mut("values"))
+                    .and_then(Value::as_object_mut)
+                else {
+                    continue;
+                };
+                if let Some(doc_values) = doc_component.values.as_object() {
+                    for (key, value) in doc_values {
+                        if key != "translation" {
+                            values.insert(key.clone(), value.clone());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Apply the first policy-eligible pending delta as one
+    /// undoable authoring ChangeSet (TASK-819 title: Stop
+    /// keeps only the chosen adjustment). A translation
+    /// delta applies both axes of that entity as one move;
+    /// any other field applies alone. Ineligible (`Never`)
+    /// deltas are diagnostic only: with none eligible this
+    /// refuses and changes nothing — document, files and
+    /// history stay exactly as Stop left them.
+    fn apply_chosen_delta(&mut self, world: &mut World) -> Result<(), String> {
+        if self.pending_deltas.is_empty() {
+            return Err("No runtime adjustments pending".into());
+        }
+        let chosen = self
+            .pending_deltas
+            .iter()
+            .find(|d| {
+                apply_back_policy_for(&self.root, d.component_type_id.as_str())
+                    != ApplyBackPolicy::Never
+            })
+            .cloned()
+            .ok_or_else(|| {
+                "Runtime adjustments are not eligible to keep \
+                 (apply-back policy Never); Stop discarded them"
+                    .to_string()
+            })?;
+        let entity_id = chosen.instance_id.clone();
+        let type_id = chosen.component_type_id.as_str().to_owned();
+        if type_id == "editor.Transform2D" {
+            let runtime_pos = |axis: &str, fallback: f32| {
+                self.pending_deltas
+                    .iter()
+                    .find(|d| {
+                        d.instance_id == entity_id
+                            && d.component_type_id.as_str() == "editor.Transform2D"
+                            && d.field_path == format!("translation.{axis}")
+                    })
+                    .and_then(|d| d.runtime_value.as_f64())
+                    .map(|v| v as f32)
+                    .unwrap_or(fallback)
+            };
+            let from = self
+                .doc_position(&entity_id)
+                .or_else(|| self.position_of(&entity_id))
+                .ok_or("Entity unavailable")?;
+            let to = Vec2::new(runtime_pos("x", from.x), runtime_pos("y", from.y));
+            self.apply_authoring_fields(
+                world,
+                &entity_id,
+                "editor.Transform2D",
+                &[
+                    ("translation.x".to_owned(), serde_json::json!(to.x)),
+                    ("translation.y".to_owned(), serde_json::json!(to.y)),
+                ],
+                // The choice is the user's (F7/button), so
+                // the kept tweak enters history as a Human
+                // edit — the RuntimeApplyBack adapter pair is
+                // refused by the direct service apply path.
+                ChangeOrigin::Human,
+                Principal::User,
+                format!(
+                    "Keep runtime position of {entity_id} at ({}, {})",
+                    to.x, to.y
+                ),
+            )?;
+            self.pending_deltas.retain(|d| {
+                !(d.instance_id == entity_id
+                    && d.component_type_id.as_str() == "editor.Transform2D")
+            });
+            self.status =
+                format!("Kept runtime position of {entity_id} — Ctrl+S saves, Ctrl+Z undoes");
+            self.autosave_draft();
+            println!(
+                "studio: kept runtime position {entity_id} = ({}, {})",
+                to.x, to.y
+            );
+            return Ok(());
+        }
+        let applied_ops = self.apply_authoring_fields(
+            world,
+            &entity_id,
+            &type_id,
+            &[(chosen.field_path.clone(), chosen.runtime_value.clone())],
+            ChangeOrigin::Human,
+            Principal::User,
+            format!(
+                "Keep runtime {} {} = {}",
+                type_id, chosen.field_path, chosen.runtime_value
+            ),
+        )?;
+        debug_assert_eq!(applied_ops, 1);
+        self.sync_component_fields_from_doc();
+        self.refresh_dirty();
+        self.pending_deltas.retain(|d| {
+            !(d.instance_id == entity_id
+                && d.component_type_id.as_str() == type_id
+                && d.field_path == chosen.field_path)
+        });
+        self.status = format!(
+            "Kept runtime {} {} — Ctrl+S saves, Ctrl+Z undoes",
+            type_id, chosen.field_path
+        );
+        self.autosave_draft();
+        println!(
+            "studio: kept runtime {} {} {} = {}",
+            entity_id, type_id, chosen.field_path, chosen.runtime_value
+        );
+        Ok(())
+    }
+
+    /// Discard every pending runtime delta without applying
+    /// any of them (TASK-819): the authoring document was
+    /// never touched by the harvested deltas, so dropping
+    /// the list is the whole discard.
+    fn discard_deltas(&mut self) {
+        let dropped = self.pending_deltas.len();
+        self.pending_deltas.clear();
+        self.status = "Runtime adjustments discarded — authoring unchanged".into();
+        println!("studio: discarded {dropped} runtime adjustment(s)");
+    }
+
     /// Reload the current scene (F6): a conscious reload, so
     /// unsaved work is still refused outright here — the
     /// save/discard/cancel choice belongs to project changes.
@@ -1957,8 +2410,18 @@ impl Studio {
         // Reloading the same scene keeps the shared service (and its
         // history cursor) alive; switching scenes/projects starts a
         // fresh one, as the old private stack was dropped on switch.
-        if next.root == self.root && next.logical_path == self.logical_path {
+        let same_scene = next.root == self.root && next.logical_path == self.logical_path;
+        if same_scene {
             next.service = self.service.clone();
+        }
+        // TASK-819: the session counter belongs to the Studio
+        // session; unchosen Stop deltas (and their baselines)
+        // belong to this scene's last Play, so only a same-scene
+        // reload carries them — switching scene discards them.
+        next.play_sessions = self.play_sessions;
+        if same_scene {
+            next.pending_deltas = self.pending_deltas.clone();
+            next.play_baseline = self.play_baseline.clone();
         }
         // The recents bookkeeping belongs to the session, not
         // to one scene: carry it (and its file) across the
@@ -2101,26 +2564,61 @@ impl Studio {
             }
             Action::Toggle => {
                 let (doc, _, _, _) = parse_scene_document(self.json.clone(), path)?;
-                campaign::replace_level(world, &doc);
-
+                if playing {
+                    // Stop (TASK-819 AC2): harvest the runtime
+                    // deltas BEFORE the level rebuild destroys
+                    // the live world, then discard the whole
+                    // simulation — position, score and pickups
+                    // come back from the authoring working
+                    // copy, and no file, history entry or
+                    // draft is written by stopping. Selection,
+                    // dirty/draft state and the editor camera
+                    // framing are Studio/world state the
+                    // rebuild does not touch.
+                    let deltas = self.compute_stop_deltas(world);
+                    let eligible = deltas.iter().filter(|d| d.apply_back_eligible).count();
+                    self.pending_deltas = deltas;
+                    self.play_baseline.clear();
+                    campaign::replace_level(world, &doc);
+                    world.insert_resource(PlayMode::Edit);
+                    world.resource_mut::<Time<Virtual>>().pause();
+                    self.status = if self.pending_deltas.is_empty() {
+                        "Stopped — simulation discarded".into()
+                    } else {
+                        format!(
+                            "Stopped: {} runtime tweak(s), {eligible} eligible — \
+                             F7 keep eligible, Shift+F7 discard",
+                            self.pending_deltas.len()
+                        )
+                    };
+                    println!(
+                        "studio: stop deltas={} eligible={} tick={} player={:?}",
+                        self.pending_deltas.len(),
+                        eligible,
+                        world.resource::<MatchState>().tick,
+                        player_position_in_world(world)
+                    );
+                } else {
+                    // Play (TASK-819 AC1): capture baselines
+                    // from the working copy, then rebuild the
+                    // level fresh — exactly one new session.
+                    self.capture_play_baseline();
+                    self.play_sessions += 1;
+                    campaign::replace_level(world, &doc);
+                    world.insert_resource(PlayMode::Playing);
+                    world.resource_mut::<Time<Virtual>>().unpause();
+                    println!(
+                        "studio: Play session={} scene={} tick={} player={:?}",
+                        self.play_sessions,
+                        identity.scene_id,
+                        world.resource::<MatchState>().tick,
+                        player_position_in_world(world)
+                    );
+                }
                 world.insert_resource(PlayerWindowState {
                     paused: playing,
                     ..default()
                 });
-                if playing {
-                    world.insert_resource(PlayMode::Edit);
-                    world.resource_mut::<Time<Virtual>>().pause();
-                } else {
-                    world.insert_resource(PlayMode::Playing);
-                    world.resource_mut::<Time<Virtual>>().unpause();
-                }
-                println!(
-                    "studio: {} scene={} tick={} player={:?}",
-                    if playing { "Edit" } else { "Play" },
-                    identity.scene_id,
-                    world.resource::<MatchState>().tick,
-                    player_position_in_world(world)
-                );
             }
             _ if playing => return Err("F5 to stop before editing".into()),
             Action::Save => self.save(path)?,
@@ -2172,6 +2670,8 @@ impl Studio {
                     "Editing".into()
                 };
             }
+            Action::ApplyChosenDelta => self.apply_chosen_delta(world)?,
+            Action::DiscardDeltas => self.discard_deltas(),
             Action::Scene(step) => {
                 let (list, _) = project_scenes(&identity.project_dir)?;
                 let idx = list
@@ -2246,6 +2746,9 @@ impl Studio {
                 for entity in doc_ids_of(&self.doc) {
                     self.sync_live_visibility(world, &entity, self.doc_visible(&entity));
                 }
+                // TASK-819: generic fields (apply-back tweaks)
+                // mirror the same way translations do.
+                self.sync_component_fields_from_doc();
                 self.sync_all_transforms(world);
                 self.refresh_dirty();
                 if !self.dirty {
@@ -2266,6 +2769,7 @@ impl Studio {
                 for entity in doc_ids_of(&self.doc) {
                     self.sync_live_visibility(world, &entity, self.doc_visible(&entity));
                 }
+                self.sync_component_fields_from_doc();
                 self.sync_all_transforms(world);
                 self.refresh_dirty();
                 self.status = "Unsaved   Ctrl+S to save".into();
@@ -3144,13 +3648,13 @@ mod tests {
         let doc = b02_doc(&path);
         let mut app = b02_studio_app(&doc, &path);
         assert_eq!(b02_mode(&app), PlayMode::Edit);
-        assert_eq!(b02_counts(&mut app), (33, 5, 3)); // 33 tools: TASK-818 adds view/edit buttons + per-entity tree (name+eye) and resource rows on the 3-entity fixture
+        assert_eq!(b02_counts(&mut app), (35, 5, 3)); // 35 tools: TASK-818 (33) + TASK-819 Keep/Discard tweaks
         assert_eq!(b02_chrome_display(&mut app, false), Display::Flex);
 
         // First alternation: Edit -> Playing releases the edit chrome.
         b02_tap_key(&mut app, KeyCode::F5);
         assert_eq!(b02_mode(&app), PlayMode::Playing);
-        assert_eq!(b02_counts(&mut app), (33, 5, 3)); // 33 tools: TASK-818 adds view/edit buttons + per-entity tree (name+eye) and resource rows on the 3-entity fixture
+        assert_eq!(b02_counts(&mut app), (35, 5, 3)); // 35 tools: TASK-818 (33) + TASK-819 Keep/Discard tweaks
         assert_eq!(b02_chrome_display(&mut app, false), Display::None);
         assert_eq!(b02_chrome_display(&mut app, true), Display::Flex);
 
@@ -3181,7 +3685,7 @@ mod tests {
         let stop = b02_tool_entity(&mut app, &Action::Toggle);
         b02_click(&mut app, stop);
         assert_eq!(b02_mode(&app), PlayMode::Edit);
-        assert_eq!(b02_counts(&mut app), (33, 5, 3)); // 33 tools: TASK-818 adds view/edit buttons + per-entity tree (name+eye) and resource rows on the 3-entity fixture
+        assert_eq!(b02_counts(&mut app), (35, 5, 3)); // 35 tools: TASK-818 (33) + TASK-819 Keep/Discard tweaks
 
         // Second alternation round-trip; simulation stays
         // single-stepped (exactly one tick per driven step).
@@ -3201,7 +3705,7 @@ mod tests {
         assert_eq!(b02_tick(&app), before + 3);
         b02_tap_key(&mut app, KeyCode::F5);
         assert_eq!(b02_mode(&app), PlayMode::Edit);
-        assert_eq!(b02_counts(&mut app), (33, 5, 3)); // 33 tools: TASK-818 adds view/edit buttons + per-entity tree (name+eye) and resource rows on the 3-entity fixture
+        assert_eq!(b02_counts(&mut app), (35, 5, 3)); // 35 tools: TASK-818 (33) + TASK-819 Keep/Discard tweaks
 
         // One Tab press in Edit advances the selection exactly once.
         let selected = app.world().resource::<Studio>().selected;
@@ -4400,5 +4904,541 @@ mod tests {
         assert_eq!(png_size(b"not a png at all........"), None);
         assert_eq!(png_size(&[0x89, b'P', b'N', b'G']), None);
         println!("e102-trace helpers ok");
+    }
+    // ─── TASK-819 (Studio E1-03) Play/Stop tests ─────────────
+    // INT-E1-03 at dispatch level on the B02 headless twin:
+    // F5 starts exactly one session and the same tape
+    // reproduces the same first steps; Stop restores
+    // position/score/pickups while selection, camera framing
+    // and the interruption draft survive, and Undo touches
+    // only authoring; a dialog/gesture/pending-switch blocks
+    // F5 and held/repeated F5 never duplicates the toggle;
+    // only a policy-eligible runtime tweak explicitly chosen
+    // after Stop is kept, as one undoable authoring op. Live
+    // Wayland keyboard/pointer/focus stays NOT_RUN.
+
+    fn e103_scratch(label: &str, tunable_speed: bool) -> (PathBuf, PathBuf) {
+        let dir = scratch(label);
+        let actor = |id: &str, name: &str, x: f64, y: f64, extra: Value| {
+            let mut entity = json!({"id": id, "name": name, "components": [
+                {"type_id": "editor.Transform2D", "values": {"translation": {"x": x, "y": y}, "rotation": 0.0, "scale": {"x": 1.0, "y": 1.0}}},
+                {"type_id": "editor.Sprite2D", "values": {"asset": "", "color": {"r": 0.2, "g": 0.4, "b": 0.9, "a": 1.0}, "anchor": "Center"}},
+            ]});
+            if !extra.is_null() {
+                entity["components"].as_array_mut().unwrap().push(extra);
+            }
+            entity
+        };
+        let player = json!({"type_id": "game.PlayerController", "values": {"speed": 200.0, "jump_force": 400.0}});
+        let scene = json!({
+            "version": "0.1", "scene_id": "room", "name": "Room",
+            "entities": [
+                actor("p", "Player", 0.0, 0.0, player),
+                actor("c", "Pickup", 12.0, 0.0, Value::Null),
+                actor("d1", "Decoy1", 400.0, 300.0, Value::Null),
+            ]
+        });
+        let path = dir.join("room.scene.json");
+        fs::write(&path, scene.to_string()).unwrap();
+        if tunable_speed {
+            fs::create_dir_all(dir.join("schemas")).unwrap();
+            fs::write(
+                dir.join("schemas/game.PlayerController.schema.json"),
+                r#"{"type_id":"game.PlayerController","display_name":"Player Controller","apply_back":"tunable","fields":[]}"#,
+            )
+            .unwrap();
+        }
+        (dir, path)
+    }
+
+    fn e103_studio(app: &App) -> &Studio {
+        app.world().resource::<Studio>()
+    }
+
+    fn e103_dispatch(app: &mut App, action: Action) {
+        app.world_mut().resource_mut::<Studio>().next = Some(action);
+        app.update();
+    }
+
+    fn e103_pickups(app: &mut App) -> usize {
+        app.world_mut()
+            .query::<&gameplay_runtime::Pickup>()
+            .iter(app.world())
+            .count()
+    }
+
+    fn e103_set_speed(app: &mut App, id: &str, speed: f32) {
+        let world = app.world_mut();
+        let mut query = world.query::<(&SceneStableId, &mut PlayerController)>();
+        for (stable, mut player) in query.iter_mut(world) {
+            if stable.0 == id {
+                player.speed = speed;
+            }
+        }
+    }
+
+    fn e103_speed(app: &App) -> f32 {
+        let studio = e103_studio(app);
+        let entity = studio.json["entities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["id"] == "p")
+            .unwrap();
+        entity["components"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["type_id"] == "game.PlayerController")
+            .unwrap()["values"]["speed"]
+            .as_f64()
+            .unwrap() as f32
+    }
+
+    fn e103_camera(app: &mut App) -> Vec3 {
+        let world = app.world_mut();
+        let mut query = world.query::<(&Camera2d, &Transform)>();
+        query.iter(world).next().unwrap().1.translation
+    }
+
+    /// The headless twin spawns this platform-less fixture
+    /// without the `SceneStableId` stamp the production
+    /// spawner inserts after the first Play rebuild (the
+    /// platform-body seeding that stamps early-returns here).
+    /// Stamp the player the way production does so gesture
+    /// preview paths run; this is setup, not the act tested.
+    fn e103_stamp_player(app: &mut App) {
+        let world = app.world_mut();
+        let mut query = world.query_filtered::<Entity, With<PlayerController>>();
+        let player = query.iter(world).next().expect("player entity");
+        world
+            .entity_mut(player)
+            .insert(SceneStableId("p".to_owned()));
+    }
+
+    fn e103_tape() -> Vec<TickInput> {
+        let right = |r: bool| TickInput {
+            left: false,
+            right: r,
+            jump: false,
+        };
+        vec![
+            right(true),
+            right(true),
+            TickInput {
+                left: false,
+                right: false,
+                jump: true,
+            },
+            right(false),
+            right(true),
+            right(true),
+        ]
+    }
+
+    fn e103_drive_tape(app: &mut App) -> Vec<(u64, f32, f32, u32)> {
+        e103_tape()
+            .into_iter()
+            .map(|input| {
+                drive_headless_tick(app, input);
+                let state = app.world().resource::<MatchState>();
+                let (x, y) = player_position_in_world(app.world()).unwrap();
+                (state.tick, x, y, state.score)
+            })
+            .collect()
+    }
+
+    /// AC1: one F5 starts one session (tick still 0, session
+    /// counter +1), and replaying the same tape after Stop
+    /// reproduces the same first steps tick by tick.
+    #[test]
+    fn e103_f5_starts_one_session_and_replays_same_tape() {
+        let (dir, path) = e103_scratch("e103-replay", false);
+        let doc = b02_doc(&path);
+        let mut app = b02_studio_app(&doc, &path);
+        assert_eq!(b02_mode(&app), PlayMode::Edit);
+        assert_eq!(e103_studio(&app).play_sessions, 0);
+
+        b02_tap_key(&mut app, KeyCode::F5);
+        assert_eq!(b02_mode(&app), PlayMode::Playing);
+        assert_eq!(e103_studio(&app).play_sessions, 1, "exactly one session");
+        assert_eq!(b02_tick(&app), 0, "no phantom tick on enter");
+        let first = e103_drive_tape(&mut app);
+        assert!(
+            first.iter().any(|(_, _, _, score)| *score == 1),
+            "{first:?}"
+        );
+        let tape_len = e103_tape().len() as u64;
+        assert_eq!(first.last().unwrap().0, tape_len);
+
+        b02_tap_key(&mut app, KeyCode::F5);
+        assert_eq!(b02_mode(&app), PlayMode::Edit);
+        assert_eq!(b02_tick(&app), 0, "Stop reset the run");
+        assert_eq!(app.world().resource::<MatchState>().score, 0);
+
+        b02_tap_key(&mut app, KeyCode::F5);
+        assert_eq!(e103_studio(&app).play_sessions, 2);
+        let second = e103_drive_tape(&mut app);
+        assert_eq!(first, second, "same tape, same first steps");
+        println!("e103-trace replay identical {second:?}");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// AC2: Stop restores position, score and pickups;
+    /// selection, camera framing, dirty draft and history
+    /// survive untouched; Undo afterwards affects only the
+    /// last authoring operation. AC3 (second half): a
+    /// mid-play world mutation alters no file or history.
+    #[test]
+    fn e103_stop_restores_and_keeps_authoring_selection_draft_camera() {
+        let (dir, path) = e103_scratch("e103-stop", false);
+        let doc = b02_doc(&path);
+        let mut app = b02_studio_app(&doc, &path);
+        // The twin spawns no camera; add the minimal one the
+        // follow system frames (setup, not the act tested).
+        app.world_mut()
+            .spawn((Camera2d::default(), Transform::from_xyz(7., 8., 0.)));
+        let scene_file = path.clone();
+        let file_before = fs::read(&scene_file).unwrap();
+
+        // One authoring move (dirty + draft + one history group).
+        b02_tap_key(&mut app, KeyCode::ArrowRight);
+        assert_eq!(e103_studio(&app).position(), Some(Vec2::new(1., 0.)));
+        assert!(e103_studio(&app).dirty);
+        assert!(draft_path_for(&scene_file).exists(), "draft autosaved");
+        let draft_before = fs::read(draft_path_for(&scene_file)).unwrap();
+        let history_before = e103_studio(&app)
+            .service
+            .change_sets()
+            .history()
+            .get_log_size();
+        assert_eq!(history_before, 2, "one move group of two ops");
+        // Selection onto the second entity, camera framed in Edit.
+        b02_tap_key(&mut app, KeyCode::Tab);
+        app.update();
+        let (selected_before, json_before, revision_before) = {
+            let s = e103_studio(&app);
+            (s.selected, s.json.clone(), s.revision.clone())
+        };
+        let camera_before = e103_camera(&mut app);
+
+        b02_tap_key(&mut app, KeyCode::F5);
+        assert_eq!(b02_mode(&app), PlayMode::Playing);
+        let _ = e103_drive_tape(&mut app);
+        assert_ne!(
+            e103_camera(&mut app),
+            camera_before,
+            "camera followed the play session"
+        );
+        assert_eq!(
+            app.world().resource::<MatchState>().score,
+            1,
+            "pickup taken"
+        );
+        assert_eq!(e103_pickups(&mut app), 0);
+        // A modification in execution: shove the player in the
+        // live world only, and retune its controller live.
+        {
+            let world = app.world_mut();
+            let mut query = world.query::<(&SceneStableId, &mut Transform)>();
+            for (stable, mut transform) in query.iter_mut(world) {
+                if stable.0 == "p" {
+                    transform.translation.x += 500.0;
+                }
+            }
+        }
+        e103_set_speed(&mut app, "p", 999.0);
+        assert!(player_position_in_world(app.world()).unwrap().0 > 400.0);
+
+        b02_tap_key(&mut app, KeyCode::F5);
+        assert_eq!(b02_mode(&app), PlayMode::Edit);
+        app.update();
+        app.update();
+
+        let state = app.world().resource::<MatchState>();
+        assert_eq!(state.tick, 0, "tick restored");
+        assert_eq!(state.score, 0, "score restored");
+        assert_eq!(e103_pickups(&mut app), 1, "pickup (inventory) restored");
+        assert_eq!(
+            player_position_in_world(app.world()),
+            Some((1.0, 0.0)),
+            "position restored to the authoring working copy"
+        );
+        assert_eq!(e103_camera(&mut app), camera_before, "editor framing kept");
+        {
+            let s = e103_studio(&app);
+            assert_eq!(s.selected, selected_before, "selection kept");
+            assert_eq!(s.json, json_before, "authoring envelope kept");
+            assert_eq!(s.revision, revision_before);
+            assert!(s.dirty, "unsaved authoring work kept");
+            assert_eq!(
+                s.service.change_sets().history().get_log_size(),
+                history_before,
+                "play + stop recorded no history"
+            );
+            assert!(!s.pending_deltas.is_empty(), "runtime deltas harvested");
+        }
+        assert_eq!(
+            fs::read(&scene_file).unwrap(),
+            file_before,
+            "no file written"
+        );
+        assert_eq!(
+            fs::read(draft_path_for(&scene_file)).unwrap(),
+            draft_before,
+            "draft untouched by play/stop"
+        );
+
+        // Undo affects only the last authoring operation.
+        e103_dispatch(&mut app, Action::Undo);
+        assert_eq!(e103_studio(&app).position_of("p"), Some(Vec2::new(0., 0.)));
+        assert!(!e103_studio(&app).dirty);
+        let status_after_undo = e103_studio(&app).status.clone();
+        e103_dispatch(&mut app, Action::Undo);
+        assert_eq!(
+            e103_studio(&app).position_of("p"),
+            Some(Vec2::new(0., 0.)),
+            "second undo is a refusal, not a play-state rewind"
+        );
+        assert_ne!(e103_studio(&app).status, status_after_undo);
+        assert!(
+            !e103_studio(&app).can_undo(),
+            "history exhausted by the one undo"
+        );
+        assert!(
+            e103_studio(&app).status.contains("nothing to undo"),
+            "{}",
+            e103_studio(&app).status
+        );
+        println!("e103-trace stop restored; undo authoring-only status={status_after_undo:?}");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Title/AC2/AC3: Stop keeps only the chosen adjustment —
+    /// and only when the project's apply-back policy permits
+    /// it. `Never` refuses without touching document, files
+    /// or history; `Tunable` applies as one undoable op.
+    #[test]
+    fn e103_chosen_delta_applies_only_when_policy_eligible() {
+        // Part A: no schema file → policy Never (conservative).
+        let (dir, path) = e103_scratch("e103-never", false);
+        let doc = b02_doc(&path);
+        let mut app = b02_studio_app(&doc, &path);
+        b02_tap_key(&mut app, KeyCode::F5);
+        e103_set_speed(&mut app, "p", 260.0);
+        let _ = e103_drive_tape(&mut app);
+        b02_tap_key(&mut app, KeyCode::F5);
+        assert_eq!(b02_mode(&app), PlayMode::Edit);
+        {
+            let s = e103_studio(&app);
+            let speed_delta = s
+                .pending_deltas
+                .iter()
+                .find(|d| d.component_type_id.as_str() == "game.PlayerController")
+                .expect("speed delta harvested");
+            assert!(!speed_delta.apply_back_eligible, "Never policy");
+            assert_eq!(speed_delta.runtime_value, serde_json::json!(260.0));
+            assert_eq!(s.service.change_sets().history().get_log_size(), 0);
+        }
+        let file_before = fs::read(&path).unwrap();
+        e103_dispatch(&mut app, Action::ApplyChosenDelta);
+        {
+            let s = e103_studio(&app);
+            assert!(s.status.contains("not eligible"), "{}", s.status);
+            assert_eq!(e103_speed(&app), 200.0, "authoring speed untouched");
+            assert_eq!(s.position_of("p"), Some(Vec2::new(0., 0.)));
+            assert_eq!(s.service.change_sets().history().get_log_size(), 0);
+            assert!(!s.pending_deltas.is_empty(), "diagnostic deltas remain");
+            assert!(!s.dirty);
+        }
+        assert_eq!(fs::read(&path).unwrap(), file_before);
+        e103_dispatch(&mut app, Action::DiscardDeltas);
+        assert!(e103_studio(&app).pending_deltas.is_empty());
+        fs::remove_dir_all(&dir).unwrap();
+
+        // Part B: project schema says Tunable → the chosen
+        // speed tweak is kept as one undoable adjustment;
+        // the (Never-policy) translation deltas are not.
+        let (dir, path) = e103_scratch("e103-tunable", true);
+        let doc = b02_doc(&path);
+        let mut app = b02_studio_app(&doc, &path);
+        b02_tap_key(&mut app, KeyCode::F5);
+        e103_set_speed(&mut app, "p", 260.0);
+        let _ = e103_drive_tape(&mut app);
+        b02_tap_key(&mut app, KeyCode::F5);
+        {
+            let s = e103_studio(&app);
+            assert!(s.has_eligible_pending_delta(), "tunable speed eligible");
+            assert!(
+                s.pending_deltas
+                    .iter()
+                    .filter(|d| d.component_type_id.as_str() == "editor.Transform2D")
+                    .all(|d| !d.apply_back_eligible)
+            );
+        }
+        e103_dispatch(&mut app, Action::ApplyChosenDelta);
+        {
+            let s = e103_studio(&app);
+            assert!(s.status.contains("Kept runtime"), "{}", s.status);
+            assert_eq!(e103_speed(&app), 260.0, "chosen tweak kept");
+            assert_eq!(
+                s.position_of("p"),
+                Some(Vec2::new(0., 0.)),
+                "position not kept"
+            );
+            assert!(s.dirty);
+            assert_eq!(s.service.change_sets().history().get_log_size(), 1);
+            assert!(
+                s.pending_deltas
+                    .iter()
+                    .all(|d| d.component_type_id.as_str() != "game.PlayerController")
+            );
+        }
+        assert!(draft_path_for(&path).exists(), "kept tweak autosaves draft");
+        // Undo reverts only the kept tweak; redo reapplies it.
+        e103_dispatch(&mut app, Action::Undo);
+        assert_eq!(e103_speed(&app), 200.0);
+        e103_dispatch(&mut app, Action::Redo);
+        assert_eq!(e103_speed(&app), 260.0);
+        // Save publishes exactly the kept tweak.
+        e103_dispatch(&mut app, Action::Save);
+        assert!(!e103_studio(&app).dirty);
+        let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let saved_speed = saved["entities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["id"] == "p")
+            .unwrap()["components"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["type_id"] == "game.PlayerController")
+            .unwrap()["values"]["speed"]
+            .as_f64()
+            .unwrap();
+        assert_eq!(saved_speed, 260.0);
+        println!("e103-trace tunable keep/undo/redo/save ok");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// AC3/AC4 negatives: an active dialog (help, armed
+    /// project switch) or an in-progress gesture blocks F5;
+    /// canvas-focused double/repeat presses never duplicate
+    /// the toggle; F9 stays Build (never Play/fullscreen).
+    #[test]
+    fn e103_dialog_gesture_and_field_block_f5_without_duplication() {
+        let (dir, path) = e103_scratch("e103-dialogs", false);
+        let (other_dir, _other_scene) = project_fixture("e103-dialogs-other");
+        let doc = b02_doc(&path);
+        let mut app = b02_studio_app(&doc, &path);
+
+        // Help dialog active: F5 inert; closing restores it.
+        b02_tap_key(&mut app, KeyCode::F1);
+        assert!(e103_studio(&app).help);
+        b02_tap_key(&mut app, KeyCode::F5);
+        assert_eq!(b02_mode(&app), PlayMode::Edit, "F5 inert under help");
+        assert_eq!(e103_studio(&app).play_sessions, 0);
+        b02_tap_key(&mut app, KeyCode::F1);
+        assert!(!e103_studio(&app).help);
+
+        // Armed project switch (dialog): F5 cannot start Play.
+        b02_tap_key(&mut app, KeyCode::ArrowRight);
+        assert!(e103_studio(&app).dirty);
+        e103_dispatch(&mut app, Action::Open(other_dir.clone()));
+        assert!(e103_studio(&app).pending_switch.is_some());
+        b02_tap_key(&mut app, KeyCode::F5);
+        assert_eq!(
+            b02_mode(&app),
+            PlayMode::Edit,
+            "F5 inert under switch dialog"
+        );
+        assert_eq!(e103_studio(&app).play_sessions, 0);
+        assert!(
+            e103_studio(&app).pending_switch.is_some(),
+            "dialog still armed"
+        );
+        e103_dispatch(&mut app, Action::SwitchCancel);
+        assert!(e103_studio(&app).pending_switch.is_none());
+        assert!(e103_studio(&app).dirty, "cancel kept the work");
+
+        // Gesture in progress is modality too: F5 refused,
+        // gesture intact; cancelling restores and F5 works.
+        e103_stamp_player(&mut app);
+        e103_dispatch(&mut app, Action::BeginGesture("p".into()));
+        e103_dispatch(&mut app, Action::DragTo(Vec2::new(9., 9.)));
+        assert_eq!(e103_studio(&app).position_of("p"), Some(Vec2::new(9., 9.)));
+        b02_tap_key(&mut app, KeyCode::F5);
+        assert_eq!(b02_mode(&app), PlayMode::Edit, "F5 refused mid-gesture");
+        assert_eq!(e103_studio(&app).play_sessions, 0);
+        assert!(
+            e103_studio(&app).gesture.is_some(),
+            "gesture survives refused F5"
+        );
+        e103_dispatch(&mut app, Action::CancelGesture);
+        assert_eq!(e103_studio(&app).position_of("p"), Some(Vec2::new(1., 0.)));
+
+        // Canvas-focused double press + autorepeat: one toggle.
+        use bevy::input::ButtonState;
+        use bevy::input::keyboard::{Key, KeyboardInput};
+        let press = |app: &mut App, repeat: bool| {
+            app.world_mut().write_message(KeyboardInput {
+                key_code: KeyCode::F5,
+                logical_key: Key::Character(" ".into()),
+                state: ButtonState::Pressed,
+                text: None,
+                repeat,
+                window: Entity::PLACEHOLDER,
+            });
+        };
+        press(&mut app, false);
+        press(&mut app, false);
+        app.update();
+        assert_eq!(
+            b02_mode(&app),
+            PlayMode::Playing,
+            "double press toggles once"
+        );
+        assert_eq!(e103_studio(&app).play_sessions, 1);
+        press(&mut app, true);
+        app.update();
+        assert_eq!(
+            b02_mode(&app),
+            PlayMode::Playing,
+            "autorepeat does not toggle back"
+        );
+        assert_eq!(e103_studio(&app).play_sessions, 1);
+        b02_key_event(&mut app, KeyCode::F5, false);
+        app.update();
+        assert_eq!(
+            b02_mode(&app),
+            PlayMode::Playing,
+            "release alone never toggles"
+        );
+        b02_tap_key(&mut app, KeyCode::F5);
+        assert_eq!(b02_mode(&app), PlayMode::Edit);
+
+        // F9 resolved to Build in native (DECISION.md): it
+        // never starts/stops Play and never fires while
+        // Playing; dirty work refuses it before any build.
+        b02_tap_key(&mut app, KeyCode::F5);
+        assert_eq!(b02_mode(&app), PlayMode::Playing);
+        b02_tap_key(&mut app, KeyCode::F9);
+        assert_eq!(b02_mode(&app), PlayMode::Playing, "F9 inert in Play");
+        assert!(e103_studio(&app).build.is_none());
+        b02_tap_key(&mut app, KeyCode::F5);
+        assert_eq!(b02_mode(&app), PlayMode::Edit);
+        assert!(e103_studio(&app).dirty, "authoring move still unsaved here");
+        b02_tap_key(&mut app, KeyCode::F9);
+        assert_eq!(b02_mode(&app), PlayMode::Edit, "F9 never starts Play");
+        assert!(e103_studio(&app).build.is_none(), "dirty F9 refuses build");
+        assert!(
+            e103_studio(&app).status.contains("Save before building"),
+            "{}",
+            e103_studio(&app).status
+        );
+        println!("e103-trace dialogs/gesture/dupe/F9 gates ok");
+        fs::remove_dir_all(&dir).unwrap();
+        fs::remove_dir_all(&other_dir).unwrap();
     }
 }
