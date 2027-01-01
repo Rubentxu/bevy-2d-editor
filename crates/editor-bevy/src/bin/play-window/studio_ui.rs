@@ -448,6 +448,17 @@ pub(super) fn input(
         Action::ZoomIn
     } else if key(KeyCode::Minus) {
         Action::ZoomOut
+    } else if shift && key(KeyCode::F7) {
+        // TASK-819: discard every harvested runtime tweak.
+        // Checked before the plain-F7 branches below so
+        // Shift+F7 can never open the TASK-818 field edit.
+        Action::DiscardDeltas
+    } else if key(KeyCode::F7) && s.has_eligible_pending_delta() {
+        // TASK-819 (E1-03): right after Stop, F7 keeps the one
+        // policy-eligible runtime tweak. Contextual arbitration
+        // with TASK-818: with no eligible tweak pending, plain
+        // F7 keeps its E1-02 meaning (open the X field edit).
+        Action::ApplyChosenDelta
     } else if key(KeyCode::F7) {
         Action::BeginFieldEdit(Axis::X)
     } else if key(KeyCode::F8) {
@@ -460,12 +471,6 @@ pub(super) fn input(
         Action::Scene(1)
     } else if key(KeyCode::F6) {
         Action::Reload
-    } else if shift && key(KeyCode::F7) {
-        // TASK-819: the Stop-time choice — keep one eligible
-        // runtime tweak (F7), or discard them all.
-        Action::DiscardDeltas
-    } else if key(KeyCode::F7) {
-        Action::ApplyChosenDelta
     } else if key(KeyCode::F9) {
         Action::Build
     } else if key(KeyCode::F2) {

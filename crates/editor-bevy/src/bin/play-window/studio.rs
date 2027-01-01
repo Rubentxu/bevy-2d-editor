@@ -4703,7 +4703,7 @@ mod tests {
         let (dir, path) = b02_scratch("e102-edit-twin");
         let doc = b02_doc(&path);
         let mut app = b02_studio_app(&doc, &path);
-        assert_eq!(b02_counts(&mut app), (33, 5, 3));
+        assert_eq!(b02_counts(&mut app), (35, 5, 3)); // 35 = TASK-818's 33 + TASK-819 Keep/Discard tweaks
 
         // F7 opens the X edit; typed text goes only to the
         // buffer; arrows are inert while it is open (AC4).
@@ -4728,7 +4728,7 @@ mod tests {
         }
         // AC5: committing changed no chrome counts (the tree is
         // not rebuilt by a typed commit).
-        assert_eq!(b02_counts(&mut app), (33, 5, 3));
+        assert_eq!(b02_counts(&mut app), (35, 5, 3));
 
         // Tab commits X and advances to Y (UI-C06 partial); a
         // typed 999 clamps to the ±192 reference limit.
@@ -5252,7 +5252,12 @@ mod tests {
             assert!(!s.dirty);
         }
         assert_eq!(fs::read(&path).unwrap(), file_before);
-        e103_dispatch(&mut app, Action::DiscardDeltas);
+        // Shift+F7 at key level discards (TASK-818 arbitration:
+        // it must win over the plain-F7 field-edit branch).
+        b02_key_event(&mut app, KeyCode::ShiftLeft, true);
+        b02_tap_key(&mut app, KeyCode::F7);
+        b02_key_event(&mut app, KeyCode::ShiftLeft, false);
+        app.update();
         assert!(e103_studio(&app).pending_deltas.is_empty());
         fs::remove_dir_all(&dir).unwrap();
 
@@ -5276,7 +5281,10 @@ mod tests {
                     .all(|d| !d.apply_back_eligible)
             );
         }
-        e103_dispatch(&mut app, Action::ApplyChosenDelta);
+        // F7 at key level keeps the eligible tweak (TASK-818
+        // arbitration: no eligible delta -> F7 opens Edit X,
+        // covered by e102_field_edit_gate_clamp_and_cancel_twin).
+        b02_tap_key(&mut app, KeyCode::F7);
         {
             let s = e103_studio(&app);
             assert!(s.status.contains("Kept runtime"), "{}", s.status);
