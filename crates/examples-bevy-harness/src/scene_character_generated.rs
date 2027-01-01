@@ -34,30 +34,49 @@ pub struct SpriteClip {
     pub frame_duration_ms: u32,
     pub looping: bool,
     pub markers: &'static [ClipMarker],
+    pub frame_durations_ms: &'static [u32],
 }
 impl SpriteClip {
+    pub fn frame_duration_at(&self, index: usize) -> u32 {
+        self.frame_durations_ms
+            .get(index)
+            .copied()
+            .unwrap_or(self.frame_duration_ms)
+    }
     pub fn cycle_duration_ms(&self) -> u64 {
-        u64::from(self.frame_duration_ms) * self.frames.len() as u64
+        (0..self.frames.len())
+            .map(|i| u64::from(self.frame_duration_at(i)))
+            .sum()
     }
     pub fn frame_index_at(&self, elapsed_ms: u64) -> Option<usize> {
         if self.frames.is_empty() {
             return None;
         }
-        if self.frame_duration_ms == 0 {
+        let cycle_ms = self.cycle_duration_ms();
+        if cycle_ms == 0 {
             return Some(0);
         }
-        let raw = (elapsed_ms / u64::from(self.frame_duration_ms)) as usize;
-        if self.looping {
-            Some(raw % self.frames.len())
+        let t = if self.looping {
+            elapsed_ms % cycle_ms
         } else {
-            Some(raw.min(self.frames.len() - 1))
+            elapsed_ms.min(cycle_ms - 1)
+        };
+        let mut start = 0u64;
+        for i in 0..self.frames.len() {
+            let end = start + u64::from(self.frame_duration_at(i));
+            if t < end {
+                return Some(i);
+            }
+            start = end;
         }
+        Some(self.frames.len() - 1)
     }
     pub fn is_finished(&self, elapsed_ms: u64) -> bool {
-        if self.looping || self.frames.is_empty() || self.frame_duration_ms == 0 {
+        if self.looping || self.frames.is_empty() {
             return false;
         }
-        elapsed_ms >= self.cycle_duration_ms()
+        let cycle_ms = self.cycle_duration_ms();
+        cycle_ms > 0 && elapsed_ms >= cycle_ms
     }
     pub fn frame_rect(&self, index: usize) -> Option<Rect> {
         self.frames.get(index).map(|f| {
@@ -140,6 +159,7 @@ pub static CLIPS: &[SpriteClip] = &[
                 elapsed_ms: 600,
             },
         ],
+        frame_durations_ms: &[],
     },
     SpriteClip {
         name: "idle",
@@ -164,6 +184,7 @@ pub static CLIPS: &[SpriteClip] = &[
             name: "done",
             elapsed_ms: 150,
         }],
+        frame_durations_ms: &[],
     },
 ];
 pub fn find_clip(name: &str) -> Option<&'static SpriteClip> {
