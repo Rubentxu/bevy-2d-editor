@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - mcode-goal
 created_date: '2026-12-31T17:19:17Z'
-updated_date: '2027-01-01T02:12:48Z'
+updated_date: '2027-01-01T02:36:48Z'
 labels:
   - studio-nativo
   - studio-e1-01
@@ -57,6 +57,25 @@ created: 2027-01-01T02:12:48Z
 ---
 
 Claim on branch mcode/task-817 (base 34ef0c9=origin/main B01+B02+B03) in isolated worktree /var/tmp/mcode-817. Reserve: crates/editor-bevy/src/bin/play-window/studio.rs + studio_ui.rs (Studio project/scene session: create/clone/recents/draft recovery/pending switch). No loader/game_plan (B04 reserve), no push, no close.
+
+---
+
+created: 2027-01-01T02:36:48Z
+
+---
+
+Evidence E1-01 on branch mcode/task-817 (claim 2dcb400+0e15334, feat 4c4c87e, base 34ef0c9). No push, no close; AC boxes left unchecked for the independent verifier.
+
+What changed (only crates/editor-bevy/src/bin/play-window/studio.rs + studio_ui.rs; no loader/game_plan, no play-window.rs): project session in Studio — create_project (new project.json + empty room, refuses overwrite), clone_project (tree copy skipping target/.git, refuses non-empty dst, original byte-identical), MRU recents (cap 8, persisted via BEVY_STUDIO_RECENTS_FILE or XDG, recorded on open/switch), interruption drafts (autosaved beside the scene as <scene>.draft.json on every confirmed edit/undo/redo/drag preview; detected at open when base_revision==saved revision; compare via draft_diffs; recover fills working copy only; save clears it), pending project change (dirty opens arm save/discard/cancel F2/F3/F4 instead of the old flat refusal; Reload keeps refuse-if-dirty), locate-or-go-back negatives, contextual-help gate (F1; canvas keys inert while open, UI-C05), empty-room guards, Recent/Recover draft/Discard draft/Help buttons. Opening any project is data-only: JSON parsed, never compiled/executed.
+
+Evidence by criterion (dispatch-level headless twins; bld rust, CARGO_TARGET_DIR=\/var/tmp/mcode-817/target, TMPDIR=/var/tmp/mcode-817-tmpdir, alsa shim generated):
+- AC1 PARTIAL: e101_create_empty_room_save_close_reopen_from_recents PASS (new path with spaces, empty room safe, save, check_recent reopen same revision+values; overwrite refused); e101_clone_example_preserves_original PASS (tree digest equal, edit copy, original bytes/position intact). Live GUI path entry NOT_RUN: Bevy UI base has no file dialog here, so New/Clone carry explicit paths at dispatch; Recent button + drag-drop Open work live. Window smoke PASS: --editor --project examples/platformer-minimal created a real Wayland window and stayed up until timeout (exit 124), recents recorded, example tree untouched.
+- AC2 PASS (dispatch): e101_pending_switch_offers_save_discard_cancel (cancel intact, save&switch persists outgoing, discard&switch loses only the edit + draft removed); e101_draft_recovery_after_interruption (draft autosaved, saved bytes stay at rev1, diffs show floor (3,3)->(3,4), recover dirty with baseline rev1, save publishes+clears, discard drops draft only).
+- AC3 PASS (dispatch): e101_negative_recent_missing_or_invalid_keeps_active (missing path, garbage project.json, sceneless project.json, poisoned recents: all answer locate it or go back with json/revision/selection/dirty unchanged; edit continues after); e101_switch_save_to_corrupt_scene_fails_cleanly.
+- AC4 PASS (dispatch): e101_same_room_two_routes_accented_cancel_restores_focus (dir route == scene route == recents route incl. 'sala áéí ñandú', same revision/logical path; Quit arms ask changing nothing, draft on disk, SwitchCancel restores selected=gem and editing works).
+- AC5 OPEN per its own rule: INT-E1-01 dispatch PASS but live-window portion NOT_RUN. UI-C01 PARTIAL (title already names project/scene + dirty marker; single-tool orientation moot). UI-C02 NOT_RUN (four spaces/tabs 1-4 not built; E2/E3/E4 scope). UI-C03 NOT_RUN (no side panels, no 1280/1440/125% captures). UI-C04 NOT_RUN (visual states uncompared live). UI-C05 PARTIAL (e101_help_blocks_canvas_shortcuts PASS dispatch+key-message: F5/arrows inert under help, positive control after close; help is status text, no dialog widget). UI-C06 NOT_RUN (no authoring text fields exist; Tab still selects next entity). UI-C07 NOT_RUN (joint clip/bone selection absent, E3/E4). UI-C08 NOT_RUN (no per-document camera framing state yet).
+
+Runs: cargo test -p editor-bevy --bin play-window = 71 passed (63 baseline + 8 new e101_*), 0 failed. Clippy focal: 0 warnings in studio.rs/studio_ui.rs. rustfmt clean on both files. Integration notes: B02 tool counts updated 10->14 (4 asserts, new buttons); B03 stale-writer file inventory now excludes the .draft.json sidecar (its scene/derived claims unchanged, asserted in-code); B04 files untouched (create writes minimal project.json; game_plan classification of empty projects remains B04 lane). Recents store paths as given (relative CLI paths stay relative). NOT_RUN express: live Wayland keyboard/pointer/keys, first-open recording, file-dialog path entry, scale/resolution captures. Revert: git revert 4c4c87e. Tmpdirs: /var/tmp/mcode-817 (worktree+target), /var/tmp/mcode-817-tmpdir (TMPDIR, recents-test.json, window-smoke.log).
 
 ---
 <!-- COMMENTS:END -->
