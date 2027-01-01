@@ -332,7 +332,6 @@ fn ac1_clip_keys_edit_one_instant_per_channel() {
             .unwrap()
             .expect("active clip pose")
             .overrides[&sid("forearm_left")]
-            .clone()
     };
     let at0 = sample(&doc, 0.0);
     assert_eq!(at0.rotation_rad, Some(0.17453292), "rot key0 at t0");
@@ -1158,7 +1157,7 @@ fn ac5_ik_chains_bend_limits_and_preview() {
             .iter_mut()
             .find(|g| g.effector == sid("hand_left"))
             .unwrap();
-        goal.middle_limit = Some(JointLimit::symmetric(0.78539816));
+        goal.middle_limit = Some(JointLimit::symmetric(std::f32::consts::FRAC_PI_4));
         st.refresh_compat_view();
         st.validate().unwrap();
         doc.set_rig_studio(Some(st));
@@ -1191,7 +1190,7 @@ fn ac5_ik_chains_bend_limits_and_preview() {
         .rest
         .rotation_rad;
     assert!(
-        (eff_rot - rest_rot).abs() <= 0.78539816 + 1e-4,
+        (eff_rot - rest_rot).abs() <= std::f32::consts::FRAC_PI_4 + 1e-4,
         "middle rotation within limit: {} vs rest {rest_rot}",
         eff_rot - rest_rot
     );
