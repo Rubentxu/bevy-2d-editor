@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@mcode-goal'
 created_date: '2026-12-31T17:19:17Z'
-updated_date: '2027-01-01T23:27:05Z'
+updated_date: '2027-01-01T23:37:36Z'
 labels:
   - studio-nativo
   - studio-e1-01
@@ -102,6 +102,14 @@ created: 2027-01-01T23:27:05Z
 ---
 
 Claim R07 coherence fix on branch mcode/task-817 (base 029de8d=origin/main; PR #309 already landed recover-sync, preview-no-autosave and undo-clears-own-draft) in isolated worktree /var/tmp/mcode-817, TMPDIR=/var/tmp/mcode-817-tmpdir, builds via bld. Reserve: crates/editor-bevy/src/bin/play-window/studio.rs ONLY (draft recovery/cancel/autosave coherence). Forbidden: studio_ui.rs, play-window.rs, editor-application domain, other task cards. No push, no close: native-studio acceptance remains for later verification with assessment.
+
+---
+
+created: 2027-01-01T23:37:36Z
+
+---
+
+Evidence R07 draft coherence on branch mcode/task-817 (claim 310fd33 + fix fb2fa5e, base 029de8d=origin/main). No push, no close; AC boxes unchecked for independent native-studio verification with assessment. Base note: origin/main advanced 0bc026d->029de8d (PR #309) before worktree creation, so defects 1-3 mechanisms were already fixed there (recover syncs Transform, drag preview no longer autosaves, undo-to-saved clears own draft; r07_ 2 passed at base, no #[ignore] present to remove). Residual fixed in studio.rs only: (a) Quit discard-exit now clear_owned_draft before AppExit (checked remove; foreign pending draft preserved; external change blocks exit staying open) closing gesto B clean-close resurrection; (b) recover_draft also sync_live_entities + visibility sync before transforms. Tests added: r07_discard_exit_clears_own_draft (own cleared, foreign survives clean close, blocked negative), r07_recover_draft_syncs_live_visibility. TDD red before fix: discarded draft must not resurrect; live Visibility Inherited != Hidden. Runs (bld rust, CARGO_TARGET_DIR=/var/tmp/mcode-817/target, TMPDIR=/var/tmp/mcode-817-tmpdir, alsa shim via tools/alsa-shim.sh): cargo test -p editor-bevy --bin play-window r07_ = 4 passed 0 failed (no --ignored); full bin = 92 passed 0 failed 0 ignored. Clippy focal (-A clippy::never_loop for pre-existing editor-model deny): 4 pre-existing studio.rs warnings (98 saved_at_ms, 312 envelope_position, 560 variants, 826 entity/draft_diffs), 0 in edited ranges; log /var/tmp/mcode-817-tmpdir/clippy-focal.txt. rustfmt --edition 2024 --check studio.rs clean. Pending for acceptance: live native-window gesture/reopen assessment (Recover draft button surface in studio_ui.rs untouched by reserve), PipelineK gates by integrator. Revert: git revert fb2fa5e (310fd33 board-only). Tmpdirs: /var/tmp/mcode-817 (worktree+target), /var/tmp/mcode-817-tmpdir.
 
 ---
 <!-- COMMENTS:END -->

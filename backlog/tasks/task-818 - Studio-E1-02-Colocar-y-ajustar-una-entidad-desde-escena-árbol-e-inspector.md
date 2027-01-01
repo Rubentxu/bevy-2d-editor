@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@mcode-goal'
 created_date: '2026-12-31T17:19:35Z'
-updated_date: '2027-01-01T23:27:11Z'
+updated_date: '2027-01-01T23:37:40Z'
 labels:
   - studio-nativo
   - studio-e1-02
@@ -99,6 +99,14 @@ created: 2027-01-01T23:27:11Z
 ---
 
 Claim R07 state obligations on branch mcode/task-817 (base 029de8d=origin/main) in isolated worktree /var/tmp/mcode-817, TMPDIR=/var/tmp/mcode-817-tmpdir, builds via bld. Reserve: crates/editor-bevy/src/bin/play-window/studio.rs ONLY (shared draft/gesture coherence with TASK-817 E1-01); no studio_ui.rs/play-window.rs/domain edits. No push, no close: delivery-obligations native-studio surface remains for later verification with assessment.
+
+---
+
+created: 2027-01-01T23:37:40Z
+
+---
+
+Evidence R07 state obligations on branch mcode/task-817 (claim 310fd33 + fix fb2fa5e shared with TASK-817, base 029de8d=origin/main). No push, no close; delivery-obligations native-studio rows remain for later verification with assessment. studio.rs only: recover_draft now syncs live entity set + visibility + transforms (inspector==drawing beyond Transform); Quit discard-exit retires own draft so explicitly discarded edits never resurrect (foreign interruption drafts preserved, externally changed draft blocks exit). Added r07_recover_draft_syncs_live_visibility + r07_discard_exit_clears_own_draft. Runs (bld rust, CARGO_TARGET_DIR=/var/tmp/mcode-817/target, TMPDIR=/var/tmp/mcode-817-tmpdir): cargo test -p editor-bevy --bin play-window r07_ = 4 passed; full bin = 92 passed 0 failed; clippy focal 0 new in edited ranges (4 pre-existing studio.rs warnings); rustfmt clean. Pending: live-window E1-02 rows (UI-C09..UI-S11) assessment, PipelineK by integrator. Revert: git revert fb2fa5e. Tmpdirs: /var/tmp/mcode-817, /var/tmp/mcode-817-tmpdir.
 
 ---
 <!-- COMMENTS:END -->
