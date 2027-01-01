@@ -745,9 +745,11 @@ fn ui_t13_and_ref_ase_11_twelve_pieces_compose_and_reconstruct_in_order() {
             provenance: None,
         });
     }
-    let mut options = PackOptions::default();
-    options.max_width = 1024;
-    options.max_height = 1024;
+    let options = PackOptions {
+        max_width: 1024,
+        max_height: 1024,
+        ..PackOptions::default()
+    };
     let plan = pack_atlas(&sources, &options).unwrap();
     assert_eq!(plan.frames.len(), 12);
     assert_eq!(
@@ -928,7 +930,6 @@ fn ref_tp07_two_pages_reported_and_clips_follow_their_page() {
         .find(|c| c.name == "correr")
         .expect("clip affected by the page change");
     assert!(!affected.frame_indices.is_empty());
-    let mut doc = doc;
     confirm_atlas_repack(&mut doc, preview).unwrap();
     let plan = doc.atlas_studio().unwrap().plan.unwrap();
     let clip = doc.animation_clip("correr").unwrap();

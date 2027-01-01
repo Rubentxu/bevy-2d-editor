@@ -889,6 +889,7 @@ pub(super) fn run_atlas_sprite_command(command: AtlasSpriteCommand) -> Result<Ou
 /// preview's clip token and only then rewrites the scene file
 /// (temp sibling + rename, content verified before publishing).
 /// Every rejection leaves the scene file byte-identical.
+#[allow(clippy::result_large_err)] // shared CliError: same dispatch signature as every scene_cli command
 fn run_atlas_repack(
     project_dir: &std::path::Path,
     scene: &std::path::Path,
