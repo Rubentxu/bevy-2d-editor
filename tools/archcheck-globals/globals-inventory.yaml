@@ -239,6 +239,14 @@ entries:
     owner: TASK-778
     reason: "OnceLock<Mutex<ScreenFlowSession>> holding the single screen-flow editing session (draft vs saved ScreenFlowConfig, graph selection, preview stack) for the editor instance; reopening the studio window reads the same saved config back. WASM bridge state only — every validation, save-gate and navigation decision lives in the pure editor_bevy screen_flow/screen_flow_session Rust code."
 
+  # TASK-817 (Studio E1-01 session) — immutable JSON null sentinel
+  # (quoted: bare NULL would parse as YAML null, not the name).
+  - name: "NULL"
+    kind: static
+    declared_at: crates/editor-bevy/src/bin/play-window/studio.rs:552
+    owner: TASK-817
+    reason: "immutable Value::Null sentinel returned by Studio::entity() when the scene has no selected entity (empty room); read-only, never mutated, and unreachable for writes because callers go through selected_entity()/translation(). Declared so the studio session stays honest about its one static."
+
 retired:
 
   # TASK-20 (dual-dispatch toggle) — kernel-only dispatch per ADR-0059.
@@ -340,3 +348,4 @@ retired:
     was_at: crates/editor-wasm/src/lib.rs:49
     retired_in: TASK-12
     replacement: "APP_CONTAINER (OnceLock<AppContainer>) opfs_store field in crates/editor-wasm/src/lib.rs"
+
