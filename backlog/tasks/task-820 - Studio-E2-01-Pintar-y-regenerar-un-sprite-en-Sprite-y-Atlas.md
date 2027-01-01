@@ -1,9 +1,11 @@
 ---
 id: TASK-820
 title: Studio E2-01 | Pintar y regenerar un sprite en Sprite y Atlas
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - mcode-goal
 created_date: '2026-12-31T17:20:02Z'
+updated_date: '2027-01-01T05:08:14Z'
 labels:
   - studio-nativo
   - studio-e2-01
@@ -46,3 +48,15 @@ Entregar el cambio acotado y fuente y comparación de píxeles por cuadro. Devol
 - [ ] #2 Comprobar regresiones de consumidores afectados según AGENTS.md, conservar originales y documentar cómo revertir. Verificar de forma independiente el destino y los recibos aplicables antes del cierre.
 - [ ] #3 Aplicar ACEPTACION.md al tramo nativo indicado, con teclado, ratón, foco y escalado. Comparar valores antes, después y tras reabrir. El HTML solo orienta el diseño.
 <!-- DOD:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+created: 2027-01-01T05:08:14Z
+
+---
+
+Claim on branch mcode/task-820 (base f07a193=origin/main B01-B05+E1-01) in isolated worktree /var/tmp/mcode-820. Reserve: wasm_sprite_studio/AtlasStudioPanel + SpriteStudioPanel + sprite/atlas domain + sprite_cli/atlas_sprite service (ops 798/799 in main). Blocked lanes untouched: play-window studio.rs/studio_ui.rs (E1-02 mcode-818), loader/game_plan (B04), playtest_app (TASK-816). No push, no close.
+
+---
+<!-- COMMENTS:END -->
