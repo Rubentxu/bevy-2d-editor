@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - mcode-goal
 created_date: '2026-12-31T17:20:43Z'
-updated_date: '2027-01-01T07:40:17Z'
+updated_date: '2027-01-01T07:40:31Z'
 labels:
   - studio-nativo
   - studio-e3-02
@@ -48,3 +48,15 @@ Entregar el cambio acotado y capturas sincronizadas, posiciones e eventos. Devol
 - [ ] #2 Comprobar regresiones de consumidores afectados según AGENTS.md, conservar originales y documentar cómo revertir. Verificar de forma independiente el destino y los recibos aplicables antes del cierre.
 - [ ] #3 Aplicar ACEPTACION.md al tramo nativo indicado, con teclado, ratón, foco y escalado. Comparar valores antes, después y tras reabrir. El HTML solo orienta el diseño.
 <!-- DOD:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+created: 2027-01-01T07:40:31Z
+
+---
+
+Claim: implementando E3-02 en rama mcode/task-823 (worktree /var/tmp/mcode-823) sobre origin/main dc238f9. Reserva: vinculo clip-atlas de Stanley en native_sprite_projection.rs (dominio puro + proyeccion); sin tocar studio.rs de play-window (E1-03/task-819), nucleo de clips E3-01 (task-822, solo consumo) ni atlas_repack E2-02 (solo consumo). Base main: frame_duration_ms comun; ticks a 60/s (3 ticks/frame = 50 ms), compatibles con E3-01 al integrar.
+
+---
+<!-- COMMENTS:END -->
