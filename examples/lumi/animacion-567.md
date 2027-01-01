@@ -150,3 +150,59 @@ open(scene_p,'w').write(json.dumps(doc,indent=2,ensure_ascii=False)+'\n')
   una entrega porque ambas piezas comparten el mismo mecanismo
   rig/clips ya existente; los huecos 1–3 son capacidad
   horizontal pendiente, no bloqueos de esta escena.
+
+## TASK-825 (E4-02) — El rig sigue al cuerpo: corrección y evidencia
+
+Hallazgo (sobre la misma revisión que este documento, hueco 1):
+la malla skinned de una instancia del studio se spawneaba sin
+padre, con vértices deformados en espacio local del rig y
+`Transform` identidad (`spawn_skinned_from_deformed` en
+`rig_runtime.rs`). Los huesos y slots sí cuelgan de la raíz,
+así que con la raíz desplazada (stagger de preview o cuerpo en
+marcha) la piel quedaba en el origen mientras la jerarquía
+seguía siendo correcta: una pieza desalineada invisible para
+cualquier chequeo estructural.
+
+Evidencia en rojo antes del arreglo (testigo TASK-825,
+instancia B con raíz en x=220):
+
+```text
+B skinned hand vertex includes rig root (INT-E4-02 detector): bevy (55,50) vs pure (275,50)
+test result: FAILED. 5 passed; 1 failed
+```
+
+Arreglo acotado: en `spawn_one_instance` (`rig_runtime.rs`) la
+entidad skinned se parenta bajo la raíz del rig tras spawnear;
+los vértices del asset siguen siendo la deformación local pura
+(`deform_mesh`) y la raíz los arrastra igual que a huesos y
+slots. El seam autónomo `skinning::spawn_skinned_mesh`
+mantiene su contrato de identidad para sus llamantes directos.
+
+Verificación (`crates/editor-bevy/tests/task825_rig_attached.rs`,
+`bld rust cargo test -p editor-bevy --test task825_rig_attached`):
+6/6 en verde — andar/girar/reiniciar con el anclaje asimétrico
+de la mano y el vértice de peso 1 siguiendo al cuerpo
+(REF-DB-02, REF-SPI-12, REF-DB-04); clave editada en el tick
+500 que mueve solo el antebrazo esperado junto a la traslación
+del cuerpo (AC1); equipar solo la segunda instancia, cambio de
+pieza de A sin tocar B, anclaje geométrico de la pieza
+equipada, exportar el documento y reiniciar (REF-SPI-11,
+REF-DB-03, INT-E4-02, AC4); alternar instancias y restaurar por
+undo antes y después de recargar con la selección conservada
+(AC2); controles negativos sin `rig_studio` y de doble giro
+(AC3); aislamiento de visibilidad piel/guías a nivel runtime
+(REF-XO2). Regresiones de consumidores en la misma revisión:
+`rig_runtime` 4, `rig_slots` 5, `rig_fk` 5, `skinning_preview`
+2, `rig_runtime_incremental` 10, `task567_lumi_animation` 5
+(+1 ignored preexistente).
+
+Sigue sin verificar (NOT_RUN honesto, TASK-825): la vinculación
+mecánica raíz del rig ↔ entidad `Enemy` en el preview (la
+raíz se sigue colocando por stagger + rest/clip autorados; el
+arrastre por la raíz ya es correcto, el binding con la entidad
+es composición del preview); los botones Piel/Huesos de la UI
+nativa y su foco/teclado (UI-R16/UI-R17); el píxel GPU («cambia
+visualmente» se acredita por matrices mundo, patrón C04/C06);
+y la ruta del jugador exportado, cuyo loader plano preserva
+`rig_studio` como dato pero no spawnea deformación (auditoría
+TASK-814, pérdida `VisualDegradation` declarada).
