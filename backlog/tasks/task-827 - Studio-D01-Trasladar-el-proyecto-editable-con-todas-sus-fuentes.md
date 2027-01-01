@@ -1,11 +1,11 @@
 ---
 id: TASK-827
 title: Studio D01 | Trasladar el proyecto editable con todas sus fuentes
-status: In Progress
+status: Done
 assignee:
   - mcode-goal
 created_date: '2026-12-31T17:21:43Z'
-updated_date: '2027-01-01T09:27:57Z'
+updated_date: '2027-01-01T16:04:00Z'
 labels:
   - studio-nativo
   - studio-d01
@@ -66,3 +66,9 @@ Evidencia D01 por AC (candidato mcode/task-827, base origin/main 0877070; claim 
 
 ---
 <!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Receipts quick+contracts valid for HEAD d95cbb33e22c tree b10fd3e87643; closed via scripts/backlog-close.mjs 2027-01-01. Integrado sobre origin/main e58ff0e74a2610d5565fd699c01bdcdba4db18a4 (rebase limpio 4 commits 6c88e3b/9300720/573adb3/d95cbb3, sin conflictos ni glue). HEAD d95cbb33e22c7189ed480b930fee5edc201013bc tree b10fd3e876431727bd04797c394ab65b0478e6756591d1e4207a380575eeabd3. Evidencia focal reejecutada: project_transfer_d01 4/4, test-package-native-studio.sh 6/6, game_plan 14/14, game_build 10/10, changeset_service 11/11; demo-plataformas transfiere con 7 blocking_errors de exportacion registrados (preexistente, sin tocar). Gates PipelineK quick+contracts PASS, recibos validos para HEAD+arbol, lane opensandbox REAL 16/16. NOT_RUN: GUI Wayland viva de Bevy en AC2 (parcial honesto, no cuenta como PASS).
+<!-- SECTION:FINAL_SUMMARY:END -->
