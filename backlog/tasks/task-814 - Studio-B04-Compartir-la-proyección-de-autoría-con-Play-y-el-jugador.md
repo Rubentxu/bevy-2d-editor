@@ -1,11 +1,11 @@
 ---
 id: TASK-814
 title: Studio B04 | Compartir la proyección de autoría con Play y el jugador
-status: In Progress
+status: Done
 assignee:
   - mcode-goal
 created_date: '2026-12-31T17:18:28Z'
-updated_date: '2027-01-01T00:09:17Z'
+updated_date: '2027-01-01T02:55:56Z'
 labels:
   - studio-nativo
   - studio-b04
@@ -68,3 +68,9 @@ Implementation candidate on mcode/task-814 (base bb792a3): 4798cf5 harness loade
 
 ---
 <!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Receipts quick+contracts valid for HEAD aa7065a5e80b tree f1fbcb3ac626; closed via scripts/backlog-close.mjs 2027-01-01. Integrated on origin/main 34ef0c9 (rebase 6 commits bbdca10..aa7065a, 0 conflicts; disjoint from B02/B03 play-window/studio/studio_ui files, additive union: loader OriginId/hierarchy/hidden + game_plan PlanOmission preserved). Focal re-run on final tree: loader 10/10, game_plan 9/9, task814_projection_parity 2/2 (same origin identity/links/hidden state across Play+harness+player; partial override preserves inherited layer; homonym roots by local_id), editor-application lib 218+1 ignored, gameplay-runtime lib 104, harness lib 23, player_presentation 16+1 ignored, task569_campaign 2, bsn_codegen_canonical_sample 4+4 ignored, play_scene_bsn 2; served inventory 139/86 golden sha256 70232277 intact via fresh binary. Gates bld+provider.env: quick SUCCESS attempt2 (attempt1 esbuild missing in fresh worktree -> npm ci in frontend, stale stamp retired, complete re-run) and contracts SUCCESS attempt2 serial RUST_TEST_THREADS=1 (attempt1 flake EAGAIN os error 11 creating sandboxes in generators under parallel load -> 5 orphans DELETE /sandboxes/{id}, stale contracts stamp retired; attempt2 SUMMARY opensandbox-provider-tests=PASS 16/16 REAL executed=16 notRun=0). Clippy verdict: contracts clippy-ratchet green, 0 new debt from TASK-814 files; repo deny-level clippy failure at editor-model/src/atlas.rs:1745 never_loop is pre-existing on base bb792a3 (file untouched by 814), reported not fixed here, nothing weakened. NOT_RUN declared never PASS: GPU/offscreen ignored suites not executed; player BSN Visual degradation classified by bsn_ir inspection without raster/pixel proof; instance composition and rig deformation classified MandatoryBehavior/VisualDegradation in game_plan, not executed as runtime rendering; spawn/Ready evidence structural only, no pixel certification. Revert: git revert the 5 feature/test/docs commits (claim bbdca10 board-only).
+<!-- SECTION:FINAL_SUMMARY:END -->
