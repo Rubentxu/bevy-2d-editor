@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - mcode-goal
 created_date: '2026-12-31T17:18:00Z'
-updated_date: '2026-12-31T23:46:50Z'
+updated_date: '2027-01-01T00:01:32Z'
 labels:
   - studio-nativo
   - studio-b02
@@ -17,6 +17,10 @@ references:
   - crates/editor-bevy/src/bin/play-window/studio.rs
   - crates/editor-bevy/src/bin/play-window/studio_ui.rs
   - docs/studio-consolidacion/paridad/B02.md
+modified_files:
+  - crates/editor-bevy/src/bin/play-window.rs
+  - crates/editor-bevy/src/bin/play-window/studio.rs
+  - crates/editor-bevy/src/bin/play-window/studio_ui.rs
 priority: high
 ordinal: 812000
 ---
@@ -54,6 +58,24 @@ created: 2026-12-31T23:46:50Z
 ---
 
 Claim on branch mcode/task-812 (base bb792a3) in isolated worktree /var/tmp/mcode-812. Reserved files: play-window.rs + bin modules except Studio save/history route (B03). No push, no close.
+
+---
+
+created: 2027-01-01T00:01:32Z
+
+---
+
+Implementation evidence on branch mcode/task-812 (claim 4aebb65, feat fc350cc, base bb792a3). No push, no close; AC boxes left unchecked for the independent verifier.
+
+What changed: player registration (play-window.rs register_player_systems) now owns the simulation_enabled/player_only gates over generic PlayMode plus the new AuthoringActive presence marker; the studio-module gates are deleted. The private StudioPlugin (studio.rs, still registered only by open on the same App/World) inserts AuthoringActive and alone registers authoring UI. studio_ui.rs input drops non-Toggle clicks while Playing. The Studio save/history route is untouched (B03 reserve). No second process, no new public API.
+
+Evidence by ID INT-B02 (only active B02 matrix row):
+- AC1/AC2 PASS dispatch-level: b02_same_game_steps_identically_with_and_without_authoring traces player tick=6 score=0 x=60.000008 and studio tick=6 score=0 x=60.000008; the player-only twin has no PlayMode, no Studio resource and zero Tool/Chrome/Label entities, and steps tick=4 x=80.00001.
+- AC3 PASS: double inscription of match_outcome_system moves the counter tick 4 to 8 and the test detects it (whole-bundle re-registration is not runnable: Bevy ambiguous schedule sets, observed twice). Inactive Tab/ArrowRight/F9 keys and a hovered Save click while Playing leave selection, document position and status untouched; a hovered Stop click still toggles (positive control).
+- AC4 PARTIAL: toggling Edit/Playing twice keeps exactly one instance (Tool/Chrome/Label = 9/3/3 after every alternation; 3 driven steps = +3 ticks; one Tab in Edit = +1 selection). No server, browser or child process: the native binary created a real window with and without the plugin (LUMI nivel-1 player; platformer-minimal --editor; both runs ended only by timeout exit 124) and the headless trace prints RESULT ticks=4. Live Wayland keyboard injection is NOT_RUN (dispatch-level KeyboardInput messages pass in the twins).
+- AC5: INT-B02 is mapped above; its live-keyboard portion is NOT_RUN, so the criterion stays open.
+
+Runs (bld rust, CARGO_TARGET_DIR=$PWD/target, TMPDIR=/var/tmp/mcode-812-tmpdir): cargo test -p editor-bevy --bin play-window = 59 passed (55 B01 baseline + 4 new b02 tests in the studio.rs test module), 0 failed. Focal clippy on the bin: 0 warnings in the three touched files. rustfmt clean on studio.rs and studio_ui.rs; play-window.rs keeps preexisting fmt diffs only in untouched regions. Revert with git revert fc350cc; player-only behavior is unchanged by construction.
 
 ---
 <!-- COMMENTS:END -->
