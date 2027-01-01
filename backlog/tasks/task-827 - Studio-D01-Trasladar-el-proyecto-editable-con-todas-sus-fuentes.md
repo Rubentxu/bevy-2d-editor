@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - mcode-goal
 created_date: '2026-12-31T17:21:43Z'
-updated_date: '2027-01-01T09:01:09Z'
+updated_date: '2027-01-01T09:27:57Z'
 labels:
   - studio-nativo
   - studio-d01
@@ -55,6 +55,14 @@ created: 2027-01-01T09:01:09Z
 ---
 
 Claim 827: implementador mcode-goal en worktree /var/tmp/mcode-827 rama mcode/task-827 base origin/main 0877070 (B01-B06+E1-01..03+E2-01). Reserva D01: scripts/package-native-studio.sh + tests de traspaso que consumen game_plan/collect_files y catalogo B05 sin tocar loader/game_plan ni studio.rs. Builds bld CARGO_TARGET_DIR=worktree/target TMPDIR=/var/tmp/mcode-827-tmpdir. Sin push/merge/cierre.
+
+---
+
+created: 2027-01-01T09:27:57Z
+
+---
+
+Evidencia D01 por AC (candidato mcode/task-827, base origin/main 0877070; claim 05c90a8, impl 4699cd0, docs 55271ac): AC1 PASS - script nuevo contrasta seleccion con cierre del plan (asset reutilizable+grafo+mundo+schema+sidecar+WIP), manifiesto SHA-256 antes/despues identico, recibos COPY-RECEIPT/plan-receipt fuera de project/; bateria shell T1 byte-identica + Rust ac1 misma huella e identidad editable en otra raiz; real gravedad T6 misma huella. AC2 PARTIAL honesto - T2 reabrir sin origen conserva huella, segundo empaquetado rehusa sin sobrescribir, ac2 modificar/deshacer de dominio restaura huella; gestos en ventana Bevy viva NOT_RUN (no inyectable en sandbox), criterio abierto por esa fila. AC3 PASS control negativo - sin hero.png rehusa nombrando 3 origenes sin carpeta ni tar; symlink resources/escape.png rehusa nombrado; credenciales/progreso/prefs/caches/BSN parcial fuera y registrados (ac3 ForbiddenInclusion; antes del cambio los 3 casos salian 0). AC4 PASS - origenes compartidos identicos fuente/copia, BSN parcial no entra ni reemplaza (escena byte-identica), rename B05 conserva ID/version editorial vs pin asset_version_seen=1 de ejecucion. AC5 PASS con NOT_RUN - fila INT-D01 documentada en docs/studio-consolidacion/paridad/D01.md. Tests en HEAD 55271ac: project_transfer_d01 4/4, game_plan 14/14, game_build 10/10, changeset_service 11/11, lib rename 5/5 (bld rust, CARGO_TARGET_DIR=/var/tmp/mcode-827/target, TMPDIR=/var/tmp/mcode-827-tmpdir, alsa-shim en target); shell 6/6; fmt+shellcheck limpios, clippy focal 0 en fichero nuevo. NOT_RUN: PipelineK quick/contracts (puerta del integrador), GUI viva Wayland. Sin push/merge/cierre; revert = git revert 4699cd0 (claim/docs aparte). Tmpdirs: /var/tmp/mcode-827 (worktree+target+alsa-shim), /var/tmp/mcode-827-tmpdir (pruebas). Riesgo integracion: script exige editor-game-plan-cli construido (falla cerrado con comando exacto); demo-plataformas transfiere con 7 blocking de exportacion registrados (preexistente, fuera de reserva).
 
 ---
 <!-- COMMENTS:END -->
