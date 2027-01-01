@@ -1,9 +1,11 @@
 ---
 id: TASK-828
 title: Studio D02 | Exportar desde F9 y ejecutar el juego separado
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - mcode-goal
 created_date: '2026-12-31T17:21:56Z'
+updated_date: '2027-01-01T09:29:31Z'
 labels:
   - studio-nativo
   - studio-d02
@@ -44,3 +46,15 @@ Entregar el cambio acotado y manifiesto y trazas de arranque sin árbol fuente. 
 - [ ] #1 Reproducir el caso real y su control sobre la misma revisión. Adjuntar manifiesto y trazas de arranque sin árbol fuente y distinguir PASS, FAIL y NOT_RUN.
 - [ ] #2 Comprobar regresiones de consumidores afectados según AGENTS.md, conservar originales y documentar cómo revertir. Verificar de forma independiente el destino y los recibos aplicables antes del cierre.
 <!-- DOD:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+created: 2027-01-01T09:29:31Z
+
+---
+
+Claim mcode-goal: worktree /var/tmp/mcode-828 branch mcode/task-828 from origin/main 0877070. Terrain: doctor::game_build, play-window/export.rs, package/player run. No push/merge/close.
+
+---
+<!-- COMMENTS:END -->
