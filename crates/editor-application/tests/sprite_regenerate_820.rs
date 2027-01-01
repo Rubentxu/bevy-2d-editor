@@ -12,6 +12,7 @@
 //!   `derived_only`, never as an authored multilayer source.
 //! - AC4 (file leg): the retouch paint lands only in its own
 //!   sheet cell; the neighbouring cell stays exact.
+//!
 //! The AC2 cancel/undo/redo stroke semantics live in the
 //! editor-model twin (`sprite_studio_stroke`); the GUI leg runs
 //! in Playwright (`task820-sprite-stroke.spec.ts`).
