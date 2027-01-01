@@ -2,9 +2,9 @@ use super::*;
 use bevy::ecs::system::SystemParam;
 
 #[derive(Component)]
-pub(super) struct Tool(Action);
+pub(super) struct Tool(pub(super) Action);
 #[derive(Component)]
-pub(super) struct Chrome(bool);
+pub(super) struct Chrome(pub(super) bool);
 #[derive(Component)]
 pub(super) enum Label {
     Scene,
@@ -193,6 +193,12 @@ pub(super) fn input(
             clicked = Some(tool.0.clone())
         }
     }
+    // TASK-812: while Playing the edit chrome is inactive —
+    // only the Play/Stop toggle (the visible Stop button) may
+    // dispatch from a click. Every other tool is dropped here
+    // instead of reaching dispatch as a rejected edit.
+    let clicked =
+        clicked.filter(|action| *mode != PlayMode::Playing || matches!(action, Action::Toggle));
     let drop = drops.read().find_map(|e| {
         if let FileDragAndDrop::DroppedFile { path_buf, .. } = e {
             Some(path_buf.clone())

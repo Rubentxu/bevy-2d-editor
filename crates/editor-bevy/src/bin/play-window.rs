@@ -69,6 +69,16 @@
 //!   executor stays single-threaded (see
 //!   `install_fixed_update_executor`: parallel scheduling
 //!   evaluated and not activated).
+//! - **Authoring composition** (TASK-812): simulation/player
+//!   registration (`register_player_systems`) owns its gates
+//!   (`simulation_enabled` / `player_only` over the generic
+//!   `PlayMode` plus the `AuthoringActive` presence marker)
+//!   and never names authoring types. The private
+//!   `StudioPlugin` (`studio::open`) is added on the same
+//!   App/World and alone registers authoring views/commands;
+//!   without it no editorial camera reserve, controls or
+//!   subscriptions exist. One World, one process, no new
+//!   public API.
 //! - **Input**: a presentation-side adapter captures, every
 //!   `PreUpdate`, the union intention (arrows or `A`/`D`, plus
 //!   `Space`) from the untouched physical device state (TASK-676:
@@ -153,6 +163,7 @@ use bevy::input::{InputPlugin, InputSystems};
 use bevy::prelude::*;
 use bevy::time::TimeUpdateStrategy;
 use bevy::window::{PrimaryWindow, WindowFocused};
+use editor_bevy::PlayMode;
 use editor_bevy::actor_reading::{
     SPRITE_QUAD_SIZE, authored_name_and_pos, find_spawned_entity,
     format_player_position as fmt_position, player_position_in_world, seed_sprite_half,
@@ -927,6 +938,17 @@ mod keyboard {
 mod pause {
     use super::*;
 
+    /// Presence marker for an authoring session composed into
+    /// this `App` (TASK-812): inserted by the private Studio
+    /// plugin in its `build`, never by the player composition.
+    /// Player chrome (window title, Esc/Q exit) yields while
+    /// it is present — in both Edit and Playing — because the
+    /// authoring UI owns the title and the close flow. Session
+    /// presence is fixed for the app's life (the plugin is
+    /// added once at open), unlike `PlayMode`, which toggles.
+    #[derive(Resource)]
+    pub(super) struct AuthoringActive;
+
     /// Windowed-play state mirrored next to the simulation's own
     /// `MatchState` (which stays the single source of score/outcome).
     #[derive(Debug, Default, Resource)]
@@ -1122,8 +1144,8 @@ use self::keyboard::{
     project_keyboard_intention, restore_physical_arrows,
 };
 use self::pause::{
-    PlayerWindowState, capture_jump_edge_window, clear_keys_on_focus_loss, clear_restart_suppress,
-    consume_jump_edge_while_paused, fixed_step_allowed, pause_toggle,
+    AuthoringActive, PlayerWindowState, capture_jump_edge_window, clear_keys_on_focus_loss,
+    clear_restart_suppress, consume_jump_edge_while_paused, fixed_step_allowed, pause_toggle,
 };
 
 /// Final report mirrored out of the app (the windowed `App` is
@@ -2844,6 +2866,22 @@ fn seed_platform_bodies_from_doc(world: &mut World, doc: &SceneAssetDocument) ->
     problems
 }
 
+/// TASK-812 composition gates, owned by the player
+/// registration (the authoring plugin no longer supplies
+/// them): simulation systems run without authoring or in
+/// Playing and stay off in Edit; player chrome runs only when
+/// no authoring session is composed into the app. `PlayMode`
+/// alone cannot mark the second gate — the windowed player
+/// carries `Playing` from `NativeSpritePlugin` — so presence
+/// is the `AuthoringActive` marker the Studio plugin inserts
+/// at build.
+fn simulation_enabled(mode: Option<Res<PlayMode>>) -> bool {
+    mode.is_none_or(|m| *m == PlayMode::Playing)
+}
+fn player_only(authoring: Option<Res<AuthoringActive>>) -> bool {
+    authoring.is_none()
+}
+
 /// FixedUpdate executor choice (TASK-735, AC3 evaluation):
 /// parallel scheduling was evaluated as an optional benchmark
 /// and is deliberately NOT activated. Its precondition —
@@ -2879,6 +2917,9 @@ fn install_fixed_update_executor(app: &mut App) {
 /// preview Play; only the schedule (FixedUpdate), the gate
 /// (`fixed_step_allowed`) and the window-local adapters around
 /// it differ, so one fixed step equals one headless tick.
+/// Authoring tools are not registered here: `studio::open`
+/// adds the private `StudioPlugin` (views/commands) on the
+/// same App/World after this registration (TASK-812).
 fn register_player_systems(app: &mut App, audio_device_available: bool, tick_dt: Duration) {
     install_fixed_update_executor(app);
     init_gameplay_resources(app);
@@ -2955,7 +2996,7 @@ fn register_player_systems(app: &mut App, audio_device_available: bool, tick_dt:
             // discard whatever it latched on their boundary frame.
             capture_jump_edge_window,
             clear_keys_on_focus_loss,
-            pause_toggle.run_if(studio::simulation_enabled),
+            pause_toggle.run_if(simulation_enabled),
             consume_jump_edge_while_paused,
         )
             .chain()
@@ -2965,7 +3006,7 @@ fn register_player_systems(app: &mut App, audio_device_available: bool, tick_dt:
         PreUpdate,
         restart_if_requested
             .after(pause_toggle)
-            .run_if(studio::simulation_enabled),
+            .run_if(simulation_enabled),
     );
     app.add_systems(
         Update,
@@ -2976,9 +3017,9 @@ fn register_player_systems(app: &mut App, audio_device_available: bool, tick_dt:
             // resets them (victory cue fires on the win frame).
             observe_match_for_audio,
             mirror_final_state,
-            sync_window_title.run_if(studio::player_only),
+            sync_window_title.run_if(player_only),
             follow_player_camera,
-            exit_on_quit_key.run_if(studio::player_only),
+            exit_on_quit_key.run_if(player_only),
             clear_restart_suppress,
         )
             .chain(),

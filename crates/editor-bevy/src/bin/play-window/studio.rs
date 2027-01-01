@@ -42,13 +42,6 @@ pub(super) fn entry(dir: &Path) -> Result<PathBuf, String> {
     Ok(list[index].clone())
 }
 
-pub(super) fn simulation_enabled(mode: Option<Res<PlayMode>>) -> bool {
-    mode.is_none_or(|m| *m == PlayMode::Playing)
-}
-pub(super) fn player_only(state: Option<Res<Studio>>) -> bool {
-    state.is_none()
-}
-
 pub(super) fn open(identity: PlayerIdentity, doc: SceneAssetDocument) -> Result<(), String> {
     let state = Studio::read(&identity.scene_path)?;
     let (mut app, _) = build_windowed_app(identity, doc, None, None, true);
@@ -57,10 +50,16 @@ pub(super) fn open(identity: PlayerIdentity, doc: SceneAssetDocument) -> Result<
     Ok(())
 }
 
+/// Private authoring plugin (TASK-812): registered only by
+/// `open`, on the same App/World as the player. It alone
+/// registers authoring resources, views and commands, and
+/// marks the session present (`AuthoringActive`) so player
+/// chrome yields for the app's whole life.
 struct StudioPlugin;
 impl Plugin for StudioPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(PlayMode::Edit);
+        app.insert_resource(AuthoringActive);
         app.world_mut().resource_mut::<Time<Virtual>>().pause();
         app.world_mut().resource_mut::<PlayerWindowState>().paused = true;
         app.add_systems(Startup, ui::setup);
@@ -481,5 +480,362 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    // ─── TASK-812 (Studio B02) composition tests ─────────────
+    // INT-B02: the same scene runs with and without optional
+    // authoring on one World/App, the step counter exposes a
+    // double registration, inactive controls receive no keys,
+    // and toggling Edit/Playing twice keeps exactly one instance
+    // of the controls. Dispatch-level (headless twin) evidence;
+    // a live Wayland window keyboard is declared NOT_RUN at
+    // delivery, never inferred from these tests.
+
+    fn b02_scratch(label: &str) -> (PathBuf, PathBuf) {
+        let dir = scratch(label);
+        let path = dir.join("room.scene.json");
+        let actor = |id: &str, name: &str, x: f64, y: f64, extra: Value| {
+            let mut entity = json!({"id": id, "name": name, "components": [
+                {"type_id": "editor.Transform2D", "values": {"translation": {"x": x, "y": y}, "rotation": 0.0, "scale": {"x": 1.0, "y": 1.0}}},
+                {"type_id": "editor.Sprite2D", "values": {"asset": "", "color": {"r": 0.2, "g": 0.4, "b": 0.9, "a": 1.0}, "anchor": "Center"}},
+            ]});
+            if !extra.is_null() {
+                entity["components"].as_array_mut().unwrap().push(extra);
+            }
+            entity
+        };
+        let player = json!({"type_id": "game.PlayerController", "values": {"speed": 200.0, "jump_force": 400.0}});
+        let scene = json!({
+            "version": "0.1", "scene_id": "room", "name": "Room",
+            "entities": [
+                actor("p", "Player", 0.0, 0.0, player),
+                actor("d1", "Decoy1", 400.0, 300.0, Value::Null),
+                actor("d2", "Decoy2", 500.0, 100.0, Value::Null),
+            ]
+        });
+        fs::write(&path, scene.to_string()).unwrap();
+        (dir, path)
+    }
+
+    fn b02_doc(path: &Path) -> SceneAssetDocument {
+        load_scene_document(path).unwrap().0
+    }
+
+    /// Studio composition on the headless twin (the `open` route
+    /// minus the window): same player registration, then the
+    /// private `StudioPlugin` on the same App/World.
+    fn b02_studio_app(doc: &SceneAssetDocument, scene_path: &Path) -> App {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins);
+        app.add_plugins(InputPlugin);
+        app.add_message::<WindowFocused>();
+        app.add_message::<bevy::window::WindowCloseRequested>();
+        app.add_message::<bevy::window::FileDragAndDrop>();
+        app.init_resource::<Assets<Image>>();
+        // The windowed app gets gizmos from DefaultPlugins; the
+        // headless twin registers only the config store/group
+        // and buffer `ui::outline`'s `Gizmos` param fetches (the
+        // full GizmoPlugin drags render-asset systems that need
+        // a renderer this twin does not have).
+        app.init_resource::<bevy::gizmos::config::GizmoConfigStore>();
+        app.world_mut()
+            .resource_mut::<bevy::gizmos::config::GizmoConfigStore>()
+            .insert(
+                bevy::gizmos::config::GizmoConfig::default(),
+                bevy::gizmos::config::DefaultGizmoConfigGroup,
+            );
+        app.init_resource::<bevy::gizmos::gizmos::GizmoStorage<
+            bevy::gizmos::config::DefaultGizmoConfigGroup,
+            (),
+        >>();
+        ensure_logic_session();
+        app.insert_resource(resolve_identity(
+            scene_path,
+            Some(scene_path.parent().unwrap()),
+            "Room",
+            "room",
+        ));
+        app.insert_resource(Studio::read(scene_path).unwrap());
+        app.init_resource::<frame_rate::WindowRate>()
+            .add_systems(PreUpdate, frame_rate::sample);
+        register_player_systems(
+            &mut app,
+            false,
+            std::time::Duration::from_secs_f32(DEFAULT_TICK_DT_SECS),
+        );
+        app.add_plugins(StudioPlugin);
+        *app.world_mut().resource_mut::<TimeUpdateStrategy>() =
+            TimeUpdateStrategy::FixedTimesteps(1);
+        spawn_scene_asset(app.world_mut(), doc);
+        presentation_fixup(app.world_mut(), Some(doc));
+        for problem in seed_platform_bodies_from_doc(app.world_mut(), doc) {
+            eprintln!("play-window: {problem}");
+        }
+        reset_match_state(app.world_mut());
+        app.update();
+        app
+    }
+
+    // Keys/clicks are injected as device messages (the winit
+    // path the root tests use): a direct `press()` would lose
+    // `just_pressed` to the engine clear before `ui::input`
+    // (Update) reads it, while the real backend re-latches it
+    // from messages in the same pass.
+    fn b02_key_event(app: &mut App, key: KeyCode, pressed: bool) {
+        use bevy::input::ButtonState;
+        use bevy::input::keyboard::{Key, KeyboardInput};
+        app.world_mut().write_message(KeyboardInput {
+            key_code: key,
+            logical_key: Key::Character(" ".into()),
+            state: if pressed {
+                ButtonState::Pressed
+            } else {
+                ButtonState::Released
+            },
+            text: None,
+            repeat: false,
+            window: Entity::PLACEHOLDER,
+        });
+    }
+
+    fn b02_tap_key(app: &mut App, key: KeyCode) {
+        b02_key_event(app, key, true);
+        app.update();
+        b02_key_event(app, key, false);
+    }
+
+    fn b02_click(app: &mut App, entity: Entity) {
+        use bevy::input::ButtonState;
+        use bevy::input::mouse::MouseButtonInput;
+        app.world_mut().entity_mut(entity).insert(Hovered(true));
+        app.world_mut().write_message(MouseButtonInput {
+            button: MouseButton::Left,
+            state: ButtonState::Pressed,
+            window: Entity::PLACEHOLDER,
+        });
+        app.update();
+        app.world_mut().write_message(MouseButtonInput {
+            button: MouseButton::Left,
+            state: ButtonState::Released,
+            window: Entity::PLACEHOLDER,
+        });
+        app.world_mut().entity_mut(entity).insert(Hovered(false));
+    }
+
+    fn b02_mode(app: &App) -> PlayMode {
+        *app.world().resource::<PlayMode>()
+    }
+    fn b02_tick(app: &App) -> u64 {
+        app.world().resource::<MatchState>().tick
+    }
+    fn b02_player_x(app: &App) -> f32 {
+        player_position_in_world(app.world()).unwrap().0
+    }
+    fn b02_counts(app: &mut App) -> (usize, usize, usize) {
+        let world = app.world_mut();
+        let tools = world.query::<&ui::Tool>().iter(world).count();
+        let chrome = world.query::<&ui::Chrome>().iter(world).count();
+        let labels = world.query::<&ui::Label>().iter(world).count();
+        (tools, chrome, labels)
+    }
+    fn b02_chrome_display(app: &mut App, edit_bar: bool) -> Display {
+        let world = app.world_mut();
+        let mut query = world.query::<(&ui::Chrome, &Node)>();
+        query
+            .iter(world)
+            .find(|(chrome, _)| chrome.0 == edit_bar)
+            .unwrap()
+            .1
+            .display
+    }
+    fn b02_tool_entity(app: &mut App, want: &Action) -> Entity {
+        let world = app.world_mut();
+        let mut query = world.query::<(&ui::Tool, Entity)>();
+        query
+            .iter(world)
+            .find(|(tool, _)| std::mem::discriminant(&tool.0) == std::mem::discriminant(want))
+            .unwrap()
+            .1
+    }
+
+    #[test]
+    fn b02_player_only_composition_has_no_authoring_controls_or_mode() {
+        let (dir, path) = b02_scratch("b02-player");
+        let doc = b02_doc(&path);
+        let mut app = build_headless_player_app(&doc, None);
+        assert!(!app.world().contains_resource::<PlayMode>());
+        assert!(!app.world().contains_resource::<Studio>());
+        assert_eq!(b02_counts(&mut app), (0, 0, 0));
+        for _ in 0..4 {
+            drive_headless_tick(
+                &mut app,
+                TickInput {
+                    left: false,
+                    right: true,
+                    jump: false,
+                },
+            );
+        }
+        assert_eq!(b02_tick(&app), 4);
+        assert!(b02_player_x(&app) > 0.0);
+        println!(
+            "b02-trace player-only tick={} x={}",
+            b02_tick(&app),
+            b02_player_x(&app)
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn b02_same_game_steps_identically_with_and_without_authoring() {
+        let (dir, path) = b02_scratch("b02-parity");
+        let doc = b02_doc(&path);
+        let script = [false, true, false, true, false, true];
+        let mut player = build_headless_player_app(&doc, None);
+        let mut studio = b02_studio_app(&doc, &path);
+        assert_eq!(b02_mode(&studio), PlayMode::Edit);
+        assert_eq!(b02_tick(&studio), 0, "authoring opens paused in Edit");
+        b02_tap_key(&mut studio, KeyCode::F5);
+        assert_eq!(b02_mode(&studio), PlayMode::Playing);
+        for right in script {
+            let input = TickInput {
+                left: false,
+                right,
+                jump: false,
+            };
+            drive_headless_tick(&mut player, input);
+            drive_headless_tick(&mut studio, input);
+        }
+        let player_state = player.world().resource::<MatchState>().clone();
+        let studio_state = studio.world().resource::<MatchState>().clone();
+        println!(
+            "b02-trace parity player tick={} score={} x={} studio tick={} score={} x={}",
+            player_state.tick,
+            player_state.score,
+            b02_player_x(&player),
+            studio_state.tick,
+            studio_state.score,
+            b02_player_x(&studio)
+        );
+        assert_eq!(player_state.tick, script.len() as u64);
+        assert_eq!(studio_state.tick, player_state.tick);
+        assert_eq!(studio_state.score, player_state.score);
+        assert_eq!(b02_player_x(&studio), b02_player_x(&player));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn b02_double_registration_alters_the_step_counter_and_the_test_detects_it() {
+        let (dir, path) = b02_scratch("b02-double");
+        let doc = b02_doc(&path);
+        let right = TickInput {
+            left: false,
+            right: true,
+            jump: false,
+        };
+        let mut single = build_headless_player_app(&doc, None);
+        let mut doubled = build_headless_player_app(&doc, None);
+        // Negative control: inscribing the tick system a second
+        // time must show up in the step counter. (Re-registering
+        // the whole bundle is not runnable: Bevy rejects the
+        // ambiguous schedule sets it creates, so the duplicate
+        // inscription is the step system itself.)
+        doubled.add_systems(
+            FixedUpdate,
+            gameplay_runtime::match_outcome_system.run_if(fixed_step_allowed),
+        );
+        for _ in 0..4 {
+            drive_headless_tick(&mut single, right);
+            drive_headless_tick(&mut doubled, right);
+        }
+        println!(
+            "b02-trace double-registration single tick={} doubled tick={}",
+            b02_tick(&single),
+            b02_tick(&doubled)
+        );
+        assert_eq!(b02_tick(&single), 4);
+        assert_eq!(
+            b02_tick(&doubled),
+            8,
+            "the counter must expose the double inscription"
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn b02_toggling_workspaces_twice_keeps_one_instance_and_inactive_controls_get_no_keys() {
+        let (dir, path) = b02_scratch("b02-toggle");
+        let doc = b02_doc(&path);
+        let mut app = b02_studio_app(&doc, &path);
+        assert_eq!(b02_mode(&app), PlayMode::Edit);
+        assert_eq!(b02_counts(&mut app), (9, 3, 3));
+        assert_eq!(b02_chrome_display(&mut app, false), Display::Flex);
+
+        // First alternation: Edit -> Playing releases the edit chrome.
+        b02_tap_key(&mut app, KeyCode::F5);
+        assert_eq!(b02_mode(&app), PlayMode::Playing);
+        assert_eq!(b02_counts(&mut app), (9, 3, 3));
+        assert_eq!(b02_chrome_display(&mut app, false), Display::None);
+        assert_eq!(b02_chrome_display(&mut app, true), Display::Flex);
+
+        // Inactive edit controls receive no keys while Playing.
+        let selected = app.world().resource::<Studio>().selected;
+        let pos = app.world().resource::<Studio>().position();
+        let status = app.world().resource::<Studio>().status.clone();
+        for key in [KeyCode::Tab, KeyCode::ArrowRight, KeyCode::F9] {
+            b02_tap_key(&mut app, key);
+        }
+        {
+            let studio = app.world().resource::<Studio>();
+            assert_eq!(studio.selected, selected);
+            assert_eq!(studio.position(), pos);
+            assert!(!studio.dirty);
+            assert_eq!(studio.status, status);
+            assert!(studio.build.is_none());
+        }
+        assert_eq!(b02_mode(&app), PlayMode::Playing);
+
+        // A clicked but inactive edit button is dropped in Play;
+        // the active Stop control still works (positive control).
+        let save = b02_tool_entity(&mut app, &Action::Save);
+        b02_click(&mut app, save);
+        assert_eq!(b02_mode(&app), PlayMode::Playing);
+        assert!(!app.world().resource::<Studio>().dirty);
+        assert_eq!(app.world().resource::<Studio>().status, status);
+        let stop = b02_tool_entity(&mut app, &Action::Toggle);
+        b02_click(&mut app, stop);
+        assert_eq!(b02_mode(&app), PlayMode::Edit);
+        assert_eq!(b02_counts(&mut app), (9, 3, 3));
+
+        // Second alternation round-trip; simulation stays
+        // single-stepped (exactly one tick per driven step).
+        b02_tap_key(&mut app, KeyCode::F5);
+        assert_eq!(b02_mode(&app), PlayMode::Playing);
+        let before = b02_tick(&app);
+        for _ in 0..3 {
+            drive_headless_tick(
+                &mut app,
+                TickInput {
+                    left: false,
+                    right: true,
+                    jump: false,
+                },
+            );
+        }
+        assert_eq!(b02_tick(&app), before + 3);
+        b02_tap_key(&mut app, KeyCode::F5);
+        assert_eq!(b02_mode(&app), PlayMode::Edit);
+        assert_eq!(b02_counts(&mut app), (9, 3, 3));
+
+        // One Tab press in Edit advances the selection exactly once.
+        let selected = app.world().resource::<Studio>().selected;
+        b02_tap_key(&mut app, KeyCode::Tab);
+        assert_eq!(app.world().resource::<Studio>().selected, selected + 1);
+        println!(
+            "b02-trace toggle counts={:?} tick={}",
+            b02_counts(&mut app),
+            b02_tick(&app)
+        );
+        fs::remove_dir_all(&dir).unwrap();
     }
 }
