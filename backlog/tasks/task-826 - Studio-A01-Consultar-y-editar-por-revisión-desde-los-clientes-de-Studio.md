@@ -1,11 +1,11 @@
 ---
 id: TASK-826
 title: Studio A01 | Consultar y editar por revisión desde los clientes de Studio
-status: In Progress
+status: Done
 assignee:
   - mcode-goal
 created_date: '2026-12-31T17:21:29Z'
-updated_date: '2027-01-01T08:58:45Z'
+updated_date: '2027-01-01T15:24:30Z'
 labels:
   - studio-nativo
   - studio-a01
@@ -66,3 +66,9 @@ Evidence (branch mcode/task-826, base origin/main 0877070; commits 955a6f8 claim
 
 ---
 <!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Receipts quick+contracts valid for HEAD 3cfbdab352c6 tree 9cfd06b900e6; closed via scripts/backlog-close.mjs 2027-01-01. Integrado en origin/main (rebase limpio sobre 07d8f38, sin conflictos ni glue; commits 118da76 c301764 494c416 bc1f3d8 1cb421c + fix clippy propio 3cfbdab). Evidencia reejecutada en arbol unido: a01_revision_clients 4/4 (con binario fresco; el fallo inicial fue binario compartido obsoleto del target, no del codigo), editor-protocol 31 (passport 139), application lib 230+1 ignored, discovery 5, changeset_service 11, changeset_undo_redo 7, capability_channels_793 4, pin editor-scene-cli 86. Gates PipelineK quick+contracts PASS para HEAD 3cfbdab352c64b6c8c5835ee87c270824b7fd09d tree 9cfd06b900e6fd36b3a4375474e9a75c6b23a02f548ecc3259d44e392110c283; lane OpenSandbox REAL 16/16 PASS (0 sandboxes residuales). NOT_RUN declarados, nunca PASS: ventana Bevy Wayland viva, ejecucion WebMCP en navegador, Code Mode OpenSandbox executor por A01 (PARTIAL original respetado).
+<!-- SECTION:FINAL_SUMMARY:END -->
