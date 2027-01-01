@@ -1,9 +1,11 @@
 ---
 id: TASK-817
 title: Studio E1-01 | Crear y recuperar un proyecto desde Escena
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - mcode-goal
 created_date: '2026-12-31T17:19:17Z'
+updated_date: '2027-01-01T02:11:06Z'
 labels:
   - studio-nativo
   - studio-e1-01
