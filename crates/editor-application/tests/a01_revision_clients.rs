@@ -722,17 +722,19 @@ fn changeset_delta_persists_and_shared_history_undoes() {
     std::fs::create_dir_all(&pd).unwrap();
     let service = SceneService::open_project(&pd).expect("open project");
     let created = service.create(SCENE, "main", None).expect("create scene");
-    let mut doc = editor_model::SceneDocument::default();
-    doc.scene_id = "main".to_string();
-    doc.name = "main".to_string();
-    doc.entities.push(Entity {
-        id: StableId::new("hero"),
-        local_id: LocalId::new("hero"),
-        name: "Hero".to_string(),
-        parent: None,
-        components: vec![],
-        extension_data: Default::default(),
-    });
+    let doc = editor_model::SceneDocument {
+        scene_id: "main".to_string(),
+        name: "main".to_string(),
+        entities: vec![Entity {
+            id: StableId::new("hero"),
+            local_id: LocalId::new("hero"),
+            name: "Hero".to_string(),
+            parent: None,
+            components: vec![],
+            extension_data: Default::default(),
+        }],
+        ..Default::default()
+    };
     service
         .save(SCENE, &doc, Some(&created.revision))
         .expect("save fixture");
