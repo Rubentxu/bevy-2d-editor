@@ -994,7 +994,7 @@ impl SceneService {
                 .find(|c| c.name == clip_name)
                 .ok_or_else(|| not_found(clip_name))?;
             let previous = clip.clone();
-            apply(clip).map_err(|e| invalid(e))?;
+            apply(clip).map_err(invalid)?;
             clip.validate()
                 .map_err(|e| anim_public_error(AnimClipPublicError::invalid_input(e)))?;
             let updated = clip.clone();
