@@ -1,9 +1,11 @@
 ---
 id: TASK-825
 title: Studio E4-02 | Mantener el rig unido al cuerpo del guardián
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - mcode-goal
 created_date: '2026-12-31T17:21:14Z'
+updated_date: '2027-01-01T08:23:52Z'
 labels:
   - studio-nativo
   - studio-e4-02
@@ -46,3 +48,15 @@ Entregar el cambio acotado y trazas de cuerpo y hueso junto a capturas equivalen
 - [ ] #2 Comprobar regresiones de consumidores afectados según AGENTS.md, conservar originales y documentar cómo revertir. Verificar de forma independiente el destino y los recibos aplicables antes del cierre.
 - [ ] #3 Aplicar ACEPTACION.md al tramo nativo indicado, con teclado, ratón, foco y escalado. Comparar valores antes, después y tras reabrir. El HTML solo orienta el diseño.
 <!-- DOD:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+created: 2027-01-01T08:23:51Z
+
+---
+
+Claim on branch mcode/task-825 (base ae8a69b=origin/main B01-B06+E1-01+E1-02+E2-01) in isolated worktree /var/tmp/mcode-825. Reserve: rig attach/deform adherence (rig_runtime projection, slots/skinning consumers, guardian LUMI case). Untouched: E4-01 pose/IK in mcode-824 (consume only), play-window studio.rs (E1-03), atlas/clips E2/E3 lanes, other worktrees. No push, no close.
+
+---
+<!-- COMMENTS:END -->
