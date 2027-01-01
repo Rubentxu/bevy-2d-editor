@@ -1,9 +1,11 @@
 ---
 id: TASK-831
 title: Studio D04 | Repetir el recorrido de autoría y juego en un equipo limpio
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - mcode-goal
 created_date: '2026-12-31T17:22:37Z'
+updated_date: '2027-01-01T19:09:50Z'
 labels:
   - studio-nativo
   - studio-d04
@@ -46,3 +48,15 @@ Entregar el cambio acotado y informe por recorrido y destino con huellas de arte
 - [ ] #1 Reproducir el caso real y su control sobre la misma revisión. Adjuntar informe por recorrido y destino con huellas de artefactos y distinguir PASS, FAIL y NOT_RUN.
 - [ ] #2 Comprobar regresiones de consumidores afectados según AGENTS.md, conservar originales y documentar cómo revertir. Verificar de forma independiente el destino y los recibos aplicables antes del cierre.
 <!-- DOD:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+created: 2027-01-01T19:09:50Z
+
+---
+
+Claim mcode/task-831 base d7dea85: recorrido D04 en equipo limpio (perfiles desechables, canal nativo D03, empaquetado D01, export F9/gate D02, jugador separado). Solo consumo; huecos de produccion se documentan sin parchear.
+
+---
+<!-- COMMENTS:END -->
