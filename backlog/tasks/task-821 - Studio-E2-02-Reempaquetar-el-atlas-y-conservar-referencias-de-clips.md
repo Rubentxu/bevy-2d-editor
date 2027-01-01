@@ -1,11 +1,11 @@
 ---
 id: TASK-821
 title: Studio E2-02 | Reempaquetar el atlas y conservar referencias de clips
-status: In Progress
+status: Done
 assignee:
   - mcode-goal
 created_date: '2026-12-31T17:20:16Z'
-updated_date: '2027-01-01T07:02:26Z'
+updated_date: '2027-01-01T10:20:02Z'
 labels:
   - studio-nativo
   - studio-e2-02
@@ -71,3 +71,9 @@ Evidence by criterion on candidate mcode/task-821 (service 12b9850 + web phase):
 
 ---
 <!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Receipts quick+contracts valid for HEAD c6ec83528705 tree 668da3a10733; closed via scripts/backlog-close.mjs 2027-01-01. Integrated on origin/main 0877070 (rebase 5 commits c5a0304..5625948 + own-debt fixes 8db0e09 clippy-ratchet, c6ec835 eslint typing; unions: crates/editor-application/src/scene_cli/atlas_sprite.rs keeps sprite-regenerate (TASK-820) and atlas-repack (TASK-821) enum/name/handler; tools/pipeline-inventory/inventory.test.mjs + pipelines/ci/full.pipeline.kts keep playwright.task820 and playwright.task821). Receipts quick+contracts valid for HEAD c6ec835287052b3159fcff12b2b9b29dac83d09a tree 668da3a10733bc8dcf6ab2f63c383fad678f0168a172151601b22d314336168f; contracts opensandbox-provider-tests in checks[] = PASS real lane 16/16 on persistent 127.0.0.1:18089 (generators 5 + code_mode 11, RUST_TEST_THREADS=1 under load, /sandboxes empty after, no sandbox-* containers). Gates: quick PASS; contracts PASS (attempt history: 1 clippy-ratchet new debt atlas_repack_821 field_reassign+redundant_locals and atlas_sprite result_large_err -> fix 8db0e09; 2 eslint-ratchet no-explicit-any 13>4 in AtlasStudioPanel -> fix c6ec835 typed RepackPreview views, lint 242 violations known=82 new=0; 3 code_mode data_plan_composes_scene_without_provider timeout 10s under load 17+ (isolated re-run PASS 1/1 in 0.10s, same stage PASS in attempt 2), seal retired no active run; 4 PASS complete). Focal re-run on joined tree: atlas_repack_821 17/17, atlas_cli_pack 5/5, atlas_texture_set_cli 6/6, atlas_packing 18/18 + atlas_derivatives 8/8, scene_cli pin capabilities_command_serves_task171_inventory 1/1 (86 CLI entries) + capability_passport passport_evidence 1/1 (139 capabilities, no new passport), suite inventory PASS (playwright specs 320/320, rust targets 276, ignored-inventory OK), tsc --noEmit clean, Playwright task821 2/2 + task764 3/3 (task821 re-run 2/2 after typing fix). Domain E2-02 by AC: AC1 PASS Rust+web (preview shows trim/padding/page/uses/affected clips before confirm, confirm preserves ids/times/events); AC2 PASS (pixel edit + pivot +2px cell 24, undo only relocation keeps both edits, invalid trim keeps last valid output); AC3 PASS domain (single undo source/pivot/pages/clip references, redo+reopen same rects, recomposed texture pixel-identical) + web atlas-side undo; AC4 PASS Rust+CLI+web (clip edited between preview and confirm -> ClipConflict naming correr, nothing applied; oversized piece reports 512 limit, no partial pages, CLI exit 4/5 with scene hash intact); AC5 PASS (padding 0 vs 2 reconstruction incl pivot displacement, inflated rects disjoint, occupancy and sheet bounds); AC6 stays OPEN/PARTIAL per its own rule (rows UI-T10/T11/T13/T14/T15/T16/T18/T20-domain/REF-ASE-11/REF-TP-02..09/INT-E2-02 PASS as recorded in E2-02.md comment #2). NOT_RUN express, never counted PASS: native gesture UI-T12 (no Celda/Lamina toggle) and UI-T17, UI-T19, REF-TP-01 web-selection (pre-existing partial via TASK-764, unchanged), native-window keyboard/mouse/focus/scaling drag and visible texture in live Bevy window, web clip-reference revert via panel Undo (no clip command in the log yet - bridge limit declared by implementer; Rust service transaction proves it). Worktree /var/tmp/mcode-821 and branch mcode/task-821 left intact (nothing deleted); TMPDIR /var/tmp/mcode-821-tmpdir (provider.env, gate logs 1-4, inventory output). Revert: git revert c6ec835 8db0e09 5625948 365679a (additive service/CLI/bridge/panel; claim/evidence board-only parts noted in comment #2) returns to 0877070 behavior for repack.
+<!-- SECTION:FINAL_SUMMARY:END -->
