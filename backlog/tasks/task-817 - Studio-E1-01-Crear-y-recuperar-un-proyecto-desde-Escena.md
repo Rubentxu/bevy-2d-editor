@@ -1,11 +1,11 @@
 ---
 id: TASK-817
 title: Studio E1-01 | Crear y recuperar un proyecto desde Escena
-status: In Progress
+status: Done
 assignee:
   - mcode-goal
 created_date: '2026-12-31T17:19:17Z'
-updated_date: '2027-01-01T02:36:48Z'
+updated_date: '2027-01-01T04:42:42Z'
 labels:
   - studio-nativo
   - studio-e1-01
@@ -79,3 +79,9 @@ Runs: cargo test -p editor-bevy --bin play-window = 71 passed (63 baseline + 8 n
 
 ---
 <!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Receipts quick+contracts valid for HEAD 30dcab9dec3e tree 96b34b9f8b7f; closed via scripts/backlog-close.mjs 2027-01-01. Integrated on origin/main 31383b4 (rebase 4 commits 3133401..5522f9f, 0 textual conflicts; +1 own-debt fix 30dcab9). Additive union verified: B02 tool counts 10->14 (4 asserts, new Recent/Recover/Discard/Help buttons), B03 stale-writer file inventory excludes .draft.json sidecar (scene/derived claims unchanged), B04 loader/game_plan and B05 reimport/catalog files untouched by the diff (only studio.rs+studio_ui.rs+backlog). Focal re-run on joined tree: play-window bin 71/71 (63 base + 8 e101_*), 0 failed; clippy 0 findings in studio.rs/studio_ui.rs (sole deny error pre-existing editor-model atlas.rs:1745 never_loop, untouched; contracts clippy-ratchet green); rustfmt clean (edition 2024); served inventory 139 total / 86 editor-cli via fresh editor-scene-cli, sha256 70232277 intact, sprite.compose_export+atlas.pack present. Gates bld+provider.env (127.0.0.1:18089): quick SUCCESS attempt2 (attempt1 on 5522f9f superseded by globals fix) and contracts SUCCESS attempt2 serial RUST_TEST_THREADS=1 (attempt1 FAIL globals-inventory: undeclared static NULL studio.rs:552, fixed by declaring it in globals-inventory.yaml with owner TASK-817, stale stamps retired, full re-run; attempt2 SUMMARY opensandbox-provider-tests=PASS 16/16 REAL executed). Domain by AC (dispatch-level headless twins): AC1 PARTIAL create/clone/recents PASS at dispatch, live GUI path entry NOT_RUN; AC2 PASS pending switch save/discard/cancel + draft autosave/compare/recover without replacing saved; AC3 PASS missing/invalid recent or project.json answers locate-or-go-back with active doc/revision/selection untouched; AC4 PASS same room via dir/scene/recents routes incl accented path, cancel-exit keeps draft and restores editing focus. NOT_RUN declared expressly, never PASS: live Wayland window path entry and gesture (Bevy UI base has no file dialog here; dispatch is what was proven, no blind keyboard injection); UI-C02/C03/C04/C06/C07/C08 NOT_RUN out of E1-01 scope (four spaces/side panels/visual states/authoring fields/joint clip-bone selection/per-document framing not built, E2/E3/E4 lanes); UI-C01/UI-C05 PARTIAL as implementer declared; AC5 stays OPEN for its live-window portion per its own rule (mandatory row not executed live), INT-E1-01 dispatch PASS only. Revert: git revert 30dcab9 5522f9f a554cdc (claims board-only). Worktree/branch left intact; tmpdirs: /var/tmp/mcode-817 (worktree+target), /var/tmp/mcode-817-tmpdir (TMPDIR, provider.env, caps-fresh.json, clippy-focal.txt, contracts-attempt2.log).
+<!-- SECTION:FINAL_SUMMARY:END -->
