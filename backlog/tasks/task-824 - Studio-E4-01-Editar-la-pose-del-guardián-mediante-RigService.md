@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - mcode-goal
 created_date: '2026-12-31T17:21:00Z'
-updated_date: '2027-01-01T07:54:08Z'
+updated_date: '2027-01-01T08:21:27Z'
 labels:
   - studio-nativo
   - studio-e4-01
@@ -58,6 +58,30 @@ created: 2027-01-01T07:54:08Z
 ---
 
 Claim mcode-824 (worktree /var/tmp/mcode-824, branch mcode/task-824, base origin/main ae8a69b). Terrain: RigStudio/domain rig + RigService; native studio window rows NOT_RUN until E1-03 surface integrates. Depends on E3-01 (TASK-822, pending on main; implementing against main, union on rebase).
+
+---
+
+created: 2027-01-01T08:21:27Z
+
+---
+
+Evidencia TASK-824 (E4-01) sobre candidato mcode/task-824, base origin/main ae8a69b. Commits: 5be7425 (claim), 8276c90 (feat rig), bb8ec55 (tests). Sin push ni cierre. Terreno: dominio rig + RigService + puente WASM; studio.rs/studio_ui.rs intactos (superficie nativa = E1-03/TASK-819, ver NOT_RUN).
+
+Implementacion por AC:
+- AC1: RigStudioState::set_bone_scale + RigOp::SetBoneScale (tercer canal TRS, rechazo pre-escritura de escala cero/no finita); EditClipTranslationKey/EditClipScaleKey junto a la de rotacion. Evidencia: ac1_pose_trs_channels_update_evaluated_pose + ac1_clip_keys_edit_one_instant_per_channel (rotacion mueve descendiente, otra rama intacta; local==override y global==FK; escala x2 duplica distancia hijo; clave editada solo en su instante, vecina intacta).
+- AC2: guardián biped (template TASK-567). Reposo FK: pelvis (0,90), muneca der (28.80,81.00), izq (-28.80,81.00); l1=30.60 l2=27.00. Preview +2 hacia hombro Reached error<1e-3 sin persistir; commit mueve solo derecha (distancia 2.0), izquierda bit-identica, pelvis fija, longitudes conservadas; espejo de raiz (-1,1) refleja mundo conservando lado anatomico Side::Left; clip walk: tras editar pose, tracks y sample(100ms) identicos (sin conversion). Las coordenadas de celda de ACEPTACION (pelvis -1,-26 etc.) pertenecen al clip raster Correr de Isla (E3-01/TASK-822 aun To Do en main): NOT_RUN para ese activo, reproducido el equivalente biped. Test: ac2_guardian_move_right_wrist_only.
+- AC3: peso/skins/slots/limites preservados tras confirmar; undo/redo por inversos de sobre (revisiones restauradas); reapertura por roundtrip serde del documento; preview descartada sin cambio de revision ni estado; ClearBonePoseOverride restaura un hueso conservando los demas. Test: ac3_confirm_undo_redo_reopen_preserves_rest + despacho puente con undo/redo reales (task824_rig_bridge).
+- AC4: control negativo en ac4_negative_cycle_and_broken_reference: ciclo foot_left->foot_left persistido => RigError::Cycle con la cadena, codigo rig_error, mensaje nombra foot_left, sin mutacion; referencia rota ghost_bone => RigError::UnknownBone(ghost_bone); la pose valida sigue operando tras ambos rechazos.
+- AC5: SetBoneRest (correccion compartida; en instante con clave manda la clave: mano claveada (-22.11,111.01) identica, reposo (-28.80,81.00)->(-20.82,82.21)); IK por efector (SetIkTargetForGoal), InvertIkBend (area orientada 651.04 -> -651.04, raiz/extremo fijos, codo (3.16,144.80)->(-33.00,108.64)); longitudes enclavadas 4 cadenas (brazos 30.60/27.00, piernas 46.80/36.00) cruzadas con FK; preview fuera de alcance: UnreachableTooFar, alcance 57.60, error 942.40, sin persistir; limite articular ±45° => Limited nombrando forearm_left; FK->IK sin salto (<0.01). Tests: ac5_rest_edit_never_rewrites_keys, ac5_ik_solver_reachability_extremes (REF-SPI-08 (6,2) error 0.000000; distancia 12 alcance 8 error 4.0; origen finito), ac5_ik_chains_bend_limits_and_preview.
+- AC6: filas E4-01 en revised candidate: PASS dominio/servicio/despacho = UI-R01(datos), UI-R03(dominio), UI-R04, UI-R05, UI-R06, UI-R08(dominio), UI-R09(dominio), UI-R10, UI-R11, UI-R12, UI-R13, REF-SY-02, REF-SY-03, REF-SPI-04, REF-SPI-05, REF-SPI-06(datos), REF-SPI-07, REF-SPI-08, REF-SPI-09, REF-SPI-10, REF-MO-01, REF-MO-02, INT-E4-01(dominio). NOT_RUN (criterio abierto): UI-R02 (picking en lienzo/zoom ventana Bevy viva), UI-R07/UI-R14/UI-R15 enseverity nativa (Base, flecha de flexion, tira de transporte: la ventana Bevy viva no es inyectable aqui; superficie nativa pertenece a E1-03), REF-XH1, REF-XS1 (boton Base nativo), Playwright de navegador (sin cambio de panel: controles nuevos solo por puente; despacho ejecutado nativamente sobre las mismas funciones wasm en task824_rig_bridge), coordenadas Correr/Isla (depende TASK-822 no integrado en main). Promocion de controles al RigStudioPanel: no realizada, declarada.
+
+Comandos (worktree, CARGO_TARGET_DIR=$PWD/target, TMPDIR=/var/tmp/mcode-824-tmpdir, bld):
+- cargo test -p editor-application --test task824_rig_pose: 9 passed.
+- cargo test -p editor-bevy --test task824_rig_bridge: 1 passed (preview error 930.56).
+- Regresion: editor-application rig_service/rig_cli/rig_parity/task762 = 1+5+3+3 ok; editor-bevy rig_service_path/rig_fk/rig_ik/rig_pose_atomicity/rig_studio_command = 5+1+6+3+2 ok; editor-model --lib rig 79 ok, bone_clip 23 ok.
+- cargo check editor-model+editor-application ok; check -p editor-bevy --lib --target wasm32-unknown-unknown ok; clippy en ficheros tocados sin avisos nuevos (4 preexistentes fuera de mis lineas); rustfmt en ficheros tocados ok (fmt global --all ya tenia 174 ficheros divergentes en main, no tocados aqui); tsc frontend: unico error modulo wasm generado ausente en worktree limpio (preexistente), prettier engine-bridge.ts ok.
+
+Reversion: git revert 8276c90 bb8ec55 sobre mcode/task-824 (o descartar la rama; sin push). Union pendiente: TASK-822 (clip Correr/formato clips) y superficie nativa TASK-819 (mcode-819) consumiendo SetBoneScale/SetBoneRest/IK por efector. tmpdirs creados: /var/tmp/mcode-824-tmpdir (evidencia/shim no; shim alsa dentro de target/), worktree /var/tmp/mcode-824. Nada borrado.
 
 ---
 <!-- COMMENTS:END -->
