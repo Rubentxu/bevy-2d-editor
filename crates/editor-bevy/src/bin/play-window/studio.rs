@@ -1023,7 +1023,10 @@ impl Studio {
     /// Recover the pending draft into the working copy. The
     /// saved scene file and the baseline revision identity are
     /// untouched — the recovery stays unsaved (dirty) until an
-    /// explicit save replaces the last saved scene.
+    /// explicit save replaces the last saved scene. The live
+    /// world follows the recovered document (entity set,
+    /// visibility and transforms), so inspector and canvas
+    /// never disagree after a recovery.
     fn recover_draft(&mut self, world: &mut World) -> Result<(), String> {
         if self.dirty {
             return Err("Undo current edits before recovering a draft".into());
@@ -1038,6 +1041,10 @@ impl Studio {
         let draft = self.pending_draft.take().expect("draft validated above");
         self.json = draft.json;
         self.doc = doc;
+        self.sync_live_entities(world);
+        for entity in doc_ids_of(&self.doc) {
+            self.sync_live_visibility(world, &entity, self.doc_visible(&entity));
+        }
         self.sync_all_transforms(world);
         self.owned_draft_revision = Some(draft.file_revision);
         let len = self.json["entities"].as_array().map_or(0, |a| a.len());
@@ -2632,6 +2639,17 @@ impl Studio {
                     self.confirm_close = true;
                     return Err("Unsaved: Ctrl+S or Esc again to discard".into());
                 }
+                // Exit (clean, or discard confirmed above):
+                // retire this session's own draft so discarded
+                // edits never resurrect as an interruption
+                // draft. A foreign pending draft (owned is
+                // None) is preserved; a checked-remove failure
+                // (draft changed externally) keeps the editor
+                // open instead of claiming the discard happened.
+                if let Err(e) = self.clear_owned_draft() {
+                    self.status = format!("Draft not cleared: {e}");
+                    return Err("Draft not cleared".into());
+                }
                 world.write_message(AppExit::Success);
             }
             Action::Toggle => {
@@ -4055,6 +4073,114 @@ mod tests {
             );
         }
         drop(state);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// R07 (gesto B): confirming the discard on exit (Esc
+    /// again) must retire this session's own draft, so the
+    /// discarded edits never resurrect as an interruption
+    /// draft. A pending draft from a previous interruption
+    /// (never recovered, never owned) survives a clean close,
+    /// and an externally changed own draft blocks the
+    /// discard-exit instead of letting it claim success.
+    #[test]
+    fn r07_discard_exit_clears_own_draft() {
+        let (dir, scene) = project_fixture("r07-discard-exit");
+        let mut state = Studio::read(&scene).unwrap();
+        let (mut world, _floor) = studio_world(&dir, &scene, "floor", 2., 3.);
+        state.dispatch(&mut world, Action::Move(Vec2::X)).unwrap();
+        let draft = draft_path_for(&scene);
+        assert!(draft.exists(), "confirmed draft autosaved");
+        // First Esc only arms the ask; nothing is discarded yet.
+        let err = state.dispatch(&mut world, Action::Quit).unwrap_err();
+        assert!(err.contains("Unsaved"), "{err}");
+        assert!(draft.exists());
+        // Second Esc confirms the discard: exit, draft retired.
+        state.dispatch(&mut world, Action::Quit).unwrap();
+        assert!(!draft.exists(), "discarded draft must not resurrect");
+        drop(state);
+        drop(world);
+        let reopened = Studio::read(&scene).unwrap();
+        assert!(reopened.pending_draft.is_none());
+        drop(reopened);
+
+        // Control: a foreign interruption draft (previous
+        // session, never recovered here) survives a clean close.
+        let mut state = Studio::read(&scene).unwrap();
+        let (mut world, _floor) = studio_world(&dir, &scene, "floor", 2., 3.);
+        state.dispatch(&mut world, Action::Move(Vec2::Y)).unwrap();
+        assert!(draft.exists());
+        drop(state);
+        drop(world);
+        let mut state = Studio::read(&scene).unwrap();
+        assert!(state.pending_draft.is_some());
+        let (mut world, _floor) = studio_world(&dir, &scene, "floor", 2., 3.);
+        state.dispatch(&mut world, Action::Quit).unwrap();
+        assert!(draft.exists(), "foreign draft survives clean close");
+        drop(state);
+        drop(world);
+        let reopened = Studio::read(&scene).unwrap();
+        assert!(reopened.pending_draft.is_some());
+        drop(reopened);
+        fs::remove_dir_all(&dir).unwrap();
+
+        // Negative: an externally changed own draft fails the
+        // checked remove, so the discard-exit stays open.
+        let (dir2, scene2) = project_fixture("r07-discard-blocked");
+        let mut state = Studio::read(&scene2).unwrap();
+        let (mut world, _floor) = studio_world(&dir2, &scene2, "floor", 2., 3.);
+        state.dispatch(&mut world, Action::Move(Vec2::X)).unwrap();
+        let draft2 = draft_path_for(&scene2);
+        let mut bytes = fs::read(&draft2).unwrap();
+        bytes.push(b' ');
+        fs::write(&draft2, &bytes).unwrap();
+        state.dispatch(&mut world, Action::Quit).unwrap_err();
+        assert!(
+            state.dispatch(&mut world, Action::Quit).is_err(),
+            "blocked discard-exit must stay open"
+        );
+        assert!(state.dirty);
+        assert_eq!(fs::read(&draft2).unwrap(), bytes);
+        drop(state);
+        drop(world);
+        fs::remove_dir_all(&dir2).unwrap();
+    }
+
+    /// R07: recovering a draft must also sync the live
+    /// entity set and visibility, not only transforms —
+    /// a drafted hide stays hidden on the canvas.
+    #[test]
+    fn r07_recover_draft_syncs_live_visibility() {
+        let (dir, scene) = e102_muelle("r07-recover-visibility");
+        let mut state = Studio::read_with(&scene, None).unwrap();
+        let mut world0 = e102_world(&dir, &scene, &state);
+        state
+            .dispatch(&mut world0, Action::Select("player".into()))
+            .unwrap();
+        state
+            .dispatch(&mut world0, Action::ToggleVisibility)
+            .unwrap();
+        assert!(!state.doc_visible("player"));
+        assert!(draft_path_for(&scene).exists(), "draft autosaved");
+        drop(state);
+        drop(world0);
+
+        let mut state = Studio::read_with(&scene, None).unwrap();
+        let mut world = e102_world(&dir, &scene, &state);
+        assert_eq!(
+            e102_live_visible(&mut world, "player"),
+            Some(Visibility::Inherited),
+            "live player visible before recover"
+        );
+        state.dispatch(&mut world, Action::RecoverDraft).unwrap();
+        assert!(!state.doc_visible("player"), "doc recovered hidden");
+        assert_eq!(
+            e102_live_visible(&mut world, "player"),
+            Some(Visibility::Hidden),
+            "live Visibility must equal recovered doc"
+        );
+        drop(state);
+        drop(world);
         fs::remove_dir_all(&dir).unwrap();
     }
 
