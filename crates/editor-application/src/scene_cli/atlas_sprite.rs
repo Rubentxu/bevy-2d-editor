@@ -328,6 +328,42 @@ pub(super) enum AtlasSpriteCommand {
         #[arg(long)]
         png_out: PathBuf,
     },
+    /// Apply explicit sprite ops from a JSON file and regenerate
+    /// the flattened frame PNG (TASK-820): loads the sprite
+    /// sidecar inside the project, guards it with
+    /// `--expected-revision`, applies every op in `--ops-file`
+    /// (a JSON array of typed sprite ops: paint/erase strokes,
+    /// layer visibility/opacity, …) in order, writes the
+    /// flattened `--export-frame` PNG and the rewritten sidecar
+    /// atomically, then re-reads the sidecar and verifies
+    /// pixels/durations/revision before reporting success. A
+    /// missing or broken source is rejected naming its path and
+    /// leaves the last valid PNG untouched; the outcome reports
+    /// `derived_only` so a bare-sheet derivative is never
+    /// presented as an authored multilayer source.
+    SpriteRegenerate {
+        /// Project directory; `--sprite` and `--png-out` must stay
+        /// inside it.
+        #[arg(long)]
+        project_dir: PathBuf,
+        /// Sprite sidecar JSON inside the project (rewritten in
+        /// place with the applied ops).
+        #[arg(long)]
+        sprite: PathBuf,
+        /// JSON file holding the ops array to apply in order.
+        #[arg(long)]
+        ops_file: PathBuf,
+        /// Frame index to export flattened (0-based).
+        #[arg(long)]
+        export_frame: usize,
+        /// Expected content revision of the sprite sidecar (stale
+        /// revision rejects with `revision_conflict`).
+        #[arg(long)]
+        expected_revision: Option<String>,
+        /// Output flattened frame PNG path inside the project.
+        #[arg(long)]
+        png_out: PathBuf,
+    },
 }
 
 impl AtlasSpriteCommand {
@@ -342,6 +378,7 @@ impl AtlasSpriteCommand {
             AtlasSpriteCommand::SpriteBatch { .. } => "sprite-batch",
             AtlasSpriteCommand::SpriteToAtlas { .. } => "sprite-to-atlas",
             AtlasSpriteCommand::SpriteComposeExport { .. } => "sprite-compose-export",
+            AtlasSpriteCommand::SpriteRegenerate { .. } => "sprite-regenerate",
         }
     }
 }
@@ -751,6 +788,49 @@ pub(super) fn run_atlas_sprite_command(command: AtlasSpriteCommand) -> Result<Ou
                 "width": outcome.width,
                 "height": outcome.height,
                 "durations_ms": outcome.durations_ms,
+                "pixels_hash": outcome.pixels_hash,
+                "sidecar_path": outcome.sidecar_path.display().to_string(),
+                "png_path": outcome.png_path.display().to_string(),
+            })))
+        }
+        AtlasSpriteCommand::SpriteRegenerate {
+            project_dir,
+            sprite,
+            ops_file,
+            export_frame,
+            expected_revision,
+            png_out,
+        } => {
+            let ops_text = std::fs::read_to_string(&ops_file).map_err(|e| {
+                invalid_input(format!("cannot read ops file {}: {e}", ops_file.display()))
+            })?;
+            let ops: Vec<editor_model::sprite::SpriteOp> = serde_json::from_str(&ops_text)
+                .map_err(|e| {
+                    invalid_input(format!("invalid ops file {}: {e}", ops_file.display()))
+                })?;
+            let request = crate::sprite_cli::SpriteRegenerateRequest {
+                project_dir: &project_dir,
+                sprite: &sprite,
+                ops: &ops,
+                export_frame,
+                expected_revision: expected_revision.as_deref(),
+                png_out: &png_out,
+            };
+            let outcome = crate::sprite_cli::regenerate_sprite_frame(&request)
+                .map_err(sprite_compose_export_error)?;
+            Ok(Outcome::Json(json!({
+                "ok": true,
+                "command": "sprite-regenerate",
+                "reference": outcome.reference,
+                "revision_before": outcome.revision_before,
+                "revision_after": outcome.revision_after,
+                "ops_applied": outcome.ops_applied,
+                "export_frame": outcome.export_frame,
+                "width": outcome.width,
+                "height": outcome.height,
+                "durations_ms": outcome.durations_ms,
+                "layers_per_frame": outcome.layers_per_frame,
+                "derived_only": outcome.derived_only,
                 "pixels_hash": outcome.pixels_hash,
                 "sidecar_path": outcome.sidecar_path.display().to_string(),
                 "png_path": outcome.png_path.display().to_string(),

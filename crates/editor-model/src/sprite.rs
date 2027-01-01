@@ -366,6 +366,18 @@ pub struct SpriteDocument {
     /// Named canvas slices (nine-slice metadata).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub slices: Vec<SpriteSlice>,
+    /// True when this document came from a bare sheet PNG without
+    /// a sidecar ([`SpriteDocument::import_sheet`], TASK-820): a
+    /// flattened derivative, never an authored multilayer source.
+    /// Default false and skipped when false, so pre-existing
+    /// sidecars serialize byte-identically (their content
+    /// revision is unchanged).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub derived_only: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 fn default_sprite_version() -> u32 {
@@ -393,6 +405,7 @@ impl SpriteDocument {
             )],
             tags: Vec::new(),
             slices: Vec::new(),
+            derived_only: false,
         }
     }
 
@@ -2244,6 +2257,65 @@ impl SpriteSession {
         Ok(())
     }
 
+    /// Expand stroke dabs (paint/erase only) under the active
+    /// symmetry into one flat op list, primary dab first per cell.
+    fn expand_stroke_dabs(&self, dabs: &[SpriteOp]) -> Result<Vec<SpriteOp>, SpriteError> {
+        let mut expanded = Vec::new();
+        for dab in dabs {
+            match dab {
+                SpriteOp::Paint { .. } | SpriteOp::Erase { .. } => {}
+                other => {
+                    return Err(SpriteError::InvalidBrush(format!(
+                        "stroke dab must be paint or erase, got {other:?}"
+                    )));
+                }
+            }
+            match self.expand_symmetry(dab) {
+                SpriteOp::Batch { ops, .. } => expanded.extend(ops),
+                single => expanded.push(single),
+            }
+        }
+        Ok(expanded)
+    }
+
+    /// Confirm a pointer stroke as ONE history entry (TASK-820):
+    /// every dab (one per visited cell, symmetry expanded here)
+    /// lands inside a single atomic `Batch`, so one undo reverts
+    /// the whole stroke and one redo replays it. An empty stroke
+    /// is a no-op (no history entry, no revision bump).
+    pub fn apply_stroke(&mut self, dabs: Vec<SpriteOp>) -> Result<(), SpriteError> {
+        if dabs.is_empty() {
+            return Ok(());
+        }
+        let expanded = self.expand_stroke_dabs(&dabs)?;
+        if expanded.len() == 1 {
+            return self.apply(expanded.into_iter().next().unwrap());
+        }
+        self.apply(SpriteOp::Batch {
+            label: "stroke".to_string(),
+            ops: expanded,
+        })
+    }
+
+    /// Preview a stroke without confirming it (TASK-820): applies
+    /// the dabs to a clone under the active selection/symmetry and
+    /// returns the flattened `frame`. The session — document,
+    /// history, revision and selection — is untouched, so
+    /// discarding the preview is exactly cancelling the stroke:
+    /// no pixels, no history entry, no revision change.
+    pub fn preview_stroke(
+        &self,
+        dabs: &[SpriteOp],
+        frame: usize,
+    ) -> Result<Vec<RgbaPixel>, SpriteError> {
+        let expanded = self.expand_stroke_dabs(dabs)?;
+        let mut clone = self.doc.clone();
+        for op in &expanded {
+            apply_op(&mut clone, op, self.selection.as_ref())?;
+        }
+        clone.flatten_frame(frame)
+    }
+
     /// Apply an op only when `expected` matches the current revision
     /// (C01 optimistic concurrency); otherwise reject untouched.
     pub fn apply_with_expected(&mut self, op: SpriteOp, expected: u64) -> Result<(), SpriteError> {
@@ -2469,6 +2541,8 @@ impl SpriteDocument {
             frames,
             tags: Vec::new(),
             slices: Vec::new(),
+            // Sheet-only import: flattened derivative (TASK-820).
+            derived_only: true,
         };
         doc.validate()?;
         Ok(doc)
@@ -2584,6 +2658,7 @@ impl SpriteDocument {
             frames,
             tags: Vec::new(),
             slices: Vec::new(),
+            derived_only: false,
         };
         doc.validate()?;
         Ok(doc)

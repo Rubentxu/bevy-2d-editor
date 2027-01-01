@@ -506,33 +506,36 @@ fn flattened_bytes(pixels: &[RgbaPixel]) -> Vec<u8> {
     bytes
 }
 
-/// Compose selected frames with ONE atomic batch request and
-/// export one frame flattened (TASK-798): load the sidecar inside
-/// the project, guard it with the expected content revision,
-/// apply [`batch_transform_op`] on a clone, flatten the export
-/// frame, write the PNG + rewritten sidecar, then re-read the
-/// sidecar independently and verify pixels/durations/revision
-/// before reporting success. Every rejection before the writes
-/// leaves both files untouched; there is no GUI anywhere in this
-/// path (the same `SpriteOp::Batch` the WASM studio bridge
-/// commits, driven headlessly).
-pub fn compose_export_sprite_frame(
-    request: &SpriteComposeExportRequest<'_>,
-) -> Result<SpriteComposeExportOutcome, SpriteComposeExportError> {
+/// A sidecar loaded inside its project and guarded by the
+/// expected content revision, with its output PNG resolved
+/// (TASK-820: shared by compose-export and regenerate).
+struct LoadedGuardedSprite {
+    sprite_canon: PathBuf,
+    reference: String,
+    doc: SpriteDocument,
+    revision_before: String,
+    png_path: PathBuf,
+}
+
+/// Resolve `png_out` inside the project, canonicalize the sprite
+/// sidecar inside the project root, load it and check the
+/// expected revision. Every rejection happens before any write
+/// and names the offending path (TASK-820 AC3: a broken or
+/// missing source signals its route and touches nothing).
+fn load_guarded_sprite(
+    project_dir: &Path,
+    sprite: &Path,
+    png_out: &Path,
+    expected_revision: Option<&str>,
+) -> Result<LoadedGuardedSprite, SpriteComposeExportError> {
     use SpriteComposeExportError as E;
-    validate_batch_selector(
-        request.frames.is_some(),
-        request.tag.is_some(),
-        request.all,
-    )
-    .map_err(E::InvalidInput)?;
-    let root = std::fs::canonicalize(request.project_dir).map_err(|e| {
+    let root = std::fs::canonicalize(project_dir).map_err(|e| {
         E::Io(format!(
             "cannot resolve project root {}: {e}",
-            request.project_dir.display()
+            project_dir.display()
         ))
     })?;
-    let png_path = crate::atlas_cli::resolve_project_output(request.project_dir, request.png_out)
+    let png_path = crate::atlas_cli::resolve_project_output(project_dir, png_out)
         .map_err(|e| match e {
             crate::atlas_cli::AtlasCliError::OutputOutsideProject { .. } => {
                 E::OutsideProject(e.to_string())
@@ -540,10 +543,10 @@ pub fn compose_export_sprite_frame(
             crate::atlas_cli::AtlasCliError::Io(message) => E::Io(message),
             other => E::InvalidInput(other.to_string()),
         })?;
-    let sprite_requested = if request.sprite.is_absolute() {
-        request.sprite.to_path_buf()
+    let sprite_requested = if sprite.is_absolute() {
+        sprite.to_path_buf()
     } else {
-        root.join(request.sprite)
+        root.join(sprite)
     };
     let sprite_canon = std::fs::canonicalize(&sprite_requested).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
@@ -570,10 +573,10 @@ pub fn compose_export_sprite_frame(
         })?;
     let doc = load_sprite_sidecar(&sprite_canon).map_err(|e| match e {
         SpriteCliError::Io(message) => E::Io(message),
-        other => E::InvalidInput(other.to_string()),
+        other => E::InvalidInput(format!("{}: {other}", sprite_canon.display())),
     })?;
     let revision_before = sprite_revision(&doc);
-    if let Some(expected) = request.expected_revision
+    if let Some(expected) = expected_revision
         && expected != revision_before
     {
         return Err(E::RevisionConflict {
@@ -582,6 +585,89 @@ pub fn compose_export_sprite_frame(
             actual: revision_before.clone(),
         });
     }
+    Ok(LoadedGuardedSprite {
+        sprite_canon,
+        reference,
+        doc,
+        revision_before,
+        png_path,
+    })
+}
+
+/// Write the flattened export frame PNG plus the composed
+/// sidecar atomically, then independently re-read the sidecar
+/// and verify pixels hash and content revision before reporting
+/// success (TASK-820: shared by compose-export and regenerate).
+/// Returns `(pixels_hash, revision_after)` of the read-back.
+fn write_verified_export(
+    sprite_canon: &Path,
+    png_path: &Path,
+    composed: &SpriteDocument,
+    export_frame: usize,
+) -> Result<(String, String), SpriteComposeExportError> {
+    use SpriteComposeExportError as E;
+    let flat = composed
+        .flatten_frame(export_frame)
+        .map_err(|e| E::InvalidInput(e.to_string()))?;
+    let png_bytes = encode_png_bytes(composed.width, composed.height, &flat)?;
+    let sidecar_bytes = composed
+        .to_sidecar_json()
+        .map_err(|e| E::InvalidInput(e.to_string()))?
+        .into_bytes();
+    let expected_pixels_hash = editor_model::revision::revision_of_bytes(&flattened_bytes(&flat));
+    write_pair_atomic(png_path, &png_bytes, sprite_canon, &sidecar_bytes)?;
+
+    // Independent read-back: reload from disk and verify the
+    // effect before any success is reported.
+    let readback = load_sprite_sidecar(sprite_canon)
+        .map_err(|e| E::ReadbackMismatch(format!("re-read failed: {e}")))?;
+    let readback_pixels = readback
+        .flatten_frame(export_frame)
+        .map_err(|e| E::ReadbackMismatch(format!("re-read flatten failed: {e}")))?;
+    let readback_hash =
+        editor_model::revision::revision_of_bytes(&flattened_bytes(&readback_pixels));
+    let revision_after = sprite_revision(&readback);
+    if readback_hash != expected_pixels_hash || revision_after != sprite_revision(composed) {
+        return Err(E::ReadbackMismatch(format!(
+            "read-back disagrees: pixels {readback_hash} vs {expected_pixels_hash}, \
+             revision {revision_after} vs {}",
+            sprite_revision(composed)
+        )));
+    }
+    Ok((readback_hash, revision_after))
+}
+
+/// Compose selected frames with ONE atomic batch request and
+/// export one frame flattened (TASK-798): load the sidecar inside
+/// the project, guard it with the expected content revision,
+/// apply [`batch_transform_op`] on a clone, flatten the export
+/// frame, write the PNG + rewritten sidecar, then re-read the
+/// sidecar independently and verify pixels/durations/revision
+/// before reporting success. Every rejection before the writes
+/// leaves both files untouched; there is no GUI anywhere in this
+/// path (the same `SpriteOp::Batch` the WASM studio bridge
+/// commits, driven headlessly).
+pub fn compose_export_sprite_frame(
+    request: &SpriteComposeExportRequest<'_>,
+) -> Result<SpriteComposeExportOutcome, SpriteComposeExportError> {
+    use SpriteComposeExportError as E;
+    validate_batch_selector(
+        request.frames.is_some(),
+        request.tag.is_some(),
+        request.all,
+    )
+    .map_err(E::InvalidInput)?;
+    let loaded = load_guarded_sprite(
+        request.project_dir,
+        request.sprite,
+        request.png_out,
+        request.expected_revision,
+    )?;
+    let sprite_canon = loaded.sprite_canon;
+    let reference = loaded.reference;
+    let revision_before = loaded.revision_before;
+    let png_path = loaded.png_path;
+    let doc = loaded.doc;
     let indices = resolve_batch_indices(
         &doc,
         request.frames,
@@ -595,45 +681,131 @@ pub fn compose_export_sprite_frame(
     let batch = batch_transform_op(&indices, request.transform);
     apply_batch_op(&mut composed, &batch)
         .map_err(|e| E::InvalidInput(e.to_string()))?;
-    let flat = composed
-        .flatten_frame(request.export_frame)
-        .map_err(|e| E::InvalidInput(e.to_string()))?;
-    let png_bytes = encode_png_bytes(composed.width, composed.height, &flat)?;
-    let sidecar_bytes = composed
-        .to_sidecar_json()
-        .map_err(|e| E::InvalidInput(e.to_string()))?
-        .into_bytes();
-    let expected_pixels_hash =
-        editor_model::revision::revision_of_bytes(&flattened_bytes(&flat));
-    write_pair_atomic(&png_path, &png_bytes, &sprite_canon, &sidecar_bytes)?;
-
-    // Independent read-back: reload from disk and verify the
-    // effect before any success is reported.
-    let readback = load_sprite_sidecar(&sprite_canon)
-        .map_err(|e| E::ReadbackMismatch(format!("re-read failed: {e}")))?;
-    let readback_pixels = readback
-        .flatten_frame(request.export_frame)
-        .map_err(|e| E::ReadbackMismatch(format!("re-read flatten failed: {e}")))?;
-    let readback_hash =
-        editor_model::revision::revision_of_bytes(&flattened_bytes(&readback_pixels));
-    let revision_after = sprite_revision(&readback);
-    if readback_hash != expected_pixels_hash || revision_after != sprite_revision(&composed) {
-        return Err(E::ReadbackMismatch(format!(
-            "read-back disagrees: pixels {readback_hash} vs {expected_pixels_hash}, \
-             revision {revision_after} vs {}",
-            sprite_revision(&composed)
-        )));
-    }
+    let (pixels_hash, revision_after) =
+        write_verified_export(&sprite_canon, &png_path, &composed, request.export_frame)?;
     Ok(SpriteComposeExportOutcome {
         reference,
         revision_before,
         revision_after,
         frames_transformed: indices.len(),
         export_frame: request.export_frame,
-        width: readback.width,
-        height: readback.height,
-        durations_ms: readback.frames.iter().map(|f| f.duration_ms).collect(),
-        pixels_hash: readback_hash,
+        width: composed.width,
+        height: composed.height,
+        durations_ms: composed.frames.iter().map(|f| f.duration_ms).collect(),
+        pixels_hash,
+        sidecar_path: sprite_canon,
+        png_path,
+    })
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// Paint + regenerate one frame from explicit ops (TASK-820)
+// ─────────────────────────────────────────────────────────────────────────
+
+/// Request for [`regenerate_sprite_frame`] (TASK-820): apply the
+/// caller's sprite ops (a confirmed paint stroke, visibility or
+/// opacity toggles, …) to the project sidecar and regenerate the
+/// flattened export-frame PNG, reusing the compose-export
+/// guarded-load / atomic-write / read-back machinery (TASK-798).
+pub struct SpriteRegenerateRequest<'a> {
+    /// Project root; `sprite` and `png_out` must resolve inside it.
+    pub project_dir: &'a Path,
+    /// Sprite sidecar path (absolute inside the project, or
+    /// relative to `project_dir`).
+    pub sprite: &'a Path,
+    /// Typed ops applied in order on a clone (atomic: any failure
+    /// discards the clone and writes nothing).
+    pub ops: &'a [SpriteOp],
+    /// 0-based frame exported as the flattened PNG.
+    pub export_frame: usize,
+    /// Expected content revision ([`sprite_revision`]) of the
+    /// sidecar; a mismatch rejects before any write.
+    pub expected_revision: Option<&'a str>,
+    /// Output flattened frame PNG path inside the project.
+    pub png_out: &'a Path,
+}
+
+/// Outcome of [`regenerate_sprite_frame`]: the written files plus
+/// the read-back-verified effect and the source classification
+/// (TASK-820 AC3: a derived-only sheet import is reported as
+/// such, never as an authored multilayer source).
+#[derive(Debug, Clone)]
+pub struct SpriteRegenerateOutcome {
+    /// Project-relative sprite reference (`/`-separated).
+    pub reference: String,
+    /// Content revision of the sidecar before the ops.
+    pub revision_before: String,
+    /// Content revision re-read from disk after the writes.
+    pub revision_after: String,
+    /// Number of ops applied.
+    pub ops_applied: usize,
+    /// Exported frame index.
+    pub export_frame: usize,
+    /// Canvas width in px.
+    pub width: u32,
+    /// Canvas height in px.
+    pub height: u32,
+    /// Per-frame durations (ms) of the re-read document.
+    pub durations_ms: Vec<u32>,
+    /// Layer count per frame of the re-read document.
+    pub layers_per_frame: Vec<usize>,
+    /// True when the source is a bare-sheet derivative
+    /// (`derived_only`), not an authored multilayer source.
+    pub derived_only: bool,
+    /// `revision_of_bytes` of the exported frame's flattened RGBA
+    /// bytes, verified against the independent read-back.
+    pub pixels_hash: String,
+    /// Sidecar path rewritten in place.
+    pub sidecar_path: PathBuf,
+    /// Flattened frame PNG path written.
+    pub png_path: PathBuf,
+}
+
+/// Apply explicit sprite ops and regenerate the flattened PNG
+/// (TASK-820): load the sidecar inside the project guarded by
+/// the expected content revision, apply `ops` in order on a
+/// clone through the pure sprite core, write the PNG + rewritten
+/// sidecar atomically, then re-read the sidecar independently
+/// and verify pixels/durations/revision before reporting
+/// success. Every rejection before the writes — missing or
+/// broken source (the offending path is named), stale revision,
+/// invalid op or frame — leaves the sidecar and the last valid
+/// PNG untouched.
+pub fn regenerate_sprite_frame(
+    request: &SpriteRegenerateRequest<'_>,
+) -> Result<SpriteRegenerateOutcome, SpriteComposeExportError> {
+    use SpriteComposeExportError as E;
+    let loaded = load_guarded_sprite(
+        request.project_dir,
+        request.sprite,
+        request.png_out,
+        request.expected_revision,
+    )?;
+    let sprite_canon = loaded.sprite_canon;
+    let reference = loaded.reference;
+    let revision_before = loaded.revision_before;
+    let png_path = loaded.png_path;
+    let doc = loaded.doc;
+    doc.frame(request.export_frame)
+        .map_err(|e| E::InvalidInput(e.to_string()))?;
+    let mut composed = doc.clone();
+    for op in request.ops {
+        apply_op(&mut composed, op, None).map_err(|e| E::InvalidInput(e.to_string()))?;
+    }
+    let (pixels_hash, revision_after) =
+        write_verified_export(&sprite_canon, &png_path, &composed, request.export_frame)?;
+    Ok(SpriteRegenerateOutcome {
+        reference,
+        revision_before,
+        revision_after,
+        ops_applied: request.ops.len(),
+        export_frame: request.export_frame,
+        width: composed.width,
+        height: composed.height,
+        durations_ms: composed.frames.iter().map(|f| f.duration_ms).collect(),
+        layers_per_frame: composed.frames.iter().map(|f| f.layers.len()).collect(),
+        derived_only: composed.derived_only,
+        pixels_hash,
         sidecar_path: sprite_canon,
         png_path,
     })

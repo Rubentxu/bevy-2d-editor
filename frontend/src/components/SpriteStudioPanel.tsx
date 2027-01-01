@@ -20,8 +20,11 @@
  *   pointer strokes are captured on the canvas element, mapped to a
  *   cell from the rendered rect (so changing zoom neither alters
  *   pixels nor shifts the clicked cell), clipped to canvas bounds and
- *   pinned to the frame/layer where the stroke began. Losing pointer
- *   capture ends the stroke instead of leaving a stuck brush.
+ *   pinned to the frame/layer where the stroke began. Strokes are
+ *   buffered in the panel, previewed through the Rust clone flatten
+ *   and confirmed as ONE Rust stroke operation on release
+ *   (TASK-820); cancelling — pointercancel, capture loss or
+ *   window blur — discards the buffer with no document change.
  * - frame strip: one Rust-flattened thumbnail per frame with its
  *   duration, playback at the document's frame durations (12 FPS =
  *   ~83 ms/frame come from Rust's `duration_ms`), duration editing
@@ -39,7 +42,7 @@ import {
 import { getBridgeFn } from "../services/EditorGateway";
 import ConfirmDialog from "./ConfirmDialog";
 
-type Tool = "brush" | "eraser" | "fill";
+type Tool = "brush" | "eraser" | "fill" | "pick";
 type RgbaTuple = [number, number, number, number];
 
 interface LayerView {
@@ -61,6 +64,8 @@ interface SpriteDocumentView {
   fps: number;
   palette: Array<[number, number, number]>;
   frames: FrameView[];
+  /** Bare-sheet derivative, not an authored multilayer source (TASK-820). */
+  derived_only?: boolean;
 }
 
 interface SpriteState {
@@ -102,6 +107,8 @@ interface StrokeInfo {
   mirrorH: boolean;
   mirrorV: boolean;
   last: { x: number; y: number } | null;
+  /** Buffered dab centers, confirmed as one Rust operation on release. */
+  cells: Array<[number, number]>;
 }
 
 interface PendingCreate {
@@ -213,6 +220,9 @@ export default function SpriteStudioPanel({
   const [state, setState] = useState<SpriteState | null>(null);
   const [spriteRevision, setSpriteRevision] = useState<string | null>(null);
   const [flat, setFlat] = useState<FlatFrameView | null>(null);
+  const [strokePreview, setStrokePreview] = useState<FlatFrameView | null>(
+    null,
+  );
   const [thumbs, setThumbs] = useState<Array<FlatView | null>>([]);
   const [status, setStatus] = useState<string | null>(null);
   const [createW, setCreateW] = useState("8");
@@ -387,15 +397,24 @@ export default function SpriteStudioPanel({
     });
   }, [thumbs]);
 
-  // Losing window focus loses the pointer stream: end the stroke
-  // instead of keeping a brush armed after the pointer is gone.
+  // Cancelling a buffered stroke (TASK-820): the cells were never
+  // committed, so discarding the buffer restores the exact prior
+  // document — no pixels, no history entry.
+  const cancelStroke = useCallback(() => {
+    if (!strokeRef.current) return;
+    strokeRef.current = null;
+    setStrokePreview(null);
+  }, []);
+
+  // Losing window focus loses the pointer stream: cancel the
+  // buffered stroke instead of keeping a brush armed after the
+  // pointer is gone. (Escape is NOT stroke-cancel here: the
+  // StudioWindow owns it as its guarded leave key.)
   useEffect(() => {
-    const onBlur = () => {
-      strokeRef.current = null;
-    };
+    const onBlur = () => cancelStroke();
     window.addEventListener("blur", onBlur);
     return () => window.removeEventListener("blur", onBlur);
-  }, []);
+  }, [cancelStroke]);
 
   const applyResult = useCallback(
     (result: BridgeResult, okMsg: string) => {
@@ -434,6 +453,7 @@ export default function SpriteStudioPanel({
     setOpacityDraft(null);
     setPlaying(false);
     strokeRef.current = null;
+    setStrokePreview(null);
     const result = bridgeCall("sprite_studio_create", w, h, fps);
     if (result.ok) {
       setEdited(false);
@@ -591,49 +611,71 @@ export default function SpriteStudioPanel({
     [],
   );
 
-  const emitDab = useCallback(
-    (stroke: StrokeInfo, x: number, y: number) => {
-      let result: BridgeResult;
-      if (stroke.tool === "eraser") {
-        result = bridgeCall(
-          "sprite_studio_erase",
-          stroke.frame,
-          stroke.layer,
-          x,
-          y,
-          stroke.brushSize,
-          "square",
-          stroke.mirrorH,
-          stroke.mirrorV,
-        );
-      } else {
-        const [r, g, b] = stroke.color;
-        result = bridgeCall(
-          "sprite_studio_paint",
-          stroke.frame,
-          stroke.layer,
-          x,
-          y,
-          r,
-          g,
-          b,
-          255,
-          stroke.brushSize,
-          "square",
-          stroke.mirrorH,
-          stroke.mirrorV,
-        );
-      }
-      if (result.ok) {
-        setStatus(null);
-        setEdited(true);
-        syncDoc();
-      } else {
-        setStatus(`Sprite studio unavailable: ${result.error}`);
-      }
-    },
-    [syncDoc],
-  );
+  // Buffered stroke (TASK-820): dabs accumulate in the panel and
+  // are previewed through the Rust clone flatten; confirming
+  // sends them as ONE Rust stroke operation. No pixel logic here:
+  // only cell coordinates travel across the bridge.
+  const strokeBridgeArgs = (
+    fnName: string,
+    stroke: StrokeInfo,
+  ): [string, ...unknown[]] => {
+    const [r, g, b] = stroke.color;
+    return [
+      fnName,
+      stroke.frame,
+      stroke.layer,
+      stroke.tool === "eraser",
+      r,
+      g,
+      b,
+      255,
+      stroke.brushSize,
+      "square",
+      stroke.mirrorH,
+      stroke.mirrorV,
+      stroke.cells.map(([x, y]) => `${x},${y}`).join(";"),
+    ];
+  };
+
+  const previewStroke = useCallback((stroke: StrokeInfo) => {
+    const res = bridgeCall(
+      ...strokeBridgeArgs("sprite_studio_stroke_preview", stroke),
+    );
+    if (
+      res.ok &&
+      typeof res.width === "number" &&
+      typeof res.height === "number" &&
+      Array.isArray(res.pixels)
+    ) {
+      setStrokePreview({
+        frame: stroke.frame,
+        width: res.width,
+        height: res.height,
+        pixels: res.pixels,
+      });
+    } else {
+      setStrokePreview(null);
+      setStatus(`Sprite studio unavailable: ${res.error}`);
+    }
+  }, []);
+
+  const commitStroke = useCallback(() => {
+    const stroke = strokeRef.current;
+    if (!stroke) return;
+    strokeRef.current = null;
+    setStrokePreview(null);
+    if (stroke.cells.length === 0) return;
+    const res = bridgeCall(
+      ...strokeBridgeArgs("sprite_studio_stroke_commit", stroke),
+    );
+    if (res.ok) {
+      setStatus(null);
+      setEdited(true);
+      syncDoc();
+    } else {
+      setStatus(`Sprite studio unavailable: ${res.error}`);
+    }
+  }, [syncDoc]);
 
   const handlePointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
@@ -643,6 +685,23 @@ export default function SpriteStudioPanel({
     if (!cell || !doc) return;
     const frame = safeFrameIndex;
     const layer = safeLayerIndex;
+    if (tool === "pick") {
+      // Eyedropper (REF-ASE-13): read the Rust-flattened pixel as
+      // displayed, then return to the pencil with that color.
+      const p =
+        flat && flat.frame === safeFrameIndex
+          ? flat.pixels[cell.y * doc.width + cell.x]
+          : undefined;
+      if (p) {
+        const hex = `#${[p[0], p[1], p[2]]
+          .map((v) => v.toString(16).padStart(2, "0"))
+          .join("")}`;
+        setColorHex(hex);
+        setTool("brush");
+        setStatus(`Picked rgb(${p[0]}, ${p[1]}, ${p[2]})`);
+      }
+      return;
+    }
     if (tool === "fill") {
       const [r, g, b] = hexToRgb(colorHex);
       const result = bridgeCall(
@@ -676,6 +735,7 @@ export default function SpriteStudioPanel({
       mirrorH,
       mirrorV,
       last: { x: cell.x, y: cell.y },
+      cells: [[cell.x, cell.y]],
     };
     strokeRef.current = stroke;
     try {
@@ -684,7 +744,7 @@ export default function SpriteStudioPanel({
       // Synthetic pointers may not support capture; the stroke still
       // ends on pointerup/pointercancel/lostpointercapture below.
     }
-    emitDab(stroke, cell.x, cell.y);
+    previewStroke(stroke);
   };
 
   const handlePointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
@@ -703,19 +763,21 @@ export default function SpriteStudioPanel({
     const cells = stroke.last
       ? lineCells(stroke.last.x, stroke.last.y, cell.x, cell.y).slice(1)
       : ([[cell.x, cell.y]] as Array<[number, number]>);
+    if (cells.length === 0) return;
     stroke.last = { x: cell.x, y: cell.y };
-    for (const [cx, cy] of cells) emitDab(stroke, cx, cy);
+    stroke.cells.push(...cells);
+    previewStroke(stroke);
   };
 
-  const endStroke = (pointerId?: number) => {
-    const stroke = strokeRef.current;
-    if (!stroke) return;
-    if (pointerId !== undefined && stroke.pointerId !== pointerId) return;
-    strokeRef.current = null;
+  const cancelStrokeFor = (pointerId: number) => {
+    if (strokeRef.current?.pointerId === pointerId) cancelStroke();
   };
 
   const handlePointerUp = (e: ReactPointerEvent<HTMLDivElement>) => {
-    endStroke(e.pointerId);
+    if (strokeRef.current && strokeRef.current.pointerId !== e.pointerId) {
+      return;
+    }
+    commitStroke();
     try {
       if (e.currentTarget.hasPointerCapture(e.pointerId)) {
         e.currentTarget.releasePointerCapture(e.pointerId);
@@ -725,6 +787,12 @@ export default function SpriteStudioPanel({
     }
   };
 
+  // While a stroke is buffered its Rust preview replaces the
+  // committed flatten; cancelling falls back to the document.
+  const shownFlat =
+    strokePreview && strokePreview.frame === safeFrameIndex
+      ? strokePreview
+      : flat;
   const palette = doc?.palette ?? [];
   const newFrameDurationValue =
     newFrameDuration ??
@@ -803,6 +871,15 @@ export default function SpriteStudioPanel({
         <span style={{ opacity: 0.7 }}>
           {doc ? `${doc.width}×${doc.height} @ ${doc.fps} fps` : "Sin sprite"}
         </span>
+        {doc?.derived_only && (
+          <span
+            data-testid="sprite-derived-badge"
+            title="Imported from a bare sheet PNG: a flattened derivative, not an authored multilayer source"
+            style={{ color: "#ffb84d" }}
+          >
+            Derived sheet · single-layer (not a multilayer source)
+          </span>
+        )}
         <button
           type="button"
           data-testid="sprite-close"
@@ -864,6 +941,16 @@ export default function SpriteStudioPanel({
                 style={{ fontWeight: tool === "fill" ? 700 : 400 }}
               >
                 Fill
+              </button>
+              <button
+                type="button"
+                data-testid="sprite-tool-pick"
+                aria-pressed={tool === "pick"}
+                onClick={() => setTool("pick")}
+                style={{ fontWeight: tool === "pick" ? 700 : 400 }}
+                title="Pick a color from the canvas, then paint with it"
+              >
+                Pick
               </button>
             </div>
             <div
@@ -987,6 +1074,67 @@ export default function SpriteStudioPanel({
                       >
                         {layer.visible ? "👁" : "—"}
                       </button>
+                      <button
+                        type="button"
+                        data-testid={`sprite-layer-dup-${modelIndex}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          applyResult(
+                            bridgeCall(
+                              "sprite_studio_duplicate_layer",
+                              safeFrameIndex,
+                              modelIndex,
+                            ),
+                            "Duplicated layer",
+                          );
+                        }}
+                        aria-label={`Duplicate layer ${modelIndex}`}
+                        title="Duplicate layer"
+                      >
+                        Dup
+                      </button>
+                      <button
+                        type="button"
+                        data-testid={`sprite-layer-up-${modelIndex}`}
+                        disabled={modelIndex >= currentLayers.length - 1}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          applyResult(
+                            bridgeCall(
+                              "sprite_studio_move_layer",
+                              safeFrameIndex,
+                              modelIndex,
+                              modelIndex + 1,
+                            ),
+                            "Moved layer up",
+                          );
+                        }}
+                        aria-label={`Move layer ${modelIndex} up`}
+                        title="Move layer up"
+                      >
+                        ↑
+                      </button>
+                      <button
+                        type="button"
+                        data-testid={`sprite-layer-down-${modelIndex}`}
+                        disabled={modelIndex === 0}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          applyResult(
+                            bridgeCall(
+                              "sprite_studio_move_layer",
+                              safeFrameIndex,
+                              modelIndex,
+                              modelIndex - 1,
+                            ),
+                            "Moved layer down",
+                          );
+                        }}
+                        aria-label={`Move layer ${modelIndex} down`}
+                        title="Move layer down"
+                      >
+                        ↓
+                      </button>
                       <span style={{ minWidth: 52 }}>{layer.name}</span>
                       <input
                         data-testid={`sprite-layer-opacity-${modelIndex}`}
@@ -1035,27 +1183,33 @@ export default function SpriteStudioPanel({
 
             {palette.length > 0 && (
               <div style={{ display: "flex", gap: 3, flexWrap: "wrap" }}>
-                {palette.map((c, i) => (
-                  <button
-                    key={i}
-                    type="button"
-                    data-testid={`sprite-palette-${i}`}
-                    style={{
-                      width: 20,
-                      height: 20,
-                      background: `rgb(${c[0]},${c[1]},${c[2]})`,
-                      border: "1px solid #666",
-                    }}
-                    onClick={() =>
-                      setColorHex(
-                        `#${c
-                          .map((v) => v.toString(16).padStart(2, "0"))
-                          .join("")}`,
-                      )
-                    }
-                    aria-label={`Palette color ${i}`}
-                  />
-                ))}
+                {palette.map((c, i) => {
+                  const hex = `#${c
+                    .map((v) => v.toString(16).padStart(2, "0"))
+                    .join("")}`;
+                  const active = colorHex.toLowerCase() === hex;
+                  return (
+                    <button
+                      key={i}
+                      type="button"
+                      data-testid={`sprite-palette-${i}`}
+                      style={{
+                        width: 20,
+                        height: 20,
+                        background: `rgb(${c[0]},${c[1]},${c[2]})`,
+                        border: active
+                          ? "2px solid #ffffff"
+                          : "1px solid #666",
+                      }}
+                      onClick={() => {
+                        setColorHex(hex);
+                        // Choosing a swatch arms the pencil (UI-T05).
+                        setTool("brush");
+                      }}
+                      aria-label={`Palette color ${i}`}
+                    />
+                  );
+                })}
               </div>
             )}
 
@@ -1178,16 +1332,16 @@ export default function SpriteStudioPanel({
                 onPointerDown={handlePointerDown}
                 onPointerMove={handlePointerMove}
                 onPointerUp={handlePointerUp}
-                onPointerCancel={(e) => endStroke(e.pointerId)}
-                onLostPointerCapture={(e) => endStroke(e.pointerId)}
+                onPointerCancel={(e) => cancelStrokeFor(e.pointerId)}
+                onLostPointerCapture={(e) => cancelStrokeFor(e.pointerId)}
               >
                 {Array.from({ length: doc.height }, (_, y) =>
                   Array.from({ length: doc.width }, (_, x) => {
                     const p =
-                      flat &&
-                      flat.frame === safeFrameIndex &&
-                      flat.width === doc.width
-                        ? flat.pixels[y * doc.width + x]
+                      shownFlat &&
+                      shownFlat.frame === safeFrameIndex &&
+                      shownFlat.width === doc.width
+                        ? shownFlat.pixels[y * doc.width + x]
                         : undefined;
                     const bg = p
                       ? `rgba(${p[0]},${p[1]},${p[2]},${p[3] / 255})`

@@ -192,6 +192,176 @@ pub fn sprite_studio_erase(
     )
 }
 
+/// Parse a stroke cell list (`"x,y;x,y;…"`, TASK-820) into dab
+/// centers. Empty entries are skipped; malformed coordinates and
+/// absurd counts are loud errors (the canvas is capped at
+/// [`STUDIO_CANVAS_MAX_PIXELS`], so a stroke can never need more
+/// dabs than that times a generous factor).
+fn parse_stroke_cells(cells: &str) -> Result<Vec<(i32, i32)>, String> {
+    let mut out = Vec::new();
+    for entry in cells.split(';').map(str::trim).filter(|e| !e.is_empty()) {
+        let (x, y) = entry
+            .split_once(',')
+            .ok_or_else(|| format!("invalid stroke cell {entry:?} (expected x,y)"))?;
+        let x: i32 = x
+            .trim()
+            .parse()
+            .map_err(|_| format!("invalid stroke cell {entry:?} (x must be an integer)"))?;
+        let y: i32 = y
+            .trim()
+            .parse()
+            .map_err(|_| format!("invalid stroke cell {entry:?} (y must be an integer)"))?;
+        out.push((x, y));
+        if out.len() > (STUDIO_CANVAS_MAX_PIXELS as usize) * 4 {
+            return Err("stroke exceeds the studio dab limit".to_string());
+        }
+    }
+    Ok(out)
+}
+
+fn stroke_dabs(
+    frame: usize,
+    layer: usize,
+    erase: bool,
+    color: [u8; 4],
+    brush_spec: BrushSpec,
+    cells: &[(i32, i32)],
+) -> Vec<SpriteOp> {
+    cells
+        .iter()
+        .map(|&(x, y)| {
+            if erase {
+                SpriteOp::Erase {
+                    frame,
+                    layer,
+                    x,
+                    y,
+                    brush: brush_spec,
+                }
+            } else {
+                SpriteOp::Paint {
+                    frame,
+                    layer,
+                    x,
+                    y,
+                    color,
+                    brush: brush_spec,
+                }
+            }
+        })
+        .collect()
+}
+
+/// Preview a buffered stroke WITHOUT confirming it (TASK-820):
+/// applies the dabs to a clone in Rust (selection-free, symmetry
+/// expanded by the session) and returns the flattened frame.
+/// The persisted document is untouched — discarding the result
+/// is cancelling the stroke. `cells`: `"x,y;x,y;…"`.
+#[wasm_bindgen]
+#[allow(clippy::too_many_arguments)]
+pub fn sprite_studio_stroke_preview(
+    frame: usize,
+    layer: usize,
+    erase: bool,
+    r: u8,
+    g: u8,
+    b: u8,
+    a: u8,
+    brush_size: u32,
+    brush_shape: &str,
+    mirror_h: bool,
+    mirror_v: bool,
+    cells: &str,
+) -> String {
+    let cells = match parse_stroke_cells(cells) {
+        Ok(cells) => cells,
+        Err(e) => return err_response(e),
+    };
+    let doc = current_state()
+        .map(|s| s.document)
+        .unwrap_or_else(|| SpriteDocument::new(16, 16, 12));
+    let mut session = SpriteSession::new(doc);
+    session.symmetry = symmetry(mirror_h, mirror_v);
+    let dabs = stroke_dabs(
+        frame,
+        layer,
+        erase,
+        [r, g, b, a],
+        brush(brush_size, brush_shape),
+        &cells,
+    );
+    match session.preview_stroke(&dabs, frame) {
+        Ok(pixels) => serde_json::json!({
+            "ok": true,
+            "width": session.doc.width,
+            "height": session.doc.height,
+            "pixels": pixels,
+        })
+        .to_string(),
+        Err(e) => err_response(e),
+    }
+}
+
+/// Confirm a buffered stroke as ONE undoable command (TASK-820):
+/// every dab lands inside a single atomic stroke batch, so
+/// confirming creates exactly one operation and cancelling (the
+/// caller simply never calls this) creates none. `cells`:
+/// `"x,y;x,y;…"`.
+#[wasm_bindgen]
+#[allow(clippy::too_many_arguments)]
+pub fn sprite_studio_stroke_commit(
+    frame: usize,
+    layer: usize,
+    erase: bool,
+    r: u8,
+    g: u8,
+    b: u8,
+    a: u8,
+    brush_size: u32,
+    brush_shape: &str,
+    mirror_h: bool,
+    mirror_v: bool,
+    cells: &str,
+) -> String {
+    let cells = match parse_stroke_cells(cells) {
+        Ok(cells) => cells,
+        Err(e) => return err_response(e),
+    };
+    let doc = current_state()
+        .map(|s| s.document)
+        .unwrap_or_else(|| SpriteDocument::new(16, 16, 12));
+    let mut session = SpriteSession::new(doc);
+    session.symmetry = symmetry(mirror_h, mirror_v);
+    let dabs = stroke_dabs(
+        frame,
+        layer,
+        erase,
+        [r, g, b, a],
+        brush(brush_size, brush_shape),
+        &cells,
+    );
+    match session.apply_stroke(dabs) {
+        Ok(()) => commit(SpriteStudioState::new(session.doc)),
+        Err(e) => err_response(e),
+    }
+}
+
+/// Duplicate a layer directly above the original (TASK-820,
+/// REF-ASE-06): the copy is an independent buffer.
+#[wasm_bindgen]
+pub fn sprite_studio_duplicate_layer(frame: usize, layer: usize) -> String {
+    apply_op_to_state(
+        SpriteOp::DuplicateLayer { frame, layer },
+        Symmetry::default(),
+    )
+}
+
+/// Move a layer within its frame (`from` → `to`, TASK-820).
+#[wasm_bindgen]
+pub fn sprite_studio_move_layer(frame: usize, from: usize, to: usize) -> String {
+    apply_op_to_state(SpriteOp::MoveLayer { frame, from, to }, Symmetry::default())
+}
+
 /// Flood-fill from `(x, y)` with per-channel tolerance.
 #[wasm_bindgen]
 #[allow(clippy::too_many_arguments)]
@@ -345,5 +515,20 @@ mod tests {
             err.contains("exceeds the studio limit"),
             "error names the limit: {err}"
         );
+    }
+
+    #[test]
+    fn stroke_cells_parse_and_reject_malformed_input() {
+        assert_eq!(
+            parse_stroke_cells("1,2; 3,4 ;").unwrap(),
+            vec![(1, 2), (3, 4)]
+        );
+        assert!(parse_stroke_cells("").unwrap().is_empty());
+        assert_eq!(parse_stroke_cells("-2,5").unwrap(), vec![(-2, 5)]);
+        assert!(parse_stroke_cells("1").is_err());
+        assert!(parse_stroke_cells("a,b").is_err());
+        assert!(parse_stroke_cells("1,b").is_err());
+        let huge = "0,0;".repeat((STUDIO_CANVAS_MAX_PIXELS as usize) * 4 + 1);
+        assert!(parse_stroke_cells(&huge).is_err());
     }
 }

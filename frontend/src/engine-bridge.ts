@@ -1713,6 +1713,81 @@ async function doInitEngine(
   };
   bridgeApi.sprite_studio_flatten = (frame: number) =>
     wasm.sprite_studio_flatten(frame);
+  // TASK-820: buffered stroke preview (read-only, no scene-changed)
+  // and commit (one undoable operation), plus layer duplicate/move.
+  bridgeApi.sprite_studio_stroke_preview = (
+    frame: number,
+    layer: number,
+    erase: boolean,
+    r: number,
+    g: number,
+    b: number,
+    a: number,
+    brushSize: number,
+    brushShape: string,
+    mirrorH: boolean,
+    mirrorV: boolean,
+    cells: string,
+  ) =>
+    wasm.sprite_studio_stroke_preview(
+      frame,
+      layer,
+      erase,
+      r,
+      g,
+      b,
+      a,
+      brushSize,
+      brushShape,
+      mirrorH,
+      mirrorV,
+      cells,
+    );
+  bridgeApi.sprite_studio_stroke_commit = (
+    frame: number,
+    layer: number,
+    erase: boolean,
+    r: number,
+    g: number,
+    b: number,
+    a: number,
+    brushSize: number,
+    brushShape: string,
+    mirrorH: boolean,
+    mirrorV: boolean,
+    cells: string,
+  ) => {
+    const result = wasm.sprite_studio_stroke_commit(
+      frame,
+      layer,
+      erase,
+      r,
+      g,
+      b,
+      a,
+      brushSize,
+      brushShape,
+      mirrorH,
+      mirrorV,
+      cells,
+    );
+    emitSceneChanged();
+    return result;
+  };
+  bridgeApi.sprite_studio_duplicate_layer = (frame: number, layer: number) => {
+    const result = wasm.sprite_studio_duplicate_layer(frame, layer);
+    emitSceneChanged();
+    return result;
+  };
+  bridgeApi.sprite_studio_move_layer = (
+    frame: number,
+    from: number,
+    to: number,
+  ) => {
+    const result = wasm.sprite_studio_move_layer(frame, from, to);
+    emitSceneChanged();
+    return result;
+  };
 
   // ── Sound Studio (TASK-776) ─────────────────────────────────────────────
   // Thin wrappers over the wasm_audio_studio exports. Every render,
