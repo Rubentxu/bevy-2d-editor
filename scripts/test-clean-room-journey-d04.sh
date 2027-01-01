@@ -140,14 +140,14 @@ if [ -n "$SCENE_CLI" ] && [ -n "$PLAYER_BIN" ] && [ -n "$BUILD_CLI" ]; then SALU
 if [ "$SALUD_OK" -eq 0 ]; then
   EXT_STEPS=$((EXT_STEPS + 1))
   OUT="$(run_a "$SCENE_CLI" create --project-dir "$PROJ_A" --path scenes/main.scene.json --scene-id main --name Sala 2>&1)"; RC=$?
-  [ "$RC" -eq 0 ] && report PASS ac1-sala-create-exit "exit=0 (dispatch; live Escena gestures NOT_RUN below)" || report FAIL ac1-sala-create-exit "exit=$RC out=$OUT"
+  if [ "$RC" -eq 0 ]; then report PASS ac1-sala-create-exit "exit=0 (dispatch; live Escena gestures NOT_RUN below)"; else report FAIL ac1-sala-create-exit "exit=$RC out=$OUT"; fi
   check ac1-sala-create-scene '"scene_id":"main"' "$OUT"
   printf '{"version":"0.1","name":"sala-d04","scenes":["main"],"active_scene":"main"}\n' > "$PROJ_A/project.json"
   # 'Soltar PNG': a PNG dropped into the project, imported via asset-import.
   cp "$REPO_ROOT/examples/lumi/campana/gravedad/project/resources/lumi.png" "$WORK/suelo.png"
   EXT_STEPS=$((EXT_STEPS + 1))
   OUT="$(run_a "$SCENE_CLI" asset-import --project-dir "$PROJ_A" --from "$WORK/suelo.png" --name suelo.png --mime-type image/png 2>&1)"; RC=$?
-  [ "$RC" -eq 0 ] && report PASS ac1-png-drop-import-exit "exit=0" || report FAIL ac1-png-drop-import-exit "exit=$RC out=$OUT"
+  if [ "$RC" -eq 0 ]; then report PASS ac1-png-drop-import-exit "exit=0"; else report FAIL ac1-png-drop-import-exit "exit=$RC out=$OUT"; fi
   check ac1-png-drop-imported "suelo.png" "$OUT"
   if [ -f "$PROJ_A/resources/suelo.png" ] && [ -f "$PROJ_A/resources/suelo.png.meta.json" ]; then
     report PASS ac1-png-drop-files "resources/suelo.png + .meta.json sidecar"
@@ -156,19 +156,19 @@ if [ "$SALUD_OK" -eq 0 ]; then
   cp "$REPO_ROOT/examples/lumi/campana/gravedad/project/schemas/game.PlatformCollider.schema.json" "$PROJ_A/schemas/"
   EXT_STEPS=$((EXT_STEPS + 1))
   OUT="$(run_a "$SCENE_CLI" entity-create --project-dir "$PROJ_A" --path scenes/main.scene.json --id suelo --name Suelo --components '[{"type_id":"editor.Transform2D","values":{"translation":{"x":0,"y":-180},"scale":{"x":8,"y":1}}},{"type_id":"editor.Sprite2D","values":{"asset":"suelo.png"}}]' 2>&1)"; RC=$?
-  [ "$RC" -eq 0 ] && report PASS ac1-floor-placed-exit "exit=0" || report FAIL ac1-floor-placed-exit "exit=$RC out=$OUT"
+  if [ "$RC" -eq 0 ]; then report PASS ac1-floor-placed-exit "exit=0"; else report FAIL ac1-floor-placed-exit "exit=$RC out=$OUT"; fi
   EXT_STEPS=$((EXT_STEPS + 1))
   OUT="$(run_a "$SCENE_CLI" component-add --project-dir "$PROJ_A" --path scenes/main.scene.json --entity-id suelo --type-id game.PlatformCollider 2>&1)"; RC=$?
-  [ "$RC" -eq 0 ] && report PASS ac1-floor-collision-exit "exit=0" || report FAIL ac1-floor-collision-exit "exit=$RC out=$OUT"
+  if [ "$RC" -eq 0 ]; then report PASS ac1-floor-collision-exit "exit=0"; else report FAIL ac1-floor-collision-exit "exit=$RC out=$OUT"; fi
   check ac1-floor-collision-type "game.PlatformCollider" "$OUT"
   EXT_STEPS=$((EXT_STEPS + 1))
   OUT="$(run_a "$SCENE_CLI" entity-create --project-dir "$PROJ_A" --path scenes/main.scene.json --id jugador --name Jugador --components '[{"type_id":"editor.Transform2D","values":{"translation":{"x":-270,"y":-116}}},{"type_id":"editor.Sprite2D","values":{"asset":"suelo.png"}}]' 2>&1)"; RC=$?
-  [ "$RC" -eq 0 ] && report PASS ac1-player-placed-exit "exit=0" || report FAIL ac1-player-placed-exit "exit=$RC out=$OUT"
+  if [ "$RC" -eq 0 ]; then report PASS ac1-player-placed-exit "exit=0"; else report FAIL ac1-player-placed-exit "exit=$RC out=$OUT"; fi
   # E1 move by ID: translation.x -270 -> 42, Y intact (revision-guarded).
   REV0="$(scene_rev "$PROJ_A")"
   EXT_STEPS=$((EXT_STEPS + 1))
   OUT="$(run_a "$SCENE_CLI" component-set-field --project-dir "$PROJ_A" --path scenes/main.scene.json --entity-id jugador --type-id editor.Transform2D --field-path translation.x --value 42 --expected-revision "$REV0" 2>&1)"; RC=$?
-  [ "$RC" -eq 0 ] && report PASS ac2-e1-move-exit "exit=0" || report FAIL ac2-e1-move-exit "exit=$RC out=$OUT"
+  if [ "$RC" -eq 0 ]; then report PASS ac2-e1-move-exit "exit=0"; else report FAIL ac2-e1-move-exit "exit=$RC out=$OUT"; fi
   XY="$(python3 - "$PROJ_A/scenes/main.scene.json" <<'PY'
 import json,sys
 d=json.load(open(sys.argv[1]))
@@ -190,10 +190,10 @@ if [ "$SALUD_OK" -eq 0 ]; then
   # E2 sprite: import sheet -> sidecar, FlipH compose+export frame 0.
   EXT_STEPS=$((EXT_STEPS + 1))
   OUT="$(run_a "$SCENE_CLI" sprite-import --png "$PROJ_A/resources/suelo.png" --cols 1 --rows 1 --out "$PROJ_A/sprites/suelo.sprite.json" 2>&1)"; RC=$?
-  [ "$RC" -eq 0 ] && report PASS ac2-e2-sprite-import-exit "exit=0" || report FAIL ac2-e2-sprite-import-exit "exit=$RC out=$OUT"
+  if [ "$RC" -eq 0 ]; then report PASS ac2-e2-sprite-import-exit "exit=0"; else report FAIL ac2-e2-sprite-import-exit "exit=$RC out=$OUT"; fi
   EXT_STEPS=$((EXT_STEPS + 1))
   OUT="$(run_a "$SCENE_CLI" sprite-compose-export --project-dir "$PROJ_A" --sprite sprites/suelo.sprite.json --op flip-h --all --export-frame 0 --png-out sprites/suelo-frame0.png 2>&1)"; RC=$?
-  [ "$RC" -eq 0 ] && report PASS ac2-e2-sprite-compose-exit "exit=0" || report FAIL ac2-e2-sprite-compose-exit "exit=$RC out=$OUT"
+  if [ "$RC" -eq 0 ]; then report PASS ac2-e2-sprite-compose-exit "exit=0"; else report FAIL ac2-e2-sprite-compose-exit "exit=$RC out=$OUT"; fi
   SPRITE_HASH="$(printf '%s' "$OUT" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("pixels_hash",""))' 2>/dev/null || echo "")"
   if [ -n "$SPRITE_HASH" ] && [ -f "$PROJ_A/sprites/suelo-frame0.png" ]; then
     report PASS ac2-e2-sprite-exported "pixels_hash=${SPRITE_HASH:0:16} png present"
@@ -203,30 +203,30 @@ if [ "$SALUD_OK" -eq 0 ]; then
   cp "$REPO_ROOT/examples/lumi/campana/gravedad/project/resources/lumi.png" "$WORK/atlas-in/lumi.png"
   EXT_STEPS=$((EXT_STEPS + 1))
   OUT="$(run_a "$SCENE_CLI" atlas-pack --input-dir "$WORK/atlas-in" --output-dir "$WORK/atlas-out" --max-width 512 --max-height 128 --padding 2 --no-trim 2>&1)"; RC=$?
-  [ "$RC" -eq 0 ] && report PASS ac2-e2-atlas-pack-exit "exit=0" || report FAIL ac2-e2-atlas-pack-exit "exit=$RC out=$OUT"
+  if [ "$RC" -eq 0 ]; then report PASS ac2-e2-atlas-pack-exit "exit=0"; else report FAIL ac2-e2-atlas-pack-exit "exit=$RC out=$OUT"; fi
   ATLAS_FRAMES="$(python3 -c 'import json; print(len(json.load(open("'"$WORK"'/atlas-out/plan.json")).get("frames",[])))' 2>/dev/null || echo 0)"
   check ac2-e2-atlas-plan-frames "2" "$ATLAS_FRAMES"
   # E3: walk clip on suelo.png, assigned to jugador, marker paso@250.
   EXT_STEPS=$((EXT_STEPS + 1))
   OUT="$(run_a "$SCENE_CLI" anim-clip-upsert --project-dir "$PROJ_A" --path scenes/main.scene.json --clip '{"name":"walk","atlas":"suelo.png","frames":[{"x":0,"y":0,"w":64,"h":64},{"x":64,"y":0,"w":64,"h":64},{"x":128,"y":0,"w":64,"h":64}],"frame_duration_ms":200,"loop":true}' 2>&1)"; RC=$?
-  [ "$RC" -eq 0 ] && report PASS ac2-e3-clip-upsert-exit "exit=0" || report FAIL ac2-e3-clip-upsert-exit "exit=$RC out=$OUT"
+  if [ "$RC" -eq 0 ]; then report PASS ac2-e3-clip-upsert-exit "exit=0"; else report FAIL ac2-e3-clip-upsert-exit "exit=$RC out=$OUT"; fi
   EXT_STEPS=$((EXT_STEPS + 1))
   OUT="$(run_a "$SCENE_CLI" anim-assign --project-dir "$PROJ_A" --path scenes/main.scene.json --entity-id jugador --clip-name walk 2>&1)"; RC=$?
-  [ "$RC" -eq 0 ] && report PASS ac2-e3-assign-exit "exit=0" || report FAIL ac2-e3-assign-exit "exit=$RC out=$OUT"
+  if [ "$RC" -eq 0 ]; then report PASS ac2-e3-assign-exit "exit=0"; else report FAIL ac2-e3-assign-exit "exit=$RC out=$OUT"; fi
   REV1="$(scene_rev "$PROJ_A")"
   EXT_STEPS=$((EXT_STEPS + 1))
   OUT="$(run_a "$SCENE_CLI" anim-marker-add --project-dir "$PROJ_A" --path scenes/main.scene.json --clip-name walk --name paso --elapsed-ms 250 --expected-revision "$REV1" 2>&1)"; RC=$?
-  [ "$RC" -eq 0 ] && report PASS ac2-e3-marker-exit "exit=0" || report FAIL ac2-e3-marker-exit "exit=$RC out=$OUT"
+  if [ "$RC" -eq 0 ]; then report PASS ac2-e3-marker-exit "exit=0"; else report FAIL ac2-e3-marker-exit "exit=$RC out=$OUT"; fi
   MARKERS="$(run_a "$SCENE_CLI" anim-clip-list --project-dir "$PROJ_A" --path scenes/main.scene.json 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); w=[c for c in d.get("clips",[]) if c.get("name")=="walk"]; print(w[0].get("markers") if w else "NO-WALK")' 2>/dev/null || echo READ-FAIL)"
   case "$MARKERS" in *250*"paso"*) report PASS ac2-e3-marker-readback "$MARKERS" ;; *) report FAIL ac2-e3-marker-readback "markers=$MARKERS" ;; esac
   # E4: biped rig + generated walk, edit key0 of first rotation track +0.25.
   EXT_STEPS=$((EXT_STEPS + 1))
   OUT="$(run_a "$SCENE_CLI" rig-create --project-dir "$PROJ_A" --path scenes/main.scene.json --slug biped --size 180 --expected-revision "" 2>&1)"; RC=$?
-  [ "$RC" -eq 0 ] && report PASS ac2-e4-rig-create-exit "exit=0" || report FAIL ac2-e4-rig-create-exit "exit=$RC out=$OUT"
+  if [ "$RC" -eq 0 ]; then report PASS ac2-e4-rig-create-exit "exit=0"; else report FAIL ac2-e4-rig-create-exit "exit=$RC out=$OUT"; fi
   RIGREV="$(run_a "$SCENE_CLI" rig-get --project-dir "$PROJ_A" --path scenes/main.scene.json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["rig"]["rig_revision"] or "")' 2>/dev/null || echo "")"
   EXT_STEPS=$((EXT_STEPS + 1))
   OUT="$(run_a "$SCENE_CLI" rig-generate-walk-clip --project-dir "$PROJ_A" --path scenes/main.scene.json --clip-name walk --expected-revision "$RIGREV" 2>&1)"; RC=$?
-  [ "$RC" -eq 0 ] && report PASS ac2-e4-rig-walk-exit "exit=0" || report FAIL ac2-e4-rig-walk-exit "exit=$RC out=$OUT"
+  if [ "$RC" -eq 0 ]; then report PASS ac2-e4-rig-walk-exit "exit=0"; else report FAIL ac2-e4-rig-walk-exit "exit=$RC out=$OUT"; fi
   FACTS="$(python3 - "$PROJ_A/scenes/main.scene.json" <<'PY'
 import json,sys
 d=json.load(open(sys.argv[1]))
@@ -240,7 +240,7 @@ PY
   RIGREV="$(run_a "$SCENE_CLI" rig-get --project-dir "$PROJ_A" --path scenes/main.scene.json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["rig"]["rig_revision"] or "")' 2>/dev/null || echo "")"
   EXT_STEPS=$((EXT_STEPS + 1))
   OUT="$(run_a "$SCENE_CLI" rig-edit-clip-rotation-key --project-dir "$PROJ_A" --path scenes/main.scene.json --clip-name walk --bone "$RIG_BONE" --key-index 0 --rotation-rad "$RIG_WANT" --expected-revision "$RIGREV" 2>&1)"; RC=$?
-  [ "$RC" -eq 0 ] && report PASS ac2-e4-rig-key-exit "exit=0 bone=$RIG_BONE" || report FAIL ac2-e4-rig-key-exit "exit=$RC out=$OUT"
+  if [ "$RC" -eq 0 ]; then report PASS ac2-e4-rig-key-exit "exit=0 bone=$RIG_BONE"; else report FAIL ac2-e4-rig-key-exit "exit=$RC out=$OUT"; fi
   GOT="$(python3 - "$PROJ_A/scenes/main.scene.json" "$RIG_BONE" <<'PY'
 import json,sys
 d=json.load(open(sys.argv[1])); bone=sys.argv[2]
@@ -265,7 +265,7 @@ if [ "$SALUD_OK" -eq 0 ]; then
   SCENE_SHA_A="$(sha256sum "$PROJ_A/scenes/main.scene.json" | awk '{print $1}')"
   EXT_STEPS=$((EXT_STEPS + 1))
   OUT="$(run_a "$BUILD_CLI" plan --project-dir "$PROJ_A" --template "$PLAYER_BIN" 2>&1)"; RC=$?
-  [ "$RC" -eq 0 ] && report PASS ac1-reopen-plan-exit "exit=0" || report FAIL ac1-reopen-plan-exit "exit=$RC out=$OUT"
+  if [ "$RC" -eq 0 ]; then report PASS ac1-reopen-plan-exit "exit=0"; else report FAIL ac1-reopen-plan-exit "exit=$RC out=$OUT"; fi
   PLAN_FP="$(printf '%s' "$OUT" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("fingerprint",""))' 2>/dev/null || echo "")"
   if [ -n "$PLAN_FP" ]; then report PASS ac1-reopen-plan-fingerprint "fingerprint=${PLAN_FP}"; else report FAIL ac1-reopen-plan-fingerprint "no fingerprint in: $OUT"; fi
   echo "HUELLA plan-fingerprint $PLAN_FP"
@@ -283,7 +283,7 @@ if [ "$SALUD_OK" -eq 0 ]; then
   EXT_STEPS=$((EXT_STEPS + 1)); T0=$(now_ms)
   OUT="$(run_a "$BUILD_CLI" build --project-dir "$PROJ_A" --out "$WORK/exported-a" --template "$PLAYER_BIN" 2>&1)"; RC=$?
   echo "MEDIDA ac1 export-build ms=$(( $(now_ms) - T0 )) rc=$RC"
-  [ "$RC" -eq 0 ] && report PASS ac1-export-build-exit "exit=0 (F9 dispatch twin; live keypress NOT_RUN below)" || report FAIL ac1-export-build-exit "exit=$RC out=$OUT"
+  if [ "$RC" -eq 0 ]; then report PASS ac1-export-build-exit "exit=0 (F9 dispatch twin; live keypress NOT_RUN below)"; else report FAIL ac1-export-build-exit "exit=$RC out=$OUT"; fi
   SHA_AFTER_BUILD="$(sha256sum "$PROJ_A/scenes/main.scene.json" | awk '{print $1}')"
   check ac1-export-preserves-document "$SCENE_SHA_A" "$SHA_AFTER_BUILD"
   BI_CHECK="$(python3 - "$WORK/exported-a/BUILD-INFO.json" "$PLAN_FP" "$WORK" <<'PY'
@@ -352,10 +352,10 @@ else: print("none" if len(a)==len(b) else f"length source={len(a)} shipped={len(
   # Portable tar + verify (integrity against BUILD-INFO).
   EXT_STEPS=$((EXT_STEPS + 1))
   OUT="$(run_a "$BUILD_CLI" export --build-dir "$WORK/exported-a" --out "$WORK/exported-a.tar.gz" 2>&1)"; RC=$?
-  [ "$RC" -eq 0 ] && report PASS ac1-export-tar-exit "exit=0" || report FAIL ac1-export-tar-exit "exit=$RC out=$OUT"
+  if [ "$RC" -eq 0 ]; then report PASS ac1-export-tar-exit "exit=0"; else report FAIL ac1-export-tar-exit "exit=$RC out=$OUT"; fi
   EXT_STEPS=$((EXT_STEPS + 1))
   OUT="$(run_a "$BUILD_CLI" verify --tar "$WORK/exported-a.tar.gz" 2>&1)"; RC=$?
-  [ "$RC" -eq 0 ] && report PASS ac1-export-verify-exit "exit=0" || report FAIL ac1-export-verify-exit "exit=$RC out=$OUT"
+  if [ "$RC" -eq 0 ]; then report PASS ac1-export-verify-exit "exit=0"; else report FAIL ac1-export-verify-exit "exit=$RC out=$OUT"; fi
   check ac1-export-verify-ok '"ok":true' "$OUT"
   echo "HUELLA exported-tar-sha256 $(sha256sum "$WORK/exported-a.tar.gz" | awk '{print $1}')"
   echo "MEDIDA ac1 total-to-export ms=$(( $(now_ms) - T_START )) ext_steps=$EXT_STEPS help_steps=$HELP_STEPS"
@@ -372,7 +372,7 @@ if [ "$SALUD_OK" -eq 0 ] && [ -n "$PLAN_CLI" ]; then
   EXT_STEPS=$((EXT_STEPS + 1)); T0=$(now_ms)
   OUT="$(EDITOR_GAME_PLAN_CLI="$PLAN_CLI" bash "$REPO_ROOT/scripts/package-native-studio.sh" "$PLAYER_BIN" "$PROJ_A" "$WORK/studio-sala" 2>&1)"; RC=$?
   echo "MEDIDA ac1 otro-equipo package-d01 ms=$(( $(now_ms) - T0 )) rc=$RC"
-  [ "$RC" -eq 0 ] && report PASS ac1-transfer-package-exit "exit=0" || report FAIL ac1-transfer-package-exit "exit=$RC out=$OUT"
+  if [ "$RC" -eq 0 ]; then report PASS ac1-transfer-package-exit "exit=0"; else report FAIL ac1-transfer-package-exit "exit=$RC out=$OUT"; fi
   if [ -f "$WORK/studio-sala.tar.gz" ] && [ -f "$WORK/studio-sala/COPY-RECEIPT.json" ]; then
     report PASS ac1-transfer-package-files "tar.gz + COPY-RECEIPT.json (receipt outside project/)"
   else report FAIL ac1-transfer-package-files "package outputs missing"; fi
@@ -380,7 +380,7 @@ if [ "$SALUD_OK" -eq 0 ] && [ -n "$PLAN_CLI" ]; then
   EXT_STEPS=$((EXT_STEPS + 1)); T0=$(now_ms)
   OUT="$(run_b bash "$REPO_ROOT/scripts/install-user.sh" --native "$WORK/studio-sala.tar.gz" 2>&1)"; RC=$?
   echo "MEDIDA ac1 otro-equipo install-d03 ms=$(( $(now_ms) - T0 )) rc=$RC"
-  [ "$RC" -eq 0 ] && report PASS ac1-transfer-install-exit "exit=0 (env -i, no node/cargo)" || report FAIL ac1-transfer-install-exit "exit=$RC out=$OUT"
+  if [ "$RC" -eq 0 ]; then report PASS ac1-transfer-install-exit "exit=0 (env -i, no node/cargo)"; else report FAIL ac1-transfer-install-exit "exit=$RC out=$OUT"; fi
   OUT_B="$(run_b bevy2d-studio doctor 2>&1)"
   check ac1-transfer-doctor "DOCTOR result=PASS" "$OUT_B"
   NATIVE_ID="$(run_b bevy2d-studio version 2>&1 | head -n 1)"
@@ -428,11 +428,11 @@ PY
     REVB="$(scene_rev "$PROJ_B")"
     EXT_STEPS=$((EXT_STEPS + 1))
     OUT="$(run_b "$SCENE_CLI" component-set-field --project-dir "$PROJ_B" --path scenes/main.scene.json --entity-id jugador --type-id editor.Transform2D --field-path translation.x --value 43 --expected-revision "$REVB" 2>&1)"; RC=$?
-    [ "$RC" -eq 0 ] && report PASS ac1-other-team-edit-exit "exit=0" || report FAIL ac1-other-team-edit-exit "exit=$RC out=$OUT"
+    if [ "$RC" -eq 0 ]; then report PASS ac1-other-team-edit-exit "exit=0"; else report FAIL ac1-other-team-edit-exit "exit=$RC out=$OUT"; fi
     REVB="$(scene_rev "$PROJ_B")"
     EXT_STEPS=$((EXT_STEPS + 1))
     OUT="$(run_b "$SCENE_CLI" component-set-field --project-dir "$PROJ_B" --path scenes/main.scene.json --entity-id jugador --type-id editor.Transform2D --field-path translation.x --value 42 --expected-revision "$REVB" 2>&1)"; RC=$?
-    [ "$RC" -eq 0 ] && report PASS ac1-other-team-edit-restore-exit "exit=0" || report FAIL ac1-other-team-edit-restore-exit "exit=$RC out=$OUT"
+    if [ "$RC" -eq 0 ]; then report PASS ac1-other-team-edit-restore-exit "exit=0"; else report FAIL ac1-other-team-edit-restore-exit "exit=$RC out=$OUT"; fi
     XY_B="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); e=[x for x in d["entities"] if x["id"]=="jugador"][0]; c=[c for c in e["components"] if c["type_id"]=="editor.Transform2D"][0]["values"]["translation"]; print(f"{c[chr(120)]},{c[chr(121)]}")' "$PROJ_B/scenes/main.scene.json" 2>/dev/null || echo FAIL)"
     check ac1-other-team-value-restored "42,-116" "$XY_B"
     DRIFT="$(python3 - "$PROJ_A/scenes/main.scene.json" "$PROJ_B/scenes/main.scene.json" <<'PY'
