@@ -81,6 +81,47 @@ interface AtlasOptionsView {
   power_of_two: boolean;
 }
 
+/** TASK-821 guarded-repack preview views (mirror the Rust
+ * `PieceImpact` / `PieceView` / `AffectedClipImpact` /
+ * `UnmappedFrame` serde shapes in `atlas_repack.rs`). */
+interface RepackPieceView {
+  page: number;
+  rect: { x: number; y: number; w: number; h: number };
+  pivot_px: [number, number];
+}
+
+interface RepackPieceImpactView {
+  id: string;
+  before: RepackPieceView | null;
+  after: RepackPieceView | null;
+  moved: boolean;
+  resized: boolean;
+  pivot_changed: boolean;
+  content_changed: boolean;
+}
+
+interface RepackAffectedClipView {
+  name: string;
+  frame_indices: number[];
+  removed_frame_indices: number[];
+}
+
+interface RepackUnmappedFrameView {
+  clip: string;
+  frame_index: number;
+}
+
+interface RepackPreviewView {
+  clip_revision?: string;
+  padding: number;
+  old_occupancy: number;
+  new_occupancy: number;
+  uses?: unknown[];
+  pieces: RepackPieceImpactView[];
+  affected_clips: RepackAffectedClipView[];
+  unmapped_frames: RepackUnmappedFrameView[];
+}
+
 interface AtlasState {
   sources: AtlasSourceView[];
   options: AtlasOptionsView;
@@ -176,7 +217,9 @@ export default function AtlasStudioPanel({ onClose }: { onClose: () => void }) {
     Record<string, { x: string; y: string }>
   >({});
   const [guardPadding, setGuardPadding] = useState("");
-  const [repackPreview, setRepackPreview] = useState<any | null>(null);
+  const [repackPreview, setRepackPreview] = useState<RepackPreviewView | null>(
+    null,
+  );
   const [repackError, setRepackError] = useState<string | null>(null);
 
   const applyResult = useCallback(
@@ -237,11 +280,11 @@ export default function AtlasStudioPanel({ onClose }: { onClose: () => void }) {
     refresh();
   }, [refresh]);
 
-  const repackErrorText = (result: Record<string, any>): string => {
+  const repackErrorText = (result: { error?: unknown }): string => {
     const err: unknown = result.error;
     if (typeof err === "string") return err;
     if (err && typeof err === "object") {
-      const e = err as Record<string, any>;
+      const e = err as { message?: unknown };
       if (typeof e.message === "string") return e.message;
     }
     return "Guarded repack refused";
@@ -249,14 +292,15 @@ export default function AtlasStudioPanel({ onClose }: { onClose: () => void }) {
 
   const candidateSourcesJson = (): string =>
     JSON.stringify(
-      (state?.sources ?? []).map((s: any) => {
+      (state?.sources ?? []).map((s) => {
         const draft = pivotDraft[s.id];
-        if (!draft) return s;
+        const size = s.source_size;
+        if (!draft || !size) return s;
         return {
           ...s,
           pivot: {
-            x: Number(draft.x) / s.source_size.w,
-            y: Number(draft.y) / s.source_size.h,
+            x: Number(draft.x) / size.w,
+            y: Number(draft.y) / size.h,
           },
         };
       }),
@@ -1147,12 +1191,12 @@ export default function AtlasStudioPanel({ onClose }: { onClose: () => void }) {
                 {(repackPreview.uses ?? []).length}
               </p>
               <ul style={{ listStyle: "none", padding: 0, margin: 0 }}>
-                {(repackPreview.pieces ?? []).map((p: any) => {
-                  const fmtRect = (v: any) =>
+                {(repackPreview.pieces ?? []).map((p) => {
+                  const fmtRect = (v: RepackPieceView | null) =>
                     v?.rect
                       ? `(${v.rect.x}, ${v.rect.y}) ${v.rect.w}×${v.rect.h}`
                       : "—";
-                  const fmtPivot = (v: any) =>
+                  const fmtPivot = (v: RepackPieceView | null) =>
                     v?.pivot_px
                       ? `${Math.round(v.pivot_px[0])},${Math.round(v.pivot_px[1])}`
                       : "—";
@@ -1179,7 +1223,7 @@ export default function AtlasStudioPanel({ onClose }: { onClose: () => void }) {
                   );
                 })}
               </ul>
-              {(repackPreview.affected_clips ?? []).map((c: any) => (
+              {(repackPreview.affected_clips ?? []).map((c) => (
                 <p
                   key={c.name}
                   data-testid={`atlas-repack-clip-${c.name}`}
@@ -1198,7 +1242,7 @@ export default function AtlasStudioPanel({ onClose }: { onClose: () => void }) {
                 >
                   Sin mapear:{" "}
                   {(repackPreview.unmapped_frames ?? [])
-                    .map((f: any) => `${f.clip}#${f.frame_index}`)
+                    .map((f) => `${f.clip}#${f.frame_index}`)
                     .join(", ")}
                 </p>
               )}
