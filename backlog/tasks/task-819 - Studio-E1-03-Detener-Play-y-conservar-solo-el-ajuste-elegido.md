@@ -1,9 +1,11 @@
 ---
 id: TASK-819
 title: Studio E1-03 | Detener Play y conservar solo el ajuste elegido
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@mcode-goal'
 created_date: '2026-12-31T17:19:49Z'
+updated_date: '2027-01-01T06:03:34Z'
 labels:
   - studio-nativo
   - studio-e1-03
@@ -46,3 +48,15 @@ Entregar el cambio acotado y registro de ticks y diferencia de autoría antes y 
 - [ ] #2 Comprobar regresiones de consumidores afectados según AGENTS.md, conservar originales y documentar cómo revertir. Verificar de forma independiente el destino y los recibos aplicables antes del cierre.
 - [ ] #3 Aplicar ACEPTACION.md al tramo nativo indicado, con teclado, ratón, foco y escalado. Comparar valores antes, después y tras reabrir. El HTML solo orienta el diseño.
 <!-- DOD:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+created: 2027-01-01T06:03:34Z
+
+---
+
+Claim on branch mcode/task-819 (base 1f55e7e=origin/main B01-B06+E1-01) in isolated worktree /var/tmp/mcode-819. Reserve: crates/editor-bevy/src/bin/play-window/studio.rs + studio_ui.rs (Stop/apply-back surface: F5 single session, Stop restore, chosen RuntimeDelta apply-back under ApplyBackPolicy, undo only authoring). No loader/game_plan (B04), no sprite/atlas (TASK-820), no playtest_app B06 registration, no push, no close. E1-02/TASK-818 integrates in parallel ahead; rebase later unions it.
+
+---
+<!-- COMMENTS:END -->
