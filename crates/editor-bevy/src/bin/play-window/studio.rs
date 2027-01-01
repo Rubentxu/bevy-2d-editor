@@ -138,7 +138,6 @@ enum Action {
     Open(PathBuf),
     Scene(i32),
     Next,
-    Select(String),
     Move(Vec2),
     BeginGesture(String),
     DragTo(Vec2),
@@ -557,7 +556,7 @@ impl Studio {
                 // start, no revision advances, no history is created,
                 // and Studio stays open.
                 if self.gesture.is_some() {
-                    self.cancel_gesture(world)?;
+                    self.dispatch(world, Action::CancelGesture)?;
                     return Err("Gesture cancelled".into());
                 }
                 if self.dirty && !self.confirm_close {
@@ -610,14 +609,6 @@ impl Studio {
                     % self.json["entities"]
                         .as_array()
                         .map_or(1, |a| a.len().max(1));
-            }
-            Action::Select(id) => {
-                if let Some(idx) = self.json["entities"]
-                    .as_array()
-                    .and_then(|a| a.iter().position(|e| e["id"] == id))
-                {
-                    self.selected = idx
-                }
             }
             Action::Move(delta) => {
                 let id = self.entity()["id"]
@@ -1514,13 +1505,13 @@ mod tests {
         let doc = b02_doc(&path);
         let mut app = b02_studio_app(&doc, &path);
         assert_eq!(b02_mode(&app), PlayMode::Edit);
-        assert_eq!(b02_counts(&mut app), (9, 3, 3));
+        assert_eq!(b02_counts(&mut app), (10, 3, 3)); // 10 tools: TASK-813 adds Redo
         assert_eq!(b02_chrome_display(&mut app, false), Display::Flex);
 
         // First alternation: Edit -> Playing releases the edit chrome.
         b02_tap_key(&mut app, KeyCode::F5);
         assert_eq!(b02_mode(&app), PlayMode::Playing);
-        assert_eq!(b02_counts(&mut app), (9, 3, 3));
+        assert_eq!(b02_counts(&mut app), (10, 3, 3)); // 10 tools: TASK-813 adds Redo
         assert_eq!(b02_chrome_display(&mut app, false), Display::None);
         assert_eq!(b02_chrome_display(&mut app, true), Display::Flex);
 
@@ -1551,7 +1542,7 @@ mod tests {
         let stop = b02_tool_entity(&mut app, &Action::Toggle);
         b02_click(&mut app, stop);
         assert_eq!(b02_mode(&app), PlayMode::Edit);
-        assert_eq!(b02_counts(&mut app), (9, 3, 3));
+        assert_eq!(b02_counts(&mut app), (10, 3, 3)); // 10 tools: TASK-813 adds Redo
 
         // Second alternation round-trip; simulation stays
         // single-stepped (exactly one tick per driven step).
@@ -1571,7 +1562,7 @@ mod tests {
         assert_eq!(b02_tick(&app), before + 3);
         b02_tap_key(&mut app, KeyCode::F5);
         assert_eq!(b02_mode(&app), PlayMode::Edit);
-        assert_eq!(b02_counts(&mut app), (9, 3, 3));
+        assert_eq!(b02_counts(&mut app), (10, 3, 3)); // 10 tools: TASK-813 adds Redo
 
         // One Tab press in Edit advances the selection exactly once.
         let selected = app.world().resource::<Studio>().selected;
