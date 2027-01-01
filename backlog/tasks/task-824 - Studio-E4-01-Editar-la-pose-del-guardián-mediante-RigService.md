@@ -1,11 +1,11 @@
 ---
 id: TASK-824
 title: Studio E4-01 | Editar la pose del guardián mediante RigService
-status: In Progress
+status: Done
 assignee:
   - mcode-goal
 created_date: '2026-12-31T17:21:00Z'
-updated_date: '2027-01-01T08:21:27Z'
+updated_date: '2027-01-01T14:00:53Z'
 labels:
   - studio-nativo
   - studio-e4-01
@@ -85,3 +85,9 @@ Reversion: git revert 8276c90 bb8ec55 sobre mcode/task-824 (o descartar la rama;
 
 ---
 <!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Receipts quick+contracts valid for HEAD 57744ea9463b tree d8651f64c36f; closed via scripts/backlog-close.mjs 2027-01-01. Receipts quick+contracts valid for HEAD 57744ea9463b tree d8651f64c36f; closed via scripts/backlog-close.mjs 2027-01-01. Integrated on origin/main 8460764: rebase 5 commits (340063d..55f3965) 0 conflictos textuales (engine-bridge conserva ambos lados: repack TASK-821 + superficie rig TASK-824; sin glue, BoneClip intacto frente a E3-01) + fixes clippy propios 35bb37f/4a394df/57744ea (FRAC_PI_4, Copy sin clone, allow too_many_arguments en rig_studio_set_rest patron wasm del repo, literal SceneDocument; ratchet native 0 nuevas, baseline intacto). Focal reejecutada en arbol unido: task824_rig_pose 9/9, task824_rig_bridge 1/1, rig_service 3/3, rig_cli 1/1, rig_parity 5/5, task762_rig_key_edit 3/3, bone_clip_preview 3/3, rig_service_path 3/3, rig_fk 5/5, rig_ik 1/1, rig_pose_atomicity 6/6, rig_studio_command 2/2, editor-model rig 79/79 y bone_clip 23/23, pin scene_cli 8/8 con editor-scene-cli fresco sha256 bbe27f2ecc8194cc. Gates bld+provider.env 127.0.0.1:18089: quick SUCCESS post-fix; contracts SUCCESS intento4 serial RUST_TEST_THREADS=1 (intento1 FAIL clippy-ratchet 5 pares nuevos propios; intento2 FAIL flake EAGAIN os 11 en lane generators con resto verde y reintento aislado generators --ignored 5/5; intento3 stages verdes con SUMMARY lane PASS pero mint rechazado por sello start caducado run-1798806365 head 55f3965, retirado sin corrida activa; intento4 PASS) con SUMMARY opensandbox-provider-tests=PASS 16/16 REAL ejecutados, nunca NOT_RUN contado como PASS. NOT_RUN declarados del implementador, nunca PASS (PARTIAL honesto): UI-R02 picking en lienzo/zoom ventana Bevy viva; UI-R07/UI-R14/UI-R15 superficie nativa (boton Base, flecha de flexion, tira de transporte; E1-03); REF-XH1; REF-XS1 boton Base nativo; Playwright de navegador (despacho ejecutado nativamente en task824_rig_bridge; promocion al RigStudioPanel no realizada); coordenadas Correr/Isla de ACEPTACION (reproducido el equivalente biped del guardian); ventana Bevy viva teclado/raton/foco/escala. Revert: git revert de los 8 commits sobre main.
+<!-- SECTION:FINAL_SUMMARY:END -->
