@@ -652,38 +652,35 @@ pub enum AssetIdentityError {
     },
 }
 
+/// Where a use search is anchored: one document/entity/component
+/// (or extension-data) location plus the needle being traced.
+struct UseSearchContext<'a> {
+    needle: &'a str,
+    scene_id: &'a str,
+    entity_id: &'a str,
+    entity_name: &'a str,
+    component_type_id: &'a str,
+}
+
 fn collect_uses_in_value(
     value: &serde_json::Value,
-    needle: &str,
-    scene_id: &str,
-    entity_id: &str,
-    entity_name: &str,
-    component_type_id: &str,
+    ctx: &UseSearchContext<'_>,
     field_path: &str,
     out: &mut Vec<AssetUse>,
 ) {
     match value {
-        serde_json::Value::String(s) if s == needle => out.push(AssetUse {
-            scene_id: scene_id.to_string(),
-            entity_id: entity_id.to_string(),
-            entity_name: entity_name.to_string(),
-            component_type_id: component_type_id.to_string(),
+        serde_json::Value::String(s) if s == ctx.needle => out.push(AssetUse {
+            scene_id: ctx.scene_id.to_string(),
+            entity_id: ctx.entity_id.to_string(),
+            entity_name: ctx.entity_name.to_string(),
+            component_type_id: ctx.component_type_id.to_string(),
             field_path: field_path.to_string(),
             matched_value: s.clone(),
         }),
         serde_json::Value::Array(items) => {
             for (i, item) in items.iter().enumerate() {
                 let path = format!("{field_path}[{i}]");
-                collect_uses_in_value(
-                    item,
-                    needle,
-                    scene_id,
-                    entity_id,
-                    entity_name,
-                    component_type_id,
-                    &path,
-                    out,
-                );
+                collect_uses_in_value(item, ctx, &path, out);
             }
         }
         serde_json::Value::Object(map) => {
@@ -693,16 +690,7 @@ fn collect_uses_in_value(
                 } else {
                     format!("{field_path}.{key}")
                 };
-                collect_uses_in_value(
-                    item,
-                    needle,
-                    scene_id,
-                    entity_id,
-                    entity_name,
-                    component_type_id,
-                    &path,
-                    out,
-                );
+                collect_uses_in_value(item, ctx, &path, out);
             }
         }
         _ => {}
@@ -719,16 +707,14 @@ pub fn find_asset_uses(documents: &[editor_model::SceneDocument], needle: &str) 
     for doc in documents {
         for entity in &doc.entities {
             for component in &entity.components {
-                collect_uses_in_value(
-                    &component.values,
+                let ctx = UseSearchContext {
                     needle,
-                    &doc.scene_id,
-                    entity.id.as_str(),
-                    &entity.name,
-                    &component.type_id.0,
-                    "",
-                    &mut out,
-                );
+                    scene_id: &doc.scene_id,
+                    entity_id: entity.id.as_str(),
+                    entity_name: &entity.name,
+                    component_type_id: &component.type_id.0,
+                };
+                collect_uses_in_value(&component.values, &ctx, "", &mut out);
             }
         }
         for instance in doc.instances.values() {
@@ -744,58 +730,52 @@ pub fn find_asset_uses(documents: &[editor_model::SceneDocument], needle: &str) 
             }
         }
         for (key, value) in &doc.extension_data {
-            collect_uses_in_value(
-                value,
+            let ctx = UseSearchContext {
                 needle,
-                &doc.scene_id,
-                "",
-                "",
-                "extension_data",
-                key,
-                &mut out,
-            );
+                scene_id: &doc.scene_id,
+                entity_id: "",
+                entity_name: "",
+                component_type_id: "extension_data",
+            };
+            collect_uses_in_value(value, &ctx, key, &mut out);
         }
     }
     out
 }
 
+/// Old/new paths plus the document/entity/component location a
+/// path rewrite is anchored at (reported in each rewritten use).
+struct PathRewriteContext<'a> {
+    old_path: &'a str,
+    new_path: &'a str,
+    scene_id: &'a str,
+    entity_id: &'a str,
+    entity_name: &'a str,
+    component_type_id: &'a str,
+}
+
 fn rewrite_path_in_value(
     value: &mut serde_json::Value,
-    old_path: &str,
-    new_path: &str,
-    scene_id: &str,
-    entity_id: &str,
-    entity_name: &str,
-    component_type_id: &str,
+    ctx: &PathRewriteContext<'_>,
     field_path: &str,
     out: &mut Vec<AssetUse>,
 ) {
     match value {
-        serde_json::Value::String(s) if s == old_path => {
-            *s = new_path.to_string();
+        serde_json::Value::String(s) if s == ctx.old_path => {
+            *s = ctx.new_path.to_string();
             out.push(AssetUse {
-                scene_id: scene_id.to_string(),
-                entity_id: entity_id.to_string(),
-                entity_name: entity_name.to_string(),
-                component_type_id: component_type_id.to_string(),
+                scene_id: ctx.scene_id.to_string(),
+                entity_id: ctx.entity_id.to_string(),
+                entity_name: ctx.entity_name.to_string(),
+                component_type_id: ctx.component_type_id.to_string(),
                 field_path: field_path.to_string(),
-                matched_value: old_path.to_string(),
+                matched_value: ctx.old_path.to_string(),
             });
         }
         serde_json::Value::Array(items) => {
             for (i, item) in items.iter_mut().enumerate() {
                 let path = format!("{field_path}[{i}]");
-                rewrite_path_in_value(
-                    item,
-                    old_path,
-                    new_path,
-                    scene_id,
-                    entity_id,
-                    entity_name,
-                    component_type_id,
-                    &path,
-                    out,
-                );
+                rewrite_path_in_value(item, ctx, &path, out);
             }
         }
         serde_json::Value::Object(map) => {
@@ -805,17 +785,7 @@ fn rewrite_path_in_value(
                 } else {
                     format!("{field_path}.{key}")
                 };
-                rewrite_path_in_value(
-                    item,
-                    old_path,
-                    new_path,
-                    scene_id,
-                    entity_id,
-                    entity_name,
-                    component_type_id,
-                    &path,
-                    out,
-                );
+                rewrite_path_in_value(item, ctx, &path, out);
             }
         }
         _ => {}
@@ -833,37 +803,33 @@ pub fn rewrite_path_references(
 ) -> Vec<AssetUse> {
     let mut out = Vec::new();
     for doc in documents.iter_mut() {
+        let scene_id = doc.scene_id.clone();
         for entity in &mut doc.entities {
             let entity_id = entity.id.as_str().to_string();
             let entity_name = entity.name.clone();
             for component in &mut entity.components {
                 let type_id = component.type_id.0.clone();
-                rewrite_path_in_value(
-                    &mut component.values,
+                let ctx = PathRewriteContext {
                     old_path,
                     new_path,
-                    &doc.scene_id.clone(),
-                    &entity_id,
-                    &entity_name,
-                    &type_id,
-                    "",
-                    &mut out,
-                );
+                    scene_id: &scene_id,
+                    entity_id: &entity_id,
+                    entity_name: &entity_name,
+                    component_type_id: &type_id,
+                };
+                rewrite_path_in_value(&mut component.values, &ctx, "", &mut out);
             }
         }
         for (key, value) in doc.extension_data.iter_mut() {
-            let scene_id = doc.scene_id.clone();
-            rewrite_path_in_value(
-                value,
+            let ctx = PathRewriteContext {
                 old_path,
                 new_path,
-                &scene_id,
-                "",
-                "",
-                "extension_data",
-                key,
-                &mut out,
-            );
+                scene_id: &scene_id,
+                entity_id: "",
+                entity_name: "",
+                component_type_id: "extension_data",
+            };
+            rewrite_path_in_value(value, &ctx, key, &mut out);
         }
     }
     out
@@ -1358,6 +1324,11 @@ pub fn plan_repack_correspondences(
             .iter()
             .map(|&i| new_sources[i].id.to_string())
             .collect();
+        let mut sorted_old = old_ids.clone();
+        let mut sorted_new = new_ids.clone();
+        sorted_old.sort();
+        sorted_new.sort();
+        let same_id_set = sorted_old == sorted_new;
         if old_idxs.len() == 1 && new_idxs.len() == 1 {
             // Unique on both sides: the correspondence is forced.
             let (oi, ni) = (old_idxs[0], new_idxs[0]);
@@ -1373,13 +1344,7 @@ pub fn plan_repack_correspondences(
             });
             old_matched[oi] = true;
             new_matched[ni] = true;
-        } else if {
-            let mut sorted_old = old_ids.clone();
-            let mut sorted_new = new_ids.clone();
-            sorted_old.sort();
-            sorted_new.sort();
-            sorted_old == sorted_new
-        } {
+        } else if same_id_set {
             // Same ID set carrying the same repeated content on both
             // sides: identity matching is the unique perfect matching.
             for &oi in old_idxs.iter() {
