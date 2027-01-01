@@ -1,9 +1,11 @@
 ---
 id: TASK-818
 title: Studio E1-02 | Colocar y ajustar una entidad desde escena, árbol e inspector
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - mcode-goal
 created_date: '2026-12-31T17:19:35Z'
+updated_date: '2027-01-01T04:45:51Z'
 labels:
   - studio-nativo
   - studio-e1-02
@@ -48,3 +50,15 @@ Entregar el cambio acotado y capturas E1, valores reabiertos y comparación del 
 - [ ] #2 Comprobar regresiones de consumidores afectados según AGENTS.md, conservar originales y documentar cómo revertir. Verificar de forma independiente el destino y los recibos aplicables antes del cierre.
 - [ ] #3 Aplicar ACEPTACION.md al tramo nativo indicado, con teclado, ratón, foco y escalado. Comparar valores antes, después y tras reabrir. El HTML solo orienta el diseño.
 <!-- DOD:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+created: 2027-01-01T04:45:51Z
+
+---
+
+Claim on branch mcode/task-818 (base f07a193=origin/main B01-B05+E1-01) in isolated worktree /var/tmp/mcode-818. Reserve: crates/editor-bevy/src/bin/play-window/studio.rs + studio_ui.rs (+ room_camera.rs view state per E1-02 ficha ambito) for place/adjust entity from scene/tree/inspector. No loader/game_plan (B04), no plugin registration (B02) beyond consumption, no playtest_app (TASK-816). CARGO_TARGET_DIR=/var/tmp/mcode-818/target TMPDIR=/var/tmp/mcode-818-tmpdir, builds via bld. No push, no close.
+
+---
+<!-- COMMENTS:END -->
