@@ -293,19 +293,15 @@ pub fn scene_asset_from_editor_scene_json(doc: &Value, logical_path: &str) -> Sc
     let exposed_properties = doc
         .get("exposed_properties")
         .map(|value| {
-            serde_json::from_value::<Vec<editor_model::scene_asset::ExposedProperty>>(
-                value.clone(),
-            )
-            .expect("exposed properties parse")
+            serde_json::from_value::<Vec<editor_model::scene_asset::ExposedProperty>>(value.clone())
+                .expect("exposed properties parse")
         })
         .unwrap_or_default();
     let metadata = doc
         .get("metadata")
         .and_then(|value| {
-            serde_json::from_value::<editor_model::scene_asset::SceneAssetMetadata>(
-                value.clone(),
-            )
-            .ok()
+            serde_json::from_value::<editor_model::scene_asset::SceneAssetMetadata>(value.clone())
+                .ok()
         })
         .unwrap_or_default();
     // Every remaining top-level key is authoring data the typed
@@ -476,7 +472,9 @@ pub fn audit_scene_asset_losses(doc: &SceneAssetDocument) -> Vec<FieldLoss> {
                 push(
                     &mut losses,
                     format!("relationships.custom:{from}->{to}"),
-                    format!("custom relationship '{name}' from '{from}' to '{to}' has no Bevy equivalent in the flat loader"),
+                    format!(
+                        "custom relationship '{name}' from '{from}' to '{to}' has no Bevy equivalent in the flat loader"
+                    ),
                     LossImpact::MandatoryBehavior,
                 );
             }
@@ -531,7 +529,10 @@ pub fn audit_scene_asset_losses(doc: &SceneAssetDocument) -> Vec<FieldLoss> {
 
     // Document extensions the spawn carries as data but cannot
     // execute: rig deformation, clip playback and placed instances.
-    if doc.extension_data.contains_key(editor_model::rig_studio::RIG_STUDIO_KEY) {
+    if doc
+        .extension_data
+        .contains_key(editor_model::rig_studio::RIG_STUDIO_KEY)
+    {
         push(
             &mut losses,
             "rig_studio".to_string(),
@@ -585,7 +586,8 @@ pub fn audit_scene_asset_losses(doc: &SceneAssetDocument) -> Vec<FieldLoss> {
         push(
             &mut losses,
             "metadata".to_string(),
-            "asset metadata (tags/timestamps/notes) is preserved; it has no World representation".to_string(),
+            "asset metadata (tags/timestamps/notes) is preserved; it has no World representation"
+                .to_string(),
             LossImpact::EditorialMetadata,
         );
     }
@@ -593,7 +595,8 @@ pub fn audit_scene_asset_losses(doc: &SceneAssetDocument) -> Vec<FieldLoss> {
     // Components the loader does not translate, grouped by type:
     // their authored behaviour does not exist in the World even
     // though the spawn report also lists each skipped occurrence.
-    let mut unsupported: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+    let mut unsupported: std::collections::BTreeMap<&str, usize> =
+        std::collections::BTreeMap::new();
     for entity in &doc.entities {
         for component in &entity.components {
             let type_id = component.type_id.as_str();
@@ -606,7 +609,9 @@ pub fn audit_scene_asset_losses(doc: &SceneAssetDocument) -> Vec<FieldLoss> {
         push(
             &mut losses,
             format!("components.unsupported:{type_id}"),
-            format!("{count} occurrence(s) of '{type_id}' have no loader translation and do not reach the World"),
+            format!(
+                "{count} occurrence(s) of '{type_id}' have no loader translation and do not reach the World"
+            ),
             LossImpact::MandatoryBehavior,
         );
     }
@@ -680,10 +685,8 @@ pub fn audit_editor_scene_json_losses(doc: &Value) -> Vec<FieldLoss> {
     let mut losses = audit_scene_asset_losses(&converted);
 
     if let Some(metadata) = doc.get("metadata")
-        && serde_json::from_value::<editor_model::scene_asset::SceneAssetMetadata>(
-            metadata.clone(),
-        )
-        .is_err()
+        && serde_json::from_value::<editor_model::scene_asset::SceneAssetMetadata>(metadata.clone())
+            .is_err()
     {
         losses.push(FieldLoss {
             field: "metadata".to_string(),
@@ -699,7 +702,10 @@ pub fn audit_editor_scene_json_losses(doc: &Value) -> Vec<FieldLoss> {
             .filter_map(|e| e.get("id").and_then(Value::as_str))
             .collect();
         for entity in entities {
-            let id = entity.get("id").and_then(Value::as_str).unwrap_or("<unknown>");
+            let id = entity
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or("<unknown>");
             if let Some(parent) = entity.get("parent").and_then(Value::as_str)
                 && !parent.is_empty()
                 && !known.contains(parent)
@@ -750,11 +756,7 @@ impl SpawnFromDoc {
             .unwrap_or_else(|| Name::new(fallback_name.to_string()));
         let transform = self.transform.unwrap_or_default();
         let spawn_x = transform.translation.x;
-        let mut entity = world.spawn((
-            name.clone(),
-            transform,
-            OriginId(origin_id.to_string()),
-        ));
+        let mut entity = world.spawn((name.clone(), transform, OriginId(origin_id.to_string())));
         // TASK-814: hidden stays hidden. The `Visible` mirror below
         // keeps the simulation snapshot shape; `Visibility::Hidden`
         // is what every renderer (Play, harness preview, player)
@@ -942,7 +944,10 @@ mod tests {
         let report = spawn_scene_asset(&mut world, &doc);
         assert_eq!(report.entity_count, 1);
         assert_eq!(report.skipped_component_count, 1);
-        assert_eq!(report.skipped_type_ids, vec![editor_model::schema::ComponentTypeId::new("mystery.Bar")]);
+        assert_eq!(
+            report.skipped_type_ids,
+            vec![editor_model::schema::ComponentTypeId::new("mystery.Bar")]
+        );
     }
 
     /// TASK-198: the authored `anchor` string reaches the spawned
@@ -1059,7 +1064,10 @@ mod tests {
         let rel = &converted.relationships[0];
         assert_eq!(rel.from_local_id.as_str(), "root_a");
         assert_eq!(rel.to_local_id.as_str(), "hand_a");
-        assert!(matches!(rel.kind, editor_model::scene_asset::RelationshipKind::Child));
+        assert!(matches!(
+            rel.kind,
+            editor_model::scene_asset::RelationshipKind::Child
+        ));
 
         assert_eq!(converted.layers.len(), 1);
         assert!(matches!(
@@ -1068,8 +1076,14 @@ mod tests {
         ));
 
         assert!(converted.extension_data.contains_key("rig_studio"));
-        let instances = converted.extension_data.get("instances").expect("instances preserved");
-        assert_eq!(instances["inst_1"]["asset_ref"], serde_json::json!("actors/hero"));
+        let instances = converted
+            .extension_data
+            .get("instances")
+            .expect("instances preserved");
+        assert_eq!(
+            instances["inst_1"]["asset_ref"],
+            serde_json::json!("actors/hero")
+        );
 
         let hand = converted
             .entities
@@ -1243,10 +1257,8 @@ mod tests {
         });
 
         let losses = audit_editor_scene_json_losses(&doc);
-        let by_field: std::collections::BTreeMap<String, LossImpact> = losses
-            .iter()
-            .map(|l| (l.field.clone(), l.impact))
-            .collect();
+        let by_field: std::collections::BTreeMap<String, LossImpact> =
+            losses.iter().map(|l| (l.field.clone(), l.impact)).collect();
 
         assert_eq!(
             by_field.get("identity.duplicate_local_id:root"),

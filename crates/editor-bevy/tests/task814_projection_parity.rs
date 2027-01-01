@@ -28,8 +28,7 @@ use editor_bevy::preview_runtime::SceneStableId;
 use editor_model::component::ComponentInstance;
 use editor_model::scene_asset::SceneAssetDocument;
 use examples_bevy_harness::loader::{
-    OriginId, audit_editor_scene_json_losses, spawn_scene_asset,
-    spawn_scene_asset_observed,
+    OriginId, audit_editor_scene_json_losses, spawn_scene_asset, spawn_scene_asset_observed,
 };
 use examples_bevy_harness::{HeadlessRunner, scene_asset_from_editor_scene_json};
 use serde_json::{Value, json};
@@ -178,10 +177,17 @@ fn same_identity_links_and_hidden_state_on_all_three_routes() {
     let expected = expected_route();
 
     // Conversion preserves structure and data (nothing emptied).
-    assert_eq!(doc.relationships.len(), 2, "both parents convert to Child links");
+    assert_eq!(
+        doc.relationships.len(),
+        2,
+        "both parents convert to Child links"
+    );
     assert_eq!(doc.layers.len(), 1, "the scene-instance layer is preserved");
     assert!(doc.extension_data.contains_key("rig_studio"));
-    assert!(doc.extension_data.contains_key("instances"), "placed instance preserved verbatim");
+    assert!(
+        doc.extension_data.contains_key("instances"),
+        "placed instance preserved verbatim"
+    );
     assert!(doc.extension_data.contains_key("animation_clips"));
 
     // Route 1 — harness loader over a bare World.
@@ -209,8 +215,7 @@ fn same_identity_links_and_hidden_state_on_all_three_routes() {
     app.world_mut()
         .insert_resource(bevy::asset::Assets::<Image>::default());
     let mut observed: Vec<Entity> = Vec::new();
-    let play_report =
-        spawn_scene_asset_observed(app.world_mut(), &doc, |id| observed.push(id));
+    let play_report = spawn_scene_asset_observed(app.world_mut(), &doc, |id| observed.push(id));
     assert_eq!(play_report.child_relationship_count, 2);
     editor_bevy::preview_runtime::project_window_sprites(app.world_mut(), &doc, &observed);
     assert_eq!(
@@ -221,7 +226,11 @@ fn same_identity_links_and_hidden_state_on_all_three_routes() {
     let stable_ids: BTreeSet<String> = app
         .world()
         .iter_entities()
-        .filter_map(|e| app.world().get::<SceneStableId>(e.id()).map(|s| s.0.clone()))
+        .filter_map(|e| {
+            app.world()
+                .get::<SceneStableId>(e.id())
+                .map(|s| s.0.clone())
+        })
         .collect();
     assert_eq!(
         stable_ids,
@@ -249,11 +258,19 @@ fn same_identity_links_and_hidden_state_on_all_three_routes() {
     // are classified, the two real parent links are not losses.
     let losses = audit_editor_scene_json_losses(&scene);
     let fields: BTreeSet<&str> = losses.iter().map(|l| l.field.as_str()).collect();
-    assert!(fields.contains("instances[inst_1]"), "instance loss named: {losses:?}");
-    assert!(fields.contains("rig_studio"), "rig loss named: {losses:?}");
-    assert!(fields.contains("layers.scene_instance:Actors"), "layer loss named: {losses:?}");
     assert!(
-        !fields.iter().any(|f| f.contains("hand_a") || f.contains("hand_b")),
+        fields.contains("instances[inst_1]"),
+        "instance loss named: {losses:?}"
+    );
+    assert!(fields.contains("rig_studio"), "rig loss named: {losses:?}");
+    assert!(
+        fields.contains("layers.scene_instance:Actors"),
+        "layer loss named: {losses:?}"
+    );
+    assert!(
+        !fields
+            .iter()
+            .any(|f| f.contains("hand_a") || f.contains("hand_b")),
         "converted parent links are carried, not losses: {losses:?}"
     );
 }
@@ -266,9 +283,7 @@ fn same_identity_links_and_hidden_state_on_all_three_routes() {
 #[test]
 fn partial_override_preserves_inherited_layer_and_fields() {
     use editor_model::scene_asset::LevelLayer;
-    use editor_model::scene_instance::{
-        ComponentOverride, ComponentOverrideStatus, SceneInstance,
-    };
+    use editor_model::scene_instance::{ComponentOverride, ComponentOverrideStatus, SceneInstance};
 
     let asset: SceneAssetDocument = serde_json::from_str(
         r#"{
@@ -364,7 +379,11 @@ fn partial_override_preserves_inherited_layer_and_fields() {
     match &asset.layers[0] {
         LevelLayer::SceneInstance(layer) => {
             assert_eq!(layer.name, "Actors");
-            assert_eq!(layer.instances.len(), 1, "inherited layer keeps its placed instance");
+            assert_eq!(
+                layer.instances.len(),
+                1,
+                "inherited layer keeps its placed instance"
+            );
         }
         other => panic!("expected scene-instance layer, got {other:?}"),
     }

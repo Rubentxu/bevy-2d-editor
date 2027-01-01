@@ -1859,8 +1859,8 @@ impl<'a> Resolver<'a> {
         // placed-instance layers it does not compose, dangling or
         // custom relationships, and rig/clip extensions.
         {
-            use editor_model::scene_asset::{LevelLayer, RelationshipKind};
             use OmissionImpact::{MandatoryBehavior, VisualDegradation};
+            use editor_model::scene_asset::{LevelLayer, RelationshipKind};
             for (index, layer) in doc.layers.iter().enumerate() {
                 let (reference, impact) = match layer {
                     LevelLayer::SceneInstance(inner) => (
@@ -1873,26 +1873,14 @@ impl<'a> Resolver<'a> {
                     LevelLayer::Auto(inner) => {
                         (format!("layers.auto:{}", inner.name), VisualDegradation)
                     }
-                    LevelLayer::IntGrid(inner) => (
-                        format!("layers.int_grid:{}", inner.name),
-                        VisualDegradation,
-                    ),
+                    LevelLayer::IntGrid(inner) => {
+                        (format!("layers.int_grid:{}", inner.name), VisualDegradation)
+                    }
                 };
                 let origin_ref = format!("layers[{index}]");
-                self.add_omission(
-                    path,
-                    &origin_ref,
-                    &reference,
-                    impact,
-                    impact,
-                    impact,
-                );
+                self.add_omission(path, &origin_ref, &reference, impact, impact, impact);
             }
-            let known: BTreeSet<&str> = doc
-                .entities
-                .iter()
-                .map(|e| e.local_id.as_str())
-                .collect();
+            let known: BTreeSet<&str> = doc.entities.iter().map(|e| e.local_id.as_str()).collect();
             for relationship in &doc.relationships {
                 let from = relationship.from_local_id.as_str();
                 let to = relationship.to_local_id.as_str();
@@ -2672,7 +2660,11 @@ mod tests {
             }"#,
         );
         let plan = build_game_plan(&store, &plan_request()).expect("plan");
-        assert!(!plan.is_blocked(), "editorial/visual losses do not block: {:?}", plan.diagnostics);
+        assert!(
+            !plan.is_blocked(),
+            "editorial/visual losses do not block: {:?}",
+            plan.diagnostics
+        );
 
         let locked = omission(&plan, "editor.Locked").expect("Locked omission");
         assert_eq!(
@@ -2751,7 +2743,10 @@ mod tests {
             .find(|d| d.origin_ref.as_deref() == Some("instances[inst_1].asset_ref"))
             .expect("blocking diagnostic names the instance field route");
         assert_eq!(diagnostic.severity, PlanDiagnosticSeverity::Error);
-        assert_eq!(diagnostic.origin_path.as_deref(), Some("scenes/main.scene.json"));
+        assert_eq!(
+            diagnostic.origin_path.as_deref(),
+            Some("scenes/main.scene.json")
+        );
 
         let omission = omission(&plan, "actors/missing").expect("instance omission");
         assert_eq!(omission.play, OmissionImpact::MandatoryBehavior);
@@ -2760,7 +2755,11 @@ mod tests {
         let preserved = store
             .read("scenes/main.scene.json")
             .expect("scene still readable after planning");
-        assert_eq!(preserved, scene.as_bytes(), "dry run never rewrites the project");
+        assert_eq!(
+            preserved,
+            scene.as_bytes(),
+            "dry run never rewrites the project"
+        );
     }
 
     /// TASK-814 AC3 (negative control): an instance of a
@@ -2796,13 +2795,19 @@ mod tests {
             .expect("logic asset");
         let plan = build_game_plan(&store, &plan_request()).expect("plan");
 
-        assert!(plan.is_blocked(), "non-composable mandatory instance must block");
+        assert!(
+            plan.is_blocked(),
+            "non-composable mandatory instance must block"
+        );
         let diagnostic = plan
             .diagnostics
             .iter()
             .find(|d| d.code == "unsupported_plugin")
             .expect("unsupported diagnostic for the logic-role instance");
-        assert_eq!(diagnostic.origin_ref.as_deref(), Some("instances[inst_2].asset_ref"));
+        assert_eq!(
+            diagnostic.origin_ref.as_deref(),
+            Some("instances[inst_2].asset_ref")
+        );
         assert!(
             diagnostic.message.contains("not instance-composable"),
             "message names the cause: {}",
@@ -2844,11 +2849,9 @@ mod tests {
         let plan = build_game_plan(&store, &plan_request()).expect("plan");
 
         assert!(
-            !plan
-                .diagnostics
-                .iter()
-                .any(|d| d.origin_ref.as_deref() == Some("instances[inst_3].asset_ref")
-                    && d.severity == PlanDiagnosticSeverity::Error),
+            !plan.diagnostics.iter().any(|d| d.origin_ref.as_deref()
+                == Some("instances[inst_3].asset_ref")
+                && d.severity == PlanDiagnosticSeverity::Error),
             "resolvable instance must not block: {:?}",
             plan.diagnostics
         );
@@ -2879,7 +2882,9 @@ mod tests {
             .expect("empty entity list is diagnosed at its field route");
         assert_eq!(diagnostic.kind, PlanDiagnosticKind::SemanticLoss);
         assert!(
-            diagnostic.message.contains("does not count as shipped content"),
+            diagnostic
+                .message
+                .contains("does not count as shipped content"),
             "{}",
             diagnostic.message
         );
@@ -2906,8 +2911,14 @@ mod tests {
 
         let mut value = serde_json::to_value(&plan).expect("plan serializes");
         assert!(value.get("omissions").is_some(), "omissions are reported");
-        value.as_object_mut().expect("plan object").remove("omissions");
+        value
+            .as_object_mut()
+            .expect("plan object")
+            .remove("omissions");
         let legacy: GamePlan = serde_json::from_value(value).expect("legacy payload parses");
-        assert!(legacy.omissions.is_empty(), "absent omissions default to empty");
+        assert!(
+            legacy.omissions.is_empty(),
+            "absent omissions default to empty"
+        );
     }
 }
