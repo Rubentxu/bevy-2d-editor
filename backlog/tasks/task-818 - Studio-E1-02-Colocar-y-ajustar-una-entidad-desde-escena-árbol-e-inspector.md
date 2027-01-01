@@ -1,11 +1,11 @@
 ---
 id: TASK-818
 title: Studio E1-02 | Colocar y ajustar una entidad desde escena, árbol e inspector
-status: In Progress
+status: Done
 assignee:
   - mcode-goal
 created_date: '2026-12-31T17:19:35Z'
-updated_date: '2027-01-01T05:06:16Z'
+updated_date: '2027-01-01T06:05:44Z'
 labels:
   - studio-nativo
   - studio-e1-02
@@ -82,3 +82,9 @@ Integration notes: TASK-816 overlap NONE (verified read-only: origin/main..mcode
 
 ---
 <!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Receipts quick+contracts valid for HEAD e0379679c1ef tree bb2d5d1562be; closed via scripts/backlog-close.mjs 2027-01-01. Integrated on origin/main 1f55e7e (rebase 3 commits 8d371b2..e037967, 0 conflicts; product diff studio.rs/studio_ui.rs/room_camera.rs identical to pre-rebase, B01-B06+E1-01 additive union). Focal re-run on final tree: play-window bin 81/81 (71 base + 8 e102_* + 2 room_camera; b02 counts (33,5,3) and player-only (0,0,0) asserts green), clippy 0 new in studio_ui.rs/room_camera.rs (studio.rs keeps 4 pre-existing TASK-817 test-only findings; contracts clippy-ratchet green), rustfmt clean, served inventory 139 total / 86 editor-cli golden sha256 70232277 intact, window smoke RE-RUN on rebased tree (real Wayland window created and alive at timeout 124, recents only in tmpdir, examples untouched). Gates bld+provider.env (127.0.0.1:18089): quick SUCCESS attempt1 and contracts SUCCESS attempt1 serial RUST_TEST_THREADS=1 under load, SUMMARY opensandbox-provider-tests=PASS 16/16 REAL executed=16 notRun=0. Domain by AC (dispatch-level twins): AC1 PARTIAL (PNG drop under resources/ with IHDR-sized PlatformCollider, save/reopen, undo/redo remove/restore PASS dispatch; live drop point/gestures NOT_RUN), AC2 PASS dispatch (muelle six entities, player -270,-116 -> -254,-116 both coords at undo/redo/reopen, one history unit per typed field), AC3 PARTIAL (draw-order raise/lower persists with live Z, per-document selection+view restore dispatch; two themes/200% scale/real screen reader NOT_RUN), AC4 PASS dispatch (panel-hover blocks canvas pick), AC5 PARTIAL (typed X -270->-254, cancelled drag, one tx, no per-tick tree rebuild dispatch; inspector/selection captures 1280x800 and 1440x900 NOT_RUN), AC6 OPEN per its own rule (INT-E1-02 dispatch PASS, live rows NOT_RUN). NOT_RUN declared expressly, never counted PASS: live pointer/keyboard gestures in Wayland window (dispatch proven, no blind injection); exact drop point (Bevy 0.20.1 DroppedFile carries no position, cursor fallback); zoom wheel and percent readout, ruler labels, minimap UI-S07 not built, image thumbnails (PNG-name labels), px size without textures, rotation shown but not keyboard-editable, 1280/1440 captures by scale/theme, real screen reader; live portions of UI-C09/C10/C11/C12, UI-S01/S02/S03/S04/S06/S10/S11, REF-XD1 focus tour, and E1-01 carry-over UI-C02/C03/C04/C06/C07/C08 as declared by implementer. Revert: git revert e037967 1c55b25 (8d371b2 claim board-only). Worktree/branch left intact; tmpdirs: /var/tmp/mcode-818 (worktree+target), /var/tmp/mcode-818-tmpdir (TMPDIR, alsa-shim, logs).
+<!-- SECTION:FINAL_SUMMARY:END -->
