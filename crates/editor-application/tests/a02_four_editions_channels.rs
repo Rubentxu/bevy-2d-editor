@@ -668,7 +668,7 @@ fn move_entity_equivalent_across_channels() {
     let got = cli_ok(&[
         "entity-get",
         "--project-dir",
-        &pd4.to_str().unwrap().to_string(),
+        pd4.to_str().unwrap(),
         "--path",
         SCENE,
         "--id",
@@ -1050,7 +1050,7 @@ fn file_clip_markers(pd: &Path, clip: &str) -> Vec<Value> {
     let listed = cli_ok(&[
         "anim-clip-list",
         "--project-dir",
-        &pd.to_str().unwrap().to_string(),
+        pd.to_str().unwrap(),
         "--path",
         SCENE,
     ]);
@@ -1215,7 +1215,7 @@ fn rig_rev_of(pd: &Path) -> String {
     cli_ok(&[
         "rig-get",
         "--project-dir",
-        &pd.to_str().unwrap().to_string(),
+        pd.to_str().unwrap(),
         "--path",
         SCENE,
     ])["rig"]["rig_revision"]
