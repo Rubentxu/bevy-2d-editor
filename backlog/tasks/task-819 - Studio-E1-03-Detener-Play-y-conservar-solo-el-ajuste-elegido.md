@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@mcode-goal'
 created_date: '2026-12-31T17:19:49Z'
-updated_date: '2027-01-01T23:27:41Z'
+updated_date: '2027-01-01T23:40:47Z'
 labels:
   - studio-nativo
   - studio-e1-03
@@ -96,6 +96,14 @@ created: 2027-01-01T23:27:41Z
 ---
 
 Claim R07 visual-structure lane on branch mcode/task-819 (base 029de8d=origin/main tras fetch; el encargo citaba 0bc026d, ya superado por #309) in isolated worktree /var/tmp/mcode-819. Reserva: crates/editor-bevy/src/bin/play-window/studio_ui.rs (layout en flujo: pestañas de espacio 1-4 como recurso local ActiveSpace sin tocar el enum Action, barras sin solape, inspector lateral, tira de recursos acotada) y solo si es imprescindible el tamaño inicial de ventana en play-window.rs. PROHIBIDO studio.rs (lane de borradores en paralelo: se consume su API existente; si hiciera falta una Action nueva, parada y reporte). Sin cerrar: la aceptación exige superficie native-studio en ventana real (obligación INT-E103-live). Sin push. TMPDIR=/var/tmp/mcode-819-tmpdir, builds con bld, CARGO_TARGET_DIR=$PWD/target.
+
+---
+
+created: 2027-01-01T23:40:47Z
+
+---
+
+Evidencia lane visual R07 en mcode/task-819 (claim 8fcd615, feat fdaf107, base 029de8d). Sin push, sin cierre: INT-E103-live sigue pendiente en ventana real. Cambios solo en studio_ui.rs (+tamaño inicial 1280x800 en play-window.rs); studio.rs intacto. Layout en flujo (raíz columna: barra superior con pestañas, fila media jerarquía|lienzo|inspector, tira de recursos acotada), ActiveSpace local con Digit1-4 y clics de pestaña sin tocar el enum Action; espacios 2-4 cáscaras navegables; conteos Tool/Chrome/Label (35,5,3) conservados. Tests: bld rust cargo test -p editor-bevy --bin play-window = 92 passed 0 failed (90 baseline + 2 space_tests nuevos: mapeo de dígitos y dispatch tecla/clic con selección conservada y negativo en Playing). rustfmt limpio en studio_ui.rs; cargo check con 0 warnings en studio_ui.rs. Clippy del binario NOT_RUN: aborta antes en error deny preexistente de editor-model (atlas), mismo bloqueo ya registrado en lanes previas; no se tocó ese fichero. Ventana real NOT_RUN motivo exacto: no hay binario Xvfb en esta máquina (solo /usr/libexec/Xorg del sistema y sin directorio de drivers dummy); xdotool e import sí existen, pero la sesión real DISPLAY=:0 no se condujo para no secuestrar el escritorio del operador. Pendiente para la assessment nativa: capturas Xvfb a 1280x800 y 1440x900 pulsando 1-4 y clicando Edit X, Prev y Next. Riesgo residual fuera de reserva: room_camera fit solo reserva 24px horizontales, así que los paneles laterales nuevos pueden tapar los bordes de salas anchas (corrección en lane de cámara, no aquí). TMPDIR=/var/tmp/mcode-819-tmpdir, CARGO_TARGET_DIR=$PWD/target, shim alsa copiado a target/alsa-shim.
 
 ---
 <!-- COMMENTS:END -->

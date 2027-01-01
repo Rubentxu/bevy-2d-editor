@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@mcode-goal'
 created_date: '2026-12-31T17:18:00Z'
-updated_date: '2027-01-01T23:27:42Z'
+updated_date: '2027-01-01T23:40:48Z'
 labels:
   - studio-nativo
   - studio-b02
@@ -96,6 +96,14 @@ created: 2027-01-01T23:27:42Z
 ---
 
 Claim R07 composición B02 en la misma rama mcode/task-819 (worktree /var/tmp/mcode-819, base 029de8d): misma reserva studio_ui.rs (+ventana en play-window.rs si imprescindible), sin tocar studio.rs ni dominio. Obligación INT-B02-live (native-studio): no se cierra sin ventana real verificada; dispatch/headless previo se conserva como evidencia de su superficie. Sin push.
+
+---
+
+created: 2027-01-01T23:40:48Z
+
+---
+
+Evidencia lane visual R07 (misma rama mcode/task-819, commits 8fcd615+fdaf107): la composición en flujo de studio_ui.rs y el recurso local ActiveSpace sostienen la obligación INT-B02-live en su mitad dispatch (b02_* verdes dentro de 92 passed, conteos 35/5/3 intactos, control inactivo en Playing verificado también para dígitos/pestañas en space_tests). Ventana real NOT_RUN: sin binario Xvfb en esta máquina (solo Xorg del sistema sin drivers dummy); xdotool presente pero sin display aislado que conducir y sin tocar la sesión real :0. Sin cierre: INT-B02-live exige superficie native-studio verificada. Sin push.
 
 ---
 <!-- COMMENTS:END -->
