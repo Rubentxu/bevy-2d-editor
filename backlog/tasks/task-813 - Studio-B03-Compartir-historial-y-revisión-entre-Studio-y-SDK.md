@@ -1,11 +1,11 @@
 ---
 id: TASK-813
 title: Studio B03 | Compartir historial y revisión entre Studio y SDK
-status: In Progress
+status: Done
 assignee:
   - mcode-goal
 created_date: '2026-12-31T17:18:14Z'
-updated_date: '2027-01-01T00:00:51Z'
+updated_date: '2027-01-01T01:45:39Z'
 labels:
   - studio-nativo
   - studio-b03
@@ -67,3 +67,9 @@ Evidence B03 (branch mcode/task-813, commits a6b0945 claim, bb81b60 feat, 4ae50a
 
 ---
 <!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Receipts quick+contracts valid for HEAD f1ab951bc2bb tree eef9842aa089; closed via scripts/backlog-close.mjs 2027-01-01. Integrated on origin/main 610911d (rebase 4 commits 36d2501..b07ce19, 0 textual conflicts in studio.rs/studio_ui.rs; additive union verified by tests preserving B02 composition gates + B03 ChangeSetService/gesture/typed-conflict). Focal re-run on joined tree: play-window bin 63/63 incl studio::tests 13 (B01 5 + B02 b02_* 4 + B03 cross 4: drag_is_one_shared_transaction_sdk_undo_redo_studio_reflects, gesture_cancel_restores_without_revision_history_or_bytes, stale_writer_conflict_leaves_file_and_derived_untouched, two_independent_resources_keep_their_changes); union fix f1ab951: b02 tool counts 9->10 for Redo button, dead Select removed and Quit routes CancelGesture (clippy 0 in studio.rs/studio_ui.rs); served inventory 139/86 golden sha256 70232277 intact, sprite.compose_export+atlas.pack present. Gates bld+provider.env: quick SUCCESS (attempt1 esbuild missing -> npm ci in frontend; expired stamp retired and full re-run) and contracts SUCCESS attempt1 with SUMMARY opensandbox-provider-tests=PASS 16/16 REAL executed=16 notRun=0, never counted NOT_RUN as pass. NOT_RUN express (never PASS): live keyboard/pointer in Wayland window NOT_RUN (dispatch-level verified, no blind injection into operator live session); UI-C13 paint-a-stroke half NOT_RUN (no native painting yet); UI-C14/C15 visual dimming states unverified live NOT_RUN. Revert: git revert f1ab951 b07ce19 846dcb7 745dab8 (36d2501 claim only).
+<!-- SECTION:FINAL_SUMMARY:END -->
