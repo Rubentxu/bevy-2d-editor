@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - mcode-goal
 created_date: '2026-12-31T17:18:28Z'
-updated_date: '2026-12-31T23:47:06Z'
+updated_date: '2027-01-01T00:09:17Z'
 labels:
   - studio-nativo
   - studio-b04
@@ -56,6 +56,15 @@ created: 2026-12-31T23:47:06Z
 ---
 
 Claim: mcode-goal on branch mcode/task-814 from origin/main bb792a3. Scope: harness loader productive path, game_plan omission classification, document-to-World matrix. Reserve: examples-bevy-harness loader, game_plan, native_sprite_projection consumption only. No push/merge/close.
+
+---
+
+author: mcode-goal
+created: 2027-01-01T00:09:16Z
+
+---
+
+Implementation candidate on mcode/task-814 (base bb792a3): 4798cf5 harness loader (OriginId, Child hierarchy by local_id, Visibility::Hidden, conversion preserves parents/layers/rig/instances, per-field audit), 510358d game_plan per-destination omissions + mandatory-instance negative controls, 9b94445 cross-route parity test (Play/harness/player, homonym roots, partial override), 73e1e51 fmt. Evidence per AC in docs/studio-consolidacion/paridad/B04.md (INT-B04). Focal tests PASS: loader 10, game_plan 9, parity 2; regressions: editor-application lib 218, gameplay-runtime 104, player_presentation 16, task569 2, bsn_codegen 4, play_scene_bsn 2. NOT_RUN: PipelineK gates (supervisor), GPU/offscreen ignored suites, BSN pixel proof, runtime instance composition/rig execution (classified, not faked). No push/merge/close; verifier must contrast independently.
 
 ---
 <!-- COMMENTS:END -->
