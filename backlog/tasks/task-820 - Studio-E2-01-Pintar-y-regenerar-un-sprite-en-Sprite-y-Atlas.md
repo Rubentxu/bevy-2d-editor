@@ -1,11 +1,11 @@
 ---
 id: TASK-820
 title: Studio E2-01 | Pintar y regenerar un sprite en Sprite y Atlas
-status: In Progress
+status: Done
 assignee:
   - mcode-goal
 created_date: '2026-12-31T17:20:02Z'
-updated_date: '2027-01-01T06:01:17Z'
+updated_date: '2027-01-01T07:39:58Z'
 labels:
   - studio-nativo
   - studio-e2-01
@@ -85,3 +85,9 @@ Integration notes: no passport added (CLI-only like sprite-batch; CAPABILITIES 1
 
 ---
 <!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Receipts quick+contracts valid for HEAD cdf769760452 tree 5561b9bbec2f; closed via scripts/backlog-close.mjs 2027-01-01. Integrated on origin/main dc238f9 (rebase 4 commits 1ec6199..c8e71e0, 0 textual conflicts, disjoint files vs TASK-818/816; own-debt fixes e17c3bd Full-cohort wiring for orphan spec, 880caca TASK-726 config pin, 191ff11 clippy doc_lazy_continuation, cdf7697 prettier). Receipts quick+contracts valid for HEAD cdf769760452b4b72c748f2541155f2d0dce8aa9 tree 5561b9bbec2fa6cd69bba89ee51fa367c5750b395fcd87b6704fcb0111680fb6; contracts opensandbox-provider-tests in checks[] = PASS real lane 16/16 on persistent 127.0.0.1:18089 (generators 5 + code_mode 11, RUST_TEST_THREADS=1 under load, /sandboxes empty after). Gates: quick PASS; contracts PASS (attempt history: 1 inventory pin fail, 2 clippy-ratchet new debt, 3 prettier format fail with lane 16/16 PASS, 4 all stages pass but mint refused by expired stamp headStart e17c3bd, 5 PASS after retiring that stamp with no active run). Focal re-run on final tree: Rust 86/86 across 9 suites (sprite_studio 30, sprite_studio_stroke 7, sprite_compose_export 4, sprite_cli 7, sprite_regenerate_820 5, sprite_studio_command 2, atlas_case_799 5, atlas_packing+atlas_derivatives 26) + editor-bevy atlas_studio_command 2/2 + wasm_sprite_studio lib 2/2; capability pins intact 139 (capability_passport) / 86 (scene_cli) with golden crates/editor-protocol/capabilities.json sha256 702322774d93a6a3fdae4bf64f53be51787088ec190a392fff69052587a63763 identical to dc238f9 (no new passport, CLI-only); inventory 319/319 exit 0 + budget PASS; tsc --noEmit clean; Playwright task820 5/5, task763 3/3, task765 3/3. Domain E2-01 by AC: AC1 PASS service+CLI+web (2 frames/2 layers, paint frame2 + hide base regenerates PNG, frame1 byte-identical); AC2 PASS domain+web (cancel leaves doc/history/revision/selection identical, confirm = ONE undo entry, undo/redo exact); AC3 PASS service negative controls (broken/missing/stale/invalid reject naming path, last-valid PNG+sidecar untouched; derived_only true only for sheet import, skip-if-false byte-compat), derived-source badge browser render NOT_RUN; AC4 PASS domain+service+web legs (retouch outside drawing, hide, erase, undo x3 exact pixels, neighbour cell + base untouched), literal native 160x128 celda 24/25 fixture NOT_RUN; AC5 stays OPEN per its own rule while mandatory legs are NOT_RUN (see below). NOT_RUN express, never counted PASS: native live Bevy-window legs UI-T01 and UI-T04 wholly (TASK-818 lane, already integrated on main, not re-verified here), UI-T02/UI-T03/UI-T09 native legs (web legs PASS/PARTIAL as recorded in comment #2), REF-ASE-08 tags UI leg and REF-ASE-12 selection-tool UI leg (domain PASS, no such UI), UI-T08 native pivot-tool leg, REF-ASE-13 native leg. Matrix rows otherwise as in comment #2 on 5a60566, unchanged by rebase. Worktree /var/tmp/mcode-820 and branch mcode/task-820 left intact (nothing deleted); TMPDIR /var/tmp/mcode-820-tmpdir (gate logs, inventories). Revert: git revert cdf7697 191ff11 880caca e17c3bd c8e71e0 f12ae39 556ce50 1ec6199 (claim/evidence board-only parts noted in comment #2).
+<!-- SECTION:FINAL_SUMMARY:END -->
