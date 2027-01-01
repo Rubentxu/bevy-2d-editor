@@ -109,9 +109,9 @@ PLAYER_BIN="$(find_bin "${PLAY_WINDOW_BIN:-}" play-window)"
 for pair in "scene-cli:$SCENE_CLI" "build-cli:$BUILD_CLI" "game-plan-cli:$PLAN_CLI" "play-window:$PLAYER_BIN"; do
   nm="${pair%%:*}"; pp="${pair#*:}"
   if [ -n "$pp" ]; then
-    report PASS ac1-candidate-$nm "present sha256=$(sha256sum "$pp" | awk '{print substr($1,1,16)}') profile=$(case "$pp" in */release/*) echo release;; *) echo debug;; esac)"
+    report PASS "ac1-candidate-$nm" "present sha256=$(sha256sum "$pp" | awk '{print substr($1,1,16)}') profile=$(case "$pp" in */release/*) echo release;; *) echo debug;; esac)"
   else
-    report NOT_RUN ac1-candidate-$nm "binary missing (build: cargo build -p editor-bevy/editor-application)"
+    report NOT_RUN "ac1-candidate-$nm" "binary missing (build: cargo build -p editor-bevy/editor-application)"
   fi
 done
 export EDITOR_GAME_PLAN_CLI="$PLAN_CLI"
