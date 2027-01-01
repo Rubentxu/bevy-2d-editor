@@ -1,11 +1,11 @@
 ---
 id: TASK-817
 title: Studio E1-01 | Crear y recuperar un proyecto desde Escena
-status: Done
+status: To Do
 assignee:
   - mcode-goal
 created_date: '2026-12-31T17:19:17Z'
-updated_date: '2027-01-01T04:42:42Z'
+updated_date: '2027-01-01T22:23:23Z'
 labels:
   - studio-nativo
   - studio-e1-01
@@ -76,6 +76,18 @@ Evidence by criterion (dispatch-level headless twins; bld rust, CARGO_TARGET_DIR
 - AC5 OPEN per its own rule: INT-E1-01 dispatch PASS but live-window portion NOT_RUN. UI-C01 PARTIAL (title already names project/scene + dirty marker; single-tool orientation moot). UI-C02 NOT_RUN (four spaces/tabs 1-4 not built; E2/E3/E4 scope). UI-C03 NOT_RUN (no side panels, no 1280/1440/125% captures). UI-C04 NOT_RUN (visual states uncompared live). UI-C05 PARTIAL (e101_help_blocks_canvas_shortcuts PASS dispatch+key-message: F5/arrows inert under help, positive control after close; help is status text, no dialog widget). UI-C06 NOT_RUN (no authoring text fields exist; Tab still selects next entity). UI-C07 NOT_RUN (joint clip/bone selection absent, E3/E4). UI-C08 NOT_RUN (no per-document camera framing state yet).
 
 Runs: cargo test -p editor-bevy --bin play-window = 71 passed (63 baseline + 8 new e101_*), 0 failed. Clippy focal: 0 warnings in studio.rs/studio_ui.rs. rustfmt clean on both files. Integration notes: B02 tool counts updated 10->14 (4 asserts, new buttons); B03 stale-writer file inventory now excludes the .draft.json sidecar (its scene/derived claims unchanged, asserted in-code); B04 files untouched (create writes minimal project.json; game_plan classification of empty projects remains B04 lane). Recents store paths as given (relative CLI paths stay relative). NOT_RUN express: live Wayland keyboard/pointer/keys, first-open recording, file-dialog path entry, scale/resolution captures. Revert: git revert 4c4c87e. Tmpdirs: /var/tmp/mcode-817 (worktree+target), /var/tmp/mcode-817-tmpdir (TMPDIR, recents-test.json, window-smoke.log).
+
+---
+
+created: 2027-01-01T22:23:23Z
+
+---
+
+Reapertura R07 (1 ene 2027, candidato mcode/r07-reopen sobre 3a99883, sin push ni cierre). Veredicto de falsificación: el cierre previo no es autenticable sin evidencia de ejecución original; nunca «descartada» — la evidencia dispatch/headless/tests conservada sigue valiendo en su propia superficie y no se reescribe historial alguno.
+Integración técnica: crear/recuperar proyecto probado en dispatch/headless más salida normal/reapertura de ficheros; no acredita gestos de ventana. Aceptación funcional (paridad.csv, E1-01): UI-C01 PARCIAL, UI-C02 FALLO, UI-C03 FALLO, UI-C04 PARCIAL, UI-C05 PARCIAL, UI-C06 BLOQUEADO, UI-C07 BLOQUEADO, UI-C08 BLOQUEADO; AC5 abierto por su regla. Incluye la incidencia de borrador recuperado con inspector ≠ dibujo y borrador de edición deshecha ofrecido al reabrir (LEEME R07). Certificación: pendiente en ventana real; dimensiones de ventana: visible, teclado, estado, efecto, persistencia.
+```delivery-obligations
+{"schemaVersion": 1, "taskId": "TASK-817", "obligations": [{"id": "UI-C01", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-C02", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-C03", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-C04", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-C05", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-C06", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-C07", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-C08", "mandatory": true, "requiredSurface": "native-studio"}]}
+```
 
 ---
 <!-- COMMENTS:END -->

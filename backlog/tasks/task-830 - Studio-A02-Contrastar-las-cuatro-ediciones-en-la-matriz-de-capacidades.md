@@ -1,11 +1,11 @@
 ---
 id: TASK-830
 title: Studio A02 | Contrastar las cuatro ediciones en la matriz de capacidades
-status: Done
+status: To Do
 assignee:
   - mcode-goal
 created_date: '2026-12-31T17:22:23Z'
-updated_date: '2027-01-01T19:08:39Z'
+updated_date: '2027-01-01T22:23:43Z'
 labels:
   - studio-nativo
   - studio-a02
@@ -80,6 +80,18 @@ created: 2027-01-01T18:23:28Z
 ---
 
 Integración sobre origin/main d797610 (D02/D03 ya integrados): rebase limpio de los 4 commits (claim d492e8c→0311ea7, harness 2e6b7ee→b3cfaa8, INT-A02 3b236d9→8fe7b2e, evidencia d2e12af→9e950f5), sin conflictos. Pata F9/jugador E1/E3/E4 re-ejecutada PASS antes del cierre: gate D02 d02_ 6/6 + game_build 10/10; sonda en tmpdir: proyecto con E1 x=42 + E3 paso@250 + E4 clave chest 0.23 exportado con editor-build-cli build (exit 0, BUILD-INFO a625f4e9 sin rutas absolutas), escena enviada conserva los tres efectos, export+verify files_verified=7, jugador separado headless desde cwd=/ RESULT outcome=playing ticks=4 idéntico a fuente (entradas R,R,J,.). Evidencia INT-A02 actualizada en el commit docs propio junto a este comentario. Focal A02 sobre árbol unido, binarios frescos, RUST_TEST_THREADS=1: a02_four_editions_channels 7/7, a01_revision_clients 4, capability_channels_793 4, atlas_case_799 5, sprite_compose_export 4, rig_cli 1, rig_parity 5, logic_animation_cli 5, editor-protocol 31. NOT_RUN restantes declarados (AC5 abierto por su regla, como D02/D03): ventana Bevy viva (gestos, pulsación F9 viva, cámara), WebMCP en navegador, Code Mode en sandbox (lane contracts), escalado 125-200%; plantilla F9 debug no release.
+
+---
+
+created: 2027-01-01T22:23:43Z
+
+---
+
+Reapertura R07 (1 ene 2027, candidato mcode/r07-reopen sobre 3a99883, sin push ni cierre). Veredicto de falsificación: el cierre previo no es autenticable sin evidencia de ejecución original; nunca «descartada» — la evidencia dispatch/headless/tests conservada sigue valiendo en su propia superficie y no se reescribe historial alguno.
+Reapertura acotada a obligaciones vivas confirmadas en la propia ficha (sin filas en paridad.csv): Integración técnica: contraste por canal en dispatch/catálogos probado (a02 7/7, pata F9/jugador PASS); AC1-AC4 PASS en dispatch se conservan. Aceptación funcional: AC5 abierto por su regla ante filas vivas NOT_RUN (ventana Bevy viva: gestos/F9/cámara; WebMCP en navegador; escalado 125-200%). Certificación: pendiente solo en esas patas; superficies exigidas por obligación abajo (nativa ≠ web). Nota H1 (búsqueda R07): en /var/tmp/paridad-07-audit «paquete 05» nombra el laboratorio Bevy UI+Feathers y el HTML de referencia (LEEME.md, datos/html.md, datos/laboratorio.md), sin listado de «28 ampliaciones» (0 coincidencias), sin UI01 (0) y con UI02 solo como falso positivo en blob codificado del HTML; en el repo paquete 05/UI01/UI02/28 ampliaciones = 0 y MATRIZ.csv (178 filas, 73 Ausente) mapea todo a tareas 811-831: no procede tarea nueva.
+```delivery-obligations
+{"schemaVersion": 1, "taskId": "TASK-830", "obligations": [{"id": "AC5-window-live", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "AC5-webmcp-browser", "mandatory": true, "requiredSurface": "web"}]}
+```
 
 ---
 <!-- COMMENTS:END -->

@@ -1,11 +1,11 @@
 ---
 id: TASK-823
 title: Studio E3-02 | Vincular el clip de Stanley al atlas
-status: Done
+status: To Do
 assignee:
   - mcode-goal
 created_date: '2026-12-31T17:20:43Z'
-updated_date: '2027-01-01T12:19:47Z'
+updated_date: '2027-01-01T22:23:38Z'
 labels:
   - studio-nativo
   - studio-e3-02
@@ -65,6 +65,18 @@ created: 2027-01-01T07:52:17Z
 ---
 
 Evidencia por criterio (candidato mcode/task-823, commits 3d5f890 feat + claim; base origin/main dc238f9). Dominio en crates/editor-bevy/src/native_sprite_projection.rs (seccion TASK-823), sin tocar studio.rs/play-window (E1-03), nucleo de clips E3-01 (solo consumo de AnimationClip/assign existentes) ni atlas_repack E2-02 (solo geometria de celdas UI-T04). AC1 PASS dominio: 4 salas con stanley.png sin clip detectadas (player), enlazadas a Correr (movimiento.png celdas 24-35, paso@0), guardadas y reabiertas con binding+definicion intactos (e302_detects_four_unlinked_rooms_links_and_reopens). AC2 PASS dominio/sistema: preview headless == jugador puro en ticks 0/3/35/36, marcador en 2o cuadro, undo restaura secuencia exacta, proyeccion con celda 24 y pivote autoral (fix Anchor en proyeccion nativa, antes descartado). AC3 PASS: desconectar senala actor+editor.Sprite2D.clip; pieza irregular (frame fuera de 1280x2176) y pieza cero bloquean run_clip_export_blockers sin perder la fuente. AC4 PASS: indices 0/1/11/0 a ticks 0/3/35/36; paso una vez por vuelta (600ms), nunca al cargar ni al buscar, sin duplicados en pausa. AC5 ABIERTO (honesto): UI-S13/UI-S14/REF-TP-10/REF-SPI-03/INT-E3-02 PASS en dominio/sistema/proyeccion; REF-OT-02 NOT_RUN (retorno Actor/Sala en studio_ui.rs, territorio E1-03) mantiene el criterio abierto segun la ficha. NOT_RUN declarado: ventana Bevy viva (teclado/raton/foco/escala/capturas, DoD3), exportador real (puerta de dominio solamente), invalidacion tras reempaquetar E2-02, historia Studio (sin comando de clips en el kernel; undo de dominio con payloads). Comandos con bld + CARGO_TARGET_DIR/TMPDIR propios: e302 7/7, editor-bevy --lib 663 passed/1 ignored, editor-model animation_clip 30/30, clippy sin hallazgos en el archivo, rustfmt solo en el archivo. Detalle por ID en docs/studio-consolidacion/paridad/E3-02.md (seccion Evidencia TASK-823). Revert: git revert 3d5f890. Riesgos de integracion: solape textual con E3-01 en native_sprite_projection.rs (su parsing por entradas vs nuestro Anchor+seccion anexa, zonas distintas) y con E2-01/E2-02 solo por consumo de geometria; union para rebase en el integrador. Tmpdirs: /var/tmp/mcode-823 (worktree+target+alsa-shim), /var/tmp/mcode-823-tmpdir (TMPDIR). Estado: PARTIAL (AC5 abierto por REF-OT-02 NOT_RUN); tarea queda In Progress, sin cierre ni push.
+
+---
+
+created: 2027-01-01T22:23:38Z
+
+---
+
+Reapertura R07 (1 ene 2027, candidato mcode/r07-reopen sobre 3a99883, sin push ni cierre). Veredicto de falsificación: el cierre previo no es autenticable sin evidencia de ejecución original; nunca «descartada» — la evidencia dispatch/headless/tests conservada sigue valiendo en su propia superficie y no se reescribe historial alguno.
+Integración técnica: vínculo Stanley-atlas probado en servicio/jugador separado; transporte en ventana no ejercitable. Aceptación funcional (paridad.csv): UI-S13 PARCIAL, UI-S14 BLOQUEADO; AC5 abierto por su regla. Certificación: pendiente en ventana real; dimensiones de ventana: visible, estado, efecto.
+```delivery-obligations
+{"schemaVersion": 1, "taskId": "TASK-823", "obligations": [{"id": "UI-S13", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-S14", "mandatory": true, "requiredSurface": "native-studio"}]}
+```
 
 ---
 <!-- COMMENTS:END -->

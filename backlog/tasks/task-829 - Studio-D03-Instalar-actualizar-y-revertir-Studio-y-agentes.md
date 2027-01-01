@@ -1,11 +1,11 @@
 ---
 id: TASK-829
 title: Studio D03 | Instalar, actualizar y revertir Studio y agentes
-status: Done
+status: To Do
 assignee:
   - mcode-goal
 created_date: '2026-12-31T17:22:10Z'
-updated_date: '2027-01-01T18:15:11Z'
+updated_date: '2027-01-01T22:23:42Z'
 labels:
   - studio-nativo
   - studio-d03
@@ -64,6 +64,18 @@ created: 2027-01-01T10:24:33Z
 ---
 
 Evidencia 829 (candidato mcode/task-829: 6d4f98e claim, 1767dc2 impl, e3d156d paridad): bateria scripts/test-native-studio-supply.sh 81 PASS / 0 FAIL / 1 NOT_RUN en perfiles env -i sin Node/Cargo. AC2/AC3/AC4 PASS (editar copia fuera del payload conservada en update/rollback/uninstall; sidecar, COPY-RECEIPT y symlink rechazados con la anterior viva; paquete real de package-native-studio.sh instalado en segundo perfil limpio con doctor PASS). AC1 PASS salvo ventana Bevy viva NOT_RUN (sin DISPLAY/Wayland inyectable, rc=101): jugador real --help y ejemplo LUMI headless RESULT win ticks=37 desde cwd=/, scene-cli list/create y sdk-server NDJSON sin GUI, MCP solo tras spawn (initialize/ping) y ausente antes/despues. AC5: evidencia INT-D03 en docs/studio-consolidacion/paridad/D03.md; AC1/AC5 quedan abiertos por la fila NOT_RUN. Regresion web sintetica PASS (install/doctor-gate/hash-roto/uninstall); test-install-user/test-update-rollback/604 NOT_RUN sin candidato real en dist/. Sin push/merge/cierre; gates PipelineK para el supervisor.
+
+---
+
+created: 2027-01-01T22:23:42Z
+
+---
+
+Reapertura R07 (1 ene 2027, candidato mcode/r07-reopen sobre 3a99883, sin push ni cierre). Veredicto de falsificación: el cierre previo no es autenticable sin evidencia de ejecución original; nunca «descartada» — la evidencia dispatch/headless/tests conservada sigue valiendo en su propia superficie y no se reescribe historial alguno.
+Reapertura acotada a obligaciones vivas confirmadas en la propia ficha (sin filas en paridad.csv): Integración técnica: instalación/actualización/reversión en perfiles desechables probada (81 PASS); AC2/AC3/AC4 PASS se conservan. Aceptación funcional: AC1 abierto solo por ventana Bevy viva NOT_RUN (sin DISPLAY inyectable, rc=101); AC5 abierto por esa fila. Certificación: pendiente solo en la pata de ventana viva; dimensión de ventana: visible (apertura real).
+```delivery-obligations
+{"schemaVersion": 1, "taskId": "TASK-829", "obligations": [{"id": "AC1-window-live", "mandatory": true, "requiredSurface": "native-studio"}]}
+```
 
 ---
 <!-- COMMENTS:END -->

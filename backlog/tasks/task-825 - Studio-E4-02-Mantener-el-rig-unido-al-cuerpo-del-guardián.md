@@ -1,11 +1,11 @@
 ---
 id: TASK-825
 title: Studio E4-02 | Mantener el rig unido al cuerpo del guardián
-status: Done
+status: To Do
 assignee:
   - mcode-goal
 created_date: '2026-12-31T17:21:14Z'
-updated_date: '2027-01-01T14:52:00Z'
+updated_date: '2027-01-01T22:23:40Z'
 labels:
   - studio-nativo
   - studio-e4-02
@@ -81,6 +81,18 @@ UI-R16 NOT_RUN (native Piel button/reference overlay; rigid-piece runtime eviden
 Runs (exact): bld rust cargo test -p editor-bevy --test task825_rig_attached 6/6; regressions same invocation family: rig_runtime 4/4, rig_slots 5/5, rig_fk 5/5, skinning_preview 2/2, rig_runtime_incremental 10/10, task567_lumi_animation 5/5 +1 ignored (pre-existing regenerate payload). clippy-ratchet native OK: 1634 warnings, 416 baseline pairs, new=0 increased=0. rustfmt --edition 2024 --check on both touched Rust files clean (repo-wide fmt has pre-existing drift in untouched files; cargo fmt -p editor-bevy collateral was reverted, only rig_runtime.rs + new test kept).
 
 Integration notes: fix is additive parenting inside spawn_one_instance only; despawn paths already despawn the skinned entity explicitly before the root, rollback on spawn error unchanged; actors expecting an unparented skinned entity at scene root would now find it under RigRoot (World queries by component unaffected; GlobalTransform now correctly includes the root). Rebase risk vs E4-01 (mcode-824): disjoint files (rig_runtime.rs vs rig_service/wasm_rig_studio/model rig_studio); E4-01 ops consumed read-only via existing RigStudioState/RigService-surface state shapes — none needed new ops. Revert: git revert 6fe8a2f 1e31374 (claim commit board-only). Tmpdirs: /var/tmp/mcode-825 (worktree+target incl. alsa-shim), /var/tmp/mcode-825-tmpdir (TMPDIR + rig825.patch scratch). NOT_RUN express: native Bevy window Piel/Huesos toggles, keyboard/focus/scaling legs, GPU pixels, exported-player rig spawn, GUI undo/Escena-return gestures, mechanical rig-root↔Enemy-entity binding in preview composition (root now carries skin correctly once placed; binding Enemy→root remains preview lane, animacion-567 hueco 1).
+
+---
+
+created: 2027-01-01T22:23:40Z
+
+---
+
+Reapertura R07 (1 ene 2027, candidato mcode/r07-reopen sobre 3a99883, sin push ni cierre). Veredicto de falsificación: el cierre previo no es autenticable sin evidencia de ejecución original; nunca «descartada» — la evidencia dispatch/headless/tests conservada sigue valiendo en su propia superficie y no se reescribe historial alguno.
+Integración técnica: unión rig-cuerpo probada como servicio; sin recorrido visual en ventana. Aceptación funcional (paridad.csv): UI-R16 y UI-R17 BLOQUEADO; AC5 abierto por su regla. Certificación: pendiente en ventana real; dimensiones de ventana: visible, efecto, persistencia.
+```delivery-obligations
+{"schemaVersion": 1, "taskId": "TASK-825", "obligations": [{"id": "UI-R16", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-R17", "mandatory": true, "requiredSurface": "native-studio"}]}
+```
 
 ---
 <!-- COMMENTS:END -->

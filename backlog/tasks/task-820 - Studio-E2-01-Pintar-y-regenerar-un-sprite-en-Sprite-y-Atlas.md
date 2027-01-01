@@ -1,11 +1,11 @@
 ---
 id: TASK-820
 title: Studio E2-01 | Pintar y regenerar un sprite en Sprite y Atlas
-status: Done
+status: To Do
 assignee:
   - mcode-goal
 created_date: '2026-12-31T17:20:02Z'
-updated_date: '2027-01-01T07:39:58Z'
+updated_date: '2027-01-01T22:23:34Z'
 labels:
   - studio-nativo
   - studio-e2-01
@@ -82,6 +82,18 @@ REF-ASE-01 PASS (web drag-out + service). REF-ASE-02 PASS (web 8x paints exactly
 Runs (exact): cargo focal set 86 passed / 0 failed across 9 suites (editor-model sprite_studio+sprite_studio_stroke+atlas_packing+atlas_derivatives; editor-application sprite_compose_export+sprite_cli+sprite_regenerate_820+sprite_studio_command+atlas_case_799) + editor-bevy atlas_studio_command 2/2 + wasm_sprite_studio lib 2/2; playwright task820 5/5, task763 3/3 (AC2 rerun after building editor-scene-cli dep binary; AC3 mid-stroke poll adapted to buffered semantics: preview asserted on canvas + doc-untouched asserted, final-pixel asserts unchanged and capture-loss now also asserts whole-stroke discard), task765 3/3; tsc --noEmit clean; eslint-ratchet OK 0 new; clippy 0 warnings on changed lines (pre-existing sprite.rs warnings untouched). Release wasm rebuilt via tools/wasm-build ensure.
 
 Integration notes: no passport added (CLI-only like sprite-batch; CAPABILITIES 139 and served-86 pins untouched, sprite.compose_export contract unchanged); compose_export refactor guarded by 798 tests green; derived_only skip-if-false keeps every pre-existing sidecar revision byte-identical; TASK-818 still off main (expected additive rebase, disjoint files). NOT_RUN express: native Bevy window pointer/keyboard/focus/scaling legs (818 reserve; headless sandbox, no live window), UI-T01/UI-T04 wholly, web selection-tool and tags UI legs, derived badge browser render, literal celda-24/25 native fixture. Revert: git revert 5a60566 2d9f41d (claim board-only). Tmpdirs: /var/tmp/mcode-820 (worktree+target), /var/tmp/mcode-820-tmpdir (TMPDIR, clippy-820.txt). One stray snapshot PNG from an aborted unscoped playwright run was removed (own artifact, frontend/tests/keyboard-shortcuts.spec.ts-snapshots/).
+
+---
+
+created: 2027-01-01T22:23:34Z
+
+---
+
+Reapertura R07 (1 ene 2027, candidato mcode/r07-reopen sobre 3a99883, sin push ni cierre). Veredicto de falsificación: el cierre previo no es autenticable sin evidencia de ejecución original; nunca «descartada» — la evidencia dispatch/headless/tests conservada sigue valiendo en su propia superficie y no se reescribe historial alguno.
+Integración técnica: servicio sprite/atlas probado fuera de la ventana distribuida; la ventana de producto no abre Sprite/Atlas (2,3,4 mantienen Escena). Aceptación funcional (paridad.csv): UI-T01..UI-T09 BLOQUEADO (9); AC5 abierto por su regla. Certificación: pendiente en ventana real; dimensiones de ventana: visible, teclado, estado, efecto, persistencia.
+```delivery-obligations
+{"schemaVersion": 1, "taskId": "TASK-820", "obligations": [{"id": "UI-T01", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-T02", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-T03", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-T04", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-T05", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-T06", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-T07", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-T08", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-T09", "mandatory": true, "requiredSurface": "native-studio"}]}
+```
 
 ---
 <!-- COMMENTS:END -->

@@ -1,11 +1,11 @@
 ---
 id: TASK-828
 title: Studio D02 | Exportar desde F9 y ejecutar el juego separado
-status: Done
+status: To Do
 assignee:
   - mcode-goal
 created_date: '2026-12-31T17:21:56Z'
-updated_date: '2027-01-01T17:18:38Z'
+updated_date: '2027-01-01T22:23:41Z'
 labels:
   - studio-nativo
   - studio-d02
@@ -70,6 +70,18 @@ AC4 PASS (folder level): clip atlas absent from shipped set blocks missing_clip_
 AC5 OPEN by its own rule: INT-D02 row updated in docs/studio-consolidacion/paridad/D02.md with evidence above; NOT_RUN legs (live F9 press, live window camera) keep AC5 open until independent verifier runs them.
 Tests (bld, CARGO_TARGET_DIR=$PWD/target, TMPDIR=/var/tmp/mcode-828-tmpdir): cargo test -p editor-application -> lib 233 passed/1 ignored + all integration suites ok (atlas_case_799 5/5 after building sibling bins editor-scene-cli/editor-sdk-server/editor-mcp-server); new d02_* 6/6; play-window bin e103 + export tests PASS; rustfmt clean on edited file; clippy no game_build warnings.
 Risks: demo-plataformas does not build on this base for pre-existing reasons (scene version 1 vs 0.1, unresolved scene id, sensor.collision/actuator.emit_signal unsupported for export) - not caused nor fixed here (outside reserve). Placed-instance mandatory omissions excluded from gate (verbatim conversion route); stale pins gated. E3-02 Stanley gate (mcode-823, unintegrated) may overlap clip validation at integration - D02 gate is generic AnimationClip::validate, no dependency on it. verify_built_folder is lib API only (no CLI/F9 wiring yet).
+
+---
+
+created: 2027-01-01T22:23:41Z
+
+---
+
+Reapertura R07 (1 ene 2027, candidato mcode/r07-reopen sobre 3a99883, sin push ni cierre). Veredicto de falsificación: el cierre previo no es autenticable sin evidencia de ejecución original; nunca «descartada» — la evidencia dispatch/headless/tests conservada sigue valiendo en su propia superficie y no se reescribe historial alguno.
+Reapertura acotada a obligaciones vivas confirmadas en la propia ficha (sin filas en paridad.csv): Integración técnica: manifiesto/gate F9 y carpeta separada probados (d02_* PASS, jugador headless desde otra ruta idéntico); AC3/AC4 PASS en carpeta se conservan. Aceptación funcional: AC1 (pulsación F9 viva/menú en ventana NOT_RUN) y AC2 (cámara de juego en ventana NOT_RUN) abiertos; AC5 abierto por su regla hasta verificador independiente. Certificación: pendiente solo en esas patas vivas de ventana; dimensiones de ventana: teclado, visible (cámara).
+```delivery-obligations
+{"schemaVersion": 1, "taskId": "TASK-828", "obligations": [{"id": "AC1-F9-live", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "AC2-camera-live", "mandatory": true, "requiredSurface": "native-studio"}]}
+```
 
 ---
 <!-- COMMENTS:END -->

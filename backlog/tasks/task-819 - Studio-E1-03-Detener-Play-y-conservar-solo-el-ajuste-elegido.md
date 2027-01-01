@@ -1,11 +1,11 @@
 ---
 id: TASK-819
 title: Studio E1-03 | Detener Play y conservar solo el ajuste elegido
-status: Done
+status: To Do
 assignee:
   - '@mcode-goal'
 created_date: '2026-12-31T17:19:49Z'
-updated_date: '2027-01-01T08:32:32Z'
+updated_date: '2027-01-01T22:23:33Z'
 labels:
   - studio-nativo
   - studio-e1-03
@@ -76,6 +76,18 @@ Evidence by criterion (dispatch-level headless twins on the B02 app; bld rust, C
 - AC5 OPEN per its own rule: INT-E1-03 dispatch PASS (recorded in docs/studio-consolidacion/parity/E1-03.md) but the live-window portion is NOT_RUN, so the criterion stays open.
 
 Runs: cargo test -p editor-bevy --bin play-window = 75 passed (71 base + 4 new e103_*), 0 failed, on final HEAD cb83cb3. rustfmt clean (edition 2024) on both files. cargo check: 0 warnings from new code in studio.rs/studio_ui.rs (remaining studio warnings pre-existing from TASK-817). Clippy focal could not reach the bin: pre-existing deny error in editor-model atlas.rs:1745 never_loop aborts the dep build (same error recorded at TASK-817 integration; file untouched). Window smoke PASS: --editor --project examples/platformer-minimal created a real Wayland window (Vulkan RTX 4060 Ti) and stayed up 10s (exit 124), example tree untouched. Integration notes: B02 tool counts updated 14->16 (4 asserts, new Keep/Discard tweak buttons); E1-02 (TASK-818) in flight changes studio.rs/studio_ui.rs heavily (own counts/camera) — expect textual conflicts in Action enum, Studio fields, dispatch arms and input chain on rebase; my additions are append-mostly (fields after help, actions after ToggleHelp, Toggle arm, post-ToggleHelp dispatch arms, input F7 branches after F6, e103 tests at module tail). NOT_RUN express: live Wayland keyboard/pointer/focus gestures, fullscreen action, 125-200% scaling captures. Revert: git revert cb83cb3 ef837c3. Tmpdirs: /var/tmp/mcode-819 (worktree+target incl. alsa-shim), /var/tmp/mcode-819-tmpdir (TMPDIR, recents.json, window-smoke.log).
+
+---
+
+created: 2027-01-01T22:23:33Z
+
+---
+
+Reapertura R07 (1 ene 2027, candidato mcode/r07-reopen sobre 3a99883, sin push ni cierre). Veredicto de falsificación: el cierre previo no es autenticable sin evidencia de ejecución original; nunca «descartada» — la evidencia dispatch/headless/tests conservada sigue valiendo en su propia superficie y no se reescribe historial alguno.
+Integración técnica: F5/Stop y delta elegido probados en dispatch/headless con ventana real solo de enciende/apagado (10 s, exit 124); ningún gesto vivo ejecutado. Aceptación funcional: sin filas en paridad.csv; AC5 sigue abierto por su regla en la propia ficha (gestos Wayland vivos NOT_RUN). Certificación: pendiente en ventana real; dimensiones de ventana: teclado, estado, efecto.
+```delivery-obligations
+{"schemaVersion": 1, "taskId": "TASK-819", "obligations": [{"id": "INT-E103-live", "mandatory": true, "requiredSurface": "native-studio"}]}
+```
 
 ---
 <!-- COMMENTS:END -->

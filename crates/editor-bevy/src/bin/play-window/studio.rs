@@ -3950,6 +3950,80 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// R07-B4: recovering a draft must sync the live ECS Transform
+    /// to the recovered document position (inspector == drawing).
+    /// RED on current code (2027-01-01): live (3,3) vs doc (3,4) —
+    /// `recover_draft` takes no World and never syncs ECS.
+    #[test]
+    #[ignore = "R07-B4 red: recover leaves live Transform at saved pos; remove when recover syncs ECS"]
+    fn r07_recover_draft_syncs_live_transform() {
+        let (dir, scene) = project_fixture("r07-recover-sync");
+        let recents_path = dir.join("recents.json");
+        let mut state = Studio::read_with(&scene, Some(&recents_path)).unwrap();
+        let (mut world0, _floor0) = studio_world(&dir, &scene, "floor", 2., 3.);
+        state.dispatch(&mut world0, Action::Move(Vec2::X)).unwrap();
+        state.dispatch(&mut world0, Action::Save).unwrap();
+        state.dispatch(&mut world0, Action::Move(Vec2::Y)).unwrap();
+        assert!(draft_path_for(&scene).exists(), "draft autosaved");
+        drop(state);
+        drop(world0);
+
+        let mut state = Studio::read_with(&scene, Some(&recents_path)).unwrap();
+        let (mut world, floor) = studio_world(&dir, &scene, "floor", 3., 3.);
+        state.dispatch(&mut world, Action::RecoverDraft).unwrap();
+        assert_eq!(state.position(), Some(Vec2::new(3., 4.)), "doc recovered");
+        assert_eq!(
+            view_position(&world, floor),
+            (3., 4.),
+            "live ECS Transform must equal recovered doc"
+        );
+        drop(state);
+        drop(world);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// R07-B4: cancelling a gesture must not leave a draft of the
+    /// preview: doc, live Transform and draft file all stay at the
+    /// last confirmed position, and reopening never offers the preview.
+    /// RED on current code (2027-01-01): draft file holds preview
+    /// (9,9) after cancel; `cancel_gesture` never rewrites/removes it.
+    #[test]
+    #[ignore = "R07-B4 red: cancel leaves preview draft file; remove when cancel clears/rewrites draft"]
+    fn r07_cancel_gesture_leaves_no_preview_draft() {
+        let (dir, scene) = project_fixture("r07-cancel-draft");
+        let mut state = Studio::read(&scene).unwrap();
+        let (mut world, floor) = studio_world(&dir, &scene, "floor", 2., 3.);
+        state.dispatch(&mut world, Action::Move(Vec2::X)).unwrap();
+        assert!(draft_path_for(&scene).exists(), "confirmed draft autosaved");
+        state
+            .dispatch(&mut world, Action::BeginGesture("floor".into()))
+            .unwrap();
+        state
+            .dispatch(&mut world, Action::DragTo(Vec2::new(9., 9.)))
+            .unwrap();
+        state.dispatch(&mut world, Action::CancelGesture).unwrap();
+        assert_eq!(state.position(), Some(Vec2::new(3., 3.)));
+        assert_eq!(view_position(&world, floor), (3., 3.));
+        let draft = read_draft_file(&scene).expect("confirmed draft remains");
+        assert_eq!(
+            envelope_position(&draft.json, "floor"),
+            Some((3., 3.)),
+            "draft file must not hold the cancelled preview"
+        );
+        drop(state);
+        drop(world);
+        let state = Studio::read(&scene).unwrap();
+        if let Some(offered) = &state.pending_draft {
+            assert_ne!(
+                envelope_position(&offered.json, "floor"),
+                Some((9., 9.)),
+                "reopening must not resurrect the cancelled preview"
+            );
+        }
+        drop(state);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// AC3 negative control: a missing recent or an invalid
     /// project.json offers locate-or-go-back; cancelling loses
     /// neither the active document nor its revision.

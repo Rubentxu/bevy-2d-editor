@@ -1,11 +1,11 @@
 ---
 id: TASK-831
 title: Studio D04 | Repetir el recorrido de autoría y juego en un equipo limpio
-status: Done
+status: To Do
 assignee:
   - mcode-goal
 created_date: '2026-12-31T17:22:37Z'
-updated_date: '2027-01-01T20:03:30Z'
+updated_date: '2027-01-01T22:23:44Z'
 labels:
   - studio-nativo
   - studio-d04
@@ -65,6 +65,18 @@ created: 2027-01-01T19:24:51Z
 ---
 
 Evidencia D04 por AC (candidato mcode/task-831, base origin/main d7dea85; claim 9ce6437, arnes d3f5614, paridad 6193b84): scripts/test-clean-room-journey-d04.sh corrida limpia final 74 PASS/0 FAIL/9 NOT_RUN, GLOBAL NOT_VERIFIED. AC1 38/0/2 PASS dispatch+headless (sala con espacios/acentos: create, asset-import PNG, suelo+game.PlatformCollider, guardar/reabrir, headless RESULT ticks=4, detener/exportar sin tocar documento, build+export+verify, otro equipo D01 package -> D03 install env-i doctor PASS, edicion+restauracion; 31 pasos externos + 3 ayuda; crear-colocar-mover 296ms; total 72,8s); ventana viva/F9 vivo NOT_RUN. AC2 27/0/2 PASS dispatch/headless (E1 x42, E2 sprite FlipH+atlas 2 frames, E3 paso@250, E4 chest key0 0.23, antes/despues de reabrir en B byte-identico, jugador separado trace identico first-diff none, LUMI win ticks=37 identico A/B con mismos IDs); imagen/evento/anclaje visual NOT_RUN. AC3 1/0/3 NOT_RUN obligatorio (solo headless: arranque mediana 26ms, headless 82ms, RSS ~117MB; 3x60s ventana paneles/GPU NOT_RUN). AC4 8/0/1 PASS puerta+veredicto (missing PNG, invalid_clip Correr y corrupt integrity_mismatch bloquean sin carpeta ni danar guardado; verdict(fail/notrun)=NOT_VERIFIED autocomprobado); rig/grafo en ventana NOT_RUN. AC5 PASS informe (resumen por criterio sin promediar + localizador primera divergencia; HTML nunca acreditado NOT_RUN; pixeles NOT_RUN). AC6 OPEN por su regla: INT-D04 documentado en docs/studio-consolidacion/paridad/D04.md con huellas (plan 056f0080..., escena A/B 6435b668..., BUILD-INFO 7e80cae6..., template debug 55ef6010...); obligatorias vivas NOT_RUN mantienen AC1/AC2/AC3/AC6 abiertos. HALLAZGO H1 menor (sin parchear, fuera de reserva): reescritura generica acorta repr f64 de 100/1534 floats f32-bit-identicos (max 5,7e-14); identidad semantica intacta, bytes/huella solo vuelven con restauracion de bytes (probada). Regresiones: a02 7/7, project_transfer_d01 4/4, game_build 37/37 (d02 6/6), play-window e10 20/20, test-package-native-studio 6/6, test-native-studio-supply 81 PASS/1 NOT_RUN. Sin push/merge/cierre; recibos PipelineK NOT_RUN (puerta integrador). Revert: git revert 6193b84 d3f5614 (claim aparte). Tmpdirs: /var/tmp/mcode-831 (worktree+target+alsa-shim), /var/tmp/mcode-831-tmpdir (TMPDIR+probe1+d04-run1/2.log+workdirs tmp.lFlhOb9MLy y tmp.xyZnBIYpuN conservados).
+
+---
+
+created: 2027-01-01T22:23:44Z
+
+---
+
+Reapertura R07 (1 ene 2027, candidato mcode/r07-reopen sobre 3a99883, sin push ni cierre). Veredicto de falsificación: el cierre previo no es autenticable sin evidencia de ejecución original; nunca «descartada» — la evidencia dispatch/headless/tests conservada sigue valiendo en su propia superficie y no se reescribe historial alguno.
+Reapertura transversal D04: Integración técnica: recorrido dispatch/headless en equipo limpio probado (GLOBAL NOT_VERIFIED histórico, 74 PASS/0 FAIL/9 NOT_RUN); eso no certifica ventana. Aceptación funcional: sin filas propias en paridad.csv; AC3 (ventana/GPU 3×60 s) y AC6 abiertos por su regla en la ficha. Certificación: pendiente del viaje completo en ventana real de la versión entregada, con igualdad inspector=dibujo verificada y sin resurrección de borradores descartados/deshechos (incidencias 2 y 3 del LEEME R07; controles headless r07_* rojos en B4). Dimensiones de ventana: visible, teclado, estado, efecto, persistencia, por recorrido y destino, sin promediar fallos.
+```delivery-obligations
+{"schemaVersion": 1, "taskId": "TASK-831", "obligations": [{"id": "D04-full-journey-window", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "inspector-equals-drawing", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "no-draft-resurrection", "mandatory": true}, {"id": "AC3-perf-window", "mandatory": true, "requiredSurface": "native-studio"}]}
+```
 
 ---
 <!-- COMMENTS:END -->
