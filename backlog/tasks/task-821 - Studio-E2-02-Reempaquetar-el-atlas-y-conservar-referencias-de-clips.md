@@ -1,9 +1,11 @@
 ---
 id: TASK-821
 title: Studio E2-02 | Reempaquetar el atlas y conservar referencias de clips
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - mcode-goal
 created_date: '2026-12-31T17:20:16Z'
+updated_date: '2027-01-01T06:22:23Z'
 labels:
   - studio-nativo
   - studio-e2-02
