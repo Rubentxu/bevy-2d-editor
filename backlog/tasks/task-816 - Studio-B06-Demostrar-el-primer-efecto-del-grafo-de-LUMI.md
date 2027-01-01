@@ -1,11 +1,11 @@
 ---
 id: TASK-816
 title: Studio B06 | Demostrar el primer efecto del grafo de LUMI
-status: In Progress
+status: Done
 assignee:
   - mcode-goal
 created_date: '2026-12-31T17:18:59Z'
-updated_date: '2027-01-01T02:55:58Z'
+updated_date: '2027-01-01T05:29:29Z'
 labels:
   - studio-nativo
   - studio-b06
@@ -65,3 +65,9 @@ Candidate mcode/task-816 @ ae4cf4d (+ evidence docs next). Shared-load registrat
 
 ---
 <!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Receipts quick+contracts valid for HEAD 6e1cd88d8eac tree 3cf4be613d13; closed via scripts/backlog-close.mjs 2027-01-01. Integrated on origin/main f07a193 (rebase: afa80ba d149d90 f70cab4 825038b, 0 textual conflicts, no file overlap with B04/B05/E1-01; +1 own-debt fix 6e1cd88 local PlaybackSession in task816 tape so the new target does not re-count tests/support clippy warnings). Receipts quick+contracts valid for HEAD 6e1cd88 tree 3cf4be61; closed via scripts/backlog-close.mjs 2027-01-01. Gates bld+provider.env 127.0.0.1:18089: quick SUCCESS (attempt1 env esbuild missing + stale stamp retired, full rerun green); contracts attempt1 FAIL clippy-ratchet own-debt (support/mod.rs collapsible_if 41>40, unwrap_or_default 205>200 from new target including support), fixed by 6e1cd88; contracts attempt2 SUCCESS serial RUST_TEST_THREADS=1, SUMMARY opensandbox-provider-tests=PASS 16/16 REAL executed, clippy-ratchet OK increased=0. Focal rerun on rebased tree: task816_lumi_first_effect 2/2 (first divergence tick=2, velocity_x=220, rest identical pre-input and 0 after release), task612 3, task579 3, play_window_headless 3, replay_preview_differential 4, adapter_contract 17, editor-bevy --lib logic 147; served inventory 139 total / 86 editor-cli via fresh editor-scene-cli, sprite.compose_export+atlas.pack present. PARTIAL honest verdict preserved. NOT_RUN declared expressly, never PASS: live Wayland window keyboard (ButtonInput dispatch proven by tape, no blind keyboard injection); behavioral effect in HeadlessRunner/player headless bundle (no logic executor, patrol only x=[246..300]; wiring the evaluator into the shared bundle requires resolving a crate cycle, out of reserve -- implementer stop point, kept declared); SDK/MCP in-line document surfaces (DocumentPlayback port receives no project directory). AC2/AC5 window/player rows stay NOT_RUN per B06.md. Revert: git revert <close> 6e1cd88 825038b f70cab4 d149d90 (claim board-only). Worktree/branch left intact; tmpdirs: /var/tmp/mcode-816 (worktree+target), /var/tmp/mcode-816-tmpdir (TMPDIR, staged task816-*, quick/contracts logs).
+<!-- SECTION:FINAL_SUMMARY:END -->
