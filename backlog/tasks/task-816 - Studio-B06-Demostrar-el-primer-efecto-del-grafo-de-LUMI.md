@@ -1,9 +1,11 @@
 ---
 id: TASK-816
 title: Studio B06 | Demostrar el primer efecto del grafo de LUMI
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - mcode-goal
 created_date: '2026-12-31T17:18:59Z'
+updated_date: '2027-01-01T02:43:35Z'
 labels:
   - studio-nativo
   - studio-b06
@@ -43,3 +45,15 @@ Entregar el cambio acotado y cinta reproducible y trazas antes y después por de
 - [ ] #1 Reproducir el caso real y su control sobre la misma revisión. Adjuntar cinta reproducible y trazas antes y después por destino y distinguir PASS, FAIL y NOT_RUN.
 - [ ] #2 Comprobar regresiones de consumidores afectados según AGENTS.md, conservar originales y documentar cómo revertir. Verificar de forma independiente el destino y los recibos aplicables antes del cierre.
 <!-- DOD:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+created: 2027-01-01T02:43:35Z
+
+---
+
+Claimed by mcode-goal in worktree /var/tmp/mcode-816 branch mcode/task-816 base origin/main 34ef0c9. B04 (TASK-814) integrating in parallel in /var/tmp/mcode-814 (not touched): implementing B06 against current main, union left ready for rebase when B04 lands. Scope: shared-load registration of existing user graphs + first-effect tape with negative control; no logic editor, no TASK-807 history change.
+
+---
+<!-- COMMENTS:END -->
