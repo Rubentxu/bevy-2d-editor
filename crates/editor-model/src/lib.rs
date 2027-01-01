@@ -93,7 +93,10 @@ pub mod world_studio;
 mod det_math;
 
 // Re-export all public types at the root for ergonomic use.
-pub use animation_clip::{ANIMATION_CLIPS_KEY, AnimationClip, AnimationMarker, AtlasRect};
+pub use animation_clip::{
+    ANIMATION_CLIPS_KEY, AnimationClip, AnimationMarker, AtlasRect, ClipLoadDiagnostic,
+    ClipTransport, MAX_FRAME_TICKS, MIN_FRAME_TICKS, TICKS_PER_SECOND, ms_to_ticks, ticks_to_ms,
+};
 pub use asset_focus::{AssetApplyOutcome, AssetFocus, AssetFocusError};
 pub use asset_operation_log::{
     AssetApplyCommandFn, AssetCommand, AssetCommandError, AssetLogEntry, AssetOperationLog,

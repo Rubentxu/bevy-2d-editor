@@ -46,6 +46,34 @@ pub struct AnimationMarker {
     pub elapsed_ms: u32,
 }
 
+/// Authoring ticks per second for clip exposures (TASK-822/E3-01):
+/// the Studio prototype counts exposures in 60 Hz ticks (3 ticks =
+/// 50 ms, 9 ticks = 150 ms), so tick conversion happens here, once,
+/// instead of every surface re-deriving it.
+pub const TICKS_PER_SECOND: u32 = 60;
+
+/// Smallest authorable exposure, in ticks (UI-A08: zero/negative
+/// durations are rejected, never clamped silently).
+pub const MIN_FRAME_TICKS: u32 = 1;
+
+/// Largest authorable exposure, in ticks (UI-A08 reference limit:
+/// 120 ticks = 2000 ms at 60 Hz).
+pub const MAX_FRAME_TICKS: u32 = 120;
+
+/// Convert an authoring exposure in ticks to milliseconds, rounded
+/// to the nearest millisecond (3 ticks -> 50 ms, 9 ticks -> 150 ms
+/// at 60 Hz).
+pub fn ticks_to_ms(ticks: u32) -> u32 {
+    ((u64::from(ticks) * 1000 + u64::from(TICKS_PER_SECOND) / 2) / u64::from(TICKS_PER_SECOND))
+        as u32
+}
+
+/// Convert milliseconds to authoring ticks at 60 Hz, rounded to the
+/// nearest tick (50 ms -> 3 ticks, 150 ms -> 9 ticks).
+pub fn ms_to_ticks(ms: u32) -> u32 {
+    ((u64::from(ms) * u64::from(TICKS_PER_SECOND) + 500) / 1000) as u32
+}
+
 /// A named animation over a regular atlas image.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AnimationClip {
@@ -67,6 +95,16 @@ pub struct AnimationClip {
     /// empty so inherited scenes keep their exact previous shape.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub markers: Vec<AnimationMarker>,
+    /// Per-frame exposure overrides in milliseconds, parallel to
+    /// `frames` (TASK-822/E3-01). Empty means legacy uniform timing:
+    /// every frame lasts exactly `frame_duration_ms`, and inherited
+    /// uniform clips serialize back without this key, unchanged. A
+    /// present list must have one entry per frame; `validate`
+    /// rejects a mismatch instead of averaging or padding silently
+    /// (AC5). Authoring converts ticks at 60 Hz (`ticks_to_ms` /
+    /// `MAX_FRAME_TICKS`); persistence stays in ms, like markers.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub frame_durations_ms: Vec<u32>,
 }
 
 impl AnimationClip {
@@ -102,6 +140,7 @@ impl AnimationClip {
             frame_duration_ms,
             loop_,
             markers: Vec::new(),
+            frame_durations_ms: Vec::new(),
         }
     }
 
@@ -126,9 +165,28 @@ impl AnimationClip {
         for (i, frame) in self.frames.iter().enumerate() {
             if frame.w == 0 || frame.h == 0 {
                 return Err(format!(
-                    "animation clip '{}' frame {} has zero size",
-                    self.name, i
+                    "animation clip '{}' frame {} has zero size (frames[{}])",
+                    self.name, i, i
                 ));
+            }
+        }
+        if !self.frame_durations_ms.is_empty() {
+            if self.frame_durations_ms.len() != self.frames.len() {
+                return Err(format!(
+                    "animation clip '{}' frame_durations_ms has {} entries for {} frames",
+                    self.name,
+                    self.frame_durations_ms.len(),
+                    self.frames.len()
+                ));
+            }
+            let max_ms = ticks_to_ms(MAX_FRAME_TICKS);
+            for (i, duration) in self.frame_durations_ms.iter().enumerate() {
+                if *duration == 0 || *duration > max_ms {
+                    return Err(format!(
+                        "animation clip '{}' frame_durations_ms[{}] is {} ms, outside 1..={} ticks at {} Hz",
+                        self.name, i, duration, MAX_FRAME_TICKS, TICKS_PER_SECOND
+                    ));
+                }
             }
         }
         let cycle_ms = self.cycle_duration_ms();
@@ -158,11 +216,256 @@ impl AnimationClip {
         Ok(())
     }
 
-    /// Duration of one full playback cycle in milliseconds (sum of every
-    /// frame). Zero for empty clips or a zero frame duration, mirroring
-    /// `frame_index_at`'s total-function treatment of unusable clips.
+    /// Effective exposure of frame `index` in ms: its per-frame
+    /// override when present, else the uniform `frame_duration_ms`.
+    /// Indices outside `frames` fall back to the uniform duration so
+    /// pure queries stay total; `validate` rejects the mismatched
+    /// shapes this tolerance would otherwise hide.
+    pub fn frame_duration_at(&self, index: usize) -> u32 {
+        self.frame_durations_ms
+            .get(index)
+            .copied()
+            .unwrap_or(self.frame_duration_ms)
+    }
+
+    /// True when this clip authors per-frame exposures (a full-length
+    /// `frame_durations_ms` list). Legacy uniform clips report false.
+    pub fn has_variable_durations(&self) -> bool {
+        !self.frame_durations_ms.is_empty()
+            && self.frame_durations_ms.len() == self.frames.len()
+    }
+
+    /// Duration of one full playback cycle in milliseconds (sum of
+    /// every frame's effective exposure). Zero for empty clips or
+    /// all-zero exposures, mirroring `frame_index_at`'s
+    /// total-function treatment of unusable clips.
     pub fn cycle_duration_ms(&self) -> u64 {
-        u64::from(self.frame_duration_ms) * self.frames.len() as u64
+        (0..self.frames.len())
+            .map(|i| u64::from(self.frame_duration_at(i)))
+            .sum()
+    }
+
+    /// Cycle length in authoring ticks at 60 Hz (sum of the per-frame
+    /// tick exposures): 12 frames x 3 ticks = 36; giving the first
+    /// frame 9 ticks makes 42.
+    pub fn cycle_ticks(&self) -> u32 {
+        (0..self.frames.len())
+            .map(|i| ms_to_ticks(self.frame_duration_at(i)))
+            .sum()
+    }
+
+    /// Playback time (ms since clip start) at which frame `index`
+    /// becomes visible: the sum of every preceding frame's exposure.
+    /// `None` outside `frames`.
+    pub fn frame_start_ms(&self, index: usize) -> Option<u64> {
+        if index >= self.frames.len() {
+            return None;
+        }
+        Some(
+            (0..index)
+                .map(|i| u64::from(self.frame_duration_at(i)))
+                .sum(),
+        )
+    }
+
+    /// Frame containing in-cycle time `elapsed_ms` (the frame whose
+    /// exposure interval covers it), or `None` at/after the cycle
+    /// end. Maps a marker time onto its frame diamond (UI-A10/A11).
+    pub fn marker_frame_index(&self, elapsed_ms: u64) -> Option<usize> {
+        if elapsed_ms >= self.cycle_duration_ms() {
+            return None;
+        }
+        let mut start = 0u64;
+        for i in 0..self.frames.len() {
+            let end = start + u64::from(self.frame_duration_at(i));
+            if elapsed_ms < end {
+                return Some(i);
+            }
+            start = end;
+        }
+        None
+    }
+
+    /// Materialize the effective exposure of every frame into
+    /// `frame_durations_ms` (a uniform clip gains one
+    /// `frame_duration_ms` entry per frame). Other frames keep their
+    /// exact current exposures — materializing never averages
+    /// (AC5). No-op for empty clips.
+    pub fn materialize_frame_durations(&mut self) {
+        if self.frame_durations_ms.is_empty() && !self.frames.is_empty() {
+            self.frame_durations_ms = vec![self.frame_duration_ms; self.frames.len()];
+        }
+    }
+
+    /// Set frame `index`'s exposure from authoring ticks (1..=120 at
+    /// 60 Hz; UI-A07/A08). Returns the frame's previous effective
+    /// exposure in ms (undo payload). Materializes per-frame
+    /// durations on first use, preserving every other frame's exact
+    /// exposure. Errors name the clip and `frame_durations_ms[index]`
+    /// and leave the clip untouched.
+    pub fn set_frame_duration_ticks(
+        &mut self,
+        index: usize,
+        ticks: u32,
+    ) -> Result<u32, String> {
+        if index >= self.frames.len() {
+            return Err(format!(
+                "animation clip '{}' frame_durations_ms[{}] is out of range ({} frames)",
+                self.name,
+                index,
+                self.frames.len()
+            ));
+        }
+        if !(MIN_FRAME_TICKS..=MAX_FRAME_TICKS).contains(&ticks) {
+            return Err(format!(
+                "animation clip '{}' frame_durations_ms[{}] exposure {} ticks is outside {}..={} ticks",
+                self.name, index, ticks, MIN_FRAME_TICKS, MAX_FRAME_TICKS
+            ));
+        }
+        self.materialize_frame_durations();
+        let previous = self.frame_durations_ms[index];
+        self.frame_durations_ms[index] = ticks_to_ms(ticks);
+        Ok(previous)
+    }
+
+    /// Move the frame at `from` to position `to` (REF-OT-01),
+    /// carrying its exposure with it. Markers keep their absolute
+    /// times: they are time-anchored data, and a pure reorder does
+    /// not change the cycle length. Errors name the clip and both
+    /// indices and leave the clip untouched.
+    pub fn move_frame(&mut self, from: usize, to: usize) -> Result<(), String> {
+        let len = self.frames.len();
+        if from >= len || to >= len {
+            return Err(format!(
+                "animation clip '{}' cannot move frame {} to {} ({} frames)",
+                self.name, from, to, len
+            ));
+        }
+        if !self.frame_durations_ms.is_empty()
+            && self.frame_durations_ms.len() != len
+        {
+            return Err(format!(
+                "animation clip '{}' frame_durations_ms has {} entries for {} frames; refusing to reorder",
+                self.name,
+                self.frame_durations_ms.len(),
+                len
+            ));
+        }
+        if from == to {
+            return Ok(());
+        }
+        let frame = self.frames.remove(from);
+        self.frames.insert(to, frame);
+        if !self.frame_durations_ms.is_empty() {
+            let duration = self.frame_durations_ms.remove(from);
+            self.frame_durations_ms.insert(to, duration);
+        }
+        Ok(())
+    }
+
+    /// Insert `rect` as a new frame at `at` (`frames.len()` appends).
+    /// Re-inserting an existing rect authors a second exposure of
+    /// the same source cell without duplicating any file
+    /// (REF-OT-03). `duration_ms`, when given, materializes
+    /// per-frame durations first; otherwise a uniform clip stays
+    /// uniform and a variable clip's new frame uses the uniform
+    /// default. Errors name the clip and `frames[at]`.
+    pub fn insert_frame(
+        &mut self,
+        at: usize,
+        rect: AtlasRect,
+        duration_ms: Option<u32>,
+    ) -> Result<(), String> {
+        if at > self.frames.len() {
+            return Err(format!(
+                "animation clip '{}' cannot insert at frames[{}] ({} frames)",
+                self.name,
+                at,
+                self.frames.len()
+            ));
+        }
+        if rect.w == 0 || rect.h == 0 {
+            return Err(format!(
+                "animation clip '{}' frames[{}] has zero size",
+                self.name, at
+            ));
+        }
+        if duration_ms.is_some() {
+            self.materialize_frame_durations();
+        }
+        self.frames.insert(at, rect);
+        if !self.frame_durations_ms.is_empty() {
+            let duration = duration_ms.unwrap_or(self.frame_duration_ms);
+            self.frame_durations_ms.insert(at, duration);
+        }
+        Ok(())
+    }
+
+    /// Remove frame `index`, returning its rect. Removing the last
+    /// frame is rejected (a clip always keeps at least one frame).
+    pub fn remove_frame(&mut self, index: usize) -> Result<AtlasRect, String> {
+        if index >= self.frames.len() {
+            return Err(format!(
+                "animation clip '{}' frames[{}] is out of range ({} frames)",
+                self.name,
+                index,
+                self.frames.len()
+            ));
+        }
+        if self.frames.len() == 1 {
+            return Err(format!(
+                "animation clip '{}' frames[{}] cannot be removed: the clip would be empty",
+                self.name, index
+            ));
+        }
+        let frame = self.frames.remove(index);
+        if !self.frame_durations_ms.is_empty()
+            && self.frame_durations_ms.len() == self.frames.len() + 1
+        {
+            self.frame_durations_ms.remove(index);
+        }
+        Ok(frame)
+    }
+
+    /// Rename and/or retime marker `old_name` (UI-A10). The new name
+    /// is trimmed; empty names and collisions with another marker
+    /// are rejected. Cycle bounds are `validate`'s concern (the
+    /// caller validates after mutation). Errors name the clip.
+    pub fn update_marker(
+        &mut self,
+        old_name: &str,
+        new_name: &str,
+        elapsed_ms: u32,
+    ) -> Result<(), String> {
+        let new_name = new_name.trim();
+        if new_name.is_empty() {
+            return Err(format!(
+                "animation clip '{}' marker name must not be empty",
+                self.name
+            ));
+        }
+        if !self.markers.iter().any(|m| m.name == old_name) {
+            return Err(format!(
+                "animation clip '{}' marker '{old_name}' not found",
+                self.name
+            ));
+        }
+        if new_name != old_name
+            && self.markers.iter().any(|m| m.name == new_name)
+        {
+            return Err(format!(
+                "animation clip '{}' has duplicate marker '{new_name}'",
+                self.name
+            ));
+        }
+        let marker = self
+            .markers
+            .iter_mut()
+            .find(|m| m.name == old_name)
+            .expect("existence checked above");
+        marker.name = new_name.to_string();
+        marker.elapsed_ms = elapsed_ms;
+        Ok(())
     }
 
     /// Marker names crossed while playback advances naturally from
@@ -214,25 +517,36 @@ impl AnimationClip {
             .collect()
     }
 
-    /// Frame index visible at `elapsed_ms` since playback started.
+    /// Frame index visible at `elapsed_ms` since playback started,
+    /// walking each frame's effective exposure.
     ///
-    /// Looping clips wrap with modulo; non-looping clips clamp to the last
-    /// frame. An empty clip has no visible frame; a zero duration is treated
-    /// as "hold the first frame" (such clips fail `validate` — this keeps
-    /// the pure function total for preview code paths).
+    /// Looping clips wrap with modulo over the cycle; non-looping
+    /// clips clamp to the last frame. An empty clip has no visible
+    /// frame; a zero-length cycle is treated as "hold the first
+    /// frame" (such clips fail `validate` — this keeps the pure
+    /// function total for preview code paths).
     pub fn frame_index_at(&self, elapsed_ms: u64) -> Option<usize> {
         if self.frames.is_empty() {
             return None;
         }
-        if self.frame_duration_ms == 0 {
+        let cycle_ms = self.cycle_duration_ms();
+        if cycle_ms == 0 {
             return Some(0);
         }
-        let raw = (elapsed_ms / u64::from(self.frame_duration_ms)) as usize;
-        if self.loop_ {
-            Some(raw % self.frames.len())
+        let t = if self.loop_ {
+            elapsed_ms % cycle_ms
         } else {
-            Some(raw.min(self.frames.len() - 1))
+            elapsed_ms.min(cycle_ms - 1)
+        };
+        let mut start = 0u64;
+        for i in 0..self.frames.len() {
+            let end = start + u64::from(self.frame_duration_at(i));
+            if t < end {
+                return Some(i);
+            }
+            start = end;
         }
+        Some(self.frames.len() - 1)
     }
 
     /// Frame rectangle visible at `elapsed_ms` since playback started.
@@ -243,10 +557,159 @@ impl AnimationClip {
     /// True when a non-looping clip has run past its last frame. Looping
     /// clips never finish.
     pub fn is_finished(&self, elapsed_ms: u64) -> bool {
-        if self.loop_ || self.frames.is_empty() || self.frame_duration_ms == 0 {
+        if self.loop_ || self.frames.is_empty() {
             return false;
         }
-        elapsed_ms >= u64::from(self.frame_duration_ms) * self.frames.len() as u64
+        let cycle_ms = self.cycle_duration_ms();
+        cycle_ms > 0 && elapsed_ms >= cycle_ms
+    }
+}
+
+/// Deterministic preview transport for one actor (TASK-822/E3-01):
+/// the shared clock behind Animation and Rigging previews (UI-A16
+/// instantaneous sharing: both surfaces drive the *same* transport
+/// value, never two independent clocks).
+///
+/// Time here is authoring time in milliseconds. The monitor speed
+/// (`set_monitor_speed`, UI-A05/REF-SPI-01) scales how much authoring
+/// time a wall-clock delta buys; it never writes the clip, so a 2x
+/// preview leaves durations and the cycle untouched (AC5). Seek
+/// rebases the clock, so markers jumped over by a seek never fire
+/// (AC3); markers fire only from natural `advance` crossings, once
+/// per crossing per transport (AC2/AC3) via
+/// [`AnimationClip::marker_crossings`]. Each actor owns one
+/// transport, so two actors sharing a clip definition cross
+/// independently. Playback state is ephemeral preview state and is
+/// never persisted, exactly like the Bevy preview's.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClipTransport {
+    /// Authoring time since clip start, in milliseconds.
+    pub elapsed_ms: u64,
+    /// Whether natural advancement moves the clock.
+    pub playing: bool,
+    /// Monitor-only speed multiplier (0.25 / 0.5 / 1 / 1.5 / 2 in the
+    /// Studio selector). Never persisted into the clip.
+    pub monitor_speed: f64,
+}
+
+impl Default for ClipTransport {
+    fn default() -> Self {
+        Self {
+            elapsed_ms: 0,
+            playing: false,
+            monitor_speed: 1.0,
+        }
+    }
+}
+
+impl ClipTransport {
+    /// A transport paused at authoring time 0, speed 1x.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Start (or resume) natural advancement from the current time.
+    pub fn play(&mut self) {
+        self.playing = true;
+    }
+
+    /// Freeze the clock in place, keeping frame and elapsed time.
+    pub fn pause(&mut self) {
+        self.playing = false;
+    }
+
+    /// Set the monitor-only preview speed. Must be finite and
+    /// positive; the clip's authoring durations are never touched.
+    pub fn set_monitor_speed(&mut self, speed: f64) -> Result<(), String> {
+        if !speed.is_finite() || speed <= 0.0 {
+            return Err(format!(
+                "monitor speed must be finite and positive (got {speed})"
+            ));
+        }
+        self.monitor_speed = speed;
+        Ok(())
+    }
+
+    /// Frame visible at the current authoring time.
+    pub fn frame_index(&self, clip: &AnimationClip) -> Option<usize> {
+        clip.frame_index_at(self.elapsed_ms)
+    }
+
+    /// Advance by a wall-clock (monitor) delta in milliseconds,
+    /// scaled into authoring time by the monitor speed, and return
+    /// the marker names crossed by this natural advance (one entry
+    /// per crossing, crossing order). A paused transport, a
+    /// non-positive/non-finite delta, or a finished non-looping clip
+    /// advances nothing and fires nothing. Reaching the end of a
+    /// non-looping clip pauses the transport on its last frame.
+    pub fn advance(&mut self, clip: &AnimationClip, monitor_delta_ms: f64) -> Vec<String> {
+        if !self.playing || !monitor_delta_ms.is_finite() || monitor_delta_ms <= 0.0 {
+            return Vec::new();
+        }
+        if clip.is_finished(self.elapsed_ms) {
+            self.playing = false;
+            return Vec::new();
+        }
+        let prev_ms = self.elapsed_ms;
+        let authoring = monitor_delta_ms * self.monitor_speed;
+        self.elapsed_ms = prev_ms.saturating_add(authoring as u64);
+        let crossings = clip.marker_crossings(prev_ms, self.elapsed_ms);
+        if clip.is_finished(self.elapsed_ms) {
+            self.playing = false;
+        }
+        crossings
+    }
+
+    /// Teleport the clock to `elapsed_ms` without firing any marker
+    /// (the next natural advance rebases from here). Playing/paused
+    /// state is preserved: seeking while paused stays paused (AC3).
+    pub fn seek_ms(&mut self, elapsed_ms: u64) {
+        self.elapsed_ms = elapsed_ms;
+    }
+
+    /// Teleport the clock to frame `index`'s first instant without
+    /// firing markers. Errors when the clip has no such frame.
+    pub fn seek_frame(&mut self, clip: &AnimationClip, index: usize) -> Result<(), String> {
+        let start = clip.frame_start_ms(index).ok_or_else(|| {
+            format!(
+                "animation clip '{}' frame {index} is out of range ({} frames)",
+                clip.name,
+                clip.frames.len()
+            )
+        })?;
+        self.elapsed_ms = start;
+        Ok(())
+    }
+
+    /// Pause, then step exactly one frame forward/backward to the
+    /// adjacent frame's first instant (UI-A03): looping clips wrap
+    /// (01 -> last backwards, last -> 01 forwards), non-looping
+    /// clips clamp at the ends. Returns the new frame index, or
+    /// `None` for a frameless clip. Fires no markers.
+    pub fn step(&mut self, clip: &AnimationClip, forward: bool) -> Option<usize> {
+        self.playing = false;
+        let len = clip.frames.len();
+        if len == 0 {
+            return None;
+        }
+        let current = self.frame_index(clip)?;
+        let next = if forward {
+            if current + 1 < len {
+                current + 1
+            } else if clip.loop_ {
+                0
+            } else {
+                current
+            }
+        } else if current > 0 {
+            current - 1
+        } else if clip.loop_ {
+            len - 1
+        } else {
+            current
+        };
+        self.elapsed_ms = clip.frame_start_ms(next).unwrap_or(self.elapsed_ms);
+        Some(next)
     }
 }
 
@@ -458,14 +921,93 @@ impl AnimClipPublicError {
     }
 }
 
+/// One corrupt entry found while loading a scene's clip list
+/// (TASK-822/E3-01 negative control, AC4): the entry is skipped, the
+/// diagnostic names its position, clip id (when readable) and field,
+/// and every sibling clip stays available instead of the whole list
+/// going empty.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClipLoadDiagnostic {
+    /// Index of the corrupt entry inside `animation_clips`.
+    pub index: usize,
+    /// Best-effort clip `name` read from the raw entry, when present.
+    pub clip_id: Option<String>,
+    /// Field path naming where the problem is (`animation_clips[i]`
+    /// for parse failures; the entry field named in `message` for
+    /// semantic validation failures).
+    pub field: String,
+    /// Human-readable cause (serde error or `validate` message).
+    pub message: String,
+}
+
 impl SceneDocument {
-    /// All animation clips stored with this scene (empty when the optional
-    /// key is absent or malformed — malformed data never breaks loading).
+    /// All animation clips stored with this scene (empty when the
+    /// optional key is absent). Entries are parsed tolerantly, one
+    /// by one (TASK-822): a corrupt entry is skipped — see
+    /// [`Self::animation_clips_with_diagnostics`] for the named
+    /// diagnostics — instead of emptying the whole list, and
+    /// malformed data never breaks loading.
     pub fn animation_clips(&self) -> Vec<AnimationClip> {
-        match self.extension_data.get(ANIMATION_CLIPS_KEY) {
-            Some(value) => serde_json::from_value(value.clone()).unwrap_or_default(),
-            None => Vec::new(),
+        self.animation_clips_with_diagnostics().0
+    }
+
+    /// Animation clips plus one [`ClipLoadDiagnostic`] per corrupt
+    /// entry (TASK-822/E3-01, AC4): an unparseable entry, or a
+    /// parseable clip that fails `validate` (zero-size/nonexistent
+    /// cell, mismatched durations, marker outside the cycle),
+    /// produces a diagnostic naming its index, clip id and field
+    /// while sibling clips stay listed. Parseable-but-invalid clips
+    /// stay in the returned list so surfaces can show the broken
+    /// definition and let the author repair it; only unparseable
+    /// entries are dropped.
+    pub fn animation_clips_with_diagnostics(
+        &self,
+    ) -> (Vec<AnimationClip>, Vec<ClipLoadDiagnostic>) {
+        let Some(value) = self.extension_data.get(ANIMATION_CLIPS_KEY) else {
+            return (Vec::new(), Vec::new());
+        };
+        let Some(entries) = value.as_array() else {
+            return (
+                Vec::new(),
+                vec![ClipLoadDiagnostic {
+                    index: 0,
+                    clip_id: None,
+                    field: ANIMATION_CLIPS_KEY.to_string(),
+                    message: format!(
+                        "{ANIMATION_CLIPS_KEY} is not a list (got {})",
+                        value
+                    ),
+                }],
+            );
+        };
+        let mut clips = Vec::new();
+        let mut diagnostics = Vec::new();
+        for (index, entry) in entries.iter().enumerate() {
+            let clip_id = entry
+                .get("name")
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
+            match serde_json::from_value::<AnimationClip>(entry.clone()) {
+                Ok(clip) => {
+                    if let Err(message) = clip.validate() {
+                        diagnostics.push(ClipLoadDiagnostic {
+                            index,
+                            clip_id: Some(clip.name.clone()),
+                            field: format!("{ANIMATION_CLIPS_KEY}[{index}]"),
+                            message,
+                        });
+                    }
+                    clips.push(clip);
+                }
+                Err(error) => diagnostics.push(ClipLoadDiagnostic {
+                    index,
+                    clip_id,
+                    field: format!("{ANIMATION_CLIPS_KEY}[{index}]"),
+                    message: error.to_string(),
+                }),
+            }
         }
+        (clips, diagnostics)
     }
 
     /// The clip named `name`, if the scene defines one.
@@ -982,6 +1524,7 @@ mod tests {
             frame_duration_ms: 100,
             loop_: true,
             markers: vec![],
+            frame_durations_ms: vec![],
         };
         assert_eq!(empty.frame_index_at(500), None);
         assert_eq!(empty.frame_at(500), None);
@@ -1757,5 +2300,322 @@ mod tests {
         let invalid = AnimClipPublicError::invalid_input("bad clip");
         assert_eq!(invalid.code(), ErrorCode::InvalidInput);
         assert_eq!(invalid.message(), "bad clip");
+    }
+
+    // TASK-822/E3-01: variable exposures, transport and diagnostics.
+
+    /// `Correr`: 12 frames x 3 ticks (50 ms) looping, `paso` at 0 ms.
+    fn run_clip_822() -> AnimationClip {
+        let mut clip = AnimationClip::regular_grid("run", "sheet.png", 32, 32, 12, 0, 12, 50, true);
+        clip.markers = vec![AnimationMarker {
+            name: "paso".into(),
+            elapsed_ms: 0,
+        }];
+        clip
+    }
+
+    #[test]
+    fn tick_conversion_at_60hz_rounds_and_bounds() {
+        assert_eq!(ticks_to_ms(3), 50);
+        assert_eq!(ticks_to_ms(9), 150);
+        assert_eq!(ticks_to_ms(120), 2000);
+        assert_eq!(ms_to_ticks(50), 3);
+        assert_eq!(ms_to_ticks(150), 9);
+        let mut clip = run_clip_822();
+        for bad in [0, 121, 1000] {
+            let err = clip.set_frame_duration_ticks(0, bad).unwrap_err();
+            assert!(err.contains("run") && err.contains("frame_durations_ms[0]"), "got: {err}");
+        }
+        let err = clip.set_frame_duration_ticks(12, 3).unwrap_err();
+        assert!(err.contains("out of range"), "got: {err}");
+        assert!(!clip.has_variable_durations(), "rejections mutate nothing");
+    }
+
+    #[test]
+    fn nine_ticks_on_first_frame_takes_cycle_36_to_42() {
+        let mut clip = run_clip_822();
+        assert_eq!(clip.cycle_ticks(), 36);
+        assert_eq!(clip.cycle_duration_ms(), 600);
+        let previous = clip.set_frame_duration_ticks(0, 9).expect("9 ticks accepted");
+        assert_eq!(previous, 50, "previous effective exposure is the undo payload");
+        assert_eq!(clip.cycle_ticks(), 42);
+        assert_eq!(clip.cycle_duration_ms(), 700);
+        assert_eq!(clip.frame_start_ms(1), Some(150), "second drawing at 0.150 s");
+        assert_eq!(clip.frame_index_at(0), Some(0));
+        assert_eq!(clip.frame_index_at(149), Some(0));
+        assert_eq!(clip.frame_index_at(150), Some(1));
+        assert_eq!(clip.frame_index_at(649), Some(10));
+        assert_eq!(clip.frame_index_at(650), Some(11));
+        assert_eq!(clip.frame_index_at(699), Some(11));
+        assert_eq!(clip.frame_index_at(700), Some(0), "loop wraps to frame 0");
+        assert_eq!(clip.marker_frame_index(0), Some(0));
+        assert_eq!(clip.marker_frame_index(150), Some(1));
+        assert_eq!(clip.marker_frame_index(700), None);
+        // Every other exposure is untouched: never averaged (AC5).
+        assert_eq!(clip.frame_duration_at(1), 50);
+        assert_eq!(clip.frame_duration_at(11), 50);
+        assert!(clip.validate().is_ok());
+        // Undo by value: back to 3 ticks restores the 36-tick cycle.
+        clip.set_frame_duration_ticks(0, 3).expect("undo accepted");
+        assert_eq!(clip.cycle_ticks(), 36);
+        assert_eq!(clip.cycle_duration_ms(), 600);
+    }
+
+    #[test]
+    fn legacy_uniform_clips_read_exactly_and_stay_clean() {
+        let legacy = r#"{"name":"run","atlas":"sheet.png","frames":[{"x":0,"y":0,"w":32,"h":32},{"x":32,"y":0,"w":32,"h":32}],"frame_duration_ms":50,"loop":true,"markers":[{"name":"paso","elapsed_ms":0}]}"#;
+        let clip: AnimationClip = serde_json::from_str(legacy).unwrap();
+        assert!(!clip.has_variable_durations());
+        assert_eq!(clip.frame_duration_at(0), 50);
+        assert_eq!(clip.frame_duration_at(1), 50);
+        assert_eq!(clip.cycle_duration_ms(), 100);
+        let reserialized = serde_json::to_string(&clip).unwrap();
+        assert!(
+            !reserialized.contains("frame_durations_ms"),
+            "legacy shape preserved: {reserialized}"
+        );
+        // Variable durations round-trip exactly.
+        let mut variable = run_clip_822();
+        variable.set_frame_duration_ticks(0, 9).unwrap();
+        let json = serde_json::to_string(&variable).unwrap();
+        assert!(json.contains("\"frame_durations_ms\":[150,50,"), "got: {json}");
+        let back: AnimationClip = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, variable);
+    }
+
+    #[test]
+    fn malformed_durations_are_rejected_not_averaged() {
+        let mut clip = run_clip_822();
+        clip.frame_durations_ms = vec![50, 50]; // short by 10
+        let err = clip.validate().unwrap_err();
+        assert!(err.contains("run") && err.contains("frame_durations_ms"), "got: {err}");
+        clip.frame_durations_ms = vec![50; 12];
+        clip.frame_durations_ms[3] = 0;
+        let err = clip.validate().unwrap_err();
+        assert!(err.contains("frame_durations_ms[3]"), "got: {err}");
+        clip.frame_durations_ms[3] = 2001;
+        let err = clip.validate().unwrap_err();
+        assert!(err.contains("frame_durations_ms[3]"), "got: {err}");
+    }
+
+    #[test]
+    fn move_insert_remove_frames_keep_exposures_aligned() {
+        let mut clip = run_clip_822();
+        clip.set_frame_duration_ticks(0, 9).unwrap();
+        let first = clip.frames[0];
+        // Reorder: frame 0 (150 ms) moves behind frame 1 (50 ms).
+        clip.move_frame(0, 1).unwrap();
+        assert_eq!(clip.frames[0].x, 32);
+        assert_eq!(clip.frames[1], first);
+        assert_eq!(clip.frame_duration_at(0), 50);
+        assert_eq!(clip.frame_duration_at(1), 150);
+        assert_eq!(clip.cycle_duration_ms(), 700, "reorder keeps the cycle");
+        // REF-OT-01 order 1,3,2 on a 3-frame uniform clip.
+        let mut three = AnimationClip::regular_grid("t", "", 8, 8, 3, 0, 3, 40, false);
+        three.move_frame(2, 1).unwrap();
+        assert_eq!(three.frames.iter().map(|f| f.x).collect::<Vec<_>>(), vec![0, 16, 8]);
+        // REF-OT-03: same source rect exposed twice, one original.
+        let dup = three.frames[0];
+        three.insert_frame(3, dup, None).unwrap();
+        assert_eq!(three.frames.len(), 4);
+        assert_eq!(three.frames[3], three.frames[0], "second exposure, same cell");
+        assert!(three.validate().is_ok());
+        // Errors name the clip and leave it untouched.
+        let err = three.move_frame(0, 9).unwrap_err();
+        assert!(err.contains("'t'") && err.contains("9"), "got: {err}");
+        let err = three
+            .insert_frame(0, AtlasRect { x: 0, y: 0, w: 0, h: 8 }, None)
+            .unwrap_err();
+        assert!(err.contains("frames[0]"), "got: {err}");
+        // Remove keeps rect/duration alignment; last frame refuses.
+        let mut two = AnimationClip::regular_grid("t2", "", 8, 8, 2, 0, 2, 40, false);
+        two.set_frame_duration_ticks(1, 6).unwrap();
+        assert_eq!(two.remove_frame(1).unwrap().x, 8);
+        assert_eq!(two.frame_durations_ms, vec![40]);
+        assert!(two.remove_frame(0).unwrap_err().contains("would be empty"));
+    }
+
+    #[test]
+    fn update_marker_renames_retimes_and_rejects_collisions() {
+        let mut clip = run_clip_822();
+        clip.markers.push(AnimationMarker {
+            name: "turn".into(),
+            elapsed_ms: 300,
+        });
+        clip.update_marker("turn", " giro ", 250).unwrap();
+        assert_eq!(
+            clip.markers[1],
+            AnimationMarker { name: "giro".into(), elapsed_ms: 250 }
+        );
+        assert_eq!(clip.marker_frame_index(250), Some(5));
+        let dup = clip.update_marker("giro", "paso", 250).unwrap_err();
+        assert!(dup.contains("duplicate"), "got: {dup}");
+        let missing = clip.update_marker("nope", "x", 0).unwrap_err();
+        assert!(missing.contains("not found"), "got: {missing}");
+        let empty = clip.update_marker("paso", "  ", 0).unwrap_err();
+        assert!(empty.contains("must not be empty"), "got: {empty}");
+        assert_eq!(clip.markers.len(), 2, "rejections mutate nothing");
+    }
+
+    #[test]
+    fn save_reopen_preserves_order_times_and_siblings() {
+        let mut doc = SceneDocument::default();
+        let mut run = run_clip_822();
+        run.set_frame_duration_ticks(0, 9).unwrap();
+        run.move_frame(0, 2).unwrap(); // 150 ms exposure now third
+        doc.upsert_animation_clip(run.clone());
+        doc.upsert_animation_clip(AnimationClip::regular_grid(
+            "idle", "sheet.png", 32, 32, 6, 0, 6, 100, false,
+        ));
+        let json = serde_json::to_string(&doc).unwrap();
+        let back: SceneDocument = serde_json::from_str(&json).unwrap();
+        let clips = back.animation_clips();
+        assert_eq!(clips.len(), 2);
+        assert_eq!(clips[0], run, "order, durations, loop and markers survive reopen");
+        assert_eq!(clips[0].frame_duration_at(2), 150);
+        assert_eq!(clips[0].cycle_duration_ms(), 700);
+        assert_eq!(clips[1].name, "idle", "sibling clip untouched");
+    }
+
+    #[test]
+    fn corrupt_clip_entry_is_named_and_siblings_survive() {
+        let mut doc = SceneDocument::default();
+        doc.extension_data.insert(
+            ANIMATION_CLIPS_KEY.to_string(),
+            serde_json::json!([
+                {"name":"idle","atlas":"a.png","frames":[{"x":0,"y":0,"w":8,"h":8}],"frame_duration_ms":100,"loop":false},
+                {"name":"broken","frames":"nope","frame_duration_ms":100,"loop":true},
+                {"name":"run","atlas":"a.png","frames":[{"x":8,"y":0,"w":8,"h":8}],"frame_duration_ms":50,"loop":true},
+                {"name":"ghost","atlas":"a.png","frames":[{"x":0,"y":0,"w":0,"h":8}],"frame_duration_ms":50,"loop":true},
+            ]),
+        );
+        let (clips, diagnostics) = doc.animation_clips_with_diagnostics();
+        let names: Vec<&str> = clips.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, vec!["idle", "run", "ghost"], "valid siblings stay listed");
+        assert_eq!(diagnostics.len(), 2);
+        assert_eq!(diagnostics[0].index, 1);
+        assert_eq!(diagnostics[0].clip_id.as_deref(), Some("broken"));
+        assert_eq!(diagnostics[0].field, "animation_clips[1]");
+        assert!(!diagnostics[0].message.is_empty());
+        assert_eq!(diagnostics[1].index, 3);
+        assert_eq!(diagnostics[1].clip_id.as_deref(), Some("ghost"));
+        assert_eq!(diagnostics[1].field, "animation_clips[3]");
+        assert!(
+            diagnostics[1].message.contains("frames[0]"),
+            "nonexistent cell names its field: {}",
+            diagnostics[1].message
+        );
+        // The tolerant list accessor agrees (no whole-list wipe).
+        assert_eq!(doc.animation_clips().len(), 3);
+    }
+
+    #[test]
+    fn transport_indices_0_1_11_0_at_ticks_0_3_35_36_per_actor() {
+        let clip = run_clip_822(); // 12 x 50 ms loop, paso at 0
+        let mut actor_a = ClipTransport::new();
+        let mut actor_b = ClipTransport::new();
+        for transport in [&mut actor_a, &mut actor_b] {
+            assert_eq!(transport.frame_index(&clip), Some(0), "tick 0");
+            transport.play();
+        }
+        let mut fires_a = 0usize;
+        let mut fires_b = 0usize;
+        // Tick 3 = 50 ms -> index 1; tick 35 = 583 ms -> index 11.
+        assert!(actor_a.advance(&clip, 50.0).is_empty());
+        assert!(actor_b.advance(&clip, 50.0).is_empty());
+        assert_eq!(actor_a.frame_index(&clip), Some(1));
+        assert_eq!(actor_b.frame_index(&clip), Some(1));
+        assert!(actor_a.advance(&clip, 533.0).is_empty());
+        assert!(actor_b.advance(&clip, 533.0).is_empty());
+        assert_eq!(actor_a.elapsed_ms, 583);
+        assert_eq!(actor_a.frame_index(&clip), Some(11), "tick 35");
+        assert_eq!(actor_b.frame_index(&clip), Some(11));
+        // Tick 36 = 600 ms -> wrap to index 0, paso fires once each.
+        fires_a += actor_a.advance(&clip, 17.0).len();
+        fires_b += actor_b.advance(&clip, 17.0).len();
+        assert_eq!(actor_a.frame_index(&clip), Some(0), "tick 36 wraps");
+        assert_eq!(actor_b.frame_index(&clip), Some(0));
+        assert_eq!((fires_a, fires_b), (1, 1), "one paso per crossing per actor");
+        // Next lap: exactly one more per actor, never at lap start.
+        assert_eq!(actor_a.advance(&clip, 600.0), vec!["paso".to_string()]);
+        assert_eq!(actor_b.advance(&clip, 600.0), vec!["paso".to_string()]);
+    }
+
+    #[test]
+    fn transport_pause_step_and_seek_never_fire() {
+        let clip = run_clip_822();
+        let mut transport = ClipTransport::new();
+        transport.play();
+        assert!(transport.advance(&clip, 50.0).is_empty());
+        transport.pause();
+        assert!(transport.advance(&clip, 500.0).is_empty(), "paused advance is silent");
+        assert_eq!(transport.elapsed_ms, 50, "paused clock frozen");
+        assert_eq!(transport.frame_index(&clip), Some(1));
+        // Single step while paused: exactly one frame, wraps 01 -> 12.
+        transport.seek_frame(&clip, 0).unwrap();
+        assert_eq!(transport.step(&clip, false), Some(11));
+        assert_eq!(transport.elapsed_ms, 550);
+        assert_eq!(transport.step(&clip, true), Some(0));
+        assert_eq!(transport.elapsed_ms, 0);
+        // Seek in pause jumps over markers without firing (AC3).
+        transport.seek_ms(599);
+        assert!(!transport.playing);
+        assert!(transport.advance(&clip, 100.0).is_empty());
+        assert_eq!(transport.elapsed_ms, 599, "seek target held while paused");
+        transport.play();
+        assert_eq!(
+            transport.advance(&clip, 1.0),
+            vec!["paso".to_string()],
+            "natural crossing at 600 fires once"
+        );
+        assert_eq!(transport.frame_index(&clip), Some(0));
+        // Stepping pauses playback; later advances stay put.
+        assert_eq!(transport.step(&clip, true), Some(1));
+        assert!(!transport.playing);
+        assert!(transport.advance(&clip, 50.0).is_empty());
+        assert_eq!(transport.frame_index(&clip), Some(1));
+        assert!(transport.seek_frame(&clip, 99).is_err());
+    }
+
+    #[test]
+    fn monitor_speed_scales_wall_clock_never_authoring() {
+        let clip = run_clip_822();
+        let before = clip.clone();
+        let mut fast = ClipTransport::new();
+        fast.set_monitor_speed(2.0).unwrap();
+        fast.play();
+        assert_eq!(fast.advance(&clip, 300.0), vec!["paso".to_string()]);
+        assert_eq!(fast.elapsed_ms, 600, "300 ms at 2x buys a full 600 ms cycle");
+        let mut slow = ClipTransport::new();
+        slow.set_monitor_speed(0.5).unwrap();
+        slow.play();
+        assert_eq!(slow.advance(&clip, 1200.0), vec!["paso".to_string()]);
+        assert_eq!(slow.elapsed_ms, 600, "1200 ms at 0.5x buys the same cycle");
+        assert_eq!(slow.frame_index(&clip), Some(0));
+        assert_eq!(clip, before, "monitor speed never writes the clip (AC5)");
+        for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert!(slow.set_monitor_speed(bad).is_err(), "speed {bad} rejected");
+        }
+        assert_eq!(slow.monitor_speed, 0.5, "rejections keep the last speed");
+    }
+
+    #[test]
+    fn transport_non_looping_stops_on_last_frame() {
+        let mut clip = AnimationClip::regular_grid("once", "", 8, 8, 2, 0, 2, 100, false);
+        clip.markers = vec![AnimationMarker {
+            name: "end".into(),
+            elapsed_ms: 200,
+        }];
+        // Stationary marker at cycle end is outside the cycle by
+        // validate's rule; use 199 to stay authorable.
+        clip.markers[0].elapsed_ms = 199;
+        let mut transport = ClipTransport::new();
+        transport.play();
+        assert_eq!(transport.advance(&clip, 250.0), vec!["end".to_string()]);
+        assert_eq!(transport.frame_index(&clip), Some(1), "holds the last frame");
+        assert!(!transport.playing, "finished playback pauses");
+        assert!(transport.advance(&clip, 100.0).is_empty());
+        assert_eq!(transport.frame_index(&clip), Some(1));
+        assert_eq!(transport.step(&clip, true), Some(1), "non-loop step clamps");
     }
 }

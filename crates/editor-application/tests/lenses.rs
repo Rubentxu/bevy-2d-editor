@@ -146,6 +146,7 @@ fn large_scene() -> SceneDocument {
                 name: "step".to_string(),
                 elapsed_ms: 240,
             }],
+            frame_durations_ms: Vec::new(),
         },
         AnimationClip {
             name: "walk".to_string(),
@@ -161,6 +162,7 @@ fn large_scene() -> SceneDocument {
             frame_duration_ms: 90,
             loop_: true,
             markers: Vec::new(),
+            frame_durations_ms: Vec::new(),
         },
     ]);
     doc.instances.insert(

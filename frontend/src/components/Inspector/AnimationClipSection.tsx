@@ -38,8 +38,10 @@
  * naming the old clip are reported as a warning (separate assets, never
  * silently rewritten).
  *
- * TASK-767: opening the bound clip shows its frames (one read-only row
- * per atlas rect, in playback order) next to its markers. These are
+ * TASK-767: opening the bound clip shows its frames (one row per
+ * atlas rect, in playback order) next to its markers. TASK-822/E3-01:
+ * frame rows also edit per-frame exposure in 60 Hz ticks and reorder
+ * frames (whole-definition upsert, bridge revalidates). These are
  * sprite clips only — skeleton bone clips live in the Rigging Studio,
  * and neither surface offers the other's clips.
  */
@@ -64,6 +66,53 @@ export interface AnimationClipSectionProps {
   clips: AnimationClip[];
   /** Instance children cannot be rebound from the scene document. */
   disabled?: boolean;
+}
+
+// TASK-822/E3-01: exposures are authored in 60 Hz ticks (3 ticks =
+// 50 ms, 9 ticks = 150 ms) and persisted in ms, mirroring the Rust
+// model (`ticks_to_ms`/`ms_to_ticks` in animation_clip.rs). A clip
+// without `frame_durations_ms` is legacy-uniform: every frame uses
+// `frame_duration_ms` exactly — never an averaged value.
+const TICKS_PER_SECOND = 60;
+const MIN_FRAME_TICKS = 1;
+const MAX_FRAME_TICKS = 120;
+
+function ticksToMs(ticks: number): number {
+  return Math.round((ticks * 1000) / TICKS_PER_SECOND);
+}
+
+function msToTicks(ms: number): number {
+  return Math.round((ms * TICKS_PER_SECOND) / 1000);
+}
+
+function effectiveDurationsMs(def: AnimationClip): number[] {
+  return def.frames.map(
+    (_, i) => def.frame_durations_ms?.[i] ?? def.frame_duration_ms,
+  );
+}
+
+function cycleMsOf(def: AnimationClip): number {
+  return effectiveDurationsMs(def).reduce((sum, ms) => sum + ms, 0);
+}
+
+function frameIndexAtMs(def: AnimationClip, elapsedMs: number): number | null {
+  if (def.frames.length === 0) {
+    return null;
+  }
+  const durations = effectiveDurationsMs(def);
+  const cycle = durations.reduce((sum, ms) => sum + ms, 0);
+  if (cycle <= 0) {
+    return 0;
+  }
+  const shown = def.loop ? elapsedMs % cycle : Math.min(elapsedMs, cycle - 1);
+  let start = 0;
+  for (let i = 0; i < durations.length; i++) {
+    if (shown < start + durations[i]) {
+      return i;
+    }
+    start += durations[i];
+  }
+  return durations.length - 1;
 }
 
 function regularGridFrames(
@@ -194,6 +243,77 @@ function MarkerRow({ marker, disabled, onSave, onDelete }: MarkerRowProps) {
   );
 }
 
+interface FrameRowProps {
+  frame: AtlasRect;
+  index: number;
+  /** Effective exposure in ms; the ticks draft seeds from it. */
+  exposureMs: number;
+  frameCount: number;
+  disabled?: boolean;
+  onSetTicks: (index: number, rawTicks: string) => void;
+  onMove: (index: number, direction: -1 | 1) => void;
+}
+
+// TASK-822/E3-01: one editable frame row — atlas rect (unchanged
+// TASK-767 text), exposure in 60 Hz ticks, and reorder arrows. The
+// parent key includes the exposure so a bridge refresh re-seeds the
+// draft instead of fighting the author's typing.
+function FrameRow({
+  frame,
+  index,
+  exposureMs,
+  frameCount,
+  disabled,
+  onSetTicks,
+  onMove,
+}: FrameRowProps) {
+  const [draftTicks, setDraftTicks] = useState(String(msToTicks(exposureMs)));
+  return (
+    <div data-testid={`clip-frame-row-${index}`}>
+      Frame {index}: x={frame.x} y={frame.y} w={frame.w} h={frame.h} (
+      {exposureMs} ms){" "}
+      <button
+        type="button"
+        onClick={() => onMove(index, -1)}
+        disabled={disabled || index === 0}
+        data-testid={`clip-frame-left-${index}`}
+        aria-label={`Move frame ${index} earlier`}
+      >
+        ◀
+      </button>{" "}
+      <button
+        type="button"
+        onClick={() => onMove(index, 1)}
+        disabled={disabled || index === frameCount - 1}
+        data-testid={`clip-frame-right-${index}`}
+        aria-label={`Move frame ${index} later`}
+      >
+        ▶
+      </button>{" "}
+      <label>
+        Ticks{" "}
+        <input
+          type="number"
+          min={MIN_FRAME_TICKS}
+          max={MAX_FRAME_TICKS}
+          value={draftTicks}
+          onChange={(e) => setDraftTicks(e.target.value)}
+          disabled={disabled}
+          data-testid={`clip-frame-ticks-input-${index}`}
+        />
+      </label>{" "}
+      <button
+        type="button"
+        onClick={() => onSetTicks(index, draftTicks)}
+        disabled={disabled}
+        data-testid={`clip-frame-ticks-set-${index}`}
+      >
+        Set ticks
+      </button>
+    </div>
+  );
+}
+
 export default function AnimationClipSection({
   entityId,
   spriteAsset,
@@ -315,9 +435,7 @@ export default function AnimationClipSection({
 
   const boundClipDef = localClips.find((clip) => clip.name === boundClip);
   const boundMarkers: AnimationMarker[] = boundClipDef?.markers ?? [];
-  const cycleMs = boundClipDef
-    ? boundClipDef.frames.length * boundClipDef.frame_duration_ms
-    : 0;
+  const cycleMs = boundClipDef ? cycleMsOf(boundClipDef) : 0;
 
   // TASK-340: bridge resync cadence for the playback display (was a
   // 200 ms WASM poll). Between resyncs the 200 ms tick is a purely
@@ -331,16 +449,15 @@ export default function AnimationClipSection({
     readAt: number,
     def: AnimationClip | undefined,
   ): PlaybackState => {
-    if (
-      !base.playing ||
-      base.finished ||
-      !def ||
-      def.frames.length === 0 ||
-      def.frame_duration_ms <= 0
-    ) {
+    if (!base.playing || base.finished || !def || def.frames.length === 0) {
       return base;
     }
-    const cycle = def.frames.length * def.frame_duration_ms;
+    // TASK-822: project over per-frame exposures (legacy-uniform
+    // clips walk identical durations, so their display is unchanged).
+    const cycle = cycleMsOf(def);
+    if (cycle <= 0) {
+      return base;
+    }
     const elapsed = base.elapsed_ms + (performance.now() - readAt);
     if (!def.loop && elapsed >= cycle) {
       return {
@@ -355,8 +472,7 @@ export default function AnimationClipSection({
     return {
       ...base,
       elapsed_ms: shown,
-      frame_index:
-        Math.floor(shown / def.frame_duration_ms) % def.frames.length,
+      frame_index: frameIndexAtMs(def, shown) ?? base.frame_index,
     };
   };
   const samePlayback = (
@@ -539,6 +655,76 @@ export default function AnimationClipSection({
     );
   };
 
+  // TASK-822/E3-01: whole-definition upsert for frame edits (same
+  // channel as markers). The bridge revalidates exposures (1..=120
+  // ticks), frame bounds and marker cycle fit; every rejection is
+  // shown in the status line, never console-only.
+  const persistClipDef = (
+    updated: AnimationClip,
+    successMessage: string,
+  ): boolean => {
+    const result = parseResult(
+      bridge().upsert_animation_clip(JSON.stringify(updated)),
+    );
+    if (!result.ok) {
+      setStatus(`Frame update failed: ${result.error ?? "unknown error"}`);
+      return false;
+    }
+    setStatus(successMessage);
+    refreshClips();
+    notifySceneChanged();
+    return true;
+  };
+
+  const handleSetFrameTicks = (index: number, rawTicks: string) => {
+    if (!boundClipDef) {
+      setStatus("Bind a clip first to edit its frames.");
+      return;
+    }
+    const ticks = Number(rawTicks);
+    if (
+      rawTicks.trim() === "" ||
+      !Number.isFinite(ticks) ||
+      !Number.isInteger(ticks) ||
+      ticks < MIN_FRAME_TICKS ||
+      ticks > MAX_FRAME_TICKS
+    ) {
+      setStatus(
+        `Exposure for frame ${index} must be a whole number of ticks from ${MIN_FRAME_TICKS} to ${MAX_FRAME_TICKS}.`,
+      );
+      return;
+    }
+    // Materialize every frame's exact current exposure first: other
+    // frames keep their values, nothing is averaged (AC5).
+    const durations = effectiveDurationsMs(boundClipDef);
+    durations[index] = ticksToMs(ticks);
+    persistClipDef(
+      { ...boundClipDef, frame_durations_ms: durations },
+      `Frame ${index} exposure set to ${ticks} ticks (${durations[index]} ms) in clip "${boundClip}"`,
+    );
+  };
+
+  const handleMoveFrame = (index: number, direction: -1 | 1) => {
+    if (!boundClipDef) {
+      setStatus("Bind a clip first to edit its frames.");
+      return;
+    }
+    const target = index + direction;
+    if (target < 0 || target >= boundClipDef.frames.length) {
+      return;
+    }
+    const frames = [...boundClipDef.frames];
+    const [moved] = frames.splice(index, 1);
+    frames.splice(target, 0, moved);
+    const durations = effectiveDurationsMs(boundClipDef);
+    const [movedDuration] = durations.splice(index, 1);
+    durations.splice(target, 0, movedDuration);
+    persistClipDef(
+      { ...boundClipDef, frames, frame_durations_ms: durations },
+      `Frame ${index} moved to ${target} in clip "${boundClip}"`,
+    );
+  };
+
   const handleDeleteMarker = (markerToDelete: string) => {
     if (!boundClipDef) {
       setStatus("Bind a clip first to edit its markers.");
@@ -574,6 +760,13 @@ export default function AnimationClipSection({
     const droppedMarkers = existingMarkers.filter(
       (m) => m.elapsed_ms >= newCycleMs,
     );
+    // TASK-822: recreating with the same frame count keeps the
+    // authored per-frame exposures instead of flattening to uniform.
+    const carriedDurations =
+      existing?.frame_durations_ms &&
+      existing.frame_durations_ms.length === frames.length
+        ? existing.frame_durations_ms
+        : undefined;
     const clip: AnimationClip = {
       name: clipName,
       atlas: spriteAsset,
@@ -581,6 +774,7 @@ export default function AnimationClipSection({
       frame_duration_ms: frameDurationMs,
       loop,
       markers: preservedMarkers,
+      ...(carriedDurations ? { frame_durations_ms: carriedDurations } : {}),
     };
     const created = parseResult(
       bridge().upsert_animation_clip(JSON.stringify(clip)),
@@ -863,12 +1057,9 @@ export default function AnimationClipSection({
     if (
       boundClipDef &&
       boundClipDef.frames.length > 0 &&
-      boundClipDef.frame_duration_ms > 0
+      cycleMsOf(boundClipDef) > 0
     ) {
-      const rawFrame = Math.floor(targetMs / boundClipDef.frame_duration_ms);
-      expectedFrame = boundClipDef.loop
-        ? rawFrame % boundClipDef.frames.length
-        : Math.min(rawFrame, boundClipDef.frames.length - 1);
+      expectedFrame = frameIndexAtMs(boundClipDef, targetMs);
     }
     const state = await waitForPlaybackState((s) =>
       expectedFrame === null
@@ -1115,18 +1306,25 @@ export default function AnimationClipSection({
                 {Math.max(0, cycleMs - 1)} ms).
               </div>
               {/* TASK-767 (AC1): opening a bound clip shows its frames —
-                  one read-only row per atlas rect, in playback order,
-                  next to the markers below. Sprite clips only: bone
+                  one row per atlas rect, in playback order, next to
+                  the markers below. TASK-822/E3-01: rows also edit
+                  exposure ticks and order. Sprite clips only: bone
                   (skeleton) clips live in the Rigging Studio, never
                   here. */}
               <div>
                 <div>{`Frames of clip "${boundClip}"`}</div>
                 <div data-testid="clip-frames-list">
                   {boundClipDef.frames.map((frame, i) => (
-                    <div key={i} data-testid={`clip-frame-row-${i}`}>
-                      Frame {i}: x={frame.x} y={frame.y} w={frame.w} h=
-                      {frame.h}
-                    </div>
+                    <FrameRow
+                      key={`${i}:${effectiveDurationsMs(boundClipDef)[i]}`}
+                      frame={frame}
+                      index={i}
+                      exposureMs={effectiveDurationsMs(boundClipDef)[i]}
+                      frameCount={boundClipDef.frames.length}
+                      disabled={disabled}
+                      onSetTicks={handleSetFrameTicks}
+                      onMove={handleMoveFrame}
+                    />
                   ))}
                 </div>
               </div>

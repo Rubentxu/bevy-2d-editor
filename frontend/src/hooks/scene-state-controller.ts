@@ -38,6 +38,9 @@ export interface AnimationClip {
   loop: boolean;
   /** Timed markers (TASK-60/66); absent or empty in inherited scenes. */
   markers?: AnimationMarker[];
+  /** Per-frame exposures in ms (TASK-822/E3-01); absent = uniform
+   * `frame_duration_ms` for every frame (legacy clips). */
+  frame_durations_ms?: number[];
 }
 
 export interface SceneDocument {

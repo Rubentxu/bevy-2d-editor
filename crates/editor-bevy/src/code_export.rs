@@ -403,12 +403,18 @@ fn emit_clip_types(out: &mut String, clips: &[AnimationClip]) {
     let _ = writeln!(out, "    pub frame_duration_ms: u32,");
     let _ = writeln!(out, "    pub looping: bool,");
     let _ = writeln!(out, "    pub markers: &'static [ClipMarker],");
+    // TASK-822/E3-01: per-frame exposures port (empty = uniform).
+    let _ = writeln!(out, "    pub frame_durations_ms: &'static [u32],");
     let _ = writeln!(out, "}}");
     let _ = writeln!(out, "impl SpriteClip {{");
+    let _ = writeln!(
+        out,
+        "    pub fn frame_duration_at(&self, index: usize) -> u32 {{ self.frame_durations_ms.get(index).copied().unwrap_or(self.frame_duration_ms) }}"
+    );
     let _ = writeln!(out, "    pub fn cycle_duration_ms(&self) -> u64 {{");
     let _ = writeln!(
         out,
-        "        u64::from(self.frame_duration_ms) * self.frames.len() as u64"
+        "        (0..self.frames.len()).map(|i| u64::from(self.frame_duration_at(i))).sum()"
     );
     let _ = writeln!(out, "    }}");
     let _ = writeln!(
@@ -416,18 +422,18 @@ fn emit_clip_types(out: &mut String, clips: &[AnimationClip]) {
         "    pub fn frame_index_at(&self, elapsed_ms: u64) -> Option<usize> {{"
     );
     let _ = writeln!(out, "        if self.frames.is_empty() {{ return None; }}");
+    let _ = writeln!(out, "        let cycle_ms = self.cycle_duration_ms();");
+    let _ = writeln!(out, "        if cycle_ms == 0 {{ return Some(0); }}");
     let _ = writeln!(
         out,
-        "        if self.frame_duration_ms == 0 {{ return Some(0); }}"
+        "        let t = if self.looping {{ elapsed_ms % cycle_ms }} else {{ elapsed_ms.min(cycle_ms - 1) }};"
     );
+    let _ = writeln!(out, "        let mut start = 0u64;");
     let _ = writeln!(
         out,
-        "        let raw = (elapsed_ms / u64::from(self.frame_duration_ms)) as usize;"
+        "        for i in 0..self.frames.len() {{ let end = start + u64::from(self.frame_duration_at(i)); if t < end {{ return Some(i); }} start = end; }}"
     );
-    let _ = writeln!(
-        out,
-        "        if self.looping {{ Some(raw % self.frames.len()) }} else {{ Some(raw.min(self.frames.len() - 1)) }}"
-    );
+    let _ = writeln!(out, "        Some(self.frames.len() - 1)");
     let _ = writeln!(out, "    }}");
     let _ = writeln!(
         out,
@@ -435,9 +441,12 @@ fn emit_clip_types(out: &mut String, clips: &[AnimationClip]) {
     );
     let _ = writeln!(
         out,
-        "        if self.looping || self.frames.is_empty() || self.frame_duration_ms == 0 {{ return false; }}"
+        "        if self.looping || self.frames.is_empty() {{ return false; }}"
     );
-    let _ = writeln!(out, "        elapsed_ms >= self.cycle_duration_ms()");
+    let _ = writeln!(
+        out,
+        "        let cycle_ms = self.cycle_duration_ms(); cycle_ms > 0 && elapsed_ms >= cycle_ms"
+    );
     let _ = writeln!(out, "    }}");
     let _ = writeln!(
         out,
@@ -513,15 +522,26 @@ fn emit_clip_types(out: &mut String, clips: &[AnimationClip]) {
                 )
             })
             .collect();
+        // TASK-822/E3-01: authored per-frame exposures export as-is;
+        // legacy uniform clips export the empty list (uniform fallback).
+        let durations: Vec<String> = if clip.has_variable_durations() {
+            clip.frame_durations_ms
+                .iter()
+                .map(|d| d.to_string())
+                .collect()
+        } else {
+            Vec::new()
+        };
         let _ = writeln!(
             out,
-            "    SpriteClip {{ name: \"{}\", atlas: \"{}\", frames: &[{}], frame_duration_ms: {}, looping: {}, markers: &[{}] }},",
+            "    SpriteClip {{ name: \"{}\", atlas: \"{}\", frames: &[{}], frame_duration_ms: {}, looping: {}, markers: &[{}], frame_durations_ms: &[{}] }},",
             escape_rust_str(&clip.name),
             escape_rust_str(&clip.atlas),
             frames.join(", "),
             clip.frame_duration_ms,
             clip.loop_,
             markers.join(", "),
+            durations.join(", "),
         );
     }
     let _ = writeln!(out, "];");
@@ -2202,6 +2222,40 @@ mod tests {
         assert!(src.contains("pub struct AnimationMarkerFired"));
         assert!(src.contains("app.add_message::<AnimationMarkerFired>();"));
         assert!(src.contains("app.add_systems(Update, advance_animations);"));
+    }
+
+    // TASK-822/E3-01 (AC5): authored per-frame exposures export
+    // as-is (never averaged); uniform clips export the empty list.
+    #[test]
+    fn test_codegen_variable_durations_export_without_averaging() {
+        let mut doc = make_doc(vec![entity(
+            "e1",
+            "Hero",
+            vec![sprite_with_extra(
+                json!({"clip": "walk", "clip_auto_play": true}),
+            )],
+        )]);
+        let mut clip = walk_clip();
+        clip.set_frame_duration_ticks(0, 9)
+            .expect("9 ticks accepted");
+        doc.upsert_animation_clip(clip);
+        let result = export_rust_source(&doc, &builtin_schema_seeds());
+        assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+        let src = &result.source;
+        assert!(
+            src.contains("frame_durations_ms: &[150, 200, 200, 200]"),
+            "variable exposures exported verbatim"
+        );
+        assert!(src.contains("pub fn frame_duration_at"));
+        // Uniform legacy clip still exports the empty fallback.
+        let mut doc2 = make_doc(vec![entity(
+            "e1",
+            "Hero",
+            vec![sprite_with_extra(json!({"clip": "walk"}))],
+        )]);
+        doc2.upsert_animation_clip(walk_clip());
+        let result2 = export_rust_source(&doc2, &builtin_schema_seeds());
+        assert!(result2.source.contains("frame_durations_ms: &[]"));
     }
 
     #[test]

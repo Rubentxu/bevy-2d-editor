@@ -31,10 +31,30 @@ impl Plugin for NativeSpritePlugin {
 /// directly, before archetype changes can reorder identical name/position pairs.
 pub fn project_window_sprites(world: &mut World, doc: &SceneAssetDocument, entities: &[Entity]) {
     assert_eq!(doc.entities.len(), entities.len());
+    // TASK-822/E3-01 (AC4): parse clips entry by entry so one
+    // corrupt definition names its index instead of emptying the
+    // whole list; sibling clips keep projecting.
     let clips: Vec<AnimationClip> = doc
         .extension_data
         .get(ANIMATION_CLIPS_KEY)
-        .and_then(|value| serde_json::from_value(value.clone()).ok())
+        .and_then(|value| value.as_array().cloned())
+        .map(|entries| {
+            entries
+                .iter()
+                .enumerate()
+                .filter_map(|(index, entry)| {
+                    match serde_json::from_value::<AnimationClip>(entry.clone()) {
+                        Ok(clip) => Some(clip),
+                        Err(error) => {
+                            eprintln!(
+                                "[editor-bevy] animation clip {ANIMATION_CLIPS_KEY}[{index}] ignored: {error}"
+                            );
+                            None
+                        }
+                    }
+                })
+                .collect()
+        })
         .unwrap_or_default();
     world.remove_resource::<AnimationPlayback>();
     world.init_resource::<AnimationPlayback>();

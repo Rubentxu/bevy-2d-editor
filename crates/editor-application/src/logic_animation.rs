@@ -49,8 +49,8 @@
 //! as command/validation errors).
 
 use editor_model::animation_clip::{
-    AnimClipPublicError, AnimationClip, AnimationMarker, ClipAssignReport, ClipDeleteError,
-    ClipDeleteReport, ClipRenameError, ClipRenameReport,
+    AnimClipPublicError, AnimationClip, AnimationMarker, AtlasRect, ClipAssignReport,
+    ClipDeleteError, ClipDeleteReport, ClipLoadDiagnostic, ClipRenameError, ClipRenameReport,
 };
 use editor_model::component::ComponentInstance;
 use editor_model::ids::StableId;
@@ -835,6 +835,18 @@ impl SceneService {
         Ok(doc.animation_clips())
     }
 
+    /// Animation clips plus one diagnostic per corrupt entry
+    /// (TASK-822/E3-01 negative control): a broken clip names its
+    /// index, id and field while sibling clips stay listed — the
+    /// list is never silently emptied by one bad entry.
+    pub fn list_animation_clips_with_diagnostics(
+        &self,
+        path: &str,
+    ) -> Result<(Vec<AnimationClip>, Vec<ClipLoadDiagnostic>), SemanticError> {
+        let (_, doc) = self.read_scene(path)?;
+        Ok(doc.animation_clips_with_diagnostics())
+    }
+
     /// Create or replace one animation clip (the model's
     /// `upsert_animation_clip` semantics): invalid clips are
     /// `invalid_input` with the model's own validation message and
@@ -960,6 +972,105 @@ impl SceneService {
         })
     }
 
+    /// TASK-822/E3-01 frame-edit ops. Each returns the updated clip
+    /// plus the clip it replaced (the undo payload: re-upserting the
+    /// previous clip restores order, exposures, loop and markers
+    /// exactly, with siblings untouched). Unknown clip is
+    /// `not_found`; out-of-range frames/exposures and clips left
+    /// invalid by the edit (e.g. a marker pushed outside a shrunken
+    /// cycle) are `invalid_input` naming clip and field, and write
+    /// nothing.
+    fn mutate_one_clip(
+        &self,
+        path: &str,
+        clip_name: &str,
+        expected_revision: Option<&str>,
+        apply: impl FnOnce(&mut AnimationClip) -> Result<(), String>,
+    ) -> Result<(SceneInfo, AnimationClip, AnimationClip), SemanticError> {
+        self.mutate_scene(path, expected_revision, |doc| {
+            let mut clips = doc.animation_clips();
+            let clip = clips
+                .iter_mut()
+                .find(|c| c.name == clip_name)
+                .ok_or_else(|| not_found(clip_name))?;
+            let previous = clip.clone();
+            apply(clip).map_err(|e| invalid(e))?;
+            clip.validate()
+                .map_err(|e| anim_public_error(AnimClipPublicError::invalid_input(e)))?;
+            let updated = clip.clone();
+            doc.set_animation_clips(clips);
+            Ok((updated, previous))
+        })
+        .map(|(info, (updated, previous))| (info, updated, previous))
+    }
+
+    /// Move one frame to a new position, carrying its exposure
+    /// (REF-OT-01). Returns (updated, previous).
+    pub fn move_animation_frame(
+        &self,
+        path: &str,
+        clip_name: &str,
+        from: usize,
+        to: usize,
+        expected_revision: Option<&str>,
+    ) -> Result<(SceneInfo, AnimationClip, AnimationClip), SemanticError> {
+        self.mutate_one_clip(path, clip_name, expected_revision, |clip| {
+            clip.move_frame(from, to)
+        })
+    }
+
+    /// Set one frame's exposure from authoring ticks at 60 Hz
+    /// (1..=120; UI-A07/A08). First use materializes per-frame
+    /// durations preserving every other frame's exact exposure.
+    /// Returns (updated, previous).
+    pub fn set_animation_frame_duration_ticks(
+        &self,
+        path: &str,
+        clip_name: &str,
+        frame_index: usize,
+        ticks: u32,
+        expected_revision: Option<&str>,
+    ) -> Result<(SceneInfo, AnimationClip, AnimationClip), SemanticError> {
+        self.mutate_one_clip(path, clip_name, expected_revision, |clip| {
+            clip.set_frame_duration_ticks(frame_index, ticks)
+                .map(|_| ())
+        })
+    }
+
+    /// Insert a frame rect at `at` (`frames.len()` appends);
+    /// re-inserting an existing rect exposes the same source cell
+    /// again without duplicating any file (REF-OT-03). Returns
+    /// (updated, previous).
+    pub fn insert_animation_frame(
+        &self,
+        path: &str,
+        clip_name: &str,
+        at: usize,
+        rect: AtlasRect,
+        duration_ms: Option<u32>,
+        expected_revision: Option<&str>,
+    ) -> Result<(SceneInfo, AnimationClip, AnimationClip), SemanticError> {
+        self.mutate_one_clip(path, clip_name, expected_revision, |clip| {
+            clip.insert_frame(at, rect, duration_ms)
+        })
+    }
+
+    /// Rename and/or retime one marker (UI-A10). Returns (updated,
+    /// previous).
+    pub fn update_animation_marker(
+        &self,
+        path: &str,
+        clip_name: &str,
+        old_name: &str,
+        new_name: &str,
+        elapsed_ms: u32,
+        expected_revision: Option<&str>,
+    ) -> Result<(SceneInfo, AnimationClip, AnimationClip), SemanticError> {
+        self.mutate_one_clip(path, clip_name, expected_revision, |clip| {
+            clip.update_marker(old_name, new_name, elapsed_ms)
+        })
+    }
+
     /// Assign a clip to an entity's `editor.Sprite2D` binding, or
     /// clear the assignment when `clip_name` is `None`/blank, via
     /// the model's shared assign (TASK-419): assigning writes both
@@ -1049,5 +1160,126 @@ mod tests {
         };
         assert!(doc.extension_data.is_empty());
         let _: std::collections::BTreeMap<String, Value> = doc.extension_data.clone();
+    }
+
+    // TASK-822/E3-01: service frame edits with undo payloads.
+    #[test]
+    fn frame_edits_roundtrip_and_undo_restores_previous_clip() {
+        use std::sync::Arc;
+
+        use editor_model::animation_clip::ANIMATION_CLIPS_KEY;
+        use editor_model::SceneDocument;
+
+        use crate::adapters::filesystem::FilesystemProjectStore;
+
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "bevy2d-task822-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        let store = Arc::new(FilesystemProjectStore::new(&dir).expect("temp store"));
+        let service = SceneService::new(store).expect("service");
+        let path = "main.scene.json";
+
+        let mut run = AnimationClip::regular_grid("run", "sheet.png", 32, 32, 12, 0, 12, 50, true);
+        run.markers = vec![AnimationMarker {
+            name: "paso".to_string(),
+            elapsed_ms: 0,
+        }];
+        let idle = AnimationClip::regular_grid("idle", "sheet.png", 32, 32, 6, 0, 6, 100, false);
+        let mut doc = SceneDocument::default();
+        doc.upsert_animation_clip(run.clone());
+        doc.upsert_animation_clip(idle.clone());
+        service.save(path, &doc, None).expect("seed scene");
+
+        // AC5/UI-A07: 9 ticks on frame 0 -> 42-tick, 700 ms cycle.
+        let (_, updated, previous) = service
+            .set_animation_frame_duration_ticks(path, "run", 0, 9, None)
+            .expect("nine ticks accepted");
+        assert_eq!(updated.cycle_ticks(), 42);
+        assert_eq!(updated.cycle_duration_ms(), 700);
+        assert_eq!(previous, run, "previous clip is the exact undo payload");
+
+        // Reorder carries the exposure; marker rename/retime lands.
+        let (_, moved, _) = service
+            .move_animation_frame(path, "run", 0, 1, None)
+            .expect("move accepted");
+        assert_eq!(moved.frame_duration_at(0), 50);
+        assert_eq!(moved.frame_duration_at(1), 150);
+        let (_, renamed, _) = service
+            .update_animation_marker(path, "run", "paso", "step", 150, None)
+            .expect("marker update accepted");
+        assert_eq!(renamed.markers[0].name, "step");
+        assert_eq!(renamed.marker_frame_index(150), Some(1));
+
+        // Insert a repeated source cell (REF-OT-03): 13 frames, aligned.
+        let rect = moved.frames[0];
+        let (_, inserted, _) = service
+            .insert_animation_frame(path, "run", 12, rect, None, None)
+            .expect("insert accepted");
+        assert_eq!(inserted.frames.len(), 13);
+        assert_eq!(inserted.frame_durations_ms.len(), 13);
+        assert_eq!(inserted.frames[12], inserted.frames[0]);
+
+        // Rejections write nothing and name clip/field.
+        let err = service
+            .set_animation_frame_duration_ticks(path, "run", 0, 0, None)
+            .expect_err("zero ticks rejected");
+        assert!(matches!(err, SemanticError::InvalidInput(_)), "got {err:?}");
+        let err = service
+            .update_animation_marker(path, "run", "step", "step", 99_999, None)
+            .expect_err("marker outside cycle rejected");
+        assert!(matches!(err, SemanticError::InvalidInput(_)), "got {err:?}");
+        let err = service
+            .move_animation_frame(path, "ghost", 0, 1, None)
+            .expect_err("unknown clip");
+        assert!(matches!(err, SemanticError::NotFound(_)), "got {err:?}");
+        let stored = service
+            .list_animation_clips(path)
+            .expect("stored clips")
+            .into_iter()
+            .find(|c| c.name == "run")
+            .expect("stored run");
+        assert_eq!(
+            stored.frames.len(),
+            13,
+            "rejections left the stored clip intact"
+        );
+
+        // Undo payload restores the original definition exactly;
+        // the sibling clip is untouched throughout.
+        service
+            .upsert_animation_clip(path, previous, None)
+            .expect("undo upsert");
+        let clips = service.list_animation_clips(path).expect("list after undo");
+        assert_eq!(clips.len(), 2);
+        assert_eq!(clips[0], run);
+        assert_eq!(clips[1], idle);
+
+        // AC4: a corrupt stored entry is diagnosed by index/id/field
+        // while the valid sibling stays listed.
+        let mut corrupt = SceneDocument::default();
+        corrupt.extension_data.insert(
+            ANIMATION_CLIPS_KEY.to_string(),
+            json!([
+                {"name":"broken","frames":"nope","frame_duration_ms":100,"loop":true},
+                {"name":"idle","atlas":"sheet.png","frames":[{"x":0,"y":0,"w":32,"h":32}],"frame_duration_ms":100,"loop":false},
+            ]),
+        );
+        service
+            .save(path, &corrupt, None)
+            .expect("store corrupt fixture");
+        let (clips, diagnostics) = service
+            .list_animation_clips_with_diagnostics(path)
+            .expect("diagnostic list");
+        assert_eq!(clips.len(), 1);
+        assert_eq!(clips[0].name, "idle");
+        assert_eq!(diagnostics.len(), 1);
+        assert_eq!(diagnostics[0].index, 0);
+        assert_eq!(diagnostics[0].clip_id.as_deref(), Some("broken"));
+        assert_eq!(diagnostics[0].field, "animation_clips[0]");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

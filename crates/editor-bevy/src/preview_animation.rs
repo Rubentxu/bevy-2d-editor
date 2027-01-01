@@ -1683,6 +1683,7 @@ mod tests {
             frame_duration_ms: 100,
             loop_: true,
             markers: Vec::new(),
+            frame_durations_ms: Vec::new(),
         }
     }
 
