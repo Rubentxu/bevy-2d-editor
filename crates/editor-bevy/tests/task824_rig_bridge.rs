@@ -26,9 +26,11 @@ fn setup() {
             ))))
             .with_rig_service(Arc::new(RigService::new(editor_model::Principal::User))),
     );
-    let mut doc = SceneDocument::default();
-    doc.scene_id = "task824-rig-bridge".to_string();
-    doc.name = "TASK-824 Rig Bridge".to_string();
+    let doc = SceneDocument {
+        scene_id: "task824-rig-bridge".to_string(),
+        name: "TASK-824 Rig Bridge".to_string(),
+        ..SceneDocument::default()
+    };
     scene_session::replace_active_doc(doc).expect("session installed");
 }
 
