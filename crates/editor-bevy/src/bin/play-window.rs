@@ -3134,7 +3134,12 @@ fn build_windowed_app(
         close_when_requested: !editor,
         primary_window: Some(Window {
             title: identity.window_title(),
-            resolution: (960, 640).into(),
+            // TASK-819 (R07): the studio layout (tabs, top
+            // bar rows, side panels, resource strip) needs the
+            // 1280×800 working size to open without wrapping
+            // bars or clipping panels; 960×640 only survives
+            // at 125% scaling as a logical 768×512.
+            resolution: (1280, 800).into(),
             ..default()
         }),
         ..default()

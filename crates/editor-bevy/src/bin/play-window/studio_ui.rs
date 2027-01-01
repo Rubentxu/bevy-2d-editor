@@ -18,6 +18,74 @@ pub(super) struct TreeRow(pub(super) String);
 #[derive(Component)]
 pub(super) struct ResRow(pub(super) String);
 
+/// TASK-819 (E1-03 R07): the four authoring spaces of the
+/// native window. The active space is a local resource of
+/// this module (`ActiveSpace`, inserted by `setup`): switching
+/// spaces never touches `studio.rs` state — selection, camera
+/// and draft live in the document/`Studio`/editor view and
+/// survive a round-trip by construction. Spaces 2–4 are real,
+/// navigable shells here; their content belongs to
+/// TASK-820…825.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum StudioSpace {
+    #[default]
+    Scene,
+    SpriteAtlas,
+    Animation,
+    Rigging,
+}
+
+impl StudioSpace {
+    pub(super) fn from_digit(key: KeyCode) -> Option<Self> {
+        match key {
+            KeyCode::Digit1 => Some(Self::Scene),
+            KeyCode::Digit2 => Some(Self::SpriteAtlas),
+            KeyCode::Digit3 => Some(Self::Animation),
+            KeyCode::Digit4 => Some(Self::Rigging),
+            _ => None,
+        }
+    }
+    pub(super) fn digit(self) -> u32 {
+        match self {
+            Self::Scene => 1,
+            Self::SpriteAtlas => 2,
+            Self::Animation => 3,
+            Self::Rigging => 4,
+        }
+    }
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Scene => "Escena",
+            Self::SpriteAtlas => "Sprite y Atlas",
+            Self::Animation => "Animación",
+            Self::Rigging => "Rigging",
+        }
+    }
+}
+
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct ActiveSpace(pub(super) StudioSpace);
+
+/// A visible tab in the top bar. Deliberately not a `Tool`:
+/// tab clicks are handled directly in `input` against this
+/// marker, so the shared `Action` enum in `studio.rs` stays
+/// untouched (parallel draft lane) and the Tool count the
+/// B02/E1 tests assert does not move.
+#[derive(Component)]
+pub(super) struct SpaceTab(pub(super) StudioSpace);
+/// Placeholder panel for spaces 2–4 (one per space, shown by
+/// `refresh` only while its space is active).
+#[derive(Component)]
+pub(super) struct SpaceShell(pub(super) StudioSpace);
+/// Transparent centre of the middle row: the scene canvas
+/// shows through here, between the side panels.
+#[derive(Component)]
+pub(super) struct CanvasSpacer;
+/// Right-hand inspector panel host (TASK-819 R07: replaces
+/// the old bottom-bar inspector line).
+#[derive(Component)]
+pub(super) struct InspectorPanel;
+
 /// AC4 negative, pure half: a canvas press that lands on a
 /// side/bottom panel must not select or drag the scene behind
 /// it. An active drag gesture is exempt (the pointer is
@@ -107,108 +175,277 @@ fn resource_button(id: &str, label: &str) -> impl Bundle {
     )
 }
 
-fn bar(y: Val, bottom: Val) -> Node {
-    Node {
-        position_type: PositionType::Absolute,
-        top: y,
-        bottom,
+/// One space tab (`1 Escena`, …): a `SpaceTab` marker, not a
+/// `Tool` (see `SpaceTab`). The active tab is tinted teal by
+/// `input` every frame.
+fn tab_button(space: StudioSpace) -> impl Bundle {
+    (
+        SpaceTab(space),
+        Hovered::default(),
+        Pickable::default(),
+        Node {
+            padding: UiRect::axes(px(10), px(7)),
+            border_radius: BorderRadius::all(px(5)),
+            ..default()
+        },
+        BackgroundColor(BUTTON),
+        children![(
+            Text::new(format!("{} {}", space.digit(), space.label())),
+            TextFont {
+                font_size: FontSize::Px(14.),
+                ..default()
+            },
+            TextColor(INK),
+            Pickable::IGNORE,
+        )],
+    )
+}
+
+/// Placeholder panel of a non-Scene space: real chrome of the
+/// middle row (it takes the centre when shown), with a short
+/// note that its content arrives with TASK-820…825. Shown and
+/// hidden by `refresh` from `ActiveSpace` only.
+fn space_shell(space: StudioSpace) -> impl Bundle {
+    (
+        SpaceShell(space),
+        Hovered::default(),
+        Pickable::default(),
+        Node {
+            display: Display::None,
+            flex_grow: 1.0,
+            flex_direction: FlexDirection::Column,
+            padding: UiRect::axes(px(16), px(16)),
+            row_gap: px(8),
+            ..default()
+        },
+        BackgroundColor(PANEL),
+        children![
+            text(space.label(), 20., INK),
+            text(
+                "Espacio reservado: su contenido llega con las tareas E2/E3/E4.",
+                14.,
+                HINT
+            ),
+            text("Pulsa 1 para volver a Escena.", 13., HINT),
+        ],
+    )
+}
+pub(super) fn setup(mut commands: Commands) {
+    // TASK-819 (E1-03/B02 R07): one in-flow column root owns
+    // every chrome region — top bar, middle row (hierarchy |
+    // canvas | inspector) and the resource strip share the
+    // window by flex, so no panel can ever overlap a bar or
+    // a button (the R07 pointer audit found Edit X, Prev and
+    // Next covered by floating panels) and no bar wraps over
+    // another region when the window is small or scaled.
+    // The `Chrome`/`Tool`/`Label` entity counts are unchanged:
+    // the top bar and the inspector panel replace the old
+    // top/bottom bars, tabs and shells carry none of those
+    // markers, and the root/middle row are pick-ignored
+    // containers (the canvas shows through the middle).
+    commands.insert_resource(ActiveSpace::default());
+    let row = || Node {
         width: percent(100),
-        padding: UiRect::axes(px(15), px(10)),
-        column_gap: px(9),
+        column_gap: px(8),
         row_gap: px(6),
         flex_wrap: FlexWrap::Wrap,
         align_items: AlignItems::Center,
         ..default()
-    }
-}
-pub(super) fn setup(mut commands: Commands) {
+    };
     commands.spawn((
-        Chrome(false),
-        Hovered::default(),
-        Pickable::default(),
-        bar(px(0), Val::Auto),
-        BackgroundColor(PANEL),
-        children![
-            text("BEVY  /  2D", 16., HINT),
-            button("Play   F5", Action::Toggle),
-            button("Save", Action::Save),
-            button("Undo", Action::Undo),
-            button("Redo", Action::Redo),
-            button("Reload", Action::Reload),
-            button("Build   F9", Action::Build),
-            button("Recent", Action::OpenMostRecent),
-            button("Recover draft", Action::RecoverDraft),
-            button("Discard draft", Action::DiscardDraft),
-            button("Help   F1", Action::ToggleHelp),
-            button("Keep tweak   F7", Action::ApplyChosenDelta),
-            button("Discard tweaks", Action::DiscardDeltas),
-            button("Prev", Action::Scene(-1)),
-            button("Next", Action::Scene(1)),
-            (Label::Scene, text("", 15., INK)),
-        ],
-    ));
-    commands.spawn((
-        Chrome(false),
-        Hovered::default(),
-        Pickable::default(),
-        bar(Val::Auto, px(0)),
-        BackgroundColor(PANEL),
-        children![
-            button("Select   Tab", Action::Next),
-            button("Eye", Action::ToggleVisibility),
-            button("Raise", Action::RaiseDraw),
-            button("Lower", Action::LowerDraw),
-            button("Edit X   F7", Action::BeginFieldEdit(Axis::X)),
-            button("Edit Y   F8", Action::BeginFieldEdit(Axis::Y)),
-            button("Collide", Action::AddCollisionSelected),
-            button("Zoom -", Action::ZoomOut),
-            button("Zoom +", Action::ZoomIn),
-            button("Fit   F", Action::FitView),
-            button("Grid   G", Action::ToggleGrid),
-            (Label::Inspector, text("", 15., INK)),
-            text("Move: arrows   Shift: 10 px", 13., HINT),
-            (Label::Status, text("", 13., HINT))
-        ],
-    ));
-    // TASK-818: hierarchy (left) and scene resources (bottom)
-    // panels. Their rows are spawned by `refresh` from the
-    // active document; the panels themselves are static chrome
-    // (edit-only, like the bars) and pickable, so a press on
-    // panel background blocks the canvas pick behind it (AC4).
-    commands.spawn((
-        Chrome(false),
-        TreePanel,
-        Hovered::default(),
-        Pickable::default(),
+        Pickable::IGNORE,
         Node {
             position_type: PositionType::Absolute,
-            top: px(64),
-            left: px(8),
-            width: px(204),
-            padding: UiRect::axes(px(8), px(8)),
-            row_gap: px(4),
+            top: px(0),
+            left: px(0),
+            width: percent(100),
+            height: percent(100),
             flex_direction: FlexDirection::Column,
             ..default()
         },
-        BackgroundColor(PANEL),
-        children![text("Hierarchy", 13., HINT)],
-    ));
-    commands.spawn((
-        Chrome(false),
-        ResPanel,
-        Hovered::default(),
-        Pickable::default(),
-        Node {
-            position_type: PositionType::Absolute,
-            bottom: px(72),
-            left: px(8),
-            padding: UiRect::axes(px(8), px(6)),
-            column_gap: px(6),
-            flex_wrap: FlexWrap::Wrap,
-            ..default()
-        },
-        BackgroundColor(PANEL),
-        children![text("Resources", 13., HINT)],
+        children![
+            // Top bar (Chrome): space tabs + primary actions on
+            // row 1, secondary project/history actions on row 2.
+            (
+                Chrome(false),
+                Hovered::default(),
+                Pickable::default(),
+                Node {
+                    width: percent(100),
+                    flex_direction: FlexDirection::Column,
+                    padding: UiRect::axes(px(12), px(8)),
+                    row_gap: px(6),
+                    ..default()
+                },
+                BackgroundColor(PANEL),
+                children![
+                    (
+                        row(),
+                        children![
+                            tab_button(StudioSpace::Scene),
+                            tab_button(StudioSpace::SpriteAtlas),
+                            tab_button(StudioSpace::Animation),
+                            tab_button(StudioSpace::Rigging),
+                            button("Play   F5", Action::Toggle),
+                            button("Build   F9", Action::Build),
+                            button("Save", Action::Save),
+                            (Label::Scene, text("", 15., INK)),
+                        ],
+                    ),
+                    (
+                        row(),
+                        children![
+                            button("Reload", Action::Reload),
+                            button("Undo", Action::Undo),
+                            button("Redo", Action::Redo),
+                            button("Recent", Action::OpenMostRecent),
+                            button("Recover draft", Action::RecoverDraft),
+                            button("Discard draft", Action::DiscardDraft),
+                            button("Help   F1", Action::ToggleHelp),
+                            button("Keep tweak   F7", Action::ApplyChosenDelta),
+                            button("Discard tweaks", Action::DiscardDeltas),
+                            button("Prev", Action::Scene(-1)),
+                            button("Next", Action::Scene(1)),
+                        ],
+                    ),
+                ],
+            ),
+            // Middle row: hierarchy (left), canvas centre and
+            // inspector (right) in Escena; one shell takes the
+            // centre in spaces 2–4. Side panels keep their
+            // width (`flex_shrink: 0`); the centre absorbs
+            // whatever the window leaves.
+            (
+                Pickable::IGNORE,
+                Node {
+                    width: percent(100),
+                    flex_grow: 1.0,
+                    ..default()
+                },
+                children![
+                    // TASK-818 hierarchy: rows are spawned by
+                    // `refresh` from the active document; the
+                    // panel is static chrome (edit-only) and
+                    // pickable, so a press on panel background
+                    // blocks the canvas pick behind it (AC4).
+                    (
+                        Chrome(false),
+                        TreePanel,
+                        Hovered::default(),
+                        Pickable::default(),
+                        Node {
+                            width: px(204),
+                            flex_shrink: 0.0,
+                            padding: UiRect::axes(px(8), px(8)),
+                            row_gap: px(4),
+                            flex_direction: FlexDirection::Column,
+                            ..default()
+                        },
+                        BackgroundColor(PANEL),
+                        children![text("Hierarchy", 13., HINT)],
+                    ),
+                    (
+                        CanvasSpacer,
+                        Pickable::IGNORE,
+                        Node {
+                            flex_grow: 1.0,
+                            ..default()
+                        },
+                    ),
+                    // Inspector (right, stable): action buttons
+                    // first in a fixed grid, then the selection
+                    // data and the status line pinned below.
+                    // Their lengths can no longer move any
+                    // button (the old bottom bar grew/shrank
+                    // with the inspector text on save/reopen).
+                    (
+                        Chrome(false),
+                        InspectorPanel,
+                        Hovered::default(),
+                        Pickable::default(),
+                        Node {
+                            width: px(264),
+                            flex_shrink: 0.0,
+                            padding: UiRect::axes(px(10), px(10)),
+                            row_gap: px(8),
+                            flex_direction: FlexDirection::Column,
+                            ..default()
+                        },
+                        BackgroundColor(PANEL),
+                        children![
+                            text("Inspector", 13., HINT),
+                            (
+                                Node {
+                                    width: percent(100),
+                                    column_gap: px(6),
+                                    row_gap: px(6),
+                                    flex_wrap: FlexWrap::Wrap,
+                                    ..default()
+                                },
+                                children![
+                                    button("Select   Tab", Action::Next),
+                                    button("Eye", Action::ToggleVisibility),
+                                    button("Raise", Action::RaiseDraw),
+                                    button("Lower", Action::LowerDraw),
+                                    button("Edit X   F7", Action::BeginFieldEdit(Axis::X)),
+                                    button("Edit Y   F8", Action::BeginFieldEdit(Axis::Y)),
+                                    button("Collide", Action::AddCollisionSelected),
+                                    button("Zoom -", Action::ZoomOut),
+                                    button("Zoom +", Action::ZoomIn),
+                                    button("Fit   F", Action::FitView),
+                                    button("Grid   G", Action::ToggleGrid),
+                                ],
+                            ),
+                            (
+                                Label::Inspector,
+                                Node {
+                                    width: percent(100),
+                                    ..default()
+                                },
+                                text("", 15., INK)
+                            ),
+                            text("Move: arrows   Shift: 10 px", 13., HINT),
+                            (
+                                Label::Status,
+                                Node {
+                                    width: percent(100),
+                                    margin: UiRect {
+                                        top: Val::Auto,
+                                        ..default()
+                                    },
+                                    ..default()
+                                },
+                                text("", 13., HINT)
+                            ),
+                        ],
+                    ),
+                    space_shell(StudioSpace::SpriteAtlas),
+                    space_shell(StudioSpace::Animation),
+                    space_shell(StudioSpace::Rigging),
+                ],
+            ),
+            // Scene resources (bottom strip, bounded by the
+            // column): rows are spawned by `refresh`; the
+            // strip grows only by shrinking the middle row,
+            // never by covering another control.
+            (
+                Chrome(false),
+                ResPanel,
+                Hovered::default(),
+                Pickable::default(),
+                Node {
+                    width: percent(100),
+                    padding: UiRect::axes(px(8), px(6)),
+                    column_gap: px(6),
+                    row_gap: px(6),
+                    flex_wrap: FlexWrap::Wrap,
+                    align_items: AlignItems::Center,
+                    ..default()
+                },
+                BackgroundColor(PANEL),
+                children![text("Resources", 13., HINT)],
+            ),
+        ],
     ));
     commands.spawn((
         Chrome(true),
@@ -294,7 +531,16 @@ pub(super) fn input(
     mut close: MessageReader<WindowCloseRequested>,
     mut drops: MessageReader<FileDragAndDrop>,
     mut texts: MessageReader<bevy::input::keyboard::KeyboardInput>,
-    mut tools: Query<(&Tool, &Hovered, &mut BackgroundColor)>,
+    // One query for tools and space tabs: both mutate
+    // `BackgroundColor`, so separate queries would conflict
+    // (B0001). An entity carries at most one of the markers.
+    mut tools: Query<(
+        Option<&Tool>,
+        Option<&SpaceTab>,
+        &Hovered,
+        &mut BackgroundColor,
+    )>,
+    mut space: Option<ResMut<ActiveSpace>>,
     panels: Query<&Hovered, With<Chrome>>,
     camera: Query<(&Camera, &GlobalTransform), With<Camera2d>>,
     windows: Query<&Window, With<PrimaryWindow>>,
@@ -354,8 +600,36 @@ pub(super) fn input(
     let (has_eligible_tweak, has_tweaks) =
         (s.has_eligible_pending_delta(), !s.pending_deltas.is_empty());
     let help_open = s.help;
+    // TASK-819 (E1-03 R07): space tabs and digit keys switch
+    // the active authoring space. Both write only the local
+    // `ActiveSpace` resource — no `Action` is dispatched, so
+    // selection, camera and draft (owned by `studio.rs`) are
+    // conserved across the round-trip by construction. Guards
+    // mirror the other authoring controls: inactive while
+    // Playing (B02), while help is open, while a field edit
+    // owns the keyboard (digits type numbers there), and
+    // during a canvas gesture.
+    let active_space = space.as_ref().map_or(StudioSpace::Scene, |s| s.0);
     let mut clicked = None;
-    for (tool, hover, mut color) in &mut tools {
+    let mut tab_clicked = None;
+    for (tool, tab, hover, mut color) in &mut tools {
+        if let Some(tab) = tab {
+            let tint = if tab.0 == active_space {
+                TEAL
+            } else if hover.0 {
+                Color::srgb(0.18, 0.42, 0.55)
+            } else {
+                BUTTON
+            };
+            if color.0 != tint {
+                color.0 = tint
+            }
+            if hover.0 && click {
+                tab_clicked = Some(tab.0)
+            }
+            continue;
+        }
+        let Some(tool) = tool else { continue };
         let tint = if hover.0 {
             Color::srgb(0.18, 0.42, 0.55)
         } else if (matches!(tool.0, Action::Undo) && !can_undo)
@@ -382,14 +656,54 @@ pub(super) fn input(
             clicked = Some(tool.0.clone())
         }
     }
+    if let Some(space) = space.as_mut()
+        && *mode != PlayMode::Playing
+        && !help_open
+        && !editing
+        && s.gesture.is_none()
+    {
+        if let Some(tab) = tab_clicked {
+            space.0 = tab;
+        }
+        for digit in [
+            KeyCode::Digit1,
+            KeyCode::Digit2,
+            KeyCode::Digit3,
+            KeyCode::Digit4,
+        ] {
+            if key(digit) {
+                space.0 = StudioSpace::from_digit(digit).unwrap_or(StudioSpace::Scene);
+            }
+        }
+    }
+    let active_space = space.as_ref().map_or(StudioSpace::Scene, |s| s.0);
     // TASK-812: while Playing the edit chrome is inactive —
     // only the Play/Stop toggle (the visible Stop button) may
     // dispatch from a click. Every other tool is dropped here
     // instead of reaching dispatch as a rejected edit.
     // TASK-817: help likewise admits only its own toggle.
+    // TASK-819: in spaces 2–4 the Escena panels are hidden, so
+    // only top-bar tools may dispatch from a click.
     let clicked = clicked.filter(|action| {
         (!help_open || matches!(action, Action::ToggleHelp))
             && (*mode != PlayMode::Playing || matches!(action, Action::Toggle | Action::ToggleHelp))
+            && (active_space == StudioSpace::Scene
+                || matches!(
+                    action,
+                    Action::Toggle
+                        | Action::Save
+                        | Action::Undo
+                        | Action::Redo
+                        | Action::Reload
+                        | Action::Build
+                        | Action::OpenMostRecent
+                        | Action::RecoverDraft
+                        | Action::DiscardDraft
+                        | Action::ToggleHelp
+                        | Action::ApplyChosenDelta
+                        | Action::DiscardDeltas
+                        | Action::Scene(_)
+                ))
     });
     let drop = drops.read().find_map(|e| {
         if let FileDragAndDrop::DroppedFile { path_buf, .. } = e {
@@ -407,6 +721,12 @@ pub(super) fn input(
     } else if let Some(action) = clicked {
         action
     } else if *mode == PlayMode::Playing {
+        return;
+    } else if active_space != StudioSpace::Scene {
+        // TASK-819: spaces 2–4 are shells in this lane — the
+        // Escena canvas shortcuts, drops and picks below them
+        // stay inactive until Digit1/a tab returns to Escena.
+        // Quit/F1/F5 and top-bar clicks already ran above.
         return;
     } else if let Some(file) = drop {
         // TASK-818 (AC1): a PNG drop places a new entity; any
@@ -586,6 +906,7 @@ pub(super) struct RefreshRes<'w> {
     identity: Res<'w, PlayerIdentity>,
     state: Res<'w, PlayerWindowState>,
     score: Res<'w, MatchState>,
+    space: Option<Res<'w, ActiveSpace>>,
 }
 
 /// Last tree signature `refresh` built rows for (TASK-818):
@@ -605,7 +926,18 @@ pub(super) fn refresh(
     mut commands: Commands,
     mut tree_state: Local<TreeState>,
     mut labels: Query<(&Label, &mut Text)>,
-    mut bars: Query<(&Chrome, &mut Node)>,
+    // One query owns every chrome `Node`: the old bars query
+    // plus separate shell/spacer queries would both mutate
+    // `Node` (B0001). Markers decide each entity's display.
+    mut chrome_nodes: Query<(
+        Option<&Chrome>,
+        Option<&TreePanel>,
+        Option<&InspectorPanel>,
+        Option<&ResPanel>,
+        Option<&SpaceShell>,
+        Option<&CanvasSpacer>,
+        &mut Node,
+    )>,
     mut windows: Query<&mut Window, With<PrimaryWindow>>,
     tree_panel: Query<Entity, With<TreePanel>>,
     res_panel: Query<Entity, With<ResPanel>>,
@@ -626,6 +958,7 @@ pub(super) fn refresh(
         identity,
         state,
         score,
+        space,
     } = res;
     let playing = *mode == PlayMode::Playing;
     let suffix = if s.dirty { " *" } else { "" };
@@ -649,12 +982,43 @@ pub(super) fn refresh(
             window.title = title.clone()
         }
     }
-    for (bar, mut node) in &mut bars {
-        let display = if bar.0 == (playing && !s.confirm_close) {
-            Display::Flex
+    // TASK-819: edit chrome is visible when not Playing (or
+    // while the close confirmation reopens it, as before);
+    // the Escena side panels and resource strip additionally
+    // require the Scene space, and each shell shows only in
+    // its own space. Runs before the Playing early-return so
+    // a shell set in Edit can never stay visible over Play.
+    let edit_visible = !(playing && !s.confirm_close);
+    let active_space = space.as_ref().map_or(StudioSpace::Scene, |sp| sp.0);
+    let scene_panels = edit_visible && active_space == StudioSpace::Scene;
+    for (bar, tree, inspector, resources, shell, spacer, mut node) in &mut chrome_nodes {
+        let display = if let Some(bar) = bar {
+            if bar.0 == (playing && !s.confirm_close) {
+                Display::Flex
+            } else {
+                Display::None
+            }
+        } else if let Some(shell) = shell {
+            if edit_visible && active_space == shell.0 {
+                Display::Flex
+            } else {
+                Display::None
+            }
+        } else if spacer.is_some() {
+            if scene_panels {
+                Display::Flex
+            } else {
+                Display::None
+            }
         } else {
-            Display::None
+            continue;
         };
+        let display =
+            if !scene_panels && (tree.is_some() || inspector.is_some() || resources.is_some()) {
+                Display::None
+            } else {
+                display
+            };
         if node.display != display {
             node.display = display;
         }
@@ -748,5 +1112,249 @@ pub(super) fn refresh(
         if color.0 != tint {
             color.0 = tint;
         }
+    }
+}
+
+// ─── TASK-819 (E1-03/B02 R07) space-switching tests ─────────
+// Dispatch-level (headless twin) evidence for the visual
+// structure: digit keys and tab clicks switch the local
+// `ActiveSpace`, panels/shells follow in `refresh`, selection
+// survives the round-trip, and inactive states (Playing)
+// receive no digit/tab. Live-window gestures stay NOT_RUN
+// until the Xvfb pass; nothing here claims otherwise.
+#[cfg(test)]
+mod space_tests {
+    use super::*;
+    use bevy::input::{ButtonState, InputPlugin, keyboard::KeyboardInput, mouse::MouseButtonInput};
+    use bevy::window::WindowFocused;
+    use serde_json::json;
+    use std::fs;
+
+    #[test]
+    fn digit_keys_map_to_the_four_spaces() {
+        assert_eq!(
+            StudioSpace::from_digit(KeyCode::Digit1),
+            Some(StudioSpace::Scene)
+        );
+        assert_eq!(
+            StudioSpace::from_digit(KeyCode::Digit2),
+            Some(StudioSpace::SpriteAtlas)
+        );
+        assert_eq!(
+            StudioSpace::from_digit(KeyCode::Digit3),
+            Some(StudioSpace::Animation)
+        );
+        assert_eq!(
+            StudioSpace::from_digit(KeyCode::Digit4),
+            Some(StudioSpace::Rigging)
+        );
+        assert_eq!(StudioSpace::from_digit(KeyCode::Digit5), None);
+        assert_eq!(StudioSpace::from_digit(KeyCode::KeyA), None);
+        assert_eq!(ActiveSpace::default().0, StudioSpace::Scene);
+    }
+
+    fn space_scratch() -> (std::path::PathBuf, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("mcode-819-space-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("room.scene.json");
+        let actor = |id: &str, name: &str, x: f64, y: f64| {
+            json!({"id": id, "name": name, "components": [
+                {"type_id": "editor.Transform2D", "values": {"translation": {"x": x, "y": y}, "rotation": 0.0, "scale": {"x": 1.0, "y": 1.0}}},
+                {"type_id": "editor.Sprite2D", "values": {"asset": "", "color": {"r": 0.2, "g": 0.4, "b": 0.9, "a": 1.0}, "anchor": "Center"}},
+            ]})
+        };
+        let scene = json!({
+            "version": "0.1", "scene_id": "room", "name": "Room",
+            "entities": [actor("p", "Player", 0.0, 0.0), actor("d", "Decoy", 100.0, 50.0)]
+        });
+        fs::write(&path, scene.to_string()).unwrap();
+        (dir, path)
+    }
+
+    /// Minimal twin: only the studio UI systems, on the same
+    /// resources the gated plugin would register.
+    fn space_app(scene_path: &std::path::Path) -> App {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins);
+        app.add_plugins(InputPlugin);
+        app.add_message::<WindowFocused>();
+        app.add_message::<bevy::window::WindowCloseRequested>();
+        app.add_message::<bevy::window::FileDragAndDrop>();
+        app.init_resource::<Assets<Image>>();
+        app.init_resource::<frame_rate::WindowRate>();
+        app.init_resource::<PlayerWindowState>();
+        app.init_resource::<MatchState>();
+        app.insert_resource(PlayMode::Edit);
+        let dir = scene_path.parent().unwrap().to_path_buf();
+        app.insert_resource(super::super::super::resolve_identity(
+            scene_path,
+            Some(&dir),
+            "Room",
+            "main",
+        ));
+        app.insert_resource(Studio::read(scene_path).unwrap());
+        app.add_systems(Startup, setup);
+        app.add_systems(Update, (input, super::super::apply, refresh).chain());
+        app
+    }
+
+    fn tap_key(app: &mut App, key: KeyCode) {
+        let event = |state| KeyboardInput {
+            key_code: key,
+            logical_key: bevy::input::keyboard::Key::Character(" ".into()),
+            state,
+            text: None,
+            repeat: false,
+            window: Entity::PLACEHOLDER,
+        };
+        app.world_mut().write_message(event(ButtonState::Pressed));
+        app.update();
+        app.world_mut().write_message(event(ButtonState::Released));
+    }
+
+    fn click_entity(app: &mut App, entity: Entity) {
+        app.world_mut().entity_mut(entity).insert(Hovered(true));
+        app.world_mut().write_message(MouseButtonInput {
+            button: MouseButton::Left,
+            state: ButtonState::Pressed,
+            window: Entity::PLACEHOLDER,
+        });
+        app.update();
+        app.world_mut().write_message(MouseButtonInput {
+            button: MouseButton::Left,
+            state: ButtonState::Released,
+            window: Entity::PLACEHOLDER,
+        });
+        app.world_mut().entity_mut(entity).insert(Hovered(false));
+    }
+
+    fn active(app: &App) -> StudioSpace {
+        app.world().resource::<ActiveSpace>().0
+    }
+
+    fn display_of<T: bevy::ecs::component::Component>(app: &mut App) -> Display {
+        let world = app.world_mut();
+        let mut query = world.query::<(&T, &Node)>();
+        query.iter(world).next().unwrap().1.display
+    }
+
+    fn shell_display(app: &mut App, space: StudioSpace) -> Display {
+        let world = app.world_mut();
+        let mut query = world.query::<(&SpaceShell, &Node)>();
+        query
+            .iter(world)
+            .find(|(shell, _)| shell.0 == space)
+            .unwrap()
+            .1
+            .display
+    }
+
+    #[test]
+    fn digits_and_tabs_switch_space_and_keep_selection() {
+        let (dir, path) = space_scratch();
+        let mut app = space_app(&path);
+        app.update();
+        assert_eq!(active(&app), StudioSpace::Scene);
+        // Structure: 5 chrome / 3 labels (asserted counts the
+        // B02 suite pins), 4 tabs, 3 hidden shells, and every
+        // edit-chrome region in-flow (never Absolute).
+        {
+            let world = app.world_mut();
+            assert_eq!(world.query::<&Chrome>().iter(world).count(), 5);
+            assert_eq!(world.query::<&Label>().iter(world).count(), 3);
+            assert_eq!(world.query::<&SpaceTab>().iter(world).count(), 4);
+            assert_eq!(world.query::<&SpaceShell>().iter(world).count(), 3);
+            let mut chrome = world.query::<(&Chrome, &Node)>();
+            assert!(
+                chrome
+                    .iter(world)
+                    .filter(|(bar, _)| !bar.0)
+                    .all(|(_, node)| node.position_type != PositionType::Absolute),
+                "edit chrome must be in-flow so panels cannot cover bars"
+            );
+        }
+        assert_eq!(display_of::<TreePanel>(&mut app), Display::Flex);
+        assert_eq!(
+            shell_display(&mut app, StudioSpace::SpriteAtlas),
+            Display::None
+        );
+        // Select entity "p" through its tree row button.
+        let select_p = {
+            let world = app.world_mut();
+            let mut query = world.query::<(&Tool, Entity)>();
+            query
+                .iter(world)
+                .find(|(tool, _)| matches!(&tool.0, Action::Select(id) if id == "p"))
+                .unwrap()
+                .1
+        };
+        click_entity(&mut app, select_p);
+        assert_eq!(
+            app.world().resource::<Studio>().selected_id(),
+            Some("p".to_owned())
+        );
+        // Digit2: Sprite y Atlas shell takes the centre, the
+        // Escena panels hide, selection and counts survive.
+        tap_key(&mut app, KeyCode::Digit2);
+        app.update();
+        assert_eq!(active(&app), StudioSpace::SpriteAtlas);
+        assert_eq!(
+            shell_display(&mut app, StudioSpace::SpriteAtlas),
+            Display::Flex
+        );
+        assert_eq!(display_of::<TreePanel>(&mut app), Display::None);
+        assert_eq!(display_of::<InspectorPanel>(&mut app), Display::None);
+        assert_eq!(display_of::<ResPanel>(&mut app), Display::None);
+        assert_eq!(
+            app.world().resource::<Studio>().selected_id(),
+            Some("p".to_owned()),
+            "switching space must not move the selection"
+        );
+        // Digit4, then a click on the Animation tab.
+        tap_key(&mut app, KeyCode::Digit4);
+        app.update();
+        assert_eq!(active(&app), StudioSpace::Rigging);
+        assert_eq!(shell_display(&mut app, StudioSpace::Rigging), Display::Flex);
+        assert_eq!(
+            shell_display(&mut app, StudioSpace::SpriteAtlas),
+            Display::None
+        );
+        let anim_tab = {
+            let world = app.world_mut();
+            let mut query = world.query::<(&SpaceTab, Entity)>();
+            query
+                .iter(world)
+                .find(|(tab, _)| tab.0 == StudioSpace::Animation)
+                .unwrap()
+                .1
+        };
+        click_entity(&mut app, anim_tab);
+        app.update();
+        assert_eq!(active(&app), StudioSpace::Animation);
+        // Digit1 returns to Escena with everything restored.
+        tap_key(&mut app, KeyCode::Digit1);
+        app.update();
+        assert_eq!(active(&app), StudioSpace::Scene);
+        assert_eq!(display_of::<TreePanel>(&mut app), Display::Flex);
+        assert_eq!(display_of::<InspectorPanel>(&mut app), Display::Flex);
+        assert_eq!(
+            shell_display(&mut app, StudioSpace::Animation),
+            Display::None
+        );
+        assert_eq!(
+            app.world().resource::<Studio>().selected_id(),
+            Some("p".to_owned())
+        );
+        // Negative (B02): while Playing, digits and tabs are
+        // inactive and the space does not move.
+        app.world_mut().insert_resource(PlayMode::Playing);
+        tap_key(&mut app, KeyCode::Digit3);
+        app.update();
+        assert_eq!(active(&app), StudioSpace::Scene);
+        click_entity(&mut app, anim_tab);
+        app.update();
+        assert_eq!(active(&app), StudioSpace::Scene);
+        let _ = fs::remove_dir_all(&dir);
     }
 }
