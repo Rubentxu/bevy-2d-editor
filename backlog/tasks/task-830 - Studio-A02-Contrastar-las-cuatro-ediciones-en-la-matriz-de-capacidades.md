@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - mcode-goal
 created_date: '2026-12-31T17:22:23Z'
-updated_date: '2027-01-01T16:26:01Z'
+updated_date: '2027-01-01T18:23:28Z'
 labels:
   - studio-nativo
   - studio-a02
@@ -72,6 +72,14 @@ What was delivered (reserve only): new crates/editor-application/tests/a02_four_
 By criterion: AC1 PASS dispatch — move component.set_field, sprite.compose_export, atlas.pack, anim.marker_add paso@250 assigned walk, rig.edit_clip_rotation_key by bone ID, each on 4 equivalent copies (Rust in-process dispatch/service fn, CLI binary, SDK persistent server, MCP stdio), read back independently (stored file / other-channel CLI lists / PNG decode / plan parse); per-channel support/permission/persistence/first-effect/export recorded in A02.md table. AC2 PASS at executable+catalog level — declared matrix pinned (Cli/Sdk/Mcp/CodeMode all five; Gui only set_field/marker/rig-key; WebMcp same three, sprite/atlas host-delivery no-applicable; derived MCP/CodeMode/WebMCP sets asserted); trips=1 dispatch per channel-op (MCP handshake excluded), bytes deterministic per channel (move 253/281, sprite 674 env + 2948 sidecar Rust /704 MCP, atlas 420/439 + 2153 plan Rust, marker 454/478, rigkey 539/574), times in A02.md from the 7/7 run (9.39s under parallel load). Code Mode: derivation contrasted, sandbox execution NOT_RUN (793 lane). AC3 PASS — persisted-no-effect (marker on orphan idle persists+revision advances, assigned walk marker-less, objective FAIL distinct from denial) vs denied (stale revision_conflict exit4 bytes identical CLI+Rust; MCP --read-only permission_denied bytes identical). AC4 PASS dispatch/catalog — declared/proven/not-applicable/pending separated per op; technical-success-objective-unmet and conflict-no-change both executed; no web test attributed to native GUI (native dispatch twins e101/e102/e103 re-run 20 passed on this revision, live window NOT_RUN). AC5 OPEN per its own rule — INT-A02 dispatch PASS recorded with evidence per ID, but obligatory NOT_RUN rows (live Bevy window, WebMCP browser execution, Code Mode sandbox execution, F9 exported-player for E1/E3/E4 pending D02 TASK-828 integration read-only from mcode-828) keep the criterion open.
 
 Counts (bld rust, CARGO_TARGET_DIR=$PWD/target, TMPDIR=/var/tmp/mcode-830-tmpdir, RUST_TEST_THREADS=1): a02 7/7; regressions a01_revision_clients 4, atlas_case_799 5, capability_channels_793 4, logic_animation_cli 5, rig_cli 1, rig_parity 5, sprite_compose_export 4, editor-protocol 31 (12+4+14+1), play-window e10* 20 (65 filtered). Clippy focal aborts on pre-existing base error editor-model/src/atlas.rs:1745 never_loop (TASK-817/819 recorded, untouched) with no findings in the new harness. rustfmt clean on new file (only pre-existing support/mod.rs import-order diff reported, untouched). Gaps in production: none found on the four ops across executable channels; export leg gap is integration ordering (D02 not in base 39c3107), reported not patched. Revert: git revert 3b236d9 2e6b7ee (d492e8c claim only). Tmpdirs: /var/tmp/mcode-830 (worktree+target+alsa-shim), /var/tmp/mcode-830-tmpdir (TMPDIR+probe). Tree clean except ignored.
+
+---
+
+created: 2027-01-01T18:23:28Z
+
+---
+
+Integración sobre origin/main d797610 (D02/D03 ya integrados): rebase limpio de los 4 commits (claim d492e8c→0311ea7, harness 2e6b7ee→b3cfaa8, INT-A02 3b236d9→8fe7b2e, evidencia d2e12af→9e950f5), sin conflictos. Pata F9/jugador E1/E3/E4 re-ejecutada PASS antes del cierre: gate D02 d02_ 6/6 + game_build 10/10; sonda en tmpdir: proyecto con E1 x=42 + E3 paso@250 + E4 clave chest 0.23 exportado con editor-build-cli build (exit 0, BUILD-INFO a625f4e9 sin rutas absolutas), escena enviada conserva los tres efectos, export+verify files_verified=7, jugador separado headless desde cwd=/ RESULT outcome=playing ticks=4 idéntico a fuente (entradas R,R,J,.). Evidencia INT-A02 actualizada en el commit docs propio junto a este comentario. Focal A02 sobre árbol unido, binarios frescos, RUST_TEST_THREADS=1: a02_four_editions_channels 7/7, a01_revision_clients 4, capability_channels_793 4, atlas_case_799 5, sprite_compose_export 4, rig_cli 1, rig_parity 5, logic_animation_cli 5, editor-protocol 31. NOT_RUN restantes declarados (AC5 abierto por su regla, como D02/D03): ventana Bevy viva (gestos, pulsación F9 viva, cámara), WebMCP en navegador, Code Mode en sandbox (lane contracts), escalado 125-200%; plantilla F9 debug no release.
 
 ---
 <!-- COMMENTS:END -->
