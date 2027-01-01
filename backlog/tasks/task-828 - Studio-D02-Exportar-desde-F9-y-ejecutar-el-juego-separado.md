@@ -1,11 +1,11 @@
 ---
 id: TASK-828
 title: Studio D02 | Exportar desde F9 y ejecutar el juego separado
-status: In Progress
+status: Done
 assignee:
   - mcode-goal
 created_date: '2026-12-31T17:21:56Z'
-updated_date: '2027-01-01T10:17:03Z'
+updated_date: '2027-01-01T17:18:38Z'
 labels:
   - studio-nativo
   - studio-d02
@@ -73,3 +73,9 @@ Risks: demo-plataformas does not build on this base for pre-existing reasons (sc
 
 ---
 <!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Receipts quick+contracts valid for HEAD a803a6181049 tree 3de9419874d0; closed via scripts/backlog-close.mjs 2027-01-01. Integrado en origin/main sobre 39c3107 (rebase limpio, 4 commits a803a61); receipts quick+contracts PASS validos HEAD a803a6181049 tree 3de9419874d0; evidencia D02 reejecutada (d02_ 6/6, editor-application completa, e2e, e103 4/4, e302 Stanley 7/7, opensandbox real 16/16); NOT_RUN declarados AC1/AC2 ventana viva F9/menú y cámara, AC5 abierto por su regla hasta verificador independiente.
+<!-- SECTION:FINAL_SUMMARY:END -->
