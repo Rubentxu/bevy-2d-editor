@@ -13,9 +13,14 @@
 //! exactly as they did when it lived in `editor-application`
 //! (TASK-267).
 
+use std::path::{Path, PathBuf};
+
 use crate::actor_reading::{authored_name_and_pos, find_spawned_entity, seed_sprite_half};
 use crate::bevy_logic_binding::LogicBinding;
-use crate::logic_evaluator::{HeadlessLogicDiagnostics, evaluate_logic_bindings_system};
+use crate::logic_evaluator::{
+    HeadlessLogicDiagnostics, evaluate_logic_bindings_system, get_logic_graph_asset,
+    register_logic_graph,
+};
 use bevy::ecs::schedule::IntoScheduleConfigs;
 use bevy::prelude::{App, Entity, Update, World};
 use editor_application::playtest::{DocumentPlayback, PlaytestError, document_world_fingerprint};
@@ -194,6 +199,120 @@ pub fn build_document_app(doc: &SceneDocument) -> Result<App, PlaytestError> {
     seed_logic_actors_from_asset(app.world_mut(), &asset);
     reset_match_state(app.world_mut());
     Ok(app)
+}
+
+/// Collect the project user-graph bodies under `dir` (recursive,
+/// sorted): the GUI persistence layout `logic_graphs/**.logic.json`
+/// (store path `logic_graphs/<logical>.logic.json`, so a graph
+/// authored at logical `logic/movimiento807` lives nested) and the
+/// packaged layout `logic-graphs/**.json`. Recursive on purpose:
+/// the canonical store layout nests by logical path, so a flat
+/// top-level read would silently miss existing graphs.
+fn collect_project_graph_files(dir: &Path, suffix: &str, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_project_graph_files(&path, suffix, out);
+        } else if path.extension().is_some_and(|ext| ext == "json")
+            && path
+                .file_name()
+                .map(|n| n.to_string_lossy().ends_with(suffix))
+                .unwrap_or(false)
+        {
+            out.push(path);
+        }
+    }
+}
+
+/// Register the project-owned user graphs into the evaluator
+/// registry (TASK-816, Studio B06): every graph body under
+/// `project_dir` in the layouts [`collect_project_graph_files`]
+/// knows, whose body parses as a `LogicGraphAsset`. This is the
+/// registration the windowed Play route performs at launch
+/// (`prepare_logic_graphs` in the `play-window` binary, TASK-596)
+/// brought to the shared document-playback load, so a bound actor
+/// evaluates its stored rule headlessly instead of staying inert
+/// while the graph sits on disk (the TASK-807 declared limit).
+/// Unparseable bodies are explicit problems, never silently
+/// skipped. Missing directories are not errors.
+pub fn register_project_logic_graphs(project_dir: &Path) -> Vec<String> {
+    let mut problems = Vec::new();
+    let mut paths: Vec<PathBuf> = Vec::new();
+    for (subdir, suffix) in [("logic_graphs", ".logic.json"), ("logic-graphs", ".json")] {
+        collect_project_graph_files(&project_dir.join(subdir), suffix, &mut paths);
+    }
+    paths.sort();
+    for path in paths {
+        let parsed = std::fs::read_to_string(&path)
+            .map_err(|e| e.to_string())
+            .and_then(|raw| {
+                serde_json::from_str::<crate::logic_graph::LogicGraphAsset>(&raw)
+                    .map_err(|e| e.to_string())
+            });
+        match parsed {
+            Ok(asset) => register_logic_graph(asset),
+            Err(error) => problems.push(format!(
+                "LOGIC_GRAPH file={} could not be loaded: {error}",
+                path.display()
+            )),
+        }
+    }
+    problems
+}
+
+/// Build the playback `App` for `doc` after registering the user
+/// graphs stored under `project_dir` (TASK-816): the shared-load
+/// counterpart of the windowed launch validation. A graph body
+/// that does not parse, or a scene binding whose graph is absent
+/// from the registry at the bound revision, fails the build
+/// explicitly — playing with silently inert bound actors is never
+/// presented as success.
+pub fn build_document_app_with_project_graphs(
+    doc: &SceneDocument,
+    project_dir: &Path,
+) -> Result<App, PlaytestError> {
+    let mut problems = register_project_logic_graphs(project_dir);
+    for entity in &doc.entities {
+        let Some(binding) = entity
+            .components
+            .iter()
+            .find(|c| c.type_id.as_str() == "editor.LogicBinding")
+        else {
+            continue;
+        };
+        let asset_id = binding.values.get("asset_id").and_then(|v| v.as_str());
+        let version = binding
+            .values
+            .get("version")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(1);
+        match asset_id.and_then(get_logic_graph_asset) {
+            Some(graph) if graph.version as u64 == version => {}
+            Some(graph) => problems.push(format!(
+                "LOGIC_BINDING actor={} name={} binds graph {} version {version}, registry has version {}",
+                entity.local_id.as_str(),
+                entity.name,
+                asset_id.unwrap_or_default(),
+                graph.version
+            )),
+            None => problems.push(format!(
+                "LOGIC_BINDING actor={} name={} binds graph {} version {version}, which is not registered from {project_dir:?}",
+                entity.local_id.as_str(),
+                entity.name,
+                asset_id.unwrap_or("<missing asset_id>")
+            )),
+        }
+    }
+    if !problems.is_empty() {
+        return Err(PlaytestError::invalid_input(format!(
+            "project logic graphs do not resolve: {}",
+            problems.join("; ")
+        )));
+    }
+    build_document_app(doc)
 }
 
 /// Production [`DocumentPlayback`] implementation: every
