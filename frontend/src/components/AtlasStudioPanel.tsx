@@ -36,6 +36,9 @@ interface AtlasSourceView {
   id: string;
   source_size?: { w: number; h: number };
   trim_size?: { w: number; h: number };
+  // TASK-821: normalized pivot (serde Pivot {x,y}); the guarded
+  // repack drafts edit its source-pixel projection.
+  pivot?: { x: number; y: number };
   content_hash?: string;
   provenance?: AtlasProvenanceView | null;
 }
@@ -166,6 +169,15 @@ export default function AtlasStudioPanel({ onClose }: { onClose: () => void }) {
   const [mapNormal, setMapNormal] = useState(true);
   const [mapEmissive, setMapEmissive] = useState(true);
   const [variantsText, setVariantsText] = useState("1x:1");
+  // TASK-821 (E2-02): guarded-repack drafts. Pivot px drafts are
+  // local until Preview/Confirm; nothing publishes from them
+  // directly. The Rust service re-validates every candidate.
+  const [pivotDraft, setPivotDraft] = useState<
+    Record<string, { x: string; y: string }>
+  >({});
+  const [guardPadding, setGuardPadding] = useState("");
+  const [repackPreview, setRepackPreview] = useState<any | null>(null);
+  const [repackError, setRepackError] = useState<string | null>(null);
 
   const applyResult = useCallback(
     (result: Record<string, any>, okText?: string) => {
@@ -224,6 +236,74 @@ export default function AtlasStudioPanel({ onClose }: { onClose: () => void }) {
   useEffect(() => {
     refresh();
   }, [refresh]);
+
+  const repackErrorText = (result: Record<string, any>): string => {
+    const err: unknown = result.error;
+    if (typeof err === "string") return err;
+    if (err && typeof err === "object") {
+      const e = err as Record<string, any>;
+      if (typeof e.message === "string") return e.message;
+    }
+    return "Guarded repack refused";
+  };
+
+  const candidateSourcesJson = (): string =>
+    JSON.stringify(
+      (state?.sources ?? []).map((s: any) => {
+        const draft = pivotDraft[s.id];
+        if (!draft) return s;
+        return {
+          ...s,
+          pivot: {
+            x: Number(draft.x) / s.source_size.w,
+            y: Number(draft.y) / s.source_size.h,
+          },
+        };
+      }),
+    );
+
+  const candidateOptionsJson = (): string =>
+    JSON.stringify({
+      ...(state?.options ?? {}),
+      ...(guardPadding !== "" ? { padding: Number(guardPadding) } : {}),
+    });
+
+  const handleGuardPreview = () => {
+    setRepackError(null);
+    const result = bridgeCall(
+      "atlas_studio_repack_preview",
+      candidateSourcesJson(),
+      candidateOptionsJson(),
+    );
+    if (result.ok && result.preview) {
+      setRepackPreview(result.preview);
+      setStatus("Repack preview ready — nothing published yet");
+    } else {
+      setRepackPreview(null);
+      setRepackError(repackErrorText(result));
+    }
+  };
+
+  const handleGuardConfirm = () => {
+    const token = repackPreview?.clip_revision as string | undefined;
+    if (!token) return;
+    setRepackError(null);
+    const result = bridgeCall(
+      "atlas_studio_repack_confirm",
+      candidateSourcesJson(),
+      candidateOptionsJson(),
+      token,
+    );
+    if (result.ok) {
+      setRepackPreview(null);
+      refresh();
+      setStatus("Guarded repack published — clip references remapped");
+    } else {
+      setRepackPreview(null);
+      setRepackError(repackErrorText(result));
+      refresh();
+    }
+  };
 
   const handleUndoRedo = (which: "undo" | "redo") => {
     const fn = getBridgeFn(which);
@@ -484,6 +564,83 @@ export default function AtlasStudioPanel({ onClose }: { onClose: () => void }) {
                   >
                     Remove
                   </button>
+                  <span
+                    data-testid={`atlas-pivot-${s.id}`}
+                    style={{ display: "flex", gap: 2, alignItems: "center" }}
+                  >
+                    <input
+                      data-testid={`atlas-pivot-x-${s.id}`}
+                      aria-label={`Pivot X px ${s.id}`}
+                      type="number"
+                      value={
+                        pivotDraft[s.id]?.x ??
+                        String(
+                          Math.round(
+                            (s.pivot?.x ?? 0.5) * (s.source_size?.w ?? 0),
+                          ),
+                        )
+                      }
+                      onChange={(e) =>
+                        setPivotDraft((prev) => ({
+                          ...prev,
+                          [s.id]: {
+                            x: e.target.value,
+                            y:
+                              prev[s.id]?.y ??
+                              String(
+                                Math.round(
+                                  (s.pivot?.y ?? 0.5) * (s.source_size?.h ?? 0),
+                                ),
+                              ),
+                          },
+                        }))
+                      }
+                      style={{ width: 52 }}
+                    />
+                    <input
+                      data-testid={`atlas-pivot-y-${s.id}`}
+                      aria-label={`Pivot Y px ${s.id}`}
+                      type="number"
+                      value={
+                        pivotDraft[s.id]?.y ??
+                        String(
+                          Math.round(
+                            (s.pivot?.y ?? 0.5) * (s.source_size?.h ?? 0),
+                          ),
+                        )
+                      }
+                      onChange={(e) =>
+                        setPivotDraft((prev) => ({
+                          ...prev,
+                          [s.id]: {
+                            x:
+                              prev[s.id]?.x ??
+                              String(
+                                Math.round(
+                                  (s.pivot?.x ?? 0.5) * (s.source_size?.w ?? 0),
+                                ),
+                              ),
+                            y: e.target.value,
+                          },
+                        }))
+                      }
+                      style={{ width: 52 }}
+                    />
+                    <button
+                      type="button"
+                      data-testid={`atlas-pivot-original-${s.id}`}
+                      aria-label={`Restore original pivot ${s.id}`}
+                      onClick={() =>
+                        setPivotDraft((prev) => {
+                          const next = { ...prev };
+                          delete next[s.id];
+                          return next;
+                        })
+                      }
+                    >
+                      Original
+                    </button>
+                  </span>
                 </li>
               );
             })}
@@ -930,6 +1087,123 @@ export default function AtlasStudioPanel({ onClose }: { onClose: () => void }) {
               Redo
             </button>
           </div>
+
+          <h4 style={{ margin: "12px 0 6px" }}>Guarded repack (clip-safe)</h4>
+          <p style={{ opacity: 0.75, margin: "0 0 6px" }}>
+            Preview shows trim, padding, page, uses and affected clips before
+            anything is published. Confirming remaps clip frame rects by piece
+            identity; a clip edited since the preview refuses with a conflict
+            instead of a blind overwrite.
+          </p>
+          <label style={{ display: "block", marginBottom: 6 }}>
+            Padding{" "}
+            <select
+              data-testid="atlas-guard-padding"
+              aria-label="Guarded repack padding"
+              value={guardPadding}
+              onChange={(e) => setGuardPadding(e.target.value)}
+            >
+              <option value="">stored</option>
+              <option value="0">0</option>
+              <option value="2">2</option>
+              <option value="5">5</option>
+            </select>
+          </label>
+          <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+            <button
+              type="button"
+              data-testid="atlas-repack-preview"
+              onClick={handleGuardPreview}
+            >
+              Preview repack impact
+            </button>
+            <button
+              type="button"
+              data-testid="atlas-repack-confirm"
+              disabled={!repackPreview?.clip_revision}
+              onClick={handleGuardConfirm}
+            >
+              Confirm repack
+            </button>
+          </div>
+          {repackError && (
+            <p
+              data-testid="atlas-repack-error"
+              role="alert"
+              style={{ margin: "6px 0 0", color: "var(--color-warn, #f5c451)" }}
+            >
+              {repackError}
+            </p>
+          )}
+          {repackPreview && (
+            <div
+              data-testid="atlas-repack-impact"
+              style={{ marginTop: 8, fontSize: 12 }}
+            >
+              <p style={{ margin: "0 0 4px" }}>
+                Padding {repackPreview.padding} px · occupancy{" "}
+                {Number(repackPreview.old_occupancy ?? 0).toFixed(3)} →{" "}
+                {Number(repackPreview.new_occupancy ?? 0).toFixed(3)} · uses{" "}
+                {(repackPreview.uses ?? []).length}
+              </p>
+              <ul style={{ listStyle: "none", padding: 0, margin: 0 }}>
+                {(repackPreview.pieces ?? []).map((p: any) => {
+                  const fmtRect = (v: any) =>
+                    v?.rect
+                      ? `(${v.rect.x}, ${v.rect.y}) ${v.rect.w}×${v.rect.h}`
+                      : "—";
+                  const fmtPivot = (v: any) =>
+                    v?.pivot_px
+                      ? `${Math.round(v.pivot_px[0])},${Math.round(v.pivot_px[1])}`
+                      : "—";
+                  const flags = [
+                    p.moved ? "movida" : null,
+                    p.resized ? "recorte" : null,
+                    p.pivot_changed ? "pivote" : null,
+                    p.content_changed ? "píxeles" : null,
+                  ]
+                    .filter(Boolean)
+                    .join(", ");
+                  return (
+                    <li
+                      key={p.id}
+                      data-testid={`atlas-repack-piece-${p.id}`}
+                      style={{ marginBottom: 2 }}
+                    >
+                      {p.id}: hoja {p.before?.page ?? "—"} →{" "}
+                      {p.after?.page ?? "—"} · rect {fmtRect(p.before)} →{" "}
+                      {fmtRect(p.after)} · pivote px {fmtPivot(p.before)} →{" "}
+                      {fmtPivot(p.after)}
+                      {flags ? ` · ${flags}` : ""}
+                    </li>
+                  );
+                })}
+              </ul>
+              {(repackPreview.affected_clips ?? []).map((c: any) => (
+                <p
+                  key={c.name}
+                  data-testid={`atlas-repack-clip-${c.name}`}
+                  style={{ margin: "4px 0 0" }}
+                >
+                  Clip {c.name}: fotogramas {(c.frame_indices ?? []).join(", ")}
+                  {(c.removed_frame_indices ?? []).length > 0
+                    ? ` · retiradas: ${(c.removed_frame_indices ?? []).join(", ")}`
+                    : ""}
+                </p>
+              ))}
+              {(repackPreview.unmapped_frames ?? []).length > 0 && (
+                <p
+                  data-testid="atlas-repack-unmapped"
+                  style={{ margin: "4px 0 0" }}
+                >
+                  Sin mapear:{" "}
+                  {(repackPreview.unmapped_frames ?? [])
+                    .map((f: any) => `${f.clip}#${f.frame_index}`)
+                    .join(", ")}
+                </p>
+              )}
+            </div>
+          )}
 
           <h4 style={{ margin: "12px 0 6px" }}>Texture set</h4>
           <p style={{ opacity: 0.75, margin: "0 0 6px" }}>

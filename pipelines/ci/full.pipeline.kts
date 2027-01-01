@@ -275,6 +275,12 @@ pipeline {
                 // pattern; :5173 untouched). Wired by declaration so
                 // the suite inventory no longer reports it orphan.
                 sh("bld e2e npx playwright test --config=playwright.task820.config.ts tests/task820-sprite-stroke.spec.ts")
+                // TASK-821: Studio E2-02 guarded atlas repack
+                // focal spec — focal config on its own vite port
+                // 53821, titular file (TASK-592/642/809 dedicated-step
+                // pattern; :5173 untouched). Wired by declaration so
+                // the suite inventory no longer reports it orphan.
+                sh("bld e2e npx playwright test --config=playwright.task821.config.ts tests/task821-atlas-repack.spec.ts")
                 sh("bld e2e npx playwright test --config=playwright.full.config.ts")
             }
         }

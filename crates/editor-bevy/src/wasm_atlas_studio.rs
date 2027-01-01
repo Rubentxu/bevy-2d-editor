@@ -67,8 +67,7 @@ fn statuses_with_sprite(
 }
 
 fn current_statuses(state: &AtlasStudioState) -> serde_json::Value {
-    let sprite = crate::scene_session::snapshot_active_doc()
-        .and_then(|doc| doc.sprite_studio());
+    let sprite = crate::scene_session::snapshot_active_doc().and_then(|doc| doc.sprite_studio());
     statuses_with_sprite(state, sprite.as_ref())
 }
 
@@ -329,6 +328,114 @@ pub fn atlas_studio_clear_texture_set() -> String {
 #[wasm_bindgen]
 pub fn atlas_studio_repack() -> String {
     mutate(|state| state.repack().map(|_| ()))
+}
+
+fn parse_repack_request(
+    sources_json: &str,
+    options_json: &str,
+) -> Result<editor_application::atlas_repack::RepackRequest, String> {
+    let sources: Vec<AtlasSource> = serde_json::from_str(sources_json)
+        .map_err(|e| format!("invalid repack sources JSON: {e}"))?;
+    let options: PackOptions = serde_json::from_str(options_json)
+        .map_err(|e| format!("invalid repack options JSON: {e}"))?;
+    Ok(editor_application::atlas_repack::RepackRequest { sources, options })
+}
+
+/// TASK-821 (E2-02): pure impact preview of a guarded repack —
+/// per-piece trim/page/rect/pivot before vs after, padding,
+/// occupancy, traced uses and affected clips — without touching
+/// the document. The returned `clip_revision` token is what
+/// [`atlas_studio_repack_confirm`] re-checks (AC1/AC4).
+#[wasm_bindgen]
+pub fn atlas_studio_repack_preview(sources_json: &str, options_json: &str) -> String {
+    use editor_application::atlas_repack::preview_atlas_repack;
+    let Some(doc) = crate::scene_session::snapshot_active_doc() else {
+        return err_response("no active scene loaded");
+    };
+    let request = match parse_repack_request(sources_json, options_json) {
+        Ok(request) => request,
+        Err(e) => return err_response(e),
+    };
+    match preview_atlas_repack(&doc, request) {
+        Ok(preview) => serde_json::json!({
+            "ok": true,
+            "preview": serde_json::to_value(&preview).unwrap_or_default(),
+        })
+        .to_string(),
+        Err(e) => err_response(e),
+    }
+}
+
+/// TASK-821 (E2-02): confirm a guarded repack. The clip token
+/// from the preview is re-checked first (a clip edited since
+/// the preview refuses with `revision_conflict` instead of a
+/// blind overwrite, AC4); on success the atlas state commits
+/// through the undoable `SetAtlasStudioState` command and the
+/// remapped clip list lands on the live document in the same
+/// turn. Note: the command log restores the atlas side on Undo;
+/// clip remaps ride the document until a clip command exists —
+/// the single-transaction undo lives in the Rust service
+/// (`atlas_repack::undo_atlas_repack`, AC3).
+#[wasm_bindgen]
+pub fn atlas_studio_repack_confirm(
+    sources_json: &str,
+    options_json: &str,
+    expected_clip_revision: &str,
+) -> String {
+    use editor_application::atlas_repack::{
+        atlas_state_revision, clips_revision, confirm_atlas_repack, preview_atlas_repack,
+    };
+    let Some(mut doc) = crate::scene_session::snapshot_active_doc() else {
+        return err_response("no active scene loaded");
+    };
+    let request = match parse_repack_request(sources_json, options_json) {
+        Ok(request) => request,
+        Err(e) => return err_response(e),
+    };
+    let preview = match preview_atlas_repack(&doc, request) {
+        Ok(preview) => preview,
+        Err(e) => return err_response(e),
+    };
+    if expected_clip_revision != preview.clip_revision {
+        return serde_json::json!({
+            "ok": false,
+            "error": {
+                "code": "revision_conflict",
+                "expected": expected_clip_revision,
+                "actual": preview.clip_revision,
+                "message": "clips changed since preview; re-preview to reconcile before confirming",
+            },
+        })
+        .to_string();
+    }
+    let outcome = match confirm_atlas_repack(&mut doc, preview) {
+        Ok(outcome) => outcome,
+        Err(e) => return err_response(e),
+    };
+    let after = outcome.transaction.after.clone();
+    let envelope = CommandEnvelope {
+        command: Command::SetAtlasStudioState {
+            state: after.atlas_studio.clone(),
+        },
+        metadata: CommandMetadata::now(editor_model::Principal::User),
+    };
+    if let Err(e) = crate::scene_session::apply_command(&envelope) {
+        return err_response(e);
+    }
+    crate::scene_session::with_active_doc_mut(|live| {
+        live.set_animation_clips(after.clips.clone());
+    });
+    crate::scene_state::mark_dirty();
+    serde_json::json!({
+        "ok": true,
+        "preview": serde_json::to_value(&outcome.preview).unwrap_or_default(),
+        "hashes_after": {
+            "atlas": atlas_state_revision(&after.atlas_studio),
+            "clips": clips_revision(&after.clips),
+        },
+        "unmapped_frames": serde_json::to_value(&outcome.unmapped_frames).unwrap_or_default(),
+    })
+    .to_string()
 }
 
 /// Clear the whole atlas studio state from the document.

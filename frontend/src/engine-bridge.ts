@@ -1566,6 +1566,26 @@ async function doInitEngine(
     emitSceneChanged();
     return result;
   };
+  // TASK-821 (E2-02): guarded repack preview (pure, no scene
+  // change) and confirm (publishes atlas state via the undoable
+  // command and remaps clip frame rects by piece identity).
+  bridgeApi.atlas_studio_repack_preview = (
+    sourcesJson: string,
+    optionsJson: string,
+  ) => wasm.atlas_studio_repack_preview(sourcesJson, optionsJson);
+  bridgeApi.atlas_studio_repack_confirm = (
+    sourcesJson: string,
+    optionsJson: string,
+    expectedClipRevision: string,
+  ) => {
+    const result = wasm.atlas_studio_repack_confirm(
+      sourcesJson,
+      optionsJson,
+      expectedClipRevision,
+    );
+    emitSceneChanged();
+    return result;
+  };
   bridgeApi.atlas_studio_clear = () => {
     const result = wasm.atlas_studio_clear();
     emitSceneChanged();

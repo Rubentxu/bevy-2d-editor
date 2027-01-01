@@ -1387,6 +1387,7 @@ test("TASK-726 gateExecutedConfigs is the pipeline-executed set (cohorts + dedic
     "playwright.task619.config.ts",
     "playwright.task809.config.ts",
     "playwright.task820.config.ts",
+    "playwright.task821.config.ts",
   ]);
   // The unreferenced dev-default config is not gate-executed.
   assert.ok(!gateExecutedConfigs(REPO).includes("playwright.config.ts"));
