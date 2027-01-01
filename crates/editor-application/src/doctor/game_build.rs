@@ -7,7 +7,15 @@
 //! the name `player`, never compiles anything per project, and
 //! pairs it with exactly the project data [`crate::doctor::game_plan`]
 //! admits (the plan's recorded inputs, scenes and resolved
-//! dependencies). A blocked plan builds nothing.
+//! dependencies). A blocked plan builds nothing. On top of the
+//! plan, the TASK-828 export gate refuses folders whose clips are
+//! invalid/dangling or whose atlas would not ship, whose instance
+//! pins are stale, or whose declared behaviour has no projection
+//! in the exported player — always with the declaring scene and
+//! field route, and never blocking a save (the gate is read-only).
+//! [`verify_built_folder`] re-checks a finished folder against
+//! its `BUILD-INFO.json`, so corrupting a shipped resource
+//! invalidates the verification by name.
 //!
 //! Output layout (every path relative to the folder itself):
 //!
@@ -79,7 +87,9 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-use crate::doctor::game_plan::{GamePlan, GamePlanRequest, TemplateRequest, build_game_plan};
+use crate::doctor::game_plan::{
+    GamePlan, GamePlanRequest, OmissionImpact, TemplateRequest, build_game_plan,
+};
 use crate::ports::project_store::ProjectStore;
 
 /// Name of the environment override for the player template path.
@@ -202,6 +212,11 @@ pub enum GameBuildError {
     /// Project store failure.
     #[error("store: {0}")]
     Store(String),
+    /// A built folder no longer matches its `BUILD-INFO.json`
+    /// (missing file, size or SHA-256 mismatch): the shipped
+    /// bytes were corrupted after assembly (TASK-828 AC3).
+    #[error("verification_failed: {0}")]
+    VerificationFailed(String),
 }
 
 impl GameBuildError {
@@ -217,6 +232,7 @@ impl GameBuildError {
             GameBuildError::ForbiddenInclusion(_) => "forbidden_inclusion",
             GameBuildError::Io(_) => "io",
             GameBuildError::Store(_) => "store",
+            GameBuildError::VerificationFailed(_) => "verification_failed",
         }
     }
 }
@@ -615,6 +631,224 @@ fn blocked_summaries(plan: &GamePlan) -> Vec<String> {
         .filter(|d| d.severity == crate::doctor::game_plan::PlanDiagnosticSeverity::Error)
         .map(|d| format!("{}: {}", d.kind.as_str(), d.message))
         .collect()
+}
+
+/// TASK-828 (Studio D02 AC3/AC4) export gate: the extra
+/// distribution-only checks the shipped player needs beyond the
+/// plan's blocking diagnostics. The plan stays a dry run (its
+/// omissions remain vocabulary, never a save blocker — saving the
+/// draft/project is never gated here); only assembling the folder
+/// is refused, with one line per problem carrying its stable kind,
+/// the declaring scene, the in-file route and the reason:
+///
+/// - `mandatory_without_projection`: a classified omission whose
+///   impact on the exported player is mandatory behaviour
+///   (component types the player route cannot carry). Placed
+///   instances are excluded: their verbatim conversion is the
+///   plan's documented route, and a stale pin is gated separately
+///   below with its own identity.
+/// - `invalid_clip` / `duplicate_clip`: an `animation_clips`
+///   definition in a shipped scene fails
+///   [`editor_model::animation_clip::AnimationClip::validate`]
+///   (empty frames are the silent-empty-clip invalid delivery),
+///   or two clips share one name.
+/// - `missing_clip_atlas`: a clip's atlas image is not among the
+///   plan's present inputs, so it would not ship — a mandatory
+///   material without projection.
+/// - `dangling_clip_binding`: an `editor.Sprite2D` `clip` value
+///   names no clip defined in the same scene.
+/// - `incompatible_instance`: a placed instance pins an asset
+///   version the asset document no longer has.
+///
+/// Read-only over the store: a blocked export never rewrites the
+/// project, so the unfinished work remains guardable/savable.
+fn export_gate_lines(plan: &GamePlan, store: &dyn ProjectStore) -> Vec<String> {
+    let mut lines = Vec::new();
+    for omission in &plan.omissions {
+        if omission.player == OmissionImpact::MandatoryBehavior
+            && !omission.origin_ref.starts_with("instances[")
+        {
+            lines.push(format!(
+                "mandatory_without_projection: {} ({}) '{}' has no projection in the exported player; the shipped game would lose mandatory behaviour declared here — remove the component, port it to a carried type, or keep exporting without it (saving the project is not blocked)",
+                omission.origin_path, omission.origin_ref, omission.reference
+            ));
+        }
+    }
+    // Present inputs are the truth of what the folder can ship.
+    let present: BTreeSet<&str> = plan
+        .inputs
+        .iter()
+        .filter(|input| input.revision != "<absent>")
+        .map(|input| input.path.as_str())
+        .collect();
+    let atlas_resolves = |atlas: &str| -> bool {
+        if atlas.contains('/') {
+            present.contains(atlas)
+        } else {
+            present.contains(format!("resources/{atlas}").as_str())
+                || present.contains(atlas)
+                || present
+                    .iter()
+                    .any(|path| path.ends_with(&format!("/{atlas}")))
+        }
+    };
+    for scene in &plan.scenes {
+        let Ok(bytes) = store.read(&scene.path) else {
+            continue;
+        };
+        let Ok(doc) = serde_json::from_slice::<editor_model::document::SceneDocument>(&bytes)
+        else {
+            continue;
+        };
+        let clips = doc.animation_clips();
+        let mut seen_names: BTreeSet<&str> = BTreeSet::new();
+        for (index, clip) in clips.iter().enumerate() {
+            let label = if clip.name.trim().is_empty() {
+                format!("#{index}")
+            } else {
+                clip.name.clone()
+            };
+            if !clip.name.trim().is_empty() && !seen_names.insert(clip.name.as_str()) {
+                lines.push(format!(
+                    "duplicate_clip: {} (animation_clips[{index}]) animation clip '{label}' is defined more than once in this scene; entity bindings would be ambiguous — remove the duplicate (saving the project is not blocked)",
+                    scene.path
+                ));
+            }
+            if let Err(reason) = clip.validate() {
+                lines.push(format!(
+                    "invalid_clip: {} (animation_clips[{index}]) clip '{label}': {reason}; fix or remove the clip in the editor (saving the project is not blocked)",
+                    scene.path
+                ));
+            }
+            if !clip.atlas.trim().is_empty() && !atlas_resolves(clip.atlas.trim()) {
+                lines.push(format!(
+                    "missing_clip_atlas: {} (animation_clips[{index}].atlas) clip '{label}' atlas '{}' is not present in the project, so it cannot ship in the exported game — import the atlas or fix the clip (saving the project is not blocked)",
+                    scene.path, clip.atlas
+                ));
+            }
+        }
+        let defined: BTreeSet<&str> = clips.iter().map(|clip| clip.name.as_str()).collect();
+        for entity in &doc.entities {
+            for component in &entity.components {
+                if component.type_id.as_str() != "editor.Sprite2D" {
+                    continue;
+                }
+                let Some(clip_name) = component
+                    .values
+                    .get("clip")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty())
+                else {
+                    continue;
+                };
+                if !defined.contains(clip_name) {
+                    lines.push(format!(
+                        "dangling_clip_binding: {} (entities[{}].components[editor.Sprite2D].values.clip) clip '{clip_name}' is not defined in this scene; the bound sprite would ship without its animation — define the clip or unbind it (saving the project is not blocked)",
+                        scene.path,
+                        entity.id.as_str()
+                    ));
+                }
+            }
+        }
+        for (instance_id, instance) in &doc.instances {
+            let Some(destination) = plan
+                .dependencies
+                .iter()
+                .filter(|dep| {
+                    dep.kind == "scene_asset"
+                        && dep.resolved
+                        && dep.reference == instance.asset_ref.as_str()
+                })
+                .map(|dep| dep.destination.clone())
+                .min()
+            else {
+                continue;
+            };
+            let current = store
+                .read(&destination)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+                .and_then(|value| value.get("version").and_then(serde_json::Value::as_u64));
+            if let Some(current) = current
+                && current != u64::from(instance.asset_version_seen)
+            {
+                lines.push(format!(
+                    "incompatible_instance: {} (instances[{}].asset_ref) instance pins asset '{}' v{} but the asset is v{current}; overrides may be stale on export — re-place the instance to refresh the pin (saving the project is not blocked)",
+                    scene.path,
+                    instance_id.as_str(),
+                    instance.asset_ref.as_str(),
+                    instance.asset_version_seen
+                ));
+            }
+        }
+    }
+    lines.sort();
+    lines.dedup();
+    lines
+}
+
+/// Re-verify a built folder against its own `BUILD-INFO.json`
+/// (TASK-828 AC3): every listed file must still exist with the
+/// recorded size and SHA-256. Corrupting any shipped resource
+/// therefore invalidates the verification with the offending
+/// folder-relative path named. `BUILD-INFO.json` itself is not
+/// listed (by contract) and is not hashed here.
+pub fn verify_built_folder(out_dir: &Path) -> Result<Vec<BuiltFile>, GameBuildError> {
+    let info_path = out_dir.join("BUILD-INFO.json");
+    let info_bytes =
+        fs::read(&info_path).map_err(|e| io_err(&format!("read {}", info_path.display()), e))?;
+    let info: serde_json::Value = serde_json::from_slice(&info_bytes).map_err(|e| {
+        GameBuildError::VerificationFailed(format!(
+            "BUILD-INFO.json in '{}' is not valid JSON: {e}",
+            out_dir.display()
+        ))
+    })?;
+    let Some(files) = info.get("files").and_then(serde_json::Value::as_array) else {
+        return Err(GameBuildError::VerificationFailed(format!(
+            "BUILD-INFO.json in '{}' carries no files inventory",
+            out_dir.display()
+        )));
+    };
+    let mut verified = Vec::new();
+    for entry in files {
+        let path = entry
+            .get("path")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        if path.is_empty() || Path::new(&path).is_absolute() || path.split('/').any(|s| s == "..") {
+            return Err(GameBuildError::VerificationFailed(format!(
+                "BUILD-INFO.json lists unsafe path '{path}'; refusing to verify outside the folder"
+            )));
+        }
+        let expected_bytes = entry.get("bytes").and_then(serde_json::Value::as_u64);
+        let expected_sha = entry
+            .get("sha256")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let actual = fs::read(out_dir.join(&path)).map_err(|e| {
+            GameBuildError::VerificationFailed(format!(
+                "'{path}' is missing from the built folder ({}): {e}",
+                out_dir.display()
+            ))
+        })?;
+        let actual_sha = editor_model::revision::revision_of_bytes(&actual);
+        if expected_bytes != Some(actual.len() as u64) || expected_sha != actual_sha {
+            return Err(GameBuildError::VerificationFailed(format!(
+                "'{path}' does not match BUILD-INFO.json (expected {} bytes sha256 {expected_sha}, found {} bytes sha256 {actual_sha}); the shipped resource was corrupted or replaced",
+                expected_bytes.map_or_else(|| "?".to_string(), |n| n.to_string()),
+                actual.len()
+            )));
+        }
+        verified.push(BuiltFile {
+            path,
+            bytes: actual.len() as u64,
+            sha256: actual_sha,
+        });
+    }
+    Ok(verified)
 }
 
 /// The exact store-path set the plan admits: every ordered scene,
@@ -1124,6 +1358,15 @@ pub fn build_game(
         .start_scene
         .clone()
         .ok_or(GameBuildError::NoStartScene)?;
+    // TASK-828 (D02 AC3/AC4): distribution-only export gate —
+    // invalid/dangling clips, unshippable clip atlases, stale
+    // instance pins and mandatory behaviour with no player
+    // projection block the folder (never the save) with the
+    // declaring scene, field route and reason per line.
+    let gate_lines = export_gate_lines(&plan, store);
+    if !gate_lines.is_empty() {
+        return Err(GameBuildError::BlockedPlan { lines: gate_lines });
+    }
     // TASK-598: a project carrying a campaign catalog launches
     // its catalog (entry/resume/chain owned by the player),
     // not the plan's single start scene; an explicit plan
@@ -1178,6 +1421,13 @@ pub fn build_game(
                     lines: blocked_summaries(&fresh),
                 });
             }
+            let fresh_gate_lines = export_gate_lines(&fresh, store);
+            if !fresh_gate_lines.is_empty() {
+                let _ = fs::remove_dir_all(&staging);
+                return Err(GameBuildError::BlockedPlan {
+                    lines: fresh_gate_lines,
+                });
+            }
         }
         Err(error) => {
             let _ = fs::remove_dir_all(&staging);
@@ -1207,6 +1457,10 @@ pub fn build_game(
         "project_name": report.project_name,
         "executable": report.executable,
         "start_scene": report.start_scene_path,
+        // TASK-828 AC1: the project revision this folder was
+        // built from, named explicitly alongside its fingerprint
+        // twin; the player revision is template.sha256 below.
+        "revision": report.plan_fingerprint,
         "plan_fingerprint": report.plan_fingerprint,
         "profile": report.profile,
         "target": report.target,
@@ -2012,6 +2266,315 @@ mod tests {
             }
             assert!(!pid_alive(pid), "probe process {pid} still pending");
         }
+        fs::remove_dir_all(&root).ok();
+    }
+
+    // ── TASK-828 (Studio D02) export gate + verification ──────
+
+    fn d02_store(scene_json: &str) -> InMemoryProjectStore {
+        let store = InMemoryProjectStore::new();
+        store
+            .write(
+                "project.json",
+                br#"{"version":"0.1","name":"D02 Game","scenes":["main"],"active_scene":"main"}"#,
+                true,
+            )
+            .expect("project.json");
+        store
+            .write("scenes/main.scene.json", scene_json.as_bytes(), true)
+            .expect("scene");
+        store
+            .write("resources/hero.png", b"png-bytes", true)
+            .expect("hero resource");
+        store
+    }
+
+    fn d02_scene(extra: serde_json::Value) -> String {
+        let mut scene = serde_json::json!({
+            "version": "0.1",
+            "scene_id": "main",
+            "name": "Main",
+            "entities": [{
+                "id": "p", "local_id": "p", "name": "Player",
+                "components": [
+                    {"type_id": "editor.Transform2D", "values": {"x": 0, "y": 0}},
+                    {"type_id": "editor.Sprite2D", "values": {"asset": "hero.png"}}
+                ]
+            }]
+        });
+        scene
+            .as_object_mut()
+            .expect("scene object")
+            .extend(extra.as_object().expect("extra object").clone());
+        scene.to_string()
+    }
+
+    fn blocked_lines(error: &GameBuildError) -> Vec<String> {
+        match error {
+            GameBuildError::BlockedPlan { lines } => lines.clone(),
+            other => panic!("expected blocked plan, got {other:?}"),
+        }
+    }
+
+    /// AC3: an invalid clip (silent empty clip) blocks F9 with
+    /// clip identity and scene route, builds nothing, and leaves
+    /// the stored scene byte-identical (saving stays possible).
+    #[test]
+    fn d02_invalid_clip_blocks_export_and_preserves_store() {
+        let root = temp_root("d02-invalid-clip");
+        let template = fake_template(&root, "play-window — fake test template");
+        let scene = d02_scene(serde_json::json!({
+            "animation_clips": [{
+                "name": "Correr", "atlas": "hero.png", "frames": [],
+                "frame_duration_ms": 100, "loop": true
+            }]
+        }));
+        let store = d02_store(&scene);
+        let before = store.read("scenes/main.scene.json").expect("scene before");
+        let out = root.join("dist").join("game");
+
+        let error = build_game(&store, &request(&root.join("project"), &out, &template))
+            .expect_err("empty clip must block the export");
+        let lines = blocked_lines(&error);
+        assert_eq!(error.code(), "blocked_plan");
+        assert!(
+            lines.iter().any(|line| line.contains("invalid_clip")
+                && line.contains("scenes/main.scene.json")
+                && line.contains("Correr")
+                && line.contains("at least one frame")),
+            "gate line names kind, scene, clip and reason: {lines:?}"
+        );
+        assert!(!out.exists(), "blocked export builds no folder");
+        assert_eq!(
+            store.read("scenes/main.scene.json").expect("scene after"),
+            before,
+            "the gate is read-only: the draft/project stays savable"
+        );
+        fs::remove_dir_all(&root).ok();
+    }
+
+    /// AC3/AC4: a Sprite2D clip binding naming no defined clip
+    /// blocks with the entity field route; a defined clip whose
+    /// atlas is absent blocks as unshippable material.
+    #[test]
+    fn d02_dangling_binding_and_missing_atlas_block_export() {
+        let root = temp_root("d02-dangling");
+        let template = fake_template(&root, "play-window — fake test template");
+        let out = root.join("dist").join("game");
+
+        let dangling = d02_scene(serde_json::json!({
+            "animation_clips": [{
+                "name": "idle", "atlas": "hero.png",
+                "frames": [{"x": 0, "y": 0, "w": 8, "h": 8}],
+                "frame_duration_ms": 100, "loop": true
+            }],
+            "entities": [{
+                "id": "p", "local_id": "p", "name": "Player",
+                "components": [
+                    {"type_id": "editor.Sprite2D",
+                     "values": {"asset": "hero.png", "clip": "Correr"}}
+                ]
+            }]
+        }));
+        let store = d02_store(&dangling);
+        let error = build_game(&store, &request(&root.join("project"), &out, &template))
+            .expect_err("dangling binding must block");
+        assert!(
+            blocked_lines(&error).iter().any(|line| {
+                line.contains("dangling_clip_binding")
+                    && line.contains("entities[p].components[editor.Sprite2D].values.clip")
+                    && line.contains("Correr")
+            }),
+            "{:?}",
+            blocked_lines(&error)
+        );
+
+        let missing_atlas = d02_scene(serde_json::json!({
+            "animation_clips": [{
+                "name": "idle", "atlas": "sheet.png",
+                "frames": [{"x": 0, "y": 0, "w": 8, "h": 8}],
+                "frame_duration_ms": 100, "loop": true
+            }]
+        }));
+        let store = d02_store(&missing_atlas);
+        let error = build_game(&store, &request(&root.join("project"), &out, &template))
+            .expect_err("unshippable atlas must block");
+        assert!(
+            blocked_lines(&error).iter().any(|line| {
+                line.contains("missing_clip_atlas")
+                    && line.contains("animation_clips[0].atlas")
+                    && line.contains("sheet.png")
+            }),
+            "{:?}",
+            blocked_lines(&error)
+        );
+        assert!(!out.exists());
+        fs::remove_dir_all(&root).ok();
+    }
+
+    /// AC4: behaviour declared on a type with no player
+    /// projection (exportable schema outside the carried set)
+    /// blocks with its identity; the same type marked
+    /// editorial-only ships (metadata loss only).
+    #[test]
+    fn d02_mandatory_without_projection_blocks_export() {
+        let root = temp_root("d02-mandatory");
+        let template = fake_template(&root, "play-window — fake test template");
+        let out = root.join("dist").join("game");
+        let scene = d02_scene(serde_json::json!({
+            "entities": [{
+                "id": "p", "local_id": "p", "name": "Player",
+                "components": [
+                    {"type_id": "game.CustomWidget", "values": {}}
+                ]
+            }]
+        }));
+
+        let store = d02_store(&scene);
+        store
+            .write(
+                "schemas/custom.schema.json",
+                br#"{"type_id":"game.CustomWidget","display_name":"Custom Widget","fields":[],"exports_to_bevy":true}"#,
+                true,
+            )
+            .expect("schema");
+        let error = build_game(&store, &request(&root.join("project"), &out, &template))
+            .expect_err("mandatory behaviour without projection must block");
+        assert!(
+            blocked_lines(&error).iter().any(|line| {
+                line.contains("mandatory_without_projection")
+                    && line.contains("game.CustomWidget")
+                    && line.contains("scenes/main.scene.json")
+            }),
+            "{:?}",
+            blocked_lines(&error)
+        );
+        assert!(!out.exists());
+
+        let editorial = d02_store(&scene);
+        editorial
+            .write(
+                "schemas/custom.schema.json",
+                br#"{"type_id":"game.CustomWidget","display_name":"Custom Widget","fields":[],"exports_to_bevy":false}"#,
+                true,
+            )
+            .expect("schema");
+        build_game(&editorial, &request(&root.join("project"), &out, &template))
+            .expect("editorial-only data ships without blocking");
+        fs::remove_dir_all(&root).ok();
+    }
+
+    /// AC3: a placed instance pinning a stale asset version is
+    /// incompatible and blocks F9 with instance identity.
+    #[test]
+    fn d02_stale_instance_pin_blocks_export() {
+        let root = temp_root("d02-stale-instance");
+        let template = fake_template(&root, "play-window — fake test template");
+        let scene = d02_scene(serde_json::json!({
+            "instances": {
+                "inst_1": {
+                    "instance_id": "inst_1",
+                    "asset_ref": "actors/door",
+                    "asset_version_seen": 1,
+                    "id_map": {}
+                }
+            }
+        }));
+        let store = d02_store(&scene);
+        store
+            .write(
+                "assets/actors/door.asset.json",
+                br#"{"asset_id":"door","logical_path":"actors/door","role":"actor","version":2,"entities":[],"relationships":[],"exposed_properties":[],"metadata":{},"layers":[]}"#,
+                true,
+            )
+            .expect("asset");
+        let out = root.join("dist").join("game");
+        let error = build_game(&store, &request(&root.join("project"), &out, &template))
+            .expect_err("stale pin must block");
+        assert!(
+            blocked_lines(&error).iter().any(|line| {
+                line.contains("incompatible_instance")
+                    && line.contains("instances[inst_1].asset_ref")
+                    && line.contains("actors/door")
+            }),
+            "{:?}",
+            blocked_lines(&error)
+        );
+        assert!(!out.exists());
+        fs::remove_dir_all(&root).ok();
+    }
+
+    /// AC1+AC2 guard: a valid bound clip ships; BUILD-INFO names
+    /// revision/executable/runtime files with no absolute host
+    /// path; the finished folder verifies against its manifest.
+    #[test]
+    fn d02_valid_clip_builds_clean_manifest_and_verifies() {
+        let root = temp_root("d02-valid");
+        let template = fake_template(&root, "play-window — fake test template");
+        let scene = d02_scene(serde_json::json!({
+            "animation_clips": [{
+                "name": "idle", "atlas": "hero.png",
+                "frames": [{"x": 0, "y": 0, "w": 8, "h": 8}],
+                "frame_duration_ms": 100, "loop": true
+            }],
+            "entities": [{
+                "id": "p", "local_id": "p", "name": "Player",
+                "components": [
+                    {"type_id": "editor.Sprite2D",
+                     "values": {"asset": "hero.png", "clip": "idle"}}
+                ]
+            }]
+        }));
+        let store = d02_store(&scene);
+        let out = root.join("dist").join("game");
+        let report = build_game(&store, &request(&root.join("project"), &out, &template))
+            .expect("valid bound clip builds");
+
+        let info_bytes = fs::read(out.join("BUILD-INFO.json")).expect("build info");
+        let info: serde_json::Value = serde_json::from_slice(&info_bytes).expect("info json");
+        assert_eq!(info["revision"], report.plan_fingerprint);
+        assert_eq!(info["executable"], report.executable);
+        assert_eq!(info["template"]["sha256"], report.template.sha256);
+        assert!(
+            info["files"].as_array().is_some_and(|files| {
+                files.iter().any(|f| f["path"] == "data/resources/hero.png")
+                    && files.iter().any(|f| f["path"] == "player")
+            }),
+            "runtime dependency inventory: {info}"
+        );
+        let info_text = String::from_utf8_lossy(&info_bytes);
+        assert!(
+            !info_text.contains(&root.display().to_string()),
+            "manifest carries no absolute host path: {info_text}"
+        );
+
+        let verified = verify_built_folder(&out).expect("folder verifies");
+        assert_eq!(verified.len(), report.files.len());
+        fs::remove_dir_all(&root).ok();
+    }
+
+    /// AC3 corruption leg: flipping one shipped byte invalidates
+    /// verification and names the corrupted resource.
+    #[test]
+    fn d02_corrupted_resource_fails_verification() {
+        let root = temp_root("d02-corrupt");
+        let template = fake_template(&root, "play-window — fake test template");
+        let store = store_with("hero.png");
+        let out = root.join("dist").join("game");
+        build_game(&store, &request(&root.join("project"), &out, &template)).expect("build");
+        verify_built_folder(&out).expect("intact folder verifies");
+
+        let shipped = out.join("data").join("resources").join("hero.png");
+        let mut bytes = fs::read(&shipped).expect("shipped resource");
+        bytes[0] ^= 0xFF;
+        fs::write(&shipped, &bytes).expect("corrupt resource");
+
+        let error = verify_built_folder(&out).expect_err("corruption must fail verification");
+        assert_eq!(error.code(), "verification_failed");
+        assert!(
+            error.to_string().contains("data/resources/hero.png"),
+            "names the corrupted file: {error}"
+        );
         fs::remove_dir_all(&root).ok();
     }
 }
