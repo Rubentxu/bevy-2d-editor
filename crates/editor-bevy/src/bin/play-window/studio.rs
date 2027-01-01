@@ -14,7 +14,7 @@ use editor_model::schema::ComponentTypeId;
 use editor_model::semantic_selection::{ObservedRevision, document_revision};
 use editor_model::transaction::ChangeOrigin;
 use editor_model::{Principal, SceneDocument};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::{fs, io::Write, sync::Arc, thread::JoinHandle};
 
 #[path = "studio_ui.rs"]
@@ -312,6 +312,10 @@ impl Plugin for StudioPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(PlayMode::Edit);
         app.insert_resource(AuthoringActive);
+        // TASK-818: manual editorial view state (zoom/pan/grid)
+        // consumed by room_camera's framing system. Consumption
+        // only — registration stays in this private plugin.
+        app.init_resource::<super::room_camera::EditorViewState>();
         app.world_mut().resource_mut::<Time<Virtual>>().pause();
         app.world_mut().resource_mut::<PlayerWindowState>().paused = true;
         app.add_systems(Startup, ui::setup);
@@ -334,6 +338,86 @@ struct Gesture {
     entity_id: String,
     from: Vec2,
     preview: Vec2,
+}
+
+// ─── TASK-818 (Studio E1-02): place/adjust from scene, tree ──
+// and inspector. Selection is addressed by stable id everywhere
+// (tree rows, resource strip, canvas pick, per-document restore)
+// so a rename or a draw-order swap can never move the selection
+// to a different entity (REF-XJ1). Numeric edits confirm as one
+// shared-history transaction per field; a drag confirms as one
+// transaction for the whole gesture (TASK-813). Appearance-only
+// state (editorial zoom/pan/grid) lives in
+// `room_camera::EditorViewState`, never in the document.
+
+/// One translation axis of the numeric inspector (UI-S10).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Axis {
+    X,
+    Y,
+}
+
+impl Axis {
+    fn letter(self) -> char {
+        match self {
+            Axis::X => 'X',
+            Axis::Y => 'Y',
+        }
+    }
+    fn field_path(self) -> &'static str {
+        match self {
+            Axis::X => "translation.x",
+            Axis::Y => "translation.y",
+        }
+    }
+    /// Reference centre limits for typed edits (UI-S10: the
+    /// prototype clamps the centre to ±320 × ±192). Drags and
+    /// arrow nudges are not clamped — only typed values are.
+    fn limit(self) -> f32 {
+        match self {
+            Axis::X => 320.0,
+            Axis::Y => 192.0,
+        }
+    }
+}
+
+/// A numeric inspector edit in progress (UI-C06): typed
+/// characters accumulate in `buffer` only. Committing parses and
+/// confirms one field as one transaction; cancelling restores
+/// nothing (nothing was applied) and records nothing. While an
+/// edit is open, canvas shortcuts are inert (AC4 negative).
+#[derive(Clone, Debug)]
+struct FieldEdit {
+    entity_id: String,
+    axis: Axis,
+    buffer: String,
+}
+
+/// Per-document editorial snapshot restored when the user comes
+/// back to a document (AC3): selection by stable id plus the
+/// manual view (pan/zoom/grid). The interruption draft is
+/// TASK-817's own per-scene file and is not duplicated here.
+#[derive(Clone, Debug)]
+struct DocView {
+    selected_id: Option<String>,
+    pan: Vec2,
+    zoom: f32,
+    manual: bool,
+    grid: bool,
+}
+
+/// PNG pixel size from the IHDR header (placement collider
+/// sizing, AC1). Pure header parse: no image decoding, so a
+/// corrupt header simply falls back to the default size at the
+/// call site instead of failing the placement.
+fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    const MAGIC: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+    if bytes.len() < 24 || bytes[..8] != MAGIC || &bytes[12..16] != b"IHDR" {
+        return None;
+    }
+    let u32be =
+        |at: usize| u32::from_be_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]);
+    Some((u32be(16), u32be(20)))
 }
 
 #[derive(Resource)]
@@ -386,6 +470,13 @@ pub(super) struct Studio {
     /// Contextual help is open: canvas shortcuts are inert
     /// until it closes (UI-C05 negative).
     help: bool,
+    // ── TASK-818 place/adjust state ─────────────────────────
+    /// Numeric inspector edit in progress (buffer only; see
+    /// [`FieldEdit`]).
+    field_edit: Option<FieldEdit>,
+    /// Editorial snapshots by scene path, carried across
+    /// switches like the recents bookkeeping (AC3 restore).
+    view_stash: std::collections::BTreeMap<PathBuf, DocView>,
 }
 
 #[derive(Clone, Debug)]
@@ -415,6 +506,27 @@ enum Action {
     NewProject(PathBuf),
     CloneProject(PathBuf, PathBuf),
     ToggleHelp,
+    // TASK-818 place/adjust commands (E1-02).
+    Select(String),
+    ToggleVisibility,
+    ToggleVisibilityFor(String),
+    RaiseDraw,
+    LowerDraw,
+    PlaceFile(PathBuf, Vec2),
+    AddCollisionSelected,
+    SetAxis {
+        entity_id: String,
+        axis: Axis,
+        value: f32,
+    },
+    BeginFieldEdit(Axis),
+    CommitFieldEdit,
+    AdvanceFieldEdit,
+    ZoomIn,
+    ZoomOut,
+    FitView,
+    ToggleGrid,
+    PanBy(Vec2),
 }
 
 fn translation(entity: &Value) -> Option<&Value> {
@@ -423,6 +535,49 @@ fn translation(entity: &Value) -> Option<&Value> {
         .iter()
         .find(|c| c["type_id"] == "editor.Transform2D")?
         .pointer("/values/translation")
+}
+
+/// Authored visibility of one envelope entity: an absent
+/// `editor.Visible` component means visible (the loader's
+/// default), exactly like an explicit `visible: true`.
+fn envelope_visible(entity: &Value) -> bool {
+    entity["components"]
+        .as_array()
+        .and_then(|cs| {
+            cs.iter()
+                .find(|c| c["type_id"] == "editor.Visible")
+                .and_then(|c| c.pointer("/values/visible"))
+                .and_then(|v| v.as_bool())
+        })
+        .unwrap_or(true)
+}
+
+/// Mutable `/values` object of one envelope component.
+fn env_values_mut<'a>(components: &'a mut [Value], type_id: &str) -> Option<&'a mut Value> {
+    components
+        .iter_mut()
+        .find(|c| c["type_id"] == type_id)
+        .and_then(|c| c.pointer_mut("/values"))
+}
+
+/// Document entity ids in projection order (undo/redo live
+/// re-sync iterates the same set the envelope reconciles to).
+fn doc_ids_of(doc: &SceneDocument) -> Vec<String> {
+    doc.entities
+        .iter()
+        .map(|e| e.id.as_str().to_owned())
+        .collect()
+}
+
+/// One `SetComponentField` command value, the shared-history
+/// op shape every TASK-818 adjustment confirms through.
+fn set_field_command(entity_id: &str, type_id: &str, field_path: &str, value: Value) -> Command {
+    Command::SetComponentField {
+        entity_id: editor_model::ids::StableId::new(entity_id.to_owned()),
+        type_id: ComponentTypeId::new(type_id),
+        field_path: field_path.to_owned(),
+        value,
+    }
 }
 
 /// Locate the project root and logical store path for a scene file:
@@ -541,6 +696,8 @@ impl Studio {
             pending_switch: None,
             pending_draft,
             help: false,
+            field_edit: None,
+            view_stash: std::collections::BTreeMap::new(),
         })
     }
     /// The selected entity, if the scene has any (an empty
@@ -555,6 +712,110 @@ impl Studio {
     fn position(&self) -> Option<Vec2> {
         let t = translation(self.selected_entity()?)?;
         Some(Vec2::new(t["x"].as_f64()? as f32, t["y"].as_f64()? as f32))
+    }
+    /// Stable id of the selection (TASK-818): tree, canvas,
+    /// inspector and restore all address entities by id, never
+    /// by list position or visible name (REF-XJ1).
+    fn selected_id(&self) -> Option<String> {
+        self.selected_entity()
+            .and_then(|e| e["id"].as_str())
+            .map(str::to_owned)
+    }
+    /// Select by stable id. Changing the selection cancels a
+    /// pending typed edit (its buffer belongs to the old entity).
+    fn select_by_id(&mut self, id: &str) -> Result<(), String> {
+        let index = self.json["entities"]
+            .as_array()
+            .and_then(|es| es.iter().position(|e| e["id"] == id))
+            .ok_or_else(|| format!("Entity {id} unavailable"))?;
+        if index != self.selected {
+            self.field_edit = None;
+        }
+        self.selected = index;
+        Ok(())
+    }
+    /// Typed-projection visibility of `id` (absent component =
+    /// visible, the loader default).
+    fn doc_visible(&self, id: &str) -> bool {
+        self.doc
+            .entities
+            .iter()
+            .find(|e| e.id.as_str() == id)
+            .and_then(|e| {
+                e.components
+                    .iter()
+                    .find(|c| c.type_id.as_str() == "editor.Visible")
+                    .and_then(|c| c.values.pointer("/visible"))
+                    .and_then(|v| v.as_bool())
+            })
+            .unwrap_or(true)
+    }
+    fn can_raise(&self) -> bool {
+        self.selected > 0
+    }
+    fn can_lower(&self) -> bool {
+        let n = self.json["entities"].as_array().map_or(0, |a| a.len());
+        n > 0 && self.selected + 1 < n
+    }
+    /// The inspector line (UI-S10/S11): identity first, then the
+    /// editable transform numbers, draw-order position, and the
+    /// read-only origin facts (texture file name, anchor,
+    /// visibility) of the same entity — never a previous
+    /// selection's data. A pending typed edit appends its raw
+    /// buffer so typing is visible before it commits.
+    fn inspector_text(&self) -> String {
+        let Some(entity) = self.selected_entity() else {
+            return "Empty room".into();
+        };
+        let id = entity["id"].as_str().unwrap_or("?");
+        let name = entity["name"].as_str().unwrap_or(id);
+        let components = entity["components"].as_array();
+        let comp =
+            |type_id: &str| components.and_then(|cs| cs.iter().find(|c| c["type_id"] == type_id));
+        let transform = comp("editor.Transform2D");
+        let num = |c: Option<&Value>, path: &str, fallback: f64| {
+            c.and_then(|c| c.pointer(path))
+                .and_then(|v| v.as_f64())
+                .unwrap_or(fallback)
+        };
+        let (x, y) = match self.position() {
+            Some(p) => (p.x, p.y),
+            None => (0.0, 0.0),
+        };
+        let rotation = num(transform, "/values/rotation", 0.0);
+        let scale_x = num(transform, "/values/scale/x", 1.0);
+        let scale_y = num(transform, "/values/scale/y", 1.0);
+        let sprite = comp("editor.Sprite2D");
+        let asset = sprite
+            .and_then(|c| c.pointer("/values/asset"))
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("—");
+        let anchor = sprite
+            .and_then(|c| c.pointer("/values/anchor"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("Center");
+        let has_clip = sprite
+            .and_then(|c| c.pointer("/values/clip"))
+            .is_some_and(|v| !v.is_null());
+        let mut text = format!(
+            "{name} ({id})  X {x:.1} Y {y:.1}  Rot {rotation:.0}°  Scale {scale_x:.2}×{scale_y:.2}  Orden {}  {asset} · {anchor} · {}",
+            self.selected + 1,
+            if envelope_visible(entity) {
+                "Visible"
+            } else {
+                "Hidden"
+            },
+        );
+        if id == "player" && !has_clip && asset != "—" {
+            text.push_str(" · Sin clip vinculado");
+        }
+        if let Some(edit) = &self.field_edit
+            && edit.entity_id == id
+        {
+            text.push_str(&format!("  EDIT {}: {}_", edit.axis.letter(), edit.buffer));
+        }
+        text
     }
     /// Remember `project_dir` as the most recent project and
     /// persist best-effort (a read-only home disables recents
@@ -672,8 +933,12 @@ impl Studio {
         let t = component.values.pointer("/translation")?;
         Some(Vec2::new(t["x"].as_f64()? as f32, t["y"].as_f64()? as f32))
     }
-    /// Copy every typed translation into the envelope (the one field
-    /// Studio edits), preserving all other envelope keys verbatim.
+    /// Copy every typed editable field into the envelope:
+    /// translation (TASK-813), rotation/scale when authored, and
+    /// `editor.Visible.visible` (TASK-818). Envelope-only keys
+    /// (extension data, translation customs) survive verbatim —
+    /// only keys the typed projection owns are overwritten, and
+    /// only where the envelope already carries the component.
     fn sync_translations_from_doc(&mut self) {
         let Some(entities) = self.json["entities"].as_array_mut() else {
             return;
@@ -685,28 +950,164 @@ impl Studio {
             let Some(doc_entity) = self.doc.entities.iter().find(|e| e.id.as_str() == id) else {
                 continue;
             };
-            let Some(doc_component) = doc_entity
-                .components
-                .iter()
-                .find(|c| c.type_id.as_str() == "editor.Transform2D")
-            else {
+            if !doc_entity.name.is_empty() {
+                entity["name"] = json!(doc_entity.name);
+            }
+            let doc_values = |type_id: &str| {
+                doc_entity
+                    .components
+                    .iter()
+                    .find(|c| c.type_id.as_str() == type_id)
+                    .map(|c| c.values.clone())
+            };
+            let Some(components) = entity["components"].as_array_mut() else {
                 continue;
             };
-            let Some(doc_translation) = doc_component.values.pointer("/translation").cloned()
-            else {
-                continue;
-            };
-            if let Some(t) = entity["components"]
-                .as_array_mut()
-                .and_then(|cs| cs.iter_mut().find(|c| c["type_id"] == "editor.Transform2D"))
-                .and_then(|c| c.pointer_mut("/values/translation"))
+            if let (Some(doc), Some(env)) = (
+                doc_values("editor.Transform2D"),
+                env_values_mut(components, "editor.Transform2D"),
+            ) {
+                if let (Some(dt), Some(et)) =
+                    (doc.pointer("/translation"), env.pointer_mut("/translation"))
+                {
+                    if let Some(x) = dt.get("x") {
+                        et["x"] = x.clone();
+                    }
+                    if let Some(y) = dt.get("y") {
+                        et["y"] = y.clone();
+                    }
+                }
+                if doc.get("rotation").is_some()
+                    && let Some(r) = env.pointer_mut("/rotation")
+                {
+                    *r = doc["rotation"].clone();
+                }
+                if let (Some(ds), Some(es)) = (doc.pointer("/scale"), env.pointer_mut("/scale")) {
+                    if let Some(x) = ds.get("x") {
+                        es["x"] = x.clone();
+                    }
+                    if let Some(y) = ds.get("y") {
+                        es["y"] = y.clone();
+                    }
+                }
+            }
+            if let Some(doc) = doc_values("editor.Visible")
+                && let Some(visible) = doc.get("visible").cloned()
             {
-                if let Some(x) = doc_translation.get("x") {
-                    t["x"] = x.clone();
+                match env_values_mut(components, "editor.Visible") {
+                    Some(env) => env["visible"] = visible,
+                    None => components.push(json!({
+                        "type_id": "editor.Visible",
+                        "values": {"visible": visible}
+                    })),
                 }
-                if let Some(y) = doc_translation.get("y") {
-                    t["y"] = y.clone();
-                }
+            }
+        }
+    }
+    /// Reconcile the envelope entity set/order with the typed
+    /// projection (TASK-818): matched entities keep their
+    /// envelope verbatim (extension fields survive), entities
+    /// the projection gained (placement, redo after undo) are
+    /// synthesized from their components, and entities it lost
+    /// (undo placement) drop out — so the saved scene always
+    /// describes exactly the document the history holds.
+    fn reconcile_envelope_entities(&mut self) {
+        let Some(entities) = self.json["entities"].as_array().cloned() else {
+            return;
+        };
+        let mut next: Vec<Value> = Vec::with_capacity(self.doc.entities.len());
+        for doc_entity in &self.doc.entities {
+            let id = doc_entity.id.as_str();
+            if let Some(existing) = entities.iter().find(|e| e["id"] == id) {
+                next.push(existing.clone());
+            } else {
+                next.push(json!({
+                    "id": id,
+                    "name": doc_entity.name,
+                    "components": doc_entity.components.iter().map(|c| json!({
+                        "type_id": c.type_id.as_str(),
+                        "values": c.values
+                    })).collect::<Vec<_>>()
+                }));
+            }
+        }
+        self.json["entities"] = Value::Array(next);
+        // Undoing a placement of the selected (last) entity
+        // must not leave the selection index out of range.
+        let len = self.doc.entities.len();
+        self.selected = self.selected.min(len.saturating_sub(1));
+    }
+    /// Bring the live world in line with the typed projection's
+    /// entity set (TASK-818): despawn entities the document no
+    /// longer holds (undo a placement), spawn ones it gained
+    /// (placement, redo). Existing entities are untouched here —
+    /// transform/visibility syncs own their fields.
+    fn sync_live_entities(&self, world: &mut World) {
+        let keep: std::collections::HashSet<String> = self
+            .doc
+            .entities
+            .iter()
+            .map(|e| e.id.as_str().to_owned())
+            .collect();
+        let stale: Vec<Entity> = {
+            let mut query = world.query::<(Entity, &SceneStableId)>();
+            query
+                .iter(world)
+                .filter(|(_, id)| !keep.contains(&id.0))
+                .map(|(e, _)| e)
+                .collect()
+        };
+        for entity in stale {
+            world.despawn(entity);
+        }
+        for doc_entity in &self.doc.entities {
+            let id = doc_entity.id.as_str();
+            let present = {
+                let mut query = world.query::<&SceneStableId>();
+                query.iter(world).any(|s| s.0 == id)
+            };
+            if !present {
+                self.spawn_live_entity(world, id);
+            }
+        }
+    }
+    /// Spawn one document entity into the live world through the
+    /// same loader route a scene switch uses (`spawn_window_scene`
+    /// on a one-entity asset document), then stamp the stable id
+    /// the loader-only fallback does not carry.
+    fn spawn_live_entity(&self, world: &mut World, id: &str) {
+        let Some(envelope_entity) = self.json["entities"]
+            .as_array()
+            .and_then(|es| es.iter().find(|e| e["id"] == id).cloned())
+        else {
+            return;
+        };
+        let single = json!({
+            "version": "0.1",
+            "scene_id": self.doc.scene_id,
+            "name": self.doc.name,
+            "entities": [envelope_entity],
+        });
+        let Ok((asset_doc, _, _, _)) = parse_scene_document(single, &self.scene_path) else {
+            return;
+        };
+        spawn_window_scene(world, &asset_doc);
+        let stamped = {
+            let mut query = world.query::<&SceneStableId>();
+            query.iter(world).any(|s| s.0 == id)
+        };
+        if !stamped {
+            let found = {
+                let mut query = world.query::<(Entity, &examples_bevy_harness::loader::OriginId)>();
+                query
+                    .iter(world)
+                    .find(|(_, origin)| origin.0 == id)
+                    .map(|(e, _)| e)
+            };
+            if let Some(entity) = found {
+                world
+                    .entity_mut(entity)
+                    .insert(SceneStableId(id.to_owned()));
             }
         }
     }
@@ -748,12 +1149,44 @@ impl Studio {
         transform.translation.y = pos.y;
         Ok(())
     }
+    /// Confirm a batch of commands as ONE shared-history
+    /// transaction (TASK-813 core, generalized for TASK-818):
+    /// applied through the shared ChangeSetService over the
+    /// typed projection and recorded once. On failure the
+    /// projection and the history are untouched (the service
+    /// validates before applying). Envelope/live sync stays
+    /// with the caller, as in `confirm_move`'s original tail.
+    fn confirm_commands(&mut self, rationale: &str, ops: Vec<Command>) -> Result<(), String> {
+        if ops.is_empty() {
+            return Ok(());
+        }
+        let cs = PendingChangeSet {
+            id: format!("studio-{}-{}", self.doc.scene_id, self.tx_counter + 1),
+            origin: ChangeOrigin::Human,
+            actor: Principal::User,
+            rationale: rationale.to_owned(),
+            ops: ops
+                .into_iter()
+                .map(|c| serde_json::to_value(c).expect("an editor command always serializes"))
+                .collect(),
+            submitted_at_ms: now_ms(),
+            base_revision: Some(ObservedRevision::new(document_revision(&self.doc))),
+            selection: None,
+        };
+        ChangeSetServicePort::apply_change_set(
+            self.service.change_sets(),
+            &mut self.doc,
+            None,
+            &cs,
+            &editor_bevy::operation_log::ProcessorApply,
+        )
+        .map_err(|e| format!("{}: {e}", e.code().as_str()))?;
+        self.tx_counter += 1;
+        Ok(())
+    }
     /// Confirm one move as a single shared transaction: one
-    /// ChangeSet (translation.x + translation.y ops) applied through
-    /// the shared ChangeSetService/TransactionKernel over the typed
-    /// projection, recorded once in the shared history. A no-op move
-    /// (from == to) records nothing. On failure the projection, the
-    /// history and the envelope are all untouched.
+    /// ChangeSet (translation.x + translation.y ops). A no-op
+    /// move (from == to) records nothing.
     fn confirm_move(
         &mut self,
         world: &mut World,
@@ -764,35 +1197,23 @@ impl Studio {
         if from == to {
             return Ok(());
         }
-        let field = |name: &str, value: f32| {
-            serde_json::to_value(Command::SetComponentField {
-                entity_id: editor_model::ids::StableId::new(entity_id.to_owned()),
-                type_id: ComponentTypeId::new("editor.Transform2D"),
-                field_path: format!("translation.{name}"),
-                value: serde_json::json!(value),
-            })
-            .expect("a SetComponentField command always serializes")
-        };
-        let cs = PendingChangeSet {
-            id: format!("studio-{}-{}", self.doc.scene_id, self.tx_counter + 1),
-            origin: ChangeOrigin::Human,
-            actor: Principal::User,
-            rationale: format!("Move {entity_id} to ({}, {})", to.x, to.y),
-            ops: vec![field("x", to.x), field("y", to.y)],
-            submitted_at_ms: now_ms(),
-            base_revision: Some(ObservedRevision::new(document_revision(&self.doc))),
-            selection: None,
-        };
-        let applied = ChangeSetServicePort::apply_change_set(
-            self.service.change_sets(),
-            &mut self.doc,
-            None,
-            &cs,
-            &editor_bevy::operation_log::ProcessorApply,
-        )
-        .map_err(|e| format!("{}: {e}", e.code().as_str()))?;
-        debug_assert_eq!(applied.ops.len(), 2);
-        self.tx_counter += 1;
+        self.confirm_commands(
+            &format!("Move {entity_id} to ({}, {})", to.x, to.y),
+            vec![
+                set_field_command(
+                    entity_id,
+                    "editor.Transform2D",
+                    "translation.x",
+                    json!(to.x),
+                ),
+                set_field_command(
+                    entity_id,
+                    "editor.Transform2D",
+                    "translation.y",
+                    json!(to.y),
+                ),
+            ],
+        )?;
         self.sync_translations_from_doc();
         self.sync_all_transforms(world);
         self.refresh_dirty();
@@ -809,6 +1230,13 @@ impl Studio {
             .as_array()
             .and_then(|es| es.iter().position(|e| e["id"] == entity_id))
             .ok_or("Entity unavailable")?;
+        // TASK-818 (UI-S05): a hidden entity cannot be grabbed
+        // on the canvas — the eye toggle brings it back first.
+        // (The canvas pick already filters `Visibility::Hidden`;
+        // this guard keeps direct dispatch honest too.)
+        if !self.doc_visible(entity_id) {
+            return Err(format!("{entity_id} is hidden — show it before moving"));
+        }
         self.selected = index;
         let from = self.position().ok_or("No transform")?;
         self.gesture = Some(Gesture {
@@ -846,6 +1274,495 @@ impl Studio {
                 Err(e)
             }
         }
+    }
+    // ── TASK-818 place/adjust operations ────────────────────
+    /// Set one translation axis as one shared transaction
+    /// (UI-S10). Only that axis moves — the other coordinate is
+    /// not written (the negative that row must detect). Typed
+    /// values clamp to the reference centre range; a no-op
+    /// records nothing.
+    fn set_axis(
+        &mut self,
+        world: &mut World,
+        entity_id: &str,
+        axis: Axis,
+        raw_value: f32,
+    ) -> Result<(), String> {
+        let limit = axis.limit();
+        let value = raw_value.clamp(-limit, limit);
+        if let Some(pos) = self.doc_position(entity_id) {
+            let current = match axis {
+                Axis::X => pos.x,
+                Axis::Y => pos.y,
+            };
+            if current == value {
+                self.status = "Unchanged".into();
+                return Ok(());
+            }
+        }
+        self.confirm_commands(
+            &format!("Set {entity_id} {}={value}", axis.field_path()),
+            vec![set_field_command(
+                entity_id,
+                "editor.Transform2D",
+                axis.field_path(),
+                json!(value),
+            )],
+        )?;
+        self.sync_translations_from_doc();
+        self.sync_all_transforms(world);
+        self.refresh_dirty();
+        self.status = if value != raw_value {
+            format!("Clamped {} to ±{limit} (inspector range)", axis.letter())
+        } else {
+            "Unsaved   Ctrl+S to save".into()
+        };
+        self.autosave_draft();
+        println!("studio: set {entity_id} {}={value}", axis.field_path());
+        Ok(())
+    }
+    fn begin_field_edit(&mut self, axis: Axis) -> Result<(), String> {
+        let entity_id = self.selected_id().ok_or("Select an entity")?;
+        self.position().ok_or("No transform")?;
+        self.field_edit = Some(FieldEdit {
+            entity_id,
+            axis,
+            buffer: String::new(),
+        });
+        self.status = format!(
+            "Editing {} — type a number, Enter commits, Esc cancels",
+            axis.letter()
+        );
+        Ok(())
+    }
+    /// Commit the pending typed edit as one transaction. An
+    /// unparsable buffer keeps the edit open with an error
+    /// status (typing continues); an empty buffer cancels.
+    fn commit_field_edit(&mut self, world: &mut World) -> Result<(), String> {
+        let edit = self.field_edit.take().ok_or("No field edit in progress")?;
+        if edit.buffer.trim().is_empty() {
+            self.status = "Field edit cancelled (empty)".into();
+            return Err("Field edit cancelled".into());
+        }
+        let value: f32 = match edit.buffer.trim().parse() {
+            Ok(v) => v,
+            Err(_) => {
+                self.status = format!("Invalid number '{}' — still editing", edit.buffer);
+                self.field_edit = Some(edit);
+                return Err("Invalid number".into());
+            }
+        };
+        // Route through dispatch so the typed commit is the
+        // same public action a test/agent would send.
+        self.dispatch(
+            world,
+            Action::SetAxis {
+                entity_id: edit.entity_id.clone(),
+                axis: edit.axis,
+                value,
+            },
+        )
+    }
+    /// Tab inside the numeric editor (UI-C06 partial): commit
+    /// the current axis, then open the other axis on the same
+    /// entity. A failed commit stays on the current axis.
+    fn advance_field_edit(&mut self, world: &mut World) -> Result<(), String> {
+        let next = self
+            .field_edit
+            .as_ref()
+            .map(|e| match e.axis {
+                Axis::X => Axis::Y,
+                Axis::Y => Axis::X,
+            })
+            .ok_or("No field edit in progress")?;
+        self.commit_field_edit(world)?;
+        // The commit may have closed the edit (empty buffer);
+        // reopening on the same selection is the Tab contract.
+        if self.field_edit.is_none() {
+            self.begin_field_edit(next)?;
+        }
+        Ok(())
+    }
+    fn cancel_field_edit(&mut self) {
+        self.field_edit = None;
+        self.status = "Field edit cancelled".into();
+    }
+    /// Flip `editor.Visible.visible` for one entity (UI-S05).
+    /// With the component authored this is one shared-history
+    /// field transaction; without it the component is appended
+    /// to projection + envelope directly (the bin composition
+    /// installs no schema registry, so `AddComponent` would
+    /// fail typed there) and the flip itself is still synced
+    /// live. Either way the loader replays the saved value.
+    fn toggle_visibility(&mut self, world: &mut World, entity_id: &str) -> Result<(), String> {
+        let target = !self.doc_visible(entity_id);
+        let doc_entity = self
+            .doc
+            .entities
+            .iter_mut()
+            .find(|e| e.id.as_str() == entity_id)
+            .ok_or("Entity unavailable")?;
+        let has_component = doc_entity
+            .components
+            .iter()
+            .any(|c| c.type_id.as_str() == "editor.Visible");
+        if has_component {
+            self.confirm_commands(
+                &format!("Visibility {entity_id}={target}"),
+                vec![set_field_command(
+                    entity_id,
+                    "editor.Visible",
+                    "visible",
+                    json!(target),
+                )],
+            )?;
+        } else {
+            doc_entity
+                .components
+                .push(editor_model::component::ComponentInstance {
+                    type_id: ComponentTypeId::new("editor.Visible"),
+                    values: json!({ "visible": target }),
+                });
+            if let Some(entity) = self.json["entities"]
+                .as_array_mut()
+                .and_then(|es| es.iter_mut().find(|e| e["id"] == entity_id))
+                && let Some(components) = entity["components"].as_array_mut()
+            {
+                components.push(json!({
+                    "type_id": "editor.Visible",
+                    "values": {"visible": target}
+                }));
+            }
+        }
+        self.sync_translations_from_doc();
+        self.sync_live_visibility(world, entity_id, target);
+        self.refresh_dirty();
+        self.status = if target {
+            "Shown   Ctrl+S to save".into()
+        } else {
+            "Hidden   Ctrl+S to save".into()
+        };
+        self.autosave_draft();
+        println!("studio: {entity_id} visible={target}");
+        Ok(())
+    }
+    fn sync_live_visibility(&self, world: &mut World, entity_id: &str, visible: bool) {
+        let mut query = world.query::<(&SceneStableId, &mut Visibility)>();
+        for (id, mut visibility) in query.iter_mut(world) {
+            if id.0 == entity_id {
+                *visibility = if visible {
+                    Visibility::Inherited
+                } else {
+                    Visibility::Hidden
+                };
+            }
+        }
+    }
+    /// Add the basic existing collision (`game.PlatformCollider`,
+    /// AC1) to the selected entity. The bin composition installs
+    /// no schema registry, where `AddComponent` is rejected
+    /// typed (and `game.PlatformCollider` has no seeded schema),
+    /// so when no registry is present the component is appended
+    /// to projection + envelope directly and inserted live; with
+    /// a registry it confirms as one shared transaction. The
+    /// half extents come from the live sprite quad (the same
+    /// fallback the scenery seeding uses), never from a texture.
+    fn add_collision_selected(&mut self, world: &mut World) -> Result<(), String> {
+        let entity_id = self.selected_id().ok_or("Select an entity")?;
+        let doc_entity = self
+            .doc
+            .entities
+            .iter()
+            .find(|e| e.id.as_str() == entity_id)
+            .ok_or("Entity unavailable")?;
+        if doc_entity
+            .components
+            .iter()
+            .any(|c| c.type_id.as_str() == "game.PlatformCollider")
+        {
+            return Err("Basic collision already present".into());
+        }
+        let mut half = Vec2::splat(16.0);
+        {
+            let mut query = world.query::<(&SceneStableId, &Transform, &Sprite)>();
+            if let Some((_, transform, sprite)) =
+                query.iter(world).find(|(id, ..)| id.0 == entity_id)
+            {
+                let size = sprite
+                    .custom_size
+                    .or_else(|| sprite.rect.map(|r| r.size()))
+                    .unwrap_or(Vec2::splat(32.0))
+                    * transform.scale.truncate().abs();
+                if size.x > 0.0 && size.y > 0.0 {
+                    half = size * 0.5;
+                }
+            }
+        }
+        let values = json!({
+            "half_width": half.x,
+            "half_height": half.y,
+            "anchor_x": 0.0,
+            "anchor_y": 0.0,
+            "one_way": false
+        });
+        let registry_present = editor_bevy::ports_bridge::with_user_schema_registry().is_some();
+        if registry_present {
+            self.confirm_commands(
+                &format!("Add basic collision to {entity_id}"),
+                vec![Command::AddComponent {
+                    entity_id: editor_model::ids::StableId::new(entity_id.clone()),
+                    type_id: ComponentTypeId::new("game.PlatformCollider"),
+                    values: values.clone(),
+                }],
+            )?;
+        } else {
+            if let Some(doc_entity) = self
+                .doc
+                .entities
+                .iter_mut()
+                .find(|e| e.id.as_str() == entity_id)
+            {
+                doc_entity
+                    .components
+                    .push(editor_model::component::ComponentInstance {
+                        type_id: ComponentTypeId::new("game.PlatformCollider"),
+                        values: values.clone(),
+                    });
+            }
+            if let Some(entity) = self.json["entities"]
+                .as_array_mut()
+                .and_then(|es| es.iter_mut().find(|e| e["id"] == entity_id))
+                && let Some(components) = entity["components"].as_array_mut()
+            {
+                components.push(json!({
+                    "type_id": "game.PlatformCollider",
+                    "values": values
+                }));
+            }
+        }
+        self.sync_translations_from_doc();
+        let collider =
+            PlatformCollider::new([half.x, half.y], [0.0, 0.0], false).unwrap_or_default();
+        {
+            let target = {
+                let mut query = world.query::<(Entity, &SceneStableId)>();
+                query
+                    .iter(world)
+                    .find(|(_, id)| id.0 == entity_id)
+                    .map(|(e, _)| e)
+            };
+            if let Some(entity) = target {
+                world.entity_mut(entity).insert(collider);
+            }
+        }
+        self.refresh_dirty();
+        self.status = "Basic collision added   Ctrl+S to save".into();
+        self.autosave_draft();
+        println!("studio: basic collision on {entity_id}");
+        Ok(())
+    }
+    /// Place a dropped PNG as a new selected entity with the
+    /// basic collision born attached (AC1). A file already under
+    /// the project's `resources/` is referenced in place; a file
+    /// dropped from elsewhere is copied into `resources/` first
+    /// (refusing to overwrite different content). The creation
+    /// is one shared-history transaction, so undo removes the
+    /// entity from document, envelope and live world together.
+    fn place_file(&mut self, world: &mut World, path: &Path, pos: Vec2) -> Result<(), String> {
+        let extension = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or_default();
+        if !extension.eq_ignore_ascii_case("png") {
+            return Err(format!(
+                "{} is not a PNG — only PNG drops place entities",
+                path.display()
+            ));
+        }
+        if !path.is_file() {
+            return Err(format!("{} not found", path.display()));
+        }
+        let bytes = fs::read(path).map_err(|e| e.to_string())?;
+        let (width, height) = png_size(&bytes).unwrap_or((64, 64));
+        let resources = self.root.join("resources");
+        let asset: String = if let Ok(relative) = path.strip_prefix(&resources) {
+            relative.to_string_lossy().replace('\\', "/")
+        } else {
+            let name = path
+                .file_name()
+                .ok_or("Dropped file has no name")?
+                .to_string_lossy()
+                .into_owned();
+            fs::create_dir_all(&resources).map_err(|e| e.to_string())?;
+            let destination = resources.join(&name);
+            if destination.exists() {
+                if fs::read(&destination).map_err(|e| e.to_string())? != bytes {
+                    return Err(format!(
+                        "{} already exists with different content — rename the dropped file",
+                        destination.display()
+                    ));
+                }
+            } else {
+                fs::write(&destination, &bytes).map_err(|e| e.to_string())?;
+            }
+            name
+        };
+        let stem = Path::new(&asset)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("sprite")
+            .to_owned();
+        let mut counter = 0;
+        let entity_id = loop {
+            let candidate = if counter == 0 {
+                format!("drop_{stem}")
+            } else {
+                format!("drop_{stem}_{counter}")
+            };
+            if !self.doc.entities.iter().any(|e| e.id.as_str() == candidate) {
+                break candidate;
+            }
+            counter += 1;
+        };
+        let component = |type_id: &str, values: Value| editor_model::component::ComponentInstance {
+            type_id: ComponentTypeId::new(type_id),
+            values,
+        };
+        let components = vec![
+            component(
+                "editor.Transform2D",
+                json!({
+                    "translation": {"x": pos.x, "y": pos.y},
+                    "rotation": 0.0,
+                    "scale": {"x": 1.0, "y": 1.0}
+                }),
+            ),
+            component(
+                "editor.Sprite2D",
+                json!({
+                    "asset": asset,
+                    "color": {"r": 1.0, "g": 1.0, "b": 1.0, "a": 1.0},
+                    "anchor": "Center"
+                }),
+            ),
+            component("editor.Visible", json!({ "visible": true })),
+            component(
+                "game.PlatformCollider",
+                json!({
+                    "half_width": (width as f32 * 0.5).max(1.0),
+                    "half_height": (height as f32 * 0.5).max(1.0),
+                    "anchor_x": 0.0,
+                    "anchor_y": 0.0,
+                    "one_way": false
+                }),
+            ),
+        ];
+        self.confirm_commands(
+            &format!("Place {asset} at ({}, {})", pos.x, pos.y),
+            vec![Command::CreateEntity {
+                id: editor_model::ids::StableId::new(entity_id.clone()),
+                name: stem,
+                components,
+            }],
+        )?;
+        self.reconcile_envelope_entities();
+        self.sync_translations_from_doc();
+        self.select_by_id(&entity_id)?;
+        self.sync_live_entities(world);
+        self.refresh_dirty();
+        self.status = format!("Placed {entity_id}   Ctrl+S to save");
+        self.autosave_draft();
+        println!(
+            "studio: placed {entity_id} asset={asset} at ({}, {})",
+            pos.x, pos.y
+        );
+        Ok(())
+    }
+    /// Move the selection one step toward the front (`forward`,
+    /// UI-S06 "Subir") or back ("Bajar") in draw order. Draw
+    /// order IS the document entity order in this projection
+    /// (the loader derives each sprite's Z from its index), so
+    /// the swap is applied to projection + envelope together
+    /// and the live Z values are recomputed with the same
+    /// formula; coordinates and identities never change. The
+    /// kernel has no reorder command, so this swap is not a
+    /// history entry (declared): it persists through save and
+    /// survives undo/redo of field edits, which sync by id.
+    fn move_draw_order(&mut self, world: &mut World, forward: bool) -> Result<(), String> {
+        let entity_id = self.selected_id().ok_or("Select an entity")?;
+        let index = self
+            .doc
+            .entities
+            .iter()
+            .position(|e| e.id.as_str() == entity_id)
+            .ok_or("Entity unavailable")?;
+        let count = self.doc.entities.len();
+        if forward && index == 0 {
+            return Err("Already frontmost".into());
+        }
+        if !forward && index + 1 >= count {
+            return Err("Already backmost".into());
+        }
+        let other = if forward { index - 1 } else { index + 1 };
+        let other_id = self.doc.entities[other].id.as_str().to_owned();
+        self.doc.entities.swap(index, other);
+        let env_index = self.json["entities"]
+            .as_array()
+            .and_then(|es| es.iter().position(|e| e["id"] == entity_id))
+            .ok_or("Entity unavailable")?;
+        let env_other = self.json["entities"]
+            .as_array()
+            .and_then(|es| es.iter().position(|e| e["id"] == other_id))
+            .ok_or("Entity unavailable")?;
+        if let Some(entities) = self.json["entities"].as_array_mut() {
+            entities.swap(env_index, env_other);
+        }
+        // Selection follows the id, whatever index it lands on.
+        let _ = self.select_by_id(&entity_id);
+        self.recompute_live_z(world);
+        self.refresh_dirty();
+        self.status = "Draw order updated   Ctrl+S to save".into();
+        self.autosave_draft();
+        println!("studio: draw order {entity_id} -> index {}", self.selected);
+        Ok(())
+    }
+    /// Recompute live sprite Z from document order with the
+    /// projection's own formula (`-(index)/count`, frontmost
+    /// first), touching only entities carrying a Sprite2D —
+    /// exactly the set the loader stamps.
+    fn recompute_live_z(&self, world: &mut World) {
+        let count = self.doc.entities.len().max(1) as f32;
+        let order: std::collections::HashMap<String, usize> = self
+            .doc
+            .entities
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| {
+                e.components
+                    .iter()
+                    .any(|c| c.type_id.as_str() == "editor.Sprite2D")
+            })
+            .map(|(i, e)| (e.id.as_str().to_owned(), i))
+            .collect();
+        let mut query = world.query::<(&SceneStableId, &mut Transform)>();
+        for (id, mut transform) in query.iter_mut(world) {
+            if let Some(index) = order.get(&id.0) {
+                transform.translation.z = -(*index as f32) / count;
+            }
+        }
+    }
+    /// Mutable editorial view state, inserting the default in
+    /// worlds that never registered the plugin resource (direct
+    /// dispatch tests).
+    fn view_mut<'a>(world: &'a mut World) -> Mut<'a, super::room_camera::EditorViewState> {
+        if world
+            .get_resource::<super::room_camera::EditorViewState>()
+            .is_none()
+        {
+            world.insert_resource(super::room_camera::EditorViewState::default());
+        }
+        world.resource_mut::<super::room_camera::EditorViewState>()
     }
     fn save(&mut self, path: &Path) -> Result<(), String> {
         if self.gesture.is_some() {
@@ -1048,7 +1965,46 @@ impl Studio {
         // switch, then remember the project just opened.
         next.recents_path = self.recents_path.clone();
         next.recents = self.recents.clone();
+        // TASK-818 (AC3): stash this document's editorial view
+        // (selection by id + manual zoom/pan/grid) and restore
+        // the target document's snapshot when one exists, so
+        // leaving and returning finds the same context (REF-XD1).
+        let outgoing = DocView {
+            selected_id: self.selected_id(),
+            pan: world
+                .get_resource::<super::room_camera::EditorViewState>()
+                .map(|v| v.pan)
+                .unwrap_or_default(),
+            zoom: world
+                .get_resource::<super::room_camera::EditorViewState>()
+                .map(|v| v.zoom)
+                .unwrap_or(1.0),
+            manual: world
+                .get_resource::<super::room_camera::EditorViewState>()
+                .is_some_and(|v| v.manual),
+            grid: world
+                .get_resource::<super::room_camera::EditorViewState>()
+                .is_some_and(|v| v.grid),
+        };
+        let mut stash = self.view_stash.clone();
+        stash.insert(self.scene_path.clone(), outgoing);
+        next.view_stash = stash;
         *self = next;
+        if let Some(saved) = self.view_stash.get(&self.scene_path).cloned() {
+            if let Some(id) = &saved.selected_id {
+                let _ = self.select_by_id(id);
+            }
+            world.insert_resource(super::room_camera::EditorViewState {
+                pan: saved.pan,
+                zoom: saved.zoom,
+                manual: saved.manual,
+                grid: saved.grid,
+            });
+        } else {
+            // First visit to this document: the auto-fit
+            // framing, never another document's manual view.
+            world.insert_resource(super::room_camera::EditorViewState::default());
+        }
         self.record_recent(&opened_project);
         println!("studio: opened {}", path.display());
         Ok(())
@@ -1071,6 +2027,21 @@ impl Studio {
         {
             return Err("Finish the current gesture first (Enter confirms, Esc cancels)".into());
         }
+        // TASK-818 (AC4/UI-C06): while typing a numeric value,
+        // canvas shortcuts never reach their actions — only
+        // committing, advancing (Tab) or cancelling the edit
+        // (or starting another edit) may proceed.
+        if self.field_edit.is_some()
+            && !matches!(
+                a,
+                Action::CommitFieldEdit
+                    | Action::AdvanceFieldEdit
+                    | Action::BeginFieldEdit(_)
+                    | Action::Quit
+            )
+        {
+            return Err("Finish the field edit first (Enter commits, Esc cancels)".into());
+        }
         // TASK-817: contextual help (UI-C05) makes canvas
         // shortcuts inert — only closing help (or switching
         // the Play/Stop transport via its own key path, which
@@ -1090,6 +2061,13 @@ impl Studio {
         }
         match a {
             Action::Quit => {
+                // TASK-818: Escape during a typed edit cancels
+                // the edit only (buffer discarded, nothing was
+                // applied, focus returns to the canvas).
+                if self.field_edit.is_some() {
+                    self.cancel_field_edit();
+                    return Err("Field edit cancelled".into());
+                }
                 // Escape/close during a gesture cancels the gesture
                 // only (UI-C15): the view returns to the gesture
                 // start, no revision advances, no history is created,
@@ -1219,6 +2197,38 @@ impl Studio {
                 let original = self.position().ok_or("No transform")?;
                 self.confirm_move(world, &id, original, original + delta)?;
             }
+            // TASK-818 place/adjust arms (E1-02). While Playing
+            // the `_ if playing` arm above rejects them before
+            // they can reach these handlers.
+            Action::Select(id) => self.select_by_id(&id)?,
+            Action::ToggleVisibility => {
+                let id = self.selected_id().ok_or("Select an entity")?;
+                self.toggle_visibility(world, &id)?;
+            }
+            Action::ToggleVisibilityFor(id) => {
+                self.select_by_id(&id)?;
+                self.toggle_visibility(world, &id)?;
+            }
+            Action::RaiseDraw => self.move_draw_order(world, true)?,
+            Action::LowerDraw => self.move_draw_order(world, false)?,
+            Action::PlaceFile(place_path, pos) => self.place_file(world, &place_path, pos)?,
+            Action::AddCollisionSelected => self.add_collision_selected(world)?,
+            Action::SetAxis {
+                entity_id,
+                axis,
+                value,
+            } => self.set_axis(world, &entity_id, axis, value)?,
+            Action::BeginFieldEdit(axis) => self.begin_field_edit(axis)?,
+            Action::CommitFieldEdit => self.commit_field_edit(world)?,
+            Action::AdvanceFieldEdit => self.advance_field_edit(world)?,
+            Action::ZoomIn => Self::view_mut(world).zoom_by(1.25),
+            Action::ZoomOut => Self::view_mut(world).zoom_by(1.0 / 1.25),
+            Action::FitView => Self::view_mut(world).fit_again(),
+            Action::ToggleGrid => {
+                let mut view = Self::view_mut(world);
+                view.grid = !view.grid;
+            }
+            Action::PanBy(delta) => Self::view_mut(world).pan_by(delta),
             Action::BeginGesture(id) => self.begin_gesture(&id)?,
             Action::DragTo(pos) => self.drag_to(world, pos)?,
             Action::ConfirmGesture => self.confirm_gesture(world)?,
@@ -1228,7 +2238,14 @@ impl Studio {
                     .change_sets()
                     .undo_change_set(&mut self.doc, &editor_bevy::operation_log::ProcessorApply)
                     .map_err(|e| format!("{}: {e}", e.code().as_str()))?;
+                // TASK-818: undoing a placement/visibility also
+                // reconciles the envelope set and the live world.
+                self.reconcile_envelope_entities();
                 self.sync_translations_from_doc();
+                self.sync_live_entities(world);
+                for entity in doc_ids_of(&self.doc) {
+                    self.sync_live_visibility(world, &entity, self.doc_visible(&entity));
+                }
                 self.sync_all_transforms(world);
                 self.refresh_dirty();
                 if !self.dirty {
@@ -1243,7 +2260,12 @@ impl Studio {
                     .change_sets()
                     .redo_change_set(&mut self.doc, &editor_bevy::operation_log::ProcessorApply)
                     .map_err(|e| format!("{}: {e}", e.code().as_str()))?;
+                self.reconcile_envelope_entities();
                 self.sync_translations_from_doc();
+                self.sync_live_entities(world);
+                for entity in doc_ids_of(&self.doc) {
+                    self.sync_live_visibility(world, &entity, self.doc_visible(&entity));
+                }
                 self.sync_all_transforms(world);
                 self.refresh_dirty();
                 self.status = "Unsaved   Ctrl+S to save".into();
@@ -2122,13 +3144,13 @@ mod tests {
         let doc = b02_doc(&path);
         let mut app = b02_studio_app(&doc, &path);
         assert_eq!(b02_mode(&app), PlayMode::Edit);
-        assert_eq!(b02_counts(&mut app), (14, 3, 3)); // 14 tools: TASK-817 adds Recent/Recover/Discard/Help
+        assert_eq!(b02_counts(&mut app), (33, 5, 3)); // 33 tools: TASK-818 adds view/edit buttons + per-entity tree (name+eye) and resource rows on the 3-entity fixture
         assert_eq!(b02_chrome_display(&mut app, false), Display::Flex);
 
         // First alternation: Edit -> Playing releases the edit chrome.
         b02_tap_key(&mut app, KeyCode::F5);
         assert_eq!(b02_mode(&app), PlayMode::Playing);
-        assert_eq!(b02_counts(&mut app), (14, 3, 3)); // 14 tools: TASK-817 adds Recent/Recover/Discard/Help
+        assert_eq!(b02_counts(&mut app), (33, 5, 3)); // 33 tools: TASK-818 adds view/edit buttons + per-entity tree (name+eye) and resource rows on the 3-entity fixture
         assert_eq!(b02_chrome_display(&mut app, false), Display::None);
         assert_eq!(b02_chrome_display(&mut app, true), Display::Flex);
 
@@ -2159,7 +3181,7 @@ mod tests {
         let stop = b02_tool_entity(&mut app, &Action::Toggle);
         b02_click(&mut app, stop);
         assert_eq!(b02_mode(&app), PlayMode::Edit);
-        assert_eq!(b02_counts(&mut app), (14, 3, 3)); // 14 tools: TASK-817 adds Recent/Recover/Discard/Help
+        assert_eq!(b02_counts(&mut app), (33, 5, 3)); // 33 tools: TASK-818 adds view/edit buttons + per-entity tree (name+eye) and resource rows on the 3-entity fixture
 
         // Second alternation round-trip; simulation stays
         // single-stepped (exactly one tick per driven step).
@@ -2179,7 +3201,7 @@ mod tests {
         assert_eq!(b02_tick(&app), before + 3);
         b02_tap_key(&mut app, KeyCode::F5);
         assert_eq!(b02_mode(&app), PlayMode::Edit);
-        assert_eq!(b02_counts(&mut app), (14, 3, 3)); // 14 tools: TASK-817 adds Recent/Recover/Discard/Help
+        assert_eq!(b02_counts(&mut app), (33, 5, 3)); // 33 tools: TASK-818 adds view/edit buttons + per-entity tree (name+eye) and resource rows on the 3-entity fixture
 
         // One Tab press in Edit advances the selection exactly once.
         let selected = app.world().resource::<Studio>().selected;
@@ -2625,5 +3647,758 @@ mod tests {
         println!("e101-trace corrupt-target switch-save clean failure ok");
         fs::remove_dir_all(&dir_a).unwrap();
         fs::remove_dir_all(&dir_b).unwrap();
+    }
+
+    // ─── TASK-818 (Studio E1-02) place/adjust tests ──────────
+    // INT-E1-02 at dispatch level on the six-entity muelle
+    // (player (-270,-116) stanley.png, goal, pickup_0, platform_0,
+    // ground, fondo — prototype `source` order, frontmost first).
+    // Live Wayland keyboard/pointer gestures, resolution/theme/
+    // scale captures and a real screen reader stay NOT_RUN; the
+    // dispatch twins (direct dispatch calls + device messages in
+    // the headless app, the B02/E1-01 standard) are the evidence.
+
+    fn e102_muelle(label: &str) -> (PathBuf, PathBuf) {
+        let dir = scratch(label);
+        fs::create_dir_all(dir.join("scenes")).unwrap();
+        fs::create_dir_all(dir.join("resources")).unwrap();
+        fs::write(
+            dir.join("project.json"),
+            r#"{"version":"0.1","name":"muelle","scenes":["main"],"scene_assets":[],"active_scene":"main"}"#,
+        )
+        .unwrap();
+        let actor = |id: &str,
+                     name: &str,
+                     asset: &str,
+                     x: f64,
+                     y: f64,
+                     visible: Option<bool>,
+                     extra: Value| {
+            let mut components = vec![
+                json!({"type_id": "editor.Transform2D", "values": {"translation": {"x": x, "y": y}, "rotation": 0.0, "scale": {"x": 1.0, "y": 1.0}}}),
+                json!({"type_id": "editor.Sprite2D", "values": {"asset": asset, "color": {"r": 1.0, "g": 1.0, "b": 1.0, "a": 1.0}, "anchor": "Center"}}),
+            ];
+            if let Some(v) = visible {
+                components.push(json!({"type_id": "editor.Visible", "values": {"visible": v}}));
+            }
+            if !extra.is_null() {
+                components.push(extra);
+            }
+            json!({"id": id, "name": name, "components": components})
+        };
+        let player = json!({"type_id": "game.PlayerController", "values": {"speed": 200.0, "jump_force": 400.0}});
+        let scene = json!({
+            "version": "0.1", "scene_id": "main", "name": "El muelle de las boyas",
+            "entities": [
+                actor("player", "Stanley", "stanley.png", -270.0, -116.0, Some(true), player),
+                actor("goal", "Puerta", "puerta.png", 270.0, -102.0, Some(true), Value::Null),
+                actor("pickup_0", "Gema", "gema.png", -108.0, -56.0, Some(true), Value::Null),
+                actor("platform_0", "Plataforma", "plataforma.png", -108.0, -96.0, Some(true), Value::Null),
+                actor("ground", "Suelo", "suelo.png", 0.0, -160.0, Some(true), Value::Null),
+                // No Visible component on purpose: exercises the
+                // append path of the visibility toggle (UI-S05).
+                actor("fondo", "Fondo", "fondo1.png", 0.0, 0.0, None, Value::Null),
+            ]
+        });
+        let path = dir.join("scenes/main.scene.json");
+        fs::write(&path, serde_json::to_vec_pretty(&scene).unwrap()).unwrap();
+        (dir, path)
+    }
+
+    /// Minimal live world for muelle dispatch tests: one stamped
+    /// sprite per envelope entity at its authored place/Z.
+    fn e102_world(dir: &Path, scene: &Path, state: &Studio) -> World {
+        let mut world = World::new();
+        world.insert_resource(PlayMode::Edit);
+        world.insert_resource(resolve_identity(scene, Some(dir), "Room", "main"));
+        world.insert_resource(crate::room_camera::EditorViewState::default());
+        let entities = state.json["entities"].as_array().unwrap();
+        let count = entities.len().max(1) as f32;
+        for (index, entity) in entities.iter().enumerate() {
+            let id = entity["id"].as_str().unwrap().to_owned();
+            let t = translation(entity).unwrap();
+            let (x, y) = (
+                t["x"].as_f64().unwrap() as f32,
+                t["y"].as_f64().unwrap() as f32,
+            );
+            world.spawn((
+                SceneStableId(id),
+                Transform::from_xyz(x, y, -(index as f32) / count),
+                Sprite::default(),
+                Visibility::Inherited,
+            ));
+        }
+        world
+    }
+
+    fn e102_live_z(world: &mut World, id: &str) -> f32 {
+        let mut query = world.query::<(&SceneStableId, &Transform)>();
+        query
+            .iter(world)
+            .find(|(s, _)| s.0 == id)
+            .map(|(_, t)| t.translation.z)
+            .unwrap_or(f32::NAN)
+    }
+
+    fn e102_live_visible(world: &mut World, id: &str) -> Option<Visibility> {
+        let mut query = world.query::<(&SceneStableId, &Visibility)>();
+        query.iter(world).find(|(s, _)| s.0 == id).map(|(_, v)| *v)
+    }
+
+    fn e102_doc_ids(state: &Studio) -> Vec<String> {
+        state
+            .doc
+            .entities
+            .iter()
+            .map(|e| e.id.as_str().to_owned())
+            .collect()
+    }
+
+    fn e102_env_ids(state: &Studio) -> Vec<String> {
+        state.json["entities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|e| e["id"].as_str().map(str::to_owned))
+            .collect()
+    }
+
+    /// Type text into the native input path as device messages
+    /// (one KeyboardInput per character, carrying `text` — the
+    /// winit shape the editor buffer reads).
+    fn e102_type(app: &mut App, text: &str) {
+        use bevy::input::ButtonState;
+        use bevy::input::keyboard::{Key, KeyboardInput};
+        for ch in text.chars() {
+            app.world_mut().write_message(KeyboardInput {
+                key_code: KeyCode::KeyA,
+                logical_key: Key::Character(ch.to_string().into()),
+                state: ButtonState::Pressed,
+                text: Some(ch.to_string().into()),
+                repeat: false,
+                window: Entity::PLACEHOLDER,
+            });
+        }
+        app.update();
+    }
+
+    #[test]
+    fn e102_muelle_selection_numeric_undo_redo_reopen() {
+        let (dir, scene) = e102_muelle("e102-muelle-select");
+        let mut state = Studio::read_with(&scene, None).unwrap();
+        let mut world = e102_world(&dir, &scene, &state);
+        assert_eq!(e102_doc_ids(&state).len(), 6);
+        assert_eq!(state.selected_id().as_deref(), Some("player"));
+
+        // UI-S02/S03/S04/S11 at dispatch: every surface selects
+        // by stable id; the inspector then shows that same
+        // entity's id, texture, anchor and visibility.
+        for (id, asset) in [
+            ("player", "stanley.png"),
+            ("goal", "puerta.png"),
+            ("pickup_0", "gema.png"),
+            ("platform_0", "plataforma.png"),
+            ("ground", "suelo.png"),
+            ("fondo", "fondo1.png"),
+        ] {
+            state
+                .dispatch(&mut world, Action::Select(id.into()))
+                .unwrap();
+            assert_eq!(state.selected_id().as_deref(), Some(id));
+            let text = state.inspector_text();
+            assert!(text.contains(&format!("({id})")), "{text}");
+            assert!(text.contains(asset), "{text}");
+            assert!(text.contains("Center"), "{text}");
+        }
+
+        // AC2 + UI-S10: typed X -270 -> -254 keeps Y, one
+        // transaction, undo/redo restore BOTH coordinates.
+        state
+            .dispatch(&mut world, Action::Select("player".into()))
+            .unwrap();
+        assert_eq!(state.position(), Some(Vec2::new(-270.0, -116.0)));
+        let inspector = state.inspector_text();
+        assert!(inspector.contains("X -270.0 Y -116.0"), "{inspector}");
+        assert!(inspector.contains("Sin clip vinculado"), "{inspector}");
+        let log_before = state.service.change_sets().history().get_log_size();
+        state
+            .dispatch(
+                &mut world,
+                Action::SetAxis {
+                    entity_id: "player".into(),
+                    axis: Axis::X,
+                    value: -254.0,
+                },
+            )
+            .unwrap();
+        assert_eq!(state.position(), Some(Vec2::new(-254.0, -116.0)));
+        assert_eq!(
+            state.doc_position("player"),
+            Some(Vec2::new(-254.0, -116.0))
+        );
+        assert_eq!(
+            state.service.change_sets().history().get_log_size(),
+            log_before + 1,
+            "one typed field = one history unit"
+        );
+
+        // REF-XJ1: give pickup_0 the player's visible name; the
+        // selection still follows ids, never the label.
+        state
+            .confirm_commands(
+                "rename pickup_0 to Stanley",
+                vec![Command::RenameEntity {
+                    entity_id: editor_model::ids::StableId::new("pickup_0".to_owned()),
+                    old_name: None,
+                    new_name: "Stanley".into(),
+                }],
+            )
+            .unwrap();
+        state.sync_translations_from_doc();
+        state
+            .dispatch(&mut world, Action::Select("player".into()))
+            .unwrap();
+        assert!(state.inspector_text().contains("(player)"));
+        state
+            .dispatch(&mut world, Action::Select("pickup_0".into()))
+            .unwrap();
+        let renamed = state.inspector_text();
+        assert!(renamed.contains("Stanley (pickup_0)"), "{renamed}");
+
+        // Undo rename, undo typed X, redo typed X (both coords
+        // verified at every step), then save + reopen (AC2).
+        state.dispatch(&mut world, Action::Undo).unwrap();
+        state
+            .dispatch(&mut world, Action::Select("player".into()))
+            .unwrap();
+        assert_eq!(state.position(), Some(Vec2::new(-254.0, -116.0)));
+        state.dispatch(&mut world, Action::Undo).unwrap();
+        assert_eq!(state.position(), Some(Vec2::new(-270.0, -116.0)), "undo X");
+        assert_eq!(
+            state.doc_position("player"),
+            Some(Vec2::new(-270.0, -116.0))
+        );
+        state.dispatch(&mut world, Action::Redo).unwrap();
+        assert_eq!(state.position(), Some(Vec2::new(-254.0, -116.0)), "redo X");
+        state.dispatch(&mut world, Action::Save).unwrap();
+        let reopened = Studio::read_with(&scene, None).unwrap();
+        assert_eq!(reopened.position(), Some(Vec2::new(-254.0, -116.0)));
+        assert_eq!(
+            reopened.doc_position("player"),
+            Some(Vec2::new(-254.0, -116.0))
+        );
+        println!("e102-trace muelle select+X undo/redo/reopen ok");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn e102_arrows_and_drag_are_reversible() {
+        let (dir, scene) = e102_muelle("e102-muelle-move");
+        let mut state = Studio::read_with(&scene, None).unwrap();
+        let mut world = e102_world(&dir, &scene, &state);
+        state
+            .dispatch(&mut world, Action::Select("player".into()))
+            .unwrap();
+
+        // UI-S09 from (-270,-116): Right (+1), Shift+Right (+10),
+        // Up (+1) lands exactly on (-259,-115).
+        state.dispatch(&mut world, Action::Move(Vec2::X)).unwrap();
+        state
+            .dispatch(&mut world, Action::Move(Vec2::new(10.0, 0.0)))
+            .unwrap();
+        state.dispatch(&mut world, Action::Move(Vec2::Y)).unwrap();
+        assert_eq!(state.position(), Some(Vec2::new(-259.0, -115.0)));
+        // Undos replay in reverse: Up, then Shift+Right, then Right.
+        for expected in [(-259.0, -116.0), (-269.0, -116.0), (-270.0, -116.0)] {
+            state.dispatch(&mut world, Action::Undo).unwrap();
+            assert_eq!(state.position(), Some(Vec2::new(expected.0, expected.1)));
+        }
+
+        // UI-S08/AC5: a cancelled drag restores the start and
+        // records nothing; a confirmed drag is ONE undo step.
+        let log_before = state.service.change_sets().history().get_log_size();
+        state
+            .dispatch(&mut world, Action::BeginGesture("player".into()))
+            .unwrap();
+        state
+            .dispatch(&mut world, Action::DragTo(Vec2::new(-200.0, -50.0)))
+            .unwrap();
+        assert_eq!(state.position(), Some(Vec2::new(-200.0, -50.0)), "preview");
+        assert_eq!(
+            state.doc_position("player"),
+            Some(Vec2::new(-270.0, -116.0))
+        );
+        state.dispatch(&mut world, Action::CancelGesture).unwrap();
+        assert_eq!(state.position(), Some(Vec2::new(-270.0, -116.0)));
+        assert_eq!(
+            state.service.change_sets().history().get_log_size(),
+            log_before
+        );
+
+        state
+            .dispatch(&mut world, Action::BeginGesture("player".into()))
+            .unwrap();
+        state
+            .dispatch(&mut world, Action::DragTo(Vec2::new(-254.0, -116.0)))
+            .unwrap();
+        state.dispatch(&mut world, Action::ConfirmGesture).unwrap();
+        assert_eq!(state.position(), Some(Vec2::new(-254.0, -116.0)));
+        state.dispatch(&mut world, Action::Undo).unwrap();
+        assert_eq!(
+            state.position(),
+            Some(Vec2::new(-270.0, -116.0)),
+            "one undo reverts whole drag"
+        );
+        state.dispatch(&mut world, Action::Redo).unwrap();
+        assert_eq!(state.position(), Some(Vec2::new(-254.0, -116.0)));
+        println!("e102-trace arrows+drag reversible ok");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn e102_drop_png_places_with_basic_collision() {
+        use base64::Engine;
+        let (dir, scene) = e102_muelle("e102-muelle-drop");
+        let mut state = Studio::read_with(&scene, None).unwrap();
+        let mut world = e102_world(&dir, &scene, &state);
+        // Tiny PNG fixture (same bytes as the room_camera
+        // native-sprite tests): its IHDR size gives the
+        // placement collider halves.
+        let png = base64::engine::general_purpose::STANDARD
+            .decode("iVBORw0KGgoAAAANSUhEUgAAAAQAAAACCAYAAAB/qH1jAAAAFUlEQVR4nGP4z8DwHxkzQMB/GIMBAN5DCfe54cERAAAAAElFTkSuQmCC")
+            .unwrap();
+        let (expected_w, expected_h) = png_size(&png).expect("fixture PNG has an IHDR");
+        let dropped = dir.join("resources/nueva.png");
+        fs::write(&dropped, &png).unwrap();
+
+        // Non-PNG drops never place (open behavior is input's).
+        let err = state
+            .dispatch(
+                &mut world,
+                Action::PlaceFile(dir.join("project.json"), Vec2::ZERO),
+            )
+            .unwrap_err();
+        assert!(err.contains("not a PNG"), "{err}");
+        assert_eq!(e102_doc_ids(&state).len(), 6);
+
+        state
+            .dispatch(
+                &mut world,
+                Action::PlaceFile(dropped.clone(), Vec2::new(10.0, 20.0)),
+            )
+            .unwrap();
+        assert_eq!(state.selected_id().as_deref(), Some("drop_nueva"));
+        assert_eq!(e102_doc_ids(&state).len(), 7);
+        assert_eq!(e102_env_ids(&state).len(), 7);
+        assert_eq!(
+            state.doc_position("drop_nueva"),
+            Some(Vec2::new(10.0, 20.0))
+        );
+        let collider = state
+            .doc
+            .entities
+            .iter()
+            .find(|e| e.id.as_str() == "drop_nueva")
+            .and_then(|e| {
+                e.components
+                    .iter()
+                    .find(|c| c.type_id.as_str() == "game.PlatformCollider")
+            })
+            .expect("basic collision born with the placement");
+        assert_eq!(
+            collider.values["half_width"],
+            json!(expected_w as f32 * 0.5)
+        );
+        assert_eq!(
+            collider.values["half_height"],
+            json!(expected_h as f32 * 0.5)
+        );
+        // Live world: spawned through the loader route with its
+        // collider component attached.
+        let mut query = world.query::<(&SceneStableId, &PlatformCollider)>();
+        assert!(query.iter(&world).any(|(id, _)| id.0 == "drop_nueva"));
+
+        state.dispatch(&mut world, Action::Save).unwrap();
+        let reopened = Studio::read_with(&scene, None).unwrap();
+        assert_eq!(e102_env_ids(&reopened).len(), 7);
+        assert!(e102_doc_ids(&reopened).contains(&"drop_nueva".to_owned()));
+        let saved = reopened.json["entities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["id"] == "drop_nueva")
+            .expect("placed entity persisted");
+        assert_eq!(
+            saved.pointer("/components/1/values/asset"),
+            Some(&json!("nueva.png"))
+        );
+        assert!(
+            saved["components"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|c| c["type_id"] == "game.PlatformCollider")
+        );
+
+        // Undo placement removes it everywhere; redo restores.
+        state.dispatch(&mut world, Action::Undo).unwrap();
+        assert_eq!(e102_doc_ids(&state).len(), 6);
+        assert_eq!(e102_env_ids(&state).len(), 6);
+        assert!(e102_live_z(&mut world, "drop_nueva").is_nan());
+        state.dispatch(&mut world, Action::Redo).unwrap();
+        assert!(e102_doc_ids(&state).contains(&"drop_nueva".to_owned()));
+        assert!(e102_env_ids(&state).contains(&"drop_nueva".to_owned()));
+
+        // AddCollisionSelected on an entity without one (the
+        // collider half comes from its live quad), then refused.
+        state
+            .dispatch(&mut world, Action::Select("ground".into()))
+            .unwrap();
+        state
+            .dispatch(&mut world, Action::AddCollisionSelected)
+            .unwrap();
+        let ground = state
+            .doc
+            .entities
+            .iter()
+            .find(|e| e.id.as_str() == "ground")
+            .unwrap();
+        assert!(
+            ground
+                .components
+                .iter()
+                .any(|c| c.type_id.as_str() == "game.PlatformCollider")
+        );
+        let err = state
+            .dispatch(&mut world, Action::AddCollisionSelected)
+            .unwrap_err();
+        assert!(err.contains("already present"), "{err}");
+        println!("e102-trace drop png + collision ok");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn e102_visibility_toggle_and_hidden_pick_guard() {
+        let (dir, scene) = e102_muelle("e102-muelle-vis");
+        let mut state = Studio::read_with(&scene, None).unwrap();
+        let mut world = e102_world(&dir, &scene, &state);
+
+        // Authored-component path: one shared transaction.
+        state
+            .dispatch(&mut world, Action::Select("player".into()))
+            .unwrap();
+        assert!(state.inspector_text().contains("Visible"));
+        state
+            .dispatch(&mut world, Action::ToggleVisibility)
+            .unwrap();
+        assert!(!state.doc_visible("player"));
+        assert!(!envelope_visible(state.selected_entity().unwrap()));
+        assert_eq!(
+            e102_live_visible(&mut world, "player"),
+            Some(Visibility::Hidden)
+        );
+        assert!(state.inspector_text().contains("Hidden"));
+        // UI-S05: hidden cannot be grabbed; showing restores.
+        let err = state
+            .dispatch(&mut world, Action::BeginGesture("player".into()))
+            .unwrap_err();
+        assert!(err.contains("hidden"), "{err}");
+        state.dispatch(&mut world, Action::Undo).unwrap();
+        assert!(state.doc_visible("player"));
+        assert_eq!(
+            e102_live_visible(&mut world, "player"),
+            Some(Visibility::Inherited)
+        );
+        state
+            .dispatch(&mut world, Action::BeginGesture("player".into()))
+            .unwrap();
+        state.dispatch(&mut world, Action::CancelGesture).unwrap();
+
+        // Component-less path (fondo): appended directly, the
+        // history log does not grow for this flip.
+        let log_before = state.service.change_sets().history().get_log_size();
+        state
+            .dispatch(&mut world, Action::Select("fondo".into()))
+            .unwrap();
+        state
+            .dispatch(&mut world, Action::ToggleVisibility)
+            .unwrap();
+        assert!(!state.doc_visible("fondo"));
+        assert_eq!(
+            state.service.change_sets().history().get_log_size(),
+            log_before
+        );
+        let fondo = state.json["entities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["id"] == "fondo")
+            .unwrap();
+        assert!(!envelope_visible(fondo));
+        assert_eq!(
+            e102_live_visible(&mut world, "fondo"),
+            Some(Visibility::Hidden)
+        );
+        state
+            .dispatch(&mut world, Action::ToggleVisibility)
+            .unwrap();
+        assert!(state.doc_visible("fondo"));
+        println!("e102-trace visibility ok");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn e102_draw_order_raise_lower_and_bounds() {
+        let (dir, scene) = e102_muelle("e102-muelle-order");
+        let mut state = Studio::read_with(&scene, None).unwrap();
+        let mut world = e102_world(&dir, &scene, &state);
+
+        state
+            .dispatch(&mut world, Action::Select("pickup_0".into()))
+            .unwrap();
+        state.dispatch(&mut world, Action::RaiseDraw).unwrap();
+        assert_eq!(e102_doc_ids(&state)[..3], ["player", "pickup_0", "goal"]);
+        assert_eq!(e102_env_ids(&state)[..3], ["player", "pickup_0", "goal"]);
+        assert_eq!(state.selected_id().as_deref(), Some("pickup_0"));
+        assert!((e102_live_z(&mut world, "pickup_0") - (-1.0 / 6.0)).abs() < 1e-6);
+        assert!((e102_live_z(&mut world, "goal") - (-2.0 / 6.0)).abs() < 1e-6);
+        // AC4 negative (interpretation recorded in the task
+        // evidence): raising the gem in front does not hide or
+        // lose the player — still visible and selectable by id.
+        assert!(state.doc_visible("player"));
+        state
+            .dispatch(&mut world, Action::Select("player".into()))
+            .unwrap();
+        assert_eq!(state.selected_id().as_deref(), Some("player"));
+
+        // Bounds are refused, never wrapped or clamped silently.
+        let err = state.dispatch(&mut world, Action::RaiseDraw).unwrap_err();
+        assert!(err.contains("frontmost"), "{err}");
+        state
+            .dispatch(&mut world, Action::Select("fondo".into()))
+            .unwrap();
+        let err = state.dispatch(&mut world, Action::LowerDraw).unwrap_err();
+        assert!(err.contains("backmost"), "{err}");
+
+        state
+            .dispatch(&mut world, Action::Select("pickup_0".into()))
+            .unwrap();
+        state.dispatch(&mut world, Action::LowerDraw).unwrap();
+        state.dispatch(&mut world, Action::LowerDraw).unwrap();
+        assert_eq!(e102_doc_ids(&state)[3], "pickup_0");
+        state.dispatch(&mut world, Action::Save).unwrap();
+        let reopened = Studio::read_with(&scene, None).unwrap();
+        assert_eq!(e102_doc_ids(&reopened), e102_doc_ids(&state));
+        assert_eq!(e102_env_ids(&reopened), e102_env_ids(&state));
+        println!("e102-trace draw order ok");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn e102_field_edit_gate_clamp_and_cancel_twin() {
+        let (dir, path) = b02_scratch("e102-edit-twin");
+        let doc = b02_doc(&path);
+        let mut app = b02_studio_app(&doc, &path);
+        assert_eq!(b02_counts(&mut app), (33, 5, 3));
+
+        // F7 opens the X edit; typed text goes only to the
+        // buffer; arrows are inert while it is open (AC4).
+        b02_tap_key(&mut app, KeyCode::F7);
+        assert!(app.world().resource::<Studio>().field_edit.is_some());
+        e102_type(&mut app, "-254");
+        {
+            let studio = app.world().resource::<Studio>();
+            assert_eq!(studio.field_edit.as_ref().unwrap().buffer, "-254");
+            assert_eq!(studio.position(), Some(Vec2::ZERO));
+        }
+        b02_tap_key(&mut app, KeyCode::ArrowRight);
+        assert_eq!(
+            app.world().resource::<Studio>().position(),
+            Some(Vec2::ZERO)
+        );
+        b02_tap_key(&mut app, KeyCode::Enter);
+        {
+            let studio = app.world().resource::<Studio>();
+            assert!(studio.field_edit.is_none());
+            assert_eq!(studio.position(), Some(Vec2::new(-254.0, 0.0)));
+        }
+        // AC5: committing changed no chrome counts (the tree is
+        // not rebuilt by a typed commit).
+        assert_eq!(b02_counts(&mut app), (33, 5, 3));
+
+        // Tab commits X and advances to Y (UI-C06 partial); a
+        // typed 999 clamps to the ±192 reference limit.
+        b02_tap_key(&mut app, KeyCode::F7);
+        e102_type(&mut app, "10");
+        b02_tap_key(&mut app, KeyCode::Tab);
+        {
+            let studio = app.world().resource::<Studio>();
+            assert_eq!(studio.position(), Some(Vec2::new(10.0, 0.0)));
+            assert_eq!(studio.field_edit.as_ref().map(|e| e.axis), Some(Axis::Y));
+        }
+        e102_type(&mut app, "999");
+        b02_tap_key(&mut app, KeyCode::Enter);
+        {
+            let studio = app.world().resource::<Studio>();
+            assert_eq!(studio.position(), Some(Vec2::new(10.0, 192.0)));
+            assert!(studio.status.contains("Clamped"), "{}", studio.status);
+        }
+
+        // Invalid input stays in the edit; Esc cancels cleanly.
+        b02_tap_key(&mut app, KeyCode::F7);
+        e102_type(&mut app, "x");
+        b02_tap_key(&mut app, KeyCode::Enter);
+        {
+            let studio = app.world().resource::<Studio>();
+            assert!(studio.field_edit.is_some(), "invalid keeps editing");
+            assert!(studio.status.contains("Invalid"), "{}", studio.status);
+        }
+        b02_tap_key(&mut app, KeyCode::Escape);
+        {
+            let studio = app.world().resource::<Studio>();
+            assert!(studio.field_edit.is_none());
+            assert_eq!(studio.position(), Some(Vec2::new(10.0, 192.0)));
+        }
+
+        // View keys (UI-C09/C10/C11 dispatch): G grid, F fit,
+        // + zoom relative to the fit.
+        b02_tap_key(&mut app, KeyCode::KeyG);
+        assert!(
+            app.world()
+                .resource::<crate::room_camera::EditorViewState>()
+                .grid
+        );
+        b02_tap_key(&mut app, KeyCode::Equal);
+        {
+            let view = app
+                .world()
+                .resource::<crate::room_camera::EditorViewState>();
+            assert!(view.manual && (view.zoom - 1.25).abs() < 1e-6);
+        }
+        b02_tap_key(&mut app, KeyCode::KeyF);
+        {
+            let view = app
+                .world()
+                .resource::<crate::room_camera::EditorViewState>();
+            assert!(
+                !view.manual && view.grid,
+                "fit restores framing, keeps grid pref"
+            );
+        }
+        // Alt+ArrowRight pans the view (UI-C09 dispatch path)
+        // without moving the entity.
+        let pos_before_pan = app.world().resource::<Studio>().position();
+        b02_key_event(&mut app, KeyCode::AltLeft, true);
+        b02_key_event(&mut app, KeyCode::ArrowRight, true);
+        app.update();
+        b02_key_event(&mut app, KeyCode::ArrowRight, false);
+        b02_key_event(&mut app, KeyCode::AltLeft, false);
+        {
+            let view = app
+                .world()
+                .resource::<crate::room_camera::EditorViewState>();
+            assert!(view.manual && view.pan == Vec2::new(10.0, 0.0), "{view:?}");
+            assert_eq!(app.world().resource::<Studio>().position(), pos_before_pan);
+        }
+        println!("e102-trace field edit twin ok");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn e102_view_and_selection_restore_across_documents() {
+        let dir = scratch("e102-restore");
+        fs::create_dir_all(dir.join("scenes")).unwrap();
+        fs::write(
+            dir.join("project.json"),
+            r#"{"version":"0.1","name":"restore","scenes":["a","b"],"scene_assets":[],"active_scene":"a"}"#,
+        )
+        .unwrap();
+        let actor = |id: &str, name: &str, x: f64, y: f64, extra: Value| {
+            let mut components = vec![
+                json!({"type_id": "editor.Transform2D", "values": {"translation": {"x": x, "y": y}, "rotation": 0.0, "scale": {"x": 1.0, "y": 1.0}}}),
+            ];
+            if !extra.is_null() {
+                components.push(extra);
+            }
+            json!({"id": id, "name": name, "components": components})
+        };
+        let player = json!({"type_id": "game.PlayerController", "values": {"speed": 200.0, "jump_force": 400.0}});
+        let scene_a = dir.join("scenes/a.scene.json");
+        let scene_b = dir.join("scenes/b.scene.json");
+        fs::write(&scene_a, serde_json::to_vec_pretty(&json!({
+            "version": "0.1", "scene_id": "a", "name": "A",
+            "entities": [actor("player", "Stanley", -270.0, -116.0, player.clone()), actor("pickup_0", "Gema", -108.0, -56.0, Value::Null)]
+        })).unwrap()).unwrap();
+        fs::write(&scene_b, serde_json::to_vec_pretty(&json!({
+            "version": "0.1", "scene_id": "b", "name": "B",
+            "entities": [actor("player", "Stanley", 0.0, 0.0, player), actor("goal", "Puerta", 270.0, -102.0, Value::Null)]
+        })).unwrap()).unwrap();
+
+        let mut state = Studio::read_with(&scene_a, None).unwrap();
+        let mut world = e102_world(&dir, &scene_a, &state);
+        state
+            .dispatch(&mut world, Action::Select("pickup_0".into()))
+            .unwrap();
+        state.dispatch(&mut world, Action::ZoomIn).unwrap();
+        state
+            .dispatch(&mut world, Action::PanBy(Vec2::new(5.0, -3.0)))
+            .unwrap();
+        state.dispatch(&mut world, Action::ToggleGrid).unwrap();
+
+        // First visit to B starts from the auto-fit default.
+        // (Opening the project dir names its active scene A, so
+        // the switch targets B's scene file directly.)
+        state
+            .dispatch(&mut world, Action::Open(scene_b.clone()))
+            .unwrap();
+        assert_eq!(state.scene_path, scene_b);
+        assert_eq!(state.selected_id().as_deref(), Some("player"));
+        {
+            let view = world.resource::<crate::room_camera::EditorViewState>();
+            assert!(
+                !view.manual && !view.grid && view.zoom == 1.0,
+                "first visit B: {view:?}"
+            );
+        }
+        state.dispatch(&mut world, Action::ZoomOut).unwrap();
+
+        // Back in A: selection (by id), zoom, pan and grid are
+        // exactly where they were left (AC3/REF-XD1/UI-C08).
+        state
+            .dispatch(&mut world, Action::Open(scene_a.clone()))
+            .unwrap();
+        assert_eq!(state.scene_path, scene_a);
+        assert_eq!(state.selected_id().as_deref(), Some("pickup_0"));
+        {
+            let view = world.resource::<crate::room_camera::EditorViewState>();
+            assert!(view.manual && view.grid, "{view:?}");
+            assert_eq!(view.pan, Vec2::new(5.0, -3.0));
+            assert!((view.zoom - 1.25).abs() < 1e-6, "zoom {}", view.zoom);
+        }
+        println!("e102-trace view restore ok");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn e102_panel_block_and_png_size_helpers() {
+        // AC4 negative, pure half (the input wiring is covered
+        // by the twin field-edit test's blocked arrows).
+        assert!(ui::canvas_blocked_by_panel(true, false));
+        assert!(
+            !ui::canvas_blocked_by_panel(true, true),
+            "active drag keeps capture"
+        );
+        assert!(!ui::canvas_blocked_by_panel(false, false));
+        // Placement sizing parses only a real IHDR header.
+        assert_eq!(
+            png_size(&[
+                0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, b'I', b'H', b'D',
+                b'R', 0, 0, 0, 4, 0, 0, 0, 2
+            ]),
+            Some((4, 2))
+        );
+        assert_eq!(png_size(b"not a png at all........"), None);
+        assert_eq!(png_size(&[0x89, b'P', b'N', b'G']), None);
+        println!("e102-trace helpers ok");
     }
 }

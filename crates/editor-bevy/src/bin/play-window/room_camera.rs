@@ -9,6 +9,91 @@ use editor_bevy::visual_interpolation::VisualInterpolationState;
 #[derive(Resource)]
 pub(super) struct RoomBounds(Rect);
 
+/// Manual editorial view (TASK-818, UI-C09/C10/C11): the auto-fit
+/// framing above stays the default, but once the user zooms or
+/// pans in Edit the chosen center/scale wins until Fit restores
+/// the framing. `zoom` is relative to the fit scale and clamped
+/// to the reference range 0.25..=8 (UI-C10). The state is a plain
+/// resource so Studio dispatch owns the gestures while this
+/// module owns the projection math.
+#[derive(Resource, Clone, Debug)]
+pub(super) struct EditorViewState {
+    pub(super) pan: Vec2,
+    pub(super) zoom: f32,
+    pub(super) manual: bool,
+    pub(super) grid: bool,
+}
+
+impl Default for EditorViewState {
+    fn default() -> Self {
+        Self {
+            pan: Vec2::ZERO,
+            zoom: 1.0,
+            manual: false,
+            grid: false,
+        }
+    }
+}
+
+impl EditorViewState {
+    pub(super) fn zoom_by(&mut self, factor: f32) {
+        self.zoom = (self.zoom * factor).clamp(0.25, 8.0);
+        self.manual = true;
+    }
+
+    pub(super) fn pan_by(&mut self, delta: Vec2) {
+        self.pan += delta;
+        self.manual = true;
+    }
+
+    /// Restore the auto-fit framing (UI-C10 "Ajustar · F"); the
+    /// grid toggle is a display preference and survives a refit.
+    pub(super) fn fit_again(&mut self) {
+        let grid = self.grid;
+        *self = Self {
+            grid,
+            ..Default::default()
+        };
+    }
+}
+
+/// Editorial camera center/scale for one frame: the fit result
+/// when the user has not taken manual control, otherwise the fit
+/// center displaced by `pan` at `fit_scale / zoom` (a smaller
+/// orthographic scale zooms in). Pure so the clamp and offset
+/// contract is testable without a window.
+pub(super) fn editor_transform(
+    fit: Option<(Vec2, f32)>,
+    fallback: Vec2,
+    view: &EditorViewState,
+) -> (Vec2, f32) {
+    if !view.manual {
+        return fit.unwrap_or((fallback, 1.0));
+    }
+    let (center, scale) = fit.unwrap_or((fallback, 1.0));
+    (
+        center + view.pan,
+        (scale / view.zoom.clamp(0.25, 8.0)).max(0.01),
+    )
+}
+
+/// Grid segments over `[-half, half]^2` at `step` world units,
+/// for the editorial grid (UI-C11). World Y stays up: the set is
+/// symmetric, so scene coordinates and the drawing coincide.
+pub(super) fn grid_segments(half: f32, step: f32) -> Vec<(Vec2, Vec2)> {
+    if half <= 0.0 || step <= 0.0 {
+        return Vec::new();
+    }
+    let count = (half / step).floor() as i32;
+    let mut segments = Vec::with_capacity((2 * count + 1) as usize * 2);
+    for i in -count..=count {
+        let c = i as f32 * step;
+        segments.push((Vec2::new(c, -half), Vec2::new(c, half)));
+        segments.push((Vec2::new(-half, c), Vec2::new(half, c)));
+    }
+    segments
+}
+
 type CameraQuery<'w, 's, 't, 'p> = Query<
     'w,
     's,
@@ -60,12 +145,31 @@ pub(super) fn follow_player_camera(
     visual: Option<Res<VisualInterpolationState>>,
     bounds: Option<Res<RoomBounds>>,
     mode: Option<Res<PlayMode>>,
+    view: Option<Res<EditorViewState>>,
     windows: Query<&Window, With<PrimaryWindow>>,
     mut cameras: CameraQuery<'_, '_, '_, '_>,
     players: PlayerQuery<'_, '_, '_>,
 ) {
     let edit = mode.is_some_and(|m| *m == PlayMode::Edit);
     let framed = bounds.and_then(|b| fit(b.0, windows.single().ok()?.size(), edit));
+    // TASK-818 (UI-C09/C10): a manual editorial view (zoom/pan)
+    // overrides the auto-fit in Edit only; Play keeps framing
+    // the room exactly as before.
+    if edit
+        && let Some(view) = &view
+        && view.manual
+    {
+        let (center, scale) = editor_transform(framed, Vec2::ZERO, view);
+        for (mut transform, mut projection) in &mut cameras {
+            transform.translation = center.extend(0.0);
+            if let Some(Projection::Orthographic(p)) = projection.as_deref_mut()
+                && p.scale != scale
+            {
+                p.scale = scale;
+            }
+        }
+        return;
+    }
     let fallback = if edit {
         Vec2::ZERO
     } else if let Ok((entity, player)) = players.single() {
@@ -103,6 +207,49 @@ mod tests {
         }
         let wide = Rect::from_center_size(center, Vec2::new(4096.0, 800.0));
         assert!(fit(wide, screen, false).is_none());
+    }
+
+    #[test]
+    fn manual_editor_view_pans_zooms_clamps_and_refits() {
+        let fit = Some((Vec2::new(10.0, 20.0), 0.5));
+        let mut view = EditorViewState::default();
+        // Auto-fit until the user takes manual control.
+        assert_eq!(
+            editor_transform(fit, Vec2::ZERO, &view),
+            (Vec2::new(10.0, 20.0), 0.5)
+        );
+        view.zoom_by(2.0);
+        view.pan_by(Vec2::new(5.0, -3.0));
+        assert_eq!(
+            editor_transform(fit, Vec2::ZERO, &view),
+            (Vec2::new(15.0, 17.0), 0.25)
+        );
+        // Relative zoom saturates at the UI-C10 reference range.
+        for _ in 0..10 {
+            view.zoom_by(2.0);
+        }
+        assert_eq!(view.zoom, 8.0);
+        for _ in 0..20 {
+            view.zoom_by(0.5);
+        }
+        assert_eq!(view.zoom, 0.25);
+        // No fitted room: manual control starts from the origin
+        // at unit scale (empty-room editing stays possible).
+        assert_eq!(editor_transform(None, Vec2::ZERO, &view), (view.pan, 4.0));
+        view.grid = true;
+        view.fit_again();
+        assert!(!view.manual && view.grid && view.zoom == 1.0 && view.pan == Vec2::ZERO);
+    }
+
+    #[test]
+    fn grid_segments_cover_the_room_symmetrically() {
+        let segments = grid_segments(128.0, 64.0);
+        // Coordinates -128,-64,0,64,128 in both directions.
+        assert_eq!(segments.len(), 10);
+        assert!(segments.contains(&(Vec2::new(0.0, -128.0), Vec2::new(0.0, 128.0))));
+        assert!(segments.contains(&(Vec2::new(-128.0, 0.0), Vec2::new(128.0, 0.0))));
+        assert!(grid_segments(0.0, 64.0).is_empty());
+        assert!(grid_segments(128.0, 0.0).is_empty());
     }
 }
 
