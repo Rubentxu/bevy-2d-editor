@@ -114,6 +114,8 @@ fn ok_response(outcome: &RigOutcome, mode: RigResponseMode) -> String {
             "achieved_y": report.achieved.y,
             "target_x": report.target.x,
             "target_y": report.target.y,
+            "clamped_x": report.clamped_target.x,
+            "clamped_y": report.clamped_target.y,
         });
     }
     obj.to_string()
@@ -290,6 +292,150 @@ pub fn rig_studio_set_translation(
     )
 }
 
+/// Set a bone's pose scale (parent space), snapped in Rust.
+/// TASK-824: the scale peer of `rig_studio_set_translation`.
+/// CAS + snapshot params per `rig_studio_create_template`.
+#[wasm_bindgen]
+pub fn rig_studio_set_scale(
+    bone: &str,
+    x: f32,
+    y: f32,
+    snap_units: f32,
+    expected_revision: Option<String>,
+    include_snapshot: bool,
+) -> String {
+    run_op(
+        RigOp::SetBoneScale {
+            bone: StableId::new(bone),
+            x,
+            y,
+            snap_units,
+        },
+        expected_revision.as_deref(),
+        include_snapshot,
+    )
+}
+
+/// Replace a bone's rest transform in the selected definition
+/// (TASK-824): the shared base correction; pose overrides and
+/// clip keys keep precedence over it.
+/// CAS + snapshot params per `rig_studio_create_template`.
+#[wasm_bindgen]
+pub fn rig_studio_set_rest(
+    bone: &str,
+    tx: f32,
+    ty: f32,
+    rotation_rad: f32,
+    sx: f32,
+    sy: f32,
+    pivot_x: f32,
+    pivot_y: f32,
+    expected_revision: Option<String>,
+    include_snapshot: bool,
+) -> String {
+    run_op(
+        RigOp::SetBoneRest {
+            bone: StableId::new(bone),
+            rest: editor_model::rig::BoneLocalTransform {
+                translation: editor_model::composition::RigPoint::new(tx, ty),
+                rotation_rad,
+                scale: editor_model::Vec2::new(sx, sy),
+                pivot: editor_model::composition::RigPoint::new(pivot_x, pivot_y),
+            },
+        },
+        expected_revision.as_deref(),
+        include_snapshot,
+    )
+}
+
+/// Remove one bone's pose override (TASK-824): restores that
+/// bone to its rest base; absent entries are a no-op.
+/// CAS + snapshot params per `rig_studio_create_template`.
+#[wasm_bindgen]
+pub fn rig_studio_clear_bone_pose(
+    bone: &str,
+    expected_revision: Option<String>,
+    include_snapshot: bool,
+) -> String {
+    run_op(
+        RigOp::ClearBonePoseOverride {
+            bone: StableId::new(bone),
+        },
+        expected_revision.as_deref(),
+        include_snapshot,
+    )
+}
+
+/// Move one chain's IK goal target, addressed by its
+/// effector bone (TASK-824); the re-solved pose is committed.
+/// CAS + snapshot params per `rig_studio_create_template`.
+#[wasm_bindgen]
+pub fn rig_studio_set_ik_goal_target(
+    effector: &str,
+    x: f32,
+    y: f32,
+    expected_revision: Option<String>,
+    include_snapshot: bool,
+) -> String {
+    run_op(
+        RigOp::SetIkTargetForGoal {
+            effector: StableId::new(effector),
+            x,
+            y,
+        },
+        expected_revision.as_deref(),
+        include_snapshot,
+    )
+}
+
+/// Flip one chain's bend side and re-solve at its current
+/// target (TASK-824); root and effector stay put.
+/// CAS + snapshot params per `rig_studio_create_template`.
+#[wasm_bindgen]
+pub fn rig_studio_invert_ik_bend(
+    effector: &str,
+    expected_revision: Option<String>,
+    include_snapshot: bool,
+) -> String {
+    run_op(
+        RigOp::InvertIkBend {
+            effector: StableId::new(effector),
+        },
+        expected_revision.as_deref(),
+        include_snapshot,
+    )
+}
+
+/// Report a prospective IK target without persisting
+/// anything (TASK-824): read-only evaluation over the active
+/// state, mirroring the FK read paths above. The reply
+/// carries the same `ik` report shape as a committed solve,
+/// so an unreachable request shows its clamped target and
+/// error distance before any approximation is accepted.
+#[wasm_bindgen]
+pub fn rig_studio_preview_ik_target(effector: &str, x: f32, y: f32) -> String {
+    let Some(state) = current_state() else {
+        return service_err_response(&RigContractError::NoRigState);
+    };
+    match state.preview_ik_target(&StableId::new(effector), (x, y)) {
+        Ok(report) => serde_json::json!({
+            "ok": true,
+            "ik": {
+                "status": format!("{:?}", report.status),
+                "error": report.error,
+                "achieved_x": report.achieved.x,
+                "achieved_y": report.achieved.y,
+                "target_x": report.target.x,
+                "target_y": report.target.y,
+                "clamped_x": report.clamped_target.x,
+                "clamped_y": report.clamped_target.y,
+            },
+        })
+        .to_string(),
+        Err(e) => service_err_response(&RigContractError::Model(e)),
+    }
+}
+
 /// Move the IK goal target; the re-solved pose is committed.
 /// CAS + snapshot params per `rig_studio_create_template`.
 #[wasm_bindgen]
@@ -399,6 +545,56 @@ pub fn rig_studio_edit_key(
             bone: StableId::new(bone),
             key_index,
             rotation_rad,
+        },
+        expected_revision.as_deref(),
+        include_snapshot,
+    )
+}
+
+/// Edit one translation key's value in a clip (TASK-824).
+/// CAS + snapshot params per `rig_studio_create_template`.
+#[wasm_bindgen]
+pub fn rig_studio_edit_translation_key(
+    clip_name: &str,
+    bone: &str,
+    key_index: u32,
+    x: f32,
+    y: f32,
+    expected_revision: Option<String>,
+    include_snapshot: bool,
+) -> String {
+    run_op(
+        RigOp::EditClipTranslationKey {
+            clip_name: clip_name.to_string(),
+            bone: StableId::new(bone),
+            key_index,
+            x,
+            y,
+        },
+        expected_revision.as_deref(),
+        include_snapshot,
+    )
+}
+
+/// Edit one scale key's value in a clip (TASK-824).
+/// CAS + snapshot params per `rig_studio_create_template`.
+#[wasm_bindgen]
+pub fn rig_studio_edit_scale_key(
+    clip_name: &str,
+    bone: &str,
+    key_index: u32,
+    x: f32,
+    y: f32,
+    expected_revision: Option<String>,
+    include_snapshot: bool,
+) -> String {
+    run_op(
+        RigOp::EditClipScaleKey {
+            clip_name: clip_name.to_string(),
+            bone: StableId::new(bone),
+            key_index,
+            x,
+            y,
         },
         expected_revision.as_deref(),
         include_snapshot,

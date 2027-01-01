@@ -1425,6 +1425,146 @@ async function doInitEngine(
     emitSceneChanged();
     return result;
   };
+  // TASK-824 (E4-01): scale/rest pose surface, per-effector IK
+  // with bend inversion and a read-only reachability preview,
+  // plus translation/scale clip-key edits. Same CAS contract
+  // as above; the preview mutates nothing, so it never emits.
+  bridgeApi.rig_studio_set_scale = (
+    bone: string,
+    x: number,
+    y: number,
+    snapUnits: number,
+    expectedRevision?: string | null,
+    includeSnapshot?: boolean,
+  ) => {
+    const result = wasm.rig_studio_set_scale(
+      bone,
+      x,
+      y,
+      snapUnits,
+      expectedRevision ?? null,
+      includeSnapshot ?? false,
+    );
+    emitSceneChanged();
+    return result;
+  };
+  bridgeApi.rig_studio_set_rest = (
+    bone: string,
+    tx: number,
+    ty: number,
+    rotationRad: number,
+    sx: number,
+    sy: number,
+    pivotX: number,
+    pivotY: number,
+    expectedRevision?: string | null,
+    includeSnapshot?: boolean,
+  ) => {
+    const result = wasm.rig_studio_set_rest(
+      bone,
+      tx,
+      ty,
+      rotationRad,
+      sx,
+      sy,
+      pivotX,
+      pivotY,
+      expectedRevision ?? null,
+      includeSnapshot ?? false,
+    );
+    emitSceneChanged();
+    return result;
+  };
+  bridgeApi.rig_studio_clear_bone_pose = (
+    bone: string,
+    expectedRevision?: string | null,
+    includeSnapshot?: boolean,
+  ) => {
+    const result = wasm.rig_studio_clear_bone_pose(
+      bone,
+      expectedRevision ?? null,
+      includeSnapshot ?? false,
+    );
+    emitSceneChanged();
+    return result;
+  };
+  bridgeApi.rig_studio_set_ik_goal_target = (
+    effector: string,
+    x: number,
+    y: number,
+    expectedRevision?: string | null,
+    includeSnapshot?: boolean,
+  ) => {
+    const result = wasm.rig_studio_set_ik_goal_target(
+      effector,
+      x,
+      y,
+      expectedRevision ?? null,
+      includeSnapshot ?? false,
+    );
+    emitSceneChanged();
+    return result;
+  };
+  bridgeApi.rig_studio_invert_ik_bend = (
+    effector: string,
+    expectedRevision?: string | null,
+    includeSnapshot?: boolean,
+  ) => {
+    const result = wasm.rig_studio_invert_ik_bend(
+      effector,
+      expectedRevision ?? null,
+      includeSnapshot ?? false,
+    );
+    emitSceneChanged();
+    return result;
+  };
+  bridgeApi.rig_studio_preview_ik_target = (
+    effector: string,
+    x: number,
+    y: number,
+  ) => wasm.rig_studio_preview_ik_target(effector, x, y);
+  bridgeApi.rig_studio_edit_translation_key = (
+    clipName: string,
+    bone: string,
+    keyIndex: number,
+    x: number,
+    y: number,
+    expectedRevision?: string | null,
+    includeSnapshot?: boolean,
+  ) => {
+    const result = wasm.rig_studio_edit_translation_key(
+      clipName,
+      bone,
+      keyIndex,
+      x,
+      y,
+      expectedRevision ?? null,
+      includeSnapshot ?? false,
+    );
+    emitSceneChanged();
+    return result;
+  };
+  bridgeApi.rig_studio_edit_scale_key = (
+    clipName: string,
+    bone: string,
+    keyIndex: number,
+    x: number,
+    y: number,
+    expectedRevision?: string | null,
+    includeSnapshot?: boolean,
+  ) => {
+    const result = wasm.rig_studio_edit_scale_key(
+      clipName,
+      bone,
+      keyIndex,
+      x,
+      y,
+      expectedRevision ?? null,
+      includeSnapshot ?? false,
+    );
+    emitSceneChanged();
+    return result;
+  };
   bridgeApi.rig_studio_template_defaults = (kindSlug: string) =>
     wasm.rig_studio_template_defaults(kindSlug);
   // TASK-351 instance surface (rig.add_instance / rig.select_instance /

@@ -47,6 +47,7 @@ use crate::document::SceneDocument;
 use crate::error_code::ErrorCode;
 use crate::ids::StableId;
 use crate::principal::Principal;
+use crate::rig::BoneLocalTransform;
 use crate::rig_ik::IkResult;
 use crate::rig_studio::{RigStudioError, RigStudioState};
 use crate::rig_templates::{RigTemplateKind, RigTemplateParams};
@@ -120,12 +121,57 @@ pub enum RigOp {
         /// Snap step (`<= 0` disables snapping).
         snap_units: f32,
     },
+    /// Set a bone's pose scale override (parent space).
+    /// TASK-824: the scale peer of `SetBoneTranslation`.
+    SetBoneScale {
+        /// Bone to pose.
+        bone: StableId,
+        /// X scale.
+        x: f32,
+        /// Y scale.
+        y: f32,
+        /// Snap step (`<= 0` disables snapping).
+        snap_units: f32,
+    },
+    /// Replace a bone's rest transform in the selected
+    /// definition (TASK-824): the shared base correction.
+    /// Pose overrides and clip keys keep precedence over it.
+    SetBoneRest {
+        /// Bone whose rest transform changes.
+        bone: StableId,
+        /// New rest local transform.
+        rest: BoneLocalTransform,
+    },
+    /// Remove a bone's pose override entry (TASK-824):
+    /// restores that bone to its rest base. Absent entries
+    /// are a successful no-op.
+    ClearBonePoseOverride {
+        /// Bone to restore.
+        bone: StableId,
+    },
     /// Move the IK goal target; the re-solved pose is committed.
     SetIkTarget {
         /// Target X.
         x: f32,
         /// Target Y.
         y: f32,
+    },
+    /// Move one chain's IK goal target, addressed by its
+    /// effector bone (TASK-824); the re-solved pose is
+    /// committed and reported in `RigOutcome::ik_report`.
+    SetIkTargetForGoal {
+        /// Effector bone owning the goal.
+        effector: StableId,
+        /// Target X.
+        x: f32,
+        /// Target Y.
+        y: f32,
+    },
+    /// Flip one chain's bend side and re-solve at its current
+    /// target (TASK-824); reported in `RigOutcome::ik_report`.
+    InvertIkBend {
+        /// Effector bone owning the goal.
+        effector: StableId,
     },
     /// Set one bone's raw influence on one vertex (renormalised).
     SetVertexWeight {
@@ -161,6 +207,32 @@ pub enum RigOp {
         key_index: u32,
         /// New key value (radians).
         rotation_rad: f32,
+    },
+    /// Edit one translation key's value in a clip (TASK-824).
+    EditClipTranslationKey {
+        /// Clip holding the key.
+        clip_name: String,
+        /// Bone owning the track.
+        bone: StableId,
+        /// Translation-key index inside the track.
+        key_index: u32,
+        /// New key X (parent space).
+        x: f32,
+        /// New key Y (parent space).
+        y: f32,
+    },
+    /// Edit one scale key's value in a clip (TASK-824).
+    EditClipScaleKey {
+        /// Clip holding the key.
+        clip_name: String,
+        /// Bone owning the track.
+        bone: StableId,
+        /// Scale-key index inside the track.
+        key_index: u32,
+        /// New key X scale.
+        x: f32,
+        /// New key Y scale.
+        y: f32,
     },
     /// Add an instance of a registered definition (TASK-235).
     AddInstance {

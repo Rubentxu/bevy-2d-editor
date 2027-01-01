@@ -121,8 +121,22 @@ fn apply_rig_op_core(
                     y,
                     snap_units,
                 } => state.set_bone_translation(bone, *x, *y, *snap_units)?,
+                RigOp::SetBoneScale {
+                    bone,
+                    x,
+                    y,
+                    snap_units,
+                } => state.set_bone_scale(bone, *x, *y, *snap_units)?,
+                RigOp::SetBoneRest { bone, rest } => state.set_bone_rest(bone, *rest)?,
+                RigOp::ClearBonePoseOverride { bone } => state.clear_bone_pose_override(bone)?,
                 RigOp::SetIkTarget { x, y } => {
                     ik_report = Some(state.set_ik_target((*x, *y))?);
+                }
+                RigOp::SetIkTargetForGoal { effector, x, y } => {
+                    ik_report = Some(state.set_ik_target_for_effector(effector, (*x, *y))?);
+                }
+                RigOp::InvertIkBend { effector } => {
+                    ik_report = Some(state.invert_ik_bend(effector)?);
                 }
                 RigOp::SetVertexWeight {
                     vertex,
@@ -146,6 +160,30 @@ fn apply_rig_op_core(
                     bone,
                     *key_index as usize,
                     *rotation_rad,
+                )?,
+                RigOp::EditClipTranslationKey {
+                    clip_name,
+                    bone,
+                    key_index,
+                    x,
+                    y,
+                } => state.edit_clip_translation_key(
+                    clip_name,
+                    bone,
+                    *key_index as usize,
+                    editor_model::composition::RigPoint::new(*x, *y),
+                )?,
+                RigOp::EditClipScaleKey {
+                    clip_name,
+                    bone,
+                    key_index,
+                    x,
+                    y,
+                } => state.edit_clip_scale_key(
+                    clip_name,
+                    bone,
+                    *key_index as usize,
+                    editor_model::Vec2::new(*x, *y),
                 )?,
                 RigOp::AddInstance {
                     definition_id,
@@ -239,6 +277,23 @@ impl RigService {
         op: &RigOp,
     ) -> Result<RigOutcome, RigContractError> {
         apply_rig_op_core(doc, &self.principal, expected_revision, op)
+    }
+
+    /// Report a prospective IK target for `effector`'s chain
+    /// without persisting anything (TASK-824): the read-only
+    /// twin of `SetIkTargetForGoal`, so an unreachable request
+    /// surfaces its status, clamped target and error distance
+    /// before any approximation is accepted. Fails with
+    /// `no_rig_state` on a document without rig state.
+    pub fn preview_ik_target(
+        &self,
+        doc: &SceneDocument,
+        effector: &editor_model::ids::StableId,
+        x: f32,
+        y: f32,
+    ) -> Result<IkResult, RigContractError> {
+        let state = doc.rig_studio().ok_or(RigContractError::NoRigState)?;
+        Ok(state.preview_ik_target(effector, (x, y))?)
     }
 }
 

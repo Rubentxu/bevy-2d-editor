@@ -47,6 +47,14 @@
 //! model API (`add_instance` / `select_instance` / per-instance
 //! FK) is the tested surface R03 consumes.
 //!
+//! TASK-824: pose/rest editing completed the TRS surface —
+//! `set_bone_scale`, `set_bone_rest` (shared base, keys keep
+//! precedence), `clear_bone_pose_override`, per-effector IK
+//! targets with `preview_ik_target` (report without
+//! persisting) and `invert_ik_bend`, chain bind lengths
+//! ([`IkChainLengths`]), and translation/scale clip-key edits
+//! beside the rotation one.
+//!
 //! TASK-761: the animation tracks window reads a typed
 //! projection of the active clip ([`RigStudioState::animation_tracks`]):
 //! one row per (track, channel) keyed by bone [`StableId`] —
@@ -79,8 +87,8 @@ use crate::bone_clip::{BoneClip, BoneClipError, ClipChannel, LoopMode};
 use crate::document::{SceneDocument, Vec2};
 use crate::geometry::MeshGeometry;
 use crate::ids::StableId;
-use crate::rig::{BoneRoleKind, Pose, RigError, Side, Skeleton, evaluate_fk};
-use crate::rig_ik::{IkError, IkGoal, IkResult, JointLimit, solve_rig};
+use crate::rig::{BoneLocalTransform, BoneRoleKind, Pose, RigError, Side, Skeleton, evaluate_fk};
+use crate::rig_ik::{BendDirection, IkError, IkGoal, IkResult, JointLimit, solve_rig};
 use crate::rig_motion::{GaitParams, MotionError, MotionGenerator, Terrain};
 use crate::rig_templates::{
     RigTemplateBundle, RigTemplateError, RigTemplateKind, RigTemplateParams, generate_rig_template,
@@ -293,6 +301,38 @@ fn snap(value: f32, step: f32) -> Result<f32, RigStudioError> {
     } else {
         Ok(value)
     }
+}
+
+/// The bend opposite `goal`'s current side (TASK-824):
+/// `Positive` ↔ `Negative` directly; a `Pole` goal follows
+/// the side its middle joint currently sits on under `pose`
+/// (counter-clockwise of root→target counts as positive,
+/// matching the solver's perpendicular convention).
+fn inverted_bend(
+    skeleton: &Skeleton,
+    pose: &Pose,
+    goal: &IkGoal,
+) -> Result<BendDirection, RigStudioError> {
+    Ok(match goal.bend {
+        BendDirection::Positive => BendDirection::Negative,
+        BendDirection::Negative => BendDirection::Positive,
+        BendDirection::Pole(_) => {
+            let world = evaluate_fk(skeleton, Some(pose))?;
+            let joint = |bone: &StableId| -> Result<Vec2, RigStudioError> {
+                let eff = skeleton.effective_local(bone, Some(pose))?;
+                Ok(world[bone].apply(Vec2::new(eff.pivot.x, eff.pivot.y)))
+            };
+            let p0 = joint(&goal.root)?;
+            let p1 = joint(&goal.middle)?;
+            let to_target = Vec2::new(goal.target.x - p0.x, goal.target.y - p0.y);
+            let to_middle = Vec2::new(p1.x - p0.x, p1.y - p0.y);
+            if to_target.x * to_middle.y - to_target.y * to_middle.x >= 0.0 {
+                BendDirection::Negative
+            } else {
+                BendDirection::Positive
+            }
+        }
+    })
 }
 
 /// The default two-bone IK goal for a template skeleton: the
@@ -969,11 +1009,133 @@ impl RigStudioState {
         self.validate()
     }
 
+    /// Set one bone's pose scale override (parent space) on the
+    /// selected instance, snapped in Rust (TASK-824: the third
+    /// TRS channel of a pose key, mirroring
+    /// [`Self::set_bone_translation`]). Other channels of an
+    /// existing override are preserved. A snapped-to-zero or
+    /// non-finite component is rejected before any write, so a
+    /// bad edit leaves the state untouched.
+    pub fn set_bone_scale(
+        &mut self,
+        bone: &StableId,
+        x: f32,
+        y: f32,
+        snap_units: f32,
+    ) -> Result<(), RigStudioError> {
+        self.ensure_registry();
+        let (def_id, inst_id) = self.selected_ids()?;
+        if self.definition(&def_id)?.skeleton.bone(bone).is_none() {
+            return Err(RigStudioError::Invalid(format!("unknown bone '{bone}'")));
+        }
+        let scale = Vec2::new(snap(x, snap_units)?, snap(y, snap_units)?);
+        if !scale.x.is_finite() || !scale.y.is_finite() || scale.x == 0.0 || scale.y == 0.0 {
+            return Err(RigStudioError::Invalid(format!(
+                "bone scale must be finite and non-zero (got {scale:?})"
+            )));
+        }
+        let entry = self
+            .instance_mut(&inst_id)?
+            .pose
+            .overrides
+            .entry(bone.clone())
+            .or_default();
+        entry.scale = Some(scale);
+        self.refresh_compat_view();
+        self.validate()
+    }
+
+    /// Replace one bone's *rest* transform in the selected
+    /// definition's skeleton (TASK-824: the base definition a
+    /// pose or clip key overrides). This is the shared base
+    /// correction: instants without an override for the bone
+    /// move with it, while an authored pose override or clip
+    /// key for the bone keeps its value (field-wise precedence
+    /// in `Skeleton::effective_local`) — editing rest never
+    /// rewrites keys. Unknown bones and invalid transforms are
+    /// rejected by `Skeleton::set_rest` before any write.
+    pub fn set_bone_rest(
+        &mut self,
+        bone: &StableId,
+        rest: BoneLocalTransform,
+    ) -> Result<(), RigStudioError> {
+        self.ensure_registry();
+        let def_id = self.selected_ids()?.0;
+        self.definition_mut(&def_id)?
+            .skeleton
+            .set_rest(bone, rest)?;
+        self.refresh_compat_view();
+        self.validate()
+    }
+
+    /// Remove one bone's pose override entry from the selected
+    /// instance (TASK-824: restoring that bone to its rest base;
+    /// restoring a whole chain is clearing each of its bones).
+    /// An absent entry is a successful no-op; an unknown bone
+    /// is rejected loud. Rest, clips, weights, skins, slots and
+    /// every other bone's override are untouched.
+    pub fn clear_bone_pose_override(&mut self, bone: &StableId) -> Result<(), RigStudioError> {
+        self.ensure_registry();
+        let (def_id, inst_id) = self.selected_ids()?;
+        if self.definition(&def_id)?.skeleton.bone(bone).is_none() {
+            return Err(RigStudioError::Invalid(format!("unknown bone '{bone}'")));
+        }
+        self.instance_mut(&inst_id)?.pose.overrides.remove(bone);
+        self.refresh_compat_view();
+        self.validate()
+    }
+
     /// Move the selected instance's first IK goal target and
     /// re-solve (C05): its stored pose becomes the solution
     /// over its current pose (TASK-258 canonical write).
     /// Returns the solver report for the status readout.
     pub fn set_ik_target(&mut self, target: (f32, f32)) -> Result<IkResult, RigStudioError> {
+        self.ensure_registry();
+        let inst_id = self.selected_ids()?.1;
+        if self.instance(&inst_id)?.ik_goals.is_empty() {
+            return Err(RigStudioError::Invalid(
+                "this rig has no IK goal to edit".to_string(),
+            ));
+        }
+        self.apply_ik_goal_target(0, target)
+    }
+
+    /// Move the IK goal whose effector is `effector` and
+    /// re-solve (TASK-824: chains are addressed by their stable
+    /// effector identity, so several chains — both arms, both
+    /// legs — stay independent instead of sharing the first
+    /// goal's target). An effector with no goal is rejected
+    /// loud before any write. Returns that goal's solver
+    /// report; an unreachable target still commits the clamped
+    /// solution, exactly like [`Self::set_ik_target`] — callers
+    /// that must not persist an approximation gate on
+    /// [`Self::preview_ik_target`] first.
+    pub fn set_ik_target_for_effector(
+        &mut self,
+        effector: &StableId,
+        target: (f32, f32),
+    ) -> Result<IkResult, RigStudioError> {
+        self.ensure_registry();
+        let inst_id = self.selected_ids()?.1;
+        let index = self
+            .instance(&inst_id)?
+            .ik_goals
+            .iter()
+            .position(|g| &g.effector == effector)
+            .ok_or_else(|| {
+                RigStudioError::Invalid(format!("no IK goal for effector '{effector}'"))
+            })?;
+        self.apply_ik_goal_target(index, target)
+    }
+
+    /// Shared commit core for goal-target edits: set goal
+    /// `index`'s target, re-solve every goal in declared order
+    /// over the current pose, store goals + solution pose.
+    fn apply_ik_goal_target(
+        &mut self,
+        index: usize,
+        target: (f32, f32),
+    ) -> Result<IkResult, RigStudioError> {
         if !target.0.is_finite() || !target.1.is_finite() {
             return Err(RigStudioError::Invalid(
                 "ik target must be finite".to_string(),
@@ -986,7 +1148,7 @@ impl RigStudioState {
             (def.skeleton.clone(), inst.pose.clone())
         };
         let mut goals = self.instance(&inst_id)?.ik_goals.clone();
-        let goal = goals.first_mut().ok_or_else(|| {
+        let goal = goals.get_mut(index).ok_or_else(|| {
             RigStudioError::Invalid("this rig has no IK goal to edit".to_string())
         })?;
         goal.target = crate::composition::RigPoint::new(target.0, target.1);
@@ -1000,8 +1162,8 @@ impl RigStudioState {
         )?;
         let report = solution
             .ik
-            .into_iter()
-            .next()
+            .get(index)
+            .cloned()
             .ok_or_else(|| RigStudioError::Invalid("ik produced no report".to_string()))?;
         let inst = self.instance_mut(&inst_id)?;
         inst.ik_goals = goals;
@@ -1009,6 +1171,138 @@ impl RigStudioState {
         self.refresh_compat_view();
         self.validate()?;
         Ok(report)
+    }
+
+    /// Solve a prospective target for `effector`'s goal over
+    /// the current pose *without mutating this state*
+    /// (TASK-824): the report carries the status, the clamped
+    /// target, the achieved point and the error, so an
+    /// unreachable request can be shown its distance and
+    /// refused before anything is persisted. An unmigrated
+    /// legacy state falls back to its flat fields, mirroring
+    /// [`Self::sample_active_clip`].
+    pub fn preview_ik_target(
+        &self,
+        effector: &StableId,
+        target: (f32, f32),
+    ) -> Result<IkResult, RigStudioError> {
+        if !target.0.is_finite() || !target.1.is_finite() {
+            return Err(RigStudioError::Invalid(
+                "ik target must be finite".to_string(),
+            ));
+        }
+        let (skeleton, pose, mut goals) = match self.selected_pair() {
+            Some((def, inst)) => (
+                def.skeleton.clone(),
+                inst.pose.clone(),
+                inst.ik_goals.clone(),
+            ),
+            None => (
+                self.skeleton.clone(),
+                self.pose.clone(),
+                self.ik_goals.clone(),
+            ),
+        };
+        let index = goals
+            .iter()
+            .position(|g| &g.effector == effector)
+            .ok_or_else(|| {
+                RigStudioError::Invalid(format!("no IK goal for effector '{effector}'"))
+            })?;
+        goals[index].target = crate::composition::RigPoint::new(target.0, target.1);
+        let solution = solve_rig(
+            &skeleton,
+            Some(&pose),
+            &crate::geometry::Affine2D::identity(),
+            &goals,
+            &[],
+            crate::rig_ik::DEFAULT_IK_TOLERANCE,
+        )?;
+        solution
+            .ik
+            .get(index)
+            .cloned()
+            .ok_or_else(|| RigStudioError::Invalid("ik produced no report".to_string()))
+    }
+
+    /// Flip the bend side of `effector`'s goal and re-solve at
+    /// its current target (TASK-824): root and effector stay
+    /// put, the middle joint mirrors across the root→target
+    /// line (the oriented-area sign flips). `Pole` goals
+    /// materialise as the explicit side opposite the middle
+    /// joint's current side. Returns the goal's solver report.
+    pub fn invert_ik_bend(&mut self, effector: &StableId) -> Result<IkResult, RigStudioError> {
+        self.ensure_registry();
+        let inst_id = self.selected_ids()?.1;
+        let (skeleton, pose) = {
+            let (def, inst) = self.resolve_instance(&inst_id)?;
+            (def.skeleton.clone(), inst.pose.clone())
+        };
+        let mut goals = self.instance(&inst_id)?.ik_goals.clone();
+        let index = goals
+            .iter()
+            .position(|g| &g.effector == effector)
+            .ok_or_else(|| {
+                RigStudioError::Invalid(format!("no IK goal for effector '{effector}'"))
+            })?;
+        goals[index].bend = inverted_bend(&skeleton, &pose, &goals[index])?;
+        let solution = solve_rig(
+            &skeleton,
+            Some(&pose),
+            &crate::geometry::Affine2D::identity(),
+            &goals,
+            &[],
+            crate::rig_ik::DEFAULT_IK_TOLERANCE,
+        )?;
+        let report = solution
+            .ik
+            .get(index)
+            .cloned()
+            .ok_or_else(|| RigStudioError::Invalid("ik produced no report".to_string()))?;
+        let inst = self.instance_mut(&inst_id)?;
+        inst.ik_goals = goals;
+        inst.pose = solution.pose;
+        self.refresh_compat_view();
+        self.validate()?;
+        Ok(report)
+    }
+
+    /// Bind lengths of `effector`'s chain (TASK-824): the
+    /// root→middle and middle→effector pivot distances under
+    /// the rest pose, computed exactly as the C05 solver
+    /// measures its base segments. Pose edits and IK solves
+    /// must preserve both lengths; their sum is the chain's
+    /// maximum reach and `|l1 − l2|` its minimum.
+    pub fn ik_chain_lengths(&self, effector: &StableId) -> Result<IkChainLengths, RigStudioError> {
+        let (skeleton, goals) = match self.selected_pair() {
+            Some((def, inst)) => (&def.skeleton, inst.ik_goals.as_slice()),
+            None => (&self.skeleton, self.ik_goals.as_slice()),
+        };
+        let goal = goals
+            .iter()
+            .find(|g| &g.effector == effector)
+            .ok_or_else(|| {
+                RigStudioError::Invalid(format!("no IK goal for effector '{effector}'"))
+            })?;
+        let world = evaluate_fk(skeleton, None)?;
+        // Pivot-applied joint points, mirroring the solver:
+        // root/middle at their rest pivots, effector at its
+        // goal-local point inside its own frame.
+        let joint = |bone: &StableId| -> Result<Vec2, RigStudioError> {
+            let eff = skeleton.effective_local(bone, None)?;
+            Ok(world[bone].apply(Vec2::new(eff.pivot.x, eff.pivot.y)))
+        };
+        let p0 = joint(&goal.root)?;
+        let p1 = joint(&goal.middle)?;
+        let p_eff =
+            world[&goal.effector].apply(Vec2::new(goal.effector_local.x, goal.effector_local.y));
+        Ok(IkChainLengths {
+            root: goal.root.clone(),
+            middle: goal.middle.clone(),
+            effector: goal.effector.clone(),
+            l1: ((p1.x - p0.x).powi(2) + (p1.y - p0.y).powi(2)).sqrt(),
+            l2: ((p_eff.x - p1.x).powi(2) + (p_eff.y - p1.y).powi(2)).sqrt(),
+        })
     }
 
     /// Select the active skin on the selected instance (C06);
@@ -1188,6 +1482,94 @@ impl RigStudioState {
         self.validate()
     }
 
+    /// Edit a translation key's value (TASK-824: the
+    /// translation peer of [`Self::edit_clip_rotation_key`]):
+    /// replaces `translation`, then revalidates. Only that
+    /// key changes — neighbouring keys and other channels
+    /// keep their values.
+    pub fn edit_clip_translation_key(
+        &mut self,
+        clip_name: &str,
+        bone: &StableId,
+        key_index: usize,
+        translation: crate::composition::RigPoint,
+    ) -> Result<(), RigStudioError> {
+        if !translation.x.is_finite() || !translation.y.is_finite() {
+            return Err(RigStudioError::Invalid(
+                "translation key value must be finite".to_string(),
+            ));
+        }
+        self.ensure_registry();
+        let inst_id = self.selected_ids()?.1;
+        let clip = self
+            .instance_mut(&inst_id)?
+            .clips
+            .iter_mut()
+            .find(|c| c.name == clip_name)
+            .ok_or_else(|| RigStudioError::Invalid(format!("unknown bone clip '{clip_name}'")))?;
+        let track = clip
+            .tracks
+            .iter_mut()
+            .find(|t| t.bone == *bone)
+            .ok_or_else(|| {
+                RigStudioError::Invalid(format!(
+                    "clip '{clip_name}' has no track for bone '{bone}'"
+                ))
+            })?;
+        let key = track.translation.get_mut(key_index).ok_or_else(|| {
+            RigStudioError::Invalid(format!(
+                "clip '{clip_name}' bone '{bone}' has no translation key {key_index}"
+            ))
+        })?;
+        key.translation = translation;
+        self.refresh_compat_view();
+        self.validate()
+    }
+
+    /// Edit a scale key's value (TASK-824: the scale peer of
+    /// [`Self::edit_clip_rotation_key`]): replaces `scale`,
+    /// then revalidates. A zero component is rejected before
+    /// any write. Only that key changes — neighbouring keys
+    /// and other channels keep their values.
+    pub fn edit_clip_scale_key(
+        &mut self,
+        clip_name: &str,
+        bone: &StableId,
+        key_index: usize,
+        scale: Vec2,
+    ) -> Result<(), RigStudioError> {
+        if !scale.x.is_finite() || !scale.y.is_finite() || scale.x == 0.0 || scale.y == 0.0 {
+            return Err(RigStudioError::Invalid(
+                "scale key value must be finite and non-zero".to_string(),
+            ));
+        }
+        self.ensure_registry();
+        let inst_id = self.selected_ids()?.1;
+        let clip = self
+            .instance_mut(&inst_id)?
+            .clips
+            .iter_mut()
+            .find(|c| c.name == clip_name)
+            .ok_or_else(|| RigStudioError::Invalid(format!("unknown bone clip '{clip_name}'")))?;
+        let track = clip
+            .tracks
+            .iter_mut()
+            .find(|t| t.bone == *bone)
+            .ok_or_else(|| {
+                RigStudioError::Invalid(format!(
+                    "clip '{clip_name}' has no track for bone '{bone}'"
+                ))
+            })?;
+        let key = track.scale.get_mut(key_index).ok_or_else(|| {
+            RigStudioError::Invalid(format!(
+                "clip '{clip_name}' bone '{bone}' has no scale key {key_index}"
+            ))
+        })?;
+        key.scale = scale;
+        self.refresh_compat_view();
+        self.validate()
+    }
+
     /// Sample the selected instance's active clip at `t_ms`
     /// (C08) without mutating; an unmigrated legacy state
     /// falls back to its flat fields (TASK-258).
@@ -1308,6 +1690,24 @@ impl RigStudioState {
             tracks,
         }))
     }
+}
+
+/// Bind lengths of one IK chain (TASK-824): root, middle and
+/// effector identities plus the two rest-pose segment lengths
+/// the C05 solver measures (`l1 + l2` is the maximum reach,
+/// `|l1 − l2|` the minimum).
+#[derive(Debug, Clone, PartialEq)]
+pub struct IkChainLengths {
+    /// Chain root bone.
+    pub root: StableId,
+    /// Middle bone.
+    pub middle: StableId,
+    /// Effector bone (the goal's addressing identity).
+    pub effector: StableId,
+    /// Root→middle pivot distance under rest.
+    pub l1: f32,
+    /// Middle→effector pivot distance under rest.
+    pub l2: f32,
 }
 
 /// One typed key inside an [`AnimationTrackRow`] (TASK-761):
